@@ -33,6 +33,10 @@ use self::fs_io::{
     BoundedJsonArray, LoadedFile, SourceLang, classify_source_file, display_posix_path,
     is_declaration_file, is_json_file, read_opened_file_budgeted, validate_safe_relative,
 };
+#[cfg(unix)]
+pub(crate) use self::fs_io::{
+    final_dir_flags, format_dir_open_error, open_dir_components_no_follow,
+};
 use self::retained::validate_retained_definition;
 pub(crate) use self::trusted_dir::{PinnedSourceTarget, TrustedDir, open_source_target_pinned};
 use self::ts::{TsCompileOptions, TsCompileTarget};

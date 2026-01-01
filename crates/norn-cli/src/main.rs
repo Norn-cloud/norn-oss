@@ -14,6 +14,7 @@ mod explain_support;
 mod local;
 mod mcp;
 mod mcp_tools;
+mod pack_lock;
 mod red_team;
 mod remote;
 mod source;
@@ -105,6 +106,10 @@ pub(crate) enum Command {
     Question(authoring::QuestionArgs),
     /// Compile standalone `Norn.dashboard` declarations from a `TypeScript` module.
     Dashboard(authoring::DashboardArgs),
+    #[command(
+        about = "Copy upstream packs into this project and merge later upstream changes into the copy"
+    )]
+    Pack(pack_lock::PackArgs),
     /// Run declarative scenario suites against an isolated in-memory local cell.
     Test(local::TestArgs),
     /// Run a loopback-only local HTTP/1.1 development cell.
@@ -348,6 +353,7 @@ pub(crate) fn run(command: Command) -> authoring::CommandOutput {
         Command::Profile(args) => authoring::execute_profile(&args),
         Command::Question(args) => authoring::execute_question(&args),
         Command::Dashboard(args) => authoring::execute_dashboard(&args),
+        Command::Pack(args) => pack_lock::execute(&args),
         Command::Test(args) => local::execute_test(&args),
         Command::Dev(args) => local::execute_dev(&args),
         Command::Openapi => legacy_to_output(
