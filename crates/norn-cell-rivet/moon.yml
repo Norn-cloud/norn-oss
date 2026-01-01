@@ -1,0 +1,12 @@
+tasks:
+  check:
+    command: "bash scripts/ci/rivet.sh"
+    inputs:
+      - "group://rust"
+      - "/deny.toml"
+      - "$NORN_CI_BASE"
+    deps:
+      - "rust:refresh"
+    options:
+      cache: false
+      runFromWorkspaceRoot: true

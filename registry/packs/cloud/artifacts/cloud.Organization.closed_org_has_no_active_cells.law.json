@@ -1,0 +1,51 @@
+{
+  "artifactId": "cloud.Organization.closed_org_has_no_active_cells.law",
+  "dependencies": [
+    {
+      "artifactId": "cloud.Organization.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    }
+  ],
+  "irVersion": "0.1",
+  "kind": "law",
+  "lifecycle": "active",
+  "name": "An organization's cells are drained and deleted before it closes.",
+  "namespace": "cloud",
+  "payload": {
+    "condition": "self.status == 'closed'",
+    "id": "cloud.Organization.closed_org_has_no_active_cells",
+    "lawVersion": "0.1",
+    "modality": {
+      "kind": "always"
+    },
+    "owner": "cloud",
+    "provenance": {
+      "source": "authoring_sdk",
+      "sourcePath": "registry/packs/cloud/cloud.ts"
+    },
+    "rationale": "An organization's cells are drained and deleted before it closes.",
+    "response": {
+      "expression": "self.active_cells == 0",
+      "kind": "predicate"
+    },
+    "scope": {
+      "objectTypes": [
+        "cloud.Organization"
+      ],
+      "root": {
+        "id": "cloud.Organization",
+        "kind": "entity"
+      }
+    },
+    "severity": "error",
+    "subject": "cloud.Organization"
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/cloud/artifacts/cloud.Organization.closed_org_has_no_active_cells.law.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

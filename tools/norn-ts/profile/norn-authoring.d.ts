@@ -1,0 +1,1445 @@
+/**
+ * Type-only placeholder surface for the Norn intrinsics the `norn-effect/1`
+ * profile recognises (ruling 2026-09-27 authoring-effect-profile §1).
+ *
+ * This file declares types only. It is not the data builder (T7-FLOW-1) and
+ * not the intrinsic builders (T7-TS-2); those replace these declarations with
+ * the real closure-free builder package under the same module specifier. The
+ * profile checker recognises these symbols by their resolved declaration
+ * (`@norn/authoring#Norn.<name>`), never by spelling. The syntax compiler
+ * lowers every call from its syntax; none of these functions ever runs.
+ */
+declare module "@norn/authoring" {
+  import type { Effect, Schema } from "effect"
+
+  export namespace Norn {
+    /** Generated, versioned Function handle (compute-boundary ruling §2). */
+    interface FnRef<I, O, E> {
+      readonly _tag: "NornFnRef"
+      readonly id: string
+      readonly version: string
+      readonly __types?: { readonly input: I; readonly output: O; readonly failure: E }
+    }
+
+    interface FnMeta {
+      readonly id: string
+      readonly version: string
+    }
+
+    interface FlowMeta {
+      readonly id: string
+      readonly version: string
+    }
+
+    /** Opaque flow definition value; the syntax compiler replaces the marker. */
+    interface FlowDefinition<A, E> {
+      readonly _tag: "NornFlowMarker"
+      readonly __types?: { readonly result: A; readonly failure: E }
+    }
+
+    /** Declare a Function handle. Generic arguments carry its I/O/failure types. */
+    function fn<I, O, E = never>(meta: FnMeta): FnRef<I, O, E>
+
+    /** Durable step: command + waiting facts; accepted result selects the next transition. */
+    function perform<I, O, E>(stepId: string, fn: FnRef<I, O, E>, input: I): Effect.Effect<O, E>
+
+    /** A flow definition; the body is syntax consumed by the compiler, never executed. */
+    function flow<A, E>(meta: FlowMeta, body: Effect.Effect<A, E>): FlowDefinition<A, E>
+
+    // ------------------------------------------------ ontology (T7-EFX-4, T7-TS-2)
+
+    /** A unit of measure in a standard vocabulary (UCUM `kg`, QUDT `unit:KiloGM`). */
+    interface UnitRef {
+      readonly system: "ucum" | "qudt"
+      readonly code: string
+    }
+
+    type PropertyAdditivity =
+      | { readonly kind: "undeclared" | "additive" | "semi_additive" | "non_additive" }
+      | { readonly kind: "ratio"; readonly numerator: string; readonly denominator: string }
+
+    /** Interface-only Decimal; members sharing a group require identical concrete unit and scale. */
+    function boundDecimal(group: string): Schema.Finite
+
+    /**
+     * Exact decimal value type (EntityIR `decimal`): every value is held at
+     * `scale` fraction digits, optionally a quantity in `unit`, or money whose
+     * authoritative currency is the named sibling property (`{ currency }`,
+     * EntityIR `currencySource`; required by metric SUM). Typed as a
+     * number for authoring only; on the wire it is an exact number token and
+     * never a binary float. `scale` is a non-negative integer literal.
+     */
+    function decimal(scale: number, options?: ({ readonly unit?: UnitRef } | { readonly currency: string } | { readonly unitSource: ReadonlyArray<string> }) & { readonly additivity?: PropertyAdditivity; readonly rounding?: "refuse" | "toward_zero" | "half_even" | "half_away_from_zero" }): Schema.Finite
+
+    /** VAL-RATE: a typed currency-per-unit decimal; general compound units are not admitted. */
+    function rate(scale: number, options: { readonly currency: string; readonly perUnit: UnitRef; readonly rounding?: "refuse" | "toward_zero" | "half_even" | "half_away_from_zero" }): Schema.Finite
+
+    /**
+     * A shared property type by name (EntityIR `ref`): a Norn Core registry
+     * value type such as `iso4217.currency_code` or `iso3166.alpha2`, or a
+     * local shared type. The checker resolves the name. `additivity` declares
+     * the aggregation contract at this use site (METRIC-ADDITIVITY-REF-1): it
+     * applies only to an integer or decimal type that declares none itself,
+     * so a flow and a stock can share one value type. `unitSource` names the
+     * sibling properties holding a decimal's unit (METRIC-UNIT-PARTITION-1):
+     * a question aggregating it groups by or fixes each of them.
+     */
+    function ref(name: NumericValueType, options?: { readonly additivity?: PropertyAdditivity; readonly unitSource?: ReadonlyArray<string> }): Schema.Finite
+    function ref(name: TextValueType, options?: { readonly additivity?: PropertyAdditivity; readonly unitSource?: ReadonlyArray<string> }): Schema.String
+    function ref<S extends Schema.Top = Schema.String>(name: string, options?: { readonly additivity?: PropertyAdditivity; readonly unitSource?: ReadonlyArray<string> }): S
+    /**
+     * The registry value types that are numbers (`registry/core`: decimal(6)),
+     * so a law, guard or precondition compares and computes with them as numbers.
+     */
+    type NumericValueType = "core.quantity" | "core.money_amount"
+    /**
+     * Registry value types that are canonical strings (ISO 8601 / `core.time.*`),
+     * so `Schema.Struct` contextual inference does not widen `Norn.ref(...)` to `Schema.Top`.
+     */
+    type TextValueType =
+      | "core.time.instant"
+      | "core.time.date"
+      | "core.time.duration"
+      | "core.time.iana_timezone"
+      | "core.time.dst_policy"
+      | "iso8601.timestamp"
+      | "iso8601.date"
+
+    /** An instant with an explicit timezone policy (EntityIR `timestamp`; RFC 3339 text). */
+    function timestamp(timezone: "utc" | "offset"): Schema.String
+
+    /** A calendar date with no time and no zone (EntityIR `date`; `YYYY-MM-DD`). */
+    function date(): Schema.String
+
+    /** One declared transition of a lifecycle over the states `V`. */
+    interface TransitionSpec<V extends string> {
+      readonly id: string
+      readonly description?: string
+      readonly from: ReadonlyArray<V>
+      readonly to: V
+      /** ZEN Expression guards, conjoined. A fact (`mode: "fact"`, `after` or `on`) takes none. */
+      readonly guards?: ReadonlyArray<Expression<boolean>>
+      readonly guardRefusalCode?: string
+      /** LIFE-SOUND-3: a deadline. The transition fires once the object has been in a source state this long. */
+      readonly after?: Duration
+      /** LIFE-SOUND-3: a declared external event of the lifecycle fires it. */
+      readonly on?: string
+      /** LIFE-SOUND-5: a fact is never refused; a request may be. Default "request" (a timer or event is a fact). */
+      readonly mode?: "fact" | "request"
+      /** LIFE-SOUND-8: the transition that compensates the irreversible effect this one dispatches. */
+      readonly compensatedBy?: string
+    }
+
+    /** A whole-unit duration; the parts add up. */
+    interface Duration {
+      readonly days?: number
+      readonly hours?: number
+      readonly minutes?: number
+    }
+
+    /** LIFE-SOUND-1: how a run ending in a state ended. `resting` is a non-terminal state a perpetual object may stay in. */
+    type Outcome = "completed" | "compensated" | "cancelled" | "breached_visible" | "resting"
+
+    /** LIFE-SOUND-6: an external event kind; every reachable live state handles it or ignores it with a reason. */
+    interface EventSpec<V extends string> {
+      readonly ignoredIn?: ReadonlyArray<{ readonly states: ReadonlyArray<V>; readonly because: string }>
+    }
+
+    /** One event's move in a machine state: a target state, or a target with a guard, mode or compensation. */
+    type MachineMove<V extends string> = V | {
+      readonly to: V
+      readonly guards?: ReadonlyArray<Expression<boolean>>
+      readonly guardRefusalCode?: string
+      readonly mode?: "fact" | "request"
+      readonly compensatedBy?: string
+      readonly description?: string
+    }
+    /** One state of a machine (XState shape). `final` makes it terminal with that outcome; `resting` a perpetual ending. */
+    interface MachineState<V extends string> {
+      readonly description?: string
+      /** Event → move. An event named in the machine's `events` is an external event; any other is an action. */
+      readonly on?: { readonly [event: string]: MachineMove<V> }
+      /** A deadline: after this long in the state, move to `to` (transition id `id`, default `<state>_timeout`). */
+      readonly after?: Duration & { readonly to: V; readonly id?: string }
+      readonly final?: Exclude<Outcome, "resting">
+      readonly resting?: true
+      readonly immutable?: true
+    }
+    /**
+     * A lifecycle in machine shape (dx-spec §4.4): every state of the property is listed once,
+     * and the same event from several states lowers to one transition. It lowers to the same
+     * IR as the flat form; the checker proves no dead ends (LIFE-SOUND-1..8).
+     */
+    type MachineSpec<T> = {
+      readonly [P in keyof T & string]: {
+        readonly property: P
+        readonly description?: string
+        readonly initial: Extract<T[P], string> | ReadonlyArray<Extract<T[P], string>>
+        readonly states: { readonly [S in Extract<T[P], string>]: MachineState<Extract<T[P], string>> }
+        /** External event kinds; `ignore` names why every state that does not handle it ignores it. */
+        readonly events?: { readonly [id: string]: { readonly ignore?: string } }
+      }
+    }[keyof T & string]
+
+    /** A lifecycle over one enum property of `T`; its states are that property's values. */
+    type LifecycleSpec<T> = MachineSpec<T> | {
+      readonly [P in keyof T & string]: {
+        readonly property: P
+        readonly description?: string
+        readonly initial: ReadonlyArray<Extract<T[P], string>>
+        readonly terminal?: ReadonlyArray<Extract<T[P], string>>
+        readonly immutable?: ReadonlyArray<Extract<T[P], string>>
+        readonly transitions: ReadonlyArray<TransitionSpec<Extract<T[P], string>>>
+        /** LIFE-SOUND-1: the endings and their outcomes. A terminal state left out is an unclassified good ending. */
+        readonly endings?: { readonly [S in Extract<T[P], string>]?: Outcome }
+        /** LIFE-SOUND-6: external event kinds by id. */
+        readonly events?: { readonly [id: string]: EventSpec<Extract<T[P], string>> }
+      }
+    }[keyof T & string]
+
+    /** One business key: an ordered list of property ids. */
+    interface KeySpec<T> {
+      readonly name: string
+      readonly properties: ReadonlyArray<keyof T & string>
+    }
+
+    /** A boolean ZEN integrity constraint or quality expectation on implementations. */
+    interface InvariantSpec {
+      readonly id: string
+      readonly description?: string
+      readonly classification?: "integrity" | "quality"
+      readonly expression: Expression<boolean>
+      readonly message: string
+    }
+
+    /** Opaque interface definition; the syntax compiler lowers the call. */
+    interface InterfaceDefinition<T, L extends ReadonlyArray<InterfaceLinkSpec> = ReadonlyArray<InterfaceLinkSpec>> {
+      readonly _tag: "NornInterface"
+      readonly __types?: { readonly type: T; readonly links?: L }
+    }
+
+    /** Opaque object type definition; the syntax compiler lowers the call. */
+    interface TypeDefinition<T, L extends ReadonlyArray<LinkSpec> = ReadonlyArray<LinkSpec>> {
+      readonly _tag: "NornType"
+      readonly __types?: { readonly type: T; readonly links?: L }
+    }
+
+    /** Candidate QuestionIR; the host must admit it with the selected metric definitions. */
+    interface QuestionDefinition { readonly _tag: "NornQuestion" }
+    /**
+     * A question path: a direct property, or one reached through to-one links
+     * (METRIC-GRAIN-LINK-1), as `link` (one hop) or `links`.
+     */
+    type QuestionPathLinks = { readonly link?: string; readonly links?: never } | { readonly link?: never; readonly links?: ReadonlyArray<string> }
+    interface QuestionMeta {
+      readonly name: string
+      readonly of: string | TypeDefinition<unknown>
+      readonly where: ReadonlyArray<QuestionPathLinks & { readonly property: string; readonly operator: "eq" | "ne"; readonly value: string | number | boolean }>
+      /** A metric id; `Norn.metricId(...)` names an ontology-derived one. */
+      readonly measure: string
+      readonly by: ReadonlyArray<QuestionPathLinks & { readonly property: string; readonly grain?: "day" | "week" | "month" | "quarter" | "year" }>
+      readonly asOf:
+        | { readonly basis: "effective"; readonly from: string; readonly to: string; readonly freshness: { readonly kind: "live" | "delayed"; readonly maxAgeMs: number } }
+        | { readonly basis: "knowledge" }
+      readonly population: { readonly kind: "authorized_objects" }
+    }
+    /** Syntax only: authored modules and callbacks never execute. */
+    function question(meta: QuestionMeta): QuestionDefinition
+
+    /**
+     * Syntax only: the deterministic id of an ontology-derived metric
+     * (METRIC-DERIVE-1), as the checker names it: `sum` of an additive property
+     * by a time (`"occurred_at"`, or `{ link, property }` one to-one hop away),
+     * `as_of` a semi-additive property at its own time, or the `ratio` of sums a
+     * ratio property declares. The cell still admits the question against the
+     * metric space it derives.
+     */
+    function metricId(spec: {
+      readonly kind: "sum" | "as_of" | "ratio"
+      readonly of: string | TypeDefinition<unknown>
+      readonly property: string
+      readonly time: string | (QuestionPathLinks & { readonly property: string })
+    }): string
+
+    /** Candidate dashboard definition; the cell's checker admits each tile's question and view. */
+    interface DashboardDefinition { readonly _tag: "NornDashboard" }
+    interface DashboardTile {
+      readonly title: string
+      /** A Norn.question declared in the same module. */
+      readonly question: QuestionDefinition
+      /** number: one value (no group-by); pie: parts of one whole (one summable measure by a category). */
+      readonly view: "number" | "line" | "area" | "bar" | "pie" | "table"
+      /** Half or full width; numbers and pies default to half, the rest to full. */
+      readonly width?: "half" | "full"
+    }
+    interface DashboardMeta {
+      readonly title: string
+      readonly tiles: ReadonlyArray<DashboardTile>
+    }
+    /** Syntax only: lowers to the cell's `dashboard` definition, admitted like one built in Studio. */
+    function dashboard(meta: DashboardMeta): DashboardDefinition
+
+    /** Opaque approval definition; the syntax compiler lowers the call. */
+    interface ApprovalDefinition { readonly _tag: "NornApproval" }
+    /** One comparison on the record a gated call writes (APPROVAL-WHEN-1). */
+    interface ApprovalCondition<P extends string = string> {
+      /** A property of the record the action writes. */
+      readonly property: P
+      readonly op: "eq" | "ne" | "lt" | "le" | "gt" | "ge"
+      /** Numbers compare as exact decimals (write `"1000"` for an exact amount); text and booleans with eq/ne. */
+      readonly value: string | number | boolean
+    }
+    /**
+     * APPROVAL-1: a call of `action` waits for a person's decision before it
+     * commits; with `when`, only a call whose written record satisfies it.
+     * A holder of one of `decider.roles` who is not the caller decides, and an
+     * approved call commits under the caller's own authority. Lowers to the
+     * cell's `approval` definition; `norn dev` installs it by signing the
+     * server's restatement, as a hosted installer signs it.
+     */
+    function approval<const D extends TypeDefinition<any, any> = TypeDefinition<any, any>>(meta: {
+      /** The definition id (`purchasing.large_requests`). */
+      readonly id: string
+      readonly action: ActionDefinition<any>
+      readonly decider: { readonly roles: ReadonlyArray<string>; readonly law?: string }
+      /** What the decider is asked, 1 to 500 characters. */
+      readonly question: string
+      readonly risk: "low" | "medium" | "high"
+      /** How long the decision waits, 1 ms to seven days. */
+      readonly expiresInMs?: number
+      /** The type the action writes, so `when.property` is checked against it. */
+      readonly on?: D
+      readonly when?: ApprovalCondition<[D] extends [TypeDefinition<infer T, any>] ? keyof T & string : string>
+    }): ApprovalDefinition
+
+    /**
+     * ACTION-ACTOR-1: the verified caller's subject id, in an action's
+     * `derive`. A caller never supplies the derived field; the server binds it.
+     */
+    function callerId(): Expression<string>
+
+    /**
+     * ACTION-CLOCK-1: canonical UTC ISO-8601 commit timestamp (`clock.nowIso`),
+     * bound from the cell's commit clock (`call.turn.now`).
+     */
+    function commitTime(): Expression<string>
+
+    /**
+     * ACTION-CLOCK-1: canonical epoch-millisecond commit instant (`clock.nowMillis`),
+     * bound from the cell's commit clock (`call.turn.now`).
+     */
+    function commitTimeMillis(): Expression<number>
+
+    /** ORIGIN-DATAFLOW-1: declared write-origin provenance for a stored property. */
+    type PropertyOrigin = "caller" | "actor" | "receipt" | "derived" | "clock" | "default"
+
+    /** Package declarations can augment these maps with registry property types. */
+    interface RegistryObjectTypes {}
+    interface RegistryInterfaceTypes {}
+
+    type RegistryObject<Name extends string> = Name extends keyof RegistryObjectTypes ? RegistryObjectTypes[Name] : {}
+    type RegistryInterface<Name extends string> = Name extends keyof RegistryInterfaceTypes ? RegistryInterfaceTypes[Name] : {}
+    type ParentObject<P> = [P] extends [undefined]
+      ? {}
+      : P extends TypeDefinition<infer T> ? T : P extends string ? RegistryObject<P> : {}
+    type InterfaceProperties<I> = I extends InterfaceDefinition<infer T, any> ? T : I extends string ? RegistryInterface<I> : {}
+    type UnionToIntersection<U> = [U] extends [never]
+      ? {}
+      : (U extends unknown ? (value: U) => void : never) extends (value: infer I) => void ? I : {}
+    type ImplementedProperties<I extends ReadonlyArray<unknown>> = UnionToIntersection<InterfaceProperties<I[number]>>
+    type MergeProperties<Base, Own> = Own extends object ? Omit<Base, keyof Own> & Own : Own
+    type EffectiveProperties<E, I extends ReadonlyArray<unknown>, Own> = MergeProperties<ParentObject<E> & ImplementedProperties<I>, Own>
+
+    interface MarkingSpec {
+      readonly id: string
+      readonly label: string
+      readonly severity: "low" | "moderate" | "high" | "critical"
+      readonly category: string
+      readonly mask: { readonly kind: "redacted" | "null" } | { readonly kind: "last-n"; readonly count: number }
+    }
+    /** Canonical EntityIR v2 catalog; values are masked by runtime lenses. */
+    function markings(meta: { readonly id: string; readonly title: string; readonly version: string; readonly markings: ReadonlyArray<MarkingSpec> }): { readonly _tag: "NornMarkings" }
+
+    /**
+     * Localized labels (LABEL-LOCALE-1): BCP 47 tag → text. They lower to a
+     * separate `<artifact id>.labels` artifact, never into the definition, so
+     * they change no hash or evidence identity.
+     */
+    type LocaleText = import("../src/builder/labels.ts").LocaleText
+    interface Localized {
+      /** Short name per locale (`{ en: "Invoice", ar: "فاتورة" }`). */
+      readonly label?: LocaleText
+      /** Longer description per locale; `description` stays the canonical text. */
+      readonly localizedDescription?: LocaleText
+      /** Locales whose labels were proposed (for example machine-translated) and still need review. */
+      readonly needsReview?: ReadonlyArray<string>
+    }
+
+    interface InterfaceMeta<S extends Schema.Top> extends Localized {
+      /** Property labels, keyed by a declared property. */
+      readonly propertyLabels?: { readonly [P in keyof S["Type"]]?: LocaleText }
+      /** Enum value labels: declared enum property → stored value → label. */
+      readonly valueLabels?: { readonly [P in keyof S["Type"]]?: { readonly [value: string]: LocaleText } }
+      readonly role?: "thing" | "happening"
+      readonly dependencies?: ReadonlyArray<import("../src/builder/envelope.ts").DependencyPin>
+      /** Classification inherited by all properties. */
+      readonly markings?: ReadonlyArray<string>
+      /** Canonical property markings, keyed by a declared property. */
+      readonly propertyMarkings?: { readonly [P in keyof S["Type"]]?: ReadonlyArray<string> }
+
+      /** Qualified name (`commerce.Order`). */
+      readonly name: string
+      /** Human-readable title. */
+      readonly title: string
+      readonly version: string
+      readonly description?: string
+      /** The properties, as an Effect Schema struct (structural subset only). */
+      readonly properties: S
+    }
+
+    /** A link every implementing type must declare, at most this wide (EntityIR `InterfaceLink`). */
+    interface InterfaceLinkSpec {
+      readonly id: string
+      readonly description?: string
+      /** The widest target: an object type or an interface, by reference or qualified name. */
+      readonly target: TypeDefinition<unknown, any> | InterfaceDefinition<unknown, any> | string
+      readonly cardinality: { readonly to: "one" | "many"; readonly from: "one" | "many"; readonly required?: boolean }
+    }
+
+    interface InterfaceInvariantMeta {
+      /** Invariants over the required interface members, read through `self`. */
+      readonly invariants?: ReadonlyArray<InvariantSpec>
+    }
+
+    /** A link to another object type (EntityIR v2 relations are links on the source type). */
+    interface LinkSpec {
+      readonly acyclic?: boolean
+      readonly id: string
+      readonly description?: string
+      /** The target type, by reference or (for installed base types) by qualified name. */
+      readonly target: TypeDefinition<unknown> | string
+      readonly cardinality: { readonly to: "one" | "many"; readonly from: "one" | "many"; readonly required?: boolean }
+      readonly inverse?: string
+    }
+
+    /** A parent-owned ordered child collection (`OwnedChildCollection`). */
+    interface OwnedChildCollectionSpec {
+      /** The parent-to-child link id that owns the collection. */
+      readonly id: string
+      /** Exact child object type accepted by the owning link. */
+      readonly childType: TypeDefinition<unknown> | string
+      /** Stable child property equal to the child fact key. */
+      readonly rowIdProperty: string
+      /** Stored integer property holding dense 1-based row order. */
+      readonly orderingKey: string
+      /** Whether parent deletion cascades through these rows. */
+      readonly cascadeOnParentDelete: boolean
+      /** Maximum live rows (whole integer, bounded by 100). */
+      readonly maxRows: number
+    }
+
+    interface TypeMeta<
+      S extends Schema.Top,
+      E extends TypeDefinition<unknown, any> | string | undefined = undefined,
+      I extends ReadonlyArray<InterfaceDefinition<unknown, any> | string> = readonly [],
+      L extends ReadonlyArray<LinkSpec> = ReadonlyArray<LinkSpec>,
+    > extends InterfaceMeta<S> {
+      /** The one supertype, declared locally or named from the installed registry. */
+      readonly extends?: E
+      readonly implements?: I
+      readonly pathEquations?: ReadonlyArray<import("../src/builder/entity.ts").PathEquation>
+      readonly links?: L
+      readonly ownedCollections?: ReadonlyArray<OwnedChildCollectionSpec>
+      /** Primary or named identity keys; a flat string array `["id"]` lowers to `[{ name: "primary", properties: ["id"] }]`. */
+      readonly identity?: ReadonlyArray<KeySpec<EffectiveProperties<E, I, S["Type"]>>> | ReadonlyArray<keyof EffectiveProperties<E, I, S["Type"]> & string>
+      /** Literal defaults; numbers are exact decimal literals. */
+      readonly defaults?: { readonly [P in keyof S["Type"]]?: S["Type"][P] }
+      readonly lifecycles?: ReadonlyArray<LifecycleSpec<EffectiveProperties<E, I, S["Type"]>>>
+      /**
+       * FA-PROTECT-1 / ACTOR-STAMP-1: properties no caller, import, update or
+       * bulk write may set. A governed create stamps one from the verified
+       * principal through `fromCaller`; it is immutable afterwards.
+       */
+      readonly protected?: ReadonlyArray<keyof S["Type"] & string>
+      /** ORIGIN-DATAFLOW-1: per-property write-origin provenance constraints. */
+      readonly origins?: Partial<Record<keyof S["Type"] & string, PropertyOrigin>>
+      /** ORIGIN-DATAFLOW-1: properties that may only be written at creation (`create_only`). */
+      readonly immutableAfterCreate?: ReadonlyArray<keyof S["Type"] & string>
+    }
+
+    /** An EntityIR v2 object type. */
+    function type<
+      S extends Schema.Top,
+      const E extends TypeDefinition<unknown, any> | string | undefined = undefined,
+      const I extends ReadonlyArray<InterfaceDefinition<unknown, any> | string> = readonly [],
+      const L extends ReadonlyArray<LinkSpec> = readonly [],
+    >(
+      meta: TypeMeta<S, E, I, L>,
+    ): TypeDefinition<EffectiveProperties<E, I, S["Type"]>, L>
+
+    /** An EntityIR v2 interface (`interface` is a reserved word). */
+    function interfaceType<
+      S extends Schema.Top,
+      const P extends ReadonlyArray<InterfaceDefinition<unknown, any> | string> = readonly [],
+      const L extends ReadonlyArray<InterfaceLinkSpec> = readonly [],
+    >(
+      meta: InterfaceMeta<S> & InterfaceInvariantMeta & {
+        readonly extends?: P
+        /** INTERFACE-DISJOINT-1: interfaces mutually exclusive with this one (`A ⊓ B = ∅`). */
+        readonly disjointWith?: ReadonlyArray<InterfaceDefinition<unknown, any> | string>
+        readonly links?: L
+        /** INTERFACE-LIFECYCLE-1: lifecycles every implementing type and child interface inherits with non-weakening narrowing. */
+        readonly lifecycles?: ReadonlyArray<LifecycleSpec<EffectiveProperties<undefined, P, S["Type"]>>>
+      },
+    ): InterfaceDefinition<EffectiveProperties<undefined, P, S["Type"]>, L>
+
+    /** Opaque action definition; the syntax compiler lowers the call. */
+    interface ActionDefinition<I> {
+      readonly _tag: "NornAction"
+      readonly __types?: { readonly input: I }
+    }
+
+    /** `ActionEffectProgram`: a closed, declarative effect on objects of `type`. */
+    type ActionEffectSpec<I> =
+      | {
+          readonly kind: "fire_transition"
+          readonly type: TypeDefinition<unknown>
+          readonly objectIdField: keyof I & string
+          readonly lifecycle: string
+          readonly transition: string
+          readonly acceptReceipt?: {
+            readonly referenceField: keyof I & string
+            readonly manifestDigest: string
+            readonly digestProperty: string
+            readonly resultBindings: Readonly<Record<string, string>>
+          }
+          /** TRANSITION-PATCH-1: target properties patched from derived/validated action input fields. */
+          readonly setFields?: Readonly<Record<string, keyof I & string>>
+        }
+      | {
+          readonly kind: "upsert_input_object"
+          readonly type: TypeDefinition<unknown>
+          readonly objectIdField: keyof I & string
+          readonly writeMode?:
+            | { readonly kind: "upsert" }
+            | { readonly kind: "create_only" }
+            | { readonly kind: "update_only" }
+            | { readonly kind: "draft_only"; readonly lifecycle: string; readonly state: string }
+        }
+      | {
+          readonly kind: "mutate_parent_with_rows"
+          readonly type: TypeDefinition<unknown>
+          readonly objectIdField: keyof I & string
+          readonly parentValuesField: keyof I & string
+          readonly rowOpsField: keyof I & string
+          readonly parentVersionField: keyof I & string
+          readonly parentDeleteField?: keyof I & string
+          readonly collections?: ReadonlyArray<{
+            readonly id: string
+            readonly preconditions?: ReadonlyArray<Expression<boolean>>
+            readonly derive?: { readonly [property: string]: Expression<unknown> }
+          }>
+        }
+
+    /** Date or timestamp window for predicate slices and action aggregates. */
+    interface PredicateWindowSpec {
+      readonly property: string
+      readonly start: string
+      readonly end: string
+      readonly startInclusive: boolean
+      readonly endInclusive: boolean
+    }
+
+    /** Bounded fenced aggregate input evaluated over stored objects (`ActionAggregateInput`). */
+    interface ActionAggregateSpec {
+      readonly name: string
+      readonly type: TypeDefinition<unknown> | string
+      readonly filter?: Readonly<Record<string, string>>
+      readonly window?: PredicateWindowSpec
+      readonly aggregate:
+        | { readonly kind: "sum"; readonly property: string }
+        | { readonly kind: "count" }
+      readonly maxItems: number
+    }
+
+    /** Exact parameter binding for a quantity-ledger reserve operation (`ActionQuantityParameter`). */
+    interface ActionQuantityParameterSpec<I> {
+      readonly field: keyof I & string
+      readonly scale: number
+    }
+
+    /** Ordinary quantity-backed action operation (`ActionQuantityOperation`). */
+    type ActionQuantityOperationSpec<I> =
+      | {
+          readonly kind: "reserve"
+          readonly reservationIdField: keyof I & string
+          readonly templateId: string
+          readonly parameters: Readonly<Record<string, ActionQuantityParameterSpec<I>>>
+          readonly ttlMs: number
+        }
+      | {
+          readonly kind: "post_reservation"
+          readonly reservationIdField: keyof I & string
+          readonly postingIdField: keyof I & string
+        }
+
+    /** Atomic cell-local quantity-ledger reservation or posting (`ActionQuantityEffect`). */
+    interface ActionQuantityEffectSpec<I> {
+      readonly ledgerId: string
+      readonly balanceVersionsField: keyof I & string
+      readonly operation: ActionQuantityOperationSpec<I>
+    }
+
+    /** Value shape extracted from a slice entry's referenced `Norn.type`. */
+    type SliceEntryValue<Entry> = Entry extends { readonly type: TypeDefinition<infer T, any> }
+      ? Entry extends { readonly key: { readonly predicate: any } }
+        ? ReadonlyArray<T>
+        : Entry extends { readonly optional: true }
+          ? T | null
+          : T
+      : Readonly<Record<string, unknown>>
+
+    /** Map of declared action slice names to their inferred runtime value shapes. */
+    type ActionSliceMap<S extends ReadonlyArray<ActionSliceSpec<any>>> = {
+      readonly [E in S[number] as E["name"]]: SliceEntryValue<E>
+    }
+
+    /** Map of declared action aggregate names to their inferred numeric/integer shapes. */
+    type ActionAggregateMap<A extends ReadonlyArray<ActionAggregateSpec>> = {
+      readonly [E in A[number] as E["name"]]: number
+    }
+
+    /** Read-only actor context exposed to inline action expressions. */
+    interface ActionActorContext {
+      readonly subjectId: string
+    }
+
+    /** Read-only commit clock context exposed to inline action expressions. */
+    interface ActionClockContext {
+      readonly nowIso: string
+      readonly nowMillis: number
+    }
+
+    /** Context available to inline action `preconditions` and `derive[].expression` lambdas. */
+    interface ActionExprContext<
+      I,
+      S extends ReadonlyArray<ActionSliceSpec<any>> = readonly [],
+      A extends ReadonlyArray<ActionAggregateSpec> = readonly [],
+    > {
+      readonly input: I
+      readonly slice: ActionSliceMap<S>
+      readonly aggregates: ActionAggregateMap<A>
+      readonly actor: ActionActorContext
+      readonly clock: ActionClockContext
+    }
+
+    /** Action slice read specification; `key: { input: "field" }` is typed shorthand for `{ property: { from: "input", property: "field" } }`. */
+    interface ActionSliceSpec<I = Record<string, unknown>> {
+      readonly name: string
+      readonly type: TypeDefinition<unknown, any> | string
+      readonly key:
+        | "triggerObject"
+        | { readonly input: keyof I & string }
+        | ((input: I) => string)
+        | { readonly property: { readonly from: string; readonly property: string } }
+        | { readonly link: { readonly from: string; readonly link: string } }
+        | { readonly parameter: { readonly from: string; readonly settingKey: string; readonly effectiveAt: string; readonly precedence: ReadonlyArray<Readonly<Partial<Record<`${ScopeDimension}Id`, string>>>>; readonly defaultFrom?: string } }
+        | { readonly predicate: { readonly filter?: Readonly<Record<string, string>>; readonly window?: PredicateWindowSpec; readonly maxItems?: number } }
+      readonly optional?: boolean
+    }
+
+    interface ActionMeta<
+      I extends Schema.Top,
+      O extends Schema.Top,
+      S extends ReadonlyArray<ActionSliceSpec<NoInfer<I["Type"]>>> = readonly [],
+      A extends ReadonlyArray<ActionAggregateSpec> = readonly [],
+    > extends Localized {
+      readonly dependencies?: ReadonlyArray<import("../src/builder/envelope.ts").DependencyPin>
+      /** `actionId` (`commerce.sales_order.approve`). */
+      readonly id: string
+      readonly title: string
+      readonly version: string
+      readonly description?: string
+      /** Required scope dimensions; defaults to `["orgId", "environmentId"]`. */
+      readonly scopeRequired?: ReadonlyArray<string>
+      /** Whether calls require idempotency protection; defaults to `true`. */
+      readonly idempotent?: boolean
+      /** Whether commits append ledger events; defaults to `true`. */
+      readonly ledgered?: boolean
+      readonly ledgerCategory?: string
+      /** Input and output: Effect Schema structs, lowered to closed schemas. */
+      readonly input: I
+      readonly output: O
+      /**
+       * Display-only labels for top-level input fields (D66): a title of 1 to
+       * 120 characters and an optional description. They change no admission
+       * semantics; forms show them.
+       */
+      readonly inputLabels?: { readonly [field in keyof I["Type"] & string]?: { readonly title?: string; readonly description?: string } }
+      /**
+       * Wizard steps over the input (D66): each field (an RFC 6901 pointer
+       * such as `/valuation_method`) in at most one group.
+       */
+      readonly inputGroups?: ReadonlyArray<{ readonly id: string; readonly title: string; readonly fields: ReadonlyArray<string> }>
+      /** Ordered bounded reads; `key: { input: "field" }` is typed shorthand for `{ property: { from: "input", property: "field" } }`. */
+      readonly slice?: S
+      /** Bounded fenced aggregate inputs over stored objects. */
+      readonly aggregates?: A
+      /** Ordered deterministic transformations before validation and preconditions; accepts `Norn.expression` or inline `(ctx) => ...` lambdas. */
+      readonly derive?: ReadonlyArray<{
+        readonly field: keyof I["Type"] & string
+        readonly expression: Expression<unknown> | ((ctx: ActionExprContext<NoInfer<I["Type"]>, NoInfer<S>, NoInfer<A>>) => unknown)
+        /** Caller must supply this field; defaults to true. */
+        readonly inputRequired?: boolean
+      }>
+      /** Boolean guards over `input`, `slice`, and `aggregates`; accepts `Norn.expression` or inline `(ctx) => ...` lambdas. */
+      readonly preconditions?: ReadonlyArray<Expression<boolean> | ((ctx: ActionExprContext<NoInfer<I["Type"]>, NoInfer<S>, NoInfer<A>>) => boolean)>
+      /** Atomic typed links to captured or proposed objects; explicit sources are written by the closure. */
+      readonly createLinks?: ReadonlyArray<{
+        readonly source?: { readonly objectType: TypeDefinition<unknown> | string; readonly idField: keyof I["Type"] & string }
+        readonly link: string
+        readonly targetType: TypeDefinition<unknown> | string
+        readonly targetIdField: keyof I["Type"] & string
+      }>
+      /** Connector commands the action enqueues (ERPNext write-back through perform); `name` and `fields` values are ZEN Expressions. */
+      readonly commands?: ReadonlyArray<{
+        readonly connector: string
+        readonly operation: "submit" | "create" | "update"
+        readonly doctype: string
+        readonly name?: Expression<string>
+        readonly fields?: { readonly [field: string]: Expression<unknown> }
+      }>
+      /** Pinned facts-only synchronous RuleIR writer; execution requires the matching host profile. */
+      readonly synchronousRule?: DecisionDefinition | { readonly artifactId: string; readonly version: string }
+      /** Declared write targets; inferred automatically from `effect` when omitted. */
+      readonly writes?: ReadonlyArray<{ readonly type: TypeDefinition<unknown> | string; readonly change: "created" | "modified" | "deleted" }>
+      readonly effect?: ActionEffectSpec<I["Type"]>
+      /** Atomic cell-local quantity-ledger reservation or posting (`ActionQuantityEffect`). */
+      readonly quantityEffect?: ActionQuantityEffectSpec<I["Type"]>
+      readonly compensation?: ActionDefinition<unknown>
+      /**
+       * The access policy that authorizes calls (ActionIR `access`). A policy whose
+       * rules name this action cannot be referenced here (the definitions would be
+       * circular): give its artifact id, `<policy id>.policy`.
+       */
+      readonly access?: AccessDefinition | { readonly artifactId: string; readonly version?: string }
+      /**
+       * CALLER-FIELD-1: input fields the server sets to the verified caller's
+       * subject id (`requester = caller`). A caller never supplies them; a
+       * supplied value is refused.
+       */
+      readonly fromCaller?: ReadonlyArray<keyof I["Type"] & string>
+      /**
+       * ACTOR-INDEPENDENT-1: protected actor properties of the effect target
+       * (a server-stamped creator) whose recorded principal must differ from
+       * the verified caller. Checked against the committed target at commit.
+       * Property ids of the effect's target type: that type is not a type
+       * parameter of the action, so the names are checked at admission
+       * (`artifact_set.action.independent_actor`), not by TypeScript.
+       */
+      readonly independentOf?: ReadonlyArray<string>
+    }
+
+    /** An ActionIR action. */
+    function action<
+      I extends Schema.Top,
+      O extends Schema.Top,
+      const S extends ReadonlyArray<ActionSliceSpec<NoInfer<I["Type"]>>> = readonly [],
+      const A extends ReadonlyArray<ActionAggregateSpec> = readonly [],
+    >(meta: ActionMeta<I, O, S, A>): ActionDefinition<I["Type"]>
+
+    type ScopeDimension = "org" | "tenant" | "workspace" | "environment" | "businessUnit"
+
+    interface ContextComparison {
+      readonly name: string
+      readonly op: "eq" | "ne" | "lt" | "le" | "gt" | "ge"
+      readonly value: boolean | number | string
+    }
+
+    type ResourceCompareOp = "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "in"
+    type ResourceOperand = boolean | number | string | { readonly principalAttribute: string }
+
+    interface ResourceComparison {
+      readonly name: string
+      readonly op: ResourceCompareOp
+      readonly value: ResourceOperand
+    }
+
+    /** One typed AccessIR conjunct. */
+    type AccessCondition =
+      | { readonly marking: { readonly anyOf: ReadonlyArray<string> } }
+      | { readonly role: { readonly anyOf: ReadonlyArray<string> } }
+      | { readonly rel: { readonly from: "resource" | "principal"; readonly role: string } }
+      | { readonly context: ContextComparison }
+      | { readonly resource: ResourceComparison }
+
+    interface AccessRuleSpec {
+      readonly ruleId: string
+      /** Actions by reference, or (for platform actions such as `norn.read`) by id. */
+      readonly actions: ReadonlyArray<ActionDefinition<unknown> | string>
+      readonly resourceType: TypeDefinition<unknown> | string
+      readonly scope: { readonly dimensions: ReadonlyArray<ScopeDimension> }
+      readonly allOf?: ReadonlyArray<AccessCondition>
+    }
+
+    /** Opaque access policy definition; the syntax compiler lowers the call. */
+    interface AccessDefinition {
+      readonly _tag: "NornAccess"
+    }
+
+    /** An AccessIR policy (`policyId`, permit rules; compiled to Cedar by the checker). */
+    function access(meta: {
+      readonly id: string
+      readonly title: string
+      readonly version: string
+      readonly rules: ReadonlyArray<AccessRuleSpec>
+      /**
+       * The principal attribute catalog (#1091): the roles (`bool`), role profiles (`stringSet`)
+       * and scoped attributes a decision may declare as typed principal inputs.
+       */
+      readonly principalCatalog?: ReadonlyArray<import("../src/builder/access.ts").PrincipalCatalogEntry>
+      /** SCOPE-KEY-1: auto-inject `{ resource: { name: property, op: "in", value: { principalAttribute: attribute } } }` on rules whose roles all belong to a scoped group; fails closed on mixed scoped/unscoped rules without an explicit scope predicate. */
+      readonly scopedRoles?: ReadonlyArray<{ readonly role: string; readonly attribute: string; readonly property: string }>
+    }): AccessDefinition
+
+    /** One type's labels in a standalone catalog. */
+    interface TypeLabels extends Localized {
+      /** Property id → label. */
+      readonly properties?: { readonly [property: string]: LocaleText }
+      /** Enum property id → stored value → label. */
+      readonly values?: { readonly [property: string]: { readonly [value: string]: LocaleText } }
+    }
+    interface LabelsDefinition { readonly _tag: "NornLabels" }
+    /**
+     * A standalone labels catalog: a tenant or locale pack labels definitions another
+     * layer owns, without touching them (LABEL-LOCALE-1). Its labels replace the
+     * installed ones for the same target and locale; the Rust checker resolves targets.
+     */
+    function labels(meta: {
+      readonly id: string
+      readonly title: string
+      readonly version: string
+      /** Locales this layer serves; definitions with no label in one are listed as a warning. */
+      readonly requiredLocales?: ReadonlyArray<string>
+      /** Locales whose labels were proposed and still need review. */
+      readonly needsReview?: ReadonlyArray<string>
+      /** Object type or interface name → labels. */
+      readonly types?: { readonly [objectType: string]: TypeLabels }
+      /** Action id → labels. */
+      readonly actions?: { readonly [actionId: string]: Localized }
+    }): LabelsDefinition
+
+    /**
+     * VIEW-TRUST-1: how far a definition's output can be trusted without running it,
+     * strongest first. A model is `opaque` or `contract_checked`.
+     */
+    type TrustLevel = "native" | "proven" | "contract_checked" | "opaque"
+    /** A closed check on one model output (no free expressions). */
+    type ModelContractRule =
+      /** Inclusive bounds on a numeric output, as exact decimal text; at least one. */
+      | { readonly kind: "range"; readonly min?: string; readonly max?: string }
+      | { readonly kind: "notNull" }
+      /** A numeric output is never NaN or infinite. */
+      | { readonly kind: "finite" }
+      /** An enum or text output takes one of these values. */
+      | { readonly kind: "oneOf"; readonly values: ReadonlyArray<string> }
+    /** A model's input property ids: the type's properties, or any id for an installed type named by string. */
+    type ModelProperty<T> = [unknown] extends [T] ? string : keyof T & string
+    interface ModelDefinition { readonly _tag: "NornModel" }
+    /**
+     * ModelIR (#1171): a typed predictive model whose internals stay opaque. It
+     * declares what it reads (an object type and the properties it uses as
+     * features, plus an optional supervised target) and the typed prediction
+     * columns it writes, with the contracts each output must meet. The Rust
+     * checker resolves the input and every feature against the set and the
+     * installed base.
+     */
+    function model<T, O extends Schema.Top>(meta: {
+      /** Dotted model id (`sales.churn_model`); the artifact is `<id>.model`. */
+      readonly id: string
+      readonly title: string
+      readonly version: string
+      /** The input object type, by reference or (for an installed type) by qualified name. */
+      readonly input: TypeDefinition<T, any> | string
+      /** Input properties the model reads: numeric, boolean, enum or text. */
+      readonly features: ReadonlyArray<ModelProperty<T>>
+      /** The supervised target: a numeric, boolean or enum property; omitted for a scoring-only model. */
+      readonly target?: ModelProperty<T>
+      /**
+       * The prediction columns, as an Effect Schema struct: `Norn.decimal(n)`,
+       * `Schema.Int`, `Schema.Boolean`, `Schema.String` or `Schema.Literals`,
+       * each optionally `Schema.NullOr(...)`.
+       */
+      readonly outputs: O
+      readonly trust: TrustLevel
+      readonly contracts?: ReadonlyArray<{ readonly id: string; readonly output: keyof O["Type"] & string; readonly rule: ModelContractRule }>
+      /**
+       * The object type predictions are written to, by reference or by qualified name:
+       * text properties `subject` (the scored object's id) and `model_version` (the
+       * ml.ModelVersion id), and every output as a property of the same type and nullability.
+       */
+      readonly predictions?: TypeDefinition<any, any> | string
+      /** How the model was built; display only. */
+      readonly method: { readonly label: string; readonly version?: string }
+    }): ModelDefinition
+
+    /** Data-only law over ontology-bound ZEN predicates. The Rust schema is authoritative. */
+    interface LawDefinition { readonly _tag: "NornLaw" }
+    /** What a law lambda reads as `self`: the subject's properties, its forward links, and any declared inverse roles (LAW-LINK-MANY-1). */
+    type LinkTargetProperties<K> =
+      K extends { readonly target: TypeDefinition<infer T, any> } ? T
+      : K extends { readonly target: InterfaceDefinition<infer T, any> } ? T
+      : {}
+    type LinkValues<L extends ReadonlyArray<{ readonly id: string; readonly target: unknown; readonly cardinality: { readonly to: "one" | "many"; readonly required?: boolean } }>> = {
+      readonly [K in L[number] as K["id"]]: K["cardinality"]["to"] extends "many"
+        ? ReadonlyArray<LinkTargetProperties<K>>
+        : K["cardinality"] extends { readonly required: true } ? LinkTargetProperties<K> : LinkTargetProperties<K> | null
+    }
+    type InverseValues<Inv extends Readonly<Record<string, TypeDefinition<any, any>>>> = {
+      readonly [K in keyof Inv]: Inv[K] extends TypeDefinition<infer T, any> ? ReadonlyArray<T> : never
+    }
+    type SelfOf<D, Inv extends Readonly<Record<string, TypeDefinition<any, any>>> = {}> =
+      (
+        D extends TypeDefinition<infer T, infer L> ? T & LinkValues<L>
+        : D extends InterfaceDefinition<infer T, infer L> ? T & LinkValues<L>
+        : never
+      ) & InverseValues<Inv>
+    type LawPredicate<D, Inv extends Readonly<Record<string, TypeDefinition<any, any>>> = {}> = (self: SelfOf<NoInfer<D>, NoInfer<Inv>>) => boolean
+    interface LawSpecBase<D, Inv extends Readonly<Record<string, TypeDefinition<any, any>>> = {}> {
+      /** The subject: an object type or an interface (every implementation inherits the law). */
+      readonly on: D
+      /** LAW-LINK-MANY-1: inverse roles declared on child types (`{ positions: InventorySnapshot }`), typed as arrays on `self` and pinned in dependencies. */
+      readonly inverses?: Inv
+      /** Condition under which the law applies. */
+      readonly when?: LawPredicate<D, Inv>
+      /** `before` is a bare read of a timestamp property only (`self => self.due_at`). */
+      readonly within?: { readonly days?: number; readonly hours?: number } | { readonly before: (self: SelfOf<NoInfer<D>, NoInfer<Inv>>) => string }
+      /** Default "error". */
+      readonly severity?: "error" | "warning"
+      /** Rationale, required. */
+      readonly because: string
+      /** Codemod only: keep an existing law id instead of `<namespace>.<Type>.<name>`. */
+      readonly id?: string
+      /**
+       * Labelled exceptions (#1126): when an exception's `when` holds and nothing nested under it
+       * applies, the law does not apply. A nested `unless` re-applies what its parent lifted.
+       * Only the law's owner adds exceptions; the checker refuses a malformed tree.
+       */
+      readonly unless?: Exceptions<D, Inv>
+    }
+    type Exceptions<D, Inv extends Readonly<Record<string, TypeDefinition<any, any>>> = {}> = { readonly [label: string]: { readonly when: LawPredicate<D, Inv>; readonly because: string; readonly unless?: Exceptions<D, Inv> } }
+    /** Exactly one of `must` / `never` / `eventually`. */
+    type LawSpec<D, Inv extends Readonly<Record<string, TypeDefinition<any, any>>> = {}> = LawSpecBase<D, Inv> & (
+      | { readonly must: LawPredicate<D, Inv>; readonly never?: undefined; readonly eventually?: undefined }
+      | { readonly never: LawPredicate<D, Inv>; readonly must?: undefined; readonly eventually?: undefined }
+      | { readonly eventually: LawPredicate<D, Inv>; readonly must?: undefined; readonly never?: undefined }
+    )
+    /** Exactly one of `must` / `never` / `eventually`, with `when` narrowing `self` via a type predicate (matches Rust `guarded_predicate`). */
+    type NarrowedLawSpec<D, Inv extends Readonly<Record<string, TypeDefinition<any, any>>>, N extends SelfOf<NoInfer<D>, NoInfer<Inv>>> =
+      Omit<LawSpecBase<D, Inv>, "when" | "unless"> & {
+        readonly when: (self: SelfOf<NoInfer<D>, NoInfer<Inv>>) => self is N
+        readonly unless?: { readonly [label: string]: { readonly when: (self: N) => boolean; readonly because: string; readonly unless?: Exceptions<D, Inv> } }
+      } & (
+        | { readonly must: (self: N) => boolean; readonly never?: undefined; readonly eventually?: undefined }
+        | { readonly never: (self: N) => boolean; readonly must?: undefined; readonly eventually?: undefined }
+        | { readonly eventually: (self: N) => boolean; readonly must?: undefined; readonly never?: undefined }
+      )
+    /**
+     * A law over a subject type (dx-spec §4.5). Id, scope, `objectTypes`,
+     * `lawVersion`, owner, provenance and the entity dependency are inferred;
+     * the lambdas compile statically and never run.
+     */
+    function law<const D extends TypeDefinition<any, any> | InterfaceDefinition<any, any>, const Inv extends Readonly<Record<string, TypeDefinition<any, any>>> = {}, N extends SelfOf<NoInfer<D>, NoInfer<Inv>> = SelfOf<NoInfer<D>, NoInfer<Inv>>>(name: string, spec: NarrowedLawSpec<D, Inv, N>): LawDefinition
+    function law<const D extends TypeDefinition<any, any> | InterfaceDefinition<any, any>, const Inv extends Readonly<Record<string, TypeDefinition<any, any>>> = {}>(name: string, spec: LawSpec<D, Inv>): LawDefinition
+
+    /** A norm: an obligation, prohibition or permission over one object type (#1176 unit B). */
+    interface NormDefinition { readonly _tag: "NornNorm" }
+    interface NormSpecBase<D> {
+      /** The subject: an object type declared in this module; the norm lowers into its artifact. */
+      readonly on: D
+      readonly when?: LawPredicate<D>
+      /** The authority and version the norm comes from (one per document, not signed per rule). */
+      readonly cite: { readonly authority: string; readonly version: string }
+      /** Declared precedence: this norm is defeated by these (never a numeric priority). */
+      readonly yieldsTo?: ReadonlyArray<NormDefinition>
+      readonly unless?: Exceptions<D>
+      readonly because: string
+    }
+    /** What must hold. */
+    function obligation<const D extends TypeDefinition<any, any>>(name: string, spec: NormSpecBase<D> & { readonly must: LawPredicate<D> }): NormDefinition
+    /** What must not hold. */
+    function prohibition<const D extends TypeDefinition<any, any>>(name: string, spec: NormSpecBase<D> & { readonly never: LawPredicate<D> }): NormDefinition
+    /**
+     * LAW-EXAMPLE-1: a checked case of a law or a norm. `norn check` evaluates it with the
+     * checker's own law semantics (condition, exception tree, response) and reports a
+     * mismatch as `law.example.mismatch`. Evidence about one value only; it proves nothing else.
+     */
+    function example(name: string, spec: {
+      readonly of: LawDefinition | NormDefinition
+      readonly given: { readonly [property: string]: unknown }
+      readonly expect: "holds" | "violated" | "not_applicable" | { readonly excepted: ReadonlyArray<string> }
+    }): ExampleDefinition
+    interface ExampleDefinition { readonly _tag: "NornExample" }
+    /** A defeater: where `may` holds, a prohibition that yields to it does not apply. Grants nothing. */
+    function permission<const D extends TypeDefinition<any, any>>(name: string, spec: NormSpecBase<D> & { readonly may: LawPredicate<D> }): NormDefinition
+    function law(meta: Localized & {
+      readonly id: string
+      readonly title: string
+      readonly version: string
+      /** `condition` and a predicate `response.expression` may be typed lambdas (`Norn.expression(Subject, self => ...)`). */
+      readonly law: Omit<import("../src/builder/law.ts").LawIR, "condition" | "response"> & {
+        readonly condition?: string | Expression<boolean>
+        readonly response: Exclude<import("../src/builder/law.ts").LawResponse, { readonly kind: "predicate" }> | { readonly kind: "predicate"; readonly expression: string | Expression<boolean> }
+      }
+      readonly dependencies: import("../src/builder/law.ts").LawDef["dependencies"]
+    }): LawDefinition
+
+    /** A typed relational transform (ViewIR v1, #341); the Rust checker admits every node. */
+    interface TransformDefinition { readonly _tag: "NornTransform" }
+    type TransformOrder = { readonly column: string; readonly direction: "asc" | "desc" }
+    /**
+     * One closed operator. Expressions are ZEN over `input.<column>` (the
+     * node's input row) and are typed by the checker against the plan.
+     */
+    /** What readers call a column (Studio's Business view); its `name` stays the id queries use. */
+    type ColumnLabel = { readonly label?: string }
+    type TransformNode =
+      | { readonly op: "scan"; readonly input: string }
+      | { readonly op: "filter"; readonly input: string; readonly predicate: string }
+      | { readonly op: "project"; readonly input: string; readonly columns: ReadonlyArray<{ readonly name: string; readonly expression: string } & ColumnLabel> }
+      | {
+          readonly op: "join"; readonly left: string; readonly right: string
+          /** Along a declared link of the left column's type, or on a declared key (or `id`) of the right type. */
+          readonly on: { readonly link: { readonly column: string; readonly link: string } } | { readonly key: { readonly left: ReadonlyArray<string>; readonly right: string } }
+          readonly kind: "inner" | "left"
+          readonly prefix: string
+        }
+      | {
+          readonly op: "aggregate"; readonly input: string
+          readonly groupBy: ReadonlyArray<{ readonly column: string; readonly grain?: "day" | "week" | "month" | "quarter" | "year" } & ColumnLabel>
+          readonly measures: ReadonlyArray<{ readonly name: string; readonly fn: "sum" | "count" | "count_distinct" | "min" | "max"; readonly column?: string } & ColumnLabel>
+        }
+      | {
+          readonly op: "window"; readonly input: string; readonly partitionBy: ReadonlyArray<string>; readonly orderBy: ReadonlyArray<TransformOrder>
+          readonly columns: ReadonlyArray<{ readonly name: string; readonly fn: "row_number" | "rank" | "dense_rank" | "lag" | "lead" | "running_sum"; readonly column?: string; readonly offset?: number } & ColumnLabel>
+        }
+      | { readonly op: "union"; readonly inputs: ReadonlyArray<string>; readonly branch: string }
+      | { readonly op: "dedupe"; readonly input: string; readonly key: ReadonlyArray<string>; readonly orderBy: ReadonlyArray<TransformOrder>; readonly keep: "first" | "last" }
+    /**
+     * A derived dataset (VIEW-TYPE-1 … VIEW-ENGINE-1): `inputs` name the
+     * object types the plan's scans read; the call compiles statically.
+     */
+    function transform<const N extends { readonly [id: string]: TransformNode }>(meta: {
+      readonly id: string
+      readonly title: string
+      readonly version: string
+      readonly inputs: { readonly [alias: string]: TypeDefinition<any, any> }
+      readonly nodes: N
+      readonly output: keyof N & string
+    }): TransformDefinition
+
+    /** Opaque decision definition; the syntax compiler lowers the call. */
+    interface DecisionDefinition<I = unknown, O = unknown> {
+      readonly __types?: { readonly input: I; readonly output: O }
+      readonly _tag: "NornDecision"
+      /** Metadata stays type-only; the syntax compiler reads these literals without executing the value. */
+      readonly id: string
+      readonly artifactId?: string
+      readonly version: string
+    }
+
+    /** A committed ledger event that triggers a `decide` rule. */
+    type RuleTriggerSpec =
+      | { readonly on: "transitioned"; readonly type: TypeDefinition<unknown> | string; readonly transition: string }
+      | { readonly on: "created" | "deleted"; readonly type: TypeDefinition<unknown> | string }
+      | { readonly on: "observed"; readonly source: string }
+
+    /**
+     * One slice entry: the trigger object, one object keyed by a property of an
+     * earlier entry, or every target of a link of an earlier entry as a bounded
+     * list (#3079). `optional` omits a property-keyed entry whose key is absent.
+     */
+    interface SliceSpec {
+      readonly name: string
+      readonly type: TypeDefinition<unknown> | string
+      readonly key:
+        | "triggerObject"
+        | { readonly property: { readonly from: string; readonly property: string } }
+        | { readonly link: { readonly from: string; readonly link: string } }
+        | { readonly parameter: { readonly from: string; readonly settingKey: string; readonly effectiveAt: string; readonly precedence: ReadonlyArray<Readonly<Partial<Record<`${ScopeDimension}Id`, string>>>>; readonly defaultFrom?: string } }
+        | { readonly predicate: { readonly filter?: Readonly<Record<string, string>>; readonly window?: PredicateWindowSpec; readonly maxItems?: number } }
+      readonly optional?: boolean
+    }
+
+    /** JSON data, as a JDM graph carries it. */
+    type JsonData = null | boolean | number | string | ReadonlyArray<JsonData> | { readonly [key: string]: JsonData }
+
+    /** A JDM decision graph, exactly as `jdm-editor` exports it; cells are ZEN Expression text. */
+    interface JdmGraph {
+      readonly contentType?: string
+      readonly nodes: ReadonlyArray<{ readonly id: string; readonly name: string; readonly type: string; readonly [member: string]: JsonData }>
+      readonly edges: ReadonlyArray<{ readonly id: string; readonly sourceId: string; readonly targetId: string; readonly [member: string]: JsonData }>
+      readonly imports?: ReadonlyArray<string>
+      readonly settings?: JsonData
+    }
+
+    interface DecisionMeta<I extends Schema.Top, O extends Schema.Top> extends Localized {
+      /** `ruleId` (`commerce.rule.sales_order_credit_hold`). */
+      readonly id: string
+      /** The artifact id; defaults to `<id>.rule`. */
+      readonly artifactId?: string
+      readonly title: string
+      readonly version: string
+      readonly contract: "decide" | "sub_decision"
+      /** Required sub-decision references, either local definitions or explicit artifact/version pins. */
+      readonly dependencies?: ReadonlyArray<DecisionDefinition | import("../src/builder/envelope.ts").DependencyPin>
+      readonly triggers?: ReadonlyArray<RuleTriggerSpec>
+      readonly slice?: ReadonlyArray<SliceSpec>
+      /**
+       * PRINCIPAL-INPUT-1 (#1091): the acting principal's attributes a `decide` rule reads. Each
+       * is the column `input.principal.<name>` (declare it in `input`); the host resolves it from
+       * the verified principal and the PDP, and a request never supplies it.
+       */
+      readonly principalInputs?: ReadonlyArray<import("../src/builder/rule.ts").PrincipalInputDecl>
+      /** The decision's input and output contracts: Effect Schema structs, lowered to closed schemas. */
+      readonly input: I
+      readonly output: O
+      readonly scopeRequired: ReadonlyArray<string>
+      readonly graph?: UnsafeJdmGraph
+      /**
+       * TABLE-UNIQUE-1: with table rows, "unique" has the checker prove the rows disjoint over
+       * the finite input (overlap is refused with a witness; an undecidable table is Unknown
+       * and refused); "first" tries them in order. A callback's branches are always in order.
+       */
+      readonly hit?: "first" | "unique"
+    }
+
+    /** A rule: a RuleIR v2 `rule` artifact (ZEN/JDM, T7-TS-3). Not a person deciding, which is a `norn.decision@1` perform or `Norn.approval`. See [the names table](../../../docs/authoring/README.md#four-things-that-are-not-the-same-decision). */
+    function decision<I extends Schema.Top, O extends Schema.Top, const Result extends O["Type"] = O["Type"]>(
+      meta: DecisionMeta<I, O>,
+      body?: (input: I["Type"]) => Result,
+    ): DecisionDefinition<I["Type"], O["Type"]>
+    /**
+     * A decision table as rows (TABLE-UNIQUE-1). Each row's `when` stands alone: under
+     * `hit: "unique"` the checker proves no two rows match one input, or refuses the table.
+     */
+    function decision<I extends Schema.Top, O extends Schema.Top>(
+      meta: DecisionMeta<I, O>,
+      rows: ReadonlyArray<{ readonly when: (input: I["Type"]) => boolean; readonly then: (input: I["Type"]) => O["Type"] }>,
+    ): DecisionDefinition<I["Type"], O["Type"]>
+
+    interface Expression<T> { readonly _tag: "NornExpression"; readonly __type?: T }
+    /** Syntax-only expression; the callback is never executed. */
+    function expression<S extends Schema.Top, T>(schema: S, body: (input: S["Type"]) => T, options?: { readonly root: "context" }): Expression<T>
+    /** Explicit untyped escape hatch. Reported as a warning; Rust still checks admission. */
+    function unsafeZen<T = string>(text: string): T & Expression<T>
+    function unsafeZen(graph: JdmGraph): UnsafeJdmGraph
+    type UnsafeJdmGraph = JdmGraph & { readonly __unsafeZen: true }
+
+    /** Call a pinned sub-decision in a top-level const inside a decision callback. */
+    function evaluate<I, O>(decision: DecisionDefinition<I, O>, input: I): O
+
+    /** A bounded, ordered application of a pinned step; compiled, never executed in JS. */
+    function orderedFold<I extends object, S extends object>(
+      step: DecisionDefinition<{ readonly accumulator: S; readonly item: I; readonly index: number }, S>,
+      input: { readonly items: ReadonlyArray<I>; readonly initial: S },
+      options: {
+        readonly identity: keyof I & string
+        readonly order: ReadonlyArray<{ readonly property: keyof I & string; readonly kind: "string" | "integer" }>
+        readonly maxItems: number
+        readonly maxAccumulatorBytes: number
+        readonly arithmetic: { readonly scale: number; readonly rounding: "refuse" | "toward_zero" | "half_even" | "half_away_from_zero" }
+      },
+    ): S
+
+    /** Pure calendar-date comparison; lowers to explicit ZEN date constructors. */
+    function dateBefore(left: string, right: string): boolean
+    /** Pure UTC timestamp strict ordering (`timestamp(left) < timestamp(right)`). */
+    function timestampBefore(left: string, right: string): boolean
+    /** Pure UTC timestamp non-strict ordering (`timestamp(left) <= timestamp(right)`). */
+    function timestampAtOrBefore(left: string, right: string): boolean
+    /** Explicit checked calendar conversion; malformed input fails evaluation. */
+    function parseDate(text: string): string
+    /** Explicit checked RFC 3339 conversion; requires a known offset, returns canonical UTC. */
+    function parseTimestamp(text: string): string
+    /** UTF-8 byte count, matching the canonical ZEN profile. */
+    function byteLength(text: string): number
+    /** First `maxScalars` Unicode scalar values of `text` (`take`, literal integer cap 0..=16384). */
+    function take(text: string, maxScalars: number): string
+    /** Sum of a list of numbers (`sum`); an empty list sums to 0. */
+    function sum(values: ReadonlyArray<number>): number
+    /** Exact greatest integer less than or equal to `value` (`floor`). */
+    function floor(value: number): number
+    /** Signed calendar days from `start` to `end` (`days_between`); raw date text is parsed. */
+    function daysBetween(start: string, end: string): number
+    /** The calendar date `days` after `date` (`add_days`); a parsed date, comparable with other parsed dates. */
+    function addDays(date: string, days: number): string
+    /** Signed exact decimal seconds from `start` to `end` (`seconds_between`); raw timestamp text is parsed. */
+    function secondsBetween(start: string, end: string): number
+    /** The UTC timestamp `seconds` after `timestamp` (`add_seconds`); a parsed timestamp, comparable with other parsed timestamps. */
+    function addSeconds(timestamp: string, seconds: number): string
+    /** Whether two proper half-open timestamp intervals `[aStart, aEnd)` and `[bStart, bEnd)` overlap; fails on `start >= end`. */
+    function intervalsOverlap(aStart: string, aEnd: string, bStart: string, bEnd: string): boolean
+    /** Exact decimal seconds separating two proper half-open timestamp intervals (`0` when touching or overlapping); fails on `start >= end`. */
+    function intervalGapSeconds(aStart: string, aEnd: string, bStart: string, bEnd: string): number
+    /** Exact decimal seconds of overlap between two proper half-open timestamp intervals (`0` when disjoint or touching); fails on `start >= end`. */
+    function intervalIntersectionSeconds(aStart: string, aEnd: string, bStart: string, bEnd: string): number
+    /** Resolve an offset-free local wall timestamp `YYYY-MM-DDTHH:MM:SS[.f{1..9}]` in a pinned IANA timezone under `"reject" | "earlier" | "later"`. */
+    function resolveLocalTimestamp(localWallTime: string, ianaTz: string, dstPolicy: string): string
+
+    interface SourceSchemaSpec {
+      readonly id: string
+      readonly title: string
+      readonly version: string
+      readonly source: { readonly system: string; readonly instance: string; readonly version?: string }
+      readonly observedAt: string
+      readonly adapter: { readonly name: string; readonly version: string }
+      readonly rawMetadata: { readonly uri: string; readonly sha256: string }
+      readonly datasets: ReadonlyArray<{ readonly id: string; readonly nativeName: string; readonly namespace?: string; readonly kind: "table" | "view" | "sheet" | "file" | "stream" | "document" | "child_document" }>
+      readonly fields: ReadonlyArray<{
+        readonly dataset: string; readonly name: string; readonly ordinal: number; readonly nativeType: string
+        readonly typeCandidate: { readonly type: "string" | "text" | "integer" | "decimal" | "boolean" | "date" | "datetime" | "time" | "duration" | "json" | "binary" | "reference" | "unknown"; readonly origin: "declared" | "inferred" }
+        readonly required?: boolean; readonly markings?: ReadonlyArray<string>
+      }>
+      /** Only declared sets narrow mapping inputs; candidates remain evidence. */
+      readonly codeSets?: ReadonlyArray<{
+        readonly id: string; readonly dataset: string; readonly field: string
+        readonly origin: "declared" | "observed_candidate"
+        readonly values: ReadonlyArray<{ readonly value: string; readonly label?: string }>
+      }>
+      /** Declared constraints; a `parent_child` one names the parent's collection field a nested map reads. */
+      readonly constraints?: ReadonlyArray<{
+        readonly id: string; readonly kind: "primary_key" | "unique" | "foreign_key" | "logical_reference" | "parent_child"
+        readonly dataset: string; readonly fields: ReadonlyArray<string>
+        readonly target?: { readonly dataset: string; readonly fields: ReadonlyArray<string> }
+        readonly collection?: string; readonly origin: "declared" | "inferred"
+      }>
+    }
+    interface SourceSchemaDefinition { readonly _tag: "NornSourceSchema" }
+    function sourceSchema(meta: SourceSchemaSpec): SourceSchemaDefinition
+
+    /** One source-manifest entry (norn#56): pinned release, licence, redistribution, import mode, importer and checksums. */
+    interface OntologySourceSpec {
+      readonly sourceId: string
+      readonly releaseId: string
+      readonly releasedAt: string
+      readonly retrievedAt: string
+      readonly canonicalUrl: string
+      readonly license: string
+      readonly redistribution: "reference_only" | "vendored"
+      readonly importMode: "import" | "map_only" | "study_only"
+      readonly importer?: { readonly name: string; readonly version: string }
+      readonly files?: ReadonlyArray<{ readonly path: string; readonly sha256: string }>
+    }
+    /** A closed-world, semantic-only ontology pack; lowers to a `business_pack` artifact with `packKind: "ontology"`. */
+    interface OntologyPackSpec {
+      readonly id: string
+      readonly title: string
+      readonly version: string
+      readonly sources: ReadonlyArray<OntologySourceSpec>
+      readonly terms: ReadonlyArray<{
+        readonly termId: string; readonly label: string; readonly definition: string
+        readonly termKind: "class" | "property" | "value_object" | "concept_scheme_root" | "action" | "predicate"
+        readonly status: "active" | "deprecated" | "superseded"; readonly semanticAuthority: "semantic_only"
+        readonly parentTermId?: string; readonly supersededBy?: string
+        /** The class a property or action belongs to. */
+        readonly domainTermId?: string
+      }>
+      readonly mappings: ReadonlyArray<{
+        readonly mappingId: string; readonly termId: string; readonly sourceId: string; readonly externalIri: string
+        readonly relation: "exact_match" | "close_match" | "broad_match" | "narrow_match" | "related_match"
+        readonly justification: string; readonly evidenceRefs: ReadonlyArray<string>; readonly confidenceBasisPoints: number
+        readonly reviewedBy: string; readonly reviewedAt: string
+        readonly supersededByMappingId?: string; readonly ratifiedBy?: string; readonly ratifiedAt?: string
+      }>
+      readonly shapes: ReadonlyArray<{
+        readonly shapeId: string; readonly termId: string; readonly closed: true
+        readonly fields: ReadonlyArray<{
+          readonly fieldId: string
+          readonly valueType: "string" | "boolean" | "integer" | "decimal" | "date_time" | "iri" | "term_ref" | "external_identifier" | "category_ref"
+          readonly targetTermId?: string; readonly minCount: number; readonly maxCount: number
+        }>
+      }>
+    }
+    function ontologyPack(meta: OntologyPackSpec): { readonly _tag: "NornOntologyPack" }
+
+    /** Checked correspondences from one ontology pack's terms into another's; lowers to a `business_pack` with `packKind: "link"`. */
+    interface PackLinkSpec {
+      readonly id: string
+      readonly title: string
+      readonly version: string
+      readonly fromPack: { readonly packId: string; readonly version: string }
+      readonly toPack: { readonly packId: string; readonly version: string }
+      readonly correspondences: ReadonlyArray<{
+        readonly correspondenceId: string; readonly fromTermId: string
+        readonly relation: "equivalent" | "subsumed_by" | "subsumes" | "derived"
+        readonly toTermIds: ReadonlyArray<string>; readonly justification: string
+        readonly evidenceRefs: ReadonlyArray<string>; readonly confidenceBasisPoints: number
+        readonly reviewedBy: string; readonly reviewedAt: string
+        readonly transformRef?: string; readonly rulingRef?: string
+      }>
+      readonly residuals?: ReadonlyArray<{ readonly termId: string; readonly reason: "system_specific" | "canon_gap" | "non_conforming"; readonly note: string }>
+    }
+    function packLink(meta: PackLinkSpec): { readonly _tag: "NornPackLink" }
+
+    /** Opaque mapping definition; the syntax compiler lowers the call. */
+    interface MappingDefinition {
+      readonly _tag: "NornMapping"
+    }
+
+    /** One object map: a logical source dataset onto a target type through an interface. Transforms are ZEN Expression text over `input`. */
+    interface ObjectMapSpec {
+      readonly id: string
+      readonly source: { readonly dataset: string; readonly nestedIn?: { readonly dataset: string; readonly field: string } }
+      readonly target: { readonly type: TypeDefinition<unknown>; readonly interface: InterfaceDefinition<unknown> }
+      readonly when?: Expression<boolean>
+      readonly subject: string | Expression<string>
+      readonly sourceRecord: string | Expression<string>
+      readonly properties?: ReadonlyArray<{ readonly property: string; readonly value: string | Expression<unknown> }>
+      /** Link patches: the link, the map that produces its target, and the target key expression. */
+      readonly links?: ReadonlyArray<{ readonly link: string; readonly targetMap: string; readonly key: string }>
+      /** Lifecycle maps: a state or transition expression, and the state an observed delete lands in. */
+      readonly lifecycles?: ReadonlyArray<{ readonly property: string; readonly state?: string; readonly transition?: string; readonly onDelete?: string }>
+      readonly gaps?: ReadonlyArray<{ readonly member: string; readonly reason: "not_in_source" | "defaulted" | "deferred" | "derived_elsewhere"; readonly note?: string }>
+      readonly ignoredFields?: ReadonlyArray<{ readonly field: string; readonly reason: string }>
+    }
+
+    /** A MappingIR (`norn.mapping/1`) from a pinned source schema onto declared types. */
+    function mapping(meta: {
+      /** The artifact id (`erpnext.sales_order`). */
+      readonly id: string
+      readonly title: string
+      readonly version: string
+      /**
+       * The pinned source schema: a `Norn.sourceSchema` of this project (bound
+       * by reference; the checker's hash of it is the pin), or its artifact id,
+       * version and envelope hash (verified by the checker).
+       */
+      readonly source: SourceSchemaDefinition | { readonly schemaId: string; readonly version: string; readonly sha256: string }
+      /** Exact vendor releases/revisions and separate API-access terms evidence. */
+      readonly sourceContract?: { readonly kind: "generic" } | {
+        readonly kind: "vendor"
+        readonly system: string
+        readonly versions: readonly [string, ...string[]]
+        readonly apiTerms: { readonly uri: string; readonly sha256: string }
+      }
+      readonly interfaces: ReadonlyArray<InterfaceDefinition<unknown>>
+      readonly maps: ReadonlyArray<ObjectMapSpec>
+    }): MappingDefinition
+    /** Authentication declarations contain logical secret references, never resolved credentials. */
+    type ConnectorAuth =
+      | { readonly kind: "none" }
+      | { readonly kind: "api_key"; readonly authId: string; readonly placement: "header" | "query"; readonly name: string; readonly secretRef: string; readonly prefix?: string; readonly format?: { readonly kind: "raw" } | { readonly kind: "pair"; readonly separator: string } }
+      | { readonly kind: "oauth2"; readonly authId: string; readonly authorizationUrl: string; readonly tokenUrl: string; readonly scopes: ReadonlyArray<string>; readonly clientSecretRef?: string }
+
+    interface ResourceOptions {
+      readonly resourceId: string
+      readonly endpoint: string
+      readonly itemsPath: string
+      readonly missingItemsIsEmpty?: boolean
+      readonly queryParams?: Readonly<Record<string, string>>
+    }
+
+    /** Read-only HTTP resources in the existing ConnectorIR. */
+    type ConnectorResource =
+      | (ResourceOptions & { readonly kind: "paginated"; readonly method: "GET" | "POST"; readonly pageParam: string; readonly pageSizeParam?: string; readonly pageMode?: "page" | "offset"; readonly pageStart?: number; readonly pageSize?: number })
+      | (ResourceOptions & { readonly kind: "cursor"; readonly cursorParam: string; readonly nextCursorPath: string })
+      | (ResourceOptions & { readonly kind: "delta"; readonly sinceParam: string; readonly updatedAtPath: string })
+      | { readonly kind: "webhook"; readonly resourceId: string; readonly eventType: string; readonly payloadPath: string }
+      | { readonly kind: "csv_import"; readonly resourceId: string; readonly delimiter: "," | ";" | "\t"; readonly columns: ReadonlyArray<string> }
+
+    type ConnectorMapping =
+      | { readonly kind: "field"; readonly resourceId: string; readonly sourcePath: string; readonly targetObjectKind: string; readonly targetField: string }
+      | { readonly kind: "external_id"; readonly resourceId: string; readonly sourcePath: string; readonly targetObjectKind: string; readonly externalSource: string }
+
+    interface ConnectorSpec {
+      readonly id: string
+      readonly title: string
+      readonly version: string
+      readonly auth: ConnectorAuth
+      readonly resources: ReadonlyArray<ConnectorResource>
+      readonly mappings: ReadonlyArray<ConnectorMapping>
+      readonly cursor?: { readonly cursorId: string; readonly resourceId: string; readonly storageKey: string }
+      readonly deadLetterPolicy?: { readonly maxFailures: number; readonly route: "ledger" | "queue" }
+      /** Ordered feeds lower to the existing provider-neutral norn.poll/1 extension. */
+      readonly poll?: { readonly feeds: ReadonlyArray<{ readonly resourceId: string; readonly recordKeyPath?: string; readonly fanout?: { readonly parentResourceId: string; readonly pathBinding: string; readonly keyPath: string } }> }
+      /** A generic HTTP pull profile (dataset feeds with request templates, paging and field pointers); lowers to the norn.pull/1 extension. */
+      readonly pull?: {
+        readonly source: string
+        readonly pipeline: string
+        readonly feeds: ReadonlyArray<{
+          readonly dataset: string
+          readonly request: { readonly method: "GET" | "POST"; readonly path: string; readonly query?: Readonly<Record<string, string>>; readonly headers?: Readonly<Record<string, string>>; readonly body?: unknown }
+          readonly itemsPath: string
+          readonly paging: { readonly kind: "keyset"; readonly size: number } | { readonly kind: "cursor"; readonly size: number; readonly nextCursorPath: string; readonly hasNextPath: string }
+          readonly idPath: string
+          readonly versionPath: string
+          readonly fields: Readonly<Record<string, string>>
+          readonly initial:
+            | { readonly version: string; readonly id: string | number | null }
+            | { readonly version: string; readonly idDecimal: string }
+          readonly mode?: "full_snapshot" | "patch"
+          readonly versionKind?: "lexicographical" | "int64" | "uint64" | "rfc3339"
+        }>
+        /** Where an oauth2 (client credentials) access token is sent. */
+        readonly token?: { readonly header: string; readonly prefix?: string }
+      }
+    }
+    interface ConnectorDefinition { readonly _tag: "NornConnector" }
+    /** Declarative read-only connector; host configuration supplies endpoints and secret resolution. */
+    function connector(meta: ConnectorSpec): ConnectorDefinition
+
+    /** Review state of a governed setting artifact (`SettingReviewState`). */
+    type SettingReviewState = "draft" | "proposed" | "approved" | "active" | "rejected" | "superseded"
+
+    /** Exact setting artifact version superseded by a newer revision. */
+    interface SettingSupersedesSpec {
+      readonly artifactId: string
+      readonly version: string
+    }
+
+    /** Review metadata of a governed setting artifact. */
+    interface SettingReviewSpec {
+      readonly state: SettingReviewState
+      readonly reviewedBy?: string
+      readonly reviewedAt?: string
+      readonly reason?: string
+    }
+
+    interface SettingSpecBase {
+      /** Dotted setting artifact id (`retail.setting.reorder_threshold`). */
+      readonly id: string
+      readonly title: string
+      readonly version: string
+      /** Stable parameter key (`retail.sku.default_reorder_threshold`). */
+      readonly settingKey: string
+      /** Inclusive RFC 3339 effective start timestamp. */
+      readonly effectiveFrom: string
+      /** Optional exclusive RFC 3339 effective end timestamp (must sort after `effectiveFrom`). */
+      readonly effectiveTo?: string
+      /** The exact setting version this revision replaces. */
+      readonly supersedes?: SettingSupersedesSpec
+      readonly review: SettingReviewSpec
+      /** Scope dimensions required when resolving this setting (`orgId`, `environmentId`, ...). */
+      readonly scopeRequired: ReadonlyArray<`${ScopeDimension}Id`>
+    }
+
+    /**
+     * `SettingRoot` specification. Numeric settings (`valueType: "number"`) require
+     * exact `DecimalLiteral` strings; binary JavaScript numbers are refused (VAL-EXACT-1).
+     */
+    type SettingSpec =
+      | (SettingSpecBase & { readonly valueType: "text"; readonly value: string })
+      | (SettingSpecBase & { readonly valueType: "number"; readonly value: string })
+      | (SettingSpecBase & { readonly valueType: "boolean"; readonly value: boolean })
+      | (SettingSpecBase & { readonly valueType: "json"; readonly value: JsonData })
+
+    /** Opaque setting definition; the syntax compiler lowers the call to a `setting` artifact. */
+    interface SettingDefinition {
+      readonly _tag: "NornSetting"
+    }
+
+    /** Governed effective-dated parameter (`SettingRoot`, PARAM-EXACT-1 / PARAM-BOUND-1). */
+    function setting(meta: SettingSpec): SettingDefinition
+  }
+}

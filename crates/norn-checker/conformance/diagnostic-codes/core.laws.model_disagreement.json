@@ -1,0 +1,7 @@
+{
+  "code": "core.laws.model_disagreement",
+  "message": "a rule's symbolic model and the evaluator answer differently on some input",
+  "severity": "warning",
+  "since": "0.2.0",
+  "tier": "T3"
+}

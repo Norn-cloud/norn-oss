@@ -1,0 +1,68 @@
+{
+  "artifactId": "cloud.org.suspend.action",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "action",
+  "lifecycle": "active",
+  "name": "Suspend an organization",
+  "namespace": "cloud",
+  "payload": {
+    "access": {
+      "artifactId": "cloud.access.policy",
+      "version": "0.1.0"
+    },
+    "actionId": "cloud.org.suspend",
+    "effectProgram": {
+      "entityArtifactId": "cloud.Organization.entity",
+      "entityArtifactVersion": "0.1.0",
+      "kind": "fire_transition",
+      "lifecycle": "status",
+      "objectIdField": "org_id",
+      "objectKind": "cloud.Organization",
+      "transition": "suspend"
+    },
+    "idempotent": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "org_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "org_id"
+      ],
+      "type": "object"
+    },
+    "ledgered": true,
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "org_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "org_id"
+      ],
+      "type": "object"
+    },
+    "scopeRequired": [
+      "orgId",
+      "environmentId"
+    ],
+    "title": "Suspend an organization",
+    "writes": [
+      {
+        "change": "modified",
+        "entityKind": "cloud.Organization"
+      }
+    ]
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/cloud/artifacts/cloud.org.suspend.action.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

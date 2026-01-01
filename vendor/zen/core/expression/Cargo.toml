@@ -1,0 +1,50 @@
+[package]
+authors = ["GoRules Team <bot@gorules.io>"]
+description = "Zen Expression Language"
+name = "zen-expression"
+license = "MIT"
+version = "2.0.1"
+edition = "2021"
+repository = "https://github.com/gorules/zen.git"
+homepage = "https://gorules.io"
+publish = false
+
+[dependencies]
+smallvec = { version = "1", features = ["union"] }
+anyhow = "1"
+ahash = { version = "0.8", default-features = false, features = ["std", "no-rng"] }
+bumpalo = { version = "3", features = ["collections"] }
+# Norn (#1436, #1584, #1440): civil calendar arithmetic and TZif parser for
+# pure deterministic temporal values; versioned IANA tzdb bundles are injected
+# explicitly via `TzdbLookup` (no clock, no host zoneinfo, no runtime jiff-tzdb).
+jiff = { version = "0.2.37", default-features = false, features = ["std"] }
+once_cell = "1"
+# Norn (#3404): the only regex backend.
+regex-lite = "0.1"
+serde = { version = "1", features = ["rc", "derive"] }
+serde_json = { version = "1", features = [] }
+strum = "0.28"
+strum_macros = "0.27"
+thiserror = "1"
+rust_decimal = { version = "1", features = ["maths-nopanic"] }
+rust_decimal_macros = "1"
+nohash-hasher = "0.2"
+strsim = "0.11"
+
+zen-macros = { path = "../macros", version = "2.0.1", default-features = false }
+zen-types = { path = "../types", version = "2.0.1", default-features = false }
+
+[dev-dependencies]
+csv = "1"
+serde_json5 = "0.2"
+toml = "0.9"
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+recursive = "0.1"
+
+# Norn: runs the metering and temporal determinism tests on wasm32-unknown-unknown.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dev-dependencies]
+wasm-bindgen-test = "0.3"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }

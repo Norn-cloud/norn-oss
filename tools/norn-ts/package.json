@@ -1,0 +1,32 @@
+{
+  "name": "@norn/authoring",
+  "version": "0.1.0-alpha.0",
+  "types": "./profile/norn-authoring.d.ts",
+  "exports": {
+    ".": {
+      "types": "./profile/norn-authoring.d.ts"
+    },
+    "./tsconfig.authoring.json": "./tsconfig.authoring.json",
+    "./schema/norn-project.schema.json": "./schema/norn-project.schema.json"
+  },
+  "bin": {
+    "norn-ts": "./src/cli.ts"
+  },
+  "private": true,
+  "description": "norn-effect/2 authoring profile: pinned effect declarations, native Rust authoring CLI bridge, conformance/rejection corpus (T7-EFX-1)",
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsrs -p tsconfig.json",
+    "check": "bun src/cli.ts",
+    "norn-ts": "bun src/cli.ts"
+  },
+  "dependencies": {
+    "effect": "4.0.0-rc.117"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.2",
+    "tsrs": "7.1.0-beta.tsrs5"
+  }
+}

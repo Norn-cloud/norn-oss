@@ -1,0 +1,338 @@
+{
+  "artifactId": "erpnext.rest.mapping",
+  "dependencies": [
+    {
+      "artifactId": "erpnext.rest.source",
+      "kind": "source_schema",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "canon.Catalog.interface",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "core.Resource.interface",
+      "kind": "entity",
+      "required": true,
+      "version": "0.2.0"
+    },
+    {
+      "artifactId": "core.Agent.interface",
+      "kind": "entity",
+      "required": true,
+      "version": "0.2.0"
+    },
+    {
+      "artifactId": "core.AgentRole.interface",
+      "kind": "entity",
+      "required": true,
+      "version": "0.2.0"
+    },
+    {
+      "artifactId": "core.Commitment.interface",
+      "kind": "entity",
+      "required": true,
+      "version": "0.2.0"
+    },
+    {
+      "artifactId": "canon.Item.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "canon.Holding.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "canon.Party.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "canon.PartyRole.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "canon.OrderLine.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    }
+  ],
+  "irVersion": "0.1",
+  "kind": "mapping",
+  "lifecycle": "active",
+  "name": "ERPNext REST observations to the REA canon",
+  "namespace": "erpnext",
+  "payload": {
+    "extensions": {
+      "norn.mapping.generic/1.0.0": {
+        "parity": "unqualified"
+      }
+    },
+    "format": "norn.mapping/1",
+    "interfaces": [
+      "canon.Catalog.interface",
+      "core.Resource.interface",
+      "core.Agent.interface",
+      "core.AgentRole.interface",
+      "core.Commitment.interface"
+    ],
+    "maps": [
+      {
+        "id": "item",
+        "ignoredFields": [
+          {
+            "field": "sku",
+            "reason": "Alias only; duplicate SKUs do not establish identity."
+          },
+          {
+            "field": "price",
+            "reason": "Sales price is not stock cost, valuation or a ledger effect."
+          }
+        ],
+        "properties": [
+          {
+            "property": "id",
+            "value": "input.custom_norn_ref"
+          },
+          {
+            "property": "code",
+            "value": "input.code"
+          },
+          {
+            "property": "label",
+            "value": "input.label"
+          }
+        ],
+        "source": {
+          "dataset": "Item"
+        },
+        "sourceRecord": "'erpnext/rest/Item/' + input.name",
+        "subject": "input.custom_norn_ref",
+        "target": {
+          "entity": "canon.Item.entity",
+          "interface": "canon.Catalog.interface"
+        }
+      },
+      {
+        "id": "holding",
+        "links": [
+          {
+            "key": "input.item_ref",
+            "link": "item",
+            "targetMap": "item"
+          },
+          {
+            "key": "input.owner_ref",
+            "link": "owner",
+            "targetMap": "party"
+          },
+          {
+            "key": "input.custodian_ref",
+            "link": "custodian",
+            "targetMap": "party"
+          }
+        ],
+        "properties": [
+          {
+            "property": "resource_code",
+            "value": "input.resource_code"
+          },
+          {
+            "property": "quantity",
+            "value": "input.quantity"
+          },
+          {
+            "property": "observed_at",
+            "value": "timestamp(take(input.modified, 10) + 'T00:00:00Z')"
+          },
+          {
+            "property": "unit",
+            "value": "input.unit"
+          },
+          {
+            "property": "currency",
+            "value": "null"
+          },
+          {
+            "property": "valuation_method",
+            "value": "input.valuation_method"
+          },
+          {
+            "property": "location",
+            "value": "input.location"
+          },
+          {
+            "property": "quantity_basis",
+            "value": "'on_hand'"
+          },
+          {
+            "property": "stock_cost",
+            "value": "input.stock_cost"
+          },
+          {
+            "property": "cost_currency",
+            "value": "input.cost_currency"
+          }
+        ],
+        "source": {
+          "dataset": "Warehouse Lot Balance"
+        },
+        "sourceRecord": "'erpnext/rest/Warehouse Lot Balance/' + input.name",
+        "subject": "input.custom_norn_ref",
+        "target": {
+          "entity": "canon.Holding.entity",
+          "interface": "core.Resource.interface"
+        }
+      },
+      {
+        "id": "party",
+        "ignoredFields": [
+          {
+            "field": "role",
+            "reason": "Mapped separately as an AgentRole; a customer role is not an Agent subtype."
+          }
+        ],
+        "properties": [
+          {
+            "property": "display_name",
+            "value": "input.label"
+          },
+          {
+            "property": "kind",
+            "value": "'organization'"
+          }
+        ],
+        "source": {
+          "dataset": "Party"
+        },
+        "sourceRecord": "'erpnext/rest/Customer/' + input.name",
+        "subject": "input.custom_norn_ref",
+        "target": {
+          "entity": "canon.Party.entity",
+          "interface": "core.Agent.interface"
+        }
+      },
+      {
+        "gaps": [
+          {
+            "member": "counterparty",
+            "note": "The role is scoped to the reading organisation, not an inferred bilateral legal relationship.",
+            "reason": "not_in_source"
+          }
+        ],
+        "id": "party_role",
+        "ignoredFields": [
+          {
+            "field": "label",
+            "reason": "Agent label is mapped by party."
+          }
+        ],
+        "links": [
+          {
+            "key": "input.custom_norn_ref",
+            "link": "agent",
+            "targetMap": "party"
+          }
+        ],
+        "properties": [
+          {
+            "property": "role",
+            "value": "input.role"
+          },
+          {
+            "property": "valid_from",
+            "value": "null"
+          },
+          {
+            "property": "valid_to",
+            "value": "null"
+          }
+        ],
+        "source": {
+          "dataset": "Party"
+        },
+        "sourceRecord": "'erpnext/rest/Customer/' + input.name",
+        "subject": "input.custom_norn_ref + '/role/' + input.role",
+        "target": {
+          "entity": "canon.PartyRole.entity",
+          "interface": "core.AgentRole.interface"
+        }
+      },
+      {
+        "id": "order",
+        "lifecycles": [
+          {
+            "property": "status",
+            "state": "'promised'"
+          }
+        ],
+        "links": [
+          {
+            "key": "input.provider_ref",
+            "link": "provider",
+            "targetMap": "party"
+          },
+          {
+            "key": "input.receiver_ref",
+            "link": "receiver",
+            "targetMap": "party"
+          },
+          {
+            "key": "input.holding_ref",
+            "link": "resource",
+            "targetMap": "holding"
+          }
+        ],
+        "properties": [
+          {
+            "property": "quantity",
+            "value": "input.quantity"
+          },
+          {
+            "property": "unit",
+            "value": "input.unit"
+          },
+          {
+            "property": "currency",
+            "value": "null"
+          },
+          {
+            "property": "due_at",
+            "value": "timestamp(input.due_at)"
+          }
+        ],
+        "source": {
+          "dataset": "Sales Order Item"
+        },
+        "sourceRecord": "'erpnext/rest/Sales Order Item/' + input.name",
+        "subject": "input.custom_norn_ref",
+        "target": {
+          "entity": "canon.OrderLine.entity",
+          "interface": "core.Commitment.interface"
+        }
+      }
+    ],
+    "source": {
+      "schemaId": "erpnext.rest.source",
+      "sha256": "d01917bea1f8d31b864ec22a52234407fcc67e74598b3f378af751c76b464d6e",
+      "version": "0.1.0"
+    }
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "fixtures/packs/erpnext-rest/artifacts/erpnext.rest.mapping.json"
+  },
+  "scope": {},
+  "version": "0.2.0"
+}

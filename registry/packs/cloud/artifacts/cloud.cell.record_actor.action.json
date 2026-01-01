@@ -1,0 +1,88 @@
+{
+  "artifactId": "cloud.cell.record_actor.action",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "action",
+  "lifecycle": "active",
+  "name": "Record a torn-down cell's actor",
+  "namespace": "cloud",
+  "payload": {
+    "access": {
+      "artifactId": "cloud.access.policy",
+      "version": "0.1.0"
+    },
+    "actionId": "cloud.cell.record_actor",
+    "effectProgram": {
+      "entityArtifactId": "cloud.CellInstance.entity",
+      "entityArtifactVersion": "0.1.0",
+      "kind": "upsert_input_object",
+      "objectIdField": "cell_id",
+      "objectKind": "cloud.CellInstance",
+      "writeMode": {
+        "kind": "update_only"
+      }
+    },
+    "idempotent": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "cell_id": {
+          "type": "string"
+        },
+        "rivet_actor_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "cell_id",
+        "rivet_actor_id"
+      ],
+      "type": "object"
+    },
+    "ledgered": true,
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "cell_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "cell_id"
+      ],
+      "type": "object"
+    },
+    "preconditions": [
+      "(((slice.cell.status == 'draining') or (slice.cell.status == 'compensating')) and (slice.cell.rivet_actor_id == null)) and (len(input.rivet_actor_id) > 0)"
+    ],
+    "scopeRequired": [
+      "orgId",
+      "environmentId"
+    ],
+    "slice": [
+      {
+        "key": {
+          "property": {
+            "from": "input",
+            "property": "cell_id"
+          }
+        },
+        "name": "cell",
+        "objectType": "cloud.CellInstance"
+      }
+    ],
+    "title": "Record a torn-down cell's actor",
+    "writes": [
+      {
+        "change": "modified",
+        "entityKind": "cloud.CellInstance"
+      }
+    ]
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/cloud/artifacts/cloud.cell.record_actor.action.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

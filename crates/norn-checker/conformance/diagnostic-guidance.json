@@ -1,0 +1,2886 @@
+[
+  {
+    "code": "action.validation.command_environment_underivable",
+    "fix": "Declare payload.inputSchema as an object schema with typed properties so the action's derive, precondition and command expressions have a derivable environment."
+  },
+  {
+    "code": "action.validation.input_enum_not_subset",
+    "fix": "Limit the input's enum to values its target property declares, or declare the missing values on the property."
+  },
+  {
+    "code": "action.validation.input_enum_unbound",
+    "fix": "Remove the enum from the input, or write the input to an enum property."
+  },
+  {
+    "code": "action.validation.input_group_duplicate_id",
+    "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path."
+  },
+  {
+    "code": "action.validation.input_group_field_regrouped",
+    "fix": "List each input field in at most one group."
+  },
+  {
+    "code": "action.validation.input_group_invalid_shape",
+    "fix": "Declare x-norn.groups as a list of {id, title, fields}."
+  },
+  {
+    "code": "action.validation.input_group_title_invalid",
+    "fix": "Give the group a title of at least one character and at most the reported length."
+  },
+  {
+    "code": "action.validation.input_group_unknown_field",
+    "fix": "List only declared input properties in the group's fields."
+  },
+  {
+    "code": "action.validation.input_label_invalid",
+    "fix": "Give the label at least one character, at most the reported length, and no control characters."
+  },
+  {
+    "code": "action.validation.invalid_effect_program",
+    "fix": "Rewrite payload.effectProgram using admitted effect operations, valid target references, and well-typed field assignments matching the action schema."
+  },
+  {
+    "code": "action.validation.invalid_payload",
+    "fix": "Fix the ActionIR payload field at the reported path to match the ActionIR v1/v2 schema and required members."
+  },
+  {
+    "code": "action.validation.invalid_schema",
+    "fix": "Follow the schema error at the reported path. Close object schemas with `additionalProperties: false` and remove or rename any caller input property named `actor`, `approved`, or `clock`."
+  },
+  {
+    "code": "agent.validation.budget_unbounded",
+    "fix": "Declare the named budget as a positive exact amount no greater than the reported cap."
+  },
+  {
+    "code": "agent.validation.invalid_decision_policy",
+    "fix": "When approve is \"laws\", declare at least one law; when approve is not \"never\", declare at least one decider role."
+  },
+  {
+    "code": "agent.validation.invalid_payload",
+    "fix": "Fix the AgentIR payload at the reported path to declare valid identity, model, tools, budgets, and decision policy fields."
+  },
+  {
+    "code": "agent.validation.unbound_tool",
+    "fix": "List each tool once, using a binding bound for this organization."
+  },
+  {
+    "code": "agent.validation.unknown_law",
+    "fix": "Include the referenced declaration at its exact required identity, kind and version in the effective definition set."
+  },
+  {
+    "code": "agent.validation.unknown_model",
+    "fix": "Choose a model from the configured model allowlist."
+  },
+  {
+    "code": "artifact_set.action.compensation_cycle",
+    "fix": "Break the compensation cycle so each action compensates through an acyclic compensating action."
+  },
+  {
+    "code": "artifact_set.action.create_link",
+    "fix": "In `createLinks`, bind a declared link on a written source; for an external target, use a required slice keyed by the target ID input. With `fire_transition` and `synchronousRule`, the binding can also reference a target created in the same proposal or the primary transition target. For a decision `links` output schema, correct the reported link enum or property schema; for a `synchronousRule` link, cover the source type in the action's declared writes and write the target or capture it in the action slice (system and owned-child types are never valid ends)."
+  },
+  {
+    "code": "artifact_set.action.duplicate_action_id",
+    "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path."
+  },
+  {
+    "code": "artifact_set.action.effect_kind_mismatch",
+    "fix": "Match the effect's target object kind to the object type defined by the referenced entity artifact, or reference the entity artifact that defines that kind."
+  },
+  {
+    "code": "artifact_set.action.independent_actor",
+    "fix": "Name a protected text property of the transition target that a governed create stamps from the verified principal (fromCaller), never a field a caller, import or update can write."
+  },
+  {
+    "code": "artifact_set.action.invalid_aggregate",
+    "fix": "Name a declared type and a property the aggregate fold can read."
+  },
+  {
+    "code": "artifact_set.action.invalid_compensation",
+    "fix": "Ensure the compensating action is unique, ledgered, active, covered by the forward action's required scope dimensions, and reachable on the target lifecycle."
+  },
+  {
+    "code": "artifact_set.action.invalid_slice",
+    "fix": "Reference only declared key properties and outgoing links of the target object type in the action's slice definition."
+  },
+  {
+    "code": "artifact_set.action.invalid_write_mode",
+    "fix": "Use an initial, writable state of the target type's effective lifecycle for an upsert draft-only write mode, or switch write mode."
+  },
+  {
+    "code": "artifact_set.action.naming_series_target_mismatch",
+    "fix": "Point `objectIdField` at the generated key. Use `create_only` with an optional, underived key input and required string scope fields for allocation. Use `draft_only` with the existing key required for edits. On a type without a naming series, require the existing ID input when the caller intends to supply the key."
+  },
+  {
+    "code": "artifact_set.action.quantity_effect",
+    "fix": "Align the quantity effect's template, ledger pack, and typed parameter bindings with the declared ledger contract and action input schema."
+  },
+  {
+    "code": "artifact_set.action.target_not_writable",
+    "fix": "Remove the direct write to the read-only, computed, or domain-engine-owned target; mutate domain-engine types through their governed effects."
+  },
+  {
+    "code": "artifact_set.action.undeclared_effect_write",
+    "fix": "Declare the modified object type and write kind in the action's writes list, or remove the write from the effect program."
+  },
+  {
+    "code": "artifact_set.action.unknown_slice_kind",
+    "fix": "Include the referenced declaration at its exact required identity, kind and version in the effective definition set."
+  },
+  {
+    "code": "artifact_set.action.unknown_write_kind",
+    "fix": "Include the referenced declaration at its exact required identity, kind and version in the effective definition set."
+  },
+  {
+    "code": "artifact_set.action.unresolved_compensation",
+    "fix": "Include the compensating action in the artifact set or installed base, or update compensation.actionId to name an admitted action."
+  },
+  {
+    "code": "artifact_set.action.unresolved_effect_entity",
+    "fix": "Include the referenced declaration at its exact required identity, kind and version in the effective definition set."
+  },
+  {
+    "code": "artifact_set.action.write_without_effect",
+    "fix": "Add an effect that writes the declared target object type and write kind, or remove the unused entry from the action's writes list."
+  },
+  {
+    "code": "artifact_set.decision.fact_literal_outside_schema",
+    "fix": "Use a literal admitted by the facts item schema's enum for that member, or add the literal to the schema enum."
+  },
+  {
+    "code": "artifact_set.decision.invalid_source_command",
+    "fix": "Bind the source command to an exact observed mapping artifact and a guarded connector capability declared in the artifact set."
+  },
+  {
+    "code": "artifact_set.decision.invalid_stored_property_write",
+    "fix": "Ensure the decision's write to the stored property respects its effective type, nullability, mutability, and constraints."
+  },
+  {
+    "code": "artifact_set.decision.principal_input_type",
+    "fix": "Give the principal column the type of its catalog entry: boolean for a held role, a list of strings for a role profile, and the declared type for a scoped attribute."
+  },
+  {
+    "code": "artifact_set.decision.principal_input_unknown",
+    "fix": "Declare the role, role profile or scoped attribute in the principalCatalog of an access policy in the definition set, or name an entry that policy already declares."
+  },
+  {
+    "code": "artifact_set.decision.sub_decision_bound",
+    "fix": "Flatten nested sub-decisions or split the rule so nesting depth and total graphs in the closure stay within the Norn profile limit."
+  },
+  {
+    "code": "artifact_set.decision.sub_decision_target",
+    "fix": "Point the sub-decision key to a RuleIR v2 decision graph artifact, or upgrade the referenced rule artifact to RuleIR v2."
+  },
+  {
+    "code": "artifact_set.decision.unknown_binding",
+    "fix": "Include the referenced declaration at its exact required identity, kind and version in the effective definition set."
+  },
+  {
+    "code": "artifact_set.decision.unknown_fact_object_type",
+    "fix": "Include the referenced declaration at its exact required identity, kind and version in the effective definition set."
+  },
+  {
+    "code": "artifact_set.decision.unresolved_stored_property_contract",
+    "fix": "Include the referenced declaration at its exact required identity, kind and version in the effective definition set."
+  },
+  {
+    "code": "artifact_set.entity.duplicate_object_type",
+    "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path."
+  },
+  {
+    "code": "artifact_set.expression.environment_underivable",
+    "fix": "Fix the reported entity, property, or link definition errors so the checker can derive a complete ZEN Expression type environment for the artifact set."
+  },
+  {
+    "code": "artifact_set.flow_source_map.duplicate_flow",
+    "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path."
+  },
+  {
+    "code": "artifact_set.flow_source_map.duplicate_step",
+    "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path."
+  },
+  {
+    "code": "artifact_set.flow_source_map.invalid_edge",
+    "fix": "Connect each flow source-map edge only between step ids declared in the same flow artifact."
+  },
+  {
+    "code": "artifact_set.flow_source_map.invalid_location",
+    "fix": "Record a non-blank source file path and one-based positive integer line and column numbers for each flow source-map location."
+  },
+  {
+    "code": "artifact_set.flow_source_map.invalid_mapping",
+    "fix": "Fix the malformed or duplicate flow source-map entry so every step maps cleanly once to its source location."
+  },
+  {
+    "code": "artifact_set.flow_source_map.missing_artifact",
+    "fix": "Declare the missing member at the reported path using the owning definition schema."
+  },
+  {
+    "code": "artifact_set.flow_source_map.missing_decision_row",
+    "fix": "Declare the missing member at the reported path using the owning definition schema."
+  },
+  {
+    "code": "artifact_set.flow_source_map.missing_state",
+    "fix": "Declare the missing member at the reported path using the owning definition schema."
+  },
+  {
+    "code": "artifact_set.flow_source_map.stale_artifact",
+    "fix": "Compile the flow again so its source map is built from the artifact version being admitted. Never edit the recorded hash to match."
+  },
+  {
+    "code": "artifact_set.lifecycle.delete_lifecycle_object",
+    "no_fix": "This profile forbids deleting lifecycle-managed objects; no admitted deletion alternative is defined."
+  },
+  {
+    "code": "artifact_set.lifecycle.direct_write",
+    "fix": "Change lifecycle state through a declared transition instead of a direct property assignment, and omit lifecycle-owned properties from the action input schema."
+  },
+  {
+    "code": "artifact_set.lifecycle.not_a_lifecycle",
+    "fix": "Reference a property with an admitted lifecycle declaration."
+  },
+  {
+    "code": "artifact_set.lifecycle.unconstrained_state",
+    "fix": "Constrain creation to the lifecycle property's declared initial-state enum."
+  },
+  {
+    "code": "artifact_set.lifecycle.undeclared_transition_literal",
+    "fix": "Use the exact declared transition identity and its admitted source state."
+  },
+  {
+    "code": "artifact_set.lifecycle.unknown_transition",
+    "fix": "Reference an existing declared lifecycle property, state or transition with its exact identity."
+  },
+  {
+    "code": "artifact_set.lifecycle.unresolved_lifecycles",
+    "fix": "Resolve the reported blocking lifecycle diagnostic before checking the writer; supply missing declarations or dependencies only when that diagnostic requires them."
+  },
+  {
+    "code": "artifact_set.marking.duplicate",
+    "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path."
+  },
+  {
+    "code": "artifact_set.marking.unknown",
+    "fix": "Include the referenced declaration at its exact required identity, kind and version in the effective definition set."
+  },
+  {
+    "code": "artifact_set.policy.principal_catalog_conflict",
+    "fix": "Keep one definition of each principal catalog name across the access policies of the set and the installed base, at the type the set's access rules use that principal attribute at."
+  },
+  {
+    "code": "artifact_set.resolution.conflicting_version",
+    "fix": "Keep exactly one version of the artifact in the artifact set and update references to point to that single version."
+  },
+  {
+    "code": "artifact_set.resolution.dependency_cycle",
+    "fix": "Remove the reported cyclic dependency or reference; declare an acyclic graph and recheck the complete definition set."
+  },
+  {
+    "code": "artifact_set.resolution.duplicate_artifact",
+    "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path."
+  },
+  {
+    "code": "artifact_set.resolution.kind_incompatible",
+    "fix": "Replace the dependency with an artifact kind that the referring artifact kind is permitted to reference, or remove the disallowed reference."
+  },
+  {
+    "code": "artifact_set.resolution.kind_mismatch",
+    "fix": "Update the dependency's declared kind to match the target artifact's actual kind, or reference an artifact of the expected kind."
+  },
+  {
+    "code": "artifact_set.resolution.missing_dependency",
+    "fix": "Include the required artifact at its exact kind, artifactId, and version in the artifact set or installed base, or update the dependency pin."
+  },
+  {
+    "code": "artifact_set.resolution.shadows_base",
+    "fix": "Give the artifact its own identity. An installed base artifact is read-only and cannot be replaced."
+  },
+  {
+    "code": "artifact_set.resolution.version_mismatch",
+    "fix": "Pin the version that resolves, or add the pinned version of the artifact to the definition set."
+  },
+  {
+    "code": "artifact_set.scope.incompatible_reference",
+    "fix": "Reference an artifact visible from the referring artifact's scope, or widen the target artifact's scope across the reported dimension."
+  },
+  {
+    "code": "business_pack.validation.invalid_payload",
+    "fix": "Fix the BusinessPackIR payload at the reported path to match the business pack schema and declared member types."
+  },
+  {
+    "code": "cli.compile.source_refused",
+    "fix": "Correct the source at the reported file and line; the detail carries the authoring compiler's own finding."
+  },
+  {
+    "code": "cli.explain.failed",
+    "no_fix": "This is a fault in norn explain, not in the project. Report it with the detail; the project's sources are not what needs to change."
+  },
+  {
+    "code": "cli.explain.input_refused",
+    "fix": "Correct the input the detail names. The wording file must hold structured requirements with exactly their declared members, and the definitions, context and wording together must stay under 8 MiB."
+  },
+  {
+    "code": "cli.explain.usage",
+    "fix": "Give a kind (action, law or concept) and the identifier of one declaration. --wording and --locale go together, and the wording file is a JSON array of structured requirements."
+  },
+  {
+    "code": "cli.format.io",
+    "fix": "Check that the named source paths exist and are readable and writable, then format again."
+  },
+  {
+    "code": "cli.format.usage",
+    "fix": "Run norn fmt [path...] with only --check or --json as options."
+  },
+  {
+    "code": "cli.project.exists",
+    "fix": "Choose a new or empty target directory for norn init."
+  },
+  {
+    "code": "cli.project.install",
+    "fix": "Run bun install in the project directory, or rerun norn init with --no-install and install later."
+  },
+  {
+    "code": "cli.project.invalid_manifest",
+    "fix": "Use norn-project/1 in norn.json with explicit sources, scope, dev and cell, and remove unknown keys."
+  },
+  {
+    "code": "cli.project.invalid_name",
+    "fix": "Use a namespace that starts with a lowercase letter followed by lowercase letters, digits or underscores."
+  },
+  {
+    "code": "cli.project.io",
+    "fix": "Check write permissions for the target directory and run norn init again."
+  },
+  {
+    "code": "cli.project.not_found",
+    "fix": "Run norn init <dir> first, or run the command from a directory containing norn.json."
+  },
+  {
+    "code": "cli.project.usage",
+    "fix": "Run norn init <dir> with only the documented options."
+  },
+  {
+    "code": "cli.setup.authoring_version_mismatch",
+    "fix": "Install the @norn/authoring version that matches the CLI, the version `norn --version` prints, so the editor shows the types the checker uses."
+  },
+  {
+    "code": "cli.setup.checker_unavailable",
+    "fix": "Run `norn setup` (or `scripts/dev/fetch-local-runtime.sh`) to fetch prebuilt `norn-checker-abi/1` runtime artifacts and `unset NORN_CHECKER_WASM_PKG` to clear any invalid override before retrying, or build from source from the repository root with `bash crates/norn-checker-wasm/scripts/build-pkg.sh \"$PWD/target/norn-checker-wasm/pkg\"` and `export NORN_CHECKER_WASM_PKG=\"$PWD/target/norn-checker-wasm/pkg\"`."
+  },
+  {
+    "code": "cli.setup.host_unavailable",
+    "fix": "Run `cargo build --release -p norn-cell-do --bin norn-dev-host` in the Norn repository: for a released CLI, in a clone checked out at the commit `norn --version` prints; in a checkout, in that checkout. Then set NORN_DEV_HOST_BIN to the binary's absolute path, for example `export NORN_DEV_HOST_BIN=\"$PWD/target/release/norn-dev-host\"` from the repository root."
+  },
+  {
+    "code": "cli.setup.unpublished",
+    "fix": "Run norn init from a repository checkout until a published distribution is available."
+  },
+  {
+    "code": "connector.effect.invalid",
+    "fix": "Declare the binding effect as {kind: query} or {kind: command} with only providerKey and reconcile."
+  },
+  {
+    "code": "connector.effect.key_fixed",
+    "fix": "Remove the fixed providerKey value from the binding; the cell supplies it per operation."
+  },
+  {
+    "code": "connector.effect.key_not_input",
+    "fix": "Set providerKey to one of the tool's own string inputs."
+  },
+  {
+    "code": "connector.effect.no_dedup_contract",
+    "fix": "Declare providerKey or reconcile on the command binding."
+  },
+  {
+    "code": "connector.effect.query_contract",
+    "fix": "Remove providerKey and reconcile from the query binding, or declare it as a command."
+  },
+  {
+    "code": "connector.effect.reconcile_not_query",
+    "fix": "Set reconcile to the identity of an existing query binding."
+  },
+  {
+    "code": "connector.validation.invalid_payload",
+    "fix": "Fix the ConnectorIR payload at the reported path to match the connector schema for resources, auth, and operations."
+  },
+  {
+    "code": "connector.validation.unknown_resource",
+    "fix": "Include the referenced declaration at its exact required identity, kind and version in the effective definition set."
+  },
+  {
+    "code": "consistency.chase.refused",
+    "no_fix": "The consistency chase hit its resource budget before finishing, so consistency is unknown; simplify the mapping rules or schema constraints and rerun."
+  },
+  {
+    "code": "consistency.diagnosis.conflict",
+    "no_fix": "The conflicting declarations are reported; choosing which authorized input to change is an authoring decision, and the edit must be resubmitted for admission."
+  },
+  {
+    "code": "consistency.diagnosis.no_editable_repair",
+    "no_fix": "No correction exists within the editable inputs; protected laws are never repair candidates, so the editable set or the authored intent needs review."
+  },
+  {
+    "code": "consistency.diagnosis.unknown",
+    "no_fix": "The diagnosis is incomplete at the disclosed fragment or resource limit; no repair is inferred from an unknown result."
+  },
+  {
+    "code": "consistency.instance.violation",
+    "fix": "Correct the offending instance data or adjust the mapping that produced it so the reported constraint holds."
+  },
+  {
+    "code": "consistency.mapping.non_total",
+    "fix": "Add a mapping rule covering the reported source element, or explicitly mark it as ignored if it is intentionally excluded from the target."
+  },
+  {
+    "code": "consistency.normative.conflict",
+    "no_fix": "Resolving a priority cycle, opposing rules, or a protected-layer clash changes legal intent; review the conflicting norms and author an explicit resolution."
+  },
+  {
+    "code": "consistency.normative.legacy_resolution",
+    "no_fix": "This informational note records legacy precedence alongside the declared-layer diagnosis; it carries no resolution authority and requires no repair."
+  },
+  {
+    "code": "consistency.path_equation.invalid",
+    "fix": "Declare each path over functional forward links with concrete targets, ending at the same concrete type, with a unique id."
+  },
+  {
+    "code": "consistency.path_mapping.invalid",
+    "fix": "Declare each path mapping and composite as a well-typed, functional traversal over declared links with matching source and target types."
+  },
+  {
+    "code": "consistency.path_mapping.missing_binding",
+    "fix": "Declare a preservation binding that covers every path equation the mapped target declares or inherits."
+  },
+  {
+    "code": "consistency.path_mapping.preserved",
+    "no_fix": "This records that the path mapping is admitted as preserving and names the class of its evidence; it is not a defect and has no repair."
+  },
+  {
+    "code": "consistency.schema.incompatible",
+    "fix": "Adjust the mapping or target schema constraints so tuples of the reported relation can satisfy all target rules without contradiction."
+  },
+  {
+    "code": "consistency.schema.unpreserved_constraint",
+    "fix": "Strengthen the source constraint or guard the mapping so source records matching the reported witness cannot violate the target rule."
+  },
+  {
+    "code": "consistency.theory.malformed",
+    "no_fix": "No specific guidance is recorded for this code yet; the message and the reported path say what was refused."
+  },
+  {
+    "code": "consistency.theory.not_weakly_acyclic",
+    "fix": "Break the existential value-creation cycle across the reported TGD rules so the chase is weakly acyclic and guaranteed to terminate."
+  },
+  {
+    "code": "consistency.theory.vacuous",
+    "fix": "Revise the reported conflicting rules so they do not force distinct constants or values to be equal on every tuple of the relation."
+  },
+  {
+    "code": "core.composition.duplicate_instance",
+    "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path."
+  },
+  {
+    "code": "core.composition.instance_cycle",
+    "fix": "Remove the reported cyclic dependency or reference; declare an acyclic graph and recheck the complete definition set."
+  },
+  {
+    "code": "core.composition.mapping_gap",
+    "fix": "Map every retained source member exactly once to a unique compatible target member."
+  },
+  {
+    "code": "core.composition.parameter_ambiguous",
+    "no_fix": "Choosing between equally scoped candidates changes meaning; declare the intended candidate at a more specific scope."
+  },
+  {
+    "code": "core.composition.parameter_missing",
+    "fix": "Declare an effective candidate for the parameter or an explicit default."
+  },
+  {
+    "code": "core.composition.unresolved_pin",
+    "fix": "Include the referenced declaration at its exact required identity, kind and version in the effective definition set."
+  },
+  {
+    "code": "core.compute.ambiguous_grain",
+    "fix": "Aggregate the measure before the join that repeats it, or group at a grain where each contribution is counted once."
+  },
+  {
+    "code": "core.compute.unsupported_engine",
+    "fix": "Replace the unsupported construct with a declaration admitted by the selected profile and run admission again."
+  },
+  {
+    "code": "core.engine.downgrade",
+    "fix": "Open the cell with a release whose storage version is at least the cell's, or restore a backup taken before the upgrade."
+  },
+  {
+    "code": "core.engine.unknown_version",
+    "fix": "Open the cell with the release that wrote it or a newer one; if no release wrote this stamp, restore the cell from its export."
+  },
+  {
+    "code": "core.engine.upgrade_unsupported",
+    "fix": "Open the cell first with a release whose upgrade floor admits the cell's storage version, then with this one; if a migration refused the data, restore the cell from its export."
+  },
+  {
+    "code": "core.graph.catalog_write",
+    "no_fix": "Catalog projections are read-only and cannot activate definitions; submit activation through the definition admission boundary instead."
+  },
+  {
+    "code": "core.graph.cycle",
+    "fix": "Remove the reported cyclic dependency or reference; declare an acyclic graph and recheck the complete definition set."
+  },
+  {
+    "code": "core.graph.incomplete_classification",
+    "no_fix": "Classification cannot complete over an unsupported or incomplete semantic fragment; resolve upstream admission errors or simplify the concept definition."
+  },
+  {
+    "code": "core.graph.role_conflict",
+    "fix": "Resolve the conflicting inherited concept roles by removing an incompatible supertype or aligning the supertypes to the same role."
+  },
+  {
+    "code": "core.graph.role_mismatch",
+    "fix": "Change the concept's declared role to match its inherited role, or remove the supertype whose role disagrees."
+  },
+  {
+    "code": "core.identity.collision",
+    "no_fix": "A record with the same normalized key already exists in this root, scope, and world; update the existing record or assign a distinct key."
+  },
+  {
+    "code": "core.identity.reuse",
+    "fix": "Restore the deleted identity explicitly, or use a new identity."
+  },
+  {
+    "code": "core.laws.constitutional_defeat",
+    "fix": "Keep the inherited core law intact without overriding, shadowing, excepting, or contradicting it; express any stricter downstream requirement as a separate conjunctive law."
+  },
+  {
+    "code": "core.laws.enrollment_gap",
+    "fix": "Ensure the specializing concept explicitly declares all required core interface members and links so every inherited core law binds and enrolls cleanly."
+  },
+  {
+    "code": "core.laws.missing_required_link_binding",
+    "fix": "Bind every required core interface link in the action's createLinks list (with its authorized target slice) or emit the link from the action's synchronous rule."
+  },
+  {
+    "code": "core.laws.model_disagreement",
+    "fix": "Read the finding's witness: it names an input on which the rule's symbolic model and the evaluator answer differently. Rewrite the rule inside the modelled fragment (fields at one scale, comparisons joined by `and`, additive arithmetic) or report the model as a checker bug. Until they agree the rule grades Unknown, and a protected core rule is refused."
+  },
+  {
+    "code": "core.laws.preservation_unknown",
+    "fix": "Reduce the finite state or input combination space referenced by governing core laws, or constrain the action inputs with tighter schemas or preconditions so bounded preservation completes."
+  },
+  {
+    "code": "core.laws.preservation_violated",
+    "fix": "Update the action derivations, transition setFields, synchronous rule writes, lifecycle transitions, or preconditions so the witnessed counterexample satisfies every inherited core law."
+  },
+  {
+    "code": "core.laws.stale_evidence",
+    "fix": "Regenerate the goal from the current definitions and obtain checked evidence whose identity and independently retained result pin match it."
+  },
+  {
+    "code": "core.laws.unresolved_scope",
+    "fix": "Provide the complete, current retained pack or app membership within budget so the law's scope resolves unambiguously."
+  },
+  {
+    "code": "core.observation.source_disagreement",
+    "fix": "Correct the source that reports the wrong value, or accept the disagreement with a reason (source.agreement.accept); the finding resolves when the record returns to the earlier report."
+  },
+  {
+    "code": "core.projection.publication_guard",
+    "no_fix": "The declared publication policy refused this projection; publishing it requires a policy decision, not an automatic repair."
+  },
+  {
+    "code": "core.txn.atomic_boundary",
+    "fix": "Keep the transaction within the single owning cell; split cross-cell work into explicit durable commands before preparing the action."
+  },
+  {
+    "code": "core.values.inexact",
+    "fix": "Write the number as an exact decimal within the 96-bit profile (at most 28 fraction digits, 18 in exact arithmetic), and give round a literal scale 0..18 and a rounding mode."
+  },
+  {
+    "code": "core.values.literal_unit",
+    "no_fix": "This informational note records the unit inherited by a numeric literal; it is not an error and requires no repair."
+  },
+  {
+    "code": "core.values.unit_binding_required",
+    "fix": "Declare the implementing unit and scale for the interface Decimal."
+  },
+  {
+    "code": "core.values.unit_mismatch",
+    "fix": "Pin the visible core unit catalog, use an admitted UCUM code, and declare any conversion explicitly."
+  },
+  {
+    "code": "customization.validation.invalid_payload",
+    "fix": "Fix the CustomizationIR payload at the reported path to match the customization overlay schema and admitted operation shapes."
+  },
+  {
+    "code": "customization.validation.retired_boundary",
+    "fix": "Remove the retired inline executable boundary and move the custom logic into a typed pool Function invoked through perform."
+  },
+  {
+    "code": "defined_concept.validation.invalid_payload",
+    "fix": "Fix the DefinedConceptIR payload to match its strict root schema without missing or unknown fields."
+  },
+  {
+    "code": "derived.validation.column_conflict",
+    "fix": "Rename one of the columns, or give the join a prefix that keeps every output name unique."
+  },
+  {
+    "code": "derived.validation.grain_dropped",
+    "fix": "Pass every grain column through unchanged under its own name, for example `input.id` as `id`."
+  },
+  {
+    "code": "derived.validation.incremental_not_supported",
+    "fix": "Change maintenance from \"incremental\" to \"recompute_on_read\"; incremental maintenance is reserved for a future phase."
+  },
+  {
+    "code": "derived.validation.invalid_payload",
+    "fix": "Fix the DerivedIR payload at the reported path to match the derived view schema for inputs, plan, and maintenance."
+  },
+  {
+    "code": "derived.validation.invalid_plan",
+    "fix": "Declare every node and input the plan names, keep the plan acyclic with every node feeding the output, and use only entity inputs, recompute_on_read maintenance and the current temporal scope."
+  },
+  {
+    "code": "derived.validation.io_in_view",
+    "fix": "Replace the \"effectful_ts\" or \"raw_promise\" calc kind with a pure calculation, and move the IO into an Effect artifact."
+  },
+  {
+    "code": "derived.validation.join_undeclared",
+    "fix": "Join along a link the left object type declares, or on a key the right object type declares (or its id), with the right side at that type's identity grain."
+  },
+  {
+    "code": "derived.validation.order_not_total",
+    "fix": "Add the input's grain columns to the order (or the partition or key), so every row has one place."
+  },
+  {
+    "code": "derived.validation.output_schema_mismatch",
+    "fix": "Set `outputSchema` to `{}`; the admitted plan publishes the inferred columns."
+  },
+  {
+    "code": "derived.validation.sql_unsupported",
+    "fix": "Write the query in the transform dialect: SELECT, FROM, declared JOINs, WHERE, GROUP BY with SUM/COUNT/MIN/MAX, DATE_TRUNC, window functions and UNION ALL."
+  },
+  {
+    "code": "derived.validation.type_mismatch",
+    "fix": "Make predicates Boolean, keep group and order keys scalar, and give each operator a column of the type it reads."
+  },
+  {
+    "code": "derived.validation.union_shape",
+    "fix": "Project every union input to the same columns, in the same order, with the same types and contracts."
+  },
+  {
+    "code": "derived.validation.unknown_column",
+    "fix": "Name a column of the input node's row; columns from a join carry the join's prefix."
+  },
+  {
+    "code": "entity.deprecation.v1_payload",
+    "fix": "Migrate the entity artifact to EntityIR v2 by setting entityVersion to \"2.0\" and authoring the payload in the v2 objectType schema."
+  },
+  {
+    "code": "entity.validation.invalid_mutation_authority",
+    "fix": "Use `{ kind: \"generic_action\" }` or `{ kind: \"domain_engine\", domain }` with `inventory`, `accounting`, `compliance`, `settlement`, or `tax` as the domain."
+  },
+  {
+    "code": "entity.validation.invalid_payload",
+    "fix": "Fix the EntityIR payload at the reported path to match the EntityIR schema for the declared entityVersion."
+  },
+  {
+    "code": "entity.validation.layer_scope_mismatch",
+    "fix": "Set the artifact's scope.tenantId to the tenant of the layer it is checked in, or check the artifact in the layer it belongs to."
+  },
+  {
+    "code": "explain.selector.unknown_subject",
+    "fix": "Name exactly one declaration of the definition set: an action by its artifact id or action id, a law by its artifact id or law id, or a concept by its type name. The kinds are action, law and concept."
+  },
+  {
+    "code": "function.invocation.blank_value",
+    "fix": "Supply a non-blank value for the reported Function invocation member."
+  },
+  {
+    "code": "function.invocation.fork_perform",
+    "no_fix": "Fork worlds cannot perform external side effects or dispatch Functions; execute the command on main or replay without performing."
+  },
+  {
+    "code": "function.invocation.freshness_shape",
+    "fix": "Supply the required timestamp, age, or reference fields for the declared freshness policy, or switch to a matching freshness mode."
+  },
+  {
+    "code": "function.invocation.input_bound",
+    "fix": "Reduce the total staged input byte size to stay within the Function manifest's declared input bound, or raise the manifest bound."
+  },
+  {
+    "code": "function.invocation.manifest_mismatch",
+    "fix": "Build the command again from the currently admitted Function manifest. Never edit the manifest identity in the command to match."
+  },
+  {
+    "code": "function.invocation.mutable_input",
+    "fix": "Stage the mutable URL or object key into content-addressed storage and pass its sha256 content digest as a blob input."
+  },
+  {
+    "code": "function.invocation.non_canonical_text",
+    "fix": "Normalize all Function invocation strings and keys to Unicode NFC before constructing or hashing the invocation."
+  },
+  {
+    "code": "function.invocation.non_scalar_input",
+    "fix": "Replace the non-scalar input with a canonical scalar value, or serialize the structured data into a content-addressed blob input."
+  },
+  {
+    "code": "function.invocation.secret_input",
+    "fix": "Remove the secret from Function inputs and bind it through a supervisor-managed capability instead."
+  },
+  {
+    "code": "function.invocation.unbounded_command",
+    "fix": "Set an explicit deadline, attempt ceiling, and cost ceiling on the command within the admitted profile limits."
+  },
+  {
+    "code": "function.manifest.authored_host",
+    "fix": "Declare the Function as a typed WASM component or an external worker instead of a host Function."
+  },
+  {
+    "code": "function.manifest.blank_value",
+    "fix": "Supply a non-blank value for the reported Function manifest member."
+  },
+  {
+    "code": "function.manifest.conflicting_golden_runs",
+    "no_fix": "Non-deterministic golden runs quarantine this action key; make the Function deterministic across repeated runs before re-qualifying it."
+  },
+  {
+    "code": "function.manifest.dependency_closure_mismatch",
+    "fix": "Recompute the dependency closure from the manifest's declared dependencies. Never edit the recorded closure to match."
+  },
+  {
+    "code": "function.manifest.duplicate_step",
+    "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path."
+  },
+  {
+    "code": "function.manifest.embedded_secret",
+    "fix": "Remove credentials and secret-bearing values from the Function manifest; bind credentials through the runtime supervisor instead."
+  },
+  {
+    "code": "function.manifest.inadmissible_evidence",
+    "fix": "Replace the reported evidence member with an evidence artifact admitted by the declared Function profile, or downgrade the claim."
+  },
+  {
+    "code": "function.manifest.missing_dependency_closure",
+    "fix": "Include the complete transitive dependency and asset closure with content digests in the Function manifest."
+  },
+  {
+    "code": "function.manifest.missing_determinism_evidence",
+    "fix": "Supply the evidence the claim needs in the named field, or withdraw the claim. Never declare evidence you do not hold."
+  },
+  {
+    "code": "function.manifest.mutable_identity",
+    "fix": "Replace the mutable tag, URI, or object key with an immutable sha256:<64 hex> content digest."
+  },
+  {
+    "code": "function.manifest.non_canonical_text",
+    "fix": "Normalize all Function manifest strings and keys to Unicode NFC before authoring or hashing the manifest."
+  },
+  {
+    "code": "function.manifest.profile_mismatch",
+    "fix": "Align the Function manifest's packaging, target platform, and declared capabilities with the requirements of its selected profile."
+  },
+  {
+    "code": "function.manifest.unbounded_resource",
+    "fix": "Set the reported resource bound to a positive number within the selected Function profile limits."
+  },
+  {
+    "code": "function.manifest.uncacheable_profile",
+    "fix": "Set cache to \"none\" on the Function manifest, or qualify the Function under a profile that supports content-based caching."
+  },
+  {
+    "code": "function.manifest.unsupported_abi",
+    "fix": "Replace the unsupported construct with a declaration admitted by the selected profile and run admission again."
+  },
+  {
+    "code": "function.receipt.attempt_out_of_range",
+    "no_fix": "The receipt's attempt number falls outside 1..=maxAttempts for the command. Re-obtain the unaltered receipt from the supervisor; never edit a receipt."
+  },
+  {
+    "code": "function.receipt.blank_value",
+    "no_fix": "A required receipt field is blank, indicating a malformed supervisor receipt. Re-obtain the receipt from the runtime; never edit receipt fields by hand."
+  },
+  {
+    "code": "function.receipt.bound_exceeded",
+    "no_fix": "The completed attempt exceeded the manifest's declared resource bound. Increase the manifest bound or reduce Function resource usage and re-run; never edit the receipt."
+  },
+  {
+    "code": "function.receipt.cache_origin",
+    "no_fix": "A cache hit must originate from a prior successful run of a cacheable profile under the same action key. Re-run without cache or fix the cache lookup; never alter the receipt."
+  },
+  {
+    "code": "function.receipt.dispatch_mismatch",
+    "no_fix": "A receipt must report what was dispatched. This receipt was altered or belongs to another dispatch: obtain the receipt of this dispatch again. Never edit a receipt to match."
+  },
+  {
+    "code": "function.receipt.non_canonical_text",
+    "no_fix": "A receipt string or key is not in Unicode NFC form, indicating a non-canonical supervisor emission. Fix the supervisor serialization and re-run; never hand-edit the receipt."
+  },
+  {
+    "code": "function.receipt.output_manifest_mismatch",
+    "no_fix": "The outputs or summary differ from what the receipt's output manifest was computed over. Run the Function again or obtain the unaltered receipt and outputs again. Never edit the digest to match."
+  },
+  {
+    "code": "function.receipt.summary_bound",
+    "no_fix": "The receipt payload exceeds the 32768-byte canonical summary cap. Store large outputs as blobs referenced by digest and keep the summary compact."
+  },
+  {
+    "code": "function.validation.invalid_document",
+    "fix": "Fix the Function manifest, invocation, or receipt document to match the closed Function record schema reported in the detail."
+  },
+  {
+    "code": "graph_load.validation.excessive_depth",
+    "fix": "Reduce the graph load's traversal depth to fit within the declared budget, or split the load into bounded queries."
+  },
+  {
+    "code": "graph_load.validation.invalid_shape",
+    "fix": "Fix the graph load specification to declare valid root types, relation traversals, and projection fields."
+  },
+  {
+    "code": "graph_load.validation.missing_relation_kind",
+    "fix": "Declare the missing member at the reported path using the owning definition schema."
+  },
+  {
+    "code": "graph_load.validation.missing_scope",
+    "fix": "Declare the missing member at the reported path using the owning definition schema."
+  },
+  {
+    "code": "graph_load.validation.n_plus_one_risk",
+    "fix": "Bound the relation batch's fan-out with explicit limits or pagination, or replace the unbounded traversal with a batched load."
+  },
+  {
+    "code": "graph_load.validation.over_budget",
+    "fix": "Reduce the reported declaration or traversal footprint to the selected profile limit and check the complete set again."
+  },
+  {
+    "code": "identifier.validation.too_long",
+    "fix": "Shorten the reported identifier to its declared byte limit and update its references consistently."
+  },
+  {
+    "code": "interface.validation.disjoint_violation",
+    "fix": "Remove one of the mutually disjoint interfaces from the reported inheritance or implements list, or fix the disjointWith target."
+  },
+  {
+    "code": "interface.validation.duplicate_link_id",
+    "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path."
+  },
+  {
+    "code": "interface.validation.duplicate_name",
+    "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path."
+  },
+  {
+    "code": "interface.validation.duplicate_property_id",
+    "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path."
+  },
+  {
+    "code": "interface.validation.invalid_inheritance",
+    "fix": "Make the interface's extends list acyclic and duplicate-free, referencing only existing compatible parent interfaces."
+  },
+  {
+    "code": "interface.validation.invalid_link_id",
+    "fix": "Rename the required link id to match [a-z][a-z0-9_]* without the reserved \"__\" extension separator."
+  },
+  {
+    "code": "interface.validation.invalid_name",
+    "fix": "Rename the interface to dotted lower-case namespace segments followed by a PascalCase name, such as \"party.Party\"."
+  },
+  {
+    "code": "interface.validation.invalid_property_id",
+    "fix": "Rename the required property id to match [a-z][a-z0-9_]* without the reserved \"__\" extension separator."
+  },
+  {
+    "code": "interface.validation.invalid_status_date",
+    "fix": "Format the interface's deprecated-since date as a valid calendar date in \"YYYY-MM-DD\" format."
+  },
+  {
+    "code": "interface.validation.shadows_base",
+    "fix": "Do not redefine an installed base definition. Extend it or declare your own interface under another name."
+  },
+  {
+    "code": "interface.validation.tenant_interface",
+    "fix": "Remove the interface declaration from the tenant layer; author interfaces in a registry layer and implement them from tenant types."
+  },
+  {
+    "code": "interface.validation.unknown_link_target",
+    "fix": "Include the referenced declaration at its exact required identity, kind and version in the effective definition set."
+  },
+  {
+    "code": "interface.validation.unknown_replacement",
+    "fix": "Include the referenced declaration at its exact required identity, kind and version in the effective definition set."
+  },
+  {
+    "code": "ir.validation.invalid_artifact",
+    "fix": "Fix the artifact envelope's required metadata fields (artifactId, kind, version, scope, dependencies, payload) to match the IR envelope schema."
+  },
+  {
+    "code": "ir.validation.invalid_dependency",
+    "fix": "Remove the self-dependency or correct the dependency identity and version to reference the intended different declaration."
+  },
+  {
+    "code": "ir.validation.invalid_envelope",
+    "fix": "Fix the JSON structure and field types of the artifact envelope so it decodes into the canonical Norn artifact envelope."
+  },
+  {
+    "code": "ir.validation.kind_mismatch",
+    "fix": "Set the artifact envelope's kind to match its payload root kind, or supply a payload matching the declared envelope kind."
+  },
+  {
+    "code": "ir.validation.required_field",
+    "fix": "Declare the missing member at the reported path using the owning definition schema."
+  },
+  {
+    "code": "ir.validation.retired_kind",
+    "fix": "Migrate the definition away from the retired artifact kind to the current replacement artifact kind named in the message."
+  },
+  {
+    "code": "ir.validation.unknown_kind",
+    "fix": "Include the referenced declaration at its exact required identity, kind and version in the effective definition set."
+  },
+  {
+    "code": "ir.validation.unsupported_version",
+    "fix": "Replace the unsupported construct with a declaration admitted by the selected profile and run admission again."
+  },
+  {
+    "code": "labels.admission.conflicting_label",
+    "no_fix": "Two labels artifacts label the same target in the same locale; which wording stands is an authoring decision."
+  },
+  {
+    "code": "labels.admission.unknown_target",
+    "fix": "Include the referenced declaration at its exact required identity, kind and version in the effective definition set."
+  },
+  {
+    "code": "labels.lint.missing_label",
+    "fix": "Add a label in the reported locale for each listed definition."
+  },
+  {
+    "code": "labels.validation.bidi_control",
+    "fix": "Remove the bidi embedding, override or isolate control characters from the text."
+  },
+  {
+    "code": "labels.validation.blank_text",
+    "fix": "Give every entry a non-blank label, and remove blank descriptions."
+  },
+  {
+    "code": "labels.validation.duplicate_locale",
+    "fix": "Keep one entry per locale, comparing tags without case."
+  },
+  {
+    "code": "labels.validation.duplicate_target",
+    "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path."
+  },
+  {
+    "code": "labels.validation.invalid_locale",
+    "fix": "Use a well-formed BCP 47 language tag for the locale."
+  },
+  {
+    "code": "labels.validation.invalid_payload",
+    "fix": "Fix the LabelsIR payload to match its strict root schema with valid locale, target, and label entries."
+  },
+  {
+    "code": "labels.validation.not_nfc",
+    "fix": "Normalize the label or description to Unicode NFC."
+  },
+  {
+    "code": "labels.validation.unlabelled_locale",
+    "fix": "Add a label for the locale the description or review state names, or remove that locale."
+  },
+  {
+    "code": "law.conservation.alias_bound",
+    "fix": "Split the writer so it assigns at most 6 coordinates of one stored member, or add preconditions such as input.from != input.to that keep its keys distinct, then check it again."
+  },
+  {
+    "code": "law.conservation.alias_unlowerable",
+    "fix": "Give every coordinate its stored row (root type, member and key), and give coordinates that may name one row the same weight, scope and unit."
+  },
+  {
+    "code": "law.conservation.key_alias",
+    "fix": "Add a precondition that keeps the reported keys distinct (for example input.from != input.to), or make the aliased case balance on its own."
+  },
+  {
+    "code": "law.example.mismatch",
+    "fix": "Fix the law, its exceptions or the example's expectation so they agree."
+  },
+  {
+    "code": "law.example.unsupported",
+    "fix": "Give examples only for untimed always or never laws with predicate responses, and subject values of the law's type."
+  },
+  {
+    "code": "law.exception.cycle",
+    "fix": "Remove the reported cyclic dependency or reference; declare an acyclic graph and recheck the complete definition set."
+  },
+  {
+    "code": "law.exception.dangling_override",
+    "fix": "Make the exception override its own law or an exception in the same tree."
+  },
+  {
+    "code": "law.exception.invalid_declaration",
+    "fix": "Give the exception a nonblank ID distinct from the law ID and every other exception ID. Supply a nonblank rationale and a valid source span."
+  },
+  {
+    "code": "law.exception.limit",
+    "fix": "Reduce the reported declaration or traversal footprint to the selected profile limit and check the complete set again."
+  },
+  {
+    "code": "law.exception.two_homes",
+    "fix": "Declare the exceptions either on the rule or on its embedded law, not both."
+  },
+  {
+    "code": "law.exception.unsupported_response",
+    "no_fix": "This law response cannot be lifted by an exception; changing the law's response requires author review."
+  },
+  {
+    "code": "law.model.closure_refused",
+    "fix": "Supply every required pinned declaration and keep the complete closure within the graph budget."
+  },
+  {
+    "code": "law.model.predicate_type",
+    "fix": "Fix the law predicate expression so every referenced symbol and operation type-checks against the effective ZEN environment."
+  },
+  {
+    "code": "law.model.unknown_binding",
+    "fix": "Correct the reported subject, scope, invariant or dependency binding to its admitted declaration. For wording, supply exactly one requirement bound to the current complete law, replacing stale pins and removing duplicate matches."
+  },
+  {
+    "code": "law.model.weakens_inherited",
+    "fix": "Retain the inherited law unchanged; strengthen it with an additional law identity."
+  },
+  {
+    "code": "law.validation.invalid_document",
+    "fix": "Fix the LawIR document to match the closed law schema with valid scope, response, bindings, and predicate fields."
+  },
+  {
+    "code": "law.validation.unsupported_temporal",
+    "fix": "Replace the unsupported construct with a declaration admitted by the selected profile and run admission again."
+  },
+  {
+    "code": "law.wording.duplicate_locale",
+    "fix": "Keep one locale entry per case-insensitive BCP 47 identity."
+  },
+  {
+    "code": "law.wording.incomplete_locale",
+    "fix": "Supply every required template, semantic label and phrase for the declared locale."
+  },
+  {
+    "code": "law.wording.invalid_locale",
+    "fix": "Use a well-formed BCP 47 tag and declare it in the reviewed wording map."
+  },
+  {
+    "code": "law.wording.unknown_locale",
+    "fix": "Supply the reviewed wording map for the applicable law and choose a locale present in that map; omit wording when no law applies."
+  },
+  {
+    "code": "layout.validation.invalid_inline_field",
+    "fix": "Correct or remove the malformed legacy inline layout field so it matches the admitted layout schema."
+  },
+  {
+    "code": "layout.validation.merge_conflict",
+    "fix": "Remove the conflicting inline layout value or update the explicit layout artifact so only one layout definition governs the path."
+  },
+  {
+    "code": "layout.validation.orphaned_entry",
+    "fix": "Remove the orphaned layout entry or restore the matching semantic property, group, or element id it references."
+  },
+  {
+    "code": "ledger.account.duplicate",
+    "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path."
+  },
+  {
+    "code": "ledger.account.duplicate_unit",
+    "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path."
+  },
+  {
+    "code": "ledger.account.no_units",
+    "fix": "Declare at least one conserved unit in the account's admitted units list."
+  },
+  {
+    "code": "ledger.account.unknown_unit",
+    "fix": "Include the referenced declaration at its exact required identity, kind and version in the effective definition set."
+  },
+  {
+    "code": "ledger.amount.bound_overflow",
+    "no_fix": "No automatic repair preserves the declared arithmetic bounds; review the amount expression and parameter bounds without weakening protected constraints."
+  },
+  {
+    "code": "ledger.amount.constant_scale_exceeds_result",
+    "fix": "Reduce the constant's decimal scale to at most resultScale, or raise resultScale within the unit's declared precision."
+  },
+  {
+    "code": "ledger.amount.duplicate_parameter_term",
+    "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path."
+  },
+  {
+    "code": "ledger.amount.normalization_overflow",
+    "no_fix": "Exact coefficient normalization exceeds the arithmetic representation; an equivalent representable expression requires author review."
+  },
+  {
+    "code": "ledger.amount.result_scale_exceeds_unit",
+    "fix": "Reduce resultScale to at most the unit's declared precision, or increase the unit's precision if the contract permits it."
+  },
+  {
+    "code": "ledger.amount.result_scale_out_of_range",
+    "fix": "Set resultScale to a non-negative integer no greater than the profile maximum."
+  },
+  {
+    "code": "ledger.amount.term_scale_exceeds_result",
+    "fix": "Lower the parameter or coefficient decimal scale so their combined scale does not exceed resultScale or overflow the representation."
+  },
+  {
+    "code": "ledger.amount.unknown_parameter",
+    "fix": "Include the referenced declaration at its exact required identity, kind and version in the effective definition set."
+  },
+  {
+    "code": "ledger.certificate.claim_mismatch",
+    "fix": "Regenerate the certificate from the current deterministic checker result. Never edit its claims to match."
+  },
+  {
+    "code": "ledger.certificate.hash_mismatch",
+    "fix": "Regenerate the certificate with the checker from the ledger pack. A certificate whose identity does not match its claims was altered; never edit the hash to match."
+  },
+  {
+    "code": "ledger.certificate.pack_mismatch",
+    "fix": "Regenerate the certificate for the exact ledger pack being supplied, or supply the pack the certificate was issued for."
+  },
+  {
+    "code": "ledger.certificate.version_mismatch",
+    "fix": "Regenerate the certificate with the active checker and IR version."
+  },
+  {
+    "code": "ledger.commit.evidence_mismatch",
+    "no_fix": "The commit evidence differs from the prepared posting. Prepare the posting again and commit with the evidence that preparation returns. Never edit evidence to match."
+  },
+  {
+    "code": "ledger.commit.idempotency_mismatch",
+    "no_fix": "The idempotency lookup returned a record of another scope or key. That is a fault of the host's storage, not of the definitions; nothing an author edits repairs it."
+  },
+  {
+    "code": "ledger.commit.owner_version_overflow",
+    "no_fix": "The owner version is exhausted; this profile defines no safe reset or automatic version migration."
+  },
+  {
+    "code": "ledger.commit.partial_evidence",
+    "no_fix": "The host returned incomplete durable commit records. Reconcile or re-read commit state from the cell host; never fabricate missing commit evidence."
+  },
+  {
+    "code": "ledger.identifier.empty",
+    "fix": "Provide a non-empty ledger identifier with no leading or trailing whitespace."
+  },
+  {
+    "code": "ledger.layer.duplicate",
+    "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path."
+  },
+  {
+    "code": "ledger.leg.account_unit_mismatch",
+    "fix": "Use a unit that the posting account admits, or add the unit to the account's admitted units list."
+  },
+  {
+    "code": "ledger.leg.duplicate",
+    "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path."
+  },
+  {
+    "code": "ledger.leg.empty_layer",
+    "fix": "Set the leg's layer to a non-empty declared balance layer identifier."
+  },
+  {
+    "code": "ledger.leg.unknown_account",
+    "fix": "Include the referenced declaration at its exact required identity, kind and version in the effective definition set."
+  },
+  {
+    "code": "ledger.leg.unknown_layer",
+    "fix": "Include the referenced declaration at its exact required identity, kind and version in the effective definition set."
+  },
+  {
+    "code": "ledger.leg.unknown_unit",
+    "fix": "Include the referenced declaration at its exact required identity, kind and version in the effective definition set."
+  },
+  {
+    "code": "ledger.numeric.invalid_integer",
+    "fix": "Write the ledger integer value as a valid signed 128-bit base-10 integer string."
+  },
+  {
+    "code": "ledger.numeric.non_canonical_integer",
+    "fix": "Write the integer in canonical decimal form without leading zeros, a leading plus sign, or whitespace."
+  },
+  {
+    "code": "ledger.ontology.empty_artifact_id",
+    "fix": "Set ontology artifactId to a non-empty canonical artifact identifier."
+  },
+  {
+    "code": "ledger.ontology.empty_artifact_version",
+    "fix": "Set ontology artifactVersion to a non-empty canonical SemVer version."
+  },
+  {
+    "code": "ledger.ontology.invalid_artifact_sha256",
+    "fix": "Set ontology artifactSha256 to the exact 64-character lowercase hexadecimal SHA-256 digest of the referenced ontology artifact."
+  },
+  {
+    "code": "ledger.ontology.non_exact_artifact_id",
+    "fix": "Specify one exact ontology artifactId with no whitespace or wildcard characters."
+  },
+  {
+    "code": "ledger.ontology.non_exact_artifact_version",
+    "fix": "Pin one exact ontology artifactVersion instead of a version range or wildcard."
+  },
+  {
+    "code": "ledger.pack.empty_id",
+    "fix": "Set packId on the quantity ledger pack to a non-empty canonical identifier."
+  },
+  {
+    "code": "ledger.pack.no_accounts",
+    "fix": "Declare at least one posting account in the ledger pack's accounts list."
+  },
+  {
+    "code": "ledger.pack.no_layers",
+    "fix": "Declare at least one balance layer in the ledger pack's layers list."
+  },
+  {
+    "code": "ledger.pack.no_templates",
+    "fix": "Declare at least one conserved transaction template in the ledger pack's templates list."
+  },
+  {
+    "code": "ledger.pack.no_units",
+    "fix": "Declare at least one conserved unit in the ledger pack's units list."
+  },
+  {
+    "code": "ledger.pack.unsupported_ir_version",
+    "fix": "Replace the unsupported construct with a declaration admitted by the selected profile and run admission again."
+  },
+  {
+    "code": "ledger.parameter.duplicate",
+    "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path."
+  },
+  {
+    "code": "ledger.parameter.invalid_bounds",
+    "fix": "Set minUnscaled to a value less than or equal to maxUnscaled on the ledger parameter."
+  },
+  {
+    "code": "ledger.parameter.scale_out_of_range",
+    "fix": "Set the ledger parameter's decimal scale to a non-negative integer no greater than the profile maximum."
+  },
+  {
+    "code": "ledger.posting.certificate_coverage_mismatch",
+    "fix": "Regenerate the certificates so that exactly one covers each evaluated unit and layer partition."
+  },
+  {
+    "code": "ledger.posting.contract_version_mismatch",
+    "fix": "Use the posting contract version the message names as expected."
+  },
+  {
+    "code": "ledger.posting.identity_empty",
+    "fix": "Supply a non-empty posting identity string with no leading or trailing whitespace at the reported path."
+  },
+  {
+    "code": "ledger.posting.reference_mismatch",
+    "fix": "Prepare the posting again against the installed pack seal and the active checker. Never edit the references to match."
+  },
+  {
+    "code": "ledger.runtime.duplicate_parameter",
+    "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path."
+  },
+  {
+    "code": "ledger.runtime.evaluation_overflow",
+    "no_fix": "Exact coefficient multiplication or accumulation overflowed; changing the amounts or arithmetic contract requires author review."
+  },
+  {
+    "code": "ledger.runtime.missing_parameter",
+    "fix": "Declare the missing member at the reported path using the owning definition schema."
+  },
+  {
+    "code": "ledger.runtime.parameter_out_of_bounds",
+    "fix": "Pass a runtime parameter value within the template parameter's sealed [min, max] bounds."
+  },
+  {
+    "code": "ledger.runtime.parameter_scale_mismatch",
+    "fix": "Pass the runtime parameter at the exact decimal scale declared by the ledger template."
+  },
+  {
+    "code": "ledger.runtime.unbalanced",
+    "no_fix": "The runtime posting legs did not sum to zero for the reported unit and layer; inspect the runtime amounts and balancing leg before retrying."
+  },
+  {
+    "code": "ledger.runtime.unknown_parameter",
+    "fix": "Include the referenced declaration at its exact required identity, kind and version in the effective definition set."
+  },
+  {
+    "code": "ledger.runtime.unknown_template",
+    "fix": "Include the referenced declaration at its exact required identity, kind and version in the effective definition set."
+  },
+  {
+    "code": "ledger.template.duplicate",
+    "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path."
+  },
+  {
+    "code": "ledger.template.residual_overflow",
+    "no_fix": "Combining constant leg residuals overflowed i128; changing amounts or precision alters the accounting contract and requires author review."
+  },
+  {
+    "code": "ledger.template.too_few_legs",
+    "fix": "Add at least one balancing leg so the conserved transaction template declares two or more legs."
+  },
+  {
+    "code": "ledger.template.unbalanced_coefficient",
+    "fix": "Adjust the legs' signed parameter coefficients for the reported parameter, unit, and layer so they sum to zero."
+  },
+  {
+    "code": "ledger.template.unbalanced_constant",
+    "fix": "Adjust the legs' signed constant amounts for the reported unit and layer so they sum to zero."
+  },
+  {
+    "code": "ledger.unit.duplicate",
+    "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path."
+  },
+  {
+    "code": "ledger.unit.duplicate_unit_term",
+    "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path."
+  },
+  {
+    "code": "ledger.unit.empty_quantity_kind_term",
+    "fix": "Set quantityKindTermId to a non-empty canonical ontology term identifier."
+  },
+  {
+    "code": "ledger.unit.empty_unit_term",
+    "fix": "Set unitTermId to a non-empty canonical ontology term identifier."
+  },
+  {
+    "code": "ledger.unit.inconsistent_dimension_binding",
+    "fix": "Keep unit terms and quantity-kind terms disjoint across the pack: no unitTermId may also be used as any unit's quantityKindTermId."
+  },
+  {
+    "code": "ledger.unit.invalid_quantity_kind_term",
+    "fix": "Set quantityKindTermId to one exact ontology term identity without whitespace or wildcards."
+  },
+  {
+    "code": "ledger.unit.invalid_unit_term",
+    "fix": "Set unitTermId to one exact ontology term identity without whitespace or wildcards."
+  },
+  {
+    "code": "ledger.unit.scale_out_of_range",
+    "fix": "Set the unit's decimal precision to a non-negative integer no greater than the profile maximum."
+  },
+  {
+    "code": "ledger.validation.too_many_diagnostics",
+    "no_fix": "Ledger validation stopped at its diagnostic count or byte cap; fix the earlier reported ledger errors and rerun validation to inspect any remaining findings."
+  },
+  {
+    "code": "lifecycle.soundness.cancellation_dead_end",
+    "fix": "Add an unguarded path from each listed state to a completed, compensated or resting ending, or drop the exception and keep the deadline strict."
+  },
+  {
+    "code": "lifecycle.soundness.compensation_not_closed",
+    "fix": "Route every path from the dispatching transition to that ending through its compensating transition."
+  },
+  {
+    "code": "lifecycle.soundness.completion_unknown",
+    "fix": "Add an unguarded exit, or check the bounded lifecycle graph, which decides the guards."
+  },
+  {
+    "code": "lifecycle.soundness.deadline_without_remedy",
+    "fix": "Route the deadline to a remedy, a compensation or an ending."
+  },
+  {
+    "code": "lifecycle.soundness.fact_guarded",
+    "fix": "Remove the guard: a fact commits, posts a variance or shortfall, or is quarantined. Make it a request if it may be refused."
+  },
+  {
+    "code": "lifecycle.soundness.fact_refused",
+    "fix": "Post the excess to a variance or shortfall bucket instead of refusing, or make the transition a request with a non-request exit."
+  },
+  {
+    "code": "lifecycle.soundness.invalid_ending",
+    "fix": "Name each ending once, give final outcomes only to terminal states and the resting outcome only to non-terminal ones."
+  },
+  {
+    "code": "lifecycle.soundness.invalid_event",
+    "fix": "Use a lowercase unique event id, and ignore an event only in listed states, with a reason, where no transition handles it."
+  },
+  {
+    "code": "lifecycle.soundness.invalid_module_name",
+    "fix": "Name the module with a letter followed by letters, digits or underscores."
+  },
+  {
+    "code": "lifecycle.soundness.invalid_trigger",
+    "fix": "Give timers positive canonical milliseconds, trigger only on declared events, leave triggered transitions as facts, and compensate with another declared transition."
+  },
+  {
+    "code": "lifecycle.soundness.law_blocked_exit",
+    "fix": "Add an exit the laws allow, an exception to the blocking law (owner only), a remedy, or declare the state an ending."
+  },
+  {
+    "code": "lifecycle.soundness.no_ending",
+    "fix": "Declare the lifecycle's endings: terminal states with outcomes, or resting states for a perpetual object."
+  },
+  {
+    "code": "lifecycle.soundness.product_limit",
+    "fix": "Split the page machine or the lifecycle so their product stays within 65,536 states."
+  },
+  {
+    "code": "lifecycle.soundness.sync_conflict",
+    "fix": "Give each UI edge one entry: together with one backend transition, or alone."
+  },
+  {
+    "code": "lifecycle.soundness.timer_cycle",
+    "fix": "Break the cycle with an action or an event, or give it an exit to an ending."
+  },
+  {
+    "code": "lifecycle.soundness.trap",
+    "fix": "Add an exit transition, a remedy or compensation, or declare an ending with an outcome."
+  },
+  {
+    "code": "lifecycle.soundness.unhandled_event",
+    "fix": "Add a transition the event triggers from the state, or list the state in the event's ignoredIn with a reason."
+  },
+  {
+    "code": "lifecycle.soundness.wait_without_deadline",
+    "fix": "Add a timer transition out of the state that leads to a remedy or an ending."
+  },
+  {
+    "code": "lifecycle.validation.dead_end_state",
+    "no_fix": "The intended permitted outgoing transition or terminal status requires review of the authored lifecycle."
+  },
+  {
+    "code": "lifecycle.validation.default_not_initial",
+    "fix": "Choose a default from the declared initial states."
+  },
+  {
+    "code": "lifecycle.validation.drops_guard",
+    "fix": "Restate every inherited guard; append refinements without dropping inherited conditions."
+  },
+  {
+    "code": "lifecycle.validation.duplicate_lifecycle",
+    "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path."
+  },
+  {
+    "code": "lifecycle.validation.duplicate_state",
+    "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path."
+  },
+  {
+    "code": "lifecycle.validation.duplicate_transition",
+    "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path."
+  },
+  {
+    "code": "lifecycle.validation.duplicate_transition_id",
+    "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path."
+  },
+  {
+    "code": "lifecycle.validation.empty_guard",
+    "fix": "Supply a nonblank guard expression with the admitted boolean type."
+  },
+  {
+    "code": "lifecycle.validation.empty_initial",
+    "fix": "Declare at least one permitted initial state."
+  },
+  {
+    "code": "lifecycle.validation.empty_transition_source",
+    "fix": "Declare at least one valid source state for the transition."
+  },
+  {
+    "code": "lifecycle.validation.invalid_guard",
+    "fix": "Repair the guard as a typed boolean expression using admitted properties and operators."
+  },
+  {
+    "code": "lifecycle.validation.invalid_guard_diagnostic",
+    "fix": "Set guardRefusalCode to an inherited registered runtime error code."
+  },
+  {
+    "code": "lifecycle.validation.invalid_transition_id",
+    "fix": "Use a transition id matching [a-z][a-z0-9_]*."
+  },
+  {
+    "code": "lifecycle.validation.path_property_violated",
+    "no_fix": "A law-preserving route through the required state depends on the authored lifecycle and cannot be inferred automatically."
+  },
+  {
+    "code": "lifecycle.validation.property_computed",
+    "fix": "Bind the lifecycle to a stored property whose state changes through declared transitions."
+  },
+  {
+    "code": "lifecycle.validation.property_not_enum",
+    "fix": "Declare the lifecycle property as a local enum containing its states."
+  },
+  {
+    "code": "lifecycle.validation.property_nullable",
+    "fix": "Make the lifecycle property non-nullable and supply an admitted initial state."
+  },
+  {
+    "code": "lifecycle.validation.self_transition",
+    "fix": "Use a declared transition that changes state; remove the self-transition."
+  },
+  {
+    "code": "lifecycle.validation.terminal_has_transition",
+    "fix": "Remove the outgoing transition from the declared terminal state."
+  },
+  {
+    "code": "lifecycle.validation.undeclared_write",
+    "fix": "For creation, use an admitted initial state; for later state changes, use a declared transition matching the source and destination."
+  },
+  {
+    "code": "lifecycle.validation.unknown_property",
+    "fix": "Set the lifecycle's property to an existing stored property declared on the object type, or declare that property on the type."
+  },
+  {
+    "code": "lifecycle.validation.unknown_state",
+    "fix": "Reference an existing declared lifecycle property, state or transition with its exact identity."
+  },
+  {
+    "code": "lifecycle.validation.unreachable_state",
+    "no_fix": "The intended reachability contract must determine whether to connect or remove this state."
+  },
+  {
+    "code": "lifecycle.validation.widens_initial",
+    "fix": "Retain only initial states admitted by the inherited lifecycle."
+  },
+  {
+    "code": "lifecycle.validation.widens_transition",
+    "fix": "Retain only inherited transitions; a subtype may drop transitions but cannot introduce new ones."
+  },
+  {
+    "code": "mapping.interpretation.invalid_endpoint",
+    "fix": "Bind the interpretation endpoint to one retained business pack, declare it as an exact required dependency, and match its version and content identity."
+  },
+  {
+    "code": "mapping.interpretation.unsupported",
+    "fix": "Replace the unsupported construct with a declaration admitted by the selected profile and run admission again."
+  },
+  {
+    "code": "mapping.model.expression_type",
+    "fix": "Fix the mapping expression so its operand types and result match the source dataset fields and target property type."
+  },
+  {
+    "code": "mapping.model.interface_not_implemented",
+    "fix": "Add the interface to the object type's implements list and satisfy its requirements, or target an object type that implements it."
+  },
+  {
+    "code": "mapping.model.invalid_entitlement_condition",
+    "fix": "Use a condition link whose target matches the expected entitlement target object type."
+  },
+  {
+    "code": "mapping.model.invalid_entitlement_grantee",
+    "fix": "Set the entitlement grantee kind and object type to a canonical identity type admitted by the entitlement model."
+  },
+  {
+    "code": "mapping.model.invalid_entitlement_join",
+    "fix": "Fix the entitlement join's alias, join key, provenance, and field types to match the joined source dataset schemas."
+  },
+  {
+    "code": "mapping.model.invalid_nesting",
+    "fix": "Reference a child dataset declared under the parent dataset's named nesting field, or flatten the mapping rule."
+  },
+  {
+    "code": "mapping.model.invalid_on_delete",
+    "fix": "Set onDelete to a declared terminal state of the target object type's lifecycle."
+  },
+  {
+    "code": "mapping.model.lifecycle_member",
+    "fix": "Use a lifecycle mapping rule for lifecycle properties; use a property mapping rule when the named property has no lifecycle."
+  },
+  {
+    "code": "mapping.model.link_claim_type_missing",
+    "fix": "Include norn.ObservedLinkClaim (registry/core/artifacts/norn.ObservedLinkClaim.entity.json) in the definition set, or install on a host whose trusted base carries it: the cell records every mapped link as an observed link claim."
+  },
+  {
+    "code": "mapping.model.link_target_mismatch",
+    "fix": "Map the link to an object type admitted by the link's declared target (or a subtype of it), or update the link target on the object type."
+  },
+  {
+    "code": "mapping.model.read_only_member",
+    "fix": "Remove the mapping assignment to the computed read-only property; map only stored properties."
+  },
+  {
+    "code": "mapping.model.source_hash_mismatch",
+    "fix": "Review the source schema as it now is and bind the mapping to the hash of the version you reviewed; if the schema should not have changed, restore the reviewed schema. Never copy the new hash without that review."
+  },
+  {
+    "code": "mapping.model.undeclared_dependency",
+    "fix": "Include the referenced declaration at its exact required identity, kind and version in the effective definition set."
+  },
+  {
+    "code": "mapping.model.unencodable_member",
+    "fix": "Map the property to a type with an action-input encoding, or remove it from the action-backed mapping rule."
+  },
+  {
+    "code": "mapping.model.unknown_dataset",
+    "fix": "Include the referenced declaration at its exact required identity, kind and version in the effective definition set."
+  },
+  {
+    "code": "mapping.model.unknown_entitlement_field",
+    "fix": "Include the referenced declaration at its exact required identity, kind and version in the effective definition set."
+  },
+  {
+    "code": "mapping.model.unknown_field",
+    "fix": "Include the referenced declaration at its exact required identity, kind and version in the effective definition set."
+  },
+  {
+    "code": "mapping.model.unknown_interface",
+    "fix": "Include the referenced declaration at its exact required identity, kind and version in the effective definition set."
+  },
+  {
+    "code": "mapping.model.unknown_member",
+    "fix": "Include the referenced declaration at its exact required identity, kind and version in the effective definition set."
+  },
+  {
+    "code": "mapping.model.unknown_object_type",
+    "fix": "Include the referenced declaration at its exact required identity, kind and version in the effective definition set."
+  },
+  {
+    "code": "mapping.model.unresolved_source",
+    "fix": "Include the referenced declaration at its exact required identity, kind and version in the effective definition set."
+  },
+  {
+    "code": "mapping.runtime.evaluation_failed",
+    "fix": "Fix the runtime mapping expression or guard against the failing source value reported in the detail."
+  },
+  {
+    "code": "mapping.runtime.invalid_key",
+    "fix": "Update the mapping key expression or source record so it evaluates to a non-empty string."
+  },
+  {
+    "code": "mapping.runtime.invalid_record",
+    "fix": "Correct the reported source row or nested row to match its dataset schema. For patch feeds, supply the required identity and guard fields and all inputs of any rule the patch touches. Match the mapping's declared feed mode."
+  },
+  {
+    "code": "mapping.runtime.observed_out_of_band",
+    "no_fix": "An observed external state jump has no unique shortest declared lifecycle path to infer; reconcile the source system or record an explicit transition."
+  },
+  {
+    "code": "mapping.validation.duplicate_map",
+    "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path."
+  },
+  {
+    "code": "mapping.validation.duplicate_member",
+    "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path."
+  },
+  {
+    "code": "mapping.validation.empty_scope",
+    "fix": "Populate the reported interface scope or map list with the intended declared interfaces or mappings."
+  },
+  {
+    "code": "mapping.validation.incomplete_entitlement_snapshot",
+    "fix": "List the entitlement map's source dataset and every join dataset in `requiredSnapshot`. At run time, supply a complete snapshot of each listed dataset, and after a deletion from the source or a join dataset, reconcile a complete snapshot instead of sending a row delete."
+  },
+  {
+    "code": "mapping.validation.interface_out_of_scope",
+    "fix": "Add the interface artifact to the mapping's interfaces, or target an interface the mapping already lists."
+  },
+  {
+    "code": "mapping.validation.invalid_document",
+    "fix": "Fix the MappingIR document to match the closed mapping schema for source, target, and map rules."
+  },
+  {
+    "code": "mapping.validation.invalid_entitlement_map",
+    "fix": "Fix the entitlement map declaration to specify valid source datasets, grantee, subject, condition, and permission bindings."
+  },
+  {
+    "code": "mapping.validation.invalid_expression",
+    "fix": "Fix the syntax error in the mapping expression so it compiles as a valid ZEN Expression."
+  },
+  {
+    "code": "mapping.validation.invalid_id",
+    "fix": "Rename the map id to a valid member identifier matching [a-z][a-z0-9_]*."
+  },
+  {
+    "code": "mapping.validation.invalid_identity_binding",
+    "fix": "Give each identity binding a unique exact source key, a party.Person reference and review evidence, and give every required identity link a source key that has such a binding."
+  },
+  {
+    "code": "mapping.validation.invalid_key",
+    "fix": "Remove '@' from the mapping artifactId and use a valid SemVer version so the mapping key is unambiguous."
+  },
+  {
+    "code": "mapping.validation.invalid_required_link",
+    "fix": "Map the required relationship from a source value that every record has: a record whose key for it evaluates to null cannot satisfy a required link."
+  },
+  {
+    "code": "mapping.validation.lifecycle_rule_shape",
+    "fix": "Specify exactly one of state or transition in the lifecycle mapping rule."
+  },
+  {
+    "code": "mapping.validation.unknown_target_map",
+    "fix": "Include the referenced declaration at its exact required identity, kind and version in the effective definition set."
+  },
+  {
+    "code": "mapping.vendor.invalid_contract",
+    "fix": "Fix the vendor-qualified mapping's sparse source contract under /extensions to match the vendor contract schema."
+  },
+  {
+    "code": "metric.validation.complexity_limit",
+    "fix": "Reduce the reported declaration or traversal footprint to the selected profile limit and check the complete set again."
+  },
+  {
+    "code": "metric.validation.currency_source_mismatch",
+    "fix": "Bind the metric's currency to the amount property's authoritative currency source instead of a different property."
+  },
+  {
+    "code": "metric.validation.cycle",
+    "fix": "Remove the reported cyclic dependency or reference; declare an acyclic graph and recheck the complete definition set."
+  },
+  {
+    "code": "metric.validation.duplicate_metric",
+    "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path."
+  },
+  {
+    "code": "metric.validation.fan_out",
+    "fix": "Declare a symmetric aggregation strategy for the metric, or remove the to-many dimension from its grain."
+  },
+  {
+    "code": "metric.validation.grain_mismatch",
+    "fix": "Align both ratio operands to the same object grain and time grain before dividing them."
+  },
+  {
+    "code": "metric.validation.import_gap",
+    "fix": "Supply the missing explicit ontology bindings or calculation semantics required to complete the interchange metric import."
+  },
+  {
+    "code": "metric.validation.invalid_additivity",
+    "fix": "Set the metric's additivity declaration to match its measure aggregation algebra (additive, semi-additive, or non-additive)."
+  },
+  {
+    "code": "metric.validation.invalid_conversion",
+    "fix": "Declare a valid target currency and bind a dimensionless decimal conversion rate for the currency conversion."
+  },
+  {
+    "code": "metric.validation.invalid_currency",
+    "fix": "Bind the metric's currency to a single-valued currency property on the metric's object grain."
+  },
+  {
+    "code": "metric.validation.invalid_dimension",
+    "fix": "Bind the metric dimension to a scalar property whose grain is compatible with the metric's base object type."
+  },
+  {
+    "code": "metric.validation.invalid_filter",
+    "fix": "Use a filter operator and literal value compatible with the filtered property's declared type and constraints."
+  },
+  {
+    "code": "metric.validation.invalid_measure",
+    "fix": "Apply the metric's aggregate function to a property whose type supports that aggregation."
+  },
+  {
+    "code": "metric.validation.invalid_name",
+    "fix": "Rename the metric to a lower-case identifier, optionally prefixed with dotted lower-case namespace segments."
+  },
+  {
+    "code": "metric.validation.invalid_owner",
+    "fix": "Set an explicit, non-blank owner on the metric definition."
+  },
+  {
+    "code": "metric.validation.invalid_policy",
+    "fix": "Fix the metric's authorization or freshness policy fields to match the admitted Norn policy contract."
+  },
+  {
+    "code": "metric.validation.invalid_time",
+    "fix": "Bind the metric's time axis to a single-valued date or timestamp property."
+  },
+  {
+    "code": "metric.validation.mixed_currency",
+    "fix": "Group the metric by its currency property, pin one currency with an eq filter, or declare an explicit currency conversion."
+  },
+  {
+    "code": "metric.validation.mixed_unit",
+    "fix": "Add each unit-source property of the measure to the question's grouping, or filter it with eq to one value (eq null included); while the engine admits one grouping dimension, filter: for example unit eq \"g\" and currency eq null."
+  },
+  {
+    "code": "metric.validation.ontology_projection",
+    "fix": "Regenerate or align the metric's semantic datasets and relationships so they match the authoritative ontology definitions."
+  },
+  {
+    "code": "metric.validation.partial_path",
+    "fix": "Bind currency and conversion rate inputs along total, non-nullable link paths from the metric's base object type."
+  },
+  {
+    "code": "metric.validation.ratio_aggregation",
+    "fix": "Aggregate the declared numerator and denominator separately, then divide their sums."
+  },
+  {
+    "code": "metric.validation.undeclared_additivity",
+    "fix": "Declare additivity on the numeric property type before aggregating it."
+  },
+  {
+    "code": "metric.validation.unit_mismatch",
+    "fix": "Use ratio operands with matching units and currencies, or declare an explicit unit or currency conversion."
+  },
+  {
+    "code": "metric.validation.unknown_metric",
+    "fix": "Include the referenced declaration at its exact required identity, kind and version in the effective definition set."
+  },
+  {
+    "code": "metric.validation.unknown_object",
+    "fix": "Include the referenced declaration at its exact required identity, kind and version in the effective definition set."
+  },
+  {
+    "code": "metric.validation.unknown_path",
+    "fix": "Include the referenced declaration at its exact required identity, kind and version in the effective definition set."
+  },
+  {
+    "code": "metric.validation.unsupported_semantics",
+    "fix": "Replace the unsupported construct with a declaration admitted by the selected profile and run admission again."
+  },
+  {
+    "code": "model.admission.feature_kind",
+    "fix": "Use a numeric, boolean, enum or text property as a feature, and a numeric, boolean or enum property as the target."
+  },
+  {
+    "code": "model.admission.prediction_type_mismatch",
+    "fix": "Name an object type that declares text properties subject and model_version and every output as a property of the same type, scale, unit and nullability (an enum with at least the output's values)."
+  },
+  {
+    "code": "model.admission.unknown_feature",
+    "fix": "Name a property the input object type declares, inherits, implements or gains from an extension."
+  },
+  {
+    "code": "model.admission.unknown_input",
+    "fix": "Include the input object type in the artifact set or the installed base, or name a declared one."
+  },
+  {
+    "code": "model.law.personal_data_never_trains",
+    "fix": "Declare the marking's mask as a pseudonym, so the model trains on stable pseudonyms, or drop the field from the model's features and target."
+  },
+  {
+    "code": "model.validation.duplicate_id",
+    "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path."
+  },
+  {
+    "code": "model.validation.invalid_contract",
+    "fix": "Point the contract at a declared output and use a rule its type admits: range and finite for numeric outputs, oneOf for enum or text outputs."
+  },
+  {
+    "code": "model.validation.invalid_id",
+    "fix": "Rename the id at the reported path to the grammar the message names."
+  },
+  {
+    "code": "model.validation.invalid_output",
+    "fix": "Declare the output as an inline text, integer, decimal, boolean or enum type; give a decimal a static unit or none."
+  },
+  {
+    "code": "model.validation.invalid_payload",
+    "fix": "Fix the ModelIR payload to match its strict root schema without missing or unknown fields."
+  },
+  {
+    "code": "model.validation.target_in_features",
+    "fix": "Remove the target property from the model's features."
+  },
+  {
+    "code": "model.validation.trust_without_contract",
+    "fix": "Add at least one contract on an output, or declare the model's trust as opaque."
+  },
+  {
+    "code": "model.validation.unsupported_trust",
+    "fix": "Declare the model's trust as opaque, or as contract_checked with at least one contract."
+  },
+  {
+    "code": "object_type.validation.additivity_not_refined",
+    "fix": "Declare the same additivity the requirement or overridden property declares, or none; declare a different one only where the requirement declares none."
+  },
+  {
+    "code": "object_type.validation.computed_key_component",
+    "fix": "Remove the computed property from the identity key and use stored properties for identity components."
+  },
+  {
+    "code": "object_type.validation.computed_with_default",
+    "fix": "Remove the default value from the computed property; computed properties are read-only and derive their value from their expression."
+  },
+  {
+    "code": "object_type.validation.default_out_of_range",
+    "fix": "Change the property's default value to fall within the declared numeric or temporal range."
+  },
+  {
+    "code": "object_type.validation.default_type_mismatch",
+    "fix": "Change the property's default literal to match the declared property type."
+  },
+  {
+    "code": "object_type.validation.default_unchecked",
+    "fix": "Omit the default from this property; defaults are only admitted on property types that can be statically type-checked."
+  },
+  {
+    "code": "object_type.validation.default_violates_constraint",
+    "fix": "Change the property's default value so it satisfies all declared constraints on the property."
+  },
+  {
+    "code": "object_type.validation.duplicate_interface",
+    "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path."
+  },
+  {
+    "code": "object_type.validation.duplicate_invariant_id",
+    "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path."
+  },
+  {
+    "code": "object_type.validation.duplicate_key_component",
+    "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path."
+  },
+  {
+    "code": "object_type.validation.duplicate_key_name",
+    "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path."
+  },
+  {
+    "code": "object_type.validation.duplicate_link_id",
+    "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path."
+  },
+  {
+    "code": "object_type.validation.duplicate_name",
+    "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path."
+  },
+  {
+    "code": "object_type.validation.duplicate_normalization",
+    "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path."
+  },
+  {
+    "code": "object_type.validation.duplicate_property_id",
+    "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path."
+  },
+  {
+    "code": "object_type.validation.empty_computed",
+    "fix": "Provide a non-blank ZEN Expression for the computed property, or declare the property as stored."
+  },
+  {
+    "code": "object_type.validation.empty_identity_rule",
+    "fix": "Declare at least one normalize step or a matchPolicy on the identity rule, or omit the empty identity rule."
+  },
+  {
+    "code": "object_type.validation.empty_invariant_expression",
+    "fix": "Provide a non-blank boolean ZEN Expression for the invariant, or remove the unused invariant."
+  },
+  {
+    "code": "object_type.validation.empty_invariant_message",
+    "fix": "Provide a non-blank human-readable message explaining what the invariant enforces."
+  },
+  {
+    "code": "object_type.validation.empty_key",
+    "fix": "List at least one non-nullable stored property in the identity key's properties array, or remove the empty key."
+  },
+  {
+    "code": "object_type.validation.empty_normalization",
+    "fix": "Add at least one normalization step for the key component, or omit its normalization entry."
+  },
+  {
+    "code": "object_type.validation.extension_namespace_mismatch",
+    "fix": "Set the extension's namespace to match the declaring tenant's namespace."
+  },
+  {
+    "code": "object_type.validation.extension_of_local_type",
+    "fix": "Declare the properties and links directly on the object type in this layer instead of wrapping them in an extension."
+  },
+  {
+    "code": "object_type.validation.extension_shadows_member",
+    "fix": "Rename the extension member with its layer namespace prefix so it does not shadow the inherited or base member id."
+  },
+  {
+    "code": "object_type.validation.foreign_inverse",
+    "fix": "Move the link into an extension so its inverse role is namespaced, or omit the inverse role when targeting a type owned by another layer."
+  },
+  {
+    "code": "object_type.validation.inadmissible_key_kind",
+    "fix": "Key on a property kind with canonical equality instead of a json-ext or record property; for a timestamp component, set timezone to \"utc\"."
+  },
+  {
+    "code": "object_type.validation.inheritance_budget_exhausted",
+    "fix": "Reduce the reported declaration or traversal footprint to the selected profile limit and check the complete set again."
+  },
+  {
+    "code": "object_type.validation.inheritance_cycle",
+    "fix": "Remove the reported cyclic dependency or reference; declare an acyclic graph and recheck the complete definition set."
+  },
+  {
+    "code": "object_type.validation.interface_link_target_mismatch",
+    "fix": "Change the link's target to the type required by the interface (or a subtype narrowing of it)."
+  },
+  {
+    "code": "object_type.validation.interface_link_widens_cardinality",
+    "fix": "Narrow the link's cardinality to match or tighten what the implemented interface requires."
+  },
+  {
+    "code": "object_type.validation.interface_property_type_mismatch",
+    "fix": "Change the property's type to match or narrow the type required by the implemented interface."
+  },
+  {
+    "code": "object_type.validation.interface_property_widens_nullability",
+    "fix": "Mark the property as non-nullable so it satisfies the implemented interface's required-value contract."
+  },
+  {
+    "code": "object_type.validation.interface_requirement_conflict",
+    "no_fix": "The implemented interfaces declare incompatible requirements for the same member; remove one conflicting interface or reconcile the interface contracts."
+  },
+  {
+    "code": "object_type.validation.invalid_accounting_leg_declaration",
+    "fix": "Declare a valid accounting leg mapping on the object type without altering a mapping inherited from a marked supertype."
+  },
+  {
+    "code": "object_type.validation.invalid_computed",
+    "fix": "Rewrite the computed property's expression using valid ZEN Expression syntax."
+  },
+  {
+    "code": "object_type.validation.invalid_extension_namespace",
+    "fix": "Rename the extension namespace to a single lower-case alphanumeric segment matching [a-z][a-z0-9]*."
+  },
+  {
+    "code": "object_type.validation.invalid_invariant_expression",
+    "fix": "Rewrite the invariant's expression using valid boolean ZEN Expression syntax."
+  },
+  {
+    "code": "object_type.validation.invalid_invariant_id",
+    "fix": "Rename the invariant id to match [a-z][a-z0-9_]*."
+  },
+  {
+    "code": "object_type.validation.invalid_key_name",
+    "fix": "Rename the identity key to match [a-z][a-z0-9_]*."
+  },
+  {
+    "code": "object_type.validation.invalid_link_id",
+    "fix": "Rename the link or inverse role id to match [a-z][a-z0-9_]*."
+  },
+  {
+    "code": "object_type.validation.invalid_match_policy",
+    "fix": "Format the identity match policy as dot-separated segments matching [a-z][a-z0-9_]*."
+  },
+  {
+    "code": "object_type.validation.invalid_name",
+    "fix": "Rename the object type to dotted lower-case namespace segments followed by a PascalCase name, such as \"retail.Sku\"."
+  },
+  {
+    "code": "object_type.validation.invalid_naming_series",
+    "fix": "Fix the naming series prefix, counter format, or target key configuration to match the EntityIR naming-series contract."
+  },
+  {
+    "code": "object_type.validation.invalid_owned_collection",
+    "fix": "Bind the owned collection to a many/from-one link with an exact child type, stable text id, ordering integer, and valid row bound."
+  },
+  {
+    "code": "object_type.validation.invalid_property_id",
+    "fix": "Rename the property id to match [a-z][a-z0-9_]*."
+  },
+  {
+    "code": "object_type.validation.invalid_status_date",
+    "fix": "Format the object type's deprecated-since date as a valid calendar date in \"YYYY-MM-DD\" format."
+  },
+  {
+    "code": "object_type.validation.link_override_changes_acyclic",
+    "fix": "Keep the inherited acyclic setting unchanged on the overriding link."
+  },
+  {
+    "code": "object_type.validation.link_override_redeclares",
+    "fix": "Omit the redeclared member from the overriding link; overrides inherit it automatically from the parent link."
+  },
+  {
+    "code": "object_type.validation.link_override_target_mismatch",
+    "fix": "Set the overriding link's target to the inherited target type or a subtype narrowing of it."
+  },
+  {
+    "code": "object_type.validation.link_override_widens_cardinality",
+    "fix": "Narrow the overriding link's cardinality (for example many to one, or optional to required) rather than widening it."
+  },
+  {
+    "code": "object_type.validation.link_property_markings_unsupported",
+    "fix": "Replace the unsupported construct with a declaration admitted by the selected profile and run admission again."
+  },
+  {
+    "code": "object_type.validation.link_property_protection_unsupported",
+    "fix": "Replace the unsupported construct with a declaration admitted by the selected profile and run admission again."
+  },
+  {
+    "code": "object_type.validation.member_id_conflict",
+    "fix": "Rename the conflicting property, link, or inverse role so every member on the object type has a unique id."
+  },
+  {
+    "code": "object_type.validation.missing_interface_link",
+    "fix": "Declare the missing member at the reported path using the owning definition schema."
+  },
+  {
+    "code": "object_type.validation.missing_interface_property",
+    "fix": "Declare the missing member at the reported path using the owning definition schema."
+  },
+  {
+    "code": "object_type.validation.normalization_not_applicable",
+    "fix": "Remove normalization from the non-text key component; normalization steps only apply to text properties."
+  },
+  {
+    "code": "object_type.validation.normalization_not_in_key",
+    "fix": "Remove the normalization entry or add the named property to the identity key's properties list."
+  },
+  {
+    "code": "object_type.validation.nullable_key_component",
+    "fix": "Make the key component property non-nullable, or remove it from the identity key."
+  },
+  {
+    "code": "object_type.validation.override_computed",
+    "fix": "Keep computed properties un-overridden and declare overriding properties as stored, not computed."
+  },
+  {
+    "code": "object_type.validation.override_type_mismatch",
+    "fix": "Change the overriding property's type to match the inherited type or a strictly narrower refinement of it."
+  },
+  {
+    "code": "object_type.validation.override_widens_nullability",
+    "fix": "Mark the overriding property as non-nullable; an override cannot widen a non-nullable inherited property to nullable."
+  },
+  {
+    "code": "object_type.validation.redundant_key",
+    "fix": "Remove the duplicate identity key; two keys with the same components, normalization, and match policy enforce the same uniqueness."
+  },
+  {
+    "code": "object_type.validation.reserved_member_separator",
+    "fix": "Remove \"__\" from the member id; double underscores are reserved for namespaced extension members (\"<namespace>__<name>\")."
+  },
+  {
+    "code": "object_type.validation.shadows_base",
+    "fix": "Do not redefine an installed base definition. Extend it or add a subtype under your own name."
+  },
+  {
+    "code": "object_type.validation.tenant_type_not_subtype",
+    "fix": "Declare extends on the tenant object type to specialize an installed base type; tenants cannot define new root base types."
+  },
+  {
+    "code": "object_type.validation.tenant_type_outside_namespace",
+    "fix": "Rename the tenant object type under the tenant's declared namespace prefix (for example \"<tenant>.TypeName\")."
+  },
+  {
+    "code": "object_type.validation.unknown_extension_target",
+    "fix": "Include the referenced declaration at its exact required identity, kind and version in the effective definition set."
+  },
+  {
+    "code": "object_type.validation.unknown_interface",
+    "fix": "Include the referenced declaration at its exact required identity, kind and version in the effective definition set."
+  },
+  {
+    "code": "object_type.validation.unknown_key_property",
+    "fix": "Include the referenced declaration at its exact required identity, kind and version in the effective definition set."
+  },
+  {
+    "code": "object_type.validation.unknown_link_target",
+    "fix": "Include the referenced declaration at its exact required identity, kind and version in the effective definition set."
+  },
+  {
+    "code": "object_type.validation.unknown_replacement",
+    "fix": "Include the referenced declaration at its exact required identity, kind and version in the effective definition set."
+  },
+  {
+    "code": "object_type.validation.unknown_supertype",
+    "fix": "Include the referenced declaration at its exact required identity, kind and version in the effective definition set."
+  },
+  {
+    "code": "object_type.validation.unnamespaced_member",
+    "fix": "Prefix the added extension member id with \"<namespace>__\" matching the layer's extension namespace."
+  },
+  {
+    "code": "object_type.validation.unsatisfiable_constraints",
+    "fix": "Relax or reconcile the conflicting constraints on the property so at least one valid value satisfies all of them."
+  },
+  {
+    "code": "ontology.lint.deep_hierarchy",
+    "fix": "Flatten the object type's inheritance chain within the maximum depth by replacing intermediate supertypes with interfaces or composition."
+  },
+  {
+    "code": "ontology.lint.duplicate_definition",
+    "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path."
+  },
+  {
+    "code": "ontology.lint.incomplete_provenance",
+    "fix": "Populate the missing provenance fields on the artifact so its origin and lineage are complete."
+  },
+  {
+    "code": "ontology.lint.mega_object",
+    "fix": "Split the object type into smaller, cohesive business concepts linked together so each type stays within the member count threshold."
+  },
+  {
+    "code": "ontology.lint.plural_type_name",
+    "fix": "Rename the type to the singular form of the business concept representing a single instance."
+  },
+  {
+    "code": "ontology.lint.redundant_member_prefix",
+    "fix": "Remove the repeated type-name prefix from the member id so the member is named concisely within its owning type."
+  },
+  {
+    "code": "ontology.lint.source_mirroring",
+    "fix": "Model the domain concept in business terms rather than mirroring the source table's columns, and bridge the two with a mapping artifact."
+  },
+  {
+    "code": "ontology.lint.unknown_mapping_target",
+    "fix": "Include the referenced declaration at its exact required identity, kind and version in the effective definition set."
+  },
+  {
+    "code": "ontology.lint.unmapped_required_member",
+    "fix": "Declare the missing member at the reported path using the owning definition schema."
+  },
+  {
+    "code": "ontology.lint.unmapped_source_field",
+    "fix": "Map each reported source field to a target member, or list it in the object map's ignoredFields with a field and a reason."
+  },
+  {
+    "code": "ontology.lint.untraceable_provenance",
+    "fix": "Declare the required provenance member on the artifact so its origin can be traced."
+  },
+  {
+    "code": "ontology.lint.versioned_name",
+    "fix": "Remove the version or copy marker from the type name and track revisions through the artifact's version field instead."
+  },
+  {
+    "code": "ontology.lint.weak_relationship",
+    "fix": "Replace the scalar foreign-key property with a typed link to the target object type."
+  },
+  {
+    "code": "ontology_instance.validation.invalid_payload",
+    "fix": "Update the ontology instance fields at the reported path to conform to its declared ontology term schema."
+  },
+  {
+    "code": "ontology_link.validation.invalid_payload",
+    "fix": "Fix the OntologyLinkIR payload at the reported path to declare valid source/target packs, versions, and link mappings."
+  },
+  {
+    "code": "ontology_pack.validation.invalid_payload",
+    "fix": "Fix the OntologyPackIR payload at the reported path to declare valid pack metadata, terms, and definitions."
+  },
+  {
+    "code": "ontology_registry.validation.invalid_payload",
+    "fix": "Fix the ontology registry payload at the reported path so pack entries, links, and version pins are internally consistent."
+  },
+  {
+    "code": "policy.validation.invalid_payload",
+    "fix": "Fix the PolicyIR payload at the reported path to match the access or governance policy schema."
+  },
+  {
+    "code": "property_type.validation.bound_exceeds_scale",
+    "fix": "Round or shorten the bound literal to at most the property's declared decimal scale, or increase the scale."
+  },
+  {
+    "code": "property_type.validation.bound_not_integer",
+    "fix": "Specify the bound as a signed 64-bit integer without a fractional part."
+  },
+  {
+    "code": "property_type.validation.bound_out_of_range",
+    "fix": "Specify the bound within the representable ZEN Expression decimal range."
+  },
+  {
+    "code": "property_type.validation.constraint_not_applicable",
+    "fix": "Remove the inapplicable constraint from this property type, or change the property's kind to one that supports it."
+  },
+  {
+    "code": "property_type.validation.duplicate_enum_value",
+    "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path."
+  },
+  {
+    "code": "property_type.validation.duplicate_member",
+    "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path."
+  },
+  {
+    "code": "property_type.validation.duplicate_name",
+    "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path."
+  },
+  {
+    "code": "property_type.validation.empty_enum",
+    "fix": "Declare at least one non-blank enum value in the property type's enum list."
+  },
+  {
+    "code": "property_type.validation.empty_record",
+    "fix": "Declare at least one member in the record property type."
+  },
+  {
+    "code": "property_type.validation.invalid_bound",
+    "fix": "Write the bound as an exact base-10 decimal literal such as \"-12.50\" without scientific notation or extra characters."
+  },
+  {
+    "code": "property_type.validation.invalid_enum_value",
+    "fix": "Replace the blank enum entry with a non-blank string value, or remove it from the enum list."
+  },
+  {
+    "code": "property_type.validation.invalid_member",
+    "fix": "Rename the record member to match [a-z][a-z0-9_]*."
+  },
+  {
+    "code": "property_type.validation.invalid_name",
+    "fix": "Rename the property type to dot-separated segments matching [a-z][a-z0-9_]*."
+  },
+  {
+    "code": "property_type.validation.invalid_pattern",
+    "fix": "Fix the regular expression syntax in the property type's pattern constraint so it compiles cleanly."
+  },
+  {
+    "code": "property_type.validation.invalid_unit",
+    "fix": "Set the unit code to a non-blank string with no whitespace."
+  },
+  {
+    "code": "property_type.validation.invalid_unit_source",
+    "fix": "Name distinct sibling properties that hold the unit as codes (text, enum or a code type), on a decimal with no static unit, currencySource or perUnit, and keep any unit source the referenced or overridden type declares."
+  },
+  {
+    "code": "property_type.validation.inverted_range",
+    "fix": "Ensure the lower bound is less than or equal to the upper bound."
+  },
+  {
+    "code": "property_type.validation.ref_additivity_conflict",
+    "fix": "Remove the use-site additivity so the referenced type's declaration applies, or reference a type that declares none and state the additivity here."
+  },
+  {
+    "code": "property_type.validation.ref_additivity_not_numeric",
+    "fix": "Remove additivity from this ref, or reference an integer or decimal property type; additivity describes how numbers aggregate."
+  },
+  {
+    "code": "property_type.validation.ref_cycle",
+    "fix": "Remove the reported cyclic dependency or reference; declare an acyclic graph and recheck the complete definition set."
+  },
+  {
+    "code": "property_type.validation.scale_out_of_range",
+    "fix": "Set the property's decimal scale to a non-negative integer no greater than the profile maximum."
+  },
+  {
+    "code": "property_type.validation.unknown_ref",
+    "fix": "Include the referenced declaration at its exact required identity, kind and version in the effective definition set."
+  },
+  {
+    "code": "question.validation.comparison_cycle",
+    "fix": "Remove the reported cyclic dependency or reference; declare an acyclic graph and recheck the complete definition set."
+  },
+  {
+    "code": "question.validation.duplicate_question",
+    "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path."
+  },
+  {
+    "code": "question.validation.duplicate_selection",
+    "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path."
+  },
+  {
+    "code": "question.validation.empty_metrics",
+    "fix": "Select at least one declared metric in the question's metrics list."
+  },
+  {
+    "code": "question.validation.fan_out_rollup",
+    "fix": "Remove the scalar roll-up over overlapping fan-out buckets, or keep the buckets disjoint at the question grain."
+  },
+  {
+    "code": "question.validation.invalid_freshness",
+    "fix": "Give live or delayed freshness a positive maxAgeMs, or asOf freshness an at that is a valid UTC instant."
+  },
+  {
+    "code": "question.validation.invalid_name",
+    "fix": "Rename the question to a lower-case identifier, optionally prefixed with dotted lower-case namespace segments."
+  },
+  {
+    "code": "question.validation.invalid_rollup",
+    "fix": "Reference only axes selected by the question in the roll-up and use an admitted reduction operator."
+  },
+  {
+    "code": "question.validation.invalid_window",
+    "fix": "Specify the question's time window as a half-open UTC interval [start, end) with start strictly before end."
+  },
+  {
+    "code": "question.validation.linked_path",
+    "fix": "Group by a field of the measured type itself, or by a linked time with a grain. Grouping by a linked type's field (an order line's customer) is not supported yet."
+  },
+  {
+    "code": "question.validation.marked_field",
+    "fix": "Group or filter by an unmarked field instead. A marked field (such as a person's name) can be counted but not used as a group label or filter; read it per row, where it is masked."
+  },
+  {
+    "code": "question.validation.mixed_axis_rollup",
+    "fix": "Collapse either the time axis or non-time dimensions in a single roll-up. Preserve the other axes in the result."
+  },
+  {
+    "code": "question.validation.non_additive_rollup",
+    "fix": "Do not re-aggregate the non-additive metric; query it at its native grain or evaluate it from its additive components."
+  },
+  {
+    "code": "question.validation.semi_additive_time",
+    "fix": "Apply the semi-additive metric's declared time reduction (such as last or average) when rolling up over time."
+  },
+  {
+    "code": "question.validation.snapshot_aggregation",
+    "fix": "For a semi-additive snapshot, declare `non_additive_dimension` on the metric's `agg_time_dimension` with `window_choice: max` and no `window_groupings`, over the measured object's own time property, and declare `x-norn/additivity` as `semi_additive` over time with `aggregate: last` to match. In a transform, do not apply `sum` or `running_sum` to a semi-additive column. Otherwise select a metric whose aggregation supports the question."
+  },
+  {
+    "code": "question.validation.unknown_comparison",
+    "fix": "Include the referenced declaration at its exact required identity, kind and version in the effective definition set."
+  },
+  {
+    "code": "relation.validation.invalid_payload",
+    "fix": "Fix the RelationIR payload at the reported path to match the RelationIR v1 schema."
+  },
+  {
+    "code": "relation.validation.v2_relation_is_link",
+    "fix": "Move the v2 relation into the source entity's payload.objectType.links instead of authoring a standalone RelationIR v2 artifact."
+  },
+  {
+    "code": "rule.validation.invalid_binding",
+    "fix": "Fix the decide rule's triggers or slice declaration to specify valid event kinds, object types, and slice bindings."
+  },
+  {
+    "code": "rule.validation.invalid_decision_contract",
+    "fix": "Declare inputSchema with exactly slice and event (plus optional principal) and outputSchema with exactly facts, commands and timers (plus optional links), every member required and a closed record."
+  },
+  {
+    "code": "rule.validation.invalid_fact_change",
+    "fix": "Declare the facts item schema as one closed record: op, objectType and a string key required, op and objectType as string enums, and only the members each emitted op carries (create: values; set: property, value; transition: lifecycle, transition; patch: patch)."
+  },
+  {
+    "code": "rule.validation.invalid_payload",
+    "fix": "Fix the RuleIR payload at the reported path to match the RuleIR v2 graph and contract schema."
+  },
+  {
+    "code": "rule.validation.invalid_schema",
+    "fix": "Make the RuleIR input or output schema a closed JSON Schema with explicit types and additionalProperties set to false."
+  },
+  {
+    "code": "rule.validation.invalid_source_command",
+    "fix": "Fix the source command or activation contract on the rule to specify a valid connector, mapping, and activation trigger."
+  },
+  {
+    "code": "rule.validation.jdm_custom_node_rejected",
+    "fix": "Remove the customNode from the decision graph and invoke a typed pool Function instead."
+  },
+  {
+    "code": "rule.validation.jdm_cycle",
+    "fix": "Remove the reported cyclic dependency or reference; declare an acyclic graph and recheck the complete definition set."
+  },
+  {
+    "code": "rule.validation.jdm_dangling_edge",
+    "fix": "Point both sourceId and targetId of the edge to node ids declared in graph.nodes, or remove the dangling edge."
+  },
+  {
+    "code": "rule.validation.jdm_duplicate_id",
+    "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path."
+  },
+  {
+    "code": "rule.validation.jdm_function_node_rejected",
+    "fix": "Remove the JavaScript functionNode and express the logic with declarative expressionNode, decisionTableNode, or switchNode nodes."
+  },
+  {
+    "code": "rule.validation.jdm_hit_policy_rejected",
+    "fix": "Set the node's content.hitPolicy to an admitted policy: \"first\", \"collect\" or \"unique\" on a decision table, \"first\" or \"collect\" on a switch."
+  },
+  {
+    "code": "rule.validation.jdm_invalid_edge",
+    "fix": "Remove edges that enter the inputNode or leave the outputNode, and set sourceHandle only on edges leaving a switchNode, naming one of its statement ids."
+  },
+  {
+    "code": "rule.validation.jdm_invalid_expression",
+    "fix": "Rewrite the cell or expression field using valid ZEN Expression or unary-test syntax for the reported node."
+  },
+  {
+    "code": "rule.validation.jdm_io_node_count",
+    "fix": "Declare exactly one inputNode and exactly one outputNode in the decision graph."
+  },
+  {
+    "code": "rule.validation.jdm_recursive_sub_decision",
+    "fix": "Point the decisionNode's key at another rule's artifactId; a rule cannot call itself as a sub-decision."
+  },
+  {
+    "code": "rule.validation.jdm_switch_default",
+    "fix": "Give the switchNode exactly one default statement (an empty condition with isDefault true), placed last when the hit policy is \"first\"."
+  },
+  {
+    "code": "rule.validation.jdm_switch_unconnected_branch",
+    "fix": "Connect an outgoing edge from the switch branch's statementId to a downstream node, or remove the unused branch."
+  },
+  {
+    "code": "rule.validation.jdm_unique_overlap",
+    "fix": "Make the rows disjoint over the input, or use first for a classification table or collect to keep every match."
+  },
+  {
+    "code": "rule.validation.jdm_unique_unproved",
+    "fix": "Give the table a finite closed input it reads directly, or use first for a classification table."
+  },
+  {
+    "code": "rule.validation.jdm_unknown_column",
+    "fix": "Remove the unknown column cell from the decision table row, or add the matching input or output column to the table."
+  },
+  {
+    "code": "rule.validation.jdm_unknown_node_type",
+    "fix": "Replace the reported node with a node type supported by the admitted decision-table profile."
+  },
+  {
+    "code": "rule.validation.jdm_unreachable_node",
+    "fix": "Connect the node onto a directed path from the graph's inputNode to its outputNode, or remove the dead node."
+  },
+  {
+    "code": "rule.validation.jdm_unresolved_import",
+    "fix": "Remove the unsupported policy import from the decision graph and declare shared value types in EntityIR v2 artifacts."
+  },
+  {
+    "code": "rule.validation.jdm_unresolved_sub_decision",
+    "fix": "Declare the referenced RuleIR v2 rule's artifactId as a required rule dependency of this artifact, or fix the sub-decision key."
+  },
+  {
+    "code": "rule.validation.ordered_fold_invalid",
+    "fix": "Ensure the ordered-fold declaration specifies a typed collection, deterministic total order, and bounded accumulator matching the structural contract."
+  },
+  {
+    "code": "rule.validation.ordered_fold_unsupported",
+    "fix": "Replace the unsupported construct with a declaration admitted by the selected profile and run admission again."
+  },
+  {
+    "code": "rule.validation.principal_input_invalid",
+    "fix": "Declare each principal input once as {name, kind} on a decide rule, give the principal input record exactly one required column per input, and write nothing under principal."
+  },
+  {
+    "code": "rule.validation.principal_input_undeclared",
+    "fix": "Add the name the decision reads to principalInputs with its kind, or stop reading it; the host supplies only declared principal inputs."
+  },
+  {
+    "code": "sealing.extension_point.capability_missing",
+    "fix": "Request only capabilities granted by the target extension point, or have the base layer grant the missing capability on that extension point."
+  },
+  {
+    "code": "sealing.extension_point.contract_violation",
+    "fix": "Change the overlay operation payload to satisfy the extension point's declared schema and invariants."
+  },
+  {
+    "code": "sealing.extension_point.kind_mismatch",
+    "fix": "Set the overlay operation's nodeKind to match the extension point's allowedContributionKind, or target a matching extension point."
+  },
+  {
+    "code": "sealing.extension_point.unresolved",
+    "fix": "Include the referenced declaration at its exact required identity, kind and version in the effective definition set."
+  },
+  {
+    "code": "sealing.input.duplicate_extension_point",
+    "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path."
+  },
+  {
+    "code": "sealing.input.duplicate_seal",
+    "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path."
+  },
+  {
+    "code": "sealing.monotonic.unseal_forbidden",
+    "fix": "Remove the \"unseal\" operation from the downstream overlay; upstream seals are monotonic and overlays cannot remove them."
+  },
+  {
+    "code": "sealing.overlay.base_mutation_denied",
+    "fix": "Do not mutate the immutable base node directly; contribute changes through a declared extension point or additive tenant node."
+  },
+  {
+    "code": "sealing.overlay.sealed_mutation",
+    "fix": "Remove the direct mutation of the sealed base node and apply the customization through an exposed extension point instead."
+  },
+  {
+    "code": "sealing.overlay.tenant_namespace_mismatch",
+    "fix": "Place the additive customization node id and scope inside the overlay's declared tenant namespace."
+  },
+  {
+    "code": "sealing.overlay.tenant_namespace_required",
+    "fix": "Declare the missing member at the reported path using the owning definition schema."
+  },
+  {
+    "code": "sealing.runtime.capability_denied",
+    "no_fix": "Custom runtime code receives no handle to sealed nodes without an extension-point grant; expose an extension point granting the needed capabilities."
+  },
+  {
+    "code": "sealing.upgrade.monotonic_violation",
+    "no_fix": "Base upgrades cannot weaken or remove an existing seal without kernel migration authority; preserve the existing seal or run an authorized migration."
+  },
+  {
+    "code": "setting.validation.invalid_payload",
+    "fix": "Fix the SettingIR payload at the reported path to match the setting schema and declared value type."
+  },
+  {
+    "code": "source_schema.validation.blank_value",
+    "fix": "Supply a non-blank value for the reported source schema field."
+  },
+  {
+    "code": "source_schema.validation.constraint_shape",
+    "fix": "Align the source schema constraint's target fields, referenced entity, or expression with the requirements of its declared constraint kind."
+  },
+  {
+    "code": "source_schema.validation.duplicate_code",
+    "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path."
+  },
+  {
+    "code": "source_schema.validation.duplicate_field",
+    "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path."
+  },
+  {
+    "code": "source_schema.validation.duplicate_id",
+    "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path."
+  },
+  {
+    "code": "source_schema.validation.invalid_document",
+    "fix": "Fix the SourceSchemaIR document to match the closed source-schema structure for identity, entities, fields, and evidence."
+  },
+  {
+    "code": "source_schema.validation.invalid_evidence",
+    "fix": "Give the evidence entry a non-blank URI and a 64-character lowercase hexadecimal SHA-256 digest."
+  },
+  {
+    "code": "source_schema.validation.invalid_source_identity",
+    "fix": "Remove ASCII and Unicode control characters from all source identity components."
+  },
+  {
+    "code": "source_schema.validation.invalid_timestamp",
+    "fix": "Format the timestamp as an RFC 3339 date-time with an explicit timezone offset (such as \"Z\" or \"+00:00\")."
+  },
+  {
+    "code": "source_schema.validation.profile_counts",
+    "fix": "Recompute the source profile counts so non-null, null, distinct, and row counts are mutually consistent."
+  },
+  {
+    "code": "source_schema.validation.promoted_inference",
+    "fix": "Move inferred entries out of declared lists into their inference lists, or record a verified declaration with the origin that list admits."
+  },
+  {
+    "code": "source_schema.validation.sample_bound",
+    "fix": "Trim the sample set to stay within the profile's sample bound and omit any withheld or redacted values."
+  },
+  {
+    "code": "source_schema.validation.unknown_dataset",
+    "fix": "Include the referenced declaration at its exact required identity, kind and version in the effective definition set."
+  },
+  {
+    "code": "source_schema.validation.unknown_field",
+    "fix": "Include the referenced declaration at its exact required identity, kind and version in the effective definition set."
+  },
+  {
+    "code": "widget.authority.action_outside_binding",
+    "fix": "Declare an action binding for the action and start it with a call of kind \"action\"; never call the action or MCP route as a host operation."
+  },
+  {
+    "code": "widget.binding.exact_value_unhandled",
+    "fix": "Declare handles: [\"exact\"] on the catalog entry that renders numbers, once it never rounds through a binary float, or render the property natively."
+  },
+  {
+    "code": "widget.binding.marked_value_unhandled",
+    "fix": "Declare handles: [\"masked\"] on the catalog entry that renders the field type, once it shows a masked or withheld value as such, or render the property natively."
+  },
+  {
+    "code": "widget.catalog.duplicate_entry",
+    "fix": "Give every catalog entry its own id."
+  },
+  {
+    "code": "widget.catalog.duplicate_renderer",
+    "fix": "Keep one renderer per field type, so every screen draws that type the same way."
+  },
+  {
+    "code": "widget.catalog.event_payload_mismatch",
+    "fix": "Declare the page event's payload exactly as the entry's event declares it."
+  },
+  {
+    "code": "widget.catalog.invalid_prop",
+    "fix": "Write the prop as ZEN over input.fields with the prop's declared type."
+  },
+  {
+    "code": "widget.catalog.island_machine",
+    "fix": "Remove the machine: an island joins the checked machine only through its typed props and declared events."
+  },
+  {
+    "code": "widget.catalog.unbound_prop",
+    "fix": "Bind every required prop to a ZEN expression over the page machine's fields."
+  },
+  {
+    "code": "widget.catalog.unknown_entry",
+    "fix": "Declare the entry in this widget's catalog, or pin the widget artifact whose catalog holds it."
+  },
+  {
+    "code": "widget.catalog.unknown_event",
+    "fix": "Set emits to an event the entry declares; only catalog components emit named events."
+  },
+  {
+    "code": "widget.catalog.unknown_prop",
+    "fix": "Bind only the props the entry declares, or declare the prop on the entry."
+  },
+  {
+    "code": "widget.interaction.control_missing_for_transition",
+    "fix": "Add an interactive control bound to the declared navigation item or action binding, or remove the unreachable binding."
+  },
+  {
+    "code": "widget.interaction.control_without_legal_transition",
+    "fix": "Point the navigation control to a page declared by the app, or declare the missing target page."
+  },
+  {
+    "code": "widget.interaction.dialog_depth_exceeds_verified_bound",
+    "fix": "Reduce dialog nesting depth to fit within the renderer's verified stacked-dialog limit, or replace nested dialogs with inline views or sheets."
+  },
+  {
+    "code": "widget.interaction.dialog_no_keyboard_close",
+    "fix": "Add a visible keyboard-activatable close control or Escape dismissal handler to the dialog."
+  },
+  {
+    "code": "widget.interaction.dialog_no_restore_target",
+    "fix": "Provide a valid focus restore target (an action control, named enclosing region, or page) for when the dialog closes."
+  },
+  {
+    "code": "widget.interaction.keyboard_unreachable_control",
+    "fix": "Ensure the interactive control is focusable and reachable in the keyboard Tab order without pointer-only triggers."
+  },
+  {
+    "code": "widget.interaction.nullable_without_clear",
+    "fix": "Provide a clear affordance and allow empty submission on the field bound to the nullable input, or make the underlying input non-nullable."
+  },
+  {
+    "code": "widget.interaction.unnamed_control",
+    "fix": "Give the interactive control a visible label or non-blank accessible name."
+  },
+  {
+    "code": "widget.interaction.unreachable_page",
+    "fix": "Add a navigation control reachable from the entry page that leads to this page, or remove the unreachable page."
+  },
+  {
+    "code": "widget.layer.dismissal_refused_without_cause",
+    "fix": "Hold a layer that refuses a dismissal only in pending states, or in idle states with a way out: Escape (onOpenChange where Escape closes the layer, onDismissAttempt where it refuses Escape, and each where a computed dismissible decides which) or a control inside the layer, reaching a state the layer is not held in without starting a call or entering a pending state. Give a layer that refuses nothing the same way out of every state it is held in that is not pending. Say when a layer is open with heldIn, never with open; use defaultOpen only on a layer that refuses no dismissal and names no heldIn."
+  },
+  {
+    "code": "widget.layer.notification_intrusive",
+    "fix": "Keep toasts and live regions non-modal, never held open and never trapping focus, and let them expire or be dismissed."
+  },
+  {
+    "code": "widget.lifecycle.assumption_violated",
+    "fix": "Handle the lifecycle state the run reaches, or widen the state's assumption."
+  },
+  {
+    "code": "widget.lifecycle.completion_unknown",
+    "fix": "Add an unguarded way on, or accept that the guards decide whether the page and the lifecycle settle."
+  },
+  {
+    "code": "widget.lifecycle.stuck",
+    "fix": "Show an ending only once the lifecycle has reached one, or give the page a way on while the object moves."
+  },
+  {
+    "code": "widget.lifecycle.sync_not_accepted",
+    "fix": "Sync the page transition that takes the accepted outcome of the action call that fires the lifecycle transition."
+  },
+  {
+    "code": "widget.lifecycle.sync_unfired",
+    "fix": "Sync the transition the action's decision emits, or add it to the decision's fact schema."
+  },
+  {
+    "code": "widget.lifecycle.uncovered_transition",
+    "fix": "Remove the sync, or let the page reach the call while the object can take the transition."
+  },
+  {
+    "code": "widget.lifecycle.unknown_lifecycle",
+    "fix": "Name an object type of the set and the property of one of its lifecycles."
+  },
+  {
+    "code": "widget.lifecycle.unknown_reference",
+    "fix": "Name a transition and states the page and the lifecycle declare."
+  },
+  {
+    "code": "widget.machine.absorbing_state",
+    "fix": "Add a transition out of the state, or give it the terminal role if the page is done there."
+  },
+  {
+    "code": "widget.machine.await_outside_pending",
+    "fix": "Give the state the pending role, or remove awaits and deadlineMs."
+  },
+  {
+    "code": "widget.machine.cancel_outside_pending",
+    "fix": "Put cancel on a user or timer self-transition of the pending state, and handle the cancelled outcome."
+  },
+  {
+    "code": "widget.machine.completion_unknown",
+    "fix": "Add an unguarded way on (a person's cancel, a deadline), or accept that the guards decide whether the page can settle."
+  },
+  {
+    "code": "widget.machine.component_guard_outside_catalog",
+    "fix": "Write the guard as a ZEN expression; only a catalog entry's machine may name a component guard."
+  },
+  {
+    "code": "widget.machine.control_without_event",
+    "fix": "Declare a user event that names the control, or remove the control."
+  },
+  {
+    "code": "widget.machine.duplicate_id",
+    "fix": "Give every field, event, state and transition of the page machine its own id."
+  },
+  {
+    "code": "widget.machine.error_without_recovery",
+    "fix": "Add an unguarded Retry or Close transition on a user event; a timer alone is no recovery."
+  },
+  {
+    "code": "widget.machine.failure_without_retry_or_close",
+    "fix": "Give the state an unguarded transition on a user event (Retry or Close), make it an error state with one, or end the page in a terminal state."
+  },
+  {
+    "code": "widget.machine.initial_not_idle",
+    "fix": "Start the machine in an idle state and start calls from a page_opened transition."
+  },
+  {
+    "code": "widget.machine.input_free_cycle",
+    "fix": "Break the cycle with a user, outcome or subscription event; subscribe to the data instead of polling it."
+  },
+  {
+    "code": "widget.machine.invalid_event",
+    "fix": "Give timers a positive delay, categories only to refused outcomes, payloads only to user and subscription events, and use page_opened only from the initial state."
+  },
+  {
+    "code": "widget.machine.invalid_expression",
+    "fix": "Write guards as Boolean ZEN over input.fields and input.event, and assignments typed as their field."
+  },
+  {
+    "code": "widget.machine.invalid_field",
+    "fix": "Give every required state field an initial value of its declared type; payload members carry none."
+  },
+  {
+    "code": "widget.machine.nondeterministic",
+    "fix": "Keep one unguarded transition per event and outcome, and guard the others."
+  },
+  {
+    "code": "widget.machine.outcome_code_undeclared",
+    "fix": "Name only an error code the bound action declares in uiEffects.errorCodes, or handle the refusal by its category."
+  },
+  {
+    "code": "widget.machine.outcome_impossible",
+    "fix": "Handle pending_approval only for actions and operations, answer_moved only for reads, stale and subscription_refused only for reads of a binding the machine subscribes to, and cancelled only where the state offers a cancel."
+  },
+  {
+    "code": "widget.machine.outcome_outside_pending",
+    "fix": "Move the transition to the pending state that awaits the call."
+  },
+  {
+    "code": "widget.machine.pending_abandoned",
+    "fix": "Stay in the pending state and issue a cancel effect; leave on the outcome that follows."
+  },
+  {
+    "code": "widget.machine.pending_entered_without_start",
+    "fix": "Add one start effect with the target state's awaits call to the transition."
+  },
+  {
+    "code": "widget.machine.pending_outcome_uncovered",
+    "fix": "Add an unguarded transition for each listed outcome; guarded transitions refine but do not cover."
+  },
+  {
+    "code": "widget.machine.pending_without_await",
+    "fix": "Set awaits to the action binding, data binding or operation the state waits for."
+  },
+  {
+    "code": "widget.machine.pending_without_deadline",
+    "fix": "Set deadlineMs on the pending state and handle its timeout outcome."
+  },
+  {
+    "code": "widget.machine.start_without_pending",
+    "fix": "Target a pending state that awaits the started call, and start it only on entry."
+  },
+  {
+    "code": "widget.machine.terminal_has_transition",
+    "fix": "Remove the transition, or give the state a non-terminal role."
+  },
+  {
+    "code": "widget.machine.trap_region",
+    "fix": "Add a path from the state back to an idle state or on to a terminal one."
+  },
+  {
+    "code": "widget.machine.unknown_reference",
+    "fix": "Declare the referenced state, event, field, binding or navigation item, or reference one that exists in this widget."
+  },
+  {
+    "code": "widget.machine.unreachable_state",
+    "fix": "Add a transition that leads to the state, or remove it."
+  },
+  {
+    "code": "widget.validation.invalid_payload",
+    "fix": "Fix the WidgetIR payload at the reported path to match the widget schema for pages, bindings, and interactions."
+  },
+  {
+    "code": "widget.validation.missing_dependency",
+    "fix": "Declare the referenced artifactId in the widget's dependencies list, or remove the reference from the widget."
+  },
+  {
+    "code": "widget.validation.ring1_required",
+    "fix": "Validate widget artifacts with Ring-1 norn-ui-checker rather than Ring-0 norn-checker alone."
+  },
+  {
+    "code": "widget.validation.unsafe_action_binding",
+    "fix": "Bind the widget control to a declared Norn action or process command instead of a raw data mutation."
+  },
+  {
+    "code": "widget.view.behavior_unfit",
+    "fix": "Put item behaviours on lists, grids and navigation, overlay behaviours on dialogs, live regions on sections, details and lists."
+  },
+  {
+    "code": "widget.view.subject_mismatch",
+    "fix": "Present object types in collection, record or lineage views, actions in forms, questions and transforms in question views, dashboards, flows and decisions in their own kinds."
+  },
+  {
+    "code": "widget.view.subject_unbound",
+    "fix": "Add a data binding that reads the object type or an action binding that calls the action, or change the subject."
+  }
+]

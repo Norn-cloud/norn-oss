@@ -1,0 +1,7 @@
+{
+  "code": "metric.validation.mixed_currency",
+  "message": "Amounts in several currencies aggregate only per currency: group by the currency property, fix it with an eq filter, or convert explicitly.",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T3"
+}

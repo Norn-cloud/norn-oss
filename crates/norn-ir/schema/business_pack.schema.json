@@ -1,0 +1,929 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "BusinessPackPayload",
+  "description": "The payload of a `business_pack` artifact: a composition pack\n(`packKind: \"composition\"`, or omitted by IR `0.1` packs; `provides`,\n`artifacts`), an ontology pack (`packKind: \"ontology\"`; `sources`,\n`terms`, `mappings`, `shapes`) or a link pack (`packKind: \"link\"`;\n`fromPack`, `toPack`, `correspondences`, `residuals`).",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/OntologyPackRoot"
+    },
+    {
+      "$ref": "#/$defs/OntologyLinkRoot"
+    },
+    {
+      "$ref": "#/$defs/CompositionPackRoot"
+    }
+  ],
+  "$defs": {
+    "CompositionPackKind": {
+      "description": "The only `packKind` literal of a composition pack.",
+      "type": "string",
+      "enum": [
+        "composition"
+      ]
+    },
+    "CompositionPackRoot": {
+      "description": "A composition pack: the exact artifact versions that ship together.",
+      "type": "object",
+      "properties": {
+        "artifacts": {
+          "description": "Non-empty list of the pack's artifacts.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PackArtifactRef"
+          }
+        },
+        "extensions": {
+          "description": "Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          }
+        },
+        "instances": {
+          "description": "Declarations in the retained scoped graph; omitted when there are none.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PackInstance"
+          }
+        },
+        "packId": {
+          "type": "string"
+        },
+        "packKind": {
+          "description": "Omitted by IR `0.1` composition packs; newly authored packs emit it.",
+          "$ref": "#/$defs/CompositionPackKind"
+        },
+        "packVersion": {
+          "type": "string"
+        },
+        "provides": {
+          "description": "Capabilities the pack provides.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "packId",
+        "packVersion",
+        "artifacts"
+      ]
+    },
+    "CorrespondenceRelation": {
+      "description": "How a source term relates to its target terms.",
+      "oneOf": [
+        {
+          "description": "Same meaning and extension.",
+          "type": "string",
+          "const": "equivalent"
+        },
+        {
+          "description": "Every instance of the source term is an instance of the target term.",
+          "type": "string",
+          "const": "subsumed_by"
+        },
+        {
+          "description": "Every instance of the target term is an instance of the source term.",
+          "type": "string",
+          "const": "subsumes"
+        },
+        {
+          "description": "The source term's value is a function of the target terms.",
+          "type": "string",
+          "const": "derived"
+        }
+      ]
+    },
+    "InterpretationEndpoint": {
+      "description": "Exact Norn1 semantic envelope identity of an interpretation endpoint.",
+      "type": "object",
+      "properties": {
+        "artifactId": {
+          "description": "Retained artifact, resolved without namespace inference.",
+          "type": "string"
+        },
+        "sha256": {
+          "description": "Receipt-profile semantic content digest.",
+          "type": "string"
+        },
+        "version": {
+          "description": "Exact artifact version.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "artifactId",
+        "version",
+        "sha256"
+      ]
+    },
+    "IrVersion01": {
+      "description": "The only IR `0.1` version literal of the connector, widget, customization,\npolicy, derived, and setting roots and of ontology business packs.",
+      "type": "string",
+      "enum": [
+        "0.1"
+      ]
+    },
+    "JsonValue": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "number",
+          "format": "double"
+        },
+        {
+          "type": "string"
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/JsonValue"
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          }
+        }
+      ]
+    },
+    "LinkResidual": {
+      "description": "A source term the link does not map.",
+      "type": "object",
+      "properties": {
+        "note": {
+          "type": "string"
+        },
+        "reason": {
+          "$ref": "#/$defs/ResidualReason"
+        },
+        "termId": {
+          "description": "An active term of `fromPack`.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "termId",
+        "reason",
+        "note"
+      ]
+    },
+    "LinkedPack": {
+      "description": "One linked pack, pinned by its artifact id and exact artifact version.",
+      "type": "object",
+      "properties": {
+        "packId": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "packId",
+        "version"
+      ]
+    },
+    "MappingRelation": {
+      "description": "SKOS-style mapping relations.",
+      "type": "string",
+      "enum": [
+        "exact_match",
+        "close_match",
+        "broad_match",
+        "narrow_match",
+        "related_match"
+      ]
+    },
+    "OntologyLinkKind": {
+      "description": "The only `packKind` literal of a link pack.",
+      "type": "string",
+      "enum": [
+        "link"
+      ]
+    },
+    "OntologyLinkRoot": {
+      "description": "A link pack: checked correspondences from the terms of one ontology pack\n(`fromPack`) to the terms of another (`toPack`). Every active term of the\nsource pack is accounted for, by a correspondence or a residual\n(registry rule).",
+      "type": "object",
+      "properties": {
+        "correspondences": {
+          "description": "Non-empty.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TermCorrespondence"
+          }
+        },
+        "extensions": {
+          "description": "Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          }
+        },
+        "fromPack": {
+          "description": "The pack whose terms are mapped.",
+          "$ref": "#/$defs/LinkedPack"
+        },
+        "packId": {
+          "description": "In the opaque `norn.link.*` namespace (checker rule).",
+          "type": "string"
+        },
+        "packKind": {
+          "$ref": "#/$defs/OntologyLinkKind"
+        },
+        "packVersion": {
+          "$ref": "#/$defs/IrVersion01"
+        },
+        "residuals": {
+          "description": "Source terms with no correspondence, and why.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LinkResidual"
+          }
+        },
+        "toPack": {
+          "description": "The pack the terms map into.",
+          "$ref": "#/$defs/LinkedPack"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "packId",
+        "packVersion",
+        "packKind",
+        "fromPack",
+        "toPack",
+        "correspondences"
+      ]
+    },
+    "OntologyMapping": {
+      "description": "A reviewed mapping from a Norn term to an external IRI of a pinned source.",
+      "type": "object",
+      "properties": {
+        "confidenceBasisPoints": {
+          "description": "0 through 10000 (checker rule).",
+          "$ref": "#/$defs/WholeNumber"
+        },
+        "evidenceRefs": {
+          "description": "Non-empty.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "externalIri": {
+          "description": "Absolute HTTPS IRI.",
+          "type": "string"
+        },
+        "justification": {
+          "type": "string"
+        },
+        "mappingId": {
+          "description": "Unique within the pack.",
+          "type": "string"
+        },
+        "ratifiedAt": {
+          "description": "When the mapping was ratified: a UTC RFC 3339 string, required on\n`exact_match` mappings and optional on the other relations (checker\nrule).",
+          "type": "string"
+        },
+        "ratifiedBy": {
+          "description": "Who ratified the mapping: a non-empty string, required on\n`exact_match` mappings and optional on the other relations (checker\nrule).",
+          "type": "string"
+        },
+        "relation": {
+          "$ref": "#/$defs/MappingRelation"
+        },
+        "reviewedAt": {
+          "description": "UTC RFC 3339.",
+          "type": "string"
+        },
+        "reviewedBy": {
+          "type": "string"
+        },
+        "sourceId": {
+          "type": "string"
+        },
+        "supersededByMappingId": {
+          "description": "Names a mapping of the same term and source in the pack.",
+          "type": "string"
+        },
+        "termId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "mappingId",
+        "termId",
+        "sourceId",
+        "externalIri",
+        "relation",
+        "justification",
+        "evidenceRefs",
+        "confidenceBasisPoints",
+        "reviewedBy",
+        "reviewedAt"
+      ]
+    },
+    "OntologyPackKind": {
+      "description": "The only `packKind` literal of an ontology pack.",
+      "type": "string",
+      "enum": [
+        "ontology"
+      ]
+    },
+    "OntologyPackRoot": {
+      "description": "An ontology pack: a closed-world, semantic-only ontology profile.",
+      "type": "object",
+      "properties": {
+        "extensions": {
+          "description": "Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          }
+        },
+        "mappings": {
+          "description": "Non-empty; reviewed mappings from terms to external IRIs.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OntologyMapping"
+          }
+        },
+        "packId": {
+          "description": "In the opaque `norn.ontology-pack.*` namespace (checker rule).",
+          "type": "string"
+        },
+        "packKind": {
+          "$ref": "#/$defs/OntologyPackKind"
+        },
+        "packVersion": {
+          "$ref": "#/$defs/IrVersion01"
+        },
+        "shapes": {
+          "description": "Non-empty; one closed promotion shape per active shaped term.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OntologyShape"
+          }
+        },
+        "sources": {
+          "description": "Non-empty; pinned upstream source releases.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OntologySource"
+          }
+        },
+        "terms": {
+          "description": "Non-empty; Norn-owned terms.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OntologyTerm"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "packId",
+        "packVersion",
+        "packKind",
+        "sources",
+        "terms",
+        "mappings",
+        "shapes"
+      ]
+    },
+    "OntologyShape": {
+      "description": "A closed promotion shape for one active term.",
+      "type": "object",
+      "properties": {
+        "closed": {
+          "description": "Must be `true` (checker rule).",
+          "type": "boolean"
+        },
+        "fields": {
+          "description": "Non-empty.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OntologyShapeField"
+          }
+        },
+        "shapeId": {
+          "description": "Unique within the pack.",
+          "type": "string"
+        },
+        "termId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "shapeId",
+        "termId",
+        "closed",
+        "fields"
+      ]
+    },
+    "OntologyShapeField": {
+      "description": "One field of an ontology shape.",
+      "type": "object",
+      "properties": {
+        "fieldId": {
+          "description": "Unique within the shape.",
+          "type": "string"
+        },
+        "maxCount": {
+          "description": "At least `minCount` (checker rule).",
+          "$ref": "#/$defs/WholeNumber"
+        },
+        "minCount": {
+          "$ref": "#/$defs/WholeNumber"
+        },
+        "targetTermId": {
+          "description": "Required exactly on `term_ref` fields.",
+          "type": "string"
+        },
+        "valueType": {
+          "$ref": "#/$defs/ShapeValueType"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "fieldId",
+        "valueType",
+        "minCount",
+        "maxCount"
+      ]
+    },
+    "OntologySource": {
+      "description": "A pinned upstream source release of an ontology pack.",
+      "type": "object",
+      "properties": {
+        "canonicalUrl": {
+          "description": "Absolute HTTPS URL.",
+          "type": "string"
+        },
+        "files": {
+          "description": "Required (non-empty) for vendored sources. A source the pack imports\nor maps from is content-pinned: by these hashes or by a commit or\nhash in `releaseId` (checker rule).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OntologySourceFile"
+          }
+        },
+        "importMode": {
+          "description": "How the pack uses the source (norn#56 source manifest).",
+          "$ref": "#/$defs/SourceImportMode"
+        },
+        "importer": {
+          "description": "The importer that read the source. Required for `import` (checker\nrule); a reviewed hand mapping has none.",
+          "$ref": "#/$defs/SourceImporter"
+        },
+        "license": {
+          "type": "string"
+        },
+        "redistribution": {
+          "$ref": "#/$defs/SourceRedistribution"
+        },
+        "releaseId": {
+          "description": "A strict immutable version, dated-standard release, or content pin.",
+          "type": "string"
+        },
+        "releasedAt": {
+          "description": "`YYYY-MM-DD`.",
+          "type": "string"
+        },
+        "retrievedAt": {
+          "description": "`YYYY-MM-DD`.",
+          "type": "string"
+        },
+        "sourceId": {
+          "description": "In the lowercase `source.*` namespace, unique within the pack.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "sourceId",
+        "releaseId",
+        "releasedAt",
+        "retrievedAt",
+        "canonicalUrl",
+        "license",
+        "redistribution",
+        "importMode"
+      ]
+    },
+    "OntologySourceFile": {
+      "description": "A hash-pinned file of a source: a repository path for vendored files,\nor the absolute HTTPS URL of the pinned bytes otherwise.",
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "sha256": {
+          "description": "64 lowercase hexadecimal characters.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "sha256"
+      ]
+    },
+    "OntologyTerm": {
+      "description": "A Norn-owned ontology term.",
+      "type": "object",
+      "properties": {
+        "definition": {
+          "type": "string"
+        },
+        "domainTermId": {
+          "description": "The active class term a `property` or `action` term belongs to\n(required on those, optional on `predicate`, absent on shaped kinds;\nchecker rule).",
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "parentTermId": {
+          "description": "Resolves within the pack to a compatible, acyclic parent.",
+          "type": "string"
+        },
+        "semanticAuthority": {
+          "$ref": "#/$defs/SemanticAuthority"
+        },
+        "status": {
+          "$ref": "#/$defs/OntologyTermStatus"
+        },
+        "supersededBy": {
+          "description": "Required exactly on `superseded` terms; names an active term.",
+          "type": "string"
+        },
+        "termId": {
+          "description": "An opaque lowercase `norn.*` identifier, unique within the pack.",
+          "type": "string"
+        },
+        "termKind": {
+          "$ref": "#/$defs/OntologyTermKind"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "termId",
+        "label",
+        "definition",
+        "termKind",
+        "status",
+        "semanticAuthority"
+      ]
+    },
+    "OntologyTermKind": {
+      "description": "What an ontology term denotes. `class`, `value_object` and\n`concept_scheme_root` terms take one closed promotion shape; `property`,\n`action` and `predicate` terms are vocabulary handles and take none.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "class",
+            "property",
+            "value_object",
+            "concept_scheme_root"
+          ]
+        },
+        {
+          "description": "A business operation on its domain class (posting an invoice).",
+          "type": "string",
+          "const": "action"
+        },
+        {
+          "description": "A condition over canon state, such as an admission refusal.",
+          "type": "string",
+          "const": "predicate"
+        }
+      ]
+    },
+    "OntologyTermStatus": {
+      "description": "Lifecycle status of an ontology term.",
+      "type": "string",
+      "enum": [
+        "active",
+        "deprecated",
+        "superseded"
+      ]
+    },
+    "PackArtifactKind": {
+      "description": "Artifact kinds a composition pack may contain (not `derived`).",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "entity",
+            "relation",
+            "action",
+            "rule",
+            "connector",
+            "widget",
+            "customization",
+            "setting",
+            "business_pack",
+            "policy",
+            "defined_concept"
+          ]
+        },
+        {
+          "description": "A discovered source schema included in a mapping pack.",
+          "type": "string",
+          "const": "source_schema"
+        },
+        {
+          "description": "An interface-scoped source-to-Core mapping.",
+          "type": "string",
+          "const": "mapping"
+        },
+        {
+          "description": "Scoped temporal law.",
+          "type": "string",
+          "const": "law"
+        },
+        {
+          "description": "Localized labels; a downstream pack may label upstream definitions.",
+          "type": "string",
+          "const": "labels"
+        },
+        {
+          "description": "A typed predictive model (`ModelIR`).",
+          "type": "string",
+          "const": "model"
+        }
+      ]
+    },
+    "PackArtifactRef": {
+      "description": "One exact artifact version in a composition pack.",
+      "type": "object",
+      "properties": {
+        "artifactId": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/PackArtifactKind"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
+      "required": [
+        "artifactId",
+        "kind",
+        "version"
+      ]
+    },
+    "PackInstance": {
+      "description": "A scoped declaration; imports and contained instances reference this same model.\nIdentity survives release upgrades. Structural admission grants no execution authority.",
+      "type": "object",
+      "properties": {
+        "imports": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/PackInstanceRef"
+          }
+        },
+        "instanceId": {
+          "type": "string"
+        },
+        "instances": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PackInstanceRef"
+          }
+        },
+        "pack": {
+          "$ref": "#/$defs/InterpretationEndpoint"
+        },
+        "scope": {
+          "type": "object",
+          "properties": {
+            "businessUnitId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "environmentId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "orgId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "tenantId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "workspaceId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "instanceId",
+        "scope",
+        "pack",
+        "imports",
+        "instances"
+      ]
+    },
+    "PackInstanceRef": {
+      "description": "PACK-PIN-1: an opaque instance identity, pinned separately from its release.",
+      "type": "object",
+      "properties": {
+        "instanceId": {
+          "type": "string"
+        },
+        "pack": {
+          "$ref": "#/$defs/InterpretationEndpoint"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "instanceId",
+        "pack"
+      ]
+    },
+    "ResidualReason": {
+      "description": "Why a source term has no correspondence (lead\nruling 2026-10-31 for `non_conforming`).",
+      "oneOf": [
+        {
+          "description": "Detail specific to the source system; the canon drops it.",
+          "type": "string",
+          "const": "system_specific"
+        },
+        {
+          "description": "The target lacks a term for it; the canon should grow one.",
+          "type": "string",
+          "const": "canon_gap"
+        },
+        {
+          "description": "Source behaviour that breaks a target law (editing posted data in\nplace). The law holds; the link flags the behaviour and never maps it.",
+          "type": "string",
+          "const": "non_conforming"
+        }
+      ]
+    },
+    "SemanticAuthority": {
+      "description": "Ontology terms are semantic only: they never grant mutation authority.",
+      "type": "string",
+      "enum": [
+        "semantic_only"
+      ]
+    },
+    "ShapeValueType": {
+      "description": "Value types of an ontology shape field.",
+      "type": "string",
+      "enum": [
+        "string",
+        "boolean",
+        "integer",
+        "decimal",
+        "date_time",
+        "iri",
+        "term_ref",
+        "external_identifier",
+        "category_ref"
+      ]
+    },
+    "SourceImportMode": {
+      "description": "How a pack uses one of its sources.\n\n`import` takes content into the pack's own terms, so its licence must\npermit redistribution. `map_only` only maps Norn terms to the source; no\nsource content enters the pack (the clean-room mode for copyleft and\nAPI-terms sources). `study_only` informs review; no mapping may cite it.",
+      "type": "string",
+      "enum": [
+        "import",
+        "map_only",
+        "study_only"
+      ]
+    },
+    "SourceImporter": {
+      "description": "The importer that read a source: an id and its strict version.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "A lowercase dotted identifier (`norn.importers.frappe`).",
+          "type": "string"
+        },
+        "version": {
+          "description": "A strict semantic version.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "version"
+      ]
+    },
+    "SourceRedistribution": {
+      "description": "Whether a source is only referenced or vendored into the repository.",
+      "type": "string",
+      "enum": [
+        "reference_only",
+        "vendored"
+      ]
+    },
+    "TermCorrespondence": {
+      "description": "One checked correspondence from a source-pack term to target-pack terms.",
+      "type": "object",
+      "properties": {
+        "confidenceBasisPoints": {
+          "description": "0 through 10000 (checker rule).",
+          "$ref": "#/$defs/WholeNumber"
+        },
+        "correspondenceId": {
+          "description": "Unique within the link.",
+          "type": "string"
+        },
+        "evidenceRefs": {
+          "description": "Non-empty; at least one names a mapped source of `fromPack`'s\nmanifest (`source.*`), the others are absolute HTTPS IRIs.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "fromTermId": {
+          "description": "An active term of `fromPack`.",
+          "type": "string"
+        },
+        "justification": {
+          "type": "string"
+        },
+        "relation": {
+          "$ref": "#/$defs/CorrespondenceRelation"
+        },
+        "reviewedAt": {
+          "description": "UTC RFC 3339.",
+          "type": "string"
+        },
+        "reviewedBy": {
+          "type": "string"
+        },
+        "rulingRef": {
+          "description": "The ruling that settled a divergence this correspondence resolves.",
+          "type": "string"
+        },
+        "toTermIds": {
+          "description": "Active terms of `toPack`: exactly one, or one or more for `derived`.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "transformRef": {
+          "description": "The `mapping` artifact that executes a `derived` correspondence, when\none exists. The correspondence is semantic either way.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "correspondenceId",
+        "fromTermId",
+        "relation",
+        "toTermIds",
+        "justification",
+        "evidenceRefs",
+        "confidenceBasisPoints",
+        "reviewedBy",
+        "reviewedAt"
+      ]
+    },
+    "WholeNumber": {
+      "description": "A non-negative integral JSON number.\n\nIR JSON numbers are binary64 ([`JsonValue::Number`]), so a count written\nas `3` and one decoded as `3.0` are the same value. This accepts any\nintegral, non-negative number up to 2^53 (the exact-integer range of\nbinary64), matching the validators' `fract() == 0.0` checks; each member's\nlower bound stays a checker rule.",
+      "type": "integer",
+      "format": "uint64",
+      "maximum": 9007199254740992,
+      "minimum": 0
+    }
+  }
+}

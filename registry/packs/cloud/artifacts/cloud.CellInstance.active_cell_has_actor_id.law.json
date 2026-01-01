@@ -1,0 +1,51 @@
+{
+  "artifactId": "cloud.CellInstance.active_cell_has_actor_id.law",
+  "dependencies": [
+    {
+      "artifactId": "cloud.CellInstance.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    }
+  ],
+  "irVersion": "0.1",
+  "kind": "law",
+  "lifecycle": "active",
+  "name": "An active cell is always bound to the Rivet actor that hosts it.",
+  "namespace": "cloud",
+  "payload": {
+    "condition": "self.status == 'active'",
+    "id": "cloud.CellInstance.active_cell_has_actor_id",
+    "lawVersion": "0.1",
+    "modality": {
+      "kind": "always"
+    },
+    "owner": "cloud",
+    "provenance": {
+      "source": "authoring_sdk",
+      "sourcePath": "registry/packs/cloud/cloud.ts"
+    },
+    "rationale": "An active cell is always bound to the Rivet actor that hosts it.",
+    "response": {
+      "expression": "self.rivet_actor_id != null",
+      "kind": "predicate"
+    },
+    "scope": {
+      "objectTypes": [
+        "cloud.CellInstance"
+      ],
+      "root": {
+        "id": "cloud.CellInstance",
+        "kind": "entity"
+      }
+    },
+    "severity": "error",
+    "subject": "cloud.CellInstance"
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/cloud/artifacts/cloud.CellInstance.active_cell_has_actor_id.law.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

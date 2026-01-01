@@ -1,0 +1,8 @@
+{
+  "imports": [
+    "checker-wasm-abi",
+    "effect@4.0.0-rc.117"
+  ],
+  "definitions_io": false,
+  "dependency_pins": "exact"
+}

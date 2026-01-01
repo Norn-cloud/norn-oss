@@ -1,0 +1,89 @@
+{
+  "artifactId": "cloud.org.recount_cells.action",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "action",
+  "lifecycle": "active",
+  "name": "Recount an organization's cells",
+  "namespace": "cloud",
+  "payload": {
+    "access": {
+      "artifactId": "cloud.access.policy",
+      "version": "0.1.0"
+    },
+    "actionId": "cloud.org.recount_cells",
+    "aggregates": [
+      {
+        "aggregate": {
+          "kind": "count"
+        },
+        "filter": {
+          "quota_holder": "org_id"
+        },
+        "maxItems": 999,
+        "name": "held_cells",
+        "objectType": "cloud.CellInstance"
+      }
+    ],
+    "effectProgram": {
+      "entityArtifactId": "cloud.Organization.entity",
+      "entityArtifactVersion": "0.1.0",
+      "kind": "upsert_input_object",
+      "objectIdField": "org_id",
+      "objectKind": "cloud.Organization",
+      "writeMode": {
+        "kind": "update_only"
+      }
+    },
+    "idempotent": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "active_cells": {
+          "type": "integer"
+        },
+        "org_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "org_id",
+        "active_cells"
+      ],
+      "type": "object"
+    },
+    "ledgered": true,
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "org_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "org_id"
+      ],
+      "type": "object"
+    },
+    "preconditions": [
+      "input.active_cells == aggregates.held_cells"
+    ],
+    "scopeRequired": [
+      "orgId",
+      "environmentId"
+    ],
+    "title": "Recount an organization's cells",
+    "writes": [
+      {
+        "change": "modified",
+        "entityKind": "cloud.Organization"
+      }
+    ]
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/cloud/artifacts/cloud.org.recount_cells.action.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

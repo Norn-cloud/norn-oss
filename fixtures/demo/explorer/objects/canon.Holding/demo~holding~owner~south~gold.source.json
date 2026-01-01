@@ -1,0 +1,128 @@
+{
+  "bundleDigest": "e337ead92139c576fce8dfe0b70b0c8394dbf0de6499f87fe7aa094091412d63",
+  "sourceRecordRef": {
+    "system": "synthetic-shopify",
+    "record": "InventoryLevel/shopify/demo/InventoryLevel/SYN-SHOPIFY-holding-south"
+  },
+  "documentRef": {
+    "system": "synthetic-shopify",
+    "record": "SYN-SHOPIFY-holding-south"
+  },
+  "documentDigest": "602706d06000c09f8fa2140c628a6b1b516edb92988490af6228afd35513ff39",
+  "mappingPin": {
+    "artifactId": "shopify.three.mapping",
+    "version": "0.2.0",
+    "sha256": "dd4087f1a3d2572c7a61bb7a3bfd1a31bd65cd0508ca20b89b555031204b2f0c"
+  },
+  "fieldProvenance": {
+    "currency": {
+      "source": {
+        "system": "synthetic-shopify",
+        "record": "InventoryLevel/shopify/demo/InventoryLevel/SYN-SHOPIFY-holding-south"
+      },
+      "mappingVersion": "shopify.three.mapping@0.2.0",
+      "transform": "holding.currency",
+      "recordedAt": "2026-11-02T12:00:00Z",
+      "sourceFields": [
+        "id",
+        "metafield_norn_ref"
+      ]
+    },
+    "location": {
+      "source": {
+        "system": "synthetic-shopify",
+        "record": "InventoryLevel/shopify/demo/InventoryLevel/SYN-SHOPIFY-holding-south"
+      },
+      "mappingVersion": "shopify.three.mapping@0.2.0",
+      "transform": "holding.location",
+      "recordedAt": "2026-11-02T12:00:00Z",
+      "sourceFields": [
+        "id",
+        "metafield_norn_ref",
+        "location"
+      ]
+    },
+    "observed_at": {
+      "source": {
+        "system": "synthetic-shopify",
+        "record": "InventoryLevel/shopify/demo/InventoryLevel/SYN-SHOPIFY-holding-south"
+      },
+      "mappingVersion": "shopify.three.mapping@0.2.0",
+      "transform": "holding.observed_at",
+      "recordedAt": "2026-11-02T12:00:00Z",
+      "sourceFields": [
+        "id",
+        "metafield_norn_ref",
+        "updated_at"
+      ]
+    },
+    "quantity": {
+      "source": {
+        "system": "synthetic-shopify",
+        "record": "InventoryLevel/shopify/demo/InventoryLevel/SYN-SHOPIFY-holding-south"
+      },
+      "mappingVersion": "shopify.three.mapping@0.2.0",
+      "transform": "holding.quantity",
+      "recordedAt": "2026-11-02T12:00:00Z",
+      "sourceFields": [
+        "id",
+        "metafield_norn_ref",
+        "quantity"
+      ]
+    },
+    "quantity_basis": {
+      "source": {
+        "system": "synthetic-shopify",
+        "record": "InventoryLevel/shopify/demo/InventoryLevel/SYN-SHOPIFY-holding-south"
+      },
+      "mappingVersion": "shopify.three.mapping@0.2.0",
+      "transform": "holding.quantity_basis",
+      "recordedAt": "2026-11-02T12:00:00Z",
+      "sourceFields": [
+        "id",
+        "metafield_norn_ref"
+      ]
+    },
+    "resource_code": {
+      "source": {
+        "system": "synthetic-shopify",
+        "record": "InventoryLevel/shopify/demo/InventoryLevel/SYN-SHOPIFY-holding-south"
+      },
+      "mappingVersion": "shopify.three.mapping@0.2.0",
+      "transform": "holding.resource_code",
+      "recordedAt": "2026-11-02T12:00:00Z",
+      "sourceFields": [
+        "id",
+        "metafield_norn_ref",
+        "resource_code"
+      ]
+    },
+    "unit": {
+      "source": {
+        "system": "synthetic-shopify",
+        "record": "InventoryLevel/shopify/demo/InventoryLevel/SYN-SHOPIFY-holding-south"
+      },
+      "mappingVersion": "shopify.three.mapping@0.2.0",
+      "transform": "holding.unit",
+      "recordedAt": "2026-11-02T12:00:00Z",
+      "sourceFields": [
+        "id",
+        "metafield_norn_ref",
+        "unit"
+      ]
+    },
+    "valuation_method": {
+      "source": {
+        "system": "synthetic-shopify",
+        "record": "InventoryLevel/shopify/demo/InventoryLevel/SYN-SHOPIFY-holding-south"
+      },
+      "mappingVersion": "shopify.three.mapping@0.2.0",
+      "transform": "holding.valuation_method",
+      "recordedAt": "2026-11-02T12:00:00Z",
+      "sourceFields": [
+        "id",
+        "metafield_norn_ref"
+      ]
+    }
+  }
+}

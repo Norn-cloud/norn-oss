@@ -1,0 +1,99 @@
+{
+  "artifactId": "time.WorkingWindow.entity",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "entity",
+  "lifecycle": "active",
+  "name": "Working window",
+  "namespace": "time",
+  "payload": {
+    "entityVersion": "2.0",
+    "objectType": {
+      "description": "Recurring local wall-clock operating window (HH:MM or HH:MM:SS) materialized to UTC intervals through checked timezone resolution. `weekday` names the civil date the window starts on; `end_day_offset` (0 or 1) names the civil date it ends on, so a window may cross local midnight.",
+      "identity": [
+        {
+          "name": "primary",
+          "properties": [
+            "id"
+          ]
+        }
+      ],
+      "links": [
+        {
+          "cardinality": {
+            "from": "many",
+            "required": true,
+            "to": "one"
+          },
+          "description": "Calendar whose timezone resolves this window.",
+          "id": "calendar",
+          "target": "time.Calendar"
+        }
+      ],
+      "name": "time.WorkingWindow",
+      "properties": [
+        {
+          "id": "id",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "weekday",
+          "type": {
+            "kind": "enum",
+            "values": [
+              {
+                "value": "monday"
+              },
+              {
+                "value": "tuesday"
+              },
+              {
+                "value": "wednesday"
+              },
+              {
+                "value": "thursday"
+              },
+              {
+                "value": "friday"
+              },
+              {
+                "value": "saturday"
+              },
+              {
+                "value": "sunday"
+              }
+            ]
+          }
+        },
+        {
+          "id": "start_local",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "end_local",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "default": "0",
+          "id": "end_day_offset",
+          "type": {
+            "kind": "integer"
+          }
+        }
+      ],
+      "role": "thing"
+    }
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/time/artifacts/time.WorkingWindow.entity.json"
+  },
+  "scope": {},
+  "version": "0.2.0"
+}

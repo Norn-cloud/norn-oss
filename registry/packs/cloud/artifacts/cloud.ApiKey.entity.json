@@ -1,0 +1,111 @@
+{
+  "artifactId": "cloud.ApiKey.entity",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "entity",
+  "lifecycle": "active",
+  "name": "API key",
+  "namespace": "cloud",
+  "payload": {
+    "entityVersion": "2.0",
+    "objectType": {
+      "identity": [
+        {
+          "name": "primary",
+          "properties": [
+            "key_id"
+          ]
+        },
+        {
+          "name": "prefix",
+          "properties": [
+            "key_prefix"
+          ]
+        }
+      ],
+      "lifecycles": [
+        {
+          "immutable": [
+            "revoked"
+          ],
+          "initial": [
+            "active"
+          ],
+          "property": "status",
+          "terminal": [
+            "revoked"
+          ],
+          "transitions": [
+            {
+              "from": [
+                "active"
+              ],
+              "id": "revoke",
+              "to": "revoked"
+            }
+          ]
+        }
+      ],
+      "links": [
+        {
+          "cardinality": {
+            "from": "many",
+            "required": true,
+            "to": "one"
+          },
+          "id": "organization",
+          "inverse": "api_keys",
+          "target": "cloud.Organization"
+        }
+      ],
+      "name": "cloud.ApiKey",
+      "properties": [
+        {
+          "id": "key_id",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "org_id",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "key_prefix",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "scopes",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "default": "active",
+          "id": "status",
+          "type": {
+            "kind": "enum",
+            "values": [
+              {
+                "value": "active"
+              },
+              {
+                "value": "revoked"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/cloud/artifacts/cloud.ApiKey.entity.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

@@ -1,0 +1,244 @@
+//! Canonical JSON Schema of a `norn test` scenario file (`norn test --schema`).
+
+use serde_json::{Map, Value, json};
+
+/// Canonical machine-readable JSON Schema describing a `norn test` scenario file.
+pub(crate) fn scenario_json_schema() -> String {
+    let schema = json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "norn/test-scenario@1",
+        "title": "Norn Test Scenario",
+        "description": "Declarative scenario executed by `norn test` against an isolated in-memory LocalCell.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "steps"],
+        "properties": {
+            "name": { "type": "string", "description": "Scenario display name." },
+            "org": { "type": "string", "description": "Organization scope ID (or pass --org)." },
+            "env": { "type": "string", "description": "Environment scope ID (or pass --env)." },
+            "clockMs": { "type": "integer", "minimum": 0, "description": "Initial deterministic ManualClock timestamp in epoch milliseconds." },
+            "pack": { "$ref": "#/$defs/pack" },
+            "basePacks": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "Base pack paths (relative to scenario file) installed before the app pack."
+            },
+            "steps": {
+                "type": "array",
+                "items": { "oneOf": step_variants_schema() }
+            }
+        },
+        "$defs": {
+            "actor": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["userId", "roles"],
+                "properties": {
+                    "userId": { "type": "string" },
+                    "roles": { "type": "array", "items": { "type": "string" } }
+                }
+            },
+            "pack": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "source": { "type": "string", "description": "Authoring .ts/.py file or directory." },
+                    "artifacts": { "type": "string", "description": "Compiled artifact JSON file or directory." }
+                },
+                "oneOf": one_pack_path()
+            }
+        }
+    });
+    serde_json::to_string_pretty(&schema).unwrap_or_else(|_err| "{}".to_owned())
+}
+
+fn step_variants_schema() -> Vec<Value> {
+    let mut variants = definition_step_schemas();
+    variants.extend(runtime_step_schemas());
+    variants.push(json!({
+        "type": "object", "additionalProperties": false,
+        "required": ["op", "observed", "mapping"],
+        "properties": {
+            "op": {"const": "observation"},
+            "observed": {"type": "object", "description": "Observed raw norn.raw_observation/v1 envelope; cell validates framing."},
+            "mapping": {"type": "object", "additionalProperties": false,
+                "required": ["mapping", "dataset", "connectorInstance", "partition", "recordedAt"],
+                "properties": {"mapping": {"type":"string"}, "dataset": {"type":"string"},
+                    "connectorInstance": {"type":"string"}, "partition": {"type":"string"}, "recordedAt": {"type":"string"}}},
+            "replayed": {"type": "boolean"}
+        }
+    }));
+    variants.push(json!({
+        "type": "object", "additionalProperties": false,
+        "required": ["op", "type", "id", "quarantined", "findingCount"],
+        "properties": {"op": {"const": "assert_quarantine"}, "type": {"type":"string"},
+            "id": {"type":"string"}, "actor": {"$ref": "#/$defs/actor"},
+            "org": {"type":"string"}, "env": {"type":"string"},
+            "quarantined": {"type":"boolean"}, "findingCount": {"type":"integer", "minimum":0}}
+    }));
+    variants
+}
+
+/// Exactly one of `source` or `artifacts`, as the parser requires of `pack` and plan/apply steps.
+fn one_pack_path() -> Value {
+    json!([{ "required": ["source"] }, { "required": ["artifacts"] }])
+}
+
+/// A plan/apply step schema that, like the parser, takes exactly one pack path.
+fn with_one_pack_path(mut step: Value) -> Value {
+    if let Some(obj) = step.as_object_mut() {
+        obj.insert("oneOf".to_owned(), one_pack_path());
+    }
+    step
+}
+
+fn definition_step_schemas() -> Vec<Value> {
+    vec![
+        json!({
+            "title": "advance_clock",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["op", "ms"],
+            "properties": {
+                "op": { "const": "advance_clock" },
+                "ms": { "type": "integer", "minimum": 0 }
+            }
+        }),
+        step_schema(
+            "defs",
+            &[("version", json!({ "type": "integer", "minimum": 0 }))],
+            &["op"],
+            &[
+                ("minDefinitions", json!({ "type": "integer", "minimum": 0 })),
+                ("version", json!({ "type": "integer", "minimum": 0 })),
+            ],
+        ),
+        with_one_pack_path(step_schema(
+            "plan",
+            &[
+                ("source", json!({ "type": "string" })),
+                ("artifacts", json!({ "type": "string" })),
+            ],
+            &["op"],
+            &[
+                ("unchanged", json!({ "type": "boolean" })),
+                ("baseVersion", json!({ "type": "integer", "minimum": 0 })),
+                ("nextVersion", json!({ "type": "integer", "minimum": 0 })),
+                (
+                    "rippleIds",
+                    json!({ "type": "array", "items": { "type": "string" } }),
+                ),
+            ],
+        )),
+        with_one_pack_path(step_schema(
+            "apply",
+            &[
+                ("source", json!({ "type": "string" })),
+                ("artifacts", json!({ "type": "string" })),
+                (
+                    "expectedVersion",
+                    json!({ "type": "integer", "minimum": 0 }),
+                ),
+            ],
+            &["op"],
+            &[
+                ("unchanged", json!({ "type": "boolean" })),
+                (
+                    "definitionsVersion",
+                    json!({ "type": "integer", "minimum": 0 }),
+                ),
+            ],
+        )),
+    ]
+}
+
+fn runtime_step_schemas() -> Vec<Value> {
+    vec![
+        step_schema(
+            "action",
+            &[
+                ("actionId", json!({ "type": "string" })),
+                ("idempotencyKey", json!({ "type": "string" })),
+                ("version", json!({ "type": "integer", "minimum": 0 })),
+                (
+                    "input",
+                    json!({ "description": "Action input JSON value." }),
+                ),
+            ],
+            &["op", "actionId", "idempotencyKey", "input"],
+            &[
+                ("assertReceipt", json!({ "type": "boolean" })),
+                ("replayed", json!({ "type": "boolean" })),
+                ("objectType", json!({ "type": "string" })),
+                ("objectId", json!({ "type": "string" })),
+                ("version", json!({ "type": "integer", "minimum": 0 })),
+                ("outputContains", json!({ "type": "object" })),
+            ],
+        ),
+        step_schema(
+            "get_object",
+            &[
+                ("type", json!({ "type": "string" })),
+                ("id", json!({ "type": "string" })),
+            ],
+            &["op", "type", "id"],
+            &[
+                ("withheld", json!({ "type": "boolean" })),
+                ("version", json!({ "type": "integer", "minimum": 0 })),
+                ("fields", json!({ "type": "object" })),
+            ],
+        ),
+        step_schema(
+            "list_objects",
+            &[
+                ("type", json!({ "type": "string" })),
+                ("limit", json!({ "type": ["integer", "string"] })),
+                ("sort", json!({ "type": "string" })),
+                ("filter", json!({ "type": ["string", "object"] })),
+            ],
+            &["op", "type"],
+            &[
+                ("count", json!({ "type": "integer", "minimum": 0 })),
+                ("minCount", json!({ "type": "integer", "minimum": 0 })),
+            ],
+        ),
+    ]
+}
+
+fn step_schema(
+    op: &str,
+    extra_props: &[(&str, Value)],
+    required: &[&str],
+    extra_expect: &[(&str, Value)],
+) -> Value {
+    let mut expect_props = Map::new();
+    expect_props.insert("ok".to_owned(), json!({ "type": "boolean" }));
+    expect_props.insert("refusalCode".to_owned(), json!({ "type": "string" }));
+    expect_props.insert("diagnosticCode".to_owned(), json!({ "type": "string" }));
+    for (key, schema) in extra_expect {
+        expect_props.insert((*key).to_owned(), schema.clone());
+    }
+    let mut props = Map::new();
+    props.insert("op".to_owned(), json!({ "const": op }));
+    props.insert("actor".to_owned(), json!({ "$ref": "#/$defs/actor" }));
+    props.insert("org".to_owned(), json!({ "type": "string" }));
+    props.insert("env".to_owned(), json!({ "type": "string" }));
+    for (key, schema) in extra_props {
+        props.insert((*key).to_owned(), schema.clone());
+    }
+    props.insert(
+        "expect".to_owned(),
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "properties": expect_props
+        }),
+    );
+    json!({
+        "title": op,
+        "type": "object",
+        "additionalProperties": false,
+        "required": required,
+        "properties": props
+    })
+}

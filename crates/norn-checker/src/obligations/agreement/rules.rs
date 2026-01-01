@@ -1,0 +1,348 @@
+//! The rules agreement and grades cover: laws, norms, decisions, guards and
+//! preconditions, each with the expressions it evaluates and the typed fields they read.
+
+use super::{Field, Mismatch, Model, Report, Solver, check, check_with, model};
+use crate::law_honesty::{LawEnforcementStatus, classify_law};
+use crate::{EffectiveCatalog, EffectiveKind, EffectiveObjectType};
+use norn_ir::{
+    ArtifactEnvelope, ArtifactKind, LawIR, LawModality, LawResponse, PropertyType, PropertyTypeName,
+};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// What kind of rule a [`Rule`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum RuleKind {
+    /// A `Law` artifact.
+    Law,
+    /// A normative declaration carried by an object type.
+    Norm,
+    /// A decision (`Rule` artifact).
+    Decision,
+    /// The guards of one lifecycle transition.
+    Guard,
+    /// The preconditions of one action.
+    Precondition,
+}
+
+impl RuleKind {
+    /// Wire token.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Law => "law",
+            Self::Norm => "norm",
+            Self::Decision => "decision",
+            Self::Guard => "guard",
+            Self::Precondition => "precondition",
+        }
+    }
+}
+
+/// One rule with the expressions it evaluates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rule {
+    /// What kind of rule this is.
+    pub kind: RuleKind,
+    /// The artifact that declares it.
+    pub artifact_id: String,
+    /// The rule inside the artifact: a law id, `property.transition`, or `preconditions`.
+    pub member: String,
+    /// A protected (`core.`) rule refuses rather than reads Unknown on disagreement.
+    pub protected: bool,
+    /// Whether every commit evaluates it.
+    pub enforced: bool,
+    /// The ZEN sources it evaluates.
+    pub expressions: Vec<String>,
+    /// The numeric fields those sources read, or why they have no contract.
+    pub fields: Result<BTreeMap<String, Field>, String>,
+}
+
+/// The numeric fields of an effective object type: non-nullable decimals and integers.
+#[must_use]
+pub fn fields(object: &EffectiveObjectType) -> BTreeMap<String, Field> {
+    object
+        .properties
+        .iter()
+        .filter(|property| !property.nullable)
+        .filter_map(|property| {
+            let EffectiveKind::Base(kind) = &property.kind else {
+                return None;
+            };
+            let field = if let PropertyType::Decimal { scale, .. } = kind {
+                Field::decimal(u32::try_from(scale.0).ok()?)
+            } else if matches!(kind, PropertyType::Integer { .. }) {
+                Field::integer()
+            } else {
+                return None;
+            };
+            Some((property.id.0.clone(), field))
+        })
+        .collect()
+}
+
+fn typed(catalog: &EffectiveCatalog, name: &str) -> Result<BTreeMap<String, Field>, String> {
+    catalog
+        .object_type_named(name)
+        .and_then(Result::ok)
+        .map(fields)
+        .ok_or_else(|| format!("effective object {name} is not admitted here"))
+}
+
+fn text(value: Option<&Value>) -> &str {
+    value.and_then(Value::as_str).unwrap_or_default()
+}
+
+fn list(value: Option<&Value>) -> &[Value] {
+    value
+        .and_then(Value::as_array)
+        .map_or_default(Vec::as_slice)
+}
+
+/// Declared invariant sources, keyed by `(object type, invariant id)`.
+fn invariants(payloads: &[(&ArtifactEnvelope, Value)]) -> BTreeMap<(String, String), String> {
+    let mut found = BTreeMap::new();
+    for (_, payload) in payloads {
+        let object = payload.get("objectType");
+        let name = text(object.and_then(|object| object.get("name")));
+        for invariant in list(object.and_then(|object| object.get("invariants"))) {
+            found.insert(
+                (name.to_owned(), text(invariant.get("id")).to_owned()),
+                text(invariant.get("expression")).to_owned(),
+            );
+        }
+    }
+    found
+}
+
+struct Pool<'a> {
+    catalog: EffectiveCatalog,
+    invariants: BTreeMap<(String, String), String>,
+    rules: Vec<Rule>,
+    artifact: &'a str,
+}
+
+impl Pool<'_> {
+    fn law(&mut self, kind: RuleKind, law: &LawIR) {
+        let mut expressions: Vec<String> = law
+            .condition
+            .iter()
+            .map(|condition| condition.as_str().to_owned())
+            .collect();
+        if let LawModality::Until { predicate } = &law.modality {
+            expressions.push(predicate.as_str().to_owned());
+        }
+        let mut fields = typed(&self.catalog, &law.subject);
+        match &law.response {
+            LawResponse::Predicate { expression } => {
+                expressions.push(expression.as_str().to_owned());
+            }
+            LawResponse::Invariant {
+                object_type,
+                invariant_id,
+            } => match self
+                .invariants
+                .get(&(object_type.clone(), invariant_id.clone()))
+            {
+                Some(expression) => expressions.push(expression.clone()),
+                None => fields = Err("the law's invariant is not declared in this set".into()),
+            },
+            LawResponse::TranslationPreserves { .. } => {
+                fields = Err("a translation law is checked by TRANSLATION-PRESERVES-1".into());
+            }
+            LawResponse::Action { .. } | LawResponse::Transition { .. } => {
+                fields = Err("an action or transition response has no expression".into());
+            }
+        }
+        self.rules.push(Rule {
+            kind,
+            artifact_id: self.artifact.to_owned(),
+            member: law.id.clone(),
+            protected: crate::core_preservation::is_core_name(self.artifact),
+            enforced: classify_law(self.artifact, law).enforcement
+                == LawEnforcementStatus::Enforced,
+            expressions,
+            fields,
+        });
+    }
+
+    fn undecodable(&mut self, member: &str, error: &serde_json::Error) {
+        self.rules.push(Rule {
+            kind: RuleKind::Law,
+            artifact_id: self.artifact.to_owned(),
+            member: member.to_owned(),
+            protected: crate::core_preservation::is_core_name(self.artifact),
+            enforced: false,
+            expressions: Vec::new(),
+            fields: Err(format!("law payload failed to decode: {error}")),
+        });
+    }
+
+    fn entity(&mut self, payload: &Value) {
+        let object = payload.get("objectType");
+        let name = text(object.and_then(|object| object.get("name")));
+        for lifecycle in list(object.and_then(|object| object.get("lifecycles"))) {
+            let property = text(lifecycle.get("property"));
+            for transition in list(lifecycle.get("transitions")) {
+                let guards: Vec<String> = list(transition.get("guards"))
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect();
+                if guards.is_empty() {
+                    continue;
+                }
+                self.rules.push(Rule {
+                    kind: RuleKind::Guard,
+                    artifact_id: self.artifact.to_owned(),
+                    member: format!("{property}.{}", text(transition.get("id"))),
+                    protected: crate::core_preservation::is_core_name(self.artifact),
+                    enforced: true,
+                    expressions: guards,
+                    fields: typed(&self.catalog, name),
+                });
+            }
+        }
+        let extensions = payload.get("extensions").and_then(Value::as_object);
+        for (slot, declared) in extensions.into_iter().flatten() {
+            if !slot.starts_with("norn.normative/") {
+                continue;
+            }
+            for norm in list(Some(declared)) {
+                match norm
+                    .get("law")
+                    .cloned()
+                    .map(serde_json::from_value::<LawIR>)
+                {
+                    Some(Ok(law)) => self.law(RuleKind::Norm, &law),
+                    Some(Err(error)) => self.undecodable(slot, &error),
+                    None => {}
+                }
+            }
+        }
+    }
+
+    fn action(&mut self, payload: &Value) {
+        let preconditions: Vec<String> = list(payload.get("preconditions"))
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        if !preconditions.is_empty() {
+            self.rules.push(Rule {
+                kind: RuleKind::Precondition,
+                artifact_id: self.artifact.to_owned(),
+                member: "preconditions".into(),
+                protected: crate::core_preservation::is_core_name(self.artifact),
+                enforced: true,
+                expressions: preconditions,
+                fields: Ok(BTreeMap::new()),
+            });
+        }
+    }
+}
+
+/// Every rule `artifacts` declares, in artifact order. Fields resolve through the
+/// effective catalog of the whole set.
+#[must_use]
+pub fn rules(artifacts: &[ArtifactEnvelope], registry: &BTreeSet<PropertyTypeName>) -> Vec<Rule> {
+    let payloads: Vec<(&ArtifactEnvelope, Value)> = artifacts
+        .iter()
+        .map(|artifact| {
+            let payload = serde_json::to_value(artifact.payload.to_json_value());
+            (artifact, payload.unwrap_or(Value::Null))
+        })
+        .collect();
+    let mut pool = Pool {
+        catalog: EffectiveCatalog::from_artifacts_with_registry(artifacts, registry),
+        invariants: invariants(&payloads),
+        rules: Vec::new(),
+        artifact: "",
+    };
+    for (artifact, payload) in &payloads {
+        pool.artifact = artifact.artifact_id.as_str();
+        let kind = artifact.kind();
+        if kind == ArtifactKind::Law {
+            match serde_json::from_value::<LawIR>(payload.clone()) {
+                Ok(law) => pool.law(RuleKind::Law, &law),
+                Err(error) => pool.undecodable(&artifact.name, &error),
+            }
+        } else if kind == ArtifactKind::Entity {
+            pool.entity(payload);
+        } else if kind == ArtifactKind::Action {
+            pool.action(payload);
+        } else if kind == ArtifactKind::Rule {
+            pool.rules.push(Rule {
+                kind: RuleKind::Decision,
+                artifact_id: artifact.artifact_id.clone(),
+                member: artifact.name.clone(),
+                protected: crate::core_preservation::is_core_name(&artifact.artifact_id),
+                enforced: true,
+                expressions: Vec::new(),
+                fields: Err("a decision table has no symbolic model".into()),
+            });
+        }
+    }
+    pool.rules
+}
+
+/// Whether one rule's models agree with the evaluator.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    /// Every expression has a model, and every model agreed on every input.
+    Passed {
+        /// Whether a solver chose every input set.
+        solver: bool,
+    },
+    /// Some input got different answers from a model and the evaluator.
+    Disagreed(Vec<Mismatch>),
+    /// Some expression has no model, for this reason.
+    NotModelled(String),
+}
+
+fn judge(rule: &Rule, mut run: impl FnMut(&Model) -> Report) -> Verdict {
+    let fields = match &rule.fields {
+        Ok(fields) => fields,
+        Err(reason) => return Verdict::NotModelled(reason.clone()),
+    };
+    if rule.expressions.is_empty() {
+        return Verdict::NotModelled("the rule evaluates no expression".into());
+    }
+    let mut mismatches = Vec::new();
+    let mut missing = None;
+    let mut solver = true;
+    for expression in &rule.expressions {
+        match model(expression, fields) {
+            Ok(model) => {
+                let report = run(&model);
+                solver = solver && report.solver;
+                if report.mismatches.is_empty() && !report.agrees() {
+                    missing.get_or_insert_with(|| "no input reached the evaluator".to_owned());
+                }
+                mismatches.extend(report.mismatches);
+            }
+            Err(reason) => {
+                missing.get_or_insert(reason);
+            }
+        }
+    }
+    if !mismatches.is_empty() {
+        Verdict::Disagreed(mismatches)
+    } else if let Some(reason) = missing {
+        Verdict::NotModelled(reason)
+    } else {
+        Verdict::Passed { solver }
+    }
+}
+
+/// Check every expression of `rule` on the finite enumeration.
+#[must_use]
+pub fn verdict(rule: &Rule) -> Verdict {
+    judge(rule, check)
+}
+
+/// Check every expression of `rule` on inputs `solver` chooses.
+#[must_use]
+pub fn verdict_with<S: Solver + ?Sized>(rule: &Rule, solver: &mut S) -> Verdict {
+    judge(rule, |model| check_with(model, &mut *solver))
+}

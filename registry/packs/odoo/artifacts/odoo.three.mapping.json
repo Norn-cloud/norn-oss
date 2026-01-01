@@ -1,0 +1,538 @@
+{
+  "artifactId": "odoo.three.mapping",
+  "dependencies": [
+    {
+      "artifactId": "odoo.three.source",
+      "kind": "source_schema",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "canon.Catalog.interface",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "core.Resource.interface",
+      "kind": "entity",
+      "required": true,
+      "version": "0.2.0"
+    },
+    {
+      "artifactId": "core.Agent.interface",
+      "kind": "entity",
+      "required": true,
+      "version": "0.2.0"
+    },
+    {
+      "artifactId": "core.AgentRole.interface",
+      "kind": "entity",
+      "required": true,
+      "version": "0.2.0"
+    },
+    {
+      "artifactId": "core.Commitment.interface",
+      "kind": "entity",
+      "required": true,
+      "version": "0.2.0"
+    },
+    {
+      "artifactId": "core.EconomicEvent.interface",
+      "kind": "entity",
+      "required": true,
+      "version": "0.2.0"
+    },
+    {
+      "artifactId": "core.LedgerEffect.interface",
+      "kind": "entity",
+      "required": true,
+      "version": "0.2.0"
+    },
+    {
+      "artifactId": "canon.Settlement.interface",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "canon.Item.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "canon.Holding.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "canon.Party.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "canon.PartyRole.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "canon.OrderLine.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "canon.Delivery.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "canon.Posting.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "canon.SettlementObservation.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    }
+  ],
+  "irVersion": "0.1",
+  "kind": "mapping",
+  "lifecycle": "active",
+  "name": "odoo synthetic observations to the REA canon",
+  "namespace": "odoo",
+  "payload": {
+    "extensions": {
+      "norn.mapping.generic/1.0.0": {
+        "parity": "unqualified"
+      }
+    },
+    "format": "norn.mapping/1",
+    "interfaces": [
+      "canon.Catalog.interface",
+      "core.Resource.interface",
+      "core.Agent.interface",
+      "core.AgentRole.interface",
+      "core.Commitment.interface",
+      "core.EconomicEvent.interface",
+      "core.LedgerEffect.interface",
+      "canon.Settlement.interface"
+    ],
+    "maps": [
+      {
+        "id": "item",
+        "ignoredFields": [
+          {
+            "field": "sku",
+            "reason": "Alias only; duplicate SKUs do not establish identity."
+          },
+          {
+            "field": "price",
+            "reason": "Sales price is not stock cost, valuation or a ledger effect."
+          }
+        ],
+        "properties": [
+          {
+            "property": "id",
+            "value": "input.x_norn_ref"
+          },
+          {
+            "property": "code",
+            "value": "input.code"
+          },
+          {
+            "property": "label",
+            "value": "input.label"
+          }
+        ],
+        "source": {
+          "dataset": "product.product"
+        },
+        "sourceRecord": "'odoo/demo/product.product/' + input.id",
+        "subject": "input.x_norn_ref",
+        "target": {
+          "entity": "canon.Item.entity",
+          "interface": "canon.Catalog.interface"
+        }
+      },
+      {
+        "id": "holding",
+        "links": [
+          {
+            "key": "input.item_ref",
+            "link": "item",
+            "targetMap": "item"
+          },
+          {
+            "key": "input.owner_ref",
+            "link": "owner",
+            "targetMap": "party"
+          },
+          {
+            "key": "input.custodian_ref",
+            "link": "custodian",
+            "targetMap": "party"
+          }
+        ],
+        "properties": [
+          {
+            "property": "resource_code",
+            "value": "input.resource_code"
+          },
+          {
+            "property": "quantity",
+            "value": "input.quantity"
+          },
+          {
+            "property": "observed_at",
+            "value": "timestamp(input.write_date)"
+          },
+          {
+            "property": "unit",
+            "value": "input.unit"
+          },
+          {
+            "property": "currency",
+            "value": "null"
+          },
+          {
+            "property": "valuation_method",
+            "value": "input.valuation_method"
+          },
+          {
+            "property": "location",
+            "value": "input.location"
+          },
+          {
+            "property": "quantity_basis",
+            "value": "'on_hand'"
+          },
+          {
+            "property": "stock_cost",
+            "value": "input.stock_cost"
+          },
+          {
+            "property": "cost_currency",
+            "value": "input.cost_currency"
+          }
+        ],
+        "source": {
+          "dataset": "stock.quant"
+        },
+        "sourceRecord": "'odoo/demo/stock.quant/' + input.id",
+        "subject": "input.x_norn_ref",
+        "target": {
+          "entity": "canon.Holding.entity",
+          "interface": "core.Resource.interface"
+        }
+      },
+      {
+        "id": "party",
+        "ignoredFields": [
+          {
+            "field": "role",
+            "reason": "Mapped separately as an AgentRole; a customer role is not an Agent subtype."
+          }
+        ],
+        "properties": [
+          {
+            "property": "display_name",
+            "value": "input.label"
+          },
+          {
+            "property": "kind",
+            "value": "'organization'"
+          }
+        ],
+        "source": {
+          "dataset": "res.partner"
+        },
+        "sourceRecord": "'odoo/demo/res.partner/' + input.id",
+        "subject": "input.x_norn_ref",
+        "target": {
+          "entity": "canon.Party.entity",
+          "interface": "core.Agent.interface"
+        }
+      },
+      {
+        "gaps": [
+          {
+            "member": "counterparty",
+            "note": "The fixture role is scoped to the demo organisation, not an inferred bilateral legal relationship.",
+            "reason": "not_in_source"
+          }
+        ],
+        "id": "party_role",
+        "ignoredFields": [
+          {
+            "field": "label",
+            "reason": "Agent label is mapped by party."
+          }
+        ],
+        "links": [
+          {
+            "key": "input.x_norn_ref",
+            "link": "agent",
+            "targetMap": "party"
+          }
+        ],
+        "properties": [
+          {
+            "property": "role",
+            "value": "input.role"
+          },
+          {
+            "property": "valid_from",
+            "value": "null"
+          },
+          {
+            "property": "valid_to",
+            "value": "null"
+          }
+        ],
+        "source": {
+          "dataset": "res.partner"
+        },
+        "sourceRecord": "'odoo/demo/res.partner/' + input.id",
+        "subject": "input.x_norn_ref + '/role/' + input.role",
+        "target": {
+          "entity": "canon.PartyRole.entity",
+          "interface": "core.AgentRole.interface"
+        }
+      },
+      {
+        "id": "order",
+        "lifecycles": [
+          {
+            "property": "status",
+            "state": "'promised'"
+          }
+        ],
+        "links": [
+          {
+            "key": "input.provider_ref",
+            "link": "provider",
+            "targetMap": "party"
+          },
+          {
+            "key": "input.receiver_ref",
+            "link": "receiver",
+            "targetMap": "party"
+          },
+          {
+            "key": "input.holding_ref",
+            "link": "resource",
+            "targetMap": "holding"
+          }
+        ],
+        "properties": [
+          {
+            "property": "quantity",
+            "value": "input.quantity"
+          },
+          {
+            "property": "unit",
+            "value": "input.unit"
+          },
+          {
+            "property": "currency",
+            "value": "null"
+          },
+          {
+            "property": "due_at",
+            "value": "timestamp(input.due_at)"
+          }
+        ],
+        "source": {
+          "dataset": "sale.order.line"
+        },
+        "sourceRecord": "'odoo/demo/sale.order.line/' + input.id",
+        "subject": "input.x_norn_ref",
+        "target": {
+          "entity": "canon.OrderLine.entity",
+          "interface": "core.Commitment.interface"
+        }
+      },
+      {
+        "gaps": [
+          {
+            "member": "reverses",
+            "note": "Only completed forward deliveries; returns and corrections require explicit original-event evidence.",
+            "reason": "not_in_source"
+          }
+        ],
+        "id": "delivery",
+        "ignoredFields": [
+          {
+            "field": "posting_state",
+            "reason": "Only the explicitly posted synthetic export profile is admitted by its closed source code set."
+          }
+        ],
+        "links": [
+          {
+            "key": "input.provider_ref",
+            "link": "provider",
+            "targetMap": "party"
+          },
+          {
+            "key": "input.receiver_ref",
+            "link": "receiver",
+            "targetMap": "party"
+          },
+          {
+            "key": "input.holding_ref",
+            "link": "resource",
+            "targetMap": "holding"
+          },
+          {
+            "key": "input.order_ref",
+            "link": "fulfils",
+            "targetMap": "order"
+          }
+        ],
+        "properties": [
+          {
+            "property": "quantity",
+            "value": "input.quantity"
+          },
+          {
+            "property": "unit",
+            "value": "input.unit"
+          },
+          {
+            "property": "currency",
+            "value": "null"
+          },
+          {
+            "property": "action",
+            "value": "'transfer_ownership'"
+          },
+          {
+            "property": "occurred_at",
+            "value": "timestamp(input.occurred_at)"
+          }
+        ],
+        "source": {
+          "dataset": "stock.move"
+        },
+        "sourceRecord": "'odoo/demo/stock.move/' + input.id",
+        "subject": "input.x_norn_ref",
+        "target": {
+          "entity": "canon.Delivery.entity",
+          "interface": "core.EconomicEvent.interface"
+        }
+      },
+      {
+        "id": "posting",
+        "ignoredFields": [
+          {
+            "field": "posting_state",
+            "reason": "Only the explicitly posted synthetic export profile is admitted by its closed source code set."
+          }
+        ],
+        "links": [
+          {
+            "key": "input.event_ref",
+            "link": "event",
+            "targetMap": "delivery"
+          }
+        ],
+        "properties": [
+          {
+            "property": "account_code",
+            "value": "input.account_code"
+          },
+          {
+            "property": "amount",
+            "value": "input.amount"
+          },
+          {
+            "property": "currency",
+            "value": "input.currency"
+          },
+          {
+            "property": "book",
+            "value": "input.book"
+          },
+          {
+            "property": "account_role",
+            "value": "input.account_role"
+          }
+        ],
+        "source": {
+          "dataset": "account.move.line"
+        },
+        "sourceRecord": "'odoo/demo/account.move.line/' + input.id",
+        "subject": "input.x_norn_ref",
+        "target": {
+          "entity": "canon.Posting.entity",
+          "interface": "core.LedgerEffect.interface"
+        }
+      },
+      {
+        "gaps": [
+          {
+            "member": "event",
+            "note": "Payment/refund report alone does not prove cash resource movement, settlement finality or balanced GL posting.",
+            "reason": "not_in_source"
+          }
+        ],
+        "id": "settlement",
+        "links": [
+          {
+            "key": "input.payer_ref",
+            "link": "payer",
+            "targetMap": "party"
+          },
+          {
+            "key": "input.payee_ref",
+            "link": "payee",
+            "targetMap": "party"
+          }
+        ],
+        "properties": [
+          {
+            "property": "amount",
+            "value": "input.amount"
+          },
+          {
+            "property": "currency",
+            "value": "input.currency"
+          },
+          {
+            "property": "kind",
+            "value": "input.kind"
+          }
+        ],
+        "source": {
+          "dataset": "account.payment"
+        },
+        "sourceRecord": "'odoo/demo/account.payment/' + input.id",
+        "subject": "input.x_norn_ref",
+        "target": {
+          "entity": "canon.SettlementObservation.entity",
+          "interface": "canon.Settlement.interface"
+        }
+      }
+    ],
+    "source": {
+      "schemaId": "odoo.three.source",
+      "sha256": "9a996b1b5b2827db69b781441373fedc1e2750f83ab40553fb535eb8ba804ec0",
+      "version": "0.1.0"
+    }
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/odoo/artifacts/odoo.three.mapping.json"
+  },
+  "scope": {},
+  "version": "0.2.0"
+}

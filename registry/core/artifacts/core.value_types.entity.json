@@ -1,0 +1,136 @@
+{
+  "artifactId": "core.value_types.entity",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "entity",
+  "lifecycle": "active",
+  "name": "Norn Core value types",
+  "namespace": "core",
+  "payload": {
+    "entityVersion": "2.0",
+    "propertyTypes": [
+      {
+        "constraints": {
+          "maxLength": 200,
+          "minLength": 1
+        },
+        "description": "A human-readable name of a party, item, or place.",
+        "name": "core.display_name",
+        "type": {
+          "kind": "text"
+        }
+      },
+      {
+        "constraints": {
+          "maxLength": 140,
+          "minLength": 1
+        },
+        "description": "A business code or key assigned by the source system (customer code, item code).",
+        "name": "core.code",
+        "type": {
+          "kind": "text"
+        }
+      },
+      {
+        "constraints": {
+          "maxLength": 140,
+          "minLength": 1
+        },
+        "description": "The number a business document carries (order, invoice, payment reference).",
+        "name": "core.document_number",
+        "type": {
+          "kind": "text"
+        }
+      },
+      {
+        "constraints": {
+          "maxLength": 254
+        },
+        "description": "An email address (RFC 5322 addr-spec).",
+        "markings": [
+          "pii.contact"
+        ],
+        "name": "core.email_address",
+        "type": {
+          "format": "email",
+          "kind": "text"
+        }
+      },
+      {
+        "constraints": {
+          "maxLength": 50,
+          "minLength": 1
+        },
+        "description": "A telephone number as written by its source; E.164 when normalized.",
+        "markings": [
+          "pii.contact"
+        ],
+        "name": "core.phone_number",
+        "type": {
+          "kind": "text"
+        }
+      },
+      {
+        "description": "A monetary amount. Money is a pair: an amount of this type and an iso4217.currency_code beside it.",
+        "name": "core.money_amount",
+        "type": {
+          "kind": "decimal",
+          "scale": 6
+        }
+      },
+      {
+        "description": "A quantity of an item, in the unit recorded beside it.",
+        "name": "core.quantity",
+        "type": {
+          "kind": "decimal",
+          "scale": 6
+        }
+      },
+      {
+        "constraints": {
+          "maxLength": 140,
+          "minLength": 1
+        },
+        "description": "A government-issued personal identifier, as reported by its source.",
+        "markings": [
+          "pii.identity"
+        ],
+        "name": "core.national_id",
+        "type": {
+          "kind": "text"
+        }
+      },
+      {
+        "constraints": {
+          "maxLength": 140,
+          "minLength": 1
+        },
+        "description": "A bank account identifier, as reported by its source.",
+        "markings": [
+          "pii.financial",
+          "confidential.finance"
+        ],
+        "name": "core.bank_account_number",
+        "type": {
+          "kind": "text"
+        }
+      },
+      {
+        "description": "A health-related record or finding represented as source JSON.",
+        "markings": [
+          "pii.health"
+        ],
+        "name": "core.health_information",
+        "type": {
+          "kind": "json-ext"
+        }
+      }
+    ]
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/core/src/value_types.rs"
+  },
+  "scope": {},
+  "version": "0.2.0"
+}

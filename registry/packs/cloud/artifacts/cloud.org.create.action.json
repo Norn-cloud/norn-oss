@@ -1,0 +1,93 @@
+{
+  "artifactId": "cloud.org.create.action",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "action",
+  "lifecycle": "active",
+  "name": "Create an organization",
+  "namespace": "cloud",
+  "payload": {
+    "access": {
+      "artifactId": "cloud.access.policy",
+      "version": "0.1.0"
+    },
+    "actionId": "cloud.org.create",
+    "effectProgram": {
+      "entityArtifactId": "cloud.Organization.entity",
+      "entityArtifactVersion": "0.1.0",
+      "kind": "upsert_input_object",
+      "objectIdField": "org_id",
+      "objectKind": "cloud.Organization",
+      "writeMode": {
+        "kind": "create_only"
+      }
+    },
+    "idempotent": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "display_name": {
+          "type": "string"
+        },
+        "max_cells": {
+          "type": "integer"
+        },
+        "org_id": {
+          "type": "string"
+        },
+        "org_slug": {
+          "type": "string"
+        },
+        "plan": {
+          "enum": [
+            "free",
+            "pro",
+            "enterprise"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "org_id",
+        "org_slug",
+        "display_name",
+        "plan",
+        "max_cells"
+      ],
+      "type": "object"
+    },
+    "ledgered": true,
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "org_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "org_id"
+      ],
+      "type": "object"
+    },
+    "preconditions": [
+      "(((len(org_id) > 0) and (len(org_slug) > 0)) and (max_cells >= 0)) and (max_cells <= 999)"
+    ],
+    "scopeRequired": [
+      "orgId",
+      "environmentId"
+    ],
+    "title": "Create an organization",
+    "writes": [
+      {
+        "change": "created",
+        "entityKind": "cloud.Organization"
+      }
+    ]
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/cloud/artifacts/cloud.org.create.action.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

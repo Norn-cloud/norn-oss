@@ -1,0 +1,144 @@
+{
+  "artifactId": "cloud.Organization.entity",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "entity",
+  "lifecycle": "active",
+  "name": "Organization",
+  "namespace": "cloud",
+  "payload": {
+    "entityVersion": "2.0",
+    "objectType": {
+      "identity": [
+        {
+          "name": "primary",
+          "properties": [
+            "org_id"
+          ]
+        },
+        {
+          "name": "slug",
+          "properties": [
+            "org_slug"
+          ]
+        }
+      ],
+      "lifecycles": [
+        {
+          "immutable": [
+            "closed"
+          ],
+          "initial": [
+            "active"
+          ],
+          "property": "status",
+          "terminal": [
+            "closed"
+          ],
+          "transitions": [
+            {
+              "from": [
+                "active"
+              ],
+              "id": "suspend",
+              "to": "suspended"
+            },
+            {
+              "from": [
+                "suspended"
+              ],
+              "id": "resume",
+              "to": "active"
+            },
+            {
+              "from": [
+                "active",
+                "suspended"
+              ],
+              "guards": [
+                "self.active_cells == 0"
+              ],
+              "id": "close",
+              "to": "closed"
+            }
+          ]
+        }
+      ],
+      "name": "cloud.Organization",
+      "properties": [
+        {
+          "id": "org_id",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "org_slug",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "display_name",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "plan",
+          "type": {
+            "kind": "enum",
+            "values": [
+              {
+                "value": "free"
+              },
+              {
+                "value": "pro"
+              },
+              {
+                "value": "enterprise"
+              }
+            ]
+          }
+        },
+        {
+          "default": "active",
+          "id": "status",
+          "type": {
+            "kind": "enum",
+            "values": [
+              {
+                "value": "active"
+              },
+              {
+                "value": "suspended"
+              },
+              {
+                "value": "closed"
+              }
+            ]
+          }
+        },
+        {
+          "id": "max_cells",
+          "type": {
+            "kind": "integer"
+          }
+        },
+        {
+          "default": "0",
+          "id": "active_cells",
+          "type": {
+            "kind": "integer"
+          }
+        }
+      ]
+    }
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/cloud/artifacts/cloud.Organization.entity.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

@@ -1,0 +1,309 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ActionCallRecord",
+  "description": "The idempotency record of a committed call (the values of its\n[`ACTION_CALL_TYPE`] object).",
+  "type": "object",
+  "properties": {
+    "actionId": {
+      "description": "The action.",
+      "type": "string"
+    },
+    "actionArtifactId": {
+      "description": "The action artifact that was admitted when the call committed. Missing\nonly on records written before action attribution was recorded.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "actionVersion": {
+      "description": "The action artifact version that was admitted when the call committed.\nMissing only on records written before action attribution was recorded.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "effectKind": {
+      "description": "The effect program that committed this call. Missing in legacy records\nwritten before effect attribution and interpreted as `fire_transition`.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "ruleBinding": {
+      "description": "TXN-RULE-1: exact writer closure, action, scope and world identity.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "object": {
+      "description": "The target object.",
+      "$ref": "#/$defs/FactKey"
+    },
+    "input": {
+      "description": "The call's input.",
+      "type": "object",
+      "additionalProperties": {
+        "description": "Exact JSON value. Number tokens retain decimal precision and are not binary64 values. Preserve source text or use an exact-decimal JSON parser; JavaScript JSON.parse may lose precision."
+      }
+    },
+    "effectiveInput": {
+      "description": "The final input after ordered derivations. Legacy records use `input`.\nPreserve source text and use an exact-number JSON parser for its values;\nJavaScript `JSON.parse` may lose precision.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": {
+        "description": "Exact JSON value. Number tokens retain decimal precision and are not binary64 values. Preserve source text or use an exact-decimal JSON parser; JavaScript JSON.parse may lose precision."
+      }
+    },
+    "derivedValues": {
+      "description": "The values produced by each derivation, in declaration order.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ActionDerivedValue"
+      }
+    },
+    "preconditionOutcomes": {
+      "description": "Successful precondition results, in declaration order.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ActionPreconditionOutcome"
+      }
+    },
+    "parameterPins": {
+      "description": "Effective-dated parameter pins resolved by declared parameter slices\n(D07, PARAM-EXACT-1, PARAM-BOUND-1).",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ActionParameterPin"
+      }
+    },
+    "actor": {
+      "description": "The actor.",
+      "type": "string"
+    },
+    "turn": {
+      "description": "The turn the call committed in.",
+      "type": "string"
+    },
+    "transition": {
+      "description": "The fired transition.",
+      "type": "string"
+    },
+    "from": {
+      "description": "The state it left.",
+      "type": "string"
+    },
+    "to": {
+      "description": "The state it entered.",
+      "type": "string"
+    },
+    "rowOperations": {
+      "description": "Normalized row operations committed by a parent-and-rows action.",
+      "type": "array",
+      "items": {
+        "description": "Exact JSON value. Number tokens retain decimal precision and are not binary64 values. Preserve source text or use an exact-decimal JSON parser; JavaScript JSON.parse may lose precision."
+      }
+    },
+    "trace": {
+      "description": "Optional provenance trace context supplied by the caller.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TraceContext"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "principalInputs": {
+      "description": "PRINCIPAL-INPUT-1: the principal inputs resolved for the pinned\ndecision. Replay reads them here; they are never resolved again.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ActionPrincipalInputs"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "actionId",
+    "object",
+    "input",
+    "actor",
+    "turn",
+    "transition",
+    "from",
+    "to"
+  ],
+  "$defs": {
+    "FactKey": {
+      "description": "Identity of one ontology object in a cell: its type and identity key.",
+      "type": "object",
+      "properties": {
+        "objectType": {
+          "description": "The object type.",
+          "$ref": "#/$defs/ObjectTypeName"
+        },
+        "key": {
+          "description": "The object's identity key value.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "objectType",
+        "key"
+      ]
+    },
+    "ObjectTypeName": {
+      "description": "Qualified name of an object type: dotted lower-case namespace segments and\na PascalCase type name (`retail.Sku`, `hr.Employee`), the form v1\n`objectKind` already uses. The namespace segments are the type's domain\nnamespace ([`Self::domain`]).",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*\\.[A-Z][A-Za-z0-9]*$"
+    },
+    "ActionDerivedValue": {
+      "description": "One field produced by an ordered action input derivation.",
+      "type": "object",
+      "properties": {
+        "field": {
+          "description": "The derived field.",
+          "type": "string"
+        },
+        "value": {
+          "description": "The exact runtime value written to the effective input. Preserve source\ntext and use an exact-number JSON parser; JavaScript `JSON.parse` may\nlose precision."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "field",
+        "value"
+      ]
+    },
+    "ActionPreconditionOutcome": {
+      "description": "The successful outcome of one action precondition.",
+      "type": "object",
+      "properties": {
+        "expression": {
+          "description": "The expression evaluated.",
+          "type": "string"
+        },
+        "satisfied": {
+          "description": "Whether it held (successful records contain only `true`).",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "expression",
+        "satisfied"
+      ]
+    },
+    "ActionParameterPin": {
+      "description": "One effective-dated parameter resolved and pinned during an action commit\n(D07, PARAM-EXACT-1, PARAM-BOUND-1).",
+      "type": "object",
+      "properties": {
+        "entry": {
+          "description": "The declared parameter slice entry name.",
+          "type": "string"
+        },
+        "settingKey": {
+          "description": "The stable parameter key.",
+          "type": "string"
+        },
+        "effectiveAt": {
+          "description": "The declared effective timestamp evaluated for this selection.",
+          "type": "string"
+        },
+        "setting": {
+          "description": "The selected setting fact's concrete object type and key.",
+          "$ref": "#/$defs/FactKey"
+        },
+        "version": {
+          "description": "The committed fact version of the selected setting at commit time.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "digest": {
+          "description": "Canonical Norn1 SHA-256 digest (`sha256:...`) of the selected setting's\nexact values at commit time.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "entry",
+        "settingKey",
+        "effectiveAt",
+        "setting",
+        "version",
+        "digest"
+      ]
+    },
+    "TraceContext": {
+      "description": "Optional provenance trace context attached to an action call and persisted\non its committed receipt.\n\nStrictly optional and additive: callers without trace context are unaffected,\nand raw transcript text is never stored (`sessionDigest` admits only a\ncontent-addressed SHA-256 digest).",
+      "type": "object",
+      "properties": {
+        "traceId": {
+          "description": "Opaque correlation identifier tying multi-step causes and effects\ntogether (1 to 256 UTF-8 bytes, no control characters or outer whitespace).",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "intentRef": {
+          "description": "Optional reference to the goal, prompt, commitment, or decision that\ninitiated the action (1 to 512 UTF-8 bytes, no control characters or\nouter whitespace).",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "sessionDigest": {
+          "description": "Optional content-addressed SHA-256 digest (`sha256:<64 lower-case hex>`)\nof an off-ledger agent or user session transcript. Raw transcript text\nis never stored in the ledger.",
+          "$ref": "#/$defs/Digest"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "traceId"
+      ]
+    },
+    "Digest": {
+      "description": "A content digest, `sha256:<64 lower-case hex>`.\n\nDecoding accepts any string so that admission can report a mutable\nidentity (a tag, URI, or object key) as a finding;\n[`Digest::is_well_formed`] is the rule.",
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "ActionPrincipalInputs": {
+      "description": "The principal inputs resolved for one committed call, as recorded on its\ncall record. They are the acting principal's own values for the declared\nnames only; replay reads them and never resolves again.",
+      "type": "object",
+      "properties": {
+        "principal": {
+          "description": "The acting principal the values belong to. For an agent acting on\nsomeone's behalf this is the narrower delegated principal.",
+          "type": "string"
+        },
+        "policyVersion": {
+          "description": "The policy version the values were resolved under (the host's role\nmapping, grants and principal attribute catalog).",
+          "type": "string"
+        },
+        "subject": {
+          "description": "The decision's subject.",
+          "$ref": "#/$defs/FactKey"
+        },
+        "values": {
+          "description": "The resolved value of every declared input, by name. Preserve source\ntext and use an exact-number JSON parser for its values.",
+          "type": "object",
+          "additionalProperties": {
+            "description": "Exact JSON value. Number tokens retain decimal precision and are not binary64 values. Preserve source text or use an exact-decimal JSON parser; JavaScript JSON.parse may lose precision."
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "principal",
+        "policyVersion",
+        "subject",
+        "values"
+      ]
+    }
+  }
+}

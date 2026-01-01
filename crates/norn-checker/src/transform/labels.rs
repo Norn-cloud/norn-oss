@@ -1,0 +1,67 @@
+//! Column labels a view node declares, and passthrough column sources.
+
+use norn_ir::ViewNode;
+
+use super::valid_name;
+
+/// The labels a node declares for the columns it defines: (column, label,
+/// pointer below the node).
+pub(super) fn declared_labels(node: &ViewNode) -> Vec<(&str, &str, String)> {
+    let mut labels = Vec::new();
+    match node {
+        ViewNode::Project(project) => {
+            for (index, column) in project.columns.iter().enumerate() {
+                if let Some(label) = &column.label {
+                    labels.push((
+                        column.name.as_str(),
+                        label.as_str(),
+                        format!("/columns/{index}/label"),
+                    ));
+                }
+            }
+        }
+        ViewNode::Aggregate(aggregate) => {
+            for (index, key) in aggregate.group_by.iter().enumerate() {
+                if let Some(label) = &key.label {
+                    labels.push((
+                        key.column.as_str(),
+                        label.as_str(),
+                        format!("/groupBy/{index}/label"),
+                    ));
+                }
+            }
+            for (index, measure) in aggregate.measures.iter().enumerate() {
+                if let Some(label) = &measure.label {
+                    labels.push((
+                        measure.name.as_str(),
+                        label.as_str(),
+                        format!("/measures/{index}/label"),
+                    ));
+                }
+            }
+        }
+        ViewNode::Window(window) => {
+            for (index, column) in window.columns.iter().enumerate() {
+                if let Some(label) = &column.label {
+                    labels.push((
+                        column.name.as_str(),
+                        label.as_str(),
+                        format!("/columns/{index}/label"),
+                    ));
+                }
+            }
+        }
+        ViewNode::Scan(_)
+        | ViewNode::Filter(_)
+        | ViewNode::Join(_)
+        | ViewNode::Union(_)
+        | ViewNode::Dedupe(_) => {}
+    }
+    labels
+}
+
+/// `input.<column>` exactly, with optional surrounding whitespace.
+pub(super) fn passthrough(source: &str) -> Option<&str> {
+    let name = source.trim().strip_prefix("input.")?;
+    valid_name(name).then_some(name)
+}

@@ -1,0 +1,85 @@
+//! JSON ABI entry points for `LAW-HONESTY-1` and `RED-TEAM-1`.
+
+use crate::checker::{AbiError, envelopes_or_invalid, parse_array};
+
+/// LAW-HONESTY-1: classify every law artifact in `artifacts_json` with honest
+/// runtime enforcement (`enforced` vs `declared-only`) and proof status.
+///
+/// # Errors
+///
+/// Invalid JSON or undecodable artifact envelopes.
+pub fn law_honesty_json(artifacts_json: &str) -> Result<String, AbiError> {
+    let artifacts = parse_array("artifacts", artifacts_json)?;
+    let envelopes = envelopes_or_invalid("artifacts", &artifacts)?;
+    let statuses: Vec<serde_json::Value> =
+        norn_checker::law_honesty::classify_law_honesty(&envelopes)
+            .iter()
+            .map(norn_checker::law_honesty::LawReceiptEntry::to_json_value)
+            .collect();
+    serde_json::to_string(&statuses).map_err(|error| AbiError::Receipt(error.to_string()))
+}
+
+/// RED-TEAM-1: execute terminating `norn-datalog` scope-confinement, external
+/// settlement receipt-binding, recursive lifecycle `SoD`, and unconstrained-write
+/// checks over `artifacts_json`.
+///
+/// # Errors
+///
+/// Invalid JSON or undecodable artifact envelopes.
+pub fn analyze_red_team_json(artifacts_json: &str) -> Result<String, AbiError> {
+    let artifacts = parse_array("artifacts", artifacts_json)?;
+    let envelopes = envelopes_or_invalid("artifacts", &artifacts)?;
+    let report = norn_checker::red_team::analyze_red_team(&envelopes).to_json_value();
+    serde_json::to_string(&report).map_err(|error| AbiError::Receipt(error.to_string()))
+}
+
+/// Compute exact transitive ripple effects between `before_json` and `after_json`
+/// for the root `changed_ids_json` array using `norn_checker::ripple`.
+///
+/// # Errors
+///
+/// Invalid JSON, non-array inputs, or undecodable artifact envelopes.
+pub fn ripple_effects_json(
+    before_json: &str,
+    after_json: &str,
+    changed_ids_json: &str,
+) -> Result<String, AbiError> {
+    let before_values = parse_array("before", before_json)?;
+    let before = envelopes_or_invalid("before", &before_values)?;
+    let after_values = parse_array("after", after_json)?;
+    let after = envelopes_or_invalid("after", &after_values)?;
+    let changed_ids: Vec<String> =
+        serde_json::from_str(changed_ids_json).map_err(|error| AbiError::InvalidInput {
+            argument: "changedIds",
+            detail: error.to_string(),
+        })?;
+    let report =
+        norn_checker::ripple::compute_ripple_effects(&before, &after, &changed_ids).to_json_value();
+    serde_json::to_string(&report).map_err(|error| AbiError::Receipt(error.to_string()))
+}
+
+/// Look up a registered checker diagnostic code and return its metadata
+/// (`code`, `tier`, `severity`, `message`, `since`, `fix`, `no_fix`) as JSON.
+#[must_use]
+pub fn explain_code_json(code: &str) -> String {
+    let document = match norn_checker::codes::lookup(code) {
+        Some(entry) => serde_json::json!({
+            "format": "norn/explain-diagnostic@1",
+            "found": true,
+            "code": entry.code,
+            "tier": entry.tier.as_str(),
+            "severity": norn_checker::codes::severity_str(&entry.severity),
+            "message": entry.message,
+            "since": entry.since,
+            "fix": entry.fix,
+            "no_fix": entry.no_fix,
+        }),
+        None => serde_json::json!({
+            "format": "norn/explain-diagnostic@1",
+            "found": false,
+            "code": code,
+            "error": format!("unknown diagnostic code `{code}`"),
+        }),
+    };
+    document.to_string()
+}

@@ -1,0 +1,68 @@
+{
+  "artifactId": "cloud.api_key.revoke.action",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "action",
+  "lifecycle": "active",
+  "name": "Revoke an API key",
+  "namespace": "cloud",
+  "payload": {
+    "access": {
+      "artifactId": "cloud.access.policy",
+      "version": "0.1.0"
+    },
+    "actionId": "cloud.api_key.revoke",
+    "effectProgram": {
+      "entityArtifactId": "cloud.ApiKey.entity",
+      "entityArtifactVersion": "0.1.0",
+      "kind": "fire_transition",
+      "lifecycle": "status",
+      "objectIdField": "key_id",
+      "objectKind": "cloud.ApiKey",
+      "transition": "revoke"
+    },
+    "idempotent": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "key_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "key_id"
+      ],
+      "type": "object"
+    },
+    "ledgered": true,
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "key_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "key_id"
+      ],
+      "type": "object"
+    },
+    "scopeRequired": [
+      "orgId",
+      "environmentId"
+    ],
+    "title": "Revoke an API key",
+    "writes": [
+      {
+        "change": "modified",
+        "entityKind": "cloud.ApiKey"
+      }
+    ]
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/cloud/artifacts/cloud.api_key.revoke.action.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

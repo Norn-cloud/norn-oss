@@ -1,0 +1,68 @@
+{
+  "artifactId": "cloud.org.resume.action",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "action",
+  "lifecycle": "active",
+  "name": "Resume a suspended organization",
+  "namespace": "cloud",
+  "payload": {
+    "access": {
+      "artifactId": "cloud.access.policy",
+      "version": "0.1.0"
+    },
+    "actionId": "cloud.org.resume",
+    "effectProgram": {
+      "entityArtifactId": "cloud.Organization.entity",
+      "entityArtifactVersion": "0.1.0",
+      "kind": "fire_transition",
+      "lifecycle": "status",
+      "objectIdField": "org_id",
+      "objectKind": "cloud.Organization",
+      "transition": "resume"
+    },
+    "idempotent": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "org_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "org_id"
+      ],
+      "type": "object"
+    },
+    "ledgered": true,
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "org_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "org_id"
+      ],
+      "type": "object"
+    },
+    "scopeRequired": [
+      "orgId",
+      "environmentId"
+    ],
+    "title": "Resume a suspended organization",
+    "writes": [
+      {
+        "change": "modified",
+        "entityKind": "cloud.Organization"
+      }
+    ]
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/cloud/artifacts/cloud.org.resume.action.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

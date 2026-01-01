@@ -1,0 +1,41 @@
+tasks:
+  install:
+    command: "bun install --frozen-lockfile --ignore-scripts --backend copyfile"
+    inputs:
+      - "package.json"
+      - "bun.lock"
+    options:
+      cache: false
+  typecheck:
+    command: "bun run typecheck"
+    inputs:
+      - "group://typescript"
+    deps:
+      - "~:install"
+  unit:
+    command: "bun test"
+    inputs:
+      - "group://typescript"
+    deps:
+      - "~:install"
+  build:
+    command: "bun run build --outDir dist-unit"
+    inputs:
+      - "group://typescript"
+    deps:
+      - "~:install"
+    outputs:
+      - "dist-unit/**/*"
+  browser:
+    command: "bash scripts/ci/browser.sh"
+    inputs:
+      - "group://typescript"
+      - "/scripts/ci/browser.sh"
+    deps:
+      - "~:install"
+      - "authoring:install"
+      - "rust:native"
+      - "wasm:checker"
+      - "wasm:engine"
+    options:
+      runFromWorkspaceRoot: true

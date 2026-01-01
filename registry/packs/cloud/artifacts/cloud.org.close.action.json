@@ -1,0 +1,84 @@
+{
+  "artifactId": "cloud.org.close.action",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "action",
+  "lifecycle": "active",
+  "name": "Close an organization",
+  "namespace": "cloud",
+  "payload": {
+    "access": {
+      "artifactId": "cloud.access.policy",
+      "version": "0.1.0"
+    },
+    "actionId": "cloud.org.close",
+    "aggregates": [
+      {
+        "aggregate": {
+          "kind": "count"
+        },
+        "filter": {
+          "quota_holder": "org_id"
+        },
+        "maxItems": 999,
+        "name": "held_cells",
+        "objectType": "cloud.CellInstance"
+      }
+    ],
+    "effectProgram": {
+      "entityArtifactId": "cloud.Organization.entity",
+      "entityArtifactVersion": "0.1.0",
+      "kind": "fire_transition",
+      "lifecycle": "status",
+      "objectIdField": "org_id",
+      "objectKind": "cloud.Organization",
+      "transition": "close"
+    },
+    "idempotent": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "org_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "org_id"
+      ],
+      "type": "object"
+    },
+    "ledgered": true,
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "org_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "org_id"
+      ],
+      "type": "object"
+    },
+    "preconditions": [
+      "aggregates.held_cells == 0"
+    ],
+    "scopeRequired": [
+      "orgId",
+      "environmentId"
+    ],
+    "title": "Close an organization",
+    "writes": [
+      {
+        "change": "modified",
+        "entityKind": "cloud.Organization"
+      }
+    ]
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/cloud/artifacts/cloud.org.close.action.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

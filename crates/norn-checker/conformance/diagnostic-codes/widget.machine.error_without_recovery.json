@@ -1,0 +1,7 @@
+{
+  "code": "widget.machine.error_without_recovery",
+  "message": "a page machine error state offers no Retry or Close a person drives: {detail}",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T2"
+}

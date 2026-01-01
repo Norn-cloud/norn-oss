@@ -1,0 +1,18 @@
+{
+  "checkerVersion": "0.2.0",
+  "diagnostics": [
+    {
+      "artifactId": "retail.reorder_decision.rule",
+      "code": "rule.validation.jdm_unique_unproved",
+      "message": "unique table 'approval' is Unknown, so it is refused: its input is not the rule's closed input record, so no finite proof covers it; use first for a classification table, or give the table a finite closed input it reads directly",
+      "remediation": "fix_definition",
+      "severity": "error",
+      "span": {
+        "pointer": "/payload/graph/nodes/4/content/hitPolicy",
+        "source": null
+      },
+      "tier": "T2"
+    }
+  ],
+  "format": "norn-checker/diagnostics@1"
+}

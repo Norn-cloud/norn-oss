@@ -1,0 +1,1679 @@
+use crate::compiler::{Compare, FetchFastTarget, Jump, Opcode};
+use crate::functions::arguments::Arguments;
+use crate::functions::registry::FunctionRegistry;
+use crate::functions::{internal, MethodRegistry};
+use crate::scope::Scope;
+use crate::variable::Variable;
+use crate::variable::Variable::*;
+use crate::vm::date::DynamicVariableExt;
+use crate::vm::error::VMError::*;
+use crate::vm::error::VMResult;
+use crate::vm::interval::{VmInterval, VmIntervalData};
+use rust_decimal::prelude::{FromPrimitive, ToPrimitive};
+use rust_decimal::{Decimal, MathematicalOps};
+use std::rc::Rc;
+use std::string::String as StdString;
+use std::sync::Arc;
+use zen_types::symbol::Symbol;
+
+#[derive(Debug)]
+pub struct LoopScope {
+    array: Variable,
+    len: usize,
+    iter: usize,
+    count: usize,
+}
+
+impl LoopScope {
+    /// The loop over an array, or over the integers of an interval. Norn (#1711): an
+    /// interval is materialized at exactly the count `Begin` was charged for, or refused
+    /// with `VMError::IntervalTooLarge`.
+    fn begin(var: Variable) -> VMResult<Option<Self>> {
+        let array = if matches!(var, Array(_)) {
+            var
+        } else {
+            match var.dynamic::<VmInterval>().and_then(|i| i.to_array()) {
+                Some(array) => Variable::from_array(array?),
+                None => return Ok(None),
+            }
+        };
+        let len = match &array {
+            Array(a) => a.borrow().len(),
+            _ => 0,
+        };
+        Ok(Some(LoopScope {
+            array,
+            len,
+            iter: 0,
+            count: 0,
+        }))
+    }
+}
+
+#[derive(Debug)]
+pub struct VM {
+    scopes: Vec<LoopScope>,
+    stack: Vec<Variable>,
+    meter: Option<crate::meter::Meter>,
+    tzdb: Option<Arc<dyn crate::temporal::TzdbLookup>>,
+}
+
+impl Default for VM {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl VM {
+    pub fn new() -> Self {
+        Self {
+            scopes: Default::default(),
+            stack: Default::default(),
+            meter: None,
+            tzdb: None,
+        }
+    }
+
+    /// Norn `metering`: charge every run of this VM to `meter`.
+    pub fn set_meter(&mut self, meter: Option<crate::meter::Meter>) {
+        self.meter = meter;
+    }
+
+    pub fn take_meter(&mut self) -> Option<crate::meter::Meter> {
+        self.meter.take()
+    }
+
+    /// Norn (#1440): attach an explicit versioned offline IANA tzdb lookup to this VM.
+    pub fn set_tzdb(&mut self, tzdb: Option<Arc<dyn crate::temporal::TzdbLookup>>) {
+        self.tzdb = tzdb;
+    }
+
+    pub fn take_tzdb(&mut self) -> Option<Arc<dyn crate::temporal::TzdbLookup>> {
+        self.tzdb.take()
+    }
+
+    pub fn with_tzdb(mut self, tzdb: Option<Arc<dyn crate::temporal::TzdbLookup>>) -> Self {
+        self.set_tzdb(tzdb);
+        self
+    }
+
+    pub fn run(&mut self, bytecode: &[Opcode], scope: &Scope) -> VMResult<Variable> {
+        self.stack.clear();
+        self.scopes.clear();
+
+        let policy = self
+            .meter
+            .as_ref()
+            .filter(|meter| !meter.exact_arithmetic())
+            .and_then(|m| m.arithmetic().map(|p| (m, p)));
+        if let Some((meter, profile)) = policy {
+            check_scaled_value(scope.base(), meter, profile)?;
+            for (_, local) in scope.locals() {
+                check_scaled_value(local, meter, profile)?;
+            }
+        }
+        #[allow(unused_mut)]
+        let mut inner = VMInner::new(bytecode, &mut self.stack, &mut self.scopes);
+        {
+            inner.meter = self.meter.as_ref();
+            inner.tzdb = self.tzdb.as_deref();
+        }
+
+        let output = inner.run(scope)?;
+        if let Some((meter, profile)) = policy {
+            check_scaled_value(&output, meter, profile)?;
+        }
+        Ok(output)
+    }
+}
+
+fn check_scaled_value(
+    value: &Variable,
+    meter: &crate::meter::Meter,
+    profile: crate::scaled::ScaledArithmetic,
+) -> VMResult<()> {
+    let mut pending = vec![value.clone()];
+    while let Some(value) = pending.pop() {
+        meter.charge(1).map_err(BudgetExhausted)?;
+        match value {
+            Number(number) => {
+                profile.coefficient(number).map_err(|message| OpcodeErr {
+                    opcode: "ScaledArithmetic".into(),
+                    message: message.into(),
+                })?;
+            }
+            Array(items) => {
+                let items = items.borrow();
+                meter.charge(items.len() as u64).map_err(BudgetExhausted)?;
+                pending.extend(items.iter().cloned());
+            }
+            Object(fields) => {
+                let fields = fields.borrow();
+                meter.charge(fields.len() as u64).map_err(BudgetExhausted)?;
+                pending.extend(fields.values().cloned());
+            }
+            Null | Bool(_) | String(_) => {}
+            Dynamic(_) => {
+                return Err(OpcodeErr {
+                    opcode: "ScaledArithmetic".into(),
+                    message: "unsupported profiled value".into(),
+                })
+            }
+        }
+    }
+    Ok(())
+}
+
+fn is_scaled_allowed_function(
+    kind: &crate::functions::FunctionKind,
+    exact_expression: bool,
+) -> bool {
+    use crate::functions::{FunctionKind, InternalFunction as F};
+    match kind {
+        FunctionKind::Internal(F::Len | F::Flatten) => true,
+        FunctionKind::Internal(
+            F::CalendarDate
+            | F::Timestamp
+            | F::DaysBetween
+            | F::AddDays
+            | F::SecondsBetween
+            | F::AddSeconds
+            | F::IntervalsOverlap
+            | F::IntervalGapSeconds
+            | F::IntervalIntersectionSeconds
+            | F::ResolveLocalTimestamp
+            | F::Lower
+            | F::Upper
+            | F::Trim
+            | F::StartsWith
+            | F::EndsWith
+            | F::Split
+            | F::Tokens
+            | F::Take
+            | F::Join,
+        ) => exact_expression,
+        FunctionKind::Internal(
+            F::Contains
+            | F::Merge
+            | F::MergeDeep
+            | F::Matches
+            | F::Extract
+            | F::FuzzyMatch
+            | F::Abs
+            | F::Sum
+            | F::Avg
+            | F::Min
+            | F::Max
+            | F::Median
+            | F::Mode
+            | F::Floor
+            | F::Ceil
+            | F::Round
+            | F::Trunc
+            | F::IsNumeric
+            | F::String
+            | F::Number
+            | F::Bool
+            | F::Type
+            | F::Keys
+            | F::Values
+            | F::Date,
+        )
+        | FunctionKind::Closure(_)
+        | FunctionKind::Deprecated(_) => false,
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum ExactFrame {
+    Site {
+        arithmetic: crate::scaled::ScaledArithmetic,
+        /// `true` when this site belongs to an exact-arithmetic scope (an exact
+        /// meter or an explicit 3-argument `round(..., scale, mode)`), `false`
+        /// when it is a 2-argument `round` inheriting an `OrderedFold` meter.
+        isolated_exact: bool,
+    },
+    Suspended,
+    Legacy,
+}
+
+struct VMInner<'parent_ref, 'bytecode_ref> {
+    scopes: &'parent_ref mut Vec<LoopScope>,
+    stack: &'parent_ref mut Vec<Variable>,
+    bytecode: &'bytecode_ref [Opcode],
+    ip: u32,
+    exact_sites: Vec<ExactFrame>,
+    meter: Option<&'parent_ref crate::meter::Meter>,
+    tzdb: Option<&'parent_ref dyn crate::temporal::TzdbLookup>,
+}
+
+impl<'parent_ref, 'bytecode_ref> VMInner<'parent_ref, 'bytecode_ref> {
+    pub fn new(
+        bytecode: &'bytecode_ref [Opcode],
+        stack: &'parent_ref mut Vec<Variable>,
+        scopes: &'parent_ref mut Vec<LoopScope>,
+    ) -> Self {
+        Self {
+            ip: 0,
+            exact_sites: Vec::new(),
+            scopes,
+            stack,
+            bytecode,
+            meter: None,
+            tzdb: None,
+        }
+    }
+
+    fn push(&mut self, var: Variable) {
+        self.stack.push(var);
+    }
+
+    fn pop(&mut self) -> VMResult<Variable> {
+        self.stack.pop().ok_or_else(|| StackOutOfBounds {
+            stack: format!("{:?}", self.stack),
+        })
+    }
+
+    fn active_exact_site(&self) -> Option<crate::scaled::ScaledArithmetic> {
+        match self.exact_sites.last().copied() {
+            Some(ExactFrame::Site { arithmetic, .. }) => Some(arithmetic),
+            Some(ExactFrame::Suspended) => None,
+            Some(ExactFrame::Legacy) | None => self.meter.and_then(|meter| meter.arithmetic()),
+        }
+    }
+
+    fn in_exact_site_scope(&self) -> bool {
+        self.exact_sites.iter().any(|frame| {
+            matches!(
+                frame,
+                ExactFrame::Site {
+                    isolated_exact: true,
+                    ..
+                }
+            )
+        })
+    }
+
+    fn is_exact_mode(&self) -> bool {
+        self.meter.is_some_and(|meter| meter.exact_arithmetic()) || self.in_exact_site_scope()
+    }
+
+    /// Follow unconditional forward jumps (for example from a ternary true arm)
+    /// with a bounded hop count to locate the next effective opcode.
+    fn next_effective_ip(&self, mut ip: usize) -> Option<usize> {
+        for _ in 0..=128 {
+            if let Some(Opcode::Jump(Jump::Forward, offset)) = self.bytecode.get(ip) {
+                let step = usize::try_from(*offset).ok()?.checked_add(1)?;
+                ip = ip.checked_add(step)?;
+            } else {
+                return Some(ip);
+            }
+        }
+        None
+    }
+
+    pub fn run(&mut self, root_scope: &Scope) -> VMResult<Variable> {
+        let mut env = root_scope.clone();
+        let mut assigned_objects: Vec<Variable> = Vec::new();
+        if self.ip != 0 {
+            self.ip = 0;
+        }
+
+        while self.ip < self.bytecode.len() as u32 {
+            let op = self
+                .bytecode
+                .get(self.ip as usize)
+                .ok_or_else(|| OpcodeOutOfBounds {
+                    bytecode: format!("{:?}", self.bytecode),
+                    index: self.ip as usize,
+                })?;
+
+            self.ip += 1;
+
+            self.charge(op)?;
+            let in_exact_scope = self.in_exact_site_scope();
+            if let Some(meter) = self
+                .meter
+                .filter(|m| m.arithmetic().is_some() || m.exact_arithmetic() || in_exact_scope)
+            {
+                let exact = meter.exact_arithmetic() || in_exact_scope;
+                let exact_expression =
+                    meter.exact_arithmetic() || (meter.arithmetic().is_none() && in_exact_scope);
+                let arithmetic = self.active_exact_site();
+                let next_ip = usize::try_from(self.ip)
+                    .ok()
+                    .and_then(|ip| self.next_effective_ip(ip));
+                let mut terminal_ip = next_ip;
+                for _ in 0..=128 {
+                    let Some(ip) = terminal_ip else {
+                        break;
+                    };
+                    if matches!(self.bytecode.get(ip), Some(Opcode::Negate)) {
+                        terminal_ip = ip
+                            .checked_add(1)
+                            .and_then(|after_neg| self.next_effective_ip(after_neg));
+                    } else {
+                        break;
+                    }
+                }
+                let terminal_op = terminal_ip.and_then(|ip| self.bytecode.get(ip));
+                let at_explicit_rescale =
+                    arithmetic.is_some() && matches!(terminal_op, Some(Opcode::Rescale { .. }));
+                let at_rescale = arithmetic.is_some()
+                    && terminal_ip.is_some()
+                    && matches!(terminal_op, None | Some(Opcode::Rescale { .. }));
+                let failure = |message: &str| OpcodeErr {
+                    opcode: "ScaledArithmetic".into(),
+                    message: message.into(),
+                };
+                match op {
+                    Opcode::Add
+                        if exact
+                            && matches!(
+                                (self.peek(1), self.peek(0)),
+                                (Some(String(_)), Some(String(_)))
+                            ) => {}
+                    Opcode::Add | Opcode::Subtract | Opcode::Multiply | Opcode::Divide => {
+                        let (Number(b), Number(a)) = (self.pop()?, self.pop()?) else {
+                            return Err(failure("scaled arithmetic requires numbers"));
+                        };
+                        let name = match op {
+                            Opcode::Add => "Add",
+                            Opcode::Subtract => "Subtract",
+                            Opcode::Multiply => "Multiply",
+                            _ => "Divide",
+                        };
+                        let result = if exact && name != "Divide" {
+                            crate::scaled::ScaledArithmetic::exact_binary(name, a, b)
+                        } else {
+                            let mut profile = self.active_exact_site().ok_or_else(|| {
+                                failure("division requires a declared result scale and rounding")
+                            })?;
+                            if exact {
+                                // VAL-ROUND: only a final result may use destination rounding.
+                                let at_division_site = next_ip.is_some_and(|ip| {
+                                    ip == self.bytecode.len()
+                                        || matches!(
+                                            self.bytecode.get(ip),
+                                            Some(Opcode::Rescale { .. })
+                                        )
+                                });
+                                if !at_division_site {
+                                    profile.rounding = crate::scaled::Rounding::Refuse;
+                                }
+                                profile.divide(a, b)
+                            } else {
+                                profile.binary(name, a, b)
+                            }
+                        };
+                        self.push(Number(result.map_err(failure)?));
+                        continue;
+                    }
+                    Opcode::In if exact => {
+                        return Err(failure("membership outside the exact arithmetic profile"))
+                    }
+                    Opcode::Negate if exact && !at_rescale => {
+                        if let Some(Number(number)) = self.peek(0) {
+                            crate::scaled::ScaledArithmetic::exact_result_scale(
+                                "Add",
+                                number.scale(),
+                                0,
+                            )
+                            .map_err(failure)?;
+                        }
+                    }
+                    Opcode::Equal | Opcode::Compare(_) if exact => {
+                        if let (Some(Number(a)), Some(Number(b))) = (self.peek(1), self.peek(0)) {
+                            crate::scaled::ScaledArithmetic::exact_compare(*a, *b)
+                                .map_err(failure)?;
+                        }
+                    }
+                    Opcode::PushNumber(n) => {
+                        if exact && !at_rescale {
+                            crate::scaled::ScaledArithmetic::exact_result_scale(
+                                "Add",
+                                n.scale(),
+                                0,
+                            )
+                            .map_err(failure)?;
+                        } else if !exact && !at_explicit_rescale {
+                            meter
+                                .arithmetic()
+                                .ok_or_else(|| failure("missing arithmetic site"))?
+                                .coefficient(*n)
+                                .map_err(failure)?;
+                        }
+                    }
+                    Opcode::Modulo | Opcode::Exponent | Opcode::CallMethod { .. } => {
+                        return Err(failure("operation outside the scaled arithmetic profile"));
+                    }
+                    Opcode::CallFunction {
+                        kind:
+                            crate::functions::FunctionKind::Internal(
+                                crate::functions::InternalFunction::String,
+                            ),
+                        ..
+                    } if matches!(self.peek(0), Some(String(_))) => {}
+                    Opcode::CallFunction {
+                        kind:
+                            crate::functions::FunctionKind::Internal(
+                                crate::functions::InternalFunction::Contains,
+                            ),
+                        arg_count: 2,
+                    } if exact_expression
+                        && matches!(
+                            (self.peek(1), self.peek(0)),
+                            (Some(String(_)), Some(String(_)))
+                        ) => {}
+                    Opcode::CallFunction { kind, .. }
+                        if !is_scaled_allowed_function(kind, exact_expression) =>
+                    {
+                        return Err(failure("function outside the scaled arithmetic profile"));
+                    }
+                    _ => {}
+                }
+            }
+
+            match op {
+                Opcode::ExactSite { scale, rounding } => {
+                    let inherited = self.active_exact_site();
+                    let exact = self.is_exact_mode();
+                    let site = crate::scaled::ScaledArithmetic::rounding_site(
+                        *scale, *rounding, inherited, exact,
+                    )
+                    .map_err(|reason| OpcodeErr {
+                        opcode: "ExactSite".into(),
+                        message: reason.into(),
+                    })?;
+                    if site.is_some() && self.meter.is_none() {
+                        return Err(OpcodeErr {
+                            opcode: "ExactSite".into(),
+                            message: "unmetered exact site".into(),
+                        });
+                    }
+                    self.exact_sites.push(match site {
+                        Some(arithmetic) => ExactFrame::Site {
+                            arithmetic,
+                            isolated_exact: exact || rounding.is_some(),
+                        },
+                        None => ExactFrame::Legacy,
+                    });
+                }
+                Opcode::Rescale { scale } => {
+                    let value = self.pop()?;
+                    let result = if let Some(ExactFrame::Site {
+                        arithmetic: site, ..
+                    }) = self.exact_sites.last()
+                    {
+                        let Number(value) = value else {
+                            return Err(OpcodeErr {
+                                opcode: "Rescale".into(),
+                                message: "numeric operand required".into(),
+                            });
+                        };
+                        Number(site.rescale(value).map_err(|reason| OpcodeErr {
+                            opcode: "Rescale".into(),
+                            message: reason.into(),
+                        })?)
+                    } else {
+                        let args = [value, Number((*scale).into())];
+                        FunctionRegistry::get_definition(&crate::functions::FunctionKind::Internal(
+                            crate::functions::InternalFunction::Round,
+                        ))
+                        .ok_or_else(|| OpcodeErr {
+                            opcode: "Rescale".into(),
+                            message: "round unavailable".into(),
+                        })?
+                        .call(Arguments(&args))
+                        .map_err(|error| OpcodeErr {
+                            opcode: "Rescale".into(),
+                            message: error.to_string(),
+                        })?
+                    };
+                    self.push(result);
+                }
+                Opcode::ExactSiteEnd => {
+                    self.exact_sites.pop();
+                }
+                Opcode::ExactSiteSuspend => {
+                    self.exact_sites.push(if self.is_exact_mode() {
+                        ExactFrame::Suspended
+                    } else {
+                        ExactFrame::Legacy
+                    });
+                }
+                Opcode::ExactSiteResume => {
+                    self.exact_sites.pop();
+                }
+                Opcode::PushNull => self.push(Null),
+                Opcode::PushBool(b) => self.push(Bool(*b)),
+                Opcode::PushNumber(n) => self.push(Number(*n)),
+                Opcode::PushString(s) => self.push(String((s.as_ref()).into())),
+                Opcode::Pop => {
+                    self.pop()?;
+                }
+                Opcode::Fetch => {
+                    let b = self.pop()?;
+                    let a = self.pop()?;
+
+                    match (a, b) {
+                        (Object(o), String(s)) => {
+                            let obj = o.borrow();
+                            self.push(obj.get_str(s.as_str()).cloned().unwrap_or(Null));
+                        }
+                        (Array(a), Number(n)) => {
+                            let arr = a.borrow();
+                            self.push(
+                                arr.get(n.to_usize().ok_or_else(|| OpcodeErr {
+                                    opcode: "Fetch".into(),
+                                    message: "Failed to convert to usize".into(),
+                                })?)
+                                .cloned()
+                                .unwrap_or(Null),
+                            )
+                        }
+                        (String(str), Number(n)) => {
+                            let index = n.to_usize().ok_or_else(|| OpcodeErr {
+                                opcode: "Fetch".into(),
+                                message: "Failed to convert to usize".into(),
+                            })?;
+
+                            let slice = index.checked_add(1).and_then(|end| str.get(index..end));
+                            if let Some(slice) = slice {
+                                self.push(String((slice).into()));
+                            } else {
+                                self.push(Null)
+                            };
+                        }
+                        _ => self.push(Null),
+                    }
+                }
+                Opcode::FetchFast(path) => {
+                    let mut steps = path.iter();
+                    let mut variable = match steps.next() {
+                        Some(FetchFastTarget::Root) => root_scope.materialize(),
+                        Some(FetchFastTarget::Begin) => match steps.clone().next() {
+                            Some(FetchFastTarget::String(key)) => {
+                                steps.next();
+                                env.get_str(key).unwrap_or(Null)
+                            }
+                            _ => env.materialize(),
+                        },
+                        _ => Null,
+                    };
+
+                    variable = steps.fold(variable, |v, p| match p {
+                        FetchFastTarget::Root => root_scope.materialize(),
+                        FetchFastTarget::Begin => env.materialize(),
+                        FetchFastTarget::String(key) => match v {
+                            Object(obj) => {
+                                let obj_ref = obj.borrow();
+                                obj_ref.get_str(key).cloned().unwrap_or(Null)
+                            }
+                            _ => Null,
+                        },
+                        FetchFastTarget::Number(num) => match v {
+                            Array(arr) => {
+                                let arr_ref = arr.borrow();
+                                arr_ref.get(*num as usize).cloned().unwrap_or(Null)
+                            }
+                            String(str) => {
+                                let index = *num as usize;
+                                str.get(index..index + 1)
+                                    .map(|slice| String((slice).into()))
+                                    .unwrap_or(Null)
+                            }
+                            _ => Null,
+                        },
+                    });
+
+                    self.push(variable);
+                }
+                Opcode::FetchEnv(f) => match env.local_str(f) {
+                    Some(v) => self.push(v.clone()),
+                    None => match env.base() {
+                        Object(o) => {
+                            let obj = o.borrow();
+                            match obj.get_str(f) {
+                                None => self.push(Null),
+                                Some(v) => self.push(v.clone()),
+                            }
+                        }
+                        Null => self.push(Null),
+                        _ => {
+                            return Err(OpcodeErr {
+                                opcode: "FetchEnv".into(),
+                                message: "Unsupported type".into(),
+                            });
+                        }
+                    },
+                },
+                Opcode::FetchRootEnv => {
+                    self.push(env.materialize());
+                }
+                Opcode::Negate => {
+                    let a = self.pop()?;
+                    match a {
+                        Number(n) => {
+                            self.push(Number(-n));
+                        }
+                        _ => {
+                            return Err(OpcodeErr {
+                                opcode: "Negate".into(),
+                                message: "Unsupported type".into(),
+                            });
+                        }
+                    }
+                }
+                Opcode::Not => {
+                    let a = self.pop()?;
+                    match a {
+                        Bool(b) => self.push(Bool(!b)),
+                        _ => {
+                            return Err(OpcodeErr {
+                                opcode: "Not".into(),
+                                message: "Unsupported type".into(),
+                            });
+                        }
+                    }
+                }
+                Opcode::Equal => {
+                    let b = self.pop()?;
+                    let a = self.pop()?;
+                    // Norn (#1711): `null` equals only `null`, so an optional temporal
+                    // compared with `null` is decided before the temporal-kind guard.
+                    let either_null = matches!(a, Null) || matches!(b, Null);
+                    if !either_null
+                        && a.dynamic::<crate::temporal::Temporal>().is_some()
+                            != b.dynamic::<crate::temporal::Temporal>().is_some()
+                    {
+                        return Err(OpcodeErr {
+                            opcode: "Equal".into(),
+                            message: "temporal operands must have the same kind".into(),
+                        });
+                    }
+                    match (a, b) {
+                        (Number(a), Number(b)) => {
+                            self.push(Bool(a == b));
+                        }
+                        (Bool(a), Bool(b)) => {
+                            self.push(Bool(a == b));
+                        }
+                        (String(a), String(b)) => {
+                            self.push(Bool(a == b));
+                        }
+                        (Null, Null) => {
+                            self.push(Bool(true));
+                        }
+                        (Dynamic(a), Dynamic(b)) => {
+                            if let (Some(a), Some(b)) = (
+                                a.as_any().downcast_ref::<crate::temporal::Temporal>(),
+                                b.as_any().downcast_ref::<crate::temporal::Temporal>(),
+                            ) {
+                                let ordering = a.compare(b).map_err(|err| OpcodeErr {
+                                    opcode: "Equal".into(),
+                                    message: err.to_string(),
+                                })?;
+                                self.push(Bool(ordering == std::cmp::Ordering::Equal));
+                                continue;
+                            }
+
+                            let a = a.as_date();
+                            let b = b.as_date();
+
+                            self.push(Bool(a.is_some() && b.is_some() && a == b));
+                        }
+                        _ => {
+                            self.push(Bool(false));
+                        }
+                    }
+                }
+                Opcode::Jump(kind, j) => match kind {
+                    Jump::Forward => self.ip += j,
+                    Jump::Backward => self.ip -= j,
+                    Jump::IfTrue => {
+                        let a = self.stack.last().ok_or_else(|| OpcodeErr {
+                            opcode: "JumpIfTrue".into(),
+                            message: "Undefined object key".into(),
+                        })?;
+                        match a {
+                            Bool(a) => {
+                                if *a {
+                                    self.ip += j;
+                                }
+                            }
+                            _ => {
+                                return Err(OpcodeErr {
+                                    opcode: "JumpIfTrue".into(),
+                                    message: "Unsupported type".into(),
+                                });
+                            }
+                        }
+                    }
+                    Jump::IfFalse => {
+                        let a = self.stack.last().ok_or_else(|| OpcodeErr {
+                            opcode: "JumpIfFalse".into(),
+                            message: "Empty array".into(),
+                        })?;
+
+                        match a {
+                            Bool(a) => {
+                                if !*a {
+                                    self.ip += j;
+                                }
+                            }
+                            _ => {
+                                return Err(OpcodeErr {
+                                    opcode: "JumpIfFalse".into(),
+                                    message: "Unsupported type".into(),
+                                });
+                            }
+                        }
+                    }
+                    Jump::IfNotNull => {
+                        let a = self.stack.last().ok_or_else(|| OpcodeErr {
+                            opcode: "JumpIfNull".into(),
+                            message: "Empty array".into(),
+                        })?;
+
+                        match a {
+                            Null => {}
+                            _ => {
+                                self.ip += j;
+                            }
+                        }
+                    }
+                    Jump::IfEnd => {
+                        let scope = self.scopes.last().ok_or_else(|| OpcodeErr {
+                            opcode: "JumpIfEnd".into(),
+                            message: "Empty stack".into(),
+                        })?;
+
+                        if scope.iter >= scope.len {
+                            self.ip += j;
+                        }
+                    }
+                },
+                Opcode::In => {
+                    let b = self.pop()?;
+                    let a = self.pop()?;
+
+                    match (a, &b) {
+                        (Number(a), Array(b)) => {
+                            let arr = b.borrow();
+                            let is_in = arr.iter().any(|b| match b {
+                                Number(b) => a == *b,
+                                _ => false,
+                            });
+
+                            self.push(Bool(is_in));
+                        }
+                        (Number(v), Dynamic(d)) => {
+                            let Some(i) = d.as_any().downcast_ref::<VmInterval>() else {
+                                return Err(OpcodeErr {
+                                    opcode: "In".into(),
+                                    message: "Unsupported type".into(),
+                                });
+                            };
+
+                            self.push(Bool(i.includes(VmIntervalData::Number(v)).map_err(
+                                |err| OpcodeErr {
+                                    opcode: "In".into(),
+                                    message: err.to_string(),
+                                },
+                            )?));
+                        }
+                        (Dynamic(d), Dynamic(i)) => {
+                            let Some(d) = d.as_date() else {
+                                return Err(OpcodeErr {
+                                    opcode: "In".into(),
+                                    message: "Unsupported type".into(),
+                                });
+                            };
+
+                            let Some(i) = i.as_any().downcast_ref::<VmInterval>() else {
+                                return Err(OpcodeErr {
+                                    opcode: "In".into(),
+                                    message: "Unsupported type".into(),
+                                });
+                            };
+
+                            self.push(Bool(i.includes(VmIntervalData::Date(d.clone())).map_err(
+                                |err| OpcodeErr {
+                                    opcode: "In".into(),
+                                    message: err.to_string(),
+                                },
+                            )?));
+                        }
+                        (Dynamic(a), Array(arr)) => {
+                            let Some(a) = a.as_date() else {
+                                return Err(OpcodeErr {
+                                    opcode: "In".into(),
+                                    message: "Unsupported type".into(),
+                                });
+                            };
+
+                            let arr = arr.borrow();
+                            let is_in = arr.iter().any(|b| match b {
+                                Dynamic(b) => Some(a) == b.as_date(),
+                                _ => false,
+                            });
+
+                            self.push(Bool(is_in));
+                        }
+                        (String(a), Array(b)) => {
+                            let arr = b.borrow();
+                            let is_in = arr.iter().any(|b| match b {
+                                String(b) => &a == b,
+                                _ => false,
+                            });
+
+                            self.push(Bool(is_in));
+                        }
+                        (String(a), Object(b)) => {
+                            let obj = b.borrow();
+                            self.push(Bool(obj.contains_key_str(a.as_str())));
+                        }
+                        (Bool(a), Array(b)) => {
+                            let arr = b.borrow();
+                            let is_in = arr.iter().any(|b| match b {
+                                Bool(b) => a == *b,
+                                _ => false,
+                            });
+
+                            self.push(Bool(is_in));
+                        }
+                        (Null, Array(b)) => {
+                            let arr = b.borrow();
+                            let is_in = arr.iter().any(|b| matches!(b, Null));
+
+                            self.push(Bool(is_in));
+                        }
+                        _ => {
+                            return Err(OpcodeErr {
+                                opcode: "In".into(),
+                                message: "Unsupported type".into(),
+                            });
+                        }
+                    }
+                }
+                Opcode::Compare(comparison) => {
+                    let b = self.pop()?;
+                    let a = self.pop()?;
+
+                    fn compare<T: Ord>(a: &T, b: &T, comparison: &Compare) -> bool {
+                        match comparison {
+                            Compare::More => a > b,
+                            Compare::MoreOrEqual => a >= b,
+                            Compare::Less => a < b,
+                            Compare::LessOrEqual => a <= b,
+                        }
+                    }
+
+                    match (a, b) {
+                        (Number(a), Number(b)) => self.push(Bool(compare(&a, &b, comparison))),
+                        (Dynamic(a), Dynamic(b)) => {
+                            if let (Some(a), Some(b)) = (
+                                a.as_any().downcast_ref::<crate::temporal::Temporal>(),
+                                b.as_any().downcast_ref::<crate::temporal::Temporal>(),
+                            ) {
+                                let ordering = a.compare(b).map_err(|err| OpcodeErr {
+                                    opcode: "Compare".into(),
+                                    message: err.to_string(),
+                                })?;
+                                self.push(Bool(compare(
+                                    &ordering,
+                                    &std::cmp::Ordering::Equal,
+                                    comparison,
+                                )));
+                                continue;
+                            }
+
+                            let (a, b) = match (a.as_date(), b.as_date()) {
+                                (Some(a), Some(b)) => (a, b),
+                                _ => {
+                                    return Err(OpcodeErr {
+                                        opcode: "Compare".into(),
+                                        message: "Unsupported type".into(),
+                                    });
+                                }
+                            };
+
+                            self.push(Bool(compare(a, b, comparison)));
+                        }
+                        _ => {
+                            return Err(OpcodeErr {
+                                opcode: "Compare".into(),
+                                message: "Unsupported type".into(),
+                            });
+                        }
+                    }
+                }
+                Opcode::Add => {
+                    let b = self.pop()?;
+                    let a = self.pop()?;
+
+                    match (a, b) {
+                        (Number(a), Number(b)) => {
+                            let result = a.checked_add(b).ok_or_else(|| OpcodeErr {
+                                opcode: "Add".into(),
+                                message: "Number overflow".into(),
+                            })?;
+                            self.push(Number(result));
+                        }
+                        (String(a), String(b)) => {
+                            let mut c = StdString::with_capacity(a.len() + b.len());
+
+                            c.push_str(a.as_ref());
+                            c.push_str(b.as_ref());
+
+                            self.push(String((c.as_str()).into()));
+                        }
+                        _ => {
+                            return Err(OpcodeErr {
+                                opcode: "Add".into(),
+                                message: "Unsupported type".into(),
+                            });
+                        }
+                    }
+                }
+                Opcode::Subtract => {
+                    let b = self.pop()?;
+                    let a = self.pop()?;
+
+                    match (a, b) {
+                        (Number(a), Number(b)) => {
+                            let result = a.checked_sub(b).ok_or_else(|| OpcodeErr {
+                                opcode: "Subtract".into(),
+                                message: "Number overflow".into(),
+                            })?;
+                            self.push(Number(result));
+                        }
+                        _ => {
+                            return Err(OpcodeErr {
+                                opcode: "Subtract".into(),
+                                message: "Unsupported type".into(),
+                            });
+                        }
+                    }
+                }
+                Opcode::Multiply => {
+                    let b = self.pop()?;
+                    let a = self.pop()?;
+
+                    match (a, b) {
+                        (Number(a), Number(b)) => {
+                            let result = a.checked_mul(b).ok_or_else(|| OpcodeErr {
+                                opcode: "Multiply".into(),
+                                message: "Number overflow".into(),
+                            })?;
+                            self.push(Number(result));
+                        }
+                        _ => {
+                            return Err(OpcodeErr {
+                                opcode: "Multiply".into(),
+                                message: "Unsupported type".into(),
+                            });
+                        }
+                    }
+                }
+                Opcode::Divide => {
+                    let b = self.pop()?;
+                    let a = self.pop()?;
+
+                    let (Number(a), Number(b)) = (a, b) else {
+                        return Err(OpcodeErr {
+                            opcode: "Divide".into(),
+                            message: "Unsupported type".into(),
+                        });
+                    };
+
+                    let result = match a.checked_div(b) {
+                        Some(r) => Number(r),
+                        None => Null,
+                    };
+
+                    self.push(result);
+                }
+                Opcode::Modulo => {
+                    let b = self.pop()?;
+                    let a = self.pop()?;
+
+                    match (a, b) {
+                        (Number(a), Number(b)) => {
+                            let result = match a.checked_rem(b) {
+                                Some(r) => Number(r),
+                                None => Null,
+                            };
+                            self.push(result);
+                        }
+                        _ => {
+                            return Err(OpcodeErr {
+                                opcode: "Modulo".into(),
+                                message: "Unsupported type".into(),
+                            });
+                        }
+                    }
+                }
+                Opcode::Exponent => {
+                    let b = self.pop()?;
+                    let a = self.pop()?;
+
+                    match (a, b) {
+                        (Number(a), Number(b)) => {
+                            let result = a
+                                .checked_powd(b)
+                                .or_else(|| Decimal::from_f64(a.to_f64()?.powf(b.to_f64()?)))
+                                .ok_or_else(|| OpcodeErr {
+                                    opcode: "Exponent".into(),
+                                    message: "Failed to calculate exponent".into(),
+                                })?;
+
+                            self.push(Number(result));
+                        }
+                        _ => {
+                            return Err(OpcodeErr {
+                                opcode: "Exponent".into(),
+                                message: "Unsupported type".into(),
+                            });
+                        }
+                    }
+                }
+                Opcode::Interval {
+                    left_bracket,
+                    right_bracket,
+                } => {
+                    let b = self.pop()?;
+                    let a = self.pop()?;
+
+                    match (&a, &b) {
+                        (Number(a), Number(b)) => {
+                            let interval = VmInterval {
+                                left_bracket: *left_bracket,
+                                right_bracket: *right_bracket,
+                                left: VmIntervalData::Number(*a),
+                                right: VmIntervalData::Number(*b),
+                            };
+
+                            self.push(Dynamic(Rc::new(interval)));
+                        }
+                        (Dynamic(a), Dynamic(b)) => {
+                            let (a, b) = match (a.as_date(), b.as_date()) {
+                                (Some(a), Some(b)) => (a, b),
+                                _ => {
+                                    return Err(OpcodeErr {
+                                        opcode: "Interval".into(),
+                                        message: "Unsupported type".into(),
+                                    });
+                                }
+                            };
+
+                            let interval = VmInterval {
+                                left_bracket: *left_bracket,
+                                right_bracket: *right_bracket,
+                                left: VmIntervalData::Date(a.clone()),
+                                right: VmIntervalData::Date(b.clone()),
+                            };
+
+                            self.push(Dynamic(Rc::new(interval)));
+                        }
+                        _ => {
+                            return Err(OpcodeErr {
+                                opcode: "Interval".into(),
+                                message: "Unsupported type".into(),
+                            });
+                        }
+                    }
+                }
+                Opcode::Join => {
+                    let b = self.pop()?;
+                    let a = self.pop()?;
+
+                    let (Array(a), String(separator)) = (a, &b) else {
+                        return Err(OpcodeErr {
+                            opcode: "Join".into(),
+                            message: "Unsupported type".into(),
+                        });
+                    };
+
+                    let arr = a.borrow();
+                    let parts = arr
+                        .iter()
+                        .enumerate()
+                        .map(|(i, var)| match var {
+                            String(str) => Ok(str.clone()),
+                            _ => Err(OpcodeErr {
+                                opcode: "Join".into(),
+                                message: format!("Unexpected type in array on index {i}"),
+                            }),
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+
+                    // An empty template literal joins zero parts: there are no
+                    // separators, so the count must not underflow (S6).
+                    let separators = parts.len().saturating_sub(1);
+                    let str_capacity = parts
+                        .iter()
+                        .fold(separator.len().saturating_mul(separators), |acc, s| {
+                            acc.saturating_add(s.len())
+                        });
+
+                    let mut s = StdString::with_capacity(str_capacity);
+                    let mut it = parts.into_iter().peekable();
+                    while let Some(part) = it.next() {
+                        s.push_str(part.as_ref());
+                        if it.peek().is_some() {
+                            s.push_str(separator);
+                        }
+                    }
+
+                    self.push(String((s).into()));
+                }
+                Opcode::Slice => {
+                    let from_var = self.pop()?;
+                    let to_var = self.pop()?;
+                    let current = self.pop()?;
+
+                    match (from_var, to_var) {
+                        (Number(f), Number(t)) => {
+                            let from = f.to_usize().ok_or_else(|| OpcodeErr {
+                                opcode: "Slice".into(),
+                                message: "Failed to get range from".into(),
+                            })?;
+                            let to = t.to_usize().ok_or_else(|| OpcodeErr {
+                                opcode: "Slice".into(),
+                                message: "Failed to get range to".into(),
+                            })?;
+
+                            match current {
+                                Array(a) => {
+                                    let arr = a.borrow();
+                                    let slice = arr.get(from..=to).ok_or_else(|| OpcodeErr {
+                                        opcode: "Slice".into(),
+                                        message: "Index out of range".into(),
+                                    })?;
+
+                                    self.push(Variable::from_array(slice.to_vec()));
+                                }
+                                String(s) => {
+                                    let slice = s.get(from..=to).ok_or_else(|| OpcodeErr {
+                                        opcode: "Slice".into(),
+                                        message: "Index out of range".into(),
+                                    })?;
+
+                                    self.push(String((slice).into()));
+                                }
+                                _ => {
+                                    return Err(OpcodeErr {
+                                        opcode: "Slice".into(),
+                                        message: "Unsupported type".into(),
+                                    });
+                                }
+                            }
+                        }
+                        _ => {
+                            return Err(OpcodeErr {
+                                opcode: "Slice".into(),
+                                message: "Unsupported type".into(),
+                            });
+                        }
+                    }
+                }
+                Opcode::Array => {
+                    let size = self.pop()?;
+                    let Number(s) = size else {
+                        return Err(OpcodeErr {
+                            opcode: "Array".into(),
+                            message: "Unsupported type".into(),
+                        });
+                    };
+
+                    let to = s.round().to_usize().ok_or_else(|| OpcodeErr {
+                        opcode: "Array".into(),
+                        message: "Failed to extract argument".into(),
+                    })?;
+
+                    let mut arr = Vec::with_capacity(to);
+                    for _ in 0..to {
+                        arr.push(self.pop()?);
+                    }
+                    arr.reverse();
+
+                    self.push(Variable::from_array(arr));
+                }
+                Opcode::Object => {
+                    let size = self.pop()?;
+                    let Number(s) = size else {
+                        return Err(OpcodeErr {
+                            opcode: "Array".into(),
+                            message: "Unsupported type".into(),
+                        });
+                    };
+
+                    let to = s.round().to_usize().ok_or_else(|| OpcodeErr {
+                        opcode: "Array".into(),
+                        message: "Failed to extract argument".into(),
+                    })?;
+
+                    let mut map = crate::variable::VariableMap::with_capacity(to);
+                    for _ in 0..to {
+                        let value = self.pop()?;
+                        let String(key) = self.pop()? else {
+                            return Err(OpcodeErr {
+                                opcode: "Object".into(),
+                                message: "Unexpected key value".to_string(),
+                            });
+                        };
+
+                        map.insert(Symbol::from(key.as_str()), value);
+                    }
+
+                    self.push(Variable::from_object(map));
+                }
+                Opcode::AssignedObjectBegin => {
+                    assigned_objects.push(Variable::empty_object());
+                }
+                Opcode::AssignedObjectStep => {
+                    let value = self.pop()?;
+                    let String(key) = self.pop()? else {
+                        return Err(OpcodeErr {
+                            opcode: "AssignedObjectStep".into(),
+                            message: "Unexpected key value".to_string(),
+                        });
+                    };
+
+                    let Some(assigned_object) = assigned_objects.last() else {
+                        return Err(OpcodeErr {
+                            opcode: "AssignedObjectStep".into(),
+                            message: "Assigned object scope must be set".to_owned(),
+                        });
+                    };
+
+                    if !matches!(env.base(), Object(_)) {
+                        return Err(OpcodeErr {
+                            opcode: "AssignedObjectStep".into(),
+                            message: "Failed to mutate existing env".to_owned(),
+                        });
+                    }
+
+                    match key.contains('.') {
+                        false => env.set_local(Symbol::from(key.as_str()), value.clone()),
+                        true => {
+                            let Some(new_env) = env
+                                .materialize()
+                                .dot_insert_detached(key.as_ref(), value.clone())
+                            else {
+                                return Err(OpcodeErr {
+                                    opcode: "AssignedObjectStep".into(),
+                                    message: "Failed to mutate existing env".to_owned(),
+                                });
+                            };
+
+                            env = Scope::new(new_env);
+                        }
+                    }
+
+                    assigned_object.dot_insert(key.as_ref(), value);
+                }
+                Opcode::AssignedObjectEnd { with_return } => {
+                    let Some(assigned_object) = assigned_objects.pop() else {
+                        return Err(OpcodeErr {
+                            opcode: "AssignedObjectEnd".into(),
+                            message: "Assigned object scope must be set".to_owned(),
+                        });
+                    };
+
+                    if *with_return {
+                        let output = self.pop()?;
+                        self.push(output);
+                    } else {
+                        self.push(assigned_object);
+                    }
+                }
+                Opcode::Len => {
+                    let current = self.stack.last().ok_or_else(|| OpcodeErr {
+                        opcode: "Len".into(),
+                        message: "Empty stack".into(),
+                    })?;
+
+                    let len_var = internal::imp::len(Arguments(std::slice::from_ref(current)))
+                        .map_err(|err| OpcodeErr {
+                            opcode: "Len".into(),
+                            message: err.to_string(),
+                        })?;
+
+                    self.push(len_var);
+                }
+                Opcode::Flatten => {
+                    let current = self.pop()?;
+                    let Array(a) = current else {
+                        return Err(OpcodeErr {
+                            opcode: "Flatten".into(),
+                            message: "Unsupported type".into(),
+                        });
+                    };
+
+                    let arr = a.borrow();
+
+                    let mut flat_arr = Vec::with_capacity(arr.len());
+                    arr.iter().for_each(|v| match v {
+                        Array(b) => {
+                            let arr = b.borrow();
+                            arr.iter().for_each(|v| flat_arr.push(v.clone()))
+                        }
+                        _ => flat_arr.push(v.clone()),
+                    });
+
+                    self.push(Variable::from_array(flat_arr));
+                }
+                Opcode::IncrementIt => {
+                    let scope = self.scopes.last_mut().ok_or_else(|| OpcodeErr {
+                        opcode: "IncrementIt".into(),
+                        message: "Empty scope".into(),
+                    })?;
+
+                    scope.iter += 1;
+                }
+                Opcode::IncrementCount => {
+                    let scope = self.scopes.last_mut().ok_or_else(|| OpcodeErr {
+                        opcode: "IncrementCount".into(),
+                        message: "Empty scope".into(),
+                    })?;
+
+                    scope.count += 1;
+                }
+                Opcode::GetCount => {
+                    let scope = self.scopes.last().ok_or_else(|| OpcodeErr {
+                        opcode: "GetCount".into(),
+                        message: "Empty scope".into(),
+                    })?;
+
+                    self.push(Number(scope.count.into()));
+                }
+                Opcode::GetLen => {
+                    let scope = self.scopes.last().ok_or_else(|| OpcodeErr {
+                        opcode: "GetLen".into(),
+                        message: "Empty scope".into(),
+                    })?;
+
+                    self.push(Number(scope.len.into()));
+                }
+                Opcode::Pointer(depth) => {
+                    let scope_index = self
+                        .scopes
+                        .len()
+                        .checked_sub(1 + *depth as usize)
+                        .ok_or_else(|| OpcodeErr {
+                            opcode: "Pointer".into(),
+                            message: format!("Scope depth {} out of bounds", depth),
+                        })?;
+
+                    let scope = self.scopes.get(scope_index).ok_or_else(|| OpcodeErr {
+                        opcode: "Pointer".into(),
+                        message: "Empty scope".into(),
+                    })?;
+
+                    match &scope.array {
+                        Array(a) => {
+                            let a_cloned = a.clone();
+                            let arr = a_cloned.borrow();
+                            let variable =
+                                arr.get(scope.iter).cloned().ok_or_else(|| OpcodeErr {
+                                    opcode: "Pointer".into(),
+                                    message: "Scope array out of bounds".into(),
+                                })?;
+
+                            self.push(variable);
+                        }
+                        _ => {
+                            return Err(OpcodeErr {
+                                opcode: "Pointer".into(),
+                                message: "Unsupported scope type".into(),
+                            });
+                        }
+                    }
+                }
+                Opcode::Begin => {
+                    let var = self.pop()?;
+                    let Some(scope) = LoopScope::begin(var)? else {
+                        return Err(OpcodeErr {
+                            opcode: "Begin".into(),
+                            message: "Unsupported type".into(),
+                        });
+                    };
+
+                    self.scopes.push(scope);
+                }
+                Opcode::End => {
+                    self.scopes.pop();
+                }
+                Opcode::CallFunction { kind, arg_count } => {
+                    let params_start = self.stack.len().saturating_sub(*arg_count as usize);
+                    let args_slice = self.stack.get(params_start..).unwrap_or(&[]);
+                    let result = if matches!(
+                        kind,
+                        crate::functions::FunctionKind::Internal(
+                            crate::functions::InternalFunction::ResolveLocalTimestamp
+                        )
+                    ) {
+                        crate::temporal::call_resolve_local_timestamp(
+                            Arguments(args_slice),
+                            self.tzdb,
+                        )
+                        .map_err(|err| OpcodeErr {
+                            opcode: "CallFunction".into(),
+                            message: format!("Function `{kind}` failed: {err}"),
+                        })?
+                    } else {
+                        let function =
+                            FunctionRegistry::get_definition(kind).ok_or_else(|| OpcodeErr {
+                                opcode: "CallFunction".into(),
+                                message: format!("Function `{kind}` not found"),
+                            })?;
+
+                        function
+                            .call(Arguments(args_slice))
+                            .map_err(|err| OpcodeErr {
+                                opcode: "CallFunction".into(),
+                                message: format!("Function `{kind}` failed: {err}"),
+                            })?
+                    };
+
+                    self.stack.drain(params_start..);
+                    self.push(result);
+                }
+                Opcode::CallMethod { kind, arg_count } => {
+                    let method = MethodRegistry::get_definition(kind).ok_or_else(|| OpcodeErr {
+                        opcode: "CallMethod".into(),
+                        message: format!("Method `{kind}` not found"),
+                    })?;
+
+                    let params_start = self.stack.len().saturating_sub(*arg_count as usize) - 1;
+                    let result = method
+                        .call(Arguments(&self.stack[params_start..]))
+                        .map_err(|err| OpcodeErr {
+                            opcode: "CallMethod".into(),
+                            message: format!("Method `{kind}` failed: {err}"),
+                        })?;
+
+                    self.stack.drain(params_start..);
+                    self.push(result);
+                }
+            }
+        }
+
+        self.pop()
+    }
+}
+
+/// Norn `metering`: charges are computed from the stack *before* an opcode runs, so
+/// data-proportional work is paid for before it happens.
+impl VMInner<'_, '_> {
+    fn charge(&self, op: &Opcode) -> VMResult<()> {
+        let Some(meter) = self.meter else {
+            return Ok(());
+        };
+
+        // Legacy round(value, scale) retains its previous push-scale/call fuel.
+        // Site suspend/resume markers are emitted 1:1 around already-metered
+        // conditional conditions and call arguments and cost zero extra fuel.
+        match op {
+            Opcode::ExactSiteSuspend | Opcode::ExactSiteResume => return Ok(()),
+            Opcode::ExactSite { rounding, .. }
+                if rounding.is_none()
+                    && !meter.exact_arithmetic()
+                    && !self.in_exact_site_scope() =>
+            {
+                return Ok(())
+            }
+            Opcode::ExactSiteEnd if matches!(self.exact_sites.last(), Some(ExactFrame::Legacy)) => {
+                return Ok(())
+            }
+            Opcode::Rescale { .. }
+                if matches!(self.exact_sites.last(), Some(ExactFrame::Legacy)) =>
+            {
+                return meter.charge(4).map_err(crate::vm::VMError::BudgetExhausted)
+            }
+            _ => {}
+        }
+        let mut steps = 0;
+        let data = self.data_cost(op, meter.remaining(), &mut steps);
+        meter.record_scan(steps);
+        let units = crate::meter::cost::OPCODE.saturating_add(data);
+        meter
+            .charge(units)
+            .map_err(crate::vm::VMError::BudgetExhausted)
+    }
+
+    /// `n`-th value from the top of the stack (0 = top).
+    fn peek(&self, n: usize) -> Option<&Variable> {
+        self.stack.iter().rev().nth(n)
+    }
+
+    /// Units for the data `op` is about to traverse. `cap` bounds recursive walks; any
+    /// result above it exhausts the meter regardless of the exact value.
+    fn data_cost(&self, op: &Opcode, cap: u64, steps: &mut u64) -> u64 {
+        use crate::functions::{FunctionKind, InternalFunction as F};
+        use crate::meter::cost::{deep_size_capped, nested_size_capped, size, REGEX_COMPILE};
+        use std::cell::Cell;
+
+        let size_of = |n: usize| self.peek(n).map(size).unwrap_or(0);
+        // Both measurements stop once they exceed `cap`; `steps` counts what they visit.
+        let scanned = Cell::new(0u64);
+        let deep = |v: &Variable| {
+            let mut n = 0;
+            let r = deep_size_capped(v, cap, &mut n);
+            scanned.set(scanned.get() + n);
+            r
+        };
+        let nested = |v: &Variable| {
+            let mut n = 0;
+            let r = nested_size_capped(v, cap, &mut n);
+            scanned.set(scanned.get() + n);
+            r
+        };
+        let sum = |values: &[Variable], f: &dyn Fn(&Variable) -> u64| {
+            values.iter().fold(0u64, |acc, v| acc.saturating_add(f(v)))
+        };
+
+        let cost = match op {
+            // Data-proportional opcodes.
+            Opcode::Join => self.peek(1).map(deep).unwrap_or(0),
+            Opcode::Flatten => self.peek(0).map(nested).unwrap_or(0),
+            Opcode::Slice => size_of(2),
+            Opcode::Fetch => match (self.peek(1), self.peek(0)) {
+                (Some(Object(_)), Some(String(_))) => size_of(0),
+                _ => 0,
+            },
+            Opcode::In | Opcode::Equal => size_of(0).saturating_add(size_of(1)),
+            Opcode::Add => match (self.peek(1), self.peek(0)) {
+                (Some(String(_)), _) | (_, Some(String(_))) => {
+                    size_of(0).saturating_add(size_of(1))
+                }
+                _ => 0,
+            },
+            // Loop setup: an interval is charged for its length before it is materialized.
+            Opcode::Begin => match self.peek(0) {
+                Some(Array(a)) => a.borrow().len() as u64,
+                Some(var) => var
+                    .dynamic::<VmInterval>()
+                    .and_then(|i| i.element_count())
+                    .unwrap_or(0),
+                None => 0,
+            },
+            Opcode::CallFunction { kind, arg_count } => {
+                let start = self.stack.len().saturating_sub(*arg_count as usize);
+                let args = &self.stack[start..];
+                match kind {
+                    FunctionKind::Internal(F::Tokens) => {
+                        let input_bytes = args.first().map(size).unwrap_or(0);
+                        REGEX_COMPILE
+                            .saturating_add(sum(args, &size))
+                            .saturating_add(input_bytes)
+                    }
+                    FunctionKind::Internal(F::Take) => {
+                        let input_bytes = args.first().map(size).unwrap_or(0);
+                        let max_scalars = args
+                            .get(1)
+                            .and_then(Variable::as_number)
+                            .and_then(|value| value.to_usize())
+                            .unwrap_or(crate::functions::MAX_TAKE_SCALARS)
+                            .min(crate::functions::MAX_TAKE_SCALARS);
+                        let output_bytes = u64::try_from(max_scalars)
+                            .unwrap_or(u64::MAX)
+                            .saturating_mul(4)
+                            .min(input_bytes);
+                        sum(args, &size).saturating_add(output_bytes)
+                    }
+                    FunctionKind::Internal(F::Join) => {
+                        let list_bytes = args.first().map(nested).unwrap_or(0);
+                        let separator_bytes = args.get(1).map(size).unwrap_or(0);
+                        let separator_count = args
+                            .first()
+                            .and_then(Variable::as_array)
+                            .map(|values| {
+                                u64::try_from(values.borrow().len().saturating_sub(1))
+                                    .unwrap_or(u64::MAX)
+                            })
+                            .unwrap_or(0);
+                        sum(args, &size)
+                            .saturating_add(list_bytes.saturating_mul(2))
+                            .saturating_add(separator_bytes.saturating_mul(separator_count))
+                    }
+                    FunctionKind::Internal(F::Matches | F::Extract) => {
+                        REGEX_COMPILE.saturating_add(sum(args, &size))
+                    }
+                    // One level: the outer array plus every child they copy.
+                    FunctionKind::Internal(F::Flatten | F::Merge) => sum(args, &nested),
+                    // Every string in the (possibly array) subject against the pattern.
+                    FunctionKind::Internal(F::FuzzyMatch) => args
+                        .first()
+                        .map(deep)
+                        .unwrap_or(0)
+                        .saturating_mul(args.get(1).map(size).unwrap_or(0)),
+                    FunctionKind::Internal(F::MergeDeep) => sum(args, &deep),
+                    FunctionKind::Internal(
+                        F::DaysBetween
+                        | F::AddDays
+                        | F::SecondsBetween
+                        | F::AddSeconds
+                        | F::IntervalsOverlap
+                        | F::IntervalGapSeconds
+                        | F::IntervalIntersectionSeconds,
+                    ) => crate::meter::cost::TEMPORAL_ARITHMETIC.saturating_add(sum(args, &size)),
+                    FunctionKind::Internal(F::ResolveLocalTimestamp) => {
+                        crate::meter::cost::TEMPORAL_TZ_RESOLVE.saturating_add(sum(args, &size))
+                    }
+                    _ => sum(args, &size),
+                }
+            }
+            Opcode::CallMethod { arg_count, .. } => {
+                let start = self.stack.len().saturating_sub(*arg_count as usize + 1);
+                sum(&self.stack[start..], &size)
+            }
+            _ => 0,
+        };
+        *steps += scanned.get();
+        cost
+    }
+}

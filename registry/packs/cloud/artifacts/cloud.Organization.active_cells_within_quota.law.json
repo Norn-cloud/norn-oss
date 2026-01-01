@@ -1,0 +1,50 @@
+{
+  "artifactId": "cloud.Organization.active_cells_within_quota.law",
+  "dependencies": [
+    {
+      "artifactId": "cloud.Organization.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    }
+  ],
+  "irVersion": "0.1",
+  "kind": "law",
+  "lifecycle": "active",
+  "name": "No organization ever holds more active cells than its quota.",
+  "namespace": "cloud",
+  "payload": {
+    "id": "cloud.Organization.active_cells_within_quota",
+    "lawVersion": "0.1",
+    "modality": {
+      "kind": "always"
+    },
+    "owner": "cloud",
+    "provenance": {
+      "source": "authoring_sdk",
+      "sourcePath": "registry/packs/cloud/cloud.ts"
+    },
+    "rationale": "No organization ever holds more active cells than its quota.",
+    "response": {
+      "expression": "(self.active_cells >= 0) and (self.active_cells <= self.max_cells)",
+      "kind": "predicate"
+    },
+    "scope": {
+      "objectTypes": [
+        "cloud.Organization"
+      ],
+      "root": {
+        "id": "cloud.Organization",
+        "kind": "entity"
+      }
+    },
+    "severity": "error",
+    "subject": "cloud.Organization"
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/cloud/artifacts/cloud.Organization.active_cells_within_quota.law.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

@@ -1,0 +1,36 @@
+tasks:
+  install:
+    command: "bun install --frozen-lockfile --ignore-scripts --backend copyfile"
+    inputs:
+      - "package.json"
+      - "bun.lock"
+    options:
+      cache: false
+  typecheck:
+    command: "bun run typecheck"
+    inputs:
+      - "group://typescript"
+    deps:
+      - "~:install"
+  fixtures:
+    command: "bash scripts/ci/authoring.sh"
+    inputs:
+      - "group://rust"
+    deps:
+      - "~:install"
+      - "rust:native"
+      - "wasm:checker"
+    options:
+      runFromWorkspaceRoot: true
+  test:
+    command: "bash scripts/ci/authoring-tests.sh"
+    inputs:
+      - "group://rust"
+    deps:
+      - "~:install"
+      - "~:typecheck"
+      - "~:fixtures"
+      - "rust:native"
+      - "wasm:checker"
+    options:
+      runFromWorkspaceRoot: true

@@ -1,0 +1,78 @@
+{
+  "artifactId": "cloud.cell.finish_compensation.action",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "action",
+  "lifecycle": "active",
+  "name": "Finish compensating a cell",
+  "namespace": "cloud",
+  "payload": {
+    "access": {
+      "artifactId": "cloud.access.policy",
+      "version": "0.1.0"
+    },
+    "actionId": "cloud.cell.finish_compensation",
+    "effectProgram": {
+      "entityArtifactId": "cloud.CellInstance.entity",
+      "entityArtifactVersion": "0.1.0",
+      "kind": "fire_transition",
+      "lifecycle": "status",
+      "objectIdField": "cell_id",
+      "objectKind": "cloud.CellInstance",
+      "setFields": {
+        "last_error": "last_error"
+      },
+      "transition": "finish_compensation"
+    },
+    "idempotent": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "cell_id": {
+          "type": "string"
+        },
+        "last_error": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "cell_id",
+        "last_error"
+      ],
+      "type": "object"
+    },
+    "ledgered": true,
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "cell_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "cell_id"
+      ],
+      "type": "object"
+    },
+    "preconditions": [
+      "(len(last_error) > 0) and (len(last_error) <= 512)"
+    ],
+    "scopeRequired": [
+      "orgId",
+      "environmentId"
+    ],
+    "title": "Finish compensating a cell",
+    "writes": [
+      {
+        "change": "modified",
+        "entityKind": "cloud.CellInstance"
+      }
+    ]
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/cloud/artifacts/cloud.cell.finish_compensation.action.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

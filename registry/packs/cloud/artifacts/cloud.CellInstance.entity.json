@@ -1,0 +1,206 @@
+{
+  "artifactId": "cloud.CellInstance.entity",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "entity",
+  "lifecycle": "active",
+  "name": "Cell instance",
+  "namespace": "cloud",
+  "payload": {
+    "entityVersion": "2.0",
+    "objectType": {
+      "identity": [
+        {
+          "name": "primary",
+          "properties": [
+            "cell_id"
+          ]
+        },
+        {
+          "name": "provision_key",
+          "properties": [
+            "provision_idempotency_key"
+          ]
+        }
+      ],
+      "lifecycles": [
+        {
+          "initial": [
+            "requested"
+          ],
+          "property": "status",
+          "terminal": [
+            "deleted"
+          ],
+          "transitions": [
+            {
+              "from": [
+                "requested",
+                "failed"
+              ],
+              "id": "begin_provisioning",
+              "to": "provisioning"
+            },
+            {
+              "from": [
+                "provisioning"
+              ],
+              "id": "mark_active",
+              "to": "active"
+            },
+            {
+              "from": [
+                "provisioning"
+              ],
+              "id": "begin_compensation",
+              "to": "compensating"
+            },
+            {
+              "from": [
+                "provisioning"
+              ],
+              "id": "mark_failed",
+              "to": "failed"
+            },
+            {
+              "from": [
+                "compensating"
+              ],
+              "id": "finish_compensation",
+              "to": "failed"
+            },
+            {
+              "from": [
+                "active",
+                "failed"
+              ],
+              "id": "request_drain",
+              "to": "draining"
+            },
+            {
+              "from": [
+                "draining"
+              ],
+              "id": "mark_deleted",
+              "to": "deleted"
+            }
+          ]
+        }
+      ],
+      "links": [
+        {
+          "cardinality": {
+            "from": "many",
+            "required": true,
+            "to": "one"
+          },
+          "id": "organization",
+          "inverse": "cells",
+          "target": "cloud.Organization"
+        }
+      ],
+      "name": "cloud.CellInstance",
+      "properties": [
+        {
+          "id": "cell_id",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "org_id",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "environment_id",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "region",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "desired_release",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "default": "requested",
+          "id": "status",
+          "type": {
+            "kind": "enum",
+            "values": [
+              {
+                "value": "requested"
+              },
+              {
+                "value": "provisioning"
+              },
+              {
+                "value": "compensating"
+              },
+              {
+                "value": "active"
+              },
+              {
+                "value": "failed"
+              },
+              {
+                "value": "draining"
+              },
+              {
+                "value": "deleted"
+              }
+            ]
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "rivet_actor_id",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "last_error",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "provision_idempotency_key",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "quota_holder",
+          "type": {
+            "kind": "text"
+          }
+        }
+      ]
+    }
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/cloud/artifacts/cloud.CellInstance.entity.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

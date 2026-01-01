@@ -1,0 +1,219 @@
+{
+  "artifactId": "cloud.access.policy",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "policy",
+  "lifecycle": "active",
+  "name": "Norn Cloud control plane",
+  "namespace": "cloud",
+  "payload": {
+    "accessVersion": "0.1",
+    "policyId": "cloud.access",
+    "rules": [
+      {
+        "actions": [
+          "cloud.org.create",
+          "cloud.org.set_quota",
+          "cloud.org.suspend",
+          "cloud.org.resume",
+          "cloud.org.close"
+        ],
+        "allOf": [
+          {
+            "role": {
+              "anyOf": [
+                "cloud.admin"
+              ]
+            }
+          }
+        ],
+        "resourceType": "cloud.Organization",
+        "ruleId": "admin_orgs",
+        "scope": {
+          "dimensions": [
+            "org",
+            "environment"
+          ]
+        }
+      },
+      {
+        "actions": [
+          "cloud.org.recount_cells"
+        ],
+        "allOf": [
+          {
+            "role": {
+              "anyOf": [
+                "cloud.reconciler"
+              ]
+            }
+          }
+        ],
+        "resourceType": "cloud.Organization",
+        "ruleId": "reconciler_recount",
+        "scope": {
+          "dimensions": [
+            "org",
+            "environment"
+          ]
+        }
+      },
+      {
+        "actions": [
+          "cloud.cell.request",
+          "cloud.cell.request_drain"
+        ],
+        "allOf": [
+          {
+            "role": {
+              "anyOf": [
+                "cloud.operator",
+                "cloud.admin"
+              ]
+            }
+          }
+        ],
+        "resourceType": "cloud.CellInstance",
+        "ruleId": "operator_cells",
+        "scope": {
+          "dimensions": [
+            "org",
+            "environment"
+          ]
+        }
+      },
+      {
+        "actions": [
+          "cloud.cell.begin_provisioning",
+          "cloud.cell.begin_compensation",
+          "cloud.cell.finish_compensation",
+          "cloud.cell.record_actor",
+          "cloud.cell.mark_active",
+          "cloud.cell.mark_failed",
+          "cloud.cell.mark_deleted"
+        ],
+        "allOf": [
+          {
+            "role": {
+              "anyOf": [
+                "cloud.reconciler"
+              ]
+            }
+          }
+        ],
+        "resourceType": "cloud.CellInstance",
+        "ruleId": "reconciler_cells",
+        "scope": {
+          "dimensions": [
+            "org",
+            "environment"
+          ]
+        }
+      },
+      {
+        "actions": [
+          "cloud.api_key.issue",
+          "cloud.api_key.revoke"
+        ],
+        "allOf": [
+          {
+            "role": {
+              "anyOf": [
+                "cloud.admin"
+              ]
+            }
+          }
+        ],
+        "resourceType": "cloud.ApiKey",
+        "ruleId": "admin_keys",
+        "scope": {
+          "dimensions": [
+            "org",
+            "environment"
+          ]
+        }
+      },
+      {
+        "actions": [
+          "norn.read"
+        ],
+        "allOf": [
+          {
+            "role": {
+              "anyOf": [
+                "cloud.viewer",
+                "cloud.operator",
+                "cloud.reconciler",
+                "cloud.admin"
+              ]
+            }
+          }
+        ],
+        "resourceType": "cloud.Organization",
+        "ruleId": "read_orgs",
+        "scope": {
+          "dimensions": [
+            "org",
+            "environment"
+          ]
+        }
+      },
+      {
+        "actions": [
+          "norn.read"
+        ],
+        "allOf": [
+          {
+            "role": {
+              "anyOf": [
+                "cloud.viewer",
+                "cloud.operator",
+                "cloud.reconciler",
+                "cloud.admin"
+              ]
+            }
+          }
+        ],
+        "resourceType": "cloud.CellInstance",
+        "ruleId": "read_cells",
+        "scope": {
+          "dimensions": [
+            "org",
+            "environment"
+          ]
+        }
+      },
+      {
+        "actions": [
+          "norn.read"
+        ],
+        "allOf": [
+          {
+            "role": {
+              "anyOf": [
+                "cloud.viewer",
+                "cloud.operator",
+                "cloud.reconciler",
+                "cloud.admin"
+              ]
+            }
+          }
+        ],
+        "resourceType": "cloud.ApiKey",
+        "ruleId": "read_keys",
+        "scope": {
+          "dimensions": [
+            "org",
+            "environment"
+          ]
+        }
+      }
+    ]
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/cloud/artifacts/cloud.access.policy.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

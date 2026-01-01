@@ -1,0 +1,56 @@
+[
+  {
+    "command": "check",
+    "input": "tools/norn-ts/fixtures/quickstart",
+    "status": 0,
+    "sha256": "90cc5f6eae7a0f59af7feb47c2372d102ebdde648c8996337f90e32b76302451"
+  },
+  {
+    "command": "check",
+    "input": "tools/norn-ts/fixtures/core",
+    "status": 1,
+    "sha256": "36e6ca2506b0aadd07e4d89b5cd08062c4aab93ceb26a1c7f06c4246e5bdd1d6"
+  },
+  {
+    "command": "check",
+    "input": "scripts/demo/jewelry.source.ts",
+    "status": 1,
+    "sha256": "038169ecdaecf105753bd6bec33055faf77f6b7b4f11522fb50b7fe89a7ed7b6"
+  },
+  {
+    "command": "compile",
+    "input": "tools/norn-ts/fixtures/quickstart",
+    "status": 0,
+    "sha256": "1d0a8db7eaab0e2e8ba8e447475a528343e677333d81d142f4266feee801e02b"
+  },
+  {
+    "command": "compile",
+    "input": "tools/norn-ts/fixtures/core",
+    "status": 0,
+    "sha256": "1dfadf0e60d35236a7f06d6c1043630659d013ffdde5592a5ae1c31e8366d1cb"
+  },
+  {
+    "command": "compile",
+    "input": "scripts/demo/jewelry.source.ts",
+    "status": 0,
+    "sha256": "c9b353cabc138f70c34035dcc8669c9b2903a387068b4acff4606aae7202e3b5"
+  },
+  {
+    "command": "profile",
+    "input": "tools/norn-ts/fixtures/quickstart",
+    "status": 1,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "command": "profile",
+    "input": "tools/norn-ts/fixtures/core",
+    "status": 1,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "command": "profile",
+    "input": "scripts/demo/jewelry.source.ts",
+    "status": 0,
+    "sha256": "0b1cfe7960153208864b1cc069441bdd670cd8d42a74adcc85bc7f1ca998b92a"
+  }
+]

@@ -1,0 +1,151 @@
+{
+  "artifactId": "cloud.cell.request.action",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "action",
+  "lifecycle": "active",
+  "name": "Request a cell",
+  "namespace": "cloud",
+  "payload": {
+    "access": {
+      "artifactId": "cloud.access.policy",
+      "version": "0.1.0"
+    },
+    "actionId": "cloud.cell.request",
+    "aggregates": [
+      {
+        "aggregate": {
+          "kind": "count"
+        },
+        "filter": {
+          "quota_holder": "org_id"
+        },
+        "maxItems": 999,
+        "name": "held_cells",
+        "objectType": "cloud.CellInstance"
+      },
+      {
+        "aggregate": {
+          "kind": "count"
+        },
+        "filter": {
+          "environment_id": "environment_id",
+          "org_id": "org_id",
+          "quota_holder": "org_id"
+        },
+        "maxItems": 1,
+        "name": "scope_cells",
+        "objectType": "cloud.CellInstance"
+      }
+    ],
+    "createLinks": [
+      {
+        "link": "organization",
+        "targetIdField": "org_id",
+        "targetType": "cloud.Organization"
+      }
+    ],
+    "derive": [
+      {
+        "expression": "input.org_id",
+        "field": "quota_holder",
+        "inputRequired": false
+      }
+    ],
+    "effectProgram": {
+      "entityArtifactId": "cloud.CellInstance.entity",
+      "entityArtifactVersion": "0.1.0",
+      "kind": "upsert_input_object",
+      "objectIdField": "cell_id",
+      "objectKind": "cloud.CellInstance",
+      "writeMode": {
+        "kind": "create_only"
+      }
+    },
+    "idempotent": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "cell_id": {
+          "type": "string"
+        },
+        "desired_release": {
+          "type": "string"
+        },
+        "environment_id": {
+          "type": "string"
+        },
+        "org_id": {
+          "type": "string"
+        },
+        "provision_idempotency_key": {
+          "type": "string"
+        },
+        "quota_holder": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "region": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "cell_id",
+        "org_id",
+        "environment_id",
+        "region",
+        "desired_release",
+        "provision_idempotency_key",
+        "quota_holder"
+      ],
+      "type": "object"
+    },
+    "ledgered": true,
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "cell_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "cell_id"
+      ],
+      "type": "object"
+    },
+    "preconditions": [
+      "(((((slice.org.status == 'active') and (input.org_id != 'norn_cloud')) and (aggregates.scope_cells == 0)) and (aggregates.held_cells < slice.org.max_cells)) and (len(input.cell_id) > 0)) and (len(input.provision_idempotency_key) > 0)"
+    ],
+    "scopeRequired": [
+      "orgId",
+      "environmentId"
+    ],
+    "slice": [
+      {
+        "key": {
+          "property": {
+            "from": "input",
+            "property": "org_id"
+          }
+        },
+        "name": "org",
+        "objectType": "cloud.Organization"
+      }
+    ],
+    "title": "Request a cell",
+    "writes": [
+      {
+        "change": "created",
+        "entityKind": "cloud.CellInstance"
+      }
+    ]
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/cloud/artifacts/cloud.cell.request.action.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

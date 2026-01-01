@@ -1,0 +1,1551 @@
+{
+  "name": "cloud control plane: org, cell lifecycle, quota, roles, API keys",
+  "steps": [
+    {
+      "op": "action",
+      "actionId": "cloud.org.create",
+      "idempotencyKey": "k01",
+      "actor": {
+        "userId": "op-1",
+        "roles": [
+          "cloud.operator"
+        ]
+      },
+      "input": {
+        "org_id": "acme",
+        "org_slug": "acme",
+        "display_name": "Acme",
+        "plan": "free",
+        "max_cells": 1
+      },
+      "expect": {
+        "ok": false,
+        "refusalCode": "authz.denied"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.org.create",
+      "idempotencyKey": "create-acme",
+      "actor": {
+        "userId": "admin-1",
+        "roles": [
+          "cloud.admin"
+        ]
+      },
+      "input": {
+        "org_id": "acme",
+        "org_slug": "acme",
+        "display_name": "Acme",
+        "plan": "free",
+        "max_cells": 1
+      },
+      "expect": {
+        "ok": true,
+        "assertReceipt": true,
+        "objectType": "cloud.Organization",
+        "objectId": "acme"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.org.create",
+      "idempotencyKey": "create-acme",
+      "actor": {
+        "userId": "admin-1",
+        "roles": [
+          "cloud.admin"
+        ]
+      },
+      "input": {
+        "org_id": "acme",
+        "org_slug": "acme",
+        "display_name": "Acme",
+        "plan": "free",
+        "max_cells": 1
+      },
+      "expect": {
+        "ok": true,
+        "replayed": true,
+        "objectId": "acme"
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "cloud.Organization",
+      "id": "acme",
+      "actor": {
+        "userId": "reader-1",
+        "roles": [
+          "member"
+        ]
+      },
+      "expect": {
+        "ok": true,
+        "fields": {
+          "status": "active",
+          "active_cells": 0,
+          "max_cells": 1
+        }
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.cell.request",
+      "idempotencyKey": "k04",
+      "actor": {
+        "userId": "viewer-1",
+        "roles": [
+          "cloud.viewer"
+        ]
+      },
+      "input": {
+        "cell_id": "c1",
+        "org_id": "acme",
+        "environment_id": "prod",
+        "region": "eu-central",
+        "desired_release": "r1",
+        "provision_idempotency_key": "prov-c1"
+      },
+      "expect": {
+        "ok": false,
+        "refusalCode": "authz.denied"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.cell.request",
+      "idempotencyKey": "k05",
+      "actor": {
+        "userId": "op-1",
+        "roles": [
+          "cloud.operator"
+        ]
+      },
+      "input": {
+        "cell_id": "c1",
+        "org_id": "acme",
+        "environment_id": "prod",
+        "region": "eu-central",
+        "desired_release": "r1",
+        "provision_idempotency_key": "prov-c1"
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "cloud.CellInstance",
+      "id": "c1",
+      "actor": {
+        "userId": "reader-1",
+        "roles": [
+          "member"
+        ]
+      },
+      "expect": {
+        "ok": true,
+        "fields": {
+          "status": "requested",
+          "quota_holder": "acme"
+        }
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.cell.request",
+      "idempotencyKey": "k06",
+      "actor": {
+        "userId": "op-1",
+        "roles": [
+          "cloud.operator"
+        ]
+      },
+      "input": {
+        "cell_id": "c2",
+        "org_id": "acme",
+        "environment_id": "prod",
+        "region": "eu-central",
+        "desired_release": "r1",
+        "provision_idempotency_key": "prov-c2"
+      },
+      "expect": {
+        "ok": false,
+        "refusalCode": "action.precondition_failed"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.cell.mark_deleted",
+      "idempotencyKey": "k07",
+      "actor": {
+        "userId": "reconciler-1",
+        "roles": [
+          "cloud.reconciler"
+        ]
+      },
+      "input": {
+        "cell_id": "c1"
+      },
+      "expect": {
+        "ok": false,
+        "refusalCode": "lifecycle.validation.undeclared_write"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.cell.mark_active",
+      "idempotencyKey": "k08",
+      "actor": {
+        "userId": "reconciler-1",
+        "roles": [
+          "cloud.reconciler"
+        ]
+      },
+      "input": {
+        "cell_id": "c1",
+        "rivet_actor_id": "actor-1"
+      },
+      "expect": {
+        "ok": false,
+        "refusalCode": "lifecycle.validation.undeclared_write"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.cell.begin_provisioning",
+      "idempotencyKey": "k09",
+      "actor": {
+        "userId": "op-1",
+        "roles": [
+          "cloud.operator"
+        ]
+      },
+      "input": {
+        "cell_id": "c1"
+      },
+      "expect": {
+        "ok": false,
+        "refusalCode": "authz.denied"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.cell.begin_provisioning",
+      "idempotencyKey": "k10",
+      "actor": {
+        "userId": "reconciler-1",
+        "roles": [
+          "cloud.reconciler"
+        ]
+      },
+      "input": {
+        "cell_id": "c1"
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.cell.mark_active",
+      "idempotencyKey": "k11",
+      "actor": {
+        "userId": "viewer-1",
+        "roles": [
+          "cloud.viewer"
+        ]
+      },
+      "input": {
+        "cell_id": "c1",
+        "rivet_actor_id": "actor-1"
+      },
+      "expect": {
+        "ok": false,
+        "refusalCode": "authz.denied"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.cell.mark_active",
+      "idempotencyKey": "k12",
+      "actor": {
+        "userId": "op-1",
+        "roles": [
+          "cloud.operator"
+        ]
+      },
+      "input": {
+        "cell_id": "c1",
+        "rivet_actor_id": "actor-1"
+      },
+      "expect": {
+        "ok": false,
+        "refusalCode": "authz.denied"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.cell.mark_active",
+      "idempotencyKey": "k13",
+      "actor": {
+        "userId": "admin-1",
+        "roles": [
+          "cloud.admin"
+        ]
+      },
+      "input": {
+        "cell_id": "c1",
+        "rivet_actor_id": "actor-1"
+      },
+      "expect": {
+        "ok": false,
+        "refusalCode": "authz.denied"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.cell.mark_active",
+      "idempotencyKey": "k14",
+      "actor": {
+        "userId": "reconciler-1",
+        "roles": [
+          "cloud.reconciler"
+        ]
+      },
+      "input": {
+        "cell_id": "c1",
+        "rivet_actor_id": ""
+      },
+      "expect": {
+        "ok": false,
+        "refusalCode": "action.precondition_failed"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.cell.mark_active",
+      "idempotencyKey": "k15",
+      "actor": {
+        "userId": "reconciler-1",
+        "roles": [
+          "cloud.reconciler"
+        ]
+      },
+      "input": {
+        "cell_id": "c1",
+        "rivet_actor_id": "actor-1"
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "cloud.CellInstance",
+      "id": "c1",
+      "actor": {
+        "userId": "reader-1",
+        "roles": [
+          "member"
+        ]
+      },
+      "expect": {
+        "ok": true,
+        "fields": {
+          "status": "active",
+          "rivet_actor_id": "actor-1"
+        }
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.org.recount_cells",
+      "idempotencyKey": "k16",
+      "actor": {
+        "userId": "reconciler-1",
+        "roles": [
+          "cloud.reconciler"
+        ]
+      },
+      "input": {
+        "org_id": "acme",
+        "active_cells": 0
+      },
+      "expect": {
+        "ok": false,
+        "refusalCode": "action.precondition_failed"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.org.recount_cells",
+      "idempotencyKey": "k17",
+      "actor": {
+        "userId": "reconciler-1",
+        "roles": [
+          "cloud.reconciler"
+        ]
+      },
+      "input": {
+        "org_id": "acme",
+        "active_cells": 2
+      },
+      "expect": {
+        "ok": false,
+        "refusalCode": "action.precondition_failed"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.org.recount_cells",
+      "idempotencyKey": "k18",
+      "actor": {
+        "userId": "op-1",
+        "roles": [
+          "cloud.operator"
+        ]
+      },
+      "input": {
+        "org_id": "acme",
+        "active_cells": 1
+      },
+      "expect": {
+        "ok": false,
+        "refusalCode": "authz.denied"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.org.recount_cells",
+      "idempotencyKey": "k19",
+      "actor": {
+        "userId": "reconciler-1",
+        "roles": [
+          "cloud.reconciler"
+        ]
+      },
+      "input": {
+        "org_id": "acme",
+        "active_cells": 1
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.org.set_quota",
+      "idempotencyKey": "k20",
+      "actor": {
+        "userId": "admin-1",
+        "roles": [
+          "cloud.admin"
+        ]
+      },
+      "input": {
+        "org_id": "acme",
+        "max_cells": 0
+      },
+      "expect": {
+        "ok": false,
+        "refusalCode": "action.precondition_failed"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.org.close",
+      "idempotencyKey": "k21",
+      "actor": {
+        "userId": "admin-1",
+        "roles": [
+          "cloud.admin"
+        ]
+      },
+      "input": {
+        "org_id": "acme"
+      },
+      "expect": {
+        "ok": false,
+        "refusalCode": "action.precondition_failed"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.cell.request_drain",
+      "idempotencyKey": "k22",
+      "actor": {
+        "userId": "viewer-1",
+        "roles": [
+          "cloud.viewer"
+        ]
+      },
+      "input": {
+        "cell_id": "c1"
+      },
+      "expect": {
+        "ok": false,
+        "refusalCode": "authz.denied"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.cell.request_drain",
+      "idempotencyKey": "k23",
+      "actor": {
+        "userId": "op-1",
+        "roles": [
+          "cloud.operator"
+        ]
+      },
+      "input": {
+        "cell_id": "c1"
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.cell.mark_deleted",
+      "idempotencyKey": "k24",
+      "actor": {
+        "userId": "op-1",
+        "roles": [
+          "cloud.operator"
+        ]
+      },
+      "input": {
+        "cell_id": "c1"
+      },
+      "expect": {
+        "ok": false,
+        "refusalCode": "authz.denied"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.cell.mark_deleted",
+      "idempotencyKey": "k25",
+      "actor": {
+        "userId": "reconciler-1",
+        "roles": [
+          "cloud.reconciler"
+        ]
+      },
+      "input": {
+        "cell_id": "c1"
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "cloud.CellInstance",
+      "id": "c1",
+      "actor": {
+        "userId": "reader-1",
+        "roles": [
+          "member"
+        ]
+      },
+      "expect": {
+        "ok": true,
+        "fields": {
+          "status": "deleted",
+          "quota_holder": null,
+          "rivet_actor_id": "actor-1"
+        }
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.cell.begin_provisioning",
+      "idempotencyKey": "k26",
+      "actor": {
+        "userId": "reconciler-1",
+        "roles": [
+          "cloud.reconciler"
+        ]
+      },
+      "input": {
+        "cell_id": "c1"
+      },
+      "expect": {
+        "ok": false,
+        "refusalCode": "lifecycle.validation.undeclared_write"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.cell.mark_deleted",
+      "idempotencyKey": "k27",
+      "actor": {
+        "userId": "reconciler-1",
+        "roles": [
+          "cloud.reconciler"
+        ]
+      },
+      "input": {
+        "cell_id": "c1"
+      },
+      "expect": {
+        "ok": false,
+        "refusalCode": "lifecycle.validation.undeclared_write"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.org.recount_cells",
+      "idempotencyKey": "k28",
+      "actor": {
+        "userId": "reconciler-1",
+        "roles": [
+          "cloud.reconciler"
+        ]
+      },
+      "input": {
+        "org_id": "acme",
+        "active_cells": 0
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.org.close",
+      "idempotencyKey": "k29",
+      "actor": {
+        "userId": "op-1",
+        "roles": [
+          "cloud.operator"
+        ]
+      },
+      "input": {
+        "org_id": "acme"
+      },
+      "expect": {
+        "ok": false,
+        "refusalCode": "authz.denied"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.org.close",
+      "idempotencyKey": "k30",
+      "actor": {
+        "userId": "admin-1",
+        "roles": [
+          "cloud.admin"
+        ]
+      },
+      "input": {
+        "org_id": "acme"
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "cloud.Organization",
+      "id": "acme",
+      "actor": {
+        "userId": "reader-1",
+        "roles": [
+          "member"
+        ]
+      },
+      "expect": {
+        "ok": true,
+        "fields": {
+          "status": "closed",
+          "active_cells": 0
+        }
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.cell.request",
+      "idempotencyKey": "k31",
+      "actor": {
+        "userId": "op-1",
+        "roles": [
+          "cloud.operator"
+        ]
+      },
+      "input": {
+        "cell_id": "c3",
+        "org_id": "acme",
+        "environment_id": "prod",
+        "region": "eu-central",
+        "desired_release": "r1",
+        "provision_idempotency_key": "prov-c3"
+      },
+      "expect": {
+        "ok": false,
+        "refusalCode": "action.precondition_failed"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.org.resume",
+      "idempotencyKey": "k32",
+      "actor": {
+        "userId": "admin-1",
+        "roles": [
+          "cloud.admin"
+        ]
+      },
+      "input": {
+        "org_id": "acme"
+      },
+      "expect": {
+        "ok": false,
+        "refusalCode": "lifecycle.validation.undeclared_write"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.org.create",
+      "idempotencyKey": "k33",
+      "actor": {
+        "userId": "admin-1",
+        "roles": [
+          "cloud.admin"
+        ]
+      },
+      "input": {
+        "org_id": "beta",
+        "org_slug": "beta",
+        "display_name": "Beta",
+        "plan": "pro",
+        "max_cells": 2
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.cell.request",
+      "idempotencyKey": "k34",
+      "actor": {
+        "userId": "op-1",
+        "roles": [
+          "cloud.operator"
+        ]
+      },
+      "input": {
+        "cell_id": "c4",
+        "org_id": "beta",
+        "environment_id": "prod",
+        "region": "eu-central",
+        "desired_release": "r1",
+        "provision_idempotency_key": "prov-c4",
+        "quota_holder": "someone-else"
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "cloud.CellInstance",
+      "id": "c4",
+      "actor": {
+        "userId": "reader-1",
+        "roles": [
+          "member"
+        ]
+      },
+      "expect": {
+        "ok": true,
+        "fields": {
+          "status": "requested",
+          "quota_holder": "beta"
+        }
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.cell.request",
+      "idempotencyKey": "k35",
+      "actor": {
+        "userId": "op-1",
+        "roles": [
+          "cloud.operator"
+        ]
+      },
+      "input": {
+        "cell_id": "c6",
+        "org_id": "ghost",
+        "environment_id": "prod",
+        "region": "eu-central",
+        "desired_release": "r1",
+        "provision_idempotency_key": "prov-c6"
+      },
+      "expect": {
+        "ok": false,
+        "refusalCode": "authz.denied"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.cell.request",
+      "idempotencyKey": "k36",
+      "actor": {
+        "userId": "op-1",
+        "roles": [
+          "cloud.operator"
+        ]
+      },
+      "input": {
+        "cell_id": "c7",
+        "org_id": "beta",
+        "environment_id": "prod",
+        "region": "eu-central",
+        "desired_release": "r1",
+        "provision_idempotency_key": "prov-c7",
+        "status": "active"
+      },
+      "expect": {
+        "ok": false,
+        "refusalCode": "action.invalid_input"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.cell.begin_provisioning",
+      "idempotencyKey": "k37",
+      "actor": {
+        "userId": "reconciler-1",
+        "roles": [
+          "cloud.reconciler"
+        ]
+      },
+      "input": {
+        "cell_id": "c4"
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.cell.mark_failed",
+      "idempotencyKey": "k38",
+      "actor": {
+        "userId": "reconciler-1",
+        "roles": [
+          "cloud.reconciler"
+        ]
+      },
+      "input": {
+        "cell_id": "c4",
+        "last_error": "cell.base_mismatch"
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "cloud.CellInstance",
+      "id": "c4",
+      "actor": {
+        "userId": "reader-1",
+        "roles": [
+          "member"
+        ]
+      },
+      "expect": {
+        "ok": true,
+        "fields": {
+          "status": "failed",
+          "last_error": "cell.base_mismatch",
+          "rivet_actor_id": null
+        }
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.org.suspend",
+      "idempotencyKey": "k40",
+      "actor": {
+        "userId": "admin-1",
+        "roles": [
+          "cloud.admin"
+        ]
+      },
+      "input": {
+        "org_id": "beta"
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.cell.begin_provisioning",
+      "idempotencyKey": "k41",
+      "actor": {
+        "userId": "reconciler-1",
+        "roles": [
+          "cloud.reconciler"
+        ]
+      },
+      "input": {
+        "cell_id": "c4"
+      },
+      "expect": {
+        "ok": false,
+        "refusalCode": "action.precondition_failed"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.org.resume",
+      "idempotencyKey": "k42",
+      "actor": {
+        "userId": "admin-1",
+        "roles": [
+          "cloud.admin"
+        ]
+      },
+      "input": {
+        "org_id": "beta"
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.cell.begin_provisioning",
+      "idempotencyKey": "k43",
+      "actor": {
+        "userId": "reconciler-1",
+        "roles": [
+          "cloud.reconciler"
+        ]
+      },
+      "input": {
+        "cell_id": "c4"
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.cell.begin_compensation",
+      "idempotencyKey": "k66",
+      "actor": {
+        "userId": "reconciler-1",
+        "roles": [
+          "cloud.reconciler"
+        ]
+      },
+      "input": {
+        "cell_id": "c4"
+      },
+      "expect": {
+        "ok": false,
+        "refusalCode": "action.precondition_failed"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.org.suspend",
+      "idempotencyKey": "k51",
+      "actor": {
+        "userId": "admin-1",
+        "roles": [
+          "cloud.admin"
+        ]
+      },
+      "input": {
+        "org_id": "beta"
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.cell.mark_active",
+      "idempotencyKey": "k52",
+      "actor": {
+        "userId": "reconciler-1",
+        "roles": [
+          "cloud.reconciler"
+        ]
+      },
+      "input": {
+        "cell_id": "c4",
+        "rivet_actor_id": "actor-4"
+      },
+      "expect": {
+        "ok": false,
+        "refusalCode": "action.precondition_failed"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.cell.begin_compensation",
+      "idempotencyKey": "k67",
+      "actor": {
+        "userId": "op-1",
+        "roles": [
+          "cloud.operator"
+        ]
+      },
+      "input": {
+        "cell_id": "c4"
+      },
+      "expect": {
+        "ok": false,
+        "refusalCode": "authz.denied"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.cell.begin_compensation",
+      "idempotencyKey": "k68",
+      "actor": {
+        "userId": "reconciler-1",
+        "roles": [
+          "cloud.reconciler"
+        ]
+      },
+      "input": {
+        "cell_id": "c4"
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.org.resume",
+      "idempotencyKey": "k54",
+      "actor": {
+        "userId": "admin-1",
+        "roles": [
+          "cloud.admin"
+        ]
+      },
+      "input": {
+        "org_id": "beta"
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.cell.mark_active",
+      "idempotencyKey": "k69",
+      "actor": {
+        "userId": "reconciler-1",
+        "roles": [
+          "cloud.reconciler"
+        ]
+      },
+      "input": {
+        "cell_id": "c4",
+        "rivet_actor_id": "actor-4"
+      },
+      "expect": {
+        "ok": false,
+        "refusalCode": "lifecycle.validation.undeclared_write"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.cell.mark_failed",
+      "idempotencyKey": "k53",
+      "actor": {
+        "userId": "reconciler-1",
+        "roles": [
+          "cloud.reconciler"
+        ]
+      },
+      "input": {
+        "cell_id": "c4",
+        "last_error": "cloud.org_not_active: the organization is not active"
+      },
+      "expect": {
+        "ok": false,
+        "refusalCode": "lifecycle.validation.undeclared_write"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.cell.finish_compensation",
+      "idempotencyKey": "k70",
+      "actor": {
+        "userId": "reconciler-1",
+        "roles": [
+          "cloud.reconciler"
+        ]
+      },
+      "input": {
+        "cell_id": "c4",
+        "last_error": "cloud.org_not_active: the organization is not active"
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.cell.request",
+      "idempotencyKey": "k55",
+      "actor": {
+        "userId": "op-1",
+        "roles": [
+          "cloud.operator"
+        ]
+      },
+      "input": {
+        "cell_id": "c8",
+        "org_id": "beta",
+        "environment_id": "prod",
+        "region": "eu-central",
+        "desired_release": "r1",
+        "provision_idempotency_key": "prov-c8"
+      },
+      "expect": {
+        "ok": false,
+        "refusalCode": "action.precondition_failed"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.cell.request",
+      "idempotencyKey": "k56",
+      "actor": {
+        "userId": "op-1",
+        "roles": [
+          "cloud.operator"
+        ]
+      },
+      "input": {
+        "cell_id": "c9",
+        "org_id": "beta",
+        "environment_id": "staging",
+        "region": "eu-central",
+        "desired_release": "r1",
+        "provision_idempotency_key": "prov-c9"
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.org.set_quota",
+      "idempotencyKey": "k57",
+      "actor": {
+        "userId": "admin-1",
+        "roles": [
+          "cloud.admin"
+        ]
+      },
+      "input": {
+        "org_id": "beta",
+        "max_cells": 1
+      },
+      "expect": {
+        "ok": false,
+        "refusalCode": "action.precondition_failed"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.org.close",
+      "idempotencyKey": "k58",
+      "actor": {
+        "userId": "admin-1",
+        "roles": [
+          "cloud.admin"
+        ]
+      },
+      "input": {
+        "org_id": "beta"
+      },
+      "expect": {
+        "ok": false,
+        "refusalCode": "action.precondition_failed"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.cell.request_drain",
+      "idempotencyKey": "k59",
+      "actor": {
+        "userId": "op-1",
+        "roles": [
+          "cloud.operator"
+        ]
+      },
+      "input": {
+        "cell_id": "c4"
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.cell.record_actor",
+      "idempotencyKey": "k71",
+      "actor": {
+        "userId": "op-1",
+        "roles": [
+          "cloud.operator"
+        ]
+      },
+      "input": {
+        "cell_id": "c4",
+        "rivet_actor_id": "actor-4"
+      },
+      "expect": {
+        "ok": false,
+        "refusalCode": "authz.denied"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.cell.record_actor",
+      "idempotencyKey": "k72",
+      "actor": {
+        "userId": "reconciler-1",
+        "roles": [
+          "cloud.reconciler"
+        ]
+      },
+      "input": {
+        "cell_id": "c4",
+        "rivet_actor_id": "actor-4"
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.cell.record_actor",
+      "idempotencyKey": "k73",
+      "actor": {
+        "userId": "reconciler-1",
+        "roles": [
+          "cloud.reconciler"
+        ]
+      },
+      "input": {
+        "cell_id": "c4",
+        "rivet_actor_id": "actor-4b"
+      },
+      "expect": {
+        "ok": false,
+        "refusalCode": "action.precondition_failed"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.cell.mark_deleted",
+      "idempotencyKey": "k60",
+      "actor": {
+        "userId": "reconciler-1",
+        "roles": [
+          "cloud.reconciler"
+        ]
+      },
+      "input": {
+        "cell_id": "c4"
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.cell.record_actor",
+      "idempotencyKey": "k74",
+      "actor": {
+        "userId": "reconciler-1",
+        "roles": [
+          "cloud.reconciler"
+        ]
+      },
+      "input": {
+        "cell_id": "c4",
+        "rivet_actor_id": "actor-8"
+      },
+      "expect": {
+        "ok": false,
+        "refusalCode": "action.precondition_failed"
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "cloud.CellInstance",
+      "id": "c4",
+      "actor": {
+        "userId": "reader-1",
+        "roles": [
+          "member"
+        ]
+      },
+      "expect": {
+        "ok": true,
+        "fields": {
+          "status": "deleted",
+          "quota_holder": null
+        }
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.cell.request",
+      "idempotencyKey": "k61",
+      "actor": {
+        "userId": "op-1",
+        "roles": [
+          "cloud.operator"
+        ]
+      },
+      "input": {
+        "cell_id": "c8",
+        "org_id": "beta",
+        "environment_id": "prod",
+        "region": "eu-central",
+        "desired_release": "r1",
+        "provision_idempotency_key": "prov-c8"
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.org.create",
+      "idempotencyKey": "k62",
+      "actor": {
+        "userId": "admin-1",
+        "roles": [
+          "cloud.admin"
+        ]
+      },
+      "input": {
+        "org_id": "norn_cloud",
+        "org_slug": "norn-cloud",
+        "display_name": "Norn Cloud",
+        "plan": "enterprise",
+        "max_cells": 2
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.cell.request",
+      "idempotencyKey": "k63",
+      "actor": {
+        "userId": "op-1",
+        "roles": [
+          "cloud.operator"
+        ]
+      },
+      "input": {
+        "cell_id": "cz",
+        "org_id": "norn_cloud",
+        "environment_id": "prod",
+        "region": "eu-central",
+        "desired_release": "r1",
+        "provision_idempotency_key": "prov-cz"
+      },
+      "expect": {
+        "ok": false,
+        "refusalCode": "action.precondition_failed"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.cell.request",
+      "idempotencyKey": "k64",
+      "actor": {
+        "userId": "op-1",
+        "roles": [
+          "cloud.operator"
+        ]
+      },
+      "input": {
+        "cell_id": "cz2",
+        "org_id": "norn_cloud",
+        "environment_id": "staging",
+        "region": "eu-central",
+        "desired_release": "r1",
+        "provision_idempotency_key": "prov-cz2"
+      },
+      "expect": {
+        "ok": false,
+        "refusalCode": "action.precondition_failed"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.api_key.issue",
+      "idempotencyKey": "k45",
+      "actor": {
+        "userId": "op-1",
+        "roles": [
+          "cloud.operator"
+        ]
+      },
+      "input": {
+        "key_id": "k1",
+        "org_id": "beta",
+        "key_prefix": "nk_beta_01",
+        "scopes": "cells:read"
+      },
+      "expect": {
+        "ok": false,
+        "refusalCode": "authz.denied"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.api_key.issue",
+      "idempotencyKey": "k46",
+      "actor": {
+        "userId": "admin-1",
+        "roles": [
+          "cloud.admin"
+        ]
+      },
+      "input": {
+        "key_id": "k1",
+        "org_id": "beta",
+        "key_prefix": "short",
+        "scopes": "cells:read"
+      },
+      "expect": {
+        "ok": false,
+        "refusalCode": "action.precondition_failed"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.api_key.issue",
+      "idempotencyKey": "k47",
+      "actor": {
+        "userId": "admin-1",
+        "roles": [
+          "cloud.admin"
+        ]
+      },
+      "input": {
+        "key_id": "k1",
+        "org_id": "beta",
+        "key_prefix": "nk_beta_01",
+        "scopes": "cells:read"
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "cloud.ApiKey",
+      "id": "k1",
+      "actor": {
+        "userId": "reader-1",
+        "roles": [
+          "member"
+        ]
+      },
+      "expect": {
+        "ok": true,
+        "fields": {
+          "status": "active",
+          "key_prefix": "nk_beta_01"
+        }
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.api_key.revoke",
+      "idempotencyKey": "k48",
+      "actor": {
+        "userId": "op-1",
+        "roles": [
+          "cloud.operator"
+        ]
+      },
+      "input": {
+        "key_id": "k1"
+      },
+      "expect": {
+        "ok": false,
+        "refusalCode": "authz.denied"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.api_key.revoke",
+      "idempotencyKey": "k49",
+      "actor": {
+        "userId": "admin-1",
+        "roles": [
+          "cloud.admin"
+        ]
+      },
+      "input": {
+        "key_id": "k1"
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "cloud.api_key.revoke",
+      "idempotencyKey": "k50",
+      "actor": {
+        "userId": "admin-1",
+        "roles": [
+          "cloud.admin"
+        ]
+      },
+      "input": {
+        "key_id": "k1"
+      },
+      "expect": {
+        "ok": false,
+        "refusalCode": "lifecycle.validation.undeclared_write"
+      }
+    },
+    {
+      "op": "list_objects",
+      "type": "cloud.CellInstance",
+      "actor": {
+        "userId": "reader-1",
+        "roles": [
+          "member"
+        ]
+      },
+      "expect": {
+        "ok": true,
+        "count": 4
+      }
+    }
+  ]
+}

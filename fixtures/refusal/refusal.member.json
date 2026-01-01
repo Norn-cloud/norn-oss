@@ -1,0 +1,13 @@
+{
+  "status": 422,
+  "body": {
+    "format": "norn/refusal@2",
+    "retryable": false,
+    "reason": null,
+    "code": "core.laws.violated",
+    "category": "precondition",
+    "message": "a declared precondition does not hold",
+    "explanation": "diagnostic detail is unavailable under the caller's disclosure authority",
+    "decidedAt": "2027-01-15T08:00:00Z"
+  }
+}

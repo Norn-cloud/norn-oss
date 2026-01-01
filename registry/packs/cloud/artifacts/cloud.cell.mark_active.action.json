@@ -1,0 +1,100 @@
+{
+  "artifactId": "cloud.cell.mark_active.action",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "action",
+  "lifecycle": "active",
+  "name": "Mark a cell active",
+  "namespace": "cloud",
+  "payload": {
+    "access": {
+      "artifactId": "cloud.access.policy",
+      "version": "0.1.0"
+    },
+    "actionId": "cloud.cell.mark_active",
+    "effectProgram": {
+      "entityArtifactId": "cloud.CellInstance.entity",
+      "entityArtifactVersion": "0.1.0",
+      "kind": "fire_transition",
+      "lifecycle": "status",
+      "objectIdField": "cell_id",
+      "objectKind": "cloud.CellInstance",
+      "setFields": {
+        "rivet_actor_id": "rivet_actor_id"
+      },
+      "transition": "mark_active"
+    },
+    "idempotent": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "cell_id": {
+          "type": "string"
+        },
+        "rivet_actor_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "cell_id",
+        "rivet_actor_id"
+      ],
+      "type": "object"
+    },
+    "ledgered": true,
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "cell_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "cell_id"
+      ],
+      "type": "object"
+    },
+    "preconditions": [
+      "(slice.org.status == 'active') and (len(input.rivet_actor_id) > 0)"
+    ],
+    "scopeRequired": [
+      "orgId",
+      "environmentId"
+    ],
+    "slice": [
+      {
+        "key": {
+          "property": {
+            "from": "input",
+            "property": "cell_id"
+          }
+        },
+        "name": "cell",
+        "objectType": "cloud.CellInstance"
+      },
+      {
+        "key": {
+          "property": {
+            "from": "cell",
+            "property": "org_id"
+          }
+        },
+        "name": "org",
+        "objectType": "cloud.Organization"
+      }
+    ],
+    "title": "Mark a cell active",
+    "writes": [
+      {
+        "change": "modified",
+        "entityKind": "cloud.CellInstance"
+      }
+    ]
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/cloud/artifacts/cloud.cell.mark_active.action.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

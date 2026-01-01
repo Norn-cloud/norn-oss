@@ -1,0 +1,85 @@
+{
+  "artifactId": "cloud.cell.mark_deleted.action",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "action",
+  "lifecycle": "active",
+  "name": "Mark a cell deleted",
+  "namespace": "cloud",
+  "payload": {
+    "access": {
+      "artifactId": "cloud.access.policy",
+      "version": "0.1.0"
+    },
+    "actionId": "cloud.cell.mark_deleted",
+    "derive": [
+      {
+        "expression": "null",
+        "field": "quota_holder",
+        "inputRequired": false
+      }
+    ],
+    "effectProgram": {
+      "entityArtifactId": "cloud.CellInstance.entity",
+      "entityArtifactVersion": "0.1.0",
+      "kind": "fire_transition",
+      "lifecycle": "status",
+      "objectIdField": "cell_id",
+      "objectKind": "cloud.CellInstance",
+      "setFields": {
+        "quota_holder": "quota_holder"
+      },
+      "transition": "mark_deleted"
+    },
+    "idempotent": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "cell_id": {
+          "type": "string"
+        },
+        "quota_holder": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "cell_id",
+        "quota_holder"
+      ],
+      "type": "object"
+    },
+    "ledgered": true,
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "cell_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "cell_id"
+      ],
+      "type": "object"
+    },
+    "scopeRequired": [
+      "orgId",
+      "environmentId"
+    ],
+    "title": "Mark a cell deleted",
+    "writes": [
+      {
+        "change": "modified",
+        "entityKind": "cloud.CellInstance"
+      }
+    ]
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/cloud/artifacts/cloud.cell.mark_deleted.action.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

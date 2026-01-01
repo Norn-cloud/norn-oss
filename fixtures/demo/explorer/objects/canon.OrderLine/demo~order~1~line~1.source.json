@@ -1,0 +1,87 @@
+{
+  "bundleDigest": "f372c208590ca044b7c5d215a66775c6209f214cf9f2239c591b54ee4cb382be",
+  "sourceRecordRef": {
+    "system": "synthetic-erpnext",
+    "record": "Sales Order Item/erpnext/demo/Sales Order Item/SYN-ERPNEXT-order"
+  },
+  "documentRef": {
+    "system": "synthetic-erpnext",
+    "record": "SYN-ERPNEXT-order"
+  },
+  "documentDigest": "e8b16fcde65bf995830edf0c25889b6c78e8ced54a6720685d01e72afac142ac",
+  "mappingPin": {
+    "artifactId": "erpnext.three.mapping",
+    "version": "0.2.0",
+    "sha256": "6ae0d39bf45d61e07e746283573727cd1e760c0ee8a708fdf29ab767444b8ecb"
+  },
+  "fieldProvenance": {
+    "currency": {
+      "source": {
+        "system": "synthetic-erpnext",
+        "record": "Sales Order Item/erpnext/demo/Sales Order Item/SYN-ERPNEXT-order"
+      },
+      "mappingVersion": "erpnext.three.mapping@0.2.0",
+      "transform": "order.currency",
+      "recordedAt": "2026-11-02T12:00:00Z",
+      "sourceFields": [
+        "name",
+        "custom_norn_ref"
+      ]
+    },
+    "due_at": {
+      "source": {
+        "system": "synthetic-erpnext",
+        "record": "Sales Order Item/erpnext/demo/Sales Order Item/SYN-ERPNEXT-order"
+      },
+      "mappingVersion": "erpnext.three.mapping@0.2.0",
+      "transform": "order.due_at",
+      "recordedAt": "2026-11-02T12:00:00Z",
+      "sourceFields": [
+        "name",
+        "custom_norn_ref",
+        "due_at"
+      ]
+    },
+    "quantity": {
+      "source": {
+        "system": "synthetic-erpnext",
+        "record": "Sales Order Item/erpnext/demo/Sales Order Item/SYN-ERPNEXT-order"
+      },
+      "mappingVersion": "erpnext.three.mapping@0.2.0",
+      "transform": "order.quantity",
+      "recordedAt": "2026-11-02T12:00:00Z",
+      "sourceFields": [
+        "name",
+        "custom_norn_ref",
+        "quantity"
+      ]
+    },
+    "status": {
+      "source": {
+        "system": "synthetic-erpnext",
+        "record": "Sales Order Item/erpnext/demo/Sales Order Item/SYN-ERPNEXT-order"
+      },
+      "mappingVersion": "erpnext.three.mapping@0.2.0",
+      "transform": "order.status",
+      "recordedAt": "2026-11-02T12:00:00Z",
+      "sourceFields": [
+        "name",
+        "custom_norn_ref"
+      ]
+    },
+    "unit": {
+      "source": {
+        "system": "synthetic-erpnext",
+        "record": "Sales Order Item/erpnext/demo/Sales Order Item/SYN-ERPNEXT-order"
+      },
+      "mappingVersion": "erpnext.three.mapping@0.2.0",
+      "transform": "order.unit",
+      "recordedAt": "2026-11-02T12:00:00Z",
+      "sourceFields": [
+        "name",
+        "custom_norn_ref",
+        "unit"
+      ]
+    }
+  }
+}

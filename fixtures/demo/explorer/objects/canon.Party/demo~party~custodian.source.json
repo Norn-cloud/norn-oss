@@ -1,0 +1,46 @@
+{
+  "bundleDigest": "62b1d41bd8421b0f3fd47694a550737c668d0ac7c773092b2bbf4ee270e8a4a3",
+  "sourceRecordRef": {
+    "system": "synthetic-erpnext",
+    "record": "Party/erpnext/demo/Party/SYN-ERPNEXT-custodian"
+  },
+  "documentRef": {
+    "system": "synthetic-erpnext",
+    "record": "SYN-ERPNEXT-custodian"
+  },
+  "documentDigest": "ad87ff5db6b4e7601107e0f8f9a5a0ca49c50c2393c94179b798d15063915657",
+  "mappingPin": {
+    "artifactId": "erpnext.three.mapping",
+    "version": "0.2.0",
+    "sha256": "6ae0d39bf45d61e07e746283573727cd1e760c0ee8a708fdf29ab767444b8ecb"
+  },
+  "fieldProvenance": {
+    "display_name": {
+      "source": {
+        "system": "synthetic-erpnext",
+        "record": "Party/erpnext/demo/Party/SYN-ERPNEXT-custodian"
+      },
+      "mappingVersion": "erpnext.three.mapping@0.2.0",
+      "transform": "party.display_name",
+      "recordedAt": "2026-11-02T12:00:00Z",
+      "sourceFields": [
+        "name",
+        "custom_norn_ref",
+        "label"
+      ]
+    },
+    "kind": {
+      "source": {
+        "system": "synthetic-erpnext",
+        "record": "Party/erpnext/demo/Party/SYN-ERPNEXT-custodian"
+      },
+      "mappingVersion": "erpnext.three.mapping@0.2.0",
+      "transform": "party.kind",
+      "recordedAt": "2026-11-02T12:00:00Z",
+      "sourceFields": [
+        "name",
+        "custom_norn_ref"
+      ]
+    }
+  }
+}

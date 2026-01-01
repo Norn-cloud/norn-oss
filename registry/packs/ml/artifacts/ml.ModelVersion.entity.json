@@ -1,0 +1,250 @@
+{
+  "artifactId": "ml.ModelVersion.entity",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "entity",
+  "lifecycle": "active",
+  "name": "Model version",
+  "namespace": "ml",
+  "payload": {
+    "entityVersion": "2.0",
+    "objectType": {
+      "identity": [
+        {
+          "name": "primary",
+          "properties": [
+            "version_id"
+          ]
+        }
+      ],
+      "implements": [
+        "ml.ModelVersionEvidence"
+      ],
+      "lifecycles": [
+        {
+          "initial": [
+            "candidate"
+          ],
+          "property": "status",
+          "terminal": [
+            "retired"
+          ],
+          "transitions": [
+            {
+              "from": [
+                "candidate"
+              ],
+              "id": "accept_evaluation",
+              "to": "evaluated"
+            },
+            {
+              "from": [
+                "evaluated"
+              ],
+              "guardRefusalCode": "core.projection.publication_guard",
+              "guards": [
+                "(((((((self.contracts_passed ?? false) and (self.evaluation_receipt != null)) and (self.evaluation_revision != null)) and (self.pinned_dataset_revision == (self.evaluation_revision ?? ''))) and (self.evaluated_artifact_sha256 != null)) and (self.artifact_sha256 == (self.evaluated_artifact_sha256 ?? ''))) and (self.evaluated_artifact_size != null)) and (self.artifact_size == (self.evaluated_artifact_size ?? -1))"
+              ],
+              "id": "promote",
+              "to": "production"
+            },
+            {
+              "from": [
+                "candidate",
+                "evaluated",
+                "production"
+              ],
+              "id": "retire",
+              "to": "retired"
+            }
+          ]
+        }
+      ],
+      "links": [
+        {
+          "cardinality": {
+            "from": "many",
+            "to": "one"
+          },
+          "id": "trained_by",
+          "target": "tracking.Run"
+        },
+        {
+          "cardinality": {
+            "from": "many",
+            "to": "one"
+          },
+          "id": "evaluated_by",
+          "target": "tracking.Run"
+        }
+      ],
+      "name": "ml.ModelVersion",
+      "properties": [
+        {
+          "id": "version_id",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "model_id",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "version",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "default": "candidate",
+          "id": "status",
+          "type": {
+            "kind": "enum",
+            "values": [
+              {
+                "value": "candidate"
+              },
+              {
+                "value": "evaluated"
+              },
+              {
+                "value": "production"
+              },
+              {
+                "value": "retired"
+              }
+            ]
+          }
+        },
+        {
+          "id": "training_run",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "evaluation_run",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "artifact_uri",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "artifact_sha256",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "artifact_size",
+          "type": {
+            "kind": "integer"
+          }
+        },
+        {
+          "id": "input_type",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "input_revision",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "pinned_dataset_revision",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "evaluation_receipt",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "evaluation_revision",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "evaluated_artifact_sha256",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "evaluated_artifact_size",
+          "type": {
+            "kind": "integer"
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "metric_name",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "metric_value",
+          "type": {
+            "kind": "decimal",
+            "scale": 9
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "contracts_passed",
+          "type": {
+            "kind": "boolean"
+          }
+        },
+        {
+          "id": "registered_by",
+          "protected": true,
+          "type": {
+            "kind": "text"
+          }
+        }
+      ]
+    }
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/ml/artifacts/ml.ModelVersion.entity.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

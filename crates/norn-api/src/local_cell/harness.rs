@@ -1,0 +1,169 @@
+//! `norn test` scenario seam (OBS-EVIDENCE-1): trusted local-fixture intake and
+//! reviewed quarantine assertions over an isolated in-memory [`LocalCell`].
+//!
+//! The seam is reachable only through [`ScenarioCell`], compiled only with the
+//! `scenario-harness` feature (enabled by `norn-cli` alone) and constructible
+//! only in memory, so no file-backed or served cell ever exposes it.
+//! Inspection is not a privileged read: it runs the findings review route
+//! (`GET /v1/objects/{type}/{id}/findings`) for the step's actor under the same
+//! read policy, and returns only counts and the quarantine flag.
+
+use std::ops::Deref;
+
+use norn_cell::MAIN_WORLD;
+
+use super::policy::{LocalObjectAccess, with_actor};
+use super::{LocalActor, LocalCell, LocalCellPacks};
+use crate::clock::Clock as _;
+use crate::object_review::get_object_findings;
+use crate::refusal::Refusal;
+use crate::scope::{CellScope, ScopeQuery};
+
+/// Most versions of one subject inspected for the observation that wrote it,
+/// matching the SOURCE-AGREE-1 history bound. A longer history is refused
+/// explicitly rather than answered from a partial scan.
+const MAX_SOURCE_HISTORY: u64 = 4_096;
+
+/// Result of trusted local Core 07 capture, including inbox replay identity.
+#[derive(Debug)]
+pub struct LocalObservationCapture {
+    /// Cell-derived retained evidence identity.
+    pub observation_id: String,
+    /// Whether this exact capture was already retained, pending or consumed.
+    pub replayed: bool,
+}
+
+/// What a quarantine assertion may see of one reviewed source subject: no
+/// values, findings bodies or lineage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocalObservationQuality {
+    /// Whether current findings exclude this subject from authoritative reads.
+    pub quarantined: bool,
+    /// How many findings the caller's review read discloses.
+    pub finding_count: usize,
+}
+
+/// An in-memory [`LocalCell`] that also carries the scenario-harness seam.
+pub struct ScenarioCell {
+    cell: LocalCell,
+}
+
+impl Deref for ScenarioCell {
+    type Target = LocalCell;
+
+    fn deref(&self) -> &LocalCell {
+        &self.cell
+    }
+}
+
+impl ScenarioCell {
+    /// Boot an isolated in-memory scenario cell; see [`LocalCell::open_in_memory`].
+    ///
+    /// # Errors
+    /// As [`LocalCell::open_in_memory`].
+    pub fn open_in_memory(
+        scope: CellScope,
+        clock_ms: u64,
+        packs: &LocalCellPacks<'_>,
+    ) -> Result<Self, Refusal> {
+        Ok(Self {
+            cell: LocalCell::open_in_memory(scope, clock_ms, packs)?,
+        })
+    }
+
+    /// Capture a trusted local source fixture through the real Core 07 boundary.
+    /// It accepts raw evidence only: the admitted mapping derives every fact.
+    ///
+    /// # Errors
+    /// Invalid framing, missing admitted mapping pins, or cell/store failure.
+    pub fn capture_observation(
+        &self,
+        observed: &norn_kernel::Observed<norn_ir::RuntimeValue>,
+        mapping: &norn_cell::mapping_bundle::MappingInput,
+    ) -> Result<LocalObservationCapture, Refusal> {
+        let cell = &self.cell;
+        let _epoch = cell.definitions_epoch.read().map_err(Refusal::host)?;
+        let (observation_id, replayed) =
+            cell.host
+                .capture_local_observation(observed, mapping, cell.clock.now())?;
+        Ok(LocalObservationCapture {
+            observation_id,
+            replayed,
+        })
+    }
+
+    /// Review one subject as `actor` and report its quarantine and finding count.
+    ///
+    /// The findings review route decides disclosure (Population, Values and
+    /// Sources on the row): a caller it refuses gets that same refusal. A
+    /// subject no retained observation wrote is refused, so an action-created
+    /// row can never satisfy a quarantine assertion by having no findings.
+    ///
+    /// # Errors
+    /// The review route's refusal, `request.invalid` for a subject that was
+    /// not captured by observation, or a store failure.
+    pub fn inspect_observation(
+        &self,
+        scope: &ScopeQuery,
+        actor: Option<&LocalActor>,
+        object_type: &str,
+        id: &str,
+    ) -> Result<LocalObservationQuality, Refusal> {
+        let cell = &self.cell;
+        let _epoch = cell.definitions_epoch.read().map_err(Refusal::host)?;
+        let actor_id = actor.map(|caller| caller.user_id.as_str());
+        let reviewed = with_actor(actor, || {
+            get_object_findings(
+                &cell.host,
+                scope,
+                actor_id,
+                object_type,
+                id,
+                &LocalObjectAccess,
+            )
+        })?;
+        if !self.observed_source_subject(object_type, id)? {
+            return Err(Refusal::invalid(format!(
+                "`{object_type}` `{id}` is not a retained source subject: no captured observation wrote it"
+            )));
+        }
+        Ok(LocalObservationQuality {
+            quarantined: reviewed.quarantined,
+            finding_count: reviewed.findings.len(),
+        })
+    }
+
+    /// Whether a commit that consumed an observation wrote any version of the
+    /// subject. Every version is checked, oldest first (an observed write is
+    /// usually version 1), so the observed version is never skipped.
+    fn observed_source_subject(&self, object_type: &str, id: &str) -> Result<bool, Refusal> {
+        let host = &self.cell.host;
+        let _reading = host.reading();
+        let guard = host.cell()?;
+        let reader = guard.store().read();
+        let Some(row) = reader
+            .object(MAIN_WORLD, object_type, id)
+            .map_err(Refusal::host)?
+        else {
+            return Ok(false);
+        };
+        if row.version > MAX_SOURCE_HISTORY {
+            return Err(Refusal::invalid(format!(
+                "`{object_type}` `{id}` has {} versions, beyond the {MAX_SOURCE_HISTORY}-version bound of a quarantine assertion",
+                row.version
+            )));
+        }
+        for version in 1..=row.version {
+            let receipt = reader
+                .receipt_for_fact_version(MAIN_WORLD, object_type, id, version)
+                .map_err(Refusal::host)?;
+            if matches!(
+                receipt.body.consumed,
+                Some(norn_cell::Consumption::Observation { .. })
+            ) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}

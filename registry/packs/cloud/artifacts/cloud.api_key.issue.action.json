@@ -1,0 +1,103 @@
+{
+  "artifactId": "cloud.api_key.issue.action",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "action",
+  "lifecycle": "active",
+  "name": "Issue an API key",
+  "namespace": "cloud",
+  "payload": {
+    "access": {
+      "artifactId": "cloud.access.policy",
+      "version": "0.1.0"
+    },
+    "actionId": "cloud.api_key.issue",
+    "createLinks": [
+      {
+        "link": "organization",
+        "targetIdField": "org_id",
+        "targetType": "cloud.Organization"
+      }
+    ],
+    "effectProgram": {
+      "entityArtifactId": "cloud.ApiKey.entity",
+      "entityArtifactVersion": "0.1.0",
+      "kind": "upsert_input_object",
+      "objectIdField": "key_id",
+      "objectKind": "cloud.ApiKey",
+      "writeMode": {
+        "kind": "create_only"
+      }
+    },
+    "idempotent": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "key_id": {
+          "type": "string"
+        },
+        "key_prefix": {
+          "type": "string"
+        },
+        "org_id": {
+          "type": "string"
+        },
+        "scopes": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "key_id",
+        "org_id",
+        "key_prefix",
+        "scopes"
+      ],
+      "type": "object"
+    },
+    "ledgered": true,
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "key_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "key_id"
+      ],
+      "type": "object"
+    },
+    "preconditions": [
+      "((slice.org.status == 'active') and (len(input.key_prefix) >= 8)) and (len(input.scopes) > 0)"
+    ],
+    "scopeRequired": [
+      "orgId",
+      "environmentId"
+    ],
+    "slice": [
+      {
+        "key": {
+          "property": {
+            "from": "input",
+            "property": "org_id"
+          }
+        },
+        "name": "org",
+        "objectType": "cloud.Organization"
+      }
+    ],
+    "title": "Issue an API key",
+    "writes": [
+      {
+        "change": "created",
+        "entityKind": "cloud.ApiKey"
+      }
+    ]
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/cloud/artifacts/cloud.api_key.issue.action.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

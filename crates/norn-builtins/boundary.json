@@ -1,0 +1,15 @@
+{
+  "name": "norn-builtins",
+  "ring": "Zero",
+  "allowed_norn": [
+    "norn-ir",
+    "norn-kernel"
+  ],
+  "dev_only_norn": [],
+  "third_party": [
+    "serde",
+    "serde_json",
+    "geo",
+    "h3o"
+  ]
+}
