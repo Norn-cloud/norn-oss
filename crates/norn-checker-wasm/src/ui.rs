@@ -1,4 +1,4 @@
-//! The renderer side of the Widget UX contract (#1762): what a renderer must
+//! The renderer side of the Widget UX contract: what a renderer must
 //! implement to draw an admitted contract, for renderers that decide before they
 //! draw (`@norn/react` holds its own walk to this answer).
 
@@ -12,9 +12,7 @@ use crate::AbiError;
 /// outcome its pages use, and the agent capabilities every renderer needs, as
 /// sorted `<family>:<name>` strings. A renderer that lacks one must refuse
 /// the contract.
-///
 /// Returns a JSON array of strings.
-///
 /// # Errors
 ///
 /// [`AbiError::InvalidInput`] when `ux_json` is not a decodable `WidgetUx`

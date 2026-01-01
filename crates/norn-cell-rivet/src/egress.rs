@@ -1,4 +1,4 @@
-//! #1710 (NET-ADDR-1, EGRESS-PIN-1): the host's outbound clients. A source
+//! (NET-ADDR-1, EGRESS-PIN-1): the host's outbound clients. A source
 //! sync's base URL is checked by its literal host when it is configured
 //! (SYNC-URL-1, `norn_api::sources`), but a name can resolve to anything,
 //! and again to something else at connect time. So the client a sync's
@@ -12,7 +12,6 @@
 //! it is covered by the configuration-time check of the base URL's literal
 //! host (SYNC-URL-1), which refuses an internal address the operator does
 //! not list.
-//!
 //! Every other outbound call (the issuer's keys, the analytics engine,
 //! presigned storage reads) goes to an endpoint the operator configured, on
 //! [`Outbound::any`].

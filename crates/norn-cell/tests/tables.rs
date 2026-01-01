@@ -6,8 +6,8 @@
     reason = "integration-test crate"
 )]
 
-//! T2-ST-1 (#2540): every fixture object type and link projects to tables
-//! that apply on plain SQLite (T1-PROJ-2 #2529 acceptance), and objects and
+//! Every fixture object type and link projects to tables
+//! that apply on plain SQLite (acceptance), and objects and
 //! links of every one load into and read back from those tables — also after
 //! reopening the file.
 

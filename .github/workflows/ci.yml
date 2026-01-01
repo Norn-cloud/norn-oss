@@ -1,0 +1,254 @@
+name: CI
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+  merge_group:
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && 'main-push' || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  plan:
+    name: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read # Check out this commit with its history.
+    outputs:
+      groups: ${{ steps.plan.outputs.groups }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install checksum-pinned Moon
+        run: |
+          bash scripts/ci/install-moon.sh "$RUNNER_TEMP/moon-bin"
+          echo "$RUNNER_TEMP/moon-bin" >> "$GITHUB_PATH"
+      - name: Plan the task groups
+        id: plan
+        env:
+          NORN_CI_SCOPE: ${{ github.event_name == 'pull_request' && 'affected' || 'full' }}
+          NORN_CI_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || format('{0}^', github.sha) }}
+        run: |
+          set -euo pipefail
+          groups=$(python3 -I scripts/ci/affected.py groups)
+          echo "groups=$groups" >> "$GITHUB_OUTPUT"
+          python3 -I scripts/ci/affected.py report >> "$GITHUB_STEP_SUMMARY"
+
+  core:
+    name: core
+    runs-on: ${{ vars.NORN_MAIN_RUNNER != '' && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.actor) && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.triggering_actor) && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && vars.NORN_MAIN_RUNNER || vars.NORN_PR_RUNNER != '' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.actor) && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.triggering_actor) && vars.NORN_PR_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 110
+    permissions:
+      contents: read # Check out this commit with its history.
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: never
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C linker-features=-lld -C link-arg=-fuse-ld=mold"
+      NORN_CI_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || format('{0}^', github.sha) }}
+      NORN_CI_SCOPE: ${{ github.event_name == 'pull_request' && 'affected' || 'full' }}
+      MOON_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'read-write' || 'read' }}
+    steps:
+      - name: Reclaim runner disk space
+        if: ${{ runner.environment == 'github-hosted' }}
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          df -h /
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy --target wasm32-unknown-unknown --no-self-update
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        with:
+          tool: nextest@0.9.150,cargo-deny@0.19.0,wasm-bindgen@0.2.129,uv@0.13.7,mold@3.0.0
+          fallback: none
+      - name: Install checksum-pinned Moon
+        run: |
+          bash scripts/ci/install-moon.sh "$RUNNER_TEMP/moon-bin"
+          echo "$RUNNER_TEMP/moon-bin" >> "$GITHUB_PATH"
+      - name: Install checksum-pinned cargo-public-api
+        run: |
+          bash scripts/ci/install-public-api.sh "$RUNNER_TEMP/tools-bin"
+          echo "$RUNNER_TEMP/tools-bin" >> "$GITHUB_PATH"
+      - name: Fingerprint the native toolchain
+        run: |
+          identity=$(bash scripts/ci/tool-identity.sh)
+          echo "NORN_CI_TOOLCHAIN=$identity" >> "$GITHUB_ENV"
+      - name: Restore Moon task cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .moon/cache/hashes
+            .moon/cache/outputs
+          key: moon-2.6.8-${{ env.NORN_CI_TOOLCHAIN }}-core-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: moon-2.6.8-${{ env.NORN_CI_TOOLCHAIN }}-core-
+      - name: Run the core task group
+        run: bash scripts/ci/moon-group.sh core --summary detailed
+      - name: Pack the Moon task cache for the cache job
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/moon-cache" .moon/cache/hashes .moon/cache/outputs
+          printf '%s\n' "$NORN_CI_TOOLCHAIN" > "$RUNNER_TEMP/moon-cache/toolchain"
+          tar -cf "$RUNNER_TEMP/moon-cache/cache.tar" .moon/cache/hashes .moon/cache/outputs
+      - name: Hand the Moon task cache to the cache job
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: moon-cache-core
+          path: ${{ runner.temp }}/moon-cache
+          retention-days: 1
+          if-no-files-found: error
+
+  test:
+    name: test (${{ matrix.task }})
+    needs: [plan]
+    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.plan.outputs.groups != '[]' }}
+    runs-on: ${{ vars.NORN_MAIN_RUNNER != '' && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.actor) && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.triggering_actor) && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && vars.NORN_MAIN_RUNNER || vars.NORN_PR_RUNNER != '' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.actor) && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.triggering_actor) && vars.NORN_PR_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 110
+    permissions:
+      contents: read # Check out this commit with its history.
+    strategy:
+      fail-fast: ${{ github.event_name == 'merge_group' }}
+      max-parallel: 5
+      matrix:
+        task: ${{ github.event_name == 'pull_request' && fromJSON(needs.plan.outputs.groups) || fromJSON('["native-a","native-b","native-c","lint-backend","authoring-wasm"]') }}
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: never
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C linker-features=-lld -C link-arg=-fuse-ld=mold"
+      NORN_CI_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || format('{0}^', github.sha) }}
+      NORN_CI_SCOPE: ${{ github.event_name == 'pull_request' && 'affected' || 'full' }}
+      NORN_CI_TASK: ${{ matrix.task }}
+      MOON_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'read-write' || 'read' }}
+    steps:
+      - name: Reclaim runner disk space
+        if: ${{ runner.environment == 'github-hosted' }}
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          df -h /
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy --target wasm32-unknown-unknown --no-self-update
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        with:
+          tool: nextest@0.9.150,cargo-deny@0.19.0,wasm-bindgen@0.2.129,uv@0.13.7,mold@3.0.0
+          fallback: none
+      - name: Install checksum-pinned Moon
+        run: |
+          bash scripts/ci/install-moon.sh "$RUNNER_TEMP/moon-bin"
+          echo "$RUNNER_TEMP/moon-bin" >> "$GITHUB_PATH"
+      - name: Fingerprint the native toolchain
+        run: |
+          identity=$(bash scripts/ci/tool-identity.sh)
+          echo "NORN_CI_TOOLCHAIN=$identity" >> "$GITHUB_ENV"
+      - name: Restore Moon task cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .moon/cache/hashes
+            .moon/cache/outputs
+          key: moon-2.6.8-${{ env.NORN_CI_TOOLCHAIN }}-${{ matrix.task }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: moon-2.6.8-${{ env.NORN_CI_TOOLCHAIN }}-${{ matrix.task }}-
+      - name: Run the task group
+        run: bash scripts/ci/moon-group.sh "$NORN_CI_TASK" --summary detailed
+      - name: Pack the Moon task cache for the cache job
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/moon-cache" .moon/cache/hashes .moon/cache/outputs
+          printf '%s\n' "$NORN_CI_TOOLCHAIN" > "$RUNNER_TEMP/moon-cache/toolchain"
+          tar -cf "$RUNNER_TEMP/moon-cache/cache.tar" .moon/cache/hashes .moon/cache/outputs
+      - name: Hand the Moon task cache to the cache job
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: moon-cache-${{ matrix.task }}
+          path: ${{ runner.temp }}/moon-cache
+          retention-days: 1
+          if-no-files-found: error
+
+  cache:
+    name: cache (${{ matrix.task }})
+    needs: [core, test]
+    if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read # Download the task cache artifacts of this run.
+    concurrency:
+      group: moon-cache-${{ matrix.task }}
+      cancel-in-progress: false
+    strategy:
+      fail-fast: false
+      matrix:
+        task: [core, native-a, native-b, native-c, lint-backend, authoring-wasm]
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: moon-cache-${{ matrix.task }}
+          path: ${{ runner.temp }}/moon-cache
+          merge-multiple: true
+      - name: Unpack the task cache
+        id: unpack
+        run: |
+          set -euo pipefail
+          if [ ! -f "$RUNNER_TEMP/moon-cache/cache.tar" ]; then
+            echo "No task cache from this group in this run"
+            echo "toolchain=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          tar -xf "$RUNNER_TEMP/moon-cache/cache.tar"
+          toolchain=$(tr -cd '0-9a-f' < "$RUNNER_TEMP/moon-cache/toolchain")
+          echo "toolchain=$toolchain" >> "$GITHUB_OUTPUT"
+      - name: Save the task cache from main
+        if: ${{ steps.unpack.outputs.toolchain != '' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .moon/cache/hashes
+            .moon/cache/outputs
+          key: moon-2.6.8-${{ steps.unpack.outputs.toolchain }}-${{ matrix.task }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+  ci:
+    name: ci
+    needs: [plan, core, test]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Every job passed
+        env:
+          EVENT: ${{ github.event_name }}
+          DRAFT: ${{ github.event.pull_request.draft || false }}
+          PLAN: ${{ needs.plan.result }}
+          GROUPS: ${{ needs.plan.outputs.groups }}
+          CORE: ${{ needs.core.result }}
+          TEST: ${{ needs.test.result }}
+        run: |
+          set -euo pipefail
+          [ "$EVENT" != pull_request ] || [ "$DRAFT" = false ] || { echo "::error::a draft pull request runs core only; mark it ready for review"; exit 1; }
+          [ "$PLAN" = success ] || { echo "::error::plan ended $PLAN"; exit 1; }
+          [ "$CORE" = success ] || { echo "::error::core ended $CORE"; exit 1; }
+          [ "$TEST" = success ] || { [ "$EVENT" = pull_request ] && [ "$GROUPS" = '[]' ] && [ "$TEST" = skipped ]; } || { echo "::error::test ended $TEST"; exit 1; }
+          echo "Every task group passed"

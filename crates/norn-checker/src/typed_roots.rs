@@ -1,21 +1,16 @@
-//! Checks for the typed payload roots (T1-IR-1c #2508, T1-IR-1d #2509,
-//! T1-IR-1e #2820).
-//!
+//! Checks for the typed payload roots (.
 //! The envelope payload roots in `norn-ir` decode leniently, so a malformed
 //! member is reported here as a path-based diagnostic rather than failing the
 //! artifact decode. Members added by the typed roots are decoded into their
 //! `norn-ir` types ([`norn_ir::ActionRoot`] members, [`norn_ir::JdmGraph`]);
 //! the members that predate them keep their existing JSON-walking checks in
 //! [`crate::envelope`] unchanged.
-//!
-//! # `RuleIR` v2 / Norn profile hook (T3-DEC-1)
-//!
+//! # `RuleIR` v2 / Norn profile hook
 //! [`validate_rule_ir_v2_payload`] is the entry point for JDM decision graphs:
 //! it checks the typed root members and runs the Norn-profile validator
-//! ([`crate::jdm_profile`], T3-DEC-1) over the graph and the decision
+//! ([`crate::jdm_profile`]) over the graph and the decision
 //! contract.
-//!
-//! # Typed-root agreement (T1-IR-1d)
+//! # Typed-root agreement
 //!
 //! `check_typed_root` decodes a payload that its kind validator accepted
 //! into the strict typed root — Access ([`norn_ir::PolicyRoot`]), Widget,
@@ -27,26 +22,22 @@
 //! reports any disagreement at the member or array element that fails. The
 //! typed roots mirror the validators' accepted shape, so this never fires for
 //! an accepted payload unless the two drift apart.
-//!
-//! # `EntityIR` v2 entity payloads (T1-IR-1b)
-//!
+//! # `EntityIR` v2 entity payloads
 //! An entity payload with `entityVersion` is the v2 form: exactly one
 //! definition — an [`norn_ir::ObjectTypeDef`] under `objectType`, an
 //! [`norn_ir::InterfaceDef`] under `interface`, an
 //! [`norn_ir::ObjectTypeExtension`] under `objectTypeExtension`, a
 //! [`norn_ir::PropertyTypeDef`] catalog under `propertyTypes`, or a marking
-//! catalog under `markings` (#2844).
+//! catalog under `markings`.
 //! `validate_entity_ir_v2_payload` is its per-artifact check; the v1 form
 //! keeps its validator unchanged. Cross-definition rules are the artifact-set
 //! check ([`crate::check_artifact_set_entity_model`]).
 //! `relation` has no v2 form (a v2 relation is a link on its source type), so
 //! a relation payload with `entityVersion` is
 //! [`codes::RELATION_V2_IS_LINK`].
-//!
-//! # Formerly generic members (T1-IR-2, #2430)
-//!
+//! # Formerly generic members
 //! Every payload-root member now has a real type. The members that were any
-//! JSON until T1-IR-2 are checked by their kind validators under the kind's
+//! JSON until are checked by their kind validators under the kind's
 //! existing `*.validation.invalid_payload` code: entity `overlaySources`
 //! (customization ids), rule `sideEffects` (only `false`) and
 //! `requiredServices` (only `[]`, in both rule forms), the obligations-form
@@ -95,18 +86,18 @@ pub mod codes {
     /// in [`crate::jdm_profile::codes`].
     pub use crate::jdm_profile::codes::{JDM_CUSTOM_NODE_REJECTED, JDM_FUNCTION_NODE_REJECTED};
     /// A retired artifact kind (`process`): Run and Task are `EntityIR`
-    /// types and `RuleIR` owns decision graphs (T1-IR-1d).
+    /// types and `RuleIR` owns decision graphs.
     pub const RETIRED_KIND: &str = "ir.validation.retired_kind";
     /// An artifact kind outside the closed kind set.
     pub const UNKNOWN_KIND: &str = "ir.validation.unknown_kind";
     /// An envelope that does not decode.
     pub const INVALID_ENVELOPE: &str = "ir.validation.invalid_envelope";
-    /// Retired (T1-IR-2, #2430): an envelope's kind is the tag of its payload
+    /// Retired: an envelope's kind is the tag of its payload
     /// root, so it can no longer disagree with it and nothing emits this code.
     /// It stays registered because codes are never reused.
     pub const KIND_MISMATCH: &str = "ir.validation.kind_mismatch";
     /// A `relation` payload in a v2 form: `EntityIR` v2 relations are links on
-    /// the source object type, not relation artifacts (T1-IR-1b).
+    /// the source object type, not relation artifacts.
     pub const RELATION_V2_IS_LINK: &str = "relation.validation.v2_relation_is_link";
 }
 
@@ -208,7 +199,6 @@ fn validate_action_transaction_members(
             artifact_id
         );
     }
-    // ACTOR-INDEPENDENT-1: the target-relative checks are the artifact set's.
     if payload.contains_key("independentOf") {
         let _ = decode_member!(
             Vec<norn_ir::PropertyId>,
@@ -494,7 +484,7 @@ fn validate_action_slice_entry_key(
     }
 }
 
-/// Validate an action's bounded aggregate inputs (#1105): names, bounds, and
+/// Validate an action's bounded aggregate inputs: names, bounds, and
 /// the input fields they read. Object types and property kinds are checked
 /// over the artifact set ([`crate::action_set`]).
 fn validate_action_aggregates(
@@ -1600,8 +1590,6 @@ fn action_input_environment(
     }
 }
 
-// ACTION-ACTOR-1: only the authenticated principal identity is available here.
-// Other general actor members have no trusted action-call binding and refuse typing.
 fn action_derivation_environment(fields: BTreeMap<String, Type>) -> Option<ZenTypeEnv> {
     ZenTypeEnv::action_derivation_with_records(BTreeMap::new(), fields, EnvOptions::default()).ok()
 }
@@ -1912,7 +1900,7 @@ pub(crate) fn is_rule_ir_v2_payload(payload: &BTreeMap<String, JsonValue>) -> bo
 }
 
 /// Check a `RuleIR` v2 payload: the typed root members and the JDM graph under
-/// the Norn profile. See the module docs for the T3-DEC-1 hook.
+/// the Norn profile. See the module docs for the hook.
 pub fn validate_rule_ir_v2_payload(
     payload: &BTreeMap<String, JsonValue>,
     dependencies: &[ArtifactDependency],
@@ -2260,7 +2248,7 @@ fn check_connector_root(
 }
 
 /// The strict roots of the `source_schema` and `mapping` kinds: serde
-/// documents with no lenient members (T8-SRC-1, T8-MAP-1a).
+/// documents with no lenient members.
 fn check_document_root(
     payload: &ArtifactPayload,
     object: &BTreeMap<String, JsonValue>,
@@ -2322,7 +2310,7 @@ macro_rules! decode_object {
     };
 }
 
-/// Check an `EntityIR` v2 entity payload (T1-IR-1b, #2844): the version
+/// Check an `EntityIR` v2 entity payload: the version
 /// literal, no v1 members, exactly one definition member (`objectType`,
 /// `interface`, `objectTypeExtension`, `propertyTypes`, or `markings`), a mutation
 /// authority only beside an object type, and a definition that decodes into
@@ -2330,7 +2318,6 @@ macro_rules! decode_object {
 /// ([`crate::check_object_type_local`], [`crate::check_interface_local`],
 /// [`crate::check_object_type_extension_local`],
 /// [`crate::check_property_type_catalog_local`]).
-///
 /// This is the per-artifact (T2) check. Semantics that resolve against other
 /// definitions — supertypes, interfaces, link targets and inverse roles,
 /// shared property types, extension targets — are the artifact-set check
@@ -4184,7 +4171,6 @@ mod tests {
         rule["payload"]["graph"]["nodes"][4]["content"]["inputField"] = json!("slice.items");
         let actual = findings(rule.clone());
         assert_eq!(actual, [], "{actual:?}");
-        // FOLD-ORDER-1: collection selection is mandatory and explicit.
         for selector in [None, Some(json!("")), Some(json!("  "))] {
             let mut bad = rule.clone();
             let content = bad["payload"]["graph"]["nodes"][4]["content"]
@@ -4315,8 +4301,6 @@ mod tests {
             }
             target[member] = Value::Null;
             if member == "field" {
-                // Without a field the column's cells are full expressions,
-                // not unary tests (Norn profile, T3-DEC-1).
                 rule["payload"]["graph"]["nodes"][node]["content"]["rules"][0]["c_total"] =
                     json!("total > 10000");
             }
@@ -4473,9 +4457,9 @@ mod tests {
         assert_eq!(decoded.kind(), norn_ir::ArtifactKind::Connector);
     }
 
-    /// `extensions` on Action and Rule roots follows the #2821 roots: omitted
+    /// `extensions` on Action and Rule roots follows the roots: omitted
     /// or an object map is valid, explicit `null` is rejected once, at
-    /// `payload.extensions` (#2823).
+    /// `payload.extensions`.
     #[test]
     fn action_and_rule_extensions_may_be_omitted_but_not_null() {
         for (name, source) in [("action", ACTION_FIXTURE), ("rule", RULE_V2_FIXTURE)] {
@@ -4503,7 +4487,7 @@ mod tests {
         include_str!("../../../verification/ontology/packs/quantity-units-v0/pack.json");
 
     /// Setting, composition-pack, and ontology-pack artifacts the validators
-    /// accept also decode into their typed roots (T1-IR-1e #2820).
+    /// accept also decode into their typed roots.
     #[test]
     fn setting_and_business_pack_fixtures_are_valid() {
         for source in [SETTING_FIXTURE, COMPOSITION_FIXTURE, ONTOLOGY_FIXTURE] {
@@ -4520,8 +4504,6 @@ mod tests {
         setting["payload"]["valueType"] = json!("json");
         setting["payload"]["value"] = Value::Null;
         assert_eq!(findings(setting), []);
-        // An exact mapping with its ratification members, and optional
-        // ratification members on another relation, typed the same (T1-IR-2).
         let mut ontology = fixture(ONTOLOGY_FIXTURE);
         ontology["payload"]["mappings"][0]["relation"] = json!("exact_match");
         ontology["payload"]["mappings"][0]["ratifiedBy"] = json!("ontology_steward");
@@ -4694,7 +4676,7 @@ mod tests {
     const WASM_BOUNDARY_FIXTURE: &str =
         include_str!("../../../fixtures/invalid/wasm-boundary.customization.json");
 
-    /// `effectful_ts` and `wasm` are retired (#2822): each is reported once,
+    /// `effectful_ts` and `wasm` are retired: each is reported once,
     /// under its own code, and the same executable with an admitted boundary
     /// passes both the validator and the typed-root agreement check.
     #[test]

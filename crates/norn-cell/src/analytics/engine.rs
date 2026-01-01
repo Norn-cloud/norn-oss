@@ -1,13 +1,3 @@
-//! D102: the tenant analytics engine. `DuckDB`, one database file per tenant
-//! under the engine's own directory (ANALYTICS-TENANT-1), executing only the
-//! typed operations of [`super`]. Statements are built from admitted names,
-//! always quoted, and every value is bound; nothing a caller sends is SQL.
-//!
-//! Each tenant database holds the governed-fact mirror (`m:<root type>`,
-//! every version with its commit interval, ANALYTICS-FRONTIER-1), loaded
-//! datasets (`d:<type>`, one load at a time, rows numbered from their file,
-//! BULK-LINEAGE-1) and their quarantines (`q:<type>`, BULK-LOAD-1).
-
 use std::collections::BTreeMap;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -95,7 +85,7 @@ struct Held {
     landed: Option<Landed>,
 }
 
-/// OLAP-02 (Sol r4): the landing contract of an attempt, recorded by the
+/// OLAP-02: the landing contract of an attempt, recorded by the
 /// engine at land time: the request it landed (by [`contract`]: landing
 /// identity, load identity, table, file, binding, pins and rules) and its
 /// latest answer. A later step must name exactly this request, and a store
@@ -132,7 +122,7 @@ fn store_contract(request: &StoreRequest) -> StoreRequest {
     request
 }
 
-/// OLAP-02 (Sol r4): the receipt of a store, kept by tenant and attempt: the
+/// OLAP-02: the receipt of a store, kept by tenant and attempt: the
 /// immutable request it was made by ([`store_contract`]) and the answer it
 /// gave. A replay answers this answer, and only for this request.
 #[derive(serde::Serialize)]
@@ -271,7 +261,7 @@ pub(super) fn dataset_table(name: &str) -> String {
     ident(&format!("d:{name}"))
 }
 
-/// The mirrored edges of one link table (METRIC-GRAIN-LINK-1).
+/// The mirrored edges of one link table.
 fn link_table(name: &str) -> String {
     ident(&format!("k:{name}"))
 }
@@ -464,7 +454,7 @@ impl Engine {
     /// An attempt this engine does not hold is [`ATTEMPT_UNKNOWN`]; one
     /// another operation holds (its download, its load, or another settle
     /// or store is still running) is [`ATTEMPT_BUSY`]; one landed by any
-    /// other request (Sol r4: another landing, load, table, file, binding,
+    /// other request (another landing, load, table, file, binding,
     /// pins or rules), or not at that step, or (for a store, `answer`)
     /// whose last answer is not `answer`, is stale; so is (for a settle,
     /// `through`) one whose last answer's residue page does not end at
@@ -531,7 +521,6 @@ impl Engine {
     /// ANALYTICS-FRONTIER-1: the mirror's frontier for a world. A table whose
     /// pin changed (or is new) clears the whole mirror, which then syncs from
     /// the first commit again.
-    ///
     /// # Errors
     /// An engine failure.
     pub fn frontier(&self, request: &FrontierRequest) -> Outcome<FrontierResponse> {
@@ -589,7 +578,6 @@ impl Engine {
     }
 
     /// QUERY-ENGINE-1: evaluate a lowered question exactly.
-    ///
     /// # Errors
     /// The Core 03 refusals the exact engine would give, a frontier the
     /// mirror has not reached (`analytics.frontier_behind`), or a stale load.
@@ -676,7 +664,6 @@ impl Engine {
     /// load. The digest must be the recorded one; every row is typed by its
     /// column, and a row that is not (or misses a required value) is
     /// quarantined with the first reason, in column order.
-    ///
     /// # Errors
     /// `bulk.digest_mismatch`, an unreadable file, or an engine failure.
     pub fn load(&self, request: &LoadRequest, file: &Path) -> Outcome<LoadResponse> {
@@ -704,12 +691,10 @@ impl Engine {
     /// per-row evaluator ([`Self::settle`]); every other decision stands
     /// (LAW-04). With no residue the attempt's two Parquet files are written
     /// (`Self::landing`).
-    ///
     /// LAW-01: nothing a reader sees changes. Staging is the attempt's own,
     /// a retry is another attempt, and a dataset is read only at a stored
     /// cache identity a committed manifest names. A refused step drops the
     /// attempt's staging.
-    ///
     /// MANIFEST-02: every file is made read-only before it is hashed, in a
     /// directory only this process writes, so the bytes hashed are the bytes
     /// read and sent.
@@ -792,15 +777,13 @@ impl Engine {
     /// finding of a rule the engine did not leave to that row refuses, and
     /// so does a step of an attempt that is not staged (another attempt's
     /// retry never resets this one's findings, LAW-01).
-    ///
     /// OLAP-02: the settle takes the attempt by its engine-minted token,
-    /// only while it has residue, for exactly the request it landed (Sol r4:
+    /// only while it has residue, for exactly the request it landed (
     /// the landing contract recorded at land time, so a settle that echoes
     /// the landing but changes the load is refused before the attempt is
     /// taken), and while nothing else holds it; a refusal to take it touches
     /// nothing. Once taken, a refused settle drops the attempt's staging and
     /// removes it; it is the one owner.
-    ///
     /// # Errors
     /// [`ATTEMPT_UNKNOWN`], [`ATTEMPT_BUSY`], `core.compute.stale_input`
     /// for an attempt that is not staged or a `through` that is not the
@@ -938,10 +921,9 @@ impl Engine {
     /// landing answered; it moves into the tenant's object directory under
     /// that digest (an object already there must be the same digest).
     /// `send` sends the two files (data, held) to their objects first.
-    ///
     /// OLAP-02: the store takes the attempt by its engine-minted token, and
     /// only once its files are written, for exactly the request it landed
-    /// and the answer it gave (Sol r4: the answer stored is the engine's own
+    /// and the answer it gave (the answer stored is the engine's own
     /// record, never the caller's), and while nothing else holds it; it is
     /// then the attempt's one owner and removes it, stored or not. A store
     /// of an attempt still landing or settling is [`ATTEMPT_BUSY`] and
@@ -949,7 +931,6 @@ impl Engine {
     /// replay of an attempt already stored must be that receipt's request
     /// (only the presigned URLs may differ) and answers the receipt's
     /// answer, removing nothing; any other body is stale.
-    ///
     /// # Errors
     /// [`ATTEMPT_UNKNOWN`], [`ATTEMPT_BUSY`], `core.compute.stale_input`,
     /// `bulk.digest_mismatch`, what `send` refuses, or an I/O or engine
@@ -1057,11 +1038,6 @@ impl Engine {
             request: store_contract(request),
             response: response.clone(),
         })?;
-        // The kept record, the receipt and the load's lineage commit
-        // together, before the lease is released: a replay that finds the
-        // attempt gone finds its receipt. Sol r3 S8: lineage is written only
-        // here, once residue has settled and both files are sent, so a
-        // landing refused before its store leaves none behind.
         self.with(tenant, |conn| {
             in_transaction(conn, |conn| {
                 set_meta(conn, &format!("landing:{cache}"), &record)?;
@@ -1079,7 +1055,6 @@ impl Engine {
     /// MANIFEST-LINEAGE-1: what the landing holds for one source row:
     /// whether it was admitted, why it was refused, and every rule it fails.
     /// Held-back rows are answered too: lineage reaches every source row.
-    ///
     /// # Errors
     /// `analytics.dataset_cold` if the kept files are absent,
     /// `core.compute.stale_input` for another landing, or an engine failure.
@@ -1087,8 +1062,6 @@ impl Engine {
         self.with(&request.tenant, |conn| {
             let table = &request.table;
             if meta(conn, &format!("load:{table}"))?.as_deref() != Some(request.load.as_str()) {
-                // MANIFEST-CACHE-1: a cache miss rebuilds the dataset
-                // from the files of exactly its cache identity.
                 hydrate(conn, table, &request.load)?;
             }
             let admitted = query_u64(
@@ -1131,7 +1104,7 @@ impl Engine {
         })
     }
 
-    /// OLAP-02 (Sol r4): the answer of a store of `request` that already
+    /// OLAP-02: the answer of a store of `request` that already
     /// happened, from the receipt kept for its tenant and attempt. Reads
     /// only. `None` when no store of the attempt happened; stale when one
     /// did, of any other request than this one ([`store_contract`]).
@@ -1175,7 +1148,6 @@ impl Engine {
     /// every clause holds for, ordered by the keys (absent values last in
     /// either direction) then identity, from `offset`; and how many match.
     /// Text compares by bytes, numbers exactly, instants by their ordering key.
-    ///
     /// # Errors
     /// An unknown column, a comparison its kind does not take, or a stale source.
     pub fn page(&self, request: &PageRequest) -> Outcome<PageResponse> {
@@ -1783,13 +1755,9 @@ impl Scope {
             }
             Source::Dataset { table, load } => {
                 if meta(conn, &format!("load:{table}"))?.as_deref() != Some(load.as_str()) {
-                    // MANIFEST-CACHE-1: a cache miss rebuilds the dataset
-                    // from the files of exactly its cache identity.
                     hydrate(conn, table, load)?;
                 }
                 let schema = schema_of(conn, &format!("dataset:{table}"))?;
-                // DATA-QUARANTINE / MANIFEST-LAWS-1: a row a rule holds back
-                // is in no answer, as a held-back observation is in none.
                 Ok(Self {
                     table: dataset_table(table),
                     columns: schema.columns,
@@ -1841,8 +1809,6 @@ impl Scope {
         if check_bad && bad > 0 {
             return Err(refusal(UNSUPPORTED, "a stored value failed its check"));
         }
-        // ASOF-KNOWLEDGE-1: a version committed under another model is not
-        // read as this one (the exact engine refuses it the same way).
         if let Some(model) = &self.model {
             let other_model = Frag::fmt(
                 &format!(
@@ -2475,7 +2441,6 @@ impl Projection {
                 &[&pass],
             ));
         }
-        // METRIC-GRAIN-LINK-1: skipped and counted, never bucketed.
         select.push(if counted.is_empty() {
             Frag::raw("FALSE AS ul")
         } else {
@@ -3151,7 +3116,7 @@ fn load_file(
 
 /// The lineage record of load `request`: its source file's digest and
 /// object. A direct load writes it in its load transaction; a landing
-/// writes it in its store transaction (Sol r3 S8/S9).
+/// writes it in its store transaction (/S9).
 fn set_lineage(conn: &Connection, request: &LoadRequest) -> Outcome<()> {
     set_meta(
         conn,
@@ -3168,7 +3133,7 @@ enum Lineage {
     Skip,
 }
 
-/// The load step under the tenant's lock, in one transaction (Sol r3 S9:
+/// The load step under the tenant's lock, in one transaction (
 /// with a direct load's lineage, so neither commits without the other).
 fn load_locked(
     conn: &Connection,
@@ -3842,8 +3807,7 @@ fn rule_counts(
 /// row that would take the page's serialized rows past
 /// [`RESIDUE_PAGE_BYTES`]. A row that alone passes the bound is
 /// [`RESIDUE_EXCEEDED`].
-///
-/// Sol r2 S6: `DuckDB` materializes a query's whole result before its first
+/// `DuckDB` materializes a query's whole result before its first
 /// row is read, so the wide values are never in the candidate query. It
 /// reads the next row ids, their rules and each row's value bytes (a lower
 /// bound on its serialized size: JSON only adds keys, quotes and escapes).
@@ -4514,7 +4478,7 @@ mod tests {
         }
     }
 
-    /// MANIFEST-LAWS-1 (Sol r2 S6): `DuckDB` materializes a query's whole
+    /// MANIFEST-LAWS-1: `DuckDB` materializes a query's whole
     /// result before its first row is read, so the candidate query of a
     /// residue page carries no value: only each row's id, rules and value
     /// bytes. Three residue rows of 3 MiB text each: the candidates read

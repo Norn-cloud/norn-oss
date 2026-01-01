@@ -2,23 +2,23 @@ import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
 import { Agent, EconomicEvent, Hold, LedgerEffect, Resource } from "../../../registry/core/src/rea.ts"
 
-/**
- * Single-currency clearing benchmark pack (#1878).
- *
- * One USD clearing book, one cell, one fixed quantity template
- * (`usd_clearing_debit`), and one pinned ISO 20022 `pacs.008.001.10` payment
- * subset profile. Combines `core.Hold`, `core.LedgerEffect`, funded quantity
- * reservations (`quantityEffect`), maker-checker separation of duties
- * (`independentOf`), Cedar `AccessIr` role/scope enforcement, and an
- * authenticated AML/sanctions screening `acceptReceipt` gate.
- *
- * Honest evidence boundary: exercises maker-checker control, Cedar policy
- * enforcement, payment-to-reservation/settlement binding, REA `LiquidityHold` /
- * `ClearingEntry` recording, and receipt-backed reservation capture integrity
- * over a pinned `pacs.008.001.10` subset; makes no claim of full ISO 20022 XSD
- * conformance, external message mapping, crash-before-fsync recovery, or
- * organizational SOX 404 audit coverage.
- */
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 const Scope = ["orgId", "environmentId"] as const
 const Access = { artifactId: "clearing.usd.access.policy", version: "0.1.0" } as const

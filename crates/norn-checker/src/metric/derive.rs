@@ -103,7 +103,6 @@ impl MetricSpace {
                 pending.extend(definition.type_params.denominator.as_deref());
             }
         }
-        // METRIC-UNIT-PARTITION-1: group by each unit source the question leaves free.
         let mut question = question.clone();
         for path in self
             .candidates
@@ -137,7 +136,6 @@ impl MetricSpace {
 /// METRIC-DERIVE-1: derive sums and conservation ratios from the admitted
 /// ontology `view`'s consumer sees, at an explicitly selected law scope. Units never grant additivity.
 /// Conditional, advisory and state-limited laws do not refine a population.
-///
 /// # Errors
 /// Returns ordinary law diagnostics if the law set is not admitted, or an
 /// existing complexity diagnostic if candidate construction exceeds its bound.
@@ -180,8 +178,6 @@ pub fn derive_metric_space(
             continue;
         };
         let dimensions = dimensions(object, &catalog);
-        // METRIC-GRAIN-LINK-1: an object with no time of its own takes its
-        // to-one links' times.
         let mut times: Vec<DimensionPath> = object
             .properties
             .iter()
@@ -292,7 +288,6 @@ fn candidates_at_time(
             | PropertyAdditivity::NonAdditive {}
             | PropertyAdditivity::Ratio { .. } => false,
         };
-        // A snapshot keeps its own valid time (METRIC-SNAPSHOT-ASOF-1).
         if matches!(kind.additivity(), PropertyAdditivity::SemiAdditive {})
             && time_path.links.is_empty()
         {
@@ -314,7 +309,6 @@ fn candidates_at_time(
         generated.unit_partition = unit_partition(object, &[&property.id]);
         candidates.push(generated);
     }
-    // METRIC-GRAIN-LINK-1: a linked time derives sums only.
     if !time_path.links.is_empty() {
         return candidates;
     }
@@ -1277,7 +1271,6 @@ mod ontology_derived_measures {
             *additivity = class;
             artifacts[0].payload = payload(&ArtifactKind::Entity, &root);
             let space = space(&artifacts);
-            // A balance yields only its as-of snapshots (METRIC-SNAPSHOT-ASOF-1), never a sum or ratio.
             assert_eq!(!space.candidates().is_empty(), balance);
             assert!(space.candidates().iter().all(|candidate| {
                 matches!(

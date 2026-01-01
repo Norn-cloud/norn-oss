@@ -1,20 +1,3 @@
-// Runs a page machine's commands against a transport (UI-MACHINE-1). The driver owns time and I/O
-// only: it starts the declared call, races it against the state's deadline, turns a cancel into an
-// abort, arms timers, and feeds every answer back as an outcome message. It holds no permission
-// logic and never invents an outcome: a call answered before its abort reports what the server said.
-//
-// Deferral: guard-free transitions run at once, in plain TypeScript. A message whose transition needs
-// the expression engine before it is loaded (`EngineNotReady`) is deferred, with every message after
-// it, and replayed in order by `resume` once the engine is here: nothing is dropped or reordered.
-//
-// A transition whose guard or assignment the engine refuses (`EvaluationError`, a guard that is not a
-// Boolean) fires nothing, whether it ran at once or on replay: the page stays where it was, the
-// message is dropped, `onError` reports it, and the messages after it still run.
-//
-// Idempotency: one key per (call, request body). A definitive answer (accepted, refused, pending
-// approval, answer moved) retires the key; a timeout, network failure or cancel keeps it, so a
-// retry of the same request replays instead of committing twice. An edited request gets a new key.
-
 import { EngineNotReady } from "./evaluate.ts"
 import { type Classified, classifyText } from "./outcome.ts"
 import { type Cmd, type Evaluate, type Fields, type Machine, type MachineCall, type Msg, type Snapshot, type Step, init, update } from "./machine.ts"

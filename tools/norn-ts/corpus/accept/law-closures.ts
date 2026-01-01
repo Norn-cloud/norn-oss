@@ -1,6 +1,3 @@
-// Intent: typed lambdas in laws and guards (A2, #1176; dx-spec §4.5):
-// array closures, `.length`, Norn.sum and the calendar-day helpers lower to
-// norn-zen/6 `some`/`all`/`filter`/`map`/`count`, `sum`, `days_between`, `add_days`.
 import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
 

@@ -1,7 +1,6 @@
-//! #921: recorded responses of an `ERPNext` site and an Odoo database, pulled
+//! recorded responses of an `ERPNext` site and an Odoo database, pulled
 //! by the generic engine from each fixture pack's `norn.pull/1` profile, land as
 //! canonical objects through the cell's own mapping path (`DevHost::ingest`).
-//!
 //! The responses are each API's first pages, recorded from the real APIs over
 //! synthetic rows (fixtures/connectors/rest); a request for a later page gets an
 //! empty page.
@@ -22,7 +21,6 @@ use norn_api::scope::CellScope;
 use norn_api::sources::{ClaimError, HttpRequest, Sources, Step, Trigger};
 use norn_cell::mapping_bundle::MappingInput;
 use norn_cell::{CellStore, InstalledDefinitionInput, MappingOutcome, Model};
-// Both rings, as a cell admits the set: it carries a widget (#1762 C2).
 use norn_checker::{EntityArtifactSetContext, receipt::ReceiptSources};
 use norn_ir::{ArtifactEnvelope, ArtifactKind, EntityRoot, ResourceLimitProfile, RuntimeValue};
 use norn_ui_checker::check_artifact_set_with_receipt;
@@ -360,11 +358,11 @@ fn rest_mappings_pin_their_source_schemas() {
 
 const CONFIG: &str = r#"[
   {"id": "erpnext.rest", "system": "erpnext", "label": "ERPNext REST", "connector": "erpnext.rest.connector",
-   "mapping": "erpnext.rest.mapping", "instance": "sandbox", "baseUrl": "http://erpnext-rest:8000",
+   "mapping": "erpnext.rest.mapping", "instance": "sandbox", "baseUrl": "http://erpnext.example:8000",
    "orgId": "org_demo", "environmentId": "dev", "secretRefs": ["erpnext_rest_token"],
    "headers": {"X-Frappe-Site-Name": "frontend"}},
   {"id": "odoo.rest", "system": "odoo", "label": "Odoo REST", "connector": "odoo.rest.connector",
-   "mapping": "odoo.rest.mapping", "instance": "sandbox", "baseUrl": "http://odoo-rest:8069",
+   "mapping": "odoo.rest.mapping", "instance": "sandbox", "baseUrl": "http://odoo.example:8069",
    "orgId": "org_demo", "environmentId": "dev", "secretRefs": ["odoo_rest_api_key"]}
 ]"#;
 
@@ -415,7 +413,6 @@ fn sync(
     loop {
         match step {
             Step::Done(summary) => return (summary, sent),
-            // SYNC-YIELD-1: rows map a page at a time between the host's turns.
             Step::Continue => step = sources.step(host, id, None, now_ms),
             Step::Request(request) => {
                 let feed = profile
@@ -450,7 +447,6 @@ fn a_manual_sync_lands_rows_and_reports_the_connection_as_objects() {
             1_794_484_800_000,
         )
         .expect("claimed");
-    // SYNC-ONE-1: a second claim while it runs is refused.
     assert_eq!(
         sources.claim(
             "erpnext.rest",
@@ -475,7 +471,7 @@ fn a_manual_sync_lands_rows_and_reports_the_connection_as_objects() {
         assert!(
             request
                 .url
-                .starts_with("http://erpnext-rest:8000/api/resource/")
+                .starts_with("http://erpnext.example:8000/api/resource/")
         );
         assert!(
             request
@@ -550,7 +546,6 @@ fn the_schedule_claims_each_due_connection_once_as_its_own_principal() {
     let mut sources = sources();
     let t0 = 1_794_484_800_000;
     let first = sources.due(t0).expect("a never-synced connection is due");
-    // SYNC-SERIAL-1: one sync per cell, so the other waits for this one.
     assert_eq!(sources.due(t0), None, "one sync runs at a time");
     let mut synced = Vec::new();
     let mut next = Some(first);
@@ -599,7 +594,7 @@ fn failed_at_once(
     }
 }
 
-/// SOURCE-SCOPE-1 (#1702): a second cell, in another org or another
+/// SOURCE-SCOPE-1: a second cell, in another org or another
 /// environment, with the same connector and mapping definitions, the same
 /// server configuration and the same secrets, never reaches the first cell's
 /// connections or credentials: a manual claim finds no such connection, the
@@ -615,7 +610,7 @@ fn another_cell_never_syncs_with_this_cells_connection_or_secret() -> Result<(),
         config.push(
             json!({"id": "erpnext.other", "system": "erpnext", "label": "Theirs",
             "connector": "erpnext.rest.connector", "mapping": "erpnext.rest.mapping",
-            "instance": "sandbox", "baseUrl": "http://erpnext-rest:8000",
+            "instance": "sandbox", "baseUrl": "http://erpnext.example:8000",
             "orgId": other.org_id, "environmentId": other.environment_id, "secretRefs": refs}),
         );
         Ok::<String, String>(Value::Array(config).to_string())
@@ -877,12 +872,12 @@ fn configuration_refuses_the_cells_own_instance_and_a_public_http_base() {
         .is_ok()
     );
     // An internal host is refused unless the operator lists it.
-    assert!(refused(one("sandbox", "http://erpnext-rest:8000")).contains("base URL"));
+    assert!(refused(one("sandbox", "http://erpnext.example:8000")).contains("base URL"));
     assert!(refused(one("sandbox", "https://169.254.169.254")).contains("base URL"));
     assert!(
         Sources::with_allowed_hosts(
             &cell_scope(),
-            &one("sandbox", "http://erpnext-rest:8000"),
+            &one("sandbox", "http://erpnext.example:8000"),
             &BTreeMap::new(),
             SANDBOX_HOSTS
         )
@@ -1329,7 +1324,7 @@ fn items_mapping_pin(host: &DevHost<norn_cell::engine::NativeEngine>) -> (u64, S
     (active.version, pin)
 }
 
-/// #2882: a mapping pin hashes the mapping's Norn1 canonical bytes, so the
+/// a mapping pin hashes the mapping's Norn1 canonical bytes, so the
 /// same mapping spelled with its keys in another order, at any depth, pins
 /// the same; a changed value pins differently.
 #[test]
@@ -2099,7 +2094,7 @@ fn an_evicted_host_keeps_the_recorded_sync_schedule() {
     );
 }
 
-/// TIMER-ALARM-1 (round 2 S8): a cell from before connection records were
+/// TIMER-ALARM-1 (S8): a cell from before connection records were
 /// recorded has no `source.Connection` type. That is no recorded schedule,
 /// not a restore error: the host opens, and its scheduled connection is due
 /// as one never synced.

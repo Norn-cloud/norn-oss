@@ -189,8 +189,6 @@ fn a_declared_link_join_grouped_by_week_lowers_admits_and_evaluates() {
 
 #[test]
 fn a_group_key_aliased_onto_a_source_id_is_refused_never_grouped_by_the_id() {
-    // #1706: the scan's `id` passed through in place of `id = input.region`,
-    // so two customers in one region came back as two rows with `n = 1`.
     refused(
         "SELECT region AS id, COUNT(*) AS n FROM \"shop.Customer\" GROUP BY region",
         SQL_UNSUPPORTED,
@@ -231,7 +229,6 @@ fn a_group_key_aliased_onto_another_input_column_groups_by_the_expression() {
 
 #[test]
 fn a_window_modifier_without_a_typed_field_is_refused_never_dropped() {
-    // #1706: `DISTINCT` was dropped, so `[5, 5]` summed to 10.
     for sql in [
         "SELECT id, amount, SUM(DISTINCT amount) OVER (ORDER BY id) AS total FROM \"shop.Order\"",
         "SELECT id, LAG(DISTINCT amount) OVER (ORDER BY id) AS before FROM \"shop.Order\"",
@@ -245,7 +242,6 @@ fn a_window_modifier_without_a_typed_field_is_refused_never_dropped() {
 
 #[test]
 fn a_window_reads_a_column_only_where_it_carries_that_value() {
-    // #1706 r1: `c.email` was read by its bare name, `email`, which holds the region.
     for sql in [
         "SELECT c.region AS email, LAG(c.email) OVER (ORDER BY c.id) AS prior FROM \"shop.Customer\" c",
         "SELECT c.region AS email, ROW_NUMBER() OVER (PARTITION BY c.email ORDER BY c.id) AS n FROM \"shop.Customer\" c",
@@ -271,7 +267,6 @@ fn a_window_reads_a_column_only_where_it_carries_that_value() {
 
 #[test]
 fn a_source_column_is_never_read_through_another_sources_flattened_name() {
-    // #1706 r2: `o.c_region` does not exist; flattened it was `c.region`.
     let joined = "FROM \"shop.Order\" o JOIN \"shop.Customer\" c ON o.customer = c.id";
     refused(
         &format!(
@@ -298,7 +293,6 @@ fn a_source_column_is_never_read_through_another_sources_flattened_name() {
 
 #[test]
 fn a_joined_column_is_read_only_from_a_source_that_has_it() {
-    // #1706 r3: Customer has no `at`; `placed."at"` flattened to Order's `placed_at`.
     let joined = "FROM \"shop.Order\" o JOIN \"shop.Customer\" placed ON o.customer = placed.id";
     refused(
         &format!("SELECT placed.\"at\" AS at_time {joined}"),
@@ -314,7 +308,6 @@ fn a_joined_column_is_read_only_from_a_source_that_has_it() {
 
 #[test]
 fn an_unqualified_column_in_a_join_reads_the_one_source_that_has_it() {
-    // #1706 r4: both sources have `id`; it silently read `o.id`.
     let joined = "FROM \"shop.Order\" o JOIN \"shop.Customer\" c ON o.customer = c.id";
     refused(&format!("SELECT id AS picked {joined}"), SQL_UNSUPPORTED);
     refused(
@@ -341,8 +334,6 @@ fn an_unqualified_column_in_a_join_reads_the_one_source_that_has_it() {
 
 #[test]
 fn a_join_on_a_declared_key_named_id_is_refused() {
-    // #1706 r4: a key named `id` reads as the row id in the plan, so
-    // `ON o.id = c.email` would join on the customer's id instead.
     let mut pool = pool();
     pool[0] = entity(
         "shop.Customer",
@@ -389,10 +380,8 @@ fn assert_unsupported(queries: &[&str]) {
 #[test]
 fn a_modifier_on_a_group_key_or_coalesce_is_refused_never_dropped() {
     assert_unsupported(&[
-        // #1706 r1: `OVER`/`DISTINCT` on a calendar key lowered to plain weekly grouping.
         "SELECT COUNT(*) AS n FROM \"shop.Order\" o GROUP BY DATE_TRUNC('week', o.placed_at) OVER (ORDER BY o.id)",
         "SELECT COUNT(*) AS n FROM \"shop.Order\" o GROUP BY DATE_TRUNC(DISTINCT 'week', o.placed_at)",
-        // #1706 r1: `DISTINCT` and `OVER` on COALESCE were dropped by the parser.
         "SELECT COUNT(*) AS n FROM \"shop.Customer\" c GROUP BY COALESCE(DISTINCT c.region, c.email)",
         "SELECT COALESCE(c.region, c.email) OVER (ORDER BY c.id) AS k FROM \"shop.Customer\" c",
     ]);
@@ -401,9 +390,7 @@ fn a_modifier_on_a_group_key_or_coalesce_is_refused_never_dropped() {
 #[test]
 fn a_group_key_or_column_selected_under_two_names_is_refused_never_dropped() {
     assert_unsupported(&[
-        // #1706 r1: `b` was silently left out of the output.
         "SELECT region AS a, region AS b, COUNT(*) AS n FROM \"shop.Customer\" GROUP BY region",
-        // #1706 r2: the same key under one name twice dropped the second `a`.
         "SELECT region AS a, region AS a, COUNT(*) AS n FROM \"shop.Customer\" GROUP BY region",
         "SELECT c.region AS a, c.email AS a FROM \"shop.Customer\" c",
     ]);

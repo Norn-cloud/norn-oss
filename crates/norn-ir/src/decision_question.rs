@@ -1,5 +1,4 @@
-//! Decision-question wire records (#932), separate from analytical `QuestionIR`.
-//!
+//! Decision-question wire records, separate from analytical `QuestionIR`.
 //! These are data, never authorization, admission or closure evidence by themselves.
 //! The server must reconstruct pins, options and consequences from live admission,
 //! authorize transitions through Cedar, and retain them with the declaration change.

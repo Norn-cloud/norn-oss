@@ -24,10 +24,10 @@ pub mod codes {
     pub const INVALID_REQUEST: &str = "request.invalid";
     /// The cell host failed.
     pub const HOST_ERROR: &str = "host.error";
-    /// OPEN-CHECKPOINT-1 (#1551): the cell is verifying its history after an
+    /// OPEN-CHECKPOINT-1: the cell is verifying its history after an
     /// open from its checkpoint; the read or write waits for it (retryable).
     pub const CELL_VERIFYING: &str = "cell.verifying";
-    /// OPEN-CHECKPOINT-1 (#1551): the cell's history did not verify; it is
+    /// OPEN-CHECKPOINT-1: the cell's history did not verify; it is
     /// fenced and serves nothing.
     pub const CELL_FENCED: &str = "cell.fenced";
 }
@@ -239,7 +239,7 @@ pub struct RefusalRestatement {
 
 /// The rarely present parts of a refusal, boxed so every refusal stays small.
 /// Its fields sit flat in the refusal, exactly where the restatement always
-/// did, so the wire shape only gains `incidentId` (D84).
+/// did, so the wire shape only gains `incidentId`.
 #[derive(Debug, Clone, Default, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RefusalExtra {
@@ -384,7 +384,7 @@ impl Refusal {
     }
 
     /// The same refusal with the category its source declared (a kernel
-    /// refusal's `category()`).
+    /// refusal's `category`).
     #[must_use]
     pub fn with_category(mut self, category: RefusalCategory) -> Self {
         self.category = category;
@@ -526,7 +526,7 @@ impl Refusal {
     /// Map a kernel [`norn_kernel::CommitError<norn_cell::CellError>`] on a
     /// host-internal commit path to a [`Refusal`], preserving typed
     /// `cell.verifying` and `cell.fenced` instead of returning non-retryable
-    /// `500 host.error` (OPEN-CHECKPOINT-1, #1551 round 5).
+    /// `500 host.error`.
     #[must_use]
     pub fn from_commit_host_error(error: &norn_kernel::CommitError<norn_cell::CellError>) -> Self {
         if let norn_kernel::CommitError::Host(host_error) = error {
@@ -583,7 +583,7 @@ impl Refusal {
         .with_cause(cause)
     }
 
-    /// OPEN-CHECKPOINT-1 (#1551): the cell opened from its checkpoint and
+    /// OPEN-CHECKPOINT-1: the cell opened from its checkpoint and
     /// has not finished verifying the history this request depends on.
     /// Nothing changed; retry.
     #[must_use]
@@ -599,7 +599,7 @@ impl Refusal {
         refusal
     }
 
-    /// OPEN-CHECKPOINT-1 (#1551): the cell's history did not verify, so it
+    /// OPEN-CHECKPOINT-1: the cell's history did not verify, so it
     /// serves nothing until an operator restores it.
     #[must_use]
     pub fn fenced(finding: impl std::fmt::Display) -> Self {

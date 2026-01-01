@@ -183,7 +183,7 @@ test("TXN-ATOMIC-1 authoring retains explicit proposal link sources", () => {
 })
 
 
-test("#1109: dateBefore renders as a comparison, so a negated or compared one is parenthesised", () => {
+test("dateBefore renders as a comparison, so a negated or compared one is parenthesised", () => {
   const scope = new Map()
   const before = E.call("dateBefore", E.lit("2026-11-08"), E.lit("2026-11-06"))
   expect(E.render(before, scope)).toBe("date('2026-11-08') < date('2026-11-06')")
@@ -205,7 +205,6 @@ test("declared array indexes refuse while bounded inline lists retain item typin
   for (const index of ["1", "-1", "01", "1.5", "9007199254740992", "length"]) expect(() => E.render(E.ref("input", "rows", index, "value"), inline)).toThrow()
 })
 
-// VAL-DECIMAL-BIND-1: compiling an interface preserves an unresolved group, never a scalar.
 test("interface Decimal groups survive the admitted authoring profile", () => {
   const result = compile(`import { Schema } from "effect"
 import { Norn } from "@norn/authoring"

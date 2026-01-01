@@ -1,8 +1,8 @@
-// T7-EFX-4 (#2787): Effect Schema syntax -> EntityIR v2. Golden: invoice.ir.json.
-// Covers text (branded), integer, exact decimals (with a unit), an ISO 4217
-// registry ref, timestamp/date value types, an enum from Schema.Literals and
-// from a literal union, Schema.NullOr, exact numeric defaults, an interface,
-// a key, and a declared lifecycle.
+
+
+
+
+
 import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
 

@@ -1,5 +1,4 @@
-//! Interaction rules over a server-driven UI document (#3372, #3319 "Verified UI").
-//!
+//! Interaction rules over a server-driven UI document ("Verified UI").
 //! A widget's typed UX contract is lowered into base facts (relations over node, page,
 //! item and binding ids). Stratified rules then derive violations. The rules are plain
 //! relational joins with negation over finite sets, written in the Datalog notation of
@@ -16,10 +15,9 @@
 //!   `missing_control`, `dead_binding`, `kb_trap`; and aggregation (needs `count` in the target
 //!   language): `too_deep`.
 //! - 2, negation over stratum 1: `unnamed` (negates `named`).
-//!
 //! What these rules establish is **structural**: a restore target, a close path or a
 //! control exists *in the document*. They do not prove that the target is still mounted
-//! when a dialog closes (the renderer statechart in PR #3598 handles that at run time) and
+//! when a dialog closes (the renderer statechart in PR handles that at run time) and
 //! they do not see controls that live in other artifacts, except composed baseline pages: the
 //! selected page of a `Composition` node is walked in the host's context, with the host's label
 //! overrides applied, so a name an override empties is found. Navigation, bindings and nullable
@@ -36,7 +34,7 @@ use norn_ir::{
 use norn_checker::{Diagnostic, DiagnosticCode, DiagnosticRemediation, DiagnosticSeverity, Span};
 
 /// Deepest dialog nesting the renderer interaction statechart models (`NDLG` in
-/// `knowledge/verification/sdui-interaction-v1/models/interaction.qnt`, PR #3598).
+/// `knowledge/verification/sdui-interaction-v1/models/interaction.qnt`, PR ).
 pub const VERIFIED_MODAL_DEPTH: usize = 3;
 
 const NULLABLE_WITHOUT_CLEAR: &str = "widget.interaction.nullable_without_clear";
@@ -208,7 +206,7 @@ fn locale_text_is_named(text: &WidgetText) -> bool {
 }
 
 /// Controls the renderer can clear to an explicit null: free-form and date inputs and checkboxes
-/// through the Clear control (PR #3600), closed choices through their "not set" option. A
+/// through the Clear control, closed choices through their "not set" option. A
 /// read-only `display` has no input to clear, so a new control kind must be classified here.
 const fn clear_capable(control: WidgetFieldControl) -> bool {
     match control {

@@ -19,8 +19,8 @@
 )]
 
 //! The `norn.expr.env/1` type environment derived from an `EntityIR` v2
-//! artifact set (T1-EXPR-2, #2519), its golden snapshot and content hash, and
-//! the closed actor operand (#2419).
+//! artifact set, its golden snapshot and content hash, and
+//! the closed actor operand.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -455,7 +455,7 @@ fn binding_rejects_unknown_or_non_object_types() {
     ));
 }
 
-/// #2419: the actor is exactly the ratified identity tuple plus derived
+/// the actor is exactly the ratified identity tuple plus derived
 /// read-only facts; nothing else.
 #[test]
 fn actor_operand_is_the_closed_identity_tuple() {

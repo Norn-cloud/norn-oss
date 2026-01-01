@@ -1,15 +1,3 @@
-/**
- * `analytics` BI additivity (`BI-ADD-1`) & preregistration ontology pack.
- *
- * Grounded in W3C RDF Data Cube (`qb:DataStructureDefinition`, `qb:Slice`),
- * Open Semantic Interchange (OSI 0.1.1), and Norn's `DATA-FORECAST` /
- * `DATA-PUBLISH-GUARD` acceptance contracts (`docs/spec/acceptance/data-engineering.md`).
- *
- * All lifecycles carry explicit `LIFE-SOUND-1..8` endings and immutability
- * declarations so every reachable run terminates cleanly or rests validly, and
- * `analytics.Study` stays inside the `PROOF-LIFECYCLE-2/3` bounded graph profile
- * (non-nullable scalar context, entity-rooted predicate laws).
- */
 import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
 import { Agent } from "../../core/src/rea.ts"

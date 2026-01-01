@@ -405,7 +405,6 @@ fn install_versions_compare_and_set_and_read_back() {
     assert_eq!(current["version"], json!(2));
     assert_eq!(current["lifecycle"], json!("active"));
     assert_eq!(current["payload"], dashboard("Refinery v2"));
-    // The viewer holds Population only: the receipt's keyed handle (#1164).
     let handle = |receipt: &Value| {
         let mut receipt = receipt.clone();
         let raw = receipt["receiptHash"].as_str().unwrap().to_owned();
@@ -1103,7 +1102,7 @@ fn bindings_are_admitted_against_their_recomputed_digest_and_declared_roles() {
     assert_eq!(status, 422, "{refused}");
 }
 
-/// #1526 S1: a binding installed before #1429, whose digest the old check
+/// a binding installed before, whose digest the old check
 /// derived with `serde_json`'s default float parser, stays revisable with its
 /// stored payload; a new id with that digest is refused by the exact reader.
 #[test]
@@ -1240,7 +1239,7 @@ fn install_raw(cell: &Cell, id: &str, expected: Option<u64>, payload: &str) -> (
     (response.status, document)
 }
 
-/// #1526 S1 round 2: a binding installed under the exact reader cannot seed
+/// a binding installed under the exact reader cannot seed
 /// the legacy fallback. Its manifest's exact digest D is also the legacy
 /// derivation of a different manifest (a schema number one ULP away); that
 /// revision, submitted with D, is a schema change and is refused.
@@ -1774,7 +1773,7 @@ fn with_commands(mut artifacts: Vec<Value>, cell: &str) -> Vec<Value> {
     artifacts
 }
 
-/// Sol S1: a command record constructed without fixed literals is refused,
+/// A command record constructed without fixed literals is refused,
 /// so neither the install check nor `uses=` can miss the call it makes.
 #[test]
 fn constructed_command_records_are_refused() {
@@ -1787,8 +1786,6 @@ fn constructed_command_records_are_refused() {
         "[merge([{kind: 'timer', function: 'uninstalled', functionVersion: '1'}, {['ki' + 'nd']: 'perform'}])]",
         "[event.command]",
         "event.commands",
-        // Fable B1: duplicate keys (the VM keeps the first) and a bracketed
-        // identifier key (evaluated, not a literal name).
         "[{kind: 'perform', runId: key, step: 's', function: 'x.y', functionVersion: '1', input: {}, kind: 'timer'}]",
         "[{kind: 'perform', runId: key, step: 's', function: 'payments.charge', functionVersion: '1', input: {}, function: 'norn.decision'}]",
         "[{kind: 'timer', runId: key, step: 's', function: 'x.y', functionVersion: '1', input: {}, [k]: 'perform'}]",
@@ -1805,7 +1802,7 @@ fn constructed_command_records_are_refused() {
     }
 }
 
-/// Sol S1 (round 2): a second output column whose field the engine
+/// A second output column whose field the engine
 /// normalises onto `commands` (padded, or a nested path) would overwrite the
 /// checked column at run time, so the install refuses it.
 #[test]
@@ -1848,7 +1845,7 @@ fn a_second_writer_to_commands_is_refused() {
     }
 }
 
-/// Sol S2: the performs are re-resolved under the write lock, so a function
+/// The performs are re-resolved under the write lock, so a function
 /// that resolved at validation but not at commit refuses the install. The
 /// route validates and commits in one call, so the change in between is
 /// simulated by a resolver that stops resolving after the validation pass.
@@ -1904,7 +1901,7 @@ fn performs_are_re_resolved_under_the_write_lock() {
     );
 }
 
-/// Sol S3: an id in the trusted base's reserved namespace is refused for
+/// An id in the trusted base's reserved namespace is refused for
 /// every kind, so no submitted artifact can be classified as trusted.
 #[test]
 fn reserved_namespaces_are_refused() {
@@ -1923,8 +1920,6 @@ fn reserved_namespaces_are_refused() {
             "{refused}"
         );
     }
-    // Fable S5 (D84): reads and retirements are not new ids. A reserved id
-    // is looked up like any other: absent here, so 404, never id_reserved.
     assert_eq!(
         get(&cell, "/v1/definitions/core.dashboard", "", VIEWER).0,
         404
@@ -1941,7 +1936,7 @@ fn reserved_namespaces_are_refused() {
     );
 }
 
-/// Fable round two (D84): a retained definition that already holds a
+/// Round two: a retained definition that already holds a
 /// reserved id (from before the namespace was reserved) stays readable,
 /// revisable and retirable through the routes. Only new ids are refused.
 #[test]
@@ -2029,7 +2024,7 @@ fn an_existing_reserved_definition_is_read_revised_and_retired() {
     );
 }
 
-/// Sol S4: two flow ids that derive the same Run type cannot overwrite each
+/// Two flow ids that derive the same Run type cannot overwrite each
 /// other's artifacts; only a flow's own previous revision is replaced.
 #[test]
 fn colliding_flow_artifacts_are_refused() {
@@ -2170,7 +2165,7 @@ fn a_flow_carries_its_title_and_step_labels() {
     }
 }
 
-/// D59 for flows: the server restates a flow from its IR, `:admit` and `GET`
+/// For flows: the server restates a flow from its IR, `:admit` and `GET`
 /// return the words, and a signed install must sign exactly them.
 #[test]
 fn a_flow_is_installed_by_signing_the_servers_words_for_it() {
@@ -2196,7 +2191,6 @@ fn a_flow_is_installed_by_signing_the_servers_words_for_it() {
     );
     assert_eq!(admitted["restatementSha256"], json!(sha256(&words)));
 
-    // Fable S7: unsigned, a flow this cell can restate is refused.
     let (status, unsigned) = post(&cell, "/v1/definitions:install", ADMIN, &body);
     assert_eq!(
         (status, unsigned["code"].clone()),
@@ -2265,7 +2259,7 @@ fn a_decision_step_restates_as_asking_a_person() {
     );
 }
 
-/// #1164 (CWE-200): a retained definition's receipt commits to the ledger
+/// (CWE-200): a retained definition's receipt commits to the ledger
 /// head, so to every earlier event's values. The analytics cell's K1 load
 /// commits Values-gated records before any definition is installed, so a
 /// Population-only reader gets the keyed receipt handle, on the current and a
@@ -2364,7 +2358,7 @@ fn a_population_reader_never_sees_a_definition_receipt_hash() {
     }
 }
 
-/// #1164 (CWE-354): a binding is checked and digested as submitted (JCS) but
+/// (CWE-354): a binding is checked and digested as submitted (JCS) but
 /// stored as Norn1, which NFC-normalizes strings and member names. A
 /// decomposed string or property name is refused, so the checked, digested
 /// and stored manifest are the same bytes; the composed form installs and

@@ -1,11 +1,3 @@
-/**
- * Core temporal interval interface (`core.TimeInterval`, #1584).
- *
- * Half-open `[starts_at, ends_at)` in UTC with an optional canonical IANA
- * timezone label. Any domain happening (a scheduled shift, a maintenance
- * window, an equipment reservation, a contract period) may implement
- * `core.TimeInterval` and inherit the proper-interval invariant.
- */
 import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
 

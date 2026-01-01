@@ -70,9 +70,6 @@ impl<S: SqlEngine> SqliteCell<ObservationEvent, RuntimeObject, RuntimeObject, S>
             )?;
         }
         reader.prepare_mapping_links(&bundles, &catalog, &turn, &mut commit, &mut authorization)?;
-        // LAW-LINK-1: laws that read a link are evaluated once the bundle's
-        // links are known, over the state this commit leaves; a changed target
-        // re-checks the subjects that link to it.
         authorization
             .refresh_link_findings(&catalog, &mut commit, &crate::host::GuardView(&reader))
             .map_err(|e| CellError::ObservationPreparation(Box::new(e)))?;
@@ -144,7 +141,7 @@ impl QuarantineReason {
     }
 
     /// A commit the cell refused, as an allowlisted code and fixed words
-    /// (SEC-QUARANTINE-1): never the refusal's own text.
+    /// never the refusal's own text.
     #[must_use]
     pub fn refused(error: &CellError) -> Self {
         let code = refusal_code(error);
@@ -401,8 +398,7 @@ impl<S: SqlEngine> SqliteCell<ObservationEvent, RuntimeObject, RuntimeObject, S>
         Ok(true)
     }
 
-    /// MAP-REPROCESS-1: explicitly re-derive one quarantined `mapping-bundle:`
-    /// row under the current derivation (MAP-DERIVATION-1), for a row an older
+    /// row under the current derivation, for a row an older
     /// derivation refused that the current one accepts (decimal text before
     /// MAP-DECIMAL-TEXT-1). The original stays retained evidence, verified
     /// under its own derivation; the re-derived bundle has an address of its
@@ -410,7 +406,6 @@ impl<S: SqlEngine> SqliteCell<ObservationEvent, RuntimeObject, RuntimeObject, S>
     /// original. Capture and replay never do this: only a trusted host acting
     /// on an operator's decision calls it. A row the current derivation still
     /// refuses is left as it is, with its current reasons.
-    ///
     /// # Errors
     /// A row that is not a pending, quarantined bundle of an older derivation
     /// under the active definitions; store failures.
@@ -622,7 +617,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         Ok(())
     }
 
-    // OBS-EVIDENCE-1: cell-owned observation preparation retains raw versions in quarantine.
     pub(crate) fn mapping_observation_slice(
         &self,
         key: &FactKey,
@@ -967,9 +961,6 @@ mod tests {
 
     #[test]
     fn a_refusal_without_a_code_carries_its_underlying_error() {
-        // The cause stays visible to a trusted operator (an unknown claim
-        // type, a set missing the cell-owned evidence types, or an exhausted
-        // claim budget), in `detail`, never in the code (SEC-QUARANTINE-1).
         for (error, cause) in [
             (
                 CellError::UnknownObjectType("norn.ObservedLinkClaim".into()),

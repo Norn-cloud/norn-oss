@@ -5,7 +5,7 @@
     reason = "integration-test crate"
 )]
 
-//! T1-IR-1b (#2507): checks for the typed Entity (`EntityIR` v1 or v2) and
+//! Checks for the typed Entity (`EntityIR` v1 or v2) and
 //! Relation (v1) roots.
 
 use norn_checker::validate_artifact;
@@ -215,7 +215,7 @@ fn local_checks_report_nothing_on_valid_fixture_types() {
 /// `(name, mutation of payload.objectType, expected code, expected path)`.
 type Case = (&'static str, fn(&mut Value), &'static str, &'static str);
 
-/// Single-definition errors fail per-artifact validation (T1-IR-1b review).
+/// Single-definition errors fail per-artifact validation (review).
 #[test]
 fn single_definition_errors_fail_validate_artifact() {
     let cases: [Case; 8] = [

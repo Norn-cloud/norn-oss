@@ -1,14 +1,6 @@
 import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
 
-// Model versions as typed, governed objects (#1171). A model's definition is a
-// `Norn.model` (ModelIR: input, features, target, typed outputs, trust, output
-// contracts); its internals stay opaque. A version is registered once its
-// training run and its evaluation run (tracking.Run, by run_id) have finished,
-// and receives its evaluation evidence exclusively from an authenticated
-// `ml.forecast.evaluate` FunctionReceipt (`RECEIPT-CONSUME-1`), never from
-// caller-supplied strings or booleans.
-
 // Content digest of `FORECAST_EVALUATOR_MANIFEST` in
 // `sdks/python/regression/norn_regression/receipt.py` (`ml.forecast.evaluate` v1).
 const FORECAST_EVALUATOR_MANIFEST_DIGEST =
@@ -58,8 +50,6 @@ export const ModelVersionEvidence = Norn.interfaceType({
   }],
 })
 
-// A version as stored: its evidence, and the verified principal that registered
-// it (ACTOR-STAMP-1), so promotion and retirement are separated from it.
 const StoredVersion = Schema.Struct({
   version_id: Schema.String,
   model_id: Schema.String,
@@ -96,10 +86,6 @@ export const ModelVersion = Norn.type({
   ],
   lifecycles: [{ property: "status", initial: ["candidate"], terminal: ["retired"], transitions: [
     { id: "accept_evaluation", from: ["candidate"], to: "evaluated" },
-    // ANALYSIS-PUBLISH-1: a version without an authenticated evaluation receipt,
-    // evaluated on another revision than its pinned one (temporal leakage),
-    // scored on different artifact bytes than registered, or failing a contract
-    // is refused as a publication guard.
     { id: "promote", from: ["evaluated"], to: "production",
       guards: [Norn.expression(
         Version,
@@ -159,10 +145,6 @@ export const RegisterModelVersion = Norn.action({
   effect: { kind: "upsert_input_object", type: ModelVersion, objectIdField: "version_id", writeMode: { kind: "create_only" } },
 })
 
-/**
- * RECEIPT-CONSUME-1: bind evaluation evidence onto a candidate model version
- * strictly from a host-authenticated `ml.forecast.evaluate` FunctionReceipt.
- */
 export const AcceptModelEvaluation = Norn.action({
   id: "ml.modelversion.accept_evaluation", title: "Accept an authenticated model evaluation receipt", version: "0.1.0",
   input: Schema.Struct({ version_id: Schema.String, evaluation_receipt: Schema.String }),
@@ -204,7 +186,6 @@ export const PromoteModelVersion = Norn.action({
   access: { artifactId: "ml.access.policy", version: "0.1.0" },
   writes: [{ type: ModelVersion, change: "modified" }],
   effect: { kind: "fire_transition", type: ModelVersion, objectIdField: "version_id", lifecycle: "status", transition: "promote" },
-  // Separation of duties (ACTOR-INDEPENDENT-1): whoever registered a version never promotes it.
   independentOf: ["registered_by"],
 })
 
@@ -228,13 +209,6 @@ const Batch = Schema.Struct({
   status: Schema.Literals(["recorded"]),
 })
 
-/**
- * One application of a promoted model version (#1171 M4): which version
- * scored which input snapshot, and how many predictions it wrote. Each
- * prediction is an object of the model's `predictions` type carrying `subject`
- * and `model_version`; the batch is recorded only after every declared output
- * contract held on every row (`sdks/python/models/norn_models`).
- */
 export const PredictionBatch = Norn.type({
   name: "ml.PredictionBatch", title: "Prediction batch", version: "0.1.0",
   properties: Batch,

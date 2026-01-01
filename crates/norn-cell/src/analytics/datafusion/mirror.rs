@@ -7,13 +7,12 @@
 //! identity's next batch. The batch publishes with its frontier in one
 //! catalog commit, after its segments are installed, so a refused or
 //! crashed sync exposes nothing new.
-//!
 //! Segments are compacted ([`super::compact`]): once a table has more than a
 //! few, they are replaced by one segment of resolved versions (each with its
 //! interval written down), so a read decodes the versions it needs, pruned
 //! by the frontier, not every batch ever synced. Every segment is written in
 //! identity order (by id, then version, then batch order), so compaction
-//! merges them as streams. #1765: no object outlives its records: a refused
+//! merges them as streams. no object outlives its records: a refused
 //! publish removes the objects it installed, and a reset removes every
 //! object no catalog record names, after the reset is committed.
 
@@ -102,8 +101,6 @@ pub(super) fn frontier(
             catalog::set(tx, "links", &links)?;
             catalog::set(tx, "model_pin", &request.model_pin)
         })?;
-        // #1765: the reset is committed; now no record names the old
-        // segments, nor anything a crash or a refused publish left behind.
         let objects = tenant.objects();
         tenant.catalog.read(|tx| catalog::sweep(tx, &objects))?;
     }
@@ -353,7 +350,6 @@ pub(super) fn sync(
         catalog::set(tx, &key, &request.through.to_string())
     });
     if let Err(refused) = published {
-        // #1765: nothing names what this batch installed; remove it.
         for (_, segment) in &installed {
             remove_unnamed(tenant, &segment.path)?;
         }
@@ -516,7 +512,7 @@ pub(super) fn intervals(mut staged: Vec<(u64, SegmentRow)>) -> Vec<Version> {
     kept
 }
 
-/// #1765: remove the object at `path` unless a catalog record names it (an
+/// remove the object at `path` unless a catalog record names it (an
 /// object is content-addressed, so another record may name the same bytes).
 pub(super) fn remove_unnamed(tenant: &mut Tenant, path: &std::path::Path) -> Outcome<()> {
     if !tenant.catalog.read(|tx| catalog::named(tx, path))? {

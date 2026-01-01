@@ -1093,9 +1093,6 @@ fn a_column_label_travels_with_the_column_and_a_blank_one_refuses() {
 
 #[test]
 fn admission_refuses_an_expression_every_evaluation_would_refuse() {
-    // VAL-EXACT-1: comparing money with a bare number refuses when the
-    // expression is compiled for evaluation, so admission refuses it too;
-    // otherwise the transform installs and every read fails.
     refuses(
         with(json!({"f": {"op": "filter", "input": "order", "predicate": "input.amount > 0"}})),
         "f",

@@ -1,4 +1,4 @@
-//! OLAP-CRED-1 (#1493): `norn-olapd` serves each cell for its own tenant
+//! OLAP-CRED-1: `norn-olapd` serves each cell for its own tenant
 //! only, on the cell's own credential, over its real HTTP transport. A cell's
 //! credential reads and writes nothing of another cell's database, and the
 //! answer is byte-identical to the answer for a vacant scope (and for no
@@ -10,7 +10,7 @@
 //! and a landing attempt is the daemon's to name and has one owner at a
 //! time, so no store removes another landing's files or a running download
 //! (OLAP-02); and the retired token refuses startup whatever its value
-//! (OLAP-05). #1747: a credential is verified from the request's head,
+//! (OLAP-05). a credential is verified from the request's head,
 //! before any body byte is read, and the body must then be the one it
 //! signed; idle, trickling or forged connections wait in a bounded
 //! pre-admission stage, never on an engine worker.
@@ -510,7 +510,7 @@ fn malformed_bodies_and_unknown_routes_are_refused_before_routing() {
     assert!(!daemon.database_exists(&b));
 }
 
-/// #1710 / #1747: a caller whose credential does not verify is refused on
+/// / a caller whose credential does not verify is refused on
 /// its head alone: the daemon answers without waiting for (or allocating)
 /// the body it declares, so such a caller cannot hold a worker for a body.
 /// That includes a forged signature under a key id the keyring holds (key
@@ -567,7 +567,7 @@ fn declare_huge_body(daemon: &Daemon, authorization: &str) -> Vec<u8> {
     response
 }
 
-/// #1747: a credential whose signed digest is not the body's is refused
+/// a credential whose signed digest is not the body's is refused
 /// with the uniform answer, whatever the body's length, and writes nothing.
 #[test]
 fn a_body_other_than_the_one_signed_is_refused() {
@@ -597,7 +597,7 @@ fn idle(daemon: &Daemon) -> TcpStream {
     stream
 }
 
-/// #1747: connections that never finish their head, and forged ones whose
+/// connections that never finish their head, and forged ones whose
 /// answers are never read, more of them than there are engine workers, do
 /// not keep an authenticated call from an engine worker: they wait in the
 /// pre-admission stage, not on a worker.
@@ -628,7 +628,7 @@ fn idle_and_forged_connections_never_hold_an_engine_worker() {
     drop(held);
 }
 
-/// #1747: one peer opening more connections than its share of the
+/// one peer opening more connections than its share of the
 /// pre-admission stage is answered busy at once for the rest; the daemon
 /// spawns nothing for them and keeps serving.
 #[test]

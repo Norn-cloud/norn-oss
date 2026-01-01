@@ -1,8 +1,3 @@
-// What a renderer may offer, read from the admitted machine (UI-MACHINE-1): a control is enabled
-// exactly when the current state has a transition on one of its events whose guard holds. No
-// renderer decides on its own which buttons exist; the declared machine does, and the server
-// decides what any call is allowed to do.
-
 import type { Evaluate, Fields, Machine, MachineEvent, Snapshot } from "./machine.ts"
 
 /** The user events a node raises, in declaration order. */

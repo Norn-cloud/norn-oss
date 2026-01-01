@@ -1,6 +1,6 @@
 //! Wire types for the machine-checkable boundary between conservation checking
 //! and authority commit. The boundary functions and the sealed
-//! `LedgerPackSeal` live in `norn_checker::quantity_ledger` (T1-CHK-1).
+//! `LedgerPackSeal` live in `norn_checker::quantity_ledger`.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

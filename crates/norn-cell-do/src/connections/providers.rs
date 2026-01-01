@@ -3,7 +3,6 @@
 //! `scripts/connections/extract_openconnector.py` into
 //! `registry/connections/providers.json`. Each entry's `auth` is a
 //! `norn_ir::ConnectorAuth::Oauth2` value, checked as one when loaded.
-//!
 //! PROVIDER-WITHHELD-1: an entry the generator marks `withheld` (Shopify,
 //! until its adapter exists) keeps its metadata, and every connection call
 //! naming it is refused with that reason before anything is stored or sent.
@@ -60,7 +59,7 @@ pub struct Provider {
     /// URL template parameters a connection must supply.
     pub url_parameters: Vec<String>,
     /// Why the host refuses to connect this provider yet
-    /// (PROVIDER-WITHHELD-1); `None` when it is enabled.
+    /// `None` when it is enabled.
     pub withheld: Option<String>,
 }
 
@@ -169,8 +168,7 @@ fn label(value: &str) -> bool {
 }
 
 impl Provider {
-    /// `template` with every `{param}` filled from `params` (PROVIDER-URL-1).
-    ///
+    /// `template` with every `{param}` filled from `params`.
     /// # Errors
     /// A missing parameter, or one that is not a lowercase DNS label.
     pub fn fill(

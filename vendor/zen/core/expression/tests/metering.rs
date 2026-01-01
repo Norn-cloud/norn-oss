@@ -150,7 +150,7 @@ fn too_large(err: Option<IsolateError>) -> bool {
     )
 }
 
-/// Norn (#1711): an interval is charged its logical element count (saturating at
+/// Norn: an interval is charged its logical element count (saturating at
 /// `u64::MAX`, independent of `usize`) before anything else, so a budget that cannot
 /// pay for it is `BudgetExhausted` on every target, wasm32 included.
 #[test]
@@ -165,7 +165,7 @@ fn huge_intervals_exhaust_the_budget_on_every_target() {
     }
 }
 
-/// Norn (#1711): past the materialization ceiling, an unmetered run (the public
+/// Norn: past the materialization ceiling, an unmetered run (the public
 /// `evaluate_expression`) and a metered run that could pay are both refused with
 /// `IntervalTooLarge` before any allocation; the ceiling itself materializes.
 #[test]
@@ -188,7 +188,7 @@ fn huge_intervals_are_refused_before_materialization() {
     assert_eq!(at.ok(), Some(json!(1_000_000)));
 }
 
-/// Norn (#1711): open bounds at the `i64` limits enumerate without overflowing.
+/// Norn: open bounds at the `i64` limits enumerate without overflowing.
 #[test]
 fn open_interval_bounds_at_the_i64_limits_do_not_overflow() {
     const MIN: &str = "-9223372036854775808";

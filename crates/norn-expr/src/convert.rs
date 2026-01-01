@@ -78,7 +78,7 @@ pub(crate) fn scaled_site(
 /// Converts a Norn value to the engine's form. Strings and keys are
 /// NFC-normalized, the form Norn1 canonicalizes them to, so every string the
 /// evaluator sees is at most as long as its canonical bytes (the static cost
-/// estimate's slice premise; T1-EXPR-4).
+/// estimate's slice premise).
 pub(crate) fn to_variable(value: &Value) -> Result<Variable, ExprError> {
     Ok(match value {
         Value::Null => Variable::Null,

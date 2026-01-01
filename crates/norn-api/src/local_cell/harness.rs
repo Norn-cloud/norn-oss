@@ -1,6 +1,5 @@
-//! `norn test` scenario seam (OBS-EVIDENCE-1): trusted local-fixture intake and
+//! `norn test` scenario seam: trusted local-fixture intake and
 //! reviewed quarantine assertions over an isolated in-memory [`LocalCell`].
-//!
 //! The seam is reachable only through [`ScenarioCell`], compiled only with the
 //! `scenario-harness` feature (enabled by `norn-cli` alone) and constructible
 //! only in memory, so no file-backed or served cell ever exposes it.

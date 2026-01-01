@@ -1,4 +1,4 @@
-//! `norn-olapd`: the tenant analytics engine next to the cell host (D102).
+//! `norn-olapd`: the tenant analytics engine next to the cell host.
 //! See [`norn_cell_do::olapd`]. `norn-olapd --health` asks the running
 //! daemon's `/healthz` and exits 0 when it answers. `norn-olapd --new-key
 //! <kid>` prints a fresh signing key for the cell host

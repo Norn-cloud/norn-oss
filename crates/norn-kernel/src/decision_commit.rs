@@ -1,5 +1,4 @@
-//! The decision-result commit path (T2-KER-2b, ruling 2026-09-25 §3, §5).
-//!
+//! The decision-result commit path (§5).
 //! A `decide` graph returns a [`DecisionOutput`]: canonical
 //! [`FactChange`]s, command records, and timer records. This module turns it
 //! into **one** [`CellCommit`] — fact writes, ledger [`FactEvent`]s, command
@@ -104,9 +103,9 @@ pub struct TypeCatalog<'a> {
 
 /// Work a catalog derives from its object, interface, extension and
 /// property-type definitions alone, done once instead of once per checked
-/// row (#1417 P5) or per commit (ADMIT-CACHE-1, #1533): the effective model,
+/// row or per commit: the effective model,
 /// compiled expressions, expression environments, prepared invariants and
-/// (ADMIT-CACHE-2) the law plan of each law set bound over them.
+/// the law plan of each law set bound over them.
 /// Builder methods that change those definitions start a new one;
 /// [`TypeCatalog::with_definition_work`] shares one across catalogs built
 /// over the same definitions (a cell model keeps one per definitions
@@ -163,7 +162,7 @@ impl<'a> TypeCatalog<'a> {
         }
     }
 
-    /// ADMIT-CACHE-1 (#1533): this catalog's definition work, to share with
+    /// ADMIT-CACHE-1: this catalog's definition work, to share with
     /// later catalogs over exactly the same object, interface, extension and
     /// property-type definitions.
     #[must_use]
@@ -171,7 +170,7 @@ impl<'a> TypeCatalog<'a> {
         Arc::clone(&self.work)
     }
 
-    /// ADMIT-CACHE-1 (#1533): reuse `work` that a catalog over exactly the
+    /// ADMIT-CACHE-1: reuse `work` that a catalog over exactly the
     /// same object, interface, extension and property-type definitions
     /// derived (from [`Self::definition_work`]). Call it after those
     /// builders: each of them starts new work. Laws and action rules are not
@@ -468,10 +467,8 @@ impl<'a> TypeCatalog<'a> {
     /// its declared default or `null`. Computed properties are omitted.
     /// VAL-DECIMAL-SCALE-1: Decimal and Record domains, including defaults,
     /// are checked before a link can commit. Valid timestamps normalize to UTC.
-    ///
     /// An unknown source type or link returns `submitted` unchanged; callers
     /// that admit link facts must fail closed when the shared shape is absent.
-    ///
     /// # Errors
     ///
     /// Returns [`EffectiveValuesError::Runtime`] when a submitted typed value
@@ -833,7 +830,6 @@ impl<'a> TypeCatalog<'a> {
     /// MANIFEST-LAWS-1: every invariant that applies to `object_type`, with
     /// its owner, in the order the per-row evaluator checks them. A bulk
     /// path reads this to evaluate the same declarations, or to refuse.
-    ///
     /// # Errors
     /// Returns the name of an interface referenced by the object's lineage
     /// that is absent from this catalog.
@@ -2946,7 +2942,6 @@ where
 /// The whole commit [`commit_decision`] would submit, for a host that commits
 /// a decision through a host-specific verb (RUN-LEDGER-1's run start). The
 /// host commit still runs every commit check; nothing is committed here.
-///
 /// # Errors
 /// The [`DecisionRefusal`] of preparation.
 pub fn decision_cell_commit<E, C, T, X>(
@@ -2989,7 +2984,7 @@ pub(crate) fn fact_key(change: &FactChange) -> FactKey {
 /// The identity a `set` or `transition` writes: `key` itself, or, when the
 /// decision read no object under it, the one existing object in its read
 /// slice with the same key whose concrete type is a subtype of `key`'s type
-/// (#3079). Single-object and list-entry reads can both resolve to concrete
+/// . Single-object and list-entry reads can both resolve to concrete
 /// subtype identities while a decision names a declared supertype; only an
 /// existing read identity authorizes that alias. Writes retain the version
 /// read, so compare-and-swap is unchanged.
@@ -3124,8 +3119,6 @@ fn apply_change<X>(
             && stamp.is_some_and(|stamp| stamp.permits(&key, property, value))
     };
     let forbidden = match change {
-        // ACTOR-STAMP-1: a command create writes a protected property only
-        // as the kernel's stamp of the verified principal.
         FactChange::Create { values, .. } => {
             origin != AdmissionOrigin::OwnedRows
                 && values.iter().any(|(property, value)| {

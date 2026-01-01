@@ -1,7 +1,6 @@
-//! The provenance envelope on instances (T8-ID-1, #2603, provenance part;
-//! ruling 2026-09-25 §2: "Provenance is not a feature; it is refusing to
+//! The provenance envelope on instances (provenance part;
+//! : "Provenance is not a feature; it is refusing to
 //! discard the observation").
-//!
 //! Every fact that entered from outside carries one [`InstanceProvenance`]
 //! per contributing source record: the record's identity in its source system
 //! ([`SourceRecordRef`]), the [`MappingVersion`] and optional transform that

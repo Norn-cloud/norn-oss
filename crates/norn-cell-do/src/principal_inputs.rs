@@ -1,6 +1,5 @@
-//! PRINCIPAL-INPUT-1 (#1091): this host's resolver of a decision's declared
+//! PRINCIPAL-INPUT-1: this host's resolver of a decision's declared
 //! principal inputs.
-//!
 //! The inputs come from the request's verified principal
 //! ([`crate::policy::Caller`]: the token mapped through the declared role
 //! table) and the kernel PDP, never from the request. The catalog is the one

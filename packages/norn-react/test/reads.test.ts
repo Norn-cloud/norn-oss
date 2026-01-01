@@ -1,5 +1,3 @@
-// How the renderer reads its answers (#1762 milestone C): every machine outcome of a read or a call
-// becomes exactly one closed state, the server's document carried as sent.
 import { expect, test } from "bun:test"
 import { bindingRead, callStateOf, readStateOf } from "../src/reads.ts"
 import type { DataBinding } from "../src/ux.ts"

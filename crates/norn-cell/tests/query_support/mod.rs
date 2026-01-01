@@ -168,7 +168,7 @@ pub(crate) fn put(key: &str, input: i64, recovered: i64, at: &str, metal: &str) 
         ]),
     }
 }
-/// #1175: the `created` ledger event of `write`, carrying its values.
+/// the `created` ledger event of `write`, carrying its values.
 pub(crate) fn created_event(write: &FactWriteRow) -> Option<V> {
     let FactWriteRow::Put {
         object_type,
@@ -184,7 +184,7 @@ pub(crate) fn created_event(write: &FactWriteRow) -> Option<V> {
         ("values".to_owned(), V::Object(values.clone())),
     ])))
 }
-/// #1175: the `set` ledger event of `write`'s `property`, carrying its value.
+/// the `set` ledger event of `write`'s `property`, carrying its value.
 pub(crate) fn set_event(write: &FactWriteRow, property: &str) -> Option<V> {
     let FactWriteRow::Put {
         object_type,
@@ -236,7 +236,7 @@ pub(crate) fn signed_delta(before: &Decimal, after: &Decimal) -> Decimal {
     Decimal::parse(&format!("{difference}e-6")).expect("exact signed difference")
 }
 /// The fixture rows in [`WORLD`]: a raw batch, which only `norn-cell`'s own
-/// suites can commit (#1485 S6).
+/// suites can commit.
 pub(crate) fn load_batch() -> CommitBatch {
     CommitBatch {
         world: WORLD.into(),
@@ -357,8 +357,6 @@ pub(crate) fn quality_fixture() -> (QualityHost, QuestionPlan, QueryContext) {
         )
         .expect("install");
     context.world = norn_cell::MAIN_WORLD.into();
-    // #1485 S6: the rows land through the kernel path, as any fixture outside
-    // `norn-cell`'s own suites must.
     let mut host: QualityHost =
         norn_cell::SqliteCell::new(store, context.scope.clone(), |_| BTreeMap::new())
             .expect("host");

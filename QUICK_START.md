@@ -6,12 +6,12 @@ to each `drop-*` release, or you can build from a checkout of this repository.
 
 ## Which CLI (`norn` vs `norn-ts`)
 
-Two distinct CLIs ship in this repository ([#1451](https://github.com/Norn-cloud/norn-oss/issues/1451)):
+Two distinct CLIs ship in this repository:
 
 | | `norn` (native Rust binary) | `norn-ts` (TypeScript project & SDK CLI) |
 |---|---|---|
 | Source | `crates/norn-cli` | `tools/norn-ts` (`src/cli.ts`) |
-| Run it as | `~/.cache/norn/runtime/bin/norn`, `target/release/norn`, or `cargo run -p norn-cli --` | `bun tools/norn-ts/src/cli.ts`, or `bunx norn-ts` inside a project made by `norn-ts init` |
+| Run it as | `$XDG_CACHE_HOME/norn/runtime/bin/norn`, `target/release/norn`, or `cargo run -p norn-cli --` | `bun tools/norn-ts/src/cli.ts`, or `bunx norn-ts` inside a project made by `norn-ts init` |
 | Commands | `check` (`--source` or `--artifacts`), `compile`, `fmt`, `profile`, `question`, `dashboard`, `test`, `dev`, `explain`, `eval`, `mcp`, `remote`, `cell`, `source`, `capabilities`, `openapi`, `source-digest`, `version` | `setup`, `init`, `codegen --ts`, `seed`, `plan`, `apply`, plus TS-wrapped `dev`, `fmt`, `check`, `compile`, `profile`, `question`, `dashboard`, `explain` |
 | Use it to | compile, format, check, test, explain, serve MCP, evaluate decisions, and manage hosted cells natively | fetch prebuilt runtime binaries, scaffold projects, generate `@norn/sdk` types, and run the TS dev/deploy wrapper |
 
@@ -20,7 +20,7 @@ If you are a coding agent building a Norn app, start with the [Agent Handbook (C
 ## Fastest setup from a checkout (`norn setup`)
 
 `norn setup` downloads and verifies the prebuilt checker WASM, dev host, and Rust
-`norn` from a GitHub release into `~/.cache/norn/runtime/`, so you do not need
+`norn` from a GitHub release into `$XDG_CACHE_HOME/norn/runtime/`, so you do not need
 a local Rust toolchain just to author and run definitions:
 
 ```sh

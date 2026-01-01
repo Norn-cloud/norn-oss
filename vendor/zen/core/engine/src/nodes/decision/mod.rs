@@ -39,7 +39,7 @@ impl NodeHandler for DecisionNodeHandler {
 
     #[expect(
         clippy::await_holding_refcell_ref,
-        reason = "Norn #3404: each sub-decision node owns its handler and the graph future is driven to completion without re-entering it"
+        reason = "each sub-decision node owns its handler and the graph future is driven to completion without re-entering it"
     )]
     async fn handle(&self, ctx: NodeContext<Self::NodeData, Self::TraceData>) -> NodeResult {
         if let Some(contracts) = &ctx.extensions.contracts {
@@ -54,8 +54,6 @@ impl NodeHandler for DecisionNodeHandler {
                     .and_then(|value| ctx.success(value));
             }
         }
-        // Norn (#1708): the child graph runs on the value the host carries across,
-        // and a host-shaped child sees no caller node data through `$nodes`.
         let shaped = cross(&ctx, &ctx.input, true)?;
         let shaped_input = shaped.is_some();
         let input = shaped.unwrap_or_else(|| ctx.input.clone());
@@ -134,7 +132,7 @@ impl NodeHandler for DecisionNodeHandler {
     }
 }
 
-/// Norn (#1708): checks `value` at the sub-decision boundary of `ctx`
+/// Norn: checks `value` at the sub-decision boundary of `ctx`
 /// ([`DecisionContracts::cross`](crate::nodes::DecisionContracts::cross)) and
 /// returns the host-shaped value to carry across, if any.
 fn cross(

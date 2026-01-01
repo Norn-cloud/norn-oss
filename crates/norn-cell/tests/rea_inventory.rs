@@ -628,7 +628,7 @@ fn checkpoint(cell: &Cell, scenario: &str, objects: &[(&str, &str)]) {
         .collect();
     let dump = serde_json::to_vec(&cell.store().read().dump().unwrap()).unwrap();
     eprintln!(
-        "T1-C1 {scenario} dump_sha256={:x} objects={}",
+        "{scenario} dump_sha256={:x} objects={}",
         Sha256::digest(dump),
         serde_json::to_string(&state).unwrap()
     );

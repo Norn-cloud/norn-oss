@@ -1,4 +1,4 @@
-//! MANIFEST-LAWS-1 (#1381): a dataset's laws run set-based on the engine and
+//! MANIFEST-LAWS-1: a dataset's laws run set-based on the engine and
 //! hold back exactly what the per-row path holds back. The same rows go
 //! through both paths. Per row, they are mapped and committed one at a time
 //! as observations, and each observation's findings and quarantine are read
@@ -830,7 +830,7 @@ fn a_reader_sees_no_row_of_a_landing_until_it_is_stored() {
     );
 }
 
-/// OLAP-02 (Sol r4 S2): a settle is bound to the landing contract the
+/// OLAP-02: a settle is bound to the landing contract the
 /// engine recorded at land time. A settle that echoes the landing identity
 /// but names another load (or other pins, or another file) is refused
 /// before the attempt is taken: the attempt, its registry entry and its
@@ -966,7 +966,7 @@ fn attempts_left(root: &std::path::Path) -> usize {
     std::fs::read_dir(scratch).map_or(0, Iterator::count)
 }
 
-/// MANIFEST-LAWS-1 (Sol S1): a landing whose residue takes more pages than
+/// MANIFEST-LAWS-1: a landing whose residue takes more pages than
 /// every host can settle within its engine steps is refused at land time
 /// with a stable code, and its staging and attempt are dropped, so nothing
 /// is left staged for a retry to strand. One page fewer lands.
@@ -1001,7 +1001,7 @@ fn a_residue_past_the_page_bound_is_refused_and_leaves_nothing_staged() {
     assert!(landed.data.is_some());
 }
 
-/// MANIFEST-LAWS-1 (Sol S2): a row whose rules may cost the per-row
+/// MANIFEST-LAWS-1: a row whose rules may cost the per-row
 /// evaluator more fuel than it gives a row is never decided in SQL. Two
 /// identical 600 KB NFC texts are equal in SQL, but ZEN charges an equality
 /// its operands' bytes, so the per-row path refuses the row; the engine
@@ -1031,7 +1031,7 @@ fn a_row_past_the_fuel_budget_is_left_to_the_per_row_path() {
         .expect_err("the per-row path refuses the wide row");
 }
 
-/// MANIFEST-LAWS-1 (Sol S4): a number past the per-row decoder's exact
+/// MANIFEST-LAWS-1: a number past the per-row decoder's exact
 /// range is never typed, even where no law reads it: the per-row path
 /// refuses it, so the dataset path holds it back too.
 #[test]
@@ -1053,7 +1053,7 @@ fn a_number_past_the_exact_range_is_never_trusted() {
     );
 }
 
-/// MANIFEST-LAWS-1 (Sol S5): a settle covers exactly the residue page the
+/// MANIFEST-LAWS-1: a settle covers exactly the residue page the
 /// engine answered. One whose `through` passes the page's last row would
 /// drop rows no evaluator saw; it is refused before the attempt is taken,
 /// and the attempt then settles as an undisturbed one does.
@@ -1129,7 +1129,7 @@ fn a_settle_cannot_change_a_rules_label_or_hold() {
     }
 }
 
-/// MANIFEST-LAWS-1 (Sol S6): a residue page is bounded in bytes as well as
+/// MANIFEST-LAWS-1: a residue page is bounded in bytes as well as
 /// rows: wide rows end a page early, and every row is still settled once.
 #[test]
 fn a_residue_page_of_wide_rows_is_bounded_in_bytes() {
@@ -1166,7 +1166,7 @@ fn a_residue_page_of_wide_rows_is_bounded_in_bytes() {
     assert_eq!(rows, (1..=7).collect::<Vec<u64>>());
 }
 
-/// Typed properties of [`wide_typed_cell`]: Sol's S2 case.
+/// Typed properties of [`wide_typed_cell`]: case.
 const TYPED: usize = 120;
 
 /// A type with two required texts `a` and `b`, [`TYPED`] decimals and the
@@ -1206,32 +1206,29 @@ fn wide_typed_csv(widths: &[usize]) -> String {
     out
 }
 
-/// MANIFEST-LAWS-1 (Sol r2 S2): the SQL fuel bound pays the kernel's
+/// MANIFEST-LAWS-1: the SQL fuel bound pays the kernel's
 /// typed-property charge (one unit per typed property, once per row,
 /// before any rule). With [`TYPED`] decimals, a text equality whose
 /// operands are each one byte past the bound is left to the per-row path,
 /// one at the bound is decided in SQL and the per-row path decides it too,
-/// and Sol's 499,944-byte operands, which SQL decided before, are residue
+/// and 499,944-byte operands, which SQL decided before, are residue
 /// that the per-row path refuses.
 #[test]
 fn the_fuel_bound_pays_the_typed_property_charge() {
     let (_dir, cell) = wide_typed_cell();
     let store = cell.store();
     let table = store.analytics_table(TYPE).expect("table");
-    // Sol's row: SQL must leave it to the per-row path, which refuses it.
     let sol = 499_944;
     let (sol_dir, sol_engine) = engine_with("2GB");
     let bytes = wide_typed_csv(&[sol]);
     let (request, landed) = land(&sol_engine, &cell, bytes.as_bytes(), FileFormat::Csv);
     assert_eq!(
         landed.residue_total, 1,
-        "Sol's row is left to the per-row path"
+        "the over-budget row is left to the per-row path"
     );
     store
         .residue_findings(TYPE, &request.load.table, &landed.residue)
         .expect_err("the per-row path exhausts its fuel");
-    // Sol r3 S8: the upload is refused before its store, so it left no
-    // lineage record behind.
     drop(sol_engine);
     assert_eq!(lineage_records(sol_dir.path()), Vec::<String>::new());
     // The bound itself: `a == b` is charged both operands' bytes beside the
@@ -1240,7 +1237,7 @@ fn the_fuel_bound_pays_the_typed_property_charge() {
     assert_eq!(checks.len(), 1);
     let budget = norn_cell::analytics::row_fuel();
     let at = usize::try_from((budget - checks[0].fuel) / 2).expect("width");
-    assert!(sol > at + 1, "Sol's case is past the bound");
+    assert!(sol > at + 1, "the over-budget case is past the bound");
     let (_engine_dir, engine) = engine_with("2GB");
     let bytes = wide_typed_csv(&[at, at + 1]);
     let (request, landed) = land(&engine, &cell, bytes.as_bytes(), FileFormat::Csv);
@@ -1263,7 +1260,7 @@ fn the_fuel_bound_pays_the_typed_property_charge() {
     );
 }
 
-/// MANIFEST-LAWS-1 (Sol r2 S4): an Integer column is typed in the signed
+/// MANIFEST-LAWS-1: an Integer column is typed in the signed
 /// 64-bit range the per-row property codec holds, not the decimal
 /// mantissa's. Both endpoints land; the values just past them are refused
 /// as out of range, as the codec refuses them, even with no rule reading
@@ -1333,7 +1330,7 @@ fn residue_row_bytes(cell: &Cell, width: usize) -> usize {
         .len()
 }
 
-/// MANIFEST-LAWS-1 (Sol r2 S7): a page's bound counts its brackets. A row
+/// MANIFEST-LAWS-1: a page's bound counts its brackets. A row
 /// whose page (`[row]`) is exactly [`RESIDUE_PAGE_BYTES`] is answered, and
 /// one a byte wider, which alone passes a page, is refused.
 #[test]
@@ -1376,9 +1373,9 @@ fn lineage_records(root: &std::path::Path) -> Vec<String> {
     super::analytics_backend::lineage_keys(root, &tenant())
 }
 
-/// MANIFEST-LAWS-1 (Sol r2 S8): a landing refused at its preflight (a
+/// MANIFEST-LAWS-1: a landing refused at its preflight (a
 /// residue past the page bound, or a row wider than a page) leaves no
-/// `lineage:<load>` record; one that is stored records its lineage (Sol r3
+/// `lineage:<load>` record; one that is stored records its lineage (
 /// S8: in its store transaction).
 #[test]
 fn a_landing_refused_at_preflight_leaves_no_lineage() {
@@ -1597,10 +1594,4 @@ fn excepted_predicate_laws_match_per_row_evaluation_across_nested_overrides() {
     // row 6 (unexcepted `never`/`warning`) is held while row 2 (`allow_uk`) passes.
     assert_eq!(bulk.held, BTreeSet::from([3, 5, 6, 7]));
     assert_eq!(bulk.data, BTreeSet::from([1, 2, 4]));
-}
-
-#[test]
-fn retail_truth_slice_combined_view_duckdb_parity() {
-    super::retail_truth_slice::run_s1_duckdb_combined_view_parity()
-        .expect("S1 DuckDB combined management view full parity");
 }

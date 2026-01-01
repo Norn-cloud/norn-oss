@@ -1,6 +1,3 @@
-// LIFE-SOUND authoring (#1126, #1176 unit B): a lifecycle in machine shape, with endings,
-// facts, deadlines, external events and compensations, and a law with labelled exceptions,
-// lower to today's IR; the checker proves no dead ends and reports planted ones by code.
 import { expect, test } from "bun:test"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -10,9 +7,6 @@ import { checker, CHECKER_PKG_ENV } from "./checker.ts"
 if (!checker && process.env.CI) throw new Error(`${CHECKER_PKG_ENV} is required in CI`)
 
 const SOURCE = `// Intent: a lifecycle in machine shape with outcome-classified endings, a fact,
-// a deadline, an external event and a compensation (LIFE-SOUND-1..8, #1126), and
-// a law with labelled exceptions (unless, #1126 R4). Everything lowers to
-// today's IR; the checker proves no dead ends.
 import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
 
@@ -238,7 +232,6 @@ export const big = Norn.obligation("big", { on: Sale, must: (s) => s.reported, c
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
 
-// TABLE-UNIQUE-1: a unique table's rows must be proved disjoint by the checker.
 const table = (rows: string, input = `Schema.Struct({ tier: Schema.Literals(["a", "b", "c"]), vip: Schema.Boolean })`, hit = "unique") => `import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
 export const Tier = Norn.decision({ id: "shop.rule.tier", title: "Tier", version: "0.1.0", contract: "sub_decision", scopeRequired: ["orgId", "environmentId"], hit: "${hit}",
@@ -285,7 +278,6 @@ export const Tier = Norn.decision({ id: "shop.rule.tier", title: "Tier", version
   expect(callback.ok).toBe(false)
 })
 
-// LAW-EXAMPLE-1: examples run with the checker's law semantics.
 const EXAMPLES = `
 export const vipOverLimit = Norn.example("vip over limit is excepted", {
   of: creditLimit,

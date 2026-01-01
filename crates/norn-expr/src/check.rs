@@ -1,9 +1,7 @@
 //! The static type check of one ZEN standard expression against a closed
-//! [`ZenTypeEnv`] (T1-EXPR-2, #2519), and of one unary test against a typed
-//! subject (T1-EXPR-3b, #2521), under the `norn-expr/4` structural grammar,
-//! published as `norn-zen/7`, and its structural and cost bounds
-//! (T1-EXPR-4, #2522).
-//!
+//! [`ZenTypeEnv`], and of one unary test against a typed
+//! subject, under the `norn-expr/4` structural grammar,
+//! published as `norn-zen/7`, and its structural and cost bounds.
 //! The checker admits a small positive grammar with explicit typed runtime
 //! errors for invalid dynamic temporal text and non-integer temporal amounts.
 //! Everything outside the grammar is rejected with
@@ -25,7 +23,7 @@
 //! | arithmetic | `+ - * /` and unary `-`/`+` on numbers; `+` on two strings concatenates. Division returns null on zero or quotient overflow, so its result is nullable unless the divisor is a literal with absolute value at least one; other decimal overflow is a typed runtime error |
 //! | comparison | `==`/`!=` on two non-null scalars of one type (strings and enum values are one type; raw date/timestamp wire values compare for same-kind equality; parsed date/timestamp values compare semantically); `< <= > >=` on numbers or two parsed values of one temporal kind |
 //! | membership | `x in list` / `x not in list` with `x` a non-null bool, number, or string and `list` a non-null list of that scalar kind (disjoint literal sets and `[]` are always-constant); `n in [a..b]` (any brackets) with number `n`, `a`, `b`. A range is admitted only as the right side of `in` |
-//! | logic | `and`, `or`, `not` on booleans; `c ? a : b` with a boolean condition and branches of one type |
+//! | logic | `and`, `or`, `not` on booleans; `c ? a: b` with a boolean condition and branches of one type |
 //! | builtins | `len(string or list)`; `split(string, "")` (Unicode scalars plus empty ends); `lower`/`upper`/`trim(string)`; `contains`/`startsWith`/`endsWith(string, string)`; `tokens(text, 'alnum', maxCount, maxLength)` with literal integer caps 0..=256; `take(text, maxScalars)` with a literal integer cap 0..=16384; `join(list of strings, separator)` with a literal separator of at most 256 bytes; `abs`/`floor`/`ceil(number)`; `round`/`trunc(number[, p])` with `p` an integer literal 0..=28; `sum(list of numbers)`; `date(text)` / `timestamp(text)`; `days_between(date, date)` / `add_days(date, integer)`; `seconds_between(timestamp, timestamp)` / `add_seconds(timestamp, integer)`; `intervals_overlap` / `interval_gap_seconds` / `interval_intersection_seconds`; `resolve_local_timestamp` |
 //! | closures | `some`/`all`/`none`/`one`/`filter`/`count(list, bool body)`, `map(list, body)` with a non-null body, `flatMap(list, list body)`; the body is itself `norn-expr/4` |
 //! | unary tests | ([`check_unary`]) parts joined by `,`/`or`/`and`; each part, as zen desugars it (`> 5` is `$ > 5`, `'a'` is `$ == 'a'`, `[1..5]` and `[1, 2]` are `$ in ...`, a boolean part is used as is), a non-null `bool` under the rules above. `""` is the wildcard |
@@ -41,24 +39,21 @@
 //! checking. Temporal arithmetic accepts integer-valued numbers at runtime,
 //! rejects fractional literals during checking, and fails with a typed
 //! evaluation error for fractional dynamic values or range overflow.
-//!
 //! `tokens` recognizes maximal ASCII `[A-Za-z0-9]+` runs; non-ASCII scalars
 //! are boundaries after Norn's NFC input normalization. `take` counts Unicode
 //! scalar values. `join` refuses output above 16 KiB. The bounded string
-//! builtins are unconditional in the vendored engine (#3404).
-//!
+//! builtins are unconditional in the vendored engine.
 //! Not in `norn-zen/7`: user-defined functions and recursion (zen has
 //! neither beyond assignments, which are rejected), string templates, slices, indexing other than the
-//! in-bounds literal form, dynamic reads, ambient date/time operations (`d()`, date
+//! in-bounds literal form, dynamic reads, ambient date/time operations (`d`, date
 //! methods, date ranges, epoch-seconds/millis builtins), a range anywhere but the right of `in`, conversions
 //! (`string`/`number`/`bool`), `merge`/`mergeDeep`/`values`/`keys`, regex,
 //! aggregates over possibly-empty lists other than `sum`/`count`, `in` on a
 //! record (key test), `%`/`^`, assignments, `$root`, `$` outside a unary
 //! test, and every other builtin.
-//! Widening the profile further belongs to T1-EXPR-6 (#2766), each addition
+//! Widening the profile further belongs to, each addition
 //! proven total.
-//!
-//! # Bounds (T1-EXPR-4, #2522)
+//! # Bounds
 //!
 //! "Non-recursive" is not "bounded" (zen adoption review F3), so an admitted
 //! expression is also bounded, structurally and in cost:
@@ -572,7 +567,7 @@ pub fn validate_unary_evaluation_source(
 ///
 /// Used when single-artifact (T2) validation defers member typing (for example
 /// on an unresolved `PropertyType::Ref` or external supertype) so disallowed
-/// builtins (`rand()`, `d()`, `keys(...)`, etc.) and unsupported constructs
+/// builtins (`rand`, `d`, `keys(...)`, etc.) and unsupported constructs
 /// still fail closed locally.
 ///
 /// # Errors

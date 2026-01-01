@@ -1,4 +1,4 @@
-//! PRINCIPAL-INPUT-1 (#1091): the admission matrix of a `decide` rule's
+//! PRINCIPAL-INPUT-1: the admission matrix of a `decide` rule's
 //! declared principal inputs and the principal attribute catalog.
 
 use std::collections::BTreeSet;

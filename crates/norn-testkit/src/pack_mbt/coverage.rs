@@ -1,5 +1,4 @@
-//! Domain Model Coverage Observer (José Valim style, #1656).
-//!
+//! Domain Model Coverage Observer (José Valim style).
 //! Computes the exact expected coverage surface directly from an
 //! [`AdmittedPack`] — every declared `(object_type, lifecycle, from -> to)`
 //! transition, every `immutable` state and `immutable: true` entity refusal,
@@ -306,7 +305,7 @@ pub struct DomainCoverageReport {
 }
 
 impl DomainCoverageReport {
-    /// Returns `Ok(())` when every declared transition was exercised at least once.
+    /// Returns `Ok` when every declared transition was exercised at least once.
     ///
     /// # Errors
     ///
@@ -322,7 +321,7 @@ impl DomainCoverageReport {
         }
     }
 
-    /// Returns `Ok(())` when every declared immutable state and immutable entity
+    /// Returns `Ok` when every declared immutable state and immutable entity
     /// had its refusal exercised at least once.
     ///
     /// # Errors
@@ -339,7 +338,7 @@ impl DomainCoverageReport {
         }
     }
 
-    /// Returns `Ok(())` when every Cedar rule had both an `allow` and a `deny` hit.
+    /// Returns `Ok` when every Cedar rule had both an `allow` and a `deny` hit.
     ///
     /// # Errors
     ///
@@ -355,7 +354,7 @@ impl DomainCoverageReport {
         }
     }
 
-    /// Returns `Ok(())` when every governing law had both `holds` and `violated` exercised.
+    /// Returns `Ok` when every governing law had both `holds` and `violated` exercised.
     ///
     /// # Errors
     ///

@@ -80,7 +80,6 @@ pub(super) fn creator_stamp(
 /// downstream (an approval gate, a dry run) ever sees it. A `set` of a
 /// protected, lifecycle or undeclared property stays a separate change,
 /// which preparation refuses as it refuses any such write.
-///
 /// # Errors
 ///
 /// [`DecisionRefusal::InvalidOutput`] for a writer value its property refuses.
@@ -162,7 +161,6 @@ where
         .clone()
         .unwrap_or_else(|| ObjectTypeName(object_kind.to_owned()));
     check_kind(catalog, &object_type, object_kind)?;
-    // CREATE-WRITER-1: the writer's closure is resolved before any host read.
     let rule = crate::synchronous_rule::resolve::<H::Error>(catalog, call)?;
     let naming_series = type_series(catalog, &object_type);
     if matches!(write_mode, UpsertWriteMode::CreateOnly)
@@ -203,11 +201,6 @@ where
             series.declaration,
             envelope,
         );
-        // No honest target exists for some allocator failures. Conceal all
-        // refusals alike unless diagnostic access was separately granted, so
-        // denied calls cannot distinguish a healthy counter from a bad one.
-        // An approval's binding of the allocated commit is past the allocator
-        // and says nothing about the counter (#618).
         return outcome.map_err(|refusal| {
             if disclose || matches!(refusal, ActionRefusal::ApprovedIntentChanged) {
                 refusal
@@ -334,7 +327,6 @@ where
     if let Some(quantity) = &action.quantity_effect {
         business_input.remove(&quantity.balance_versions_field);
     }
-    // ACTOR-STAMP-1: only a create-only create stamps protected creator properties.
     let stamp = if matches!(write_mode, UpsertWriteMode::CreateOnly) && !state.exists() {
         creator_stamp(catalog, call, &target, &business_input)
     } else {
@@ -400,17 +392,11 @@ where
                 .collect()
         }
     };
-    // PRINCIPAL-INPUT-1: resolved once, after replay and write-mode checks,
-    // and recorded, exactly as a transition's are. The subject is the object
-    // the call writes, which a create only now brings into being.
     if let Some(rule) = rule {
         record.principal_inputs =
             crate::principal_inputs::resolve::<H::Error>(rule, call, authorizer, &target)?;
     }
     check_action_record_size::<H::Error>(call.action, &record, limits)?;
-    // CREATE-WRITER-1 (#1101): the writer computes the created object's
-    // remaining fields and its declared side effects from the input and the
-    // captured slice; they commit with the create as one receipt.
     let decision_links = match rule {
         Some(rule) => {
             let (facts, links) = writer_output(

@@ -1,5 +1,4 @@
-//! Static Structural Gap Detector over admitted pack IR (#1656).
-//!
+//! Static Structural Gap Detector over admitted pack IR.
 //! Operates strictly on IR (no IO, no runtime cell) and labels every finding
 //! honestly as [`EvidenceLevel::Structural`] or [`EvidenceLevel::ExhaustiveFinite`].
 //! Never invents business policy: high-impact actions lacking separation-of-duties
@@ -390,7 +389,6 @@ fn collect_action_written_fields(pack: &AdmittedPack) -> BTreeMap<String, BTreeS
                 ..
             } => {
                 entry.insert(lifecycle.as_str().to_owned());
-                // TRANSITION-PATCH-1: the transition also writes its patched properties.
                 entry.extend(set_fields.keys().map(|prop| prop.as_str().to_owned()));
                 if let Some(receipt) = accept_receipt {
                     entry.insert(receipt.digest_property.as_str().to_owned());
@@ -909,8 +907,6 @@ fn detect_high_impact_sod_questions(pack: &AdmittedPack, out: &mut Vec<Structura
         let Some(reason) = high_impact_reason(&action.root, target_is_immutable) else {
             continue;
         };
-        // ACTOR-INDEPENDENT-1: `independentOf` separates the caller from a
-        // recorded actor in the kernel, as an AccessIR SoD rule does in policy.
         if action.root.independent_of.is_empty()
             && !action_has_sod_policy(&pack.access_policies, &action.root.action_id)
         {

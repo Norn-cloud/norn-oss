@@ -334,8 +334,8 @@ fn validate_customization_approval(
 
 /// Executable boundaries retired by the rulings: there is no server-side
 /// custom TypeScript runtime (2026-09-25 §11), and inline custom execution is
-/// rejected in v1 (2026-09-27 compute boundary §1/§2, D33). Custom code is a
-/// pool Function invoked through `perform` (T1-FN-1, #2776).
+/// rejected in v1 (2026-09-27 compute boundary §1/§2). Custom code is a
+/// pool Function invoked through `perform`.
 const RETIRED_EXECUTABLE_BOUNDARIES: &[&str] = &["effectful_ts", "wasm"];
 
 fn validate_customization_executable(

@@ -4,7 +4,6 @@
 //!
 //! Every section is the summary of an existing read, under that read's own
 //! gates, and nothing else:
-//!
 //! - **Held-back records, grouped by the rule that holds them.** A type is
 //!   scanned only when the caller passes its collection gate (as
 //!   `GET /v1/objects/{type}:quarantined`), and a record is listed only when
@@ -19,7 +18,6 @@
 //! - **Sources with errors**: `source.Connection` records whose last sync
 //!   `failed` or was `partial`, through `GET /v1/objects/source.Connection`'s
 //!   own query, gates and projection.
-//!
 //! A suggested fix is computed by the server from the law the finding pins,
 //! never per pack: for an equality law `self.p == <rhs>`, the expected value
 //! is `<rhs>` over the values the law compared (the finding's DIAG-REASON-1
@@ -85,7 +83,7 @@ pub const MAX_INBOX_SOURCES: usize = 20;
 pub const SOURCE_SCAN_BOUND: usize = 500;
 /// Links read in each direction to find what a record's law compared.
 const NEIGHBOR_BOUND: usize = 64;
-/// The connection type sync reports land as (SYNC-REPORT-1).
+/// The connection type sync reports land as.
 const CONNECTION_TYPE: &str = crate::sources::CONNECTION_TYPE;
 
 /// `GET /v1/inbox` query: the scope.
@@ -553,10 +551,6 @@ fn held_back<E: SqlEngine>(
         let mut start = None;
         let (held, exhausted) = scan_type(host, access, &object_type, &mut budget, &mut start)?;
         approximate |= !exhausted;
-        // The quarantined list's row gate, outside the cell lock; a held link
-        // is disclosed as the link would be, and the snapshot is confirmed
-        // after the policy whether or not a record below reads evidence
-        // (OBS-LINK-DISPUTE-1).
         let readable: Vec<_> = held
             .into_iter()
             .filter_map(|(r, s, o)| {

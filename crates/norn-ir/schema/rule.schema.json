@@ -442,7 +442,7 @@
           }
         },
         "imports": {
-          "description": "Graph imports. In `zen-engine` an import names a policy document (a\ndictionary of output-column types). Norn has no such artifact: value\ntypes come from `EntityIR` v2, so no import resolves and the Norn\nprofile rejects every one (T3-DEC-1); the evaluator never loads one.",
+          "description": "Graph imports. In `zen-engine` an import names a policy document (a\ndictionary of output-column types). Norn has no such artifact: value\ntypes come from `EntityIR` v2, so no import resolves and the Norn\nprofile rejects every one; the evaluator never loads one.",
           "type": "array",
           "items": {
             "type": "string"
@@ -473,7 +473,7 @@
       ]
     },
     "JdmHitPolicy": {
-      "description": "JDM hit policy shared by decision tables and switch nodes.\n\nDMN policies other than `first`, `collect` and `unique` translate or are\nrejected at DMN ingress (T3-DEC-4); they have no JDM representation.",
+      "description": "JDM hit policy shared by decision tables and switch nodes.\n\nDMN policies other than `first`, `collect` and `unique` translate or are\nrejected at DMN ingress; they have no JDM representation.",
       "oneOf": [
         {
           "type": "string",
@@ -483,7 +483,7 @@
           ]
         },
         {
-          "description": "DMN `unique`, decision tables only (TABLE-UNIQUE-1, #1176): admission\nproves no two rows match one input, so evaluation selects at most one\nrow and row order never decides. A table the checker cannot prove\ndisjoint is refused, never admitted on trust.",
+          "description": "DMN `unique`, decision tables only (TABLE-UNIQUE-1): admission\nproves no two rows match one input, so evaluation selects at most one\nrow and row order never decides. A table the checker cannot prove\ndisjoint is refused, never admitted on trust.",
           "type": "string",
           "const": "unique"
         }
@@ -744,7 +744,7 @@
           ]
         },
         {
-          "description": "Custom (adapter-evaluated) node. Outside the Norn profile (D33 v1):\ndecodable only so the checker can reject it with a diagnostic.",
+          "description": "Custom (adapter-evaluated) node. Outside the Norn profile (v1):\ndecodable only so the checker can reject it with a diagnostic.",
           "type": "object",
           "properties": {
             "content": {
@@ -828,7 +828,7 @@
           ]
         },
         "key": {
-          "description": "Key of the referenced decision graph: the `artifactId` of a `RuleIR` v2\nrule that the envelope declares as a required `rule` dependency. The\nchecker resolves it and bounds the sub-decision closure (T3-DEC-1).",
+          "description": "Key of the referenced decision graph: the `artifactId` of a `RuleIR` v2\nrule that the envelope declares as a required `rule` dependency. The\nchecker resolves it and bounds the sub-decision closure.",
           "type": "string"
         },
         "orderedFold": {
@@ -1071,7 +1071,7 @@
       ]
     },
     "PrincipalInputDeclaration": {
-      "description": "One declared principal input of a `decide` rule (PRINCIPAL-INPUT-1,\n#1091): the typed column `principal.<name>` and where its value comes\nfrom. The value is resolved by the host; a request never supplies it.",
+      "description": "One declared principal input of a `decide` rule (PRINCIPAL-INPUT-1,\n): the typed column `principal.<name>` and where its value comes\nfrom. The value is resolved by the host; a request never supplies it.",
       "type": "object",
       "properties": {
         "kind": {
@@ -1559,7 +1559,7 @@
       ]
     },
     "RuleTrigger": {
-      "description": "A committed ledger event that triggers a `decide` rule (T3-DEC-3, #2671).",
+      "description": "A committed ledger event that triggers a `decide` rule.",
       "oneOf": [
         {
           "description": "A declared lifecycle transition fired on an object of `objectType`.",
@@ -1619,7 +1619,7 @@
           ]
         },
         {
-          "description": "An object of `objectType` was deleted in its source: an observed\ndelete, tombstoned or reached as a terminal lifecycle state (#3013).",
+          "description": "An object of `objectType` was deleted in its source: an observed\ndelete, tombstoned or reached as a terminal lifecycle state.",
           "type": "object",
           "properties": {
             "maxCausalDepth": {
@@ -1720,7 +1720,7 @@
       ]
     },
     "SliceDeclaration": {
-      "description": "One entry of a `decide` rule's declared read slice: one object, or (a\n[`SliceKey::Link`] key) the bounded list of objects a link reaches\n(#3079).",
+      "description": "One entry of a `decide` rule's declared read slice: one object, or (a\n[`SliceKey::Link`] key) the bounded list of objects a link reaches.",
       "type": "object",
       "properties": {
         "key": {
@@ -1736,7 +1736,7 @@
           "$ref": "#/$defs/ObjectTypeName"
         },
         "optional": {
-          "description": "A [`SliceKey::Property`] entry whose key property is absent or null\nis omitted instead of refusing the turn (#3079). A list entry is never\nrefused for being empty, so it needs no flag. Defaults to `false`; the\ncanonical form omits `false`.",
+          "description": "A [`SliceKey::Property`] entry whose key property is absent or null\nis omitted instead of refusing the turn. A list entry is never\nrefused for being empty, so it needs no flag. Defaults to `false`; the\ncanonical form omits `false`.",
           "type": "boolean"
         }
       },
@@ -1877,7 +1877,7 @@
           ]
         },
         {
-          "description": "Every target of link `link`, declared on the type of earlier\nsingle-object entry `from`, loaded as a list ordered by target key\nand bounded by the limit profile's slice records (#3079).",
+          "description": "Every target of link `link`, declared on the type of earlier\nsingle-object entry `from`, loaded as a list ordered by target key\nand bounded by the limit profile's slice records.",
           "type": "object",
           "properties": {
             "link": {
@@ -1905,7 +1905,7 @@
           ]
         },
         {
-          "description": "Bounded predicate read over stored objects of the entry's type, fenced\ninto the commit's `predicate_reads` (`TXN-PHANTOM`, #1586).",
+          "description": "Bounded predicate read over stored objects of the entry's type, fenced\ninto the commit's `predicate_reads` (`TXN-PHANTOM`).",
           "type": "object",
           "properties": {
             "predicate": {
@@ -1958,7 +1958,7 @@
       "pattern": "^[a-z][a-z0-9_]*$"
     },
     "ZenExpression": {
-      "description": "Source text of one ZEN Expression (the IR's single expression language,\nruling 2026-09-25 §3): a decision-table cell, switch condition, expression\nassignment, or action precondition.\n\nStored verbatim; parsing and type checking belong to `norn-expr` and\n`norn-checker`.",
+      "description": "Source text of one ZEN Expression (the IR's single expression language,\n): a decision-table cell, switch condition, expression\nassignment, or action precondition.\n\nStored verbatim; parsing and type checking belong to `norn-expr` and\n`norn-checker`.",
       "type": "string"
     }
   }

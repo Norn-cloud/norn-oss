@@ -1,5 +1,5 @@
 //! Pure, deterministic sealing rules for customization overlays, moved verbatim
-//! from `norn-ir` (T1-CHK-1, #2524). The sealing IR types stay in
+//! from `norn-ir`. The sealing IR types stay in
 //! `norn_ir::sealing`.
 use norn_ir::sealing::{
     CustomizationOverlayOperation, ExtensionPointDefinition, SealAnnotation, SealError, SealInput,

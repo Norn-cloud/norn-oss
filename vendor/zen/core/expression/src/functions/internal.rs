@@ -356,8 +356,6 @@ impl From<&InternalFunction> for Rc<dyn FunctionDefinition> {
             | IF::IntervalIntersectionSeconds
             | IF::ResolveLocalTimestamp => crate::temporal::definition(*value),
 
-            // Norn (#3404): `d()` is never registered (`FunctionRegistry` skips it);
-            // the signatures stay for the analyser and the call is refused.
             IF::Date => Rc::new(CompositeFunction {
                 implementation: Rc::new(|_| {
                     Err(anyhow::anyhow!(
@@ -392,7 +390,6 @@ pub(crate) mod imp {
     use crate::vm::VmDate;
     use crate::{Variable as V, Variable};
     use anyhow::{anyhow, Context};
-    // Norn (#3404): `regex-lite` is the only regex backend.
     use regex_lite::Regex;
     use rust_decimal::prelude::{FromPrimitive, ToPrimitive};
     use rust_decimal::{Decimal, RoundingStrategy};

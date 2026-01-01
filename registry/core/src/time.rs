@@ -1,4 +1,4 @@
-//! Norn-authored core temporal value types (`core.time`, #1584).
+//! Norn-authored core temporal value types (`core.time`).
 
 use norn_ir::{
     ArtifactEnvelope, ArtifactLifecycle, ArtifactPayload, ArtifactProvenance, EntityIrVersion,

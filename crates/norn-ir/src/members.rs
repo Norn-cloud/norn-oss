@@ -1,8 +1,6 @@
-//! Member types shared by several typed payload roots (T1-IR-1d, #2509).
-//!
+//! Member types shared by several typed payload roots.
 //! The typed roots mirror the shape today's `norn-checker` validators accept,
 //! exactly. Two consequences recur across roots and live here:
-//!
 //! - **Omitted vs `null`.** A member the validator treats as "optional, but
 //!   must be a string/object/boolean when present" rejects an explicit `null`;
 //!   `present_non_null` decodes such a member (omitted → `None`, `null` →
@@ -13,7 +11,7 @@
 //!   objects but do not reject unknown ones, so every nested typed struct keeps
 //!   its unchecked members verbatim in a flattened `additional` map. Closing
 //!   them is a validator behaviour change and is tracked separately from the
-//!   root members (T1-IR-2 typed every root member; see the crate docs).
+//!  root members (typed every root member; see the crate docs).
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -58,7 +56,7 @@ where
 /// IR JSON numbers are binary64 ([`JsonValue::Number`]), so a count written
 /// as `3` and one decoded as `3.0` are the same value. This accepts any
 /// integral, non-negative number up to 2^53 (the exact-integer range of
-/// binary64), matching the validators' `fract() == 0.0` checks; each member's
+/// binary64), matching the validators' `fract == 0.0` checks; each member's
 /// lower bound stays a checker rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, JsonSchema)]
 #[serde(transparent)]
@@ -71,8 +69,6 @@ impl<'de> Deserialize<'de> for WholeNumber {
         D: serde::Deserializer<'de>,
     {
         const MAX_EXACT: f64 = 9_007_199_254_740_992.0;
-        // Through `JsonValue`, so the number rule is the IR's under both
-        // `serde_json` number profiles (issue #2440).
         match JsonValue::deserialize(deserializer)? {
             JsonValue::Number(value)
                 if value.is_finite()

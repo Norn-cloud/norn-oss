@@ -1,6 +1,6 @@
 //! Semantic checks of compiled policies with `cedar-policy`'s own
 //! `Authorizer`: default-deny, the mandatory scope conjunct, roles, directional
-//! `rel`, and typed context values. The kernel PDP (T5-AZ-3, #2578) wraps the
+//! `rel`, and typed context values. The kernel PDP wraps the
 //! same evaluation.
 
 use std::str::FromStr;

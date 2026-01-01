@@ -1,4 +1,4 @@
-//! Security #1376 regression suite (part 2): consumers outside the entity
+//! Security regression suite (part 2): consumers outside the entity
 //! model (laws, models, views, labels, mappings, defined concepts, derived
 //! metrics, the definition catalog, flow source maps and admission receipts)
 //! resolve only what their scope sees.

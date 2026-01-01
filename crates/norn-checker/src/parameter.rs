@@ -71,7 +71,6 @@ fn eligible(candidate: &ParameterCandidate<'_>, context: &ParameterContext<'_>) 
 
 /// PARAM-BOUND-1: fall through empty scopes; use only an explicit active default.
 /// PARAM-EXACT-1: any equal-precedence active overlap refuses, including shadowed scopes.
-///
 /// # Errors
 /// Refuses ambiguity, invalid/inaccessible context, or a missing value without a default.
 pub fn resolve_parameter<'a>(

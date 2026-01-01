@@ -6,7 +6,7 @@
     reason = "integration-test crate"
 )]
 
-//! `EntityIR` v2 declared lifecycles (T3-LIFE-1, #2672): wire round-trip of
+//! `EntityIR` v2 declared lifecycles: wire round-trip of
 //! the positive fixtures, the invalid-transition fixtures decode (their
 //! faults are `norn-checker` diagnostics, not decode errors), the
 //! null-vs-omitted discipline, closed shapes, and the emitted JSON Schema.

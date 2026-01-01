@@ -6,8 +6,7 @@
     reason = "integration-test crate"
 )]
 
-//! T1-IR-1c: typed Action and Rule roots.
-//!
+//! Typed Action and Rule roots.
 //! Every Action/Rule fixture decodes through the lenient envelope root *and*
 //! through the strict typed root (`ActionRoot` / `RuleRoot`), and both
 //! re-encode to the same canonical JSON. The two new envelope fixtures pin
@@ -226,7 +225,7 @@ fn action_ui_effects_are_versioned_and_effects_are_derived_from_commands() {
     );
 }
 
-/// T3-LIFE-3 (#2867): a `fire_transition` effect names the transition it
+/// A `fire_transition` effect names the transition it
 /// fires; its target and write-set changes come from the closed enum.
 #[test]
 fn transition_action_fixture_decodes_into_the_typed_root() {
@@ -403,8 +402,8 @@ fn typed_roots_are_closed() {
     assert!(serde_json::from_value::<ActionRoot>(action).is_err());
 }
 
-/// Like the #2821 roots, `extensions` may be omitted or an object map but
-/// not explicit `null` (#2823).
+/// Like the roots, `extensions` may be omitted or an object map but
+/// not explicit `null`.
 #[test]
 fn null_extensions_are_rejected_by_the_action_and_rule_roots() {
     type Decode = fn(serde_json::Value) -> bool;
@@ -513,7 +512,7 @@ fn rule_corpus(dir: &str) -> Vec<(String, serde_json::Value)> {
         .collect()
 }
 
-/// T3-DEC-1: every valid `RuleIR` v2 corpus rule decodes into the typed JDM
+/// Every valid `RuleIR` v2 corpus rule decodes into the typed JDM
 /// root with its contract, round-trips unchanged, and a decide graph's schemas
 /// have exactly the decision contract members.
 #[test]
@@ -558,7 +557,7 @@ fn rule_ir_v2_corpus_decodes_into_the_typed_root() {
     assert!(contracts.contains(&RuleContractV2::SubDecision));
 }
 
-/// T3-DEC-1: the rejection corpus stays decodable as wire JSON (the checker,
+/// The rejection corpus stays decodable as wire JSON (the checker,
 /// not serde, owns the Norn-profile verdict), and `contract` is a closed enum.
 #[test]
 fn rule_ir_v2_contract_is_closed_and_rejections_are_checker_findings() {

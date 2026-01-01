@@ -16,8 +16,6 @@
     reason = "privacy correspondence"
 )]
 
-// #1485 S6: fixtures write through the kernel path, never the raw door.
-
 use super::governed::GovernedCommit as _;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -378,8 +376,6 @@ fn swap_retained_set(dir: &tempfile::TempDir, edit: &dyn Fn(&mut Json)) -> Strin
         .unwrap();
     let mut set: Json = serde_json::from_str(&held).unwrap();
     edit(&mut set);
-    // An out-of-process editor; this engine writes the retained tables only
-    // inside a definition-writes scope (S1, #1547).
     raw.definition_writes(|| {
         raw.execute(
             "UPDATE \"_norn_definition_version\" SET \"canonical_set\" = ?1 WHERE \"version\" = 1",
@@ -392,13 +388,6 @@ fn swap_retained_set(dir: &tempfile::TempDir, edit: &dyn Fn(&mut Json)) -> Strin
 
 #[test]
 fn a_marked_field_is_never_served_clear_from_an_empty_catalog() {
-    // S2 (#1547): a retained set that transiently declares no marking yields
-    // no declared marking. The catalog is keyed by the foreign-write
-    // revision, so the repaired set is read again; and a cell that holds
-    // labels its catalog does not resolve withholds those fields, so the
-    // marked email is masked or withheld, never served in the clear, both
-    // while the set is broken and after it is repaired at the same
-    // definitions version.
     let (cell, dir) = host("org_a", &json!({"kind": "redacted"}), Some(&SECRET));
     let clear = V::from("ada@example.com");
     let read = || get_queried_object(&cell, &scope("org_a"), Some("viewer"), TYPE, "c1", &Mapping);
@@ -415,7 +404,7 @@ fn a_marked_field_is_never_served_clear_from_an_empty_catalog() {
     assert_eq!(email(&cell, "org_a", "viewer", "c1").0, V::from("•••"));
 }
 
-/// #1519 S6: a write that changed only a withheld field is not in the
+/// a write that changed only a withheld field is not in the
 /// history: its version, commit and time would tell that a hidden value
 /// changed then. Here the second version changes only the refused email.
 #[test]
@@ -606,9 +595,7 @@ fn retained_guard_documents_are_the_servers_own() {
         org_id: Some("org_demo".into()),
         environment_id: Some("analytics".into()),
     };
-    // PRIVACY-GUARD-1: the dashboard assistant's prompt, guarded, and the
-    // model's reply restored for its author (who may reveal) and for a viewer.
-    let asked = "Show weekly refunds for Amira Haddad: she was charged twice on card 4539 1488 0343 6467. Reach her at amira.haddad@fastmail.com or +20 100 555 0132.";
+    let asked = "Show weekly refunds for Amira Haddad: she was charged twice on card 4111 1111 1111 1111. Reach her at amira.haddad@mail.example or +1 202 555 0132.";
     let guarded = norn_api::privacy_guard::guard(
         &cell,
         &scope,
@@ -622,7 +609,7 @@ fn retained_guard_documents_are_the_servers_own() {
         &Mapping,
     )
     .unwrap();
-    for raw in ["Amira", "4539", "fastmail", "555"] {
+    for raw in ["Amira", "4111", "mail.example", "555"] {
         assert!(
             !guarded.safe_prompt.contains(raw),
             "{}",
@@ -670,7 +657,7 @@ mod erased {
 fn the_guard_tokenizes_marked_fields_and_detected_identifiers_and_restores_through_the_pdp() {
     use norn_api::privacy_guard::{NornGuardRequest, NornRestoreRequest, guard, restore};
     let (cell, _dir) = host("org_a", &pseudonym(), Some(&SECRET));
-    let text = "Refund the duplicate charge for ada@example.com on card 4539 1488 0343 6467; call +1 415 555 0132.";
+    let text = "Refund the duplicate charge for ada@example.com on card 4111 1111 1111 1111; call +1 415 555 0132.";
     let guarded = guard(
         &cell,
         &scope("org_a"),
@@ -688,7 +675,7 @@ fn the_guard_tokenizes_marked_fields_and_detected_identifiers_and_restores_throu
     )
     .unwrap();
     let safe = &guarded.safe_prompt;
-    for raw in ["ada@example.com", "4539", "415 555", "grace@example.com"] {
+    for raw in ["ada@example.com", "4111", "415 555", "grace@example.com"] {
         assert!(!safe.contains(raw), "{raw} reached the model: {safe}");
     }
     assert!(
@@ -705,7 +692,7 @@ fn the_guard_tokenizes_marked_fields_and_detected_identifiers_and_restores_throu
     );
     let document = serde_json::to_string(&guarded).unwrap();
     assert!(
-        !document.contains("example.com") && !document.contains("4539"),
+        !document.contains("example.com") && !document.contains("4111"),
         "{document}"
     );
     // The reply restores for the auditor (a logged reveal) and the author's own literals.
@@ -727,7 +714,7 @@ fn the_guard_tokenizes_marked_fields_and_detected_identifiers_and_restores_throu
     let auditor = restore_as("auditor", "r1");
     let joined: String = auditor.segments.iter().map(|s| s.text.as_str()).collect();
     assert!(
-        joined.contains("ada@example.com") && joined.contains("4539 1488 0343 6467"),
+        joined.contains("ada@example.com") && joined.contains("4111 1111 1111 1111"),
         "{joined}"
     );
     assert!(auditor.complete);
@@ -786,7 +773,7 @@ fn shown(
     ))
 }
 
-/// GUARD-ORACLE-1 (#1702): a reader who may read a context row but not
+/// GUARD-ORACLE-1: a reader who may read a context row but not
 /// reveal its marked field learns nothing about that field from the guard.
 /// The same free text guarded with the same context reads byte for byte the
 /// same whether the protected value equals the guess in the text or not: the
@@ -854,7 +841,7 @@ fn a_reader_who_may_not_reveal_a_context_field_cannot_probe_its_value() -> Resul
     Ok(())
 }
 
-/// GUARD-ORACLE-1 (#1702): neither the token nor the `withheld` entry of a
+/// GUARD-ORACLE-1: neither the token nor the `withheld` entry of a
 /// marked context field a reader may not reveal says whether it holds a
 /// value: null, never written, or text, the prompt, its context block, the
 /// tokens and the fields withheld are byte for byte the same.
@@ -899,7 +886,7 @@ fn a_hidden_context_field_reads_the_same_null_or_populated() -> Result<(), Strin
     Ok(())
 }
 
-/// GUARD-ORACLE-1 (#1702): a sealed field's token is keyed by its exact
+/// GUARD-ORACLE-1: a sealed field's token is keyed by its exact
 /// identity, so two records whose ids differ only in case never share one.
 #[test]
 fn case_distinct_records_never_share_a_sealed_token() -> Result<(), String> {
@@ -936,7 +923,6 @@ fn case_distinct_records_never_share_a_sealed_token() -> Result<(), String> {
 /// alone stays unmarked.
 #[test]
 fn the_privacy_pack_admits_over_the_three_systems_set() {
-    // Both rings, as a cell admits the set: it carries a widget (#1762 C2).
     use norn_checker::{EntityArtifactSetContext, receipt::ReceiptSources};
     use norn_ir::{ArtifactEnvelope, ResourceLimitProfile};
     use norn_ui_checker::check_artifact_set_with_receipt;
@@ -1331,9 +1317,6 @@ fn an_applied_pack_keeps_the_privacy_markings() {
     );
 }
 
-// #1547 round 4 (S2, S3): a cell's labels, not its declarations, decide
-// whether a read projects.
-
 const ITEM: &str = "shop.Item";
 
 /// A cell that declares no marking: a public item, and a `norn.RuleRun`,
@@ -1380,10 +1363,6 @@ fn undeclared_cell() -> (DevHost<NativeEngine>, tempfile::TempDir) {
 
 #[test]
 fn a_kernel_label_in_a_cell_without_markings_leaves_public_reads_served() {
-    // S3 (#1547): a cell with no marking declarations still holds the
-    // kernel's `norn.unknown-lineage` label on a RuleRun. A public object
-    // reads as itself, and the labelled detail is withheld, not served and
-    // not a refused read.
     let (cell, _dir) = undeclared_cell();
     let item = get_queried_object(&cell, &scope("org_a"), Some("viewer"), ITEM, "i1", &Mapping)
         .expect("a public object is served");
@@ -1405,10 +1384,6 @@ fn a_kernel_label_in_a_cell_without_markings_leaves_public_reads_served() {
 
 #[test]
 fn a_declassified_history_is_never_served_clear_from_an_empty_catalog() {
-    // S2 (#1547): every current label is declassified, so only the earlier
-    // version holds one, and the definitions then declare no marking. The
-    // history still projects that version: its email is withheld, never
-    // served in the clear.
     let (cell, dir) = host_with(
         "org_a",
         &json!({"kind": "redacted"}),
@@ -1541,12 +1516,6 @@ impl norn_api::analytics_routes::Transport for Recording {
 
 #[test]
 fn an_export_never_carries_a_row_committed_after_its_marking_decision() {
-    // S3 (#1547): the cell holds no label when the export decides that
-    // `norn.RuleRun`'s stored values may leave. Another connection then
-    // commits a RuleRun, whose detail the kernel labels, before the export
-    // chooses its frontier. The frontier would include that labelled row, so
-    // the export decides again at the moved version and is refused: no
-    // engine call is made.
     const RUN: &str = "norn.RuleRun";
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("cell.sqlite");
@@ -1631,7 +1600,7 @@ fn an_export_never_carries_a_row_committed_after_its_marking_decision() {
     assert_eq!(calls.len(), 0, "the engine was asked: {calls:?}");
 }
 
-/// #1534 S7 (bounded within `MAX_HISTORY_SCAN = 1024`): hidden-only writes —
+/// (bounded within `MAX_HISTORY_SCAN = 1024`): hidden-only writes —
 /// even more than `MAX_HISTORY_VERSIONS` (64) of them — collapse onto the
 /// earliest version that introduced the visible state and never list a
 /// hidden-only boundary write with its commit/time or flip `truncated` to
@@ -1714,7 +1683,7 @@ fn history_collapses_hidden_writes_across_the_version_cutoff() {
     );
 }
 
-/// #1534 S6: consecutive readable versions with identical projected values are
+/// consecutive readable versions with identical projected values are
 /// NOT collapsed when their marking projection metadata changes.
 #[test]
 fn history_keeps_equal_value_versions_when_marking_changes() {
@@ -1807,7 +1776,7 @@ fn history_keeps_equal_value_versions_when_marking_changes() {
     );
 }
 
-/// #1534 S6: consecutive readable versions with identical unmarked values are
+/// consecutive readable versions with identical unmarked values are
 /// NOT collapsed when their visible writer changes (`Other` -> `Action`).
 #[test]
 fn history_keeps_equal_value_versions_when_visible_writer_changes() {

@@ -1,5 +1,5 @@
-// ViewIR v1 authoring fixture (#341): two synthetic types and one transform
-// over them: revenue by customer region per ISO week, ranked within the region.
+
+
 import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
 

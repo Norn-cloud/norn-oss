@@ -134,10 +134,10 @@ mod tests {
 
     #[test]
     fn the_detector_finds_emails_phones_and_luhn_valid_cards() {
-        let text = "Reach sofia.r@fastmail.com or +1 415 555 0132; card 4539 1488 0343 6467, order 20241024.";
+        let text = "Reach sofia.r@mail.example or +1 415 555 0132; card 4111 1111 1111 1111, order 20241024.";
         let kinds: Vec<&str> = detect(text).into_iter().map(|(kind, _, _)| kind).collect();
         assert_eq!(kinds, ["EMAIL", "PHONE", "CARD"]);
-        assert!(luhn("4539148803436467"));
-        assert!(!luhn("4539148803436468"));
+        assert!(luhn("4111111111111111"));
+        assert!(!luhn("4111111111111112"));
     }
 }

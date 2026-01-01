@@ -5,8 +5,6 @@ import { join } from "node:path"
 import { BudgetExceeded, ExpansionBudget } from "../src/builder/budget.ts"
 import { compileDefinitionFiles } from "../src/native-compiler.ts"
 
-// #1110: a pack of modules that each fit the work bound compiles; the output
-// byte bound still spans the whole pack.
 test("work is bounded per module while output stays pack-wide", () => {
   const pack = new ExpansionBudget({ maxWork: 100, maxOutputBytes: 1_000 })
   for (let module = 0; module < 3; module++) {
@@ -33,8 +31,6 @@ const typeSource = (name: string, width: number): string => `export const ${name
 const moduleSource = (types: ReadonlyArray<string>): string =>
   `import { Schema } from "effect"\nimport { Norn } from "@norn/authoring"\n${types.map((name) => typeSource(name, 24)).join("")}`
 
-// #1110, pack level: modules that each fit the work bound compile together
-// even when their sum is over it; one module over the bound fails, by itself.
 test("a pack of modules is bounded per module, and an oversized module fails alone", () => {
   const dir = mkdtempSync(join(tmpdir(), "norn-pack-budget-"))
   try {
@@ -66,6 +62,4 @@ test("a pack of modules is bounded per module, and an oversized module fails alo
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
-  // Three batch compiles (three TypeScript programs): an explicit budget, not
-  // bun's 5 s default, so a slow runner cannot flake it (#1102).
 }, 60_000)

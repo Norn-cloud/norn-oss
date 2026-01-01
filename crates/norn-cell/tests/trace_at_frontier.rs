@@ -17,7 +17,7 @@ use norn_cell::{CellStore, CommitBatch};
 use norn_checker::metric::compute::QuestionPlan;
 
 /// [`query_support::load_batch`], committed raw (this suite is compiled in
-/// the crate, #1485 S6).
+/// the crate).
 fn load(store: &mut CellStore) {
     store.commit(&load_batch()).expect("native fixture commit");
 }

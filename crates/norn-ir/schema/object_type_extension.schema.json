@@ -87,7 +87,7 @@
       ]
     },
     "ExtensionNamespace": {
-      "description": "The namespace a tenant (or a package) adds members under (`acme`).\nAllocated by the registry (T8-REG-4); unique per tenant.",
+      "description": "The namespace a tenant (or a package) adds members under (`acme`).\nAllocated by the registry; unique per tenant.",
       "type": "string",
       "pattern": "^[a-z][a-z0-9]*$"
     },
@@ -220,7 +220,7 @@
       "type": "object",
       "properties": {
         "computed": {
-          "description": "A ZEN Expression over the object's other properties. A computed\nproperty is derived and read-only: no action writes it, and it has no\ndefault. It reads the object through `self` (`self.quantity`); the\nchecker parses it (T1-ONT-2) and types it (T1-EXPR-5).",
+          "description": "A ZEN Expression over the object's other properties. A computed\nproperty is derived and read-only: no action writes it, and it has no\ndefault. It reads the object through `self` (`self.quantity`); the\nchecker parses it and types it.",
           "$ref": "#/$defs/ZenExpression"
         },
         "constraints": {
@@ -741,7 +741,7 @@
       ]
     },
     "TimezonePolicy": {
-      "description": "A timestamp's declared source-offset policy. Both policies require an\nRFC 3339 date-time with an explicit offset; neither admits a local\ndate-time. Runtime storage canonicalizes both to UTC (#3112); raw source\nobservations retain the original offset as source evidence.",
+      "description": "A timestamp's declared source-offset policy. Both policies require an\nRFC 3339 date-time with an explicit offset; neither admits a local\ndate-time. Runtime storage canonicalizes both to UTC; raw source\nobservations retain the original offset as source evidence.",
       "oneOf": [
         {
           "description": "An instant normalized to UTC (`Z`); the source offset is not kept.",
@@ -756,7 +756,7 @@
       ]
     },
     "UnitRef": {
-      "description": "A reference to a unit of measure in a standard unit vocabulary (ruling\n2026-09-25 §27). The code is not interpreted here; resolving it against the\nvocabulary is registry work (T8-STD-1).",
+      "description": "A reference to a unit of measure in a standard unit vocabulary (ruling\n2026-09-25 §27). The code is not interpreted here; resolving it against the\nvocabulary is registry work.",
       "type": "object",
       "properties": {
         "code": {
@@ -796,7 +796,7 @@
       "minimum": 0
     },
     "ZenExpression": {
-      "description": "Source text of one ZEN Expression (the IR's single expression language,\nruling 2026-09-25 §3): a decision-table cell, switch condition, expression\nassignment, or action precondition.\n\nStored verbatim; parsing and type checking belong to `norn-expr` and\n`norn-checker`.",
+      "description": "Source text of one ZEN Expression (the IR's single expression language,\n): a decision-table cell, switch condition, expression\nassignment, or action precondition.\n\nStored verbatim; parsing and type checking belong to `norn-expr` and\n`norn-checker`.",
       "type": "string"
     }
   }

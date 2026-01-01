@@ -903,11 +903,6 @@ impl ProbeActor {
                     .await?;
                 tx.execute(LOG_INSERT, Some(log_params("outer", &Value::Null)))
                     .await?;
-                // RivetKit's transaction coordinator queues a second manual
-                // transaction behind the open one, so a nested begin would
-                // wait out the outer transaction's own timeout; a begin that
-                // is given up on still poisons the queue. Norn refuses nesting
-                // before the platform (the adapter probe), so it is not tried.
                 let inner = "not attempted: RivetKit queues a second manual transaction behind the open one".to_owned();
                 tx.commit().await?;
                 let added = count(ctx, "outer").await?.saturating_sub(before);

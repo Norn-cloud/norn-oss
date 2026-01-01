@@ -1020,7 +1020,7 @@
       ]
     },
     "ZenExpression": {
-      "description": "Source text of one ZEN Expression (the IR's single expression language,\nruling 2026-09-25 §3): a decision-table cell, switch condition, expression\nassignment, or action precondition.\n\nStored verbatim; parsing and type checking belong to `norn-expr` and\n`norn-checker`.",
+      "description": "Source text of one ZEN Expression (the IR's single expression language,\n): a decision-table cell, switch condition, expression\nassignment, or action precondition.\n\nStored verbatim; parsing and type checking belong to `norn-expr` and\n`norn-checker`.",
       "type": "string"
     }
   }

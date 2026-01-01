@@ -1,6 +1,5 @@
 //! UI-LIVE-1: the frames of the live-read protocol `norn.live.v1`, as typed
 //! contract components.
-//!
 //! A client opens one WebSocket per page and subscribes to GET routes of the
 //! cell. The cell answers each subscription the way it answers that GET, as
 //! the subscriber, and again after every commit; only a changed answer is

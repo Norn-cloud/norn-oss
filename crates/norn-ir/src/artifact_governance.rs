@@ -49,10 +49,10 @@ pub enum ArtifactKind {
     /// Declared over Source-bearing entity/relation facts and other Derived views.
     /// No IO, no nondeterminism, no side effects.
     Derived,
-    /// SourceSchemaIR (T8-SRC-1): what discovery found in a source system.
+    /// SourceSchemaIR: what discovery found in a source system.
     /// Evidence, never mapped directly to the ontology.
     SourceSchema,
-    /// MappingIR (T8-MAP-1a): an interface-scoped mapping from one source
+    /// MappingIR: an interface-scoped mapping from one source
     /// schema to EntityIR objects.
     Mapping,
     /// Scoped temporal laws over ZEN predicates.

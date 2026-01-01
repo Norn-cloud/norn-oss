@@ -897,9 +897,6 @@ fn law_link_reads_admit_one_to_one_hop_only() {
     // Unguarded, the target may be absent.
     let unguarded = check(Some("self.status == 'approved'"), "self.order.paid == true");
     assert!(refused(&unguarded, codes::PREDICATE_TYPE), "{unguarded:?}");
-    // A to-many forward link of an object type and a second hop refuse
-    // admission, each saying what to do. A law sums over the sources of an
-    // inverse role (LAW-LINK-MANY-1, below), which the refusal names.
     for expression in [
         "len(self.requests) == 0",
         "all(self.requests as r, r.status == 'accepted')",
@@ -1476,7 +1473,7 @@ fn exception(id: &str, overrides: &str, condition: &str) -> Value {
     })
 }
 
-/// `laws()[0]` (`erpnext.no_unpaid_ship`) with the given exception tree.
+/// `laws[0]` (`erpnext.no_unpaid_ship`) with the given exception tree.
 fn excepted(exceptions: Vec<Value>) -> Value {
     let mut law = laws()[0].clone();
     law["payload"]["exceptions"] = Value::Array(exceptions);

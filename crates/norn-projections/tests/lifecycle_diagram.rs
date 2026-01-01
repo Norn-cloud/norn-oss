@@ -5,8 +5,8 @@
     reason = "integration-test crate"
 )]
 
-//! Declared lifecycle → Mermaid state diagram (T3-LIFE-1, #2672), and the
-//! business-facing diagram artifacts with their goldens (T3-LIFE-2, #2673).
+//! Declared lifecycle → Mermaid state diagram, and the
+//! business-facing diagram artifacts with their goldens.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};

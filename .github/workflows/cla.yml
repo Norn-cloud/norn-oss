@@ -1,0 +1,107 @@
+name: CLA
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+  merge_group:
+  push:
+    branches: [main]
+permissions: {}
+concurrency:
+  group: cla-${{ github.event_name == 'push' && 'signatures' || format('{0}-{1}', github.event_name, github.event.pull_request.number || github.run_id) }}
+  cancel-in-progress: false
+jobs:
+  check:
+    name: cla
+    if: ${{ github.event_name != 'push' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read # Read the signature list on the cla-signatures branch.
+      pull-requests: read # List the commit authors of the pull request.
+    steps:
+      - name: Every commit author has signed the CLA
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          REPOSITORY: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          OPENER: ${{ github.event.pull_request.user.login }}
+          BODY: ${{ github.event.pull_request.body }}
+          ALLOWLIST: ${{ vars.NORN_CLA_ALLOWLIST || '[]' }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = merge_group ]; then
+            echo "Each queued pull request passed this check on its own head."
+            exit 0
+          fi
+          signatures=$(gh api "repos/$REPOSITORY/contents/signatures/cla-v1.json?ref=cla-signatures" --jq .content | base64 -d)
+          authors=$(gh api --paginate "repos/$REPOSITORY/pulls/$NUMBER/commits" --jq '.[] | .author.login // "?"')
+          printf '%s\n%s\n' "$OPENER" "$authors" | SIGNATURES="$signatures" python3 -I -c '
+          import json, os, sys
+          phrase = "I have read the Norn CLA v1 and agree to its applicable individual and corporate terms."
+          signed = {entry["name"] for entry in json.loads(os.environ["SIGNATURES"])["signedContributors"]}
+          signed |= set(json.loads(os.environ["ALLOWLIST"]))
+          if any(line.strip().lstrip("> ").strip() == phrase for line in os.environ["BODY"].splitlines()):
+              signed.add(os.environ["OPENER"])
+          logins = sorted({line.strip() for line in sys.stdin if line.strip()})
+          unknown = "?" in logins
+          missing = [login for login in logins if login != "?" and login not in signed]
+          if unknown:
+              print("::error::a commit has no GitHub account as its author; amend it to use your account email")
+          for login in missing:
+              print(f"::error::{login} has not signed the Norn CLA v1; add the signing line from CONTRIBUTING.md to the pull request description")
+          sys.exit(1 if unknown or missing else 0)
+          '
+
+  record:
+    name: Record CLA signatures
+    if: ${{ github.event_name == 'push' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write # Append signatures on the cla-signatures branch.
+      pull-requests: read # Read the merged pull request and its description.
+    steps:
+      - name: Append the authors of merged pull requests that signed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          REPO_ID: ${{ github.event.repository.id }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          path=signatures/cla-v1.json
+          pulls=$(gh api "repos/$REPOSITORY/commits/$COMMIT/pulls" --jq '[.[] | select(.merged_at != null) | {number, login: .user.login, id: .user.id, body: (.body // ""), merged_at}]')
+          current=$(gh api "repos/$REPOSITORY/contents/$path?ref=cla-signatures")
+          blob=$(jq -r .sha <<< "$current")
+          status=0
+          updated=$(jq -r .content <<< "$current" | base64 -d | PULLS="$pulls" python3 -I -c '
+          import json, os, sys
+          phrase = "I have read the Norn CLA v1 and agree to its applicable individual and corporate terms."
+          document = json.load(sys.stdin)
+          entries = document["signedContributors"]
+          names = {entry["name"] for entry in entries}
+          added = 0
+          for pull in json.loads(os.environ["PULLS"]):
+              if pull["login"] in names:
+                  continue
+              if not any(line.strip().lstrip("> ").strip() == phrase for line in pull["body"].splitlines()):
+                  continue
+              entries.append({"name": pull["login"], "id": pull["id"], "comment_id": 0,
+                              "created_at": pull["merged_at"], "repoId": int(os.environ["REPO_ID"]),
+                              "pullRequestNo": pull["number"]})
+              names.add(pull["login"])
+              added += 1
+          if not added:
+              sys.exit(3)
+          print(json.dumps(document, indent=2))
+          ') || status=$?
+          case $status in
+            0) ;;
+            3) echo "No new signature in this push"; exit 0 ;;
+            *) exit "$status" ;;
+          esac
+          gh api --method PUT "repos/$REPOSITORY/contents/$path" \
+            -f branch=cla-signatures -f sha="$blob" \
+            -f message="CLA v1 signatures from $COMMIT" \
+            -f content="$(printf '%s\n' "$updated" | base64 -w0)" > /dev/null

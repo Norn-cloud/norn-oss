@@ -35,7 +35,7 @@ void ml.call("ml.scheduler.heartbeat", "hi", { idempotencyKey: key })
 void ml.call("ml.scheduler.heartbeat", { extra: 1 }, { idempotencyKey: key })
 // @ts-expect-error An input emptied by actor-field removal is no primitive either.
 void ml.call("ml.queue.claim", 42, { idempotencyKey: key })
-// @ts-expect-error ACTION-ACTOR-1: its only member is the verified caller's, never sent.
+// @ts-expect-error
 void ml.call("ml.queue.claim", { claimed_by: "someone-else" }, { idempotencyKey: key })
 // @ts-expect-error Nor an undeclared member.
 void ml.call("ml.queue.claim", { extra: 1 }, { idempotencyKey: key })
@@ -46,7 +46,7 @@ void tracking.call("tracking.parcel.teleport", parcel, { idempotencyKey: key })
 void tracking.call("ml.run.record", parcel, { idempotencyKey: key })
 // @ts-expect-error A field the action's input does not declare.
 void tracking.call("tracking.parcel.register", { ...parcel, colour: "red" }, { idempotencyKey: key })
-// @ts-expect-error ACTION-ACTOR-1: `registered_by` is derived from the verified caller, never sent.
+// @ts-expect-error
 void tracking.call("tracking.parcel.register", { ...parcel, registered_by: "someone-else" }, { idempotencyKey: key })
 // @ts-expect-error A required field is missing.
 void tracking.call("tracking.parcel.register", { parcel_id: "p-1", carrier: "air", weight_kg: "1", pieces: 1, fragile: true, note: null, scanned_at: null, transit: "P1D" }, { idempotencyKey: key })

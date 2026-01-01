@@ -1,5 +1,5 @@
-// Hand-written builder handles shared by the flow fixtures (T7-FLOW-1): the
-// builder twins of corpus/support/billing.ts.
+
+
 import { S, fn, taggedError } from "../../../src/builder/index.ts"
 
 export const PaymentDeclined = taggedError("PaymentDeclined", S.record({ reason: S.text() }))

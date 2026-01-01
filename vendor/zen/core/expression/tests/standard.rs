@@ -32,8 +32,8 @@ fn standard_test() {
             result: &Node::Interval {
                 left_bracket: Bracket::RightParenthesis,
                 right_bracket: Bracket::LeftParenthesis,
-                left: &Node::Number(D10),
-                right: &Node::Number(D25),
+                left: &Node::Number,
+                right: &Node::Number,
             },
         },
         StandardTest {
@@ -284,7 +284,7 @@ fn standard_test() {
         StandardTest {
             src: "25 + 2.5",
             result: &Node::Binary {
-                left: &Node::Number(D25),
+                left: &Node::Number,
                 right: &Node::Number(D2P5),
                 operator: Operator::Arithmetic(ArithmeticOperator::Add),
             },

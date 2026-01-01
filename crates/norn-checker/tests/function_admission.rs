@@ -7,7 +7,7 @@
     reason = "integration-test crate"
 )]
 
-//! Function contract admission (T1-FN-1, #2776): the three records under all
+//! Function contract admission: the three records under all
 //! three profiles admit, and every negative fixture under
 //! `fixtures/function/invalid` (a mutable image tag or bare URI as code or
 //! input identity, a secret input, a missing dependency closure, a
@@ -752,8 +752,8 @@ fn authored_host_refused() {
     );
 }
 
-/// ENGINE-BUILTIN-AVAILABLE is unsupported until the engine-owned registry (#761).
-/// That C2 follow-up under Core 07 (#345) is the only future positive path.
+/// ENGINE-BUILTIN-AVAILABLE is unsupported until the engine-owned registry.
+/// That C2 follow-up under Core 07 is the only future positive path.
 #[test]
 fn engine_builtin_available_is_unsupported_until_registry_761() {
     for profile in PROFILES {

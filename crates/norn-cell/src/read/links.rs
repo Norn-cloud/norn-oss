@@ -510,7 +510,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
     }
 
     /// The target ids of at most `limit` links `link` from `source` (of
-    /// `object_type`) in `world`, by target id, bounded by `max_bytes` (#3079).
+    /// `object_type`) in `world`, by target id, bounded by `max_bytes`.
     /// # Errors
     /// Unknown type or link; SQL engine or decode errors.
     pub fn link_targets(
@@ -637,13 +637,12 @@ impl<E: SqlEngine> StoreReader<'_, E> {
 
     /// The compare-and-swap version of link `link` from `source` (of
     /// `object_type`) to `target` (of `target_type`): bumped by every add or
-    /// remove, `0` if never written (#3013). The version is canonical
-    /// (#3018), one per source object, link id, and target object, however
+    /// remove, `0` if never written. The version is canonical
+    /// one per source object, link id, and target object, however
     /// they are named: the highest version over every table of `link` in
     /// the source's hierarchy (sibling types may each declare it) whose row
     /// was written to a target of the same canonical identity. It is the one
     /// the latest change of that link wrote.
-    ///
     /// # Errors
     ///
     /// Unknown type; no type in the hierarchy declares `link`; SQL engine
@@ -1293,12 +1292,11 @@ impl<E: SqlEngine> StoreReader<'_, E> {
     }
 
     /// Every live link with object `id` (addressed as `object_type`) at
-    /// either end (#3013), named by the endpoint types it was last written
+    /// either end, named by the endpoint types it was last written
     /// with. A link counts when the object is its source through the link's
     /// declaring type hierarchy, or its target through the written target
     /// type: the object's type, a supertype, or an interface it implements.
     /// Empty when the object does not exist.
-    ///
     /// # Errors
     ///
     /// Unknown type; SQL engine errors.

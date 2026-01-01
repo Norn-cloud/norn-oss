@@ -13,7 +13,6 @@ use serde_json::json;
 
 type DemoResult<T> = Result<T, Box<dyn Error>>;
 
-// TARGET: the profile lacks structured bilingual authoring; https://github.com/Norn-cloud/norn-oss/issues/58
 fn target_wording() -> DemoResult<RequirementWording> {
     let mut wording: RequirementWording =
         serde_json::from_str(include_str!("../../../fixtures/wording/locales.json"))?;

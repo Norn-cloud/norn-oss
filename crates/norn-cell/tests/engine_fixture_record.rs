@@ -1,7 +1,6 @@
 //! Records `tests/fixtures/engine-storage-v<N>.json`, the committed cell the
-//! upgrade test opens (ENGINE-UPGRADE-1, #1494). Run it on the release whose
+//! upgrade test opens. Run it on the release whose
 //! storage version `N` it records, before that release's successor lands:
-//!
 //! `NORN_RECORD_ENGINE_FIXTURE=$PWD/crates/norn-cell/tests/fixtures/engine-storage-vN.json \
 //!   cargo test -p norn-cell --lib suites::engine_fixture_record::record_engine_storage_fixture -- --exact --ignored`
 //!
@@ -11,10 +10,8 @@
 //!
 //! v8 uses the same marked recorder on the last v8 engine, writing
 //! `fixtures/engine-storage-v8.json` instead.
-//!
 //! For v6, apply this recorder and the test-only checkpoint options in
 //! `support/engine_fixture.rs` to the named v6 checkout before recording.
-//!
 //! `engine-storage-v1.json` was recorded on `main` at 962938d9d8, the last storage-version-1 engine, and
 //! `engine-storage-v2.json` on `main` at 592458be94, the last
 //! storage-version-2 engine, `engine-storage-v3.json` on `main` at
@@ -66,7 +63,7 @@ fn record_engine_storage_fixture() {
 }
 
 #[test]
-#[ignore = "#1533: records fixtures/engine-storage-v7.json (with marked + declassified snapshots); run on the last v7 engine (origin/main)"]
+#[ignore = "records fixtures/engine-storage-v7.json (with marked + declassified snapshots); run on the last v7 engine (origin/main)"]
 fn record_engine_storage_v7_fixture() -> Result<(), Box<dyn std::error::Error>> {
     let out = std::env::var_os("NORN_RECORD_ENGINE_FIXTURE")
         .ok_or_else(|| std::io::Error::other("NORN_RECORD_ENGINE_FIXTURE not set"))?;

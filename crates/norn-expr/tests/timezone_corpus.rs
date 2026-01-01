@@ -8,17 +8,16 @@
     reason = "integration-test crate"
 )]
 
-//! Norn (#1436): `naming_series_date_at`, `canonical_timestamp` and
+//! Norn: `naming_series_date_at`, `canonical_timestamp` and
 //! `timestamp_ordering_key` give the outputs recorded from the chrono /
 //! chrono-tz 0.10.4 build they replaced (merge-base `3f787c06c4`, tzdb 2025b).
-//!
 //! The corpus is every pre-2100 offset transition of the zones below, each
 //! probed at -1 s, -1 ms, 0, +1 ms and +1 s, and each spelled as an RFC 3339
 //! timestamp in the offset on either side of it; plus a grid of pre- and
 //! post-1970 fractional instants under assorted offsets. Inputs are listed
 //! with `jiff` (transitions and RFC 3339 spelling only); outputs come only
 //! from the `norn_expr::temporal` functions under test. On a mismatch the
-//! test prints the actual table: a deliberate data move (#1440) re-records it
+//! test prints the actual table: a deliberate data move re-records it
 //! from that output after review.
 
 use std::collections::BTreeMap;
@@ -333,7 +332,7 @@ fn timezone_functions_reproduce_the_recorded_chrono_outputs()
 
 /// Sampled: over every admitted input of the recorded corpus,
 /// `canonical_timestamp` is idempotent and `timestamp_ordering_key` orders
-/// the canonical UTC timestamps exactly as their instants (#1713). The
+/// the canonical UTC timestamps exactly as their instants. The
 /// instant is read independently: `jiff` parses the canonical spelling as a
 /// UTC civil date-time, whose order is the order of UTC instants.
 #[test]
@@ -397,7 +396,7 @@ fn canonical_timestamps_are_idempotent_and_keys_preserve_instant_order()
 
 /// Exhaustive-finite: every spelling `2026-03-09THH:MM:SS[.FFF]±HH:MM` on the
 /// grid below (115,200 spellings), each checked against its UTC instant
-/// computed by plain arithmetic on the same fields (#1713). The canonical
+/// computed by plain arithmetic on the same fields. The canonical
 /// form is the UTC reading of that instant, canonicalizing it again changes
 /// nothing, and the ordering key is that instant exactly, so keys order the
 /// grid as instants do.

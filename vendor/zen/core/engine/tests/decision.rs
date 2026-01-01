@@ -379,7 +379,7 @@ async fn merged_inputs_do_not_mutate_parent_node_outputs() {
     assert_eq!(output_of("pb"), json!({ "a": 1, "pb": 20 }).into());
 }
 
-/// Norn (#1711): `copy = orig` then `copy.status = 'new'` writes copy-on-write: the
+/// Norn: `copy = orig` then `copy.status = 'new'` writes copy-on-write: the
 /// input record, later reads of `orig.status`, and the trace of `copy` keep `old`.
 #[tokio::test]
 #[cfg_attr(miri, ignore)]

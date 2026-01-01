@@ -6,25 +6,23 @@
 //!
 //! # Pipeline
 //!
-//! 1. **Schema** ([`AuthzSchema`], T5-AZ-1 #2576): the Norn base fragment
+//! 1. **Schema** ([`AuthzSchema`]): the Norn base fragment
 //!    ([`NORN_BASE_SCHEMA`]) composed with the fragment `norn-projections`
-//!    projects from `EntityIR` v2 + `ActionIR` (T1-PROJ-3 #2530).
-//! 2. **Compile + admit at T2** ([`compile`], T5-AZ-2 #2577): typed
+//!  projects from `EntityIR` v2 + `ActionIR`.
+//! 2. **Compile + admit at T2** ([`compile`]): typed
 //!    [`norn_ir::access::AccessIr`] lowers to Cedar `permit` policies, each
 //!    carrying the mandatory structural scope conjunct, then the set is
 //!    parsed and strictly validated against the schema. Any finding rejects
 //!    the whole document with a stable [`AuthzCode`]. Only compiled policies
 //!    are admitted; there is no entry point for hand-written Cedar.
-//! 3. **Decide** ([`Pdp`], T5-AZ-3 #2578): the AND rule — capability grants
+//! 3. **Decide** ([`Pdp`]): the AND rule — capability grants
 //!    ([`CapabilityGrant`], compiled to Cedar with `norn-engine`'s exact-match
 //!    semantics) ∧ the Biscuit slot ([`Delegation`]; any token denies until
 //!    Biscuit lands) ∧ the admitted [`ValidatedPolicySet`]. Any error
 //!    denies. The kernel calls it through `norn_kernel::authz`.
-//!
 //! # Where the PDP runs
-//!
 //! In the kernel, on every call: the gateway may pre-check, but the kernel
-//! repeats authorization (ruling 2026-08-27 §7, retained by 2026-09-25 §16).
+//! repeats authorization (retained by 2026-09-25 §16).
 //! The kernel is a `wasm32-unknown-unknown`, synchronous ring-0 crate, so this
 //! crate and `cedar-policy` (default features off) must build for that target;
 //! CI's `wasm32` job builds `norn-authz` for it on every change.

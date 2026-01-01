@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// ASOF-KNOWLEDGE-1: cutoff-bound reader for historical evaluation.
 mod as_of;
-/// VIEW-ENGINE-1: admitted transforms lowered to `DataFusion` (#1765).
+/// VIEW-ENGINE-1: admitted transforms lowered to `DataFusion`.
 #[cfg(feature = "datafusion")]
 mod df_transform;
 pub mod fork;
@@ -154,7 +154,7 @@ pub struct Member {
     pub version: u64,
     /// Operand contributions; a null operand means its predicate excluded this
     /// identity. `None` (wire `null`) when the reader may not see every member
-    /// of the bucket's values (DATA-VALUES-1): amounts are row values, and
+    /// of the bucket's values: amounts are row values, and
     /// one withheld member among visible ones would follow from the totals.
     pub amounts: Option<Vec<Option<Decimal>>>,
     /// The reader holds no Values grant on this member.
@@ -171,11 +171,9 @@ impl Member {
         }
     }
 }
-/// D102: the identity a host's row gate is asked for when it decides every
-/// row of a type alike; a bucket whose members are not listed is gated by it.
 pub const ALL_MEMBERS: &str = ":all";
 impl QueryRow {
-    /// DATA-VALUES-1 (D52/D53): mark `restricted` members, withhold amounts, and
+    /// DATA-VALUES-1: mark `restricted` members, withhold amounts, and
     /// suppress below `min_disclosed`; compact buckets use `compact_restricted`.
     pub fn withhold(
         &mut self,
@@ -217,7 +215,7 @@ pub struct QueryRow {
     pub value: Option<Decimal>,
     /// Exact aggregate-membership lineage.
     pub members: BTreeMap<String, Member>,
-    /// DATA-VALUES-1 (D53): the reader lacks Values on a member and the bucket
+    /// DATA-VALUES-1: the reader lacks Values on a member and the bucket
     /// has fewer members than the declared minimum, so `totals` is empty and
     /// `value` null. Never set on an unredacted result.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -227,8 +225,6 @@ pub struct QueryRow {
     /// and when the bucket is `suppressed`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub null_counts: Vec<u64>,
-    /// D102: contributing members, when `members` is not inlined because the
-    /// population exceeds the plan's bound (the analytics engine answered).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub member_count: Option<u64>,
     /// MEMBERSHIP-DIGEST-1 over the members in identity order, present with
@@ -294,7 +290,7 @@ type Bucket = (
 );
 
 /// Each root identity's versioned contributions: one for an ordinary sum, one
-/// per bucket for a snapshot sum (METRIC-SNAPSHOT-ASOF-1).
+/// per bucket for a snapshot sum.
 pub(crate) type Contributions = BTreeMap<String, Vec<(u64, Contribution)>>;
 /// ASOF-KNOWLEDGE-1: an `AsOf` plan admits only a cutoff recorded exactly at its declared
 /// instant; sub-millisecond declarations never match a millisecond clock.
@@ -302,7 +298,7 @@ fn asof_matches(plan: &QuestionPlan, millis: u64) -> bool {
     plan.as_of_instant()
         .is_some_and(|instant| millis_coordinates(millis) == Some(instant))
 }
-/// A question scans under its own bound (ruling 2026-11-12), not the bound
+/// A question scans under its own bound, not the bound
 /// on records a slice returns.
 pub(crate) fn question_budget() -> Result<DecodeBudget, CellError> {
     let profile = ResourceLimitProfile::norn_limits_v1();
@@ -391,7 +387,7 @@ impl<E: SqlEngine> CellStore<E> {
             .map(|snapshot| snapshot.result)
     }
 
-    /// SOURCE-AGREE-1 on an answer another engine computed (D102).
+    /// SOURCE-AGREE-1 on an answer another engine computed.
     /// # Errors
     /// Unproven history, an exhausted budget, or a gate's error.
     pub fn answer_source_disagreements(
@@ -478,9 +474,8 @@ impl<E: SqlEngine> CellStore<E> {
         })
     }
 
-    /// ASOF-KNOWLEDGE-1 for another engine (D102): the head and receipt a
+    /// ASOF-KNOWLEDGE-1 for another engine: the head and receipt a
     /// knowledge cutoff is pinned to, read at its own clock `now`.
-    ///
     /// # Errors
     /// A clock that is not the cutoff's, or an unproven frontier.
     pub(crate) fn knowledge_frame(
@@ -605,7 +600,6 @@ impl<E: SqlEngine> CellStore<E> {
             // Preserve full ledger-span integrity verification before any live or historical read.
             let live_head = self.verified_head()?;
             let reader = self.read();
-            // S7 (#1551): gate historical/as-of compute before population selection.
             if cutoff.is_some() || plan.as_of() {
                 reader.check_history("historical compute")?;
             }
@@ -641,8 +635,6 @@ impl<E: SqlEngine> CellStore<E> {
                 &collected.contributions,
             )?;
             result.unlinked = collected.unlinked;
-            // SOURCE-AGREE-1: the members two sources disagree on, at this
-            // answer's own frontier, as the reader may see them.
             result.source_disagreements = reader.answer_disagreements(
                 &result.context.world,
                 plan.grain().as_str(),
@@ -799,8 +791,8 @@ fn collect_live_members<E: SqlEngine>(
 }
 
 /// One live root identity's contributions: its current row's, one per bucket
-/// from every stored version for a snapshot sum (METRIC-SNAPSHOT-ASOF-1), or
-/// its row's at its linked object's time (METRIC-GRAIN-LINK-1); `true` when
+/// from every stored version for a snapshot sum, or
+/// its row's at its linked object's time; `true` when
 /// the row would count but its optional time link is absent.
 pub(crate) fn subject_contributions<E: SqlEngine>(
     reader: &crate::read::StoreReader<'_, E>,

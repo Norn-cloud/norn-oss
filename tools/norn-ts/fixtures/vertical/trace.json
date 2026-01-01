@@ -1,5 +1,5 @@
 {
-  "description": "T7-EFX-3 (#2786) golden event trace of crm.route_message (route-message.ir.json). Each step delivers one event to the flow's decide rule; `deliverTimer` delivers the timer the previous step requested. `expect.noop` steps (a stale and a duplicate result) must change nothing. Result deliveries carry the T1-FN-1 receipt summary of fixtures/function/receipt.wasm.json; which deliveries reach the rule at all is T2-RES-1 reconciliation (crates/norn-kernel/tests/flow_vertical.rs).",
+  "description": "golden event trace of crm.route_message (route-message.ir.json). Each step delivers one event to the flow's decide rule; `deliverTimer` delivers the timer the previous step requested. `expect.noop` steps (a stale and a duplicate result) must change nothing. Result deliveries carry the receipt summary of fixtures/function/receipt.wasm.json; which deliveries reach the rule at all is reconciliation (crates/norn-kernel/tests/flow_vertical.rs).",
   "flow": "tools/norn-ts/fixtures/vertical/route-message.ir.json",
   "function": {
     "manifest": "fixtures/function/manifest.wasm.json",

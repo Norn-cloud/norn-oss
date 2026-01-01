@@ -308,7 +308,7 @@ fn effect_program_rejects_unknown_operations_fields_and_unbound_object_id() {
     }));
 }
 
-/// T3-LIFE-3 (#2867): the closed `fire_transition` effect.
+/// The closed `fire_transition` effect.
 #[test]
 fn closed_fire_transition_program_is_admitted() {
     let artifact = action_artifact(serde_json::json!({
@@ -399,7 +399,6 @@ fn codes_at(artifact: &ArtifactEnvelope) -> Vec<(String, String)> {
         .collect()
 }
 
-/// D66: display-only labels and groups on `ActionIR` inputs.
 #[test]
 fn input_labels_and_groups_are_admitted() {
     let artifact = with_input(|schema| {
@@ -514,9 +513,6 @@ fn input_labels_and_groups_are_refused_with_typed_diagnostics() {
     );
 }
 
-/// D66: labels are display-only. The parsed input type, which every
-/// behaviour-defining check and identity derives from, is the same with or
-/// without them.
 #[test]
 fn a_relabelled_input_parses_to_the_same_type() {
     let plain: norn_ir::JsonValue = serde_json::from_value(serde_json::json!({

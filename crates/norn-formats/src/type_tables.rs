@@ -25,7 +25,7 @@ const ROW_ACTION: &str = "norn.formats.type_table.row";
 #[must_use]
 pub fn evaluator_pin() -> ComponentPin {
     ComponentPin {
-        name: "zen-engine (Norn-cloud/zen)".to_owned(),
+        name: "zen-engine (vendored)".to_owned(),
         version: ENGINE_TAG.to_owned(),
     }
 }

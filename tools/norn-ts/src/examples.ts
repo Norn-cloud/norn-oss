@@ -1,11 +1,3 @@
-/**
- * LAW-EXAMPLE-1 (#1176 unit B): run authored `Norn.example` cases against the compiled
- * artifacts with the checker's own law semantics (`evaluateLaw`, the Rust
- * `norn_checker::law_examples::evaluate`). A case whose verdict differs from its
- * expectation is a `law.example.mismatch` diagnostic at the example's source; a law the
- * checker cannot evaluate on one value is `law.example.unsupported`. Nothing here
- * re-implements a law: the verdict is the checker's.
- */
 import type { Json } from "./canonical.ts"
 import type { CheckerAbi, CheckerDiagnostic, LawVerdict } from "./checker-abi.ts"
 import type { SourceLocation } from "./builder/diagnostics.ts"

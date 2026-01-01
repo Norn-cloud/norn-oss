@@ -5,7 +5,7 @@
     reason = "integration-test crate"
 )]
 
-//! T10-RT-1 (#2693): declared read slices — changed vs unaffected slices,
+//! Declared read slices — changed vs unaffected slices,
 //! coalescing (N identical subscriptions → one evaluation), the per-commit
 //! fan-out cap, over-profile refusal, and evaluation against committed
 //! state.
@@ -1283,7 +1283,7 @@ fn dependency_capture_refuses_entry_and_byte_overflow_without_truncation() {
     assert_eq!(dependencies.entries, []);
 }
 
-/// #613 QUERY-FANOUT (COMPUTE-DETERMINISTIC-1, QUERY-GRAIN-1, QUERY-FRESH-1): the exact
+/// QUERY-FANOUT: the exact
 /// cell engine evaluates the admitted holding-grain question over the authorized
 /// snapshot only: one holding worth 80 with two tags returns 80, complete and exact,
 /// and its contribution identity is stable across unrelated and unauthorized commits.

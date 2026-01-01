@@ -1,8 +1,8 @@
-//! Norn (#1436): the temporal builtins give the outputs recorded from the
+//! Norn: the temporal builtins give the outputs recorded from the
 //! chrono implementation they replaced, over a fixed corpus of dates,
 //! timestamps, offsets, range ends and arithmetic (`temporal_corpus/corpus.rs`).
 //! The differential run (old and new side by side, case by case) is recorded
-//! on #1436; this test keeps the result.
+//! on; this test keeps the result.
 
 #[path = "temporal_corpus/corpus.rs"]
 mod corpus;

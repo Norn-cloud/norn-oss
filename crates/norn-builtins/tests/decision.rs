@@ -403,7 +403,7 @@ fn answers_and_requests_are_bounded() {
     }
 }
 
-/// Sol S2 (#1163): the manifest's 64 KiB `max_input_bytes` binds the parser
+/// The manifest's 64 KiB `max_input_bytes` binds the parser
 /// and every issuance path, before parsing or hashing.
 #[test]
 fn an_oversized_request_is_refused_before_parsing_and_issuance() {
@@ -637,8 +637,6 @@ proptest! {
 
 #[test]
 fn only_the_registered_manifest_binds() {
-    // Sol S2 on #1046: a manifest with another implementation or runtime
-    // digest, and an invocation pinned to its recomputed digest, issue nothing.
     let registered = manifest();
     let body = request(&json!({}));
     let held = roles(&["finance.approver"]);
@@ -686,8 +684,6 @@ fn only_the_registered_manifest_binds() {
 
 #[test]
 fn every_accepted_choice_fits_the_receipt_summary() {
-    // Sol S3 on #1046: an unbounded option id passed the input bound but
-    // overflowed the 32 KiB summary.
     let option =
         |id: &str| json!({ "id": id, "label": "L", "effect": { "action": "a" }, "scope": "S" });
     let refused = |extra: serde_json::Value| {

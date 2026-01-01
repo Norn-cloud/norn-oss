@@ -1,5 +1,4 @@
 //! Exhaustive small-world disclosure noninterference regressions (B2).
-//!
 //! Compares pairs of cells `W0` vs `Wk` that differ strictly in withheld,
 //! masked, dynamically `_norn_markings`-tagged, or restricted fields across
 //! every sealed `Disclosed*` projection surface:
@@ -9,7 +8,7 @@
 //!   `get_object_lineage`, `get_object_lineage_at`)
 //! - Dynamic `_norn_markings` on otherwise unmarked object types
 //! - Mapped source lineage (`discloses_source` gating on retained bundles)
-//! - Question answers & traces (D53 bucket suppression, keyed handles,
+//! - Question answers & traces (bucket suppression, keyed handles,
 //!   `fact_digest` & `source` redaction, null `receiptHash`)
 //! - Transforms (`get_transform_rows`, `get_transform_row_lineage`)
 //! - Exports (`export_objects` sealed `DisclosedExportPermit` fail-closed gate)

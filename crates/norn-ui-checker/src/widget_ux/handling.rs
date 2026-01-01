@@ -1,4 +1,4 @@
-//! Values a field renderer must draw faithfully (#1762): a marked property's value may arrive
+//! Values a field renderer must draw faithfully: a marked property's value may arrive
 //! masked or withheld, and a decimal property's value is exact. A page that renders such a
 //! property through a catalog component (the contract's renderer for that field type) needs that
 //! component to declare it handles the value (`handles`); otherwise it might show a mask as data

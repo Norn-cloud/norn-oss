@@ -1,7 +1,7 @@
-// T7-EFX-4 (#2787) numeric precision round trip. Golden: precision.ir.json.
-// Defaults keep their exact source text: 28 fraction digits, an integer above
-// 2^53, and trailing zeros that carry the scale. None of them could survive a
-// binary float.
+
+
+
+
 import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
 

@@ -110,18 +110,15 @@ export interface ExplainResult {
   readonly diagnostics: ReadonlyArray<DiagnosticV2>
 }
 
-/** LAW-EXAMPLE-1: the checker's verdict of one law on one subject value. */
 export type LawVerdict =
   | { readonly ok: true; readonly verdict: "not_applicable" | "holds" | "violated" }
   | { readonly ok: true; readonly verdict: "excepted"; readonly applied: ReadonlyArray<string> }
   | { readonly ok: false; readonly code: string; readonly error: string }
 
 export interface CheckerAbi {
-  /** `evaluateLaw(law, subject)` (LAW-EXAMPLE-1), absent from a package built before it existed. */
   readonly evaluateLaw?: (law: unknown, subject: unknown) => LawVerdict
   /** `checkArtifactSet(artifacts, context)`; the context defaults to an empty base layer. */
   readonly checkArtifactSet: (artifacts: ReadonlyArray<unknown>, context?: unknown) => CheckResult
-  /** `explainArtifactSet` (#517), absent from a package built before it existed. */
   readonly explainArtifactSet?: (artifacts: ReadonlyArray<unknown>, context: unknown, kind: string, id: string, options: unknown) => ExplainResult
   /** `rippleEffects(before, after, changedIds)`, absent from a package built before it existed. */
   readonly rippleEffects?: (before: ReadonlyArray<unknown>, after: ReadonlyArray<unknown>, changedIds: ReadonlyArray<string>) => RippleReport

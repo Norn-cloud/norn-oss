@@ -1,6 +1,5 @@
-//! SOURCE-SCOPE-1 (#1702): a connection belongs to one cell scope and
+//! SOURCE-SCOPE-1: a connection belongs to one cell scope and
 //! resolves only the server secrets its own configuration binds.
-//!
 //! The source configuration and the `NORN_SECRET_*` variables are server
 //! configuration every cell of a host is handed. Each connection names the
 //! organization and environment that own it and the secret references it may
@@ -16,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::{ConnectionConfig, Failure, HttpRequest, fail};
 use crate::scope::CellScope;
 
-/// Whether `config` belongs to the cell serving `scope` (SOURCE-SCOPE-1).
+/// Whether `config` belongs to the cell serving `scope`.
 #[must_use]
 pub(super) fn owns(scope: &CellScope, config: &ConnectionConfig) -> bool {
     config.org_id == scope.org_id && config.environment_id == scope.environment_id
@@ -24,7 +23,6 @@ pub(super) fn owns(scope: &CellScope, config: &ConnectionConfig) -> bool {
 
 /// SOURCE-SCOPE-1: no secret is bound by connections of two scopes, so
 /// whichever cell resolves it, only one scope ever could.
-///
 /// # Errors
 /// The first secret bound in two scopes.
 fn one_scope_per_secret(connections: &[ConnectionConfig]) -> Result<(), String> {
@@ -56,7 +54,6 @@ fn one_scope_per_secret(connections: &[ConnectionConfig]) -> Result<(), String> 
 /// SOURCE-SCOPE-1: the connections of `connections` that `scope` owns, and
 /// the secrets of `secrets` they bind. No other connection or secret reaches
 /// the cell.
-///
 /// # Errors
 /// A secret bound by connections of two different scopes.
 pub(super) fn bind(
@@ -83,7 +80,7 @@ pub(super) fn bind(
 }
 
 /// The server secret `reference` names, when `config` binds it
-/// (SOURCE-SCOPE-1): its environment name and value, if the server has one.
+/// its environment name and value, if the server has one.
 fn bound_secret<'a>(
     config: &ConnectionConfig,
     secrets: &'a BTreeMap<String, String>,

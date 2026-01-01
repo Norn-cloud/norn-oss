@@ -1,14 +1,12 @@
-//! The closed `actor` operand (#2419).
-//!
+//! The closed `actor` operand.
 //! What an expression may read about who is acting is exactly the ratified
 //! authorization identity tuple `(actorKind, subjectId, agentSessionId?,
-//! scope, capability)` (ruling 2026-08-23 §6), plus derived, read-only facts
+//! scope, capability)`, plus derived, read-only facts
 //! (`roles`, `authMethod`). It is never a flat user record: a `service` and a
 //! `user` with the same subject id stay distinct through `actorKind`, and the
 //! agent session binding is kept. Nothing else is ambient; reading any other
 //! member (`actor.email`, `actor.scope.region`) is a static type error with a
 //! stable code (`expr.member.unknown`).
-//!
 //! Omitted optional dimensions mean absence (`null`), never a wildcard, as in
 //! capability-grant matching. Adding or changing a member is a new
 //! [`TYPE_ENV_VERSION`](crate::TYPE_ENV_VERSION).
@@ -37,7 +35,7 @@ pub const ACTOR_RECORD: &str = "norn:Actor";
 /// Record name of the actor's scope.
 pub const ACTOR_SCOPE_RECORD: &str = "norn:ActorScope";
 
-/// The admitted `actorKind` values (ruling 2026-08-23 §6).
+/// The admitted `actorKind` values.
 pub const ACTOR_KINDS: [&str; 4] = ["agent", "service", "system", "user"];
 
 fn builtin(fields: impl IntoIterator<Item = (&'static str, Type)>) -> RecordType {

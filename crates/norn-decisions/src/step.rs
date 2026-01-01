@@ -78,7 +78,7 @@ impl StepContracts {
 
     /// Registers `helper`'s declared closed input and output records under
     /// its call `key`, so every invocation of an ordinary or fold helper is
-    /// checked against them at runtime ([`DecisionContracts::check`], #1708).
+    /// checked against them at runtime ([`DecisionContracts::check`]).
     pub(crate) fn insert_helper(
         &mut self,
         key: &str,
@@ -198,7 +198,7 @@ impl DecisionContracts for StepContracts {
     /// checked exactly. What crosses the boundary is the checked value itself:
     /// the declared members only, with temporal values in the canonical string
     /// form the schema checked, so a helper never reads an undeclared caller
-    /// member and a caller never receives an unchecked representation (#1708).
+    /// member and a caller never receives an unchecked representation.
     /// A key without an admitted contract is refused.
     fn cross(
         &self,

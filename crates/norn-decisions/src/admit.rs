@@ -22,7 +22,7 @@ use zen_engine::model::{
 use crate::schema::Schema;
 use crate::{AdmissionError, DecisionError, TypedEvent, ValidatedSlice};
 
-/// The `Norn-cloud/zen` tag the vendored engine (`vendor/zen`) was imported
+/// The ZEN fork tag the vendored engine (`vendor/zen`) was imported
 /// from: part of every decision's engine identity. Equal to `fork.tag` in
 /// `crates/norn-skeleton-guard/zen-pin.json` (tested).
 pub const ENGINE_TAG: &str = "norn-v2.0.1-12";
@@ -80,8 +80,7 @@ pub struct AdmittedDecision {
 
 impl AdmittedDecision {
     /// [`Self::admit_with_defaults`] against an explicit versioned
-    /// [`TzdbBundle`](norn_expr::temporal::TzdbBundle) (`#1440`).
-    ///
+    /// [`TzdbBundle`](norn_expr::temporal::TzdbBundle) (``).
     /// # Errors
     ///
     /// As [`Self::admit_with_defaults`].
@@ -716,7 +715,6 @@ fn table_content(content: &JdmDecisionTableContent) -> DecisionTableContent {
                 .collect(),
         ),
         hit_policy: match content.hit_policy {
-            // TABLE-UNIQUE-1: admission proved at most one row matches, so first selects it.
             JdmHitPolicy::First | JdmHitPolicy::Unique => DecisionTableHitPolicy::First,
             JdmHitPolicy::Collect => DecisionTableHitPolicy::Collect,
         },

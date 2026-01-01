@@ -1,7 +1,6 @@
-//! #1355: a hosted cell provisioned with the privacy set (`canon.Party`'s
+//! a hosted cell provisioned with the privacy set (`canon.Party`'s
 //! `display_name` marked `pii.contact`) and fed by `ERPNext`, then Shopify, each
 //! through the cell's own mappings, as `POST /v1/observations:load` lands them.
-//!
 //! - A Holding declares no marking: none of its values carries `pii.contact`
 //!   and its profile is of the values, though the page that wrote it read
 //!   the marked Parties it links to (before the fix, every Holding property
@@ -10,8 +9,7 @@
 //!   `kind` clear.
 //! - The marked `display_name` stays marked on every Party: a member's list,
 //!   record and facets show the pseudonym, never the value.
-//!
-//! Lineage pins on the privacy boundary (D79): each names one label a read
+//! Lineage pins on the privacy boundary: each names one label a read
 //! path decides by.
 #![allow(
     clippy::unwrap_used,
@@ -361,7 +359,7 @@ fn an_unlabeled_type_profiles_on_the_engine_and_a_marked_one_natively() {
     }
 }
 
-/// #1438 review: a definitions version whose reveal policy does not compile
+/// review: a definitions version whose reveal policy does not compile
 /// reveals nothing. The previous version's reveal grants never outlive it:
 /// before the fix, an admin could still reveal under v1's rule after v2 (which
 /// drops that rule) was applied, because v2's reveal policy failed to compile

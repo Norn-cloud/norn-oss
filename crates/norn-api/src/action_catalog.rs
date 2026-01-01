@@ -1,6 +1,5 @@
 //! ACTION-CATALOG-1: the retained actions an actor may call, for forms and tool
 //! lists (`GET /v1/actions`).
-//!
 //! The list is decided by exactly the gate `call_action` applies before it
 //! reads anything: a verified actor, the request scope admitted against the
 //! physical cell, and the host authorizer's `Operation::CallAction` for each
@@ -9,7 +8,6 @@
 //! the same gate and by the kernel's per-target authorization, laws and
 //! preconditions, so an action missing from the list is still refused when it
 //! is called directly, and one on the list may still be refused for its target.
-//!
 //! ACTION-CATALOG-STATE-1: with `objectId` (and `objectKind`), the list is the
 //! actions that can act on that object now: a `fire_transition` action is
 //! left out unless the object's current lifecycle state is one its
@@ -59,7 +57,6 @@ pub fn callable_actions<E: SqlEngine>(
     let (version, retained) = {
         let _epoch = host.definition_read()?;
         let cell = host.cell()?;
-        // ADMIT-CACHE-1 (#1533): verified once per definitions version.
         host.retained(&cell.store().read())?
             .ok_or_else(action_denied)?
     };
@@ -95,7 +92,7 @@ pub struct ActionCatalogQuery {
     #[param(nullable = false)]
     pub object_kind: Option<String>,
     /// With `objectKind`: only actions that can act on this object in its
-    /// current lifecycle state (ACTION-CATALOG-STATE-1).
+    /// current lifecycle state.
     #[param(nullable = false)]
     #[serde(default)]
     pub object_id: Option<String>,
@@ -143,14 +140,14 @@ pub struct NornActionSummary {
     pub object_id_field: String,
     /// The input a caller supplies: the admitted input schema, in the action's
     /// closed input dialect, without the fields the server derives from the
-    /// verified actor (ACTION-ACTOR-1), which a caller never supplies.
+    /// verified actor, which a caller never supplies.
     #[schema(schema_with = input_schema_schema)]
     pub input_schema: serde_json::Value,
     /// The effects a caller must handle.
     pub ui_effects: NornActionUiEffects,
     /// Input fields that name an existing record (a link the action creates
     /// to it), so a form offers a picker of that type's records
-    /// (ACTION-CATALOG-LINKS-1). Omitted when none.
+    /// . Omitted when none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub input_links: Vec<NornActionInputLink>,
     /// For a `fire_transition` action: the lifecycle state its transition
@@ -290,9 +287,8 @@ pub fn list_actions<E: SqlEngine>(
 }
 
 /// [`list_actions`], narrowed to one object's current state when the query
-/// names `objectId` (ACTION-CATALOG-STATE-1). The object is read through
+/// names `objectId`. The object is read through
 /// `access`, the reader's object gate; without one, `objectId` is refused.
-///
 /// # Errors
 /// As [`list_actions`]; the object read's own refusal (one opaque 403 or
 /// 404); `objectId` without `objectKind` or without an object gate (400).
@@ -513,7 +509,7 @@ mod tests {
         assert_eq!(existing_targets(&proposed), []);
     }
 
-    /// ACTOR-STAMP-1 / ACTION-ACTOR-1 (#1091): a server-stamped creator is
+    /// ACTOR-STAMP-1 / ACTION-ACTOR-1: a server-stamped creator is
     /// never a caller field. The published form omits it from the properties
     /// and the required list, in both neutral fixture domains.
     #[test]

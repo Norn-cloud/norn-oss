@@ -1,6 +1,4 @@
-//! The in-memory reference [`CellHost`] and the host-agnostic `CellHost` laws
-//! (T4-CELL-1).
-//!
+//! The in-memory reference [`CellHost`] and the host-agnostic `CellHost` laws.
 //! [`MemoryCell`] is the reference host: plain collections, no IO, the
 //! outside world a deterministic responder function. It is test support and
 //! makes no durability claim.
@@ -127,8 +125,7 @@ pub type Responder<C, I> = Box<dyn FnMut(&Command<C>) -> I>;
 /// [`norn_kernel::check_commit`] and then applies everything, so it is atomic by
 /// construction. Time and external observations are injected by the test
 /// ([`MemoryCell::advance_to`], [`MemoryCell::inject`]).
-///
-/// Objects and links are stored by canonical identity (#3018): one object
+/// Objects and links are stored by canonical identity: one object
 /// answers to every type of its hierarchy ([`MemoryCell::with_types`]), and
 /// reads through a type the live object is not report its version only.
 /// Without types the cell declares no links (fail closed).
@@ -860,7 +857,7 @@ pub const LAW_UNIVERSE: u8 = 3;
 /// The law machine's base type: links `rel` (many to many) and `owner` (to
 /// one) to any `law.Thing`.
 pub const LAW_THING: &str = "law.Thing";
-/// The law machine's subtype of [`LAW_THING`] (#3018): object `k2` is one,
+/// The law machine's subtype of [`LAW_THING`]: object `k2` is one,
 /// and is also addressed through its base type ([`law_alias`]).
 pub const LAW_CHILD: &str = "law.Child";
 
@@ -3400,7 +3397,7 @@ pub const OVERRIDE_BASE: &str = "override.Base";
 /// The subtype of [`override_object_types`].
 pub const OVERRIDE_CHILD: &str = "override.Child";
 
-/// A vocabulary whose subtype narrows an inherited link (#3018 review):
+/// A vocabulary whose subtype narrows an inherited link (review):
 /// `override.Base` declares `owner` (many, to `override.Base`);
 /// `override.Child` extends it and overrides `owner` as to-one, to
 /// `override.Child`.
@@ -3450,13 +3447,12 @@ pub fn override_object_types() -> Vec<ObjectTypeDef> {
     ]
 }
 
-/// A narrowing override binds however its source is named (#3018 review):
+/// A narrowing override binds however its source is named (review):
 /// on a fresh host over [`override_object_types`], a `Child` source named
 /// as `Base` is held to `Child.owner` — its `Base` target is refused
 /// (`commit.link_target`), two targets are refused
 /// (`commit.link_cardinality`), and one `Child` target commits — while a
 /// `Base` source keeps the wide `Base.owner`.
-///
 /// # Panics
 ///
 /// If the host admits or refuses differently.

@@ -1,5 +1,4 @@
-//! P5 (#1698): pinned, world-typed snapshot reads.
-//!
+//! P5: pinned, world-typed snapshot reads.
 //! [`CellStore::snapshot`] opens one transaction, pins it ([`SnapshotPin`]:
 //! cell, typed [`WorldId`], revision, definitions), and hands the reader a
 //! [`Snapshot`] typed by its world: [`Main`] or [`Fork`]. The world is
@@ -16,7 +15,7 @@
 //! # use norn_cell::snapshot::{Fork, Snapshot};
 //! # use norn_cell::engine::NativeEngine;
 //! fn fork_head(snapshot: &Snapshot<'_, Fork, NativeEngine>) {
-//!     let _ = snapshot.head_command();
+//!  let _ = snapshot.head_command;
 //! }
 //! ```
 //!
@@ -24,7 +23,7 @@
 //! # use norn_cell::snapshot::{Main, Snapshot};
 //! # use norn_cell::engine::NativeEngine;
 //! fn main_head(snapshot: &Snapshot<'_, Main, NativeEngine>) {
-//!     let _ = snapshot.head_command();
+//!  let _ = snapshot.head_command;
 //! }
 //! ```
 
@@ -101,8 +100,7 @@ impl<W: WorldKind, E: SqlEngine> Snapshot<'_, W, E> {
     ///
     /// Rows keep the label of the timeline the store inherited, so a fork's
     /// rows are read under the main label; the pin, not the label, names
-    /// the world (FORK-PIN-1).
-    ///
+    /// the world.
     /// # Errors
     /// Unknown type; SQL engine or decode errors.
     pub fn object(&self, object_type: &str, id: &str) -> Result<Option<ObjectRecord>, CellError> {
@@ -132,8 +130,7 @@ static FORK_HORIZON_UNSET: LedgerAnchor = LedgerAnchor {
 
 impl<E: SqlEngine> Snapshot<'_, Main, E> {
     /// The FIFO outbox head, the next command to claim. Main only: a fork
-    /// never claims or performs (WORLD-ISOLATE-1).
-    ///
+    /// never claims or performs.
     /// # Errors
     /// SQL engine or decode errors.
     pub fn head_command(&self) -> Result<Option<PendingCommand>, CellError> {
@@ -141,8 +138,7 @@ impl<E: SqlEngine> Snapshot<'_, Main, E> {
     }
 
     /// The export record of `commit_seq`, as evidence. Main only: a fork's
-    /// minted rows are never evidence (FORK-EVIDENCE-1).
-    ///
+    /// minted rows are never evidence.
     /// # Errors
     /// As [`CellStore::export_record`].
     pub fn export_record(

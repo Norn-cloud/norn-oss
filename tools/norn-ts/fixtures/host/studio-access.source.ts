@@ -1,10 +1,10 @@
 import { Norn } from "@norn/authoring"
 
-/**
- * Hosted Studio roles (#817): a viewer reads, a member also proposes, an admin
- * (or owner) also approves. Roles are the Norn roles the host's declared table
- * maps from an organization membership; nothing here trusts a client claim.
- */
+
+
+
+
+
 export const StudioAccess = Norn.access({
   id: "studio.workspace.access",
   title: "Hosted Studio workspace roles",

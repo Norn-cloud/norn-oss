@@ -7,7 +7,7 @@
     reason = "integration-test crate"
 )]
 
-//! T2-ST-2 (#2541): the ledger, receipt, outbox, timer, and run tables; and
+//! The ledger, receipt, outbox, timer, and run tables; and
 //! deterministic crash-mid-commit simulation over the tables: a crash at any
 //! point of a commit leaves a file that reopens to exactly the state before
 //! the commit (or, after `COMMIT`, exactly the state after it), with a ledger
@@ -128,7 +128,6 @@ fn commits_chain_receipts_and_enqueue_atomically() {
     }
     assert_eq!(second.body.ledger_head, ledger[4].hash);
 
-    // Bounded pages (#2970): `seq > after`, at most `limit`.
     let page = store.read().ledger_page(1, 2).expect("page");
     assert_eq!(page, ledger[1..3]);
     assert_eq!(store.read().ledger_page(4, 10).expect("tail"), ledger[4..]);
@@ -341,8 +340,6 @@ fn a_tampered_ledger_is_refused_on_reopen() {
 
 #[test]
 fn the_ledger_verifies_incrementally_from_a_checkpoint() {
-    // #2975: a reader that keeps the last verified head checks only the
-    // suffix committed after it, and gets the same head a full pass would.
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("cell.sqlite");
     let mut store = CellStore::open(&path, model(), StoreOptions::default()).expect("opens");
@@ -483,10 +480,6 @@ fn a_receipt_below_the_exact_integer_range_is_refused_on_reopen() {
 
 #[test]
 fn orphan_ledger_events_are_refused_on_reopen() {
-    // Dropping receipt 2 leaves commit 2's residue journal row without the
-    // receipt it is rebuilt from (EXPORT-RESIDUE-1), and the open refuses it
-    // there; `orphan_ledger_events_without_a_journal_residue_are_refused`
-    // isolates the events left without a receipt.
     let reopened = reopen_after("DELETE FROM \"_norn_receipt\" WHERE \"commit_seq\" = 2");
     assert!(
         matches!(

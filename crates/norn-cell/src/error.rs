@@ -203,7 +203,7 @@ pub enum CellError {
     /// value.
     #[error("json: {0}")]
     Encoding(String),
-    /// A value is not an exact runtime value (#2770).
+    /// A value is not an exact runtime value.
     #[error("value: {0}")]
     Value(#[from] norn_ir::RuntimeValueError),
     /// A payload does not canonicalize (Norn1).
@@ -220,7 +220,7 @@ pub enum CellError {
         expected: String,
     },
     /// ENGINE-UPGRADE-1: the cell's storage version is newer than this
-    /// engine's; a newer release upgraded it (#1494).
+    /// engine's; a newer release upgraded it.
     #[error(
         "{code}: cell storage version {cell} (written by {writer}) is newer than this engine's {engine}; open it with a release that reads storage version {cell}",
         code = norn_checker::ENGINE_DOWNGRADE
@@ -234,7 +234,7 @@ pub enum CellError {
         engine: u32,
     },
     /// ENGINE-UPGRADE-1: the cell's engine stamp is not one this engine can
-    /// read, so it cannot order the cell against itself (#1494).
+    /// read, so it cannot order the cell against itself.
     #[error(
         "{code}: cell engine stamp {found:?} is not a version this engine reads",
         code = norn_checker::ENGINE_UNKNOWN_VERSION
@@ -243,7 +243,7 @@ pub enum CellError {
         /// The stored stamp, truncated.
         found: String,
     },
-    /// AUTOMATION-OUTBOX-1 (#1704): the replay of an exported automation
+    /// AUTOMATION-OUTBOX-1: the replay of an exported automation
     /// continuation is not provably equivalent to the live commit: its cursor
     /// or inline candidate set differs from the exported evidence, a version
     /// 2 record lacks that evidence, or a version 1 record (which has none)
@@ -259,7 +259,7 @@ pub enum CellError {
         matcher_version: u32,
     },
     /// ENGINE-UPGRADE-1: the cell's storage version has no in-place upgrade
-    /// path in this engine, or a migration refused its data (#1494).
+    /// path in this engine, or a migration refused its data.
     #[error(
         "{code}: cell storage version {cell} cannot be upgraded to {engine} in place: {reason}",
         code = norn_checker::ENGINE_UPGRADE_UNSUPPORTED
@@ -514,7 +514,7 @@ pub enum CellError {
         /// The claimed generation.
         generation: u64,
     },
-    /// P5 (#1698): a snapshot was requested for a world the store does not
+    /// P5: a snapshot was requested for a world the store does not
     /// serve: `Main` on a fork, or `Fork` on main. Nothing is read.
     #[error("snapshot of {expected} refused: the store serves `{found}`")]
     SnapshotWorldMismatch {
@@ -523,7 +523,7 @@ pub enum CellError {
         /// The world the store serves.
         found: String,
     },
-    /// D03 (#1699) / D1: an enqueue of a command was refused by the outbox
+    /// / D1: an enqueue of a command was refused by the outbox
     /// generation ledger (payload divergence, queue change, active restore
     /// fence, ambiguous dispatch without reconciliation, or terminal state).
     /// Nothing is written.
@@ -557,14 +557,14 @@ pub enum CellError {
         /// What failed.
         reason: String,
     },
-    /// OPEN-CHECKPOINT-1 (#1551 round 4): the cell opened from its
+    /// OPEN-CHECKPOINT-1: the cell opened from its
     /// checkpoint and its history scrub has not finished, so a read whose
     /// answer depends on the history being complete (an as-of read, a
     /// ledger page over the covered range, an idempotency lookup that could
     /// miss a covered receipt) is refused. Retryable: nothing changed.
     #[error("{code}: the cell is still verifying its history ({0}); retry", code = crate::scrub::VERIFYING)]
     Verifying(&'static str),
-    /// OPEN-CHECKPOINT-1 (#1551 round 4): the history scrub found a defect.
+    /// OPEN-CHECKPOINT-1: the history scrub found a defect.
     /// The cell is fenced: it refuses every commit and history read, and its
     /// next open verifies from genesis.
     #[error("{code}: the cell's history did not verify: {0}", code = crate::scrub::FENCED)]

@@ -32,14 +32,14 @@ impl DynamicVariable for VmInterval {
     }
 }
 
-/// Norn (#1711): the most elements an interval may materialize, on every target.
+/// Norn: the most elements an interval may materialize, on every target.
 /// `Begin` charges the full logical count first, so a metered run that cannot pay for
 /// it is `BudgetExhausted` identically natively and on wasm32; a run that can (or an
 /// unmetered one) past this ceiling is `IntervalTooLarge`, before any allocation.
 const MAX_INTERVAL_ELEMENTS: u64 = 1_000_000;
 
 impl VmInterval {
-    /// Norn (#1711): the number of integers the interval enumerates, independent of
+    /// Norn: the number of integers the interval enumerates, independent of
     /// the target's `usize` and saturating at `u64::MAX`; `None` if the interval does
     /// not enumerate integers (a date interval, a bound beyond `i64`). This is the
     /// count `Begin` is charged.
@@ -47,7 +47,7 @@ impl VmInterval {
         self.range().map(|(_, count)| count)
     }
 
-    /// Norn (#1711): the integers of the interval, materialized at exactly
+    /// Norn: the integers of the interval, materialized at exactly
     /// [`Self::element_count`] elements, or `IntervalTooLarge` past
     /// `MAX_INTERVAL_ELEMENTS` or when the allocation fails.
     pub fn to_array(&self) -> Option<VMResult<Vec<Variable>>> {

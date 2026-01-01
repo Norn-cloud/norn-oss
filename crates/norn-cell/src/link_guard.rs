@@ -1,6 +1,6 @@
 //! Unified link-slot identity, point SQL lookup, bounded cardinality proofs,
 //! IFC read-marking checks, and action-authorized predicate reads for
-//! `norn-cell` (#1586).
+//! `norn-cell`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -97,7 +97,6 @@ pub(crate) fn verify_mapping_links<E, C, I, S: SqlEngine>(
     commit: &CellCommit<E, C, I>,
     mapped: &[crate::mapping_bundle::MappingBundle],
 ) -> Result<Option<VerifiedMappingProof>, CommitError<CellError>> {
-    // OBS-EVIDENCE-1: preparation cannot authorize a bundle disputed before BEGIN.
     for bundle in mapped {
         reader
             .check_mapping_bundle(bundle)
@@ -107,8 +106,6 @@ pub(crate) fn verify_mapping_links<E, C, I, S: SqlEngine>(
         id: norn_kernel::ObservationId(observation_id),
     }) = &commit.consumes
     {
-        // OBS-PAGE-1: a page commit applies exactly its still-pending
-        // members, in page order; a bundle commit exactly its bundle.
         let applied: Vec<String> = mapped
             .iter()
             .map(|b| format!("mapping-bundle:{}", b.digest))
@@ -361,7 +358,7 @@ pub(crate) fn point_link<E: SqlEngine>(
 /// both live rows and tombstones (never across sibling source tables, and
 /// never allowing a different target root to overwrite a tombstoned version
 /// slot and replay version 1), plus O(1) table-existence probes for added
-/// endpoints (#1527 S2).
+/// endpoints.
 pub(crate) fn check_commit_link_slots<E, C, I, S: SqlEngine>(
     reader: &StoreReader<'_, S>,
     commit: &CellCommit<E, C, I>,
@@ -449,7 +446,7 @@ pub(crate) fn check_commit_link_slots<E, C, I, S: SqlEngine>(
 }
 
 /// Bounded O(#tables) table-existence probe for link tables referenced by
-/// `_norn_link_version` rows touching added link endpoints (#1527 S2).
+/// `_norn_link_version` rows touching added link endpoints.
 /// Uses two separate covering-index seeks (`source`, `target`) instead of `OR`
 /// and probes each discovered table via O(1) `SELECT 1 FROM <table> LIMIT 1`.
 fn verify_link_endpoint_tables<S: SqlEngine>(

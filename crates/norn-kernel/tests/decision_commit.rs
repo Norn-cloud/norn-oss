@@ -15,8 +15,7 @@
     clippy::large_futures
 )]
 
-//! The decision-result commit path (T2-KER-2b, #2535).
-//!
+//! The decision-result commit path.
 //! A `DecisionOutput` (fact changes, command records, timer records) becomes
 //! one `CellCommit` through `prepare_decision` and commits through the
 //! in-memory reference `CellHost`. Every refusal — stale `from` state, false
@@ -1048,8 +1047,6 @@ fn existing_object_writes_emit_one_sorted_versioned_modified_snapshot() {
 
 #[test]
 fn decision_output_with_an_unrepresentable_number_is_refused() {
-    // Far beyond the exact decimal range (#2770): the output does not decode,
-    // so no guard can ever see a value it cannot evaluate exactly.
     let refused = serde_json::from_value::<DecisionOutput>(json!({
         "facts": [create(ORDER, "SO-H", 1e300)],
         "commands": [],
@@ -1411,7 +1408,7 @@ fn decision_race_property() {
 
 // ------------------------------------------- correspondence with the checker
 
-/// `fixtures/ir/action-firing/*.case.json` (#2876): each case's
+/// `fixtures/ir/action-firing/*.case.json`: each case's
 /// `fire_transition` call, committed as a `transition` fact change on an
 /// object holding the case's values, is accepted exactly when
 /// `norn_checker::check_action_firing` has no finding, and otherwise refused
@@ -1943,7 +1940,7 @@ fn transition_of(object_type: &str, id: &str, lifecycle: &str, name: &str) -> se
     })
 }
 
-/// #3079: a slice that lists many objects (a list entry's targets) makes every
+/// a slice that lists many objects (a list entry's targets) makes every
 /// one of them writable in one commit, and a change to any one of them
 /// between the read and the commit refuses the whole turn.
 #[test]
@@ -2019,7 +2016,7 @@ fn decision_over_a_listed_slice_writes_every_member_or_none() {
     );
 }
 
-/// #3079: subtype read-slice resolution and working-copy identity invariants:
+/// subtype read-slice resolution and working-copy identity invariants:
 /// - Writes naming a declared supertype reach an existing subtype the slice read, never an unread one.
 /// - Creating a subtype in working state (with or without an absent subtype read) does not authorize
 ///   base-typed alias writes, while exact-typed writes succeed on the working copy.

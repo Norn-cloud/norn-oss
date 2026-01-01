@@ -1,5 +1,5 @@
 {
-  "source": "Norn-cloud/zen tag norn-v2.0.1-6 (b50f240c), core/expression/tests/data/{standard,date,unary}.csv: every row upstream parses; standard/date rows only when their input is empty (the checker environment binds only self/actor/input). JSON5 converted to JSON, numbers verbatim.",
+  "source": "ZEN fork tag norn-v2.0.1-6 (b50f240c), core/expression/tests/data/{standard,date,unary}.csv: every row upstream parses; standard/date rows only when their input is empty (the checker environment binds only self/actor/input). JSON5 converted to JSON, numbers verbatim.",
   "cases": [
     {"mode": "standard", "file": "standard.csv", "expression": "true and true", "input": null, "output": true},
     {"mode": "standard", "file": "standard.csv", "expression": "true and false", "input": null, "output": false},

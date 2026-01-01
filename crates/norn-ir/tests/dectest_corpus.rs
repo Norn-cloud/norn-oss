@@ -10,14 +10,12 @@
 )]
 
 //! IBM General Decimal Arithmetic testcases (dectest 2.62) against
-//! `norn_ir::runtime::Decimal` (#1429).
-//!
-//! The testcases are not vendored: their licence is unresolved (#1429), so
+//! `norn_ir::runtime::Decimal`.
+//! The testcases are not vendored: their licence is unresolved, so
 //! `scripts/importers/erpnext_runtime.py` fetches the pinned
 //! `speleotrove.com/decimal/dectest.zip` outside the tree, checks its digest
 //! and each member's, and `scripts/ci/core.sh` hands the directory over in
 //! `NORN_UPSTREAM_FIXTURE_DIR` like every other upstream test input.
-//!
 //! Claimed subset, the operations `Decimal` has:
 //! - **parse** (`toSci`, `toEng`, `apply`): `Decimal::parse` accepts exactly the
 //!   JSON number grammar. Every operand outside it (`NaN`, `Inf`, `.5`, `1.`,
@@ -499,7 +497,7 @@ fn dectest_cases_hold_for_the_claimed_decimal_operations() {
     assert!(passed >= 2000, "only {passed} dectest cases ran");
 }
 
-/// The two defects the corpus found (#1429), pinned without the corpus:
+/// The two defects the corpus found, pinned without the corpus:
 /// `addx6326` (a sum kept its operands' trailing zeros, so equal values
 /// hashed apart) and `dqadd75034` (a sum at the 96-bit limit was rounded).
 #[test]

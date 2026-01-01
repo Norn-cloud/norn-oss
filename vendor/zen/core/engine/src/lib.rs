@@ -15,11 +15,11 @@
 //! use zen_engine::DecisionEngine;
 //!
 //! async fn evaluate(jdm_graph: &str) {
-//!     let decision_content: DecisionContent = serde_json::from_str(jdm_graph).unwrap();
-//!     let engine = DecisionEngine::default();
-//!     let decision = engine.create_decision(Arc::new(decision_content)).unwrap();
+//!  let decision_content: DecisionContent = serde_json::from_str(jdm_graph).unwrap;
+//!  let engine = DecisionEngine::default;
+//!  let decision = engine.create_decision(Arc::new(decision_content)).unwrap;
 //!
-//!     let result = decision.evaluate(json!({ "input": 12 }).into()).await;
+//!  let result = decision.evaluate(json!({ "input": 12 }).into).await;
 //! }
 //! ```
 //!
@@ -27,8 +27,7 @@
 //!
 //! Sub-decisions are resolved through a [`loader::DecisionLoader`]: [`loader::MemoryLoader`]
 //! (a key-value store) or [`loader::NoopLoader`] (the default, which loads nothing).
-//!
-//! Norn (#3404): this is the vendored, stripped engine. Function (JavaScript) and custom
+//! Norn: this is the vendored, stripped engine. Function (JavaScript) and custom
 //! nodes, the HTTP module, policies, workspace analysis, node-level JSON Schema
 //! validation, filesystem/closure/zip loaders and the language bindings were removed.
 
@@ -37,7 +36,7 @@
 #![allow(clippy::module_inception)]
 #![expect(
     clippy::type_complexity,
-    reason = "Norn #3404: upstream layout kept so gorules/zen fixes still cherry-pick (vendor/zen)"
+    reason = "upstream layout kept so gorules/zen fixes still cherry-pick (vendor/zen)"
 )]
 
 mod config;
@@ -67,6 +66,6 @@ pub use error::{
 pub use zen_expression::meter;
 pub use zen_expression::Variable;
 
-/// Norn (#1440): explicit offline IANA tzdb lookup passed to decision graphs.
+/// Norn: explicit offline IANA tzdb lookup passed to decision graphs.
 pub use zen_expression::temporal::{LocalWallTime, ResolvedLocalOffset, TzdbLookup};
 pub use zen_expression::{scaled, Isolate};

@@ -1,23 +1,3 @@
-/**
- * `norn codegen --ts`: one deterministic, types-only `.d.ts` for an admitted definition set.
- *
- * It declares `ActionMap` (each action id → its `input` as a caller sends it and the `output` it
- * declares), `ObjectMap` (each object type → its stored fields) and `DefinitionsDigest` (the
- * content digest of the definitions it typed). A set whose widgets declare catalog islands also
- * gets `WidgetIslands` and `RequiredCatalogRegistry` (`codegen-islands.ts`). Exact decimals are `string`, never a JS `number`
- * (VAL-EXACT-1). The file declares no runtime value; the generic client in `@norn/sdk` takes
- * `ActionMap` as its type parameter.
- *
- * The input is the caller's input, as `GET /v1/actions` serves it (`norn_api::action_catalog`):
- * a field the server derives from the verified actor (ACTION-ACTOR-1, `fromCaller`) is not part of
- * it, because the kernel refuses any caller value for it, and a field another derivation fills
- * when absent (`inputRequired: false`) is optional.
- *
- * Generation fails closed. A schema keyword, property type or entity shape outside the closed
- * dialect, or two definitions that claim the same name, stops the run: types never widen to
- * `unknown`, and the output never depends on artifact order. Shared value types and supertypes may
- * resolve from base artifacts (`--base`, or a pack's registry base); only the set itself is typed.
- */
 import { createHash } from "node:crypto"
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
@@ -44,7 +24,6 @@ const JSON_DOMAIN = "array,boolean,null,number,object,string"
  */
 const CLOSED_EMPTY = "Readonly<Record<string, never>>"
 
-/** Display labels (D66) admitted beside any closed action-input schema node (never an output); they never change its type. */
 const LABELS = ["title", "description"]
 /**
  * The members each closed schema type admits, exactly as `norn_expr::schema::Schema::parse_action`
@@ -126,11 +105,6 @@ function decimalShape(site: Node, refuse: (why: string) => never): void {
   if (unitSource !== undefined && (!Array.isArray(unitSource) || !unitSource.every((id) => typeof id === "string"))) refuse("unitSource is not a list of property ids")
 }
 
-/**
- * VAL-EXACT-1, as `norn_expr::schema::decimal_refinement` admits it: a well-formed Decimal of scale
- * 0..=18; a unit and a currency source are exclusive; a per-unit rate needs a currency source and
- * no unit; unit codes are non-empty with no whitespace; a currency source names a property.
- */
 function decimalRefinement(norn: unknown, at: string): void {
   const refuse = (why: string): never => { throw new CodegenError(at, `\`nornType\` is not a bounded Decimal refinement: ${why}`) }
   if (!record(norn) || norn["kind"] !== "decimal") refuse("it is not a decimal")
@@ -261,14 +235,6 @@ function objectType(schema: Node, at: string, depth: number, mode: Mode, omit: R
   }
   return lines.length === 0 ? CLOSED_EMPTY : `{\n${lines.join("\n")}\n${pad(depth)}}`
 }
-
-/**
- * ACTION-ACTOR-1 (`norn_kernel::actor_derived_fields`): a derivation the caller may not pre-empt
- * (`inputRequired: false`) whose expression may read the verified actor, as `mayReadActor` decides
- * it on the expression's parsed ZEN AST (`./zen-reads.ts`): a literal `actor…` path, a `$root`, a
- * closure (or its pointer) or an assignment anywhere, or an expression that does not parse. Such a
- * field is not the caller's to send: the kernel refuses any caller value for it.
- */
 
 function callerInput(payload: Node, at: string): string {
   const schema = payload["inputSchema"]

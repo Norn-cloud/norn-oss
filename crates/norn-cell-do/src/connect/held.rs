@@ -1,8 +1,8 @@
-//! #1710: the uploads one host instance remembers, bounded by count and by
+//! the uploads one host instance remembers, bounded by count and by
 //! bytes. Forgetting an upload loses nothing: its id is sealed, so
 //! [`super::Connect`] rebuilds a begun upload from the id alone
-//! (UPLOAD-ID-1), and a completed one is read back from the record the cell
-//! kept at `:complete` (UPLOAD-RECORD-1). So the oldest completed uploads are
+//! and a completed one is read back from the record the cell
+//! kept at `:complete`. So the oldest completed uploads are
 //! forgotten first, and only then the oldest begun ones.
 
 use std::collections::BTreeMap;

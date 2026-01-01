@@ -1,5 +1,4 @@
-//! FEED-MODE-1 end-to-end regressions (Lane B4):
-//!
+//! FEED-MODE-1 end-to-end regressions:
 //! 1. Pull `FeedMode::Patch` preserves absent JSON keys while keeping explicit
 //!    `null`, stamps `"feed_mode": "patch"` on sealed observations, and leaves
 //!    `FeedMode::FullSnapshot` wire envelopes byte-identical.
@@ -1206,7 +1205,7 @@ mod tests {
         scope: &CellScope,
         needle: &str,
     ) {
-        let config = r#"[{"id":"erpnext.rest","system":"erpnext","label":"ERPNext REST","connector":"erpnext.rest.connector","mapping":"erpnext.rest.mapping","instance":"sandbox","baseUrl":"http://erpnext-rest:8000","orgId":"org_demo","environmentId":"dev","secretRefs":["erpnext_rest_token"],"headers":{"X-Frappe-Site-Name":"frontend"}}]"#;
+        let config = r#"[{"id":"erpnext.rest","system":"erpnext","label":"ERPNext REST","connector":"erpnext.rest.connector","mapping":"erpnext.rest.mapping","instance":"sandbox","baseUrl":"http://erpnext.example:8000","orgId":"org_demo","environmentId":"dev","secretRefs":["erpnext_rest_token"],"headers":{"X-Frappe-Site-Name":"frontend"}}]"#;
         let secrets = BTreeMap::from([(
             "NORN_SECRET_ERPNEXT_REST_TOKEN".to_owned(),
             "key:secret".to_owned(),

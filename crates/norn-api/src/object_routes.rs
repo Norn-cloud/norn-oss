@@ -1,5 +1,4 @@
-//! HOST-READ-2: authorized typed object pages and objects (#873).
-//!
+//! HOST-READ-2: authorized typed object pages and objects.
 //! Every read passes the shared HOST-READ-1 gate for the collection, then each
 //! row is decided on its own: a record appears only when the principal holds
 //! both Population and Values for that exact row. Visibility is applied
@@ -9,8 +8,7 @@
 //! get if the unreadable rows did not exist. The work behind a page is bounded
 //! by the collection, which only the server can grow; its latency is the one
 //! remaining channel. An absent, an invisible and a quarantined object refuse
-//! the same way. No table, column, row locator or SQL crosses this boundary
-//! (#733).
+//! the same way. No table, column, row locator or SQL crosses this boundary.
 
 use crate::{
     authz::{
@@ -278,11 +276,9 @@ fn uniform_row<'h, E: SqlEngine>(
     Ok((epoch, actor, every))
 }
 
-/// D102: the collection gate, then the row gate asked once for every row of
 /// `object_type`, for a host whose read policy decides rows by their type
 /// alone (it is asked for [`norn_cell::compute::ALL_MEMBERS`]). The answer is
 /// whether the caller may also read the rows' values.
-///
 /// # Errors
 /// A denied collection or population gate (one opaque 403).
 pub fn uniform_gate<E: SqlEngine>(
@@ -299,12 +295,11 @@ pub fn uniform_gate<E: SqlEngine>(
     Ok(permitted(host, access, &actor, &every, Values))
 }
 
-/// D102 / MANIFEST-LINEAGE-1: the collection gate, then the uniform row gate
+/// / MANIFEST-LINEAGE-1: the collection gate, then the uniform row gate
 /// requiring `Population`, `Values` and `Sources` (the same three capabilities
 /// as [`crate::object_links::get_object_lineage`] and
 /// [`crate::object_review::get_object_findings`]). Fails closed with the opaque
 /// 403 before any row, manifest or engine call is touched.
-///
 /// # Errors
 /// A denied collection, population, values or sources gate (one opaque 403).
 pub(crate) fn uniform_sources_gate<E: SqlEngine>(
@@ -621,7 +616,7 @@ pub(crate) fn locked<E: SqlEngine, T>(
 /// than `max` visible rows are read or `want` rows are listed. Authorization runs
 /// outside the cell lock, as for HOST-READ-2 pages. A readable row is held
 /// back when quarantined; a withheld row is listed whatever its evidence,
-/// which is value-level and not the caller's to see (D67).
+/// which is value-level and not the caller's to see.
 pub(crate) fn scan_listed<E: SqlEngine>(
     host: &DevHost<E>,
     access: &dyn ObjectAccess,
@@ -689,9 +684,6 @@ pub(crate) fn scan_listed<E: SqlEngine>(
             }
         }
         scan.version = start.unwrap_or_default();
-        // The bound counts only rows the caller may see: a bound on raw rows
-        // would reveal how many it may not (HOST-READ-2). It is checked before
-        // the end of the collection, so the last batch cannot carry it past.
         let visible = u64::try_from(scan.listed.len())
             .unwrap_or(u64::MAX)
             .saturating_add(scan.quarantined);
@@ -734,8 +726,7 @@ fn continued(text: Option<&str>, bound: [&str; 3]) -> Result<Option<Cursor>, Ref
     .transpose()
 }
 
-/// HOST-READ-3: one page of a grid query over a concept's objects (D67).
-///
+/// HOST-READ-3: one page of a grid query over a concept's objects.
 /// # Errors
 /// A denied gate (the opaque 403), an undeclared type (404), an invalid query
 /// (400 with every violation), a cursor that does not continue it (400
@@ -868,11 +859,10 @@ pub fn get_object_query_within<E: SqlEngine>(
     ))
 }
 
-/// HOST-READ-3: one object as a grid shows it (D67): withheld under
+/// HOST-READ-3: one object as a grid shows it: withheld under
 /// Population alone; absent, invisible and quarantined objects refuse alike.
 /// Row authorization runs outside the cell lock; the row and its quarantine
 /// are read under one snapshot.
-///
 /// # Errors
 /// As [`get_object`], and a commit between the row read and the closing
 /// snapshot check, withheld or not (409 `object.snapshot_moved`, `retryable`).

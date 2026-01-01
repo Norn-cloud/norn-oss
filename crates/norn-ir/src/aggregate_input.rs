@@ -1,5 +1,4 @@
-//! Bounded aggregate inputs of an action (G-QUESTION-FOLD, #1105).
-//!
+//! Bounded aggregate inputs of an action (G-QUESTION-FOLD).
 //! An [`ActionAggregateInput`] declares one exact fold over the stored
 //! objects of a type: the objects whose properties equal values from the
 //! action input, optionally inside a time window, summed over one property

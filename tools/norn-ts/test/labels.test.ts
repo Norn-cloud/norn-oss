@@ -5,8 +5,6 @@ import { compileModule } from "../src/native-compiler.ts"
 import { TOOL_ROOT } from "../src/profile.ts"
 import { checker } from "./checker.ts"
 
-// LABEL-LOCALE-1: labels ride on the definition and lower to a separate
-// `<artifact id>.labels` artifact; the definition's artifact never changes.
 const file = join(TOOL_ROOT, "fixtures/definitions/labels.source.ts")
 const scope = { orgId: "org_demo", environmentId: "dev" }
 const LABEL_MEMBER = /^\s*(label|localizedDescription|needsReview|propertyLabels|valueLabels): .*\n/gm

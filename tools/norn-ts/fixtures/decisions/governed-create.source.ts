@@ -1,10 +1,10 @@
 import { Norn } from "@norn/authoring"
 import { Schema } from "effect"
 
-// CREATE-WRITER-1 / ACTOR-STAMP-1 / ACTOR-INDEPENDENT-1 (#1101, #1091):
-// a governed create stamps its creator from the verified principal, a writer
-// computes the new record's remaining fields, and a second, independent
-// principal decides it. Two neutral domains share one contract.
+
+
+
+
 
 // Accounting: an invoice submitter and a payment approver.
 export const TaxCode = Norn.type({
@@ -75,9 +75,9 @@ export const ApprovePayment = Norn.action({
   independentOf: ["submitted_by"],
 })
 
-// Accounting, #1101 create plus secondary transition: raising a payable
-// matches its goods receipt in the same commit. The receipt's `match` is not
-// guarded, so a writer may fire it; a guarded transition it may not.
+
+
+
 export const GoodsReceipt = Norn.type({
   name: "ledger.GoodsReceipt", title: "Goods receipt", version: "1.0.0",
   properties: Schema.Struct({ receipt_id: Schema.String, status: Schema.Literals(["received", "matched"]) }),

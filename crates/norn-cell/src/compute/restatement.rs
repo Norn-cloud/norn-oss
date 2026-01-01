@@ -1,5 +1,4 @@
 //! RESTATE-HISTORY-1 / OUTPUT-ATOMIC: private rebuild, governed atomic selection.
-//!
 //! The native restatement lifecycle owns approval/activation. This host adapter
 //! only stages candidates; it cannot approve them. One receipt-bound fact holds
 //! every output, so an activation never exposes a partially rebuilt generation.
@@ -19,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-/// S2c (#1559): refuse any restatement slice whose grouped or filtered fields
+/// S2c: refuse any restatement slice whose grouped or filtered fields
 /// carry a marking in current or retained history.
 fn check_restatement_markings<E: SqlEngine>(
     reader: &StoreReader<'_, E>,
@@ -422,8 +421,6 @@ impl<E: SqlEngine> CellStore<E> {
             );
             generation.outputs.insert(slice.id.into(), answer);
         }
-        // S2c (#1559): confirm the store did not move between the marking
-        // check and slice evaluation; discard the staged generation if it did.
         {
             let reader = self.read();
             if reader.snapshot_version()? != before {
@@ -579,9 +576,6 @@ impl<E: SqlEngine> CellStore<E> {
                 if reader.version(&context.world, RESTATEMENT_TYPE, id)? != expected {
                     return Err(refused(INVALID));
                 }
-                // S2c (#1559): revalidate slice markings inside the staging
-                // commit transaction so a definition install or labelled
-                // commit between preparation and staging cannot sneak past.
                 check_restatement_markings(reader, checked_slices)?;
                 Ok(())
             },

@@ -83,10 +83,6 @@ export type ActionReceipt = Immutable<Wire["ActionReceipt"]>
 export type PendingDecision = Immutable<Wire["PendingDecision"]>
 export type TraceContext = Immutable<Wire["TraceContext"]>
 export type RefusalCategory = Wire["RefusalCategory"]
-/**
- * DIAG-REASON-1: what refused a call, disclosed with the caller's authority. `values` are exact:
- * every number in them is its JSON source text (a string), never a rounded binary64 `number`.
- */
 export type RefusalReason = Immutable<Omit<Wire["NornIrRefusalReason"], "values"> & { readonly values: { readonly [path: string]: ExactJson } }>
 
 /** One finding of a refusal, at its pointer into the request body (`/input/lines/0/quantity`), if any. */
@@ -405,7 +401,6 @@ export interface NornClient<M extends ActionMapShape<M> = UntypedActions> {
   readonly definitionsVersion: number | undefined
   /** This client pinned to `version` (a catalog's `definitionsVersion`, say). */
   pinned(version: number): NornClient<M>
-  /** The catalog; with `objectId`, only what can act on that record now (ACTION-CATALOG-STATE-1). */
   listActions(query?: { readonly objectKind?: string; readonly objectId?: string }, signal?: AbortSignal): Promise<ActionCatalog>
   /** Call `actionId` with typed `input` under the intent's key. */
   call<A extends ActionId<M>>(actionId: A, input: ActionInput<M, A>, options: CallOptions): Promise<CallResult>

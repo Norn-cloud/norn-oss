@@ -1,11 +1,10 @@
-//! File uploads (#921): a person brings a dataset. The bytes go from the
+//! File uploads: a person brings a dataset. The bytes go from the
 //! browser straight to S3-compatible storage through a URL this cell signs;
 //! the cell then reads the object back, records its URI and SHA-256, profiles
 //! it (CSV), and, once the person accepts the column types, installs a source
 //! schema, an object type and a mapping for it as the next governed
 //! definitions version and loads every row through its own mapping path,
 //! with lineage to the object and the row.
-//!
 //! UPLOAD-SIGN-1: storage credentials are server configuration; only this
 //! module reads them, and they leave the cell only inside a SigV4 signature.
 //! UPLOAD-DIGEST-1: the digest is computed by the cell from the bytes it
@@ -46,7 +45,6 @@ pub struct S3Config {
     pub endpoint: String,
     /// The bucket.
     pub bucket: String,
-    /// The `SigV4` region (`auto` for R2).
     pub region: String,
     access_key_id: String,
     secret_access_key: String,
@@ -159,7 +157,7 @@ impl S3Config {
         self.sign(method, None, key, now_ms, expires)
     }
 
-    /// #1710: a [`Self::presign`]ed `PUT` the store accepts only with exactly
+    /// a [`Self::presign`]ed `PUT` the store accepts only with exactly
     /// `length` bytes: `content-length` is a signed header.
     #[must_use]
     pub fn presign_put(&self, key: &str, length: u64, now_ms: u64, expires: u32) -> String {
@@ -591,11 +589,11 @@ pub struct LoadRequest {
     pub columns: Vec<ColumnChoice>,
     /// Column ids whose values together name one row (a declared unique key,
     /// beside the row id); each is an included, never-empty text or integer
-    /// column, and no two rows share the tuple (UPLOAD-KEY-1). Empty: no key.
+    /// column, and no two rows share the tuple. Empty: no key.
     #[serde(default)]
     pub key: Vec<String>,
     /// The SHA-256 `:complete` returned, as an expectation: the load is
-    /// refused when it differs from the digest the cell kept (UPLOAD-DIGEST-1).
+    /// refused when it differs from the digest the cell kept.
     #[serde(default)]
     pub sha256: Option<String>,
 }
@@ -613,7 +611,7 @@ pub struct ColumnChoice {
     #[serde(default = "yes")]
     pub include: bool,
     /// `true` declares an integer or decimal column additive, so the cell may
-    /// sum it (UPLOAD-MEASURE-1); a measure is never part of the key.
+    /// sum it; a measure is never part of the key.
     #[serde(default)]
     pub measure: bool,
 }
@@ -1045,7 +1043,7 @@ mod tests {
         );
     }
 
-    /// #1710: an upload's `PUT` signs its `content-length`, so the store
+    /// an upload's `PUT` signs its `content-length`, so the store
     /// refuses any other length; the signatures are independent `SigV4`
     /// computations of the same request.
     #[test]

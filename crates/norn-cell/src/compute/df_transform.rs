@@ -1,8 +1,7 @@
-//! VIEW-ENGINE-1 (#1765): an admitted transform lowered to `DataFusion` over
+//! VIEW-ENGINE-1: an admitted transform lowered to `DataFusion` over
 //! the same authorized snapshot the exact interpreter reads, as the `DuckDB`
 //! engine lowers it (`compute::olap_transform`), with the same subset and
 //! the same refusals.
-//!
 //! The plan is lowered first ([`lower`]): every node becomes a typed
 //! specification with its `DataFusion` expressions built from the admitted
 //! plan alone, so a plan outside the subset refuses
@@ -56,7 +55,6 @@ impl<E: SqlEngine> CellStore<E> {
     /// VIEW-ENGINE-1: evaluate an admitted transform on `DataFusion` over the
     /// authorized snapshot [`Self::evaluate_transform`] reads; the envelope
     /// differs only in its engine label.
-    ///
     /// # Errors
     /// As [`Self::evaluate_transform`], and `core.compute.unsupported_engine`
     /// for a plan outside the lowered subset (before anything is read).

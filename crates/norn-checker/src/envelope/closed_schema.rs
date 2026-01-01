@@ -52,10 +52,10 @@ pub(crate) struct ClosedSchemaProfile {
     /// The IR named in messages (`ActionIR`).
     pub(crate) subject: &'static str,
     /// Whether a `string` schema may carry `enum`: a non-empty list of
-    /// distinct strings. `RuleIR` v2 only (T3-LIFE-2, #2673): a decide
+    /// distinct strings. `RuleIR` v2 only: a decide
     /// graph's fact changes enumerate the ops, object types, properties, and
     /// transitions they emit, and the evaluator validates output against the
-    /// schema (T3-DEC-2). `ActionIR` inputs keep the enum-free subset the
+    /// schema. `ActionIR` inputs keep the enum-free subset the
     /// engine's input validation implements.
     pub(crate) string_enums: bool,
     /// Whether fixed single-currency string enums are permitted on string leaves.

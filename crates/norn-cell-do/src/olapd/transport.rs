@@ -1,4 +1,4 @@
-//! #1710: `norn-olapd`'s bounded HTTP/1.1 transport. Every read and write
+//! `norn-olapd`'s bounded HTTP/1.1 transport. Every read and write
 //! has an absolute deadline, never a per-read timeout a trickling peer could
 //! renew forever: the head must arrive within [`HEAD_DEADLINE`] of the
 //! accept and within [`MAX_HEAD_BYTES`], read no further than that budget;
@@ -19,15 +19,15 @@ use crate::http_head::MAX_HEAD_BYTES;
 
 /// Longest accepted body (a sync batch), in bytes.
 pub(super) const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
-/// #1710: the whole request head must arrive within this of the accept,
+/// the whole request head must arrive within this of the accept,
 /// however slowly its bytes trickle in.
 pub(super) const HEAD_DEADLINE: Duration = Duration::from_secs(10);
-/// #1710: the time any transfer is granted besides its bytes.
+/// the time any transfer is granted besides its bytes.
 const TRANSFER_GRACE: Duration = Duration::from_secs(10);
-/// #1710: the slowest rate a body may arrive at: by the time it has sent
+/// the slowest rate a body may arrive at: by the time it has sent
 /// `n` bytes, it has had [`TRANSFER_GRACE`] plus `n` at this rate.
 const MIN_READ_BYTES_PER_SEC: u64 = 1024 * 1024;
-/// #1710: the slowest rate an answer may be taken at, once the call was
+/// the slowest rate an answer may be taken at, once the call was
 /// admitted: low enough for a slow legitimate download (20 MiB over 4 Mbit/s).
 const MIN_WRITE_BYTES_PER_SEC: u64 = 128 * 1024;
 /// The most a body is read in one step, and the least its buffer grows by.
@@ -55,7 +55,7 @@ pub(super) struct Request {
     pub(super) body: Vec<u8>,
 }
 
-/// #1710: a connection whose every read and write must finish by one
+/// a connection whose every read and write must finish by one
 /// absolute deadline. Each read or write waits at most what is left of it
 /// (and at most [`IDLE`]), so a peer trickling one byte at a time cannot
 /// hold a worker past the deadline, as it could a per-read timeout.
@@ -150,7 +150,7 @@ pub(super) fn drain(reader: &mut BufReader<Deadlined<'_>>) {
     }
 }
 
-/// #1710: read a request's head within [`HEAD_DEADLINE`] of the accept,
+/// read a request's head within [`HEAD_DEADLINE`] of the accept,
 /// never reading past [`MAX_HEAD_BYTES`]: each line may take only what is
 /// left of the head's budget, so an over-long line is cut off as it arrives.
 pub(super) fn read_head(
@@ -173,7 +173,7 @@ pub(super) fn read_head(
     })
 }
 
-/// #1710: read the body `head` declares (at most [`MAX_BODY_BYTES`],
+/// read the body `head` declares (at most [`MAX_BODY_BYTES`],
 /// checked by the caller). The body earns its time as it arrives: by the
 /// time `n` bytes came, it has had [`TRANSFER_GRACE`] plus `n` at
 /// [`MIN_READ_BYTES_PER_SEC`], so a peer declaring a large body and

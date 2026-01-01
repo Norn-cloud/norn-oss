@@ -1,6 +1,5 @@
-//! The cell store's system tables (T2-ST-2, #2541), in the admitted SQLite
+//! The cell store's system tables, in the admitted SQLite
 //! subset (`norn_projections::sqlite_ddl::ADMITTED_SQLITE_SUBSET`).
-//!
 //! | table | row | written by |
 //! | --- | --- | --- |
 //! | `_norn_meta` | store format, engine storage-version stamp, the model's DDL hash, and the property-column layout | open |
@@ -14,17 +13,16 @@
 //! | `_norn_flow_run` | one admitted flow run: its flow, generation, current lifecycle state and version, and its start and last-write commits (RUN-LEDGER-1, `flow_run`) | commit |
 //! | `_norn_inbox` | one ingested observation (the `observe` queue) and the commit that consumed it | ingest; commit |
 //! | `_norn_version` | the highest version ever assigned to an object id within its type hierarchy (keyed by root type), so versions never repeat across delete, recreate, or a change of subtype | commit |
-//! | `_norn_link_version` | one link row `(link table, source, target)` ever written: its link id, its endpoint types as last written, and its version, bumped by every add or remove, so it never repeats across remove and re-add (#3013) | commit |
+//! | `_norn_link_version` | one link row `(link table, source, target)` ever written: its link id, its endpoint types as last written, and its version, bumped by every add or remove, so it never repeats across remove and re-add | commit |
 //! | `_norn_link_creation` | the original commit of a live link incarnation, preserved across property replacement; nullable legacy evidence is never reconstructed from ambiguous mutation receipts | commit |
 //! | `_norn_definition_version` | each admitted canonical definition set, checker receipt digest, projected model/DDL identity, install time, and installing commit sequence | definition install |
 //! | `_norn_definition_registry` | exact package@version selections for each retained definition version | definition install |
 //! | `_norn_definition_admission_receipt` | canonical full checker receipts when available | definition install/readmission |
 //! | `_norn_definition_active` | the current retained definition version | definition install |
 //! | `_norn_definition_layout` | the editor-only layout snapshot and its independent revision for each retained definition version | definition install |
-//!
 //! Everything one commit writes is written in one SQLite transaction: the
 //! consumed delivery, facts, events, receipt, outbox and timer changes are
-//! atomic (ruling 2026-09-25 §5, "commit … in the same transaction as
+//! atomic ("commit … in the same transaction as
 //! enqueueing the resulting commands and timers").
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -86,9 +84,9 @@ pub(crate) fn claim_endpoints_of(selection: &str) -> String {
 }
 /// Version high-water table.
 pub(crate) const VERSIONS: &str = "_norn_version";
-/// Link version table (#3013).
+/// Link version table.
 pub(crate) const LINK_VERSIONS: &str = "_norn_link_version";
-/// Recorded live-link creation evidence (#3174).
+/// Recorded live-link creation evidence.
 pub(crate) const LINK_CREATION: &str = "_norn_link_creation";
 /// Meta table.
 pub(crate) const META: &str = "_norn_meta";
@@ -137,7 +135,7 @@ pub(crate) const MARKING_CURRENT_NONEMPTY: &str = "_norn_marking_current_nonempt
 const MARKING_NONEMPTY_DDL: &str = r#"CREATE INDEX IF NOT EXISTS "_norn_marking_current_nonempty" ON "_norn_marking_current" ("world", "object_type", "property") WHERE "markings" != '[]'"#;
 /// The partial index of the version labels that are not empty: a cell's
 /// history holds a label exactly when it has a row (a storage version of its
-/// own, #1547).
+/// own).
 pub(crate) const MARKING_VERSION_NONEMPTY: &str = "_norn_marking_version_nonempty";
 const MARKING_VERSION_NONEMPTY_DDL: &str = r#"CREATE INDEX IF NOT EXISTS "_norn_marking_version_nonempty" ON "_norn_marking_version" ("world", "object_type", "property") WHERE "markings" != '[]'"#;
 const MARKING_SUBJECT_DDL: &str = r#"CREATE TABLE IF NOT EXISTS "_norn_marking_subject" (
@@ -409,7 +407,7 @@ pub(crate) fn has_marking_snapshot<E: SqlEngine>(
 }
 
 /// Read the raw JSON markings payload for one slot, if stored. Under sparse
-/// markings (#1533), an absent row alongside a `_norn_marking_snapshot` marker
+/// markings, an absent row alongside a `_norn_marking_snapshot` marker
 /// represents the empty set `∅`.
 pub(crate) fn query_marking_slot<E: SqlEngine>(
     engine: &E,
@@ -874,11 +872,6 @@ pub const SYSTEM_DDL: &[&str] = &[
   "version" INTEGER NOT NULL,
   PRIMARY KEY ("world", "link_table", "source", "target")
 )"#,
-    // #1533 Part 1: `_norn_link_version/source` (`world, source`) and
-    // `_norn_link_version/target` (`world, target`) were exact strict prefixes
-    // of `source_order` and `target_order` below and are dropped in storage
-    // version 8. The four covering ordered indexes are pinned via `INDEXED BY`
-    // in `read::links` and `link_guard`.
     r#"CREATE INDEX IF NOT EXISTS "_norn_link_version/source_order" ON "_norn_link_version" ("world", "source", "link_table", "target", "link", "source_type", "target_type")"#,
     r#"CREATE INDEX IF NOT EXISTS "_norn_link_version/target_order" ON "_norn_link_version" ("world", "target", "link_table", "source", "link", "source_type", "target_type")"#,
     r#"CREATE INDEX IF NOT EXISTS "_norn_link_version/source_link_order" ON "_norn_link_version" ("world", "source", "link", "link_table", "target", "source_type", "target_type")"#,
@@ -953,7 +946,6 @@ pub const SYSTEM_DDL: &[&str] = &[
 )"#,
     MARKING_NONEMPTY_DDL,
     MARKING_VERSION_NONEMPTY_DDL,
-    // OPEN-CHECKPOINT-1 (#1533), storage version 6.
     crate::open_checkpoint::DDL,
 ];
 

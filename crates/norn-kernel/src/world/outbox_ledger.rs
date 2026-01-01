@@ -1,10 +1,8 @@
-//! Immutable per-generation outbox ledger and replay contract (Lane D Wave 1).
-//!
-//! [`super::outbox::step`] defines the single-row D03 lifecycle. This module
+//! Immutable per-generation outbox ledger and replay contract (Wave 1).
+//! [`super::outbox::step`] defines the single-row lifecycle. This module
 //! lifts that lifecycle onto an append-only, immutable per-generation log keyed
 //! by `(operation, generation)` ([`GenerationKey`]) whose mutable queue head is
 //! purely a derived [`HeadProjection`]:
-//!
 //! - **Immutable per-generation history:** `Requested`, `Dispatched`,
 //!   `Outcome`, and `Reconciliation` records attach to their own
 //!   `(operation, generation)` and are never overwritten by a later generation.

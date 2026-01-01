@@ -1,11 +1,9 @@
-//! Typed object reads for Studio's Data Explorer (#825): one concept's page of
+//! Typed object reads for Studio's Data Explorer: one concept's page of
 //! objects, one object, its link neighbourhood and its source lineage.
-//!
 //! Each document is the wire projection of a `norn_cell` authorized read. The
 //! host decides what a principal may see before projecting; nothing here
 //! grants access. Property values keep the cell's exact JSON number tokens.
-//! No physical table, link table, row locator or SQL crosses this boundary
-//! (#733).
+//! No physical table, link table, row locator or SQL crosses this boundary.
 
 use norn_cell::read::{LinkEdgeRecord, LinkReadPage};
 use norn_cell::{AuthoritativePage, ObjectRecord};
@@ -90,7 +88,7 @@ impl NornObjectPage {
     }
 }
 
-/// One object as a grid query shows it (HOST-READ-3, D67). A row the caller
+/// One object as a grid query shows it. A row the caller
 /// may count but not read is listed with `withheld: true` and nothing
 /// value-derived: no values and no version.
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
@@ -253,7 +251,7 @@ impl NornLinkPage {
 }
 
 /// HOST-READ-4: one page of the links touching an object that the caller may
-/// see at both ends (D67); links to rows it cannot see are neither listed nor
+/// see at both ends; links to rows it cannot see are neither listed nor
 /// counted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]

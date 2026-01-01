@@ -1,26 +1,3 @@
-/**
- * The closure-free flow data builder (T7-FLOW-1, #2649).
- *
- * The lowering target of ruling 2026-09-27 authoring-effect-profile §2: plain,
- * first-order data constructors for the sequential flow subset of §3. Both a
- * hand-written definition and the syntax compiler (T7-EFX-2) produce these
- * nodes; {@link lowerFlow} (in `lower-flow.ts`) turns them into ordinary
- * artifacts. No constructor takes or returns a function, proxy, or Effect
- * value, and nothing here runs a flow: a definition is data from the start.
- *
- * | Constructor | Effect syntax it stands for |
- * |---|---|
- * | {@link flow} | `Norn.flow(meta, Effect.gen(function* () { … }))` |
- * | {@link fn} | `Norn.fn(...)` — a versioned Function handle with I/O schemas and declared errors |
- * | {@link taggedError} | `class X extends Data.TaggedError("X")<{ … }> {}` |
- * | {@link perform} | `const x = yield* Norn.perform("step", fn, input)` |
- * | {@link retry} | `.pipe(Effect.retry(Schedule.max([Schedule.spaced(d), Schedule.recurs(n)])))` around one perform |
- * | {@link sleep} | `yield* Effect.sleep(d)` |
- * | {@link route} | `if`/`else if`/`else` and `switch` (first hit) |
- * | {@link catchTag} | `.pipe(Effect.catchTag("Tag", (e) => …))` |
- * | {@link fail} | `yield* Effect.fail(new X({ … }))` |
- * | {@link succeed} | `return value` / `Effect.succeed(value)` at the end of the flow |
- */
 import { type SourceLocation, located } from "./diagnostics.ts"
 import type { Expr } from "./expr.ts"
 import type { ObjectSchema, ValueSchema } from "./schema.ts"
@@ -34,7 +11,6 @@ export interface TaggedErrorDecl {
   readonly at?: SourceLocation
 }
 
-/** A generated, versioned Function handle (compute-boundary ruling §2). */
 export interface FnRef {
   readonly _tag: "Fn"
   readonly id: string

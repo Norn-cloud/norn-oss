@@ -1,9 +1,8 @@
-//! Full Cedar authorization and Separation-of-Duties (`SoD`) matrix driver (#1656).
-//!
+//! Full Cedar authorization and Separation-of-Duties (`SoD`) matrix driver.
 //! Compiles an [`AdmittedPack`]'s `AccessIR` policies through `norn-authz` and
 //! drives real `commit_action` calls against a [`PackHost`] with attributes
 //! derived directly from the committed fixture (`ActionAuthzRequest::target_values`):
-//! 1. **Authorized control** (`Ok(_)` + ledger +1 + `verify_ledger()`),
+//! 1. **Authorized control** (`Ok(_)` + ledger +1 + `verify_ledger`),
 //! 2. **Unauthorized role** (`Err(ActionRefusal::PermissionDenied)` + zero writes),
 //! 3. **Foreign scope** (`Err(ActionRefusal::PermissionDenied)` + zero writes),
 //! 4. **Self-approver `SoD`** (`Err(ActionRefusal::PermissionDenied)` + zero writes).
@@ -607,8 +606,6 @@ fn prepare_action_fixture<H: PackHost>(
     }
 
     encode_action_wire_input(&admitted.root.input_schema, &mut values);
-    // ACTION-ACTOR-1 / ACTION-CLOCK-1 / ORIGIN-DATAFLOW-1: server-derived
-    // fields come from the kernel, never caller input.
     let server_derived = norn_kernel::pack_mbt_support::server_derived_input_fields(&admitted.root);
     values.retain(|field, _| !server_derived.contains(field));
     Ok(values)

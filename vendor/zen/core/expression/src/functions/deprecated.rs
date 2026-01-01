@@ -1,4 +1,4 @@
-//! Norn (#3404): the names of upstream's deprecated date builtins. The parser
+//! Norn: the names of upstream's deprecated date builtins. The parser
 //! still recognises them so a call is reported, but none is registered
 //! (`FunctionRegistry`) and their chrono/humantime implementations were removed.
 

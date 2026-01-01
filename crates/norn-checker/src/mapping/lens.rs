@@ -8,7 +8,7 @@ use norn_expr::{EvaluationBudget, Expression, Type, Value};
 use norn_ir::mapping::{FiniteWriteBackLens, MappingIr};
 use norn_ir::source_schema::SourceSchemaIr;
 
-/// The extracted, proved lookups and lens-law decision (#718 U5).
+/// The extracted, proved lookups and lens-law decision.
 pub mod decision;
 
 /// Reserved mapping extension for finite Boolean write-back projections.

@@ -4,7 +4,7 @@
   "irVersion": "0.1",
   "kind": "business_pack",
   "lifecycle": "active",
-  "name": "Norn canon handles: provisional stand-ins for the lane A and B types",
+  "name": "Norn canon handles: provisional stand-ins for the canon types",
   "namespace": "norn.ontology",
   "payload": {
     "mappings": [
@@ -18,7 +18,7 @@
         "mappingId": "map.norn.core.agent.schema-org",
         "relation": "broad_match",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "sourceId": "source.schema-org",
         "termId": "norn.core.agent"
       },
@@ -32,7 +32,7 @@
         "mappingId": "map.norn.core.resource.type.schema-org",
         "relation": "broad_match",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "sourceId": "source.schema-org",
         "termId": "norn.core.resource.type"
       },
@@ -46,7 +46,7 @@
         "mappingId": "map.norn.finance.invoice.schema-org",
         "relation": "close_match",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "sourceId": "source.schema-org",
         "termId": "norn.finance.invoice"
       },
@@ -60,7 +60,7 @@
         "mappingId": "map.norn.finance.payment.schema-org",
         "relation": "related_match",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "sourceId": "source.schema-org",
         "termId": "norn.finance.payment"
       },
@@ -74,7 +74,7 @@
         "mappingId": "map.norn.commerce.order.schema-org",
         "relation": "close_match",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "sourceId": "source.schema-org",
         "termId": "norn.commerce.order"
       }

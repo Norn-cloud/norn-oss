@@ -1,5 +1,4 @@
-//! Schemas for the cell's typed-question answers (QUERY-ENGINE-1, ASOF-KNOWLEDGE-1).
-//!
+//! Schemas for the cell's typed-question answers.
 //! The documents are produced by `norn_cell::compute`; these types only describe
 //! their JSON. Decimals are raw JSON number tokens: read their text, never a
 //! binary float, to keep the server's exact value and scale.
@@ -38,7 +37,7 @@ pub struct NornQueryResult {
     /// Root contribution identity type.
     pub grain: String,
     /// Opaque handle to this result's membership and source lineage, for its
-    /// trace: keyed by the cell (D53), never a content hash of the rows.
+    /// trace: keyed by the cell, never a content hash of the rows.
     pub lineage_ref: String,
     /// Output buckets, keyed by the canonical JSON of their grouping value.
     pub rows: BTreeMap<String, NornQueryRow>,
@@ -63,7 +62,7 @@ pub struct NornQueryResult {
     /// Watermarks for required dependencies: source → partition → watermark.
     pub watermarks: BTreeMap<String, BTreeMap<String, NornQueryWatermark>>,
     /// Quarantined identities excluded from the answer → their finding or evidence pin.
-    /// For a reader without whole-world Values (D53) each pin is a keyed handle: compare it only for equality.
+    /// For a reader without whole-world Values each pin is a keyed handle: compare it only for equality.
     pub exclusions: BTreeMap<String, String>,
     /// METRIC-GRAIN-LINK-1: rows that would count but whose optional time link
     /// is absent, so they have no time; skipped, never bucketed. Absent when zero.
@@ -135,7 +134,7 @@ pub enum NornQueryFreshness {
 pub struct NornLedgerHead {
     /// The last event sequence number (`0` when empty).
     pub seq: u64,
-    /// The last event hash for a reader with whole-world Values (D53);
+    /// The last event hash for a reader with whole-world Values;
     /// otherwise a keyed handle of it, stable per revision: compare it only for equality.
     pub hash: String,
     /// How many commits.
@@ -170,7 +169,7 @@ pub struct NornQueryRow {
     pub value: Option<String>,
     /// Exact aggregate membership: contributing object identity → its contribution.
     pub members: BTreeMap<String, NornQueryMember>,
-    /// DATA-VALUES-1 (D53): the reader lacks Values on a member and the bucket
+    /// DATA-VALUES-1: the reader lacks Values on a member and the bucket
     /// has fewer members than the server's declared minimum, so `totals` is
     /// empty and `value` null; membership stays. Absent when false.
     #[serde(default)]
@@ -182,9 +181,6 @@ pub struct NornQueryRow {
     #[serde(default, rename = "nullCounts")]
     #[schema(required = false)]
     pub null_counts: Vec<u64>,
-    /// D102: contributing members, present when `members` is not listed
-    /// because the population exceeds the question's bound (the analytics
-    /// engine answered); the trace pages them.
     #[serde(default, rename = "memberCount")]
     #[schema(required = false)]
     pub member_count: Option<u64>,
@@ -202,7 +198,7 @@ pub struct NornQueryRow {
 pub struct NornQueryMember {
     /// Original cell object version.
     pub version: u64,
-    /// Operand contributions, in `totals` order; null when withheld (DATA-VALUES-1).
+    /// Operand contributions, in `totals` order; null when withheld.
     #[schema(required = true, schema_with = amounts_schema)]
     pub amounts: Option<Vec<Option<String>>>,
     /// The reader holds no Values grant on this member; absent when false.

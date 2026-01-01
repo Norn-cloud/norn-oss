@@ -1,5 +1,4 @@
 //! CONS-LINEAR-1: exact coefficient checking, conditional on a trusted lowering.
-//!
 //! This module accepts a mathematical transition system, not declarations. Its
 //! success is not application evidence: the source-bound adapter must establish
 //! complete writer coverage, the declared functional and faithful affine deltas.
@@ -10,7 +9,7 @@ use norn_ir::function::Digest;
 use norn_ir::runtime::RuntimeValue;
 use norn_ir::{ActionRoot, ArtifactEnvelope, ArtifactKind, UnitRef, ZenExpression};
 
-/// The extracted, proved acceptance decision for one writer (#718 U5).
+/// The extracted, proved acceptance decision for one writer.
 pub mod decision;
 /// Untrusted exact equality-feasibility discovery; candidates require checking.
 pub mod discovery;
@@ -42,7 +41,6 @@ pub struct Coordinate {
 }
 
 /// The storage identity of a coordinate such as `Account.balance[from]`.
-///
 /// Rows are identified the way the kernel identifies them: the root type of
 /// the object's hierarchy plus the key (`CommitModel::canonical`). Labels,
 /// scope bindings (book, currency) and units never separate storage, so two
@@ -1028,8 +1026,6 @@ mod tests {
 
     #[test]
     fn cons_same_account_transfer_is_refused() {
-        // #1457: with from == to both writes hit one row; the credit computed
-        // from the pre-state overwrites the debit and mints `amount`.
         let c = keyed(&["from", "to"]);
         let refusal = check(&c, &[transfer(&c, &[])], &[q(1); 2]).unwrap_err();
         let Failure::Aliased {
@@ -1173,9 +1169,6 @@ mod tests {
 
     #[test]
     fn cons_bound_action_must_be_the_installed_revision() {
-        // Sol round 3: the installed transfer has no guard. A clone of its
-        // root with `input.from != input.to` added, bound under the same id,
-        // is not the revision the kernel executes and excludes nothing.
         let c = keyed(&["from", "to"]);
         let unguarded = action("transfer", &[]);
         let installed = InstalledActions::pin(std::slice::from_ref(&unguarded)).unwrap();
@@ -1244,8 +1237,6 @@ mod tests {
 
     #[test]
     fn cons_bound_action_digest_is_exact_not_nfc() {
-        // Sol round 4: ZEN compares member names and string literals byte for
-        // byte, so an NFC-equivalent edit is a different revision.
         let (composed, decomposed) = ("\u{e9}", "e\u{301}");
         // A member name: the checker keys the coordinate by the decomposed
         // spelling, which only the edited guard names.
@@ -1299,9 +1290,6 @@ mod tests {
 
     #[test]
     fn cons_unassigned_alias_cannot_escape() {
-        // Sol round 2: two labels on one fixed row, weights [0, 1], and the
-        // writer assigns only the zero-weight label. The physical write
-        // raises the weight-1 label too, so the total changes by 1.
         let one_row = || {
             vec![
                 stored("cash", "Account", "Account", CellKey::Fixed("cash".into())),

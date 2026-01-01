@@ -1,16 +1,3 @@
-/**
- * What `<NornAppRenderer>` can draw, and what a contract asks of it (UI-VIEW-1, L6).
- *
- * `requiredCapabilities` is the renderer capability catalog a contract requires, as
- * `<family>:<name>` strings: the checker's own `renderer_capabilities`
- * (`crates/norn-ui-checker/src/ui_sdk.rs`), walked here over the same document so the renderer
- * decides before it draws, with no WASM on the page's first paint. `test/capabilities.test.ts`
- * holds the two to identical answers through the checker's WASM export (`rendererCapabilities`).
- *
- * The renderer fails closed: a page that needs a capability outside `RENDERER_CAPABILITIES`, or a
- * binding or control form the renderer does not draw (`unsupported`), is refused with what is
- * missing, never drawn in part.
- */
 import { UI_SDK } from "../../../tools/norn-ts/generated/ui-sdk.ts"
 import { nodesOf, UI_SDK_PREFIX, type ComponentKind, type WidgetNode, type WidgetUx } from "./ux.ts"
 
@@ -71,7 +58,6 @@ export const RENDERER_CAPABILITIES: ReadonlySet<string> = new Set([
   "event:page_opened", "event:user", "event:outcome", "event:subscription", "event:timer",
   ...OUTCOMES.map((outcome) => `outcome:${outcome}`),
   "effect:start:action", "effect:start:read", "effect:cancel", "effect:navigate",
-  // A context read (UI-CONTEXT-READ-1), read through the host's reader (`BindingRead` `record`).
   "read:context",
 ])
 

@@ -8,7 +8,6 @@ import { compileDefinitions } from "../src/native-compiler.ts"
 const native = process.env.NORN_BIN
 if (process.env.CI && !native) throw new Error("eval batch tests require NORN_BIN")
 
-// CLI-EVAL-BATCH-1: a refusal cannot be hidden by a later accepted record.
 test("native eval reports every record and fails a partially refused batch", () => {
   if (!native) return
   const dir = mkdtempSync(join(tmpdir(), "norn-eval-batch-"))

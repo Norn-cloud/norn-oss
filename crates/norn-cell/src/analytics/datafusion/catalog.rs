@@ -1,11 +1,3 @@
-//! D137: a tenant's transactional catalog. One SQLite database per tenant
-//! holds every record a reader trusts: the mirror's model, schemas, links,
-//! frontiers and segment files; each dataset's load, files and lineage; each
-//! store's receipt. Parquet files are immutable objects named by their
-//! digest; a file becomes visible only when a catalog commit names it, so the
-//! SQLite commit is the one publication point (a crash before it leaves an
-//! unnamed object, never a half-read state).
-
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
@@ -34,7 +26,7 @@ pub(super) struct Segment {
     pub sha256: String,
 }
 
-/// One mirrored link edge (METRIC-GRAIN-LINK-1): its state after its last change.
+/// One mirrored link edge: its state after its last change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Edge {
     /// The source object.
@@ -168,7 +160,7 @@ pub(super) fn named(conn: &Connection, path: &Path) -> Outcome<bool> {
     Ok(count > 0)
 }
 
-/// #1765: remove every object in `objects` no record names: what a reset
+/// remove every object in `objects` no record names: what a reset
 /// unnamed, and what a crash or a refused publish left installed. Run only
 /// after the commit that unnamed them, and while the tenant is held, so no
 /// object being installed is swept; the number removed.

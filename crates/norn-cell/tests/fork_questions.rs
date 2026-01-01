@@ -1,4 +1,4 @@
-//! Core 08 (E1, #1944): question-in-fork evaluation under durable `World` pin,
+//! Core 08 (E1): question-in-fork evaluation under durable `World` pin,
 //! host compare composition, read PDP / privacy suppression across world diffs,
 //! and nonempty simulated outbox + `FORK-NONINTERFERE` qualification.
 
@@ -250,7 +250,6 @@ fn simulate_and_consume_fork_outbox(
     d1_cell: &mut SimCell,
     fork_dispatches: &AtomicU64,
 ) -> TestResult {
-    // WORLD-ISOLATE-1: fork perform refuses BEFORE any durable claim on nonempty outbox.
     let d1_image_pre_perform = d1_cell.store().image()?;
     assert!(matches!(
         d1_cell.perform(),
@@ -260,7 +259,6 @@ fn simulate_and_consume_fork_outbox(
     assert_eq!(d1_cell.pending_commands()?.len(), 1);
     assert_eq!(fork_dispatches.load(Ordering::SeqCst), 0);
 
-    // FORK-SIMULATE-1: record simulated fixture result and deliver through consume path.
     let simulated = d1_cell
         .simulate_perform(|cmd| SimInput {
             key: cmd.payload.key.clone(),
@@ -401,7 +399,6 @@ fn fork_question_evaluates_under_world_pin_isolates_pins_and_enforces_pdp() -> T
     )?;
 
     let ctx = main_context();
-    // Main store refuses fork-simulated question evaluation (FORK-SIMULATE-1).
     assert!(matches!(
         main_cell
             .store()
@@ -423,7 +420,6 @@ fn fork_question_evaluates_under_world_pin_isolates_pins_and_enforces_pdp() -> T
         "2026-07-11T00:00:00Z",
     )?;
 
-    // WORLD-ISOLATE-1: forked store refuses unwrapped `evaluate_question` even with world="main".
     assert!(matches!(
         fork_cell
             .store()
@@ -488,7 +484,6 @@ fn assert_fork_pdp_and_withholding(
             .is_some_and(|r| r.members.contains_key("lot-secret"))
     );
 
-    // PRIVACY-1 / DATA-VALUES-1: withheld small buckets suppress deltas across compare.
     let mut withheld_fork = fork_filtered;
     if let Some(row) = withheld_fork.result.rows.get_mut(week_key) {
         row.withhold(|id| id == "lot-4", false, 5);
@@ -771,7 +766,6 @@ fn nonempty_simulated_outbox_fork_isolation_and_noninterference() -> TestResult 
         .evaluate_question(&plan, ctx.clone(), |_| Ok(true))?;
     assert_eq!(main_cell.pending_commands()?.len(), 1);
 
-    // Main never records simulated results (FORK-SIMULATE-1).
     assert!(matches!(
         main_cell.simulate_perform(|cmd| SimInput {
             key: cmd.payload.key.clone(),

@@ -1,10 +1,9 @@
 //! The only place Norn values meet zen `Variable`s, plus the exact-number
 //! bridges to canonical JSON.
-//!
 //! Numbers never pass through `f64` or serde here: a decimal travels as its
 //! canonical text into the engine's decimal (`str::parse`) and back
-//! (`normalize().to_string()`). At the current fork pin, serializing an engine
-//! value with serde truncates fractions (upstream #530, ledger PR #2858), so
+//! (`normalize.to_string`). At the current fork pin, serializing an engine
+//! value with serde truncates fractions (upstream, ledger PR ), so
 //! engine output is converted by hand. The engine's decimal type is never
 //! named; it is reached through `Variable::Number` inference, so
 //! `norn-decisions` stays within its SKELETON.md dependency list.
@@ -38,7 +37,7 @@ pub(crate) fn to_variable(value: &Value) -> Result<Variable, DecisionError> {
 
 /// [`to_variable`] keeping every string and key exactly as spelled: the
 /// representation a sub-decision boundary checked is the one that crosses it,
-/// so no key is renamed and no two checked keys collapse into one (#1708).
+/// so no key is renamed and no two checked keys collapse into one.
 pub(crate) fn to_variable_exact(value: &Value) -> Result<Variable, DecisionError> {
     convert_to_variable(value, str::to_owned, 0)
 }
@@ -267,9 +266,8 @@ pub fn value_to_canonical(value: &Value) -> CanonicalJson {
 }
 
 /// Converts a decision output value to an exact runtime value for the
-/// canonical [`norn_ir::DecisionOutput`] (#2770): every decimal is carried
+/// canonical [`norn_ir::DecisionOutput`]: every decimal is carried
 /// exactly; nothing is narrowed to `f64`.
-///
 /// # Errors
 ///
 /// [`DecisionError::InvalidNumber`] if a number is outside the runtime decimal

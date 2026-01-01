@@ -1,7 +1,6 @@
-//! ENGINE-UPGRADE-1 (#1494): a cell written by an older engine opens on this
+//! ENGINE-UPGRADE-1: a cell written by an older engine opens on this
 //! one through the ordered migrations with its ledger and receipts intact,
 //! and a cell this engine cannot serve refuses before anything touches it.
-//!
 //! `fixtures/engine-storage-v<N>.json` is a cell written by the last storage
 //! version `N` engine (`tests/engine_fixture_record.rs` records it).
 #![cfg(feature = "native")]
@@ -199,7 +198,7 @@ fn backfill_image_outbox_row(
     }
 }
 
-/// Storage version 10 (D03, #1699) adds `_norn_outbox.queue`, backfilled
+/// Storage version 10 adds `_norn_outbox.queue`, backfilled
 /// from each stored command's classification (a `norn.decision@1` or
 /// `norn.action@1` perform parks), and the partial index `_norn_outbox/queue`.
 fn add_outbox_queue(image: &mut Value) {
@@ -244,7 +243,7 @@ fn add_outbox_queue(image: &mut Value) {
     }
 }
 
-/// Storage version 9 (#1533 Part 2, EXPORT-RESIDUE-1) adds the empty
+/// Storage version 9 adds the empty
 /// content-addressed `_norn_export_context` table; no journal row is rewritten.
 fn add_export_context_table(image: &mut Value) {
     image["schema"]
@@ -265,7 +264,7 @@ fn add_export_context_table(image: &mut Value) {
     );
 }
 
-/// Storage version 8 (#1533 Part 1) adds `_norn_marking_snapshot.nonempty_slots`
+/// Storage version 8 adds `_norn_marking_snapshot.nonempty_slots`
 /// (backfilled from non-empty rows) and drops the strictly redundant
 /// `_norn_link_version/source` and `_norn_link_version/target` prefix indexes
 /// (exact prefixes of `source_order` and `target_order`). Existing stored
@@ -302,7 +301,7 @@ fn apply_v8_sparse_markings_upgrade(image: &mut Value) {
     }
 }
 
-/// Storage version 7 (#1424 U1) adds the transactional automation trigger
+/// Storage version 7 adds the transactional automation trigger
 /// outbox, the lossless outbox continuation table, the indexed trigger
 /// projection, and the server-bound retained authority table, all initially
 /// empty on older cells (purely additive DDL).
@@ -670,7 +669,7 @@ fn add_source_cursor_indexes(schema: &mut Vec<Value>) {
     }
 }
 
-/// The marking history storage version (storage version 5, #1547) adds the
+/// The marking history storage version (storage version 5) adds the
 /// partial index of the version marking labels that are not empty to every
 /// older cell; no row changes.
 fn add_marking_history_index(image: &mut Value) {
@@ -685,7 +684,7 @@ fn add_marking_history_index(image: &mut Value) {
         }));
 }
 
-/// Storage version 3 (#1483) adds the approval recovery tables, derived from
+/// Storage version 3 adds the approval recovery tables, derived from
 /// the ledger, to every older cell: `_norn_approved_call` gains
 /// `approved_calls` (the backfill from the cell's approving decisions), and
 /// `_norn_step_call` arrives empty, as no older commit owned a step call.
@@ -761,8 +760,7 @@ fn norn1<T: serde::Serialize>(value: &T) -> String {
 }
 
 /// The open checkpoint's quantity digest, folded here independently over the
-/// `(commit, receipt digest)` of each receipt that carries quantity (S1,
-/// #1551).
+/// `(commit, receipt digest)` of each receipt that carries quantity (S1,.
 fn quantity_receipts(store: &CellStore<NativeEngine>) -> String {
     store
         .read()
@@ -783,7 +781,7 @@ fn quantity_receipts(store: &CellStore<NativeEngine>) -> String {
 }
 
 /// The last export record at or before the head, as the open checkpoint
-/// pins it (S2, #1551 round 2): its commit and digest, or none.
+/// pins it (S2): its commit and digest, or none.
 fn export_pin(store: &CellStore<NativeEngine>, commits: u64) -> (Value, Value) {
     (1..=commits)
         .rev()
@@ -797,7 +795,7 @@ fn export_pin(store: &CellStore<NativeEngine>, commits: u64) -> (Value, Value) {
 }
 
 /// The open checkpoint's definitions digest, folded here independently over
-/// every retained definition version (#1551 round 3).
+/// every retained definition version.
 fn definitions_digest(store: &CellStore<NativeEngine>) -> String {
     store
         .read()
@@ -810,11 +808,11 @@ fn definitions_digest(store: &CellStore<NativeEngine>) -> String {
         )
 }
 
-/// Storage version 6 (OPEN-CHECKPOINT-1, #1533) adds `_norn_open_checkpoint`,
+/// Storage version 6 adds `_norn_open_checkpoint`,
 /// and the upgrading open records in it the head it verified, with the root
 /// of its receipts, the digest of its quantity receipts, the last export
 /// record it covers and the digest of its definition versions: the one row
-/// it writes besides the stamp. The row's MAC (#1551 round 4) is checked
+/// it writes besides the stamp. The row's MAC is checked
 /// here independently: HMAC-SHA256 under the test key over the row and the
 /// cell's identity.
 fn add_open_checkpoint(
@@ -947,7 +945,7 @@ fn test_key_bytes() -> [u8; 32] {
     })
 }
 
-/// Opens with the test key, as a keyed host opens (#1551 round 4).
+/// Opens with the test key, as a keyed host opens.
 fn keyed() -> StoreOptions {
     StoreOptions {
         checkpoint_key: Some(norn_cell::CheckpointKey::from_bytes(test_key_bytes())),
@@ -1107,10 +1105,6 @@ fn a_storage_v1_cell_opens_on_this_engine_with_identical_receipts() {
             "{table} is unchanged"
         );
     }
-    // Storage version 2 adds the stamp and changes nothing else; storage
-    // version 3 adds the approval recovery tables; storage version 4
-    // rewrites no row; the marking history version (#1547) adds its index.
-    // A later data migration lists what it changes here.
     let stamp = serde_json::to_string(&EngineStamp::current()).expect("stamp");
     let mut expected = before;
     let meta = expected["tables"]["_norn_meta"]["rows"]
@@ -1124,8 +1118,6 @@ fn a_storage_v1_cell_opens_on_this_engine_with_identical_receipts() {
         + 1;
     meta.push(serde_json::json!([next_rowid, STAMP_KEY, stamp]));
     expected["storage"] = STORAGE_VERSION.into();
-    // #1469 replaces the retained definitions' one-revision-per-version index
-    // with one revision per id per version, on every open (`retained.rs`).
     let schema = expected["schema"].as_array_mut().expect("schema");
     schema.retain(|entry| entry["name"] != "_norn_retained_definition/version");
     schema.push(serde_json::json!({
@@ -1162,8 +1154,6 @@ fn a_storage_v1_cell_opens_on_this_engine_with_identical_receipts() {
     by_name(&mut reopened);
     assert_eq!(reopened, catalog, "a current open writes nothing");
     let mut store = open(&path).expect("reopen");
-    // A new idempotency key waits for the history scrub (#1551 round 4),
-    // which the host's due-work clock runs.
     assert_eq!(store.scrub_to_end(), norn_cell::ScrubStatus::Idle);
     let mut next = engine_fixture::batches()[1].clone();
     next.idempotency_key = Some("after-upgrade".to_owned());
@@ -1175,7 +1165,7 @@ fn a_storage_v1_cell_opens_on_this_engine_with_identical_receipts() {
     assert_eq!(store.read().verify_ledger().expect("ledger").commits, 4);
 }
 
-/// A cell the last storage version 2 engine wrote (stamped, with #1469's
+/// A cell the last storage version 2 engine wrote (stamped, with 's
 /// index already in place) opens on this engine with its ledger and receipts
 /// intact; the upgrade runs steps 3 and 4, restamps it and adds the approval
 /// recovery tables,
@@ -1286,10 +1276,10 @@ fn a_storage_v2_cell_opens_on_this_engine_with_identical_receipts() {
     );
 }
 
-/// A cell the last storage version 3 engine wrote (#1483's approval recovery
+/// A cell the last storage version 3 engine wrote ('s approval recovery
 /// tables in place, holding the approved direct call it recorded as it
 /// committed) opens on this engine with its ledger and receipts intact. Step
-/// 4 (MAP-DERIVATION-1, #1488) rewrites nothing and step 5 (#1547) adds the
+/// 4 rewrites nothing and step 5 adds the
 /// marking history index: the upgrade restamps the cell, adds that index, and
 /// changes no other row, table or index.
 #[test]
@@ -1398,8 +1388,8 @@ fn a_storage_v3_cell_opens_on_this_engine_with_identical_receipts() {
 }
 
 /// A cell the last storage version 4 engine wrote opens on this engine with
-/// its ledger and receipts intact. Step 5 (#1547) creates the marking history
-/// index and step 6 (OPEN-CHECKPOINT-1, #1533) adds `_norn_open_checkpoint`:
+/// its ledger and receipts intact. Step 5 creates the marking history
+/// index and step 6 adds `_norn_open_checkpoint`:
 /// the upgrading open verifies the whole history and records its head and
 /// receipt root there. The next open verifies from that checkpoint and writes
 /// nothing.
@@ -1470,9 +1460,9 @@ fn a_storage_v4_cell_opens_on_this_engine_with_identical_receipts() {
     assert_eq!(reopened, catalog, "a current open writes nothing");
 }
 
-/// A cell the last storage version 5 engine wrote (#1547's marking history
+/// A cell the last storage version 5 engine wrote ('s marking history
 /// index already in place) opens on this engine with its ledger and receipts
-/// intact. Step 6 (OPEN-CHECKPOINT-1, #1533) adds `_norn_open_checkpoint`:
+/// intact. Step 6 adds `_norn_open_checkpoint`:
 /// the upgrading open verifies the whole history and records its head and
 /// receipt root there, the one row it writes besides the stamp. The next open
 /// verifies from that checkpoint and writes nothing. Step 7 adds the empty
@@ -2258,7 +2248,7 @@ fn assert_v7_replays_and_markings(
     Ok(())
 }
 
-/// Storage version 7 → 8 (#1533 Part 1): opening the genuine storage-v7 fixture
+/// Storage version 7 → 8: opening the genuine storage-v7 fixture
 /// (carrying unmarked, marked, and declassified snapshots plus an authenticated
 /// checkpoint) drops the two redundant `_norn_link_version` prefix indexes,
 /// backfills exact `_norn_marking_snapshot.nonempty_slots` pins (`0` for
@@ -2358,7 +2348,7 @@ fn journal_rows(image: &Value) -> Vec<(u64, String, String)> {
         .collect()
 }
 
-/// Storage version 8 → 9 (#1533 Part 2, EXPORT-RESIDUE-1): the genuine
+/// Storage version 8 → 9: the genuine
 /// storage-v8 fixture opens with only the empty `_norn_export_context` table
 /// and the stamp added, its packed journal rows unchanged. Steady-state
 /// commits after the upgrade store residues beside them, and the mixed

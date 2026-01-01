@@ -7,9 +7,8 @@
     reason = "integration-test crate"
 )]
 
-//! T4-CELL-2 (#2676): the native `CellHost` test driver over rusqlite.
-//!
-//! - The host-agnostic `CellHost` laws (`norn_testkit::cell_host`, T4-CELL-1)
+//! The native `CellHost` test driver over rusqlite.
+//! - The host-agnostic `CellHost` laws (`norn_testkit::cell_host`)
 //!   hold for [`SqliteCell`] over an in-memory store.
 //! - Under injected crashes and I/O errors ([`FaultEngine`], law 6), commits
 //!   and performs stay atomic and the reopened file refines the model; a
@@ -133,7 +132,7 @@ fn law_cell_responder(command: &Command<LawCommand>) -> WireInput {
 /// crashes are injected (a transaction that never commits, a dropped
 /// connection, a reopen from the same file), and disk durability under power
 /// loss is out of scope here; it belongs to the nightly differential on real
-/// runtimes (D79 D step 5).
+/// runtimes (D step 5).
 fn simulator_dir() -> tempfile::TempDir {
     let shm = Path::new("/dev/shm");
     shm.is_dir()
@@ -1086,7 +1085,7 @@ fn cell_host_laws_hold_across_reopen_for_the_restricted_engine() {
 /// fixed seed runs 16 cases; `PROPTEST_CASES` raises it for a soak.
 const FAULT_REOPEN_CASES: u32 = 16;
 
-/// Law 6 (D79 D step 1): commits and performs stay atomic when a write
+/// Law 6 (D step 1): commits and performs stay atomic when a write
 /// transaction crashes or hits an I/O error at any statement, and the file
 /// reopens to the model's state (swarm mode, faults armed).
 #[test]
@@ -2559,7 +2558,7 @@ fn raw_link_writes_admit_and_normalize_temporal_properties() {
     }
 }
 
-/// #3013: a link write names a target type its declaration admits, and an
+/// a link write names a target type its declaration admits, and an
 /// added link's endpoint deleted in the same commit through another type of
 /// its hierarchy is caught: the link would dangle.
 #[test]
@@ -2783,7 +2782,7 @@ fn bounded_link_reads_keep_subtype_owned_declarations_and_targets() {
     .expect("the concrete subtype target set remains current");
 }
 
-/// #3013: `acme.Base/S -rel-> T` and `acme.Child/S -rel-> T` are one link
+/// `acme.Base/S -rel-> T` and `acme.Child/S -rel-> T` are one link
 /// row and one version here, so one commit may not write both; deleting an
 /// endpoint finds its live link whichever type of the hierarchy names it,
 /// and the delete commits once the same commit removes the link by the key
@@ -2870,7 +2869,7 @@ fn link_aliases_are_refused_and_deletes_find_typed_links() {
     assert!(!cell.load_link(&rel("acme.Child")).expect("loads").exists());
 }
 
-/// #3018 review: a narrowing override binds however the source is named,
+/// review: a narrowing override binds however the source is named,
 /// exactly as on the reference host.
 #[test]
 fn link_overrides_bind_through_a_supertype_name() {
@@ -2893,7 +2892,7 @@ fn link_overrides_bind_through_a_supertype_name_on_restricted_engine() {
     check_link_override(&mut cell);
 }
 
-/// #3018 review: sibling types that each declare `rel` get a table each,
+/// review: sibling types that each declare `rel` get a table each,
 /// yet a link's compare-and-swap version stays canonical: stale versions
 /// are refused and the receipt's version is the stored one.
 #[test]
@@ -2962,7 +2961,7 @@ fn sibling_link_tables_keep_one_canonical_version() {
     assert!(state.exists());
 }
 
-/// #3018 review: sibling declarations of `rel` to unrelated roots are
+/// review: sibling declarations of `rel` to unrelated roots are
 /// different links even between the same keys: changing `A/s -rel-> X/t`
 /// leaves the version of `B/s -rel-> Y/t` alone, as on the reference host.
 #[test]
@@ -3033,7 +3032,7 @@ fn sibling_links_to_unrelated_targets_keep_separate_versions() {
     assert_eq!(cell.load_link(&key).expect("loads").version, FactVersion(1));
 }
 
-/// #1527 S2: a link add reads both ends' adjacency, and a host error on
+/// a link add reads both ends' adjacency, and a host error on
 /// that read refuses the commit in every build. Here `C`'s existing `A -rel->
 /// C` row in the link index names a link table that does not exist. A
 /// many-to-many add `B -rel-> C` checks no count at either end, yet the read
@@ -3109,7 +3108,7 @@ fn a_link_add_refuses_when_an_end_adjacency_read_fails() {
     );
 }
 
-/// #3013: a subtype that narrows an inherited link's target is honoured:
+/// a subtype that narrows an inherited link's target is honoured:
 /// with `Child.rel` narrowed to `acme.Child`, `Child/S -rel-> Base/T` is
 /// refused while `Base/S -rel-> Base/T` and `Child/S -rel-> Child/U` commit.
 #[test]
@@ -3281,7 +3280,7 @@ fn ids(members: &[PredicateReadMember]) -> Vec<String> {
 
 const CONFLICT: &str = "commit.predicate_read_conflict";
 
-/// #1105/#1104: equality terms and each declared window edge select the
+/// /#1104: equality terms and each declared window edge select the
 /// members; writes outside the predicate never conflict.
 #[test]
 fn predicate_reads_select_by_declared_edges_and_ignore_writes_outside() {
@@ -3500,7 +3499,7 @@ fn parity_definitions() -> (Vec<norn_ir::ObjectTypeDef>, Vec<norn_ir::InterfaceD
     (types, interfaces)
 }
 
-/// Sol on #1118: the SQLite cell and the memory cell agree on predicate
+/// On the SQLite cell and the memory cell agree on predicate
 /// reads: identical members and versions for an object type, and an
 /// interface predicate is unsupported on both, at read and at commit.
 #[test]
@@ -3605,7 +3604,7 @@ fn predicate_reads_agree_across_hosts_and_refuse_interfaces_on_both() {
 
 // ------------------------------------------------------------------ forks
 
-/// WORLD-FORK (#624): a fork of a cell with a pending payment refuses to
+/// WORLD-FORK: a fork of a cell with a pending payment refuses to
 /// perform it before any claim, evaluates a simulated fixture result instead,
 /// and main is unchanged and still performs for real.
 #[test]
@@ -3800,7 +3799,7 @@ fn perform_main(cell: &mut LawNative) -> String {
     format!("{performed:?}")
 }
 
-/// Claim main's head command without completing it (Fable S9: a fork taken
+/// Claim main's head command without completing it (a fork taken
 /// between claim and result inherits an outcome-unknown claim).
 fn claim_main(cell: &mut LawNative) -> String {
     match cell.claim_perform() {
@@ -3875,8 +3874,6 @@ impl ForkTrace {
     fn new() -> Self {
         let executed = std::sync::Arc::default();
         let alone_executed = std::sync::Arc::default();
-        // Main and main-alone are one logical cell (CELL-ID-1), so their
-        // images compare byte for byte.
         let identity = norn_cell::cell_identity::CellId::try_from(
             "00112233445566778899aabbccddeeff".to_owned(),
         )
@@ -4046,9 +4043,6 @@ impl ForkTrace {
                 Touched::Nothing
             }
             ForkOp::Evidence(slot) => {
-                // FORK-EVIDENCE-1: records main committed before the lineage
-                // left it export; records any fork in the lineage minted, and
-                // the fork's receipt log, never do, at every nesting depth.
                 let Some(fork) = self.forks.get(&slot) else {
                     return Touched::Nothing;
                 };
@@ -4136,10 +4130,6 @@ proptest! {
         }
     }
 }
-
-// =========================================================================
-// Round-2 adversarial regression tests for PR #1628 (Blockers 1, 2, 4, 5)
-// =========================================================================
 
 fn r2_put_fact<S: SqlEngine>(
     cell: &mut SqliteCell<norn_kernel::FactEvent, JsonObject, JsonObject, S>,
@@ -4242,9 +4232,6 @@ fn r2_iface_fixture() -> (
     (model, cell, slice)
 }
 
-/// Blocker 1: distinct subtypes implementing a shared target interface sharing
-/// a raw target key can never collide, bypass CAS, leak values, or delete each
-/// other's physical edge.
 #[test]
 fn r2_blocker1_interface_target_subtypes_unify_cas_and_physical_link_identity() {
     let (model, mut cell, slice) = r2_iface_fixture();
@@ -4752,9 +4739,6 @@ fn r2_blocker2b_classified_action_cannot_emit_dynamic_link_between_unmarked_endp
     assert!(cell.load_link(&edge).expect("edge preserved").exists());
 }
 
-/// Blocker 4: `StoreReader::link` / `SqliteCell::load_link` executes a direct
-/// SQL point lookup (`WHERE _world = ?1 AND _source = ?2 AND _target = ?3`)
-/// without scanning unrelated targets.
 #[test]
 fn r2_blocker4_load_link_uses_point_sql_lookup_without_scanning_unrelated_targets() {
     use std::cell::RefCell;
@@ -4865,9 +4849,6 @@ fn r2_blocker4_load_link_uses_point_sql_lookup_without_scanning_unrelated_target
     );
 }
 
-/// Blocker 5: nullable properties are represented identically by SQL predicate
-/// reads and point reads so reading the same row through BOTH paths in one
-/// action reconciles cleanly without `StalePreconditionRead`.
 #[test]
 fn r2_blocker5_nullable_row_reconciles_across_predicate_and_point_slice_reads() {
     let mut definitions: Vec<norn_ir::ObjectTypeDef> = serde_json::from_value(json!([{
@@ -5002,9 +4983,6 @@ fn r3_blocker1_iface_model() -> (Model, String) {
     (model, table_name)
 }
 
-/// R3 Blocker 1: a legacy physical link row lacking `_norn_link_version`
-/// metadata on an interface-target link is isolated across unrelated target
-/// hierarchies and fails closed when multiple implementing roots share the key.
 #[test]
 fn r3_blocker1_legacy_link_row_without_version_metadata_is_isolated_across_interface_targets() {
     let (model, table_name) = r3_blocker1_iface_model();
@@ -5074,9 +5052,6 @@ fn r3_blocker1_legacy_link_row_without_version_metadata_is_isolated_across_inter
     }
 }
 
-/// R3 Blocker 2: an action whose fresh aggregate precondition reads a
-/// classified object (with NO point/predicate slice entry for the secret)
-/// cannot emit a dynamic link between unmarked endpoints.
 #[test]
 fn r3_blocker2_classified_aggregate_precondition_cannot_emit_dynamic_link() {
     let (model, mut cell) = r2_ifc_fixture();
@@ -5250,9 +5225,6 @@ fn r3_blocker4_sqlite_actions() -> [norn_ir::ActionRoot; 2] {
     ]
 }
 
-/// R3 Blocker 4 (SqliteCell): with `maxItems = 1` and `[readable_1, readable_2, hidden_3]`,
-/// both `SliceKey::Predicate` and fresh `ActionAggregate` conceal via
-/// `ActionRefusal::TargetNotFound` rather than leaking cardinality via bound errors.
 #[test]
 fn r3_blocker4_sqlite_hidden_row_past_max_items_plus_one_conceals_as_target_not_found() {
     let mut defs: Vec<norn_ir::ObjectTypeDef> = serde_json::from_value(json!([{
@@ -5347,9 +5319,6 @@ impl SqlEngine for R3SpyEngine {
     }
 }
 
-/// R3 Blocker 5: incoming `from: one` cardinality checks use bounded SQL
-/// (`WHERE "_world" = ?1 AND "_target" = ?2 ORDER BY "_source" LIMIT ?3`)
-/// without loading full endpoint adjacency.
 #[test]
 fn r3_blocker5_from_one_cardinality_uses_bounded_sql_proof() {
     let defs: Vec<norn_ir::ObjectTypeDef> = serde_json::from_value(json!([
@@ -5417,9 +5386,6 @@ fn r3_blocker5_from_one_cardinality_uses_bounded_sql_proof() {
     );
 }
 
-/// R4 Blocker 1: an ordinary embedded decision passing a pending `mapping-bundle:`
-/// observation ID in `DecisionTurn.consumes` with classified point or predicate
-/// reads MUST still fail closed in `check_link_read_markings`.
 #[test]
 fn r4_blocker1_decision_spoofing_mapping_bundle_observation_still_refuses_classified_link() {
     let (model, mut cell) = r2_ifc_fixture();
@@ -5510,9 +5476,6 @@ fn r4_blocker1_decision_spoofing_mapping_bundle_observation_still_refuses_classi
     assert!(!cell.load_link(&edge).expect("no link written").exists());
 }
 
-/// R4 Blocker 2: reusing a tombstoned physical link slot in the same physical
-/// table for a different target root is refused so the prior target root can
-/// never re-issue version 1 and let a stale CAS pass.
 #[test]
 fn r4_blocker2_tombstoned_physical_slot_rejects_cross_root_reuse_and_prevents_version_replay() {
     let (_model, mut cell, _slice) = r2_iface_fixture();
@@ -5574,9 +5537,6 @@ fn r4_blocker2_tombstoned_physical_slot_rejects_cross_root_reuse_and_prevents_ve
     assert_eq!(receipt_readd.linked[0].version, FactVersion(3));
 }
 
-/// R4/R5 Blocker 3: SQLite `EXPLAIN QUERY PLAN` proves `verify_link_endpoint_tables`
-/// and incoming `has_link_source` seek directly via `INDEXED BY` on BOTH non-unique
-/// (`from: many`) and unique (`from: one`) link tables without full-world scans.
 #[test]
 fn r4_blocker3_explain_query_plan_seeks_directly_without_world_scan() {
     let defs: Vec<norn_ir::ObjectTypeDef> = serde_json::from_value(json!([
@@ -6318,8 +6278,6 @@ fn create_only_field_level_ifc_closes_link_law_covert_channel_and_stays_fail_clo
         ));
     }
 
-    // Covert-channel `LAW-LINK-1` governing law reading PII refuses `createLinks`
-    // BOTH when the caller attaches laws AND when a misconfigured caller omits them.
     let pii_law = create_ifc_law("leave_reads_nid", "self.employee.national_id != '000'");
     let (law_model, mut law_cell) = create_ifc_fixture(&[pii_law]);
     let full_catalog = law_model
@@ -6340,7 +6298,6 @@ fn create_only_field_level_ifc_closes_link_law_covert_channel_and_stays_fail_clo
         &ReferenceLineageAllowAll,
     ));
 
-    // Positive control: `LAW-LINK-1` reading an unmarked linked property succeeds.
     let status_law = create_ifc_law("leave_reads_status", "self.employee.status == 'active'");
     let (ok_model, mut ok_cell) = create_ifc_fixture(&[status_law]);
     let ok_catalog = ok_model
@@ -6459,7 +6416,7 @@ fn stamped_ifc_action(
     .expect("stamped action")
 }
 
-/// Regression test for #1981: `ACTOR-STAMP-1` (`fromCaller` / `protected`
+/// Regression test for `ACTOR-STAMP-1` (`fromCaller` / `protected`
 /// creator stamping via `commit_stamped`) preserves `ActionReferenceReads`
 /// AND `CreateOnly` actions combining point slices with unmarked predicate
 /// slices, collection closures, and aggregates keep field-level IFC while
@@ -6522,7 +6479,7 @@ fn create_only_stamped_and_predicate_slice_ifc_commits_cleanly_and_fails_closed(
     ));
 }
 
-/// Regression test for #1981: point/predicate same-type overlap avoids false
+/// Regression test for point/predicate same-type overlap avoids false
 /// staleness in both declaration orders while keeping full lineage on marked
 /// types, and a stamped commit with a mismatched governing-law catalog drops
 /// back to whole-object lineage.

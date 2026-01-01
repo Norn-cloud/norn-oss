@@ -12,9 +12,6 @@ import {
   readBoundedText,
 } from "../src/apply.ts"
 
-// HOST-INSTALL-1 client: `norn apply` plans first, applies against the planned
-// revision, and stops at the cell's refusal. The cell itself is pinned by
-// crates/norn-cell-do/tests/hosted_install.rs; this pins only what the client sends.
 test("apply plans first, applies against the planned revision, and stops at a refusal", async () => {
   const seen: { path: string; query: string; body: any; auth: string | null }[] = []
   let refuse = false
@@ -51,10 +48,6 @@ test("apply plans first, applies against the planned revision, and stops at a re
   }
 })
 
-// #1469: a pack's approvals travel with its set. The plan returns the words
-// to sign for each; the one apply carries each sign-off, so the cell installs
-// the set and its approvals together. No request installs an approval on its
-// own, and a refusal at plan applies nothing.
 test("apply sends the pack's approvals with the set, signing the plan's restatement", async () => {
   const seen: { method: string; path: string; body: any }[] = []
   let admissible = true
@@ -100,11 +93,6 @@ test("apply sends the pack's approvals with the set, signing the plan's restatem
   }
 })
 
-// #1469: an approval the cell refuses at apply (admitted at plan, refused when the apply re-admits
-// it) fails the command with the cell's refusal, and nothing else is sent: the client never installs
-// the set or an approval in a request of its own, so the one refused apply is all there is. The cell's
-// side (nothing published, no call commits) is pinned by
-// crates/norn-cell-do/tests/hosted_install.rs `a_failed_apply_installs_no_ungated_action_and_no_call_commits`.
 test("an approval refused at apply fails the command and nothing else is sent", async () => {
   const seen: string[] = []
   const server = Bun.serve({
@@ -423,9 +411,6 @@ test("post enforces response byte bounds, HTTP timeouts, redirects, and target U
   }
 })
 
-// #1469 S8: `norn apply <project-root>` reads the project through the shared
-// loader `norn dev` uses (its manifest's `src` modules and JSON definitions),
-// scoped to the target cell rather than the manifest's dev scope.
 test("apply reads a project root through the shared project loader", async () => {
   const { loadPack } = await import("../src/apply.ts")
   const root = resolve(import.meta.dir, "../../../fixtures/examples/purchase-requests")
@@ -438,9 +423,6 @@ test("apply reads a project root through the shared project loader", async () =>
   expect(scopes.has(JSON.stringify({ orgId: "org_purchasing", environmentId: "dev" }))).toBe(false)
 })
 
-// DEV-READ-DEFINITIONS-1: a project's source questions and dashboards are installed by `norn dev`
-// alone; a hosted cell takes them only through the definitions API. `norn plan`, `apply` and
-// `check` leave them out, and say so: a note line for each, and `omittedDefinitions` in the JSON.
 test("plan, apply and check name each source question and dashboard they leave out", async () => {
   const { loadPack } = await import("../src/apply.ts")
   const { HOSTED_READS_REASON } = await import("../src/worker.ts")

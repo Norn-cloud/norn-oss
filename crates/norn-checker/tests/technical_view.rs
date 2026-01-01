@@ -16,7 +16,7 @@
     clippy::large_futures
 )]
 
-//! The technical-view vocabulary (T12-VIEW-1, #2717) checks clean as ordinary
+//! The technical-view vocabulary checks clean as ordinary
 //! `EntityIR` object types, together with business types that link to it
 //! through `backed_by` and `derived_from`; a lineage link to an undeclared
 //! technical type is the ordinary unknown-target diagnostic.

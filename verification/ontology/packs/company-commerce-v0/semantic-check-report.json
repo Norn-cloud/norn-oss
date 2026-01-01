@@ -1,0 +1,73 @@
+{
+  "status": "semantic-checked",
+  "checks": [
+    {
+      "name": "closed_registry_validator",
+      "status": "passed"
+    },
+    {
+      "name": "closed_pack_structure",
+      "status": "passed",
+      "details": {
+        "terms": 14,
+        "mappings": 11,
+        "shapes": 14,
+        "requiredClasses": [
+          "norn.commerce.offer",
+          "norn.commerce.order",
+          "norn.commerce.order-item",
+          "norn.commerce.product",
+          "norn.company.organization",
+          "norn.company.person",
+          "norn.company.postal-address"
+        ],
+        "orderItemCardinality": {
+          "minCount": 1,
+          "maxCount": 100
+        },
+        "derivedBytes": {
+          "categories": 517,
+          "attributes": 905
+        }
+      }
+    },
+    {
+      "name": "shacl_conformance",
+      "status": "passed",
+      "details": {
+        "positiveInstances": 14,
+        "negativeOrderLineItems": "rejected"
+      }
+    },
+    {
+      "name": "owl_consistency_disjointness",
+      "status": "passed",
+      "details": {
+        "disjointPairs": 21,
+        "owlNothingInstances": 0
+      }
+    }
+  ],
+  "sourceVersions": {
+    "schema.org": {
+      "release": "30.0",
+      "retrievedAt": "2026-10-31",
+      "sha256": "4467fa19edcb1d7fb3c46c0adf3591b7f870c4a60b7838bdb61694fd02864cf6"
+    },
+    "shopifyProductTaxonomy": {
+      "release": "toy-1",
+      "retrievedAt": "2026-08-25",
+      "contentSha256": "48623e1f673dfcf1e73dba2f28eb8875b4324524d1ab9bd9b3ed39cd51b958a3"
+    },
+    "derived": {
+      "categories": {
+        "bytes": 517,
+        "sha256": "95e1ae1a025b72575f327969a0ef6a7f36c04f1eb911811fa47f3a280e1d8674"
+      },
+      "attributes": {
+        "bytes": 905,
+        "sha256": "60dc99bb3142b992492946ec1b80199f3068b906ae1cd7f1139cdcd119c143ef"
+      }
+    }
+  }
+}

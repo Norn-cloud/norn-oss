@@ -1,8 +1,7 @@
 //! QUESTION-STEP-1: read-only evaluation of parked `norn.question@1` flow steps
 //! through [`crate::question_routes::QuestionRuntime`] under the run starter's authority, with
 //! `STEP-PIN-1` dependency-closure pinning, `PRIVACY-1`/`PRIVACY-3`/`PRIVACY-4`
-//! disclosure guards, and `#1905` `RequiredSources` freshness enforcement.
-//!
+//! disclosure guards, and `` `RequiredSources` freshness enforcement.
 //! A `norn.question@1` step never mutates business state: it reads a bounded
 //! snapshot through the shared read authority, refuses unauthorized readers or
 //! restricted markings with `Denied` (never leaking values), refuses stale or
@@ -127,7 +126,6 @@ pub(crate) struct QuestionStepContext<'a> {
 
 /// Capture canonical plan digests (`question_name -> plan_digest`) for every
 /// static named question declared by `runtime` (`STEP-PIN-1`).
-///
 /// # Errors
 /// A host failure encoding a declared plan's canonical digest.
 pub fn capture_named_question_pins<E: SqlEngine>(
@@ -631,20 +629,10 @@ fn evaluate_as_starter<E: SqlEngine>(
         QuestionAnswer::Historical(historical) => &historical.result,
     };
 
-    // PRIVACY-1 / PRIVACY-3 / PRIVACY-4 / DATA-VALUES-1:
-    // Require explicit Values authorization evidence across ALL members (and
-    // `ALL_MEMBERS` for compact analytics buckets, checked inside the same held
-    // snapshot bracket), zero suppressed/restricted/withheld buckets, and zero
-    // restricted markings on contributing rows or datasets.
     if !eval.all_values_authorized || eval.evidence.disclosure != StepDisclosure::Clear {
         return Ok(QuestionDispatch::failure(denied_failure()));
     }
 
-    // QUERY-FRESH-1 (#1905): enforce model-derived RequiredSources freshness
-    // strictly from the SAME authenticated answer snapshot (no second store read).
-    // Persist inherited source permissions on StaleSource failure too (requiring
-    // `Sources` whenever `StaleSource.sources` emitted source IDs) so later Run
-    // readers without clearance cannot read leaked source IDs or freshness state.
     if let Some((stale, emitted_sources)) = evaluate_freshness_guard(
         &plan.question().freshness,
         result,

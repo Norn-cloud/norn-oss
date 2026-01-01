@@ -73,8 +73,6 @@ pub(super) fn validate_derived_payload(
         }
     }
 
-    // maintenance: required; "recompute_on_read", or "materialized" for a
-    // relational calc (VIEW-MAT-1); "incremental" is rejected.
     let relational = payload
         .get("calc")
         .and_then(|calc| calc.as_object())
@@ -89,8 +87,6 @@ pub(super) fn validate_derived_payload(
         CODE,
     );
 
-    // scopeRequired: optional; when present, the same fail-closed scope
-    // dimensions as every other kind (T1-IR-2).
     if payload.contains_key("scopeRequired") {
         validate_non_empty_string_array_field(
             payload,

@@ -471,19 +471,18 @@ pub fn recheck(flow: &Flow, bindings: &BTreeMap<String, u64>) -> Result<(), Refu
     }
 }
 
-/// The built-in function a human decision is lowered to (D58): the step asks
+/// The built-in function a human decision is lowered to: the step asks
 /// a person and the run waits for their server-issued receipt.
 pub const DECISION_FUNCTION: &str = "norn.decision";
 
-/// The built-in function a read-only question step is lowered to (QUESTION-STEP-1).
+/// The built-in function a read-only question step is lowered to.
 pub const QUESTION_FUNCTION: &str = "norn.question";
 
-/// The plain-words restatement (D59) of a flow payload, from its IR: what
+/// The plain-words restatement of a flow payload, from its IR: what
 /// starts it, then each step in the order the rule performs it, by its
 /// label (or id), with the tool and exact version it calls, or the person
 /// it asks. A signer signs these words before the flow can change what the
 /// system does. Deterministic: the same payload always restates the same.
-///
 /// # Errors
 /// The payload is not a flow or its commands are not verifiable.
 pub fn restate(canonical: &str) -> Result<String, String> {

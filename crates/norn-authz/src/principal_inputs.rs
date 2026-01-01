@@ -1,14 +1,12 @@
-//! PRINCIPAL-INPUT-1 (#1091): the principal attribute catalog shared with
+//! PRINCIPAL-INPUT-1: the principal attribute catalog shared with
 //! decisions, and the trusted resolver of a decision's declared principal
 //! inputs.
-//!
 //! One catalog ([`principal_attribute_catalog`]): the entries `AccessIR`
 //! policies declare (`principalCatalog`), checked against the types
 //! [`crate::infer_principal_attributes`] infers from every
 //! `principalAttribute` use. A declared scoped attribute whose type disagrees
 //! with its inferred use refuses, so `AccessIR` and decisions never read one
 //! name at two types.
-//!
 //! One decider ([`HoldsRolePolicy`]): `holdsRole { role, at }` is a boolean
 //! the PDP evaluates under its AND rule. Each `(role, dimensions)` pair a
 //! host serves compiles to one `AccessIR` rule on the synthetic resource

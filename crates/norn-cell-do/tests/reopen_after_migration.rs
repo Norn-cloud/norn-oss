@@ -1,11 +1,10 @@
-//! #1423, end to end on a hosted-style tenant: a type migration with
+//! end to end on a hosted-style tenant: a type migration with
 //! defaults for live rows, a backfill of the same rows with a bumped
 //! `sourceVersion` (one page sent twice, as a client retries a page it lost
 //! the answer to), a law change, more rows, and then a cold open. Every
 //! admitted step must leave a cell that opens: before the fix the reopen was
 //! refused with `cell.unopenable` ("event payload has no unique committed
 //! value proof").
-//!
 //! The pack is a synthetic application-funnel shape: a lifecycle with two
 //! initial states whose state the mapping chooses, nullable and decimal
 //! members, and defaults. The rows are generated here; no real data.

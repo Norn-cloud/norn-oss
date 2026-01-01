@@ -1,5 +1,5 @@
 //! Tri-state `FieldPatch` evaluation and `norn.feed/1` validation for
-//! `FeedMode::Patch` (`FEED-MODE-1` / Lane B4).
+//! `FeedMode::Patch` (`FEED-MODE-1` / ).
 
 use std::collections::{BTreeMap, BTreeSet};
 

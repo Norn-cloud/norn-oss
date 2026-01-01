@@ -1,14 +1,3 @@
-/**
- * T7-TS-3 (#2691): RuleIR v2 builders and the jdm-editor round trip.
- *
- * editor → JSON → TS → JSON: a decision as `jdm-editor` exports it (RuleIR JSON
- * with canvas positions) is printed as a `Norn.decision` module
- * (`src/printer.ts`), compiled by the syntax compiler, and must reproduce the
- * artifact's canonical bytes, with ZEN Expression cells untouched; the
- * checker admits it with the same diagnostics as the original.
- *
- * Run: `NORN_CHECKER_WASM_PKG=/path/to/pkg bun --cwd tools/norn-ts test decisions`.
- */
 import { describe, expect, test } from "bun:test"
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"

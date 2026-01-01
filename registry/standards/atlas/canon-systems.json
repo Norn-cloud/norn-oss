@@ -180,7 +180,7 @@
         ],
         "mapping": "planned",
         "mappingEvidence": [],
-        "importerIssue": "Norn-cloud/norn#1238"
+        "importerIssue": null
       },
       "priority": {
         "sapParity": "P0",
@@ -406,7 +406,7 @@
           "registry/packs/erpnext",
           "registry/packs/THREE-SYSTEMS.md"
         ],
-        "importerIssue": "Norn-cloud/norn#215"
+        "importerIssue": null
       },
       "priority": {
         "sapParity": "P1",

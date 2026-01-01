@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Translate the applicable DMN TCK subset into norn-decisions fixtures (T6-DMN-1, #2688).
+"""Translate the applicable DMN TCK subset into norn-decisions fixtures.
 
 Usage: translate.py <tck-checkout> <out-dir>
 

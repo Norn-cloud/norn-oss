@@ -47,7 +47,7 @@ impl WorkersEngine {
         }
     }
 
-    /// OPEN-CHECKPOINT-1 (#1551 round 4): the same engine holding the host's
+    /// OPEN-CHECKPOINT-1: the same engine holding the host's
     /// open-checkpoint key (`NORN_CHECKPOINT_KEY`, from the Worker's secret
     /// store), so a checkpoint MAC'd under it shortens the open.
     #[must_use]

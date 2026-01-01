@@ -1,6 +1,5 @@
-//! ACTOR-STAMP-1 (#1091, #1101): the protected creator stamp of a governed
+//! ACTOR-STAMP-1: the protected creator stamp of a governed
 //! create, from kernel preparation through shared host admission.
-//!
 //! A protected property (FA-PROTECT-1) is written only by the kernel's stamp
 //! of the verified principal on the create that stamps it. Decision
 //! preparation admits that one value ([`CreatorStamp`]); shared host
@@ -86,7 +85,6 @@ impl CreatorStampProof {
     /// ceiling. `events` counts the commit's events, its created links (as
     /// the action's envelope charges them) and every event the host attaches
     /// to the same transaction.
-    ///
     /// # Errors
     ///
     /// [`CommitError::EventLimitExceeded`] when `events` exceeds the ceiling.
@@ -198,8 +196,7 @@ impl<'c, E, C, T> Proposed<'c, E, C, T> {
     }
 
     /// [`Self::authorize`], or the admission of a kernel-prepared governed
-    /// create when `stamp` is given (ACTOR-STAMP-1).
-    ///
+    /// create when `stamp` is given.
     /// # Errors
     ///
     /// [`CommitError::ObservationAuthorization`] when more than one authority
@@ -293,7 +290,6 @@ pub fn check_commit_stamped<E: 'static, C, T, V: CommitView + ?Sized>(
 /// a sealed observation's kernel-prepared authorization covers
 /// (`index.authorizes(write)`, as the lifecycle, invariant, law and version
 /// stages exempt it): every other write in an observed commit is checked.
-///
 /// # Errors
 ///
 /// [`CommitError::ImmutableObject`] for the first refused write, or

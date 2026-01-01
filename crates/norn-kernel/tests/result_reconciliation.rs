@@ -7,9 +7,8 @@
     reason = "integration-test crate"
 )]
 
-//! Result reconciliation (T2-RES-1, #2777): the ruling 2026-09-27 §4
-//! fixtures over the T1-FN-1 records in `fixtures/function`.
-//!
+//! Result reconciliation: the
+//! fixtures over the records in `fixtures/function`.
 //! Every case asserts the decision and that no refused result advances the
 //! transition: unrelated-commit tolerance, a relevant-state change, a phantom
 //! insert and delete under a predicate token, a collection epoch, revoked
@@ -1040,8 +1039,6 @@ fn result_reconciliation_fan_in_refuses_impossible_policies() {
     }
 }
 
-// ------------------------------------------- the vertical flow (T7-EFX-3)
-
 /// A JSON fixture value as an exact Norn value (fixture numbers are short
 /// decimals that `serde_json`'s shortest text reproduces exactly).
 fn exact(json: &serde_json::Value) -> norn_expr::Value {
@@ -1145,9 +1142,9 @@ fn bind(
     }))
 }
 
-/// T7-EFX-3 (#2786): a result of the vertical flow's `classify` perform is
+/// A result of the vertical flow's `classify` perform is
 /// bound into the Run only when reconciliation accepts it. The flow's command
-/// is the T1-FN-1 invocation of `fixtures/function` (same Function, inputs,
+/// is the invocation of `fixtures/function` (same Function, inputs,
 /// run, and attempt bound); the receipt is reconciled once (accepted), then
 /// redelivered (duplicate) and delivered against moved relevant state
 /// (stale); only the accepted receipt becomes the rule's `result` event,

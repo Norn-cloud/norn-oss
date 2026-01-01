@@ -1,19 +1,3 @@
-/**
- * `<NornAppRenderer>`: renders one page of an admitted Widget UX app (#1762 milestone C).
- *
- * The workspace comes first (`matchWorkspaceState`): nothing is read until the server's mode answer
- * decided one, and a page reads only through that workspace's reader. Then the renderer checks that
- * it can draw the page at all: a contract that needs a renderer capability this renderer does not
- * declare (`renderer_capabilities`, L6), a binding or control form it does not draw, or a catalog
- * island it was not given is refused whole, saying what is missing. Only then does the page's
- * machine run (`useWidgetMachine`) and its tree draw (`nodes.tsx`).
- *
- * The renderer holds no permission logic: it reflects the server's answers (reads, refusals,
- * projections, approvals) and the admitted document, nothing else.
- *
- * A live page is keyed by its decided scope: another workspace gets another page, its own machine,
- * reads and calls, never one carried from the last.
- */
 import { Button } from "@ui-sdk/react/button"
 import { useMemo, useRef, type ReactNode } from "react"
 import type { ActionEffects } from "./agent.ts"
@@ -55,10 +39,6 @@ export interface NornAppRendererProps<Scope, Reader extends WidgetReader, Record
    */
   readonly actionEffects?: (artifactId: string) => ActionEffects | undefined
   readonly locale?: string
-  /**
-   * The host's translations of the page's source messages (UI-TEXT-1), by message id; a message it
-   * has none for draws its source text.
-   */
   readonly translate?: Translate
   readonly dir?: "ltr" | "rtl"
   readonly navigate?: (itemId: string) => void

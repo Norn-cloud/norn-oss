@@ -1,4 +1,4 @@
-//! HOST-READ-3 correspondences: grid query grammar v1 under D67 withholding.
+//! HOST-READ-3 correspondences: grid query grammar v1 under withholding.
 //! A Population-only caller sees a withheld row's id and nothing derived from
 //! its values: filters never match it, sorts put it in the id-ordered tail,
 //! and counts and cursors are the same whatever its values are.
@@ -13,6 +13,8 @@
 )]
 
 use super::hosted_read::Mapping;
+use super::query_support::governed::GovernedCommit as _;
+use super::query_support::{CLOCK, TYPE, object_type};
 use norn_api::authz::{AccessRequest, Authorizer, ReadCapability, ReadRequest};
 use norn_api::host::DevHost;
 use norn_api::object_query::ObjectQueryParams;
@@ -20,9 +22,6 @@ use norn_api::object_routes::{ObjectAccess, get_object_query, get_queried_object
 use norn_api::refusal::Refusal;
 use norn_api::scope::{CellScope, ScopeQuery};
 use norn_cell::engine::NativeEngine;
-// #1485 S6: fixtures write through the kernel path, never the raw door.
-use super::query_support::governed::GovernedCommit as _;
-use super::query_support::{CLOCK, TYPE, object_type};
 use norn_cell::{CellStore, CommitBatch, FactWriteRow, MAIN_WORLD, ObjectRecord};
 use norn_ir::{Decimal, RuntimeValue as V};
 use norn_kernel::authz::AccessRequest as PdpRequest;
@@ -231,8 +230,6 @@ fn grid_queries() -> Vec<ObjectQueryParams> {
     queries
 }
 
-/// D67: two cells that differ only in the withheld rows' values give a
-/// Population-only caller byte-identical responses, page by page.
 #[test]
 fn withheld_values_never_change_a_population_only_response() {
     let (low, _low) = host_of(writes([(Some("1"), Some("gold")), (None, None)]));

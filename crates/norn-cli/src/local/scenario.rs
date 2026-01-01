@@ -682,7 +682,6 @@ fn collect_scenario_files(inputs: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
     Ok(files)
 }
 
-// OBS-EVIDENCE-1: intake and inspection stay on the scenario cell's own host.
 fn run_observation_step(
     cell: &ScenarioCell,
     observed: &RuntimeValue,

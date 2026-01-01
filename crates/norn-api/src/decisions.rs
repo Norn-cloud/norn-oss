@@ -5,14 +5,13 @@
 //! The parked command is the open decision: its request (question, options,
 //! risk, decider roles, expiry) is the step's input. Its id is opaque and
 //! bound to the command's generation.
-//!
 //! `GET /v1/decisions?state=pending` lists the open decisions the caller may
 //! decide, soonest deadline first. `POST /v1/decisions/{id}:decide` records
 //! the caller's choice: the cell checks the decider (the host operation
 //! [`crate::authz::Operation::Decide`] over the request's declared roles and law), the
 //! deadline, the choice and the note, then records the result and commits the
 //! run's result turn with the decision's resolution in one commit
-//! (DECISION-LEDGER-1). A decider adds a condition; never authority: the run's
+//! . A decider adds a condition; never authority: the run's
 //! later steps keep acting under the run starter's authority. A caller who may
 //! not decide sees exactly what a caller asking for an absent decision sees.
 //!
@@ -49,7 +48,7 @@ use crate::run_routes::{FlowView, InstalledFlow, ReadAccess, installed_flow};
 use crate::scope::ScopeQuery;
 
 /// The most open decisions a list request examines; past it, `total` is a
-/// lower bound (`totalCapped`). DECISION-SCAN-1 (#1702): every parked
+/// lower bound (`totalCapped`). DECISION-SCAN-1: every parked
 /// command a list request reads is charged, whether or not the caller sees it.
 pub const MAX_DECISION_SCAN: usize = 500;
 
@@ -294,7 +293,7 @@ pub struct DecidedDecision {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DecidedReceipt {
-    /// The receipt hash, or its keyed handle (D53).
+    /// The receipt hash, or its keyed handle.
     pub receipt_hash: String,
     /// The commit.
     pub commit_seq: u64,
@@ -336,13 +335,13 @@ pub struct Decided {
     /// id with no state.
     pub run: DecidedRun,
     /// For an approved action call (APPROVAL-1), where it stands after this
-    /// call (APPROVAL-RECOVERY-1): on a replay its recorded outcome, or, while
+    /// call: on a replay its recorded outcome, or, while
     /// it is approved and not yet executed, what running it now answered.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub call: Option<DecidedCall>,
 }
 
-/// Where an approved action call stands (APPROVAL-RECOVERY-1).
+/// Where an approved action call stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DecidedCallState {
@@ -408,7 +407,7 @@ pub struct DecisionResolution {
     /// The chosen option, only for a reader who may read the run.
     pub choice: Option<String>,
     /// For an approval of a parked action call, where the call stands
-    /// (APPROVAL-RECOVERY-1), read only: nothing runs. Present for the
+    /// read only: nothing runs. Present for the
     /// approver and for a reader of the run.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub call: Option<DecidedCall>,
@@ -592,7 +591,7 @@ pub(crate) fn open_decisions<E: SqlEngine>(
         .collect()
 }
 
-/// DECISION-SCAN-1 (#1702): the open decisions among at most `budget`
+/// DECISION-SCAN-1: the open decisions among at most `budget`
 /// parked commands, oldest command first, read from storage a page at a time
 /// (never the whole backlog). Every command read is charged, whether it is an
 /// open decision, answered, expired, invisible to the caller or no decision at
@@ -1019,7 +1018,7 @@ pub struct RequestedCall {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub trace: Option<crate::actions::TraceContext>,
-    /// Once it is approved, where the call stands (APPROVAL-RECOVERY-1).
+    /// Once it is approved, where the call stands.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub state: Option<DecidedCall>,
 }
@@ -1090,7 +1089,6 @@ fn requested_document(
     state: Option<&CallState>,
 ) -> Result<RequestedDecision, Refusal> {
     let input = RuntimeValue::Object(held.call.input.clone());
-    // The exact spelling the call's approval is granted for (#618).
     let encoded_input = String::from_utf8(
         norn_ir::canonical::canonical_json_exact_of(&input).map_err(Refusal::host)?,
     )
@@ -1213,13 +1211,11 @@ fn requested_call<E: SqlEngine>(
 /// the calls pending a decider before their deadline and those approved and
 /// not yet run. With `id`: that decision in any state, or no item when it is
 /// not the caller's direct call (the cell does not say which).
-///
 /// The caller is the host's verified principal, compared as the dispatch
 /// compares it (subject, actor kind and role table): the same subject under
 /// another kind or role table is someone else, and reads nothing. Its calls
 /// are found by that identity before any parked payload is loaded, so
 /// another requester's id costs what an id that exists nowhere costs.
-///
 /// # Errors
 /// Missing or foreign scope; a missing caller (one opaque 403); an invalid
 /// id; a host failure.
@@ -1315,14 +1311,12 @@ fn by(row: &DecisionRow, actor: &str) -> Option<String> {
 /// `POST /v1/decisions/{id}:decide`.
 ///
 /// For the approval of a parked action call (APPROVAL-1) the decider is
-/// never the call's requester (#618), and no flow turn runs: the answer is
+/// never the call's requester, and no flow turn runs: the answer is
 /// recorded, and an approved call then runs through the shared action
 /// dispatch only under the requester's current authority ([`AsStarter`]:
 /// the host runs it only when it can establish that authority, which a
 /// decider's request never does). Otherwise the answer's `call` is
-/// `not_executed` and the requester's own authenticated retry runs it
-/// (APPROVAL-RECOVERY-1).
-///
+/// `not_executed` and the requester's own authenticated retry runs it.
 /// # Errors
 /// In this order: 404 `decision.not_found` (also for a caller who may not
 /// decide it), 409 `decision.resolved`, 410 `decision.expired`, 403
@@ -1415,11 +1409,10 @@ fn decide_held<E: SqlEngine>(
 /// shared action dispatch under the requester's current authority when the
 /// host can establish it (`as_requester`; else nothing runs), and the
 /// dispatch lets only exactly the approved call past
-/// its gate (APPROVAL-REVISION-1, APPROVAL-PIN-1), recording a refusal that
+/// its gate, recording a refusal that
 /// decides it. A committed or refused call is answered as recorded and
 /// nothing runs. `None` when the decision approved no call (an approval
 /// recorded before approved calls were is backfilled when the cell opens).
-///
 /// # Errors
 /// A host failure reading the call.
 fn run_approved<E: SqlEngine>(
@@ -1453,7 +1446,6 @@ fn run_approved<E: SqlEngine>(
         idempotency_key: held.call.idempotency_key.clone(),
         trace: held.call.trace.clone().map(Into::into),
     };
-    // APPROVAL-PIN-1: the requester's pin holds at approval too.
     let query = crate::actions::ActionQuery {
         org_id: Some(host.scope().org_id.clone()),
         environment_id: Some(host.scope().environment_id.clone()),
@@ -1744,7 +1736,7 @@ pub(crate) fn expire<E: SqlEngine>(
 }
 
 /// The caller and what it may see: its read mapping, and the cell's
-/// receipt-disclosure authority (D53).
+/// receipt-disclosure authority.
 struct Reader<'a, E: SqlEngine> {
     host: &'a DevHost<E>,
     actor: &'a str,
@@ -1764,7 +1756,7 @@ impl<E: SqlEngine> Reader<'_, E> {
     }
 
     /// The receipt hash the caller may see: raw only with whole-world Values,
-    /// else its keyed handle (D53).
+    /// else its keyed handle.
     fn receipt_hash(&self, store: &CellStore<E>, receipt: &norn_cell::Receipt) -> String {
         if world_values(self.host, self.disclosure, store, self.actor) {
             receipt.hash.clone()
@@ -1794,8 +1786,6 @@ fn resolved_answer<E: SqlEngine>(
     let own = row.resolved.decided_by.as_deref() == Some(reader.actor);
     if own && row.resolved.idempotency_key.as_deref() == Some(body.idempotency_key.as_str()) {
         return if row.resolved.request_hash.as_deref() == Some(request_hash(body)?.as_str()) {
-            // APPROVAL-REVISION-1: a replayed approval of a parked call is
-            // fenced again before anything it approved runs.
             let approved = (row.resolved.choice.as_deref() == Some(crate::approvals::APPROVE)
                 && row
                     .resolved

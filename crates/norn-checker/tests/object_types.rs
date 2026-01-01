@@ -16,7 +16,7 @@
     clippy::large_futures
 )]
 
-//! `check_object_type_defs` (T1-ONT-1b, #2512): the object-type fixtures are
+//! `check_object_type_defs`: the object-type fixtures are
 //! valid against the property-type fixture catalog, and every diagnostic
 //! code has a negative case.
 
@@ -140,8 +140,6 @@ fn the_fixtures_are_valid_against_the_fixture_catalog() {
         check_object_type_defs(&defs, &catalog, &registry()),
         Vec::new()
     );
-    // The checker parses computed expressions (T1-ONT-2); pin that the
-    // fixtures' expressions compile on their own too. Typing is T1-EXPR-5.
     for def in &defs {
         for property in &def.properties {
             if let Some(computed) = &property.computed {

@@ -91,7 +91,6 @@ interface PackProfile {
   readonly packs: readonly string[]
   /** Packs whose committed synthetic export `norn dev --load` reads. */
   readonly data?: readonly string[]
-  /** Named local principals of `norn dev` (DEV-PRINCIPALS-1). */
   readonly principals?: readonly DevPrincipal[]
   /** A `norn-calls/1` document (registry-relative) of governed calls `norn seed` sends, each as its actor. */
   readonly seed?: string

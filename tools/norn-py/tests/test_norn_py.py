@@ -1,6 +1,6 @@
 """Tests for the experimental typed Python symbolic-tracing spike (`tools/norn-py`).
 
-Covers all 6 Sol blocking review findings:
+Covers:
 1. Host isolation boundary (closed AST annotation resolver with zero `eval()`, restricted
    minimal `__builtins__`, closed stdlib module proxies, dunder/metaclass/builtin blocking,
    and POSIX `resource`-limited clean subprocesses).
@@ -778,14 +778,15 @@ class TestCanonicalNorn1AndTsParity(unittest.TestCase):
         """Cross-verify Python Norn1 canonical bytes & hashes directly against Rust golden pins.
 
         Checks:
-        1. Every Rust-generated Norn1 pin in `crates/norn-ir/tests/golden/law-pins.json` (all 22).
+        1. The Rust-generated Norn1 pins in `tests/fixtures/law-pins.json`, the core and law-ir subset of
+           `crates/norn-ir/tests/golden/law-pins.json`.
         2. NFD -> NFC + control-character normalization vector from `crates/norn-canonical/src/lib.rs`.
         3. UTF-16 (`canonical_json`, matching TS) vs Unicode code-point (`canonical_norn1_bytes`,
            matching Rust `norn-canonical`) ordering divergence between U+E000 and U+10000.
         """
-        law_pins_path = REPO_ROOT / "crates" / "norn-ir" / "tests" / "golden" / "law-pins.json"
+        law_pins_path = Path(__file__).resolve().parent / "fixtures" / "law-pins.json"
         pins: dict[str, str] = json.loads(law_pins_path.read_text(encoding="utf-8"))
-        self.assertGreaterEqual(len(pins), 20)
+        self.assertGreaterEqual(len(pins), 13)
 
         for ref, expected_pin in pins.items():
             rel_file, pointer = ref.split("#", 1)
@@ -796,8 +797,6 @@ class TestCanonicalNorn1AndTsParity(unittest.TestCase):
             actual_pin = f"sha256:{canonical_norn1_sha256(cur)}"
             self.assertEqual(actual_pin, expected_pin, f"Rust Norn1 golden pin mismatch for {ref}")
 
-        # Integer-only adaptation of the NFD -> NFC + C0 control escape vector from
-        # `crates/norn-canonical/src/lib.rs:2468` (binary floats are refused in Python by VAL-EXACT-1).
         rust_vec = {
             "z": 0,
             "e": 123,

@@ -1,12 +1,3 @@
-/**
- * Widget UX authoring (`WidgetRoot.ux`, UI-MACHINE-1, #1762): a page, its component tree and its
- * interaction machine written as typed TypeScript and lowered to a `widget` artifact the Rust
- * checker admits. The types follow `crates/norn-ir/src/widget_ux.rs`; UI SDK primitives, their
- * options and their callbacks are typed from the checker's own pinned catalog
- * (`crates/norn-ui-checker/catalog/ui-sdk.json`), never copied by hand, so a UI SDK bump that
- * renames an option fails here at compile time. The builder grants nothing: the server decides
- * every call a machine names, and the checker proves the machine's laws (L1–L6).
- */
 import type { Json } from "../canonical.ts"
 import { UI_SDK } from "../../generated/ui-sdk.ts"
 import { type EnvelopeOptions, envelope } from "./envelope.ts"
@@ -149,11 +140,6 @@ export interface ContextParam {
   readonly runtimeKeyOf?: ArtifactRef
 }
 
-/**
- * A read of the object a page's context names (UI-CONTEXT-READ-1): its type and key are two
- * required text parameters of `pageId`. Only that page's machine reads it, and only catalog
- * islands draw it.
- */
 export interface ContextRead {
   readonly bindingId: string
   readonly pageId: string
@@ -161,7 +147,6 @@ export interface ContextRead {
   readonly keyParameterId: string
 }
 
-/** A catalog entry this contract declares (UI-CATALOG-1): a custom component and its typed contract. */
 export interface CatalogEntry {
   readonly entryId: string
   readonly label: Text
@@ -195,7 +180,6 @@ export interface WidgetDef {
   readonly pages: ReadonlyArray<Page>
   readonly actionBindings?: ReadonlyArray<ActionBinding>
   readonly contextReads?: ReadonlyArray<ContextRead>
-  /** The catalog components this contract declares, typed (UI-CATALOG-1). */
   readonly catalog?: ReadonlyArray<CatalogEntry>
   /** The rest of the contract, as the Rust checker reads it (`dataBindings`, `fields`, `forms`, …). */
   readonly contract?: Readonly<{

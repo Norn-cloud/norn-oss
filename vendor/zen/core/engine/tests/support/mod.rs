@@ -30,7 +30,7 @@ pub fn load_test_data(key: &str) -> GraphContent {
     }
 }
 
-/// Norn (#3404): the filesystem loader was removed; every top-level `test-data/*.json`
+/// Norn: the filesystem loader was removed; every top-level `test-data/*.json`
 /// graph is served from memory under its file name instead.
 #[allow(dead_code)]
 pub fn create_test_loader() -> MemoryLoader {

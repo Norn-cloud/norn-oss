@@ -1,20 +1,3 @@
-/**
- * Canonical JSON for builder output (T7-FLOW-1).
- *
- * Builder output is plain data: `null`, booleans, finite numbers, strings,
- * arrays, and plain objects. {@link toJson} proves that (it rejects functions,
- * symbols, bigints, `undefined` array elements, non-finite numbers, class
- * instances, and cycles; an `undefined` object member is omitted, as in
- * `JSON.stringify`) and returns a copy with object keys sorted by UTF-16 code unit, so
- * the same definition always prints the same bytes. This is the closure-free
- * guarantee: nothing executable survives into an artifact.
- *
- * Hand-rolled on purpose: the tool may depend only on the pinned `effect` and
- * `typescript` packages (tools/norn-ts/AGENTS.md), and the rule is a dozen
- * lines. Rust canonicalisation (`norn-canonical`) stays the hashing authority;
- * this only fixes the golden-file bytes.
- */
-
 export type Json = null | boolean | number | string | ReadonlyArray<Json> | { readonly [key: string]: Json }
 
 export class NonJsonValue extends Error {

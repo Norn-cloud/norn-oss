@@ -504,8 +504,6 @@ fn mixed_kinds_and_implicit_string_or_number_coercion_are_rejected() {
             (date, "null"),
             (timestamp, "false"),
         ] {
-            // Norn (#1711): `==`/`!=` against `null` is decided by null equality; see
-            // `optional_temporal_null_equality_is_decided_before_the_kind_guard`.
             if right == "null" && matches!(operator, "==" | "!=") {
                 continue;
             }
@@ -884,7 +882,7 @@ fn resolve_local_timestamp_uses_explicit_isolate_tzdb_and_fails_closed_when_abse
     Ok(())
 }
 
-/// Norn (#1711): an optional temporal compared with `null` is decided by `null`
+/// Norn: an optional temporal compared with `null` is decided by `null`
 /// equality, never by the temporal-kind guard; mixed kinds stay refused.
 #[test]
 fn optional_temporal_null_equality_is_decided_before_the_kind_guard() {

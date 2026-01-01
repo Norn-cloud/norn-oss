@@ -174,7 +174,7 @@ async fn transform_loop_is_charged_per_element() {
     assert_eq!(meter.exhausted(), Some(exhausted));
 }
 
-/// Norn (#1711): a table whose second column's cell is blank (or, with `omit`,
+/// Norn: a table whose second column's cell is blank (or, with `omit`,
 /// absent). Its selector would exhaust any budget if it ran, so the trace must not
 /// run it.
 fn skipped_selector_table(hit_policy: &str, output_field: &str, omit: bool) -> Option<Decision> {
@@ -207,7 +207,7 @@ fn skipped_selector_table(hit_policy: &str, output_field: &str, omit: bool) -> O
 
 const SKIPPED_SELECTOR: &str = "count([0..1000000000], # >= 0)";
 
-/// Norn (#1711): a trace is built only from values observed while matching. The
+/// Norn: a trace is built only from values observed while matching. The
 /// blank cell's selector is listed as unevaluated, never run outside the meter, and
 /// tracing costs nothing extra.
 #[tokio::test]

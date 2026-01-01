@@ -6,9 +6,8 @@
     reason = "integration-test crate"
 )]
 
-//! T1-IR-1d: typed Access (`policy`), Widget, Connector, Customization, and
+//! Typed Access (`policy`), Widget, Connector, Customization, and
 //! View (`derived`) roots.
-//!
 //! Every fixture of these kinds decodes through the lenient envelope root *and*
 //! through the strict typed root, and both re-encode to the same canonical
 //! JSON. The three new envelope fixtures pin their Norn1 canonical hashes.
@@ -670,8 +669,6 @@ fn customization_fixture_decodes_into_the_typed_root() {
         .resource_limits;
     assert_eq!(limits.max_memory_mb, WholeNumber(64));
 
-    // Retired boundaries do not decode (ruling 2026-09-25 §11; D33): custom
-    // code is a pool Function behind `perform`, not an inline executable.
     for boundary in ["trusted_rust", "capability_rpc"] {
         let mut admitted = executable.clone();
         admitted["executable"]["boundary"] = json!(boundary);
@@ -698,7 +695,6 @@ fn view_fixture_decodes_into_the_typed_root() {
         view.scope_required,
         Some(vec!["orgId".to_owned(), "environmentId".to_owned()])
     );
-    // `scopeRequired` is typed as scope dimensions (T1-IR-2).
     let mut malformed = payload_json(DERIVED_FIXTURE);
     malformed["scopeRequired"] = json!("orgId");
     assert!(!decodes::<ViewIrPayload>(malformed));
@@ -766,8 +762,6 @@ fn optional_members_may_be_omitted_but_not_null() {
     view["temporalScope"] = Value::Null;
     assert!(!decodes::<ViewIrPayload>(view));
 
-    // The formerly unchecked members are typed now (T1-IR-2): omitted is
-    // valid, `null` is not.
     let mut view = payload_json(DERIVED_FIXTURE);
     view.as_object_mut()
         .expect("payload object")

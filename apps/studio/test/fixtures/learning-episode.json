@@ -1,5 +1,5 @@
 {
-  "contract": "Episode values as requested on #1208 (comment 6794882106), inside the served NornObjectRecord envelope. Replace with a fixture the learning pack's route test writes once the pack serves learning.Episode.",
+  "contract": "Episode values inside the served NornObjectRecord envelope. Replace with a fixture the learning pack's route test writes once the pack serves learning.Episode.",
   "records": [
     {
       "objectType": "learning.Episode", "id": "ep_demo_overridden", "scope": "org_demo/analytics", "version": 3,

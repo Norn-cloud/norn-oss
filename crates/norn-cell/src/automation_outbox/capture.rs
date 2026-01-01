@@ -196,7 +196,7 @@ pub(super) fn action_calls_in_batch(batch: &CommitBatch) -> BTreeMap<&str, Actio
 /// record with no continuation, or with a matcher version 1 one, captures
 /// without the cap: the live commit then never paused at a preimage cutoff
 /// (version 1 had none; under version 2 no rule-bearing target lay past it),
-/// so the uncapped replay reproduces it exactly, and pre-#1704 v7 exports keep
+/// so the uncapped replay reproduces it exactly, and pre-v7 exports keep
 /// restoring.
 pub(crate) fn preimage_limit(retained: Option<&crate::export::ExportRecord>) -> usize {
     match retained.map(|record| record.automation_continuation.as_ref()) {

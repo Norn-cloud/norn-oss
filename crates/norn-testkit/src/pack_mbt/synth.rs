@@ -1,5 +1,4 @@
-//! Deterministic IR-driven value, object, and required-link graph synthesizer (#1656).
-//!
+//! Deterministic IR-driven value, object, and required-link graph synthesizer.
 //! Synthesizes well-typed [`JsonObject`] values directly from effective
 //! [`ObjectTypeDef`], `InterfaceDef`, and shared [`PropertyTypeDef`]
 //! contracts, respecting property types, defaults, enum sets, exact decimal
@@ -514,7 +513,6 @@ pub fn pick_non_lifecycle_mutation(
 
     for prop in effective_properties(pack, object_type) {
         let id = prop.id.as_str();
-        // FA-PROTECT-1: a protected value is never rewritten, so never a mutation.
         if prop.is_read_only()
             || prop.protected
             || lifecycle_props.contains(id)

@@ -1,18 +1,3 @@
-/**
- * Builder diagnostics and source locations (T7-FLOW-1).
- *
- * Builder findings use the same stable `NORN-FLOW-*` codes as the profile
- * checker (`profile/norn-effect-1.json`), so a definition written with the
- * data builder and the same definition written in `Effect.gen` syntax fail
- * with the same code.
- *
- * Every builder node may carry `at`, the source location of the call that
- * made it. The syntax compiler sets it from the TypeScript span it lowered;
- * a hand-written builder call captures its own call site. Locations go only
- * into the non-executable source map, never into an artifact, so builder and
- * compiler output stay byte-identical.
- */
-
 // `tools/norn-ts`, from this module's own URL: the builder imports no Node
 // module, so a browser (Studio's canvas) can build and lower definitions too.
 const TOOL_ROOT = decodeURIComponent(new URL("../../", import.meta.url).pathname)

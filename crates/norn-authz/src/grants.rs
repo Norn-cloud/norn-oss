@@ -1,6 +1,4 @@
-//! The capability conjunct of the AND rule, evaluated by Cedar (T5-AZ-3,
-//! #2578).
-//!
+//! The capability conjunct of the AND rule, evaluated by Cedar (.
 //! Each [`CapabilityGrant`] lowers to one Cedar `permit` over a fixed,
 //! Norn-owned capability schema ([`CAPABILITY_SCHEMA`]). The policy compares
 //! every field exactly, so the semantics are those of `norn-engine`'s
@@ -81,7 +79,7 @@ pub(crate) struct CapabilityQuery<'a> {
     pub(crate) binding: Option<&'a CommitBinding>,
 }
 
-/// ADMIT-CACHE-1 (#1533): the constant [`CAPABILITY_SCHEMA`], parsed once
+/// ADMIT-CACHE-1: the constant [`CAPABILITY_SCHEMA`], parsed once
 /// per process instead of once per compiled grant set.
 fn capability_schema() -> Result<Schema, AuthzError> {
     static PARSED: std::sync::OnceLock<Result<Schema, (AuthzCode, String)>> =

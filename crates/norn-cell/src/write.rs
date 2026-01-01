@@ -308,8 +308,6 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             )?;
             let changed = self.write_changed_properties(write)?;
             let derived = self.derived_properties(write);
-            // #1355: mapped source properties take their source record markings,
-            // declaration and prior versions, never link-validation reads.
             let source = mapped
                 .get(&(write.target().0.to_owned(), write.target().1.to_owned()))
                 .filter(|_| matches!(write, FactWriteRow::Put { .. }));
@@ -743,9 +741,6 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                         &crate::system::claim_endpoints_of("i.\"observation_id\" = ?1"),
                         params![observation_id],
                     )?;
-                    // MAP-REPROCESS-1: an explicitly re-derived bundle consumes
-                    // the quarantined row it reprocesses (the guard rechecked
-                    // that it names exactly that row's capture address).
                     self.conn.execute(
                         &format!(
                             "UPDATE \"{INBOX}\" SET \"consumed_commit_seq\" = ?1 WHERE \"consumed_commit_seq\" IS NULL AND \"observation_id\" = (SELECT json_extract(\"observed\", '$.input.reprocesses') FROM \"{INBOX}\" WHERE \"observation_id\" = ?2)"
@@ -760,9 +755,6 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                     )?;
                 }
                 if observation_id.starts_with(crate::mapping_page::PAGE_PREFIX) {
-                    // OBS-PAGE-1: the page's still-pending members are consumed
-                    // by the commit that consumes the page (the guard checked
-                    // that it applies exactly them).
                     let members = format!(
                         "SELECT value FROM json_each((SELECT \"observed\" FROM \"{INBOX}\" WHERE \"observation_id\" = ?2), '$.input.members')"
                     );
@@ -1170,7 +1162,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
     /// Preserve the previous labels, add declarations from the effective
     /// model, and snapshot the result for this exact fact version. Labels are
     /// monotone on writes; only the dedicated declassification flow removes
-    /// them from the current table. Under sparse markings (#1533), empty
+    /// them from the current table. Under sparse markings, empty
     /// slots are omitted while `_norn_marking_snapshot` records completeness.
     fn persist_marking_snapshot(
         &self,
@@ -3088,8 +3080,6 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             if let Some(values) = values {
                 self.add_link(object_type, link, source, target, values)?;
             }
-            // Bumped from the canonical version (#3018): the highest over
-            // the source hierarchy's tables of this link id.
             self.conn.execute(
                 &format!(
                     "DELETE FROM \"{LINK_VERSIONS}\" WHERE \"world\" = ?1 AND \"link_table\" = ?2 AND \"source\" = ?3 AND \"target\" = ?4"
@@ -3204,8 +3194,8 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
 
     /// Append the batch's events to the ledger. Returns the first sequence,
     /// the new ledger head and the entries as written, so the export journal
-    /// records them without reading them back (INGEST-JOURNAL-MEMORY-1). Each
-    /// entry's event is the one a ledger reader decodes (#1527 S1): its
+    /// records them without reading them back. Each
+    /// entry's event is the one a ledger reader decodes: its
     /// stored canonical text, parsed, with any payload stored apart resolved.
     pub(crate) fn append_events(
         &mut self,

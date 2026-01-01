@@ -553,7 +553,7 @@
       ]
     },
     "TimezonePolicy": {
-      "description": "A timestamp's declared source-offset policy. Both policies require an\nRFC 3339 date-time with an explicit offset; neither admits a local\ndate-time. Runtime storage canonicalizes both to UTC (#3112); raw source\nobservations retain the original offset as source evidence.",
+      "description": "A timestamp's declared source-offset policy. Both policies require an\nRFC 3339 date-time with an explicit offset; neither admits a local\ndate-time. Runtime storage canonicalizes both to UTC; raw source\nobservations retain the original offset as source evidence.",
       "oneOf": [
         {
           "description": "An instant normalized to UTC (`Z`); the source offset is not kept.",
@@ -568,7 +568,7 @@
       ]
     },
     "UnitRef": {
-      "description": "A reference to a unit of measure in a standard unit vocabulary (ruling\n2026-09-25 §27). The code is not interpreted here; resolving it against the\nvocabulary is registry work (T8-STD-1).",
+      "description": "A reference to a unit of measure in a standard unit vocabulary (ruling\n2026-09-25 §27). The code is not interpreted here; resolving it against the\nvocabulary is registry work.",
       "type": "object",
       "properties": {
         "code": {

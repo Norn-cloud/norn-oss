@@ -20,9 +20,6 @@ pub(super) fn validate_policy_payload(
     };
 
     if is_access_policy_payload(payload) {
-        // AccessIR (#2879): its shape is checked by the strict typed root
-        // (`typed_roots`); compilation to Cedar against the projected schema
-        // happens at admission, in `norn-authz`.
         crate::principal_inputs::validate_catalog(payload, diagnostics, artifact_id);
     } else if is_modern_policy_payload(payload) {
         validate_modern_policy_payload(payload, diagnostics, artifact_id);
@@ -31,7 +28,7 @@ pub(super) fn validate_policy_payload(
     }
 }
 
-/// The `AccessIR` form of a `policy` payload (#2879), selected by
+/// The `AccessIR` form of a `policy` payload, selected by
 /// `accessVersion`.
 pub(crate) fn is_access_policy_payload(payload: &BTreeMap<String, JsonValue>) -> bool {
     payload.contains_key("accessVersion")
@@ -99,8 +96,6 @@ fn validate_modern_policy_payload(
         )),
     }
 
-    // The approval-form members are optional here but keep their approval-form
-    // types when present (T1-IR-2).
     for field in ["appliesTo", "reviewRequiredWhen"] {
         if payload.contains_key(field) {
             require_non_empty_field(

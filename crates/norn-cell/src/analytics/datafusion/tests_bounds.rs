@@ -1,4 +1,4 @@
-//! #1765 NB1–NB6: the pre-default bounds of the adapter's loads. A Parquet
+//! NB1–NB6: the pre-default bounds of the adapter's loads. A Parquet
 //! batch is bounded by the file's real pages, not its footer's averages; a
 //! declared field of an unreadable type refuses before anything decodes; a
 //! file's field count is bounded alike for CSV and Parquet; staged parts

@@ -1,5 +1,3 @@
-// ViewIR v1 authoring (#341): `Norn.transform` compiles to a `derived`
-// artifact whose relational plan the Rust checker admits.
 import { expect, test } from "bun:test"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"

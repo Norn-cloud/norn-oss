@@ -3,7 +3,6 @@
 //! byte is looked at once (a quoted field spanning thousands of lines is
 //! still linear), nothing is read past the bound a record or cell may reach,
 //! and the deadline is checked at every buffer the reader fills.
-//!
 //! Fields split at commas; a field that starts with a quote is quoted (a
 //! doubled quote is one quote, newlines are part of it, and anything but a
 //! comma or the line's end after its closing quote refuses); a quote inside
@@ -132,7 +131,7 @@ pub(super) fn next_record(
     })
 }
 
-/// NB5 (#1765): the header record, of at most `max_fields` fields: a header
+/// NB5: the header record, of at most `max_fields` fields: a header
 /// of more is refused as a Parquet file declaring as many fields is.
 pub(super) fn next_header(
     reader: &mut impl BufRead,

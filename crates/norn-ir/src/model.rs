@@ -1,6 +1,5 @@
-//! `ModelIR` (#1171 M1): a typed definition of a predictive model whose
+//! `ModelIR`: a typed definition of a predictive model whose
 //! internals stay opaque.
-//!
 //! A `model` artifact declares what a model reads and what it writes, never
 //! how it computes: its input (an object type, for now), the input properties
 //! it uses as features, an optional supervised target, the typed prediction
@@ -134,9 +133,8 @@ pub struct ModelContract {
     pub rule: ContractRule,
 }
 
-/// Where a model's predictions are written (#1171 M4): one object per scored
+/// Where a model's predictions are written: one object per scored
 /// input object, of a typed object type.
-///
 /// Admission (`norn-checker`, over a set): the type resolves in the candidate
 /// set or the installed base; it has a text property `subject` (the scored
 /// input object's id) and a text property `model_version` (the

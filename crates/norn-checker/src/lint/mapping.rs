@@ -1,8 +1,7 @@
-//! Mapping coverage (T8-LINT-1) over the [`MappingCoverage`] of every
+//! Mapping coverage over the [`MappingCoverage`] of every
 //! mapping in the set. Findings belong to the mapping artifact
 //! ([`MappingCoverage::mapping_artifact_id`]) and carry no pointer, because
 //! coverage is computed from the mapping rather than read from its JSON.
-//!
 //! - [`codes::UNKNOWN_MAPPING_TARGET`] (error): the target object type is
 //!   neither a candidate nor a base object type, or a covered member is not
 //!   a property (or link) of the target or its supertypes.

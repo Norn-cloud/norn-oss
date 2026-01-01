@@ -1,6 +1,6 @@
-// Stand-in for the T1-PROJ-3 (#2530) projection of a `commerce.SalesOrder`
-// object type, the principal type, and three actions, following the contract
-// in `src/base.rs`.
+
+
+
 namespace commerce {
   entity SalesOrder = {
     scope: Norn::Scope,

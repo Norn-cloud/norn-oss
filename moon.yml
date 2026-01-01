@@ -1,0 +1,133 @@
+tasks:
+  shared:
+    command: "noop"
+    inputs:
+      - "group://rust"
+      - "!/crates/**/*"
+    options:
+      cache: false
+  refresh:
+    command: "bash scripts/ci/rust-refresh.sh"
+    options:
+      cache: false
+  format:
+    script: |
+      set -euo pipefail
+      cargo metadata --locked --format-version 1 >/dev/null
+      cargo fmt --all -- --check
+    inputs:
+      - "/Cargo.toml"
+      - "/Cargo.lock"
+      - "/.cargo/**/*"
+      - "/rustfmt.toml"
+      - "/crates/**/*"
+      - "/vendor/**/*"
+      - "/third_party/**/*"
+  native:
+    script: |
+      set -euo pipefail
+      cargo build --locked -p norn-cli --bin norn -p norn-cell-do --bin norn-dev-host
+      mkdir -p target/moon/native
+      install -m 755 "${CARGO_TARGET_DIR:-target}"/debug/{norn,norn-dev-host} target/moon/native/
+    inputs:
+      - "group://rust"
+    deps:
+      - "~:refresh"
+    outputs:
+      - "target/moon/native/norn"
+      - "target/moon/native/norn-dev-host"
+  test:
+    command: "bash scripts/ci/rust-nextest.sh all"
+    inputs:
+      - "group://rust"
+    deps:
+      - "scripts:fixtures"
+    options:
+      cache: false
+      runInCI: false
+  tests-a:
+    command: "bash scripts/ci/rust-nextest.sh rest-1 rest-2"
+    inputs:
+      - "group://rust"
+      - "/scripts/ci/rust-nextest.sh"
+      - "/scripts/ci/rust_shards.py"
+      - "/scripts/ci/affected.py"
+      - "$NORN_CI_CRATES"
+    deps:
+      - "scripts:fixtures"
+  tests-b:
+    command: "bash scripts/ci/rust-nextest.sh rest-3 rest-4"
+    inputs:
+      - "group://rust"
+      - "/scripts/ci/rust-nextest.sh"
+      - "/scripts/ci/rust_shards.py"
+      - "/scripts/ci/affected.py"
+      - "$NORN_CI_CRATES"
+    deps:
+      - "scripts:fixtures"
+  tests-c:
+    command: "bash scripts/ci/rust-nextest.sh rest-5 rest-6"
+    inputs:
+      - "group://rust"
+      - "/scripts/ci/rust-nextest.sh"
+      - "/scripts/ci/rust_shards.py"
+      - "/scripts/ci/affected.py"
+      - "$NORN_CI_CRATES"
+    deps:
+      - "scripts:fixtures"
+  doctest:
+    script: |
+      set -euo pipefail
+      scope_args=$(python3 scripts/ci/affected.py cargo-args)
+      mapfile -t scope <<< "$scope_args"
+      cargo test --locked "${scope[@]}" --doc
+    inputs:
+      - "group://rust"
+      - "/scripts/ci/affected.py"
+      - "$NORN_CI_CRATES"
+    deps:
+      - "scripts:fixtures"
+  features:
+    command: "bash scripts/ci/features.sh"
+    inputs:
+      - "group://rust"
+      - "/scripts/ci/features.sh"
+    deps:
+      - "scripts:fixtures"
+    options:
+      runFromWorkspaceRoot: true
+  duckdb:
+    command: "bash scripts/ci/duckdb.sh"
+    inputs:
+      - "group://rust"
+      - "/scripts/ci/duckdb.sh"
+    deps:
+      - "~:refresh"
+    options:
+      runFromWorkspaceRoot: true
+  clippy:
+    script: |
+      set -euo pipefail
+      scope_args=$(python3 scripts/ci/affected.py cargo-args)
+      mapfile -t scope <<< "$scope_args"
+      demoted=(--force-warn clippy::too_many_lines --force-warn clippy::similar_names --force-warn clippy::items_after_statements
+        --force-warn clippy::match_wildcard_for_single_variants --force-warn clippy::wildcard_enum_match_arm)
+      cargo clippy --locked "${scope[@]}" --all-targets -- -D warnings "${demoted[@]}"
+    inputs:
+      - "group://rust"
+      - "/scripts/ci/affected.py"
+      - "$NORN_CI_CRATES"
+    deps:
+      - "~:refresh"
+  doc:
+    script: |
+      set -euo pipefail
+      scope_args=$(python3 scripts/ci/affected.py cargo-args)
+      mapfile -t scope <<< "$scope_args"
+      RUSTDOCFLAGS="-D warnings" cargo doc --locked "${scope[@]}" --no-deps
+    inputs:
+      - "group://rust"
+      - "/scripts/ci/affected.py"
+      - "$NORN_CI_CRATES"
+    deps:
+      - "~:refresh"

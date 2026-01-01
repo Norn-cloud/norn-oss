@@ -1,5 +1,5 @@
 {
-  "description": "A sub-decision chain four levels deep; the Norn profile admits three (T3-DEC-1).",
+  "description": "A sub-decision chain four levels deep; the Norn profile admits three.",
   "base": [],
   "artifacts": [
     "rule-ir-v2/sets/chain-0.rule.json",

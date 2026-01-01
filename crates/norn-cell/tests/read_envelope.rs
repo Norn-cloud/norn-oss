@@ -277,7 +277,7 @@ async fn cell_local_read_envelope_tokens_do_not_cross_cells_and_survive_restore(
     );
 }
 
-/// P5 (#1698): a fork never issues a token labelled with the main world; the
+/// P5: a fork never issues a token labelled with the main world; the
 /// `Main` snapshot the read takes is refused on a fork store.
 #[test]
 fn a_fork_never_issues_a_main_read_token() {

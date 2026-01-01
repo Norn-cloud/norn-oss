@@ -2,12 +2,12 @@ import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
 import { Holding } from "../../../registry/packs/canon/records.ts"
 
-/**
- * Test fixture: a small pack that specializes the canon, installed on a running
- * cell by the HOST-INSTALL-1 tests. A batch turns part of a holding into output;
- * its law says no mass disappears: what went in comes out, or is recorded as
- * loss. Synthetic: no real business or data.
- */
+
+
+
+
+
+
 export const Batch = Norn.type({
   name: "lab.Batch", title: "Batch", version: "0.1.0",
   dependencies: [{ artifactId: "core.units", version: "1.0.0", kind: "entity" }],

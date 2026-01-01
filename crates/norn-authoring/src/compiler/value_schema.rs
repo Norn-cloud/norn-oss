@@ -13,7 +13,7 @@ pub(crate) use super::value_schema_ops::{
     BudgetExceeded, ExpansionBudget, ExpansionLimits, assignable, merge_schemas,
 };
 
-/// Display-only labels admitted on `ActionIR` input schemas (`D66`).
+/// Display-only labels admitted on `ActionIR` input schemas (``).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SchemaLabels {
     /// Optional human-readable field title.
@@ -115,7 +115,7 @@ impl ObjectSchema {
         out.into_iter()
     }
 
-    /// Merges D66 per-field display labels onto declared properties.
+    /// Merges per-field display labels onto declared properties.
     pub fn apply_property_labels(&mut self, labels: BTreeMap<String, SchemaLabels>) {
         for (field, extra) in labels {
             if let Some(existing) = self.properties.remove(&field) {
@@ -368,7 +368,7 @@ impl ValueSchema {
         }
     }
 
-    /// Attaches D66 display labels (`title`, `description`) onto this schema.
+    /// Attaches display labels (`title`, `description`) onto this schema.
     #[must_use]
     pub fn with_labels(mut self, extra: SchemaLabels) -> Self {
         let target = match &mut self {

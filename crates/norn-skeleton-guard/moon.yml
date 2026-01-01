@@ -1,0 +1,36 @@
+tasks:
+  format:
+    script: |
+      set -euo pipefail
+      cargo metadata --locked --format-version 1 >/dev/null
+      cargo fmt --all -- --check
+    inputs:
+      - "**/*"
+      - "/rustfmt.toml"
+  policy:
+    command: "bash scripts/ci/policy.sh"
+    deps:
+      - "rust:refresh"
+    options:
+      cache: false
+      runFromWorkspaceRoot: true
+  doctest:
+    command: "cargo test --locked --doc"
+    inputs:
+      - "**/*"
+      - "/verification/**/*"
+      - "/.github/workflows/**/*"
+  clippy:
+    command: "cargo clippy --locked --all-targets -- -D warnings"
+    inputs:
+      - "**/*"
+      - "/verification/**/*"
+      - "/.github/workflows/**/*"
+  doc:
+    script: |
+      set -euo pipefail
+      RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps
+    inputs:
+      - "**/*"
+      - "/verification/**/*"
+      - "/.github/workflows/**/*"

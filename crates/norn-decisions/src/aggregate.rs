@@ -1,5 +1,4 @@
-//! Exact aggregate folds over the members of a predicate read (#1105).
-//!
+//! Exact aggregate folds over the members of a predicate read.
 //! The kernel pins the matched set with a predicate read expectation; this
 //! fold only computes over the values it was given, so it is pure and the
 //! commit's read-set recheck keeps the result valid at commit.

@@ -1,5 +1,4 @@
-//! The Cedar PDP and the AND rule (T5-AZ-3, #2578; ruling 2026-08-27 §7).
-//!
+//! The Cedar PDP and the AND rule.
 //! A request is allowed only when **all** of these hold:
 //!
 //! 1. the request is well formed and carries an explicit scope;

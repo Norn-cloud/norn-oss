@@ -1,11 +1,9 @@
-//! Typed ViewIR v0 root: the payload of a `derived` artifact (T1-IR-1d, #2509).
-//!
+//! Typed ViewIR v0 root: the payload of a `derived` artifact.
 //! The rulings' "View" primitive is carried on the wire by the existing
 //! `derived` kind; the kind string is unchanged (folding View into Widget is
-//! #2633). A derived view is pure, deterministic, and recompute-on-read over
+//! ). A derived view is pure, deterministic, and recompute-on-read over
 //! Source-bearing entity/relation facts and other derived views; no IO, no
 //! nondeterminism, no side effects.
-//!
 //! The shape mirrors today's validator exactly; nested objects keep unchecked
 //! members in `additional` (see [`crate::members`]).
 
@@ -139,10 +137,9 @@ pub enum CalcExpr {
         additional: JsonObject,
     },
     /// Effectful TS leaf reference. Rejected inside a Derived view.
-    EffectfulTs { source_ref: String },
-    /// ViewIR v1 (VIEW-TYPE-1): a closed relational plan over the declared
-    /// inputs. Every node is typed by the checker against the effective
-    /// catalog; nothing in it is executed raw.
+    EffectfulTs {
+        source_ref: String,
+    },
     Relational(RelationalPlan),
 }
 
@@ -157,7 +154,7 @@ pub struct RelationalPlan {
     pub output: String,
 }
 
-/// One closed relational operator (VIEW-TYPE-1). No arbitrary function node.
+/// One closed relational operator. No arbitrary function node.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum ViewNode {
@@ -167,15 +164,15 @@ pub enum ViewNode {
     Filter(FilterNode),
     /// Exactly the listed columns, each a typed ZEN expression over the row.
     Project(ProjectNode),
-    /// A join along a declared link or a declared key equivalence (VIEW-JOIN-1).
+    /// A join along a declared link or a declared key equivalence.
     Join(JoinNode),
-    /// Grouped measures under the metric layer's additivity laws (VIEW-AGG-1).
+    /// Grouped measures under the metric layer's additivity laws.
     Aggregate(AggregateNode),
-    /// Ranking, offsets and running totals over a total order (VIEW-ORDER-1).
+    /// Ranking, offsets and running totals over a total order.
     Window(WindowNode),
-    /// Same-shaped inputs, tagged by branch (VIEW-UNION-1).
+    /// Same-shaped inputs, tagged by branch.
     Union(UnionNode),
-    /// One row per key, chosen by a total order (VIEW-ORDER-1).
+    /// One row per key, chosen by a total order.
     Dedupe(DedupeNode),
 }
 

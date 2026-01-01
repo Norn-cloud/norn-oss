@@ -192,7 +192,6 @@ pub(crate) fn prepare_verified_catalog<'a, E: SqlEngine>(
     active_action: &ActionRoot,
     step_pin: Option<&StepActionPin>,
 ) -> Result<(norn_kernel::TypeCatalog<'a>, String), Refusal> {
-    // ADMIT-CACHE-1: the model's definition work is derived once per model.
     let catalog = model
         .type_catalog()
         .with_governing_laws(model.law_artifacts())
@@ -375,7 +374,6 @@ pub(crate) fn build_kernel_call<'a, E: SqlEngine>(
         turn: norn_kernel::DecisionTurn {
             id: format!("{}/{idempotency_key}", action.action_id),
             now,
-            // L5 (Fable S2): the turn's world is the store's pin, never assumed.
             world: cell.store().world(),
             consumes: None,
         },

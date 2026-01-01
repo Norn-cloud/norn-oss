@@ -1,8 +1,3 @@
-//! D137: the adapter's stored values. A number is exact in the storage domain
-//! `DECIMAL(38,s)` (`s <= 37`); an instant keeps its original text beside its
-//! signed UTC seconds and nanoseconds (an `i64` of nanoseconds cannot span
-//! the years 0000–9999). Every conversion here is exact or refused.
-
 use std::cmp::Ordering;
 
 use super::super::{ColumnKind, Value};

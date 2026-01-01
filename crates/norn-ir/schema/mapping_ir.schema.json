@@ -561,7 +561,7 @@
       "type": "object",
       "properties": {
         "onDelete": {
-          "description": "The terminal state a source delete of the record means (`cancelled`),\nreached by observed transitions when the lifecycle declares a unique\nshortest path to it; otherwise the deleted object is tombstoned\n(#3013). Omitted when the mapping declares none.",
+          "description": "The terminal state a source delete of the record means (`cancelled`),\nreached by observed transitions when the lifecycle declares a unique\nshortest path to it; otherwise the deleted object is tombstoned\n. Omitted when the mapping declares none.",
           "type": "string"
         },
         "property": {
@@ -945,7 +945,7 @@
       ]
     },
     "ZenExpression": {
-      "description": "Source text of one ZEN Expression (the IR's single expression language,\nruling 2026-09-25 §3): a decision-table cell, switch condition, expression\nassignment, or action precondition.\n\nStored verbatim; parsing and type checking belong to `norn-expr` and\n`norn-checker`.",
+      "description": "Source text of one ZEN Expression (the IR's single expression language,\n): a decision-table cell, switch condition, expression\nassignment, or action precondition.\n\nStored verbatim; parsing and type checking belong to `norn-expr` and\n`norn-checker`.",
       "type": "string"
     }
   }

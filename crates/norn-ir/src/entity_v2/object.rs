@@ -1,21 +1,18 @@
 //! Object types, their properties, identity, defaults, and computed
-//! properties (T1-ONT-1b, #2512; ruling 2026-09-09 §5 as extended by
+//! properties (as extended by
 //! 2026-09-25 §2), with single inheritance, implemented interfaces, and
-//! resource status (T1-ONT-1c, #2513).
-//!
+//! resource status.
 //! An [`ObjectTypeDef`] declares [`Property`]s and its `identity`: zero or
 //! more [`KeySpec`]s, each an ordered list of property ids (one id for a
 //! single key, several for a composite key) with an optional declared
 //! [`IdentityRule`] (per-component [`Normalization`] and a reference to an
-//! entity-resolution policy, resolved by T8-ID-1). A property may declare a
+//! entity-resolution policy, resolved by ). A property may declare a
 //! literal [`DefaultValue`] or be `computed` from a ZEN Expression, which makes
 //! it read-only.
-//!
 //! Rules that shape the wire:
-//!
 //! - **Keys are the object's own business identity.** The identity of a record
 //!   in an external system (`ERPNext.Employee/EMP182`) is provenance carried
-//!   per source system on ingested facts (ruling 2026-09-25 §2, T8-ID-1), not a
+//!  per source system on ingested facts, not a
 //!   key property: several source identities may resolve to one object, and
 //!   flattening them into one key is forbidden.
 //! - **Key order is significant.** A key value is the ordered tuple of its
@@ -24,11 +21,10 @@
 //! - **Defaults are literals.** A default is a JSON literal of the property's
 //!   type, never an expression: a clock- or context-dependent initial value is
 //!   an action input. Integer and decimal defaults are exact decimal strings
-//!   (`"0.00"`), never JSON numbers (OPEN-DECISIONS D37).
-//! - **Omitted vs `null`** follows #2819: optional members may be omitted, and
+//!  (`"0.00"`), never JSON numbers (OPEN-DECISIONS ).
+//! - **Omitted vs `null`** follows optional members may be omitted, and
 //!   an explicit `null` is rejected, including `"default": null` (an absent
 //!   default already means "no value").
-//!
 //! - **The name's namespace is the domain namespace.** `retail.Sku` is in the
 //!   `retail` domain; there is no separate `domain` member to disagree with
 //!   it. A tenant's types are named in its extension namespace
@@ -37,8 +33,8 @@
 //!   key, invariant, and implemented interface of its single supertype;
 //!   redeclaring an inherited property or link id may only narrow it.
 //! - **Links** ([`super::link`]) and **invariants** ([`super::invariant`])
-//!   arrived with T1-ONT-1d (#2514); declared **lifecycles**
-//!   ([`super::lifecycle`]) with T3-LIFE-1 (#2672).
+//!  arrived with; declared **lifecycles**
+//!  ([`super::lifecycle`]) with.
 //!
 //! Every consistency rule (names, key components, admissible key kinds,
 //! nullability, normalization applicability, default type checks) is a
@@ -239,7 +235,6 @@ pub struct OwnedChildCollection {
 }
 
 /// ORIGIN-DATAFLOW-1: declared write-origin provenance of a stored property.
-///
 /// Every non-`Caller` origin restricts which action mechanisms may write the
 /// property at admission time (and `immutableAfterCreate` is additionally
 /// enforced on every non-observation commit in `norn-kernel`), eliminating
@@ -311,7 +306,7 @@ pub struct Property {
     /// A ZEN Expression over the object's other properties. A computed
     /// property is derived and read-only: no action writes it, and it has no
     /// default. It reads the object through `self` (`self.quantity`); the
-    /// checker parses it (T1-ONT-2) and types it (T1-EXPR-5).
+    /// checker parses it and types it.
     #[serde(
         default,
         deserialize_with = "present_non_null",
@@ -391,7 +386,7 @@ pub struct KeySpec {
 
 /// A declared identity rule: normalization applied to key components before
 /// comparison, and the entity-resolution policy that matches incoming records
-/// to existing objects (T8-ID-1 resolves the reference and runs the policy).
+/// to existing objects (resolves the reference and runs the policy).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct IdentityRule {
@@ -399,7 +394,7 @@ pub struct IdentityRule {
     /// empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub normalize: Vec<ComponentNormalization>,
-    /// Name of the entity-resolution policy artifact (T8-ID-1). Omitted:
+    /// Name of the entity-resolution policy artifact. Omitted:
     /// records match only on equal normalized key values.
     #[serde(
         default,

@@ -1,6 +1,6 @@
 #![expect(
     clippy::disallowed_types,
-    reason = "Norn #3404: these maps use BuildNoHashHasher (identity hashing), so iteration order is deterministic"
+    reason = "these maps use BuildNoHashHasher (identity hashing), so iteration order is deterministic"
 )]
 use crate::functions::date_method::DateMethod;
 use crate::functions::defs::FunctionDefinition;
@@ -51,7 +51,6 @@ impl MethodRegistry {
     }
 
     fn new_internal() -> Self {
-        // Norn (#3404): legacy date methods are not registered.
         let date_methods = HashMap::default();
 
         Self { date_methods }

@@ -1,0 +1,9 @@
+/.github/ @Norn-cloud/maintainers
+/.config/ @Norn-cloud/maintainers
+/.moon/ @Norn-cloud/maintainers
+/moon.yml @Norn-cloud/maintainers
+/scripts/moon.yml @Norn-cloud/maintainers
+/scripts/ci/ @Norn-cloud/maintainers
+/scripts/dev/ @Norn-cloud/maintainers
+/tools/lint/ @Norn-cloud/maintainers
+/crates/norn-skeleton-guard/ @Norn-cloud/maintainers

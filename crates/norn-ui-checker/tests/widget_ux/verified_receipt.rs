@@ -134,7 +134,6 @@ fn a_retained_set_with_no_widget_gets_ring0s_receipt_byte_for_byte() {
 
 #[test]
 fn a_retained_widget_that_breaks_a_ui_law_is_refused_by_the_recheck() {
-    // Admitted once, the page now leaves a pending call's timeout unhandled (UI-MACHINE-1).
     let broken = edit(approve_machine(), |machine| {
         drop_transition(machine, "on-timeout");
     });

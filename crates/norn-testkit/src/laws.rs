@@ -1,12 +1,11 @@
-//! Model-free Decider laws over a driven turn sequence (T2-KER-3).
-//!
+//! Model-free Decider laws over a driven turn sequence.
 //! The [`DeciderMachine`](crate::DeciderMachine) checks a decider against a
 //! reference model. The laws here need no model: they relate `step`,
 //! `decide`, `evolve`, and fresh decider instances to each other, so they
 //! apply to any decider (toy or real) and to any initial state, not only the
 //! one `initial_state` returns.
 //!
-//! Every law returns `Result<(), TestCaseError>` so it composes with
+//! Every law returns `Result<, TestCaseError>` so it composes with
 //! [`proptest`] strategies through [`check_property`](crate::check_property).
 //! [`drive`], [`step_law`], and [`rejection_is_transparent`] take the `step`
 //! function as a [`StepFn`] parameter: a test passes [`norn_kernel::step`], a mutant self-test

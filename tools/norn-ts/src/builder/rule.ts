@@ -1,13 +1,3 @@
-/**
- * Closure-free RuleIR v2 builder (T7-TS-3, #2691): the lowering target of
- * `Norn.decision`. Mirrors `RulePayload` in `crates/norn-ir/src/rule.rs`: a
- * contract (`decide` / `sub_decision`), committed-event triggers and slice
- * declarations (T3-DEC-3, #2978), closed input/output schemas, and a JDM
- * decision graph whose cells are ZEN Expression text. The graph is carried as
- * JDM JSON exactly as `jdm-editor` reads and writes it, so an editor export
- * round-trips through TypeScript unchanged. The Rust checker owns every rule
- * (graph shape, ZEN typing against the slice, declared transitions).
- */
 import type { Json } from "../canonical.ts"
 import type { ScopeDimension } from "./access.ts"
 import { type BuildDiagnostic, Diagnostics, type SourceLocation, located } from "./diagnostics.ts"
@@ -34,13 +24,6 @@ export interface PredicateWindow {
   readonly endInclusive: boolean
 }
 
-/**
- * One slice entry: the trigger object, one object reached by a property of an
- * earlier entry, (`link`) every target of a link of an earlier entry,
- * (`parameter`) an effective-dated parameter, or (`predicate`) a bounded,
- * fenced predicate read (#1586). `optional` omits a property-keyed entry whose
- * key is absent instead of refusing the turn.
- */
 export interface SliceDecl {
   readonly name: string
   readonly objectType: string
@@ -64,12 +47,6 @@ export interface JdmGraph {
 
 export const JDM_CONTENT_TYPE = "application/vnd.gorules.decision"
 
-/**
- * One declared principal input of a `decide` rule (PRINCIPAL-INPUT-1, #1091),
- * mirroring `PrincipalInputDeclaration` in `crates/norn-ir/src/rule.rs`: the
- * typed column `principal.<name>` of the decision input and what the host
- * resolves it from. A request never supplies it.
- */
 export interface PrincipalInputDecl {
   readonly name: string
   readonly kind:

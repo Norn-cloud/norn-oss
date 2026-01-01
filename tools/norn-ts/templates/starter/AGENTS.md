@@ -29,5 +29,5 @@ Keep changes inside `src/` when authoring the application.
 
 ## Native Rust `norn` & zero CI
 
-Norn apps compile, format, check, and test locally or in-browser via native Rust `norn` (`~/.cache/norn/runtime/bin/norn`: `check --source`, `compile`, `fmt [--check]`, `test`, `dev`, `mcp`) with zero CI.
+Norn apps compile, format, check, and test locally or in-browser via native Rust `norn` (`$XDG_CACHE_HOME/norn/runtime/bin/norn`: `check --source`, `compile`, `fmt [--check]`, `test`, `dev`, `mcp`) with zero CI.
 Do not add `.github/workflows/` CI pipelines to a Norn app; `norn check --source` refuses them.

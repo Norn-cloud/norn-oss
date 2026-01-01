@@ -1,11 +1,3 @@
-/**
- * T7-TS-2 (#2690): `Norn.type` (links, keys, defaults, lifecycles),
- * `Norn.interfaceType`, `Norn.action`, and `Norn.access` lower to canonical
- * EntityIR v2 / ActionIR / AccessIR that the Rust checker admits.
- *
- * Run: `NORN_CHECKER_WASM_PKG=/path/to/pkg bun --cwd tools/norn-ts test entity-builders`.
- * Refresh goldens after an intentional change: `UPDATE_GOLDENS=1 bun --cwd tools/norn-ts test entity-builders`.
- */
 import { describe, expect, test } from "bun:test"
 import { readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
@@ -19,8 +11,6 @@ if (!checker && process.env.CI) throw new Error(`${CHECKER_PKG_ENV} is required 
 const UPDATE = process.env.UPDATE_GOLDENS === "1"
 const scope = { orgId: "org_demo", environmentId: "dev" }
 
-// Round trips compile two fresh TypeScript programs; cold CI runs can exceed
-// Bun's 5s default even with the shared WASM checker (#3340).
 test("action slices and ordered derivations survive syntax compilation and canonical lowering", () => {
   const file = join(TOOL_ROOT, "fixtures/definitions/action-preconditions.source.ts")
   const options = { scope, sourcePath: "tools/norn-ts/fixtures/definitions/action-preconditions.source.ts" }

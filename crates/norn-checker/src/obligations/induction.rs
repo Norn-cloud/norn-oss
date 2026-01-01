@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use super::ChallengeError;
 use crate::{EffectiveCatalog, EffectiveObjectType, verification::LawWriter};
 
-/// The extracted, proved frame decision for preservation goals (#718 U6).
+/// The extracted, proved frame decision for preservation goals.
 pub(super) mod frame;
 
 pub(super) struct Induction {

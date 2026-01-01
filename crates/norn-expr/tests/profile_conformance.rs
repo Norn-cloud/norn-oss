@@ -20,7 +20,7 @@
 )]
 
 //! Conformance with the published profile `norn-zen/7` (`PROFILE.md`,
-//! T1-EXPR-6 #2766): positive and negative fixtures per rule section, the
+//! ): positive and negative fixtures per rule section, the
 //! zen adoption review's mandatory counterexamples, and the pin that ties
 //! `PROFILE.md`'s content to the profile id.
 

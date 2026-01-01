@@ -530,7 +530,6 @@ fn two_deliveries_of_four_against_five_commit_exactly_one_stock_and_books() {
     }
 }
 
-// INV-TRANSFER / TXN-ATOMIC-1 / TXN-IDEMPOTENT-1, independent of T1's pack.
 #[test]
 fn same_company_custody_transfer_preserves_quantity_value_and_books() {
     let documents: Vec<Value> =

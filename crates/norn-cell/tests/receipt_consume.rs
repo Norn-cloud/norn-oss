@@ -347,7 +347,7 @@ fn put(key: FactKey, expected: FactVersion, values: &[(&str, &str)]) -> FactWrit
 
 /// A new run waiting on its confirmation: created in its initial state and
 /// moved by `ask` in the same commit, so the recorded transition admits its
-/// first, non-initial state (GRAPH-STATE-1).
+/// first, non-initial state.
 fn awaiting_run(run: &str) -> (FactWrite, [FactEvent; 2]) {
     let key = FactKey::new(RUN, run);
     let events = [
@@ -635,8 +635,6 @@ fn retained_receipt_commits_its_transition_and_consumption_atomically_across_a_c
         );
         let commits = reopened.commits().unwrap().len();
         assert_eq!(commits, base.saturating_add(1), "one consuming commit");
-        // Put the run back in its waiting state, by the recorded transition
-        // that leads there (GRAPH-STATE-1): only the fence stops a replay.
         let run = FactKey::new(RUN, "run-1");
         let version = reopened.load(&run).unwrap().version;
         reopened
@@ -803,7 +801,6 @@ fn wrong_manifest_invocation_or_tampered_bindings_refuse_without_effects() {
     )
     .unwrap_err();
     assert_eq!(refused.code(), "action.receipt_unknown", "{refused}");
-    // RUN-BIND-1: the receipt resolves only the run it was dispatched under.
     let refused = commit_action(
         &mut cell,
         &catalog,
@@ -1228,7 +1225,6 @@ fn revoked_command_authority_refuses_consumption() {
     } = fixture(&dir.path().join("cell.sqlite"), "delivered");
     let digest = retain(&mut cell, &dispatched, &receipt).unwrap();
     let base = cell.commits().unwrap().len();
-    // T2-RES-1 step 8: authority is rechecked when the receipt is consumed.
     cell.set_result_authorizer(Some(Box::new(Revoked)));
     let refused = commit_action(
         &mut cell,

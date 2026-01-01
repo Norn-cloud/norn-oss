@@ -946,7 +946,7 @@ fn protected_base_profile_distinguishes_retained_layers_from_invalid_definitions
     }
     assert_eq!(
         ChallengeError::MultiLayerBaseRequiresRetainedInput.to_string(),
-        "multi-layer base requires a verified retained-layer input (#3604)"
+        "multi-layer base requires a verified retained-layer input"
     );
     let mut malformed = base.clone();
     malformed[0]["payload"]["objectType"]["properties"][0]["type"] = json!({"kind":"unknown"});

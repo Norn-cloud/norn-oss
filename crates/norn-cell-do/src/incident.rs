@@ -19,8 +19,7 @@ static NEXT: AtomicU64 = AtomicU64::new(0);
 /// Try to generate a fresh opaque 128-bit random incident id
 /// (`inc-<32 lowercase hex>`). It carries no per-isolate counter or clock
 /// value, so two callers sharing an isolate cannot correlate each other's
-/// error rate (#1486).
-///
+/// error rate.
 /// # Errors
 /// Returns an error if the platform's cryptographic random source fails.
 pub fn try_id() -> Result<String, String> {
@@ -149,7 +148,7 @@ mod sink {
     use std::cell::RefCell;
     use std::collections::VecDeque;
 
-    /// #1710: the most bytes of lines one capturing thread keeps.
+    /// the most bytes of lines one capturing thread keeps.
     pub(super) const MAX_RECENT_BYTES: usize = 64 * 1024;
 
     thread_local! {
@@ -227,7 +226,7 @@ fn random_bytes() -> Result<[u8; 16], String> {
     sink::random_bytes()
 }
 
-/// #1710: keep the incident lines this thread logs from now on, for
+/// keep the incident lines this thread logs from now on, for
 /// [`recent`] (tests and diagnostics opt in). A thread
 /// that never calls this keeps nothing in memory; one that does keeps at
 /// most the newest 64 KiB of lines.
@@ -282,7 +281,7 @@ mod tests {
         );
     }
 
-    /// #1710: a thread that never opted in keeps nothing; one that did keeps
+    /// a thread that never opted in keeps nothing; one that did keeps
     /// at most `MAX_RECENT_BYTES`, the newest lines.
     #[test]
     fn only_a_capturing_thread_keeps_lines_and_at_most_its_bound() {

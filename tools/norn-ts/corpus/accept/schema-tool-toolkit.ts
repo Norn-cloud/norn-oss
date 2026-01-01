@@ -1,6 +1,3 @@
-// Intent: structural Schema subset -> EntityIR v2 (T7-EFX-4); Data.TaggedError ->
-// canonical error schema {_tag, ...fields}; Tool/Toolkit resolved from
-// effect/unstable/ai -> ActionIR projection -> MCP (T7-EFX-5).
 import { Data, Schema } from "effect"
 import { Tool, Toolkit } from "effect/unstable/ai"
 

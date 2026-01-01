@@ -1,6 +1,5 @@
 //! The one outbound HTTP client for connector calls (token exchange,
 //! refresh, revocation, provider API calls).
-//!
 //! EGRESS-URL-1: a URL is https with no credentials in it, to a host that is
 //! not internal by the shared rules ([`norn_api::net`], NET-ADDR-1); plain
 //! http or an internal host only when the operator lists the host
@@ -57,8 +56,7 @@ use ureq::unversioned::resolver::{ResolvedSocketAddrs, Resolver};
 use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
 use zeroize::Zeroizing;
 
-/// The server variable that would name an egress proxy; refused
-/// (EGRESS-PROXY-1).
+/// The server variable that would name an egress proxy; refused.
 pub const PROXY_VAR: &str = "NORN_EGRESS_PROXY";
 /// Most redirect hops followed.
 pub const MAX_REDIRECTS: usize = 10;
@@ -66,7 +64,7 @@ pub const MAX_REDIRECTS: usize = 10;
 pub const MAX_ATTEMPTS: u32 = 3;
 /// Largest response body read, in bytes.
 pub const MAX_BODY_BYTES: u64 = 2 * 1024 * 1024;
-/// Most lookup threads outstanding per client (EGRESS-DNS-BOUND-1).
+/// Most lookup threads outstanding per client.
 pub const MAX_LOOKUPS: usize = 16;
 
 /// Headers a redirect that changes origin keeps; every other header (any
@@ -109,9 +107,7 @@ const BODY_HEADERS: [&str; 5] = [
     "content-type",
 ];
 
-/// Refuse a configured egress proxy (EGRESS-PROXY-1): proxy mode would let
-/// the proxy resolve the name again, losing EGRESS-PIN-1.
-///
+/// Refuse a configured egress proxy: proxy mode would let
 /// # Errors
 /// [`PROXY_VAR`] is set to anything but blank.
 pub fn refuse_proxy(value: Option<&str>) -> Result<(), EgressError> {
@@ -125,23 +121,22 @@ pub fn refuse_proxy(value: Option<&str>) -> Result<(), EgressError> {
 }
 
 /// The transport kind of a lookup refused because [`MAX_LOOKUPS`] are
-/// outstanding (EGRESS-DNS-BOUND-1); never retried.
+/// outstanding; never retried.
 const RESOLVER_BUSY: &str = "resolver_busy";
 
 /// Why an outbound call did not complete. Never carries a header value, a
 /// body or a peer's error text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EgressError {
-    /// The URL or a resolved address is refused (EGRESS-URL-1, EGRESS-PIN-1).
+    /// The URL or a resolved address is refused.
     Forbidden(String),
     /// The name did not resolve, or not in time.
     Unresolved(String),
-    /// Too many redirects, one without a usable `Location`, or one refused
-    /// (EGRESS-REDIRECT-1).
+    /// Too many redirects, one without a usable `Location`, or one refused.
     Redirect(&'static str),
     /// The connection or exchange failed; a fixed kind.
     Transport(&'static str),
-    /// The call's whole deadline passed (EGRESS-DEADLINE-1).
+    /// The call's whole deadline passed.
     Deadline,
     /// The configuration is malformed or refused.
     Config(String),
@@ -189,10 +184,9 @@ impl Lookup for SystemLookup {
 pub struct Timeouts {
     /// Connecting to one address.
     pub connect: Duration,
-    /// Resolving one name (EGRESS-PIN-1).
+    /// Resolving one name.
     pub resolve: Duration,
-    /// One whole call: every redirect, retry, backoff and lookup
-    /// (EGRESS-DEADLINE-1).
+    /// One whole call: every redirect, retry, backoff and lookup.
     pub total: Duration,
 }
 
@@ -262,7 +256,7 @@ struct PinnedResolver {
     lookup: Arc<dyn Lookup>,
     policy: Arc<Policy>,
     resolve: Duration,
-    /// Lookup threads still running (EGRESS-DNS-BOUND-1).
+    /// Lookup threads still running.
     outstanding: Arc<AtomicUsize>,
 }
 
@@ -319,7 +313,7 @@ fn refused(error: EgressError) -> ureq::Error {
 impl PinnedResolver {
     /// `lookup` on its own thread, waited for at most `bound`: a resolver
     /// that hangs costs the caller `bound`, never more; at most
-    /// [`MAX_LOOKUPS`] threads are outstanding (EGRESS-DNS-BOUND-1).
+    /// [`MAX_LOOKUPS`] threads are outstanding.
     fn bounded_lookup(
         &self,
         host: &str,
@@ -428,14 +422,14 @@ fn std_sleep(duration: Duration) {
     std::thread::sleep(duration);
 }
 
-/// Whether a redirect is followed (EGRESS-REDIRECT-1).
+/// Whether a redirect is followed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Follow {
     Redirects,
     None,
 }
 
-/// What a redirect hop does to the next request (EGRESS-REDIRECT-1); a pure
+/// What a redirect hop does to the next request; a pure
 /// decision, checked before anything is sent to `next`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Hop {
@@ -496,7 +490,6 @@ impl Egress {
             .collect();
         let policy = Arc::new(Policy { allowed_hosts });
         let config = Config::builder()
-            // No proxy, ambient or configured (EGRESS-PROXY-1).
             .proxy(None)
             .max_redirects(0)
             .max_redirects_will_error(false)
@@ -531,27 +524,24 @@ impl Egress {
         self
     }
 
-    /// Send `request`, following redirects (EGRESS-REDIRECT-1) and retrying
-    /// idempotent methods (EGRESS-RETRY-1), within the total deadline
-    /// (EGRESS-DEADLINE-1).
-    ///
+    /// Send `request`, following redirects and retrying
+    /// idempotent methods, within the total deadline.
     /// # Errors
     /// [`EgressError`].
     pub fn send(&self, request: Request<Vec<u8>>) -> Result<EgressResponse, EgressError> {
         self.run(request, Follow::Redirects)
     }
 
-    /// Lookup threads still running (EGRESS-DNS-BOUND-1).
+    /// Lookup threads still running.
     #[must_use]
     pub fn outstanding_lookups(&self) -> usize {
         self.resolver.outstanding.load(Ordering::Acquire)
     }
 
     /// Send `request` once per attempt and follow no redirect: a 3xx answer
-    /// is refused, nothing is sent to its `Location` (EGRESS-REDIRECT-1).
-    /// Only to https, or a listed loopback literal (EGRESS-OAUTH-HTTPS-1).
+    /// is refused, nothing is sent to its `Location`.
+    /// Only to https, or a listed loopback literal.
     /// For OAuth token exchange, refresh and revocation.
-    ///
     /// # Errors
     /// [`EgressError`]; [`EgressError::Redirect`] for any 3xx;
     /// [`EgressError::Forbidden`] for plain http to anything but loopback.
@@ -718,7 +708,7 @@ fn backoff(attempt: u32, headers: Option<&HeaderMap>) -> Duration {
         .map_or(base, |seconds| Duration::from_secs(seconds.min(30)))
 }
 
-/// A ureq error as a fixed kind (EGRESS-QUIET-1): no peer text survives.
+/// A ureq error as a fixed kind: no peer text survives.
 fn from_ureq(error: &ureq::Error) -> EgressError {
     if let ureq::Error::Io(io) = error
         && let Some(Refused(inner)) = io

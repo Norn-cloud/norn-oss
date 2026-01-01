@@ -108,7 +108,7 @@ pub fn retained_anchor(stored: &str) -> Option<RetainedAnchor> {
 /// The digest a binding is checked against: the exact `digest`, or, for a
 /// revision of the same manifest as the one it replaces (`exact` digest
 /// equal to the anchor's) whose `submitted` digest is the anchor's, that
-/// digest when the pre-#1429 derivation of `raw` gives it. A binding first
+/// digest when the pre-derivation of `raw` gives it. A binding first
 /// installed under the exact reader has an anchor whose two digests agree,
 /// so it never reaches the fallback.
 fn admitted_digest(
@@ -130,7 +130,7 @@ fn admitted_digest(
     }
 }
 
-/// The digest the binding check derived before #1429, for retained payloads
+/// The digest the binding check derived before, for retained payloads
 /// only: `raw` read by `serde_json`'s default float parser, which can land a
 /// schema number one ULP off the double nearest its text. `None` when `raw`
 /// has no connector to digest.
@@ -171,7 +171,7 @@ pub(crate) fn pointer_token(key: &str) -> String {
     key.replace('~', "~0").replace('/', "~1")
 }
 
-/// #1164: every string and member name of `value` is in NFC. A binding is
+/// every string and member name of `value` is in NFC. A binding is
 /// checked and digested as submitted (JCS keeps strings as given) but stored
 /// as Norn1, which normalizes them to NFC; refusing any other form keeps the
 /// checked, digested and stored manifest one and the same.
@@ -231,7 +231,7 @@ fn text<'v>(object: &'v Map<String, Value>, key: &str) -> Option<&'v str> {
 /// the roles the cell declares. `anchor` is the [`RetainedAnchor`] of the
 /// retained revision this one replaces, if any: a revision of that same
 /// manifest, carrying that revision's digest, may instead match the digest
-/// the check derived before #1429 (`serde_json`'s default float read), so a
+/// the check derived before (`serde_json`'s default float read), so a
 /// binding retained then stays revisable. A new id, a changed manifest or a
 /// changed digest uses the exact reader only.
 #[must_use]

@@ -1,14 +1,4 @@
 #!/usr/bin/env bash
-# Generate the Python client from the frozen OpenAPI document and run the
-# notebook demo against a local development host (#521).
-#
-#   sdks/python/run-demo.sh WORKDIR
-#
-# Needs python3 (3.11 or later), bun, and NORN_DEV_HOST_BIN (a built
-# `norn-dev-host`), as core.sh's integration phase provides. The client is
-# generated into WORKDIR, never checked in: drift is impossible by
-# construction. Fails on any generator warning, any type error in the
-# generated package, or any refusal the demo meets.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "$here/../.." && pwd)"

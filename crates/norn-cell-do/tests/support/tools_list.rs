@@ -1,4 +1,4 @@
-//! MCP-TOOLS-SNAPSHOT-1 (#1762): the exact bytes of a `tools/list` answer,
+//! MCP-TOOLS-SNAPSHOT-1: the exact bytes of a `tools/list` answer,
 //! kept under `tests/fixtures/mcp-tools-list`. Agents rely on the tool names,
 //! schemas and annotations; a change to where the catalog comes from must not
 //! change them. `NORN_BLESS=1` rewrites the fixture.

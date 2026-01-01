@@ -1,5 +1,5 @@
-// T7-TS-2 (#2690): Norn.type with links (relations), Norn.action (upsert and a
-// declared transition, with a compensation), and Norn.access. Golden: crm.ir.json.
+
+
 import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
 

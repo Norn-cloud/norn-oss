@@ -270,7 +270,6 @@ describe("time & org foundation packs", () => {
     if (!checked.admitted) throw new Error(JSON.stringify(checked.diagnostics, null, 2))
     expect(checked.diagnostics.diagnostics).toEqual([])
 
-    // All authored LAW-EXAMPLE-1 cases pass.
     expect(examples.length).toBeGreaterThanOrEqual(15)
     expect(runExamples(checker!, artifacts, examples)).toEqual([])
 

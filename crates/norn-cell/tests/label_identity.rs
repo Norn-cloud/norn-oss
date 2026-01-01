@@ -1,10 +1,9 @@
-//! LABEL-LOCALE-1 (#679): installing label catalogs changes no model
+//! LABEL-LOCALE-1: installing label catalogs changes no model
 //! identity. Over the admitted three-systems set, arbitrary valid catalogs
 //! (an installed upstream layer plus a downstream overlay) are admitted, and
 //! the set carrying them installs through `CellStore::install_definitions`
 //! with the same recorded model hash, DDL hash and governing laws as the
 //! label-free install; the installed catalog still reads.
-//!
 //! What this does not test: the model here is projected from entity roots by
 //! this file, as a host does. The host's own projection, install and first
 //! commit are checked with the real recording in `norn-cell-do`

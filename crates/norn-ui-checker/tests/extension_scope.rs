@@ -1,4 +1,4 @@
-//! Security #1376 regression suite for Ring-1 Widget UX admission: widgets must
+//! Security regression suite for Ring-1 Widget UX admission: widgets must
 //! not bind to extension properties or links outside their own or broader scope.
 
 use std::collections::BTreeSet;

@@ -17,7 +17,7 @@ use crate::principal_inputs::UnresolvedPrincipalInput;
 
 pub use super::receipt::ActionReferenceReads;
 
-/// Object type of the kernel's idempotency records of action calls (registered by host, #2911).
+/// Object type of the kernel's idempotency records of action calls (registered by host).
 pub const ACTION_CALL_TYPE: &str = "norn.ActionCall";
 
 /// Protected per-parent/collection manifest of stable child row ids and order.
@@ -174,7 +174,7 @@ pub enum ActionDenial {
 
 /// The authorization stage of an action call. The kernel never evaluates
 /// policy itself; the shell adapts its policy decision point (the
-/// `norn-authz` Cedar PDP, #2578) to this trait.
+/// `norn-authz` Cedar PDP) to this trait.
 pub trait ActionAuthorizer {
     /// Proves that action and slice authorization inspect no stored values,
     /// relationships, historical actors, or live entitlements. Unknown
@@ -234,7 +234,6 @@ pub trait ActionAuthorizer {
     /// PRINCIPAL-INPUT-1: resolves the declared principal inputs of the
     /// action's pinned decision from the verified principal and the PDP,
     /// never from the call. The default resolves nothing (fail closed).
-    ///
     /// # Errors
     ///
     /// The first declared input that cannot be resolved.
@@ -375,8 +374,7 @@ pub struct ActionCallRecord {
     /// Successful precondition results, in declaration order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub precondition_outcomes: Vec<ActionPreconditionOutcome>,
-    /// Effective-dated parameter pins resolved by declared parameter slices
-    /// (D07, PARAM-EXACT-1, PARAM-BOUND-1).
+    /// Effective-dated parameter pins resolved by declared parameter slices.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parameter_pins: Vec<ActionParameterPin>,
     /// The actor.
@@ -833,7 +831,7 @@ pub enum ActionRefusal<X> {
         /// The authorizer's reason code.
         reason: String,
     },
-    /// AUTH-INDEPENDENT-PERSON (#618): the commit differs from the one the
+    /// AUTH-INDEPENDENT-PERSON: the commit differs from the one the
     /// call's approval was granted for.
     #[error("the prepared commit is not the one this call's approval was granted for")]
     ApprovedIntentChanged,

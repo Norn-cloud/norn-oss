@@ -1,5 +1,5 @@
 {
-  "description": "customNode is outside the Norn profile (D33 v1): refused at load.",
+  "description": "customNode is outside the Norn profile: refused at load.",
   "rule": {
     "ruleId": "demo.rule.custom_node",
     "ruleVersion": "2.0",

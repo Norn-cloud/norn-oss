@@ -1,23 +1,3 @@
-/**
- * `norn plan|apply <pack-dir|file.ts>` (HOST-INSTALL-1): compile a pack from
- * its typed sources, as `norn compile` does, and send it to a running hosted
- * cell's `POST /v1/cell/definitions:plan` / `:apply`. The cell decides: it
- * admits the pack over its active definitions, refuses a broken one with the
- * checker's findings, and installs only for an owner or admin. `apply` plans
- * first and applies against the planned revision.
- *
- *   norn apply fixtures/packs/batches --url https://studio.example/api/host \
- *     --org ORG --env ENV --email you@example.com --password-env NORN_PASSWORD
- *
- * `--token-env VAR` sends a host bearer token instead (a host reached
- * directly). Credentials are read from the environment, never arguments.
- *
- * A pack's retained definitions (`Norn.approval`) are not artifacts of the
- * set, but they travel with it (#1469): `plan` sends them with the set and
- * prints the server's words for each; `apply` signs those words and the cell
- * installs the set and its approvals in one transaction. An approval the
- * cell refuses fails the command and applies nothing.
- */
 import { existsSync } from "node:fs"
 import type { RetainedDefinitionDoc } from "./native-compiler.ts"
 import { loadChecker } from "./checker-abi.ts"
@@ -419,22 +399,6 @@ function approvalLines(document: Doc, verb: "signs" | "signed"): string[] {
     : [`  + approval ${a.id}${a.fromRevision === undefined ? "" : ` over revision ${a.fromRevision}`}, ${verb}:`, ...String(a.restatement).split("\n").map((line) => `      ${line}`)].join("\n"))
 }
 
-/**
- * Plan, or plan then apply, `artifacts` on `target` with the pack's retained
- * `definitions` (its approvals); the lines to print and whether the cell
- * accepted all of it.
- *
- * #1469: the approvals travel in the same requests as the set. The plan
- * admits them against the submitted set's actions and returns the words to
- * sign; the apply carries each sign-off, and the cell installs the set and
- * its approvals in one transaction. A refused approval, a stale revision or
- * a failure anywhere publishes nothing, so a new action is never live
- * without its gate.
- *
- * `omitted` names the source questions and dashboards not sent (a hosted cell
- * installs them only through the definitions API): a note line each, and an
- * `omittedDefinitions` list in every JSON document printed.
- */
 export async function change(target: Target, command: "plan" | "apply", artifacts: ReadonlyArray<unknown>, json: boolean, expectedVersion?: number, definitions: ReadonlyArray<RetainedDefinitionDoc> = [], omitted: ReadonlyArray<OmittedDefinition> = []): Promise<{ out: string[]; ok: boolean }> {
   const out: string[] = json ? [] : omittedLines(omitted)
   const show = (status: number, document: Doc, summary: (d: Doc) => string) => {
@@ -511,8 +475,6 @@ export async function main(command: "plan" | "apply", args: ReadonlyArray<string
   if (!pack.ok) { process.stdout.write(`${JSON.stringify(pack)}\n`); return 1 }
   // Printed before anything is sent, so a stop below still says what was left out.
   if (args.includes("--json")) for (const line of omittedLines(omitted)) process.stderr.write(`${line}\n`)
-  // MAPPING-SOURCE-REF-1: a mapping bound to a source schema of the pack by
-  // reference is pinned with the checker's hash before the pack is sent.
   let artifacts = pack.artifacts
   if (pendingSourceSchemas(artifacts)) {
     const checker = await loadChecker().catch(() => undefined)

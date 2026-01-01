@@ -4,7 +4,6 @@ use crate::checker::{AbiError, envelopes_or_invalid, parse_array};
 
 /// LAW-HONESTY-1: classify every law artifact in `artifacts_json` with honest
 /// runtime enforcement (`enforced` vs `declared-only`) and proof status.
-///
 /// # Errors
 ///
 /// Invalid JSON or undecodable artifact envelopes.
@@ -22,7 +21,6 @@ pub fn law_honesty_json(artifacts_json: &str) -> Result<String, AbiError> {
 /// RED-TEAM-1: execute terminating `norn-datalog` scope-confinement, external
 /// settlement receipt-binding, recursive lifecycle `SoD`, and unconstrained-write
 /// checks over `artifacts_json`.
-///
 /// # Errors
 ///
 /// Invalid JSON or undecodable artifact envelopes.

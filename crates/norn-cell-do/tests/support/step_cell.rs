@@ -1,7 +1,7 @@
 //! The constitution melt cell behind the DO fetch dispatch, with a policy
 //! that decides every action for the cell's current verified caller, as the
 //! hosted cells' does, and the `melt` flow installed: shared by the action
-//! step (ACTION-STEP-1) and approval (APPROVAL-1) tests.
+//! step and approval (APPROVAL-1) tests.
 #![allow(
     dead_code,
     unused_imports,

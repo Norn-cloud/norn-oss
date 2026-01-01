@@ -20,7 +20,6 @@ use norn_api::transform_routes::{
     get_transform_rows, refresh_transform,
 };
 use norn_cell::engine::NativeEngine;
-// #1485 S6: fixtures write through the kernel path, never the raw door.
 
 use super::governed::GovernedCommit as _;
 use norn_cell::{CellStore, CommitBatch, FactWriteRow, LinkChange, MAIN_WORLD};
@@ -30,7 +29,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 const TRANSFORM: &str = "shop.revenue_by_region";
-/// The same plan, materialized with a manual refresh (VIEW-MAT-1).
+/// The same plan, materialized with a manual refresh.
 const STORED: &str = "shop.revenue_stored";
 const CLOCK: u64 = 1_792_972_800_000;
 const NOW: LogicalTime = LogicalTime::from_millis(CLOCK);

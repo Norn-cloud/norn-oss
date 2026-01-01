@@ -2,14 +2,12 @@
 import { toJson, type Json } from "../canonical.ts"
 
 export interface QuestionFilter {
-  /** METRIC-GRAIN-LINK-1: the to-one links walked to `property` (empty: a direct property). */
   readonly links?: ReadonlyArray<string>
   readonly property: string
   readonly operator: "eq" | "ne"
   readonly value: string | number | boolean
 }
 export interface QuestionDimension {
-  /** METRIC-GRAIN-LINK-1: the to-one links walked to `property` (empty: a direct property). */
   readonly links?: ReadonlyArray<string>
   readonly property: string
   readonly grain?: "day" | "week" | "month" | "quarter" | "year"
@@ -39,7 +37,6 @@ function path(target: { readonly links?: ReadonlyArray<string>; readonly propert
   return target.links?.length ? toJson({ links: [...target.links], property: target.property }) : toJson({ property: target.property })
 }
 
-/** QUESTION-LOWER-1: no callback, alternate calculation or execution authority is emitted. */
 export function lowerQuestion(question: QuestionSpec): Json {
   return toJson({
     irVersion: "0.1", name: question.name, objectSet: question.of,
@@ -55,12 +52,6 @@ export function lowerQuestion(question: QuestionSpec): Json {
   })
 }
 
-/**
- * Which ontology-derived metric (METRIC-DERIVE-1) a question measures:
- * `sum` of an additive property by a time (direct, or `links` + property one
- * hop away), `as_of` a semi-additive property's snapshot at its own time, or
- * the `ratio` of sums a ratio property declares.
- */
 export interface MetricIdSpec {
   readonly kind: "sum" | "as_of" | "ratio"
   /** The measured object type's name. */

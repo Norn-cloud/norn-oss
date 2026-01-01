@@ -1,5 +1,5 @@
 //! Divergence witnesses establish identity through object keys or declared
-//! canon keys, never by assumption (norn#79, norn#63 lane D).
+//! canon keys, never by assumption (norn#79, norn#63 ).
 
 use std::collections::BTreeMap;
 
@@ -123,8 +123,6 @@ fn an_exhausted_budget_is_a_refusal() {
 
 #[test]
 fn identity_through_a_chain_of_records_fails_closed() {
-    // Sol R1 S1: A and C share no key; only B links them (email, then
-    // phone), so no pairwise witness exists.
     let observations = [
         observed("a", &[("email", "\"e\""), ("total", "1")]),
         observed("b", &[("email", "\"e\""), ("phone", "\"p\"")]),
@@ -150,7 +148,6 @@ fn identity_through_a_chain_of_records_fails_closed() {
 
 #[test]
 fn repeated_values_are_attributed_to_their_own_records() {
-    // Sol R1 S2: `[1, 2, 2]` on one object is (0, 1) then (0, 2).
     let observations = [
         observed("SO-7", &[("total", "1")]),
         observed("SO-7", &[("total", "2")]),
@@ -163,8 +160,6 @@ fn repeated_values_are_attributed_to_their_own_records() {
 
 #[test]
 fn an_identical_fact_of_a_third_record_does_not_block_a_valid_pair() {
-    // Sol R2 S3: observation 0 duplicates observation 1's key fact; 1 and 2
-    // still establish the shared key on their own.
     let observations = [
         observed("a", &[("email", "\"e\"")]),
         observed("a", &[("email", "\"e\""), ("total", "1")]),
@@ -189,8 +184,6 @@ fn an_identical_fact_of_a_third_record_does_not_block_a_valid_pair() {
 
 #[test]
 fn the_pair_does_not_depend_on_observation_order() {
-    // CodeRabbit on #108: two records share the fact `total(a, 1)`, but only
-    // one of them carries the email that links it to `c`.
     let keys = [CanonKey {
         type_name: "shop.Order".to_owned(),
         key: "by_email".to_owned(),

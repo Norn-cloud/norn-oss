@@ -8,7 +8,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// A read-only editor projection carries the original IR, not a parsed sentence.
-/// UI consumers must honor `direction()` and render text as text, never HTML.
+/// UI consumers must honor `direction` and render text as text, never HTML.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RequirementView {
@@ -33,10 +33,6 @@ impl RequirementView {
         Ok(self.wording()?.direction.as_str())
     }
 
-    // LAW-WORDING-LOCALE-1 applies to every declared locale before either view.
-    // Admission-level checks (`within` shape, every locale's `within` term)
-    // live in norn-checker's `render_requirement`; this projection only
-    // refuses what it cannot render.
     fn wording(&self) -> Result<&LocalizedRequirement, &'static str> {
         let wording = self.requirement.wording.locale(&self.locale)?;
         if matches!(self.requirement.norm.law.scope.root, LawRoot::Pack(_))

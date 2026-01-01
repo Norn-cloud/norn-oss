@@ -1,22 +1,3 @@
-/**
- * The React runtime of one page's `WidgetMachine` (UI-MACHINE-1, #1762 milestone C).
- *
- * `useWidgetMachine` runs the admitted machine with the framework-free driver (`machine/driver.ts`):
- * guard-free transitions fire at once, in plain TypeScript; a transition that needs a ZEN guard,
- * assignment or input waits for the checker's engine, which loads lazily after the page's first
- * paint (`lazyEngine`), so the WASM never sits on the initial load path (DESIGN.md: WASM loaded on
- * intent, LCP ≤ 2.5s). Reads go through the decided workspace's reader and calls through the
- * host's calls; each answer becomes a closed `ReadState` / `ActionCallState` the page draws.
- *
- * `createPageRuntime` is that runtime without React: one per driver, so everything it read or sent
- * belongs to the one workspace its reader and calls were given for. A record read in one workspace
- * is never mapped into a call to another, and a rebuilt runtime starts with no reads or calls.
- *
- * When the engine does not load, or does not come within the wait limit of a message that needs it
- * (the pending state's own `deadlineMs`, else {@link ENGINE_WAIT_MS}), the page says the engine is
- * unavailable and offers a person's Retry (`retryEngine`). The waiting messages are kept, in order,
- * and replayed once a Retry loads it: nothing that needed the engine has run until then.
- */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { createDriver, DEFAULT_CLOCK, type Clock, type Driver, type Transport } from "./machine/driver.ts"
 import { type EngineLoader, lazyEngine, literal, type LazyEngine } from "./machine/evaluate.ts"

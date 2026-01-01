@@ -1,6 +1,6 @@
 #![expect(
     clippy::disallowed_types,
-    reason = "Norn #3404: these maps use BuildNoHashHasher (identity hashing), so iteration order is deterministic"
+    reason = "these maps use BuildNoHashHasher (identity hashing), so iteration order is deterministic"
 )]
 use nohash_hasher::BuildNoHashHasher;
 use once_cell::sync::Lazy;

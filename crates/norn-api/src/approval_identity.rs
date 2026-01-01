@@ -1,4 +1,4 @@
-//! AUTH-INDEPENDENT-PERSON (#618): accountable-person separation for approval decisions.
+//! AUTH-INDEPENDENT-PERSON: accountable-person separation for approval decisions.
 
 use norn_cell::engine::SqlEngine;
 

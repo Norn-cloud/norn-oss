@@ -1,4 +1,4 @@
-//! #1762 milestone B: the outcome algebra, UI SDK layers (L1), every pending exit (L2),
+//! the outcome algebra, UI SDK layers (L1), every pending exit (L2),
 //! notifications (L3), Retry or Close (L4), the authority split (L5), agent capabilities (L6),
 //! marked and exact values, and behaviours from the generated UI SDK catalog. Each law has a
 //! fixture it refuses and one it admits.

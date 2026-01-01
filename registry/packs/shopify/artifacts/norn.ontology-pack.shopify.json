@@ -18,7 +18,7 @@
         "mappingId": "map.norn.shopify.order",
         "relation": "close_match",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "sourceId": "source.shopify-admin",
         "termId": "norn.shopify.order"
       },
@@ -32,7 +32,7 @@
         "mappingId": "map.norn.shopify.order.receivable",
         "relation": "close_match",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "sourceId": "source.shopify-admin",
         "termId": "norn.shopify.order.receivable"
       },
@@ -46,7 +46,7 @@
         "mappingId": "map.norn.shopify.order.line.item",
         "relation": "close_match",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "sourceId": "source.shopify-admin",
         "termId": "norn.shopify.order.line.item"
       },
@@ -60,7 +60,7 @@
         "mappingId": "map.norn.shopify.customer",
         "relation": "close_match",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "sourceId": "source.shopify-admin",
         "termId": "norn.shopify.customer"
       },
@@ -74,7 +74,7 @@
         "mappingId": "map.norn.shopify.product",
         "relation": "close_match",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "sourceId": "source.shopify-admin",
         "termId": "norn.shopify.product"
       },
@@ -88,7 +88,7 @@
         "mappingId": "map.norn.shopify.product.variant",
         "relation": "close_match",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "sourceId": "source.shopify-admin",
         "termId": "norn.shopify.product.variant"
       },
@@ -102,7 +102,7 @@
         "mappingId": "map.norn.shopify.fulfillment",
         "relation": "close_match",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "sourceId": "source.shopify-admin",
         "termId": "norn.shopify.fulfillment"
       },
@@ -116,7 +116,7 @@
         "mappingId": "map.norn.shopify.transaction",
         "relation": "close_match",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "sourceId": "source.shopify-admin",
         "termId": "norn.shopify.transaction"
       },
@@ -130,7 +130,7 @@
         "mappingId": "map.norn.shopify.refund",
         "relation": "close_match",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "sourceId": "source.shopify-admin",
         "termId": "norn.shopify.refund"
       }
@@ -283,7 +283,7 @@
         "termKind": "class"
       },
       {
-        "definition": "The receivable a Shopify order gives rise to: what the buyer still owes. Shopify stores it on the order; Norn models it as its own view (lead ruling 2026-10-31).",
+        "definition": "The receivable a Shopify order gives rise to: what the buyer still owes. Shopify stores it on the order; Norn models it as its own view.",
         "label": "Order (receivable view)",
         "semanticAuthority": "semantic_only",
         "status": "active",

@@ -1,5 +1,4 @@
 //! Closed handle-level lifecycle state for the post-open history scrub (`D5`, OPEN-CHECKPOINT-1).
-//!
 //! Replaces parallel `Option`/boolean fields on [`Gate`] and [`Scrub`] with
 //! closed enums so impossible combinations (such as unproven idempotency
 //! without a covered prefix, persisted fence without a finding, or a fork

@@ -1,15 +1,13 @@
-//! HOST-READ-6 (#588, #343): an object's quality findings and its version
+//! HOST-READ-6: an object's quality findings and its version
 //! history, the reads behind "why is this value what it is, and who changed it".
-//!
 //! Both are value-level. The findings need Population, Values and Sources on
-//! the row, the same capabilities as its lineage (D67); the history needs
+//! the row, the same capabilities as its lineage; the history needs
 //! Population and Values, and names a version's source lineage only to a
 //! caller who also holds Sources on that version. Unlike an authoritative read, they also
 //! serve a quarantined object: OBS-EVIDENCE-1 keeps imported source truth
 //! readable to those allowed to review it, and a finding without its subject
 //! cannot be reviewed. A refused object refuses with the same opaque 404 as
 //! lineage.
-//!
 //! The history lists the proven versions of the row the caller may read,
 //! newest first, with the receipt that committed it and what wrote it. Each
 //! version is decided on its own record, not on the current row: a version
@@ -59,7 +57,7 @@ use crate::scope::ScopeQuery;
 /// Most versions one history lists, newest first.
 pub const MAX_HISTORY_VERSIONS: u64 = 64;
 /// Most raw versions scanned backward to establish visible changes and skip
-/// hidden-only writes before declaring the history truncated (#1534 S7).
+/// hidden-only writes before declaring the history truncated.
 const MAX_HISTORY_SCAN: u64 = 1_024;
 /// Most evidence links one findings read lists.
 pub const MAX_EVIDENCE: usize = 200;
@@ -76,7 +74,7 @@ pub struct NornEvidenceRef {
     pub id: String,
 }
 
-/// An object's quality findings (OBS-EVIDENCE-1), open and resolved.
+/// An object's quality findings, open and resolved.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct NornObjectFindings {
@@ -277,7 +275,6 @@ fn raw_row<E: SqlEngine>(
 }
 
 /// HOST-READ-6: an object's quality findings, including while it is quarantined.
-///
 /// # Errors
 /// A denied gate (the opaque 403); an absent, withheld or source-withheld
 /// object (one 404); a commit between the reads (409 `object.snapshot_moved`);
@@ -329,8 +326,6 @@ pub fn get_object_findings<E: SqlEngine>(
             .map_err(Refusal::host)?,
         ))
     })?;
-    // OBS-LINK-DISPUTE-1: a held link is disclosed as the link would be,
-    // at the snapshot the findings were read at.
     let mut findings: Vec<DataQualityFinding> =
         disclosed_findings(host, access, &actor, &mut start, vec![((), gated)])?
             .into_iter()
@@ -352,8 +347,6 @@ pub fn get_object_findings<E: SqlEngine>(
             evidence.push(NornEvidenceRef { object_type, id });
         }
     }
-    // SOURCE-AGREE-1: a disagreement is disclosed only where the caller may
-    // read both versions it names: their values and their sources.
     for disputed in disputes {
         if [&disputed.earlier, &disputed.later]
             .into_iter()
@@ -489,7 +482,7 @@ fn version_read<E: SqlEngine>(
     Ok(readable.then(|| (stored, permitted(host, access, actor, &decided_on, Sources))))
 }
 
-/// Disclosure-relevant state of one readable version (#1534 S6): two
+/// Disclosure-relevant state of one readable version: two
 /// consecutive readable versions collapse only when all three match:
 /// - `values`: projected property map (`BTreeMap`, property order immaterial),
 ///   or `None` for a tombstone.
@@ -548,7 +541,7 @@ fn version_entry<E: SqlEngine>(
 
 /// Walk backward from `head_version` down to `1` (bounded by `scan_limit`) to
 /// collapse consecutive equal-signature runs onto their earliest version and
-/// suppress any boundary run whose predecessor could not be inspected (#1534
+/// suppress any boundary run whose predecessor could not be inspected (
 /// S6, S7).
 fn collect_history_versions<V>(
     head_version: u64,
@@ -607,7 +600,6 @@ fn collect_history_versions<V>(
 }
 
 /// HOST-READ-6: an object's proven versions, newest first, with what wrote each.
-///
 /// # Errors
 /// A denied gate (the opaque 403); an absent or withheld object (one 404;
 /// Sources is not needed, and gates only each version's lineage); a commit
@@ -669,7 +661,6 @@ pub struct NornQuarantinedPage {
 
 /// HOST-READ-6: the ids of a type's quarantined objects the caller may review,
 /// so a grid's quarantine count can lead to them.
-///
 /// # Errors
 /// A denied gate (the opaque 403), an undeclared type (404), a commit while
 /// the rows were read (409 `object.snapshot_moved`), or a host failure.
@@ -743,8 +734,6 @@ pub fn get_quarantined_objects<E: SqlEngine>(
                 .then_some((row, open))
         })
         .collect();
-    // OBS-LINK-DISPUTE-1: a held link counts only where it is disclosed, at
-    // the snapshot the rows were read at.
     let items = disclosed_findings(host, access, &actor, &mut start, readable)?
         .into_iter()
         .map(|(row, open)| NornQuarantinedObject {
@@ -761,7 +750,6 @@ pub fn get_quarantined_objects<E: SqlEngine>(
 }
 
 /// HOST-READ-6: where one version of an object came from, by version.
-///
 /// # Errors
 /// As [`get_object_findings`]; a version that a mapping did not write, or
 /// that does not exist, is the same 404.

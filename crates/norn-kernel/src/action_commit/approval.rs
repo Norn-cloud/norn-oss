@@ -1,6 +1,5 @@
-//! AUTH-INDEPENDENT-PERSON (#618): accountable-person identity and the exact
+//! AUTH-INDEPENDENT-PERSON: accountable-person identity and the exact
 //! prepared intent an approval binds to.
-//!
 //! An approval is recorded by the host's decision ledger under authenticated
 //! principals; the kernel's part is the commit boundary. A call made under an
 //! approval carries the digest the approval was granted for, and the kernel
@@ -209,10 +208,6 @@ pub(super) fn bind_approved_intent<X>(
     if capture.is_none() && call.approved_intent.is_none() {
         return Ok(());
     }
-    // ACTION-CLOCK-1 / APPROVAL-1: preparing intent still captures proposed
-    // writes so conditional `when` gates can evaluate whether the call is
-    // excluded, while executing under a bound `approved_intent` refuses any
-    // `clock`-deriving action whose digest would break as the clock advances.
     if call.approved_intent.is_some() && super::post_slice::action_reads_clock(call.action) {
         return Err(ActionRefusal::UnsupportedEffect {
             action_id: call.action.action_id.clone(),

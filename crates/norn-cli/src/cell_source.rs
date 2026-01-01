@@ -462,7 +462,7 @@ mod tests {
                         "tokenEnv": "NORN_DEV_TOKEN"
                     },
                     "staging": {
-                        "url": "https://staging.norn.cloud",
+                        "url": "https://staging.example.com",
                         "org": "org_stage",
                         "env": "staging"
                     }
@@ -486,7 +486,7 @@ mod tests {
         req.profile = Some("staging".to_owned());
         req.env = Some("preview".to_owned());
         let staging = resolve_target(&req)?;
-        assert_eq!(staging.url, "https://staging.norn.cloud");
+        assert_eq!(staging.url, "https://staging.example.com");
         assert_eq!(staging.org, "org_stage");
         assert_eq!(staging.env, "preview");
         assert_eq!(staging.token_env, None);
@@ -510,7 +510,7 @@ mod tests {
                 "name": "guided-app",
                 "sources": ["src"],
                 "targets": {
-                    "staging": { "url": "https://staging.norn.cloud", "org": "org_stage", "env": "staging" }
+                    "staging": { "url": "https://staging.example.com", "org": "org_stage", "env": "staging" }
                 }
             })
             .to_string(),
@@ -564,7 +564,7 @@ mod tests {
                 "defaultTarget": "dev",
                 "targets": {
                     "dev": {
-                        "url": "https://alpha.norn.cloud",
+                        "url": "https://cells.example.com",
                         "token": "raw-secret-forbidden"
                     }
                 }

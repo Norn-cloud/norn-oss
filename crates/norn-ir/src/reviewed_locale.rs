@@ -41,7 +41,7 @@ impl QuestionLabels {
     }
 }
 
-/// Same ordered, complete, exact-match locale-map mechanism as law wording (#496).
+/// Same ordered, complete, exact-match locale-map mechanism as law wording.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(transparent)]
 pub struct QuestionWording(pub BTreeMap<String, QuestionLabels>);
@@ -61,9 +61,7 @@ impl QuestionWording {
     }
 }
 
-/// REVIEWED-LOCALE-1: every entry is complete, tags are unique ignoring case,
-/// and selection matches exactly without fallback. Preserve #496's wire errors.
-///
+/// and selection matches exactly without fallback. Preserve 's wire errors.
 /// # Errors
 /// Returns the existing wording code for invalid, duplicate or incomplete entries.
 pub fn validate<T>(

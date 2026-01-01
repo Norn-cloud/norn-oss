@@ -18,7 +18,7 @@
         "justification": "An order is the buyer's commitment.",
         "relation": "subsumed_by",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.commerce.order"
         ]
@@ -30,10 +30,10 @@
           "source.shopify-admin"
         ],
         "fromTermId": "norn.shopify.order.receivable",
-        "justification": "The receivable view is the claim the order gives rise to; the order itself stays a commitment (lead ruling 2026-10-31, Ruling case on #74).",
+        "justification": "The receivable view is the claim the order gives rise to; the order itself stays a commitment.",
         "relation": "subsumed_by",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.core.claim"
         ]
@@ -48,7 +48,7 @@
         "justification": "Links each order to the receivable view it gives rise to.",
         "relation": "subsumed_by",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.core.commitment.gives.rise.to"
         ]
@@ -63,7 +63,7 @@
         "justification": "A customer is an agent in the customer role.",
         "relation": "subsumed_by",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.core.agent"
         ]
@@ -78,7 +78,7 @@
         "justification": "A product is a kind of good or service.",
         "relation": "subsumed_by",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.core.resource.type"
         ]
@@ -93,7 +93,7 @@
         "justification": "A variant is the purchasable resource type.",
         "relation": "subsumed_by",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.core.resource.type"
         ]
@@ -108,7 +108,7 @@
         "justification": "A fulfillment moves goods to the buyer.",
         "relation": "subsumed_by",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.core.event.transfer"
         ]
@@ -123,7 +123,7 @@
         "justification": "A refund moves money (and goods) back.",
         "relation": "subsumed_by",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.core.event.transfer"
         ]
@@ -138,7 +138,7 @@
         "justification": "The ordering customer.",
         "relation": "subsumed_by",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.commerce.order.party"
         ]
@@ -153,7 +153,7 @@
         "justification": "The order total.",
         "relation": "subsumed_by",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.commerce.order.amount.total"
         ]
@@ -168,7 +168,7 @@
         "justification": "The amount still owed on the receivable.",
         "relation": "subsumed_by",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.finance.invoice.amount.outstanding"
         ]
@@ -183,7 +183,7 @@
         "justification": "Total before taxes, after discounts.",
         "relation": "subsumed_by",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.finance.invoice.amount.net"
         ]
@@ -198,7 +198,7 @@
         "justification": "Total tax.",
         "relation": "subsumed_by",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.finance.invoice.amount.tax"
         ]
@@ -213,7 +213,7 @@
         "justification": "The shop currency of the amounts.",
         "relation": "subsumed_by",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.finance.invoice.currency"
         ]

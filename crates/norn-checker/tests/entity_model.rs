@@ -16,7 +16,7 @@
     clippy::large_futures
 )]
 
-//! `check_entity_model` (T1-ONT-1c, #2513; T1-ONT-1d, #2514): the fixture
+//! `check_entity_model`: the fixture
 //! model (an interface implemented by two types, a subtype, and a tenant
 //! layer with an extension and a tenant subtype; 1:1, 1:N, and N:M links with
 //! inverse roles and link properties, a required interface link, an
@@ -492,7 +492,6 @@ fn every_code_has_a_negative_case() {
             serde_json::json!({ "interfaces": [{ "name": "test.Named",
                 "status": { "state": "deprecated", "since": "2026-09-30", "replacedBy": "test.Named" } }] }),
         ),
-        // T1-ONT-1d (#2514): links and invariants.
         (
             codes::INVALID_LINK_ID,
             "/objectTypes/0/links/0/id",
@@ -1164,8 +1163,6 @@ fn requirements_for_one_id_are_checked_together() {
     );
 }
 
-// ----- T1-ONT-1d (#2514): links and invariants ---------------------------------
-
 fn link(id: &str, target: &str, cardinality: &serde_json::Value) -> serde_json::Value {
     serde_json::json!({ "id": id, "target": target, "cardinality": cardinality })
 }
@@ -1332,10 +1329,6 @@ fn interface_link_requirements_are_met_by_narrowing_links() {
             "extends": "commerce.SalesOrder", "implements": ["commerce.Order"] }] })),
         Vec::new()
     );
-    // An interface is a read contract (LAW-LINK-MANY-1): an inverse role
-    // meets a to-many requirement, a document's `lines` met by its lines'
-    // links to it. It never meets a to-one one, which a law reads as one
-    // target through a forward link.
     let ordered = |to: &str| {
         findings(&serde_json::json!({
             "interfaces": [{ "name": "test.Ordered",
@@ -1521,7 +1514,7 @@ fn object_invariants_cannot_read_forward_or_inverse_links() {
                         .is_some_and(|span| span.pointer == pointer)
                     && finding
                         .message
-                        .contains("cross-object constraints are not yet enforced; see epic #3121")
+                        .contains("cross-object constraints are not yet enforced")
             }),
             "expected cross-object invariant refusal at {pointer}; got {diagnostics:?}"
         );
@@ -2236,7 +2229,6 @@ fn inverse_roles_cannot_shadow_members_of_descendant_interfaces_without_implemen
     );
 }
 
-// GRAPH-ROLE-1: exercise admission, including interfaces with no implementors.
 fn role_diagnostics(declarations: &[Option<bool>], edges: &[u16]) -> Vec<String> {
     let interfaces: Vec<_> = declarations
         .iter()

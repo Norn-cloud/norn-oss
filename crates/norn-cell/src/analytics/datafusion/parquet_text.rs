@@ -75,7 +75,7 @@ pub(super) fn parquet_text(
     plain_text(array, row, kind)
 }
 
-/// NB4 (#1765): whether a field of Arrow type `kind` has a plain text cast
+/// NB4: whether a field of Arrow type `kind` has a plain text cast
 /// this load reads, decided from the file's schema before anything is
 /// decoded; [`plain_text`] refuses the same types if one is ever reached.
 pub(super) const fn plain_readable(kind: &DataType) -> bool {

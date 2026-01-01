@@ -19,8 +19,8 @@
     clippy::large_futures
 )]
 
-//! `norn-zen/7` temporal interval and DST resolution conformance tests (#1584),
-//! and the Allen-relation and civil-day laws of `verification/owl-time-v1` (#1713).
+//! `norn-zen/7` temporal interval and DST resolution conformance tests,
+//! and the Allen-relation and civil-day laws of `verification/owl-time-v1`.
 
 use super::support::{Model, fields, roomy_limits};
 use norn_expr::check::{CHECKER_PROFILE, codes};
@@ -187,7 +187,7 @@ fn grid_timestamp(second: u8) -> String {
 }
 
 /// Exhaustive-finite: all 225 ordered pairs of the 15 proper intervals with
-/// endpoints in `0..6`, and all 3,375 triples for the compositions (#1713).
+/// endpoints in `0..6`, and all 3,375 triples for the compositions.
 #[test]
 fn allen_relations_partition_the_grid_and_agree_with_the_interval_builtins() {
     use norn_expr::temporal::{AllenRelation, allen_relation};
@@ -358,7 +358,7 @@ fn allen_relations_partition_the_grid_and_agree_with_the_interval_builtins() {
 /// A civil day is one calendar date; its physical length is whatever the
 /// pinned zone rules make it. Real 23-hour, 24-hour and 25-hour days (and
 /// Lord Howe's 23.5-hour and 24.5-hour days) from both pinned tzdb bundles,
-/// probed at every wall-clock minute (#1713).
+/// probed at every wall-clock minute.
 #[test]
 fn civil_days_keep_their_physical_length_and_dst_gaps_fail_closed() {
     use norn_expr::temporal::{

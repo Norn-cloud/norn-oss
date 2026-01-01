@@ -1,10 +1,3 @@
-/**
- * HOST-INSTALL-1 on a local `norn dev` cell, over the real native host (`NORN_DEV_HOST_BIN`): a
- * project serving the three-systems set takes the batches fixture pack live. A broken
- * pack is rejected and the last good revision keeps serving; the fixture
- * pack installs as the next revision; a batch that loses mass is refused and a
- * correct one is accepted through the pack's own access policy.
- */
 import { expect, test } from "bun:test"
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process"
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"

@@ -15,7 +15,7 @@
     clippy::large_futures
 )]
 
-//! The action commit path (T2-KER-2c, #2895): an authorized `fire_transition`
+//! The action commit path: an authorized `fire_transition`
 //! call commits once through the decision-commit path, replays on an exact
 //! retry, and otherwise refuses with a stable code and nothing committed.
 //! Fixtures: the demo's `commerce.SalesOrder` and `submit_invoice`.
@@ -2475,9 +2475,6 @@ fn a_losing_create_of_an_immutable_naming_series_type_retries_with_the_next_numb
                 let outcome = commit_action(cell, &catalog, &rival, &Allow).unwrap();
                 assert_eq!(outcome_key(outcome), "SO-ACME-2025-00001");
             });
-        // Both calls select SO-ACME-2025-00001, absent when each read it. The rival commits
-        // first; the loser's absent-expecting create is a retryable conflict, not an
-        // immutability refusal, so it allocates the next number.
         let call = naming_call(&action, "ACME", "loser", 1_767_225_600_000);
         let outcome = commit_action(&mut host, &catalog, &call, &Allow).unwrap();
         assert_eq!(outcome_key(outcome), "SO-ACME-2025-00002", "{gap_policy}");
@@ -4193,8 +4190,6 @@ norn_testkit::proptest::proptest! {
         let manifest = norn_ir::function::Digest(format!("sha256:{}", "b".repeat(64)));
         let unresolved = cell.resolve_accepted_receipt(&reference, &manifest).unwrap().is_none();
         norn_testkit::proptest::prop_assert!(unresolved);
-        // RECEIPT-EFFECT-1: a host without receipt support refuses; a
-        // malformed reference refuses before any host lookup.
         let refused = commit_action(&mut cell, &catalog, &request, &Allow).map(|_| ()).unwrap_err();
         norn_testkit::proptest::prop_assert!(matches!(
             refused.code(),
@@ -4301,7 +4296,6 @@ norn_testkit::proptest::proptest! {
     }
 }
 
-// TXN-ATOMIC-1 / TXN-CLOSED-1: both directions connect the same proposed objects.
 norn_testkit::proptest::proptest! {
     #[test]
     fn synchronous_links_share_the_fact_commit_and_refuse_dangling_endpoints(id in "[A-Z]{1,12}") {
@@ -4548,7 +4542,7 @@ fn trace_context_is_strictly_optional_persists_in_receipts_and_refuses_malformed
     assert!(norn_kernel::ActionCallRecord::from_values(&corrupt).is_none());
 }
 
-/// S7/S5b (#1551 round 7): an action addressed via an ancestor type whose
+/// S7/S5b: an action addressed via an ancestor type whose
 /// declared slice read retained the target under its concrete subtype must
 /// commit cleanly (not refuse as stale against version 0) and report the
 /// concrete target's post-commit version.
@@ -4655,7 +4649,7 @@ fn ancestor_addressed_action_with_subtype_slice_read_commits_and_reports_version
     assert!(matches!(replayed, ActionOutcome::Replayed { .. }));
 }
 
-/// AUTH-INDEPENDENT-PERSON (#618), exhaustive-finite over a small identity
+/// AUTH-INDEPENDENT-PERSON, exhaustive-finite over a small identity
 /// domain: two identities are independent people exactly when both are valid
 /// canonical accountable people and differ, so one person behind two sessions
 /// is never two people and a missing or non-canonical identity never stands
@@ -4704,7 +4698,7 @@ fn intent_digest(cell: &Cell, catalog: &TypeCatalog<'_>, call: &ActionCall<'_>) 
     }
 }
 
-/// AUTH-INDEPENDENT-PERSON (#618): an approval binds the commit it was granted
+/// AUTH-INDEPENDENT-PERSON: an approval binds the commit it was granted
 /// for, not the call's raw input. Preparing writes nothing. With the input held
 /// fixed, another turn (other command identities) or a changed target refuses
 /// `action.approved_intent_changed` and writes nothing; the commit the
@@ -4778,7 +4772,7 @@ fn approved_intent_binds_the_prepared_commit_not_the_raw_input() {
     assert_eq!(cell.outbox().len(), 1);
 }
 
-/// AUTH-INDEPENDENT-PERSON (#618): intent digests preserve exact Unicode
+/// AUTH-INDEPENDENT-PERSON: intent digests preserve exact Unicode
 /// spelling (NFC vs NFD) and bind concealed generated-key allocations to
 /// `action.approved_intent_changed` rather than a concealed `TargetNotFound`.
 #[test]

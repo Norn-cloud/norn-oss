@@ -19,7 +19,7 @@
 )]
 
 //! `check_expression` under the `norn-expr/4` allowlist against the closed
-//! `norn.expr.env/1` environment (T1-EXPR-2, #2519): accepted expressions
+//! `norn.expr.env/1` environment: accepted expressions
 //! with their proved types; must-reject fixtures with stable codes, including
 //! every counterexample from both review rounds and the zen adoption review's
 //! F2 `o[k] - 1`; and a generated soundness check (every accepted expression
@@ -493,7 +493,7 @@ fn result_must_match_the_expected_type() {
     );
 }
 
-/// #2419: only the identity tuple and the derived facts are readable.
+/// only the identity tuple and the derived facts are readable.
 #[test]
 fn actor_operand_is_closed() {
     for source in [
@@ -573,16 +573,14 @@ fn f2_dynamic_key_counterexample_is_rejected() {
     );
 }
 
-/// Every counterexample from review rounds 1 and 2 of PR #2852.
+/// Every counterexample from review rounds 1 and 2 of PR.
 #[test]
 fn review_counterexamples_are_rejected() {
     use codes::*;
     let cases: &[(&str, &str)] = &[
-        // Round 1: fallible conversions.
         ("string(actor)", UNSUPPORTED_CONSTRUCT),
         ("number('x')", UNSUPPORTED_CONSTRUCT),
         ("number(self.name)", UNSUPPORTED_CONSTRUCT),
-        // Round 1: record join losing field absence.
         (
             "(actor.actorKind == 'user' ? {a: 1} : {}).a + 1",
             TYPE_ERROR,
@@ -591,34 +589,26 @@ fn review_counterexamples_are_rejected() {
         // Removed legacy date methods and d() registry entries fail to compile.
         ("self.launched_at.year()", SYNTAX),
         ("d(self.name, 'UTC').year()", SYNTAX),
-        // Round 2: template interpolation of a list.
         ("`${self.order_lines}`", UNSUPPORTED_CONSTRUCT),
         ("`${self.name}`", UNSUPPORTED_CONSTRUCT),
-        // Round 2: the empty-array wildcard in joins.
         ("[[], [{a: 1}]]", UNTYPED_EMPTY_LIST),
         (
             "(self.stock > 0 ? {a: []} : {a: [{b: 1}]}).a",
             UNTYPED_EMPTY_LIST,
         ),
-        // Round 2: the clock through removed legacy d() forms.
         ("d('UTC', 'UTC')", SYNTAX),
         ("d('2024-02-29', 'UTC').add('1y').year()", SYNTAX),
         ("d('2026-03-29 02:30:00', 'Europe/Berlin').hour()", SYNTAX),
-        // Round 2: null inputs to values/merge/mergeDeep.
         ("values(null)", UNSUPPORTED_CONSTRUCT),
         ("merge([null])", UNSUPPORTED_CONSTRUCT),
         ("mergeDeep([{a: 1}, null])", UNSUPPORTED_CONSTRUCT),
         ("keys(self)", UNSUPPORTED_CONSTRUCT),
-        // Round 2: unchecked slices and indexing.
         ("self.name[0:100]", UNSUPPORTED_CONSTRUCT),
         ("self.order_lines[0]", INDEX),
-        // Round 2: date and interval results, also nested.
         ("[1..2]", UNSUPPORTED_CONSTRUCT),
         ("{a: [1..2]}", UNSUPPORTED_CONSTRUCT),
         ("[d(self.launched_at, 'UTC')]", SYNTAX),
         ("{a: d(self.launched_at, 'UTC')}", SYNTAX),
-        // Everything else outside the allowlist.
-        // #1711: the deterministic VM has no RNG, so `rand` does not parse.
         ("rand(10)", SYNTAX),
         ("d()", SYNTAX),
         ("date()", SYNTAX),
@@ -641,7 +631,7 @@ fn review_counterexamples_are_rejected() {
     }
 }
 
-/// T1-EXPR-3a (#2520): one accept/reject pair (or more) per checker rule,
+/// One accept/reject pair (or more) per checker rule,
 /// each rejection with its stable code.
 #[test]
 fn every_rule_has_positive_and_negative_fixtures() {
@@ -708,7 +698,6 @@ fn every_rule_has_positive_and_negative_fixtures() {
         ("actor.roles[0]", INDEX),
         ("map(self.order_lines, #.quantity)[0]", INDEX),
         ("self.name[0]", UNSUPPORTED_CONSTRUCT),
-        // Sol LOW on #2861: a string key into a list is an index read.
         ("[1]['0']", INDEX),
         ("actor.roles['0']", INDEX),
         // zen's strict analysis types every index read as nullable, so the
@@ -749,7 +738,7 @@ fn every_rule_has_positive_and_negative_fixtures() {
     }
 }
 
-/// T1-EXPR-3b (#2521): `#` closures. `one` and `flatMap` are total on a
+/// `#` closures. `one` and `flatMap` are total on a
 /// boolean (resp. non-null list) body and are admitted in `norn-expr/4`;
 /// nested closures bind `#` to the innermost element.
 #[test]
@@ -821,7 +810,7 @@ fn closures_type_check() {
     }
 }
 
-/// #2520 acceptance: a deliberately ill-typed guard is rejected with a stable
+/// acceptance: a deliberately ill-typed guard is rejected with a stable
 /// code and the span of the offending operand.
 #[test]
 fn ill_typed_guard_is_rejected_with_a_stable_code() {
@@ -1021,8 +1010,6 @@ fn contexts() -> Vec<Value> {
     {
         self_value.insert("launch_date".to_owned(), Value::from("2024-02-29"));
     }
-    // Max-cardinality slices (T1-EXPR-4): the static cost estimate must bound
-    // the metered cost at the edges of the `norn.limits/1` slice bounds.
     let many_lines = (0..1_000)
         .map(|i| line(i % 7, if i % 2 == 0 { "1.5" } else { "-2" }))
         .collect();
@@ -1075,7 +1062,7 @@ fn contexts() -> Vec<Value> {
 /// Candidate expressions generated from the grammar (and deliberately from
 /// ill-typed combinations of it). Every one the checker accepts must evaluate
 /// to a value conforming to its inferred type on every conforming context,
-/// and use at most its static cost estimate (T1-EXPR-4): evaluated under a
+/// and use at most its static cost estimate: evaluated under a
 /// budget of exactly the estimate, it never exhausts it, also on the
 /// max-cardinality edge contexts.
 #[test]
@@ -1199,7 +1186,6 @@ fn generated_accepted_expressions_are_total_and_typed() {
         peak > 100_000,
         "the edge contexts should drive some admitted expression near the budget (peak {peak})"
     );
-    // The #2520 constructs are exercised, not only generated.
     let missing = [
         "(self.name) + ('x')",
         "(actor.actorKind) + (self.status)",
@@ -1261,10 +1247,6 @@ fn check_generated(sources: &[&str]) -> (usize, usize, u64, std::collections::BT
     }
     (accepted, rejected, peak, admitted)
 }
-
-// ---------------------------------------------------------------------------
-// Unary tests (T1-EXPR-3b, #2521)
-// ---------------------------------------------------------------------------
 
 fn check_test(self_type: &str, source: &str, subject: &Type) -> Result<(), Vec<&'static str>> {
     let test = UnaryTest::compile(source).map_err(|_compile_error| vec![codes::SYNTAX])?;
@@ -1579,9 +1561,6 @@ fn generated_accepted_unary_tests_are_total() {
             };
             accepted += 1;
             admitted.insert(format!("{subject_type}: {source}"));
-            // Every subject on the small contexts, and the smallest subject
-            // on the max-cardinality edge contexts too. Evaluated under a
-            // budget of exactly the static estimate (T1-EXPR-4).
             let small = contexts.len().min(3);
             for (index, context) in contexts.iter().enumerate() {
                 let subjects = if index < small {
@@ -2115,8 +2094,6 @@ fn val_exact_admits_and_evaluates_temporal_and_string_builtins_with_decimals()
         )]))
     };
 
-    // Exact issue #1651 reproducer: check_typed, check_admitted, prepare_admitted,
-    // and runtime evaluation across true/false/runtime-error cases.
     let reproducer = "((self.count >= 0) and ((self.hours >= 0.00) and (self.hours <= 24.00))) and (date(self.start_date) < date(self.end_date))";
     let expr = Expression::compile(reproducer)?;
     let checked = expr

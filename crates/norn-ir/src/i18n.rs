@@ -1,5 +1,4 @@
-//! Translatable user-facing text, shaped as GT shapes it (#1762).
-//!
+//! Translatable user-facing text, shaped as GT shapes it.
 //! Text a person reads is either locale-keyed ([`LocaleText`]) or a source message
 //! ([`WidgetMessage`]) whose stable id is [`message_id`] of its text and context; a host draws a
 //! message through its translations, keyed by that id, and falls back to the source text. The
@@ -20,8 +19,7 @@ use crate::members::present_non_null;
 pub struct LocaleText(pub BTreeMap<String, String>);
 
 /// User-facing text in a Widget UX contract: a source message, or locale-keyed text.
-///
-/// A message is shaped as GT shapes one (#1762): its source text, an optional context that tells
+/// A message is shaped as GT shapes one: its source text, an optional context that tells
 /// two uses of one text apart, and a stable id, [`message_id`] of both. A host draws it through its
 /// translations, keyed by the id, and falls back to the source text. The checker refuses an id
 /// that is not the hash of its text and context, so no id is hand-written or left stale.

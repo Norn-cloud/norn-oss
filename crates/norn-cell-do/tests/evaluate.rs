@@ -2,7 +2,7 @@
 //! end through the fetch dispatch. A question is authorized as the union of
 //! every metric and type it reads before admission, so an inadmissible
 //! question's diagnostics never describe an ungranted resource; an admitted
-//! one is answered under the same row gates and D53 redaction as a named one.
+//! one is answered under the same row gates and redaction as a named one.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -219,7 +219,6 @@ fn an_admitted_ad_hoc_question_answers_exactly_as_the_named_one() {
     let (adhoc, named) = (json_of(&adhoc), json_of(&named));
     assert_eq!(adhoc["rows"], named["rows"]);
     assert_eq!(adhoc["freshness"], "exact");
-    // Its handle is keyed (D53), and it opens the ad-hoc trace.
     let handle = adhoc["lineageRef"].as_str().unwrap();
     assert_eq!(handle.len(), 64);
     let bucket = adhoc["rows"]
@@ -242,7 +241,7 @@ fn an_admitted_ad_hoc_question_answers_exactly_as_the_named_one() {
     );
 }
 
-/// D53 per bucket: a viewer (Population only) gets the aggregate with every
+/// Per bucket: a viewer (Population only) gets the aggregate with every
 /// member amount withheld; a question whose buckets fall below the minimum
 /// (one silver conversion a week) is suppressed for the viewer, not the admin.
 #[test]
@@ -449,10 +448,6 @@ fn submissions_are_posted_json_and_malformed_ones_refuse() {
     );
 }
 
-/// D62: an undeclared metric is the checker's 422, with its pointer, only for
-/// a caller who can read every metric the cell declares. A caller missing any
-/// metric grant gets the opaque 403, byte-identical for an undeclared and an
-/// ungranted metric: no existence oracle over the catalog.
 #[test]
 fn an_undeclared_metric_is_a_diagnostic_only_for_a_caller_who_reads_every_metric() {
     let mut cell = cell();
@@ -492,10 +487,6 @@ fn an_undeclared_metric_is_a_diagnostic_only_for_a_caller_who_reads_every_metric
     assert_eq!(evaluate(&cell, ADMIN, &recovered).status, 200);
 }
 
-/// D67: the question catalog lists only what the caller may read the
-/// population of, and a ratio only with both its operands; the engine's
-/// grains and operators are the ones `:evaluate` admits. Anonymous is the
-/// one denial; the catalog is read with GET.
 #[test]
 fn the_question_catalog_lists_only_what_the_caller_may_read() {
     let mut cell = cell();

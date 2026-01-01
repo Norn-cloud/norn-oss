@@ -1,4 +1,4 @@
-//! #2882: canonical bytes and digests do not depend on `serde_json`'s map
+//! canonical bytes and digests do not depend on `serde_json`'s map
 //! backend. CI runs this crate with `serde_json/preserve_order` off (the
 //! default `-p norn-canonical` build) and on (`--features
 //! serde_json/preserve_order`, as feature-unified by `cedar-policy`); the

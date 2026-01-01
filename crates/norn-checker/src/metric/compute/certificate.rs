@@ -17,7 +17,7 @@ pub enum Correspondence {
     Unknown(&'static str),
 }
 
-/// The extracted, proved per-node decision (#718 U5).
+/// The extracted, proved per-node decision.
 pub mod decision;
 
 pub use decision::{Homomorphism, Operator};

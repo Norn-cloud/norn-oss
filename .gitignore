@@ -1,0 +1,16 @@
+.env
+.env.*
+!.env.example
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+node_modules/
+dist/
+*.tsbuildinfo
+test-results/
+target/
+/.moon/cache/
+*.log
+.DS_Store

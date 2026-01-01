@@ -1,5 +1,5 @@
 {
-  "note": "Golden restatements (D59 sign-off), from norn_checker::metric::restate, the one implementation Studio (through norn-checker-wasm) and the cell share. restatementSha256 is lower-case hex SHA-256 of the restatement's UTF-8 bytes. A change here changes every signed hash.",
+  "note": "Golden restatements, from norn_checker::metric::restate, the one implementation Studio (through norn-checker-wasm) and the cell share. restatementSha256 is lower-case hex SHA-256 of the restatement's UTF-8 bytes. A change here changes every signed hash.",
   "metrics": "fixtures/demo/answers/scrap-yield.metrics.json",
   "questions": [
     {

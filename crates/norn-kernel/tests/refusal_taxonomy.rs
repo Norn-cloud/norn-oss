@@ -15,8 +15,8 @@
     clippy::large_futures
 )]
 
-//! The runtime refusal taxonomy (T1-L4, #2420): every kernel refusal has a
-//! stable code, a `category()`, and a safe `{code, category, message}` form.
+//! The runtime refusal taxonomy: every kernel refusal has a
+//! stable code, a `category`, and a safe `{code, category, message}` form.
 //! Visibility and internal messages are fixed, wrapper refusals preserve the
 //! domain code, classification, and redaction, and the existence-never-leaks
 //! matrix holds through the action path.

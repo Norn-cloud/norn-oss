@@ -1,6 +1,5 @@
 //! Transactional trigger projection (`_norn_retained_automation_trigger`) and
 //! bounded keyset-paged rule queries for `AUTOMATION-OUTBOX-1`.
-//!
 //! Active, enabled, authority-bound write and action triggers are maintained
 //! inside `SqlEngine::definition_writes` on install, revision, and retire.
 //! Commit-time lookups use indexed `LIMIT 1` probes and keyset-paged `LIMIT`
@@ -174,7 +173,6 @@ pub(crate) fn sync_trigger_index<E: SqlEngine>(
         &format!("DELETE FROM \"{AUTOMATION_TRIGGER_INDEX}\" WHERE \"automation_id\" = ?1"),
         params![definition.id],
     )?;
-    // Core 05 AUTH-ATTENUATE-1: index only active automations with a server-bound revocable grant.
     let authorized = definition.lifecycle == RetainedLifecycle::Active
         && definition
             .authority

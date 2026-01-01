@@ -1,19 +1,16 @@
-//! OLAP-CRED-1 (#1493): the per-cell credential a cell presents to
+//! OLAP-CRED-1: the per-cell credential a cell presents to
 //! `norn-olapd`, the tenant analytics engine.
-//!
 //! A credential names exactly one tenant (the cell's own database), an
 //! expiry and the SHA-256 of the exact body its call sends
 //! ([`body_digest`]), signed with Ed25519 by the host's signing key:
-//!
 //! ```text
 //! nolap2.<kid>.<tenant>.<expires_ms>.<body digest, hex>.<signature, base64url>
 //! ```
-//!
 //! The signature also covers the one operation the call performs, which
 //! the engine reads from the request's path; it does not travel in the
 //! credential. So a credential captured from one call cannot be presented
 //! for another operation (a read's credential never authorizes a write) or
-//! with another body. #1747: because the body's digest travels signed in the
+//! with another body. because the body's digest travels signed in the
 //! credential, the engine verifies the whole credential from the request's
 //! head ([`Keyring::verify_head`]) before it reads or allocates a single body
 //! byte, then checks the body it reads against the digest it already
@@ -73,7 +70,7 @@ pub enum Denied {
     OtherTenant,
     /// Valid, but the request's body names no tenant.
     Unscoped,
-    /// #1747: valid for the body digest it declares, but the body received
+    /// valid for the body digest it declares, but the body received
     /// has another digest.
     BodyMismatch,
 }
@@ -248,13 +245,12 @@ impl Keyring {
         Ok(Self { keys })
     }
 
-    /// #1747: the tenant `credential` was minted for, and the body digest
+    /// the tenant `credential` was minted for, and the body digest
     /// it declares, when it verifies under a key of this keyring for the
     /// call `op` and is live at `now_ms`. This needs only the request's
     /// head: the declared digest is part of what was signed, so a forged,
     /// rotated-out, expired or other-operation credential is refused before
     /// any body is read. The body itself must then match ([`Verified::body`]).
-    ///
     /// # Errors
     /// Why the credential is refused.
     pub fn verify_head(&self, credential: &str, op: &str, now_ms: u64) -> Result<Verified, Denied> {
@@ -298,7 +294,7 @@ impl Keyring {
     }
 }
 
-/// #1747: a credential verified from a request's head: its tenant, and the
+/// a credential verified from a request's head: its tenant, and the
 /// body digest its signature covers. It admits the call only once the body
 /// received is shown to have that digest.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -474,7 +470,7 @@ mod tests {
         );
     }
 
-    /// #1747: the head alone verifies the signature over the declared body
+    /// the head alone verifies the signature over the declared body
     /// digest; the body read afterwards must have exactly that digest.
     #[test]
     fn the_head_verifies_before_the_body_and_the_body_must_match() {

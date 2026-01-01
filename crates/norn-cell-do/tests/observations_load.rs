@@ -121,10 +121,6 @@ fn a_recorded_page_lands_once_through_the_admitted_mapping() {
         refused.to_string().contains("observations.too_large"),
         "{refused}"
     );
-    // INGEST-BATCH-1: a load is a work budget charged for the commits the
-    // cell makes. One record's nine versions are nine commits, within it; 21
-    // versions stop at the budget and answer where to resume, and resuming
-    // lands the rest, every row reported once.
     let history = |versions: std::ops::Range<usize>| {
         let mut history = json!({ "profile": export["profile"] });
         history["snapshot"] = Value::Array(
@@ -229,7 +225,7 @@ fn item_label(host: &DevHost<NativeEngine>, principals: &FixturePrincipals) -> V
     find(&object, "label").cloned().unwrap_or(Value::Null)
 }
 
-/// S2 (INGEST-GROUP-1): rows A, B, A' of two inputs (two partitions of one
+/// S2: rows A, B, A' of two inputs (two partitions of one
 /// dataset) with distinct source ids write the same canonical property. The
 /// load ends with A's second value, exactly as delivering them one by one
 /// does; grouping by input would have applied A, A', B and left B.
@@ -264,7 +260,7 @@ fn overlapping_inputs_end_as_one_by_one_delivery() {
     assert_eq!(item_label(&batched, &principals), json!("A2"));
 }
 
-/// S3 (INGEST-BATCH-1): a hosted load of 100 distinct source ids the cell
+/// S3: a hosted load of 100 distinct source ids the cell
 /// splits into 100 commits (every row keys the same item) is charged for
 /// those commits: it stops within the budget and answers where to resume,
 /// and the resumed loads land the rest with no row lost or reported twice.
@@ -300,7 +296,7 @@ fn a_load_the_cell_splits_is_charged_per_commit_and_resumes() {
     assert_eq!(item_label(&host, &principals), json!("L99"));
 }
 
-/// S3 (#1488): a hosted load whose 100-row page starts with four one-member
+/// S3: a hosted load whose 100-row page starts with four one-member
 /// runs the cell refuses (each record's bundle is disputed by a conflicting
 /// capture of the same source event) spends a page attempt and a fallback
 /// on each, its whole budget, before the valid run. The continuation resumes
@@ -313,7 +309,7 @@ fn a_load_resumes_after_the_runs_it_refused() {
     assert_eq!((reported, quarantined, landed), (100, 4, 96));
 }
 
-/// S3 (#1488): the same disputed observation five times over and 87 valid
+/// S3: the same disputed observation five times over and 87 valid
 /// rows, 92 in all, so a call's budget leaves an odd nine commits: four
 /// refused runs spend eight and the fifth's attempt the ninth. The stop
 /// resumes at that run's own row, not the first row repeating its
@@ -669,7 +665,7 @@ fn a_read_during_a_load_answers_before_the_load_ends() {
     );
 }
 
-/// S4 (INGEST-YIELD-1): a read pins one snapshot for its whole request. A load
+/// S4: a read pins one snapshot for its whole request. A load
 /// started while a read is in flight commits nothing until the read ends,
 /// however long that is (before, a load yielded to a read for at most 250 ms
 /// and then committed under it, moving its snapshot).

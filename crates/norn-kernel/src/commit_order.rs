@@ -1,6 +1,5 @@
 //! The order of the commit admission stages, as one straight-line driver
-//! (#718 P8, K1/K3/K4).
-//!
+//! (K1/K3/K4).
 //! [`run_stages`] is the only place the order lives. `check_commit` supplies
 //! the stage bodies through [`CommitStages`]; this file decides which stage
 //! runs next and that the first refusal ends admission. It depends on `core`

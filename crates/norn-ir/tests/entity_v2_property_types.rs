@@ -6,7 +6,7 @@
     reason = "integration-test crate"
 )]
 
-//! `EntityIR` v2 shared property types (T1-ONT-1a, #2511): one fixture per
+//! `EntityIR` v2 shared property types: one fixture per
 //! kind, wire round-trip, the null-vs-omitted discipline, and the emitted
 //! JSON Schema.
 

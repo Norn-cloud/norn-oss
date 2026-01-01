@@ -1,5 +1,5 @@
 //! The separate obligations of a mapping between two systems (norn#62
-//! Astra verdict): schema compatibility, instance validation and mapping
+//! Verdict): schema compatibility, instance validation and mapping
 //! totality. "Exactly one" against "one or more" overlap, so a source that
 //! permits more than the target is a warning with a witness, not a
 //! contradiction; only a source tuple that can never be exchanged, or data

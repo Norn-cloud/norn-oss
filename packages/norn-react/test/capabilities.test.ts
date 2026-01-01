@@ -1,6 +1,3 @@
-// What `<NornAppRenderer>` draws and refuses (#1762 milestone C, L6). The capability walk is held to
-// the checker's own `renderer_capabilities` through its WASM export (`rendererCapabilities`), and the
-// behaviours it declares to the pinned UI SDK catalog.
 import { describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
@@ -43,7 +40,7 @@ const documents: Readonly<Record<string, WidgetUx>> = {
   fixture,
   "vocab v2 (tabs, selectable list, dialog, form)": vocabV2,
   "decision sheet": read("apps/studio/src/decisions/decision-sheet.widget.json").payload.ux,
-  "lifecycle view": read("packages/norn-demo-ui/src/elements/lifecycle-view.widget.json").payload.ux,
+  "lifecycle view": read("packages/norn-react/test/fixtures/lifecycle-view.widget.json").payload.ux,
   "record page": read("registry/studio/artifacts/norn.studio.record.widget.json").payload.ux,
 }
 

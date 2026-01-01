@@ -2,12 +2,12 @@ import { Norn } from "@norn/authoring"
 import { Agent, AgentRole, Resource, Commitment } from "../../../registry/core/src/rea.ts"
 import { Catalog, Item, Party, PartyRole, Holding, OrderLine, ISO_4217_CODE_SET } from "../../../registry/packs/canon/records.ts"
 
-// Test fixture (#921): an Odoo database's rows, read
-// through Odoo's JSON-2 API (`web_search_read` with a field specification, so
-// owner, location, product and customer come through Odoo's own relations).
-// The x_ fields carry the canonical references. Feeds read rows after (write_date, id) in that order, only rows the
-// organisation has referenced; a lone `{{id}}` keeps the integer type. The
-// connection (base URL and API key) is server configuration.
+
+
+
+
+
+
 
 export const RestSource = Norn.sourceSchema({
   id: "odoo.rest.source",

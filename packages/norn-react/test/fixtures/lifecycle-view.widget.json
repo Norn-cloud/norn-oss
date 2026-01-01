@@ -1,0 +1,310 @@
+{
+  "payload": {
+    "ux": {
+      "actionBindings": [],
+      "actionPlacements": [],
+      "dataBindings": [],
+      "fields": [],
+      "forms": [],
+      "navigationItems": [],
+      "overrides": [],
+      "uxVersion": "0.1",
+      "pages": [
+        {
+          "contextParams": [],
+          "machine": {
+            "events": [
+              {
+                "eventId": "opened",
+                "source": {
+                  "kind": "page_opened"
+                }
+              },
+              {
+                "eventId": "retry",
+                "source": {
+                  "kind": "user",
+                  "nodeId": "retry-button"
+                }
+              },
+              {
+                "eventId": "changed",
+                "source": {
+                  "kind": "user",
+                  "nodeId": "refresh-button"
+                }
+              },
+              {
+                "eventId": "again",
+                "source": {
+                  "afterMs": 10000,
+                  "kind": "timer"
+                }
+              },
+              {
+                "eventId": "accepted",
+                "source": {
+                  "kind": "outcome",
+                  "outcome": "accepted"
+                }
+              },
+              {
+                "eventId": "refused",
+                "source": {
+                  "kind": "outcome",
+                  "outcome": "refused"
+                }
+              },
+              {
+                "eventId": "pending-approval",
+                "source": {
+                  "kind": "outcome",
+                  "outcome": "pending_approval"
+                }
+              },
+              {
+                "eventId": "network-failure",
+                "source": {
+                  "kind": "outcome",
+                  "outcome": "network_failure"
+                }
+              },
+              {
+                "eventId": "timed-out",
+                "source": {
+                  "kind": "outcome",
+                  "outcome": "timeout"
+                }
+              },
+              {
+                "eventId": "not-served",
+                "source": {
+                  "kind": "outcome",
+                  "outcome": "not_served"
+                }
+              }
+            ],
+            "fields": [],
+            "initialStateId": "opening",
+            "machineVersion": "0.1",
+            "states": [
+              {
+                "role": "idle",
+                "stateId": "opening"
+              },
+              {
+                "awaits": {
+                  "kind": "operation",
+                  "operationId": "readRecords"
+                },
+                "deadlineMs": 15000,
+                "role": "pending",
+                "stateId": "reading"
+              },
+              {
+                "role": "idle",
+                "stateId": "showing"
+              },
+              {
+                "role": "idle",
+                "stateId": "refused"
+              },
+              {
+                "role": "error",
+                "stateId": "unavailable"
+              },
+              {
+                "role": "terminal",
+                "stateId": "not_served"
+              }
+            ],
+            "transitions": [
+              {
+                "effects": [
+                  {
+                    "call": {
+                      "kind": "operation",
+                      "operationId": "readRecords"
+                    },
+                    "kind": "start"
+                  }
+                ],
+                "from": "opening",
+                "on": "opened",
+                "target": "reading",
+                "transitionId": "open"
+              },
+              {
+                "from": "reading",
+                "on": "accepted",
+                "target": "showing",
+                "transitionId": "read"
+              },
+              {
+                "from": "reading",
+                "on": "refused",
+                "target": "refused",
+                "transitionId": "read-refused"
+              },
+              {
+                "from": "reading",
+                "on": "pending-approval",
+                "target": "unavailable",
+                "transitionId": "read-pending"
+              },
+              {
+                "from": "reading",
+                "on": "network-failure",
+                "target": "unavailable",
+                "transitionId": "read-failed"
+              },
+              {
+                "from": "reading",
+                "on": "timed-out",
+                "target": "unavailable",
+                "transitionId": "read-timeout"
+              },
+              {
+                "from": "reading",
+                "on": "not-served",
+                "target": "not_served",
+                "transitionId": "read-not-served"
+              },
+              {
+                "effects": [
+                  {
+                    "call": {
+                      "kind": "operation",
+                      "operationId": "readRecords"
+                    },
+                    "kind": "start"
+                  }
+                ],
+                "from": "showing",
+                "on": "changed",
+                "target": "reading",
+                "transitionId": "changed"
+              },
+              {
+                "effects": [
+                  {
+                    "call": {
+                      "kind": "operation",
+                      "operationId": "readRecords"
+                    },
+                    "kind": "start"
+                  }
+                ],
+                "from": "refused",
+                "on": "changed",
+                "target": "reading",
+                "transitionId": "refused-changed"
+              },
+              {
+                "effects": [
+                  {
+                    "call": {
+                      "kind": "operation",
+                      "operationId": "readRecords"
+                    },
+                    "kind": "start"
+                  }
+                ],
+                "from": "refused",
+                "on": "retry",
+                "target": "reading",
+                "transitionId": "refused-retry"
+              },
+              {
+                "effects": [
+                  {
+                    "call": {
+                      "kind": "operation",
+                      "operationId": "readRecords"
+                    },
+                    "kind": "start"
+                  }
+                ],
+                "from": "unavailable",
+                "on": "changed",
+                "target": "reading",
+                "transitionId": "unavailable-changed"
+              },
+              {
+                "effects": [
+                  {
+                    "call": {
+                      "kind": "operation",
+                      "operationId": "readRecords"
+                    },
+                    "kind": "start"
+                  }
+                ],
+                "from": "unavailable",
+                "on": "retry",
+                "target": "reading",
+                "transitionId": "unavailable-retry"
+              },
+              {
+                "effects": [
+                  {
+                    "call": {
+                      "kind": "operation",
+                      "operationId": "readRecords"
+                    },
+                    "kind": "start"
+                  }
+                ],
+                "from": "unavailable",
+                "on": "again",
+                "target": "reading",
+                "transitionId": "unavailable-again"
+              }
+            ]
+          },
+          "name": "Probe",
+          "pageId": "probe",
+          "root": {
+            "children": [
+              {
+                "children": [],
+                "component": {
+                  "input": "trigger",
+                  "kind": "control",
+                  "label": {
+                    "en": "Try again"
+                  }
+                },
+                "nodeId": "retry-button"
+              },
+              {
+                "children": [],
+                "component": {
+                  "input": "trigger",
+                  "kind": "control",
+                  "label": {
+                    "en": "Refresh"
+                  }
+                },
+                "nodeId": "refresh-button"
+              }
+            ],
+            "component": {
+              "kind": "section",
+              "section": {
+                "fields": [],
+                "kind": "section",
+                "label": {
+                  "en": "Probe"
+                },
+                "order": 0,
+                "sectionId": "probe"
+              }
+            },
+            "nodeId": "probe-view"
+          }
+        }
+      ]
+    }
+  }
+}

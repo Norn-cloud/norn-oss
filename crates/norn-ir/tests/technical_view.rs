@@ -16,7 +16,7 @@
     clippy::large_futures
 )]
 
-//! The technical-view vocabulary (T12-VIEW-1, #2717): the fixtures declare
+//! The technical-view vocabulary: the fixtures declare
 //! every technical-view type as an ordinary `EntityIR` object type, business
 //! types link to them through both lineage relation families, and the
 //! fixtures round-trip in canonical form.

@@ -1,5 +1,4 @@
-//! Seeded multi-entity stateful DST over any admitted pack (#1656, #181, #176).
-//!
+//! Seeded multi-entity stateful DST over any admitted pack.
 //! Generates seeded, shrinkable operation sequences (`Create`, `Transition`,
 //! `MutateNonLifecycle`, `AdvanceClock`, `CleanReopen`) via `proptest`, drives
 //! a real [`PackHost`], predicts guard/immutability/law outcomes, checks full
@@ -87,7 +86,7 @@ pub enum PackDstStep {
         /// Deterministic mutation nonce.
         nonce: u64,
     },
-    /// Advance the cell's virtual clock by `delta_millis` (`#176`).
+    /// Advance the cell's virtual clock by `delta_millis` (``).
     AdvanceClock {
         /// Milliseconds to advance.
         delta_millis: u64,
@@ -181,7 +180,7 @@ struct DstRunAccum {
 /// # Errors
 ///
 /// Returns the minimized failing step sequence and divergence reason if the host
-/// disagrees with the independent reference model or fails `verify_ledger()`.
+/// disagrees with the independent reference model or fails `verify_ledger`.
 pub fn run_pack_dst<H, F>(
     pack: &AdmittedPack,
     config: PackDstConfig,

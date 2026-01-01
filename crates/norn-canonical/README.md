@@ -23,11 +23,9 @@ dependency objects, recursively sorted object keys, serialized compactly with
 a caller needs that exact representation. The structured quantity
 commitment helper is also available as `LegacyStableHasher`; it implements the
 `SHA-256(label) || SHA-256(value)` part encoding from
-`crates/norn-checker/src/quantity_ledger/boundary.rs:724-752` (moved from
-`norn-ir` in T1-CHK-1).
+`crates/norn-checker/src/quantity_ledger/boundary.rs:724-752`.
 
-The other current legacy hashes (moved from `norn-ir` to `norn-checker` in
-T1-CHK-1) are raw, unprefixed SHA-256 over the exact
+The other current legacy hashes are raw, unprefixed SHA-256 over the exact
 `serde_json::to_vec` output: accounting commands at
 `crates/norn-checker/src/accounting.rs:1297-1301`, inventory transitions at
 `crates/norn-checker/src/inventory.rs:1002-1006`, and inventory receipts at

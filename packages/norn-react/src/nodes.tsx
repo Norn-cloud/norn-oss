@@ -1,12 +1,3 @@
-/**
- * One page's component tree, drawn from the admitted Widget UX document (#1762 milestone C).
- *
- * Every node draws only what the document declares and the server answered: a read through
- * `matchReadState`, a call through `matchActionState`, a control enabled exactly when the current
- * machine state has a transition on one of its events (`machine/controls.ts`). A person's input
- * becomes the machine's declared `user` event; nothing here calls the server or decides permission.
- * Values carry the agent marks the server's projection implies (`agent.ts`, L6).
- */
 import { AlertDialog, AlertDialogBackdrop, AlertDialogContent, AlertDialogDescription, AlertDialogTitle } from "@ui-sdk/react/alert-dialog"
 import { Button } from "@ui-sdk/react/button"
 import { Checkbox, CheckboxIndicator } from "@ui-sdk/react/checkbox"
@@ -882,11 +873,6 @@ export function extractFieldKey(field: FieldPresentation): string {
   return field.fieldId
 }
 
-/**
- * Build the structured action draft payload from flat field draft state:
- * - Decimals stay exact text strings (VAL-EXACT-1, zero binary float loss).
- * - Integers (`format: "integer"`) parse to exact JSON integers via `parseExactInteger` (never silently rounded).
- */
 export function buildFormDraftPayload(fields: readonly FieldPresentation[], draft: Readonly<Record<string, unknown>>): Record<string, unknown> {
   const out: Record<string, unknown> = {}
   for (const field of fields) {

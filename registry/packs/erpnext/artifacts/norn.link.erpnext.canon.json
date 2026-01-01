@@ -18,7 +18,7 @@
         "justification": "Every Sales Invoice, credit notes included, is an invoice; the canon also covers purchase invoices.",
         "relation": "subsumed_by",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.finance.invoice"
         ]
@@ -33,7 +33,7 @@
         "justification": "Each item row is one charged line.",
         "relation": "subsumed_by",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.finance.invoice.line"
         ]
@@ -48,7 +48,7 @@
         "justification": "A customer is an agent in the customer role.",
         "relation": "subsumed_by",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.core.agent"
         ]
@@ -63,7 +63,7 @@
         "justification": "A supplier is an agent in the supplier role.",
         "relation": "subsumed_by",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.core.agent"
         ]
@@ -78,7 +78,7 @@
         "justification": "An item is a kind of good or service; templates and variants are both resource types.",
         "relation": "subsumed_by",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.core.resource.type"
         ]
@@ -93,7 +93,7 @@
         "justification": "A reference may also point at an order or journal entry; the canon allocation settles invoices only.",
         "relation": "subsumes",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.finance.payment.allocation"
         ]
@@ -108,7 +108,7 @@
         "justification": "A Journal Entry is a manually entered balanced transaction.",
         "relation": "subsumed_by",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.finance.accounting.transaction"
         ]
@@ -123,7 +123,7 @@
         "justification": "Purposes include transfers (Material Transfer) and transformations (Manufacture, Repack), so only the event superclass holds.",
         "relation": "subsumed_by",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.core.event"
         ]
@@ -138,7 +138,7 @@
         "justification": "A Sales Order is a sales commitment.",
         "relation": "subsumed_by",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.commerce.order"
         ]
@@ -153,7 +153,7 @@
         "justification": "A Delivery Note records goods moving to the customer.",
         "relation": "subsumed_by",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.core.event.transfer"
         ]
@@ -168,7 +168,7 @@
         "justification": "The billed customer is the invoice party.",
         "relation": "subsumed_by",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.finance.invoice.party"
         ]
@@ -183,7 +183,7 @@
         "justification": "Same ledger date.",
         "relation": "subsumed_by",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.finance.invoice.date.posting"
         ]
@@ -198,7 +198,7 @@
         "justification": "Same due date.",
         "relation": "subsumed_by",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.finance.invoice.date.due"
         ]
@@ -213,7 +213,7 @@
         "justification": "Same document currency.",
         "relation": "subsumed_by",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.finance.invoice.currency"
         ]
@@ -228,7 +228,7 @@
         "justification": "Total before taxes.",
         "relation": "subsumed_by",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.finance.invoice.amount.net"
         ]
@@ -243,7 +243,7 @@
         "justification": "Total taxes and charges.",
         "relation": "subsumed_by",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.finance.invoice.amount.tax"
         ]
@@ -258,7 +258,7 @@
         "justification": "Amount owed before rounding adjustment; ERPNext keeps a separate rounded total.",
         "relation": "subsumed_by",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.finance.invoice.amount.total"
         ]
@@ -273,7 +273,7 @@
         "justification": "ERPNext stores it; the canon derives it as the total less allocations.",
         "relation": "derived",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.finance.invoice.amount.total",
           "norn.finance.payment.allocation.amount"
@@ -289,7 +289,7 @@
         "justification": "A return is an invoice with a negative total in the canon.",
         "relation": "derived",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.finance.invoice.amount.total"
         ]
@@ -304,7 +304,7 @@
         "justification": "The billed item.",
         "relation": "subsumed_by",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.finance.invoice.line.resource"
         ]
@@ -319,7 +319,7 @@
         "justification": "Billed quantity; ERPNext keeps the unit in a separate field.",
         "relation": "subsumed_by",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.finance.invoice.line.quantity"
         ]
@@ -334,7 +334,7 @@
         "justification": "Line amount.",
         "relation": "subsumed_by",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.finance.invoice.line.amount"
         ]
@@ -349,7 +349,7 @@
         "justification": "Receive and Pay are the canon directions; Internal Transfer has none.",
         "relation": "subsumes",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.finance.payment.direction"
         ]
@@ -364,7 +364,7 @@
         "justification": "The paying or paid party.",
         "relation": "subsumes",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.finance.payment.party"
         ]
@@ -379,7 +379,7 @@
         "justification": "Same ledger date.",
         "relation": "subsumes",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.finance.payment.date.posting"
         ]
@@ -394,7 +394,7 @@
         "justification": "Currency of the paid-from account.",
         "relation": "subsumes",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.finance.payment.currency"
         ]
@@ -409,7 +409,7 @@
         "justification": "Amount in the paid-from currency; multi-currency entries also carry a received amount.",
         "relation": "subsumes",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.finance.payment.amount"
         ]
@@ -424,7 +424,7 @@
         "justification": "Both are the amount not applied to any document.",
         "relation": "subsumes",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.finance.payment.amount.unallocated"
         ]
@@ -439,7 +439,7 @@
         "justification": "The referenced document may be an invoice, order or journal entry.",
         "relation": "subsumes",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.finance.payment.allocation.invoice"
         ]
@@ -454,7 +454,7 @@
         "justification": "Amount applied.",
         "relation": "subsumes",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.finance.payment.allocation.amount"
         ]
@@ -469,7 +469,7 @@
         "justification": "Submit posts and locks the invoice.",
         "relation": "subsumed_by",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.finance.invoice.post"
         ]
@@ -484,7 +484,7 @@
         "justification": "Cancel reverses a submitted invoice and keeps it.",
         "relation": "subsumed_by",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.finance.invoice.reverse"
         ]
@@ -499,7 +499,7 @@
         "justification": "Submit posts the payment.",
         "relation": "subsumes",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.finance.payment.post"
         ]
@@ -514,7 +514,7 @@
         "justification": "Cancel reverses a submitted payment.",
         "relation": "subsumes",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.finance.payment.reverse"
         ]
@@ -529,7 +529,7 @@
         "justification": "Posting into a closed period is refused.",
         "relation": "equivalent",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.finance.guard.period.closed"
         ]
@@ -544,7 +544,7 @@
         "justification": "Unequal debits and credits on a journal entry are refused; the canon guard covers every transaction.",
         "relation": "subsumed_by",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.finance.guard.entry.unbalanced"
         ]
@@ -559,7 +559,7 @@
         "justification": "A disabled customer is a disabled party.",
         "relation": "subsumed_by",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.finance.guard.party.disabled"
         ]
@@ -574,7 +574,7 @@
         "justification": "A supplier on hold is blocked like a disabled party.",
         "relation": "subsumed_by",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.finance.guard.party.disabled"
         ]
@@ -589,7 +589,7 @@
         "justification": "The ordering customer.",
         "relation": "subsumed_by",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.commerce.order.party"
         ]
@@ -604,7 +604,7 @@
         "justification": "The committed total.",
         "relation": "subsumed_by",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.commerce.order.amount.total"
         ]

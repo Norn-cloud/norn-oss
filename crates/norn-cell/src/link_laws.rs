@@ -1,5 +1,4 @@
 //! LAW-LINK-1: the link targets a governing law reads, from the store.
-//!
 //! Recovery re-evaluates a finding against the subject's *current* link and
 //! its target's current values ([`CurrentLinks`]): either side may have
 //! changed. Verifying a finding retained in history replays the evaluation
@@ -136,7 +135,6 @@ impl<S: SqlEngine> LinkTargets for PinnedLinks<'_, '_, S> {
         _source: &ObjectTypeName,
         _link: &str,
     ) -> Result<Vec<LinkedTarget>, LawEvaluationError> {
-        // LAW-LINK-MANY-1: a finding pins every source it read as `role/key`.
         let prefix = format!("{role}/");
         let mut found = Vec::new();
         for (name, pinned) in &self.links {
@@ -220,7 +218,6 @@ impl<S: SqlEngine> StoreReader<'_, S> {
     /// law reads from the links stored in `world` now (a to-one target, or an
     /// inverse role's sources). A host checking candidate laws against live
     /// data uses this, so a law that reads a link is evaluated, never skipped.
-    ///
     /// # Errors
     /// As [`norn_kernel::governing_laws::evaluate_linked`]: an unreadable
     /// link, unsupported semantics or exhausted fuel.

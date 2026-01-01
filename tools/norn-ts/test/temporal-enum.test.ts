@@ -63,17 +63,12 @@ test.skipIf(!checker)("Rust admits the authored mapping with a receipt-pinned so
       expect(checked.admitted).toBe(false)
       expect(checked.diagnostics.diagnostics.some(d => d.code === "source_schema.validation.promoted_inference")).toBe(true)
     } else {
-      // An observed candidate code set is not the enum: the field reads as
-      // text, and MAP-ENUM-TEXT-1 admits text into the enum target, whose
-      // membership the commit checks (an unknown code lands quarantined).
       expect(checked.diagnostics.diagnostics).toEqual([])
       expect(checked.admitted).toBe(true)
     }
   }
 }, 30_000)
 
-// MAP-ENUM-TEXT-1 relaxes free text only: a literal outside the target enum,
-// or a declared code set wider than it, still refuses statically.
 test.skipIf(!checker)("an enum target refuses an out-of-enum literal and a wider declared code set", () => {
   const check = (edit: (mapping: any, source: any) => void) => {
     const artifacts = JSON.parse(JSON.stringify(compiled().artifacts)) as any[]

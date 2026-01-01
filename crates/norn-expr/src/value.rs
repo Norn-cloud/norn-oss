@@ -164,7 +164,6 @@ impl fmt::Display for Number {
 }
 
 fn is_json_decimal(input: &str) -> bool {
-    // VAL-EXACT-1: one wire grammar for every decimal text decoder.
     norn_ir::Decimal::is_wire_decimal(input)
 }
 

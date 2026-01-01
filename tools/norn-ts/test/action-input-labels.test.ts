@@ -1,8 +1,3 @@
-/**
- * D66: an action's input carries display-only labels and wizard groups into
- * its lowered `inputSchema`, unchanged; the Rust checker owns every rule
- * over them. The schema's type and required fields are untouched.
- */
 import { describe, expect, test } from "bun:test"
 import { action, lowerAction, upsertInputObject } from "../src/builder/action.ts"
 import { record, text } from "../src/builder/schema.ts"

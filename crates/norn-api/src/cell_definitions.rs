@@ -1,12 +1,10 @@
 //! HOST-INSTALL-1: change a running cell's kernel definitions, plan first.
-//!
 //! `POST /v1/cell/definitions:plan` and `POST /v1/cell/definitions:apply`
 //! take a pack's artifacts (none in a reserved namespace) and admit them over
 //! the cell's active set the way an install does ([`kernel_set::admit_over`]):
 //! the retained artifacts, any of the same id replaced by its new version,
 //! re-admitted whole on the base the retained receipt records. Nothing is
 //! removed through this path.
-//!
 //! - **Authority** is [`Operation::WriteDefinitions`](crate::authz::Operation::WriteDefinitions) (the grant table's
 //!   definition writers: owner and admin), decided with the explicit scope
 //!   before the body is read. Anyone else gets the one opaque 403.
@@ -96,7 +94,7 @@ pub struct DefinitionsChangeRequest {
     /// Required by apply; a plan reports the version it planned against.
     #[serde(default)]
     pub expected_version: Option<u64>,
-    /// The pack's approvals (#1469): admitted against the submitted set's
+    /// The pack's approvals: admitted against the submitted set's
     /// actions, and installed with it in one transaction, so a new action
     /// is never live without its gate. A plan returns each one's
     /// restatement; an apply carries each one's `signoff` of it and the
@@ -401,8 +399,6 @@ fn candidate<E: SqlEngine>(
         let (next_version, checked) = if unchanged {
             (active.version, 0)
         } else {
-            // HOST-INSTALL-LIVE-1: the store's preflight runs the live-law
-            // check every install runs, on the migration candidate's view.
             let version = store
                 .check_definitions(
                     &model,
@@ -478,7 +474,7 @@ pub(crate) fn set_action_specs(
 }
 
 /// Admit every approval of the change against the candidate set's actions
-/// (#1469); with `signed_at`, as an apply. One approval per action, and one
+/// with `signed_at`, as an apply. One approval per action, and one
 /// refusal refuses the change. Also refuses introducing `clock` derivation on
 /// any action that remains gated by an active approval.
 fn riding<E: SqlEngine>(
@@ -521,12 +517,6 @@ fn riding<E: SqlEngine>(
         return Ok(Vec::new());
     }
     let actor = actor.ok_or_else(crate::authz::read_denied)?;
-    // #1469 S2: one gate per action in the FINAL set. The change's own
-    // approvals were checked against each other above; an active approval
-    // the change revises gates whatever its new payload says, so it is not
-    // counted at its old action (a gate moved off an action frees it for a
-    // replacement in the same change). Each revision is still compare-and-set
-    // at commit.
     approvals
         .iter()
         .enumerate()
@@ -635,7 +625,6 @@ pub fn live_law_refusal(error: &CellError) -> Option<Refusal> {
 fn held_back(findings: &[RefusalDiagnostic]) -> Option<Refusal> {
     let errors: Vec<RefusalDiagnostic> = findings
         .iter()
-        // LIVE-FAIL-CLOSED-1: unchecked is refused whatever its severity says.
         .filter(|finding| finding.severity == "error" || finding.code == codes::LIVE_DATA_UNCHECKED)
         .cloned()
         .collect();
@@ -679,7 +668,7 @@ pub fn plan_definitions<E: SqlEngine>(
     Ok(plan)
 }
 
-/// Record the change's approvals in `plan`. #1469 S3: each one is changed
+/// Record the change's approvals in `plan`. each one is changed
 /// or unchanged by its own payload, signed or not, and a changed gate
 /// installs the next version even over an unchanged set.
 fn with_approvals(
@@ -703,7 +692,7 @@ pub struct SourceApproval {
     pub restatement: Option<String>,
 }
 
-/// The dev host's source approvals (DEV-DEFINITIONS-1, #1469 S2): each of
+/// The dev host's source approvals: each of
 /// `declared` (`(id, payload)`) admitted, restated and signed by `actor` at
 /// `signed_at` the way `:apply` admits an approval riding a set, against
 /// `canonical_set`'s actions; and the retirement of every active approval
@@ -712,7 +701,6 @@ pub struct SourceApproval {
 /// approvals append nothing. The revisions ride one install of the set
 /// ([`DevHost::install_definitions_riding`]), so none of them, and no
 /// action of the set, is ever live without the others.
-///
 /// # Errors
 /// The id of the first refused approval and its refusal; a refusal returns
 /// nothing to commit.
@@ -733,10 +721,6 @@ pub fn source_approvals<E: SqlEngine>(
         .filter(|record| declared.iter().all(|(id, _)| *id != record.id))
         .map(|record| record.id.clone())
         .collect();
-    // #1469 S2: uniqueness is of the FINAL set. Every declared approval is
-    // checked against the other declared ones below, so no active approval
-    // this reload revises or retires counts at its old action: a gate moved
-    // to another action frees its old one for a replacement in this reload.
     let superseded: std::collections::BTreeSet<String> = retiring
         .iter()
         .cloned()
@@ -868,10 +852,6 @@ pub fn apply_definitions<E: SqlEngine>(
             plan,
         });
     }
-    // HOST-INSTALL-LIVE-1: the install itself runs the live-law check, under
-    // the write epoch, on the migration candidate's view.
-    // #1469: the set and its approvals in one store transaction; any
-    // refusal, of the set or of an approval, publishes nothing.
     let installed = host.install_definitions_riding(model, input, Some(expected), &changes)?;
     plan.checked_objects = host.cell()?.store().live_law_checked();
     Ok(DefinitionsApplied {

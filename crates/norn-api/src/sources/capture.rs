@@ -112,7 +112,6 @@ pub(super) fn load_connector_profile<E: SqlEngine>(
     } else {
         config.mapping.clone()
     };
-    // SYNC-PAGE-1: the host's page size, when it sets one.
     if let Some(rows) = config.page_size {
         for feed in &mut profile.feeds {
             match &mut feed.paging {
@@ -629,11 +628,10 @@ pub fn kept_upload_key(upload_id: &str) -> String {
     crate::uploads::sha256_hex(upload_id.as_bytes())
 }
 
-/// Keep `upload` in the cell (UPLOAD-RECORD-1). The same bytes kept again
+/// Keep `upload` in the cell. The same bytes kept again
 /// are already kept; new bytes for the same upload are its next version.
 /// A cell whose definitions predate `source.Upload` first gets the cell's
 /// own sources pack through the governed install ([`ensure_upload_records`]).
-///
 /// # Errors
 /// The pack could not be installed, the cell refused the record, or the
 /// write failed.
@@ -702,7 +700,6 @@ const SOURCES_PACK: [&str; 6] = [
 /// UPLOAD-RECORD-1 for a cell provisioned before `source.Upload`: install the
 /// cell's own sources pack as the next governed definitions version (the
 /// shared install path, DEFS-REOPEN-1), once. `Ok(true)` when it installed.
-///
 /// # Errors
 /// The pack is refused or the install fails; the upload is then refused,
 /// never completed without its record.

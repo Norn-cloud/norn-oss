@@ -1,4 +1,4 @@
-//! Restore equivalence evidence for `AUTOMATION-OUTBOX-1` (#1704): what an
+//! Restore equivalence evidence for `AUTOMATION-OUTBOX-1`: what an
 //! export records about a paused commit's inline candidates, and which target
 //! ids an NFC export cannot tell apart.
 
@@ -13,7 +13,7 @@ use crate::read::StoreReader;
 use crate::store::{CommitBatch, WrittenRow};
 
 /// Export-only evidence of the inline candidates a paused commit recorded
-/// (#1704). An export carries NFC identities, so a cursor alone does not pin
+/// . An export carries NFC identities, so a cursor alone does not pin
 /// the inline/deferred partition: two traversals can pause at the same target
 /// after emitting different candidates. A restore replays the commit and
 /// accepts its continuation only when the replayed candidates encode to the

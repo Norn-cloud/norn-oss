@@ -1,29 +1,3 @@
-/**
- * Studio's record page as a server-held Widget UX document (#1762 milestone C2): the first page
- * Studio draws with `<NornAppRenderer>` from a definition the cell admitted and serves.
- *
- * One page serves every object type: its context names the record (`objectType`, `id`, from the
- * route), and its one read is a context read of that record (UI-CONTEXT-READ-1), its links and its
- * lineage, which the cell decides. The page machine owns the read's every outcome:
- *
- * - `loading` and `refreshing` wait for the read, each with a deadline, and handle every outcome a
- *   read can have (L2): the record (`showing`), a record the cell does not serve to this reader
- *   (`absent`: not served, or refused as not visible), and everything else (`failed`).
- * - `failed` offers a person's Retry (L4); `showing` reads again on a person's Read again, keeping
- *   the record on screen while it does (`refreshing`); `absent` reads again after a correction.
- * - An action that finishes while `refreshing` (its Read again, or a correction) is never dropped:
- *   the read in flight may predate it, so it is cancelled, and its `cancelled` outcome reads again.
- *
- * What the page shows in each state is a Tier 2 catalog island (UI-CATALOG-1), held in the states
- * it is drawn in: it receives the read's closed state and draws it through `matchReadState`. The
- * islands are Studio's (`apps/studio/src/record/islands.tsx`, typed by the generated
- * `RequiredCatalogRegistry`); nothing in them decides a read, a refusal or a permission.
- *
- * Every text is a source message (`msg`): Studio draws it through its translations.
- *
- * `bun test registry/studio` (tools/norn-ts `studio-pages.test.ts`) lowers this file and holds the
- * committed artifact to it; `NORN_PACKS_UPDATE=1` writes it.
- */
 import * as W from "../../tools/norn-ts/src/builder/widget.ts"
 
 const { msg } = W

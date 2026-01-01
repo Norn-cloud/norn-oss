@@ -1,17 +1,3 @@
-//! Declared invariants of object types and interfaces (T1-ONT-1d, #2514; ruling
-//! 2026-09-09 §5 "declared invariants", expressed in ZEN Expression per
-//! 2026-09-25 §3).
-//!
-//! An [`Invariant`] is a boolean ZEN Expression over an object's properties.
-//! Integrity constraints veto violating commands; quality expectations do not.
-//! Observations preserve external state and emit findings for either class.
-//! Object types inherit invariants from supertypes;
-//! implementing an interface also requires its invariants. A subtype may add
-//! invariants but may never remove or replace one. The expression reads the
-//! object through `self` (`self.total >= 0`); the checker parses and types it
-//! against the owning object or interface contract, and enforcement at commit
-//! is the kernel's.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 

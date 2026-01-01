@@ -1,6 +1,5 @@
-//! Core 08 Fork Unit 2b (E4, #1947, `FORK-EVIDENCE-1` Lemma L6): pin-bound
+//! Core 08 Fork Unit 2b (E4,, `FORK-EVIDENCE-1` Lemma L6): pin-bound
 //! fork writes and auditable fork-local simulated evidence for Decision Cards.
-//!
 //! Under storage version 12, every commit newly minted inside a forked store
 //! binds its durable [`ForkPin`] directly into:
 //! - [`ReceiptBody::fork_pin`](crate::store::ReceiptBody::fork_pin) (hashed
@@ -8,7 +7,6 @@
 //! - [`WrittenRow::fork_world`](crate::store::WrittenRow::fork_world), and
 //! - [`LedgerEntry::fork_pin`](crate::read::LedgerEntry::fork_pin) /
 //!   [`LedgerEntry::hash`](crate::read::LedgerEntry::hash).
-//!
 //! Ordinary `main`-world receipt bodies and ledger entries omit these fields
 //! and keep byte-identical hashes (`ExportRecord::storage_version` records
 //! `STORAGE_VERSION` 12 per `ENGINE-UPGRADE-1`). Two invariants hold across
@@ -222,7 +220,6 @@ pub struct ForkCommitEvidence {
 
 /// Persisted, auditable simulated evidence handle suitable for attachment to a
 /// main-world Decision Card (`FORK-EVIDENCE-1`, Core 08 Fork Unit 2b).
-///
 /// Outlives fork discard/expiry/promotion: [`Self::verify`] authenticates the
 /// question pins, optional world comparison, and backing
 /// [`ForkCommitEvidence`] chain up to `question_revision` without needing the
@@ -439,7 +436,6 @@ impl SimulatedDecisionCardEvidence {
 /// FORK-EVIDENCE-1 (Lemma L6): authenticate a receipt as genuine `main`-world
 /// evidence, refusing `core.world.fork_evidence_forbidden` if it carries any
 /// fork pin or fork-minted written row tag (at any nesting depth).
-///
 /// # Errors
 /// `core.world.fork_evidence_forbidden` for any fork-minted receipt;
 /// [`CellError::LedgerCorrupt`] if `receipt.hash` disagrees with `receipt.body`
@@ -485,7 +481,6 @@ pub(crate) fn refuse_fork_bound_export_record(record: &ExportRecord) -> Result<(
 /// `main`-world evidence, refusing `core.world.fork_evidence_forbidden` if its
 /// receipt, written rows, or ledger entries carry a fork pin (at any nesting
 /// depth).
-///
 /// # Errors
 /// `core.world.fork_evidence_forbidden` for any fork-minted record;
 /// [`CellError::LedgerCorrupt`] if envelope, receipt, batch, or ledger entry
@@ -498,7 +493,6 @@ pub fn verify_main_export_record(record: &ExportRecord) -> Result<(), CellError>
 
 /// Independently verify one exported [`ForkCommitEvidence`] record without
 /// needing the fork store open (`FORK-EVIDENCE-1`, Unit 2b).
-///
 /// # Errors
 /// `core.world.fork_evidence_forbidden`, `core.world.fork_invalid_world`,
 /// `BindingMismatch`, or `LedgerCorrupt` if any pin, lineage chain, cell
@@ -556,14 +550,12 @@ impl<E: SqlEngine> CellStore<E> {
     /// Core 08 Fork Unit 2b (`FORK-EVIDENCE-1`): export explicitly simulated,
     /// pin-bound evidence for one commit minted after this fork lineage's
     /// `main_horizon` (`commit_seq > pin.main_horizon`).
-    ///
     /// Unlike [`Self::export_record`] (which remains fenced to `main`-world
     /// commits `<= main_horizon`), this method returns a [`ForkCommitEvidence`]
     /// bound to the fork's durable [`ForkPin`] (plus cryptographic lineage
     /// records chaining inherited commits to `pin.base`) so Decision Cards can
     /// persist and independently verify simulated evidence even after the fork
     /// is discarded.
-    ///
     /// # Errors
     /// `core.world.simulation_forbidden` on `main`; `core.world.fork_closed`
     /// on a closed fork; `core.world.fork_invalid_world` for commits at or

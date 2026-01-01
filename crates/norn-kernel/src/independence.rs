@@ -1,13 +1,3 @@
-//! ACTOR-INDEPENDENT-1 (#1091, Astra ruling on #1101): an independent-actor
-//! check guards the effective transition, not only the action declaring it.
-//!
-//! Hosts bind the guards of every admitted action
-//! ([`crate::TypeCatalog::with_transition_guards`]). At commit the kernel
-//! applies every guard on the fired transition, whichever action fires it,
-//! and refuses a synchronous writer that fires a guarded transition. A guard
-//! property must be able to hold only a stamped principal: a protected,
-//! stored property with no default and no lifecycle.
-
 use std::collections::BTreeSet;
 
 use norn_ir::{ActionEffectProgram, ActionRoot, ObjectTypeName, PropertyId, TransitionId};

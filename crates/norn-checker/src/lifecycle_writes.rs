@@ -1,26 +1,22 @@
-//! Lifecycle writes of decisions and actions (T3-LIFE-2, #2673; ruling
 //! 2026-09-25 §2): "The checker verifies that every rule that writes that
 //! property only emits declared transitions."
-//!
 //! # The fact change (T2)
 //!
 //! A decide graph's `facts` items are [`norn_ir::FactChange`] records. The
 //! graph's `outputSchema` declares the item schema as one closed record over
 //! [`norn_ir::FACT_CHANGE_MEMBERS`] (`validate_fact_change_schema`, run with
 //! the decision contract; [`codes::INVALID_FACT_CHANGE`]):
-//!
 //! - `op`, `objectType`, and `key` are declared and required; `key` is a
 //!   string.
 //! - `op` is a string `enum` of the ops the decision emits, and `objectType`
 //!   a string `enum` of the object types it writes.
 //! - Every member an emitted op carries is declared (`create`: `values`;
 //!   `set`: `property`, `value`; `transition`: `lifecycle`, `transition`;
-//!   `patch`: `patch`, #3080), and no other member is.
+//!  `patch`: `patch`), and no other member is.
 //! - `property`, `lifecycle`, and `transition` are string `enum`s, and
 //!   `values` and `patch` are closed records.
-//!
 //! The evaluator validates every emitted record against this schema
-//! (T3-DEC-2), so the enums bound what a decision can write whatever its
+//! so the enums bound what a decision can write whatever its
 //! expressions compute: a computed transition id is constrained by the
 //! `transition` enum, which must be a subset of the declared ids (below).
 //! A **literal** fact-change value in an expression site is also checked
@@ -34,14 +30,13 @@
 //! name (declared or inherited, [`crate::EffectiveObjectType::lifecycles`]).
 //! Every combination the schema admits is checked, because the closed schema
 //! cannot correlate an object type with a property:
-//!
 //! - every `objectType` value names an object type of the set or the base
 //!   ([`codes::UNKNOWN_FACT_OBJECT_TYPE`]) the rule's scope can see
 //!   ([`crate::artifact_set::codes::INCOMPATIBLE_SCOPE`]);
 //! - `set` never names a lifecycle property, and no `patch` member is one
 //!   ([`codes::DIRECT_WRITE`]): a status changes only through a declared
 //!   transition, so the lifecycle is the single owner of the machine;
-//! - `transition` is checked per target object type (#3080): each
+//! - `transition` is checked per target object type: each
 //!   `lifecycle` value is declared by at least one written type
 //!   ([`codes::NOT_A_LIFECYCLE`]), and each `transition` id by that
 //!   lifecycle of every written type that declares it
@@ -69,12 +64,11 @@
 //! - a type whose effective lifecycles cannot be resolved (the catalog is
 //!   blocked by a finding on an artifact it depends on) fails closed
 //!   ([`codes::UNRESOLVED_LIFECYCLES`]): its status writes cannot be checked.
-//!
 //! Actions follow the same rule ([`crate::action_set`]): `upsert_input_object`
 //! may modify, so an input schema property that is a lifecycle property of
 //! the target is a [`codes::DIRECT_WRITE`], and a created object takes its
 //! default initial state. An action changes a status only through the
-//! `fire_transition` effect (T3-LIFE-3, #2867), which names the lifecycle
+//! `fire_transition` effect, which names the lifecycle
 //! ([`codes::NOT_A_LIFECYCLE`]) and a transition id its effective lifecycle
 //! declares ([`codes::UNKNOWN_TRANSITION`]), exactly like a `transition` fact
 //! change; [`crate::check_action_firing`] checks one call against an object's
@@ -506,7 +500,7 @@ pub fn fact_decisions<'a>(
 }
 
 /// `transition` names lifecycle properties and transition ids they declare,
-/// checked per target object type (#3080): a lifecycle in the `lifecycle`
+/// checked per target object type: a lifecycle in the `lifecycle`
 /// enum must be declared by at least one object type the decision writes
 /// ([`codes::NOT_A_LIFECYCLE`]), and every id in the `transition` enum by
 /// that lifecycle of **every** written type that declares it
@@ -643,7 +637,7 @@ impl Target<'_> {
             .collect()
     }
 
-    /// `patch` never names a lifecycle property (#3080): every member of the
+    /// `patch` never names a lifecycle property: every member of the
     /// `patch` record is checked against this type, like a `set` property.
     fn patch_findings(&self) -> Vec<Diagnostic> {
         let kind = self.kind;

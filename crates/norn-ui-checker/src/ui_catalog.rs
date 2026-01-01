@@ -1,6 +1,5 @@
-//! Laws of catalog components (UI-CATALOG-1): custom UI in any framework, joined to Norn only by
+//! Laws of catalog components: custom UI in any framework, joined to Norn only by
 //! typed contracts.
-//!
 //! A catalog entry declares typed props, its output events, its own machine (none for an opaque
 //! island), the accessibility behaviours it implements, its density tier and, optionally, the one
 //! field type it renders. A page places an entry with a `catalog` node whose props are ZEN

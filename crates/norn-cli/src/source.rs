@@ -1,5 +1,4 @@
 //! `norn source pull`: read one source and print sealed raw observations.
-//!
 //! `SRC-READ-1`: a pull only sends GET requests to its declared `ERPNext` connector.
 //! `SRC-IDENT-1`: canonical references come only from the reviewed crosswalk.
 //! SKUs, labels and arrival order never establish identity, and a row outside

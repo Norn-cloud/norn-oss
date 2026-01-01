@@ -14,12 +14,8 @@ smallvec = { version = "1", features = ["union"] }
 anyhow = "1"
 ahash = { version = "0.8", default-features = false, features = ["std", "no-rng"] }
 bumpalo = { version = "3", features = ["collections"] }
-# Norn (#1436, #1584, #1440): civil calendar arithmetic and TZif parser for
-# pure deterministic temporal values; versioned IANA tzdb bundles are injected
-# explicitly via `TzdbLookup` (no clock, no host zoneinfo, no runtime jiff-tzdb).
 jiff = { version = "0.2.37", default-features = false, features = ["std"] }
 once_cell = "1"
-# Norn (#3404): the only regex backend.
 regex-lite = "0.1"
 serde = { version = "1", features = ["rc", "derive"] }
 serde_json = { version = "1", features = [] }

@@ -1,6 +1,5 @@
 //! End-to-end `norn-checker` verification for `registry/packs/compute-units`
 //! and `registry/packs/analytics`:
-//!
 //! 1. Full admission over `registry/core/artifacts/*` with zero errors.
 //! 2. `VAL-UNIT-1` + `VAL-RATE` dimensional checking on
 //!    `Rate<USD, {token}> × Quantity<{token}> → Money<USD>` (positive admission,

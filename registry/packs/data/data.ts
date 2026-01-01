@@ -1,15 +1,3 @@
-/**
- * `data` constitutional ontology pack: Data, Provenance, Observation & Quality.
- *
- * Grounded in W3C (`PROV-O`, `DCAT v3`, `SOSA/SSN`, `DQV`, `OWL-Time`) and ISO
- * (`ISO/IEC 21838-2` BFO, `ISO/IEC 11179`, `ISO/IEC 25012` / `ISO 8000`, `ISO 8601`).
- *
- * Opt-in pack under `registry/packs/data/`: keeps embedded cell base fixtures
- * untouched while providing reusable interfaces, executable `LAW-LINK-1`
- * temporal causality laws (`DATA-CAUSAL-1`), and concrete reference object types
- * exercising every interface, `acyclic: true` revision chain, and `LIFE-SOUND-1..8`
- * quality-finding resolution lifecycle.
- */
 import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
 import { Agent } from "../../core/src/rea.ts"
@@ -188,9 +176,6 @@ export const Derivation = Norn.interfaceType({
   ],
 })
 
-// DATA-CAUSAL-1 (LAW-LINK-1 + LAW-INTERFACE-1): temporal causality laws attached
-// to `data.Derivation` and inherited by every concrete implementation.
-
 export const inputKnownBeforeActivityEnd = Norn.law("input_known_before_activity_end", {
   on: Derivation,
   must: (self) => Norn.timestampAtOrBefore(self.input_snapshot.known_at, self.activity.ends_at),
@@ -214,8 +199,6 @@ export const distinctSnapshots = Norn.law("distinct_snapshots", {
   must: (self) => self.input_snapshot.snapshot_id !== self.output_snapshot.snapshot_id,
   because: "DATA-CAUSAL-1: a derivation must connect two distinct snapshots (non-reflexive lineage edge).",
 })
-
-// LAW-EXAMPLE-1 checked valuations for DATA-CAUSAL-1 laws.
 
 export const inputKnownBeforeEndHolds = Norn.example("input known before activity end holds", {
   of: inputKnownBeforeActivityEnd,
@@ -322,7 +305,6 @@ const ObservationInvariantInput = Schema.Struct({
  * (`sosa:resultTime`), allowing late-arriving observations while forbidding
  * observation before occurrence.
  */
-// TODO(PR #1781): disjointWith: [EconomicEvent, Commitment, Claim]
 export const Observation = Norn.interfaceType({
   name: "data.Observation",
   role: "happening",
@@ -520,10 +502,6 @@ export const SnapshotRecord = Norn.type({
   ],
 })
 
-/**
- * Concrete derivation edge implementing `data.Derivation` and inheriting all
- * `DATA-CAUSAL-1` (`LAW-LINK-1`) causality laws.
- */
 export const DerivationLink = Norn.type({
   name: "data.DerivationLink",
   role: "happening",
@@ -583,12 +561,6 @@ export const TelemetryEvent = Norn.type({
   ],
 })
 
-/**
- * Concrete quality-finding resolution case implementing `data.QualityFinding`
- * with a sound `LIFE-SOUND-1..8` resolution lifecycle (`open -> acknowledged |
- * quarantined | resolved`, `acknowledged -> quarantined | resolved`,
- * `quarantined -> resolved`, `resolved` immutable completed ending).
- */
 export const QualityCase = Norn.type({
   name: "data.QualityCase",
   role: "happening",

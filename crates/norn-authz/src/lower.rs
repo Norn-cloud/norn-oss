@@ -1,5 +1,4 @@
-//! `AccessIR` → Cedar policy compiler (T5-AZ-2, #2577).
-//!
+//! `AccessIR` → Cedar policy compiler.
 //! Every [`AccessRule`] lowers to exactly one Cedar `permit`:
 //!
 //! ```text
@@ -7,8 +6,7 @@
 //! permit (
 //!   principal is Norn::Actor,
 //!   action in [Norn::Action::"<actionId>", ...],
-//!   resource is <a::b::Type>
-//! )
+//!  resource is <a::b::Type>.
 //! when {
 //!   principal.scope == context.scope &&
 //!   resource.scope == context.scope &&
@@ -813,7 +811,6 @@ fn lower_rel(
     };
 
     if role == "acted_by" && rel.from == RelEndpoint::Resource {
-        // #2950's host-maintained relation remains a set of Actor entities.
         return Some(format!(
             "(resource has {attribute} && principal in resource[{attribute}])"
         ));

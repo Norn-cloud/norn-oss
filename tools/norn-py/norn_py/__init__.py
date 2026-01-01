@@ -1,4 +1,4 @@
-"""Experimental max-strict typed Python authoring spike for Norn (#1389 Option B)."""
+"""Experimental max-strict typed Python authoring spike for Norn."""
 
 from .canonical import (
     NORN1_DOMAIN_TAG,

@@ -1604,7 +1604,6 @@ fn native_order_folds_a_law_exception_tree() {
         expression: norn_ir::ZenExpression("true".into()),
     };
     let id = low.law.id.clone();
-    // Two overlapping siblings both lift the law (R3): no conflict outcome.
     low.law.exceptions = vec![
         law_exception("a", &id, "true"),
         law_exception("b", &id, "true"),
@@ -1807,10 +1806,6 @@ fn installed_flat_legacy_exceptions_admit_through_the_base_decode() {
     assert!(codes(partial).0);
 }
 
-/// LIFE-SOUND-9 (ruling on #1313): a defeasible `within` stays refused by LAW-WITHIN-1, and is
-/// admitted only when every live state where its exception could cancel the deadline still
-/// reaches a declared good or compensated ending; otherwise it is refused with the failing
-/// states and the smallest blocking set.
 #[test]
 fn a_defeasible_within_is_admitted_only_with_a_cancellation_proof() {
     use norn_checker::deontic::{
@@ -1878,7 +1873,6 @@ fn a_defeasible_within_is_admitted_only_with_a_cancellation_proof() {
         check_defeasible_requirement(&unbound, &env, &chart(true), &states),
         Err(DefeasibleWithinRefusal::Requirement(R::InvalidBinding))
     );
-    // A strict within is exactly LAW-WITHIN-1.
     check_defeasible_requirement(&within_requirement(), &env, &chart(false), &states)
         .expect("no exception, no proof needed");
 }

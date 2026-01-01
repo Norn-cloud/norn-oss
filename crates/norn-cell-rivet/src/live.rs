@@ -1,11 +1,9 @@
 //! Live reads over one WebSocket per client (UI-LIVE-1, protocol
 //! `norn.live.v1`): the native port of `apps/norn-cell-do/subscribe.mjs`.
-//!
 //! A subscription names a GET route of this cell. The cell answers it the way
 //! it answers that GET, as the subscriber, after every commit this actor
 //! makes; only a changed answer is sent. Nothing here reads data or decides
 //! access. A token the cell no longer admits ends the socket (4401).
-//!
 //! The router ([`crate::router`]) accepts the client's socket and opens one
 //! to this actor through the engine's gateway. Its first frame is the
 //! router's `norn.hello`, carrying the caller's `Authorization` and the scope

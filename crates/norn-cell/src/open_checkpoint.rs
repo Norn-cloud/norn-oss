@@ -1,19 +1,6 @@
-//! OPEN-CHECKPOINT-1 (#1533): an open verifies the history committed since
-//! the cell's last verified checkpoint, not every commit from genesis, so
-//! open time stays flat as the history grows.
-//!
-//! A checkpoint names a ledger head this engine verified (its commit count,
-//! last event sequence and hash), the RFC 6962 root of the first `commits`
-//! receipt digests, and digests of what live reads consume from the history
-//! it covers: the quantity receipts, the last export record and the retained
-//! definition versions. It is metadata, not evidence: it is never part of a
-//! receipt, a ledger event or an export.
-//!
-//! # Claim and threat model (#1551 round 4)
-//!
+//! # Claim and threat model
 //! The adversary can rewrite the cell file (any row, its digests, and the
 //! checkpoint row together) but does not hold the host's checkpoint key.
-//!
 //! - A checkpointed cell detects every edit a genesis open detects. Edits
 //!   to live state are detected at open. Edits to history are detected
 //!   within one history scrub ([`crate::scrub`]), and no read that depends
@@ -21,7 +8,7 @@
 //! - Forging a checkpoint needs the key. The row is MAC'd (HMAC-SHA256,
 //!   [`CheckpointKey`]) over every column and the cell's identity, under a
 //!   key the host keeps outside the file. A pin stored in the file cannot
-//!   authenticate itself (round 3, S2); only the MAC makes the pins trusted.
+//!  authenticate itself (S2); only the MAC makes the pins trusted.
 //! - Missing key, a malformed row, a MAC that does not verify, no identity,
 //!   or a checkpoint past the end of the file (a restore that trimmed
 //!   history): the open is a genesis open, never a refusal.
@@ -99,10 +86,10 @@ pub(crate) const EVERY: u64 = 128;
 
 /// The most commits a commit's own checkpoint advancement verifies. A
 /// longer gap (a checkpoint seeded behind a busy head) is closed by the
-/// scrub, off the commit path, never inside a commit (S10, #1551 round 3).
+/// scrub, off the commit path, never inside a commit (S10).
 pub(crate) const MAX_ADVANCE: u64 = 2 * EVERY;
 
-/// OPEN-CHECKPOINT-1 (#1551 round 4): the key the host authenticates its
+/// OPEN-CHECKPOINT-1: the key the host authenticates its
 /// cells' open checkpoints with. It is held outside every cell file (the
 /// host's secret store) and given to the engine when the host opens it
 /// ([`crate::StoreOptions::checkpoint_key`],
@@ -171,10 +158,10 @@ pub(crate) struct OpenCheckpoint {
     /// quantity receipt among the first `head.commits`, from
     /// [`quantity_seed`]. It names which covered receipts carry quantity, so
     /// an open replays the quantity projections from those receipts alone
-    /// and a quantity receipt hidden from that lookup refuses (S1, #1551).
+    /// and a quantity receipt hidden from that lookup refuses (S1).
     pub(crate) quantity_receipts: String,
     /// The last export record at or before the head, if any: its commit and
-    /// stored digest (S2, #1551 round 2). An open checks the current cell
+    /// stored digest (S2). An open checks the current cell
     /// identity against this record, so the record cannot be rewritten
     /// together with the identity.
     pub(crate) export: Option<ExportPin>,
@@ -194,7 +181,7 @@ pub(crate) struct ExportPin {
     pub(crate) hash: String,
 }
 
-/// What an open finds in the checkpoint table (#1551 round 4). Only
+/// What an open finds in the checkpoint table. Only
 /// [`Loaded::Authentic`] shortens an open; every other case is a genesis
 /// open, never a refusal.
 #[derive(Debug)]
@@ -263,9 +250,8 @@ fn mac(
 
 /// The checkpoint row. Every column is qualified by the table alias, so a
 /// column an older layout lacks is an error under either setting of
-/// SQLite's double-quoted-string mode, never a string literal (S5, #1551).
-///
-/// S2 (#1551 round 5): every column is projected safely inside SQLite so
+/// SQLite's double-quoted-string mode, never a string literal (S5).
+/// S2: every column is projected safely inside SQLite so
 /// malformed values confined to `_norn_open_checkpoint` (integers outside
 /// `0..=MAX_SAFE_INTEGER`, non-finite floats, invalid UTF-8 text, or wrong
 /// storage classes) never abort row decoding at the Native or Workers SQL
@@ -337,13 +323,12 @@ pub(crate) fn definitions_digest(
         )
 }
 
-/// The cell's open checkpoint (#1551 round 4): authentic only when the row
+/// The cell's open checkpoint: authentic only when the row
 /// decodes cleanly and its MAC verifies under the engine's key and the cell's
 /// identity. Any malformed row (wrong SQLite column types, out-of-range
 /// integers, half-null optional pairs, bad MAC length or encoding) is treated
 /// as [`Loaded::Unauthentic`] so the open falls back to genesis instead of
 /// panicking, refusing a valid cell, or trusting partial fields (S2).
-///
 /// # Errors
 /// SQL failures, or a checkpoint table of an older layout (S5).
 pub(crate) fn load(engine: &impl SqlEngine) -> Result<Loaded, CellError> {
@@ -680,7 +665,7 @@ mod tests {
         Ok(mac(key, cell, fork_pin, row)?.verify_slice(tag).is_ok())
     }
 
-    /// #1551 round 4: the MAC binds every column, the cell's identity, the
+    /// the MAC binds every column, the cell's identity, the
     /// fork pin, and the key. A row MAC'd for one cell or fork does not verify
     /// for another or for `main`, and one changed column, or another key, fails it.
     #[test]
@@ -733,7 +718,7 @@ mod tests {
         Ok(())
     }
 
-    /// S2 (#1551): malformed checkpoint rows (wrong SQLite column types,
+    /// S2: malformed checkpoint rows (wrong SQLite column types,
     /// negative or out-of-range integers, floats, non-finite floats, invalid
     /// UTF-8 text, BLOBs, half-null boundary/export pairs, short or non-hex
     /// MAC) decode as `Loaded::Unauthentic` rather than erroring or panicking.
@@ -793,7 +778,7 @@ mod tests {
         Ok(())
     }
 
-    /// S5 (#1551 round 2): a checkpoint table of an older layout, with no
+    /// S5: a checkpoint table of an older layout, with no
     /// `quantity_receipts` column, refuses the load under either setting of
     /// SQLite's double-quoted-string mode. The unqualified form the load
     /// used before reads the missing column back as its own name when the

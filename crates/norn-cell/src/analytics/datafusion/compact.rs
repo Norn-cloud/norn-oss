@@ -1,8 +1,7 @@
-//! D137 (B2), #1765: mirror compaction. A table's segments grow by one per
+//! (B2), mirror compaction. A table's segments grow by one per
 //! sync; once more than [`COMPACT_AFTER`] are published, they are replaced
 //! by one segment of resolved versions: every version they hold, each with
 //! the commit interval the segments give it, tombstones dropped.
-//!
 //! The replacement is a streaming k-way merge, never the table's history in
 //! memory: every segment is in identity order ([`mirror::identity_order`]),
 //! each is read a bounded batch at a time, and one identity's rows across
@@ -171,7 +170,7 @@ impl Input {
     }
 }
 
-/// #1765: merge the segments at `paths` (in segment order, each in identity
+/// merge the segments at `paths` (in segment order, each in identity
 /// order) into the resolved segment `out`, numbered `seq`, holding at most
 /// a bounded share of `memory` at once.
 pub(super) fn merge(

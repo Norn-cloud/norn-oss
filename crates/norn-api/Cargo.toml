@@ -5,8 +5,6 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 description = "Generated core IR and checker API contracts"
-# Every integration test is a module of tests/suites.rs, one binary
-# (scripts/codemods/fold_integration_tests.py).
 autotests = false
 
 [[test]]
@@ -20,7 +18,6 @@ native = ["norn-cell/native"]
 scenario-harness = ["native"]
 
 [dependencies]
-# Host token verification (HOST-PRINCIPAL, #817): Ed25519 JWTs, pure Rust, wasm32-clean.
 base64 = { version = "0.23.1", default-features = false, features = ["std"] }
 # `zeroize`: 3.0 wipes a `SigningKey` (the OLAP credential issuer's seed) on drop
 # only with this feature; 2.2 got it through `std`.
@@ -39,7 +36,6 @@ serde = "1.0.228"
 serde_json = { version = "1.0.150", features = ["raw_value"] }
 # Upload digests and SigV4 request signing.
 sha2 = "0.10.9"
-# SYNC-URL-1: base URLs parsed as the host's `fetch` parses them (WHATWG).
 url = { version = "2.5.8", default-features = false, features = ["std"] }
 utoipa = "6.0.0"
 

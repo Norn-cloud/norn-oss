@@ -1,39 +1,3 @@
-//! Reactive queries over declared read slices (T10-RT-1, #2693; ruling
-//! 2026-09-25 §10).
-//!
-//! A subscription **declares** its read slice up front: one object type (its
-//! subtypes included), equality predicates on stored properties, and a
-//! result bound. The API may additionally capture bounded dependencies for
-//! admitted `WidgetIR` queries (proposed 2026-10-11 amendment). The [`Registry`] knows every
-//! slice, so after a commit it can tell which slices the commit touched:
-//!
-//! 1. **Bounded by the profile.** A slice whose bound exceeds the resource
-//!    limit profile's slice records (`norn.limits/1`: 1 000, ruling
-//!    2026-09-27 §1) is refused at subscribe time
-//!    ([`SubscribeError::OverProfile`]). A result that would exceed the
-//!    profile's canonical bytes is truncated and marked incomplete.
-//! 2. **Coalesced.** Identical slices share one [`QueryKey`] and are
-//!    evaluated once per commit, however many subscribers they have.
-//! 3. **Invalidated by intersection.** A changed object invalidates a slice
-//!    when its type is the slice's type (or a subtype) and it was in the
-//!    slice's last result (it may have left) or its new values match the
-//!    predicates (it may have entered). Unaffected slices are not
-//!    re-evaluated.
-//! 4. **Fan-out cap.** At most [`ReactiveLimits::max_fanout_per_commit`]
-//!    invalidated slices are re-evaluated inside the committing turn; the
-//!    rest are reported stale (subscribers re-read when they choose), so one
-//!    commit never does unbounded work.
-//!
-//! Evaluation ([`evaluate`]) reads the committed state through
-//! [`StoreReader`]; it is pure with respect to the turn and never writes.
-//! Broad scans are bounded by [`ReactiveLimits::max_scan`] examined rows
-//! (ids and types only; full records are read one candidate at a time): past
-//! it the result is marked incomplete, and an incomplete or stale slice is
-//! conservatively invalidated by every related change, rather than
-//! recomputed inline (an
-//! asynchronous projection with a freshness contract is the follow-up for
-//! scans that large).
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::{ResourceLimitProfile, RuntimeValue as Value};
@@ -706,8 +670,7 @@ pub fn evaluate_with_budget<E: SqlEngine>(
 /// [`evaluate_with_budget`] for one reader's view: only items `visible`
 /// admits are part of the result, and the bound counts visible items only,
 /// so a hidden object never shortens (and so reveals itself in) a result
-/// (#2997: per-object read authorization of subscriptions).
-///
+/// (per-object read authorization of subscriptions).
 /// # Errors
 /// SQL engine or decode errors; an unknown type.
 pub fn evaluate_visible_with_budget<E: SqlEngine>(

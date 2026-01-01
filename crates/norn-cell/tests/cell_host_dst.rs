@@ -1,7 +1,6 @@
 //! Seeded Deterministic Simulation Testing (DST) harness over Norn's four-verb
 //! `CellHost` (`commit`, `perform`, `observe`, `clock`) and `SqlEngine` boundary
-//! (Part of #1615, Related: #716).
-//!
+//! (Part of, Related: ).
 //! Evidence class: `sampled` and `runtime-enforced` seeded deterministic
 //! simulation. Override the default seed batch with `NORN_DST_SEED=<u64>` to
 //! replay any failure deterministically.
@@ -2228,8 +2227,6 @@ impl ActionDstHarness {
 fn run_action_dst_seed(seed: u64, steps: usize) -> DstResult<ActionCoverage> {
     ActionDstHarness::open(seed)?.run(steps)
 }
-
-// ------------------------------------------------------------------ Part 4: Two-Execution Confidentiality DST (#716)
 
 #[derive(Debug, Default, Clone)]
 struct ConfidentialityCoverage {

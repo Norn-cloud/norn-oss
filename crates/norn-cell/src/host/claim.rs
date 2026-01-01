@@ -1,6 +1,5 @@
-//! D03 (#1699) & D1: perform claims, durable reconciliation, and late-outcome
+//! & D1: perform claims, durable reconciliation, and late-outcome
 //! attachment over the immutable per-generation outbox ledger.
-//!
 //! A claim reads one FIFO row, replays its
 //! [`norn_kernel::world::outbox_ledger::OperationLedger`] from
 //! `_norn_outbox_record` to derive its
@@ -172,8 +171,6 @@ where
                 Ok(ClaimOutcome::Recorded { command, performed })
             }
             (_, OutboxState::Dispatched { .. } | OutboxState::OutcomeUnknown { .. }) => {
-                // WORLD-ISOLATE-1 (Fable S9): a fork inherits main's claim but
-                // can never learn or settle its real outcome.
                 self.store.refuse_perform_in_fork()?;
                 Ok(ClaimOutcome::OutcomeUnknown(command))
             }

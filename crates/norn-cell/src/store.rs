@@ -1,6 +1,4 @@
-//! The normalized SQLite-format cell store over a host-provided [`SqlEngine`]
-//! (T2-ST-1 #2540, T2-ST-2 #2541).
-//!
+//! The normalized SQLite-format cell store over a host-provided [`SqlEngine`].
 //! Objects and links live in the tables the DDL projection derives from the
 //! object model ([`Model`]); events, receipts, the command outbox, timers,
 //! the observation inbox, `perform` runs, and version high-water marks live in the
@@ -419,7 +417,7 @@ pub struct StoreOptions {
     /// pages to the file mid-transaction, which the crash simulations use to
     /// exercise hot-journal and WAL recovery.
     pub cache_pages: Option<u32>,
-    /// OPEN-CHECKPOINT-1 (#1551 round 4): the host's open-checkpoint key,
+    /// OPEN-CHECKPOINT-1: the host's open-checkpoint key,
     /// from its secret store, never from the cell file. `None` opens every
     /// time from genesis and records no checkpoint.
     pub checkpoint_key: Option<crate::open_checkpoint::CheckpointKey>,
@@ -427,7 +425,7 @@ pub struct StoreOptions {
 
 /// The native page cache a file-backed store keeps when
 /// [`StoreOptions::cache_pages`] is `None`: 16 MiB, so one import page's
-/// transaction fits without spilling (INGEST-CACHE-1).
+/// transaction fits without spilling.
 pub const DEFAULT_CACHE_KIB: u32 = 16 * 1024;
 
 /// One retained, checker-admitted definition set installed in the cell.
@@ -539,7 +537,7 @@ pub struct DefinitionInstallRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retained: Option<crate::retained::RetainedDefinitionChange>,
     /// Retained revisions committed with this install's kernel set, in the
-    /// same transaction (#1469: a pack's approvals publish with its actions,
+    /// same transaction (a pack's approvals publish with its actions,
     /// or not at all).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub riding: Vec<crate::retained::RetainedDefinitionChange>,
@@ -1164,9 +1162,8 @@ fn validate_readmission(
 /// A whole-object write: the `CellHost` commit's fact write, after the
 /// kernel's compare-and-swap check (the new version is the current one plus
 /// one; versions never repeat for an id within its type hierarchy).
-///
 /// Externally tagged (`{"put": {...}}`): an internally tagged decoder would
-/// buffer the exact values through `f64` (#2770).
+/// buffer the exact values through `f64`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", rename_all_fields = "camelCase")]
 pub enum FactWriteRow {
@@ -1244,7 +1241,7 @@ pub enum LinkChange {
     },
 }
 
-/// A link a commit added or removed, with its new version (#3013).
+/// A link a commit added or removed, with its new version.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LinkedRow {
@@ -1669,7 +1666,7 @@ pub struct ReceiptBody {
     /// All fact versions emitted by whole-object and canonical writes.
     pub written: Vec<WrittenRow>,
     /// The links the commit added or removed, with their new versions
-    /// (#3013). Omitted when empty.
+    /// . Omitted when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub linked: Vec<LinkedRow>,
     /// Ledger sequence number of the first event (the next one when there are
@@ -1805,7 +1802,7 @@ pub struct CellStore<E: SqlEngine = DefaultEngine> {
     pub(crate) commit_precondition: RefCell<Option<CommitPrecondition>>,
     #[cfg(feature = "native")]
     pub(crate) export_notify: Arc<Notify>,
-    /// The last head this store verified (#2975): verification at open,
+    /// The last head this store verified: verification at open,
     /// then [`Self::verified_head`] extends it over later commits only.
     verified: RefCell<LedgerHead>,
     pub(crate) source_disputes: RefCell<crate::mapping_conflict::SourceDisputeIndex>,
@@ -1821,7 +1818,7 @@ pub struct CellStore<E: SqlEngine = DefaultEngine> {
     /// HOST-INSTALL-LIVE-1: how many live objects the last definitions
     /// check or install evaluated under the candidate's governing laws.
     pub(crate) law_checked: Cell<u64>,
-    /// OPEN-CHECKPOINT-1 (#1551 round 4): the history scrub, the reads it
+    /// OPEN-CHECKPOINT-1: the history scrub, the reads it
     /// holds back, and the checkpoint this handle validated.
     pub(crate) scrub: RefCell<crate::scrub::Scrub>,
 }
@@ -1833,7 +1830,7 @@ pub(crate) struct DefinitionInstallContext<'a> {
     pub(crate) expected_version: Option<u64>,
     pub(crate) retained: Option<&'a crate::retained::RetainedDefinitionChange>,
     pub(crate) riding: &'a [crate::retained::RetainedDefinitionChange],
-    /// #1469 S1: the version row the transaction wrote, as written, so the
+    /// the version row the transaction wrote, as written, so the
     /// install answers what it committed without a separate readback.
     pub(crate) committed: Option<&'a RefCell<Option<InstalledDefinitionSet>>>,
     /// When true, `HOST-INSTALL-LIVE-1` law validation runs inside the same
@@ -1894,8 +1891,6 @@ fn preflight_retained(
                 .to_owned(),
         ));
     }
-    // Nor does it change the model (Fable S6): only a flow installs a new
-    // kernel set, and with it a new projected model.
     let same_model = install.candidate_model.model_hash() == previous_model.model_hash()
         && install.candidate_model.ddl_hash() == previous_model.ddl_hash();
     if !same_model && change.definition.kind != "flow" {
@@ -1907,7 +1902,7 @@ fn preflight_retained(
     Ok(())
 }
 
-/// Revisions riding a kernel set install (#1469): never a flow (a flow
+/// Revisions riding a kernel set install: never a flow (a flow
 /// installs its own set), never alongside a single retained revision, each
 /// id once, and each the next revision of its id.
 fn preflight_riding<E: SqlEngine>(
@@ -2092,9 +2087,6 @@ impl CellStore<NativeEngine> {
     }
 }
 
-// Check before DDL, definition decoding, or host model selection touches old data.
-// ENGINE-UPGRADE-1: a cell newer than this engine, or one it cannot order,
-// refuses here, before the format check names it a pre-alpha store.
 fn validate_store_format<E: SqlEngine>(engine: &E) -> Result<(), CellError> {
     crate::engine_release::admission(engine)?;
     let exists = engine
@@ -2213,7 +2205,6 @@ impl<E: SqlEngine> CellStore<E> {
     /// provisioning transaction; a retry reopens the bound identity without
     /// calling it. Callers that expect one identity check it with
     /// [`Self::require_cell_id`].
-    ///
     /// # Errors
     /// As [`Self::provision_definitions`], plus an identity source failure,
     /// which rolls the provisioning back.
@@ -2229,8 +2220,7 @@ impl<E: SqlEngine> CellStore<E> {
 
     /// [`Self::provision_definitions`], with every `riding` retained revision
     /// (a pack's approvals) appended in the provisioning transaction: the
-    /// first set is never live without them (#1469 S2).
-    ///
+    /// first set is never live without them.
     /// # Errors
     /// As [`Self::provision_definitions`], plus a riding revision that is not
     /// the first of its id; any of them provisions nothing.
@@ -2261,10 +2251,7 @@ impl<E: SqlEngine> CellStore<E> {
     ) -> Result<Self, CellError> {
         let identity = hash_json(&(scope, model.model_hash(), model.ddl_hash(), input))?;
         let mut store = Self::unverified(conn, model);
-        // ENGINE-UPGRADE-1: nothing of a cell this engine cannot serve is
-        // read. The provisioning transaction checks again before it writes.
         validate_store_format(&store.conn)?;
-        // FORK-PIN-1: a fork reopened through provisioning stays a fork.
         if !Self::engine_is_fresh(&store.conn)? {
             store.fork = crate::fork::load_pin(&store.conn)?;
         }
@@ -2568,7 +2555,6 @@ impl<E: SqlEngine> CellStore<E> {
 
     /// Open with an injectable identity source, called only for a fresh store.
     /// CELL-ID-1: existing identities and legacy unqualified histories are retained.
-    ///
     /// # Errors
     /// Store admission or identity source failure.
     pub fn from_engine_with_identity_source(
@@ -2583,7 +2569,7 @@ impl<E: SqlEngine> CellStore<E> {
     /// every check that can refuse the file has passed: the format and
     /// storage version, the ledger, receipts and definition history, the
     /// fork pin and, when `expected` is given, the cell identity. A refused
-    /// open rolls everything back (ENGINE-UPGRADE-1, #1494).
+    /// open rolls everything back.
     pub(crate) fn open_admitted(
         conn: E,
         model: Model,
@@ -2595,12 +2581,6 @@ impl<E: SqlEngine> CellStore<E> {
         // the transaction checks again before its first statement.
         validate_store_format(&conn)?;
         let mut store = Self::unverified(conn, model);
-        // An existing file is admitted only if its ledger and receipts verify.
-        // Chain, receipts and all quantity caches share one open snapshot.
-        // Successful verification is retained by this store's head/boundary
-        // caches; ordinary admission does not repeat the startup fold.
-        // One proof cache for this read-only pass (#1423): receipts and the
-        // retained writer models are proven once per pass, not once per event.
         let pass = RefCell::default();
         let upgrading = matches!(
             crate::engine_release::admission(&store.conn)?,
@@ -2628,7 +2608,6 @@ impl<E: SqlEngine> CellStore<E> {
             .fork_state
             .set(fork.as_ref().map(|_| crate::fork::ForkState::Open));
         store.fork = fork;
-        // Only an accepted file takes the requested journal mode (#1504).
         store.conn.admitted()?;
         Ok(store)
     }
@@ -2657,7 +2636,7 @@ impl<E: SqlEngine> CellStore<E> {
     /// receipt, readmission against the version before it, ledger event,
     /// retained model and governing laws all agree with the retained row.
     /// Run for every install after an open checkpoint and, on every open,
-    /// for the version active at the checkpoint (S6, #1551 round 2): live
+    /// for the version active at the checkpoint (S6): live
     /// catalog reads consume its retained set.
     #[allow(
         clippy::too_many_lines,
@@ -2827,11 +2806,10 @@ impl<E: SqlEngine> CellStore<E> {
     }
 
     /// The verified ledger head, verifying only what was committed since the
-    /// last verification (#2975): the whole file is verified at open, and
+    /// last verification: the whole file is verified at open, and
     /// each call extends the remembered head over the new suffix with
     /// [`StoreReader::verify_ledger_from`], so a reader that reports the head
     /// on every page does not re-read the whole ledger.
-    ///
     /// When the remembered head no longer anchors the file (for example a
     /// transaction that was observed and then rolled back), the whole ledger
     /// is verified again, so a stale cache can cost time but never pass a
@@ -3115,9 +3093,6 @@ impl<E: SqlEngine> CellStore<E> {
         match result {
             Ok(((), CommitOutcome::Committed(receipt))) => {
                 self.model = candidate_model;
-                // #1469 S1: the revision the transaction wrote, never a
-                // readback that could fail after the commit and report a
-                // committed install as refused.
                 committed
                     .into_inner()
                     .ok_or_else(|| CellError::LedgerCorrupt {
@@ -3185,7 +3160,6 @@ impl<E: SqlEngine> CellStore<E> {
         ) -> Result<(T, Option<crate::link_guard::VerifiedMappingProof>), X>,
         probe: &mut dyn FnMut(CommitPoint) -> Result<(), CellError>,
     ) -> Result<(T, CommitOutcome), GuardedError<X>> {
-        // A fenced cell commits nothing (#1551 round 4).
         self.persist_pending_fence();
         self.scrub.borrow().refuse_fenced()?;
         self.refuse_fork_write()?;
@@ -3218,10 +3192,6 @@ impl<E: SqlEngine> CellStore<E> {
                         )?;
                     }
                 } else {
-                    // ENGINE-UPGRADE-1: another opener may have changed the
-                    // cell since the reads before this transaction; admit it
-                    // and bring it to this engine's storage version before
-                    // any statement below touches it.
                     validate_store_format(&self.conn)?;
                     let upgrading = matches!(
                         crate::engine_release::admission(&self.conn)?,
@@ -3259,7 +3229,6 @@ impl<E: SqlEngine> CellStore<E> {
             }
             // S12: sibling handles fail closed on a durable fence.
             crate::open_checkpoint::check_fence(&self.conn)?;
-            // FORK-LIFE-1: closed or promoting forks accept no commits.
             self.refuse_fork_write()?;
             let retained = match origin {
                 CommitOrigin::Retained(record) => Some(record),
@@ -3352,17 +3321,12 @@ impl<E: SqlEngine> CellStore<E> {
             let prior_receipt = effective_batch.idempotency_key.as_ref()
                 .map(|key| receipt_by_key(&self.conn, &effective_batch.world, key))
                 .transpose()?.flatten();
-            // S4 (#1551 round 4): a miss is proof of a first commit only once
-            // the scrub has checked every covered receipt's lookup columns
-            // against its hashed body; until then a retry may be hidden, so
-            // the write is refused as retryable rather than committed twice.
             if prior_receipt.is_none() && effective_batch.idempotency_key.is_some() {
                 self.scrub.borrow().refuse_unproven_miss()?;
             }
             let floor = crate::quantity::clock_floor(&self.conn)?;
             // Reconcile host time only after the transaction-local retry lookup.
             let mut reconciled = effective_batch.clone();
-            // RECEIPT-CONSUME-1: a host commit consuming a Function result follows the floor.
             if matches!(origin, CommitOrigin::Host(_)) && prior_receipt.is_none() && crate::function_receipt::follows_floor(&self.conn, &reconciled)? {
                 reconciled.logical_time = reconciled.logical_time.max(floor);
             }
@@ -3437,8 +3401,6 @@ impl<E: SqlEngine> CellStore<E> {
                 return Err(CellError::NotPending(Consumption::Result { command_id, generation }).into());
             }
             let (admitted, mapping_proof) = {
-                // The guard only reads: a plan it proves holds for every
-                // bundle it checks (INGEST-DERIVE-ONCE-1).
                 let _pinned = crate::mapping_bundle::PinnedPlans::open(&self.mapping_plans);
                 guard(&reader).map_err(GuardedError::Guard)?
             };
@@ -3464,8 +3426,6 @@ impl<E: SqlEngine> CellStore<E> {
                 (installation.as_ref(), install_record)
             {
                 record.installed.commit_seq = commit_seq;
-                // S1 (#1547): the one place the retained definitions are
-                // written; the engine refuses every other write to them.
                 self.conn.definition_writes(|| {
                     self.conn.execute(
                         &format!(
@@ -3701,8 +3661,7 @@ impl<E: SqlEngine> CellStore<E> {
     /// without altering the active head, and returns `false`.
     ///
     /// # Errors
-    ///
-    /// `core.world.perform_forbidden` in a fork (WORLD-ISOLATE-1); SQL engine
+    /// `core.world.perform_forbidden` in a fork; SQL engine
     /// errors otherwise.
     pub fn record_performed(
         &mut self,
@@ -3932,7 +3891,7 @@ mod identity_history_tests {
         (store, current)
     }
 
-    /// FORK-PIN-1 (Fable S1): provisioning a fork's engine again (the
+    /// FORK-PIN-1: provisioning a fork's engine again (the
     /// identical-request reopen path) keeps the pin, and the reopened fork
     /// still refuses to perform.
     #[test]
@@ -4184,7 +4143,7 @@ mod journal_proof_tests {
         }
     }
 
-    /// #1527 S1: a stored `created` event is bound to the receipt its commit
+    /// a stored `created` event is bound to the receipt its commit
     /// persists, in every build. Here the event's snapshot changes after the
     /// writer proved the event (against its pending digests) and before the
     /// receipt is written: same values, rehashed, so the snapshot is
@@ -4252,7 +4211,7 @@ mod journal_proof_tests {
             .expect("record");
         assert_eq!(record.entries.len(), 1);
     }
-    /// #1527 S1: an event both classifiers claim, an `observed_fact` whose
+    /// an event both classifiers claim, an `observed_fact` whose
     /// nested event is a proven `created` and whose outer `type` is
     /// `command.result` with a result of at least 1 KiB, is stored with its
     /// result apart. The journal must record the full event a ledger reader

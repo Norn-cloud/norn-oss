@@ -1,17 +1,15 @@
-//! Declared lifecycles of object types (T3-LIFE-1, #2672; ruling 2026-09-25
+//! Declared lifecycles of object types (
 //! §2: "A type with a status property declares its allowed transitions as a
 //! list on the type. The checker verifies that every rule that writes that
 //! property only emits declared transitions. This one list renders the
 //! lifecycle diagram, replaces the process graph as the thing a business user
 //! looks at, and is the single owner of the state machine.").
-//!
 //! A [`Lifecycle`] is the business state machine of one `enum` property of an
 //! object type (its *lifecycle property*, such as `status`). It is unrelated
 //! to the definition's [`super::status::ResourceStatus`], which is the
 //! maturity of the *definition*, not a state of its objects.
 //!
 //! Rules that shape the wire:
-//!
 //! - **The states are the property's enum values.** A lifecycle does not
 //!   restate them: every value the property admits is a state, in the enum's
 //!   presentation order, so the enum and the state machine cannot disagree.
@@ -21,8 +19,8 @@
 //!   over a different property.
 //! - **A transition is named and may leave several states.** `cancel` from
 //!   `draft` and `submitted` is one transition: its [`TransitionId`] is the
-//!   name actions, classifier label spaces (ruling 2026-09-25 §26), and
-//!   transition contracts (§25, T3-TC-1) refer to. The lifecycle does not
+//!  name actions, classifier label spaces, and
+//!  transition contracts (§25) refer to. The lifecycle does not
 //!   name the action that fires it: the action refers to the transition, so
 //!   the lifecycle stays the single owner of the machine.
 //! - **Inheritance only narrows.** A subtype inherits its supertype's
@@ -34,7 +32,7 @@
 //!   Tenants extend through subtypes under the same rule and never widen a
 //!   base lifecycle; an [`super::extension::ObjectTypeExtension`] cannot
 //!   carry a lifecycle at all.
-//! - **Omitted vs `null`** follows #2819.
+//! - **Omitted vs `null`** follows.
 //!
 //! Every consistency rule (the property is a non-nullable, stored, local
 //! `enum`; states are enum values; reachability from an initial state; no
@@ -123,7 +121,7 @@ pub struct Lifecycle {
     pub events: Vec<LifecycleEvent>,
 }
 
-/// How a lifecycle run ended (LIFE-SOUND-1).
+/// How a lifecycle run ended.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
@@ -159,7 +157,7 @@ pub struct LifecycleEnding {
     pub outcome: LifecycleOutcome,
 }
 
-/// An external event kind a lifecycle receives (LIFE-SOUND-6).
+/// An external event kind a lifecycle receives.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LifecycleEvent {
@@ -181,7 +179,7 @@ pub struct LifecycleIgnore {
     pub reason: String,
 }
 
-/// What fires a transition (LIFE-SOUND-3). Omitted: an action fires it.
+/// What fires a transition. Omitted: an action fires it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TransitionTrigger {
@@ -198,7 +196,7 @@ pub enum TransitionTrigger {
     },
 }
 
-/// Whether a transition records a fact or asks for a change (LIFE-SOUND-5).
+/// Whether a transition records a fact or asks for a change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TransitionMode {
@@ -265,7 +263,7 @@ impl FiringRefusal {
 
 impl Lifecycle {
     /// The per-call semantics of firing `transition` on an object whose
-    /// lifecycle property holds `current` (T3-LIFE-3): allowed exactly when
+    /// lifecycle property holds `current`: allowed exactly when
     /// the object holds a state, the lifecycle declares the transition, and
     /// `current` is one of its source states. An object with no state is
     /// refused as [`FiringRefusal::NotFromState`] before the transition id is
@@ -273,7 +271,6 @@ impl Lifecycle {
     /// firing once the object is in the target state is refused too. Guards
     /// are not evaluated here (they read the object; the kernel evaluates
     /// them at commit). Pass the effective lifecycle of the object's own type.
-    ///
     /// # Errors
     ///
     /// The [`FiringRefusal`].
@@ -389,8 +386,8 @@ pub struct Transition {
     /// transition restates every inherited guard verbatim and may append its
     /// own, so the declaration it carries is the full effective guard set;
     /// dropping or replacing an inherited guard is a checker error. A guard
-    /// reads the object through `self`; the checker parses it (T1-ONT-2)
-    /// and types it (T1-EXPR-5, #2523); enforcement at commit is the
+    /// reads the object through `self`; the checker parses it
+    /// and types it; enforcement at commit is the
     /// kernel's. Omitted when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub guards: Vec<ZenExpression>,
@@ -472,7 +469,6 @@ pub fn effective_lifecycles<'a>(
 /// Like [`effective_lifecycles`], also inheriting lifecycles declared on
 /// implemented interfaces (directly, through supertype `implements`, and
 /// transitively through interface `extends`, `INTERFACE-LIFECYCLE-1`).
-///
 /// When multiple inherited interfaces or a supertype and an implemented
 /// interface govern the same property, their machines combine by
 /// non-weakening meet (intersection of initial states and transitions, union

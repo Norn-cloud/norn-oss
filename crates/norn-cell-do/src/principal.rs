@@ -1,7 +1,6 @@
 //! Principal resolution: the single seam from a transport credential to a
 //! verified Norn principal.
-//!
-//! [`TokenPrincipals`] verifies the Studio Worker's signed host token (#817,
+//! [`TokenPrincipals`] verifies the Studio Worker's signed host token (
 //! HOST-PRINCIPAL) with `norn_api::principal::TokenVerifier`: Ed25519 against
 //! the issuer's JWKS, the pinned issuer and audience, a lifetime of at most five
 //! minutes, the token's organization equal to this cell's, and the membership
@@ -53,7 +52,7 @@ pub trait PrincipalResolver {
 
     /// The slot this resolver records the verified caller into, which the
     /// cell's policy reads: a run's starter is recorded from it, and a run's
-    /// action steps act as that starter through it (ACTION-STEP-1). `None`
+    /// action steps act as that starter through it. `None`
     /// for a resolver with no slot, whose runs' action steps are denied.
     fn caller(&self) -> Option<&CallerSlot> {
         None

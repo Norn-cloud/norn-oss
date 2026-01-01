@@ -1,5 +1,4 @@
 //! QUERY-ENGINE-1: receipt-driven maintenance at the exact cell frontier.
-//!
 //! A member's contributions are a function of its own record: its current
 //! row, every stored version of it for a snapshot sum (METRIC-SNAPSHOT-ASOF-1),
 //! or its row at its one linked object's time (METRIC-GRAIN-LINK-1). A changed
@@ -98,7 +97,6 @@ impl IncrementalQuestion {
         knowledge: Option<crate::KnowledgeCutoff>,
         visible: VisibilityGate<'_, '_>,
     ) -> Result<Self, CellError> {
-        // METRIC-GRAIN-LINK-1: links and linked times are read live, never as of a cutoff.
         if knowledge.is_some() && plan.time_link().is_some() {
             return Err(refused(UNSUPPORTED_ENGINE));
         }
@@ -186,7 +184,7 @@ impl IncrementalQuestion {
         Ok(&self.result)
     }
 
-    /// RESTATE-HISTORY-1: retract/replace only receipt-changed members at the next slice.
+    /// RESTATE-HISTORY-1: retract/replace only receipt-changed members at this change.
     /// ASOF-KNOWLEDGE-1: maintenance retains the declared `AsOf` instant.
     /// This maintains a private cache; governed activation and durable outputs are separate.
     /// # Errors
@@ -366,8 +364,6 @@ impl IncrementalQuestion {
                 .into_iter()
                 .filter(|id| self.members.contains(id)),
         );
-        // METRIC-GRAIN-LINK-1: a relinked or unlinked member, and the
-        // members linked to a written (corrected or deleted) target.
         if let Some(link) = self.plan.time_link() {
             let model = store.model();
             let related = |a: &str, b: &str| model.is_a(a, b) || model.is_a(b, a);
@@ -440,7 +436,6 @@ impl IncrementalQuestion {
         let mut source_pins = BTreeMap::new();
         for refresh_source in [false, true] {
             if refresh_source {
-                // QUERY-ENGINE-1: inbox evidence can change without a canonical receipt.
                 source_pins = reader.question_source_pins(&self.finding_members)?;
                 changed.extend(
                     self.source_pins
@@ -555,8 +550,6 @@ impl IncrementalQuestion {
         )?;
         result.engine = Engine::Ivm;
         result.unlinked = u64::try_from(self.unlinked.len()).map_err(|_n| stale())?;
-        // SOURCE-AGREE-1: keep open source disagreements identical to exact
-        // recompute (`compute.rs::question_snapshot_at_with`) at this frontier.
         result.source_disagreements = reader.answer_disagreements(
             &result.context.world,
             self.plan.grain().as_str(),

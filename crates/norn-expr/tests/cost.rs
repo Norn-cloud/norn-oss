@@ -18,9 +18,8 @@
     clippy::large_futures
 )]
 
-//! T1-EXPR-4 (#2522): the structural bounds and the static cost bound of
+//! The structural bounds and the static cost bound of
 //! `norn-expr/4`, and the always-metered evaluation budget.
-//!
 //! Over-bound source, depth, node, literal, closure-nesting, and
 //! nested-iteration fixtures are rejected with stable codes; the estimate is
 //! exact for straight-line literal expressions (so the per-opcode model
@@ -388,7 +387,7 @@ fn compile_rejects(source: &str, code: &str) {
     }
 }
 
-/// #2852 risk: zen parses and compiles recursively, and so does the checker.
+/// risk: zen parses and compiles recursively, and so does the checker.
 /// Over-deep sources are rejected before either recurses.
 #[test]
 fn deep_sources_are_rejected_before_anything_recurses() {
@@ -780,7 +779,7 @@ fn bound_and_use(source: &str, context: &Value) -> (u64, u64) {
     (used, bound)
 }
 
-/// Sol review of #2869 (critical): Norn1 canonicalization NFC-normalizes
+/// Of (critical): Norn1 canonicalization NFC-normalizes
 /// strings, so a slice within the canonical byte cap can carry longer raw
 /// strings (`e` + U+0301 is 3 bytes, NFC `é` is 2). The evaluator reads its
 /// inputs in NFC, the canonical form, so the byte premise holds.
@@ -812,7 +811,7 @@ fn evaluator_inputs_are_nfc_normalized_so_canonical_bytes_bound_them() {
     assert_eq!(value, Value::from("\u{e9}".repeat(100_000)));
 }
 
-/// Sol review of #2869: every copied value is charged, empty strings too.
+/// Of every copied value is charged, empty strings too.
 #[test]
 fn result_copies_charge_every_value() {
     let expr = Expression::compile("map(xs, xs)").expect("compile");
@@ -831,7 +830,7 @@ fn result_copies_charge_every_value() {
     assert!(used <= bound, "metered {used}, estimated {bound}");
 }
 
-/// Sol review of #2869 (high): zen's parser and compiler recurse once per
+/// Of (high): zen's parser and compiler recurse once per
 /// postfix, prefix, or binary operator, not only per bracket. Sources that
 /// could nest too deep are rejected before zen parses them, and everything
 /// the source bound lets through is parsed, compiled, and rejected by the AST
@@ -847,12 +846,7 @@ fn recursive_syntax_is_bounded_before_parsing_on_a_small_stack() {
             compile_rejects(&format!("{}1", "-".repeat(2_000)), codes::BOUND_DEPTH);
             compile_rejects(&format!("{}true", "not ".repeat(1_000)), codes::BOUND_DEPTH);
             compile_rejects(&vec!["1"; 2_000].join(" + "), codes::BOUND_DEPTH);
-            // Postfix chains: computed access, slices, mixed member/index/call
-            // (Sol review of 4dc02699: `a` + `[0]`x5000 overflowed).
             compile_rejects(&format!("a{}", "[0]".repeat(5_000)), codes::BOUND_DEPTH);
-            // Sol review of fcd88b2a: the count is stateless, so closing
-            // brackets (zen's interval parser probes them) and characters a
-            // quote or escape would hide are counted too.
             compile_rejects(&format!("{}0..1[", "]".repeat(5_000)), codes::BOUND_DEPTH);
             compile_rejects(&format!("`'` + {}1", "-".repeat(600)), codes::BOUND_DEPTH);
             compile_rejects(

@@ -100,7 +100,6 @@ test("CODEGEN-TS-3: a shape outside the closed dialect, or two definitions of on
   refused(withInput("epochs", { type: "integer", nornType: { kind: "decimal", scale: 0 } }), "`nornType` is not admitted in a closed `integer` schema")
   refused(withInput("model", { type: "string", nornType: { kind: "decimal", scale: 2 } }), "`nornType` is not admitted in a closed `string` schema")
   refused(withInput("learning_rate", { type: "number", nornType: { kind: "money" } }), "`nornType` is not a bounded Decimal refinement: it is not a decimal")
-  // VAL-EXACT-1 bounds, as `decimal_refinement` admits them.
   const decimal = (nornType: object) => withInput("learning_rate", { type: "number", nornType: { kind: "decimal", ...nornType } })
   refused(decimal({ scale: 19 }), "scale is not an integer in 0..=18")
   refused(decimal({ scale: 1.5 }), "scale is not a whole number")
@@ -354,8 +353,6 @@ test("CODEGEN-TS-4: generated maps type the client: unknown actions, wrong field
   }
 })
 
-// #1762 milestone C: a widget's catalog islands become `WidgetIslands` and the
-// `RequiredCatalogRegistry` a renderer must be given; a set without islands is typed as before.
 test("CODEGEN-TS-ISLANDS: a widget's islands are typed, tiered and digested; a set without them is unchanged", async () => {
   const { matrixArtifact } = await import("../../../packages/norn-react/test/fixtures/matrix-page.ts")
   const generated = generateTypes([matrixArtifact()])

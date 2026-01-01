@@ -55,7 +55,7 @@
           "crates/norn-formats/src/owl.rs",
           "registry/standards/imports/edmc-fibo-2026q3.read.json"
         ],
-        "importerIssue": "Norn-cloud/norn#1512"
+        "importerIssue": null
       },
       "priority": {
         "sapParity": "P1",

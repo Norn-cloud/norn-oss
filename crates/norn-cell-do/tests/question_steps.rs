@@ -1,6 +1,6 @@
 //! QUESTION-STEP-1 end-to-end integration tests through the DO fetch dispatch:
 //! generic read-only `norn.question@1` perform steps in flows with
-//! `RequiredSources` (`#1905`) freshness enforcement, `PRIVACY-1`/`PRIVACY-3`/
+//! `RequiredSources` (``) freshness enforcement, `PRIVACY-1`/`PRIVACY-3`/
 //! `PRIVACY-4` disclosure/markings refusal, `STEP-PIN-1` pin verification and
 //! run-start drift detection, and no authority escalation from prior deciders.
 
@@ -74,8 +74,8 @@ const PARTIAL: Option<&str> = Some("Bearer fixture:partial@demo");
 /// permissions, but is denied row-level (`ALL_MEMBERS`/row) access on
 /// `canon.OrderLine`.
 const ROW_BLIND: Option<&str> = Some("Bearer fixture:row_blind@demo");
-/// Holds collection-level and synthetic `ALL_MEMBERS` `read()` clearance on
-/// `canon.OrderLine` plus full Run permissions, but `read_unconditional()`
+/// Holds collection-level and synthetic `ALL_MEMBERS` `read` clearance on
+/// `canon.OrderLine` plus full Run permissions, but `read_unconditional`
 /// returns `false` on `canon.OrderLine` (row-conditional policy).
 const ROW_CONDITIONAL: Option<&str> = Some("Bearer fixture:row_cond@demo");
 /// Holds `canon.OrderLine` and Run grants, but is denied read access on
@@ -122,7 +122,7 @@ const TIMER_QUESTION_GUARD_IR: &str =
 const ERPNEXT_CONFIG: &str = r#"[
   {"id": "erpnext.rest", "system": "erpnext", "label": "ERPNext REST",
    "connector": "erpnext.rest.connector", "mapping": "erpnext.rest.mapping",
-   "instance": "sandbox", "baseUrl": "http://erpnext-rest:8000",
+   "instance": "sandbox", "baseUrl": "http://erpnext.example:8000",
    "orgId": "org_demo", "environmentId": "dev", "secretRefs": ["erpnext_rest_token"],
    "headers": {"X-Frappe-Site-Name": "frontend"}}
 ]"#;
@@ -130,7 +130,7 @@ const ERPNEXT_CONFIG: &str = r#"[
 const ERPNEXT_ALT_CONFIG: &str = r#"[
   {"id": "erpnext.rest", "system": "erpnext", "label": "ERPNext REST",
    "connector": "erpnext.alt.connector", "mapping": "erpnext.rest.mapping",
-   "instance": "sandbox", "baseUrl": "http://erpnext-rest:8000",
+   "instance": "sandbox", "baseUrl": "http://erpnext.example:8000",
    "orgId": "org_demo", "environmentId": "dev", "secretRefs": ["erpnext_rest_token"],
    "headers": {"X-Frappe-Site-Name": "frontend"}}
 ]"#;
@@ -1216,7 +1216,7 @@ fn fresh_question_step_answers_routes_and_completes() {
     assert_eq!(cell.caller.current(), None);
 }
 
-/// Negative 1 (`#1905` `RequiredSources`): unsynced/incomplete and aged/stale
+/// Negative 1 (`` `RequiredSources`): unsynced/incomplete and aged/stale
 /// required sources both settle as typed `StaleSource`, allowing the flow's
 /// decide table to withhold downstream actions with zero business mutations.
 #[test]
@@ -2446,7 +2446,7 @@ fn transitive_question_rows(cell: &QuestionCell, auth: Option<&str>) -> usize {
     }
 }
 
-/// Round 3 Finding 2 (Transitive inherited grants, Population + Values):
+/// Finding 2 (Transitive inherited grants, Population + Values):
 /// Run A reads restricted source type `canon.OrderLine`, Run B's
 /// `norn.question@1` reads Run A (`ops.QuestionGuardRun`), and a reader with
 /// Run A + Run B permissions but WITHOUT `canon.OrderLine` clearance (`BLIND`
@@ -2547,7 +2547,7 @@ fn transitive_run_b_reading_run_a_inherits_secret_clearance() {
     assert_eq!(transitive_question_rows(&cell, PARTIAL), 0);
 }
 
-/// Round 3 Finding 2 (Transitive inherited grants, `Sources`): when Run A
+/// Finding 2 (Transitive inherited grants, `Sources`): when Run A
 /// settles `StaleSource` (requiring `Sources`) and Run B's `norn.question@1`
 /// reads Run A, Run B transitively inherits `requires_sources = true`, denying
 /// `MEMBER` (who lacks `Sources`) on object read, `GET /v1/runs/{id}`, and
@@ -2604,7 +2604,7 @@ fn transitive_run_b_reading_stale_run_a_inherits_sources_clearance() {
     assert_transitive_export_denied(&cell, "MEMBER", MEMBER);
 }
 
-/// Round 3 Finding 3 (`ALL_MEMBERS` row-access parity on `GET /v1/runs/{id}`
+/// Finding 3 (`ALL_MEMBERS` row-access parity on `GET /v1/runs/{id}`
 /// and exact `POST /v1/runs` retries): a caller (`ROW_BLIND`) holding
 /// collection access on `canon.OrderLine` and full Run permissions, but denied
 /// `ALL_MEMBERS`/row access on `canon.OrderLine`, is refused on `GET /v1/runs/{id}`,
@@ -2675,13 +2675,6 @@ fn run_routes_and_start_retries_enforce_all_members_row_gate() {
     );
 }
 
-/// Round 12 Blocker 2 (Require `read_unconditional` at persisted Run &
-/// inherited object boundaries): a row-conditional caller (`ROW_CONDITIONAL`)
-/// whose `read()` permits both collection and synthetic `ALL_MEMBERS` on
-/// `canon.OrderLine` (while `read_unconditional()` returns `false`) must be
-/// denied on `GET /v1/runs/{id}`, exact `POST /v1/runs` retry, object get,
-/// object history, and omitted from object list, whereas a uniform-policy
-/// `MEMBER` with the same role is permitted.
 #[test]
 #[allow(
     clippy::unwrap_used,
@@ -2792,7 +2785,7 @@ fn commit_bound_connection(store: &mut CellStore<NativeEngine>, scope: &CellScop
                     ("label".into(), RuntimeValue::from("Bound ERPNext")),
                     (
                         "target".into(),
-                        RuntimeValue::from("http://erpnext-rest:8000"),
+                        RuntimeValue::from("http://erpnext.example:8000"),
                     ),
                     ("auth".into(), RuntimeValue::from("api_key")),
                     ("status".into(), RuntimeValue::from("ok")),
@@ -2828,7 +2821,7 @@ fn commit_bound_connection(store: &mut CellStore<NativeEngine>, scope: &CellScop
         .expect("commit bound source.Connection");
 }
 
-/// Round 3 Finding 5 (`STEP-PIN-1` persisted `source.Connection` binding via
+/// Finding 5 (`STEP-PIN-1` persisted `source.Connection` binding via
 /// `mapping_id`/`connector_id`): upgrading a connector artifact bound solely
 /// through a persisted `source.Connection` record's `mapping_id`/`connector_id`
 /// fields drifts an in-flight `norn.question@1` step with
@@ -2924,11 +2917,11 @@ fn source_connection_bound_connector_upgrade_drifts_in_flight_question_step() {
 const TWO_ERPNEXT_CONNS: &str = r#"[
   {"id": "erpnext.rest", "system": "erpnext", "label": "ERPNext Primary",
    "connector": "erpnext.rest.connector", "mapping": "erpnext.rest.mapping",
-   "instance": "primary", "baseUrl": "http://erpnext-rest:8000",
+   "instance": "primary", "baseUrl": "http://erpnext.example:8000",
    "orgId": "org_demo", "environmentId": "dev", "secretRefs": ["erpnext_rest_token"]},
   {"id": "erpnext.secondary", "system": "erpnext", "label": "ERPNext Secondary",
    "connector": "erpnext.rest.connector", "mapping": "erpnext.rest.mapping",
-   "instance": "secondary", "baseUrl": "http://erpnext-rest:8000",
+   "instance": "secondary", "baseUrl": "http://erpnext.example:8000",
    "orgId": "org_demo", "environmentId": "dev", "secretRefs": ["erpnext_rest_token"]}
 ]"#;
 
@@ -2967,7 +2960,7 @@ fn serve_cell(
     }
 }
 
-/// Round 3 Finding 6 (Hosted `Tenant::run_due` parity with HTTP configured
+/// Finding 6 (Hosted `Tenant::run_due` parity with HTTP configured
 /// sources): a hosted `Tenant` with a synced primary connection and an unsynced
 /// secondary configured connection (`Connect`) waking a sleeping timer flow via
 /// `Tenant::run_due(Some(&connect), due)` must settle the `norn.question@1`
@@ -3169,11 +3162,6 @@ fn call_export(cell: &QuestionCell, object_type: &str, auth: Option<&str>) -> Re
     )
 }
 
-/// Round 4 Blocker 2 (Inherited `RunQuestionRead` clearance on transform reads
-/// and analytical object profiles): a caller with direct Run grants lacking
-/// inherited question source grants (`BLIND`, `PARTIAL`) is refused with 403
-/// on both `GET /v1/transforms/{id}/rows` and `profile_objects`, while a
-/// caller holding inherited grants (`ADMIN`) is allowed on both.
 #[test]
 #[allow(
     clippy::unwrap_used,
@@ -3267,7 +3255,7 @@ fn transform_reads_and_analytical_profile_enforce_inherited_question_clearance()
     assert_eq!(admin_prof.rows, 1);
 }
 
-/// Round 4 Should 3 (`STEP-PIN-1` binding-only drift): changing ONLY the
+/// Should 3 (`STEP-PIN-1` binding-only drift): changing ONLY the
 /// persisted `source.Connection` binding (`connector_id`) while keeping the
 /// definitions version and all connector artifact versions unchanged refuses
 /// the in-flight `norn.question@1` step with `question_step.definition_changed`.
@@ -3380,7 +3368,7 @@ fn assert_run_point_read(
     );
 }
 
-/// Round 4 Should 4 (Per-run settlement evidence on point reads vs type-wide
+/// Should 4 (Per-run settlement evidence on point reads vs type-wide
 /// union on whole-type reads):
 /// (a) Transitive Run-reading-Run inheritance still holds on point reads.
 /// (b) An already-settled Run A (and a transitive Run T that depended on Run A)
@@ -3584,17 +3572,12 @@ fn commit_linked_time_records(store: &mut CellStore<NativeEngine>, scope: &CellS
         .expect("commit linked time records");
 }
 
-/// Round 5 Blocker 2 (Linked time target row gate in native evaluator & flow
-/// question step): a starter who can read the grain (`demo.Entry`) with full
-/// Population+Values but lacks clearance on the linked time target (`demo.Event`,
-/// at collection, Values-only, or row level) settles `Denied`, while an
-/// authorized starter (`ADMIN`) succeeds.
 #[test]
 #[allow(
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::indexing_slicing,
-    reason = "Round 5 Blocker 2 linked-time target row gate test"
+    reason = "linked-time target row gate test"
 )]
 fn linked_time_target_denies_starter_lacking_target_clearance() {
     let extra = linked_time_artifacts();
@@ -3700,7 +3683,7 @@ fn commit_second_erpnext_connection_at(db_path: &std::path::Path) {
                     ("label".into(), RuntimeValue::from("ERPNext Second")),
                     (
                         "target".into(),
-                        RuntimeValue::from("http://erpnext-rest:8000"),
+                        RuntimeValue::from("http://erpnext.example:8000"),
                     ),
                     ("auth".into(), RuntimeValue::from("api_key")),
                     ("status".into(), RuntimeValue::from("ok")),
@@ -3737,7 +3720,7 @@ fn commit_second_erpnext_connection_at(db_path: &std::path::Path) {
     .expect("commit second connection");
 }
 
-/// Round 5 Major 4a (Second connection to the same connector drifts `STEP-PIN-1`):
+/// Major 4a (Second connection to the same connector drifts `STEP-PIN-1`):
 /// adding a second `source.Connection` bound to the SAME `(mapping_id, connector_id)`
 /// while a flow run is parked refuses the `norn.question@1` step with
 /// `question_step.definition_changed`.
@@ -3746,7 +3729,7 @@ fn commit_second_erpnext_connection_at(db_path: &std::path::Path) {
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::indexing_slicing,
-    reason = "Round 5 Major 4a second connection drift test"
+    reason = "second connection drift test"
 )]
 fn second_connection_to_same_connector_drifts_in_flight_question_step() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -3810,7 +3793,7 @@ fn second_connection_to_same_connector_drifts_in_flight_question_step() {
     );
 }
 
-/// Round 5 Major 4b (Configured-only connection binding change drifts `STEP-PIN-1`):
+/// Major 4b (Configured-only connection binding change drifts `STEP-PIN-1`):
 /// starting a flow under one host-configured `Connect` binding and waking it
 /// after adding a configured-only second connection (no persisted `source.Connection`
 /// row) refuses the `norn.question@1` step with `question_step.definition_changed`.
@@ -3819,7 +3802,7 @@ fn second_connection_to_same_connector_drifts_in_flight_question_step() {
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::indexing_slicing,
-    reason = "Round 5 Major 4b configured-only connection drift test"
+    reason = "configured-only connection drift test"
 )]
 fn configured_only_connection_binding_change_drifts_in_flight_question_step() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -3919,7 +3902,7 @@ fn base_guard_run_entity() -> ArtifactEnvelope {
     .expect("base entity")
 }
 
-/// Round 5 Major 5 (Base-type reads and bulk clearance with a Run subtype):
+/// Major 5 (Base-type reads and bulk clearance with a Run subtype):
 /// when `ops.QuestionGuardRun` extends `ops.BaseGuardRun`, point reads, list
 /// reads, exports, profiles, and transforms over the base type `ops.BaseGuardRun`
 /// all inherit the Run subtype's persisted `canon.OrderLine` clearance.
@@ -3928,7 +3911,7 @@ fn base_guard_run_entity() -> ArtifactEnvelope {
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::indexing_slicing,
-    reason = "Round 5 Major 5 base-type read regression with Run subtype"
+    reason = "base-type read regression with Run subtype"
 )]
 fn base_type_reads_and_bulk_clearance_inherit_from_run_subtype() {
     let base_entity = base_guard_run_entity();
@@ -4013,7 +3996,7 @@ fn base_type_reads_and_bulk_clearance_inherit_from_run_subtype() {
     assert_eq!(admin_tf["rows"].as_array().unwrap().len(), 1);
 }
 
-/// Round 5 Major 6 (Decider exact replay Run read gate): a decider eligible to
+/// Major 6 (Decider exact replay Run read gate): a decider eligible to
 /// approve `ask_review` (`BLIND_ADMIN`) who lacks inherited clearance on
 /// `canon.OrderLine` receives their decision and receipt on an exact replay of
 /// `POST /v1/decisions/{id}:decide`, while `run.state` is gated to `null`.
@@ -4021,7 +4004,7 @@ fn base_type_reads_and_bulk_clearance_inherit_from_run_subtype() {
 #[allow(
     clippy::unwrap_used,
     clippy::indexing_slicing,
-    reason = "Round 5 Major 6 decider exact replay Run read gate test"
+    reason = "decider exact replay Run read gate test"
 )]
 fn decider_exact_replay_gates_run_state_while_preserving_receipt() {
     let cell = QuestionCell::open(true, false);
@@ -4114,7 +4097,7 @@ impl ObjectAccess for CountingObjectAccess {
     }
 }
 
-/// Round 5 Should 7 (Inherited authorization BEFORE scanning in transform read
+/// Should 7 (Inherited authorization BEFORE scanning in transform read
 /// and refresh): denying an unauthorized caller on `get_transform_rows` and
 /// `refresh_transform` happens inside the SQLite transaction BEFORE scanning
 /// any input rows (`row_checks == 0`).
@@ -4123,7 +4106,7 @@ impl ObjectAccess for CountingObjectAccess {
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::indexing_slicing,
-    reason = "Round 5 Should 7 transform pre-scan inherited authorization test"
+    reason = "transform pre-scan inherited authorization test"
 )]
 fn transform_read_and_refresh_check_inherited_authz_before_scanning_rows() {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -4336,17 +4319,12 @@ fn commit_subtype_linked_orders(store: &mut CellStore<NativeEngine>, scope: &Cel
         .expect("commit subtype linked orders");
 }
 
-/// Round 6 Blocker 2 (Explicit grain vs linked-target role for descendant
-/// subtype linked targets): `demo.BaseOrder` links via `parent_order` to its
-/// descendant subtype `demo.TimedOrder`. Starters who can read `demo.BaseOrder`
-/// but lack `Values` (`PARTIAL`) or `Population` (`BASE_ONLY`) on
-/// `demo.TimedOrder` must settle `Denied`, while `ADMIN` succeeds.
 #[test]
 #[allow(
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::indexing_slicing,
-    reason = "Round 6 Blocker 2 subtype linked-target test"
+    reason = "subtype linked-target test"
 )]
 fn subtype_linked_target_denies_starter_without_target_clearance() {
     let extra = subtype_linked_order_artifacts();
@@ -4422,17 +4400,12 @@ fn subtype_linked_target_denies_starter_without_target_clearance() {
     assert_eq!(admin_run["state"], json!("completed"), "{admin_run}");
 }
 
-/// Round 6 Blocker 3 (Key revision hash before persisting EVERY non-genesis
-/// step answer): `ADMIN` holds whole-world `Values` and settles a non-genesis
-/// question step; a later reader (`ORDER_ONLY`) who has clearance on
-/// `canon.OrderLine` and the Run (but lacks whole-world `Values`) observes only
-/// the keyed revision handle in persisted history, never the raw ledger head.
 #[test]
 #[allow(
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::indexing_slicing,
-    reason = "Round 6 Blocker 3 keyed revision hash test"
+    reason = "keyed revision hash test"
 )]
 fn step_answer_keys_non_genesis_revision_hash_even_for_world_values_starter() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -4495,7 +4468,7 @@ fn step_answer_keys_non_genesis_revision_hash_even_for_world_values_starter() {
     );
 }
 
-/// Round 6 Major 5 (Configured connector artifact ID pinned in STEP-PIN-1):
+/// Major 5 (Configured connector artifact ID pinned in STEP-PIN-1):
 /// replacing ONLY the configured `connector` artifact ID (`erpnext.rest.connector`
 /// -> `erpnext.alt.connector`) while keeping connection ID and mapping ID fixed
 /// (with no persisted `source.Connection` row) refuses the parked step with
@@ -4505,7 +4478,7 @@ fn step_answer_keys_non_genesis_revision_hash_even_for_world_values_starter() {
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::indexing_slicing,
-    reason = "Round 6 Major 5 configured connector artifact ID drift test"
+    reason = "configured connector artifact ID drift test"
 )]
 fn configured_connector_id_replacement_drifts_in_flight_question_step() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -4678,7 +4651,7 @@ fn commit_secret_subtype_order(store: &mut CellStore<NativeEngine>, scope: &Cell
         .expect("commit secret subtype order");
 }
 
-/// Round 6 Major 6 (Persist concrete contributor types in settlement evidence):
+/// Major 6 (Persist concrete contributor types in settlement evidence):
 /// a Run settles a question over base grain `demo.BaseOrder` whose contributing
 /// row has concrete subtype `demo.SecretOrder`. A later reader (`BASE_ONLY`)
 /// granted ONLY `demo.BaseOrder` (and NOT `demo.SecretOrder`) must be denied
@@ -4688,7 +4661,7 @@ fn commit_secret_subtype_order(store: &mut CellStore<NativeEngine>, scope: &Cell
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::indexing_slicing,
-    reason = "Round 6 Major 6 concrete subtype settlement evidence test"
+    reason = "concrete subtype settlement evidence test"
 )]
 fn settled_run_from_restricted_concrete_subtype_denies_base_type_only_reader() {
     let extra = secret_subtype_order_artifacts();
@@ -4770,7 +4743,7 @@ fn settled_run_from_restricted_concrete_subtype_denies_base_type_only_reader() {
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::indexing_slicing,
-    reason = "Round 7 Major 6/7 serving_questions fixture"
+    reason = "serving_questions fixture"
 )]
 fn serving_questions_test_artifacts(scope: &CellScope) -> Vec<ArtifactEnvelope> {
     let conv_type = norn_cell_do::analytics::object_type().expect("conversion type");
@@ -4834,7 +4807,7 @@ fn serving_questions_test_artifacts(scope: &CellScope) -> Vec<ArtifactEnvelope> 
 
 #[allow(
     clippy::expect_used,
-    reason = "Round 7 Major 6/7 seeded serving_questions tenant fixture"
+    reason = "seeded serving_questions tenant fixture"
 )]
 fn seeded_serving_questions_tenant(scope: &CellScope) -> Tenant<NativeEngine> {
     let analytics =
@@ -4908,7 +4881,7 @@ fn seeded_serving_questions_tenant(scope: &CellScope) -> Tenant<NativeEngine> {
     Tenant::seeded(scope.clone(), &DEMO_GRANTS, store, Some(demo_questions)).expect("tenant")
 }
 
-/// Round 7 Major 6 & Major 7: scoped `ConnectionBindings` must reach the
+/// Major 6 & Major 7: scoped `ConnectionBindings` must reach the
 /// `serving_questions` (`DemoQuestions`) named-runtime path too, and static
 /// host-declared named plans must verify against their independent run-start
 /// pin without circular fallback.
@@ -4917,7 +4890,7 @@ fn seeded_serving_questions_tenant(scope: &CellScope) -> Tenant<NativeEngine> {
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::indexing_slicing,
-    reason = "Round 7 Major 6/7 serving_questions connector replacement test"
+    reason = "serving_questions connector replacement test"
 )]
 fn serving_questions_named_runtime_applies_scoped_connector_bindings() {
     let scope = CellScope {
@@ -4975,7 +4948,6 @@ fn serving_questions_named_runtime_applies_scoped_connector_bindings() {
         "configured connector binding on serving_questions must enforce RequiredSources: {ok_obj}"
     );
 
-    // 2. Replacing ONLY configured connector ID on `serving_questions` drifts STEP-PIN-1.
     let drift_resp = serve_cell(
         &mut tenant,
         &mut connect_v1,

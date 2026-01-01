@@ -1,5 +1,5 @@
 {
-  "description": "A decide graph creates purchase orders in their initial state and changes their status only through declared transitions (T3-LIFE-2).",
+  "description": "A decide graph creates purchase orders in their initial state and changes their status only through declared transitions.",
   "base": [],
   "artifacts": [
     "ir/entity-v2/artifact-set/commerce-purchase-order.entity.json",

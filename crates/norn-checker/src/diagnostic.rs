@@ -1,12 +1,11 @@
 //! The checker diagnostic model: a stable [`DiagnosticCode`], a
 //! [`DiagnosticSeverity`], a message, and a [`Span`] locating the finding.
-//!
-//! The validators moved from `norn-ir` in T1-CHK-1 still emit the legacy
+//! The validators moved from `norn-ir` in still emit the legacy
 //! [`norn_ir::Diagnostic`] wire type (dotted `path`), because that type is
 //! embedded in IR payloads and engine errors. [`Diagnostic::from_legacy`] maps
 //! it onto this model without changing the code, severity, or message text; the
 //! dotted path becomes an RFC 6901 JSON pointer. Every code is registered in
-//! [`crate::codes`]; [`diagnostics_to_json`] is the stable JSON output (T1-CHK-2).
+//! [`crate::codes`]; [`diagnostics_to_json`] is the stable JSON output.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -106,13 +105,12 @@ impl Span {
     /// Convert a legacy dotted diagnostic path (`payload.resources[0].id`)
     /// into a JSON-pointer span (`/payload/resources/0/id`) without the
     /// document it points into.
-    ///
     /// **Limitation:** legacy paths do not escape `.` inside object keys, and
     /// the legacy [`norn_ir::Diagnostic`] carries no segment list, so without
     /// the document every `.` is read as a separator and a key such as
     /// `foo.bar` becomes two segments. Prefer [`Span::from_legacy_path_in`]
     /// whenever the checked document is available; typed payload roots
-    /// (T1-IR-2) will emit segments directly.
+    /// will emit segments directly.
     #[must_use]
     pub fn from_legacy_path(path: &str) -> Self {
         Self::from_segments(legacy_tokens(path).into_iter().map(LegacyToken::text))
@@ -590,7 +588,6 @@ impl Diagnostic {
             "artifactId": self.artifact_id,
             "remediation": remediation,
         });
-        // Additive (D84): present only on a finding that has a run.
         if let Some(witness) = &self.witness
             && let Some(object) = output.as_object_mut()
         {

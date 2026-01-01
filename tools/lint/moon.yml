@@ -1,0 +1,19 @@
+tasks:
+  install:
+    command: "bun install --frozen-lockfile --ignore-scripts --backend copyfile"
+    inputs:
+      - "package.json"
+      - "bun.lock"
+    options:
+      cache: false
+  eslint:
+    command: "bun tools/lint/node_modules/eslint/bin/eslint.js --config tools/lint/eslint.config.js --suppressions-location tools/lint/eslint-suppressions.json --max-warnings 0"
+    inputs:
+      - "/tools/lint/**/*"
+      - "/tools/norn-ts/src/**/*"
+      - "/packages/norn-sdk/src/**/*"
+      - "/packages/norn-react/src/**/*"
+    deps:
+      - "~:install"
+    options:
+      runFromWorkspaceRoot: true

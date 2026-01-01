@@ -1,17 +1,14 @@
 //! FORK-PIN-1 and WORLD-ISOLATE-1: the store fork contract (Core 08, fork
 //! lifecycle and isolation).
-//!
 //! A fork is a separate store instance, never rows in its parent's database.
 //! [`CellStore::fork`] pins it to the parent's verified head and the parent's
 //! world, and the fork inherits the parent's cell identity and bindings
 //! unchanged: they are part of the copied contents. The pin is durable in the
 //! fork's own metadata, so reopening a fork keeps it a fork.
-//!
 //! A fork never performs: claiming a command and recording a performed result
 //! refuse `core.world.perform_forbidden` before anything is written. A fork
 //! records simulated results instead ([`CellStore::record_simulated`]); main
 //! refuses them (`core.world.simulation_forbidden`).
-//!
 //! Inside a fork, the row `world` label and receipts keep the label of the
 //! timeline the fork inherited: relabelling the inherited rows would copy them.
 //! The pin carries the fork's world, so every world-boundary decision reads
@@ -19,7 +16,6 @@
 //! not yet bound to its pin, so a fork refuses to export them or its receipt
 //! log as evidence (FORK-EVIDENCE-1, `core.world.fork_evidence_forbidden`)
 //! until a versioned store format binds the pin into what a fork writes.
-//!
 //! [`ForkEngine`] is the storage seam. The native engine implements it by
 //! copying the whole database (SQLite's online backup). That copy is the
 //! reference oracle: a copy-on-write engine must produce a fork whose
@@ -43,7 +39,6 @@ const STATE_KEY: &str = "fork:state";
 const PROMOTING_KEY: &str = "fork:promoting_head";
 
 /// FORK-LIFE-1: durable lifecycle state of a forked store.
-///
 /// Only [`ForkState::Open`] accepts open, read, and commit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -320,7 +315,6 @@ pub(crate) fn write_pin<E: SqlEngine>(conn: &E, pin: &ForkPin) -> Result<(), Cel
 
 impl<E: ForkEngine> CellStore<E> {
     /// FORK-PIN-1: fork this store as world `world`, pinned at `base`.
-    ///
     /// `base` must be this store's verified head, so a caller forks exactly
     /// the state it observed. The fork is a separate store over
     /// [`ForkEngine::fork_engine`]: it shares this store's model, inherits its
@@ -328,7 +322,6 @@ impl<E: ForkEngine> CellStore<E> {
     /// The fork's verification state is inherited, not recomputed, because
     /// the engine guarantees equal contents. Nothing is written to this
     /// store.
-    ///
     /// # Errors
     ///
     /// `core.world.fork_invalid_world` for `main`, an empty id or this store's
@@ -337,15 +330,9 @@ impl<E: ForkEngine> CellStore<E> {
     /// storage version; ledger verification or engine errors otherwise.
     pub fn fork(&self, world: &str, base: &LedgerHead) -> Result<Self, CellError> {
         self.persist_pending_fence();
-        // S12 (#1551 round 5): check durable fence BEFORE pending-scrub
-        // Verifying so a sibling handle with an incomplete scrub fails closed
-        // with Fenced once the cell is fenced.
         self.scrub.borrow().refuse_fenced()?;
         crate::open_checkpoint::check_fence(&self.conn)?;
-        // S13 (#1551): refuse forking while a checkpointed cell's history
-        // scrub is incomplete.
         self.scrub.borrow().refuse_fork()?;
-        // FORK-LIFE-1: a closed or promoting fork never spawns new forks.
         self.refuse_fork_write()?;
         let parent = self
             .fork_pin()
@@ -363,13 +350,9 @@ impl<E: ForkEngine> CellStore<E> {
             });
         }
         let engine = self.conn.fork_engine()?;
-        // ENGINE-UPGRADE-1: another opener may have changed the cell's storage
-        // version since this store opened it; the copy is admitted before its
-        // head is read or its pin written.
         crate::engine_release::require_current(&engine)?;
         // S12: refuse copying a cell fenced durably by another handle.
         crate::open_checkpoint::check_fence(&engine)?;
-        // FORK-LIFE-1: refuse if another handle closed this fork before the copy.
         if let Some(source_pin) = self.fork_pin() {
             let copied_state = read_state(&engine)?;
             if !copied_state.is_open() {
@@ -433,7 +416,6 @@ impl<E: SqlEngine> CellStore<E> {
 
     /// FORK-LIFE-1: the durable lifecycle state of a forked store, or `None`
     /// for `main`.
-    ///
     /// # Errors
     /// Store read or fork-state decoding errors.
     pub fn fork_state(&self) -> Result<Option<ForkState>, CellError> {
@@ -536,7 +518,6 @@ impl<E: SqlEngine> CellStore<E> {
 
     /// FORK-LIFE-1: transition an open fork to `discarded`. Once closed, every
     /// subsequent open, read, or commit refuses `core.world.fork_closed`.
-    ///
     /// # Errors
     /// `core.world.simulation_forbidden` on `main`; `core.world.fork_closed`
     /// if the fork is already closed; store errors otherwise.
@@ -546,7 +527,6 @@ impl<E: SqlEngine> CellStore<E> {
 
     /// FORK-LIFE-1: transition an open fork to `expired`. Once closed, every
     /// subsequent open, read, or commit refuses `core.world.fork_closed`.
-    ///
     /// # Errors
     /// `core.world.simulation_forbidden` on `main`; `core.world.fork_closed`
     /// if the fork is already closed; store errors otherwise.
@@ -612,7 +592,6 @@ impl<E: SqlEngine> CellStore<E> {
     /// a dispatch. The fork pin labels it simulated; it is delivered and
     /// consumed exactly like a performed result. Returns `false` (and writes
     /// nothing) when that command is not the head or already has a result.
-    ///
     /// # Errors
     ///
     /// `core.world.simulation_forbidden` in a store that is not a fork; SQL
@@ -737,7 +716,7 @@ mod tests {
         }
     }
 
-    /// FORK-PIN-1 (Fable S3): a commit that lands between the head check and
+    /// FORK-PIN-1: a commit that lands between the head check and
     /// the copy refuses the fork; it never pins a base the copy does not hold.
     #[test]
     fn a_commit_racing_the_copy_refuses_the_fork() -> Result<(), CellError> {

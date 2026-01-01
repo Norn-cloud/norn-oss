@@ -1,5 +1,5 @@
 {
-  "contract": "CuratedCase and EvalSet records in the served NornObjectRecord envelope (#1208, #1220 L-3). Replace with fixtures written by the learning pack's route tests once Train 2 lands.",
+  "contract": "CuratedCase and EvalSet records in the served NornObjectRecord envelope. Replace with fixtures written by the learning pack's route tests once Train 2 lands.",
   "cases": [
     {
       "objectType": "learning.CuratedCase",

@@ -1,7 +1,6 @@
-//! The action commit path (T2-KER-2c, #2895): authorized calls commit through
+//! The action commit path: authorized calls commit through
 //! [`crate::decision_commit`] in one [`CellHost::commit`] (fact writes, ledger
 //! events, and idempotency record).
-//!
 //! Checks (each refusing with nothing committed):
 //! 1. **Command & scope** (fail-closed): [`crate::action::check_action_command`] and `scopeRequired`.
 //! 2. **Effect**: `fire_transition`, `upsert_input_object`, or owned-rows mutation.
@@ -237,7 +236,6 @@ where
     H::Input: From<JsonObject>,
 {
     let action = call.action;
-    // TXN-RULE-1: a declared closure never degrades to its primary effect.
     crate::synchronous_rule::resolve::<H::Error>(catalog, call)?;
     if !action.create_links.is_empty()
         && matches!(
@@ -249,8 +247,6 @@ where
             action_id: action.action_id.clone(),
         });
     }
-    // ACTOR-INDEPENDENT-1: only a transition reads a recorded prior actor; a
-    // declared check never silently drops on another effect.
     if !action.independent_of.is_empty()
         && !matches!(
             action.effect_program,
@@ -282,7 +278,6 @@ where
         None => Err(ActionRefusal::UnsupportedEffect {
             action_id: action.action_id.clone(),
         }),
-        // RECEIPT-EFFECT-1: an accepted receipt is consumed in the transition's commit.
         Some(ActionEffectProgram::FireTransition {
             object_id_field,
             object_kind,
@@ -633,7 +628,6 @@ where
             )
         })
         .flatten();
-    // ACTOR-STAMP-1: the proof binds this exact transaction; only it admits the stamp.
     let stamp =
         creator_stamp.map(|stamp| crate::CreatorStampProof::new(stamp, &commit, limits.max_events));
     let result = if let Some(proof) = stamp {
@@ -665,8 +659,6 @@ where
                 target_version,
             })
         }
-        // RECEIPT-CONSUME-1: the host refused the result inside the commit
-        // (revoked command authority or a passed deadline); nothing applied.
         Err(CommitError::ReceiptNotAccepted { consumed })
             if receipt_delivery.as_ref() == Some(&consumed) =>
         {
@@ -692,8 +684,6 @@ where
             },
         )
         .map_err(|refusal| {
-            // RECEIPT-EFFECT-1: the receipt's delivery was already consumed
-            // or is not the run's current generation; nothing committed.
             if let ActionRefusal::Decision(DecisionRefusal::NotPending { consumed }) = &refusal
                 && receipt_delivery.as_ref() == Some(consumed)
             {

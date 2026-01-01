@@ -37,7 +37,7 @@ pub(crate) struct GraphWalker {
     error: Option<(NodeIndex, StrictEvaluationError)>,
     /// Norn `metering`: charged by switch conditions.
     pub(crate) meter: Option<zen_expression::meter::Meter>,
-    /// Norn (#1440): explicit versioned offline IANA tzdb lookup for switch conditions.
+    /// Norn: explicit versioned offline IANA tzdb lookup for switch conditions.
     pub(crate) tzdb: Option<Arc<dyn zen_expression::temporal::TzdbLookup>>,
 
     nodes_in_context: bool,

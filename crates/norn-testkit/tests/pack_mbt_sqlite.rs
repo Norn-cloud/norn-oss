@@ -1,10 +1,9 @@
 //! Real-`SqliteCell` validation of the generic IR-driven MBT, Domain Model
 //! Coverage Observer, `LAW-EXAMPLE-1` Runtime Parity, Static Structural Gap
-//! Detector, and Seeded Multi-Entity DST (#1656).
-//!
+//! Detector, and Seeded Multi-Entity DST.
 //! Exercises real `origin/main` registry packs (`ml`, `tracking`, `canon`,
 //! `time`, `org`) plus an Order-to-Cash `SoD` & immutable-terminal pack against
-//! file-backed [`ObservedSqliteCell`] with clean reopen and `verify_ledger()`.
+//! file-backed [`ObservedSqliteCell`] with clean reopen and `verify_ledger`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -166,7 +165,7 @@ fn build_mbt_receipt(
 }
 
 /// File-backed [`ObservedSqliteCell`] implementing [`PackHost`] with real
-/// SQLite clean reopen and `verify_ledger()` integrity verification.
+/// SQLite clean reopen and `verify_ledger` integrity verification.
 struct SqlitePackHost {
     _dir: TempDir,
     db_path: PathBuf,
@@ -344,7 +343,6 @@ impl CellHost for SqlitePackHost {
             .commit_action_quantity(commit, requests, idempotency_key)
     }
 
-    // ACTOR-STAMP-1: a governed create's creator stamp reaches the cell's admission.
     fn commit_stamped(
         &mut self,
         commit: CellCommit<FactEvent, JsonObject, JsonObject>,
@@ -980,7 +978,7 @@ fn real_canon_pack_runs_static_gap_and_mbt_cleanly() -> Result<(), String> {
 /// admitted `supply-lab` pack (with `ml` and `tracking`) against a real
 /// file-backed cell. Types with a protected creator (`supply.PurchaseOrder`,
 /// `ml.ModelVersion`) are seeded through their stamping create action
-/// (ACTOR-STAMP-1), and mapped evidence types are written by their admitted
+/// and mapped evidence types are written by their admitted
 /// mappings, so they raise no `OrphanField`. Every phase must pass.
 #[test]
 fn real_supply_lab_pack_passes_sqlite_mbt_dst_and_static_gaps() -> Result<(), String> {

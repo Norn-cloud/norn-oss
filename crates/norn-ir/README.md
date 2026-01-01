@@ -1,6 +1,6 @@
 # norn-ir
 
-`norn-ir` is a ring-0 crate (pure, portable semantic core): typed IR enums, serde, and schemars, with no validation. Its dependency boundary is in `boundary.json` and enforced by `norn-skeleton-guard`. Its former `validate_*` functions and the logic built on them (sealing, ontology packs, the quantity-ledger checker and generic posting admission) moved to `norn-checker` in T1-CHK-1 (#2524); the guard's `validate_*` allowlist for this crate is empty.
+`norn-ir` is a ring-0 crate (pure, portable semantic core): typed IR enums, serde, and schemars, with no validation. Its former `validate_*` functions and the logic built on them (sealing, ontology packs, the quantity-ledger checker and generic posting admission) moved to `norn-checker`; the guard's `validate_*` allowlist for this crate is empty.
 
 # Direct artifact-write predicate correspondence
 
@@ -19,7 +19,7 @@ The inline Verus gate checks the pinned statement digest of
 `crates/norn-ir/src/artifact_governance.rs`, verifies the executable predicate
 and all five ghost lemmas with `--no-cheating --no-external-by-default
 -Zcrate-attr=verus::untrusted`, compares Verus's VIR against Cargo's release
-`norn-ir` THIR (D107), and requires each seeded negative mutant
+`norn-ir` THIR, and requires each seeded negative mutant
 (`allow_approved_law`, `reject_source_schema`, `allow_active_write`) to fail at
 the `direct_artifact_write_truth_table` postcondition.
 

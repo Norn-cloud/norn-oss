@@ -1,4 +1,4 @@
-//! Artifact-set checks for the versioned Widget UX authoring contract (#3173).
+//! Artifact-set checks for the versioned Widget UX authoring contract.
 
 use crate::{JsonAt, TestMust};
 use std::collections::BTreeSet;
@@ -2147,7 +2147,7 @@ fn baseline_list_host(selection: &str, override_cond: &Value) -> (Value, Value) 
     (baseline, host)
 }
 
-/// #1376: a composed page is held to the declarations of the catalog entries it places, though
+/// a composed page is held to the declarations of the catalog entries it places, though
 /// they live outside the page.
 #[test]
 fn a_composed_page_is_held_to_its_placed_catalog_declarations() {
@@ -3440,10 +3440,6 @@ fn metric_bucket_display_format_contracts() {
         "not an input",
     );
 }
-
-// ============================================================================
-// UI-MACHINE-1 / UI-VIEW-1 / Studio record page / UI-CATALOG-1
-// ============================================================================
 
 fn machine_widget(machine: Value) -> Value {
     widget_with(|ux| {

@@ -1,5 +1,5 @@
 {
-  "description": "expressionNode: exact decimal arithmetic; a fraction is never truncated (upstream #530 at the -6/-7 pin: serde would turn 3.5 into 3).",
+  "description": "expressionNode: exact decimal arithmetic; a fraction is never truncated (upstream gorules/zen#530 at the -6/-7 pin: serde would turn 3.5 into 3).",
   "rule": {
     "ruleId": "demo.rule.expression_node",
     "ruleVersion": "2.0",

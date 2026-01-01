@@ -33,7 +33,7 @@ use std::collections::BTreeSet;
 use std::sync::RwLockReadGuard;
 use utoipa::IntoParams;
 
-/// S2 (#1547): a question that reads history (a knowledge cutoff, a
+/// S2: a question that reads history (a knowledge cutoff, a
 /// property's versions, or a trace as answered) groups or filters by a
 /// property some version of which, current, past or deleted, holds a label.
 pub const MARKED_HISTORY: &str = "question.marked_history";
@@ -97,16 +97,13 @@ pub trait QuestionRuntime<E: SqlEngine>: Send + Sync {
         capability: ReadCapability,
         row: Option<&ObjectRecord>,
     ) -> Result<norn_kernel::authz::AccessRequest, Refusal>;
-    /// DATA-VALUES-1 (D53): the smallest bucket whose aggregate a reader who
+    /// DATA-VALUES-1: the smallest bucket whose aggregate a reader who
     /// lacks Values on any of its members may see; smaller buckets come back
     /// `suppressed`. Declared server policy, not a request parameter; the
     /// default policy is 3. Values below 1 are read as 1.
     fn min_disclosed_bucket(&self) -> usize;
-    /// D53: the cell's secret for keyed lineage handles, at least 32 bytes,
-    /// held by the host (Durable Object storage or a Worker secret), never
-    /// derived from cell data. A shorter key refuses every answer and trace.
     fn handle_key(&self) -> &[u8];
-    /// #1175 (D53): map `capability` over the whole collection `object_type`
+    /// map `capability` over the whole collection `object_type`
     /// (resource ID and type are the type) without reading cell data. A
     /// reader granted Values on every object type of the cell sees raw ledger
     /// and receipt hashes; every other reader sees their keyed handles. The
@@ -199,7 +196,7 @@ pub trait QuestionRuntime<E: SqlEngine>: Send + Sync {
     }
 }
 
-/// The declared default minimum disclosed bucket size (D53).
+/// The declared default minimum disclosed bucket size.
 pub const DEFAULT_MIN_DISCLOSED_BUCKET: usize = 3;
 
 pub(crate) fn handle_key<E: SqlEngine>(runtime: &dyn QuestionRuntime<E>) -> Result<&[u8], Refusal> {
@@ -242,7 +239,7 @@ pub struct TraceQuery {
     /// Environment, matched against physical scope.
     #[param(required = true, nullable = false)]
     pub environment_id: Option<String>,
-    /// The `lineageRef` handle a complete exact answer returned (keyed, D53).
+    /// The `lineageRef` handle a complete exact answer returned (keyed).
     #[param(required = true, nullable = false)]
     pub lineage_ref: Option<String>,
     /// Canonical bucket key from that result.
@@ -310,7 +307,7 @@ pub fn get_answer<E: SqlEngine>(
     answer_plan(host, runtime, actor, question, &plan, key)
 }
 
-/// Evaluate an admitted `plan` for `actor` under the row gates and D53
+/// Evaluate an admitted `plan` for `actor` under the row gates and
 /// redaction, after the caller's collection access was decided.
 pub(crate) fn answer_plan<E: SqlEngine>(
     host: &DevHost<E>,
@@ -407,10 +404,6 @@ pub(crate) fn answer_plan_inner<E: SqlEngine>(
     let mut visible = |r: &ObjectRecord, role| {
         row_visible((host, runtime, cell.store()), ctx, r, role, &mut disclosure)
     };
-    // Flow steps over linked-time plans evaluate directly on the exact cell
-    // engine so row-level linked-target authorization runs on participating
-    // rows only without side-effecting `ALL_MEMBERS` probes; ordinary hosted
-    // linked-time queries preserve D102 sidecar evaluation through `runtime`.
     let exact_linked_step = for_step && plan.sums().iter().any(|sum| sum.time_link.is_some());
     let outcome = match (snapshot.cutoff, exact_linked_step) {
         (Some(cutoff), true) => exact_or_refuse(cell.store(), plan, |store| {
@@ -462,7 +455,7 @@ pub(crate) fn answer_plan_inner<E: SqlEngine>(
     })
 }
 
-/// #1164 (D53): the receipt coordinate `actor` may see for a commit outside
+/// the receipt coordinate `actor` may see for a commit outside
 /// any answer (a retained definition's install). The receipt hash commits to
 /// the ledger head, which chains every earlier event's values, so only a
 /// reader with whole-world Values sees it raw; every other reader sees its
@@ -489,7 +482,7 @@ pub(crate) fn disclosed_receipt<E: SqlEngine>(
     }))
 }
 
-/// #1175 (D53): whether `actor` holds Values over the whole world: a
+/// whether `actor` holds Values over the whole world: a
 /// collection-level grant on every object type of the cell, decided by the
 /// host policy without reading cell data. Raw ledger and receipt hashes chain
 /// every event's values, so only such a reader sees them. An unmappable or
@@ -676,7 +669,7 @@ pub(crate) fn allowed<E: SqlEngine>(
 /// the union of every catalog metric and object type it reads, all of which
 /// must be granted, decided before admission so that a refusal's diagnostics
 /// never describe an ungranted resource. A question naming an undeclared
-/// metric reads, for this purpose, every declared metric (D62).
+/// metric reads, for this purpose, every declared metric.
 pub trait AdHocQuestions<E: SqlEngine>: QuestionRuntime<E> {
     /// Whether this runtime answers questions. A runtime that only keys
     /// receipt handles (a tenant cell with no published questions) answers
@@ -870,11 +863,6 @@ pub fn check_ad_hoc<E: SqlEngine>(
 ) -> Result<Result<QuestionPlan, Vec<norn_checker::Diagnostic>>, Refusal> {
     let named: &dyn QuestionRuntime<E> = runtime;
     let (named_metrics, undeclared) = read_metrics(question, runtime.definitions());
-    // D62: that a named metric does not exist is disclosed (as the checker's
-    // 422) only to a caller who may read every metric the cell declares, so
-    // it says nothing they could not see. For anyone else an undeclared
-    // metric is the same opaque denial as an ungranted one: no existence
-    // oracle over the catalog.
     let metrics: Vec<&MetricDefinition> = if undeclared {
         runtime.definitions().iter().collect()
     } else {
@@ -922,7 +910,6 @@ pub fn check_ad_hoc<E: SqlEngine>(
     }
     let plan = match runtime.admit(question, runtime.max_rows()) {
         Ok(plan) => plan,
-        // D62: pointers into the one submitted question, each finding once.
         Err(findings) => return Ok(Err(rebased(findings))),
     };
     if !types.contains(plan.grain().as_str()) {
@@ -932,7 +919,7 @@ pub fn check_ad_hoc<E: SqlEngine>(
 }
 
 /// F2b: admit an ad-hoc question against the cell's declared metrics and
-/// answer it once, under the same row gates and D53 redaction as a named
+/// answer it once, under the same row gates and redaction as a named
 /// question. Nothing is installed.
 /// # Errors
 /// Any ungranted metric or type, or an undeclared metric from a caller who
@@ -1014,7 +1001,7 @@ pub struct NornMetricSummary {
     /// The time property its buckets use, for a simple metric.
     #[schema(required = true, nullable = true)]
     pub time_property: Option<String>,
-    /// To-one links to the object holding [`Self::time_property`] (METRIC-GRAIN-LINK-1); empty when local.
+    /// To-one links to the object holding [`Self::time_property`]; empty when local.
     pub time_links: Vec<String>,
     /// The numerator metric, for a ratio.
     #[schema(required = true, nullable = true)]
@@ -1081,7 +1068,7 @@ pub struct NornMetricList {
 }
 
 /// F2b: list the metrics an ad-hoc question may name. A metric is listed
-/// only when the caller may read its concept's population (HOST-READ-1), so
+/// only when the caller may read its concept's population, so
 /// the list never names a concept the caller cannot read.
 /// # Errors
 /// No actor, or a host failure.
@@ -1093,8 +1080,6 @@ pub fn list_metrics<E: SqlEngine>(
     runtime: &dyn AdHocQuestions<E>,
 ) -> Result<NornMetricList, Refusal> {
     let actor = actor.ok_or_else(read_denied)?;
-    // TENANT-ISOLATION-1: a scope that is not this cell's is refused as every
-    // other route refuses it, never answered with an empty list.
     host.scope()
         .admit(scope.org_id.as_deref(), scope.environment_id.as_deref())
         .map_err(|_refusal| read_denied())?;
@@ -1178,7 +1163,7 @@ pub struct CatalogProperty {
 
 /// `GET /v1/questions:catalog`: what this caller may build an ad-hoc question
 /// from, and what this cell's engine admits. Every metric and object type
-/// listed is one the caller may read the population of (D67): a ratio only
+/// listed is one the caller may read the population of: a ratio only
 /// when both its operands are, a type only when it is a readable metric's
 /// population. Nothing listed is a promise: `:evaluate` still admits.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -1221,7 +1206,6 @@ fn metrics_schema() -> utoipa::openapi::schema::Array {
 }
 
 /// `GET /v1/questions:catalog`: the metrics, object types and engine bounds
-/// an ad-hoc question is built from, for this caller (D67: only what the
 /// caller may read the population of).
 /// # Errors
 /// No actor or a scope that is not this cell's (one opaque 403), or a host

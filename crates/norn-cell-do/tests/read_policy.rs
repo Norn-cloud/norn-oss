@@ -367,7 +367,7 @@ fn a_request_s_caller_is_forgotten_when_the_request_ends() {
     }
 }
 
-/// The policy keeps one PDP per grant (#1385); a kept PDP decides exactly as a
+/// The policy keeps one PDP per grant; a kept PDP decides exactly as a
 /// fresh one. Another subject, or the same subject with other roles, never
 /// reuses it: each is decided by its own grant.
 #[test]
@@ -418,7 +418,7 @@ fn a_kept_grant_is_never_another_caller_s() {
 }
 
 /// An install that changes the model replaces the kept PDPs with the new
-/// rules (#1385): a type added is readable at once, and a type removed is
+/// rules: a type added is readable at once, and a type removed is
 /// denied even to a caller whose PDP was kept before the change.
 #[test]
 fn a_model_change_replaces_every_kept_grant() {

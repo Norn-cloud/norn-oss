@@ -4,9 +4,7 @@ version = "0.2.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Ring-1 UI and Widget UX admission diagnostics composed over Ring-0 norn-checker (see AGENTS.md, #1613)"
-# Every integration test is a module of tests/suites.rs, one binary
-# (scripts/codemods/fold_integration_tests.py).
+description = "Ring-1 UI and Widget UX admission diagnostics composed over Ring-0 norn-checker"
 autotests = false
 
 [lib]

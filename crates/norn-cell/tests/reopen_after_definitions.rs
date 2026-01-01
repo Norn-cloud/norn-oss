@@ -7,11 +7,11 @@
     missing_docs,
     reason = "integration-test assertions"
 )]
-//! #1423: once a cell has installed definitions, later installs and the
+//! once a cell has installed definitions, later installs and the
 //! writes between them never leave a cell its own open refuses. A creation's
 //! ledger payload is proven against the stored snapshot under the model its
 //! commit pins, never only under today's model. (Writes before the first
-//! install, deletes, type removal and transitions are #1426.)
+//! install, deletes, type removal and transitions are .)
 
 use norn_cell::test_door::TestCommit as _;
 use std::collections::BTreeMap;
@@ -92,7 +92,6 @@ fn a_creation_stays_provable_after_an_install_changes_the_model() {
     let directory = tempfile::tempdir().expect("directory");
     let path = directory.path().join("cell.sqlite");
     let (first, first_set) = definitions(&item(&[]));
-    // The migration of #1423: a new member with a default for live rows.
     let (second, second_set) = definitions(&item(&[
         json!({ "id": "started_on", "type": { "kind": "text" }, "default": "1970-01-01" }),
     ]));
@@ -259,7 +258,7 @@ fn a_row_edited_outside_the_cell_is_an_unproven_correction() {
     }
 }
 
-/// The members #1750 installs on live rows: each declares a default, which
+/// The members installs on live rows: each declares a default, which
 /// the install materializes on the rows that were already there.
 fn defaulted(grade: &str) -> [serde_json::Value; 2] {
     [
@@ -268,7 +267,7 @@ fn defaulted(grade: &str) -> [serde_json::Value; 2] {
     ]
 }
 
-/// #1750: a row written before an install that adds members with declared
+/// a row written before an install that adds members with declared
 /// defaults holds those defaults, which its version's proof never named. It
 /// is still the row that proof commits to, so quality reads of it answer,
 /// also after a later install changes one default and keeps the
@@ -334,7 +333,7 @@ fn a_row_stays_proven_after_an_install_adds_defaulted_members() {
     proven(&reopened, "standard");
 }
 
-/// #1750: accepting an installed default proves nothing else. A member the
+/// accepting an installed default proves nothing else. A member the
 /// proof never named that holds any other value, and any value of a member
 /// the row's version committed to that was changed or erased, are unproven
 /// corrections, before and after a later install changes the default.
@@ -396,7 +395,7 @@ fn an_installed_default_does_not_prove_an_edited_row() {
     }
 }
 
-/// Exact authenticated schema replay (#1750): a v1 row materialized with v2's
+/// Exact authenticated schema replay: a v1 row materialized with v2's
 /// default (`'standard'`) keeps `'standard'` across v3 (which changes the
 /// default to `'premium'`). Editing SQLite out-of-band to `'premium'` must
 /// fail closed with `UnprovenCorrection`, never pass via a union of defaults.
@@ -450,7 +449,7 @@ fn a_v1_row_tampered_from_v2_default_to_v3_default_is_unproven() {
     ));
 }
 
-/// Exact authenticated schema replay (#1750): a newly added nullable column
+/// Exact authenticated schema replay: a newly added nullable column
 /// WITH a declared default (`'standard'`) materializes `'standard'` on v1
 /// rows. Editing SQLite out-of-band to `NULL` must fail closed with
 /// `UnprovenCorrection`.
@@ -512,7 +511,7 @@ fn a_v1_row_nullable_with_default_tampered_to_null_is_unproven() {
     ));
 }
 
-/// Exact authenticated schema replay (#1750): a nullable column added WITHOUT
+/// Exact authenticated schema replay: a nullable column added WITHOUT
 /// a default at v2 materializes `NULL` on v1 rows; adding a default
 /// (`'premium'`) to that existing column at v3 keeps `NULL` on the v1 row.
 /// Editing SQLite out-of-band from `NULL` to `'premium'` must fail closed.
@@ -712,8 +711,8 @@ fn capture_observed_item(
         .expect("observed snapshot captured with finding");
 }
 
-/// Exact authenticated schema replay (#1750): a quarantined v1 observation
-/// cannot pass `proves()` or escape quarantine in `review_findings_at` via
+/// Exact authenticated schema replay: a quarantined v1 observation
+/// cannot pass `proves` or escape quarantine in `review_findings_at` via
 /// out-of-band SQLite edits targeting v2/v3 default or nullable columns — every
 /// such edit must fail closed with `UnprovenCorrection`.
 #[test]
@@ -1049,8 +1048,6 @@ async fn refused_cell_restores(damage: &str) {
         raw.execute("DELETE FROM _norn_receipt WHERE commit_seq = 4", [])
             .expect("tamper");
     } else if damage == "altered-receipt" {
-        // Commit 4's journal row is a residue (EXPORT-RESIDUE-1): each change
-        // to a row it is rebuilt from cuts the provable journal there too.
         raw.execute(
             "UPDATE _norn_receipt SET receipt = replace(receipt, '\"logicalTime\":22', '\"logicalTime\":23') WHERE commit_seq = 4",
             [],
@@ -1081,8 +1078,6 @@ async fn refused_cell_restores(damage: &str) {
     let diagnosis = CellStore::diagnose_history(&path).expect("diagnosis");
     assert_eq!(diagnosis.head_commit, 4, "{damage}");
     assert_eq!(diagnosis.proven_through, 3, "{damage}");
-    // Commit 4's journal row is a residue rebuilt from its receipt and ledger
-    // span (EXPORT-RESIDUE-1), so a lost or changed one ends the journal there.
     if matches!(damage, "receipt" | "altered-receipt" | "altered-event") {
         assert_eq!(diagnosis.journal_commits, 3);
         let unproven = diagnosis
@@ -1243,7 +1238,7 @@ fn evidence_sizes(path: &std::path::Path) -> (Vec<usize>, Vec<usize>) {
     )
 }
 
-/// #2021: the batched quarantine read reads the longest prefix whose evidence
+/// the batched quarantine read reads the longest prefix whose evidence
 /// fits its byte budget, leaves the rest to a later statement, sends a first
 /// record that alone exceeds the budget to the point read, and sends a record
 /// whose receipt it did not prefetch to the point read. At every such
@@ -1314,7 +1309,7 @@ fn batched_quarantine_matches_point_reads_across_splits_and_receipt_fallbacks() 
     );
 }
 
-/// #2021: the batched quarantine read charges each clean record every column
+/// the batched quarantine read charges each clean record every column
 /// of its fact row and emitting receipt row. At exactly their combined size it
 /// reads the records in one statement and returns exactly that many bytes; one
 /// byte below it defers the last record, or sends a lone record to the point
@@ -1396,7 +1391,7 @@ fn batched_quarantine_charges_snapshot_hash_and_receipt_bytes_exactly() {
     }
 }
 
-/// #2021: a clean record whose emitting receipt is missing or altered is
+/// a clean record whose emitting receipt is missing or altered is
 /// refused by the batched quarantine read, whether its receipt was prefetched,
 /// skipped for the point read, or the record itself was sent to the point read
 /// past the evidence budget; it never reads as "not quarantined". Each case
@@ -1487,7 +1482,7 @@ fn batched_quarantine_refuses_a_missing_or_altered_emitting_receipt() {
     }
 }
 
-/// #2021: a fact row whose integer `commit_seq` holds a long text value (the
+/// a fact row whose integer `commit_seq` holds a long text value (the
 /// table is not STRICT) is charged that text's length, so a budget that admits
 /// the intact record sends the damaged one to the point read without the batch
 /// statement returning it. Under every budget the batch read fails closed with

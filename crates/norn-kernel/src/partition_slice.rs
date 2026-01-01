@@ -26,7 +26,7 @@ impl PartitionSlice {
 
     /// FENCE-COMPLETE: exact captured populations, including empty partitions.
     /// Targets identify members; source and extra point facts are not members.
-    /// Evaluate these targets from `facts()`, then use this slice's `prepare`.
+    /// Evaluate these targets from `facts`, then use this change's `prepare`.
     #[must_use]
     pub fn partition_reads(&self) -> &[LinkReadExpectation] {
         &self.partitions

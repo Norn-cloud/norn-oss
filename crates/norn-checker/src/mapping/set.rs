@@ -1,5 +1,5 @@
-//! The `source_schema` and `mapping` artifact-set check (T8-SRC-1,
-//! T8-MAP-1a): run by [`crate::check_artifact_set`] over the candidates and
+//! The `source_schema` and `mapping` artifact-set check (
+//! ): run by [`crate::check_artifact_set`] over the candidates and
 //! the installed base. See the [`super`] module docs.
 
 use std::collections::BTreeSet;
@@ -33,7 +33,7 @@ pub(super) static SEMVER: LazyLock<Option<regex_lite::Regex>> = LazyLock::new(||
 /// The provenance key of a `mapping` artifact: `<artifactId>@<version>`,
 /// the `mappingVersion` of every fact it produces. The set check rejects an
 /// id containing `@` and a version that is not `SemVer`
-/// ([`codes::INVALID_KEY`]), so the key determines the pair (#2934).
+/// ([`codes::INVALID_KEY`]), so the key determines the pair.
 #[must_use]
 pub fn mapping_key(artifact: &ArtifactEnvelope) -> String {
     format!("{}@{}", artifact.artifact_id, artifact.version)
@@ -713,8 +713,7 @@ fn interpretation_endpoints(
 
 /// Compile the candidate `mapping` artifact `mapping` against the set: its
 /// bound source schema and the [`MappingModel`] of every `entity` artifact
-/// of `artifacts` and `base` (T8-MAP-1b).
-///
+/// of `artifacts` and `base`.
 /// # Errors
 ///
 /// The model, source-binding, and mapping findings (as
@@ -809,7 +808,7 @@ fn compile_checked(
     }
 }
 
-/// The coverage rules of the ontology lint (T8-LINT-1) over a compiled
+/// The coverage rules of the ontology lint over a compiled
 /// mapping: an unknown target member, or a required member neither mapped
 /// nor declared a gap, refuses the mapping.
 fn coverage_findings(

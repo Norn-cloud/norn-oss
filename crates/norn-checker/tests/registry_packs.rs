@@ -178,8 +178,6 @@ fn projection_report_is_current() {
 
 #[test]
 fn shopify_order_is_a_commitment_and_its_receivable_the_claim() {
-    // Lead ruling 2026-10-31 (the Ruling case on #74): the order maps only to
-    // the commitment; the receivable view it gives rise to is the claim.
     let coverage = coverage("norn.link.shopify.canon");
     let targets = |term: &str| -> Vec<String> {
         coverage.mapped[term]
@@ -291,9 +289,6 @@ fn supply_lab_interfaces_enforce_disjointness_and_order_lifecycle() {
         "valid supply-lab interfaces must admit: {errors:#?}"
     );
 
-    // INTERFACE-DISJOINT-1: every pair in the three-way Supply Lab disjointness
-    // triangle (`OrderLifecycle` ⊥ `CountEvidence` ⊥ `ReceiptEvidence`) must
-    // refuse with `interface.validation.disjoint_violation`.
     for pair in [
         ["supply.OrderLifecycle", "supply.CountEvidence"],
         ["supply.OrderLifecycle", "supply.ReceiptEvidence"],
@@ -314,9 +309,6 @@ fn supply_lab_interfaces_enforce_disjointness_and_order_lifecycle() {
         );
     }
 
-    // INTERFACE-LIFECYCLE-1: widening `supply.OrderLifecycle` with an extra
-    // locally valid transition (`submitted -> draft`) on `PurchaseOrder` must
-    // refuse with `lifecycle.validation.widens_transition`.
     let mut widened_po = serde_json::to_value(&po).expect("po json");
     widened_po["payload"]["objectType"]["lifecycles"][0]["transitions"]
         .as_array_mut()

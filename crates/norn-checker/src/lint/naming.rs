@@ -1,6 +1,5 @@
-//! Naming conventions (T8-LINT-1): the grammar of names is a T2 error of the
+//! Naming conventions: the grammar of names is a T2 error of the
 //! entity model; these are the style rules above it, all warnings.
-//!
 //! - [`codes::PLURAL_TYPE_NAME`]: an object type or interface names one
 //!   instance, so its local name is singular. Deterministic test: the local
 //!   name ends in `s` and the letter before it is not `s`, `u`, or `i`

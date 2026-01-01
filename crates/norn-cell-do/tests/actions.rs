@@ -722,7 +722,7 @@ fn the_catalog_refuses_as_a_call_would() {
     );
 }
 
-/// MCP (#744): the action's projected tool calls the same governed service as
+/// MCP: the action's projected tool calls the same governed service as
 /// `POST /v1/actions/{id}`: one commit, one receipt, the same refusals.
 #[test]
 fn an_mcp_action_tool_calls_the_same_governed_service() {

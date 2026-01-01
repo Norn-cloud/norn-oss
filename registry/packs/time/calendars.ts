@@ -1,12 +1,3 @@
-/**
- * `time` foundation pack (#1591, Astra ruling 2026-11-23).
- *
- * Minimal OWL-Time calendar objects anchored to pinned IANA tzdb rules
- * (Core 01 TIME-PIN-1) and checked UTC interval materialization via
- * `core.TimeInterval` and `resolve_local_timestamp` (`norn-zen/7`).
- * Calendar definitions live here as versioned domain objects outside
- * `registry/core/` so non-calendar packs do not inherit them.
- */
 import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
 import { TimeInterval } from "../../core/src/time.ts"

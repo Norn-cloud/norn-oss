@@ -1,4 +1,4 @@
-//! APPROVAL-RECOVERY-1 (#1481, PARKED-CRASH for hosted approvals): the host
+//! APPROVAL-RECOVERY-1 (PARKED-CRASH for hosted approvals): the host
 //! dies after an approval is recorded but before the approved call commits,
 //! or after the call commits but before its run takes the outcome. Nothing
 //! runs a call without the requester's own request: the call stays visibly
@@ -225,7 +225,7 @@ fn approved(path: &Path) -> String {
 }
 
 /// APPROVAL-RECOVERY-BEFORE: the host stops after the approval is recorded
-/// and before anything runs the call. Before #1481 the call was lost
+/// and before anything runs the call. Before the call was lost
 /// silently. The reopened cell shows it approved and not executed; the wake
 /// runs nothing; the requester's retry commits it once, under its own
 /// authority, and every later look and replay answers the same commit.
@@ -481,7 +481,6 @@ fn an_in_place_upgrade_backfills_approved_calls_as_a_restore_does() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("cell.sqlite");
     let id = approved(&path);
-    // The file as a host before APPROVAL-RECOVERY-1 left it.
     file(&path)
         .execute_batch(r#"DROP TABLE "_norn_approved_call""#)
         .unwrap();

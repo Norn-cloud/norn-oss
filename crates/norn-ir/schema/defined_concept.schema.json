@@ -66,7 +66,7 @@
           "minimum": 0
         },
         "fuel_units": {
-          "description": "Deterministic fuel per decision, in Norn ZEN metering units.\nProvisional and uncalibrated until `T3-BUDGET-1`.",
+          "description": "Deterministic fuel per decision, in Norn ZEN metering units.\nProvisional and uncalibrated until ``.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
@@ -117,7 +117,7 @@
       ]
     },
     "HelperLimits": {
-      "description": "Limits for an inline custom helper (§1 row 6). D33 admits none in v1, so\nthese only bind a future admission; the helper's fuel is charged to the\nenclosing decision and turn budget.",
+      "description": "Limits for an inline custom helper (§1 row 6). admits none in v1, so\nthese only bind a future admission; the helper's fuel is charged to the\nenclosing decision and turn budget.",
       "type": "object",
       "properties": {
         "aggregate_micros_per_decision": {
@@ -366,7 +366,7 @@
       ]
     },
     "MemoryLimits": {
-      "description": "Working-memory targets (§1 row 4). Allocation metering is `T3-BUDGET-1`.",
+      "description": "Working-memory targets (§1 row 4). Allocation metering is ``.",
       "type": "object",
       "properties": {
         "live_footprint_target_bytes": {
@@ -389,7 +389,7 @@
       ]
     },
     "QuestionLimits": {
-      "description": "Bounds on an analytical question (ruling 2026-11-12). A question returns a\nhandful of aggregate rows but scans many source records, so the records it\nscans are bounded apart from [`SliceLimits::max_records`], which bounds the\nrecords a read returns. Over the bound a question is refused\n(`core.compute.bound_exceeded`), never truncated.",
+      "description": "Bounds on an analytical question (). A question returns a\nhandful of aggregate rows but scans many source records, so the records it\nscans are bounded apart from [`SliceLimits::max_records`], which bounds the\nrecords a read returns. Over the bound a question is refused\n(`core.compute.bound_exceeded`), never truncated.",
       "type": "object",
       "properties": {
         "max_scanned_bytes": {
@@ -412,7 +412,7 @@
       ]
     },
     "ResourceLimitProfile": {
-      "description": "A versioned resource-limit profile (ruling 2026-09-27 §1).\n\nAll values are v1 qualification targets pending measurement.",
+      "description": "A versioned resource-limit profile ().\n\nAll values are v1 qualification targets pending measurement.",
       "type": "object",
       "properties": {
         "decide": {
@@ -424,7 +424,7 @@
           "$ref": "#/$defs/EnvelopeLimits"
         },
         "helper": {
-          "description": "An inline custom helper, only if D33 ever admits one.",
+          "description": "An inline custom helper, only if ever admits one.",
           "$ref": "#/$defs/HelperLimits"
         },
         "id": {
@@ -521,7 +521,7 @@
           "minimum": 0
         },
         "fuel_units": {
-          "description": "Deterministic fuel per turn, in Norn ZEN metering units, shared by every\ndecision in the turn. Provisional and uncalibrated until `T3-BUDGET-1`.",
+          "description": "Deterministic fuel per turn, in Norn ZEN metering units, shared by every\ndecision in the turn. Provisional and uncalibrated until ``.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
@@ -534,7 +534,7 @@
       ]
     },
     "ZenExpression": {
-      "description": "Source text of one ZEN Expression (the IR's single expression language,\nruling 2026-09-25 §3): a decision-table cell, switch condition, expression\nassignment, or action precondition.\n\nStored verbatim; parsing and type checking belong to `norn-expr` and\n`norn-checker`.",
+      "description": "Source text of one ZEN Expression (the IR's single expression language,\n): a decision-table cell, switch condition, expression\nassignment, or action precondition.\n\nStored verbatim; parsing and type checking belong to `norn-expr` and\n`norn-checker`.",
       "type": "string"
     }
   }

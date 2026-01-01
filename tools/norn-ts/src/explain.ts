@@ -1,35 +1,3 @@
-/**
- * `norn explain <action|law|concept> <id>` (#517): compile the project's
- * sources and project one `norn/explain@2` report through the checker ABI's
- * `explainArtifactSet`, the same entry point the native `norn explain` calls.
- *
- *   norn explain <action|law|concept> <id> [--json] [--wording FILE --locale TAG]
- *
- * One diagnostic model, on every path (EXPLAIN-JSON-1). `--json` always prints
- * exactly one `norn/explain@2` response, and every entry of its `diagnostics`
- * is `norn/diagnostic@2` with a registered code and the registry's `fix` or
- * `no_fix`:
- * - a checker refusal is the checker's own findings (the ones `norn check`
- *   reports for the same sources), each with the TypeScript `source` line;
- * - a source that does not compile is `cli.compile.source_refused`, one per
- *   compiler finding, with its `source` line and, in `compiler`, the
- *   compiler's own code and span;
- * - bad usage is `cli.explain.usage`; input the checker's entry point refuses
- *   (a wording file of the wrong shape, input over its size limit) is
- *   `cli.explain.input_refused`; a missing project or checker is its `cli.*`
- *   setup code;
- * - anything else that is thrown is `cli.explain.failed`. `explain` is the one
- *   boundary: nothing thrown below it reaches the caller as a stack trace.
- * Without `--json` the same findings print as code frames.
- *
- * The compile is the one `norn dev` uses (`compileProjectPack`) and the
- * admission is the one `norn check` uses (`admit`): explain gives the checker
- * the exact input of `norn check`'s final pass, and refuses whatever that
- * pass refuses. Compiling evaluates the project's modules, as `norn dev`
- * does; nothing is written and no cell is read.
- *
- * Exit status: 0 explained, 1 refused or not compiled, 2 usage, 3 setup or failure.
- */
 import { existsSync, readFileSync, statSync } from "node:fs"
 import { resolve } from "node:path"
 import { loadChecker, sourceMappedDiagnostics, type CheckerAbi } from "./checker-abi.ts"

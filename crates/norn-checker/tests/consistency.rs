@@ -1,5 +1,5 @@
 //! The consistency engine must bite: each diagnostic fires on a planted
-//! contradiction and stays silent on clean theories (norn#63 lane D).
+//! contradiction and stays silent on clean theories (norn#63 ).
 
 use norn_checker::consistency::{
     Atom, ChaseBudget, ChaseError, ChaseOutcome, Dependency, Egd, Fact, RuleOrigin, Term, Tgd,
@@ -397,7 +397,7 @@ fn a_later_refusal_keeps_earlier_contradictions() {
     assert_eq!(codes_of(&findings), [codes::VACUOUS, codes::CHASE_REFUSED]);
 }
 
-/// Sol R1 S1: `e1` is redundant, but the chase without it enumerates
+/// `e1` is redundant, but the chase without it enumerates
 /// `e2`'s matches far past a small budget.
 fn redundant_equation() -> Theory {
     theory(vec![
@@ -450,7 +450,6 @@ fn minimisation_never_claims_minimality_on_a_refused_subset() {
 
 #[test]
 fn the_null_budget_counts_created_nulls_not_labels() {
-    // Sol R1 S2: a high input label must not exhaust the null budget.
     let theory = theory(vec![tgd(
         "a_has_b",
         &[atom("A", &[var("x")])],
@@ -487,8 +486,6 @@ fn the_null_budget_counts_created_nulls_not_labels() {
 
 #[test]
 fn a_generated_null_never_reuses_an_input_label() {
-    // Sol R2 S3: with `Null(usize::MAX)` in the input, a fresh label would
-    // alias it and fake a conflict; the chase must refuse instead.
     let theory = theory(vec![
         tgd(
             "t_has_q",

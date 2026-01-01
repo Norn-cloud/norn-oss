@@ -3,7 +3,7 @@
   "linkId": "norn.link.fibo.canon",
   "canonPack": "norn.ontology-pack.canon",
   "canonVersion": "0.1.0",
-  "reviewedBy": "lane fibo-1512 (agent, proposed)",
+  "reviewedBy": "agent (proposed)",
   "reviewedAt": "2026-11-20T00:00:00Z",
   "anchors": [
     {

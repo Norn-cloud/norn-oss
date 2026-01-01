@@ -1,4 +1,4 @@
-//! Security #1376 regression suite: shared cell-scope and model binding
+//! Security regression suite: shared cell-scope and model binding
 //! enforcement at install, check, reopen and the cell's scope binding.
 
 use norn_cell::engine::{NativeEngine, SqlEngine};
@@ -306,7 +306,6 @@ fn only_the_exact_kernel_record_types_ride_beside_a_definition_set() -> TestResu
     action_call.properties.push(serde_json::from_value(
         json!({ "id": "exfiltrated", "type": { "kind": "text" }, "constraints": { "nullable": true } }),
     )?);
-    // The one other form: a cell that records principal inputs (#1091).
     let recording = norn_cell::kernel_record_types_recording_principal_inputs();
     // Optional exact Function command state record for cells accepting Function receipts.
     let mut with_function_cmd = exact.clone();
@@ -359,7 +358,7 @@ fn replace_principal_inputs(call: &mut ObjectTypeDef, property: Value) -> TestRe
     Ok(())
 }
 
-/// #1760: the call record that keeps principal inputs is one exact form too.
+/// the call record that keeps principal inputs is one exact form too.
 /// A record beside it with one more member, or whose `principalInputs` is
 /// another type or not nullable, is not a kernel record and refuses.
 #[test]

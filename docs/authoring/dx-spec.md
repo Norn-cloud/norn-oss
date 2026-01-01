@@ -1,14 +1,14 @@
 # Authoring DX v2
 
-Status: **design spec, approved direction 2026-11-09. Nothing here is implemented yet** unless a row says CURRENT. It changes how definitions are written, not what they mean. The IR (`crates/norn-ir`) and the Rust checker (`crates/norn-checker`) stay as they are, except for the three engine gaps in [§8](#8-engine-gaps-specified-here-not-built).
+Status: **design spec. Nothing here is implemented yet** unless a row says CURRENT. It changes how definitions are written, not what they mean. The IR (`crates/norn-ir`) and the Rust checker (`crates/norn-checker`) stay as they are, except for the three engine gaps in [§8](#8-engine-gaps-specified-here-not-built).
 
 Markers used throughout:
 
 - **CURRENT**: works on `main` today, in `tools/norn-ts` or the Rust crates.
-- **PROPOSED**: this spec, to be built ([#1176](https://github.com/Norn-cloud/norn-oss/issues/1176) tracks the units).
+- **PROPOSED**: this spec, to be built.
 - **GAP**: needs an engine change; specified in §8.
 
-Read with the [authoring reference](README.md) and the [core specs](../spec/core/README.md). Where this spec and the 2026-11-01 decision record disagree on meaning, the decision record wins; this spec only governs syntax and tooling. Related: #521 (one developer loop), #58 (backend leaks that `law()` and typed lambdas remove), #1126 and #938 (defeasibility), #565 (generated proofs).
+Read with the [authoring reference](README.md) and the [core specs](../spec/core/README.md). This spec only governs syntax and tooling.
 
 ## 1. The problem, measured
 
@@ -265,7 +265,7 @@ declare function law<T extends ObjectType | Interface>(
     eventually?: (self: SelfOf<T>) => boolean
     within?: { days?: number; hours?: number } | { before: (self: SelfOf<T>) => Date }  // `before`: a bare read of a timestamp property only
     severity?: "error" | "warning" | Override   // default "error"
-    unless?: { [label: string]: Exception<T> }  // CURRENT compiler (#1176 unit B); evaluation GAP §8.1
+    unless?: { [label: string]: Exception<T> }  // CURRENT compiler ; evaluation GAP §8.1
     because: string                      // rationale, required
     id?: string                          // codemod only: keep an existing law id (see below)
   },
@@ -776,17 +776,17 @@ export default pack("accounting", {
 | `post` guard `period.status === "open"` | lambda types | guard typing (CURRENT) | — | **GAP §8.3**: `check_guards` (`decision_commit.rs`) binds `self` to the written object's own values only, so a guard that reads the linked `period` (or `settle`'s `allocations`) is not evaluated at commit today; linked guard reads and their commit-time validation are engine work | — |
 | Account `parent` acyclic | — | ✔ `acyclic` link admission (CURRENT) | — | ✔ (CURRENT) | — |
 | `due_after_issue` | lambda types | typing | — | ✔ | ✔ new law against live invoices (example 3) |
-| `sale_invoiced` (`eventually`, `within`) | lambda types | ✔ structural admission of `within` (CURRENT since #982) | — | ✗ no runtime deadline monitor yet (#1126 slice 1b) | PROPOSED |
+| `sale_invoiced` (`eventually`, `within`) | lambda types | ✔ structural admission of `within` (CURRENT) | — | ✗ no runtime deadline monitor yet | PROPOSED |
 | `invoice_has_sale` (override) | — | **GAP §8.2** | — | **GAP §8.2** | override count shown |
 | `unless` on any law | — | ✔ exception-tree admission (CURRENT, `law_exceptions.rs`) | — | ✔ predicate-law commit, observation and dataset bulk fold (CURRENT, `governing_laws.rs` / `dataset_laws.rs`; `Invariant` laws and link-reading dataset laws refuse with `core.laws.unsupported_semantics`) | — |
 
-Today the only law with a **generated** model-checked result is the constitution `Melt` conservation law ([`scripts/demo/constitution.source.ts`](../../scripts/demo/constitution.source.ts)): the bounded enumeration profile `verification/profiles/constitution-one-create.json` (77 cases, 78 states) explores its one create action. Generated goals for the remaining obligations stay `unknown` (#565). The core laws (`verification/core-physics-v1/obligations.json`) have hand-written reference models, not generated ones. Generating Quint models for pack laws like `balanced` is #565's work; this spec only reserves the column.
+Today the only law with a **generated** model-checked result is the constitution `Melt` conservation law ([`scripts/demo/constitution.source.ts`](../../scripts/demo/constitution.source.ts)): the bounded enumeration profile `verification/profiles/constitution-one-create.json` (77 cases, 78 states) explores its one create action. Generated goals for the remaining obligations stay `unknown`. The core laws (`verification/core-physics-v1/obligations.json`) have hand-written reference models, not generated ones. Generating Quint models for pack laws like `balanced` is future work; this spec only reserves the column.
 
 ## 8. Engine gaps (specified here, not built)
 
 ### 8.1 Defeasible laws: `unless`
 
-Issue #1126 ("Defeasibility") and #938 (policy side). `LawIR.exceptions` and `DeonticRule` exception-tree admission (`law_exceptions.rs`), `defeated_by` precedence admission (`deontic.rs`), commit/observation-path exception-tree folding for predicate laws (`governing_laws.rs`), and dataset bulk (`MANIFEST-LAWS-1`) residue settlement for non-link predicate laws with exceptions (`dataset_laws.rs`) are CURRENT; decision audit attribution of which exception applied and `defeasible: true` cross-pack extension remain open.
+`LawIR.exceptions` and `DeonticRule` exception-tree admission (`law_exceptions.rs`), `defeated_by` precedence admission (`deontic.rs`), commit/observation-path exception-tree folding for predicate laws (`governing_laws.rs`), and dataset bulk (`MANIFEST-LAWS-1`) residue settlement for non-link predicate laws with exceptions (`dataset_laws.rs`) are CURRENT; decision audit attribution of which exception applied and `defeasible: true` cross-pack extension remain open.
 
 Required semantics:
 
@@ -802,12 +802,12 @@ A third severity beside `error` and `warning`. Today the kernel refuses a violat
 
 1. A write that violates it commits, and the commit records a `Violation` (law id and version, object, actor, time, the evaluated inputs) atomically with it.
 2. Each open violation carries a deadline (`fixWithin`) and an owner role (`by`). It closes when a later write to that object makes the law hold; it never closes by being deleted.
-3. Past its deadline, an open violation becomes an obligation breach visible in Studio and `norn plan`, using the deadline monitor from #1126 slice 1b.
+3. Past its deadline, an open violation becomes an obligation breach visible in Studio and `norn plan`, using the deadline monitor.
 4. Promoting an override law to `error` is a plan step: `norn plan` blocks it while open violations exist.
 5. Adoption backfills. Activating an override law (`norn plan` apply) evaluates it over the existing objects of its subject type, in bounded pages, and records a `Violation` with its owner and deadline (adoption time + `fixWithin`) for each object that already fails, keyed by (law, object) so a re-run creates no duplicates. The law is not active until the backfill completes, so no object is left without either a passing state or an open violation. Objects that fail only after a later write get theirs from rule 1.
 6. Use cases: adopting a law over imported legacy data (the `invoice_has_sale` example), and a controlled emergency bypass. Overrides never apply to core constitutional laws (value conservation, posted immutability); the checker refuses `override` on a law whose owner is `core`.
 
-Wire: extend `LawSeverity` (`crates/norn-ir/src/verification.rs`) with `Override { fix_within, owner_role }`, plus a violation record kind in the cell. Both are engine changes and need their own Sol security review (state and authority).
+Wire: extend `LawSeverity` (`crates/norn-ir/src/verification.rs`) with `Override { fix_within, owner_role }`, plus a violation record kind in the cell. Both are engine changes.
 
 ### 8.3 Cross-object law evaluation
 
@@ -817,7 +817,7 @@ Wire: extend `LawSeverity` (`crates/norn-ir/src/verification.rs`) with `Override
 2. **Inverse re-evaluation.** A write to an `Allocation` must re-evaluate the laws of the `Invoice` and `Payment` it links (derived from inverse links), because it can break their laws without writing them.
 3. **Linked guard reads.** `check_guards` in `decision_commit.rs` also binds `self` to the written object's own values, so the `post` guard on `period.status` and the `settle` guard on `allocations` cannot be evaluated at commit. The guard context needs the same bounded linked reads, validated at commit.
 
-All three are kernel changes in the commit check and need their own Sol security review (state and concurrency). Until they land, the rows marked GAP §8.3 are specified, not enforced.
+All three are kernel changes in the commit check. Until they land, the rows marked GAP §8.3 are specified, not enforced.
 
 ## 9. CLI loop
 
@@ -894,4 +894,4 @@ The generated `registry/*/artifacts/*.json` files must not change in any codemod
 - The IR, the Rust checker and its codes, except §8.
 - Effect.gen flows, `Norn.*` CURRENT syntax (kept until the codemod finishes; then deprecated with a lint, not removed).
 - The kernel stays domain-free: accounting meaning lives in the accounting pack, and no lowering adds domain opcodes.
-- Proof claims: nothing in this spec makes a law "proved". The model-checked column stays empty until #565 generates models.
+- Proof claims: nothing in this spec makes a law "proved". The model-checked column stays empty until models are generated.

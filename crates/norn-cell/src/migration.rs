@@ -236,8 +236,6 @@ pub(crate) fn preflight_model_migration<E: SqlEngine>(
         previous_catalog.as_ref(),
         &candidate_catalog,
     )?;
-    // HOST-INSTALL-LIVE-1: every install the host makes (not a replay of
-    // retained history, which was checked when it was first installed).
     let law_checked = if retained.is_none() && run_law_check {
         validate_candidate_laws(
             engine,

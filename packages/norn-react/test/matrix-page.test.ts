@@ -1,5 +1,3 @@
-// The fixture page the state matrix proves the renderer on (#1762 milestone C): the checker admits it
-// against the recorded demo definitions. Its island registry is codegen's (tools/norn-ts codegen.test.ts).
 import { expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"

@@ -259,12 +259,11 @@ pub(crate) struct ExportRecordRef<'a> {
 }
 
 /// Persist a commit's replayable export record in the same engine transaction.
-///
 /// INGEST-JOURNAL-MEMORY-1: `entries` are the ledger entries this commit's
 /// writer just appended (`append_events`), so the record is built from memory
 /// instead of reading the ledger span back. Every `created` and `modified`
 /// event is still proven here, in every build, against this commit's
-/// persisted receipt (#1527 S1): the writer proved it before appending, but
+/// persisted receipt: the writer proved it before appending, but
 /// only against its pending snapshot digests, and the exporter's own check
 /// ([`read_record`]) runs after this transaction can no longer roll back.
 /// Debug builds also read the span back and prove it, as the journal did
@@ -356,9 +355,6 @@ pub(crate) fn record<E: SqlEngine>(
         source_evidence: &source_evidence,
         pending_observations: &pending_observations,
     };
-    // The record's hash and its stored encoding both start from its canonical
-    // text; canonicalize it once. A steady-state main-world record stores its
-    // residue alone (EXPORT-RESIDUE-1); the hash is the full record's either way.
     let canonical = crate::codec::canonical_json(&export)?;
     let hash = norn_ir::canonical::HashProfile::Norn1.hash_canonical_bytes(canonical.as_bytes());
     let serialized = if crate::export_journal_residue::eligible(&export) {
@@ -380,7 +376,6 @@ impl<E: SqlEngine> CellStore<E> {
     ///
     /// Engine or sequence-range errors while reading the receipt head.
     pub fn export_commit_count(&self) -> Result<u64, CellError> {
-        // S8 (#1551): export reads wait until the history scrub completes.
         self.read().check_history("export reads")?;
         Ok(self.read().next_commit_seq()?.saturating_sub(1))
     }
@@ -389,9 +384,8 @@ impl<E: SqlEngine> CellStore<E> {
     /// cell identity against the owning store. Unqualified history stays local.
     ///
     /// # Errors
-    ///
     /// `core.world.fork_evidence_forbidden` for a commit minted after the
-    /// fork's lineage left main (FORK-EVIDENCE-1); [`CellError::Verifying`]
+    /// fork's lineage left main; [`CellError::Verifying`]
     /// while the history scrub is incomplete (S8); [`CellError::Fenced`] on a
     /// fenced cell; engine errors, invalid JSON, or an export record whose
     /// content hash does not verify.
@@ -404,7 +398,6 @@ impl<E: SqlEngine> CellStore<E> {
         {
             return Err(CellError::ForkEvidenceForbidden);
         }
-        // S8 (#1551): portable export records wait for the history scrub.
         self.read().check_history("export reads")?;
         let Some(record) = self.local_export_record(commit_seq)? else {
             return Ok(None);

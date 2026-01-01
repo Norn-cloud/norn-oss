@@ -1,4 +1,4 @@
-//! UI-LIFECYCLE-1 (#1236): a page machine composed with the lifecycle it acts on. The purchase
+//! UI-LIFECYCLE-1: a page machine composed with the lifecycle it acts on. The purchase
 //! order fixture's `status` lifecycle and its approval decision (which can emit `submit` and
 //! `approve`) back a page that submits an order.
 

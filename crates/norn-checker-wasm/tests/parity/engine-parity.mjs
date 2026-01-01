@@ -1,11 +1,3 @@
-// One evaluator (#1325): the engine package (this crate without its `checker` feature,
-// NORN_WASM_ENGINE=1) and the checker package answer every evaluation byte for byte the same.
-//
-// Usage: node engine-parity.mjs <checker-pkg-dir> <engine-pkg-dir>
-//
-// The corpus is every guard and assignment of the page machines engine-corpus.json names, plus its own
-// expressions, each over every input (and the raw, malformed inputs and profiles), so a machine
-// added to the list is covered with no new code.
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";

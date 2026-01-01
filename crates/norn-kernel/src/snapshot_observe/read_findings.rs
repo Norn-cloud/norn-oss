@@ -16,7 +16,7 @@ pub(crate) struct AuthorizedObservedReadFinding {
     pub(crate) key: FactKey,
     /// The spelling of `key` the commit's compare-and-swap read uses: a
     /// hierarchy alias of it when another read already pins the object
-    /// (one canonical object, one read; #1701).
+    /// (one canonical object, one read).
     pub(crate) read_key: FactKey,
     pub(crate) expected: FactVersion,
     pub(crate) values: JsonObject,

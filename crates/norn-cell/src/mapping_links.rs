@@ -289,8 +289,6 @@ impl<S: SqlEngine> StoreReader<'_, S> {
             )?
             .ok_or(CellError::MappingBundleMismatch)?
             .ok_or(CellError::OutOfRange("link claim evidence bytes"))?;
-        // A row whose exact text rechecked under the verified install gives
-        // the same result again (MAPPING-PLAN-1's byte-equal reuse).
         if let Some(cache) = self.mapping_plans
             && let Some((seen, bundle)) = cache.borrow().claims.get(id)
             && *seen == encoded
@@ -444,7 +442,6 @@ impl<S: SqlEngine> StoreReader<'_, S> {
     /// dispute, so an undisputed object's findings cost no journal read. The
     /// target is a subject: hosts disclose the finding only to a caller who
     /// may see both endpoints, as for the link itself.
-    ///
     /// # Errors
     /// The same evidence/pin/budget errors as `observed_link_claims`.
     pub(crate) fn held_link_findings(
@@ -696,19 +693,6 @@ impl<S: SqlEngine> StoreReader<'_, S> {
         bundles: &[MappingBundle],
         model: CommitModel<'_, '_>,
     ) -> Result<ClaimScope, CellError> {
-        // A plan changes only links touching this commit's objects or this
-        // bundle's claims. Sources: every record and every claim source, so
-        // each changed (source, role) group is read whole. Targets, only where
-        // another source's claim can change something:
-        // - a claim's target when the link admits one source per target
-        //   (`from: one`): there claims to the same target compete;
-        // - a record's object that is absent before this commit: claims that
-        //   waited on it as a target (OBS-LINK-PENDING-1) may now resolve.
-        // A group reached only through a shared `from: many` target, or
-        // through a target that was already present, keeps its standings
-        // (`standings` is per (source, role)) and its endpoint presence, so it
-        // writes no link and is never sealed: leaving it out changes no plan,
-        // while reading it cost time linear in the target's other claims.
         let mut scope = ClaimScope::default();
         for record in bundles.iter().flat_map(|b| &b.records) {
             scope.sources.insert(record.key.clone());
@@ -750,19 +734,6 @@ impl<S: SqlEngine> StoreReader<'_, S> {
                 .as_ref()
                 .map(|t| fact(&t.object_type, &t.key))
         };
-        // OBS-LINK-DISPUTE-1: a dispute freezes the claims it covers. They
-        // keep their standing (they still supersede older claims of their
-        // contribution, contest rivals and hold their edge) but authorize no
-        // new edge until review settles the event. A dispute is captured
-        // without a commit, so it must not change any group's standings:
-        // dropping the disputed claims here revived the claims they had
-        // superseded, and whichever later commit happened to read the group
-        // applied that, so the end state depended on batching (#1490).
-        // The freeze reads the disputes that exist when this commit runs, on
-        // every path: no positional dating. Paged delivery commits at the
-        // same dispute state as one by one because a page never captures a
-        // dispute row after a record it commits (`inject_mapping_page`
-        // refuses, and the host delivers that page's records one at a time).
         let mut groups = BTreeMap::<_, Vec<&Entry>>::new();
         for entry in &entries {
             let source = fact(&entry.claim.source_type, &entry.claim.source_key);

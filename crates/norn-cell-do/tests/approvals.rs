@@ -4,7 +4,7 @@
 //! parks nothing, the requester never decides their own call, and an
 //! approved call commits on the requester's own retry, under the
 //! requester's current authority: the decider's request never runs it
-//! (APPROVAL-RECOVERY-1). A flow step's call parks exactly like a direct
+//! . A flow step's call parks exactly like a direct
 //! one, and so does an MCP tool call (APPROVAL-MCP-PARKS).
 #![allow(
     clippy::unwrap_used,
@@ -169,7 +169,6 @@ fn an_approved_call_commits_on_its_requesters_retry() {
     let (status, again) = convert(&cell, OPERATOR, &body);
     assert_eq!((status, &again), (202, &parked));
 
-    // The requester never decides their own call (#618).
     assert_eq!(pending(&cell, OPERATOR)["total"], json!(0));
     let (status, own) = decide(&cell, OPERATOR, &id, "approve");
     assert_eq!(status, 404, "{own}");
@@ -542,8 +541,6 @@ fn an_mcp_tool_call_parks_like_http() {
     let parked = called["result"]["structuredContent"].clone();
     assert_eq!(parked["outcome"], json!("pending"), "{called}");
     assert_eq!(melt_status(&cell), 404);
-    // MCP calls an action pinned to the catalog it listed (APPROVAL-PIN-1):
-    // the same call over HTTP pinned to that version is the same parked call.
     let version = definitions_version(&cell);
     let (status, direct) = convert_pinned(&cell, version, &melt7(key));
     assert_eq!((status, &direct), (202, &parked));
@@ -802,7 +799,7 @@ fn a_stale_approval_after_action_change_fails_closed_on_retry() {
     assert_eq!(melt_status(&cell), 404);
 }
 
-/// APPROVAL-REVISION-1 (round 2 S6): a replayed approval is fenced like the
+/// APPROVAL-REVISION-1 (S6): a replayed approval is fenced like the
 /// first dispatch. The gate is retired after the step's call parked; neither
 /// the decide nor its identical replay runs the call or drives the waiting
 /// step, so the action never executes under that approval.
@@ -1062,7 +1059,7 @@ fn requested_as(cell: &Cell, caller: norn_cell_do::policy::Caller, id: Option<&s
     serde_json::to_value(page.unwrap()).unwrap()
 }
 
-/// #1532 S1: the requester is the principal the dispatch admits: subject,
+/// the requester is the principal the dispatch admits: subject,
 /// actor kind and role table. The same subject under another actor kind, or
 /// another role table, is someone else: it reads neither the call's input
 /// nor its key, and is offered nothing to run, by list or by id.
@@ -1170,7 +1167,7 @@ impl SqlEngine for Counted {
     }
 }
 
-/// #1532 S2: another requester's decision id is looked up by the caller's
+/// another requester's decision id is looked up by the caller's
 /// own identity first: it loads no parked payload and no receipt, and costs
 /// exactly what an id that exists nowhere costs, while it waits and after
 /// it is approved. The requester's own id loads its call (the control).
@@ -1213,7 +1210,7 @@ fn another_requesters_id_loads_no_payload() {
     }
 }
 
-/// #1532 S4: the list holds only calls that wait. A call whose deadline
+/// the list holds only calls that wait. A call whose deadline
 /// passed is not listed, whether or not its expiry is recorded yet (by id
 /// it reads expired, with nothing to run).
 #[test]
@@ -1248,7 +1245,7 @@ fn a_call_past_its_deadline_is_not_listed() {
     assert_eq!(by_id["items"][0]["canRun"], json!(false));
 }
 
-/// #1532 S4: the list's limit counts only the caller's own calls. Another
+/// the list's limit counts only the caller's own calls. Another
 /// requester's approved calls, as many as the limit and approved first,
 /// neither hide the caller's approved call nor mark the page capped.
 #[test]
@@ -1275,7 +1272,7 @@ fn other_requesters_approved_calls_never_hide_yours() {
     assert_eq!(page.get("totalCapped"), None, "{page}");
 }
 
-/// DECISION-SCAN-1 (#1702): a pending-decisions list reads at most
+/// DECISION-SCAN-1: a pending-decisions list reads at most
 /// `MAX_DECISION_SCAN` parked commands, a storage page at a time, and charges
 /// every one it reads: one the caller may not decide (their own call) and one
 /// past its deadline cost the same as one it lists. A decision parked after
@@ -1328,7 +1325,7 @@ fn a_decision_list_charges_every_parked_command_it_reads() {
     assert!(!page.to_string().contains(&newest.to_string()), "{page}");
 }
 
-/// #1587: an approval-gated action with optional `trace` context parks with
+/// an approval-gated action with optional `trace` context parks with
 /// that exact trace visible on pending and requested decision reads, binds the
 /// approval to the trace (omitting or altering `trace` parks a distinct
 /// decision instead of consuming the approval), and commits & replays with the

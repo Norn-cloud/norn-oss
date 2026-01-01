@@ -124,8 +124,6 @@ pub(crate) fn result_sources_granted<E: SqlEngine>(
     if !plan_sources(host, runtime, store, actor, plan) {
         return Ok(false);
     }
-    // Inside a forked store, inherited and fork-minted rows retain the
-    // `MAIN_WORLD` storage label (`FORK-PIN-1`).
     let storage_world = if store.fork_pin().is_some() {
         MAIN_WORLD
     } else {

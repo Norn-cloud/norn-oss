@@ -107,7 +107,6 @@ fn nested_schema_pointer(base_pointer: &str, schema_path: &str) -> String {
 /// and reserved identity-field checks (`ACTION-ACTOR-1`) as
 /// [`super::prepare_action_input_for_call`], so invalid automations refuse at
 /// admission instead of failing on every run.
-///
 /// # Errors
 /// Returns one or more [`AutomationInputViolation`] items when the static
 /// input violates the action's closed input contract.
@@ -170,7 +169,7 @@ pub fn validate_automation_static_input(
     }
 }
 
-/// #1704: the action-specific receipt input bound, on the input the runtime
+/// the action-specific receipt input bound, on the input the runtime
 /// will submit (the static input plus the injected target id).
 fn check_receipt_input(
     action: &ActionRoot,
@@ -586,7 +585,7 @@ mod tests {
         ])
     }
 
-    /// #1704: admission applies the receipt input bound the call meets at
+    /// admission applies the receipt input bound the call meets at
     /// runtime, on the static input plus the injected target id, so a
     /// schema-valid input that every dispatch would refuse never installs.
     #[test]
@@ -661,7 +660,7 @@ mod tests {
         );
     }
 
-    /// #1704 round 2: when the target id schema is an enum, admission
+    /// when the target id schema is an enum, admission
     /// measures the legal id with the smallest canonical encoding, not a
     /// one-byte placeholder. With `AB` the shortest legal id, an input that
     /// would fit with `_` but not with `AB` can never run, so it is refused.
@@ -691,8 +690,6 @@ mod tests {
             validate_automation_static_input(&action, Some(&fits)),
             Ok(())
         );
-        // Astra's case: exactly at the bound with a one-byte id, one byte
-        // over it with every legal id.
         let never_runs =
             input_with_tag("a".repeat(max_bytes.saturating_sub(base).saturating_add(1)));
         assert_eq!(call_bytes(&never_runs, SHORTEST_TARGET_ID), max_bytes);

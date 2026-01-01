@@ -1,4 +1,4 @@
-//! Shared cell-scope validation for definition install, check, migration, and restore (#1376).
+//! Shared cell-scope validation for definition install, check, migration, and restore.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -334,7 +334,7 @@ fn kernel_record_type(name: &str, text: &[&str], json: &[&str]) -> ObjectTypeDef
 }
 
 /// The call record's property that keeps the principal inputs a pinned
-/// decision resolved (PRINCIPAL-INPUT-1, #1091).
+/// decision resolved.
 pub const PRINCIPAL_INPUTS_PROPERTY: &str = "principalInputs";
 
 /// [`kernel_record_types`] for a cell that records principal inputs: the

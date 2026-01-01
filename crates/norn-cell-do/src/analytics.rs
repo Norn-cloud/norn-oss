@@ -132,7 +132,6 @@ fn entity(object: &ObjectTypeDef, scope: &CellScope) -> Result<ArtifactEnvelope,
         "version": "0.1.0",
         "lifecycle": "active",
         "scope": { "orgId": scope.org_id, "environmentId": scope.environment_id },
-        // VAL-UNIT-1: grams resolve against an exact, required catalog pin.
         "dependencies": [{ "artifactId": "core.units", "kind": "entity", "required": true, "version": "1.0.0" }],
         "provenance": { "source": "system", "sourcePath": "crates/norn-cell-do/src/analytics.rs" },
         "payload": { "entityVersion": "2.0", "objectType": object },
@@ -233,7 +232,7 @@ fn plan(
     Ok((plan, definitions, catalog))
 }
 
-/// The shortest stage secret that keys lineage handles (D53).
+/// The shortest stage secret that keys lineage handles.
 pub const MIN_LINEAGE_KEY_BYTES: usize = 32;
 
 /// Server-owned resolution for the analytics cell's admitted question.
@@ -272,11 +271,6 @@ impl DemoQuestions {
         self
     }
 
-    /// D53: key this cell's lineage handles with the host's secret (the
-    /// `NORN_LINEAGE_KEY` Worker secret, one per stage). The cell's own scope
-    /// is mixed in, so two cells under one secret never share a handle.
-    /// A secret shorter than [`MIN_LINEAGE_KEY_BYTES`] leaves the runtime
-    /// keyless, so every answer and trace refuses.
     #[must_use]
     pub fn with_handle_key(mut self, secret: &[u8]) -> Self {
         self.handle_key = if secret.len() < MIN_LINEAGE_KEY_BYTES {
@@ -368,7 +362,7 @@ impl<E: SqlEngine> QuestionRuntime<E> for DemoQuestions {
         Some(self)
     }
 
-    /// #1175 (D53): the cell policy's collection request, so a role granted
+    /// the cell policy's collection request, so a role granted
     /// Values over every object type sees raw ledger and receipt hashes.
     fn collection_access(
         &self,

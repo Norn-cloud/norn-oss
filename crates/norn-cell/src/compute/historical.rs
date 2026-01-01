@@ -171,8 +171,7 @@ pub(super) fn historical_connection_record<E: SqlEngine>(
 /// `model` by `frontier`. The mirror keeps no deletions, so another engine's
 /// answer at a cutoff reads these through [`historical_record`], which refuses
 /// where the version known at the cutoff is one of them, as the exact engine
-/// refuses it (ASOF-KNOWLEDGE-1).
-///
+/// refuses it.
 /// # Errors
 /// More such subjects than the question budget allows, or a store error.
 pub(super) fn foreign_model_deletions<E: SqlEngine>(
@@ -274,7 +273,6 @@ pub(crate) fn frame<E: SqlEngine>(
     now: u64,
     budget: &mut DecodeBudget,
 ) -> Result<(crate::LedgerHead, Option<crate::Receipt>), CellError> {
-    // S7 (#1551): check the scrub barrier before reading frontier receipts or population.
     reader.check_history("historical frames")?;
     if now != cutoff.recorded_at.as_millis() {
         return Err(refused("core.compute.stale_input"));

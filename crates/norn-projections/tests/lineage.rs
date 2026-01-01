@@ -16,7 +16,7 @@
     clippy::large_futures
 )]
 
-//! Technical lineage (T12-VIEW-2, #2718): "why is order #1001 on hold?" is a
+//! Technical lineage: "why is order on hold?" is a
 //! traversal over ledger commits, observation provenance, and ordinary
 //! technical-view links that returns the causal chain with stable ids; and
 //! one artifact set projects to distinct business and technical views.

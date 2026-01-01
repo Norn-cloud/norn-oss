@@ -1,9 +1,7 @@
-//! Typed CustomizationIR root: the payload of a `customization` artifact
-//! (T1-IR-1d, #2509).
-//!
+//! Typed CustomizationIR root: the payload of a `customization` artifact.
 //! A customization is a governed overlay on one exact target artifact, with an
 //! optional capability-scoped executable boundary. Kind consolidation (a diff
-//! over an artifact set, ruling 2026-09-09 §7b) is #2633; until then this root
+//! over an artifact setb) is; until then this root
 //! mirrors today's validator exactly and nested objects keep unchecked members
 //! in `additional` (see [`crate::members`]).
 
@@ -217,12 +215,11 @@ pub struct CustomizationExecutable {
 }
 
 /// Where customization code runs.
-///
 /// `effectful_ts` and `wasm` are retired and do not decode: there is no
-/// server-side custom TypeScript runtime (ruling 2026-09-25 §11), and inline
-/// custom execution is rejected in v1 (ruling 2026-09-27 compute boundary
-/// §1/§2, D33). Custom code is a pool Function invoked through `perform`
-/// (T1-FN-1, #2776). The checker reports them as
+/// server-side custom TypeScript runtime, and inline
+/// custom execution is rejected in v1 ( compute boundary
+/// §1/§2). Custom code is a pool Function invoked through `perform`
+/// . The checker reports them as
 /// `customization.validation.retired_boundary`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]

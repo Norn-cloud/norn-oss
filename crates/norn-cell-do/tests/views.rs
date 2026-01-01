@@ -1,7 +1,6 @@
-//! SAVED VIEWS (#1424): end-to-end integration tests over real provisioned
+//! SAVED VIEWS: end-to-end integration tests over real provisioned
 //! tenant cells (`Tenant<NativeEngine>`) on two unrelated domains:
-//!
-//! 1. **Application Funnel (`funnel.Application`)**: issue #1424's scenario
+//! 1. **Application Funnel (`funnel.Application`)**: issue 's scenario
 //!    ("Applications needing help" view, server-admitted Space/description/
 //!    filter/sort/columns, CAS version conflict and confirmed-revision
 //!    overwrite, record-drawer `/v1/actions` narrowing, retire & undo).
@@ -280,7 +279,7 @@ fn funnel_entity_and_law() -> [Value; 2] {
     [entity, law]
 }
 
-/// Synthetic Domain 1 (issue #1424): Application Funnel.
+/// Synthetic Domain 1: Application Funnel.
 fn funnel_artifacts() -> Vec<Value> {
     let policy_id = "funnel.application.access.policy";
     let access = json!({ "artifactId": policy_id, "version": "1.0.0" });

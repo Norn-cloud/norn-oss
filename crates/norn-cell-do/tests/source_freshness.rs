@@ -1,4 +1,4 @@
-//! QUERY-FRESH-1 (Lane B6): model-derived `RequiredSources`, real connector
+//! QUERY-FRESH-1: model-derived `RequiredSources`, real connector
 //! cursors/watermarks/heartbeats in `DerivedRuntime::snapshot`, idle-cell
 //! wall-clock aging, `Sources`-grant scope-bound cursor disclosure,
 //! historical/pinned `:trace` frontier reconstruction, production `Tenant::serve`
@@ -60,7 +60,7 @@ mod tests {
     const ERPNEXT_CONFIG: &str = r#"[
   {"id": "erpnext.rest", "system": "erpnext", "label": "ERPNext REST",
    "connector": "erpnext.rest.connector", "mapping": "erpnext.rest.mapping",
-   "instance": "sandbox", "baseUrl": "http://erpnext-rest:8000",
+   "instance": "sandbox", "baseUrl": "http://erpnext.example:8000",
    "orgId": "org_demo", "environmentId": "dev", "secretRefs": ["erpnext_rest_token"],
    "headers": {"X-Frappe-Site-Name": "frontend"}}
 ]"#;
@@ -793,11 +793,11 @@ mod tests {
         let two_conns = r#"[
   {"id": "erpnext.rest", "system": "erpnext", "label": "ERPNext Primary",
    "connector": "erpnext.rest.connector", "mapping": "erpnext.rest.mapping",
-   "instance": "primary", "baseUrl": "http://erpnext-rest:8000",
+   "instance": "primary", "baseUrl": "http://erpnext.example:8000",
    "orgId": "org_demo", "environmentId": "dev", "secretRefs": ["erpnext_rest_token"]},
   {"id": "erpnext.secondary", "system": "erpnext", "label": "ERPNext Secondary",
    "connector": "erpnext.rest.connector", "mapping": "erpnext.rest.mapping",
-   "instance": "secondary", "baseUrl": "http://erpnext-rest:8000",
+   "instance": "secondary", "baseUrl": "http://erpnext.example:8000",
    "orgId": "org_demo", "environmentId": "dev", "secretRefs": ["erpnext_rest_token"]}
 ]"#;
         let vars = json!({
@@ -840,7 +840,7 @@ mod tests {
             ("label".into(), RuntimeValue::from("Legacy ERPNext")),
             (
                 "target".into(),
-                RuntimeValue::from("http://erpnext-rest:8000"),
+                RuntimeValue::from("http://erpnext.example:8000"),
             ),
             ("auth".into(), RuntimeValue::from("api_key")),
             ("status".into(), RuntimeValue::from("ok")),
@@ -935,7 +935,7 @@ mod tests {
         let config = json!([{
             "id": conn_id, "system": "erpnext", "label": conn_id,
             "connector": "erpnext.rest.connector", "mapping": "erpnext.rest.mapping",
-            "instance": "sandbox", "baseUrl": "http://erpnext-rest:8000",
+            "instance": "sandbox", "baseUrl": "http://erpnext.example:8000",
             "orgId": "org_demo", "environmentId": "dev",
             "secretRefs": ["erpnext_rest_token"],
         }])
@@ -1633,7 +1633,7 @@ mod tests {
                     ("label".into(), RuntimeValue::from("ERPNext REST")),
                     (
                         "target".into(),
-                        RuntimeValue::from("http://erpnext-rest:8000"),
+                        RuntimeValue::from("http://erpnext.example:8000"),
                     ),
                     ("auth".into(), RuntimeValue::from("api_key")),
                     ("status".into(), RuntimeValue::from(status)),

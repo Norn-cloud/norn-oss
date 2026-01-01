@@ -1,7 +1,6 @@
 //! Conserved-quantity ledger pack IR types.
-//!
 //! The pure seal-time checker, evaluator, and posting boundary that consume
-//! these types live in `norn_checker::quantity_ledger` (T1-CHK-1).
+//! these types live in `norn_checker::quantity_ledger`.
 //!
 //! This module is intentionally independent of CALA, Turso, CEL, and the
 //! runtime engine. The closed authoring-expression module lowers a deliberately

@@ -1,6 +1,5 @@
-//! The `ActionIR` set check (T1-CHK-3, #2526; declared write set #2417): what
+//! The `ActionIR` set check (declared write set ): what
 //! an action may write, checked over a resolved artifact set.
-//!
 //! [`check_action_set`] runs inside [`crate::check_artifact_set`] after
 //! resolution against the effective model of candidate and base entity types
 //! ([`crate::entity_object_type`], [`crate::EffectiveCatalog`]).
@@ -19,14 +18,13 @@
 //! generic action may write. When the action has an effect program, the
 //! write set and the program's targets must be **equal**:
 //!
-//! - every target is declared ([`codes::UNDECLARED_EFFECT_WRITE`]) — the #2417
+//! - every target is declared ([`codes::UNDECLARED_EFFECT_WRITE`]) — the
 //!   subset rule: prepare loads, and the single authority file locks, only
 //!   the declared set, so an undeclared write would escape both;
 //! - every declared write is a target ([`codes::WRITE_WITHOUT_EFFECT`]) — the
 //!   effect program is the action's complete, closed effect whitelist, so a
 //!   declared write it cannot perform only widens the load set and the MCP
 //!   `destructiveHint`.
-//!
 //! An upsert may create or modify, so its targets are `(objectKind, created)`
 //! and `(objectKind, modified)`; a transition only modifies, so its target is
 //! `(objectKind, modified)` ([`norn_ir::ActionEffectProgram::changes`]). An
@@ -34,14 +32,10 @@
 //! write set is its only declaration and is checked for existence, scope,
 //! and writability only.
 //!
-//! The ruling's "the whole declared set routes to the single scoped authority
-//! file" (#2417, ruling 2026-08-27 §6) holds by construction over this model:
+//! file" holds by construction over this model:
 //! every target is visible from the action's scope and has generic mutation
 //! authority, so a write set cannot span scopes or authority owners.
-//!
 //! # Lifecycles
-//!
-//! A lifecycle property changes only through a declared transition (ruling
 //! 2026-09-25 §2; [`crate::lifecycle_writes`]):
 //!
 //! - an input schema property that is a lifecycle property of the effective
@@ -127,7 +121,7 @@ pub mod codes {
     /// An action slice reads an unknown key property or link.
     pub const INVALID_SLICE: &str = "artifact_set.action.invalid_slice";
     /// An action aggregate input names an unknown type or property, or a
-    /// property whose kind the fold cannot read (#1105).
+    /// property whose kind the fold cannot read.
     pub const INVALID_AGGREGATE: &str = "artifact_set.action.invalid_aggregate";
     /// An effect target or declared write is not writable by a generic
     /// action: a domain-engine type, or a computed property.
@@ -151,9 +145,7 @@ pub mod codes {
     pub const COMPENSATION_CYCLE: &str = "artifact_set.action.compensation_cycle";
     /// ACTION-COMPENSATION-1: compensating action violates ledgering, uniqueness, lifecycle, or scope rules.
     pub const INVALID_COMPENSATION: &str = "artifact_set.action.invalid_compensation";
-    /// D66: a string-enum input writes no enum property.
     pub const INPUT_ENUM_UNBOUND: &str = "action.validation.input_enum_unbound";
-    /// D66: a string-enum input admits a value its target property does not declare.
     pub const INPUT_ENUM_NOT_SUBSET: &str = "action.validation.input_enum_not_subset";
 }
 
@@ -175,7 +167,7 @@ fn collect_input_enums(
 }
 
 /// The enums of one field's schema: its own, its nested properties', and
-/// those of its array `items`, at any depth (Fable S8).
+/// those of its array `items`, at any depth.
 fn collect_schema_enums(
     field: &str,
     schema: &JsonValue,
@@ -270,10 +262,9 @@ pub(crate) fn check_action_set_in<'a>(
     findings
 }
 
-/// Check one call of `action` on an existing object (T3-LIFE-3, #2867): the
+/// Check one call of `action` on an existing object: the
 /// object's effective type is `object_type` (its own type, so a subtype's
 /// narrowed lifecycle applies) and its stored property values are `values`.
-///
 /// Only a `fire_transition` effect is checked; every other action has no
 /// findings here. The object must be of the effect's object kind or a
 /// subtype ([`codes::EFFECT_KIND_MISMATCH`]), the effect's lifecycle must be
@@ -359,8 +350,6 @@ fn synchronous_rule_findings(
                     && candidate.kind() == ArtifactKind::Rule
             })
             .collect();
-        // CREATE-WRITER-1 (#1101): a writer composes with a transition of an
-        // existing target or with a create of a new one.
         let valid = !pin.artifact_id.trim().is_empty()
             && !pin.version.trim().is_empty()
             && matches!(
@@ -763,7 +752,7 @@ struct ActionAggregateTypes {
     typed: bool,
 }
 
-/// Resolve each aggregate input (#1105) against the effective model: its
+/// Resolve each aggregate input against the effective model: its
 /// type, the scalar filter properties and their input fields, the window
 /// property, and the summed property. The result type of a sum is the summed
 /// property's type (an exact decimal keeps its scale, unit and currency); a
@@ -885,7 +874,6 @@ fn aggregate_result_type(
         return None;
     };
     let mut admitted = true;
-    // #1104 shares this rule: predicate properties are indexed scalars.
     let mut compare =
         |suffix: String, property: &PropertyId, input: &str, allowed: &[ScalarClass]| {
             let class = match indexed_scalar_property(record, effective, property.as_str(), allowed)
@@ -1290,7 +1278,7 @@ pub(crate) struct Defined<'a> {
     computed: BTreeSet<String>,
     /// Whether the artifact is a candidate (not the base).
     candidate: bool,
-    /// Effective lifecycles (T3-LIFE-2): empty for a v1 type (it declares
+    /// Effective lifecycles: empty for a v1 type (it declares
     /// none); `Err(reason)` for a v2 type the effective catalog cannot build,
     /// so a write of it fails closed
     /// ([`crate::lifecycle_writes::codes::UNRESOLVED_LIFECYCLES`]).
@@ -1566,11 +1554,6 @@ impl Defined<'_> {
         findings
     }
 
-    /// D66: a string input may declare an `enum` only when the action writes
-    /// it to an enum property declaring every one of its values. An upsert
-    /// writes each top-level input field to the property of the same name;
-    /// no other effect writes an input field to a property, so an enum input
-    /// of any other effect, or one nested in an object, binds to none.
     fn input_enum_findings(
         &self,
         action: &ArtifactEnvelope,

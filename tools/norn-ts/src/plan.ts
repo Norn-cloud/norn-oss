@@ -1,16 +1,3 @@
-/**
- * `norn plan` (T7-TS-4, #2692): what installing a checked definition set
- * would change in a cell. A pure diff of two artifact sets, the local one
- * (compiled and admitted) against the cell's (`GET /v1/defs`) or a directory:
- * added, removed, and changed artifacts, plus lifecycle warnings. A
- * narrowing (a removed state, transition, or source state, a new guard, a new
- * terminal state, a lifecycle added to an existing type) can strand live
- * objects or refuse in-flight work; a widening (the reverse) admits behaviour
- * the cell did not have.
- *
- * `provenance` names where an artifact was authored; a difference only there
- * is reported, but it changes no behaviour.
- */
 import { type Json, canonicalJson } from "./canonical.ts"
 import type {
   CheckerAbi,

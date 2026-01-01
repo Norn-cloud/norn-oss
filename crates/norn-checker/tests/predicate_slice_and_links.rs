@@ -1,4 +1,4 @@
-//! Admission checks for `SliceKey::Predicate` and `DecisionOutput.links` (#1586).
+//! Admission checks for `SliceKey::Predicate` and `DecisionOutput.links`.
 
 use std::collections::BTreeSet;
 

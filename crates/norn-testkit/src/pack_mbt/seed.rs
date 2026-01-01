@@ -1,6 +1,5 @@
-//! ACTOR-STAMP-1 (#1689) seeding: an object whose type has protected
+//! ACTOR-STAMP-1 seeding: an object whose type has protected
 //! properties is created only through its governed create action.
-//!
 //! A protected property (FA-PROTECT-1) holds only the kernel's stamp of the
 //! verified principal on a governed `create_only` create, so a direct write of
 //! one is refused, as it must be. The generic MBT, Cedar matrix and DST create
@@ -161,8 +160,6 @@ pub(crate) fn seed_stamped_with_visiting<H: PackHost>(
         pack, catalog, creator, &mut input, host, seq, visiting,
     )?;
     encode_action_wire_input(&creator.root.input_schema, &mut input);
-    // ACTION-ACTOR-1 / ACTION-CLOCK-1 / ORIGIN-DATAFLOW-1: server-derived
-    // fields come from the kernel, never caller input.
     for field in norn_kernel::pack_mbt_support::server_derived_input_fields(&creator.root) {
         input.remove(&field);
     }

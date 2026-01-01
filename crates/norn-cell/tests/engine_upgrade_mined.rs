@@ -1,5 +1,4 @@
-//! Mined invariants of the cell storage-upgrade path (#45 pilot, #1429).
-//!
+//! Mined invariants of the cell storage-upgrade path (#45 pilot).
 //! Each property is one claim read off the upgrade module's example tests
 //! and source (`engine_release.rs`, `engine_upgrade.rs`), falsified over
 //! generated inputs: storage versions and engine windows, stamps a release
@@ -551,7 +550,7 @@ proptest! {
     }
 
     /// M4: a v1 cell that fails verification refuses, unstamped and
-    /// byte-identical, whatever journal mode the open asks for (#1525).
+    /// byte-identical, whatever journal mode the open asks for.
     #[test]
     fn m4_a_v1_cell_that_fails_verification_is_untouched(
         corruption in corruption(),

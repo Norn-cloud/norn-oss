@@ -1,19 +1,3 @@
-/**
- * `norn codegen --ts`, catalog islands (#1762 milestone C): the registry a renderer must be given to
- * draw an admitted widget's custom UI, as types.
- *
- * Each widget artifact of the set that declares catalog islands (`WidgetUx.catalog` entries with
- * `trust: "opaque_island"` or `"contract_checked"`) becomes one member of `WidgetIslands`: each
- * entry's tier, its typed props and its typed events. `RequiredCatalogRegistry<W, States>` maps
- * that to the island components `@norn/react`'s `<NornAppRenderer>` takes: every entry, none extra,
- * a presentational (Tier 1) island taking only `{ props, emit }`, a stateful (Tier 2) one also the
- * page's server states (`States`, `@norn/react`'s `IslandStates`). A missing island, an extra one,
- * or one whose props or events differ from its entry fails to compile. A `native` entry is drawn by
- * the renderer itself and is no island.
- *
- * A set with no islands emits nothing here, so its file is unchanged. Generation fails closed like
- * the rest of codegen: a value type outside the closed set stops the run.
- */
 export class CodegenError extends Error {
   constructor(readonly at: string, message: string) {
     super(`${at}: ${message}`)

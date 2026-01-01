@@ -18,8 +18,6 @@ export const RestatementEvidence = Norn.interfaceType({
   }],
 })
 
-/** RESTATE-HISTORY-1 / OUTPUT-ATOMIC: the host stages one complete bundle;
- * declared actions approve and atomically select it. */
 export const Restatement = Norn.type({
   name: "core.analytics.Restatement", title: "Analytical restatement", version: "0.1.0",
   properties: Slot, implements: [RestatementEvidence], identity: [{ name: "primary", properties: ["id"] }],

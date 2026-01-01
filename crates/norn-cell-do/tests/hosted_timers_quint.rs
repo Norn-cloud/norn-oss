@@ -2,7 +2,6 @@
 //! traces (verification/hosted-timers-v1, `initConform`/`stepConform`) are
 //! the oracle, replayed against the real `norn_api::timers::run_due` and
 //! `next_due` over a real cell, not a Rust copy of the model.
-//!
 //! Each model slot stands for 32 timer rows due at its deadline, so the
 //! model's per-wake budget of two slots is `MAX_DUE_STEPS` = 64 rows. A
 //! healthy slot's rows name no run (each is consumed by an empty commit); a
@@ -154,7 +153,7 @@ fn pending(path: &Path, slot: i64, kind: &str) -> usize {
         .count()
 }
 
-/// The retry records (TIMER-RETRY-1), item -> (attempts, eligibility),
+/// The retry records, item -> (attempts, eligibility),
 /// read from the table as the cell left it.
 fn retries(path: &Path) -> BTreeMap<String, (i64, u64)> {
     let engine = NativeEngine::open(path, StoreOptions::default()).unwrap();
@@ -213,7 +212,6 @@ fn failed_row(why: &str) -> String {
     rest.split_once(": ").map_or(rest, |(id, _)| id).to_owned()
 }
 
-/// The model's order of trying items (R2): original deadline, kind, slot.
 fn kind_rank(kind: &str) -> u8 {
     match kind {
         "reservation" => 0,

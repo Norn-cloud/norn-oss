@@ -20,11 +20,11 @@ pub const MAX_OBJECT_KEY_BYTES: usize = 4_096;
 pub const MAX_OBJECT_TYPE_NAME_BYTES: usize = 256;
 /// Largest action ID or definition name.
 pub const MAX_ACTION_ID_BYTES: usize = 256;
-/// Largest action idempotency key (#3089).
+/// Largest action idempotency key.
 pub const MAX_IDEMPOTENCY_KEY_BYTES: usize = 256;
 /// Largest link name (including inverse link names).
 pub const MAX_LINK_NAME_BYTES: usize = 256;
-/// Largest `actionId/idempotencyKey` ActionCall identity (#3098).
+/// Largest `actionId/idempotencyKey` ActionCall identity.
 pub const MAX_ACTION_CALL_ID_BYTES: usize = MAX_ACTION_ID_BYTES + 1 + MAX_IDEMPOTENCY_KEY_BYTES;
 /// Largest `objectType/key` observed-tombstone identity.
 pub const MAX_TOMBSTONE_KEY_BYTES: usize = MAX_OBJECT_TYPE_NAME_BYTES + 1 + MAX_OBJECT_KEY_BYTES;

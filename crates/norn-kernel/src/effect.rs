@@ -24,8 +24,7 @@ pub struct TimerId(pub String);
 #[serde(transparent)]
 pub struct IdempotencyKey(pub String);
 
-/// Request generation of a command (ruling 2026-09-27 §4).
-///
+/// Request generation of a command.
 /// A result is accepted only for the generation it was dispatched under; a
 /// re-issued or cancelled request bumps the generation and fences late
 /// attempts.
@@ -46,20 +45,17 @@ impl Generation {
     }
 }
 
-/// Relevant-state dependency token pinned at dispatch (ruling 2026-09-27 §4).
-///
+/// Relevant-state dependency token pinned at dispatch.
 /// Opaque to this crate: a versioned slice/predicate token or a conservative
 /// relevant-collection epoch that covers membership, order, and absence.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct DependencyToken(pub String);
 
-/// Identity of a command's immutable inputs, pinned at dispatch
-/// (ruling 2026-09-27 §4).
-///
+/// Identity of a command's immutable inputs, pinned at dispatch.
 /// Opaque to this crate: a canonical digest over the input values and
 /// immutable input content digests (the Function invocation's input identity,
-/// T1-FN-1). The result receipt reports the identity it actually consumed.
+/// ). The result receipt reports the identity it actually consumed.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct InputIdentity(pub String);
@@ -70,7 +66,7 @@ pub struct InputIdentity(pub String);
 pub struct OwnerVersion(pub u64);
 
 /// How the cell decides whether a command's result is still fresh when it
-/// returns (ruling 2026-09-27 §4). Reconciliation itself is T2-RES-1.
+/// returns. Reconciliation itself is.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum FreshnessPolicy {
@@ -87,10 +83,9 @@ pub enum FreshnessPolicy {
     ///    was computed from exactly the inputs pinned at dispatch), and
     /// 2. the destination still has owner version `expected` (checked as a
     ///    CAS in the same commit that accepts the result).
-    ///
     /// Either check alone is insufficient: an unchanged destination does not
     /// make a result computed from different inputs fresh. The reconciler
-    /// (T2-RES-1) must apply both.
+    /// must apply both.
     DestinationCas {
         /// Immutable-input identity pinned at dispatch.
         inputs: InputIdentity,
@@ -143,9 +138,8 @@ pub struct Timer<T> {
 ///
 /// `C` is the outbound command payload; `T` is the timer payload, which is the
 /// decider's input type (see [`Timer`]).
-///
 /// Compensation, human tasks, and retries are not kernel primitives
-/// (ruling 2026-09-25 §4): compensation is a rule on a failure event, a task
+/// : compensation is a rule on a failure event, a task
 /// is a fact, a retry is a new command or timer.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

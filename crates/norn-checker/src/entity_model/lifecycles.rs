@@ -1,5 +1,4 @@
-//! Declared lifecycles of an `EntityIR` v2 model (T3-LIFE-1, #2672).
-//!
+//! Declared lifecycles of an `EntityIR` v2 model.
 //! - **The property.** A lifecycle names a stored, non-nullable property of
 //!   the type (declared, inherited, or added by an extension) that resolves
 //!   to a local `enum`; its values are the states. At most one lifecycle per
@@ -120,7 +119,7 @@ impl<'a> Checker<'a, '_> {
     }
 
     /// Every guard of every transition is non-blank and parses as a ZEN
-    /// Expression (T1-ONT-2), independent of the lifecycle's other checks.
+    /// Expression, independent of the lifecycle's other checks.
     fn check_guards(&mut self, at: &[&str], lifecycle: &Lifecycle) {
         for (position, transition) in lifecycle.transitions.iter().enumerate() {
             let position = position.to_string();
@@ -677,8 +676,6 @@ impl<'a> Checker<'a, '_> {
         inherited: &Edge<'a>,
     ) {
         let id = transition.id.as_str();
-        // A fact stays a fact and a request stays a request (LIFE-SOUND-5);
-        // a trigger makes the inherited transition a fact.
         if let Some(mode) = transition.mode {
             let fact = inherited.trigger.is_some() || inherited.mode == Some(TransitionMode::Fact);
             if (mode == TransitionMode::Fact) != fact {

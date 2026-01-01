@@ -1,5 +1,4 @@
-//! LAW-EXAMPLE-1 (#1176 unit B): a checked example of a law or norm.
-//!
+//! LAW-EXAMPLE-1: a checked example of a law or norm.
 //! An authored `example` names a law (or a norm's law), a subject value and the expected
 //! verdict. [`evaluate`] gives the verdict the checker's own semantics assign: the condition,
 //! then the exception tree ([`crate::law_exceptions::fold`]), then the response under the

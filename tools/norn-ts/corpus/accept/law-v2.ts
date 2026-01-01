@@ -1,6 +1,3 @@
-// Intent: law(name, { on, must | never, when, within, because }) (A3, #1176;
-// dx-spec §4.5). Id, scope, objectTypes, lawVersion, owner, provenance and the
-// entity dependency are inferred; `self` is the subject's properties (and a to-one link's target).
 import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
 

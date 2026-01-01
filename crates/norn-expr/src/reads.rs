@@ -129,7 +129,6 @@ pub fn expression_read_paths_with_closures(
 /// `[lines]`. An element read that is not a literal member path (the element
 /// as a whole, a dynamic selector, anything inside a nested closure) is the
 /// empty path, so a caller refuses what it cannot resolve exactly.
-///
 /// # Errors
 /// Returns an expression error for malformed or over-budget source.
 pub fn expression_element_paths(

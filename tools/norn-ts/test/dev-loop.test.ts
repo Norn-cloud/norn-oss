@@ -1,14 +1,3 @@
-/**
- * #207 `norn dev`: the developer loop end to end, over the real native host
- * and a real SQLite cell (`NORN_DEV_HOST_BIN`, as core.sh's integration
- * phase builds and exports it).
- *
- * One scenario walks init → dev → call → break → still serving → repair →
- * resave → restart, and checks the invariants each step names: DEV-LASTGOOD-1,
- * DEV-IDEMPOTENT-1, DEV-ONE-AUTHORITY-1 (installs come only from source
- * saves), DEV-LOOPBACK-1, one session per cell, default deny without the
- * session token, and HOST-REOPEN-1.
- */
 import { expect, test } from "bun:test"
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
@@ -93,7 +82,6 @@ test.skipIf(!native)("developer_loop_roundtrip: author, observe, break, repair a
   try {
     expect(spawnSync(process.execPath, [CLI, "init", dir, "--no-install"], { env }).status).toBe(0)
 
-    // DEV-LOOPBACK-1: the all-grants developer never listens beyond loopback.
     const exposed = spawnSync(process.execPath, [CLI, "dev", "--json", "--host", "0.0.0.0"], { cwd: dir, env, encoding: "utf8" })
     expect(exposed.status).toBe(3)
     expect(exposed.stdout).toContain("norn.dev.non_loopback")
@@ -128,7 +116,6 @@ test.skipIf(!native)("developer_loop_roundtrip: author, observe, break, repair a
     const read = await fetch(`${ready.url}/v1/objects/shop.Product/SKU-1?${scope}`, { headers: { authorization: `Bearer ${token}` } })
     expect({ status: read.status, body: await read.text() }).toMatchObject({ status: 200, body: expect.stringContaining("19.99") })
 
-    // DEV-LASTGOOD-1: a refused change keeps r1 serving, pointing at the source line.
     const before = dev.events.length
     writeFileSync(join(dir, "src/customer.ts"), customer("uuid"))
     const rejected = await dev.next("rejected", before)
@@ -144,13 +131,11 @@ test.skipIf(!native)("developer_loop_roundtrip: author, observe, break, repair a
     // A call pinned to the revision it was rendered from is stale now.
     expect(await call("SKU-3", { authorization: `Bearer ${token}` }, "&version=1")).toMatchObject({ status: 409 })
 
-    // DEV-IDEMPOTENT-1: a save that changes no definition installs nothing.
     const resaving = dev.events.length
     writeFileSync(join(dir, "src/customer.ts"), `// unchanged definitions\n${customer("email")}`)
     await dev.next("unchanged", resaving)
     expect(dev.events.slice(resaving).some((event) => event.event === "revision")).toBe(false)
 
-    // HOST-REOPEN-1: a restart reopens the cell at r2 with its objects.
     await dev.stop()
     dev = new Dev(dir)
     const reopened = await dev.next("ready", 0)
@@ -227,7 +212,6 @@ test.skipIf(!native)("three_systems_dev_load: the packs' synthetic exports load 
     await dev.stop()
     dev = undefined
 
-    // DEV-LOAD-REFUSED-1: an export the cell cannot read ends norn dev at once, with its reason.
     writeFileSync(join(dir, "data/broken.json"), JSON.stringify({ rows: [] }))
     const broken = spawnSync(process.execPath, [CLI, "dev", "--json", "--port", "0", "--load", "data/broken.json"], { cwd: dir, env, encoding: "utf8", timeout: 120_000 })
     expect(broken.status).toBe(3)

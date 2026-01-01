@@ -1,17 +1,15 @@
-//! Single-currency clearing benchmark (#1878).
-//!
+//! Single-currency clearing benchmark.
 //! One USD clearing book, one cell, one fixed quantity template
 //! (`usd_clearing_debit`), and one pinned ISO 20022 `pacs.008.001.10` payment
 //! subset profile authored in `fixtures/packs/single-currency-clearing/clearing.ts`
 //! and compiled into `fixtures/packs/single-currency-clearing/artifacts/`.
-//!
 //! Covers:
 //! - Static admission & analyzers (`structural`): Ring-0 admission with REA
 //!   core base (`core.Hold`, `core.LedgerEffect`, `core.EconomicEvent`),
 //!   `RED-TEAM-1` (asserting completeness plus the three control classes), and
 //!   `LAW-HONESTY-1`.
 //! - Compiled Cedar `AccessIr` enforcement (`runtime-enforced`): role and scope
-//!   denials, pack-wide transition guards (`transition_guards(actions.values())`),
+//!  denials, pack-wide transition guards (`transition_guards(actions.values)`),
 //!   and maker-checker self-approval refusal via `independentOf` even when the
 //!   principal holds both `maker` and `checker` roles.
 //! - Payment-to-ledger binding & REA settlement path (`runtime-enforced`):
@@ -27,7 +25,6 @@
 //!   balance version, both hold-expiry vs capture race orderings (with the
 //!   screening receipt kept live), and orderly disk reopen + idempotent retry —
 //!   asserting exact refusal variants and byte-for-byte unchanged DB state.
-//!
 //! Honest evidence boundary: maker-checker control, Cedar role/scope enforcement,
 //! payment-to-debit binding, REA hold/entry recording, and receipt-backed
 //! reservation capture integrity over a pinned `pacs.008.001.10` subset; makes
@@ -1000,11 +997,6 @@ mod tests {
         );
         assert!(checked.receipt.admitted);
 
-        // RED-TEAM-1 (structural): complete evaluation (0 decode/evaluation errors) and
-        // 0 findings across the three control classes (scope confinement, unauthenticated
-        // settlements, self-ratifiable transitions). Descriptive identifier/routing fields
-        // (e.g. debtor_bic, creditor_bic, end_to_end_id) are intentionally unconstrained
-        // by laws and therefore outside the three asserted control classes.
         let report = analyze_red_team(&pack.envelopes);
         assert!(report.is_complete(), "{report:#?}");
         assert!(report.decode_errors.is_empty(), "{report:#?}");
@@ -1013,7 +1005,6 @@ mod tests {
         assert!(report.unauthenticated_settlements.is_empty(), "{report:#?}");
         assert!(report.self_ratifiable_transitions.is_empty(), "{report:#?}");
 
-        // LAW-HONESTY-1 (structural): all 3 clearing laws are runtime-enforced.
         let honesty = classify_law_honesty(&pack.envelopes);
         assert_eq!(honesty.len(), 3);
         for entry in &honesty {
@@ -1569,8 +1560,6 @@ mod tests {
 
         assert_cedar_role_and_scope_denials(&mut cell, &model, &pack);
 
-        // Self-approval refused by `independentOf: ["maker_id"]` (ACTOR-INDEPENDENT-1)
-        // even when `maker_checker` holds BOTH `maker` and `checker` roles in Cedar.
         initiate_payment_as(
             &mut cell,
             &model,

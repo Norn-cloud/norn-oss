@@ -86,7 +86,7 @@ const fn is_legacy_derivation(derivation: &u32) -> bool {
 /// The checker derivations a retained bundle's number can name. An
 /// unversioned bundle (`1`) was captured either before decimal text
 /// conformed or under main's MAPPING-DECIMAL-TEXT-1, so it verifies under
-/// either (S1, #1488).
+/// either (S1).
 fn derivations_of(version: u32) -> Result<&'static [Derivation], CellError> {
     match version {
         1 => Ok(&[Derivation::V1DecimalText, Derivation::V1]),
@@ -386,11 +386,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
             self.retained_definition_model(version)?;
             return Err(mismatch());
         };
-        // MAPPING-PLAN-1 still re-reads the installed row, the journal record
-        // with its payload bodies and the receipt on every call. When their
-        // raw bytes equal those of the last copy that verified, verification
-        // is a function of those bytes and gives the same result, so only a
-        // change pays for re-canonicalizing the whole set.
         let fingerprint = self.install_fingerprint(&installed)?;
         let known = self.mapping_plans.and_then(|cache| {
             cache
@@ -534,7 +529,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         self.derived_mapping_bundle(raw, input, version, Derivation::CURRENT, None)
     }
 
-    /// The bundle `raw` derives under an exact `derivation` (MAP-DERIVATION-1).
+    /// The bundle `raw` derives under an exact `derivation`.
     /// Its address is the capture address every derivation shares, so a replay
     /// of a captured event finds the row it already has; only an explicit
     /// reprocessing (`reprocesses`) gets an address of its own.
@@ -551,7 +546,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
     }
 
     /// [`Self::derived_mapping_bundle`] under an already proven `plan`,
-    /// remembered as derived under it (INGEST-DERIVE-ONCE-1).
+    /// remembered as derived under it.
     fn derive_under(
         &self,
         plan: Arc<MappingPlan>,
@@ -614,7 +609,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
                 Ok(compiled) => compiled
                     .apply_derived(&[source_document], &input.recorded_at, derivation)
                     .map_err(|refusals| match derivation {
-                        // Exactly the diagnostics captured before MAP-EXPLAIN-1.
                         Derivation::V1 | Derivation::V1DecimalText => refusals
                             .iter()
                             .map(|refusal| refusal.diagnostic().to_json())
@@ -649,8 +643,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
             &plan.artifact_pins,
         ))?;
         if let Some(original) = &reprocesses {
-            // MAP-REPROCESS-1: only the reprocessed row's own capture address,
-            // re-derived under a newer derivation, ever has one.
             if *original != format!("mapping-bundle:{address}")
                 || derivation_number(derivation) == 1
             {
@@ -692,7 +684,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
     /// INGEST-GROUP-1: what records of `input` can write and link to under
     /// the active definitions, as identity roots (a subtype and its root
     /// share keys).
-    ///
     /// # Errors
     /// No active definitions, a mapping that does not compile, or a type the
     /// model cannot root (an interface link target): the caller then keeps
@@ -729,11 +720,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
             return Err(mismatch());
         }
         let derivations = derivations_of(bundle.derivation)?;
-        // INGEST-DERIVE-ONCE-1: the plan is proven exactly as a derivation
-        // proves it. A bundle this store derived under that same plan, equal
-        // field for field, was derived under one of `derivations` (its own
-        // derivation number names them), so it is this recheck's result and
-        // is not derived again.
         let plan = self.mapping_plan(&bundle.input, bundle.definitions_version)?;
         if self.derived_under(&plan, bundle) {
             // A debug-only cross-check, never an admission decision: it
@@ -756,8 +742,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
             );
             return Ok(());
         }
-        // MAP-DERIVATION-1: verified under the derivation it was captured
-        // with, so a newer parser never changes what retained evidence proves.
         for derivation in derivations {
             if self.derive_under(
                 Arc::clone(&plan),

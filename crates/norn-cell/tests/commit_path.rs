@@ -1,5 +1,4 @@
-//! Commit-path work counters and the receipt replay gate (#1417 T0, #1421).
-//!
+//! Commit-path work counters and the receipt replay gate.
 //! `commit_counters_by_size` prints one `COMMIT-COUNTERS` JSON line per size:
 //! the deterministic work one checked commit does, at 10, 100 and 1,000 rows
 //! per commit and at 10, 100 and 1,000 installed laws.
@@ -176,13 +175,6 @@ fn commit_counters_by_size() {
     for invariants in [10, 100, 1_000] {
         sample("invariants", invariants, 4, 10);
     }
-    // P5 and ADMIT-CACHE-1 (#1533): definition-derived work is done once
-    // per model, not per row or per commit. The first commit on a model
-    // compiles each declared invariant and law once and builds one typed
-    // environment; every later commit reuses them and compiles nothing,
-    // whatever its row count. ADMIT-CACHE-2: laws are decoded once per model's
-    // law plan (at most once before or in its first commit), never per
-    // commit's catalog.
     for line in &lines {
         let declared = |name: &str| line[name].as_u64().expect("size");
         let (first, counts) = (&line["first"], &line["counts"]);

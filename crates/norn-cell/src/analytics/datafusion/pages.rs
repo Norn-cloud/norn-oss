@@ -1,4 +1,4 @@
-//! NB1 (#1765): a hard byte bound on every decoded Parquet batch. Before a
+//! NB1: a hard byte bound on every decoded Parquet batch. Before a
 //! row group is decoded, the page headers of its projected column chunks are
 //! read from the file itself (the Thrift compact `PageHeader` before each
 //! page; nothing else of the page is read or allocated), so the bound comes

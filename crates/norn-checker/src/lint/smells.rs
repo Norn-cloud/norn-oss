@@ -1,7 +1,6 @@
-//! Ontology smells with deterministic thresholds (T8-LINT-2), all warnings.
+//! Ontology smells with deterministic thresholds, all warnings.
 //! Every threshold is a field of [`LintThresholds`] whose default is
 //! documented there and listed in the rule registry ([`super::RULES`]).
-//!
 //! - [`codes::MEGA_OBJECT`]: an object type declares more than
 //!   [`LintThresholds::mega_object_max_members`] own properties and links
 //!   together; it is several concepts in one.

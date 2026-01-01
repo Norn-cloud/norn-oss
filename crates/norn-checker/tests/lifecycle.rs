@@ -16,7 +16,7 @@
     clippy::large_futures
 )]
 
-//! Declared lifecycles (T3-LIFE-1, #2672): the fixture lifecycles (two
+//! Declared lifecycles: the fixture lifecycles (two
 //! orthogonal machines, and a subtype that narrows one) are valid; every
 //! `lifecycle.validation.*` code has a negative fixture in
 //! `fixtures/ir/entity-v2/lifecycles/invalid/` (or, for the rule-write hook,
@@ -510,8 +510,6 @@ fn a_subtype_keeps_an_inherited_mode_and_ending_outcome() {
 
 #[test]
 fn guards_are_parsed_even_when_the_lifecycle_property_is_invalid() {
-    // T1-ONT-2: guards are expression sites, checked independently of the
-    // lifecycle's other checks (which stop at an unknown property).
     let model = serde_json::json!({ "objectTypes": [{
         "name": "test.Thing",
         "lifecycles": [{
@@ -721,10 +719,6 @@ fn guard_diagnostics_require_runtime_errors_and_retain_inherited_identity() {
             .any(|(code, _)| code == codes::INVALID_GUARD_DIAGNOSTIC)
     );
 }
-
-// ---------------------------------------------------------------------------
-// INTERFACE-LIFECYCLE-1
-// ---------------------------------------------------------------------------
 
 fn run_with_interfaces(
     interfaces: &[InterfaceDef],

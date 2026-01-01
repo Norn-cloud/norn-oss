@@ -146,12 +146,10 @@ impl EntityCell {
     /// `UnitCostPositive`, `UnitCostMatchesEntityCurrency`, `PosSaleCostValid`,
     /// `PosSaleMatchesCostRecord`, `StoreCommercialRollupMatchesCost`, and
     /// `LAW-LINK-1`.
-    ///
     /// Atomically updates `supply.UnitCost/<sku_id>` together with all linked
     /// costed `supply.PosSale` rows and `supply.StoreCommercialRollup`
     /// `costed_ref` + `period_gross_margin` (GMROI numerator) fields for
     /// `sku_id`, returning the count of restated prior sales.
-    ///
     /// # Errors
     /// Returns an error if the existing `UnitCost` is missing, decimal parsing
     /// fails, or `CellHost::commit` refuses any law or CAS check.
@@ -226,7 +224,6 @@ impl EntityCell {
     }
 
     /// Record a costed `StockLot` omitting kernel-derived fields (`ORIGIN-DATAFLOW-1`).
-    ///
     /// # Errors
     /// Returns an error if the action refuses.
     #[allow(
@@ -324,7 +321,6 @@ impl EntityCell {
     }
 
     /// Record an uncosted `StockLot` omitting kernel-derived fields (`ORIGIN-DATAFLOW-1`).
-    ///
     /// # Errors
     /// Returns an error if the action refuses.
     #[allow(
@@ -364,7 +360,6 @@ impl EntityCell {
     }
 
     /// Update a costed `StockLot` balance omitting kernel-derived fields (`ORIGIN-DATAFLOW-1`).
-    ///
     /// # Errors
     /// Returns an error if the action refuses.
     #[allow(
@@ -397,7 +392,6 @@ impl EntityCell {
     }
 
     /// Record a costed `PosSale` omitting kernel-derived fields (`ORIGIN-DATAFLOW-1`).
-    ///
     /// # Errors
     /// Returns an error if the action refuses.
     #[allow(
@@ -498,7 +492,6 @@ impl EntityCell {
     }
 
     /// Record an uncosted `PosSale` omitting kernel-derived fields (`ORIGIN-DATAFLOW-1`).
-    ///
     /// # Errors
     /// Returns an error if the action refuses.
     #[allow(

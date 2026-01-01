@@ -6,7 +6,7 @@
     reason = "integration-test crate"
 )]
 
-//! The Function contract records (T1-FN-1, #2776): published JSON Schemas,
+//! The Function contract records: published JSON Schemas,
 //! canonical fixtures for all three records under all three profiles
 //! (`fixtures/function`), pinned identities (`fixtures/function/golden.json`,
 //! shared with the `norn-checker-wasm` parity run, which recomputes them on

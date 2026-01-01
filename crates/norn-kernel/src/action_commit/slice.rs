@@ -28,11 +28,6 @@ fn reference_action(
     authorizer: &dyn ActionAuthorizer,
     target: &FactKey,
 ) -> bool {
-    // Closed creates use reference lineage plus exact proved property reads for
-    // preconditions and `LAW-LINK-1` governing laws. Patches preserve their
-    // complete target while attributing exact expression operands. Unknown
-    // selectors, optional references, commands, aggregates and policy
-    // dependencies stay conservative.
     let Some(ActionEffectProgram::UpsertInputObject {
         object_kind,
         object_id_field,
@@ -46,7 +41,6 @@ fn reference_action(
     if !authorizer.supports_action_reference_lineage(action)
         || !matches!(write_mode, UpsertWriteMode::CreateOnly | UpsertWriteMode::Upsert)
         || !action.commands.is_empty()
-        // CREATE-WRITER-1: a writer reads complete slice values.
         || action.synchronous_rule.is_some()
         || (patch && !action.aggregates.is_empty())
         || norn_expr::schema::first_slice_derivation_index(action).is_some()
@@ -246,7 +240,7 @@ pub(super) struct LoadedActionSlice {
     pub(super) values: JsonObject,
     pub(super) link_reads: Vec<LinkReadExpectation>,
     pub(super) precondition_keys: BTreeSet<FactKey>,
-    /// Folded aggregate inputs (#1105), by declared name.
+    /// Folded aggregate inputs, by declared name.
     pub(super) aggregates: JsonObject,
     /// The predicate reads that pin each aggregate's members.
     pub(super) predicate_reads: Vec<PredicateReadExpectation>,
@@ -792,7 +786,7 @@ pub(super) fn load_action_slice<H: CellHost + ?Sized>(
     })
 }
 
-/// #1105: fold each declared aggregate over a complete, bounded predicate
+/// fold each declared aggregate over a complete, bounded predicate
 /// read of its type. Every member passes the same object read authorization
 /// as a slice read; an unreadable member refuses rather than silently
 /// shrinking the fold. The host reads under the slice bytes still unspent, and

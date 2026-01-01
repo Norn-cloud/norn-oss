@@ -116,8 +116,6 @@ if (command === "check") {
   warnAuthoringVersion(resolve(input))
 }
 const forbidUnsafeZen = hasFlag("--forbid-unsafe-zen") ? true : undefined
-// A project's source questions and dashboards are `norn dev`'s to install; a
-// check names each one it leaves out (DEV-READ-DEFINITIONS-1).
 const { loadInputPack } = await import("./worker.ts")
 const { pack, omitted } = loadInputPack(input, {
   ...(orgId && environmentId ? { scope: { orgId, environmentId } } : {}),
@@ -155,7 +153,6 @@ if (command === "compile") {
     process.exit(refusal.exitCode)
   }
   const { report } = admit(checker, pack)
-  // LAW-EXAMPLE-1: every authored example runs with the checker's law semantics.
   const { runExamples } = await import("./examples.ts")
   const failedExamples = report.admitted ? runExamples(checker, pack.artifacts, pack.examples) : []
   const diagnostics = [...pack.warnings, ...sourceMappedDiagnostics(report.diagnostics.diagnostics, pack.sourceMap), ...failedExamples]

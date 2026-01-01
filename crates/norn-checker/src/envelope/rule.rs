@@ -420,8 +420,6 @@ pub(crate) fn reject_rule_side_effect_fields(
         "networkAccess",
         "storageAccess",
     ] {
-        // `sideEffects` is a declared member typed as the literal `false`
-        // (T1-IR-2); the others are unknown fields, rejected here when set.
         let rejected = match payload.get(field) {
             None => false,
             Some(value) if field == "sideEffects" => !matches!(value, JsonValue::Bool(false)),
@@ -437,7 +435,6 @@ pub(crate) fn reject_rule_side_effect_fields(
         }
     }
 
-    // `requiredServices` is typed as the empty list (T1-IR-2).
     if payload.get("requiredServices").is_some_and(
         |services| !matches!(services, JsonValue::Array(services) if services.is_empty()),
     ) {

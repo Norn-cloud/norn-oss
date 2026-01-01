@@ -1,5 +1,4 @@
-//! #588 / #343 (L-provenance): scanned documents through the real mapping path.
-//!
+//! / (L-provenance): scanned documents through the real mapping path.
 //! The admitted `fixtures/packs/scans` pack (with the core
 //! `norn.SourceEvidence` interface) is installed in a cell; the extracted rows
 //! of `fixtures/documents/scans.snapshot.json` are captured as raw observations
@@ -265,7 +264,7 @@ fn loaded() -> CellStore<NativeEngine> {
 
 /// Install the pack, then capture and map every extracted row in pages of
 /// consecutive rows of one dataset, as `norn dev --load` and hosted bulk loads
-/// deliver them (OBS-PAGE-1).
+/// deliver them.
 fn loaded_by_pages() -> CellStore<NativeEngine> {
     let mut store = admitted_store(&documents());
     let mut pages: Vec<(String, Vec<Observed<RuntimeValue>>)> = Vec::new();
@@ -751,7 +750,6 @@ fn a_slipped_value_is_admitted_with_field_lineage_and_corrected_by_a_governed_ac
         r#"{"idempotencyKey":"forged","input":{"id":"SCAN-RPT-1117","currency":"USD","total":"72.00","correction_reason":"r","correction_evidence":"SCAN-RPT-1117~total","actor":"user:someone-else"}}"#,
     );
     assert!(forged.is_err(), "a caller-supplied actor is refused");
-    // Nor can it offer the actor-derived field itself (ACTION-ACTOR-1)...
     let offered = correct(
         &host,
         STEWARD,
@@ -911,7 +909,7 @@ fn corrected_with_history(host: &DevHost<NativeEngine>, slipped: u64) {
     .expect("the imported version keeps its lineage");
 }
 
-/// A caller whose row-level grant opened only with the correction (#1519 S5)
+/// A caller whose row-level grant opened only with the correction
 /// is listed the corrected version alone: the imported version's values,
 /// lineage, version, commit and time were written under the row's denial, and
 /// stay withheld.
@@ -1135,14 +1133,11 @@ fn corrections_under_the_ledger_law(host: &DevHost<NativeEngine>) {
     )
     .expect_err("refused");
     assert_eq!(only_total.status, 422, "{only_total:?}");
-    // The refusal names the law and the values it checked (DIAG-REASON-1).
     let reason = only_total
         .reason
         .as_ref()
         .expect("a law refusal carries its reason");
     assert_eq!(reason.law, LAW_ID);
-    // The operands are the document's total and every line amount the law
-    // summed, read from the line objects (LAW-LINK-MANY-1).
     assert_eq!(
         reason.values.get("lines.amount"),
         Some(&RuntimeValue::Array(vec![RuntimeValue::Number(
@@ -1294,8 +1289,6 @@ fn a_native_ledger_change_that_contradicts_a_booked_document_refuses() {
     cell.commit(change("account_code", "\"6100\""))
         .expect("a change that keeps the amount commits");
 
-    // A document already in violation (SCAN-INV-1043, quarantined) does not
-    // freeze its entry: the write breaks nothing that held.
     let (entry, values, version) = {
         let reader = cell.store().read();
         let edge = reader

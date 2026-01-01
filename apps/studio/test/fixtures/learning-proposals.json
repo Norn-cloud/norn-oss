@@ -1,5 +1,5 @@
 {
-  "contract": "GapProposal records in the served NornObjectRecord envelope (#1208, #1220 L-5), including curated-case replay tables for tightened numeric limits and protected-case refusal. Replace with fixtures written by the learning pack's route tests once Train 2 lands.",
+  "contract": "GapProposal records in the served NornObjectRecord envelope, including curated-case replay tables for tightened numeric limits and protected-case refusal. Replace with fixtures written by the learning pack's route tests once Train 2 lands.",
   "records": [
     {
       "objectType": "learning.GapProposal",

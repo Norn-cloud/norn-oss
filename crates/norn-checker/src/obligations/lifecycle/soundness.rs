@@ -1,6 +1,5 @@
 //! LIFE-SOUND-4 over the PROOF-LIFECYCLE-3 finite graph: option to complete over exact rows,
 //! with the smallest law set that blocks each stuck row's exits, and facts never refused.
-//!
 //! Every edge of the bounded graph is exact (guards and laws are evaluated on the row), so
 //! each one is a must edge and the result is exhaustive for the pinned profile. A graph that
 //! could not be built stays Unknown with its reason; nothing here is solver evidence.

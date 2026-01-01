@@ -512,7 +512,7 @@ fn a_claim_on_a_parked_command_is_refused_by_name() {
     );
 }
 
-/// Sol S1 (#1163): ordinary queue progress reads only the rows it selects. A
+/// Ordinary queue progress reads only the rows it selects. A
 /// backlog of parked decisions whose recorded results no longer decode never
 /// blocks the FIFO head, its claim, its completion or its consumption, nor
 /// the completion of another parked command.
@@ -581,9 +581,6 @@ fn reissue(cell: &mut Cell, command: Command<JsonObject>) -> Result<(), CommitEr
     .map(|_| ())
 }
 
-/// D03 (#1699): the queue is stored once, at enqueue, and survives reopen. A
-/// newer generation cannot move a command to another queue, and an equal or
-/// older generation never re-executes or rewrites the stored payload.
 #[test]
 fn the_queue_is_stored_at_enqueue_and_a_reissue_never_moves_or_rewrites_it() {
     let dir = tempfile::tempdir().unwrap();
@@ -647,9 +644,6 @@ fn the_queue_is_stored_at_enqueue_and_a_reissue_never_moves_or_rewrites_it() {
     assert_eq!(version, Some("1"));
 }
 
-/// D03 (#1699): an empty queue and a head a restore fenced are different
-/// answers; a reconciled claim takes only its own target, and only at a
-/// generation above the fence.
 #[test]
 fn a_fenced_head_is_not_an_empty_queue_and_only_its_reconciled_generation_is_claimed() {
     let mut empty = fresh();

@@ -1,5 +1,4 @@
-//! The predicate an action's aggregate input reads (#1105).
-//!
+//! The predicate an action's aggregate input reads.
 //! Action preparation resolves each declared aggregate to a predicate read
 //! over its type: the filter's input fields become literals and the window's
 //! kind comes from the windowed property's declared type. The fold itself is

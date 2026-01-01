@@ -1,4 +1,4 @@
-//! The `duckdb_transform` VIEW-ENGINE-1 parity suite on `datafusion` (#1765).
+//! The `duckdb_transform` VIEW-ENGINE-1 parity suite on `datafusion`.
 
 #[path = "duckdb_transform.rs"]
 mod suite;

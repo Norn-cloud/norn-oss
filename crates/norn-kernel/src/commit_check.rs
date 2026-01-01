@@ -1,20 +1,3 @@
-//! The shared commit admission check ([`check_commit`]) and its two inputs
-//! (#3013, #3018, lead decision 2026-10-02):
-//!
-//! - **model** ([`CommitModel`]): what the cell's object types say — the
-//!   canonical identity of an object (its hierarchy root and key), `is_a`
-//!   through `extends` and `implements`, each link declaration, and any
-//!   inherited accounting-leg and invariant declarations. It comes from the shared
-//!   [`TypeCatalog`], never from a host. A model with no types declares no
-//!   links or accounting legs, so a host without a model cannot commit them
-//!   (fail closed).
-//! - **state** ([`CommitView`]): what the host has committed — the delivery's
-//!   pending flag, each canonical object's version, live concrete type, and
-//!   live links, and each canonical link's version.
-//!
-//! Every host runs the same check, so all hosts refuse the same commits with
-//! the same refusal.
-
 use crate::cell_host::{
     CellCommit, CommitError, CommitVersions, Consumed, FactKey, FactMutation, FactVersion, LinkKey,
     LinkMutation, LinkReadTarget, LinkWrite, OwnedRowsCommitProof, PredicateQuery,
@@ -366,7 +349,6 @@ pub trait CommitView {
     /// LAW-LINK-1: the current values of a live object, for a governing law
     /// that reads a link to it. `None` when the object is absent or this host
     /// cannot prove its values; such a law then refuses rather than guess.
-    ///
     /// # Errors
     ///
     /// The host's read failure.
@@ -389,7 +371,6 @@ pub trait CommitView {
 /// state from the host's view, so every host refuses the same commits with
 /// the same refusal. Objects and links are compared by canonical identity.
 /// Order:
-///
 /// 1. **shape** — no object twice across `reads` then `writes`
 ///    ([`CommitError::DuplicateKey`]), no link twice
 ///    ([`CommitError::DuplicateLink`]), and every link a declared link of
@@ -402,7 +383,7 @@ pub trait CommitView {
 ///    the current version ([`CommitError::Conflict`]); an object is put only
 ///    as its live concrete type ([`CommitError::TypeMismatch`]); every link
 ///    write matches the current link version ([`CommitError::LinkConflict`]);
-///    first-write and update lifecycles stay legal (GRAPH-STATE-1);
+///  first-write and update lifecycles stay legal;
 ///    all written versions have a representable successor ([`CommitError::Overflow`]);
 /// 4. **endpoints** — no link dangles once the commit applies
 ///    ([`CommitError::DanglingLink`]): both endpoints of every added link
@@ -1142,8 +1123,6 @@ fn check_read_findings<V: CommitView + ?Sized>(
     let mut read_invariant_cache: BTreeMap<(FactKey, FactVersion), CachedReadInvariantStates> =
         BTreeMap::new();
     for authorized in authorization.read_findings() {
-        // #1701: the sealed subject and the read that guards it must be one
-        // object under this catalog, or the read guards another object.
         if model.canonical(&authorized.key) != model.canonical(&authorized.read_key) {
             return Err(InvariantAdmissionError::ObservationAuthorization);
         }
@@ -1184,7 +1163,6 @@ fn check_read_findings<V: CommitView + ?Sized>(
 /// Outgoing links share the source's authority, not their target's authority.
 /// Authored incoming edges remain authored; pending target resolution carries
 /// the original source's sealed scope and exact relation intent.
-///
 /// OBS-LINK-CONVERGE-1: only opaque claim edges share canonical relation authority.
 /// Authored writes retain their namespace and claim-metadata protections.
 #[allow(

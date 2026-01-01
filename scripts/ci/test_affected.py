@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""affected.py and moon_crates.py: a pull request runs its guards and what its change reaches.
+
+The Moon queries are replaced by a synthetic task and project graph, so these tests pin the
+planning rules: guards always run, full runs keep every group, crate selection follows
+production dependencies downstream and one dev-dependency hop, and a shared Rust input
+selects every crate.
+"""
+
+import tempfile
+import unittest
+from pathlib import Path
+
+
+def _sibling(name, directory=None):
+    """Load sibling module `name` from its source by explicit path: never through sys.path,
+    never from a bytecode cache, never a same-named module loaded some other way."""
+    import pathlib
+    import sys
+    import types
+
+    path = (directory or pathlib.Path(__file__).resolve().parent) / f"{name}.py"
+    loaded = sys.modules.get(name)
+    if getattr(loaded, "__norn_sibling__", None) == str(path):
+        return loaded
+    module = types.ModuleType(name)
+    module.__file__ = str(path)
+    module.__norn_sibling__ = str(path)
+    sys.modules[name] = module
+    try:
+        exec(compile(path.read_bytes(), str(path), "exec", dont_inherit=True), module.__dict__)
+    except BaseException:
+        del sys.modules[name]
+        raise
+    return module
+
+
+affected = _sibling("affected")
+moon_crates = _sibling("moon_crates")
+
+
+def task(*deps, files=True):
+    return {"deps": [{"target": dep} for dep in deps], "inputGlobs": {"**/*": {}} if files else {}}
+
+
+TASKS = {
+    "scripts": {
+        "core-checks": task("rust:format", "sdk:test"),
+        **{f"{group}": task() for group in affected.GROUPS},
+    },
+    "rust": {"format": task(), "shared": task(), **{name.split(":")[1]: task() for name in affected.CRATE_SCOPED}},
+    "sdk": {"test": task()},
+}
+TASKS["scripts"]["native-a"] = task("rust:tests-a", "rust:doctest")
+TASKS["scripts"]["native-b"] = task("rust:tests-b", "rust:features")
+TASKS["rust"]["features"] = task()
+
+
+class AffectedTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary.name)
+        self.crates = {"base": [], "mid": ["base"], "leaf": ["mid"], "tester": []}
+        self.projects = []
+        for name, deps in self.crates.items():
+            (self.root / "crates" / name).mkdir(parents=True)
+            (self.root / "crates" / name / "Cargo.toml").write_text(f'[package]\nname = "pkg-{name}"\n')
+            metadata = {"devDependsOn": ["mid"]} if name == "tester" else {}
+            self.projects.append({"id": name, "source": f"crates/{name}",
+                                  "config": {"tags": [affected.CRATE_TAG], "project": {"metadata": metadata}}})
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def plan(self, tasks, projects):
+        """`projects`: the changed crates; Moon's `--downstream deep` adds their dependents."""
+        reached = set(projects)
+        while True:
+            more = {name for name, deps in self.crates.items() if reached.intersection(deps)} - reached
+            if not more:
+                break
+            reached |= more
+        return affected.Plan(TASKS, self.projects, set(tasks), reached, root=self.root)
+
+    def test_full_runs_every_group_whole(self):
+        plan = affected.Plan(TASKS, self.projects, None, None, root=self.root)
+        self.assertEqual(plan.groups(), list(affected.GROUPS))
+        self.assertEqual(plan.targets("core"), ["scripts:core"])
+        self.assertEqual(plan.targets("lint-backend"), ["scripts:lint-backend"])
+        self.assertIsNone(plan.crates())
+
+    def test_an_unrelated_change_runs_only_the_guards(self):
+        plan = self.plan([], [])
+        self.assertEqual(plan.targets("core"), ["scripts:secrets", "scripts:guards"])
+        self.assertEqual(plan.targets("native-b"), [])
+        self.assertEqual(plan.groups(), [])
+        self.assertEqual(plan.crates(), [])
+
+    def test_a_crate_change_reaches_its_dependents_and_dev_dependents(self):
+        plan = self.plan(["rust:tests-a", "rust:doctest", "rust:format"], ["mid"])
+        self.assertEqual(plan.crates(), ["pkg-leaf", "pkg-mid", "pkg-tester"])
+        self.assertEqual(plan.targets("native-a"), ["rust:tests-a", "rust:doctest"])
+        self.assertEqual(plan.targets("core"), ["scripts:secrets", "scripts:guards", "rust:format"])
+        self.assertEqual(self.plan(["rust:tests-a"], ["base"]).crates(), ["pkg-base", "pkg-leaf", "pkg-mid", "pkg-tester"])
+        self.assertEqual(self.plan(["rust:tests-a"], ["leaf"]).crates(), ["pkg-leaf"])
+
+    def test_a_shared_rust_input_selects_every_crate(self):
+        plan = self.plan(["rust:shared", "rust:tests-a"], [])
+        self.assertIsNone(plan.crates())
+        self.assertEqual(plan.targets("native-a"), ["rust:tests-a"])
+
+    def test_a_docs_only_change_in_a_ci_environment_selects_no_rust_crate(self):
+        tasks = {project: {name: {**entry, "inputEnv": ["CI", "NORN_CI_TOOLCHAIN", "RUSTFLAGS", "NORN_CI_BASE"]}
+                           for name, entry in entries.items()} for project, entries in TASKS.items()}
+        ci = {"CI": "true", "NORN_CI_TOOLCHAIN": "abc", "RUSTFLAGS": "-C x", "NORN_CI_BASE": "base",
+              "GITHUB_ACTIONS": "true", "PATH": "/usr/bin"}
+        env = affected.affected_query_env(ci, tasks)
+        self.assertEqual(env, {"GITHUB_ACTIONS": "true", "PATH": "/usr/bin"})
+        plan = affected.Plan(tasks, self.projects, set(), set(), root=self.root)
+        self.assertEqual(plan.crates(), [])
+        self.assertEqual(plan.groups(), [])
+        self.assertEqual(plan.targets("native-a"), [])
+
+    def test_a_shared_task_moon_would_hide_in_ci_is_refused(self):
+        tasks = {**TASKS, "rust": {**TASKS["rust"], "shared": {**task(), "options": {"runInCI": False}}}}
+        with self.assertRaises(SystemExit):
+            affected.Plan(tasks, self.projects, set(), set(), root=self.root).crates()
+
+    def test_crate_scoped_tasks_skip_when_no_crate_is_selected(self):
+        plan = self.plan(["rust:tests-a", "rust:doctest", "rust:features"], [])
+        self.assertEqual(plan.targets("native-a"), [])
+        self.assertEqual(plan.targets("native-b"), ["rust:features"])
+
+    def test_a_task_without_file_inputs_always_runs(self):
+        tasks = {**TASKS, "sdk": {"test": task(files=False)}}
+        plan = affected.Plan(tasks, self.projects, set(), set(), root=self.root)
+        self.assertIn("sdk:test", plan.targets("core"))
+
+    def test_an_unknown_group_is_refused(self):
+        with self.assertRaises(SystemExit):
+            self.plan([], []).targets("everything")
+
+    def test_cargo_args_exclude_every_unselected_package(self):
+        (self.root / "Cargo.toml").write_text(
+            '[workspace]\nmembers = ["crates/base", "crates/mid", "crates/leaf", "crates/tester"]\n')
+        self.assertEqual(affected.cargo_args("", self.root), ["--workspace"])
+        self.assertEqual(affected.cargo_args("pkg-mid pkg-leaf", self.root),
+                         ["--workspace", "--exclude", "pkg-base", "--exclude", "pkg-tester"])
+        with self.assertRaises(SystemExit):
+            affected.cargo_args("none", self.root)
+
+
+class MoonCratesTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary.name)
+        self.write("Cargo.toml", '[workspace]\nmembers = ["crates/a", "crates/b", "crates/c", "vendor/z"]\n')
+        self.write("crates/a/Cargo.toml", '[package]\nname = "a"\n[dependencies]\nz = { path = "../../vendor/z" }\n')
+        self.write("crates/b/Cargo.toml", '[package]\nname = "b"\n[dependencies]\nalias = { package = "a", path = "../a" }\n'
+                   '[dev-dependencies]\nc = { path = "../c" }\n')
+        self.write("crates/c/Cargo.toml", '[package]\nname = "c"\n[dependencies]\nb = { path = "../b" }\n'
+                   '[target.\'cfg(unix)\'.build-dependencies]\na = { path = "../a" }\n')
+        self.write("vendor/z/Cargo.toml", '[package]\nname = "z"\n')
+        self.write("crates/c/moon.yml", "tasks:\n  x:\n    command: noop\n")
+        self.write(".moon/workspace.yml", 'projects:\n  rust: "."\n  cee: "crates/c"\n')
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def write(self, path, text):
+        (self.root / path).parent.mkdir(parents=True, exist_ok=True)
+        (self.root / path).write_text(text)
+
+    def read(self, path):
+        return (self.root / path).read_text()
+
+    def test_writes_the_cargo_graph_and_then_needs_nothing(self):
+        self.assertEqual(moon_crates.main(["--root", str(self.root), "--check"]), 1)
+        self.assertEqual(moon_crates.main(["--root", str(self.root)]), 0)
+        self.assertEqual(moon_crates.main(["--root", str(self.root), "--check"]), 0)
+        workspace = self.read(".moon/workspace.yml")
+        self.assertIn('  a: "crates/a"\n  b: "crates/b"\n', workspace)
+        self.assertNotIn('c: "crates/c"', workspace.replace('cee: "crates/c"', ""))
+        self.assertNotIn("vendor/z", workspace)
+        self.assertIn("tags: [rust-crate]\ndependsOn:\n  - a\nproject:\n  devDependsOn:\n    - cee\n", self.read("crates/b/moon.yml"))
+        c = self.read("crates/c/moon.yml")
+        self.assertIn("dependsOn:\n  - a\n  - b\n", c)
+        self.assertTrue(c.endswith("\ntasks:\n  x:\n    command: noop\n"), c)
+        self.assertNotIn("dependsOn", self.read("crates/a/moon.yml"))
+
+    def test_a_cargo_change_is_drift(self):
+        moon_crates.main(["--root", str(self.root)])
+        self.write("crates/a/Cargo.toml", '[package]\nname = "a"\n[dev-dependencies]\nb = { path = "../b" }\n')
+        self.assertEqual(moon_crates.main(["--root", str(self.root), "--check"]), 1)
+
+    def test_broken_markers_are_refused(self):
+        moon_crates.main(["--root", str(self.root)])
+        self.write("crates/a/moon.yml", self.read("crates/a/moon.yml").replace(moon_crates.END, ""))
+        self.assertEqual(moon_crates.main(["--root", str(self.root)]), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

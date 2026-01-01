@@ -81,7 +81,7 @@ pub const MAX_PARAMETERS: usize = 100;
 pub const MAX_STATEMENT_BYTES: usize = 100_000;
 
 /// How a sequence of reads on one engine knows it saw a single snapshot
-/// (HOST-READ-2). Every engine declares one; there is no default, so a
+/// . Every engine declares one; there is no default, so a
 /// wrapper cannot inherit a guarantee it does not provide.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReadIsolation {
@@ -241,9 +241,8 @@ pub trait SqlEngine {
     /// The second component alone counts commits by every other connection or
     /// process (native SQLite's `PRAGMA data_version`), and is constant on an
     /// engine whose connection is its database's only writer: equal values
-    /// mean nothing but this connection wrote in between (ADMIT-CACHE-1).
+    /// mean nothing but this connection wrote in between.
     /// This is a host optimization, not an extension of admitted SQL.
-    ///
     /// # Errors
     /// Backend revision-read failures refuse cached access.
     fn read_cache_revision(&self) -> Result<Option<(u64, u64)>, CellError> {
@@ -253,11 +252,9 @@ pub trait SqlEngine {
     /// External-writer revision of the database (`PRAGMA data_version` on
     /// native SQLite, constant `Some(0)` on exclusive single-connection
     /// engines such as Durable Objects and Rivet), readable both inside and
-    /// outside a transaction (OPEN-CHECKPOINT-1 S10, #1551).
-    ///
+    /// outside a transaction (OPEN-CHECKPOINT-1 S10).
     /// Equal values across two transactions prove no other connection wrote
     /// to the database file in between.
-    ///
     /// # Errors
     /// Backend revision-read failures.
     fn external_data_version(&self) -> Result<Option<u64>, CellError> {
@@ -269,15 +266,14 @@ pub trait SqlEngine {
 
     /// A store has accepted this engine's database. A host applies here the
     /// persistent settings it deferred at open, so that a refused open
-    /// leaves the file exactly as found (ENGINE-UPGRADE-1, #1504).
-    ///
+    /// leaves the file exactly as found.
     /// # Errors
     /// Backend errors applying the deferred settings.
     fn admitted(&self) -> Result<(), CellError> {
         Ok(())
     }
 
-    /// OPEN-CHECKPOINT-1 (#1551 round 4): the host's open-checkpoint key,
+    /// OPEN-CHECKPOINT-1: the host's open-checkpoint key,
     /// held outside the cell file and given by the host when it opens the
     /// engine. Only a checkpoint whose MAC verifies under it shortens an
     /// open; with none, every open verifies from genesis and the cell
@@ -290,10 +286,9 @@ pub trait SqlEngine {
     /// statements this engine lets write the retained definitions
     /// (`_norn_definition_*`, `_norn_retained_*`). Outside it a native engine
     /// refuses every such write, whichever statement, trigger or foreign-key
-    /// action carries it (S1, #1547). An engine whose connection is its
+    /// action carries it (S1). An engine whose connection is its
     /// database's only writer guards nothing and runs `f`; a wrapping engine
     /// forwards to the engine it wraps.
-    ///
     /// # Errors
     /// `f`'s own, or a nested call.
     fn definition_writes<T>(
@@ -473,7 +468,7 @@ pub struct NativeEngine {
     /// Inside [`SqlEngine::definition_writes`], the table the statement being
     /// prepared writes: the first write SQLite reports for it. Every later
     /// write it reports to another table (a foreign-key action, a REPLACE's
-    /// cascade) is refused (S1, #1547). Cleared before each statement.
+    /// cascade) is refused (S1). Cleared before each statement.
     target: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     /// The journal mode an open asked for, applied once a store admits the file.
     journal_mode: std::cell::Cell<Option<&'static str>>,
@@ -484,12 +479,10 @@ pub struct NativeEngine {
 #[cfg(feature = "native")]
 impl NativeEngine {
     /// Open a file with the existing native journal and cache options.
-    ///
-    /// ENGINE-UPGRADE-1 (#1494, #1504): the journal mode is stored in the
+    /// ENGINE-UPGRADE-1: the journal mode is stored in the
     /// file, so it is set only once a store accepts the file
     /// ([`SqlEngine::admitted`]): a cell refused for its storage version,
     /// ledger or any other check keeps the mode it was found in.
-    ///
     /// # Errors
     /// SQLite open or configuration errors, or the storage-version refusals
     /// of [`crate::engine_release::admission`].
@@ -508,11 +501,6 @@ impl NativeEngine {
         conn.execute_batch("PRAGMA synchronous = FULL")?;
         match options.cache_pages {
             Some(pages) => conn.execute_batch(&format!("PRAGMA cache_size = {pages}"))?,
-            // INGEST-CACHE-1: a page of an import writes megabytes (its
-            // journal record alone is about 2 MB for 87 rows); in SQLite's
-            // default 2 MiB cache that transaction spilled pages to the file
-            // before its commit and read them back. The cache only grows to
-            // what the cell touches.
             None => conn.execute_batch(&format!(
                 "PRAGMA cache_size = -{}",
                 crate::store::DEFAULT_CACHE_KIB
@@ -522,11 +510,10 @@ impl NativeEngine {
         Ok(engine)
     }
 
-    /// Open an existing file read-only, for an operator's diagnosis (#1423):
+    /// Open an existing file read-only, for an operator's diagnosis:
     /// the main file is never written and a missing one is not created, the
     /// journal mode is left as stored, and a hot journal is refused rather
     /// than rolled back. A WAL file may still get `-wal`/`-shm` sidecars.
-    ///
     /// # Errors
     /// SQLite open or configuration errors.
     pub fn open_read_only(path: &std::path::Path) -> Result<Self, CellError> {
@@ -593,22 +580,6 @@ impl NativeEngine {
         // Let SQLite parse transaction controls, including quoted SQL and
         // multi-statement batches. Only the adapter may control transactions.
         conn.authorizer(Some(move |context: AuthContext<'_>| {
-            // S1 (#1547): the retained definitions are written by an install
-            // alone, inside `definition_writes`. Any other write to them
-            // (a statement, a trigger, or a foreign-key action, which SQLite
-            // reports with no accessor) was added from outside: the schema is
-            // shared by every connection to the file, and such a write would
-            // ride this connection's own commit, which `data_version` does
-            // not count, past the retained-actions cache. A trigger is never
-            // the install's, so it is refused even then. SQLite names tables
-            // case-insensitively, and so does this check.
-            //
-            // Inside the scope, a statement writes only the table it names:
-            // SQLite reports a statement's own write before any it codes on
-            // the statement's behalf, so the first write reported while the
-            // statement is prepared is its target, and every write to
-            // another table (a foreign-key action into a retained table, or
-            // anywhere else) is refused, as is any trigger.
             let written = if let AuthAction::Insert { table_name }
             | AuthAction::Update { table_name, .. }
             | AuthAction::Delete { table_name } = context.action
@@ -686,7 +657,7 @@ impl NativeEngine {
     }
 }
 
-/// The copying reference fork (FORK-PIN-1): SQLite's online backup copies
+/// The copying reference fork: SQLite's online backup copies
 /// every committed page into a new in-memory database with the same
 /// configuration. It is the oracle a copy-on-write engine must match.
 #[cfg(feature = "native")]
@@ -767,7 +738,7 @@ impl Drop for DefinitionWrites<'_> {
 #[cfg(feature = "native")]
 impl NativeEngine {
     /// Inside a definition-writes scope, forget the previous statement's
-    /// target before the next statement is prepared (S1, #1547).
+    /// target before the next statement is prepared (S1).
     fn next_statement(&self) {
         if self.definitions.load(std::sync::atomic::Ordering::Relaxed)
             && let Ok(mut target) = self.target.lock()
@@ -809,7 +780,7 @@ impl rusqlite::types::ToSql for SqlValue {
     }
 }
 
-/// Counts one native statement for the commit-path counters (#1421): the
+/// Counts one native statement for the commit-path counters: the
 /// statement, the rows it changed, and its bound bytes when it changed any.
 /// A zero-sized no-op without the `counters` feature.
 #[cfg(feature = "native")]
@@ -1029,7 +1000,7 @@ pub use fault::{DoEngine, DoStorage, DoStorageEmulator, Thrown};
 #[cfg(feature = "fault-injection")]
 pub use fault::{EngineFault, EngineFaultKind, FaultEngine, FaultSwitch};
 
-/// S1 (#1547): the retained definitions are written by an install alone,
+/// S1: the retained definitions are written by an install alone,
 /// whatever carries the write.
 #[cfg(all(test, feature = "native"))]
 mod retained_writes {
@@ -1116,7 +1087,7 @@ mod retained_writes {
     }
 }
 
-/// S1 (#1547): an install's own writes, and only while it runs.
+/// S1: an install's own writes, and only while it runs.
 #[cfg(all(test, feature = "native"))]
 mod definition_writes {
     #![allow(clippy::expect_used, reason = "test")]

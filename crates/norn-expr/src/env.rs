@@ -1,6 +1,5 @@
-//! The versioned ZEN Expression type environment (T1-EXPR-2, #2519), derived
-//! from an `EntityIR` v2 artifact set, with the closed `actor` operand (#2419).
-//!
+//! The versioned ZEN Expression type environment, derived
+//! from an `EntityIR` v2 artifact set, with the closed `actor` operand.
 //! A [`ZenTypeEnv`] is declarative data: every object type and interface of
 //! the model as a [`RecordType`] (properties as typed fields, links as typed
 //! references with their declared cardinality, inverse roles on the target),
@@ -75,7 +74,7 @@ pub const TYPE_ENV_HASH_PROFILE: HashProfile = HashProfile::Norn1;
 pub const SELF_VARIABLE: &str = "self";
 /// The variable an action site reads its declared input through.
 pub const INPUT_VARIABLE: &str = "input";
-/// The closed actor operand (#2419), always present.
+/// The closed actor operand, always present.
 pub const ACTOR_VARIABLE: &str = "actor";
 /// Record name of the authenticated action principal.
 pub const ACTION_PRINCIPAL_RECORD: &str = "norn:ActionPrincipal";
@@ -635,8 +634,7 @@ impl ZenTypeEnv {
     /// `fields` (record [`INPUT_RECORD`]): no `actor`, no `self`, and no
     /// model record. This is the source-only environment of `MappingIR`
     /// transforms, which read the source record and nothing else (no actor,
-    /// clock, slice, or IO; T8-MAP-1a).
-    ///
+    /// clock, slice, or IO).
     /// # Errors
     ///
     /// [`EnvError::Unresolved`] if a field type names a record (the
@@ -657,7 +655,6 @@ impl ZenTypeEnv {
     /// ACTION-ACTOR-1: the one action-derivation environment, shared by checker
     /// admission and runtime evaluation so the two cannot drift. `actor` exposes
     /// only `subjectId`, whose value comes from the authenticated call.
-    ///
     /// # Errors
     ///
     /// [`EnvError::DuplicateName`] for a duplicate or reserved name;

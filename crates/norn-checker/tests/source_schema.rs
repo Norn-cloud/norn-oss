@@ -5,7 +5,7 @@
     reason = "integration-test crate"
 )]
 
-//! `SourceSchemaIR` checks (T8-SRC-1, #2596) over the shared fixtures in
+//! `SourceSchemaIR` checks over the shared fixtures in
 //! `crates/norn-ir/tests/fixtures/source_schema/`: the SQL, workbook, and
 //! Frappe documents check clean, and each invalid fixture reports the code
 //! its file name starts with (`<detail>.<case>.json` →
@@ -91,9 +91,6 @@ fn invalid_fixtures_report_their_code() {
     assert!(cases >= 20, "every invalid fixture was exercised");
 }
 
-/// D84: the XSD admission hook is additive. Every existing source schema keeps
-/// its admission result; only a document that declares the generic XSD
-/// reader's adapter gains one finding when it omits its admission.
 #[test]
 fn xsd_admission_hook_changes_no_other_adapter_result() {
     for name in ["sql", "workbook", "frappe"] {

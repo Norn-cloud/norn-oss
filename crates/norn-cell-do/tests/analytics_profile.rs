@@ -1,4 +1,4 @@
-//! D102 / HOST-READ-5: on a host with an analytics engine, `:profile` is
+//! / HOST-READ-5: on a host with an analytics engine, `:profile` is
 //! computed by the engine and equals the exact profile of the same snapshot,
 //! normalizing only the engine label and the scan bound it reports. A derived
 //! question on the engine is admitted through the derived metric space
@@ -198,11 +198,6 @@ fn a_profile_is_answered_only_over_the_snapshot_decided() -> Result<(), Box<dyn 
     Ok(())
 }
 
-/// D136: a profile is bound to the cell model it was decided under. Two
-/// cells whose profiled type has the same table schema but whose models
-/// differ: the first's answer is never the second's. Re-entered, its digest
-/// is another version's, so the profile is a moved snapshot (409) and no
-/// call is made again; replayed, its snapshot names the other model (409).
 #[test]
 fn a_profile_of_another_model_is_never_accepted() -> Result<(), Box<dyn std::error::Error>> {
     let item: norn_ir::ObjectTypeDef = serde_json::from_value(json!({

@@ -18,9 +18,7 @@
 )]
 
 //! The zen-expression corpus against the `norn-expr/4` structural grammar in
-//! the `norn-zen/6` profile (T1-EXPR-3b,
-//! #2521).
-//!
+//! the `norn-zen/6` profile (.
 //! `tests/fixtures/zen_corpus.json` is the fork's own evaluation corpus
 //! (`standard.csv`, `date.csv`, `unary.csv`; provenance in the file). Every
 //! row gets a Norn verdict, pinned in `tests/golden/zen_corpus_verdicts.txt`
@@ -91,7 +89,7 @@ fn limits() -> ResourceLimitProfile {
 }
 
 /// Checks one corpus row; evaluates it when admitted, under a budget of
-/// exactly its static cost estimate (T1-EXPR-4). Returns the verdict.
+/// exactly its static cost estimate. Returns the verdict.
 fn verdict(env: &norn_expr::ZenTypeEnv, case: &Json) -> String {
     let source = case["expression"].as_str().expect("expression");
     let input = &case["input"];

@@ -1,19 +1,7 @@
-/**
- * Type-only placeholder surface for the Norn intrinsics the `norn-effect/1`
- * profile recognises (ruling 2026-09-27 authoring-effect-profile §1).
- *
- * This file declares types only. It is not the data builder (T7-FLOW-1) and
- * not the intrinsic builders (T7-TS-2); those replace these declarations with
- * the real closure-free builder package under the same module specifier. The
- * profile checker recognises these symbols by their resolved declaration
- * (`@norn/authoring#Norn.<name>`), never by spelling. The syntax compiler
- * lowers every call from its syntax; none of these functions ever runs.
- */
 declare module "@norn/authoring" {
   import type { Effect, Schema } from "effect"
 
   export namespace Norn {
-    /** Generated, versioned Function handle (compute-boundary ruling §2). */
     interface FnRef<I, O, E> {
       readonly _tag: "NornFnRef"
       readonly id: string
@@ -46,8 +34,6 @@ declare module "@norn/authoring" {
     /** A flow definition; the body is syntax consumed by the compiler, never executed. */
     function flow<A, E>(meta: FlowMeta, body: Effect.Effect<A, E>): FlowDefinition<A, E>
 
-    // ------------------------------------------------ ontology (T7-EFX-4, T7-TS-2)
-
     /** A unit of measure in a standard vocabulary (UCUM `kg`, QUDT `unit:KiloGM`). */
     interface UnitRef {
       readonly system: "ucum" | "qudt"
@@ -74,16 +60,6 @@ declare module "@norn/authoring" {
     /** VAL-RATE: a typed currency-per-unit decimal; general compound units are not admitted. */
     function rate(scale: number, options: { readonly currency: string; readonly perUnit: UnitRef; readonly rounding?: "refuse" | "toward_zero" | "half_even" | "half_away_from_zero" }): Schema.Finite
 
-    /**
-     * A shared property type by name (EntityIR `ref`): a Norn Core registry
-     * value type such as `iso4217.currency_code` or `iso3166.alpha2`, or a
-     * local shared type. The checker resolves the name. `additivity` declares
-     * the aggregation contract at this use site (METRIC-ADDITIVITY-REF-1): it
-     * applies only to an integer or decimal type that declares none itself,
-     * so a flow and a stock can share one value type. `unitSource` names the
-     * sibling properties holding a decimal's unit (METRIC-UNIT-PARTITION-1):
-     * a question aggregating it groups by or fixes each of them.
-     */
     function ref(name: NumericValueType, options?: { readonly additivity?: PropertyAdditivity; readonly unitSource?: ReadonlyArray<string> }): Schema.Finite
     function ref(name: TextValueType, options?: { readonly additivity?: PropertyAdditivity; readonly unitSource?: ReadonlyArray<string> }): Schema.String
     function ref<S extends Schema.Top = Schema.String>(name: string, options?: { readonly additivity?: PropertyAdditivity; readonly unitSource?: ReadonlyArray<string> }): S
@@ -120,13 +96,9 @@ declare module "@norn/authoring" {
       /** ZEN Expression guards, conjoined. A fact (`mode: "fact"`, `after` or `on`) takes none. */
       readonly guards?: ReadonlyArray<Expression<boolean>>
       readonly guardRefusalCode?: string
-      /** LIFE-SOUND-3: a deadline. The transition fires once the object has been in a source state this long. */
       readonly after?: Duration
-      /** LIFE-SOUND-3: a declared external event of the lifecycle fires it. */
       readonly on?: string
-      /** LIFE-SOUND-5: a fact is never refused; a request may be. Default "request" (a timer or event is a fact). */
       readonly mode?: "fact" | "request"
-      /** LIFE-SOUND-8: the transition that compensates the irreversible effect this one dispatches. */
       readonly compensatedBy?: string
     }
 
@@ -137,10 +109,8 @@ declare module "@norn/authoring" {
       readonly minutes?: number
     }
 
-    /** LIFE-SOUND-1: how a run ending in a state ended. `resting` is a non-terminal state a perpetual object may stay in. */
     type Outcome = "completed" | "compensated" | "cancelled" | "breached_visible" | "resting"
 
-    /** LIFE-SOUND-6: an external event kind; every reachable live state handles it or ignores it with a reason. */
     interface EventSpec<V extends string> {
       readonly ignoredIn?: ReadonlyArray<{ readonly states: ReadonlyArray<V>; readonly because: string }>
     }
@@ -165,11 +135,6 @@ declare module "@norn/authoring" {
       readonly resting?: true
       readonly immutable?: true
     }
-    /**
-     * A lifecycle in machine shape (dx-spec §4.4): every state of the property is listed once,
-     * and the same event from several states lowers to one transition. It lowers to the same
-     * IR as the flat form; the checker proves no dead ends (LIFE-SOUND-1..8).
-     */
     type MachineSpec<T> = {
       readonly [P in keyof T & string]: {
         readonly property: P
@@ -190,9 +155,7 @@ declare module "@norn/authoring" {
         readonly terminal?: ReadonlyArray<Extract<T[P], string>>
         readonly immutable?: ReadonlyArray<Extract<T[P], string>>
         readonly transitions: ReadonlyArray<TransitionSpec<Extract<T[P], string>>>
-        /** LIFE-SOUND-1: the endings and their outcomes. A terminal state left out is an unclassified good ending. */
         readonly endings?: { readonly [S in Extract<T[P], string>]?: Outcome }
-        /** LIFE-SOUND-6: external event kinds by id. */
         readonly events?: { readonly [id: string]: EventSpec<Extract<T[P], string>> }
       }
     }[keyof T & string]
@@ -226,10 +189,6 @@ declare module "@norn/authoring" {
 
     /** Candidate QuestionIR; the host must admit it with the selected metric definitions. */
     interface QuestionDefinition { readonly _tag: "NornQuestion" }
-    /**
-     * A question path: a direct property, or one reached through to-one links
-     * (METRIC-GRAIN-LINK-1), as `link` (one hop) or `links`.
-     */
     type QuestionPathLinks = { readonly link?: string; readonly links?: never } | { readonly link?: never; readonly links?: ReadonlyArray<string> }
     interface QuestionMeta {
       readonly name: string
@@ -246,14 +205,6 @@ declare module "@norn/authoring" {
     /** Syntax only: authored modules and callbacks never execute. */
     function question(meta: QuestionMeta): QuestionDefinition
 
-    /**
-     * Syntax only: the deterministic id of an ontology-derived metric
-     * (METRIC-DERIVE-1), as the checker names it: `sum` of an additive property
-     * by a time (`"occurred_at"`, or `{ link, property }` one to-one hop away),
-     * `as_of` a semi-additive property at its own time, or the `ratio` of sums a
-     * ratio property declares. The cell still admits the question against the
-     * metric space it derives.
-     */
     function metricId(spec: {
       readonly kind: "sum" | "as_of" | "ratio"
       readonly of: string | TypeDefinition<unknown>
@@ -281,7 +232,6 @@ declare module "@norn/authoring" {
 
     /** Opaque approval definition; the syntax compiler lowers the call. */
     interface ApprovalDefinition { readonly _tag: "NornApproval" }
-    /** One comparison on the record a gated call writes (APPROVAL-WHEN-1). */
     interface ApprovalCondition<P extends string = string> {
       /** A property of the record the action writes. */
       readonly property: P
@@ -312,25 +262,12 @@ declare module "@norn/authoring" {
       readonly when?: ApprovalCondition<[D] extends [TypeDefinition<infer T, any>] ? keyof T & string : string>
     }): ApprovalDefinition
 
-    /**
-     * ACTION-ACTOR-1: the verified caller's subject id, in an action's
-     * `derive`. A caller never supplies the derived field; the server binds it.
-     */
     function callerId(): Expression<string>
 
-    /**
-     * ACTION-CLOCK-1: canonical UTC ISO-8601 commit timestamp (`clock.nowIso`),
-     * bound from the cell's commit clock (`call.turn.now`).
-     */
     function commitTime(): Expression<string>
 
-    /**
-     * ACTION-CLOCK-1: canonical epoch-millisecond commit instant (`clock.nowMillis`),
-     * bound from the cell's commit clock (`call.turn.now`).
-     */
     function commitTimeMillis(): Expression<number>
 
-    /** ORIGIN-DATAFLOW-1: declared write-origin provenance for a stored property. */
     type PropertyOrigin = "caller" | "actor" | "receipt" | "derived" | "clock" | "default"
 
     /** Package declarations can augment these maps with registry property types. */
@@ -360,11 +297,6 @@ declare module "@norn/authoring" {
     /** Canonical EntityIR v2 catalog; values are masked by runtime lenses. */
     function markings(meta: { readonly id: string; readonly title: string; readonly version: string; readonly markings: ReadonlyArray<MarkingSpec> }): { readonly _tag: "NornMarkings" }
 
-    /**
-     * Localized labels (LABEL-LOCALE-1): BCP 47 tag → text. They lower to a
-     * separate `<artifact id>.labels` artifact, never into the definition, so
-     * they change no hash or evidence identity.
-     */
     type LocaleText = import("../src/builder/labels.ts").LocaleText
     interface Localized {
       /** Short name per locale (`{ en: "Invoice", ar: "فاتورة" }`). */
@@ -455,15 +387,8 @@ declare module "@norn/authoring" {
       /** Literal defaults; numbers are exact decimal literals. */
       readonly defaults?: { readonly [P in keyof S["Type"]]?: S["Type"][P] }
       readonly lifecycles?: ReadonlyArray<LifecycleSpec<EffectiveProperties<E, I, S["Type"]>>>
-      /**
-       * FA-PROTECT-1 / ACTOR-STAMP-1: properties no caller, import, update or
-       * bulk write may set. A governed create stamps one from the verified
-       * principal through `fromCaller`; it is immutable afterwards.
-       */
       readonly protected?: ReadonlyArray<keyof S["Type"] & string>
-      /** ORIGIN-DATAFLOW-1: per-property write-origin provenance constraints. */
       readonly origins?: Partial<Record<keyof S["Type"] & string, PropertyOrigin>>
-      /** ORIGIN-DATAFLOW-1: properties that may only be written at creation (`create_only`). */
       readonly immutableAfterCreate?: ReadonlyArray<keyof S["Type"] & string>
     }
 
@@ -485,10 +410,8 @@ declare module "@norn/authoring" {
     >(
       meta: InterfaceMeta<S> & InterfaceInvariantMeta & {
         readonly extends?: P
-        /** INTERFACE-DISJOINT-1: interfaces mutually exclusive with this one (`A ⊓ B = ∅`). */
         readonly disjointWith?: ReadonlyArray<InterfaceDefinition<unknown, any> | string>
         readonly links?: L
-        /** INTERFACE-LIFECYCLE-1: lifecycles every implementing type and child interface inherits with non-weakening narrowing. */
         readonly lifecycles?: ReadonlyArray<LifecycleSpec<EffectiveProperties<undefined, P, S["Type"]>>>
       },
     ): InterfaceDefinition<EffectiveProperties<undefined, P, S["Type"]>, L>
@@ -513,7 +436,6 @@ declare module "@norn/authoring" {
             readonly digestProperty: string
             readonly resultBindings: Readonly<Record<string, string>>
           }
-          /** TRANSITION-PATCH-1: target properties patched from derived/validated action input fields. */
           readonly setFields?: Readonly<Record<string, keyof I & string>>
         }
       | {
@@ -670,16 +592,7 @@ declare module "@norn/authoring" {
       /** Input and output: Effect Schema structs, lowered to closed schemas. */
       readonly input: I
       readonly output: O
-      /**
-       * Display-only labels for top-level input fields (D66): a title of 1 to
-       * 120 characters and an optional description. They change no admission
-       * semantics; forms show them.
-       */
       readonly inputLabels?: { readonly [field in keyof I["Type"] & string]?: { readonly title?: string; readonly description?: string } }
-      /**
-       * Wizard steps over the input (D66): each field (an RFC 6901 pointer
-       * such as `/valuation_method`) in at most one group.
-       */
       readonly inputGroups?: ReadonlyArray<{ readonly id: string; readonly title: string; readonly fields: ReadonlyArray<string> }>
       /** Ordered bounded reads; `key: { input: "field" }` is typed shorthand for `{ property: { from: "input", property: "field" } }`. */
       readonly slice?: S
@@ -723,20 +636,7 @@ declare module "@norn/authoring" {
        * circular): give its artifact id, `<policy id>.policy`.
        */
       readonly access?: AccessDefinition | { readonly artifactId: string; readonly version?: string }
-      /**
-       * CALLER-FIELD-1: input fields the server sets to the verified caller's
-       * subject id (`requester = caller`). A caller never supplies them; a
-       * supplied value is refused.
-       */
       readonly fromCaller?: ReadonlyArray<keyof I["Type"] & string>
-      /**
-       * ACTOR-INDEPENDENT-1: protected actor properties of the effect target
-       * (a server-stamped creator) whose recorded principal must differ from
-       * the verified caller. Checked against the committed target at commit.
-       * Property ids of the effect's target type: that type is not a type
-       * parameter of the action, so the names are checked at admission
-       * (`artifact_set.action.independent_actor`), not by TypeScript.
-       */
       readonly independentOf?: ReadonlyArray<string>
     }
 
@@ -793,12 +693,7 @@ declare module "@norn/authoring" {
       readonly title: string
       readonly version: string
       readonly rules: ReadonlyArray<AccessRuleSpec>
-      /**
-       * The principal attribute catalog (#1091): the roles (`bool`), role profiles (`stringSet`)
-       * and scoped attributes a decision may declare as typed principal inputs.
-       */
       readonly principalCatalog?: ReadonlyArray<import("../src/builder/access.ts").PrincipalCatalogEntry>
-      /** SCOPE-KEY-1: auto-inject `{ resource: { name: property, op: "in", value: { principalAttribute: attribute } } }` on rules whose roles all belong to a scoped group; fails closed on mixed scoped/unscoped rules without an explicit scope predicate. */
       readonly scopedRoles?: ReadonlyArray<{ readonly role: string; readonly attribute: string; readonly property: string }>
     }): AccessDefinition
 
@@ -810,11 +705,6 @@ declare module "@norn/authoring" {
       readonly values?: { readonly [property: string]: { readonly [value: string]: LocaleText } }
     }
     interface LabelsDefinition { readonly _tag: "NornLabels" }
-    /**
-     * A standalone labels catalog: a tenant or locale pack labels definitions another
-     * layer owns, without touching them (LABEL-LOCALE-1). Its labels replace the
-     * installed ones for the same target and locale; the Rust checker resolves targets.
-     */
     function labels(meta: {
       readonly id: string
       readonly title: string
@@ -829,10 +719,6 @@ declare module "@norn/authoring" {
       readonly actions?: { readonly [actionId: string]: Localized }
     }): LabelsDefinition
 
-    /**
-     * VIEW-TRUST-1: how far a definition's output can be trusted without running it,
-     * strongest first. A model is `opaque` or `contract_checked`.
-     */
     type TrustLevel = "native" | "proven" | "contract_checked" | "opaque"
     /** A closed check on one model output (no free expressions). */
     type ModelContractRule =
@@ -846,14 +732,6 @@ declare module "@norn/authoring" {
     /** A model's input property ids: the type's properties, or any id for an installed type named by string. */
     type ModelProperty<T> = [unknown] extends [T] ? string : keyof T & string
     interface ModelDefinition { readonly _tag: "NornModel" }
-    /**
-     * ModelIR (#1171): a typed predictive model whose internals stay opaque. It
-     * declares what it reads (an object type and the properties it uses as
-     * features, plus an optional supervised target) and the typed prediction
-     * columns it writes, with the contracts each output must meet. The Rust
-     * checker resolves the input and every feature against the set and the
-     * installed base.
-     */
     function model<T, O extends Schema.Top>(meta: {
       /** Dotted model id (`sales.churn_model`); the artifact is `<id>.model`. */
       readonly id: string
@@ -885,7 +763,6 @@ declare module "@norn/authoring" {
 
     /** Data-only law over ontology-bound ZEN predicates. The Rust schema is authoritative. */
     interface LawDefinition { readonly _tag: "NornLaw" }
-    /** What a law lambda reads as `self`: the subject's properties, its forward links, and any declared inverse roles (LAW-LINK-MANY-1). */
     type LinkTargetProperties<K> =
       K extends { readonly target: TypeDefinition<infer T, any> } ? T
       : K extends { readonly target: InterfaceDefinition<infer T, any> } ? T
@@ -908,7 +785,6 @@ declare module "@norn/authoring" {
     interface LawSpecBase<D, Inv extends Readonly<Record<string, TypeDefinition<any, any>>> = {}> {
       /** The subject: an object type or an interface (every implementation inherits the law). */
       readonly on: D
-      /** LAW-LINK-MANY-1: inverse roles declared on child types (`{ positions: InventorySnapshot }`), typed as arrays on `self` and pinned in dependencies. */
       readonly inverses?: Inv
       /** Condition under which the law applies. */
       readonly when?: LawPredicate<D, Inv>
@@ -920,11 +796,6 @@ declare module "@norn/authoring" {
       readonly because: string
       /** Codemod only: keep an existing law id instead of `<namespace>.<Type>.<name>`. */
       readonly id?: string
-      /**
-       * Labelled exceptions (#1126): when an exception's `when` holds and nothing nested under it
-       * applies, the law does not apply. A nested `unless` re-applies what its parent lifted.
-       * Only the law's owner adds exceptions; the checker refuses a malformed tree.
-       */
       readonly unless?: Exceptions<D, Inv>
     }
     type Exceptions<D, Inv extends Readonly<Record<string, TypeDefinition<any, any>>> = {}> = { readonly [label: string]: { readonly when: LawPredicate<D, Inv>; readonly because: string; readonly unless?: Exceptions<D, Inv> } }
@@ -952,7 +823,6 @@ declare module "@norn/authoring" {
     function law<const D extends TypeDefinition<any, any> | InterfaceDefinition<any, any>, const Inv extends Readonly<Record<string, TypeDefinition<any, any>>> = {}, N extends SelfOf<NoInfer<D>, NoInfer<Inv>> = SelfOf<NoInfer<D>, NoInfer<Inv>>>(name: string, spec: NarrowedLawSpec<D, Inv, N>): LawDefinition
     function law<const D extends TypeDefinition<any, any> | InterfaceDefinition<any, any>, const Inv extends Readonly<Record<string, TypeDefinition<any, any>>> = {}>(name: string, spec: LawSpec<D, Inv>): LawDefinition
 
-    /** A norm: an obligation, prohibition or permission over one object type (#1176 unit B). */
     interface NormDefinition { readonly _tag: "NornNorm" }
     interface NormSpecBase<D> {
       /** The subject: an object type declared in this module; the norm lowers into its artifact. */
@@ -969,11 +839,6 @@ declare module "@norn/authoring" {
     function obligation<const D extends TypeDefinition<any, any>>(name: string, spec: NormSpecBase<D> & { readonly must: LawPredicate<D> }): NormDefinition
     /** What must not hold. */
     function prohibition<const D extends TypeDefinition<any, any>>(name: string, spec: NormSpecBase<D> & { readonly never: LawPredicate<D> }): NormDefinition
-    /**
-     * LAW-EXAMPLE-1: a checked case of a law or a norm. `norn check` evaluates it with the
-     * checker's own law semantics (condition, exception tree, response) and reports a
-     * mismatch as `law.example.mismatch`. Evidence about one value only; it proves nothing else.
-     */
     function example(name: string, spec: {
       readonly of: LawDefinition | NormDefinition
       readonly given: { readonly [property: string]: unknown }
@@ -994,7 +859,6 @@ declare module "@norn/authoring" {
       readonly dependencies: import("../src/builder/law.ts").LawDef["dependencies"]
     }): LawDefinition
 
-    /** A typed relational transform (ViewIR v1, #341); the Rust checker admits every node. */
     interface TransformDefinition { readonly _tag: "NornTransform" }
     type TransformOrder = { readonly column: string; readonly direction: "asc" | "desc" }
     /**
@@ -1025,10 +889,6 @@ declare module "@norn/authoring" {
         }
       | { readonly op: "union"; readonly inputs: ReadonlyArray<string>; readonly branch: string }
       | { readonly op: "dedupe"; readonly input: string; readonly key: ReadonlyArray<string>; readonly orderBy: ReadonlyArray<TransformOrder>; readonly keep: "first" | "last" }
-    /**
-     * A derived dataset (VIEW-TYPE-1 … VIEW-ENGINE-1): `inputs` name the
-     * object types the plan's scans read; the call compiles statically.
-     */
     function transform<const N extends { readonly [id: string]: TransformNode }>(meta: {
       readonly id: string
       readonly title: string
@@ -1054,11 +914,6 @@ declare module "@norn/authoring" {
       | { readonly on: "created" | "deleted"; readonly type: TypeDefinition<unknown> | string }
       | { readonly on: "observed"; readonly source: string }
 
-    /**
-     * One slice entry: the trigger object, one object keyed by a property of an
-     * earlier entry, or every target of a link of an earlier entry as a bounded
-     * list (#3079). `optional` omits a property-keyed entry whose key is absent.
-     */
     interface SliceSpec {
       readonly name: string
       readonly type: TypeDefinition<unknown> | string
@@ -1095,34 +950,19 @@ declare module "@norn/authoring" {
       readonly dependencies?: ReadonlyArray<DecisionDefinition | import("../src/builder/envelope.ts").DependencyPin>
       readonly triggers?: ReadonlyArray<RuleTriggerSpec>
       readonly slice?: ReadonlyArray<SliceSpec>
-      /**
-       * PRINCIPAL-INPUT-1 (#1091): the acting principal's attributes a `decide` rule reads. Each
-       * is the column `input.principal.<name>` (declare it in `input`); the host resolves it from
-       * the verified principal and the PDP, and a request never supplies it.
-       */
       readonly principalInputs?: ReadonlyArray<import("../src/builder/rule.ts").PrincipalInputDecl>
       /** The decision's input and output contracts: Effect Schema structs, lowered to closed schemas. */
       readonly input: I
       readonly output: O
       readonly scopeRequired: ReadonlyArray<string>
       readonly graph?: UnsafeJdmGraph
-      /**
-       * TABLE-UNIQUE-1: with table rows, "unique" has the checker prove the rows disjoint over
-       * the finite input (overlap is refused with a witness; an undecidable table is Unknown
-       * and refused); "first" tries them in order. A callback's branches are always in order.
-       */
       readonly hit?: "first" | "unique"
     }
 
-    /** A rule: a RuleIR v2 `rule` artifact (ZEN/JDM, T7-TS-3). Not a person deciding, which is a `norn.decision@1` perform or `Norn.approval`. See [the names table](../../../docs/authoring/README.md#four-things-that-are-not-the-same-decision). */
     function decision<I extends Schema.Top, O extends Schema.Top, const Result extends O["Type"] = O["Type"]>(
       meta: DecisionMeta<I, O>,
       body?: (input: I["Type"]) => Result,
     ): DecisionDefinition<I["Type"], O["Type"]>
-    /**
-     * A decision table as rows (TABLE-UNIQUE-1). Each row's `when` stands alone: under
-     * `hit: "unique"` the checker proves no two rows match one input, or refuses the table.
-     */
     function decision<I extends Schema.Top, O extends Schema.Top>(
       meta: DecisionMeta<I, O>,
       rows: ReadonlyArray<{ readonly when: (input: I["Type"]) => boolean; readonly then: (input: I["Type"]) => O["Type"] }>,
@@ -1424,10 +1264,6 @@ declare module "@norn/authoring" {
       readonly scopeRequired: ReadonlyArray<`${ScopeDimension}Id`>
     }
 
-    /**
-     * `SettingRoot` specification. Numeric settings (`valueType: "number"`) require
-     * exact `DecimalLiteral` strings; binary JavaScript numbers are refused (VAL-EXACT-1).
-     */
     type SettingSpec =
       | (SettingSpecBase & { readonly valueType: "text"; readonly value: string })
       | (SettingSpecBase & { readonly valueType: "number"; readonly value: string })
@@ -1439,7 +1275,6 @@ declare module "@norn/authoring" {
       readonly _tag: "NornSetting"
     }
 
-    /** Governed effective-dated parameter (`SettingRoot`, PARAM-EXACT-1 / PARAM-BOUND-1). */
     function setting(meta: SettingSpec): SettingDefinition
   }
 }

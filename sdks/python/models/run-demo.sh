@@ -1,15 +1,4 @@
 #!/usr/bin/env bash
-# Model versions, their promotion and applying a model, end to end against a local development host (#1171).
-#
-#   sdks/python/models/run-demo.sh WORKDIR
-#
-# Needs what ../regression/run-demo.sh needs. Serves the tracking and ml packs
-# with the demo pack in demo/ (customers, a churn model and its typed
-# predictions), then runs e2e_promotion.py (registration from finished runs only
-# and the promotion law) and e2e_apply.py (norn_models.apply_model: predictions
-# written and linked to their version, refused before any write when a contract
-# fails or the version is not in production). The approval gate needs a hosted cell's roles
-# (crates/norn-cell-do/tests/ml_approval.rs).
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 sdk="$(cd "$here/.." && pwd)"

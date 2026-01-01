@@ -22,8 +22,6 @@ fn the_pinned_source_tree_is_this_crate() {
 
 #[test]
 fn an_edit_without_a_new_pin_is_refused() {
-    // Sol S1 on #1046: the check that gates the build refuses a copy of this
-    // crate whose implementation changed while the pin stayed.
     let copy = Path::new(env!("CARGO_TARGET_TMPDIR")).join("norn-builtins-pin-drift");
     let _fresh = std::fs::remove_dir_all(&copy);
     for (path, bytes) in pin_tree::files(root()).unwrap() {
@@ -92,7 +90,7 @@ fn only_the_compiled_in_table_registers_built_ins() {
     }
 }
 
-/// Sol S3 (#1163): HOST-TREE-1 hashes regular files only. Another kind of
+/// HOST-TREE-1 hashes regular files only. Another kind of
 /// entry (here a Unix socket; a FIFO would block a read) is refused by name
 /// instead of being read.
 #[cfg(unix)]

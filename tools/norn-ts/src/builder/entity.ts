@@ -1,20 +1,3 @@
-/**
- * Closure-free EntityIR v2 builder (T7-EFX-4 #2787, T7-TS-2 #2690).
- *
- * The lowering target of `Norn.type` / `Norn.interfaceType` and of the
- * Effect Schema projection (`src/compiler/schema.ts`): plain data that
- * mirrors `crates/norn-ir/src/entity_v2`. A hand-written definition uses
- * these constructors directly; the syntax compiler emits the same data, so
- * both produce identical artifacts. Nothing here is a second type authority:
- * the builder checks only what it needs to build an envelope (the qualified
- * name), and every consistency rule (enum states, keys, defaults, lifecycle
- * reachability, interface conformance) is the Rust checker's.
- *
- * Wire rules carried here: numeric defaults are exact decimal strings
- * (never JSON numbers, OPEN-DECISIONS D37); `nullable: false` and empty lists
- * are omitted (the canonical form); an absent optional member is omitted,
- * never `null` (#2819).
- */
 import type { DeonticRule } from "./deontic.ts"
 import type { Json } from "../canonical.ts"
 import { type BuildDiagnostic, Diagnostics, type SourceLocation, located } from "./diagnostics.ts"
@@ -86,11 +69,6 @@ export const enumeration = (...values: ReadonlyArray<string | EnumValue>): Prope
   kind: "enum",
   values: values.map((v) => (typeof v === "string" ? { value: v } : { ...v })),
 })
-/**
- * A shared property type by name: a local `propertyTypes` entry or a registry value type (`iso4217.currency_code`).
- * `additivity` is the use-site aggregation contract (METRIC-ADDITIVITY-REF-1); undeclared is omitted.
- * `unitSource` names the sibling properties holding the unit (METRIC-UNIT-PARTITION-1); empty is omitted.
- */
 export const ref = (name: string, additivity?: PropertyAdditivity, unitSource: ReadonlyArray<string> = []): PropertyType => ({
   kind: "ref", name,
   ...(additivity === undefined || additivity.kind === "undeclared" ? {} : { additivity }),
@@ -114,15 +92,8 @@ export interface PropertyDecl {
   readonly nullable?: boolean
   readonly markings?: ReadonlyArray<string>
   readonly default?: DefaultValue
-  /**
-   * FA-PROTECT-1 / ACTOR-STAMP-1: no caller, import, update or bulk write may
-   * set this property; a governed create stamps it from the verified
-   * principal (`fromCaller`), and it is immutable afterwards.
-   */
   readonly protected?: boolean
-  /** ORIGIN-DATAFLOW-1: declared write-origin provenance constraint. */
   readonly origin?: PropertyOrigin
-  /** ORIGIN-DATAFLOW-1: forbids any write after creation (`create_only`). */
   readonly immutableAfterCreate?: boolean
   readonly at?: SourceLocation
 }
@@ -140,11 +111,8 @@ export interface TransitionDecl {
   /** ZEN Expression guards (conjoined). */
   readonly guards?: ReadonlyArray<string>
   readonly guardRefusalCode?: string
-  /** LIFE-SOUND-3: a timer or declared external event fires it; omitted, an action does. */
   readonly trigger?: TransitionTrigger
-  /** LIFE-SOUND-5: a fact is never refused (no guard); omitted, a request unless triggered. */
   readonly mode?: "fact" | "request"
-  /** LIFE-SOUND-8: the transition that compensates the effect this one dispatches. */
   readonly compensatedBy?: string
 }
 
@@ -152,7 +120,6 @@ export type TransitionTrigger =
   | { readonly kind: "timer"; readonly millis: string }
   | { readonly kind: "event"; readonly event: string }
 
-/** LIFE-SOUND-1: how a run ending in a state ended; `resting` is a non-terminal state a perpetual object may stay in. */
 export type LifecycleOutcome = "completed" | "compensated" | "cancelled" | "breached_visible" | "resting"
 
 export interface LifecycleEnding {
@@ -160,7 +127,6 @@ export interface LifecycleEnding {
   readonly outcome: LifecycleOutcome
 }
 
-/** LIFE-SOUND-6: an external event kind, with the states that ignore it and why. */
 export interface LifecycleEvent {
   readonly id: string
   readonly ignoredIn?: ReadonlyArray<{ readonly states: ReadonlyArray<string>; readonly reason: string }>
@@ -259,7 +225,6 @@ export interface InterfaceDef extends TypeMetaBase {
   /** Links every implementing type must declare, at most this wide. */
   readonly links: ReadonlyArray<InterfaceLinkDecl>
   readonly invariants: ReadonlyArray<InvariantDecl>
-  /** Constitutional lifecycles every implementing type and child interface inherits (`INTERFACE-LIFECYCLE-1`). */
   readonly lifecycles?: ReadonlyArray<LifecycleDecl>
   readonly at?: SourceLocation
 }

@@ -1,6 +1,5 @@
-//! Function contract admission (T1-FN-1, #2776; ruling 2026-09-27 compute
+//! Function contract admission (compute
 //! boundary §2).
-//!
 //! The three records are defined in [`norn_ir::function`]; this module admits
 //! them. Every finding is located by an RFC 6901 pointer into the record.
 //!
@@ -25,9 +24,8 @@
 //!   outputs, its summary fits the §1 envelope, a completed outcome stayed
 //!   within the manifest's bounds, and a cache hit is a success of a
 //!   cacheable profile under the command's own action key.
-//!
 //! Admission checks the contract only; whether a result may drive a commit
-//! is result reconciliation in `norn-kernel` (T2-RES-1).
+//! is result reconciliation in `norn-kernel`.
 
 use std::collections::BTreeSet;
 
@@ -509,7 +507,6 @@ fn check_closure(manifest: &FunctionManifest, out: &mut Vec<Diagnostic>) {
 
 fn check_profile(manifest: &FunctionManifest, out: &mut Vec<Diagnostic>) {
     let format = manifest.implementation.format;
-    // FUNCTION-HOST-1: namespace text and pins never authorize authored host code.
     if format == ImplementationFormat::Host {
         out.push(error(
             codes::AUTHORED_HOST,

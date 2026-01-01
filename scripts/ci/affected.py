@@ -1,0 +1,224 @@
+#!/usr/bin/env python3
+"""What a pull request's CI runs, from Moon's affected detection.
+
+A pull request (`NORN_CI_SCOPE=affected`) runs the guards in `core` every time, and
+otherwise only the Moon tasks its changes affect: Moon compares the merge-base of the base
+commit (`NORN_CI_BASE`) and `HEAD`, marks every task whose inputs changed, and walks the
+task graph downstream (`moon query tasks --affected --downstream deep`). Merge groups,
+pushes to main and manual runs (`NORN_CI_SCOPE=full`) run everything.
+
+Workspace-wide Rust tasks (`CRATE_SCOPED`) narrow further, to crates. Each `crates/*` crate
+is a Moon project tagged `rust-crate` whose `dependsOn` mirrors Cargo
+(`scripts/ci/moon_crates.py`). The selected crates are those Moon marks affected with
+their downstream dependents (`moon query projects --affected --downstream deep`), plus the
+crates whose dev-dependencies (`project.devDependsOn`) include one of those. A change to a
+shared Rust input outside the crates (the lockfile, Cargo config, vendored or patched
+sources, fixtures, generators: `rust:shared`) selects every crate.
+
+    affected.py groups          JSON list of the task groups that have work, for the matrix
+    affected.py targets GROUP   the Moon targets GROUP runs, one per line
+    affected.py crates          the selected Cargo packages, space-separated ("" = all, "none")
+    affected.py cargo-args      Cargo package arguments for NORN_CI_CRATES, one per line
+    affected.py report          the plan as Markdown
+
+Each line of `targets` is run by `scripts/ci/moon-group.sh`, which exports `crates` as
+`NORN_CI_CRATES` (an input of every `CRATE_SCOPED` task, so a narrowed run never shares a
+cache entry with a full one).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+GROUPS = ("native-a", "native-b", "native-c", "lint-backend", "authoring-wasm")
+ALWAYS = {"core": ("scripts:secrets", "scripts:guards")}
+CORE_GROUP = "scripts:core-checks"
+SHARED = "rust:shared"
+CRATE_TAG = "rust-crate"
+CRATE_SCOPED = frozenset({
+    "rust:tests-a", "rust:tests-b", "rust:tests-c",
+    "rust:doctest", "rust:clippy", "rust:doc",
+})
+
+
+class Plan:
+    """The affected tasks and crates of one change, read from Moon once."""
+
+    def __init__(self, tasks: dict, projects: list, affected_tasks: set[str] | None,
+                 affected_projects: set[str] | None, root: Path = REPO):
+        self.root = root
+        self.tasks = tasks
+        self.projects = {project["id"]: project for project in projects}
+        self.affected_tasks = affected_tasks
+        self.affected_projects = affected_projects
+
+    @property
+    def full(self) -> bool:
+        return self.affected_tasks is None
+
+    def deps(self, target: str) -> list[str]:
+        project, task = target.split(":", 1)
+        return [dep["target"] for dep in self.tasks[project][task].get("deps", [])]
+
+    def crate_projects(self) -> dict[str, str]:
+        """Moon project id -> Cargo package name of every `rust-crate` project."""
+        crates = {}
+        for project_id, project in self.projects.items():
+            if CRATE_TAG in (project["config"].get("tags") or []):
+                manifest = self.root / project["source"] / "Cargo.toml"
+                with manifest.open("rb") as source:
+                    crates[project_id] = tomllib.load(source)["package"]["name"]
+        return crates
+
+    def crates(self) -> list[str] | None:
+        """The selected Cargo packages, or None for the whole workspace."""
+        if self.full:
+            return None
+        project, task = SHARED.split(":")
+        if not self.tasks.get(project, {}).get(task, {}).get("options", {}).get("runInCI", True):
+            raise SystemExit(f"{SHARED} must be runInCI, or a shared change could select no crate")
+        if SHARED in self.affected_tasks:
+            return None
+        crates = self.crate_projects()
+        reached = {project for project in self.affected_projects if project in crates}
+        tested = set(reached)
+        for project_id in crates:
+            metadata = (self.projects[project_id]["config"].get("project") or {}).get("metadata") or {}
+            if reached.intersection(metadata.get("devDependsOn") or []):
+                tested.add(project_id)
+        return sorted(crates[project] for project in tested)
+
+    def targets(self, group: str) -> list[str]:
+        if group == "core":
+            members = self.deps(CORE_GROUP)
+        elif group in GROUPS:
+            members = self.deps(f"scripts:{group}")
+        else:
+            raise SystemExit(f"unknown task group {group!r}")
+        if self.full:
+            return [f"scripts:{group}"]
+        fixed = list(ALWAYS.get(group, ()))
+        crates = self.crates()
+        chosen = [target for target in members if target not in fixed
+                  and (target in self.affected_tasks or not self.has_file_inputs(target))
+                  and not (target in CRATE_SCOPED and crates == [])]
+        return fixed + chosen
+
+    def has_file_inputs(self, target: str) -> bool:
+        """A task without file inputs is never affected, so a pull request always runs it."""
+        project, task = target.split(":", 1)
+        entry = self.tasks[project][task]
+        return bool(entry.get("inputFiles") or entry.get("inputGlobs"))
+
+    def groups(self) -> list[str]:
+        return [group for group in GROUPS if self.targets(group)]
+
+
+def _moon(*args: str, env: dict[str, str]) -> dict:
+    result = subprocess.run(["moon", "query", *args], cwd=REPO, env=env, check=True,
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True)
+    return json.loads(result.stdout)
+
+
+def affected_query_env(environ, tasks: dict) -> dict[str, str]:
+    """The environment for Moon's affected query: without any variable a task hashes as an
+    input, since Moon marks a task affected whenever one of those is set, so only files decide."""
+    inputs = {name for entries in tasks.values() for entry in entries.values()
+              for name in entry.get("inputEnv") or []}
+    return {key: value for key, value in environ.items() if key not in inputs}
+
+
+def load() -> Plan:
+    scope = os.environ.get("NORN_CI_SCOPE", "full")
+    if scope not in {"full", "affected"}:
+        raise SystemExit(f"NORN_CI_SCOPE must be full or affected, not {scope!r}")
+    env = {**os.environ}
+    tasks = _moon("tasks", env=env)["tasks"]
+    projects = _moon("projects", env=env)["projects"]
+    if scope == "full":
+        return Plan(tasks, projects, None, None)
+    base = os.environ.get("NORN_CI_BASE", "")
+    if not base:
+        raise SystemExit("NORN_CI_BASE must name the pull request's base commit")
+    merge_base = subprocess.run(["git", "merge-base", base, "HEAD"], cwd=REPO, check=True,
+                                stdout=subprocess.PIPE, text=True).stdout.strip()
+    env = affected_query_env(os.environ, tasks)
+    env.update(MOON_BASE=merge_base, MOON_HEAD="HEAD")
+    affected_tasks = {target for project, entries in
+                      _moon("tasks", "--affected", "--downstream", "deep", env=env)["tasks"].items()
+                      for target in (entry["target"] for entry in entries.values())}
+    affected_projects = {project["id"] for project in
+                         _moon("projects", "--affected", "--downstream", "deep", env=env)["projects"]}
+    return Plan(tasks, projects, affected_tasks, affected_projects)
+
+
+def workspace_packages(root: Path = REPO) -> list[str]:
+    with (root / "Cargo.toml").open("rb") as source:
+        members = tomllib.load(source)["workspace"]["members"]
+    names = []
+    for member in members:
+        with (root / member / "Cargo.toml").open("rb") as source:
+            names.append(tomllib.load(source)["package"]["name"])
+    return sorted(names)
+
+
+def cargo_args(selected: str, root: Path = REPO) -> list[str]:
+    """`--workspace`, minus every package outside a non-empty NORN_CI_CRATES selection."""
+    chosen = selected.split()
+    packages = workspace_packages(root)
+    unknown = sorted(set(chosen) - set(packages))
+    if unknown:
+        raise SystemExit(f"NORN_CI_CRATES names packages outside the workspace: {' '.join(unknown)}")
+    args = ["--workspace"]
+    if chosen:
+        for package in packages:
+            if package not in chosen:
+                args += ["--exclude", package]
+    return args
+
+
+def report(plan: Plan) -> str:
+    crates = plan.crates()
+    lines = ["| group | targets |", "|---|---|"]
+    for group in ("core", *GROUPS):
+        targets = plan.targets(group)
+        lines.append(f"| {group} | {' '.join(f'`{t}`' for t in targets) or '(skipped)'} |")
+    lines.append("")
+    lines.append(f"Crates: {'all' if crates is None else ' '.join(crates) or 'none'}")
+    return "\n".join(lines)
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("groups")
+    sub.add_parser("targets").add_argument("group")
+    sub.add_parser("crates")
+    sub.add_parser("cargo-args")
+    sub.add_parser("report")
+    args = parser.parse_args(argv)
+    if args.command == "cargo-args":
+        print("\n".join(cargo_args(os.environ.get("NORN_CI_CRATES", ""))))
+        return 0
+    plan = load()
+    if args.command == "groups":
+        print(json.dumps(plan.groups()))
+    elif args.command == "targets":
+        print("\n".join(plan.targets(args.group)))
+    elif args.command == "crates":
+        crates = plan.crates()
+        print("" if crates is None else " ".join(crates) or "none")
+    else:
+        print(report(plan))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

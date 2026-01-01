@@ -1,12 +1,3 @@
-//! D102/D136: the tenant analytics engine's typed contract.
-//!
-//! The cell decides who may read what, lowers an admitted plan and verifies
-//! every answer; the engine executes only typed operations over one tenant's
-//! database with no caller-supplied SQL, table paths, or expressions (#733).
-//! - ANALYTICS-TENANT-1: database named by SHA-256 of verified cell scope ([`TenantId`]).
-//! - ANALYTICS-FRONTIER-1: governed-fact mirror keeps every version with its commit interval.
-//! - MEMBERSHIP-DIGEST-1: [`MembershipDigest`] over members in identity order.
-
 use std::collections::BTreeMap;
 
 use norn_ir::RuntimeValue;
@@ -206,7 +197,7 @@ pub struct MirrorRow {
     /// Values aligned with the table's columns; `None` is a tombstone.
     pub values: Option<Vec<Value>>,
     /// The model the version was committed under: an answer at a knowledge
-    /// cutoff reads only versions of the model in force (ASOF-KNOWLEDGE-1).
+    /// cutoff reads only versions of the model in force.
     #[serde(default)]
     pub model: String,
     /// A value failed its property's check: a question reading this row refuses.
@@ -264,7 +255,7 @@ pub struct SyncRequest {
     pub links: Vec<LinkEdge>,
 }
 
-/// One link edge a commit changed (METRIC-GRAIN-LINK-1): whether it is
+/// One link edge a commit changed: whether it is
 /// live after its last change, and the commit of that change. The mirror
 /// keeps each edge's latest state, so an answer through a link is exact
 /// only at a frontier no edge of that link changed after.
@@ -554,8 +545,6 @@ pub struct EvaluateResponse {
     /// object, so no time: skipped and counted.
     #[serde(default)]
     pub unlinked: u64,
-    /// D136: the engine and the snapshot it read; the cell accepts only an
-    /// exact read (`Freshness::Exact`) of the snapshot it prepared.
     pub provenance: SnapshotProvenance,
 }
 
@@ -576,7 +565,7 @@ pub struct MembersRequest {
     /// Page size.
     pub limit: u32,
     /// The model generation the answer was prepared at: a mirror read
-    /// refuses as stale under any other (D136 follow-up reads).
+    /// refuses as stale under any other (follow-up reads).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_pin: Option<String>,
 }
@@ -693,7 +682,7 @@ pub enum RowPredicate {
     And(Box<RowPredicate>, Box<RowPredicate>),
     /// `x or y`.
     Or(Box<RowPredicate>, Box<RowPredicate>),
-    /// `c ? x : y`.
+    /// `c ? x: y`.
     Conditional(Box<RowPredicate>, Box<RowPredicate>, Box<RowPredicate>),
 }
 
@@ -763,7 +752,7 @@ pub fn rule_fuel(nodes: u64) -> u64 {
     RULE_FUEL.saturating_add(NODE_FUEL.saturating_mul(nodes))
 }
 
-/// D102 / MANIFEST-LAWS-1 (S1): maximum engine calls one request may make.
+/// / MANIFEST-LAWS-1 (S1): maximum engine calls one request may make.
 pub const MAX_ENGINE_STEPS: u32 = 64;
 /// MANIFEST-LAWS-1 (S1): maximum residue pages per landing (land, settles,
 /// store fit [`MAX_ENGINE_STEPS`]; more is [`RESIDUE_EXCEEDED`]).
@@ -1103,7 +1092,6 @@ pub struct ProfileResponse {
     pub quarantined: u64,
     /// Per requested column.
     pub columns: Vec<ColumnProfile>,
-    /// D136: the engine and the snapshot it read, accepted only if read exactly.
     pub provenance: SnapshotProvenance,
 }
 
@@ -1117,7 +1105,7 @@ pub enum ExportFormat {
     Jsonl,
 }
 
-/// A comparison of the records grammar (HOST-READ-3), lowered by the cell.
+/// A comparison of the records grammar, lowered by the cell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PageOp {
@@ -1209,7 +1197,7 @@ pub struct PageRequest {
     /// Rows returned at most.
     pub limit: u32,
     /// The model generation the answer was prepared at: a mirror read
-    /// refuses as stale under any other (D136 follow-up reads).
+    /// refuses as stale under any other (follow-up reads).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_pin: Option<String>,
 }
@@ -1249,7 +1237,7 @@ pub struct ExportRequest {
     /// The format.
     pub format: ExportFormat,
     /// The model generation the answer was prepared at: a mirror read
-    /// refuses as stale under any other (D136 follow-up reads).
+    /// refuses as stale under any other (follow-up reads).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_pin: Option<String>,
 }

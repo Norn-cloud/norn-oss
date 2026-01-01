@@ -25,7 +25,7 @@ pub struct LoopScope {
 }
 
 impl LoopScope {
-    /// The loop over an array, or over the integers of an interval. Norn (#1711): an
+    /// The loop over an array, or over the integers of an interval. Norn: an
     /// interval is materialized at exactly the count `Begin` was charged for, or refused
     /// with `VMError::IntervalTooLarge`.
     fn begin(var: Variable) -> VMResult<Option<Self>> {
@@ -83,7 +83,7 @@ impl VM {
         self.meter.take()
     }
 
-    /// Norn (#1440): attach an explicit versioned offline IANA tzdb lookup to this VM.
+    /// Norn: attach an explicit versioned offline IANA tzdb lookup to this VM.
     pub fn set_tzdb(&mut self, tzdb: Option<Arc<dyn crate::temporal::TzdbLookup>>) {
         self.tzdb = tzdb;
     }
@@ -680,8 +680,6 @@ impl<'parent_ref, 'bytecode_ref> VMInner<'parent_ref, 'bytecode_ref> {
                 Opcode::Equal => {
                     let b = self.pop()?;
                     let a = self.pop()?;
-                    // Norn (#1711): `null` equals only `null`, so an optional temporal
-                    // compared with `null` is decided before the temporal-kind guard.
                     let either_null = matches!(a, Null) || matches!(b, Null);
                     if !either_null
                         && a.dynamic::<crate::temporal::Temporal>().is_some()

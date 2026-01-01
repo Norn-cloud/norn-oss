@@ -1,26 +1,3 @@
-//! `SourceSchemaIR`: what Norn discovered about a source system's schema
-//! (T8-SRC-1, #2596; decision record
-//! `knowledge/architecture/build-plan-2026-09-09/source-discovery-decision.md`).
-//!
-//! A [`SourceSchemaIr`] document is the output contract of every source
-//! discovery adapter: the SQL and file profilers (pool Functions, T8-SRC-2/3)
-//! and the Frappe `DocType` metadata adapter (T8-SRC-4). Its JSON Schema
-//! ([`source_schema_ir_schema`], checked in as
-//! `schema/source_schema_ir.schema.json`) is what an adapter's output is
-//! validated against before it becomes evidence.
-//!
-//! The document is an envelope (source identity and version, observed-at,
-//! adapter and version, a reference to the raw metadata) plus six lists:
-//!
-//! | list | what |
-//! | --- | --- |
-//! | `datasets` | tables, views, sheets, files, streams, documents (`DocType`s) |
-//! | `fields` | columns / fields of a dataset, with native and candidate types |
-//! | `constraints` | keys, references, parent-child relations, checks |
-//! | `profiles` | measurements (row/null/distinct counts, bounded samples) |
-//! | `codeSets` | closed value sets (`Select` options, SQL enums, frequent values) |
-//! | `lineage` | how one dataset derives from others (views, queries, config) |
-//!
 //! Rules the shape encodes (and `norn-checker`'s `source_schema` module
 //! enforces):
 //!

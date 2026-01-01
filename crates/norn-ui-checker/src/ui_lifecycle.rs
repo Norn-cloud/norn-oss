@@ -1,5 +1,4 @@
-//! A page machine composed with the backend lifecycle it acts on (UI-LIFECYCLE-1, #1236).
-//!
+//! A page machine composed with the backend lifecycle it acts on.
 //! `WidgetMachine.lifecycle` names an object type's lifecycle, the page transitions that fire one
 //! of its transitions (`syncs`), and the lifecycle states each page state may be shown in
 //! (`assumes`). The page and the lifecycle are lowered to the shared soundness core and composed

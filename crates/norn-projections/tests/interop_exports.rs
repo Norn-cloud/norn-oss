@@ -16,8 +16,8 @@
     clippy::large_futures
 )]
 
-//! One-way interop exports (T8-STD-2, #2751): the causal chain of "why is
-//! order #1001 on hold?" exports to `OpenLineage` 2-0-2 run events and to a
+//! One-way interop exports: the causal chain of "why is
+//! order on hold?" exports to `OpenLineage` 2-0-2 run events and to a
 //! PROV-JSONLD (PROV-O) document, each validated against the pinned external
 //! upstream schema; exports never change their source.
 

@@ -10,20 +10,19 @@
 //! `SqliteCell<Event, C, I, S: SqlEngine = DefaultEngine>`
 //! are generic over the same engine boundary. The default engine is available
 //! with the `native` feature; each host's engine determines its durability.
-//!
 //! - [`Model`]: the object model a store is opened with, projected to
 //!   normalized object/link tables by `norn-projections`
-//!   (`sqlite_ddl`, T1-PROJ-2 #2529).
-//! - [`CellStore`]: the normalized store (T2-ST-1 #2540, T2-ST-2 #2541),
+//!  (`sqlite_ddl`).
+//! - [`CellStore`]: the normalized store,
 //!   shared by native and host adapters:
 //!   object and link tables, and the ledger, receipt, outbox, timer, and run
 //!   system tables ([`system`]). One commit writes the
 //!   consumed delivery, facts, events, the receipt, enqueued commands, and
 //!   timers in one SQLite transaction; reopening verifies the ledger hash
 //!   chain ([`StoreReader::verify_ledger`]).
-//! - [`reactive`]: reactive queries over declared read slices (T10-RT-1
-//!   #2693): coalesced, commit-invalidated, fan-out-capped, profile-bounded.
-//! - [`SqliteCell`]: the shared `CellHost` driver (T4-CELL-2 #2676) over
+//! - [`reactive`]: reactive queries over declared read slices (
+//!  ): coalesced, commit-invalidated, fan-out-capped, profile-bounded.
+//! - [`SqliteCell`]: the shared `CellHost` driver over
 //!   that store: `commit` runs the kernel's `check_commit` inside the store's
 //!   commit transaction, `perform` durably claims before dispatch and records
 //!   each result before delivering it, and `observe`/`clock` peek until a
@@ -104,9 +103,6 @@ pub mod source_cursor;
 pub mod source_provenance;
 pub mod store;
 pub mod system;
-// #1485 S6: the raw commits exist only in this crate's own tests, and the
-// suites under `tests/` that need them are compiled here (`suites`), naming
-// the crate `norn_cell` as an integration test does.
 #[cfg(test)]
 extern crate self as norn_cell;
 #[cfg(test)]
@@ -166,7 +162,7 @@ pub use store::{
 
 /// Whether `function_id@version` is a compiled-in built-in
 /// (`norn_builtins::resolve`); a host registers it so a flow step may
-/// perform only built-ins (#1252).
+/// perform only built-ins.
 #[must_use]
 pub fn builtin_registered(function_id: &str, version: u32) -> bool {
     matches!(norn_builtins::resolve(function_id, version), Ok(Some(_)))

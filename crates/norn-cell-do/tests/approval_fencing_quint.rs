@@ -208,9 +208,6 @@ impl Replay {
             return;
         }
         if int(after, "tokenIssues") > int(before, "tokenIssues") {
-            // The requester's next token: the issuer's grant as of now. A
-            // revoked one keeps the same subject, verified with no role
-            // (APPROVAL-RECOVERY-1, S2).
             let grant = after["token"]["grant"].as_bool().expect("grant");
             self.cell.principals = FixturePrincipals::new(
                 if grant { NAMES } else { REVOKED },

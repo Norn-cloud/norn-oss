@@ -1,5 +1,4 @@
-//! A `decide` rule's trigger and slice declarations (T3-DEC-3, #2671).
-//!
+//! A `decide` rule's trigger and slice declarations.
 //! `RuleRoot.triggers` names the committed ledger events a host runs the
 //! decision on; `RuleRoot.slice` names the objects it loads, in order, into
 //! the `slice` input record. The checker verifies them in two tiers:
@@ -16,9 +15,8 @@
 //!   [`codes::UNKNOWN_BINDING`]): every trigger and slice object type is an
 //!   object type of the set or the base, and a `transitioned` trigger names a
 //!   transition a lifecycle of that type declares.
-//!
 //! Typing every expression site against the declared slice (and its read
-//! depth) is the rest of T3-DEC-3.
+//! depth) is the rest of.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -859,7 +857,7 @@ fn check_slice_binding_set(
     }
 }
 
-/// T3 check of one list entry (#3079): it reads link `link` of its source
+/// T3 check of one list entry: it reads link `link` of its source
 /// entry's type, so the link must be declared there (or on a supertype), and
 /// the entry names exactly its target type, so every listed object is loaded
 /// as the type the link admits.

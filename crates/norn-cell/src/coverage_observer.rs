@@ -1,5 +1,4 @@
-//! Domain-model coverage instrumentation over [`SqliteCell`] (#1656).
-//!
+//! Domain-model coverage instrumentation over [`SqliteCell`].
 //! [`ObservedSqliteCell`] wraps a [`SqliteCell`] without adding fields or runtime
 //! overhead to production cells. Whenever a test drives commits through it, the
 //! attached [`DomainCoverageRecorder`] tallies:

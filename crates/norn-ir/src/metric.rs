@@ -1,5 +1,4 @@
-//! Declarative BI contracts (#3301, slice 1). No query or evaluation runtime.
-//!
+//! Declarative BI contracts (slice 1). No query or evaluation runtime.
 //! Paths are relative to each measure's object type. Units are inferred from
 //! effective property types; money binds the separate ontology currency property.
 
@@ -447,7 +446,7 @@ pub enum SafeAggregation {
 pub struct MetricCurrency {
     /// ISO 4217 registry property or a closed currency-code enum.
     pub property: DimensionPath,
-    /// Converts the amounts to one target currency. Without it, amounts whose currency is not a single code aggregate per currency (METRIC-UNIT-PARTITION-1).
+    /// Converts the amounts to one target currency. Without it, amounts whose currency is not a single code aggregate per currency.
     #[serde(
         default,
         deserialize_with = "present_non_null",
@@ -621,7 +620,7 @@ pub enum QuestionComparison {
     },
 }
 
-/// Declarative freshness requirement; it chooses no runtime in this slice.
+/// Declarative freshness requirement; it chooses no runtime in this change.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(
     tag = "kind",

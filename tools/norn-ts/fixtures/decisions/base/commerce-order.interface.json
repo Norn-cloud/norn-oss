@@ -19,7 +19,7 @@
     "entityVersion": "2.0",
     "interface": {
       "name": "commerce.Order",
-      "description": "An order a source system can report: its number, customer, and total in integer minor units (#3010).",
+      "description": "An order a source system can report: its number, customer, and total in integer minor units.",
       "properties": [
         {
           "id": "so_number",

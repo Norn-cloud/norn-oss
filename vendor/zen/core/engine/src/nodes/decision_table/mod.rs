@@ -295,7 +295,7 @@ impl DecisionTableNodeHandler {
         Ok(Some((scalars, collects)))
     }
 
-    /// Norn (#1711): a row's explanation is built only from selector values observed
+    /// Norn: a row's explanation is built only from selector values observed
     /// while the row was matched (the isolate's reference cache). A selector whose cell
     /// is blank or absent was skipped by matching, so it is listed as unevaluated and never run
     /// here: building a trace does no work outside the meter and cannot fail.
@@ -394,7 +394,7 @@ enum RowResult {
     },
 }
 
-/// Norn (#1711): what a matched row's trace records, observed while matching.
+/// Norn: what a matched row's trace records, observed while matching.
 #[derive(Default)]
 struct RowExplanation {
     reference_map: HashMap<Rc<str>, Variable>,
@@ -418,7 +418,7 @@ pub struct DecisionTableRowTrace {
     index: usize,
     reference_map: HashMap<Rc<str>, Variable>,
     rule: HashMap<Rc<str>, Rc<str>>,
-    /// Norn (#1711): input selectors the row skipped (blank or absent cells); never evaluated
+    /// Norn: input selectors the row skipped (blank or absent cells); never evaluated
     /// for the trace.
     unevaluated: Vec<Rc<str>>,
 }

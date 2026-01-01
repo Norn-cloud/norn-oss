@@ -6,7 +6,7 @@
     reason = "integration-test crate"
 )]
 
-//! #2770 (T3-NUM-1): the store keeps runtime values exact. A decimal column
+//! the store keeps runtime values exact. A decimal column
 //! stores the canonical decimal text and reads back the exact number; JSON
 //! payloads (ledger events, commands, timers) are parsed exactly; and a file
 //! of the previous store format is refused with a clear error, not migrated.

@@ -16,7 +16,6 @@ pub const fn effective_now(sample: u64, floor: u64) -> u64 {
 }
 
 /// FLOW-TIME-1: schedule relative to trusted logical time, refusing overflow.
-///
 /// `None` must refuse the whole scheduling commit, never clamp the deadline.
 #[must_use]
 pub const fn deadline(sample: u64, floor: u64, after_millis: u64) -> Option<u64> {
@@ -24,7 +23,6 @@ pub const fn deadline(sample: u64, floor: u64, after_millis: u64) -> Option<u64>
 }
 
 /// FLOW-ORDER-1: select the least eligible `(due, id)` independently of input order.
-///
 /// Selection neither consumes the timer nor grants authority. The caller must
 /// fence its incarnation and consume it atomically with the governed action.
 #[must_use]

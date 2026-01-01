@@ -1,5 +1,4 @@
 //! VIEW-ENGINE-1: the exact reference interpreter of an admitted [`TransformPlan`].
-//!
 //! Pure and deterministic: the host supplies one complete, authorized
 //! snapshot (VIEW-ROWS-1: the reader's readable rows of every input, plus the
 //! link edges the plan reads) and receives every output row with its row
@@ -37,7 +36,7 @@ pub struct TransformInput {
     pub links: BTreeMap<(String, String), BTreeMap<String, Vec<String>>>,
 }
 
-/// One input row an output row derives from (VIEW-LINEAGE-1).
+/// One input row an output row derives from.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct MemberRef {
     /// The input alias.
@@ -291,9 +290,8 @@ fn run(
 }
 
 /// Order rows another engine produced exactly as [`evaluate`] orders its own
-/// (VIEW-ENGINE-1): by grain, nulls last; two rows with one identity refuse.
+/// by grain, nulls last; two rows with one identity refuse.
 /// `node_rows` is the rows each node produced, by node id.
-///
 /// # Errors
 /// A value that is not an exact runtime value, or a repeated identity.
 pub fn order_output(

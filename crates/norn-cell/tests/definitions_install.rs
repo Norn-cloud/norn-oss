@@ -5669,7 +5669,6 @@ fn warning_severity_governing_law_quarantines_observed_fact() {
     );
 }
 
-// OBS-EVIDENCE-1: local delivery/restart metadata cannot duplicate a persisted finding.
 norn_testkit::proptest::proptest! {
     #[test]
     fn obs_evidence_redelivery_persists_one_law_finding_after_restart(deliveries in 2usize..6, fraction in 1u16..1000) {
@@ -6800,8 +6799,6 @@ fn host_provision_atomic_at_every_storage_boundary() {
             if crash {
                 let output =
                     std::process::Command::new(std::env::current_exe().expect("test binary"))
-                        // The child's test name as this binary lists it (#1485 S6:
-                        // the suite runs inside the crate, as `suites::…`).
                         .args(["--exact", &crash_child_name()])
                         .env("NORN_PROVISION_CRASH_PATH", &path)
                         .env("NORN_PROVISION_CRASH_STEP", fail.to_string())
@@ -7117,7 +7114,6 @@ fn source_event_lookup_matches_canonical_inbox_text_without_rewriting_rows() {
     );
 }
 
-// OBS-EVIDENCE-1: NFC lookup equivalence cannot merge distinct source spelling bytes.
 norn_testkit::proptest::proptest! {
     #[test]
     fn identity_normalized_redelivery_is_one_durable_finding(prefix in "[a-z]{0,5}", first_nfc in norn_testkit::proptest::bool::ANY, deliveries in 2i64..4) {
@@ -7501,7 +7497,6 @@ fn source_dispute_index_reuses_verified_snapshot_and_refuses_external_tampering(
     );
 }
 
-// OBS-DISPUTE-LOOKUP-1: a later mapping context extends a cached source dispute.
 norn_testkit::proptest::proptest! {
     #![proptest_config(norn_testkit::proptest::test_runner::Config::with_cases(32))]
     #[test]
@@ -7890,7 +7885,7 @@ norn_testkit::proptest::proptest! {
     }
 }
 
-/// S1 (#1547): inside its scope an install writes only the tables its own
+/// S1: inside its scope an install writes only the tables its own
 /// statements name. Another connection to the cell file (an out-of-process
 /// editor) gives the retained admission receipts a foreign key to the active
 /// definitions pointer, with `ON DELETE CASCADE`. The next install deletes and
@@ -7954,10 +7949,6 @@ fn an_install_whose_pointer_cascades_into_the_receipts_is_refused_and_writes_not
     assert_eq!((active, receipt_rows), (1, 1));
 }
 
-/// Blocker 3(a): an unauthorized disputed row matching `SliceKey::Predicate`
-/// must refuse as `ActionRefusal::TargetNotFound` BEFORE surfacing
-/// `CellError::SourceIdentityDisputed`, while an authorized actor still gets
-/// `SourceIdentityDisputed` (fail closed).
 struct R2DisputeAuthorizer {
     allow_read: bool,
 }

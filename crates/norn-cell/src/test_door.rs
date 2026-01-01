@@ -1,5 +1,4 @@
-//! Raw, unchecked store commits for tests only (#1375 S4, #1444 fix 5).
-//!
+//! Raw, unchecked store commits for tests only (fix 5).
 //! `CellStore::commit_probed_unchecked` and `commit_guarded_unchecked` run no
 //! law check, so they exist only in this crate's `#[cfg(test)]` build: an
 //! authored write reaches storage only through the kernel path,
@@ -7,10 +6,9 @@
 //! shared admission ran on that exact commit and mints the seal the store's
 //! write door demands. The engine's own writes are the closed
 //! `SystemWrite` set (`store/system_write.rs`).
-//!
 //! [`TestCommit`] re-exposes the raw commits to this crate's own tests. It
 //! is not a Cargo feature, so no dependency can switch it on, and it is not
-//! part of any build but this crate's `#[cfg(test)]` one (#1485 S6): no
+//! part of any build but this crate's `#[cfg(test)]` one: no
 //! debug, release or wasm32 build of `norn-cell` that another crate links
 //! has it. The suites under `tests/` that use it are compiled inside the
 //! crate (`crate::suites`); a fixture in another crate commits through the

@@ -474,7 +474,7 @@ fn synchronous_writer_authorization_projects_exact_declared_resource_types() {
     }
 }
 
-/// CREATE-WRITER-1 (#1101): a create-only writer action projects its declared
+/// CREATE-WRITER-1: a create-only writer action projects its declared
 /// writer footprint like a transition writer; an upsert that may update does
 /// not admit a writer, so its projection stays the primary target.
 #[test]

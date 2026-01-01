@@ -43,9 +43,6 @@ const RETAINED_DDL: &[&str] = &[
   "authority" TEXT NOT NULL,
   PRIMARY KEY ("id", "revision")
 )"#,
-    // One revision per id per definitions version: a kernel set install
-    // carries its pack's approvals in its one version (#1469). Replaces the
-    // older one-revision-per-version index on files that have it.
     r#"DROP INDEX IF EXISTS "_norn_retained_definition/version""#,
     r#"CREATE UNIQUE INDEX IF NOT EXISTS "_norn_retained_definition/version_id" ON "_norn_retained_definition" ("definitions_version", "id")"#,
     r#"CREATE INDEX IF NOT EXISTS "_norn_retained_definition/kind" ON "_norn_retained_definition" ("kind", "id", "revision")"#,
@@ -134,7 +131,6 @@ pub struct RetainedSignoff {
 /// A server-verified, attenuated, revocable author grant bound to a retained
 /// definition revision (Core 05 `AUTH-ATTENUATE-1`). Never supplied by a
 /// client; never borrowed from a later triggering actor.
-///
 /// U2 dispatch obligation: before firing any outbox candidate or parking a
 /// proposal, U2 must require that this revision is still the automation's
 /// current active revision and reauthorize both the author's live grant
@@ -449,7 +445,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
 
     /// The latest revision of retained definition `id` installed at or before
     /// `definitions_version`, for `STEP-PIN-1` run-start compatibility checks.
-    ///
     /// # Errors
     /// Store errors.
     pub fn retained_definition_at_version(

@@ -1,13 +1,5 @@
 import { Norn } from "@norn/authoring"
 
-// Egyptian business Arabic for the core and canon model the three-systems demo installs: every canon
-// type and the core interfaces it builds on, with every property and enum value of each, except
-// ISO 4217 currency codes, which are shown as the code.
-// Not labelled here: `core.Conversion`, `core.Exchange`, `core.Process`, `core.analytics.*` and
-// `norn.ObservedLinkClaim`, which are outside the set this pack is admitted with. The pack declares
-// no `requiredLocales`, so the coverage lint does not list them.
-// A locale pack: it labels types other packs own, without touching them. Machine-proposed,
-// so every Arabic label is marked for review (LABEL-LOCALE-1).
 const quantity = { ar: "الكمية" }, unit = { ar: "الوحدة" }, currency = { ar: "العملة" }, amount = { ar: "المبلغ" }
 const commitmentStatus = { requested: { ar: "مطلوب" }, promised: { ar: "موعود به" }, fulfilled: { ar: "منفَّذ" }, cancelled: { ar: "ملغى" }, breached: { ar: "مُخلّ به" } }
 const valuation = { fifo: { ar: "الوارد أولًا يُصرف أولًا" }, moving_average: { ar: "المتوسط المتحرك" } }

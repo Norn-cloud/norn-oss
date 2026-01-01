@@ -1,10 +1,8 @@
-//! Literal values of a decide graph's fact changes (T3-LIFE-2, #2673).
-//!
+//! Literal values of a decide graph's fact changes.
 //! The output schema's enums bound every value a decision can emit, and the
 //! evaluator validates output against them. A literal value in an expression
 //! site that feeds the facts is also checked here, directly and per record
 //! ([`super::literals`] reads the object literals):
-//!
 //! - every literal `op`, `objectType`, `property`, `lifecycle`, and
 //!   `transition` of a fact-change record (an object literal with an `op` or
 //!   `objectType` member), and every whole-literal cell of a decision-table
@@ -14,7 +12,7 @@
 //!   its literal `lifecycle` (or every `lifecycle` enum value when that is
 //!   computed) of its literal `objectType`, or, when that is computed, of
 //!   every resolved `objectType` enum value that declares the lifecycle, at
-//!   least one of which must (#3080)
+//!  least one of which must
 //!   ([`codes::UNDECLARED_TRANSITION_LITERAL`]);
 //! - a literal state in a `create` record's `values` for a lifecycle
 //!   property is admitted by that value's enum and is an initial state
@@ -653,7 +651,7 @@ fn check_schema_values(
 /// Why literal transition `id` of `lifecycles` is not declared on `types`, if
 /// it is not. A literal object type must declare the lifecycle. A computed
 /// one ranges over the written types, and only those that declare the
-/// lifecycle are transition targets (#3080); at least one must.
+/// lifecycle are transition targets; at least one must.
 fn undeclared_transition(
     types: &[&Resolved<'_>],
     lifecycles: &[&str],

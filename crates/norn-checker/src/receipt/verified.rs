@@ -1,4 +1,4 @@
-//! The ring a retained receipt is re-checked under (#1762 C2): a set that holds a widget is
+//! The ring a retained receipt is re-checked under: a set that holds a widget is
 //! re-checked by the Ring-1 check that admitted it, never by Ring-0 alone.
 
 use norn_ir::{ArtifactEnvelope, ResourceLimitProfile};

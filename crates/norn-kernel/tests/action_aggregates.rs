@@ -5,7 +5,7 @@
     reason = "integration-test fixture and assertion helpers"
 )]
 
-//! #1105 U3: aggregate inputs fold over a predicate read during action
+//! aggregate inputs fold over a predicate read during action
 //! preparation, and the commit's read-set recheck keeps the fold valid.
 
 use std::collections::BTreeMap;

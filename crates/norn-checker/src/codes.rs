@@ -1,16 +1,3 @@
-//! The diagnostic code registry (T1-CHK-2, #2525).
-//!
-//! Every code the checker can emit is listed in [`REGISTRY`] with its tier,
-//! severity, message template, and the checker version that introduced it.
-//! Codes are part of the checker contract: they are never renamed or reused,
-//! and a retired code stays registered. `tests/code_registry.rs` scans the
-//! crate source so an unregistered code (or a registered code nothing emits)
-//! fails the build's tests, and [`conformance_manifest`] is the checked-in
-//! `conformance/diagnostic-codes/` consumed by other frontends (#2425).
-//!
-//! Tiers follow the 2026-08-27 authoring/checker ruling
-//! (`knowledge/architecture/design-rulings-2026-08-27-authoring-gateway-checkers.md`).
-
 // CLI/authoring codes use the dedicated cli.* namespace. Their emission
 // authority is tools/norn-ts; all other codes require a Rust checker emission.
 use norn_ir::DiagnosticSeverity;
@@ -37,7 +24,6 @@ pub const INITIAL_SINCE: &str = "0.1.0";
 /// Format tag of the [`conformance_manifest`] document.
 pub const MANIFEST_FORMAT: &str = "norn-checker/diagnostic-codes@1";
 
-/// The checker tier a code belongs to (2026-08-27 ruling, "Tiers").
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Tier {
     /// Starlark syntax, names, advisory types, load resolution, limits.
@@ -120,9 +106,8 @@ pub const fn severity_str(severity: &DiagnosticSeverity) -> &'static str {
 /// The conformance manifest: every registered code with its tier, severity,
 /// message template, and `since` version, in registry order. Checked in as
 /// `crates/norn-checker/conformance/diagnostic-codes/`.
-///
 /// The format stays `diagnostic-codes@1`: each code gains one optional member,
-/// `fix` or `no_fix`, which is an additive change to an open object (D84).
+/// `fix` or `no_fix`, which is an additive change to an open object.
 #[must_use]
 pub fn conformance_manifest() -> serde_json::Value {
     let codes: Vec<serde_json::Value> = REGISTRY

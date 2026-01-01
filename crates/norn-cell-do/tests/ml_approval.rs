@@ -1,4 +1,4 @@
-//! The ml pack's promotion sign-off (#1171 M3): `registry/packs/ml/promote.approval.json`
+//! The ml pack's promotion sign-off: `registry/packs/ml/promote.approval.json`
 //! is an APPROVAL-1 definition a hosted cell admits. It gates an action the
 //! pack declares, and its deciders are roles of the hosted grant table, so an
 //! admin or owner decides a promotion. A dev host declares no roles, so it

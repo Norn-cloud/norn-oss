@@ -1,26 +1,3 @@
-/**
- * The `norn dev` compile worker (#207): compiles the project's sources and
- * prints one NDJSON event per generation on stdout (logs go to stderr).
- *
- * The worker only compiles. Its artifacts are untrusted input that the dev
- * host re-admits with the native checker before anything is installed
- * (DEV-ONE-AUTHORITY-1). It never imports authored code.
- *
- *   bun src/worker.ts --project <dir> [--once]
- *
- * Each event is `{ event: "compiled", gen, sourceDigest, ok, ... }`:
- * `ok: true` carries `artifacts`, `definitions` (retained definitions such as
- * approvals, `{ kind, id, payload }`, which the host installs through the
- * cell's own admit and sign-off path), `sourceMap` and `warnings`; `ok: false`
- * carries `diagnostics`, each with a project-relative `source`. `gen` grows
- * with every file-system batch; `sourceDigest` is the SHA-256 of the sorted
- * (project-relative path, bytes) pairs under `sources`, so a caller can tell
- * which bytes a result belongs to. A setup failure prints `{ event: "fatal" }`.
- *
- * Limit: the watcher covers the source directories. A top-level module that
- * is a symlink to a file elsewhere in the project is compiled and digested,
- * but an edit to its target triggers no recompile until a source is saved.
- */
 import { createHash } from "node:crypto"
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync, watch, type FSWatcher } from "node:fs"
 import { join, relative, resolve, sep } from "node:path"
@@ -153,11 +130,6 @@ export function sourceDigest(root: string, manifest: Project): string {
   return hash.digest("hex")
 }
 
-/**
- * The retained kinds a project's JSON sources may declare: approvals, which
- * ride the set, and questions and dashboards, which the dev host installs once
- * the set serves (DEV-READ-DEFINITIONS-1).
- */
 const RETAINED_KINDS: ReadonlySet<string> = new Set(["approval", "question", "dashboard"])
 
 /** A retained definition a JSON source declares. */
@@ -218,7 +190,6 @@ function projectJsonSources(
       if (typeof value !== "object" || value === null || Array.isArray(value)) continue
       const doc = value as { readonly kind?: unknown; readonly id?: unknown; readonly payload?: unknown }
       if (typeof doc.kind !== "string" || !RETAINED_KINDS.has(doc.kind)) continue
-      // #1469 S10: a number is checked as written, before any rounding.
       if (inexact.length > 0) {
         throw new DefinitionSourceError(path, `${path} writes the number ${inexact[0]}, which JSON cannot carry exactly: write an integer such as 1000, or the exact decimal as text, such as "1000.10"`)
       }
@@ -270,12 +241,6 @@ export interface OmittedDefinition {
   readonly reason: string
 }
 
-/**
- * `compileProjectPack` for a hosted command, with the source questions and
- * dashboards it leaves out (DEV-READ-DEFINITIONS-1): only `norn dev` installs
- * them from sources, so a hosted plan, apply or check names each one it does
- * not send, never dropping it silently.
- */
 export function loadProjectPack(root: string, manifest: Project, options: { readonly forbidUnsafeZen?: boolean } = {}): { readonly pack: PackResult; readonly omitted: OmittedDefinition[] } {
   const { pack, reads } = projectPack(root, manifest, options)
   return { pack, omitted: reads.map((definition) => ({ kind: definition.kind, id: definition.id, reason: HOSTED_READS_REASON })) }
@@ -286,11 +251,6 @@ export function omittedLines(omitted: ReadonlyArray<OmittedDefinition>): string[
   return omitted.map((definition) => `note: ${definition.kind} ${definition.id} is not sent: ${definition.reason}`)
 }
 
-/**
- * `compileProjectPack`, with the sources' questions and dashboards
- * (DEV-READ-DEFINITIONS-1) from the same one read of the JSON sources: the
- * dev host installs them once a revision serves, and approvals ride the set.
- */
 function projectPack(root: string, manifest: Project, options: { readonly forbidUnsafeZen?: boolean }): { readonly pack: PackResult; readonly reads: SourceDefinitionDoc[] } {
   const realRoot = realpathSync(root)
   const dirs = sourceDirs(root, manifest, realRoot)

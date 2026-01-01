@@ -1,5 +1,4 @@
-//! Admission checks for checked `links` items on `DecisionOutput` (#1586).
-//!
+//! Admission checks for checked `links` items on `DecisionOutput`.
 //! A decide graph's `outputSchema` may declare an optional `links` array of
 //! closed [`norn_ir::LinkChange`] records alongside `facts`, `commands`, and
 //! `timers`. This module checks:

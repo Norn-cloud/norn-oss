@@ -1,5 +1,4 @@
-//! Representation-independent JSON number semantics (issue #2440).
-//!
+//! Representation-independent JSON number semantics.
 //! `serde_json` stores a [`serde_json::Number`] differently depending on a
 //! Cargo feature that any crate in the build graph can switch on:
 //!
@@ -18,15 +17,13 @@
 //! binary value comes from `serde_json`'s own primitive `f64` parser, which
 //! is compiled identically in both profiles, so it reproduces the historical
 //! default-profile value bit for bit (Legacy0 identities stay verifiable).
-//!
 //! Known residual: under `arbitrary_precision` `serde_json` reserves the
 //! object key `$serde_json::private::Number`, so a literal object with only
 //! that key decodes as a number. No Norn payload uses that key; exact-decimal
-//! ingress (T3-NUM-1) removes the dependence altogether.
-//!
+//! ingress removes the dependence altogether.
 //! This is a tolerance layer for the existing binary `f64`/`u64`/`i64` wire
-//! types. The exact-decimal direction (ruling 2026-09-25 section 2, T3-NUM-1
-//! #2770) is served by the Norn1 profile's exact decimal strings, which never
+//! types. The exact-decimal direction ( section 2,
+//! ) is served by the Norn1 profile's exact decimal strings, which never
 //! pass through `serde_json` numbers.
 
 use crate::CanonicalJsonError;
@@ -53,13 +50,12 @@ pub enum JsonNumberKind {
 /// verbatim; the default profile parses both as `-0.0`. Only collapsing all
 /// of them to `0` gives one answer under both profiles, and it matches Norn1,
 /// which already canonicalizes negative zero to `0`.
-///
 /// Compatibility note: this changes Legacy0 bytes for negative-zero inputs
 /// (`-0.0` used to render as `-0.0`). No tracked fixture contains one, but an
 /// external, pre-existing Legacy0 artifact with a negative zero would no
 /// longer re-hash to its stored identity and needs compatibility handling
-/// (verify against the stored hash with the pre-#2440 rendering) before it
-/// is re-verified (OPEN-DECISIONS D37).
+/// (verify against the stored hash with the pre-rendering) before it
+/// is re-verified (OPEN-DECISIONS ).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct JsonNumber {
     kind: JsonNumberKind,
@@ -626,7 +622,7 @@ fn prune_legacy_optional_nulls(value: &mut serde_json::Value) {
 
 /// Sort object keys recursively and rewrite every number to the form the
 /// `serde_json` default profile produces, so Legacy0 bytes do not depend on
-/// whether `serde_json/arbitrary_precision` is enabled (issue #2440).
+/// whether `serde_json/arbitrary_precision` is enabled.
 fn sort_legacy_json_value(
     value: serde_json::Value,
     origin: NumberOrigin,
@@ -726,7 +722,7 @@ mod tests {
         Tree::Number(text.parse::<f64>().expect("float").to_bits())
     }
 
-    /// #2440 review: text keeps the historical default-profile parse, an
+    /// review: text keeps the historical default-profile parse, an
     /// in-memory `Value` keeps its constructed bits, under both profiles.
     #[test]
     fn json_tree_keeps_number_origin_under_both_profiles() {

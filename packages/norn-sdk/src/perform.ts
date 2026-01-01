@@ -1,14 +1,3 @@
-/**
- * Single durable `perform` worker boundary for `norn.function/v1` dispatches.
- *
- * Authors implement each external integration once as a plain async or Effect
- * function — never choosing between "one-shot" and "durable workflow", and
- * never wiring outbox polling, retries, or receipt delivery by hand. The Norn
- * cell owns durability (atomic outbox + transactional alarm + RECEIPT-STORE-1);
- * this registry enforces world/manifest/deadline fences and wraps every outcome
- * into a canonical `FunctionReceipt` matching `crates/norn-ir/src/function.rs`.
- */
-
 /** Domain separator of `norn_ir::function::output_manifest_digest`. */
 export const OUTPUT_MANIFEST_DOMAIN = "norn.function/output-manifest/v1\0"
 

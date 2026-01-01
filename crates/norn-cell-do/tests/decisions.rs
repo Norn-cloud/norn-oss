@@ -343,13 +343,11 @@ fn an_expired_decision_is_gone() {
     assert_eq!(expired["decidedAt"], json!("2027-01-17T08:00:00Z"));
 }
 
-/// #1520: a decision refused by a decider law carries its structured `reason`
+/// a decision refused by a decider law carries its structured `reason`
 /// for a role with refusal-detail disclosure (`admin`) and redacts it for a
 /// role without (`member`), while stamping `decidedAt` from the host clock.
 #[test]
 fn decision_law_refusal_discloses_reason_by_policy_and_stamps_decided_at() {
-    // Patch the flow so both `admin` and `member` are admitted deciders and a
-    // decider law guards the decision, letting us verify DIAG-DISCLOSE-1 across roles.
     let patched = LOWERED.replace(
         "decider: {roles: ['admin', 'owner']}",
         "decider: {roles: ['admin', 'member', 'owner'], law: 'ops.refund.finance_limit'}",

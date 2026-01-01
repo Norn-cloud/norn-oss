@@ -1,17 +1,3 @@
-/**
- * T7-EFX-3 (#2786): the vertical flow fixture. One reviewed flow
- * (`crm.route_message`: sequence -> route -> typed failure -> finite retry
- * timer -> accepted proposal -> terminal fact) authored twice, as `Effect.gen`
- * source and with the data builder, produces identical checked JSON
- * (`fixtures/vertical/route-message.ir.json`). Its perform targets the T1-FN-1
- * Function of `fixtures/function` (the WASM intent classifier). The golden
- * event trace `fixtures/vertical/trace.json` runs in
- * `crates/norn-decisions/tests/flow_vertical.rs`; the T2-RES-1 binding of
- * receipts runs in `crates/norn-kernel/tests/result_reconciliation.rs`.
- *
- * Run: `NORN_CHECKER_WASM_PKG=/path/to/pkg bun --cwd tools/norn-ts test vertical-fixture`
- * (`UPDATE_GOLDENS=1` refreshes the golden; review the diff).
- */
 import { describe, expect, test } from "bun:test"
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
@@ -57,7 +43,7 @@ describe("vertical flow: builder == compiler == golden", () => {
     expect(admitted.admitted).toBe(true)
   })
 
-  test("every perform targets the T1-FN-1 manifest with the invocation's inputs", () => {
+  test("every perform targets the classifier manifest with the invocation's inputs", () => {
     const manifest = JSON.parse(readFileSync(join(REPO, "fixtures/function/manifest.wasm.json"), "utf8")) as { functionId: string; version: number }
     const invocation = JSON.parse(readFileSync(join(REPO, "fixtures/function/invocation.wasm.json"), "utf8")) as { inputs: Record<string, string> }
     const graph = JSON.stringify((compiled.artifacts as Artifact[]).find((a) => a.kind === "rule")!.payload.graph)

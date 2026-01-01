@@ -1,6 +1,6 @@
 # Core 01: Canonical values and identities
 
-Purpose [Astra]: one representation for exact values, references, scope, time and content identity across execution, transport and evidence. This spec adopts the [common conventions](README.md).
+Purpose: one representation for exact values, references, scope, time and content identity across execution, transport and evidence. This spec adopts the [common conventions](README.md).
 
 ## IR contract
 
@@ -31,7 +31,7 @@ VAL-ROUND keeps `norn.expr.env/1` bytes and pins unchanged by omitting canonical
 
 Temporal construction accepts either local wall time with its pinned calendar/timezone version and explicit `dst_policy` (reject, earlier or later), or an already-resolved UTC `effective_at`. Local construction resolves once to the UTC instant; ambiguous local time without a policy refuses. Persist that resolved instant with the temporal pins. Replay reuses the resolved UTC instant rather than resolving the wall time again under current timezone rules.
 
-The initial unit vocabulary is the ordinary pinned `core.units` pack, not a kernel allowlist. Its `core.units.code` enum admits `g`, `mg`, `kg`, `1`, `%`, `[ppth]`, `{each}`, `s`, `min`, `h`, `d` and `wk`. Each unit has a value type containing its fixed code, dimension and positive exact rational factor to gram, unity, each or second. Count remains distinct from dimensionless values. The pack provenance pins UCUM essence 2.2 and its source digest; currencies remain ISO 4217 money. Full UCUM and QUDT admission are deferred to #351. Selecting another unit descriptor refuses; conversion requires an explicit declared expression and rounding site. Catalog membership alone does not establish arithmetic compatibility.
+The initial unit vocabulary is the ordinary pinned `core.units` pack, not a kernel allowlist. Its `core.units.code` enum admits `g`, `mg`, `kg`, `1`, `%`, `[ppth]`, `{each}`, `s`, `min`, `h`, `d` and `wk`. Each unit has a value type containing its fixed code, dimension and positive exact rational factor to gram, unity, each or second. Count remains distinct from dimensionless values. The pack provenance pins UCUM essence 2.2 and its source digest; currencies remain ISO 4217 money. Full UCUM and QUDT admission are deferred. Selecting another unit descriptor refuses; conversion requires an explicit declared expression and rounding site. Catalog membership alone does not establish arithmetic compatibility.
 
 ## Evaluation and enforcement
 
@@ -53,11 +53,11 @@ Unit-bearing entity declarations pin the vocabulary with one required exact-vers
 | TIME-PIN-1 | Explicit effective/recorded time and pinned calendar; admission/commit | `core.values.time_ambiguous` (reserved, unimplemented) |
 | BLOB-INTEGRITY-1 | Exact retained content or explicit unavailable result; evaluation | `core.values.content_unavailable` (reserved, unimplemented) |
 
-ID-STABLE-1 distinguishes authored mutation from observation using the existing commit provenance. An authored Create of an identity with a committed deletion refuses `core.identity.reuse` atomically: "this identity was deleted; restore it explicitly or use a new identity". Observed CDC/source-bound reappearance preserves the same source-bound identity, lifts its tombstone and advances its version monotonically. Replay preserves both outcomes and their retained identity/version evidence. Explicit restoration requires a later governed action carrying retained identity evidence (#748); until that action exists, ordinary authoring cannot restore a deleted identity.
+ID-STABLE-1 distinguishes authored mutation from observation using the existing commit provenance. An authored Create of an identity with a committed deletion refuses `core.identity.reuse` atomically: "this identity was deleted; restore it explicitly or use a new identity". Observed CDC/source-bound reappearance preserves the same source-bound identity, lifts its tombstone and advances its version monotonically. Replay preserves both outcomes and their retained identity/version evidence. Explicit restoration requires a later governed action carrying retained identity evidence; until that action exists, ordinary authoring cannot restore a deleted identity.
 
-ID-RENAME's bounded recorded-history profile retains typed stable-ID references and authenticated snapshots across business-key rename, tombstone, reopen and replay. Opaque IDs and connector aliases are permanently non-reusable; renamed business keys are released for reuse because references bind to stable IDs. Full key-binding intervals require explicit authored `valid_from`, never an inference from recorded time (#871); the governed connector-alias mutation API remains separate (#872). Declaration admission retains `object_type.validation.*` codes; `core.identity.collision` is the commit occupancy code (#1157).
+ID-RENAME's bounded recorded-history profile retains typed stable-ID references and authenticated snapshots across business-key rename, tombstone, reopen and replay. Opaque IDs and connector aliases are permanently non-reusable; renamed business keys are released for reuse because references bind to stable IDs. Full key-binding intervals require explicit authored `valid_from`, never an inference from recorded time; the governed connector-alias mutation API remains separate. Declaration admission retains `object_type.validation.*` codes; `core.identity.collision` is the commit occupancy code.
 
-The authored boundary is shared kernel `check_commit` with its existing sealed per-write observation authority, plus canonical store `FactChange::Create`. Raw actorless `CellStore::commit(CommitBatch)` and `Put` remain trusted embedding primitives, not authored contracts; authored adapters use the checked boundary. Event JSON cannot establish observation authority, and no `FactMutation` flag is introduced. An authenticated provenance/replay binding for raw paths is the separate C2 follow-up #763.
+The authored boundary is shared kernel `check_commit` with its existing sealed per-write observation authority, plus canonical store `FactChange::Create`. Raw actorless `CellStore::commit(CommitBatch)` and `Put` remain trusted embedding primitives, not authored contracts; authored adapters use the checked boundary. Event JSON cannot establish observation authority, and no `FactMutation` flag is introduced.
 
 The `version_kani.rs` harness imports the production deletion/successor core over full `u64` versions and live/absent states. Its scope excludes SQL, source authority and complete replay; those require the native correspondence scenarios below.
 
@@ -80,17 +80,7 @@ The ledger's allocation-free decimal core (`quantity_ledger/decimal.rs`) preserv
 - **TIME-DST:** Given an ambiguous local timestamp without a pinned disambiguation policy, when admitted, then refuse; an explicit earlier/later choice resolves to a retained UTC instant and replays that same instant even after timezone rules change. An already-resolved UTC construction needs no DST choice.
 - **BLOB-MISSING:** Given an archived receipt with unavailable bytes, when requested for recomputation, then expose unavailable evidence and do not synthesize a result.
 
-## Main and gaps
-
-At the README baseline: `crates/norn-ir/src/entity_v2/{object,property}.rs`, `runtime.rs`, `function.rs`; `crates/norn-canonical/src/{lib,number}.rs`; `crates/norn-checker/src/property_codec.rs`; `crates/norn-cell/tests/exact_values.rs`; `crates/norn-kernel/src/observations.rs` are substrate. General stable alias/merge/split history, bitemporal keys and calendar policies are not established. the lake engine exact-decimal work #103 is open; its numeric limits must match the shared profile before engine equivalence is claimed.
-
-## Work breakdown (dependency order; one coherent unit per PR)
-
-1. Freeze shared exact value/unit profile and add VAL-ROUNDTRIP/VAL-ROUND conformance; reuse existing codecs (CI + core laws).
-2. Add scoped stable identity/key-binding contract with ID-COLLISION admission tests; unsupported alias mutations refuse.
-3. Enforce key/alias history and reference fences at commit; add concurrent collision/tombstone tests.
-4. Add temporal/calendar/content-reference pins and TIME-DST/BLOB-MISSING tests; align 06/08 temporal lookup.
-5. Add governed merge/split plans after 04/06 migration checks; prove old-reference preservation with ID-RENAME extensions.
+## Value rules
 
 **VAL-DECIMAL-BIND-1:** An interface `decimal-binding` member obtains its exact unit and scale solely from the implementing type's concrete Decimal declaration, and same-group members require identical units/scales; missing bindings refuse `core.values.unit_binding_required`, mismatches refuse `core.values.unit_mismatch`, with no scalar or sibling-unit fallback.
 
@@ -100,7 +90,7 @@ The shared type checker marks actual Decimal reads and declared destinations; ty
 
 VAL-ENV binds `currency_source` in new `norn.expr.env/2` admissions; retained receipts and pins select explicit historical `/1` recomputation, while relabelling `/1` hashes as `/2` refuses (migration: re-admit for `/2`, never rewrite an old pin).
 
-VAL-UNIT admits same-code addition, subtraction and comparison, scalar multiplication and same-code quantity division to a scalar; a numeric literal inherits the sole quantity unit with an explanation diagnostic naming that unit, while declared unitless operands, mixed codes, compound units and inverse units refuse until #351.
+VAL-UNIT admits same-code addition, subtraction and comparison, scalar multiplication and same-code quantity division to a scalar; a numeric literal inherits the sole quantity unit with an explanation diagnostic naming that unit, while declared unitless operands, mixed codes, compound units and inverse units refuse.
 
 VAL-RATE is a Decimal refinement with mandatory `currencySource` and `perUnit`, no quantity `unit`, and one declared scale/rounding: Rate<C,U> × Quantity<U> → Money<C>, Money<C> ÷ Quantity<U> → Rate<C,U>, and same-type comparison/addition/subtraction are the bounded contract; all other compound operations refuse, multiplication stores at the destination Money scale/rounding (Refuse by default), and env `/2` fingerprints both bindings while `/1` refuses rates.
 

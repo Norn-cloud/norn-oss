@@ -1,8 +1,7 @@
 //! A bounded HTTP/1.1 transport for the dev host over the same dispatch the
 //! Durable Object host uses (`norn_cell_do::server`). It carries method, path,
 //! query, the `Authorization` header and a bounded body, nothing else.
-//!
-//! DEV-KEEPALIVE-1 (#1480): a connection stays open for the client's next
+//! DEV-KEEPALIVE-1: a connection stays open for the client's next
 //! request until the client closes it, asks `connection: close` or idles past
 //! [`IDLE`]. Bun's `fetch` reuses a pooled connection even after a
 //! `connection: close` answer, so a host that closed after one answer reset
@@ -37,17 +36,17 @@ const MAX_THREADS: usize = MAX_CONNECTIONS * 2;
 /// Body read chunk size: keeps incremental allocation small and re-arms the
 /// request deadline on every syscall.
 const BODY_CHUNK: usize = 8 * 1024;
-/// Requests the dev host answers at once (DEV-CONCURRENT-1).
+/// Requests the dev host answers at once.
 const WORKERS: usize = 4;
 
 /// The serving state shared with the session: `None` until the first
 /// revision is installed.
 pub(crate) type Serving = Arc<RwLock<Option<DevHost<NativeEngine>>>>;
 
-/// The project's connections (D126): configured from the `NORN_*`
+/// The project's connections: configured from the `NORN_*`
 /// environment of `norn dev` (the development KEK is admitted), opened over
 /// the project's cell file on the first authorized connection request
-/// (CONN-AUTHZ-1), so an unprovisioned cell file stays fresh.
+/// so an unprovisioned cell file stays fresh.
 pub(crate) type DevConnections = crate::connections::Routes<NativeEngine>;
 
 /// The dev host's connection routes over the cell file at `cell_path`.
@@ -202,8 +201,6 @@ impl Drop for Slot<'_> {
 fn connection(stream: &TcpStream, handler: &Handler<'_>, persistent: bool) -> std::io::Result<()> {
     stream.set_read_timeout(Some(IDLE))?;
     stream.set_write_timeout(Some(IDLE))?;
-    // DEV-ONE-WRITE-1: an answer is complete when written; never hold it
-    // back waiting for an ACK.
     stream.set_nodelay(true)?;
     let mut reader = BufReader::new(stream);
     for served in 0_usize.. {
@@ -256,7 +253,7 @@ fn write_response(mut stream: &TcpStream, response: &Response, open: bool) -> st
     stream.flush()
 }
 
-/// DEV-ONE-WRITE-1 (#1533): the whole answer, head and body, as one buffer.
+/// DEV-ONE-WRITE-1: the whole answer, head and body, as one buffer.
 /// Written in pieces onto a Nagle socket, each answer waited for the client's
 /// delayed ACK, an 88 ms floor per call; one `write_all` (and
 /// `TCP_NODELAY`, set per connection) sends it at once.
@@ -388,7 +385,6 @@ fn dispatch(
         now,
         body: &parsed.body,
     };
-    // D126: connection credentials, decided by the same policy.
     if let Some(response) = connections.route(host, principals, &request, super::now_ms()) {
         return response;
     }
@@ -404,8 +400,6 @@ pub(crate) fn answer(
     engine: Option<&dyn Transport>,
     request: &Request<'_>,
 ) -> Response {
-    // DEV-ONE-AUTHORITY-1: only this process installs definitions, from the
-    // project's sources; no route that changes them is served here.
     if changes_definitions(request.path) {
         return refusal(&Refusal::new(
             http::StatusCode::CONFLICT,
@@ -414,8 +408,6 @@ pub(crate) fn answer(
             "save the project's sources; norn dev admits and installs every change itself",
         ));
     }
-    // A recorded export loads as on a hosted cell, decided by the same policy
-    // first (CONNECT-AUTH-1), so one loader serves both hosts.
     if let Some(response) = crate::connect::observations(host, principals, request) {
         return response;
     }
@@ -426,7 +418,6 @@ pub(crate) fn answer(
         Ok(questions) => questions,
         Err(refused) => return refusal(&refused),
     };
-    // D102: with an engine linked in, questions and profiles run on it.
     let Some(engine) = engine else {
         return server::handle_all(host, principals, Some(&questions), kinds, request);
     };
@@ -561,7 +552,7 @@ mod tests {
     }
 
     /// Installs the approval in process, as norn dev installs from the
-    /// project's sources: no network route installs (DEV-ONE-AUTHORITY-1).
+    /// project's sources: no network route installs.
     fn gate(dev: &Dev) {
         let mut body = approval(&["admin"]);
         let (status, admitted) = call(
@@ -654,7 +645,6 @@ mod tests {
         let id = parked["decision"]["id"].as_str().unwrap().to_owned();
         assert_eq!(melt(&dev), 404, "a waiting call commits nothing");
 
-        // The requester never decides their own call (#618).
         assert_eq!(pending(&dev, DEVELOPER_TOKEN)["total"], json!(0));
         let decide = format!("/v1/decisions/{id}:decide");
         let choice = json!({ "choice": "approve", "idempotencyKey": "approve-1" }).to_string();
@@ -678,8 +668,6 @@ mod tests {
             &choice,
         );
         assert_eq!(status, 200, "{decided}");
-        // The reviewer's request never runs the developer's call
-        // (APPROVAL-RECOVERY-1): it waits for the developer's own retry.
         assert_eq!(
             decided["call"],
             json!({ "committed": false, "state": "not_executed" }),
@@ -1063,9 +1051,6 @@ mod oauth_tests {
             "the redirect alone exchanged the code"
         );
 
-        // Anyone else (no credential, a wrong one) gets the outside answer;
-        // the right credential without the completion key is refused
-        // (OAUTH-SESSION-1). None of them spends the code.
         for bearer in [None, Some("not-the-session")] {
             let (status, _) = send(port, "POST", &complete, bearer, &body);
             assert_ne!(status, 200);
@@ -1099,7 +1084,7 @@ mod oauth_tests {
     reason = "transport scenarios over a real socket"
 )]
 mod keepalive_tests {
-    //! DEV-KEEPALIVE-1 (#1480) at the real entry point: a client that sends
+    //! DEV-KEEPALIVE-1 at the real entry point: a client that sends
     //! its next request on the connection it already has is answered, never
     //! reset, and `connection: close` still ends the connection.
     use super::*;
@@ -1193,10 +1178,6 @@ mod keepalive_tests {
 
     #[test]
     fn an_answer_is_sent_whole_without_waiting_for_an_ack() {
-        // DEV-ONE-WRITE-1: an answer written in pieces onto a Nagle socket
-        // waited for the client's delayed ACK (about 40 ms each, twice per
-        // call). Twenty keep-alive round trips of a cheap answer must take
-        // far less than one delayed ACK each.
         let (port, _dir) = host();
         let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
         stream.set_nodelay(true).unwrap();

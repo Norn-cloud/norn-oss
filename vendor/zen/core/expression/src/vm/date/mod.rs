@@ -1,4 +1,4 @@
-//! Norn (#3404, #1436): the legacy date value of upstream's `d()`/`date()`
+//! Norn: the legacy date value of upstream's `d`/`date`
 //! builtins and date methods. None of them is registered (`FunctionRegistry`,
 //! `MethodRegistry`), so nothing constructs one: the field is private and no
 //! constructor exists. The VM's date branches stay for upstream cherry-picks

@@ -1,0 +1,70 @@
+name: Name gate
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+  issues:
+    types: [opened, edited]
+permissions: {}
+concurrency:
+  group: name-gate-${{ github.event_name }}-${{ github.event.pull_request.number || github.event.issue.number }}
+  cancel-in-progress: true
+jobs:
+  pull-request:
+    name: Pull request files, title and body
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read # Read the pull request's commits and the base branch's gate.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Take the gate and its terms from the base commit
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/gate"
+          git show "$BASE:scripts/ci/name_gate.py" > "$RUNNER_TEMP/gate/name_gate.py"
+          git show "$BASE:.github/name-gate.json" > "$RUNNER_TEMP/gate/name-gate.json"
+      - name: Changed files and their paths
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 -I "$RUNNER_TEMP/gate/name_gate.py" --terms "$RUNNER_TEMP/gate/name-gate.json" changed --base "$BASE" --rev HEAD
+      - name: Title and body
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+          BODY: ${{ github.event.pull_request.body }}
+        run: printf '%s\n%s\n' "$TITLE" "$BODY" | python3 -I "$RUNNER_TEMP/gate/name_gate.py" --terms "$RUNNER_TEMP/gate/name-gate.json" text
+
+  discussion:
+    name: Issue title and body
+    if: ${{ github.event_name != 'pull_request' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read # Read the gate from the default branch.
+      issues: write # Label an issue that names a private term.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/ci/name_gate.py
+            .github/name-gate.json
+          sparse-checkout-cone-mode: false
+      - name: Check the text
+        id: scan
+        env:
+          TITLE: ${{ github.event.issue.title }}
+          BODY: ${{ github.event.issue.body }}
+        run: printf '%s\n%s\n' "$TITLE" "$BODY" | python3 -I scripts/ci/name_gate.py text
+      - name: Label it for a maintainer
+        if: ${{ failure() && steps.scan.outcome == 'failure' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          NUMBER: ${{ github.event.issue.number }}
+        run: gh api --method POST "repos/$REPOSITORY/issues/$NUMBER/labels" -f "labels[]=needs-scrub" > /dev/null

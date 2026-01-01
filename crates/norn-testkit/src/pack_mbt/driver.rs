@@ -1,5 +1,4 @@
-//! Generic IR-driven Model-Based Testing (MBT) driver (#1656).
-//!
+//! Generic IR-driven Model-Based Testing (MBT) driver.
 //! Executes four phases over any [`AdmittedPack`] and [`PackHost`] factory:
 //! 1. **Lifecycle walk** (`exhaustive-finite` / `bounded`): reachable states,
 //!    valid transitions, and `GuardFalse` refusals with zero ledger writes.
@@ -89,10 +88,8 @@ struct GuardCheckSpec<'a> {
 /// open fresh isolated cells per verification phase.
 ///
 /// # Errors
-///
 /// Returns a detailed error if any lifecycle walk, guard refusal, immutability
-/// invariant, Cedar/`SoD` action check, ledger-zero-write check, `verify_ledger()`,
-/// or `LAW-EXAMPLE-1` parity assertion fails.
+/// invariant, Cedar/`SoD` action check, ledger-zero-write check, `verify_ledger`,
 pub fn run_pack_mbt<H, F>(pack: &AdmittedPack, mut make_host: F) -> Result<PackMbtReport, String>
 where
     H: PackHost,
@@ -799,7 +796,6 @@ fn seed_and_walk_inner<H: PackHost>(
     let ty_name = object_type.name.as_str();
     let key = FactKey::new(ty_name, id);
     let mut graph = collect_required_link_graph(pack, object_type, &key, 1)?;
-    // ACTOR-STAMP-1: a type with protected creators is seeded by its governed create.
     if let Some(created) = super::seed::seed_stamped_with_visiting(
         host,
         (pack, catalog),

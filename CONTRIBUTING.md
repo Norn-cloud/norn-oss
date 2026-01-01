@@ -1,63 +1,31 @@
 # Contributing
 
 Discuss substantial changes in an issue before implementation. Keep patches focused,
-include tests for changed behavior, and run `bash scripts/ci/core.sh`.
+include tests for changed behavior, and run `moon run scripts:core` before you push. Install the pre-push hook, which
+runs `cargo fmt` and `cargo clippy --fix` and stops a push that leaves fixes
+uncommitted: `ln -sf ../../scripts/dev/pre-push .git/hooks/pre-push`.
 
 Contributions must be your original work or carry documented compatible rights.
 Do not submit customer data, credentials, vendor schemas, or extracted vendor code.
 Generated files must be reproduced from their admitted source and generator.
 
 Norn-owned contributions are published under Apache-2.0. Before a contribution
-can merge, CLA Assistant checks agreement to the terms below. Sign only for
+can merge, the `cla` check confirms agreement to the terms below. Sign only for
 yourself or an organisation you are authorised to represent. Never sign for
 another contributor. GitHub records your account, agreement version and assent.
 
 ## Changing workflows and CI gates
 
-Fork pull requests are data-only: `trusted-policy` rejects any change to
-`.github/workflows/` or to the gate files it pins. A `Norn-cloud/norn` branch may
-change them once an admin comments `/approve-gates <full 40-character head SHA>`
-on the pull request. Posting, editing or deleting a `/approve-gates` comment
-re-runs `trusted-policy` for that pull request. Only an unedited comment that
-names the exact current head counts. A revocation takes effect only when a run
-writes its failure, so before merging a gate change, confirm that the latest
-`trusted-policy` run for the head finished after the last approval comment
-changed.
-After any new push, approve again.
-
-Besides the workflows and the listed gate files, these are gates too, and any
-change needs `/approve-gates`:
-
-- **Anything under `crates/norn-skeleton-guard/`**: a file added, removed or
-  edited, or a mode or file-type change. The crate is the trusted lane's own
-  source, so a merged edit to it would change how every later pull request is
-  judged.
-- **Anything under `.cargo/`**: Cargo reads `.cargo/config.toml` from the
-  working directory and every parent, whatever `--manifest-path` says. A
-  `linker`, `rustc-wrapper` or `[env]` entry there would apply to the trusted
-  build.
-- **`rust-toolchain.toml` and `rust-toolchain`**, including adding one where
-  there is none. rustup reads them from the working directory. The trusted
-  runner sets `RUSTUP_TOOLCHAIN`, which takes precedence, so this gate is
-  defence in depth.
-
-In the merge queue, `Trusted merge group` (which always runs from the default
-branch) writes `trusted-policy` on each group's head commit. A gate-changing
-pull request lands only if the queue's merge leaves its workflows and gate
-files exactly as at its approved head; otherwise it fails closed. When
-`trusted-policy` fails on a queued pull request's head, for example after its
-approval is revoked, the pull request leaves the queue.
-
-Agents post `/approve-gates` from the owner account only after a Sol review has
-approved that exact head SHA. Record the Sol verdict on the pull request. Never
-post it for a head Sol has not approved, and never edit an earlier comment to
-change its SHA. `trusted-policy` checks only the admin comment, not the Sol
-review, so this rule binds agents rather than the gate.
+Changes to `.github/`, `scripts/ci/`, the Moon configuration and
+`crates/norn-skeleton-guard/` need an approving review from a code owner
+(`.github/CODEOWNERS`). Workflows of pull requests from forks run on
+GitHub-hosted runners only, and only after a maintainer approves the run.
+`docs/repo-settings.md` lists the repository settings that back this.
 
 ## Contributor licence agreement — version 1
 
 These terms cover original code, documentation and other material you intentionally
-submit for inclusion in `Norn-cloud/norn` (your "Contributions"). Material clearly
+submit for inclusion in `Norn-cloud/norn-oss` (your "Contributions"). Material clearly
 marked as third-party work or as not intended for inclusion is not your original
 Contribution. "Maintainers" means the people responsible for that repository.
 This agreement is independent of the Apache Software Foundation.
@@ -105,11 +73,13 @@ Each contributor must also accept the individual agreement for rights they hold.
 
 ### Signing
 
-Read these terms, then comment on your pull request:
+Read these terms, then add this line to your pull request description:
 
 > I have read the Norn CLA v1 and agree to its applicable individual and corporate terms.
 
 Only sign the corporate terms when authorised, and identify the organisation and
-covered contributors as described above. CLA Assistant records assent on the
-separate `cla-signatures` branch. A changed agreement uses a new signature version;
-an earlier signature must not be presented as acceptance of changed terms.
+covered contributors as described above. Editing the description re-runs the
+`cla` check. When the pull request merges, the `cla` workflow records your assent
+on the separate `cla-signatures` branch, so later pull requests need no signing
+line. A changed agreement uses a new signature version; an earlier signature must
+not be presented as acceptance of changed terms.

@@ -4846,7 +4846,7 @@ fn sparse_markings_tamper_detection_fails_closed_on_snapshot_row_or_version_mism
     Ok(())
 }
 
-/// #2021: the batched marking read charges each record every column of every
+/// the batched marking read charges each record every column of every
 /// row it returns. It reads the longest prefix that fits the evidence budget in
 /// one statement, leaves the rest to the next one, and sends a first record
 /// that alone exceeds the budget to the point read: at exactly the combined
@@ -4959,7 +4959,7 @@ fn batched_markings_charge_slot_bytes_exactly_with_point_parity()
     Ok(())
 }
 
-/// #2021: a marking snapshot's integer `nonempty_slots` or a slot's integer
+/// a marking snapshot's integer `nonempty_slots` or a slot's integer
 /// `version` holding a long text value (the tables are not STRICT) is charged
 /// that text's length, so a budget that admits the intact record sends the
 /// damaged one to the point read without the batch statement returning it.

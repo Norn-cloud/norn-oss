@@ -1,11 +1,3 @@
-/**
- * What a released package knows about itself. `generated/build.json` exists
- * only in a packaged build (packaging is post-beta, #1482); a repository
- * checkout has none.
- *
- * The version lives in one place, `tools/norn-ts/package.json`; packaging
- * stamps it here with the commit it built from.
- */
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { TOOL_ROOT } from "./profile.ts"

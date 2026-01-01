@@ -1,5 +1,4 @@
-//! RFC 6962 commitments to canonical committed receipt digests (#727).
-//!
+//! RFC 6962 commitments to canonical committed receipt digests.
 //! A retained root detects later forks and truncation. These unsigned local
 //! checkpoints cannot detect a complete pre-anchor rewrite or isolated-view
 //! equivocation. Cell identity must accompany roots out of band. External
@@ -153,7 +152,6 @@ pub(crate) fn load<E: SqlEngine>(conn: &E) -> Result<ReceiptLog, CellError> {
 /// [`load`], and OPEN-CHECKPOINT-1: the first `checkpoint.head.commits`
 /// receipt digests must rebuild the checkpoint's recorded root, so no
 /// receipt it covers was replaced since it was written.
-///
 /// # Errors
 /// SQL failures, or a root that does not match.
 pub(crate) fn load_bound<E: SqlEngine>(
@@ -246,7 +244,7 @@ impl<E: SqlEngine> CellStore<E> {
     /// from another handle costs O(k log n); the cell runtime owns commit order.
     ///
     /// # Errors
-    /// `core.world.fork_evidence_forbidden` in a fork (FORK-EVIDENCE-1).
+    /// `core.world.fork_evidence_forbidden` in a fork.
     /// SQL failures while catching up receipts from another store handle.
     pub fn transparency_checkpoint(&self) -> Result<Checkpoint, CellError> {
         self.refuse_fork_evidence()?;
@@ -259,7 +257,7 @@ impl<E: SqlEngine> CellStore<E> {
     /// Returns None for an absent index, including the empty tree.
     ///
     /// # Errors
-    /// `core.world.fork_evidence_forbidden` in a fork (FORK-EVIDENCE-1).
+    /// `core.world.fork_evidence_forbidden` in a fork.
     /// SQL failures while catching up receipts from another store handle.
     pub fn transparency_inclusion(
         &self,
@@ -280,7 +278,7 @@ impl<E: SqlEngine> CellStore<E> {
     /// and are refused. Equal-size proofs detect conflicting roots too.
     ///
     /// # Errors
-    /// `core.world.fork_evidence_forbidden` in a fork (FORK-EVIDENCE-1).
+    /// `core.world.fork_evidence_forbidden` in a fork.
     /// SQL failures or a tree too large for this platform.
     pub fn transparency_consistency(
         &self,

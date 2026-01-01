@@ -11,12 +11,6 @@ export interface Project {
   readonly cell: string
 }
 
-/**
- * A named local principal of `norn dev` (DEV-PRINCIPALS-1): it holds exactly
- * these roles, so a pack whose access policy names its own roles can be acted
- * on, and refused, by role on the loopback cell. The dev host decides; this
- * only names who exists.
- */
 export interface DevPrincipal {
   readonly actor: string
   readonly roles: readonly string[]

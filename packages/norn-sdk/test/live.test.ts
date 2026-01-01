@@ -225,7 +225,6 @@ test("same-tick subscribers to a locally refused path each receive the refusal o
   stopSecond()
 })
 
-// #1700 S9: once the client stops reconnecting, every subscriber is told, and so is any that subscribes after.
 test("losing the live connection for good tells each subscriber, so a view can offer to read again", async () => {
   const { client, sockets, timers, flush } = harness()
   const told: LiveRefusal[] = []
@@ -247,8 +246,6 @@ test("losing the live connection for good tells each subscriber, so a view can o
   stop()
 })
 
-// #1700 R5: a cell that accepts and then sheds the socket (1013) before any answer never resets the
-// retry budget, so repeated open/close cycles still end in `unavailable` and the view offers Refresh.
 test("repeated opens closed with 1013 before the first answer exhaust the retry budget", async () => {
   const { client, sockets, timers, flush } = harness()
   const told: LiveRefusal[] = []

@@ -1,4 +1,4 @@
-//! D102 / QUERY-ENGINE-1 / QUERY-THREE: the tenant analytics engine answers
+//! / QUERY-ENGINE-1 / QUERY-THREE: the tenant analytics engine answers
 //! exactly as the cell's exact engine at the same frontier, through the
 //! mirror the cell syncs (ANALYTICS-FRONTIER-1); its large answers commit to
 //! their members (MEMBERSHIP-DIGEST-1); and a loaded dataset is typed, its
@@ -36,7 +36,7 @@ use norn_ir::{
 };
 
 /// [`query_support::load_batch`], committed raw (this suite is compiled in
-/// the crate, #1485 S6).
+/// the crate).
 fn load(store: &mut CellStore) {
     store.commit(&load_batch()).expect("native fixture commit");
 }
@@ -91,7 +91,6 @@ fn ask(
             r.code
         }
     })?;
-    // D137: the answer is the engine under test's, never another's.
     assert_eq!(
         response.provenance.engine,
         super::analytics_backend::ENGINE_ID
@@ -393,9 +392,6 @@ fn exact_totals(result: &QueryResult) -> BTreeMap<String, Vec<String>> {
         .collect()
 }
 
-/// D102 ruling (b), MEMBERSHIP-DIGEST-1: past the plan's bound the exact
-/// engine refuses, the engine answers with counts and digests, and paging
-/// the members recomputes each digest.
 #[test]
 fn a_population_past_the_bound_answers_with_digests_that_paging_recomputes() {
     let (_dir, engine) = engine();
@@ -510,7 +506,7 @@ fn a_row_of_another_scope_refuses_as_stale() {
     ));
 }
 
-/// D136 / QUERY-FRESH-1: the engine names the snapshot it read, the cell
+/// / QUERY-FRESH-1: the engine names the snapshot it read, the cell
 /// accepts that answer, and a mirror synced under another model refuses.
 #[test]
 fn the_engine_names_its_snapshot_and_refuses_another_model()
@@ -566,9 +562,6 @@ fn a_sync_that_skips_commits_is_refused() {
     );
 }
 
-/// D136: a batch carries the mirror generation (model and table schemas) it
-/// was encoded under; once the mirror is reset to another, the batch is
-/// refused before any row is applied or the frontier moves.
 #[test]
 fn a_batch_of_another_mirror_generation_is_refused() -> Result<(), Box<dyn std::error::Error>> {
     let (dir, mut engine) = engine();
@@ -619,7 +612,7 @@ fn a_batch_of_another_mirror_generation_is_refused() -> Result<(), Box<dyn std::
     Ok(())
 }
 
-/// D137 crash safety: a refused update publishes nothing. Once a batch is
+/// Crash safety: a refused update publishes nothing. Once a batch is
 /// visible, a later batch of another generation is refused and every
 /// previously visible row stays exactly as it was, and the frontier stays.
 #[test]
@@ -694,7 +687,7 @@ fn csv_quoting_is_strict_and_a_byte_order_mark_is_skipped() {
     assert_eq!((loaded.rows, loaded.rejected), (2, 0));
 }
 
-/// D137 (B5): a mirrored number its column cannot store refuses the sync,
+/// (B5): a mirrored number its column cannot store refuses the sync,
 /// as the storage cast refuses it, and the frontier does not move.
 #[test]
 fn a_sync_with_an_uncastable_number_is_refused() -> Result<(), Box<dyn std::error::Error>> {
@@ -720,7 +713,7 @@ fn a_sync_with_an_uncastable_number_is_refused() -> Result<(), Box<dyn std::erro
     Ok(())
 }
 
-/// D137 (B2): a mirror synced one commit at a time answers exactly as the
+/// (B2): a mirror synced one commit at a time answers exactly as the
 /// cell does at every frontier, however many batches it took; the engine
 /// that compacts keeps its segment count bounded.
 #[test]
@@ -749,7 +742,7 @@ fn many_small_syncs_answer_exactly_and_stay_compacted() {
     }
 }
 
-/// D137 (B4, N6.2): a Parquet float, double or zoned timestamp loads into a
+/// (B4, N6.2): a Parquet float, double or zoned timestamp loads into a
 /// text column as the text `DuckDB` casts it to, in both engines: every row
 /// admitted with the same text.
 #[cfg(feature = "duckdb")]
@@ -939,7 +932,7 @@ fn a_load_types_rows_and_quarantines_refused_ones_with_reasons() {
     );
 }
 
-/// BULK-LOAD-1 (Sol r3 S9): a direct load writes its lineage in its load
+/// BULK-LOAD-1: a direct load writes its lineage in its load
 /// transaction. With the lineage write refused by the tenant database, the
 /// load refuses and commits nothing: the dataset is still the first load's,
 /// and the refused load has no lineage record.
@@ -1111,7 +1104,7 @@ fn load_timestamp(text: &str) -> Option<(i64, u32)> {
     }
 }
 
-/// BULK-LOAD-1 (#1455): the loader's timestamp grammar is the cell's, at the
+/// BULK-LOAD-1: the loader's timestamp grammar is the cell's, at the
 /// edges the property test reaches only by chance. `-00:00` is RFC 3339's
 /// unknown local offset, which the cell refuses; `+00:00` and `Z` are UTC.
 #[test]
@@ -2622,7 +2615,7 @@ fn land(engine: &Engine, request: &LandRequest) -> norn_cell::analytics::LandRes
         .expect("landed")
 }
 
-/// The attempt directories of `tenant()` under `root`.
+/// The attempt directories of `tenant` under `root`.
 fn attempts(root: &std::path::Path) -> Vec<String> {
     let scratch = root.join("t").join(tenant().as_str()).join("scratch");
     let mut names: Vec<String> = std::fs::read_dir(scratch).map_or_default(|entries| {
@@ -2930,7 +2923,7 @@ fn a_store_never_removes_an_attempt_it_does_not_hold() {
     assert_eq!(attempts(dir.path()).len(), 0);
 }
 
-/// OLAP-02 (Sol r4 S1): a store answers from the engine's own record of the
+/// OLAP-02: a store answers from the engine's own record of the
 /// attempt, never from the caller's body. The first store takes only the
 /// answer its landing gave; a replay is the saved receipt of exactly that
 /// store (only the presigned URLs, minted per call, may differ) and answers

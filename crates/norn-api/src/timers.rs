@@ -1,18 +1,15 @@
 //! TIMER-ALARM-1: the cell's due work, run from the host's clock.
-//!
 //! A cell has deadlines nobody calls for: a quantity reservation's expiry, a
 //! flow run's sleep or retry timer, and a decision's deadline
 //! (DECISION-TERMINAL-1). The host learns the earliest of them
 //! ([`next_due`](crate::timers::next_due)), wakes then (a Durable Object alarm, the dev host's loop),
 //! and hands its clock to [`run_due`](crate::timers::run_due), which runs every item due by then
 //! through the cell's ordinary checked commit paths.
-//!
 //! Every item is consumed by the commit that handles it: a quantity expiry
 //! and a flow timer consume their timer incarnation, and an expired decision
 //! records its resolution. A wake delivered twice (at-least-once alarms, a
 //! restart in between) finds nothing due the second time and commits
 //! nothing. Time comes only from the host's clock argument.
-//!
 //! An item that is due but cannot be handled stays due, with its retry
 //! eligibility kept in the cell per item and incarnation (TIMER-RETRY-1):
 //! every wake, re-arm and cold open respects its backoff, failed tries count
@@ -21,7 +18,6 @@
 //! expiry whose resolving commit failed is resumed from its recorded result.
 //! A flow timer runs under its run's pinned rule and environment
 //! (TIMER-PIN-1).
-//!
 //! APPROVAL-RECOVERY-1: a wake never calls an action. An action step whose
 //! approved call already has its outcome (it committed, or its refusal is
 //! recorded) while its run has not consumed it is due work: the wake
@@ -67,7 +63,7 @@ pub const MAX_DUE_STEPS: usize = 64;
 /// The first backoff of an item that was due but could not be handled (a run
 /// of a retired flow, a refused turn); it doubles with each failure of the
 /// same incarnation, up to [`MAX_RETRY_MS`]. The retry eligibility is kept
-/// in the cell (TIMER-RETRY-1), so every wake, request, cold open and the
+/// in the cell, so every wake, request, cold open and the
 /// dev host's loop respect it, and one stuck item never wakes the cell in a
 /// tight loop.
 pub const STUCK_RETRY_MS: u64 = 60_000;
@@ -86,7 +82,7 @@ pub struct DueWork {
     /// Decisions resolved as expired.
     pub decisions: u32,
     /// Approved action steps whose recorded outcome was delivered to their
-    /// runs (APPROVAL-RECOVERY-1); no action was called.
+    /// runs; no action was called.
     pub steps: u32,
     /// Why each item that was due could not be handled, for the operator's
     /// log; such an item stays due and is retried after its backoff.
@@ -131,18 +127,18 @@ fn fence_state<E: SqlEngine>(host: &DevHost<E>) -> FenceState {
     }
 }
 
-/// OPEN-CHECKPOINT-1 (S12, #1551 round 6): backoff (logical ms) before retrying
+/// OPEN-CHECKPOINT-1 (S12): backoff (logical ms) before retrying
 /// an alarm wake when durable fence persistence failed transiently.
 pub const FENCE_RETRY_MS: u64 = 1_000;
 
-/// OPEN-CHECKPOINT-1 (S12, #1551 round 5): whether the cell has been fenced
+/// OPEN-CHECKPOINT-1 (S12): whether the cell has been fenced
 /// by its history scrub (locally or durably by a sibling).
 #[must_use]
 pub fn is_fenced<E: SqlEngine>(host: &DevHost<E>) -> bool {
     !matches!(fence_state(host), FenceState::None)
 }
 
-/// OPEN-CHECKPOINT-1 (S12, #1551 round 6): whether a local fence finding still
+/// OPEN-CHECKPOINT-1 (S12): whether a local fence finding still
 /// awaits durable persistence in `_norn_meta`, so alarm hosts must keep waking.
 #[must_use]
 pub fn is_fence_persist_pending<E: SqlEngine>(host: &DevHost<E>) -> bool {
@@ -160,7 +156,7 @@ fn fenced_due_work(finding: &str, next: Option<u64>) -> DueWork {
 }
 
 /// Retry durable fence persistence directly under the cell mutex without going
-/// through `host.cell()`'s fence refusal (S12, #1551 round 6).
+/// through `host.cell`'s fence refusal (S12).
 fn retry_pending_fence<E: SqlEngine>(host: &DevHost<E>, now: LogicalTime) -> Option<DueWork> {
     let guard = host.cell.lock().ok()?;
     let cell = guard.as_ref()?;
@@ -184,14 +180,11 @@ fn retry_pending_fence<E: SqlEngine>(host: &DevHost<E>, now: LogicalTime) -> Opt
 /// timer (quantity or flow), an open decision's expiry, a recorded expiry
 /// still to resolve, or an approved step's outcome still to deliver, each no
 /// earlier than its retry eligibility when it
-/// failed before (TIMER-RETRY-1). It may already have passed: the host then
+/// failed before. It may already have passed: the host then
 /// wakes at once. `None` when nothing is pending.
-///
 /// # Errors
 /// A host failure.
 pub fn next_due<E: SqlEngine>(host: &DevHost<E>) -> Result<Option<u64>, Refusal> {
-    // OPEN-CHECKPOINT-1 (S12, #1551 round 6): keep alarms armed while durable
-    // fence persistence is still pending; clear only once durably persisted.
     match fence_state(host) {
         FenceState::Durable => return Ok(None),
         FenceState::Pending => return Ok(Some(0)),
@@ -205,14 +198,13 @@ pub fn next_due<E: SqlEngine>(host: &DevHost<E>) -> Result<Option<u64>, Refusal>
         }
         Err(err) => return Err(err),
     };
-    // OPEN-CHECKPOINT-1 (#1551): a running history scrub is due at once.
     if cell.store().scrub_pending() {
         return Ok(Some(0));
     }
     next_wake(&cell)
 }
 
-/// OPEN-CHECKPOINT-1 (#1551): how long after a wake that ran a scrub step
+/// OPEN-CHECKPOINT-1: how long after a wake that ran a scrub step
 /// the next one is due (logical milliseconds), so requests interleave with
 /// the scrub's steps.
 pub const SCRUB_PAUSE_MS: u64 = 1;
@@ -238,7 +230,7 @@ impl Item {
         }
     }
 
-    /// Its retry key and incarnation (TIMER-RETRY-1).
+    /// Its retry key and incarnation.
     fn retry_key(&self) -> (String, u64) {
         match self {
             Self::Quantity(pending) | Self::Timer(pending) => {
@@ -257,9 +249,8 @@ impl Item {
 /// resolving commit never landed). Items are tried earliest deadline first
 /// across all kinds, each committing on its own through the cell's ordinary
 /// path; one that cannot be handled is recorded with its retry eligibility
-/// (TIMER-RETRY-1), counts toward the budget, and never stops the items behind
+/// counts toward the budget, and never stops the items behind
 /// it. An item still within its backoff is not tried.
-///
 /// # Errors
 /// A host failure reading the cell or recording a failure. An item that
 /// fails is not an error of the call: it stays due.
@@ -270,7 +261,6 @@ pub fn run_due<E: SqlEngine>(host: &DevHost<E>, now: LogicalTime) -> Result<DueW
 /// Like [`run_due`], also dispatching parked `norn.question@1` steps (both
 /// already-parked steps and those parked by timers fired during this wake)
 /// through `wake` under each run's recorded starter (`QUESTION-STEP-1`).
-///
 /// # Errors
 /// A host failure reading the cell or recording a failure.
 pub fn run_due_with<E: SqlEngine>(
@@ -278,8 +268,6 @@ pub fn run_due_with<E: SqlEngine>(
     now: LogicalTime,
     wake: Option<StepWake<'_, E>>,
 ) -> Result<DueWork, Refusal> {
-    // OPEN-CHECKPOINT-1 (S12, #1551 round 6): on an already-fenced cell, retry
-    // pending durable fence persistence and keep `next` armed until persisted.
     if let Some(work) = retry_pending_fence(host, now) {
         return Ok(work);
     }
@@ -436,7 +424,7 @@ fn dispatch_due_item<'w, E: SqlEngine>(
 
 /// Dispatch parked `norn.question@1` steps (already-parked or newly parked by
 /// timers fired during this wake) under each run's recorded starter, without
-/// holding `host.cell()` across `drive_run`. `as_requester` always returns
+/// holding `host.cell` across `drive_run`. `as_requester` always returns
 /// `None` so APPROVAL-RECOVERY-1 is preserved on alarm wakes.
 fn drive_wake_questions<E: SqlEngine>(
     host: &DevHost<E>,
@@ -600,7 +588,7 @@ fn expire_decision<E: SqlEngine>(
 
 /// When the cell next has work to try: the earliest timer or decision
 /// deadline, or approved step outcome to deliver, each no earlier than its
-/// retry eligibility (TIMER-RETRY-1).
+/// retry eligibility.
 fn next_wake<E: SqlEngine>(cell: &ActionCell<E>) -> Result<Option<u64>, Refusal> {
     let reader = cell.store().read();
     let timer = reader.next_eligible_timer().map_err(Refusal::host)?;
@@ -659,7 +647,7 @@ fn why(refusal: &Refusal) -> &str {
 
 /// Deliver one due timer: a flow run's timer goes to its run's timer turn
 /// under the rule and environment the run was pinned to when it started
-/// (TIMER-PIN-1), committed consuming the timer; a timer that names no live
+/// committed consuming the timer; a timer that names no live
 /// run (the run ended, or nothing on this host scheduled it for a run) is
 /// consumed by an empty commit, so its firing is on the ledger and it never
 /// fires again. A run whose flow is retired, or whose pin is unavailable,
@@ -689,8 +677,6 @@ fn fire_timer<E: SqlEngine>(
     };
     let (commit, woken_run) = match (run_id, row) {
         (Some(run_id), Some(row)) => {
-            // TIMER-PIN-1: the run's own rule and environment, as pinned when it
-            // started; a pin the cell cannot produce keeps the timer due.
             let flow = crate::run_routes::pinned_flow(cell.store(), &row)?;
             let key = FactKey::new(flow.object_type.clone(), run_id.clone());
             let slice = norn_kernel::load_slice(&*cell, [key.clone()]).map_err(Refusal::host)?;

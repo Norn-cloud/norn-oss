@@ -1,5 +1,5 @@
 {
-  "description": "A sub-decision that resolves, through its pinned dependency, to a RuleIR v1 rule, which is not a decision graph (T3-DEC-1).",
+  "description": "A sub-decision that resolves, through its pinned dependency, to a RuleIR v1 rule, which is not a decision graph.",
   "base": [
     "rule-ir-v2/sets/v1-priority.rule.json"
   ],

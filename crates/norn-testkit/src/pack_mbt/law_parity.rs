@@ -1,5 +1,4 @@
-//! `LAW-EXAMPLE-1` → real cell runtime parity driver (#1656).
-//!
+//! `LAW-EXAMPLE-1` → real cell runtime parity driver.
 //! Replays every [`LawExampleCase`] through both `norn-checker`
 //! (`evaluate_runtime`) and a real [`PackHost::commit`], asserting exact
 //! agreement on law pin `(artifact_id, law_id)`, subject key, and
@@ -90,7 +89,7 @@ fn build_atomic_subject_commit(
     })
 }
 
-/// GRAPH-STATE-1 (#1685): a law example's subject is a snapshot, but a cell
+/// GRAPH-STATE-1: a law example's subject is a snapshot, but a cell
 /// admits a first write only in its lifecycles' initial states or as the end
 /// of the transitions the same commit records. The fixture records the legal
 /// sequence that reaches the snapshot: a creation in the initial states, the

@@ -121,10 +121,10 @@
       "0105-feel-math": "33 decisions; the subset covers one decision table per model",
       "0106-feel-ternary-logic": "2 decisions; the subset covers one decision table per model",
       "0107-feel-ternary-logic-not": "decision logic is not a decision table (FEEL literal expression or invocation)",
-      "0108-first-hitpolicy": "#2929: declared no-hit defaults are discarded (guarded by a no-hit witness)",
-      "0109-ruleOrder-hitpolicy": "#2929: declared no-hit defaults are discarded (guarded by a no-hit witness)",
-      "0110-outputOrder-hitpolicy": "#2930: empty nonaggregate hits produce [] instead of null (guarded by a no-hit witness)",
-      "0119-multi-collect-hitpolicy": "#2930: empty nonaggregate hits produce [] instead of null (guarded by a no-hit witness)"
+      "0108-first-hitpolicy": "declared no-hit defaults are discarded (guarded by a no-hit witness)",
+      "0109-ruleOrder-hitpolicy": "declared no-hit defaults are discarded (guarded by a no-hit witness)",
+      "0110-outputOrder-hitpolicy": "empty nonaggregate hits produce [] instead of null (guarded by a no-hit witness)",
+      "0119-multi-collect-hitpolicy": "empty nonaggregate hits produce [] instead of null (guarded by a no-hit witness)"
     },
     "compliance-level-3": {
       "count": 120,

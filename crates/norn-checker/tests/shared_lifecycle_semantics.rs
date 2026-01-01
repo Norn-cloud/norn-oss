@@ -6,7 +6,7 @@
     reason = "integration-test crate"
 )]
 
-//! What `norn-kernel` enforces at commit (T2-KER-2b) is what the checker
+//! What `norn-kernel` enforces at commit is what the checker
 //! validates: the lifecycle refusal codes (`norn_ir::lifecycle_codes`) are
 //! exactly the checker's static codes, and the effective lifecycles
 //! (`norn_ir::effective_lifecycles`) equal the checker's

@@ -1,0 +1,82 @@
+name: CLI release
+on:
+  push:
+    branches: [main]
+permissions: {}
+concurrency:
+  group: cli-release-${{ github.sha }}
+  cancel-in-progress: false
+jobs:
+  build:
+    name: Build norn for linux-x86_64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read # Check out this commit.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the CLI and registry archives
+        env:
+          RUSTUP_TOOLCHAIN: 1.100.0
+          CARGO_INCREMENTAL: "0"
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          source_commit=$(git log -1 --format='%(trailers:key=Norn-Source,valueonly)' "$GITHUB_SHA" | tr -d '[:space:]')
+          [[ $source_commit =~ ^[0-9a-f]{40}$ ]] || { echo "::error::$GITHUB_SHA names no Norn-Source commit"; exit 1; }
+          cargo build --locked --release -p norn-cli --bin norn
+          stage=$(mktemp -d)
+          cp target/release/norn LICENSE NOTICE "$stage/"
+          printf '%s\n' "$source_commit" > "$stage/commit.txt"
+          "$stage/norn" --version
+          mtime=$(git log -1 --format=%ct "$GITHUB_SHA")
+          mkdir dist
+          tar --sort=name --mtime="@$mtime" --owner=0 --group=0 --numeric-owner -C "$stage" -cf - norn commit.txt LICENSE NOTICE | gzip -n > dist/norn-linux-x86_64.tar.gz
+          tar --sort=name --mtime="@$mtime" --owner=0 --group=0 --numeric-owner -cf - registry | gzip -n > dist/norn-registry.tar.gz
+          (cd dist && sha256sum norn-linux-x86_64.tar.gz norn-registry.tar.gz > SHA256SUMS)
+          printf '%s\n' "$source_commit" > dist/source-commit
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cli-release
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish the cli release
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write # Create the cli-<commit> release and its tag on this commit.
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cli-release
+          path: dist
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="cli-$GITHUB_SHA"
+          source_commit=$(tr -d '[:space:]' < dist/source-commit)
+          [[ $source_commit =~ ^[0-9a-f]{40}$ ]] || { echo "::error::the build named no source commit"; exit 1; }
+          (cd dist && sha256sum -c --quiet SHA256SUMS)
+          state=$(gh release view "$tag" --repo "$REPOSITORY" --json isDraft --jq .isDraft 2> /dev/null || echo none)
+          case $state in
+            false) echo "::notice::$tag is already published; its assets stay as they are"; exit 0 ;;
+            true) gh release delete "$tag" --repo "$REPOSITORY" --yes ;;
+          esac
+          {
+            printf 'norn CLI for linux-x86_64 and the registry, built from this commit.\n\n'
+            printf 'Source commit: %s\n\n' "$source_commit"
+            printf '```\n'
+            cat dist/SHA256SUMS
+            printf '```\n'
+          } > notes.md
+          gh release create "$tag" dist/norn-linux-x86_64.tar.gz dist/norn-registry.tar.gz dist/SHA256SUMS \
+            --repo "$REPOSITORY" --target "$GITHUB_SHA" --title "$tag" --notes-file notes.md

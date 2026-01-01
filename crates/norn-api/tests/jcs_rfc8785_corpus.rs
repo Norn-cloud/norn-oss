@@ -6,8 +6,7 @@
 )]
 
 //! RFC 8785 (JCS) conformance of `norn_api::jcs` against the reference
-//! implementation's test data (#1429).
-//!
+//! implementation's test data.
 //! The vectors are vendored byte-identical under
 //! `third_party/json-canonicalization/testdata` (Apache-2.0, pinned in
 //! `registry/standards/cyberphone-json-canonicalization.source.json`): each

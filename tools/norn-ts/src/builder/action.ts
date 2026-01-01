@@ -1,11 +1,3 @@
-/**
- * Closure-free ActionIR builder (T7-TS-2, #2690): the lowering target of
- * `Norn.action`. Mirrors `ActionPayload` and the closed
- * `ActionEffectProgram` enum in `crates/norn-ir`; input and output schemas are
- * closed value schemas (from Effect Schema, `src/compiler/schema.ts`, or
- * written with `S`). The Rust checker owns every consistency rule (the effect
- * target, declared transitions, write sets, preconditions).
- */
 import type { Json } from "../canonical.ts"
 import { type BuildDiagnostic, Diagnostics, type SourceLocation, located } from "./diagnostics.ts"
 import type { ObjectTypeDef } from "./entity.ts"
@@ -54,7 +46,6 @@ export interface ActionCreateLink {
 
 export type WriteChange = "created" | "modified" | "deleted"
 
-/** A connector command the action enqueues (ERPNext write-back through perform, #3028). */
 export interface ActionCommand {
   readonly connector: string
   readonly operation: "submit" | "create" | "update" | "cancel"
@@ -143,9 +134,7 @@ export interface ActionDef extends Localized {
   readonly ledgerCategory?: string
   readonly input: ObjectSchema
   readonly output: ObjectSchema
-  /** D66: display-only labels for top-level input fields. */
   readonly inputLabels?: Readonly<Record<string, Labels>>
-  /** D66: wizard steps over the input, emitted as `inputSchema["x-norn"].groups`. */
   readonly inputGroups?: ReadonlyArray<InputGroup>
   /** Ordered read slice, with property keys rooted at `from: "input"`. */
   readonly slice: ReadonlyArray<SliceDecl>
@@ -164,10 +153,6 @@ export interface ActionDef extends Localized {
   readonly quantityEffect?: ActionQuantityEffect
   /** ActionIR `access`: the policy artifact that authorizes calls. */
   readonly access?: { readonly artifactId: string; readonly version?: string }
-  /**
-   * ACTOR-INDEPENDENT-1: protected actor properties of the effect target whose
-   * recorded principal must differ from the verified principal calling.
-   */
   readonly independentOf?: ReadonlyArray<string>
   /** The compensating action's id. */
   readonly compensation?: string
@@ -257,11 +242,6 @@ export type ActionBuildResult =
 const ACTION_ID = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/
 const omitEmpty = <T>(list: ReadonlyArray<T>): ReadonlyArray<T> | undefined => (list.length === 0 ? undefined : list)
 
-/**
- * The input schema with its D66 display data: each labelled field's title
- * and description, and the groups on the root. The checker owns every rule
- * over them (bounds, pointers, uniqueness); nothing here judges them.
- */
 function labelledInput(def: ActionDef): ObjectSchema {
   const labels = def.inputLabels ?? {}
   const properties = Object.fromEntries(

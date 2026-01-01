@@ -1,11 +1,9 @@
-//! Typed Setting root: the payload of a `setting` artifact (T1-IR-1e, #2820;
-//! typed value T1-IR-2, #2430).
-//!
+//! Typed Setting root: the payload of a `setting` artifact (
+//! typed value).
 //! A setting is one reviewed, effective-dated configuration value under a
 //! stable key. The root mirrors today's validator exactly: it is closed at the
 //! top, and its nested objects keep the members the validator does not check
 //! in a flattened `additional` map (see [`crate::members`]).
-//!
 //! `value` is a [`SettingValue`], a union tagged by the wire `valueType`: a
 //! `number` settings use the shared exact decimal-string literal on the wire.
 //! This keeps economic values out of definition JSON's binary64 representation;

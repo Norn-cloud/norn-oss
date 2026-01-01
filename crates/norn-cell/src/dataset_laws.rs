@@ -1,5 +1,4 @@
-//! MANIFEST-LAWS-1 (#1381): the laws and invariants of a dataset run set-based.
-//!
+//! MANIFEST-LAWS-1: the laws and invariants of a dataset run set-based.
 //! Every invariant and governing law of the dataset's type becomes one
 //! [`RuleCheck`]. Its condition and predicate are lowered from the admitted
 //! ZEN source through `governing_laws::law_row_tree`, the VIEW-ENGINE-1 row
@@ -13,7 +12,6 @@
 //! subset makes every row residue. The cell decides residue rows with the
 //! per-row path's own evaluator ([`CellStore::residue_findings`]), so the held-back set
 //! and the findings are the per-row path's by construction.
-//!
 //! The held-back rule is the per-row one (DATA-QUARANTINE,
 //! `snapshot_observe::finding_quarantines`). A row that fails a rule that
 //! holds is held back as a set. Clean rows are trusted in the same commit.
@@ -221,7 +219,6 @@ impl<E: SqlEngine> CellStore<E> {
     /// fuel also carries the row's typed-property charge
     /// (`snapshot_observe::observation_typed_fuel`), so the checks' fuel
     /// together bounds what the per-row evaluator charges a row.
-    ///
     /// # Errors
     /// `bulk.unsupported_law` for a law the per-row evaluator refuses or one
     /// that reads a link (a dataset row has none), or an unknown type.
@@ -303,7 +300,6 @@ impl<E: SqlEngine> CellStore<E> {
     /// (`snapshot_observe::observation_rule_findings`). LAW-04: only the
     /// rules the engine left to a row are taken from it; the engine's own
     /// decisions of the row's other rules stand.
-    ///
     /// # Errors
     /// A row the per-row path cannot evaluate, which refuses the dataset.
     pub fn residue_findings(

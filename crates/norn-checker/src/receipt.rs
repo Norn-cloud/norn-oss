@@ -1,6 +1,5 @@
-//! The checker receipt (#2851, completing #2519): what one artifact-set check
+//! The checker receipt (completing ): what one artifact-set check
 //! was run over and under, content-addressed so later tiers can pin it.
-//!
 //! [`check_artifact_set_with_receipt`] runs [`crate::check_artifact_set`] and
 //! issues a [`CheckReceipt`] binding the semantic artifact set
 //! ([`ArtifactSetRef`]), resource-limit profile ([`LimitProfileRef`]), derived
@@ -60,8 +59,7 @@ pub const CHECKER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// The ZEN Expression checker profile a receipt records beside the type
 /// environment: `norn_expr::check::CHECKER_PROFILE`, the versioned Norn
-/// profile `norn-zen/7` published in `crates/norn-expr/README.md`
-/// (T1-EXPR-6, #2766).
+/// profile `norn-zen/7` published in `crates/norn-expr/README.md`.
 pub const EXPR_PROFILE: &str = norn_expr::check::CHECKER_PROFILE;
 
 /// The hash profile of every hash in a receipt.

@@ -13,16 +13,16 @@ Norn is in alpha. Read "What works where" first.
 
 ## Which CLI (`norn` vs `norn-ts`)
 
-Two distinct CLIs ship in this repository ([#1451](https://github.com/Norn-cloud/norn-oss/issues/1451)):
+Two distinct CLIs ship in this repository:
 
 - **`norn-ts`** in `tools/norn-ts`: `setup`, `init`, `codegen`, `seed`, `plan`, `apply`, plus TS-wrapped `dev`, `fmt`, `check`, `compile`, `profile`, `question`, `dashboard`, `explain`. Inside a project made by `norn-ts init`, run it as `bunx norn-ts`.
-- **`norn`** (native Rust binary) in `crates/norn-cli` (cached at `~/.cache/norn/runtime/bin/norn`): `check --source` / `--artifacts`, `compile`, `fmt`, `profile`, `question`, `dashboard`, `test`, `dev`, `explain`, `eval`, `mcp`, `remote`, `cell`, `source`, `capabilities`, `openapi`, `source-digest`, `version`.
+- **`norn`** (native Rust binary) in `crates/norn-cli` (cached at `$XDG_CACHE_HOME/norn/runtime/bin/norn`): `check --source` / `--artifacts`, `compile`, `fmt`, `profile`, `question`, `dashboard`, `test`, `dev`, `explain`, `eval`, `mcp`, `remote`, `cell`, `source`, `capabilities`, `openapi`, `source-digest`, `version`.
 
 For a concise CURRENT-only reference (including copy-paste recipes and top pitfalls), see the [Agent Handbook](agent-handbook.md).
 
 ## 1. Install the runtime (prebuilt or from source)
 
-Each `drop-*` release attaches the prebuilt checker WASM (`norn-checker-wasm.tar.gz`), local dev host (`norn-dev-host-PLATFORM.tar.gz`), Rust `norn`, `@norn/sdk`, Python client, `install.sh`, and `SHA256SUMS` ([`scripts/release/assets.sh`](../../scripts/release/assets.sh)). The fastest way from a checkout is `norn setup`, which downloads and verifies the checker WASM, dev host, and Rust `norn` into `~/.cache/norn/runtime/`:
+Each `drop-*` release attaches the prebuilt checker WASM (`norn-checker-wasm.tar.gz`), local dev host (`norn-dev-host-PLATFORM.tar.gz`), Rust `norn`, `@norn/sdk`, Python client, `install.sh`, and `SHA256SUMS` ([`scripts/release/assets.sh`](../../scripts/release/assets.sh)). The fastest way from a checkout is `norn setup`, which downloads and verifies the checker WASM, dev host, and Rust `norn` into `$XDG_CACHE_HOME/norn/runtime/`:
 
 ```sh
 git clone https://github.com/Norn-cloud/norn-oss && cd norn

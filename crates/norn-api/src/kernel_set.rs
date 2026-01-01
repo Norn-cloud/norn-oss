@@ -214,7 +214,7 @@ fn admit_with(
     })
 }
 
-/// PRINCIPAL-INPUT-1 (#1091): a set that declares a principal attribute
+/// PRINCIPAL-INPUT-1: a set that declares a principal attribute
 /// catalog is admitted only when the catalog agrees with what the set's own
 /// access rules use each principal attribute at
 /// ([`norn_kernel::authz::admit_principal_catalog`]). A host compiles its
@@ -222,7 +222,6 @@ fn admit_with(
 /// would leave the cell serving no action, so it is refused here, before
 /// anything is installed. A set that declares no catalog is not checked.
 /// `model` is the set's model before the kernel's own types are added.
-///
 /// # Errors
 /// The catalog disagrees with the access rules, as one
 /// `artifact_set.policy.principal_catalog_conflict` finding.
@@ -320,9 +319,8 @@ pub fn kernel_model(artifacts: &[ArtifactEnvelope]) -> Result<Model, KernelRefus
 /// HOST-REOPEN-1: the model a host serves `artifacts` under, as provisioning
 /// installs it and a restarted host rebuilds it from the retained set: the
 /// kernel model with the kernel's action receipt and owned-row types. Every
-/// definitions install uses it (DEFS-REOPEN-1), so no install commits a
+/// definitions install uses it, so no install commits a
 /// layout the next open would refuse.
-///
 /// # Errors
 /// The set's model does not project, or declares a kernel-reserved name.
 pub fn serving_model(artifacts: &[ArtifactEnvelope]) -> Result<Model, String> {
@@ -354,7 +352,6 @@ pub fn serving_model_keeping(
 /// revision whose recorded model hash is `model_hash`. That is
 /// [`serving_model`], unless the revision was installed keeping the call
 /// record's `principalInputs` column: the recorded hash says which.
-///
 /// # Errors
 /// As [`serving_model`].
 pub fn serving_model_installed(

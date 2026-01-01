@@ -1,5 +1,4 @@
-//! HOST-READ-4: an object's link neighbourhood and its source lineage (D67).
-//!
+//! HOST-READ-4: an object's link neighbourhood and its source lineage.
 //! A link is existence-level: it names two rows and nothing of their values.
 //! It is listed only when the caller holds Population on both endpoints (and
 //! on each endpoint's collection); a link to a row the caller cannot see is
@@ -9,7 +8,6 @@
 //! and the snapshot, so it fits the host's query bound whatever the ids'
 //! length. It carries no value and no raw id, and the cell's
 //! physical keyset position never leaves the server.
-//!
 //! Lineage is value-level: it needs Values and Sources on the row. A withheld,
 //! source-withheld, quarantined or absent object, and one without a retained
 //! source bundle, all refuse with the same opaque 404.
@@ -501,8 +499,7 @@ fn scan_links<E: SqlEngine>(
     }
 }
 
-/// HOST-READ-4: one page of the links touching an object (D67).
-///
+/// HOST-READ-4: one page of the links touching an object.
 /// # Errors
 /// A denied gate (the opaque 403); an absent, invisible or quarantined object
 /// (404); an invalid query (400 with every violation); a cursor that does not
@@ -637,8 +634,7 @@ fn requested_row<E: SqlEngine>(
     Ok(())
 }
 
-/// HOST-READ-4: where an object's current version came from (D67).
-///
+/// HOST-READ-4: where an object's current version came from.
 /// # Errors
 /// A denied gate (the opaque 403); an absent, quarantined, withheld or
 /// source-withheld object, or one without a retained source bundle (one 404);

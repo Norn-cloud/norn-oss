@@ -1815,7 +1815,7 @@
       "message": "a declared source command or activation contract is invalid: {$detail}"
     },
     "rule.validation.jdm_custom_node_rejected": {
-      "message": "customNode is not admitted by the Norn profile: inline custom nodes are rejected (D33); use a pool Function"
+      "message": "customNode is not admitted by the Norn profile: inline custom nodes are rejected; use a pool Function"
     },
     "rule.validation.jdm_cycle": {
       "message": "nodes {$nodeIds} form a cycle; a decision graph is acyclic"
@@ -1830,7 +1830,7 @@
       "message": "functionNode is not admitted by the Norn profile: JavaScript is forbidden in the deterministic core"
     },
     "rule.validation.jdm_hit_policy_rejected": {
-      "message": "hit policy {$policy} is not admitted by the Norn profile: JDM admits first and collect; other DMN hit policies are translated or rejected at DMN ingress (T3-DEC-4)"
+      "message": "hit policy {$policy} is not admitted by the Norn profile: JDM admits first and collect; other DMN hit policies are translated or rejected at DMN ingress"
     },
     "rule.validation.jdm_invalid_edge": {
       "message": "edge {$edgeId} {$problem}"

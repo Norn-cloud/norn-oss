@@ -5,7 +5,6 @@
 //! before this crate: compact Serde JSON with recursively ordered object keys,
 //! the historical artifact null pruning, and an unprefixed SHA-256 digest.
 
-// Deterministic core policy (#3299); host adapters retain their own arithmetic/collections.
 #![deny(
     clippy::float_arithmetic,
     clippy::integer_division,
@@ -27,8 +26,7 @@ pub mod number;
 use byte_len::CanonicalSink;
 pub use byte_len::canonical_json_byte_len;
 
-/// Deterministic per-thread work counters for the commit path (#1421, #1417 T0).
-///
+/// Deterministic per-thread work counters for the commit path.
 /// Counts, never timings: each counter is the number of times a piece of work
 /// ran on the current thread since the last [`counters::take`]. Without the
 /// `counters` feature every function is an empty inline body and [`counters::take`]
@@ -549,12 +547,11 @@ pub fn parse(input: impl AsRef<[u8]>) -> Result<JsonValue, CanonicalJsonError> {
 
 /// Parse one JSON document like [`parse`], with numbers normalized to exact
 /// Norn1 decimal strings, but strings and object keys kept verbatim (no NFC
-/// normalization): the exact ingress parse for runtime values (#2770), which
+/// normalization): the exact ingress parse for runtime values, which
 /// must not change user text. Hash the result with [`serialize`] for Norn1,
 /// which normalizes. Exact-byte commitments instead retain the original input
 /// or [`serialize_json_verbatim`] output; this parser validates those bytes,
 /// but its normalized numbers must not replace the commitment's bytes.
-///
 /// # Errors
 ///
 /// Returns the same errors as [`parse`].
@@ -565,10 +562,9 @@ pub fn parse_json_verbatim(input: impl AsRef<[u8]>) -> Result<JsonValue, Canonic
 /// Parse one JSON document like [`parse_json_verbatim`], but with every
 /// [`JsonValue::Number`] the validated number token exactly as written, not
 /// expanded to a Norn1 decimal: the read for a consumer that parses numbers
-/// itself (JCS's binary64 read, #1526), so an exponent such as `1e-1048576`
+/// itself (JCS's binary64 read), so an exponent such as `1e-1048576`
 /// is never expanded and so never meets [`MAX_CANONICAL_NUMBER_BYTES`].
 /// Duplicate member names are refused as by [`parse`].
-///
 /// # Errors
 ///
 /// Returns the same errors as [`parse`], except a number's exact expansion.
@@ -603,12 +599,10 @@ pub fn serialize_json_verbatim<T: Serialize + ?Sized>(
 }
 
 /// Sort generated JSON object keys without normalizing Unicode or number tokens.
-///
 /// PROOF-BIND-1: generated commitments have identical bytes under either Serde
 /// map backend. Arrays retain order; strings retain their exact Unicode spelling,
 /// and numbers retain the serialized token, without floating-point conversion.
 /// This is distinct from Norn1 equivalence and from raw source-byte commitments.
-///
 /// # Errors
 /// Returns serialization errors or the validation errors of [`parse_json_tokens`].
 pub fn canonical_json_exact_of<T: Serialize + ?Sized>(
@@ -688,25 +682,19 @@ pub fn canonicalize_json(input: impl AsRef<[u8]>) -> Result<Vec<u8>, CanonicalJs
 /// The value is encoded with Serde JSON and then parsed and re-serialized under
 /// Norn1 (sorted keys, NFC strings, exact numbers), so the bytes never depend
 /// on `serde_json`'s map backend. `preserve_order` (insertion order) is
-/// feature-unified into any build that links `cedar-policy` (#2882). This is
+/// feature-unified into any build that links `cedar-policy`. This is
 /// the typed serialization path for Norn1 hashes. Existing exact-byte
 /// commitments instead use [`serialize_json_verbatim`], also owned by this
 /// crate; the skeleton guard rejects raw Serde JSON byte encodings elsewhere.
-///
 /// # Errors
 ///
 /// [`CanonicalJsonError::Serialize`] if Serde JSON cannot encode the value,
 /// or any Norn1 canonicalization error (for example a non-finite number).
 ///
 /// # Panics
-///
 /// Debug builds only: if the direct encoding and the text path ever produce
-/// different bytes (INGEST-CANONICAL-ONCE-1), which is a bug in this crate.
+/// different bytes, which is a bug in this crate.
 pub fn canonical_json_of<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>, CanonicalJsonError> {
-    // INGEST-CANONICAL-ONCE-1: encode once, straight to the Norn1 value the
-    // text below would parse to; the text path decides whatever that
-    // declines or refuses, so results and refusals are its own. Debug builds
-    // take both and require the same bytes.
     if let Some(direct) = direct::to_value(value)
         && let Ok(bytes) = serialize(&direct)
     {
@@ -1254,7 +1242,7 @@ pub fn write_canonical_string(value: &str, output: &mut String) {
 }
 
 /// Unicode Normalization Form C of `value`: the form Norn1 canonicalizes
-/// strings to, also an `EntityIR` v2 identity-key normalization step (#2848).
+/// strings to, also an `EntityIR` v2 identity-key normalization step.
 #[must_use]
 pub fn nfc(value: &str) -> String {
     // The quick check's `Yes` is definitive (UAX #15): the text is already in
@@ -1269,7 +1257,7 @@ pub fn nfc(value: &str) -> String {
 }
 
 /// Unicode Normalization Form KC (compatibility composition) of `value`: an
-/// `EntityIR` v2 identity-key normalization step (#2848).
+/// `EntityIR` v2 identity-key normalization step.
 #[must_use]
 pub fn nfkc(value: &str) -> String {
     value.nfkc().collect()
@@ -2915,7 +2903,7 @@ mod direct_equivalence {
     #[derive(Serialize)]
     struct Text(&'static str);
 
-    /// #1527 S3: Serde JSON's raw emitter takes the text as a string only. A
+    /// Serde JSON's raw emitter takes the text as a string only. A
     /// `char`, a unit variant or a newtype is its refusal, and must be in
     /// every build, not only where a debug cross-check runs.
     #[test]

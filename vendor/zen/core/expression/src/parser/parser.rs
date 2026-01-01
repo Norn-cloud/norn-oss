@@ -1,6 +1,6 @@
 #![expect(
     clippy::disallowed_types,
-    reason = "Norn #3404: these maps use BuildNoHashHasher (identity hashing), so iteration order is deterministic"
+    reason = "these maps use BuildNoHashHasher (identity hashing), so iteration order is deterministic"
 )]
 use crate::functions::{FunctionKind, MethodKind};
 use crate::lexer::{
@@ -1221,7 +1221,7 @@ impl<'arena, 'token_ref, Flavor> Parser<'arena, 'token_ref, Flavor> {
     }
 
     /// Conditional
-    /// condition_node ? on_true : on_false
+    /// condition_node ? on_true: on_false
     pub(crate) fn conditional<F>(
         &self,
         condition: &'arena Node<'arena>,

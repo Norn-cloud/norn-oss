@@ -1,7 +1,7 @@
-// T7-EFX-4 (#2787): Effect Schema syntax -> the checker's closed value schema
-// (Function I/O, action input/output, RuleIR contracts). Golden: closed.schemas.json.
-// Unknown keys: every record is closed (additionalProperties: false). Missing vs
-// null: optionalKey drops the member from `required`; NullOr has no closed form.
+
+
+
+
 import { Schema, pipe } from "effect"
 import { String as Text } from "effect/Schema"
 

@@ -155,7 +155,7 @@ fn an_answer_is_accepted_only_for_the_snapshot_prepared() -> Result<(), Box<dyn 
     Ok(())
 }
 
-/// D136 / Core 03: a historical read (a valid-time `as_of` or a knowledge
+/// / Core 03: a historical read (a valid-time `as_of` or a knowledge
 /// cutoff's model) needs `exact_bitemporal`; a current read needs nothing.
 #[test]
 fn historical_reads_need_exact_bitemporal() -> Result<(), Box<dyn std::error::Error>> {

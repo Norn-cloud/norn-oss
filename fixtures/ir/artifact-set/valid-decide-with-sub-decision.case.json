@@ -1,5 +1,5 @@
 {
-  "description": "A RuleIR v2 decide graph whose sub-decision resolves to a RuleIR v2 graph in the set, whose commands invoke an action, and whose fact changes set a property of retail.Sku (T3-DEC-1, T3-LIFE-2).",
+  "description": "A RuleIR v2 decide graph whose sub-decision resolves to a RuleIR v2 graph in the set, whose commands invoke an action, and whose fact changes set a property of retail.Sku.",
   "base": [],
   "artifacts": [
     "ir/retail-reorder.action.json",

@@ -19,7 +19,7 @@
 )]
 
 //! `norn-decisions` behaviour beyond the corpus: determinism and replay,
-//! insertion-independent map order, exact numeric goldens (T3-NUM-1),
+//! insertion-independent map order, exact numeric goldens,
 //! typed strict-error and budget details, input binding and schema checks,
 //! sub-decision closure admission, and the engine pin.
 
@@ -317,8 +317,6 @@ fn numeric_goldens_are_exact() {
 
 #[test]
 fn outputs_beyond_f64_are_exact() {
-    // The engine computes 2^53 + 1 exactly, and the canonical DecisionOutput
-    // carries it exactly (#2770): no f64, no refusal, no rounding.
     let decision = admit_inline(&commands_rule(
         "demo.rule.exact",
         &closed(&json!({ "a": { "type": "number" } })),
@@ -531,7 +529,7 @@ fn refused_at_call(outcome: &Outcome) -> bool {
     node_id == "call"
 }
 
-/// #1708: an ordinary (non-fold) sub-decision is held to its declared
+/// an ordinary (non-fold) sub-decision is held to its declared
 /// input and output records at every invocation, not only fold steps.
 #[test]
 fn ordinary_sub_decisions_are_held_to_their_declared_schemas() -> Built<()> {
@@ -554,7 +552,7 @@ fn ordinary_sub_decisions_are_held_to_their_declared_schemas() -> Built<()> {
     Ok(())
 }
 
-/// #1708: a helper runs on its declared members only. An undeclared caller
+/// a helper runs on its declared members only. An undeclared caller
 /// member is absent inside the helper, so no value of it can change the
 /// helper's result; declared members still flow through.
 #[test]
@@ -585,7 +583,7 @@ fn an_undeclared_caller_member_cannot_reach_a_helper() -> Built<()> {
     Ok(())
 }
 
-/// #1708: a temporal value crosses a helper boundary in the canonical string
+/// a temporal value crosses a helper boundary in the canonical string
 /// form its `string` schema checked, in both directions: the helper and its
 /// caller apply string operations to it.
 #[test]
@@ -909,7 +907,6 @@ fn numeric_defaults_come_from_source_text() {
             "{number}"
         );
     }
-    // From the artifact's source text, numeric defaults are exact (#2770).
     let source = r#"{ "commands": [{ "actionId": "x", "value": 10000000000000001 }] }"#;
     rule_json["defaults"] = serde_json::from_str(source).unwrap();
     let exact = exact_record(source);
@@ -1062,7 +1059,7 @@ fn folded(
     Ok(result.output.commands[0]["state"].clone())
 }
 
-/// #1708: a fold carries its accumulator in the exact spelling its schema
+/// a fold carries its accumulator in the exact spelling its schema
 /// checked: a decomposed string survives the initial value (an empty fold
 /// returns it) and every step (each step returns it as a literal; fold
 /// arithmetic is numeric, so a step cannot concatenate).

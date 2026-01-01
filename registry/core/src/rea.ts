@@ -1,16 +1,3 @@
-/**
- * `norn.core` physics: the generative primitives every other pack maps onto
- * (REA; norn#56). Domain and system types implement these
- * interfaces; the laws they carry are registered, with their evidence, in
- * `verification/core-physics-v1/obligations.json` (the norn.core laws PRs,
- * norn#77 and norn#90).
- *
- * Currencies on these interfaces stay `core.code` for pack compatibility while
- * `iso4217.currency_code` is materialized in `std.value_types.entity`. The
- * per-record laws (non-negative/positive quantity, non-zero/positive amount,
- * and unit/currency exclusivity) are enforced directly as interface invariants
- * over the materialized value-type catalogs (#1583).
- */
 import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
 

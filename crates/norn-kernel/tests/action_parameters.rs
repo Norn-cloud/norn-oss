@@ -7,7 +7,7 @@
 )]
 
 //! End-to-end `SliceKey::Parameter` execution tests in `norn-kernel`:
-//! - D07 / PARAM-EXACT-1 / PARAM-BOUND-1 resolution (half-open effective windows,
+//! - / PARAM-EXACT-1 / PARAM-BOUND-1 resolution (half-open effective windows,
 //!   scope precedence fallthrough, supersession, explicit default, missing/gap
 //!   refusal, equal-precedence & shadowed overlap refusal, wrong scope, malformed
 //!   setting fact, read authorization concealment).
@@ -1105,7 +1105,7 @@ fn parameter_slice_enforces_type_read_authz_when_optional_parent_is_omitted() {
     assert!(matches!(denied, ActionRefusal::TargetNotFound));
 }
 
-/// AUTH-INDEPENDENT-PERSON (#618): an approval binds the parameter its commit
+/// AUTH-INDEPENDENT-PERSON: an approval binds the parameter its commit
 /// pinned. A setting restated at a new version with the same value leaves the
 /// posted amounts as they were, yet the commit under the earlier approval is
 /// refused.

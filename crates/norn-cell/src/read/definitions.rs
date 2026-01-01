@@ -213,10 +213,9 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         validate_active_definition_pointer(self.conn)
     }
 
-    /// ADMIT-CACHE-1 (#1533): the active definitions' identity, its version
+    /// ADMIT-CACHE-1: the active definitions' identity, its version
     /// and admission receipt digest, without loading its payload: what a host
     /// keys the work it does once per definitions version by.
-    ///
     /// # Errors
     /// SQL errors or a dangling active-version pointer.
     pub fn active_definitions_identity(&self) -> Result<Option<(u64, String)>, CellError> {
@@ -241,7 +240,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
     }
 
     /// Whether a retained definition set is installed at `version`, without
-    /// loading it: exactly `installed_definitions(Some(version)).is_some()`
+    /// loading it: exactly `installed_definitions(Some(version)).is_some`
     /// for any version at or below the active one.
     ///
     /// # Errors
@@ -432,13 +431,12 @@ fn decode_definition_rows(
 }
 
 impl<E: SqlEngine> StoreReader<'_, E> {
-    /// PRIVACY-4 / S2 (#1547, #1559): verify that no grouped, filtered, measure
+    /// PRIVACY-4 / S2: verify that no grouped, filtered, measure
     /// or time path of `plan` (including every lowered sum's metric default
     /// filters) reads marked or unclassified values in `world`. When
     /// `historical` is true, any current, past or deleted version of a
     /// referenced property that holds a label or lacks immutable classification
     /// evidence is refused.
-    ///
     /// Pass `has_marking_catalog = true` when the caller already knows the
     /// active definition catalog declares markings; when `false`, the guard
     /// still resolves the retained definition catalog, model property markings,

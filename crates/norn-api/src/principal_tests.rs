@@ -9,7 +9,7 @@ use super::*;
 use ed25519_dalek::{Signer, SigningKey};
 use serde_json::json;
 
-const ISSUER: &str = "https://studio-preview.norn.cloud";
+const ISSUER: &str = "https://studio.example.com";
 const NOW: u64 = 1_800_000_000;
 
 fn key(seed: u8) -> SigningKey {
@@ -188,7 +188,7 @@ fn a_jwks_without_ed25519_keys_is_refused() {
     assert!(TokenVerifier::from_jwks(ISSUER, "norn-host", "{}", &STUDIO_ROLES).is_err());
 }
 
-/// AUTH-INDEPENDENT-PERSON (#618): only the issuer's explicit claim names the
+/// AUTH-INDEPENDENT-PERSON: only the issuer's explicit claim names the
 /// person behind a token. Two sessions naming one person resolve to that one
 /// person; a user token without the claim names none (its session subject never
 /// stands in); a service key naming a person, or a malformed claim, is refused.

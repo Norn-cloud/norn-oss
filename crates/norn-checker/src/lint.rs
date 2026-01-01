@@ -1,14 +1,10 @@
-//! Ontology lint ("clippy for ontologies"; 2026-09-09 ruling §6): a T3
 //! ontology profile of deterministic rules over an artifact set, with
 //! Spectral-style severity kept separate from gating.
-//!
 //! # Rules
-//!
 //! Every rule is registered in [`rules::RULES`] under a stable rule id
 //! (`NORN-NAME-001`) and emits one stable diagnostic code
 //! (`ontology.lint.*`, registered in [`crate::codes::REGISTRY`] with its
 //! severity). Each rule is a pure function of the [`LintInput`]:
-//!
 //! | rule | code | severity | module |
 //! | --- | --- | --- | --- |
 //! | `NORN-NAME-001` | `ontology.lint.plural_type_name` | warning | [`naming`] |
@@ -24,14 +20,13 @@
 //! | `NORN-OBJ-003` | `ontology.lint.deep_hierarchy` | warning | [`smells`] |
 //! | `NORN-REL-001` | `ontology.lint.weak_relationship` | warning | [`smells`] |
 //! | `NORN-SRC-003` | `ontology.lint.source_mirroring` | warning | [`smells`] |
-//!
 //! Each module documents its rule's exact, deterministic test. The smells
 //! (tier 2) take [`LintThresholds`], whose [`Default`] is the documented
 //! profile (mega-object above 40 own members, more than 3 supertypes,
 //! source mirroring at 5 or more shared names covering 80% of both sides);
 //! the same values are listed per rule in [`rules::RULES`]. [`fingerprint`]
 //! is the structural fingerprint the smells and nearest-concept retrieval
-//! (T8-SIM-1) share.
+//! share.
 //!
 //! # Severity and gating
 //!
@@ -40,12 +35,11 @@
 //! default fails on errors only, so warnings inform without blocking.
 //!
 //! # Inputs
-//!
 //! Findings are reported on the candidate artifacts only. The installed base
 //! resolves names (supertypes, duplicates of base definitions, mapping
 //! targets) and is never linted. Mapping coverage arrives as
 //! [`MappingCoverage`] values computed by the `MappingIR` compile step
-//! (T8-MAP-1b); the lint does not read mappings itself.
+//! the lint does not read mappings itself.
 
 pub mod coverage;
 pub mod duplicates;

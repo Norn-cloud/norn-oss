@@ -1,6 +1,5 @@
 //! Decider laws and a pre-extraction reference for the ring-0 action
-//! transition (T2-KER-2a).
-//!
+//! transition.
 //! The model is a transcription of the check order `norn-engine`'s
 //! `commit_versioned_action_effect` applied before the extraction (identity →
 //! protocol ownership → exact replay → duplicate/missing preconditions → CAS

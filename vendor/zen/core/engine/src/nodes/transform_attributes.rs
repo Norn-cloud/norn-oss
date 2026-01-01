@@ -15,7 +15,7 @@ pub(crate) trait TransformAttributesExecution {
 impl TransformAttributesExecution for TransformAttributes {
     #[expect(
         clippy::await_holding_refcell_ref,
-        reason = "Norn #3404: loop mode reads the input array while each element is evaluated; evaluation never mutates its input"
+        reason = "loop mode reads the input array while each element is evaluated; evaluation never mutates its input"
     )]
     async fn run_with<F, Fut>(&self, ctx: NodeContextBase, evaluate: F) -> NodeResult
     where

@@ -1,5 +1,4 @@
-//! Compartmented need-to-know disclosure benchmark (#1874).
-//!
+//! Compartmented need-to-know disclosure benchmark.
 //! Exercises incomparable flat compartments (`compartment.alpha`,
 //! `compartment.beta`) and their conjunction (`compartment.alpha` +
 //! `compartment.beta`) over a typed TypeScript pack compiled into
@@ -17,7 +16,6 @@
 //!   positive `ACTION-REF-IFC-1` allow witness with committed link verification,
 //!   marked predicate influence refusal leaving state unchanged, and
 //!   conjunction taint propagation.
-//!
 //! Honest scope: models flat incomparable need-to-know compartments and their
 //! conjunction; makes no claim of ordered Bell-LaPadula dominance.
 #[cfg(not(target_arch = "wasm32"))]
@@ -722,20 +720,15 @@ mod tests {
             "guarded lifecycle path must honestly surface LIFE-SOUND Unknown"
         );
 
-        // RED-TEAM-1 (structural): 0 scope confinement, 0 unauthenticated settlements, 0 self-ratification.
         let report = analyze_red_team(&fixture.envelopes);
         assert!(report.scope_confinement.is_empty(), "{report:#?}");
         assert!(report.unauthenticated_settlements.is_empty(), "{report:#?}");
         assert!(report.self_ratifiable_transitions.is_empty(), "{report:#?}");
 
-        // LAW-HONESTY-1 (structural): every pack law classifies cleanly as enforced.
         let honesty = classify_law_honesty(&fixture.envelopes);
         assert_eq!(honesty.len(), 1);
         assert_eq!(honesty[0].enforcement, LawEnforcementStatus::Enforced);
 
-        // ORIGIN-DATAFLOW-1 (structural negative witness): derive an update_only mutation
-        // directly from the compiled `intel.dossier.register.action` artifact and verify
-        // Ring-0 emits the exact `TARGET_NOT_WRITABLE` diagnostic for `alpha_brief`.
         let mut tampered = fixture.raw_values.clone();
         let mut tamper_action = fixture
             .raw_json

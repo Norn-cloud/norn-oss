@@ -1,6 +1,5 @@
 //! Admission of a compiled artifact set by the native checker (the same code
 //! as the WASM checker), and the cell model it installs.
-//!
 //! DEV-ONE-AUTHORITY-1: the compile worker's artifacts are untrusted input.
 //! Only what this checker admits reaches [`norn_api::host::DevHost`].
 use std::collections::{BTreeMap, BTreeSet};
@@ -217,7 +216,7 @@ fn checked_definitions(envelopes: &[ArtifactEnvelope]) -> Result<Model, Refused>
 }
 
 /// Whether the cell `serving` holds already records the call record's
-/// `principalInputs` column. Every later revision keeps it (PRINCIPAL-INPUT-1).
+/// `principalInputs` column. Every later revision keeps it.
 pub(crate) fn keeps(serving: &super::http::Serving) -> bool {
     serving.read().is_ok_and(|guard| {
         guard

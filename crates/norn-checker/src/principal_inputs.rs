@@ -1,11 +1,9 @@
-//! PRINCIPAL-INPUT-1 (#1091): admission of a `decide` rule's declared
+//! PRINCIPAL-INPUT-1: admission of a `decide` rule's declared
 //! principal inputs.
-//!
 //! A decide rule reads the acting principal only through the inputs it
 //! declares (`principalInputs`). Each becomes one typed column of the closed
 //! `principal` record of its `inputSchema`; the host resolves the values and
 //! a request never supplies them.
-//!
 //! - **T2** (`validate`, one rule): the declarations are well formed and
 //!   unique, the `principal` record has exactly one required column per
 //!   declaration ([`codes::PRINCIPAL_INPUT_INVALID`]), no node writes into

@@ -162,7 +162,7 @@ fn reprovisioning_a_restarted_cell_reopens_the_same_revision() {
 }
 
 /// The demo rows are listed for a Population-only caller with their values
-/// withheld (D67), and read whole by a caller holding Values; both see the
+/// withheld, and read whole by a caller holding Values; both see the
 /// same ids and total.
 #[test]
 fn demo_rows_are_withheld_for_a_viewer_and_read_by_an_admin() {
@@ -446,10 +446,6 @@ const UNDOCUMENTED: &[server::Route] = &[
     // the dev host and `server::handle` refuse it. Its document types live in
     // this crate, outside the generated contract.
     server::Route::Access,
-    // The cell's source, upload and recorded-load routes (#921): dispatched by the published
-    // host's entry point (`connect`), which owns the outbound fetch loop the
-    // sync and the object reads need; `server::handle` refuses them. They are
-    // write routes behind the cell's own policy, outside the read contract.
     server::Route::SourceSync,
     server::Route::UploadBegin,
     server::Route::UploadRead,

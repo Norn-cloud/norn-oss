@@ -1,4 +1,4 @@
-//! Security #1376 regression suite: extension, supertype, interface, and shared
+//! Security regression suite: extension, supertype, interface, and shared
 //! property-type scope isolation across every admission consumer.
 
 use std::collections::BTreeSet;

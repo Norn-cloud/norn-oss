@@ -1,5 +1,4 @@
-//! OPEN-CHECKPOINT-1 (#1551): bounded post-open history scrub (`CellStore::scrub_step`).
-//!
+//! OPEN-CHECKPOINT-1: bounded post-open history scrub (`CellStore::scrub_step`).
 //! 1. **Receipts**: verifies receipt bodies, lookup columns (S4), loaded digests, RFC 6962
 //!    root, and quantity receipt digest; once done, idempotency misses are proven again.
 //! 2. **History**: verifies ledger chain, export cell identity, definition installs (S9), and
@@ -7,7 +6,6 @@
 //!    changes (S10).
 //! 3. **Seed**: verifies tail anchor, durable fence, and pins inside its transaction before
 //!    recording the MAC'd checkpoint.
-//!
 //! Until step 2 ends, history reads and forks refuse with retryable `cell.verifying` (S7/S8/S13).
 //! Any defect fences the cell durably (`cell.fenced`, S12) and retries persistence until durable.
 
@@ -61,7 +59,7 @@ pub(crate) const RECEIPT_STEP: usize = 256;
 /// catch-up from a checkpoint (no SQL, hashing only).
 const TREE_STEP: u64 = 8_192;
 /// Maximum restarts from genesis when an external connection writes between
-/// scrub transactions (S10, #1551 round 5).
+/// scrub transactions (S10).
 const MAX_RESTARTS: u32 = 8;
 
 fn fenced() -> CellError {
@@ -305,7 +303,7 @@ enum StepProgress {
 }
 
 impl<E: SqlEngine> CellStore<E> {
-    /// Where the history scrub stands (OPEN-CHECKPOINT-1, #1551 round 4).
+    /// Where the history scrub stands.
     #[must_use]
     pub fn scrub_status(&self) -> ScrubStatus {
         self.sync_durable_fence();
@@ -445,9 +443,6 @@ impl<E: SqlEngine> CellStore<E> {
         restarts: u32,
     ) -> Result<(Option<StepOutcome>, Option<u64>), CellError> {
         open_checkpoint::check_fence(&self.conn)?;
-        // S10 (#1551 round 5): detect any external write to the SQLite file
-        // between scrub transactions. Reading after `check_fence` guarantees
-        // SQLite has opened its read snapshot and refreshed `PRAGMA data_version`.
         let dv = self.conn.external_data_version()?;
         if self.conn.read_isolation() != crate::engine::ReadIsolation::ExclusiveSynchronous
             && dv.is_none()
@@ -1281,7 +1276,7 @@ mod wake_fault_tests {
         }
     }
 
-    /// Sol on #2023, round 1: a wake buffers receipts past its active commit
+    /// A wake buffers receipts past its active commit
     /// for later wakes, here of packed exports. One of them changed in place
     /// through the scrub's own connection (so `data_version` stays the same
     /// and nothing restarts) is reloaded and refused when a later wake proves

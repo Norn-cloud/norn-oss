@@ -6,7 +6,7 @@
     reason = "integration-test crate"
 )]
 
-//! A tool binding's declared effect (#1099): queries take no dedup contract;
+//! A tool binding's declared effect: queries take no dedup contract;
 //! a command takes a provider key, a reconcile query, or both, and nothing
 //! else; each refusal names its stable code and payload pointer.
 

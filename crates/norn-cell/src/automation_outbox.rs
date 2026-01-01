@@ -1,6 +1,5 @@
 //! AUTOMATION-OUTBOX-1 (Core 04): transactional automation trigger outbox,
 //! lossless overflow continuation, and indexed trigger projection.
-//!
 //! Matching automation trigger candidates are recorded inside the same `SQLite`
 //! transaction as the triggering write (direct action calls, bound flow calls,
 //! approved proposals, or raw fact writes). Active, enabled, authority-bound
@@ -16,7 +15,6 @@
 //! `_norn_automation_outbox_continuation` in the same transaction when
 //! matching crosses the inline bound. A business write is never refused or
 //! rolled back because of hidden automation rules.
-//!
 //! ## Replay-stable order (matcher version 2)
 //! Written targets are matched in `(nfc(root_type), nfc(object_id), root_type,
 //! object_id)` order and committed action calls in `(nfc(call_key), call_key)`
@@ -36,7 +34,6 @@
 //! [`CellError::AutomationMatcherUnreplayable`]. Target ids that collide under
 //! NFC within one commit cannot restore at all: the exported batch is NFC
 //! (`ExportRecord::batch`), so the restored store would hold fewer objects.
-//!
 //! ## Snapshot semantics (filtered per rule against `rule.object_type`)
 //! - **Created / sibling replacement** (`event:created`): `before_values = None`,
 //!   `after_values = Some(after)`. Replacing subtype A with sibling B in one
@@ -51,7 +48,6 @@
 //!   records in the same transaction: deleted target -> `Some(before)` / `None`;
 //!   unchanged target -> `Some(before)` / `Some(after)` (`before == after`);
 //!   absent receipt-only target -> `None` / `None`.
-//!
 //! ## Retirement & U2 obligations (`Core 04` / `Core 05 AUTH-ATTENUATE-1`)
 //! - **Retirement & live authority:** retiring an automation deletes its
 //!   trigger-index row and marks its pending outbox candidates void
@@ -65,7 +61,7 @@
 //!   active, enabled, bound rules. Resume from receipt writes, retained action
 //!   calls, and historical versions (including tombstones) with the recorded
 //!   matcher version and cursor. Insert candidates idempotently before
-//!   draining and apply the dispatch checks above. During a #1551 scrub,
+//!  draining and apply the dispatch checks above. During a scrub,
 //!   retry gated as-of reads without advancing the cursor. Retain the required
 //!   history until expansion completes.
 
@@ -1365,7 +1361,7 @@ mod tests {
         Ok(())
     }
 
-    /// #1714 review: a same-batch Set that points a call at a
+    /// review: a same-batch Set that points a call at a
     /// decomposed target key keys its preimage and its recording by the same
     /// raw key, the object the commit addresses. The stored `object` is
     /// canonical JSON, so it carries the NFC key: a reread of it named `é`,
@@ -1442,7 +1438,7 @@ mod tests {
         Ok(())
     }
 
-    /// #1714 review: a row cutoff does not defer an action call whose
+    /// review: a row cutoff does not defer an action call whose
     /// target preimage is already held. The `demo.Ticket` writes are
     /// captured for the `demo.TicketB` rule (a supertype write may land on
     /// the subtype) and the last one falls past the budget, but none matches
@@ -2098,12 +2094,6 @@ mod tests {
             .read()
             .automation_triggers_for_commit(MAIN_WORLD, commit_seq)?;
 
-        // Represent an export written by a different build without needing a
-        // second binary. The last record can be republished under its new hash.
-        // Matcher version 1 (pre-#1704 v7 exports, which carry no inline
-        // evidence) restores: its ids are ASCII, so not NFC-ambiguous, and
-        // order the same under version 2. A version 2 record must carry the
-        // evidence.
         let mut original = cont;
         original.engine_version.push_str("-other-build");
         let evidence = record.automation_inline.clone();
@@ -2645,7 +2635,7 @@ mod tests {
         Ok((store, model, receipt.body.commit_seq))
     }
 
-    /// #1704 golden: one create rule over 255 ASCII ids, a decomposed `é`
+    /// golden: one create rule over 255 ASCII ids, a decomposed `é`
     /// (`e` + U+0301) and `z`. Matcher version 1 ordered raw bytes, so the
     /// live commit paused at `z` while a restore, replaying the export's NFC
     /// `é` (which sorts past `z`), paused at `é` and refused a valid prefix.
@@ -2741,7 +2731,7 @@ mod tests {
         assert_v1_raw_order_export_is_refused(&store, &model, record, exported, dir.path()).await
     }
 
-    /// A pre-#1704 v7 export of the golden commit: matcher version 1 paused
+    /// A pre-v7 export of the golden commit: matcher version 1 paused
     /// at `z` (raw order puts `e` + U+0301 first). Its pause is not
     /// reproducible, so the restore refuses it by type and writes nothing.
     async fn assert_v1_raw_order_export_is_refused(
@@ -2821,7 +2811,7 @@ mod tests {
         );
     }
 
-    /// #1704 round 2 (Astra blocker 1): one create rule over `a000`..`a254`,
+    /// (1): one create rule over `a000`..`a254`,
     /// a decomposed `é` (`e` + U+0301), `×` and ANGSTROM SIGN (U+212B, NFC
     /// `Å`). Raw order (version 1) puts `é` before `×` before U+212B, so a v1
     /// commit emits `é` inline and pauses at `×`; NFC order puts `Å` before
@@ -2920,7 +2910,7 @@ mod tests {
         Ok(())
     }
 
-    /// #1704 round 2 (Astra blocker 2): 255 ASCII ids plus both spellings of
+    /// (2): 255 ASCII ids plus both spellings of
     /// `é` in one commit. Live has 257 distinct targets and, ordering the
     /// spellings by raw bytes, pauses at the composed one. The export carries
     /// the batch in NFC (`ExportRecord::batch`), so it cannot tell the two
@@ -3042,10 +3032,10 @@ mod tests {
         assert!(nfc_ambiguous("Kelvin") && nfc_ambiguous("\u{e9}") && nfc_ambiguous("\u{d7}"));
     }
 
-    /// #1704: preimages are captured in replay order up to
+    /// preimages are captured in replay order up to
     /// `MAX_PREIMAGES_PER_COMMIT`; the first target past them pauses Pass 1,
     /// even when no candidate matched before it. The export restores with the
-    /// same pause, and the same commit exported by a pre-#1704 build (matcher
+    /// same pause, and the same commit exported by a pre-build (matcher
     /// version 1 captured every preimage, so it recorded no continuation)
     /// still restores.
     #[tokio::test]
@@ -3133,7 +3123,6 @@ mod tests {
                 .map(|evidence| evidence.candidate_count),
             Some(0)
         );
-        // A pre-#1704 export has neither a continuation nor evidence.
         let mut pre_1704 = record;
         pre_1704.automation_continuation = None;
         pre_1704.automation_inline = None;
@@ -3153,7 +3142,7 @@ mod tests {
         Ok(())
     }
 
-    /// #1704: action-call targets share the preimage budget; the first call
+    /// action-call targets share the preimage budget; the first call
     /// past it pauses Pass 2 even when no rule's type matched before it.
     #[test]
     fn action_preimage_budget_defers_the_remaining_calls() -> TestResult {
@@ -3223,7 +3212,7 @@ mod tests {
         Ok(())
     }
 
-    /// #1704: the root probe a raw write runs costs the same number of
+    /// the root probe a raw write runs costs the same number of
     /// `SQLite` VM steps however many `event:action` rules share the root (the
     /// `!=` probe measured 410, 4,010 and 40,010 steps at 100, 1k and 10k).
     #[test]

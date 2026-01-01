@@ -1,4 +1,4 @@
-//! Interaction rules over server-driven UI documents (#3372): accessible names,
+//! Interaction rules over server-driven UI documents: accessible names,
 //! dialog close paths and restore targets, transition/control correspondence and
 //! keyboard reachability. Each rule has a positive and a negative document.
 

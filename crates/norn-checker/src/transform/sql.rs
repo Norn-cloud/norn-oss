@@ -3,7 +3,6 @@
 //! effective catalog, and it lowers to the closed operator plan the checker
 //! then types like any other transform. Anything without a typed operator
 //! refuses `derived.validation.sql_unsupported` and is never passed through.
-//!
 //! The dialect: `SELECT … FROM type [AS a] [[LEFT|INNER] JOIN type [AS b] ON …]
 //! [WHERE …] [GROUP BY …]`, joined by `UNION ALL`. A join's `ON` names a
 //! declared link (`a.customer = b.id`) or a declared key of the joined type
@@ -14,7 +13,6 @@
 //! `COALESCE` and `CASE WHEN … THEN … ELSE … END`. Rows have no SQL order: a
 //! transform's rows are ordered by their grain, so `ORDER BY` and `LIMIT`
 //! outside a window refuse.
-//!
 //! Nothing is guessed. A construct whose SQL meaning the plan would not keep
 //! refuses rather than lowering to something close: division (SQL truncates
 //! integers), a comparison with a `NULL` literal (never true in SQL), a
@@ -1475,7 +1473,6 @@ pub struct SqlMeta<'m> {
 /// VIEW-SQL-1: the `derived` artifact a SQL query declares, pinned to the
 /// entity artifacts of `pool` that declare its types, and admitted against
 /// `pool` like any authored transform.
-///
 /// # Errors
 /// `derived.validation.sql_unsupported` for the dialect, then every
 /// admission finding of the lowered plan.
@@ -1543,7 +1540,7 @@ pub fn sql_artifact(
     reason = "property tests: a failed setup is a failed test; one generator reads top to bottom"
 )]
 mod properties {
-    //! The bar for a hand-written dialect (#341): a printed query parses back
+    //! The bar for a hand-written dialect: a printed query parses back
     //! to itself, every query the parser accepts is admitted or refused with a
     //! registered code, and no input panics.
 
@@ -1669,7 +1666,7 @@ mod properties {
         }
     }
 
-    /// The tree the ZEN that `zen()` emits for `ex` must parse to: `ex` node
+    /// The tree the ZEN that `zen` emits for `ex` must parse to: `ex` node
     /// for node, its columns as `scope` names them. `None` for a call, which
     /// is not a row expression.
     fn expected(ex: &Ex, scope: &Scope) -> Option<RowExpr> {
@@ -2282,7 +2279,7 @@ mod properties {
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(512))]
 
-        /// `zen()` builds ZEN text; this proves the text means the SQL. A
+        /// `zen` builds ZEN text; this proves the text means the SQL. A
         /// query filtering and projecting adversarial expressions is lowered,
         /// and each emitted ZEN expression, parsed by the engine's own ZEN
         /// parser, equals the parsed SQL expression node for node: the same

@@ -1,14 +1,12 @@
-//! The Function contract (T1-FN-1, #2776; ruling 2026-09-27 compute boundary
+//! The Function contract (compute boundary
 //! §2): the **manifest**, the **invocation command**, and the **result
 //! receipt**, plus the relevant-state dependency token the command pins (§4).
-//!
 //! A Function is an immutable, versioned implementation manifest invoked only
 //! through `perform`. It is not a `CellHost` verb, a durable process, or a
 //! custom decision node. These records are declarative data: this module
 //! defines them and their canonical identities; admission (the semantic rules)
 //! is `norn-checker`'s `function` module, and result reconciliation is
-//! `norn-kernel` (T2-RES-1).
-//!
+//! `norn-kernel`.
 //! # Identities
 //!
 //! Every identity is a domain-separated SHA-256 over Norn1 canonical JSON

@@ -1,13 +1,10 @@
-//! `norn-dev-host`: author, check, run and observe in one loop (#207).
-//!
+//! `norn-dev-host`: author, check, run and observe in one loop.
 //! The authoring CLI's `norn dev` finds the project and runs this host with
 //! its compile worker.
-//!
 //! One process owns the project's SQLite cell. It serves the cell on a
 //! loopback address, runs the TypeScript compile worker over the project's
 //! sources, admits each compiled set with the native checker and installs
 //! it as the next revision. Named invariants:
-//!
 //! - DEV-LASTGOOD-1: no compile, admission or install failure changes the
 //!   serving revision, its ledger or any object; the last good revision keeps
 //!   serving.
@@ -48,9 +45,8 @@
 //! - DEV-CONFINED-1: the cell and the session files stay inside the project:
 //!   the manifest's cell is a relative path under the project root, and the
 //!   token and descriptor are owner-only files never written through a symlink.
-//!
 //! Stability: the `--json` events and the `.norn/dev.json` descriptor
-//! (`norn-dev/1`) are experimental, not a frozen contract (D84). The
+//! (`norn-dev/1`) are experimental, not a frozen contract. The
 //! descriptor and the `ready` event say so with `"stability": "experimental"`.
 use clap::Parser;
 use norn_api::host::DevHost;
@@ -141,8 +137,7 @@ struct ManifestScope {
 struct ManifestDev {
     port: u16,
     actor: String,
-    /// More local principals, each with only its declared roles
-    /// (DEV-PRINCIPALS-1).
+    /// More local principals, each with only its declared roles.
     #[serde(default)]
     principals: Vec<ManifestPrincipal>,
 }
@@ -349,8 +344,6 @@ fn run(args: &DevArgs, out: &mut Events) -> Result<(), Failure> {
     // loop, and the sources' question and dashboard sync, so a revision is
     // derived once.
     let questions = Arc::new(DevMetrics::new(token.handle_key, scope.clone()));
-    // D102: a build with `duckdb` answers questions and profiles on the
-    // project's own analytics engine, under `.norn/analytics`.
     #[cfg(feature = "duckdb")]
     let engine =
         norn_cell::analytics::engine::Engine::new(norn_cell::analytics::engine::Settings {
@@ -386,9 +379,6 @@ fn run(args: &DevArgs, out: &mut Events) -> Result<(), Failure> {
             );
         });
     }
-    // TIMER-ALARM-1 / QUESTION-STEP-1: the dev host's clock runs the cell's
-    // due work (including parked `norn.question@1` steps), as the hosted alarm
-    // does.
     {
         let serving = Arc::clone(&serving);
         let principals = Arc::clone(&principals);
@@ -551,16 +541,16 @@ struct Session<'a> {
     loaded: std::cell::RefCell<Option<load::Loaded>>,
     root: &'a Path,
     manifest: &'a Manifest,
-    /// The named principals and their roles (DEV-PRINCIPALS-1).
+    /// The named principals and their roles.
     named: policy::NamedPrincipals,
     /// The serving revision's metrics, which the sources' questions and
-    /// dashboards are admitted against (DEV-READ-DEFINITIONS-1): the HTTP
+    /// dashboards are admitted against: the HTTP
     /// server's own.
     metrics: Arc<DevMetrics>,
     scope: &'a CellScope,
     url: &'a str,
     started_at: u64,
-    /// The active revision's action policy (DEV-ACCESS-1).
+    /// The active revision's action policy.
     actions: policy::DevActions,
     /// The ungoverned actions last reported, so a change is reported once.
     ungoverned: std::cell::RefCell<Option<Result<Vec<String>, String>>>,
@@ -746,8 +736,6 @@ impl Session<'_> {
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        // DEV-DEFINITIONS-ATOMIC-1: the set, its approvals and the action
-        // policy commit together under the serving write lock.
         let before = current.as_ref().map(|set| set.version);
         let result = match current {
             Some(set) => {
@@ -791,9 +779,6 @@ impl Session<'_> {
             }
             Err(definitions::Rejected { phase, diagnostics }) => {
                 Self::rejected(out, serving, event, phase, &diagnostics);
-                // DEV-LOAD-REFUSED-1: a `--load` the cell refuses ends the
-                // session with that refusal; it never waits unserved for a
-                // source save that cannot change the snapshot.
                 if let Some(refusal) = diagnostics.iter().find(|refusal| {
                     refusal.get("code").and_then(Value::as_str) == Some("norn.dev.load_refused")
                 }) {
@@ -939,7 +924,7 @@ impl Session<'_> {
     }
 
     /// The first revision of a new cell, with the sources' approvals in the
-    /// provisioning transaction (DEV-DEFINITIONS-ATOMIC-1). The approvals
+    /// provisioning transaction. The approvals
     /// are admitted first against the candidate on a scratch in-memory cell,
     /// so a refused one writes no file; the host is served only once its
     /// action policy is compiled.

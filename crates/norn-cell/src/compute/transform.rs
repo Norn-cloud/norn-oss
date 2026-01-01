@@ -1,5 +1,4 @@
 //! VIEW-ROWS-1 / VIEW-ENGINE-1: an admitted transform over one authorized cell snapshot.
-//!
 //! One transaction reads every scanned input's rows (under the host's per-row
 //! access decision), the link edges the plan joins along and the verified
 //! ledger head, then runs the exact interpreter. Rows the reader may count
@@ -18,7 +17,7 @@ use super::{Engine, refused};
 use crate::reactive::{BudgetedLinksRead, BudgetedRead, DecodeBudget, ReactiveLimits};
 use crate::{CellError, CellStore, LedgerHead, ObjectRecord, engine::SqlEngine};
 
-/// What the reader may do with one input row (HOST-READ-2).
+/// What the reader may do with one input row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowAccess {
     /// Population and Values: the row is an input.
@@ -29,7 +28,7 @@ pub enum RowAccess {
     None,
 }
 
-/// One input row an output row derives from (VIEW-LINEAGE-1).
+/// One input row an output row derives from.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TransformMember {
@@ -100,7 +99,7 @@ type Inputs = (
     bool,
 );
 
-/// One authorized snapshot of a transform's inputs (VIEW-ROWS-1).
+/// One authorized snapshot of a transform's inputs.
 pub(crate) struct Snapshot {
     /// The verified ledger head read.
     pub(crate) revision: LedgerHead,
@@ -110,7 +109,7 @@ pub(crate) struct Snapshot {
     pub(crate) withheld: BTreeMap<String, u64>,
     /// Quarantined rows: `alias/id` → durable finding id.
     pub(crate) exclusions: BTreeMap<String, String>,
-    /// The reader may read every input row (VIEW-MAT-1): none was counted
+    /// The reader may read every input row: none was counted
     /// only or invisible.
     pub(crate) whole: bool,
 }
@@ -139,10 +138,8 @@ pub(crate) const fn eval_refusal(error: &EvalError) -> &'static str {
 impl<E: SqlEngine> CellStore<E> {
     /// VIEW-ROWS-1 / VIEW-ENGINE-1: evaluate an admitted transform over the
     /// current world, reading each input row under `access`.
-    ///
     /// The host admits the plan against the installed definitions and decides
-    /// the read gate (VIEW-READ-1) before calling this.
-    ///
+    /// the read gate before calling this.
     /// # Errors
     /// Refuses a scope mismatch, an unknown type, any exceeded bound or a
     /// failed evaluation; host failures pass through.
@@ -322,7 +319,6 @@ impl<E: SqlEngine> CellStore<E> {
                 if record.scope != scope {
                     return Err(refused("core.compute.stale_input"));
                 }
-                // Visibility precedes data quality (HOST-READ-2).
                 match access(&record)? {
                     RowAccess::None => {
                         hidden = true;

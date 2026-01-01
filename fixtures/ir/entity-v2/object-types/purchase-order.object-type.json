@@ -1,6 +1,6 @@
 {
   "name": "commerce.PurchaseOrder",
-  "description": "A purchase order with two declared lifecycles (T3-LIFE-1): the approval and receipt status, and the orthogonal payment status.",
+  "description": "A purchase order with two declared lifecycles: the approval and receipt status, and the orthogonal payment status.",
   "properties": [
     { "id": "po_number", "type": { "kind": "text" } },
     {

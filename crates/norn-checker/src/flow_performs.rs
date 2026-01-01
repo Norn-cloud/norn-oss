@@ -105,8 +105,7 @@ fn write_path(field: &str) -> &str {
 }
 
 /// `lowerFlow`'s table shape, and the id of its one `commands` column.
-///
-/// Sol S1 (round 2): the engine writes every output column to its normalised
+/// The engine writes every output column to its normalised
 /// path, so a second column whose field normalises to `commands` (padded,
 /// appended `commands[]`, or nested `commands.x`) would overwrite the checked
 /// column at run time. Only the exact shape is admitted: hit policy `first`,
@@ -635,7 +634,7 @@ mod tests {
         );
     }
 
-    /// Sol S1: anything that could construct a command record without a
+    /// Anything that could construct a command record without a
     /// fixed literal is refused, not missed.
     #[test]
     fn constructed_commands_are_unverifiable() {
@@ -648,10 +647,8 @@ mod tests {
             "map([1], {kind: 'perform', function: 'a', functionVersion: '1'})",
             "x ? [{kind: 'perform', function: 'a', functionVersion: '1'}] : event.more",
             "[{kind: 'perform'",
-            // Fable B1: the VM keeps the first of duplicate keys, a map the last.
             "[{kind: 'perform', function: 'x.y', functionVersion: '1', kind: 'timer'}]",
             "[{kind: 'perform', function: 'payments.charge', functionVersion: '1', function: 'norn.decision'}]",
-            // Fable B1: a bracketed identifier key is evaluated, not a literal name.
             "[{kind: 'timer', function: 'x.y', functionVersion: '1', [k]: 'perform'}]",
         ] {
             let refused = perform_refs(&table_payload(cell)).unwrap_err();
@@ -677,7 +674,7 @@ mod tests {
         assert!(perform_refs(&no_commands).is_err());
     }
 
-    /// Sol S1 (round 2): the engine writes each column to its normalised
+    /// The engine writes each column to its normalised
     /// path, so any second column that lands on `commands` (padded, appended,
     /// nested) is refused, as is any departure from `lowerFlow`'s table.
     #[test]

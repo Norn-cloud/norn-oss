@@ -1,6 +1,6 @@
 #![allow(clippy::expect_used, missing_docs, reason = "integration-test crate")]
 
-//! Wire form of bounded aggregate action inputs (G-QUESTION-FOLD, #1105).
+//! Wire form of bounded aggregate action inputs (G-QUESTION-FOLD).
 
 use norn_ir::{ActionAggregateInput, AggregateFunction};
 use serde_json::json;

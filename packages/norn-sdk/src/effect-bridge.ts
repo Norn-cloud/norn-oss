@@ -92,11 +92,6 @@ function withSignal<T extends readonly unknown[]>(args: T, signal: AbortSignal):
   return [{ signal }] as unknown as T
 }
 
-/**
- * Wraps a `NornClient` with typed Effect operations using the caller's `Effect`
- * module (`import { Effect } from "effect"`). Preserves `SDK-INTENT-1`: callers
- * supply an explicit `CallOptions.idempotencyKey` (or use `intent(...)`).
- */
 export function createEffectNornClient<M extends ActionMapShape<M> = UntypedActions>(
   client: NornClient<M>,
   effectApi: EffectAdapter,

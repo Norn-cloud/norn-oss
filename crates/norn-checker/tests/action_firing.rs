@@ -6,10 +6,9 @@
     reason = "integration-test crate"
 )]
 
-//! One call of a `fire_transition` action on an existing object (T3-LIFE-3,
-//! #2867): `norn_checker::check_action_firing` over the cases in
+//! One call of a `fire_transition` action on an existing object (
+//! ): `norn_checker::check_action_firing` over the cases in
 //! `fixtures/ir/action-firing/*.case.json`.
-//!
 //! Each case names an artifact set that the set check admits, the action
 //! artifact the agent calls, and the object it is called on (the artifact of
 //! its type and its stored values), and lists the exact `(code, pointer)`

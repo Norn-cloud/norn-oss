@@ -5,7 +5,7 @@
     reason = "integration-test crate"
 )]
 
-//! The checker receipt (#2851, completing #2519): the ZEN Expression type
+//! The checker receipt (completing ): the ZEN Expression type
 //! environment reference and the expression checker profile are bound into
 //! the receipt beside the resource-limit profile, the artifact-set identity,
 //! the checker version, and the findings digest.

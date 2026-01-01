@@ -74,7 +74,6 @@ pub struct Prepared {
     schema_pin: Option<String>,
     /// At a knowledge cutoff: the cutoff and the receipt it is pinned to.
     known_at: Option<(crate::KnowledgeCutoff, Option<String>)>,
-    /// D136: the engine the answer must name, when the host pinned one.
     engine: Option<super::AnalyticalEngineId>,
 }
 
@@ -85,7 +84,6 @@ impl Prepared {
         &self.request
     }
 
-    /// D136: accept an answer only from `engine` (the deployment's selection).
     #[must_use]
     pub const fn expecting(mut self, engine: Option<super::AnalyticalEngineId>) -> Self {
         self.engine = engine;
@@ -94,11 +92,9 @@ impl Prepared {
 }
 
 impl<E: SqlEngine> CellStore<E> {
-    /// D102: prepare `plan` for the tenant's engine at the verified head. Every
     /// row of the grain is visible to the caller (the host decided the
     /// population gate for the whole type); open findings exclude their
     /// subjects exactly as the exact engine does.
-    ///
     /// # Errors
     /// Scope or plan mismatch, an unsupported plan, or a store error.
     pub fn analytics_prepare(
@@ -115,7 +111,6 @@ impl<E: SqlEngine> CellStore<E> {
     /// at the cutoff's frontier; findings exclude as they stood then; a
     /// version committed under another model refuses, as the exact engine
     /// refuses it.
-    ///
     /// # Errors
     /// As [`Self::analytics_prepare`], a clock that is not the cutoff's, an
     /// unproven frontier, or a loaded dataset (it has no history).
@@ -134,7 +129,6 @@ impl<E: SqlEngine> CellStore<E> {
     /// records without evaluating findings on rows outside the caller's
     /// authorized population, and returns the empty historical answer directly
     /// so no exclusion-less `Prepared` request can reach an analytics engine.
-    ///
     /// # Errors
     /// As [`Self::analytics_prepare_known_at`].
     pub fn analytics_empty_known_at(
@@ -160,7 +154,6 @@ impl<E: SqlEngine> CellStore<E> {
         cutoff: Option<crate::KnowledgeCutoff>,
         include_findings: bool,
     ) -> Result<Prepared, CellError> {
-        // S7 (#1551): gate historical/as-of analytics before population or exclusion selection.
         if cutoff.is_some() || plan.as_of() {
             self.read().check_history("historical analytics")?;
         } else {
@@ -183,7 +176,6 @@ impl<E: SqlEngine> CellStore<E> {
             None => (self.verified_head()?, None),
         };
         let grain = plan.grain().as_str();
-        // METRIC-GRAIN-LINK-1: the link's mirrored table and its target's root.
         if let Some(link) = &mut query.time_link {
             let unknown = |_error| refused(UNSUPPORTED_ENGINE);
             let (_, table) = self.model().link(grain, &link.link).map_err(unknown)?;
@@ -197,16 +189,11 @@ impl<E: SqlEngine> CellStore<E> {
             link.link.clone_from(&table.table);
             link.target = root;
         }
-        // BULK-LINEAGE-1 / MANIFEST-CURRENT-1: a loaded dataset is read at its
-        // current manifest's landing; its rows are not cell facts, so no
-        // finding excludes them.
         let (source, exclusions) =
             if let Some(dataset) = self.dataset_manifest(crate::MAIN_WORLD, grain)? {
                 if cutoff.is_some() {
                     return Err(refused(UNSUPPORTED_ENGINE));
                 }
-                // MANIFEST-MARK-1: an answer over a marked column would carry
-                // its stored values outside any projection.
                 let markings = self.effective_dataset_markings(&dataset.manifest)?;
                 if plan
                     .properties()
@@ -349,7 +336,6 @@ impl<E: SqlEngine> CellStore<E> {
     ) -> Result<BTreeSet<String>, CellError> {
         let model = self.model();
         let reader = self.read();
-        // S8 (#1551 round 5): scanning `_norn_ledger` for findings requires verified history.
         reader.check_history("analytics quarantine findings")?;
         let mut candidates = BTreeSet::new();
         let rows = self.conn.query(
@@ -392,9 +378,8 @@ impl<E: SqlEngine> CellStore<E> {
 
     /// QUERY-ENGINE-1: verify the engine's answer to `prepared` into the
     /// exact envelope. The answer must be for the snapshot prepared
-    /// (QUERY-FRESH-1); totals, ratios and lineage are recomputed here with
+    /// totals, ratios and lineage are recomputed here with
     /// the exact arithmetic.
-    ///
     /// # Errors
     /// A moved head, model or load, or an answer over another snapshot
     /// (`core.compute.stale_input`), a malformed or inconsistent response, or
@@ -521,7 +506,6 @@ impl<E: SqlEngine> CellStore<E> {
 
     /// ASOF-KNOWLEDGE-1 on the engine: verify the engine's answer to a
     /// prepared cutoff into the exact engine's historical envelope.
-    ///
     /// # Errors
     /// As [`Self::analytics_answer`], or a preparation without a cutoff.
     pub fn analytics_answer_known_at(
@@ -535,7 +519,6 @@ impl<E: SqlEngine> CellStore<E> {
     }
 
     /// ASOF-KNOWLEDGE-1: [`Self::analytics_empty_authorized_answer`] at a cutoff.
-    ///
     /// # Errors
     /// As [`Self::analytics_empty_authorized_answer`], or a preparation
     /// without a cutoff.

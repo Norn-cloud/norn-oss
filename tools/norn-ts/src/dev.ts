@@ -1,25 +1,3 @@
-/**
- * `norn dev` (#207): find the project, then run the native dev host with
- * this package's compile worker. The native host owns the cell, admission and
- * serving; this front door only locates the pieces.
- *
- * The host binary is `norn-dev-host`, built from the `norn-cell-do` crate. It
- * is found in this order:
- * 1. `NORN_DEV_HOST_BIN`, an override that wins whenever it is set;
- * 2. the platform package `@norn/dev-host-<platform>-<arch>`, when installed;
- * 3. the local runtime cache (`~/.cache/norn/runtime/bin/norn-dev-host`, or
- *    `$XDG_CACHE_HOME/norn/runtime/bin/norn-dev-host`), populated by `norn setup`,
- *    when running from a checkout or when the release omits this platform;
- * 4. the prebuilt host this release records for the platform
- *    (`generated/build.json`), downloaded once into the cache and kept only
- *    if its sha256 is the recorded one.
- * Otherwise `norn dev` refuses with `cli.setup.host_unavailable` and tells the
- * user to run `norn setup` or build the host from source.
- *
- * `norn dev --json` events and `.norn/dev.json` (`norn-dev/1`) are
- * experimental: they carry `"stability": "experimental"` and are not a
- * frozen contract (D84) until they are enrolled in `scripts/ci/contract_diff.py`.
- */
 import { createHash, randomBytes } from "node:crypto"
 import { accessSync, chmodSync, constants, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { createRequire } from "node:module"

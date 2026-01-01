@@ -1,5 +1,4 @@
 //! Layer 4 — Scenario Fork & Multi-Domain xP&A Stress Tests.
-//!
 //! 1. **Concurrent what-if forks using real E1–E4 APIs** (`CellStore::fork`,
 //!    `evaluate_question_in_fork`, `compare_main_and_fork`, `compare_forks`,
 //!    `ForkScenario`, `execute_action_in_fork`, `promote_decision_fork`,
@@ -92,7 +91,6 @@ fn run_fork_action(
 /// parameter-driven overtime shift reallocation, and store opening + nested
 /// sub-fork) asserting `WORLD-ISOLATE-1`, `FORK-EVIDENCE-1`,
 /// `FORK-NONINTERFERE`, and `FORK-MERGE-1`.
-///
 /// # Errors
 /// Returns an error if any fork isolation, comparison, evidence, or promotion check fails.
 pub fn run_concurrent_what_if_forks(seed: u64) -> Result<(), String> {
@@ -681,7 +679,6 @@ fn assert_delta_contains(
 /// and suppliers), deriving revenue directly from real disclosed `QueryResult`s
 /// and binding bilateral inter-entity elimination to the actual committed
 /// transfer `ExportRecord`s (`SALE-IE-CEN-TRIM-01` + `LOT-IE-CEN-TRIM-01`).
-///
 /// # Errors
 /// Returns an error if any entity book or multi-entity view invariant fails.
 pub fn run_synthetic_retail_group_scenario(seed: u64) -> Result<(), String> {

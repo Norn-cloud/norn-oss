@@ -1,5 +1,4 @@
 //! OBS-PAGE-1: a page of source records is one delivery, never one record.
-//!
 //! Capture derives each record's bundle exactly as one-by-one capture does
 //! (its own inbox row, conflict and identity checks), then records the page
 //! as one or more page rows: consecutive runs of the page's mapped records,
@@ -144,7 +143,6 @@ impl<E: SqlEngine> CellStore<E> {
             let [connector, partition, source, source_id, _event] =
                 crate::mapping_identity::keys(&raw.input, input)?;
             if !allow_source_page && !identities.insert((connector, partition, source, source_id)) {
-                // The host splits a batch before a repeated identity (OBS-PAGE-1).
                 return Err(CellError::MappingBundleMismatch);
             }
         }
@@ -162,8 +160,6 @@ impl<E: SqlEngine> CellStore<E> {
         max_run_rows: usize,
         connection_id: Option<&str>,
     ) -> Result<CapturedPage, CellError> {
-        // Capture writes only inbox rows: a plan proven once holds for
-        // every record of the page (INGEST-DERIVE-ONCE-1).
         let _pinned = crate::mapping_bundle::PinnedPlans::open(&self.mapping_plans);
         let run_cap = max_run_rows.clamp(1, MAX_PAGE_RECORDS);
         #[allow(clippy::type_complexity, reason = "in-tx run accumulator")]
@@ -196,10 +192,6 @@ impl<E: SqlEngine> CellStore<E> {
             }
             records.push(id.clone());
             if !id.starts_with("mapping-bundle:") {
-                // Conflict and identity findings stay pending, as one by
-                // one. OBS-LINK-DISPUTE-1: a new one after a member would
-                // exist at that member's commit, which one by one makes
-                // before capturing it; the transaction rolls back.
                 if new && member {
                     return Err(CellError::MappingPageSpansDispute);
                 }
@@ -207,12 +199,6 @@ impl<E: SqlEngine> CellStore<E> {
             }
             let bundle = self.read().inbox_bundle(&id)?;
             if !bundle.diagnostics.is_empty() {
-                // INGEST-BATCH-1: a record the mapping refused is quarantined
-                // evidence before any commit, as one by one; it joins no
-                // page, so it never sends its page down the per-record path.
-                // It still ends the run: records on either side of it never
-                // share a commit they would not share one by one
-                // (OBS-PAGE-EQUIV).
                 split = true;
                 continue;
             }
@@ -298,7 +284,6 @@ impl<E: SqlEngine> CellStore<E> {
     /// inside this single transaction, or an empty terminal page when `raws`
     /// is empty), record pending processing state in `_norn_source_pending`,
     /// and advance `_norn_source_cursor` atomically in one SQLite transaction.
-    ///
     /// # Errors
     /// [`CellError::SourceLeaseFenced`], [`CellError::SourceCursorConflict`],
     /// framing refusals, invalid pins, or store failures (rolling back inbox
@@ -400,7 +385,6 @@ impl<E: SqlEngine> CellStore<E> {
     /// fallback, and record it in `_norn_source_pending` inside one SQLite
     /// transaction so a crash before promotion never strands the row and a
     /// lease takeover cannot interleave with capture.
-    ///
     /// # Errors
     /// [`CellError::SourceLeaseFenced`], [`CellError::SourceCursorConflict`],
     /// framing refusals, or store errors.
@@ -465,7 +449,6 @@ impl<E: SqlEngine> CellStore<E> {
     /// SOURCE-CAPTURE-1: capture a sync report page while verifying inside the
     /// same SQLite transaction that both the durable lease and active connector
     /// mapping revision pin match `fence`.
-    ///
     /// # Errors
     /// [`CellError::SourceLeaseFenced`], framing refusals, or store errors.
     pub fn capture_source_report_checked(
@@ -567,8 +550,7 @@ impl<S: SqlEngine> SqliteCell<ObservationEvent, RuntimeObject, RuntimeObject, S>
     /// outcome, in page order; `None` when the page was already consumed.
     /// [`Self::try_mapping_page`] and [`Self::finish_mapping_page`] are the
     /// same steps, one commit each, for a host that releases the cell between
-    /// commits (INGEST-YIELD-1).
-    ///
+    /// commits.
     /// # Errors
     /// Store failures only; refusals are outcomes.
     pub fn process_mapping_page(
@@ -698,12 +680,6 @@ impl<S: SqlEngine> SqliteCell<ObservationEvent, RuntimeObject, RuntimeObject, S>
         let mut commit = CellCommit::empty().consuming(page.consumed());
         let mut authorization = ObservationAuthorization::empty();
         let bundles: Vec<MappingBundle> = members.iter().map(|(_, b)| b.clone()).collect();
-        // INGEST-DERIVE-ONCE-1: every bundle is checked by the commit's own
-        // guard (`check_mapping_bundle`, inside the transaction, against the
-        // state the commit applies to). Any refusal of the page, by the guard
-        // or before it, sends its members down the per-record path, where each
-        // is checked again with its own outcome, so a check here first would
-        // only repeat the guard's.
         for bundle in &bundles {
             self.store().read().prepare_mapping_records(
                 bundle,
@@ -722,10 +698,6 @@ impl<S: SqlEngine> SqliteCell<ObservationEvent, RuntimeObject, RuntimeObject, S>
                 &mut commit,
                 &mut authorization,
             )?;
-            // LAW-LINK-1, as one by one (`process_mapping_bundle`): laws that read
-            // a link are evaluated once the page's links are known, over the state
-            // this commit leaves; a changed target re-checks the subjects that
-            // link to it.
             authorization
                 .refresh_link_findings(&catalog, &mut commit, &crate::host::GuardView(&reader))
                 .map_err(|e| CellError::ObservationPreparation(Box::new(e)))?;

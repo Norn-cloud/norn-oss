@@ -4,9 +4,7 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "checker ABI: JSON-in/JSON-out WASM bindings over norn-checker (ring 1; see AGENTS.md)"
-# Every integration test is a module of tests/suites.rs, one binary
-# (scripts/codemods/fold_integration_tests.py).
+description = "checker ABI: JSON-in/JSON-out WASM bindings over norn-checker (ring 1)"
 autotests = false
 
 [lib]
@@ -30,8 +28,6 @@ serde_json = "1.0.150"
 wasm-bindgen = "=0.2.129"
 
 [features]
-# The checker ABI proper. Without it the crate is the ZEN engine alone: only
-# `evaluate_expression_json` (`evaluateExpression`), the same function, over norn-expr (one evaluator, #1325).
 default = ["checker"]
 checker = ["dep:norn-checker", "dep:norn-projections", "dep:norn-ui-checker"]
 

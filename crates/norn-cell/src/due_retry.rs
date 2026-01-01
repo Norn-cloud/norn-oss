@@ -1,6 +1,5 @@
 //! TIMER-RETRY-1: when the host may next retry a due item it could not
 //! handle.
-//!
 //! A host runs the cell's due work from its clock (a quantity reservation's
 //! expiry, a flow timer, a decision's deadline). An item that is due but
 //! cannot be handled (a refused turn, a retired flow) stays due. Its retry
@@ -8,7 +7,6 @@
 //! wake, a request that re-arms the host's alarm, a cold open and the dev
 //! host's loop all read the same record, so a stuck item is retried on its
 //! backoff and never in a tight loop, and never hides the items behind it.
-//!
 //! The record is host bookkeeping, not cell history: it is written outside
 //! the ledger, and a new incarnation of the item (a timer scheduled again, a
 //! decision's next generation) starts afresh, because the record names the
@@ -44,7 +42,7 @@ pub fn decision_item(decision_id: &str) -> String {
     format!("decision/{decision_id}")
 }
 
-/// The retry key of an approved action call (APPROVAL-RECOVERY-1).
+/// The retry key of an approved action call.
 #[must_use]
 pub fn approval_item(decision_id: &str) -> String {
     format!("approval/{decision_id}")
@@ -89,7 +87,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
     /// tried (no retry record for their incarnation, or one whose backoff has
     /// passed), earliest first, ties by id: host-owned quantity expiries when
     /// `quantity`, else ordinary (flow) timers.
-    ///
     /// # Errors
     /// SQL engine or decode errors.
     pub fn eligible_due_timers(
@@ -133,7 +130,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
     /// time, or, for one that failed at its current incarnation, the later of
     /// its due time and its retry eligibility. `None` when no timer is
     /// pending.
-    ///
     /// # Errors
     /// SQL engine or decode errors.
     pub fn next_eligible_timer(&self) -> Result<Option<u64>, CellError> {
@@ -169,7 +165,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
 
     /// TIMER-RETRY-1: the retry records whose item key starts with `prefix`
     /// (for example every decision's), by item.
-    ///
     /// # Errors
     /// SQL engine or decode errors.
     pub fn due_retries(&self, prefix: &str) -> Result<BTreeMap<String, DueRetry>, CellError> {
@@ -202,7 +197,6 @@ impl<E: SqlEngine> CellStore<E> {
     /// and could not be handled. It may be tried again after the backoff of
     /// its failures at this incarnation ([`backoff`] over `base_ms` and
     /// `cap_ms`); a record of an earlier incarnation starts afresh.
-    ///
     /// # Errors
     /// SQL engine or decode errors: the failure is then not recorded.
     pub fn record_due_failure(
@@ -251,7 +245,6 @@ impl<E: SqlEngine> CellStore<E> {
     }
 
     /// TIMER-RETRY-1: forget `item`'s retry record (it was handled).
-    ///
     /// # Errors
     /// SQL engine errors.
     pub fn clear_due_retry(&self, item: &str) -> Result<(), CellError> {
@@ -270,7 +263,6 @@ impl<E: SqlEngine> CellStore<E> {
     /// TIMER-RETRY-1: forget the timer retry records whose timer
     /// incarnation is gone (consumed by any path), so the records stay as
     /// few as the items that are still stuck.
-    ///
     /// # Errors
     /// SQL engine errors.
     pub fn prune_timer_retries(&self) -> Result<(), CellError> {

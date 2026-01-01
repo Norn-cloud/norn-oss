@@ -100,7 +100,7 @@ pub(crate) fn explain_induction(
 pub enum ChallengeError {
     /// The candidate or independent base did not pass ordinary structural admission.
     NotAdmitted,
-    /// The flat base needs verified retained-layer authority, outside this profile (#3604).
+    /// The flat base needs verified retained-layer authority, outside this profile.
     MultiLayerBaseRequiresRetainedInput,
     /// The authority supplied an empty semantics, assumptions or assurance identity.
     MissingProfile,
@@ -121,7 +121,7 @@ impl std::fmt::Display for ChallengeError {
         f.write_str(match self {
             Self::NotAdmitted => "candidate or independent base failed structural admission",
             Self::MultiLayerBaseRequiresRetainedInput => {
-                "multi-layer base requires a verified retained-layer input (#3604)"
+                "multi-layer base requires a verified retained-layer input"
             }
             Self::MissingProfile => "semantics, assumptions or assurance profile is missing",
             Self::LawChanged => "protected laws or reference contracts changed without approval",

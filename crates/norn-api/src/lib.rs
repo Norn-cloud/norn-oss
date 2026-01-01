@@ -5,13 +5,12 @@ pub mod action_admission;
 pub mod action_catalog;
 /// HOST-ACTION-1: the one governed action service shared by transports.
 pub mod actions;
-/// D102: questions, loads and exports on the tenant analytics engine.
 pub mod analytics_routes;
 /// Typed-question answer documents.
 pub mod answers;
 /// The `approval` retained-definition kind (APPROVAL-1).
 pub mod approval_definitions;
-/// AUTH-INDEPENDENT-PERSON (#618): accountable-person separation on approval decisions.
+/// AUTH-INDEPENDENT-PERSON: accountable-person separation on approval decisions.
 pub(crate) mod approval_identity;
 /// APPROVAL-1: a call of an approval-gated action parks as a decision.
 pub mod approvals;
@@ -91,7 +90,7 @@ mod pull_feed;
 pub mod question_routes;
 /// Authorized read services shared by transports.
 pub mod routes;
-/// Start, read and list runs of installed flows (RUN-ROUTES-1).
+/// Start, read and list runs of installed flows.
 pub mod run_routes;
 /// In-cell source sync over the pull engine: claims, steps and run reports.
 pub mod sources;
@@ -105,7 +104,7 @@ pub mod trace_contract;
 pub mod transform_routes;
 /// File uploads: signed storage URLs, CSV profiling, generated definitions and row loads.
 pub mod uploads;
-/// The `view` retained-definition kind (VIEW-DEF-1).
+/// The `view` retained-definition kind.
 pub mod view_definitions;
 
 /// The trusted transport's identity seam: verified host tokens to Norn principals.

@@ -1,12 +1,11 @@
 //! APPROVAL-1: a call of an approval-gated action parks as a decision.
-//!
 //! While an active `approval` definition gates an action, the shared action
 //! dispatch prepares the call without committing it
 //! ([`norn_kernel::prepare_action_intent`]). Only calls that reach commit park
 //! as one `norn.decision@1` command. Approved calls execute under
 //! the requester's own authority, pinned to the action digest
-//! (APPROVAL-REVISION-1) and definitions version (APPROVAL-PIN-1), and recover
-//! only on the requester's own retry (APPROVAL-RECOVERY-1).
+//! and definitions version, and recover
+//! only on the requester's own retry.
 
 use std::collections::BTreeMap;
 
@@ -83,7 +82,7 @@ pub(crate) struct ParkedCall {
     pub(crate) attempt: Option<StepAttempt>,
     /// Optional provenance trace context carried by the call when it parked.
     pub(crate) trace: Option<norn_ir::TraceContext>,
-    /// AUTH-INDEPENDENT-PERSON (#618): the prepared-intent digest of the
+    /// AUTH-INDEPENDENT-PERSON: the prepared-intent digest of the
     /// commit the call would make when it parked: what its approval is
     /// granted for. `None` for a call parked before intents were bound,
     /// whose approval runs nothing ([`approved_intent`]).
@@ -166,8 +165,6 @@ pub(crate) fn held_call(approval: &RuntimeValue) -> Option<HeldCall> {
             .and_then(RuntimeValue::as_str)
             .map(str::to_owned)
     };
-    // A call parked before exact spellings were kept has none; one that has
-    // any other `exactInput` than its encoding is no parked call (#618).
     let input = if let Some(exact) = approval.get("exactInput") {
         decode_exact(exact.as_str()?)?
     } else {
@@ -206,7 +203,7 @@ pub(crate) fn held_call(approval: &RuntimeValue) -> Option<HeldCall> {
     })
 }
 
-/// AUTH-INDEPENDENT-PERSON (#618): the parked input as written. The outbox
+/// AUTH-INDEPENDENT-PERSON: the parked input as written. The outbox
 /// keeps a command in Norn1 form, which normalizes text, so the exact spelling
 /// the call's approval is granted for travels encoded beside it.
 fn encode_exact(input: &RuntimeObject) -> Result<String, Refusal> {
@@ -299,7 +296,6 @@ fn request(gate: &Gate) -> Value {
 /// key, requester and definitions pin, so the same call parks once, and an
 /// approval approves exactly the call it was asked about under the action
 /// it was asked about (APPROVAL-REVISION-1).
-///
 /// APPROVAL-PIN-1: a pinned call's id also hashes its pin, under its own
 /// domain tag, so the requester's retry under another catalog (unpinned, or
 /// pinned to another version) is another call that parks for a fresh
@@ -468,7 +464,7 @@ pub(crate) fn attempt_live<E: SqlEngine>(
 /// S2: whether `principal`, the authenticated principal of the request
 /// running a call, is the parked call's requester: the same subject, actor
 /// kind and role table, and never another accountable person than the one
-/// recorded (#618). Its roles are the ones verified now.
+/// recorded. Its roles are the ones verified now.
 pub(crate) fn is_requester(principal: Option<&RunStarter>, requester: &RunStarter) -> bool {
     principal.is_some_and(|principal| {
         principal.subject == requester.subject
@@ -481,11 +477,10 @@ pub(crate) fn is_requester(principal: Option<&RunStarter>, requester: &RunStarte
     })
 }
 
-/// AUTH-INDEPENDENT-PERSON (#618): the prepared-intent digest the approval
+/// AUTH-INDEPENDENT-PERSON: the prepared-intent digest the approval
 /// `decision_id` was granted for, which the call's commit must match. A call
 /// parked before intents were bound names none: its approval covers no
 /// commit, and that is recorded as final (call again for a fresh approval).
-///
 /// # Errors
 /// `approval.definition_changed`; a host failure.
 pub(crate) fn approved_intent<E: SqlEngine>(
@@ -769,10 +764,6 @@ pub(crate) fn approved_state<E: SqlEngine>(
         format!("{}/{}", held.call.action, held.call.idempotency_key),
     );
     let recorded = CellHost::load(cell, &key).map_err(Refusal::host)?;
-    // Exactly the approved call: its action, its requester, its input, its
-    // trace. The parked command keeps its input in Norn1 form, as the
-    // command's own identity hashes it; the exact spelling the commit wrote
-    // is bound by the approval's intent digest (#618).
     let exact = recorded.values.as_ref().map(|values| {
         ActionCallRecord::from_values(values).filter(|record| {
             record.action_id == held.call.action
@@ -943,8 +934,7 @@ pub(crate) fn refuse<E: SqlEngine>(
 /// (the object the kernel's `norn.ActionCall` record names) is compared; a
 /// target with no proposed values or without the property, or values the
 /// comparison cannot order, hold the call (fail closed).
-///
-/// #1469 S9: how values compare comes from the target property's declared
+/// how values compare comes from the target property's declared
 /// type (`semantics` of the target's object type and the property): a
 /// number compares as an exact decimal, text and other literals compare as
 /// written (`"1"` and `"1.0"` differ), and a type with no comparison holds
@@ -964,9 +954,6 @@ pub(crate) fn applies(
     ) else {
         return true;
     };
-    // #1469 S9: the call's record is its target, by the exact key the
-    // kernel's own call record names, never by order among the writes. A
-    // call whose target has no proposed values is held (fail closed).
     let values_of = |key: &FactKey| {
         writes
             .iter()
@@ -1068,8 +1055,6 @@ fn compare(actual: &RuntimeValue, op: &str, expected: &Value) -> Option<bool> {
         | RuntimeValue::Object(_) => None,
     };
     let expected_decimal = match expected {
-        // Only an integer is exact as a JSON number (#1469 S10); admission
-        // refuses any other, and so does this comparison (fail closed).
         Value::Number(number) if number.is_i64() || number.is_u64() => {
             norn_ir::Decimal::parse(&number.to_string()).ok()
         }
@@ -1161,7 +1146,7 @@ mod tests {
         ]
     }
 
-    /// #618: a parked call keeps its input's exact spelling, and an
+    /// a parked call keeps its input's exact spelling, and an
     /// `exactInput` that is anything but that encoding never falls back to
     /// the normalized `input`.
     #[test]
@@ -1184,7 +1169,7 @@ mod tests {
         assert_eq!(held_call(&parked(json!(1))), None);
     }
 
-    /// #1469 S9: `when` reads the call's target, never whichever write sorts
+    /// `when` reads the call's target, never whichever write sorts
     /// first; a target with no proposed values holds the call.
     #[test]
     fn when_reads_the_target_record_by_its_exact_key() {
@@ -1219,7 +1204,7 @@ mod tests {
         assert!(applies(&large, &unnamed, typed), "no call record: held");
     }
 
-    /// #1469 S10: a decimal threshold compares exactly as written.
+    /// a decimal threshold compares exactly as written.
     #[test]
     fn a_decimal_threshold_compares_exactly() {
         let over = gate(Some(
@@ -1276,7 +1261,7 @@ mod tests {
         assert!(applies(&gate(None), &request(&json!("5")), typed));
     }
 
-    /// #1469 S9: a text property compares as written, never as a decimal:
+    /// a text property compares as written, never as a decimal:
     /// `"1"` and `"1.0"` differ, so `ne "1"` holds `"1.0"`.
     #[test]
     fn text_compares_as_written() {

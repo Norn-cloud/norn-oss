@@ -1,9 +1,8 @@
 //! Shape of a law's declared exception tree, and the tree fold over already
 //! evaluated conditions. Structural only: expression evaluation, budgets and
 //! commit-path semantics stay with their callers.
-//!
 //! The decisions live in `shape.rs`, over abstract identities, where they are
-//! proved against the Lean semantics (`verification/semantics-v1`, #718 U1).
+//! proved against the Lean semantics (`verification/semantics-v1`).
 //! This module supplies the string-level declaration checks and identities.
 use norn_ir::LawException;
 use std::collections::BTreeSet;
@@ -69,7 +68,7 @@ mod tests {
     use proptest::prelude::*;
     use std::collections::{BTreeMap, BTreeSet};
 
-    /// The recursive fold this module ran before the level fold (#718 U1),
+    /// The recursive fold this module ran before the level fold,
     /// kept as the differential oracle.
     fn legacy_fold<'a>(
         law: &str,

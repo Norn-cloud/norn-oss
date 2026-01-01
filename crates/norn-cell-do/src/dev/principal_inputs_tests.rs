@@ -1,4 +1,4 @@
-//! PRINCIPAL-INPUT-1 (#1091) on `norn dev`: the call record's
+//! PRINCIPAL-INPUT-1 on `norn dev`: the call record's
 //! `principalInputs` column joins the cell with the first saved set that
 //! declares principal inputs and stays under every later save, so saving a
 //! set without them (a rollback) installs and keeps the values already

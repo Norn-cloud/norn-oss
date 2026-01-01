@@ -1,11 +1,3 @@
-//! D102/D136: routes of a host whose analytics run on the tenant's engine.
-//!
-//! Questions run on the engine rather than scanning the cell's store; the cell
-//! keeps admission, authorization, row gates, lineage and answer verification.
-//! Operations are typed with no caller-supplied SQL or expressions (#733).
-//! The exchange (frontier -> sync -> op) is stateless so Durable Objects can
-//! yield and re-enter with full re-authorization on every step.
-
 use std::collections::BTreeMap;
 
 use norn_cell::analytics::{
@@ -88,7 +80,7 @@ impl EngineCall {
 
 /// How the cell reaches its engine.
 pub trait Transport: Send + Sync {
-    /// What the engine this transport reaches answers exactly (D136).
+    /// What the engine this transport reaches answers exactly.
     fn capabilities(&self) -> norn_cell::analytics::EngineCapabilities;
     /// The answer the host re-entered the cell with, once.
     fn resumed(&self) -> Option<EngineAnswer>;
@@ -303,15 +295,6 @@ impl<E: SqlEngine> QuestionRuntime<E> for EngineQuestions<'_, E> {
         self.inner
             .collection_access(scope, actor, capability, object_type)
     }
-    /// D102: the engine answers when both the root grain whole-type probe
-    /// (`RowVisibilityRole::GrainProbe`) and, for linked-time questions, the
-    /// policy-backed unconditional linked-target probe
-    /// (`RowVisibilityRole::LinkedTargetProbe`) admit sidecar evaluation.
-    /// When either probe cannot admit the sidecar (for example, per-Run
-    /// inherited sources split across Runs, or row-conditional linked targets),
-    /// evaluation falls back to exact concrete-row evaluation on the cell
-    /// store, or returns `core.compute.unsupported_engine` where exact cell
-    /// evaluation is unsupported (loaded datasets).
     fn evaluate(
         &self,
         store: &CellStore<E>,
@@ -402,7 +385,7 @@ impl<E: SqlEngine> AdHocQuestions<E> for EngineQuestions<'_, E> {
         self.inner.max_buckets()
     }
     /// The wrapped runtime admits: a derived question keeps its default unit
-    /// and currency grouping on the engine (METRIC-UNIT-PARTITION-1).
+    /// and currency grouping on the engine.
     fn admit(
         &self,
         question: &QuestionIR,
@@ -439,13 +422,11 @@ pub struct ExportQuery {
     pub format: Option<String>,
 }
 
-/// D102: every row of `object_type` the caller may read, with the named
 /// properties plus `id` and `version`, from the tenant's engine, exact at the
 /// cell's verified head (or a dataset's current load). The caller needs
 /// Population and Values on the type; quarantined rows are left out, as on a
 /// page. The host streams the engine's file; the snapshot it is exact at is
 /// the `Norn-Snapshot` header (`c<commit>` or `l<load>`).
-///
 /// # Errors
 /// A denied gate (one opaque 403), an unknown type (404), an unknown,
 /// repeated or reserved column or an unknown format (400), or an
@@ -479,10 +460,6 @@ pub fn export_objects<E: SqlEngine>(
         .collect();
     let guard = host.cell()?;
     let store = guard.store();
-    // PRIVACY-1 / QUESTION-STEP-1: an export carries stored values, so
-    // `admit_export` brackets the marking check, inherited Run question source
-    // grants, and the exported source at one sealed cell version (S3, #1547)
-    // and issues a non-cloneable permit consumed at export dispatch.
     let permit = crate::privacy::disclosure::admit_export(host, store, access, actor, object_type)?;
     let table = store.analytics_table(object_type).map_err(engine_failure)?;
     let mut named = std::collections::BTreeSet::new();
@@ -582,7 +559,7 @@ pub trait Uploads {
     fn record(&self, id: &str) -> Option<UploadRecord>;
     /// Whether `id` is an upload identity this host issued, readable from the
     /// cell scope `scope_key`, sealed to the object at exactly `uri`
-    /// (UPLOAD-ID-1). A kept `source.Upload` record names a URI; only this
+    /// . A kept `source.Upload` record names a URI; only this
     /// answer makes it one the cell may sign (S5).
     fn issued(&self, id: &str, scope_key: &str, uri: &str) -> bool;
     /// A GET URL for exactly `uri`, valid for `seconds` from `now_ms`.
@@ -598,7 +575,7 @@ pub trait Uploads {
 pub struct NornDatasetLoad {
     /// The dataset's object type.
     pub object_type: String,
-    /// The `upload` connection the load is reported under (SYNC-REPORT-1).
+    /// The `upload` connection the load is reported under.
     pub connection_id: String,
     /// The landing identity; answers over the dataset name it.
     pub load: String,
@@ -678,14 +655,12 @@ impl From<&ManifestFile> for NornDatasetFile {
 /// manifest commits; each row traces to `(uri, sha256, row)`. The load is
 /// reported as a run of the type's `upload` connection, as the cell's own
 /// observations (SYNC-REPORT-1).
-///
 /// MANIFEST-03: a load is decided exactly as an observation load of the
 /// same rows: `SyncSource("upload")` and the destination connection's own
 /// grant (`SyncSource("upload.<type>")`), an admitted mapping onto the type
 /// that the load binds its columns by, and the markings a write of those
 /// rows would carry. A mapping or marking bulk ingest cannot enforce is
 /// refused, never loaded unchecked.
-///
 /// # Errors
 /// A denied caller (one opaque 403), an unknown upload or type (404), a
 /// changed file (`bulk.digest_mismatch`, 422), a mapping or marking bulk
@@ -727,8 +702,6 @@ pub fn load_dataset<E: SqlEngine>(
         actor,
         Operation::SyncSource(connection_id.clone()),
     )?;
-    // UPLOAD-RECORD-1: an upload this host instance never saw complete is
-    // read from the record the cell kept at `:complete`.
     let record = match uploads.record(&request.upload_id) {
         Some(record) => record,
         None => crate::sources::kept_upload(host, &request.upload_id)
@@ -1101,8 +1074,6 @@ fn bulk_contract<E: SqlEngine>(
             ),
         ));
     }
-    // MANIFEST-LAWS-1: every law and invariant of the type, checked
-    // set-based; the checks are part of the landing's identity.
     let checks = store
         .dataset_checks(object_type, &table)
         .map_err(dataset_refusal)?;
@@ -1245,9 +1216,8 @@ fn dataset_refusal(error: CellError) -> Refusal {
 }
 
 /// The pin a dataset manifest names for its mapping: `<artifact id>@<sha256>`
-/// of the mapping's Norn1 canonical bytes (#2882), so the key order or number
+/// of the mapping's Norn1 canonical bytes, so the key order or number
 /// spelling of the stored artifact never changes it.
-///
 /// # Errors
 /// The mapping has no Norn1 canonical form (for example a non-finite number).
 pub fn dataset_mapping_pin(
@@ -1283,7 +1253,6 @@ const RESIDUE_PAGE: u32 = norn_cell::analytics::RESIDUE_PAGE_ROWS;
 /// MANIFEST-LAND-1: type `record` by `object_type` on the engine, land it
 /// as the data and held-set Parquet files under an attempt the engine
 /// mints, and store them at their content-addressed objects.
-///
 /// MANIFEST-01: the landing's identity is the digest of its whole request
 /// without the attempt: the file, the table, the binding and the pins it is
 /// typed and checked by. An answer continues this landing only if it names
@@ -1384,9 +1353,6 @@ fn land_upload<E: SqlEngine>(
         }
         request.attempt.clone_from(&land.attempt);
         if land.residue_total > 0 {
-            // MANIFEST-LAWS-1: the residue rows are decided by the per-row
-            // evaluator, for the rules the engine left them (LAW-04), then
-            // settled on the engine.
             let findings = host
                 .cell()?
                 .store()
@@ -1438,7 +1404,6 @@ fn land_upload<E: SqlEngine>(
                 uris,
             });
         }
-        // MANIFEST-CACHE-1: the files go to objects named by their digests.
         let store_request = StoreRequest {
             land: request.clone(),
             landed: land,
@@ -1599,7 +1564,6 @@ pub struct NornDatasetLineage {
 /// upload and the data file, each by content hash and row offset, with what
 /// held it back. Held-back rows are traced too. Requires Population, Values
 /// and Sources on the type; no value is disclosed.
-///
 /// # Errors
 /// A denied gate (one opaque 403), no dataset or no such row (404), or an
 /// unreachable engine.
@@ -1686,7 +1650,6 @@ pub fn dataset_lineage<E: SqlEngine>(
 }
 
 /// MANIFEST-CURRENT-1: the current dataset manifest of `object_type`, if it is one.
-///
 /// # Errors
 /// A store failure.
 pub fn current_manifest<E: SqlEngine>(
@@ -1731,8 +1694,6 @@ fn dataset_not_found() -> Refusal {
 pub fn serves_records<E: SqlEngine>(host: &DevHost<E>, object_type: &str) -> Result<bool, Refusal> {
     let guard = host.cell()?;
     let has_type = guard.store().model().has_type(object_type);
-    // MANIFEST-MARK-1: a dataset's rows live only in the engine; its marked
-    // columns are projected on every read (`dataset_marks`).
     Ok(has_type
         && guard
             .store()
@@ -1741,13 +1702,12 @@ pub fn serves_records<E: SqlEngine>(host: &DevHost<E>, object_type: &str) -> Res
             .is_some())
 }
 
-/// HOST-READ-3 over a loaded dataset (D102): the grid query of
+/// HOST-READ-3 over a loaded dataset: the grid query of
 /// `GET /v1/objects/{type}` answered by the tenant's engine, with the native
 /// grid's grammar, order and visibility: every clause holds (a withheld row
 /// matches none), absent values sort last either way, then identity. The
 /// dataset is immutable per load, so a cursor is an offset bound to the load,
 /// the query, the scope and the caller, and a sort or filter reads every row.
-///
 /// # Errors
 /// A denied gate (one opaque 403), an invalid query or cursor (400), a
 /// comparison the engine cannot evaluate (422), a reload since the cursor
@@ -2010,7 +1970,6 @@ fn queried(
 
 /// HOST-READ-3 over a loaded dataset: one row by identity, as
 /// `GET /v1/objects/{type}/{id}` shows it, from the tenant's engine.
-///
 /// # Errors
 /// A denied gate (one opaque 403), an absent row (404, as an absent object),
 /// or an unreachable engine.
@@ -2118,7 +2077,7 @@ fn page_clause(
 /// A cell version: its head and foreign-write revision.
 type CellVersion = (u64, Option<(u64, u64)>);
 
-/// S3 (#1547): bracket `decide` and `analytics_source` at one cell version (retries 3x).
+/// S3: bracket `decide` and `analytics_source` at one cell version (retries 3x).
 fn decided_source<E: SqlEngine, T>(
     host: &DevHost<E>,
     store: &CellStore<E>,
@@ -2209,8 +2168,7 @@ fn profile_exchange<E: SqlEngine>(
     decode(&answer.body).map_err(engine_failure)
 }
 
-/// HOST-READ-5 on the engine (D102/D136): authorized column profile.
-///
+/// HOST-READ-5 on the engine: authorized column profile.
 /// # Errors
 /// Denied (403), marked column (403), unknown type (404), stale (409), or engine error.
 pub fn profile_objects<E: SqlEngine>(
@@ -4390,7 +4348,7 @@ mod tests {
         }
 
         /// Conditional `Population`: allows `demo.Item` collection/`ALL_MEMBERS`
-        /// via `read()`, denies subtype `demo.DerivedItem` or `tier == "secret"`,
+        /// via `read`, denies subtype `demo.DerivedItem` or `tier == "secret"`,
         /// and is NOT unconditional on the descendant or attribute.
         struct SubtypeConditionalPopAuthz {
             deny_derived_type: bool,

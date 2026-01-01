@@ -1,5 +1,5 @@
 //! The object model a store is opened with: the object types, their
-//! projected tables (`norn-projections` T1-PROJ-2), and the lookups the
+//! projected tables (`norn-projections` ), and the lookups the
 //! store needs (supertype chains, column owners, defaults, lifecycles).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -275,7 +275,7 @@ pub struct Model {
     ddl_hash: String,
     definitions_hash: String,
     law_artifacts: Vec<ArtifactEnvelope>,
-    /// ADMIT-CACHE-1 (#1533): the kernel's definition work over this model's
+    /// ADMIT-CACHE-1: the kernel's definition work over this model's
     /// object types, interfaces and property types, shared by every catalog
     /// [`Self::type_catalog`] builds (and by clones of this model), so the
     /// effective model and compiled invariants are derived once per model,
@@ -483,7 +483,6 @@ impl Model {
 
     /// OBS-EVIDENCE-1: retain laws from the admitted artifact set, never an observation payload.
     /// Install admission checks this exact set against the canonical definition version.
-    ///
     /// # Errors
     /// Malformed/duplicate laws or an invalid entity projection.
     pub fn with_governing_laws(self, artifacts: &[ArtifactEnvelope]) -> Result<Self, CellError> {
@@ -519,7 +518,7 @@ impl Model {
         Ok(())
     }
 
-    /// ADMIT-CACHE-1 (#1533): the kernel catalog over this model's object
+    /// ADMIT-CACHE-1: the kernel catalog over this model's object
     /// types, interfaces and property types, sharing this model's definition
     /// work. Bind laws or action rules after it as needed; another
     /// definition builder starts its own work.
@@ -532,7 +531,6 @@ impl Model {
     }
 
     /// LAW-COMPLETE-1 / LAW-SUPPORTED-1: CP2 resolves exact direct entity laws only.
-    ///
     /// # Errors
     /// Unknown type, malformed law, or applicable inherited/effective scope unsupported until B2.
     pub fn governing_laws(&self, object_type: &str) -> Result<Vec<ArtifactEnvelope>, CellError> {
@@ -558,7 +556,6 @@ impl Model {
 
     /// MANIFEST-LAWS-1: every invariant that applies to `object_type`, with
     /// its owner, as the per-row evaluator checks them.
-    ///
     /// # Errors
     /// Unknown type, or an interface its lineage names is missing.
     pub fn effective_invariants(
@@ -671,7 +668,7 @@ impl Model {
             .collect())
     }
 
-    /// Every object type of the model (#3018: the kernel's `TypeCatalog`
+    /// Every object type of the model (the kernel's `TypeCatalog`
     /// over this store is built from them).
     pub fn object_types(&self) -> impl Iterator<Item = &ObjectTypeDef> {
         self.types.values().map(|entry| &entry.def)
@@ -720,7 +717,6 @@ impl Model {
     /// The declared markings of each property of `object_type`, from the
     /// property, its type and the object type (MANIFEST-MARK-1 reads them for
     /// a dataset's columns).
-    ///
     /// # Errors
     /// An unknown type.
     pub fn effective_property_markings(

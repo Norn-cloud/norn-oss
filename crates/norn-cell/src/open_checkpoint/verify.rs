@@ -1,4 +1,4 @@
-//! OPEN-CHECKPOINT-1 (#1533): open-time history verification, definition walk,
+//! OPEN-CHECKPOINT-1: open-time history verification, definition walk,
 //! value-history range verification, and checkpoint advancement on [`CellStore`].
 
 use std::cell::RefCell;
@@ -141,9 +141,8 @@ pub(crate) struct VerifiedHistory {
 }
 
 impl<E: SqlEngine> CellStore<E> {
-    /// S12 (#1551 round 5): retry any pending fence persistence and fail closed
-    /// on either a local or durable fence (sibling handle), or a closed fork
-    /// (FORK-LIFE-1).
+    /// S12: retry any pending fence persistence and fail closed
+    /// on either a local or durable fence (sibling handle), or a closed fork.
     pub(crate) fn check_writable(&self) -> Result<(), CellError> {
         self.persist_pending_fence();
         self.scrub.borrow().refuse_fenced()?;
@@ -165,7 +164,7 @@ impl<E: SqlEngine> CellStore<E> {
     }
 
     /// Retry persisting a local fence marker that previously failed transiently
-    /// (S12, #1551 round 5).
+    /// (S12).
     pub(crate) fn persist_pending_fence(&self) {
         let Some(finding) = self.scrub.borrow().pending_fence_finding() else {
             return;
@@ -197,7 +196,7 @@ impl<E: SqlEngine> CellStore<E> {
     }
 
     /// Served reader carrying the history gate, live fence tracking (S12),
-    /// and live fork-state gate (FORK-LIFE-1).
+    /// and live fork-state gate.
     pub(crate) fn served_reader(&self) -> StoreReader<'_, E> {
         self.verifier()
             .with_history_gate(self.served_gate())
@@ -234,7 +233,7 @@ impl<E: SqlEngine> CellStore<E> {
         Ok(())
     }
 
-    /// Admit the file's history (OPEN-CHECKPOINT-1, #1533): from its open
+    /// Admit the file's history: from its open
     /// checkpoint when it has one, else from genesis. Refuses immediately if
     /// the cell carries a durable scrub fence (S12).
     pub(crate) fn verify_history(
@@ -293,9 +292,6 @@ impl<E: SqlEngine> CellStore<E> {
                 "the receipt log and the ledger disagree on the commit count",
             ));
         }
-        // S10 (#1551 round 5): after a trimmed restore passes genesis
-        // verification, drop the stale past-end checkpoint immediately so even
-        // histories <= MAX_ADVANCE (<= 256 commits) do not retain it.
         if drop_stale_checkpoint {
             open_checkpoint::drop_row(&self.conn)?;
         }
@@ -309,7 +305,7 @@ impl<E: SqlEngine> CellStore<E> {
         })
     }
 
-    /// S1 (#1551): replay the quantity projections from every quantity
+    /// S1: replay the quantity projections from every quantity
     /// receipt, as a genesis open does, reading only those receipts.
     fn verify_quantity_from_checkpoint(
         &self,
@@ -548,9 +544,6 @@ impl<E: SqlEngine> CellStore<E> {
         );
         // S12: never record a checkpoint on a durably fenced cell.
         open_checkpoint::check_fence(&self.conn)?;
-        // S10 (#1551 round 9): detect any external write since the last
-        // fully verified baseline; never advance via suffix-only checks or
-        // absorb a sibling edit into `baseline_dv`.
         let current_dv = self.conn.external_data_version()?;
         let external_write = (baseline_dv.is_some() && current_dv != baseline_dv)
             || (self.conn.read_isolation() != crate::engine::ReadIsolation::ExclusiveSynchronous
@@ -608,7 +601,7 @@ impl<E: SqlEngine> CellStore<E> {
         }))
     }
 
-    /// S10 (#1551 round 3): hand a checkpoint gap longer than a commit may
+    /// S10: hand a checkpoint gap longer than a commit may
     /// verify to the scrub, which closes it off the commit path from the
     /// validated checkpoint (from genesis with none) to `receipt`'s head.
     fn start_catch_up(&self, receipt: &Receipt) {
@@ -813,7 +806,7 @@ impl<E: SqlEngine> CellStore<E> {
         Self::verify_definition_install(versions, version_index, receipt, &record, &entries)
     }
 
-    /// S10 (#1551 round 7): snapshot only the scalar live database head and
+    /// S10: snapshot only the scalar live database head and
     /// quantity boundary in O(1) inside a scrub restart transaction; suffix
     /// receipt hashes beyond `loaded_len` are verified and appended in bounded
     /// `RECEIPT_STEP` pages by Phase 1 (`scrub_receipts`).

@@ -85,7 +85,7 @@ impl Isolate {
         self
     }
 
-    /// Norn (#1440): attach an explicit versioned offline IANA tzdb lookup to this isolate.
+    /// Norn: attach an explicit versioned offline IANA tzdb lookup to this isolate.
     pub fn set_tzdb(&mut self, tzdb: Option<Arc<dyn crate::temporal::TzdbLookup>>) {
         self.vm.set_tzdb(tzdb);
     }

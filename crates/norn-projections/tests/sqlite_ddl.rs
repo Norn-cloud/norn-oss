@@ -7,7 +7,7 @@
     reason = "integration-test crate"
 )]
 
-//! `EntityIR` v2 → SQLite DDL (T1-PROJ-2, #2529): the golden over the
+//! `EntityIR` v2 → SQLite DDL: the golden over the
 //! object-type fixture corpus, determinism, and the fail-closed cases. That
 //! the DDL applies on plain SQLite is proven in `norn-cell` (the only crate
 //! that may link SQLite).
@@ -50,7 +50,7 @@ fn object_types() -> Vec<ObjectTypeDef> {
 
 /// Every shared property type of `fixtures/ir/entity-v2/property-types/`,
 /// plus the one registry value type they reference (`iso4217.currency_code`,
-/// a Norn Core `text` type until the registry lands, T8-STD-1).
+/// a Norn Core `text` type until the registry lands).
 fn property_types() -> Vec<PropertyTypeDef> {
     let mut defs: Vec<PropertyTypeDef> =
         json_files(&fixtures().join("ir/entity-v2/property-types"))
@@ -379,7 +379,7 @@ fn duplicate_object_types_fail_closed() {
     );
 }
 
-/// #1708: SQLite resolves table and index names ASCII-case-insensitively,
+/// SQLite resolves table and index names ASCII-case-insensitively,
 /// so `CREATE … IF NOT EXISTS` of two names equal up to case would share one
 /// object. Every such pair is refused in both renderings.
 #[test]

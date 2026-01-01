@@ -55,9 +55,6 @@ default-members = [
   "vendor/zen/core/template",
   "vendor/zen/core/expression"
 ]
-# crates/norn-skeleton-guard is its own workspace (D95): the trusted lane builds it from
-# its own gated manifest and lockfile, never from this one. crates/norn-cell-rivet
-# is its own workspace too: Rivet's SQLite and the native engine cannot share a lockfile.
 exclude = ["crates/norn-cell-rivet", "crates/norn-skeleton-guard", "third_party/ascent/ascent", "third_party/ascent/ascent_macro"]
 resolver = "2"
 
@@ -74,12 +71,6 @@ ascent_macro = { path = "third_party/ascent/ascent_macro" }
 # Clock-free Ascent profile; provenance and the exact patch are in third_party/ascent/PATCHES.md.
 ascent = { version = "=0.8.1", default-features = false, features = ["no-clock"] }
 
-# ZEN Expression (D19 GO-WITH-FORK, D32, #3404). The zen crate set is vendored
-# in this repository at `vendor/zen` as workspace members (provenance:
-# zen-pin.json, ledger: zen-fork-ledger.md); the skeleton guard admits only
-# these path sources.
-# Upstream defaults are off: each consumer enables the Norn profile features
-# explicitly.
 zen-expression = { path = "vendor/zen/core/expression", default-features = false }
 zen-engine = { path = "vendor/zen/core/engine", default-features = false }
 
@@ -140,7 +131,6 @@ empty_drop = "deny"
 same_name_method = "deny"
 verbose_file_reads = "deny"
 
-# Exhaustiveness, discarded effects, and avoidable allocation/copy/layout costs (#3299).
 wildcard_enum_match_arm = "deny"
 match_wildcard_for_single_variants = "deny"
 unwrap_in_result = "deny"

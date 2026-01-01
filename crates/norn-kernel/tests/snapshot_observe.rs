@@ -6,7 +6,7 @@
     reason = "integration tests use compact fixture helpers"
 )]
 
-//! Snapshot observation commit coverage (#2990).
+//! Snapshot observation commit coverage.
 
 use norn_ir::mapping::{ObservedLifecycleSnapshot, SnapshotDeviationReason};
 use norn_ir::provenance::{InstanceProvenance, MappingVersion, SourceRecordRef, UtcTimestamp};
@@ -835,8 +835,6 @@ fn stale_snapshot_commit_is_atomic_and_does_not_consume_delivery() {
         ObservationId("stale-snapshot".to_owned())
     );
 }
-
-// ------------------------------------------------------------ deletes (#3013)
 
 fn lifecycle_chain(steps: usize) -> (ObjectTypeDef, String) {
     let states = (0..=steps)

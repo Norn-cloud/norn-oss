@@ -195,9 +195,6 @@ fn action_projects_to_an_mcp_2026_07_28_tool() {
             "openWorldHint": false
         })
     );
-    // Only MCP `Tool` members; no Norn-only field leaks into the projection.
-    // Sorted: `serde_json::Map` keeps insertion order when `preserve_order` is
-    // feature-unified in (cedar-policy via norn-authz, #2882).
     let mut keys: Vec<_> = tool
         .as_object()
         .expect("tool is an object")
@@ -395,7 +392,7 @@ fn non_object_input_schema_does_not_project() {
     );
 }
 
-/// T3-LIFE-3 (#2867): a `fire_transition` action projects to a destructive
+/// A `fire_transition` action projects to a destructive
 /// tool whose `_meta` names the declared transition it fires.
 #[test]
 fn a_transition_action_names_its_transition_in_meta() {

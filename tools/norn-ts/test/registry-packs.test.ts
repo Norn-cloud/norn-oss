@@ -57,10 +57,6 @@ describe("compile registry and fixture packs", () => {
     const examples = compiledPacks.flatMap(pack => pack.examples)
     const core = join(REPO, "registry/core/artifacts")
     const physics = ["Agent", "AgentRole", "Resource", "Commitment", "Hold", "EconomicEvent", "LedgerEffect", "Claim"]
-    // The core interfaces packs implement (physics, and the scanned-documents fixture pack's norn.SourceEvidence and norn.SourceDocument), the
-    // claim type every mapped link is recorded as (norn.ObservedLinkClaim, OBS-LINK-CONVERGE-1), `identity.BusinessUnit` (referenced by
-    // `org.OrgUnit.business_unit`) with its base closure, plus the value types and units. Not every core interface: some (core.Order) name registry standard
-    // types (iso4217) this checker call does not install.
     const base = [
       ...physics.map(name => `core.${name}.interface.json`),
       "core.TimeInterval.interface.json",
@@ -77,11 +73,9 @@ describe("compile registry and fixture packs", () => {
     ].map(name => JSON.parse(readFileSync(join(core, name), "utf8")))
     const checked = checker!.checkArtifactSet(artifacts, { base })
     if (!checked.admitted) throw new Error(JSON.stringify(checked.diagnostics))
-    // LAW-LINK-1 regression: every registered pack law stays admitted, with no finding against it.
     const laws = new Set(artifacts.filter(a => a.kind === "law").map(a => a.artifactId as string))
     expect(laws.size).toBeGreaterThan(0)
     expect(checked.diagnostics.diagnostics.filter(d => laws.has(d.artifactId ?? ""))).toEqual([])
-    // LAW-EXAMPLE-1 regression: every registered pack example agrees with the Rust checker's law semantics.
     if (examples.length > 0) expect(runExamples(checker!, artifacts, examples)).toEqual([])
   }, 10_000)
 })

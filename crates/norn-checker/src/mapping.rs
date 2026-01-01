@@ -1,6 +1,5 @@
-//! `MappingIR` checks (T8-MAP-1a, #2600): a mapping is well-formed on its
+//! `MappingIR` checks: a mapping is well-formed on its
 //! own (T2) and binds to its source schema and target model (T3).
-//!
 //! A mapping is the payload of a `mapping` artifact; [`check_mapping_artifacts`]
 //! runs inside [`crate::check_artifact_set`] and checks every candidate
 //! mapping against the set (and the installed base):
@@ -113,7 +112,7 @@ pub mod codes {
     /// A rule does not compile as a ZEN Expression.
     pub const INVALID_EXPRESSION: &str = "mapping.validation.invalid_expression";
     /// A lifecycle rule's `onDelete` names no terminal state of its
-    /// lifecycle (#3013).
+    /// lifecycle.
     pub const INVALID_ON_DELETE: &str = "mapping.model.invalid_on_delete";
     /// A lifecycle rule must specify exactly one of `state` or `transition`.
     pub const LIFECYCLE_RULE_SHAPE: &str = "mapping.validation.lifecycle_rule_shape";
@@ -770,10 +769,6 @@ pub fn check_mapping(
     for (index, map) in mapping.maps.iter().enumerate() {
         check_map(mapping, map, index, source, model, &mut out);
     }
-    // OBS-LINK-CONVERGE-1: the cell records each mapped link as an observed
-    // link claim, so a mapping that declares links is admitted only with the
-    // claim type resolvable from the set or the base. Without it, admission
-    // would pass and every linked row would quarantine at mapping time.
     let claim_type = norn_ir::mapping::OBSERVED_LINK_CLAIM_TYPE;
     if model.entity_artifact(claim_type).is_none()
         && let Some((index, map)) = mapping
@@ -1760,8 +1755,6 @@ fn check_source(
         return None;
     };
     if let Some(nested) = &map.source.nested_in {
-        // The nested field must be the child collection the source declares
-        // (#2933): a parent field that merely exists (`grand_total`) is not.
         let owned = source.constraints.iter().any(|constraint| {
             constraint.kind == ConstraintKind::ParentChild
                 && constraint.dataset == dataset

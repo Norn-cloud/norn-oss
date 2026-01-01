@@ -1,7 +1,7 @@
 //! Shared by `tests/object_types.rs` and `tests/entity_model.rs`.
 
 /// Whole-model codes: status, inheritance, interfaces, namespaces, and
-/// tenants (T1-ONT-1c); links and invariants (T1-ONT-1d). Their negative
+/// tenants; links and invariants. Their negative
 /// cases are in `tests/entity_model.rs`, which asserts it covers exactly this
 /// list.
 pub(crate) const MODEL_CODES: [&str; 46] = [

@@ -1,12 +1,3 @@
-// Model-based test generation (UI-MACHINE-1): one walk per declared transition, the shortest
-// sequence of messages from the opened page that fires it. Browser suites replay each walk against
-// a stand-in cell and assert the page shows the state the machine says it is in, so every
-// transition of every page is exercised: the "verb matrix", derived instead of hand-written.
-//
-// The walk explores concrete snapshots with `update` and the checker's engine, so guards are
-// honoured: a guarded transition is reached only through the field values that open it. Payloads
-// come from the suite (`payloadFor`), one or more candidates per transition.
-
 import type { Evaluate, Fields, Machine, MachineEvent, MachineTransition, Msg, Snapshot } from "./machine.ts"
 import { init, update } from "./machine.ts"
 

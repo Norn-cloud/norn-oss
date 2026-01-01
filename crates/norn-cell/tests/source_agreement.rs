@@ -490,7 +490,7 @@ fn an_answer_counts_disputed_members_at_its_frontier_as_its_reader_may_see_them(
     );
 }
 
-/// SOURCE-AGREE-1 parity on the real analytics engine (D102): `DuckDB` answers
+/// SOURCE-AGREE-1 parity on the real analytics engine: `DuckDB` answers
 /// the stock question itself, the host then counts disagreements as
 /// `EngineQuestions` does, and the whole envelope equals the exact engine's
 /// (only the engine label differs, as QUERY-ENGINE-1 requires).
@@ -517,7 +517,6 @@ fn the_analytics_engine_answers_and_counts_disagreements_as_the_exact_engine_doe
     })
     .expect("engine");
     let tenant = TenantId::of_scope("org_demo/dev");
-    // ANALYTICS-FRONTIER-1: bring the mirror to the cell's verified head.
     let mut frontier = engine
         .frontier(
             &store

@@ -1,4 +1,4 @@
-//! Resource-limit profile and ingress limits at the kernel boundary (T2-LIM-1).
+//! Resource-limit profile and ingress limits at the kernel boundary.
 
 use std::cell::Cell;
 use std::convert::Infallible;

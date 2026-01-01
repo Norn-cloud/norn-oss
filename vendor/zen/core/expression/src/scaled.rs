@@ -16,7 +16,7 @@ pub struct ScaledArithmetic {
 }
 
 /// FOLD-ARITHMETIC: why an exact signed quotient refuses. Typed so the rounding
-/// core extracts to Lean (#717); callers still receive the same messages.
+/// core extracts to Lean; callers still receive the same messages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum QuotientRefusal {
     DivisorOrOverflow,
@@ -37,7 +37,7 @@ impl From<QuotientRefusal> for &'static str {
 }
 
 /// FOLD-SCALED: why the scaled-arithmetic core refuses. Typed so the core
-/// extracts to Lean (#717); the public API still returns the same messages.
+/// extracts to Lean; the public API still returns the same messages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ScaledRefusal {
     RoundingUndeclared,
@@ -185,7 +185,6 @@ fn rounding_site(
 /// VAL-EXACT-1: exact operations derive their scale without a rounding site.
 fn exact_result_scale(op: ArithmeticOp, a: u32, b: u32) -> Result<u32, ScaledRefusal> {
     let scale = match op {
-        // Not `a.max(b)`: the pinned Aeneas library mismodels `Ord::max` (#717).
         ArithmeticOp::Add | ArithmeticOp::Subtract => {
             if a >= b {
                 a

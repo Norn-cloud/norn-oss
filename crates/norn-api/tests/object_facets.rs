@@ -21,7 +21,6 @@ use norn_api::object_facets::{
 use norn_api::refusal::Refusal;
 use norn_api::scope::{CellScope, ScopeQuery};
 use norn_cell::engine::NativeEngine;
-// #1485 S6: fixtures write through the kernel path, never the raw door.
 
 use super::governed::GovernedCommit as _;
 use norn_cell::{CellStore, CommitBatch, MAIN_WORLD, Model};

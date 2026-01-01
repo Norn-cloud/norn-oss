@@ -236,7 +236,6 @@ fn finish_resumed_clock_build(
     open(path, model)
 }
 
-// RESTATE-HISTORY-1: query clocks can run ahead of committed receipt clocks.
 fn clock_ahead_restatement_sequence(receipt_offset: u64, query_lead: u64) {
     let directory = tempfile::tempdir().expect("directory");
     let path = directory.path().join("clock.sqlite");
@@ -1266,7 +1265,7 @@ fn run_restatement_marking_world(
     format!("{error:?}")
 }
 
-/// S2c (#1559): `prepare_restatement` refuses any historical slice whose
+/// S2c: `prepare_restatement` refuses any historical slice whose
 /// grouped or filtered field carries a marking in current or deleted history,
 /// or lacks immutable historical classification evidence when a retained
 /// marking catalog is installed. An identical unlabelled deleted-row world
@@ -1288,7 +1287,7 @@ fn prepare_restatement_refuses_slice_over_deleted_labelled_field() {
     );
 }
 
-/// S2c (#1559): revalidating slice markings inside `stage_restatement`'s commit
+/// S2c: revalidating slice markings inside `stage_restatement`'s commit
 /// transaction closes the window between `prepare_restatement` and staging.
 #[test]
 fn stage_restatement_refuses_if_a_slice_becomes_marked_after_preparation() {
@@ -1365,7 +1364,7 @@ fn stage_restatement_refuses_if_a_slice_becomes_marked_after_preparation() {
     );
 }
 
-/// S2c (#1559): a valid marking catalog followed by a malformed retained
+/// S2c: a valid marking catalog followed by a malformed retained
 /// entity payload still fails closed rather than returning early on the first
 /// catalog.
 #[test]

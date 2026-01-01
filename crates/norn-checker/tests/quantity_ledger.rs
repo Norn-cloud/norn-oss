@@ -851,7 +851,6 @@ fn cons_linear_auto_lowering_certifies_sealed_pack_without_altering_digests() {
     assert_eq!(certify_ledger_pack_ir(&pack), Ok(seal_cert));
     assert_eq!(ledger_pack_sha256(&pack), pack_digest_before);
 
-    // Unbalanced symbolic pack produces an algebraic Unbalanced witness from CONS-LINEAR-1.
     let unbalanced = symbolic_pack("2");
     assert!(matches!(
         certify_ledger_pack_ir(&unbalanced),

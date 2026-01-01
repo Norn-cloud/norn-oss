@@ -1,14 +1,3 @@
-//! HOST-ACTION-1 (#805): one governed action service shared by every transport.
-//!
-//! A transport hands over the raw request body, the explicit query scope, the
-//! action identity from its path and the actor its trusted principal seam
-//! verified; nothing else. The service bounds and decodes the body exactly,
-//! authorizes the call through the host's server policy, admits the scope
-//! against the physical cell, resolves the action from the verified retained
-//! definitions and dispatches to the kernel's `commit_action`, which decides
-//! current- and proposed-state authorization, laws, preconditions and
-//! idempotency. The receipt it returns follows D53: the raw receipt hash only
-//! for a reader with whole-world Values, otherwise its keyed handle.
 use crate::{
     authz::{AccessRequest, KernelAuthorizer, Operation, RefusalDetailRequest},
     host::DevHost,
@@ -151,7 +140,7 @@ pub enum ActionCallOutcome {
 #[serde(rename_all = "camelCase")]
 pub struct ActionCommit {
     /// The receipt hash for a reader with Values over the whole cell, else
-    /// its keyed handle (D53): the raw hash chains every earlier event.
+    /// its keyed handle: the raw hash chains every earlier event.
     pub receipt_hash: String,
     /// The commit's ledger position.
     pub commit_seq: u64,
@@ -221,7 +210,6 @@ pub fn decode_action_request(body: &str) -> Result<ActionRequest, Refusal> {
             "an action call body is at most 260 KiB",
         ));
     }
-    // PRINCIPAL-INPUT-1: the principal is never accepted from a request.
     crate::principal_member::refuse_principal_member(body, Some("input"))?;
     let request: ActionRequest = serde_json::from_str(body).map_err(|error| {
         Refusal::invalid(format!("the request body is not an action call: {error}"))
@@ -287,8 +275,6 @@ pub fn call_action<E: SqlEngine>(
     if crate::flow_driver::is_step_call_key(&request.idempotency_key) {
         return Err(step_key_reserved());
     }
-    // AUTOMATION-KEY-1 (S5a-equivalent): automation-owned idempotency keys are
-    // reserved for the automation runtime and never accepted on the public route.
     if crate::automation_definitions::is_automation_call_key(&request.idempotency_key) {
         return Err(automation_key_reserved());
     }
@@ -405,8 +391,8 @@ pub(crate) struct ActionCall<'a> {
 /// hold as the dispatch, before anything writes, the call must park as
 /// exactly that command under the gate and the action as defined now, else
 /// it is refused `approval.definition_changed` and nothing is written
-/// (APPROVAL-REVISION-1). A refusal that decides an approved call is
-/// recorded as final (APPROVAL-RECOVERY-1). S5a: a call under a step's
+/// . A refusal that decides an approved call is
+/// recorded as final. S5a: a call under a step's
 /// call key runs only for the trusted dispatch of the step attempt that
 /// makes it, and answers only with a record that attempt's own dispatch
 /// committed.
@@ -426,8 +412,6 @@ pub(crate) fn call_action_bound<E: SqlEngine>(
         request,
         now,
     } = *invocation;
-    // `disclosure` is the cell's read runtime: its handle key and collection
-    // grants decide which receipt coordinate the caller sees (D53).
     let actor = actor
         .filter(|actor| !actor.trim().is_empty())
         .ok_or_else(action_denied)?;
@@ -442,7 +426,6 @@ pub(crate) fn call_action_bound<E: SqlEngine>(
         .map(TraceContext::to_ir)
         .transpose()?;
     let mut cell = host.cell()?;
-    // ADMIT-CACHE-1 (#1533): verified once per definitions version.
     let (installed_version, admitted) = host
         .retained(&cell.store().read())?
         .ok_or_else(action_denied)?;
@@ -460,8 +443,6 @@ pub(crate) fn call_action_bound<E: SqlEngine>(
         return Err(stale_pin(&mut cell, approved, principal, attempt)?);
     }
     let model = cell.store().model().clone();
-    // APPROVAL-REVISION-1 & STEP-PIN-1: derive the catalog, bind the action
-    // digest, and verify any parked flow step pin inside this definitions + cell hold.
     let (catalog, action_digest) = crate::step_pin::prepare_verified_catalog(
         host,
         &cell,
@@ -547,8 +528,6 @@ fn commit_call<E: SqlEngine>(
     approval: Option<&str>,
     attempt: Option<&crate::approvals::StepAttempt>,
 ) -> Result<ActionOutcome, Refusal> {
-    // APPROVAL-INTENT-1: an approved call commits only as the commit its
-    // approval was granted for.
     let kernel_call = &norn_kernel::ActionCall {
         approved_intent: approval
             .map(|decision| crate::approvals::approved_intent(cell, decision))
@@ -764,9 +743,6 @@ fn through_gate<E: SqlEngine>(
     );
     match prepared {
         Ok(Prepared::Replayed(replayed)) => Ok(Gated::Replayed(replayed)),
-        // APPROVAL-WHEN-1: a call whose record the gate's `when` excludes
-        // commits as an ungated call does; an approved one still names the
-        // approval it consumes (S6c), so its call reads committed.
         Ok(Prepared::Commit(intent))
             if !crate::approvals::applies(&gate, &intent.writes, |object_type, property| {
                 crate::approvals::semantics_in(cell.store().model(), object_type, property)
@@ -820,8 +796,8 @@ fn refuse_clock_approval<E: SqlEngine>(
 
 /// The call `kernel_call` parks as, past its gate: its requester's verified
 /// principal, which must name the accountable person an approval needs to be
-/// independent of (#618), and `intent_digest`, the digest of the commit it
-/// would make, which its approval is granted for (APPROVAL-INTENT-1).
+/// independent of, and `intent_digest`, the digest of the commit it
+/// would make, which its approval is granted for.
 fn parked_call<E: SqlEngine>(
     host: &DevHost<E>,
     cell: &crate::host::ActionCell<E>,
@@ -966,7 +942,7 @@ pub(crate) fn record_commit_seq<E: SqlEngine>(
         .commit_seq)
 }
 
-/// The target `record`'s call wrote and its version as committed (APPROVAL-RECOVERY-1).
+/// The target `record`'s call wrote and its version as committed.
 /// # Errors
 /// A host failure.
 pub(crate) fn recorded_target<E: SqlEngine>(

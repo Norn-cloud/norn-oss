@@ -18,7 +18,7 @@
         "mappingId": "map.norn.erpnext.sales.invoice",
         "relation": "close_match",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "sourceId": "source.erpnext",
         "termId": "norn.erpnext.sales.invoice"
       },
@@ -32,7 +32,7 @@
         "mappingId": "map.norn.erpnext.payment.entry",
         "relation": "close_match",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "sourceId": "source.erpnext",
         "termId": "norn.erpnext.payment.entry"
       },
@@ -46,7 +46,7 @@
         "mappingId": "map.norn.erpnext.journal.entry",
         "relation": "close_match",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "sourceId": "source.erpnext",
         "termId": "norn.erpnext.journal.entry"
       },
@@ -60,7 +60,7 @@
         "mappingId": "map.norn.erpnext.customer",
         "relation": "close_match",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "sourceId": "source.erpnext",
         "termId": "norn.erpnext.customer"
       },
@@ -74,7 +74,7 @@
         "mappingId": "map.norn.erpnext.supplier",
         "relation": "close_match",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "sourceId": "source.erpnext",
         "termId": "norn.erpnext.supplier"
       },
@@ -88,7 +88,7 @@
         "mappingId": "map.norn.erpnext.item",
         "relation": "close_match",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "sourceId": "source.erpnext",
         "termId": "norn.erpnext.item"
       },
@@ -102,7 +102,7 @@
         "mappingId": "map.norn.erpnext.stock.entry",
         "relation": "close_match",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "sourceId": "source.erpnext",
         "termId": "norn.erpnext.stock.entry"
       },
@@ -116,7 +116,7 @@
         "mappingId": "map.norn.erpnext.sales.order",
         "relation": "close_match",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "sourceId": "source.erpnext",
         "termId": "norn.erpnext.sales.order"
       },
@@ -130,7 +130,7 @@
         "mappingId": "map.norn.erpnext.delivery.note",
         "relation": "close_match",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "sourceId": "source.erpnext",
         "termId": "norn.erpnext.delivery.note"
       }

@@ -353,8 +353,6 @@ class Expr[T]:
     def __repr__(self) -> str:
         return f"Expr({self.zen!r})"
 
-    # --- Hard Astra soundness refusals: never let Python silently collapse symbolic branches ---
-
     def __bool__(self) -> NoReturn:
         raise NornTracingError(
             "NORN-PY-BOOL-COERCION",

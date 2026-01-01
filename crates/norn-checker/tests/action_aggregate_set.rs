@@ -6,7 +6,7 @@
     reason = "integration-test crate"
 )]
 
-//! Admission of bounded aggregate action inputs (G-QUESTION-FOLD, #1105).
+//! Admission of bounded aggregate action inputs (G-QUESTION-FOLD).
 
 use std::collections::BTreeSet;
 
@@ -173,8 +173,6 @@ fn property_kinds_the_fold_cannot_read_are_refused() {
                 "startInclusive": true, "endInclusive": true}}),
             "cannot compare",
         ),
-        // A filter over a computed property: predicates select by stored,
-        // indexable properties only (shared with #1104).
         (
             json!({"filter": {"account_copy": "account"}}),
             "is computed",

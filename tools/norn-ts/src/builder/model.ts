@@ -1,19 +1,8 @@
-/**
- * ModelIR builder (#1171 M1): the lowering target of `Norn.model`. Mirrors
- * `ModelRoot` in `crates/norn-ir/src/model.rs`: a typed predictive model whose
- * internals stay opaque. The model declares its input (an object type), the
- * input properties it reads as features, an optional supervised target, the
- * typed prediction columns it writes, its trust and the closed contracts each
- * output must meet, and optionally the typed object type its predictions are
- * written to. The Rust checker is the authority on every rule; this
- * builder refuses only what it can see locally (malformed ids).
- */
 import type { Json } from "../canonical.ts"
 import { type BuildDiagnostic, Diagnostics, type SourceLocation, located } from "./diagnostics.ts"
 import type { PropertyType } from "./entity.ts"
 import { type EnvelopeOptions, envelope } from "./envelope.ts"
 
-/** VIEW-TRUST-1, strongest first. A model is `opaque` or `contract_checked`. */
 export type TrustLevel = "native" | "proven" | "contract_checked" | "opaque"
 
 /** A closed check on one output (`ContractRule`). */

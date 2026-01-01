@@ -1,7 +1,7 @@
-// Timer-driven read-only question guard (QUESTION-STEP-1): sleeps on a durable
-// timer, then evaluates an admitted norn.question@1 step on alarm wake under
-// the recorded starter, routes on Answered, and commits the downstream action
-// with zero HTTP retry.
+
+
+
+
 import {
   S,
   X,

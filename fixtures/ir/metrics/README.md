@@ -1,4 +1,4 @@
-# ERPNext BI golden definitions (#3301 slice 1)
+# ERPNext BI golden definitions
 
 `ontology.json` is a self-contained BI projection of the checked-in
 `registry/packs/erpnext-norn-core` SalesInvoiceItem, SalesInvoice and Customer
@@ -12,7 +12,7 @@ The small source pack does not yet discover net_amount, conversion_rate, store
 or region. This fixture explicitly adds those BI projection fields/relations;
 it does not claim that the production pack currently imports them. customer_key
 is the projected Customer document identity on an invoice, not its display name.
-Conversion rates are supplied source-to-SAR facts, not looked up by this slice.
+Conversion rates are supplied source-to-SAR facts, not looked up by these definitions.
 
 The goldens check net sales by store/day at invoice-item grain and distinct
 customer identities by region/week at invoice grain. They contain no data,

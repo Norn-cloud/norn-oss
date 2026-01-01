@@ -5,7 +5,7 @@
     reason = "integration-test crate"
 )]
 
-//! #2770 (T3-NUM-1): exact runtime values. Decimals are the engine's 96-bit
+//! exact runtime values. Decimals are the engine's 96-bit
 //! decimal (scale <= 28), parsed from token text, refused rather than
 //! rounded, written back as exact number tokens, and hashed as Norn1.
 //! The golden corpus (`tests/golden/runtime-decimals.json`) pins canonical
@@ -235,7 +235,6 @@ fn a_pointer_selects_an_array_item_only_by_an_rfc_6901_index() {
     let at = |pointer: &str| items.pointer(pointer).cloned();
     assert_eq!(at("/0"), Some(RuntimeValue::String("a".to_owned())));
     assert_eq!(at("/1"), Some(RuntimeValue::String("b".to_owned())));
-    // #1706: `01` and `+1` selected `"b"`.
     for pointer in ["/01", "/+1", "/-1", "/00", "/", "/2"] {
         assert_eq!(at(pointer), None, "{pointer}");
     }

@@ -1,10 +1,6 @@
 import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
 
-// The demo for applying a model (#1171 M4), served with the tracking and ml
-// packs by ../run-demo.sh: customers, a churn model that names where its
-// predictions are written, and the typed prediction those writes create.
-
 const CustomerProperties = Schema.Struct({
   customer_id: Schema.String,
   tenure_months: Schema.Int,

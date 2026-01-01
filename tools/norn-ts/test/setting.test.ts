@@ -1,6 +1,3 @@
-// Governed effective-dated settings (`Norn.setting` -> `SettingRoot`,
-// PARAM-EXACT-1 / PARAM-BOUND-1 / VAL-EXACT-1) and end-to-end parameter slice
-// admission through the Rust checker.
 import { describe, expect, test } from "bun:test"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"

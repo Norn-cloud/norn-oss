@@ -1,10 +1,8 @@
 //! HOST-PROVISION-1: the host-neutral tenant provisioning contract,
 //! `POST /v1/cell:provision`.
-//!
 //! One service for every network host. A host supplies its own storage
 //! engine, its compiled-in [`TrustedBase`](crate::provision::TrustedBase) and its server policy; this module
 //! decides nothing about who the caller is.
-//!
 //! - **Authority** is the host's [`Authorizer`](crate::authz::Authorizer) deciding
 //!   [`Operation::ProvisionCell`](crate::authz::Operation::ProvisionCell) for the verified actor on the physical
 //!   scope ([`authorize`](crate::provision::authorize)). A cell that does not exist yet has no definitions,
@@ -536,9 +534,6 @@ pub fn provision_cell<E: SqlEngine>(
     now_ms: u64,
 ) -> Result<(CellStore<E>, ProvisionReceipt), Refusal> {
     let input = install_input(admitted, now_ms);
-    // Every provisioned cell can serve governed actions: the kernel's own
-    // receipt and owned-row types are part of its model from the start. It
-    // is the model a reopen rebuilds from the installed set (DEFS-REOPEN-1).
     let serving = crate::action_admission::Serving::ACTIONS;
     let model = crate::host::reopen_model(&input.canonical_set, serving)?;
     crate::host::check_reopens(&model, &input.canonical_set, serving)?;

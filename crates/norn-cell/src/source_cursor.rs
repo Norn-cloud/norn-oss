@@ -1,6 +1,5 @@
 //! SOURCE-CAPTURE-1: durable source-sync leases, atomic page cursors, and
 //! post-capture pending-processing recovery records.
-//!
 //! Each source connection holds at most one active lease in `_norn_source_lease`
 //! with a strictly monotonic fencing `generation`. Page capture
 //! ([`crate::CellStore::capture_source_page`]) verifies the active lease, checks
@@ -783,7 +782,6 @@ impl<E: SqlEngine> CellStore<E> {
     /// already captured and processed one-by-one under `OBS-LINK-DISPUTE-1`
     /// fallback, binding the full-page `digest`, `pages`, and `records` for
     /// exact future idempotent replay.
-    ///
     /// # Errors
     /// [`CellError::SourceLeaseFenced`], [`CellError::SourceCursorConflict`],
     /// or store errors.

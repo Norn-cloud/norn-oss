@@ -19,7 +19,7 @@
     clippy::large_futures
 )]
 
-//! The decide → commit seam (T3-DEC-2 #2670 with T2-KER-2b #2535): a `RuleIR`
+//! The decide → commit seam (with ): a `RuleIR`
 //! v2 JDM decision evaluates through `norn-decisions`, and its canonical
 //! `norn_ir::DecisionOutput` commits through `norn_kernel::commit_decision`
 //! against the reference [`MemoryCell`]. The facts land, with their ledger

@@ -1,6 +1,5 @@
-//! PRINCIPAL-INPUT-1 (#1091): a pinned decision's declared principal inputs
+//! PRINCIPAL-INPUT-1: a pinned decision's declared principal inputs
 //! in the action commit path.
-//!
 //! The kernel never reads the principal from a call. When the action's
 //! pinned decision declares principal inputs, the kernel asks the host
 //! ([`crate::ActionAuthorizer::resolve_principal_inputs`]) for exactly those

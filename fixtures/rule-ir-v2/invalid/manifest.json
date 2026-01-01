@@ -9,7 +9,7 @@
     },
     {
       "file": "custom-node.rule.json",
-      "reason": "a JDM customNode, including its zen-tmpl template fields, is rejected (D33 decided v1)",
+      "reason": "a JDM customNode, including its zen-tmpl template fields, is rejected",
       "error_at": "/payload/graph/nodes/1/type",
       "code": "rule.validation.jdm_custom_node_rejected"
     },

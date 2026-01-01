@@ -1,29 +1,3 @@
-//! The four-verb [`CellHost`] trait (T4-CELL-1, ruling 2026-09-25 §5).
-//!
-//! The impure perimeter of a tenant cell is exactly four verbs, exposed to the
-//! kernel as this one trait and implemented once per host (the native
-//! `norn-cell` test driver, the TypeScript Durable Objects shim). It
-//! replaces the 2026-09-09 `DurableContext`: there is no `run_step`,
-//! `await_signal`, or child spawn, and no workflow API of any kind.
-//!
-//! 1. **commit** ([`CellHost::commit`]) — apply fact and link writes, append ledger
-//!    events, and enqueue the resulting commands and timers **in one
-//!    transaction**, while consuming the delivery that triggered the turn.
-//!    There is no dual write inside the cell.
-//! 2. **perform** ([`CellHost::perform`]) — execute the oldest pending
-//!    command against the outside world, idempotently, and hand its result back
-//!    as a kernel input.
-//! 3. **observe** ([`CellHost::observe`]) — hand the next external observation
-//!    (connector, CDC, webhook) back as a kernel input, with its provenance.
-//! 4. **clock** ([`CellHost::clock`]) — hand the next due timer back as a
-//!    kernel input.
-//!
-//! Plus the two hooks the ruling names beside them: [`CellHost::serialize_by`]
-//! (per-entity ordering on hosts with concurrent writers, §7) and
-//! [`CellHost::publish`] (reactive-query push after a commit, §10), and the
-//! read side [`CellHost::load`], which is not an effect: it reads the cell's
-//! own committed state, which is a function of the commit order.
-//!
 //! # Delivery and exactly-once consumption
 //!
 //! `perform`, `observe`, and `clock` *peek*: each returns the next pending
@@ -57,7 +31,7 @@ pub use norn_ir::{
 };
 
 /// An object's property values, a command payload, or a timer payload: an
-/// exact runtime object (#2770, [`norn_ir::RuntimeObject`]). Numbers are
+/// exact runtime object ([`norn_ir::RuntimeObject`]). Numbers are
 /// exact decimals; nothing on the runtime path passes through `f64`.
 pub type JsonObject = norn_ir::RuntimeObject;
 
@@ -302,8 +276,7 @@ pub struct FactWrite {
 }
 
 /// Identity of one link between two objects: its source, the link id
-/// declared on the source's type, and its target (#3013).
-///
+/// declared on the source's type, and its target.
 /// Links are versioned like objects: every committed change to a link bumps
 /// its version, and a removed link keeps its version, so a compare-and-swap
 /// on a link can never be fooled by remove-then-add.
@@ -387,7 +360,7 @@ pub struct LinkWrite {
 #[serde(transparent)]
 pub struct ObservationId(pub String);
 
-/// Where an observed fact came from (ruling 2026-09-25 §2: provenance is
+/// Where an observed fact came from (: provenance is
 /// mandatory for ingested facts).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -528,7 +501,7 @@ pub struct CellCommit<E, C, T> {
     /// Commands and timer changes to enqueue, applied in order.
     pub effects: Vec<Effect<C, T>>,
     /// Link writes, each guarded by the version it read, applied after the
-    /// object writes (#3013). Omitted when empty.
+    /// object writes. Omitted when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<LinkWrite>,
     /// Complete bounded link sets read by the turn, guarded against phantom
@@ -806,7 +779,7 @@ pub enum CommitError<X> {
         missing: FactKey,
     },
     /// A link names a link its source's type does not declare, or a target
-    /// type the declaration does not admit (#3018). A host without a model
+    /// type the declaration does not admit. A host without a model
     /// declares no links.
     #[error("link {key} is not a declared link to an admitted target type")]
     LinkTarget {
@@ -814,7 +787,7 @@ pub enum CommitError<X> {
         key: Box<LinkKey>,
     },
     /// The commit would give a to-one link two targets from one source, or a
-    /// from-one link two sources into one target (#3018).
+    /// from-one link two sources into one target.
     #[error("link {key} exceeds its declared cardinality at {endpoint}")]
     LinkCardinality {
         /// The first link write that exceeds it.
@@ -831,7 +804,7 @@ pub enum CommitError<X> {
         link: String,
     },
     /// An object is written through a type other than its live concrete type
-    /// (#3018: one object, one concrete type; delete it first).
+    /// (one object, one concrete type; delete it first).
     #[error("{key} is live as {}; write it as that type", concrete.as_str())]
     TypeMismatch {
         /// The write.
@@ -941,11 +914,10 @@ pub enum CommitError<X> {
 
 pub use crate::commit_check::{CommitModel, CommitView, check_commit, check_commit_owned_rows};
 
-/// K3 (#1375): the commit pipeline as types, `Proposed → Authorized → Checked
+/// K3: the commit pipeline as types, `Proposed → Authorized → Checked
 /// → Committed`. Each stage is reachable only from the previous one, so a host
 /// that stores a [`Checked`] commit has run the shared admission check on that
 /// exact commit, under the admission its authority selected.
-///
 /// The stages borrow the commit: hosts build their storage batch from the same
 /// value they check.
 #[derive(Debug)]
@@ -987,13 +959,13 @@ pub struct Checked<'c, E, C, T> {
 ///
 /// ```compile_fail,E0451
 /// // A seal cannot be forged outside the kernel.
-/// let _ = norn_kernel::cell_host::CommitSeal { _admitted: () };
+/// let _ = norn_kernel::cell_host::CommitSeal { _admitted: };
 /// ```
 ///
 /// ```compile_fail,E0451
 /// // Nor a `Checked` stage built without running the check.
 /// use norn_kernel::{CellCommit, Checked, CommitVersions};
-/// fn forge(commit: &CellCommit<(), (), ()>, versions: CommitVersions) -> Checked<'_, (), (), ()> {
+/// fn forge(commit: &CellCommit<,,>, versions: CommitVersions) -> Checked<'_,,,> {
 ///     Checked { commit, versions }
 /// }
 /// ```
@@ -1001,7 +973,7 @@ pub struct Checked<'c, E, C, T> {
 /// ```compile_fail,E0599
 /// // Nor copied to commit a second time.
 /// fn twice(seal: norn_kernel::cell_host::CommitSeal) {
-///     let _again = seal.clone();
+///  let _again = seal.clone;
 /// }
 /// ```
 #[derive(Debug)]
@@ -1101,7 +1073,7 @@ impl Committed {
     }
 }
 
-/// How a host orders commits that touch an object (ruling 2026-09-25 §7).
+/// How a host orders commits that touch an object.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum SerializationLane {
@@ -1190,11 +1162,10 @@ pub trait CellHost {
     }
 
     /// Resolve and authenticate an unconsumed receipt within this cell's scope,
-    /// world and pinned Function manifest (RECEIPT-EFFECT-1). `Ok(None)` means
+    /// world and pinned Function manifest. `Ok(None)` means
     /// unsupported and the action refuses; a binding alone neither commits nor
     /// consumes the receipt—the accepting commit consumes `Acceptance::consumed`
     /// in the same transaction, and the host's pending check refuses reuse.
-    ///
     /// # Errors
     /// A typed binding refusal or [`crate::receipt_binding::ReceiptBindingError::Store`].
     fn resolve_accepted_receipt(
@@ -1395,7 +1366,7 @@ pub trait CellHost {
     /// The host's failure.
     fn clock(&mut self) -> Result<Option<DueTimer<Self::Input>>, Self::Error>;
 
-    /// The ordering lane a commit touching `key` joins (default: cell-wide).
+    /// The ordering commit touching `key` joins (default: cell-wide).
     fn serialize_by(&self, _key: &FactKey) -> SerializationLane {
         SerializationLane::Cell
     }

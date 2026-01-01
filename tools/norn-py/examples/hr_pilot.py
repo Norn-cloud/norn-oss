@@ -1,4 +1,4 @@
-"""Synthetic HR pilot authored in max-strict typed Python (#1389 Option B, Epic #1595).
+"""Synthetic HR pilot authored in max-strict typed Python.
 
 Demonstrates:
 - PII `MarkingsCatalog` + `Annotated[..., Marking(...)]`

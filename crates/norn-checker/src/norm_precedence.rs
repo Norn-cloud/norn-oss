@@ -2,8 +2,7 @@
 //! exhaust the actual definition domains and preserve conditions/exceptions.
 //! This module checks that model; it does not issue permissions or prove that
 //! obligations have been fulfilled. Only declared priority edges resolve conflicts.
-//!
-//! U3 (#718): admission is one whole-set decision made by the proved core in
+//! U3: admission is one whole-set decision made by the proved core in
 //! `decision.rs`. The closure, the topological order and each context's
 //! resolution are untrusted search the core re-checks; conflict cores and
 //! corrections come from the untrusted explainer in
@@ -274,7 +273,7 @@ impl ConstitutionLayer {
 pub struct DeclaredOrderReport {
     /// Exact rule-index cores and corrections under the retained editability profile.
     pub diagnosis: crate::consistency::diagnosis::Diagnosis,
-    /// Source-located errors and constitutional-policy gap notes (#767).
+    /// Source-located errors and constitutional-policy gap notes.
     pub diagnostics: Vec<crate::Diagnostic>,
 }
 
@@ -480,13 +479,11 @@ fn refusal(diagnosis: crate::consistency::diagnosis::Diagnosis) -> NormRefusal {
 /// the Info-only legacy comparison records a defeat. Within a
 /// layer only declared edges (winner, loser), including their transitive closure,
 /// resolve opposing rules. An absent edge never acquires an implicit tie-break.
-///
 /// This first cut checks trusted exhaustive masks for one common action/subject,
 /// not `DeonticIR` lowering. Preserve scope and explicit exceptions when grounding;
 /// CTD, temporal and Datalog applicability remain unknown. Layers/edges are trusted.
 /// Protected laws accept no incoming defeat. Select effective versions before
 /// grounding; recorded recency is not enactment. Exceptions belong to their own rule.
-///
 /// # Errors
 /// Returns unknown on malformed grounding, missing/duplicate sources, invalid
 /// edges, or exhausted CD diagnosis budget. No partial result is returned.
@@ -674,7 +671,7 @@ fn legacy_notes(
                     && noted.insert((defeat.winner, defeat.loser, format!("{:?}", defeat.reason)))
                 {
                     diagnostics.extend(core_findings("consistency.normative.legacy_resolution", &crate::DiagnosticSeverity::Info,
-                        &format!("Legacy norm_precedence records {} over {} by {:?} in defeats; the constitutional clash remains diagnosed here. Superior wins first; posterior/specialis require identical authority/version/level. See #767; this comparison has no resolution authority.", norms.get(defeat.winner).map_or("", |n| n.id.as_str()), norms.get(defeat.loser).map_or("", |n| n.id.as_str()), defeat.reason),
+                        &format!("Legacy norm_precedence records {} over {} by {:?} in defeats; the constitutional clash remains diagnosed here. Superior wins first; posterior/specialis require identical authority/version/level. See this comparison has no resolution authority.", norms.get(defeat.winner).map_or("", |n| n.id.as_str()), norms.get(defeat.loser).map_or("", |n| n.id.as_str()), defeat.reason),
                         &[origins.get(defeat.winner), origins.get(defeat.loser)].into_iter().flatten().collect::<Vec<_>>()));
                 }
             }

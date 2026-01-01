@@ -1,4 +1,4 @@
-//! PRINCIPAL-INPUT-1 (#1091): the shared catalog, the PDP-decided
+//! PRINCIPAL-INPUT-1: the shared catalog, the PDP-decided
 //! `holdsRole` and the fail-closed resolver.
 
 use std::collections::{BTreeMap, BTreeSet};

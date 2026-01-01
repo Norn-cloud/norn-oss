@@ -1,7 +1,6 @@
-//! HOST-ACTION-2 (#1252): on a provisioned tenant cell, `POST
+//! HOST-ACTION-2: on a provisioned tenant cell, `POST
 //! /v1/actions/{actionId}` is decided by the scope's own policy through the
 //! kernel PDP, for the principal a verified host token names.
-//!
 //! - A policy that grants only `admin` admits an admin, and refuses member,
 //!   viewer, owner, a service principal and another organization's admin.
 //! - A service principal holds only the roles the declared table lets a
@@ -10,8 +9,7 @@
 //!   action another policy governs; a pin to another policy version refuses.
 //! - Every refusal is the one opaque action denial, the same bytes as for an
 //!   action that does not exist, and commits nothing.
-//!
-//! These are refusal-path and isolation pins on a new authority (D79): each
+//! These are refusal-path and isolation pins on a new authority: each
 //! names one decision of the server's permission system.
 #![allow(
     clippy::unwrap_used,
@@ -690,8 +688,6 @@ fn a_policy_compile_failure_is_reported_to_the_operator() {
         "{reason:?}"
     );
     assert!(!denied.body.contains(reason.as_deref().unwrap_or_default()));
-    // The failure is the policy's, so it is settled for this definitions
-    // version: a second request does not recompile it (#1297 r4 nit).
     let settled = cell.tenant.action_policy_version();
     let compiles = cell.tenant.action_policy_compiles();
     assert!(settled.is_some());
@@ -729,8 +725,7 @@ fn tile_question() -> Value {
 /// A tenant cell keys receipt handles with the stage's lineage key but
 /// publishes no questions: an admin's dashboard with a question tile, or a
 /// saved question, is refused with the base's 422 finding
-/// `definition.question_unavailable`, never an authorization denial
-/// (#1297 r2 B1).
+/// `definition.question_unavailable`, never an authorization denial.
 #[test]
 fn a_question_install_on_a_tenant_cell_is_unavailable_not_denied() {
     let directory = tempfile::tempdir().unwrap();
@@ -780,7 +775,7 @@ fn a_question_install_on_a_tenant_cell_is_unavailable_not_denied() {
 
 /// `GET /v1/access` on a provisioned tenant cell answers every role the
 /// table grants: the kernel's call records (admin and owner only) are not
-/// among the collections it decides over (#1297 r2 B2).
+/// among the collections it decides over.
 #[test]
 fn every_role_reads_its_access_on_a_tenant_cell() {
     let directory = tempfile::tempdir().unwrap();
@@ -804,7 +799,7 @@ fn every_role_reads_its_access_on_a_tenant_cell() {
 }
 
 /// A flow install adds its run type to a live tenant cell, and the read
-/// rules and `/v1/access` follow at once, with no restart (#1297 r2 S2).
+/// rules and `/v1/access` follow at once, with no restart.
 #[test]
 fn a_flow_install_is_readable_without_a_restart() {
     let directory = tempfile::tempdir().unwrap();
@@ -920,7 +915,7 @@ fn tile(question: &Value) -> Value {
 /// On a tenant cell that derives metrics (the alpha's case): a member's
 /// question over one answers 200, and an admin's dashboard with that question
 /// as a tile installs; a tile naming a metric the cell does not derive is the
-/// checker's 422 finding, never an authorization refusal (#1297 r3, merged
+/// checker's 422 finding, never an authorization refusal (r3, merged
 /// with the derived-question runtime).
 #[test]
 fn a_tenant_cell_answers_and_installs_its_derived_questions() {
@@ -973,7 +968,7 @@ fn a_tenant_cell_answers_and_installs_its_derived_questions() {
 /// A caller nobody verified cannot tell a vacant scope from a provisioned
 /// tenant that derives metrics and answers questions on the analytics engine
 /// (the alpha's case: a live question runtime): every route answers the same
-/// status and bytes (#1297 r1 B1, on the merged tree).
+/// status and bytes (on the merged tree).
 #[test]
 fn outsiders_cannot_tell_a_vacant_scope_from_a_tenant_with_live_questions() {
     let directory = tempfile::tempdir().unwrap();
@@ -1051,9 +1046,6 @@ fn outsiders_cannot_tell_a_vacant_scope_from_a_tenant_with_live_questions() {
     assert!(compared >= 200, "{compared}");
 }
 
-/// D84: a tenant cell publishes no questions, so a named question is the
-/// base's 404 `question.not_found` on a vacant scope and a provisioned one
-/// alike, for every caller and with any query (#1297 r3 should 1).
 #[test]
 fn a_named_question_is_not_found_on_vacant_and_provisioned_cells_alike() {
     let directory = tempfile::tempdir().unwrap();
@@ -1093,9 +1085,6 @@ fn a_named_question_is_not_found_on_vacant_and_provisioned_cells_alike() {
     }
 }
 
-/// D84: a tenant cell publishes no questions, so an ad-hoc question is the
-/// base's 403 whatever its body (malformed included), on a vacant scope and
-/// a provisioned one alike (#1297 r4 should 1).
 #[test]
 fn an_ad_hoc_question_is_the_base_refusal_on_a_tenant_cell() {
     let directory = tempfile::tempdir().unwrap();
@@ -1310,7 +1299,6 @@ fn a_member_reads_a_records_history_without_its_sources_or_the_calls_input() {
         .map(String::as_str)
         .collect();
     fields.sort_unstable();
-    // `input` stays in the frozen contract (D84), deprecated and always empty.
     assert_eq!(fields, ["actionId", "actor", "input", "kind"], "{admin}");
     assert_eq!(writer["input"], json!({}), "{admin}");
     // The lineage is still Sources': the member is refused it.

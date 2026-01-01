@@ -1,50 +1,3 @@
-//! Result reconciliation (T2-RES-1, #2777; ruling 2026-09-27 compute
-//! boundary §4).
-//!
-//! A Function or §26 producer result is an asynchronous **proposal**, not a
-//! state transition. At dispatch the committed command pins its generation,
-//! manifest and execution profile, input identity, and a relevant-state
-//! dependency token ([`DispatchedCommand`], built from the T1-FN-1
-//! invocation). When the result returns, [`reconcile`] decides, purely,
-//! whether it may drive a commit. Its checks run in the ruling's order, and
-//! the first failure refuses with nothing applied:
-//!
-//! 1. **Scope and world**: the receipt's command belongs to this tenant and
-//!    the `main` world ([`RefusalReason::OutOfScope`]).
-//! 2. **Command ownership**: the command is the dispatched one, and a result
-//!    of an older generation is fenced ([`RefusalReason::Fenced`], or
-//!    [`RefusalReason::Cancelled`] after a cancellation); a newer generation
-//!    was never dispatched ([`RefusalReason::NotOwned`]).
-//! 3. **Schema and dispatch binding**: the receipt names this dispatch, its
-//!    manifest, execution profile, and dependency token, and the delivery
-//!    that carried it ([`RefusalReason::BindingMismatch`]); then the full
-//!    receipt contract (attempt range, runtime, output manifest, bounds,
-//!    outcome schema) holds, by the injected [`ReceiptValidator`]
-//!    ([`RefusalReason::InvalidReceipt`]).
-//! 4. **Authenticated provenance**: the host authenticated the sender as the
-//!    executor the receipt names ([`RefusalReason::Unauthenticated`]).
-//! 5. **Artifact and input identity**: the receipt consumed exactly the
-//!    pinned inputs ([`RefusalReason::InputsDiffer`]).
-//! 6. **Terminal generation**: one accepted terminal result per command. A
-//!    redelivery of the accepted result is a [`Classification::Duplicate`];
-//!    any other result after acceptance is superseded
-//!    ([`RefusalReason::AlreadyAccepted`]).
-//! 7. **Deadline policy** ([`RefusalReason::DeadlinePassed`]).
-//! 8. **Current authorization**: the command's authority is re-checked now,
-//!    not at dispatch ([`RefusalReason::Unauthorized`]).
-//! 9. **Declared freshness policy**:
-//!    - `relevant_state`: every pinned fact version, every predicate's exact
-//!      ordered membership (so a phantom insert or delete under the
-//!      predicate invalidates it), and every collection epoch still hold.
-//!      A failure is [`Classification::Stale`] and is rescheduled at the
-//!      next generation with a fresh token, at most
-//!      [`ReconcilePolicy::max_reschedules`] times;
-//!    - `destination_cas`: the destination still has the expected owner
-//!      version (and step 5 already pinned the immutable inputs). A moved
-//!      destination is [`Classification::Superseded`]: the image-A result
-//!      for a document that now holds image B is never applied;
-//!    - `append_only`: the observation stays historically useful.
-//!
 //!    Commits that touch nothing the token pins never invalidate a result.
 //!
 //! An [`Acceptance`] carries the compare-and-swap expectations that make the fact and destination
@@ -85,7 +38,7 @@ use crate::effect::{
 };
 use crate::observations::LogicalTime;
 
-/// The only world that performs (ruling 2026-09-25 §2).
+/// The only world that performs.
 pub const MAIN_WORLD: &str = "main";
 
 /// The pins a cell commits with a Function command at dispatch.

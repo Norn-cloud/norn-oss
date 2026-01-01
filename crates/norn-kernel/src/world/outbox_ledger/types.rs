@@ -456,7 +456,7 @@ pub struct HeadProjection {
     pub payload_digest: OutboxDigest,
     /// Declared provider dedup contract of the active generation.
     pub dedup_contract: ProviderDedupContract,
-    /// Derived D03 lifecycle state of the active head.
+    /// Derived lifecycle state of the active head.
     pub state: OutboxState,
     /// Visible outcome of the active head (`None` if unfenced outcome absent or
     /// masked by an unreconciled restore fence). Never carries an older

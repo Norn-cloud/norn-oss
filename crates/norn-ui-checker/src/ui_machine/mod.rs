@@ -1,10 +1,8 @@
-//! Laws of a page's declared interaction statechart (UI-MACHINE-1, #1236, #1247).
-//!
+//! Laws of a page's declared interaction statechart.
 //! A `WidgetPage.machine` is the only behaviour a renderer may execute: client state is a typed
 //! field record changed only by a transition's `assign`, and every effect is a closed call, read,
 //! cancel or navigation the server decides. These laws hold the frontend to the standard the
 //! backend's lifecycles meet (`entity_model/lifecycles.rs`):
-//!
 //! - nothing is absorbing: every non-terminal state has an exit, and every state can reach an
 //!   `idle` or `terminal` state (`absorbing_state`, `trap_region`); every state is reachable;
 //! - every `pending` state names the one call or read it awaits, has a deadline, is entered only by
@@ -18,7 +16,6 @@
 //! - for one state and one event, at most one unguarded transition fires (`nondeterministic`);
 //! - guards, assignments and request members type-check against the field record and the event
 //!   payload.
-//!
 //! What this establishes is **structural**, like the lifecycle checks, and it runs on the same core
 //! (`soundness`, LIFE-SOUND-1): an `idle` state is a resting ending, a `terminal` one a good ending,
 //! and a guarded transition (the page's guard or a catalog component's) is **may**. Reachability
@@ -155,8 +152,6 @@ pub(crate) fn check_with_codes(
             findings.extend(checker.run(Some(page)));
         }
     }
-    // A catalog component's own machine (UI-CATALOG-1) meets the same laws; its user events come
-    // from the component's own controls, which the contract does not enumerate.
     for (index, entry) in ux.catalog.iter().enumerate() {
         if let Some(machine) = &entry.machine {
             let base = format!("/payload/ux/catalog/{index}/machine");

@@ -1,6 +1,3 @@
-// The renderer's closed kinds are the IR's (#1762 milestone C): every component kind the widget
-// schema admits is drawn (`RENDERED_COMPONENTS`) or refused by name, so a kind the IR adds fails
-// here until the renderer draws it or refuses it.
 import { expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"

@@ -1,11 +1,3 @@
-/**
- * CREATE-WRITER-1 / ACTOR-STAMP-1 / ACTOR-INDEPENDENT-1 (#1101, #1091): a pack
- * author writes a governed create whose writer computes the new record, whose
- * creator the server stamps into a protected property (`fromCaller` +
- * `protected`), and whose decision an independent principal makes
- * (`independentOf`). Neutral domains: an Accounting invoice and a Supply
- * Chain transfer. The generated artifacts are the Rust cell fixture.
- */
 import { expect, test } from "bun:test"
 import { spawnSync } from "node:child_process"
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
@@ -28,17 +20,13 @@ test("the governed create fixture is generated from its typed declaration", () =
   if (!pack.ok) throw new Error(JSON.stringify(pack.failures))
   expect(pack.artifacts).toEqual(JSON.parse(readFileSync(join(root, "crates/norn-cell/tests/fixtures/governed-create.json"), "utf8")))
 
-  // ACTOR-STAMP-1: the creator is a protected property, stamped from the
-  // verified principal and never taken from caller input.
   const invoice = find(pack.artifacts, "ledger.Invoice.entity").payload.objectType
   expect(invoice.properties.find((p: { id: string }) => p.id === "submitted_by")).toEqual({ id: "submitted_by", protected: true, type: { kind: "text" } })
   expect(invoice.properties.filter((p: { protected?: boolean }) => p.protected === true)).toHaveLength(1)
   const submit = find(pack.artifacts, "ledger.invoice.submit.action").payload
   expect(submit.derive).toEqual([{ field: "submitted_by", expression: "actor.subjectId", inputRequired: false }])
-  // CREATE-WRITER-1: a pinned writer composes with a create-only create.
   expect(submit.effectProgram.writeMode).toEqual({ kind: "create_only" })
   expect(submit.synchronousRule).toEqual({ artifactId: "ledger.invoice.writer.rule", version: "1.0.0" })
-  // ACTOR-INDEPENDENT-1: the deciders name the protected creator, not input.
   expect(find(pack.artifacts, "ledger.invoice.approve.action").payload.independentOf).toEqual(["submitted_by"])
   expect(find(pack.artifacts, "supply.transfer.release.action").payload.independentOf).toEqual(["requested_by"])
 }, 30_000)

@@ -34,8 +34,6 @@ where
                 "read authority resource does not match the question".to_owned(),
             ));
         }
-        // P5 (#1698): a `Main` snapshot, so a fork store refuses rather than
-        // label its rows `main`.
         self.store().snapshot::<Main, _>(|snapshot| {
             let pin = snapshot.pin();
             let value = self.load(key)?;

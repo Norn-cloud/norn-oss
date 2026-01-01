@@ -175,7 +175,7 @@ pub type MarkingCatalog = Arc<BTreeMap<String, MarkingIr>>;
 /// The labels the kernel writes without any declaration (no declared id
 /// holds a `-`): `norn.unknown-lineage` marks a value whose lineage the cell
 /// cannot prove, such as a `norn.RuleRun`'s detail, and is withheld (S3,
-/// #1547). They resolve as themselves, never as undeclared.
+/// ). They resolve as themselves, never as undeclared.
 fn built_in_markings() -> impl Iterator<Item = (String, MarkingIr)> {
     [MarkingIr {
         id: norn_ir::MarkingId("norn.unknown-lineage".to_owned()),
@@ -697,8 +697,7 @@ fn withhold_answer_values<E: SqlEngine>(
 
 /// Population decides membership; concrete members without Values are recorded
 /// in `disclosure.withheld`, while a synthetic `GrainProbe` Values denial
-/// applies only to compact/sidecar answers via `disclosure.probe_applies_to`
-/// (DATA-VALUES-1).
+/// applies only to compact/sidecar answers via `disclosure.probe_applies_to`.
 fn withhold_values(
     result: &mut norn_cell::compute::QueryResult,
     disclosure: &crate::flow_question::RowDisclosureState,

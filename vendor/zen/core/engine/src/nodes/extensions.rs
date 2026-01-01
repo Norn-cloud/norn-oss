@@ -10,7 +10,7 @@ pub struct NodeHandlerExtensions {
     pub(crate) compiled_cache: Option<Arc<OpcodeCache>>,
     /// Norn `metering`: shared by every node, isolate and sub-decision of one evaluation.
     pub(crate) meter: Option<zen_expression::meter::Meter>,
-    /// Norn (#1440): explicit versioned offline IANA tzdb lookup shared across nodes.
+    /// Norn: explicit versioned offline IANA tzdb lookup shared across nodes.
     pub(crate) tzdb: Option<Arc<dyn zen_expression::temporal::TzdbLookup>>,
 }
 
@@ -52,7 +52,7 @@ pub trait DecisionContracts: std::fmt::Debug + Send + Sync {
         input: bool,
         meter: Option<&zen_expression::meter::Meter>,
     ) -> Result<(), Box<dyn std::error::Error>>;
-    /// Norn (#1708): checks `value` at a sub-decision boundary as [`Self::check`]
+    /// Norn: checks `value` at a sub-decision boundary as [`Self::check`]
     /// does and returns the value carried across it instead, when the host shapes
     /// one (for example only the declared members, in their checked form).
     fn cross(

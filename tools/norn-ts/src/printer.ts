@@ -1,16 +1,3 @@
-/**
- * RuleIR v2 → TypeScript printer (T7-TS-3, #2691): the "JSON → TS" leg of the
- * `jdm-editor` round trip. A decision edited in `jdm-editor` is RuleIR JSON;
- * {@link printDecision} turns it into a `Norn.decision` module whose graph is
- * the editor's JDM JSON verbatim (ZEN Expression cells untouched) and whose
- * closed input/output schemas are printed back as Effect Schema syntax.
- * Compiling the module reproduces the artifact's canonical bytes.
- *
- * The printer is the inverse of the closed-schema projection
- * (`src/compiler/schema.ts`) and refuses anything that projection cannot
- * produce, so an unprintable artifact fails loudly instead of drifting.
- */
-
 import { NonJsonValue, toJson } from "./canonical.ts"
 
 type Obj = { readonly [key: string]: unknown }

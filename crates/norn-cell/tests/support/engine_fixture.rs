@@ -1,9 +1,8 @@
-//! A committed cell at an older storage version (ENGINE-UPGRADE-1, #1494):
+//! A committed cell at an older storage version:
 //! the scenario that writes it, and a lossless JSON image of its SQLite file.
-//!
 //! Only APIs that every storage version has are used here, so the recorder
 //! (`tests/engine_fixture_record.rs`) builds against the release whose
-//! storage version it records; on a release before the test door (#1485 S6)
+//! storage version it records; on a release before the test door
 //! drop the `TestCommit` import, as `CellStore::commit` was public there. The image holds the catalog in creation
 //! order and every table's rows by rowid, so loading it rebuilds the same
 //! logical database.
@@ -232,7 +231,7 @@ pub fn checkpoint_fixture_options() -> StoreOptions {
     }
 }
 
-/// Model for the storage-version-7 fixture (#1533 Part 1): carries both
+/// Model for the storage-version-7 fixture: carries both
 /// unmarked objects and a marked object type so v7 → v8 upgrade tests prove
 /// exact `nonempty_slots` backfill across unmarked, marked, and declassified
 /// snapshots.

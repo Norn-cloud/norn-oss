@@ -1,11 +1,6 @@
 import { expect, test } from "bun:test"
 import { matchActionState, matchReadState, matchWorkspaceState, type ActionCallState, type ReadState, type WorkspaceState } from "../src/state.ts"
 
-/**
- * #1762 Milestone A: every state is handled, or the page does not compile. Each `@ts-expect-error` row
- * is checked by `tsc` (`bun run typecheck` covers `test/`): if a matcher ever accepts arms with a state
- * left out, or a state outside its union, the directive is unused and the typecheck fails.
- */
 type Read = ReadState<{ readonly id: string }, { readonly code: string }>
 type Call = ActionCallState<{ readonly commit: number }, { readonly actionId: string }, { readonly id: string }, { readonly code: string }>
 type Workspace = WorkspaceState<{ readonly orgId: string }, "live reader", "recorded reader">

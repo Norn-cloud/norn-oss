@@ -1,4 +1,4 @@
-"""One-click regression assumptions for a dataset in a Norn cell (#521 demo).
+"""One-click regression assumptions for a dataset in a Norn cell.
 
 `suite` is pure statistics; `receipt` builds authenticated `norn.function/v1`
 evaluation manifests, invocations, and receipts (pure stdlib); `cell` talks to

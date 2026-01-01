@@ -1,6 +1,5 @@
 //! The connection vault: per-cell envelope encryption of connector
 //! credentials.
-//!
 //! VAULT-ENVELOPE-1: a credential is sealed with AES-256-GCM under the cell's
 //! data key (DEK); the DEK is stored only wrapped by a host key-encryption key
 //! (KEK, [`KeyWrap`]). The cell's storage holds ciphertext, the wrapping key's
@@ -53,8 +52,7 @@ pub const DEV_KEK_ID: &str = "dev-local-v1";
 /// Every vault variable starts with this (the connections module strips them
 /// from child process environments).
 pub const VAR_PREFIX: &str = "NORN_VAULT_";
-/// The development key's bytes: public, so refused in any normal keyring
-/// (VAULT-DEV-KEY-1).
+/// The development key's bytes: public, so refused in any normal keyring.
 const DEV_KEY: &[u8; KEY_BYTES] = b"norn-dev-insecure-vault-kek-v1!!";
 
 const NONCE_BYTES: usize = 12;
@@ -291,8 +289,8 @@ impl LocalKeyring {
     ///
     /// # Errors
     /// `current` not among `keys`, a malformed id, ids of more than one
-    /// environment and region (VAULT-KEK-SCOPE-1), or the public development
-    /// key's bytes under any id (VAULT-DEV-KEY-1).
+    /// environment and region, or the public development
+    /// key's bytes under any id.
     pub fn new(current: &str, keys: BTreeMap<String, [u8; KEY_BYTES]>) -> Result<Self, VaultError> {
         // Built first, so every key is wiped however this returns.
         let mut boxed = BTreeMap::new();
@@ -340,8 +338,7 @@ impl LocalKeyring {
     }
 
     /// The fixed development keyring ([`DEV_KEK_ID`]). Its key is public;
-    /// private, reached only through [`Self::from_vars`] with `allow_dev`
-    /// (VAULT-DEV-KEY-1).
+    /// private, reached only through [`Self::from_vars`] with `allow_dev`.
     fn dev() -> Self {
         Self {
             current: DEV_KEK_ID.to_owned(),
@@ -375,8 +372,6 @@ impl LocalKeyring {
             .get(KEK_ID_VAR)
             .map(|id| id.trim().to_owned())
             .ok_or_else(|| VaultError::Config(format!("{KEK_VAR} is set without {KEK_ID_VAR}")))?;
-        // VAULT-WIPE-1: every decoded key lives in a ring from the moment it
-        // is decoded, so a malformed later entry still wipes them all.
         let mut ring = Self {
             current: current.clone(),
             keys: BTreeMap::new(),
@@ -739,7 +734,6 @@ impl<E: SqlEngine> Vault<E> {
 
     /// VAULT-ROTATE-1: rewrap every DEK not under the current KEK id; the
     /// number rewrapped. Credential ciphertext is not read or written.
-    ///
     /// # Errors
     /// A DEK under an id the keyring no longer lists, or storage failures.
     pub fn rewrap(&self) -> Result<usize, VaultError> {

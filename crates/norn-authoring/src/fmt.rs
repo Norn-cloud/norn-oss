@@ -396,7 +396,6 @@ where
 /// - Applies canonical Norn formatting settings (2-space indent, semicolons
 ///   removed, brace and operator spacing).
 /// - Normalizes `CRLF` to `LF` and emits a single trailing newline.
-///
 /// # Errors
 ///
 /// Returns [`AuthoringError::InvalidPath`] if `file_name` is not a valid

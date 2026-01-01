@@ -1,9 +1,3 @@
-// L6 DOM contract (#1762 milestone C): the renderer declares `agent:redaction` and `agent:confirm`,
-// and emits them. A value the server masked is `data-agent-secret`, one it withheld is
-// `data-agent-hidden`, and a control that starts a ledgered or consequential action, an action a
-// placement asks to confirm, or one whose effects the server has not said, is `data-agent-confirm`
-// (it fails closed). Rendered to markup from the admitted fixture page and the stand-in's real
-// `NornObjectPage` envelope; nothing here decides what is masked.
 import { expect, test } from "bun:test"
 import { useState } from "react"
 import { renderToStaticMarkup } from "react-dom/server"

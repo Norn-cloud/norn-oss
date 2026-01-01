@@ -1,6 +1,5 @@
-//! PRINCIPAL-INPUT-1 (#1091): the host-resolved `principal` member of a
+//! PRINCIPAL-INPUT-1: the host-resolved `principal` member of a
 //! `decide` input.
-//!
 //! A decide rule declares the principal attributes it reads
 //! ([`norn_ir::rule::PrincipalInputDeclaration`]); its `inputSchema` then
 //! carries the closed record `principal` with exactly one required column

@@ -1,7 +1,6 @@
 //! Declared feed semantics (`FeedMode`, `VersionKind`, parsed `SourceVersion`),
 //! tri-state field patches (`FieldPatch`), and the pure observation reducer
-//! (`FEED-MODE-1` / Lane B4).
-//!
+//! (`FEED-MODE-1` / ).
 //! All types and reduction functions in this module are pure, deterministic,
 //! and IO-free (no floats, no ambient clocks, no hash maps), making the core
 //! `FieldPatch` / `LinkPatchOp` reducer directly suitable for formal extraction.
@@ -570,7 +569,6 @@ fn days_in_month(year: i64, month: u32) -> u32 {
 
 /// Tri-state field update emitted by mapping evaluation and consumed by the
 /// pure observation reducer (`FEED-MODE-1`).
-///
 /// Forms an associative monoid under [`compose_field_patch`] with identity
 /// [`FieldPatch::Absent`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -675,7 +673,7 @@ pub fn reduce_runtime_field(
 /// Associative composition of two [`FieldPatch`] updates in chronological order
 /// (`earlier` followed by `later`), with identity [`FieldPatch::Absent`].
 ///
-/// Law: `reduce_field(reduce_field(s, p1, null).as_ref(), p2, null) ==
+/// Law: `reduce_field(reduce_field(s, p1, null).as_ref, p2, null) ==
 ///       reduce_field(s, &compose_field_patch(p1, p2), null)`.
 #[must_use]
 pub fn compose_field_patch<V: Clone>(

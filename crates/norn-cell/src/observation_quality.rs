@@ -130,7 +130,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
     }
 
     /// OBS-EVIDENCE-1: quarantine is any open integrity finding under its retained model.
-    ///
     /// # Errors
     /// Missing/corrupt historical definitions or unsupported recovery evaluation.
     pub fn observation_is_quarantined(
@@ -320,7 +319,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
 
     /// OBS-EVIDENCE-1: filter one bounded raw page for authoritative aggregates.
     /// The raw cursor advances even when every candidate is quarantined.
-    ///
     /// # Errors
     /// Raw read failure or incomplete governing-law evaluation.
     pub fn authoritative_page(
@@ -595,7 +593,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         self.review_findings_at(world, subject_type, key, current.as_ref(), None)
     }
 
-    // DATA-QUARANTINE / ASOF-KNOWLEDGE-1: recovery uses the selected incarnation.
     fn review_findings_at(
         &self,
         world: &str,
@@ -604,8 +601,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         current: Option<&ObjectRecord>,
         frontier: Option<u64>,
     ) -> Result<Vec<(DataQualityFinding, bool)>, CellError> {
-        // S8 (#1551 round 5): scanning `_norn_ledger` for findings requires
-        // verified history so deleted covered events cannot un-quarantine records.
         self.check_history("observation quality findings")?;
         let subject_type = current.map_or(object_type, |record| record.object_type.as_str());
         let subject_types =

@@ -1,11 +1,3 @@
-// The pure core of a Norn page machine (UI-MACHINE-1).
-//
-// `update(machine, evaluate, snapshot, msg)` is the only way client state changes: it fires at most
-// one declared transition, applies its typed `assign`, and returns the commands its effects ask
-// for. It never fetches, never times, never decides permission; the driver runs the commands and
-// the server decides every call. The machine it runs is the admitted `WidgetPage.machine` document,
-// unchanged: what the checker proved is what runs.
-
 export type ValueType = "text" | "integer" | "number" | "boolean" | "date" | "timestamp" | "duration" | "json"
 
 export interface MachineField {
@@ -80,10 +72,6 @@ export interface Machine {
   readonly events: readonly MachineEvent[]
   readonly states: readonly MachineState[]
   readonly transitions: readonly MachineTransition[]
-  /**
-   * The backend lifecycle the page acts on (UI-LIFECYCLE-1). The checker composes the two; the
-   * runtime never reads it, since the server decides every lifecycle move.
-   */
   readonly lifecycle?: MachineLifecycle
 }
 

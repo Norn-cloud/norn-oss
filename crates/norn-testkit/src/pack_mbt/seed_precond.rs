@@ -1,5 +1,4 @@
-//! Precondition-aware fixture seeding helpers for `pack_mbt` (#1656).
-//!
+//! Precondition-aware fixture seeding helpers for `pack_mbt`.
 //! Keeps [`super::seed`] focused on stamped-create and lifecycle fixture walks
 //! while giving multi-slice, aggregate-reconciled, and `update_only` actions
 //! clean, pack-agnostic fixture preparation.

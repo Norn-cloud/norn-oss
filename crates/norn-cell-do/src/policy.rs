@@ -1,5 +1,4 @@
 //! HOST-READ-1 server policy for the demo cells, decided by the kernel PDP.
-//!
 //! Data reads (Population, Values, Sources) are decided by the kernel's Cedar
 //! PDP under its AND rule. The policy is an `AccessIR` read rule per object
 //! type, compiled against the Cedar schema projected from the cell's own
@@ -159,7 +158,7 @@ pub const DEMO_GRANTS: GrantTable = GrantTable {
     provisioners: &["owner"],
 };
 
-/// Declared roles that may start a run of an installed flow (RUN-ROUTES-1).
+/// Declared roles that may start a run of an installed flow.
 /// A run holds no grants: its steps act under the starter's own authority, so
 /// this decides only who may start one. A change is a new version.
 #[derive(Debug)]
@@ -191,7 +190,7 @@ impl RunStarters {
 }
 
 /// Declared roles whose callers see the full refusal detail of a governed
-/// action they call (DIAG-DISCLOSE-1, #1353): the law, its subject and its
+/// action they call: the law, its subject and its
 /// values, which Studio's refusal card reads ("72 vs 70", "Use 72"). Any
 /// other caller gets the redacted refusal. A change is a new version.
 #[derive(Debug)]
@@ -248,7 +247,7 @@ impl RefusalDisclosers {
     }
 }
 
-/// Declared connector grants over `studio-roles/1` (#1036): who may see a
+/// Declared connector grants over `studio-roles/1`: who may see a
 /// workspace's connectors, who may bind a tool, and who may run a binding of
 /// each `runRole`. Studio asks through `POST /v1/access:decide` and holds no
 /// role logic; a change is a new version.
@@ -458,12 +457,11 @@ impl ConnectorPolicy {
 /// model. They are recompiled when an install changes the model
 /// ([`Authorizer::model_changed`]), so a type added after the cell opened (a
 /// flow's Run type) is decided like every other; until then it is denied.
-///
 /// Each read decision asks for the PDP of its caller's grant. Building one
 /// clones the compiled rules and compiles the grant (it parses the
 /// capability schema), a few milliseconds; a list or the catalog's counts
 /// decide twice per row, so the PDP of each grant is built once per rules
-/// revision and kept in `granted` (#1385). A PDP is a pure value of the
+/// revision and kept in `granted`. A PDP is a pure value of the
 /// rules and the grant, so a kept one decides exactly as a fresh one would.
 struct ReadRules {
     rules: RwLock<Pdp>,
@@ -716,7 +714,7 @@ impl ReadPolicy {
         authz::authorize(&pdp, &request).is_ok()
     }
 
-    /// Trusted disclosure request for `request` (DIAG-DISCLOSE-1); `None` denies.
+    /// Trusted disclosure request for `request`; `None` denies.
     fn disclosure_request(
         &self,
         request: &RefusalDetailRequest<'_>,
@@ -847,10 +845,6 @@ impl Authorizer for ReadPolicy {
             Operation::ReadDefinitions => request
                 .actor
                 .is_some_and(|actor| self.pdp_for(actor).is_some()),
-            // CONN-AUTHZ-1: the roles that write definitions (admins and
-            // owners) manage connection credentials, every connection of the
-            // cell, so they also revoke a grant siblings share
-            // (GRANT-REVOKE-1).
             Operation::WriteDefinitions
             | Operation::SyncSource(_)
             | Operation::ManageConnection(_)

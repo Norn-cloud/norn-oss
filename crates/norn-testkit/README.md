@@ -1,6 +1,6 @@
 # norn-testkit
 
-Shared proptest-state-machine harness for Norn Deciders (T6-PSM-1, #2581). Test support only: take it as a dev-dependency (see `boundary.json`).
+Shared proptest-state-machine harness for Norn Deciders. Test support only: take it as a dev-dependency (see `boundary.json`).
 
 ## What it checks
 

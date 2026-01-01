@@ -2,28 +2,24 @@
 //!
 //! [`RuleRoot`] is the strict, typed contract of a `rule` artifact payload. It
 //! covers both executable generations:
-//!
 //! - **RuleIR v1** (`ruleVersion` [`RULE_IR_V1_VERSION`]): the closed decision
 //!   table ([`RuleDecisionV1`]) that `norn-engine`'s closed evaluator
-//!   (`RuleCondition`) still runs until T1-EXPR-5 replaces it.
+//!  (`RuleCondition`) still runs until replaces it.
 //! - **RuleIR v2** (`ruleVersion` [`RULE_IR_V2_VERSION`]): a GoRules JDM graph
-//!   ([`JdmGraph`]) under the Norn profile, with ZEN Expression cells (ruling
 //!   2026-09-25 §3), and the [`RuleContractV2`] it implements. Evaluation
-//!   lands with `norn-decisions` (T3-DEC-2).
-//!
-//! # The decision contract (T3-DEC-1)
-//!
+//!  lands with `norn-decisions`.
+//! # The decision contract
 //! A [`RuleContractV2::Decide`] graph is the decision function
 //! `decide(slice, event) -> { facts, commands, timers }`: its `inputSchema` is
 //! a closed record of exactly [`DECIDE_INPUT_MEMBERS`] (the declared input
 //! slice and the triggering event, each a closed record) and its
 //! `outputSchema` a closed record of exactly [`DECIDE_OUTPUT_MEMBERS`], each a
-//! list of closed records: the canonical [`crate::FactChange`] (T3-LIFE-2),
+//! list of closed records: the canonical [`crate::FactChange`],
 //! then the `Command` and `Timer` item schemas of this decision. A
 //! [`RuleContractV2::SubDecision`] graph is a helper evaluated only through
 //! another graph's `decisionNode`; its closed
 //! input and output records are free. The ontology selection behind `slice`
-//! (object types, links, bounded depth) is T3-DEC-3.
+//! (object types, links, bounded depth) is.
 //!
 //! The envelope's [`crate::RulePayload`] stays the lenient wire root (unknown
 //! or malformed members become checker diagnostics); `norn-checker` decodes it
@@ -47,15 +43,15 @@ pub const RULE_IR_V1_VERSION: &str = "0.1";
 pub const RULE_IR_V2_VERSION: &str = "2.0";
 
 /// Members of a decide graph's `inputSchema`: the declared input slice and the
-/// triggering event (ruling 2026-09-25 §3).
+/// triggering event.
 pub const DECIDE_INPUT_MEMBERS: [&str; 2] = ["slice", "event"];
 /// Members of a decide graph's `outputSchema`: the fact changes, commands, and
-/// timers the decision emits (ruling 2026-09-25 §3).
+/// timers the decision emits.
 pub const DECIDE_OUTPUT_MEMBERS: [&str; 3] = ["facts", "commands", "timers"];
 /// Optional members a decide graph's `outputSchema` may additionally declare.
 pub const DECIDE_OPTIONAL_OUTPUT_MEMBERS: [&str; 1] = ["links"];
 /// The reserved decide input member that carries the host-resolved
-/// [`PrincipalInputDeclaration`]s (#1091). Never read from a request.
+/// [`PrincipalInputDeclaration`]s. Never read from a request.
 pub const DECIDE_PRINCIPAL_MEMBER: &str = "principal";
 /// Optional members a decide graph's `inputSchema` may additionally declare.
 pub const DECIDE_OPTIONAL_INPUT_MEMBERS: [&str; 1] = [DECIDE_PRINCIPAL_MEMBER];
@@ -92,12 +88,12 @@ pub struct RuleRoot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contract: Option<RuleContractV2>,
     /// RuleIR v2 `decide`: the committed ledger events that trigger the
-    /// decision (T3-DEC-3, #2671). A host runs one turn per matching event.
+    /// decision. A host runs one turn per matching event.
     /// Omitted when empty (a decision no host triggers).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub triggers: Vec<RuleTrigger>,
-    /// RuleIR v2 `decide`: the declared read slice, loaded in order (T3-DEC-3,
-    /// #2671). Each entry is one object, named like the member of the
+    /// RuleIR v2 `decide`: the declared read slice, loaded in order (
+    /// ). Each entry is one object, named like the member of the
     /// `slice` input record it fills. Omitted when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub slice: Vec<SliceDeclaration>,
@@ -107,7 +103,7 @@ pub struct RuleRoot {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub source_commands: Vec<RuleSourceCommand>,
     /// RuleIR v2 `decide`: the acting principal's attributes this decision
-    /// reads (PRINCIPAL-INPUT-1, #1091). The host resolves each from the
+    /// reads. The host resolves each from the
     /// verified principal and the PDP and supplies it as the typed member
     /// `principal.<name>` of the decide input; nothing else about the
     /// principal is visible to the graph. Omitted when empty.
@@ -175,7 +171,7 @@ pub struct RuleSourceCommand {
 }
 
 /// One declared principal input of a `decide` rule (PRINCIPAL-INPUT-1,
-/// #1091): the typed column `principal.<name>` and where its value comes
+/// ): the typed column `principal.<name>` and where its value comes
 /// from. The value is resolved by the host; a request never supplies it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -371,7 +367,7 @@ pub enum RuleConditionV1 {
     },
 }
 
-/// A committed ledger event that triggers a `decide` rule (T3-DEC-3, #2671).
+/// A committed ledger event that triggers a `decide` rule.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(
     tag = "on",
@@ -411,7 +407,7 @@ pub enum RuleTrigger {
         max_causal_depth: Option<u8>,
     },
     /// An object of `objectType` was deleted in its source: an observed
-    /// delete, tombstoned or reached as a terminal lifecycle state (#3013).
+    /// delete, tombstoned or reached as a terminal lifecycle state.
     Deleted {
         /// The object type.
         object_type: crate::ObjectTypeName,
@@ -517,8 +513,7 @@ impl RuleTrigger {
 }
 
 /// One entry of a `decide` rule's declared read slice: one object, or (a
-/// [`SliceKey::Link`] key) the bounded list of objects a link reaches
-/// (#3079).
+/// [`SliceKey::Link`] key) the bounded list of objects a link reaches.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SliceDeclaration {
@@ -529,7 +524,7 @@ pub struct SliceDeclaration {
     /// How its key (or keys) are found.
     pub key: SliceKey,
     /// A [`SliceKey::Property`] entry whose key property is absent or null
-    /// is omitted instead of refusing the turn (#3079). A list entry is never
+    /// is omitted instead of refusing the turn. A list entry is never
     /// refused for being empty, so it needs no flag. Defaults to `false`; the
     /// canonical form omits `false`.
     #[serde(default, skip_serializing_if = "crate::entity_v2::property::is_false")]
@@ -629,7 +624,7 @@ pub enum SliceKey {
     },
     /// Every target of link `link`, declared on the type of earlier
     /// single-object entry `from`, loaded as a list ordered by target key
-    /// and bounded by the limit profile's slice records (#3079).
+    /// and bounded by the limit profile's slice records.
     Link {
         /// The earlier (single-object) entry's name.
         from: String,
@@ -637,7 +632,7 @@ pub enum SliceKey {
         link: String,
     },
     /// Bounded predicate read over stored objects of the entry's type, fenced
-    /// into the commit's `predicate_reads` (`TXN-PHANTOM`, #1586).
+    /// into the commit's `predicate_reads` (`TXN-PHANTOM`).
     #[serde(rename_all = "camelCase")]
     Predicate {
         /// Equality filter: each stored indexed-scalar property must equal the

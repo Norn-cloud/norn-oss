@@ -1,12 +1,11 @@
 #![cfg(feature = "native")]
 
-//! GRAPH-STATE-1 for objects that already exist (#1687), through the
+//! GRAPH-STATE-1 for objects that already exist, through the
 //! production `SqliteCell` host: a direct `Put` changes a lifecycle state
 //! only through the transitions the same commit records, replayed in order
 //! from the stored row, and changes nothing else in an immutable state. A
 //! refused update leaves no effect: no row, no version, no ledger entry.
-//!
-//! The same per-write boundary governs a sealed observation (#1752): its
+//! The same per-write boundary governs a sealed observation: its
 //! authorization exempts exactly the writes it prepared, in every admission
 //! stage, so an unsealed write riding an observed commit can neither move a
 //! lifecycle nor carry a protected value.
@@ -871,7 +870,7 @@ fn a_sealed_observation_reconciles_an_existing_lifecycle_and_exempts_only_its_ow
     assert_eq!(property(&cell, &other, "status"), Some(json!("draft")));
 }
 
-/// #1752: `check_protected` exempts a sealed observation per write, as the
+/// `check_protected` exempts a sealed observation per write, as the
 /// lifecycle, version, invariant and law stages do. A type with no lifecycle
 /// reaches no other stage that would refuse the protected value.
 #[test]
@@ -1237,7 +1236,7 @@ fn open_dual() -> Cell {
     .expect("opens")
 }
 
-/// N1 (#1687): an object with two lifecycles can transition lifecycle A while
+/// N1: an object with two lifecycles can transition lifecycle A while
 /// lifecycle B stays fixed, and once lifecycle B enters an immutable state,
 /// unrecorded non-lifecycle writes are refused even while lifecycle A remains
 /// in a mutable state.

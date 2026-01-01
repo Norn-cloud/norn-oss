@@ -246,8 +246,7 @@ impl Variable {
     }
 
     /// Inserts `variable` at the dotted `key`, writing through `self` in place.
-    ///
-    /// Norn (#1711): copy-on-write along the written path. An intermediate object that is
+    /// Norn: copy-on-write along the written path. An intermediate object that is
     /// also reachable from elsewhere (an input record assigned to another key, a value a
     /// trace captured) is replaced by a one-level copy before it is written, so a dotted
     /// write such as `copy.status` never mutates the record `copy` was assigned from.
@@ -272,7 +271,7 @@ impl Variable {
         object.insert(Symbol::from(last_part), variable)
     }
 
-    /// Norn (#1711): `child` as an object this write may mutate: a shared object is first
+    /// Norn: `child` as an object this write may mutate: a shared object is first
     /// replaced (in its parent) by a one-level copy whose members stay shared.
     fn unshared_child(child: &mut Variable) -> Variable {
         if let Variable::Object(object) = child

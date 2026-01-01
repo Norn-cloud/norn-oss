@@ -5,7 +5,7 @@
     reason = "integration-test crate"
 )]
 
-//! `MappingIR` (T8-MAP-1a, #2600): the published JSON Schema is checked in
+//! `MappingIR`: the published JSON Schema is checked in
 //! and current, the `ERPNext` fixture decodes and round-trips, and malformed
 //! documents (`tests/fixtures/mapping/invalid/validation.invalid_document.*`)
 //! fail to decode; the other invalid fixtures are `norn-checker` findings.

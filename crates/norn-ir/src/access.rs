@@ -1,12 +1,10 @@
-//! Typed Access root: the payload of a `policy` artifact (T1-IR-1d, #2509).
-//!
+//! Typed Access root: the payload of a `policy` artifact.
 //! The rulings' "Access" primitive (2026-08-27 §2/§7, 2026-09-25 §2) is carried
 //! on the wire by the existing `policy` kind; the kind string is unchanged. An
 //! action's [`crate::AccessRef`] names a policy artifact.
 //!
 //! Three forms, selected by their members:
-//!
-//! - [`AccessIr`] (`accessVersion` present, #2879): the restricted access
+//! - [`AccessIr`] (`accessVersion` present): the restricted access
 //!   predicate (`allOf`, mandatory structural `scope` conjunct, directional
 //!   `rel`, roles), compiled to Cedar by `norn-authz` at admission, never from
 //!   arbitrary expressions.
@@ -106,7 +104,7 @@ pub fn extract_reveal_rules(
 pub enum PolicyRoot {
     Obligations(ObligationPolicyRoot),
     Approval(ApprovalPolicyRoot),
-    /// Restricted `AccessIR` (#2879), selected by `accessVersion`; compiled to
+    /// Restricted `AccessIR`, selected by `accessVersion`; compiled to
     /// Cedar by `norn-authz` at admission.
     Access(AccessIr),
 }
@@ -189,16 +187,14 @@ pub struct ApprovalPolicyRoot {
     pub extensions: Option<JsonObject>,
 }
 
-/// Restricted `AccessIR` v1 (T5-AZ-2, #2577; ruling 2026-08-27 §2/§7, retained by
+/// Restricted `AccessIR` v1 (/§7, retained by
 /// 2026-09-25): the typed access predicate that `norn-authz` compiles to Cedar.
-///
 /// The grammar is closed. A rule is a conjunction (`allOf`) of typed
 /// conditions under a **mandatory structural `scope` conjunct**; there is no
 /// expression node, so an arbitrary ZEN Expression (or Cedar text) cannot be
 /// carried here. Expressions may only compute typed context values outside
 /// Cedar; a rule compares such a value through [`AccessCondition::Context`].
-///
-/// The [`PolicyRoot::Access`] form of a `policy` artifact (#2879).
+/// The [`PolicyRoot::Access`] form of a `policy` artifact.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AccessIr {
@@ -211,7 +207,7 @@ pub struct AccessIr {
     /// catalog. These are templates, never one rule per entitlement row.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub generic_rules: Vec<GenericAccessRule>,
-    /// Declared entries of the principal attribute catalog (#1091): the
+    /// Declared entries of the principal attribute catalog: the
     /// roles, role profiles and scoped attributes a decision may read as
     /// typed principal inputs. A scoped attribute's type must agree with
     /// every `principalAttribute` use `norn-authz` infers for it.
@@ -243,7 +239,7 @@ impl AccessIr {
     }
 }
 
-/// One declared entry of the principal attribute catalog (#1091): a name, a
+/// One declared entry of the principal attribute catalog: a name, a
 /// type and a source.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -313,7 +309,7 @@ pub enum PrincipalCatalogError {
 }
 
 /// The principal attribute catalog shared by `AccessIR` and decisions
-/// (#1091): every declared entry, by name. One implementation resolves a
+/// every declared entry, by name. One implementation resolves a
 /// decision's [`crate::rule::PrincipalInputKind`] to its type for the
 /// checker, `norn-authz` and the host resolver.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

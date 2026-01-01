@@ -1,12 +1,10 @@
 //! HOST-READ-5: `GET /v1/objects/{type}:profile`, a column profile of the
 //! caller's authorized snapshot of a concept's objects.
-//!
 //! The profile reads the same snapshot a grid query reads, through the same
-//! gates (D67): the collection gate first, then each row on its own. Only rows
+//! gates: the collection gate first, then each row on its own. Only rows
 //! whose values the caller may see are profiled; a withheld row is counted as
 //! withheld and none of its values is counted anywhere. Quarantined rows are
 //! left out, as on a page.
-//!
 //! The engine is the native exact one: decimals are compared exactly,
 //! quantiles are taken by rank (nearest rank, never interpolated), and no
 //! number passes through a float. The work is bounded by the same visible-row
@@ -418,7 +416,6 @@ fn fill(out: &mut NornPropertyProfile, sorted: &[RuntimeValue]) {
 }
 
 /// HOST-READ-5: profile the caller's authorized snapshot of `object_type`.
-///
 /// # Errors
 /// A denied gate (the opaque 403), an undeclared type (404), an engine that
 /// cannot prove one snapshot (503), a commit while the snapshot was read
@@ -536,7 +533,7 @@ mod tests {
         assert!(outliers(&[]).is_none());
     }
 
-    /// #1526 S2: a value past a fence counts even when its distance from the
+    /// a value past a fence counts even when its distance from the
     /// fence overflows the exact decimal; only its ranked example is dropped.
     #[test]
     fn a_crossing_whose_distance_overflows_still_counts() {

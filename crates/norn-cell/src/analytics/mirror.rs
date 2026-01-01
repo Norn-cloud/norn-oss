@@ -164,7 +164,6 @@ impl<E: SqlEngine> CellStore<E> {
     /// ANALYTICS-FRONTIER-1: the versions committed after `after`, in commit
     /// order, up to about `limit` rows in whole commits (a larger commit is
     /// sent whole), through the verified head when nothing more remains.
-    ///
     /// # Errors
     /// A value commitment that does not verify, or a store error.
     pub fn analytics_delta(
@@ -176,8 +175,6 @@ impl<E: SqlEngine> CellStore<E> {
     ) -> Result<MirrorBatch, CellError> {
         self.persist_pending_fence();
         let reader = self.read();
-        // S7/S8 (#1551 round 5): never mirror covered `_norn_fact_values` rows
-        // into DuckDB while the history scrub has not verified them.
         reader.check_history("analytics mirror sync")?;
         let head = self.verified_head()?.commits;
         let tables = self.analytics_tables()?;

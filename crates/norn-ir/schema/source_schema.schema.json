@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "SourceSchemaPayload",
-  "description": "The payload of a `source_schema` artifact: a discovered source schema\n([`source_schema::SourceSchemaIr`], T8-SRC-1).",
+  "description": "The payload of a `source_schema` artifact: a discovered source schema\n([`source_schema::SourceSchemaIr`]).",
   "type": "object",
   "properties": {
     "adapter": {

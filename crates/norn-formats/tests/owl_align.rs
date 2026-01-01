@@ -278,7 +278,7 @@ fn with_parent(interfaces: &mut [ArtifactEnvelope], class: &str, parent: &str) {
 }
 
 /// Holding a lineage keeps its residual but does not hide what else it
-/// reaches (#1537 round 2, S3): a held descendant's anchors, and any
+/// reaches: a held descendant's anchors, and any
 /// conflict between them, are reported on its finding and residual note,
 /// and a held descendant may not carry an anchor of its own.
 #[test]
@@ -348,7 +348,7 @@ fn owl_alignment_held_descendants_still_report_their_anchors() {
 const CREDIT_AGREEMENT: &str =
     "https://spec.edmcouncil.org/fibo/ontology/FBC/DebtAndEquities/Debt/CreditAgreement";
 
-/// The FIBO table claims no whole credit agreement for `core.Claim` (#1537
+/// The FIBO table claims no whole credit agreement for `core.Claim` (
 /// S3): only the creditor's side is a claim, so the lineage is held.
 #[test]
 fn owl_fibo_credit_agreement_is_held_not_a_claim() {

@@ -1,6 +1,6 @@
 #![expect(
     clippy::disallowed_types,
-    reason = "Norn #3404: these maps use BuildNoHashHasher (identity hashing), so iteration order is deterministic"
+    reason = "these maps use BuildNoHashHasher (identity hashing), so iteration order is deterministic"
 )]
 use crate::functions::defs::FunctionDefinition;
 use crate::functions::{DeprecatedFunction, FunctionKind, InternalFunction};
@@ -46,8 +46,6 @@ impl FunctionRegistry {
             .map(|i| (i, (&i).into()))
             .collect();
 
-        // Norn (#3404): the legacy deprecated functions (ambient clock, timezone) are
-        // not registered.
         let deprecated_functions = HashMap::default();
 
         Self {

@@ -3923,7 +3923,6 @@ fn law_with_exceptions_folds_nested_overrides_and_is_order_independent() {
         // Third-level exception overrides `too_big`, restoring `vip`'s lift.
         commit_row(&mut native, "board-relifted", "vip", 2000).expect("board cap re-lifts");
 
-        // Unexcepted violation refuses with DIAG-REASON-1 operands including exception reads.
         let regular_refusal = commit_row(&mut native, "regular-bad", "regular", 500)
             .expect_err("unexcepted write must refuse");
         assert_eq!(regular_refusal.code(), "core.laws.violated");
@@ -4555,8 +4554,6 @@ fn val_exact_invariants_admit_and_evaluate_temporal_functions_with_decimals()
     Ok(())
 }
 
-// ------------------------------------------- #1701: post-commit link laws
-
 const DOC: &str = "linklaw.Doc";
 const SPECIAL_DOC: &str = "linklaw.SpecialDoc";
 const LINE: &str = "linklaw.Line";
@@ -4638,7 +4635,7 @@ fn document_types() -> Result<Vec<ObjectTypeDef>, serde_json::Error> {
     ]))
 }
 
-/// #1701: a document (new, stored base, or stored subtype) governed by an
+/// a document (new, stored base, or stored subtype) governed by an
 /// inverse-role law counts a subtype line created and linked to it.
 #[test]
 fn inverse_role_law_counts_subtype_lines_for_new_and_stored_documents() -> Checked {
@@ -4695,7 +4692,7 @@ fn owner_cell() -> Result<CommandCell, serde_json::Error> {
     Ok(new_cell().with_types(types).with_governing_laws(laws))
 }
 
-/// #1701 (P2): deleting and unlinking a law-governed subject rechecks only its
+/// (P2): deleting and unlinking a law-governed subject rechecks only its
 /// surviving owner, and removing an absent law-read link from an absent subject
 /// commits without rechecking a non-existent subject.
 #[test]
@@ -4828,7 +4825,7 @@ fn alias_types(aliased: bool) -> Result<Vec<ObjectTypeDef>, serde_json::Error> {
     ]))
 }
 
-/// #1701: an observed line finding binds to the document's existing `Doc/d`
+/// an observed line finding binds to the document's existing `Doc/d`
 /// alias pin (single read, commits finding) when the host shares the alias,
 /// and refuses with `commit.observation_authorization` when the host catalog
 /// separates `Doc/d` and `SpecialDoc/d`.

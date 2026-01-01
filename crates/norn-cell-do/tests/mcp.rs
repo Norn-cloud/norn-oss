@@ -1,6 +1,6 @@
 //! `POST /v1/mcp` over the analytics cell: the catalog an assistant sees, and
 //! each tool call answered exactly as the route it loops back into answers
-//! the same caller (MCP-CATALOG-1, #733, #744).
+//! the same caller.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -264,7 +264,6 @@ fn the_catalog_is_projected_from_the_cell_and_offers_no_raw_storage() {
         .find(|tool| tool["name"] == "norn_inbox")
         .unwrap();
     assert_eq!(inbox["_meta"]["ui"]["resourceUri"], View::Inbox.uri());
-    // #733: no tool takes or names physical storage, at any depth of its schema.
     let forbidden = [
         "sql",
         "table",

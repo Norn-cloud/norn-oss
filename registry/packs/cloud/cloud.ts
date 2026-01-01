@@ -60,7 +60,6 @@ const CellProps = Schema.Struct({
   status: Schema.Literals(["requested", "provisioning", "compensating", "active", "failed", "draining", "deleted"]),
   rivet_actor_id: Schema.NullOr(Schema.String),
   last_error: Schema.NullOr(Schema.String),
-  /** HOST-PROVISION-1 idempotency key the reconciler replays on every provision attempt. */
   provision_idempotency_key: Schema.String,
   /**
    * The `org_id` whose quota this cell holds, from the request until

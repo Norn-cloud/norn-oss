@@ -11,15 +11,14 @@
 use super::query_support;
 
 use super::hosted_read::Mapping;
+use super::query_support::governed::GovernedCommit as _;
+use super::query_support::{TYPE, capture_quality, fixture, fixture_writes, put};
 use norn_api::authz::{AccessRequest, Authorizer, ReadCapability, ReadRequest};
 use norn_api::host::DevHost;
 use norn_api::object_routes::{ObjectAccess, get_object, get_object_page};
 use norn_api::refusal::Refusal;
 use norn_api::scope::{CellScope, ScopeQuery};
 use norn_cell::engine::NativeEngine;
-// #1485 S6: fixtures write through the kernel path, never the raw door.
-use super::query_support::governed::GovernedCommit as _;
-use super::query_support::{TYPE, capture_quality, fixture, fixture_writes, put};
 use norn_cell::{CellStore, CommitBatch, MAIN_WORLD, Model, ObjectRecord};
 use norn_kernel::authz::AccessRequest as PdpRequest;
 use serde_json::json;

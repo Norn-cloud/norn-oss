@@ -1,5 +1,5 @@
 {
-  "description": "The upsert may modify a purchase request, but the write set declares only creation (#2417: effect targets must be a subset of the declared write set).",
+  "description": "The upsert may modify a purchase request, but the write set declares only creation (effect targets must be a subset of the declared write set).",
   "base": [],
   "artifacts": [
     {

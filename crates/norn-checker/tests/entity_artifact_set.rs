@@ -5,7 +5,7 @@
     reason = "integration-test crate"
 )]
 
-//! #2844: `EntityIR` v2 definition forms (interface, extension, property type
+//! `EntityIR` v2 definition forms (interface, extension, property type
 //! catalog) and the artifact-set check that runs `check_entity_model` over
 //! `entity` artifacts.
 
@@ -675,8 +675,6 @@ fn new_forms_decode_with_located_failures_and_run_their_local_checks() {
 
 #[test]
 fn v2_definitions_are_closed_at_every_level() {
-    // T1-ONT-2 (#2515): an unknown member anywhere in a v2 definition is a
-    // located decode failure, never silently dropped.
     let cases: [(&str, &[&str]); 4] = [
         (SKU, &["objectType"]),
         (SKU, &["objectType", "links", "0"]),

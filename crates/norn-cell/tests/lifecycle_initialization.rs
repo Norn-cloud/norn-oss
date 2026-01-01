@@ -1009,8 +1009,6 @@ fn a_replayed_transition_of_a_rules_only_lifecycle_is_refused() {
     let mut cell = cell();
     let key = FactKey::new("test.Grant", "G-1");
     let before = snapshot(&cell, &key);
-    // A final row holding a non-default protected state is refused first by
-    // the protected-property check (ACTOR-STAMP-1 / FA-PROTECT-1).
     let commit = evidence(
         &key,
         json!({ "state": "closed" }),
@@ -1054,8 +1052,6 @@ fn a_created_event_cannot_supply_a_rules_only_property() {
     let mut cell = cell();
     let key = FactKey::new("test.Claim", "C-2");
     let before = snapshot(&cell, &key);
-    // A final row holding a non-default protected value is refused first by
-    // the protected-property check (ACTOR-STAMP-1 / FA-PROTECT-1).
     let commit = evidence(
         &key,
         json!({ "status": "granted", "verified": true }),

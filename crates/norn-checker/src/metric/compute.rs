@@ -135,7 +135,7 @@ impl QuestionPlan {
     }
 
     /// Core 08 (`WORLD-FORK`): narrow this admitted plan's exclusive effective
-    /// window end to `min(end, plan.question().time_window.end)`.
+    /// window end to `min(end, plan.question.time_window.end)`.
     ///
     /// Never widens a plan beyond its admitted upper bound. Returns `None` if
     /// `end` or the declared window timestamps are malformed, or if `end` is
@@ -163,7 +163,6 @@ impl QuestionPlan {
 /// COMPUTE-DETERMINISTIC-1: lower the existing metric/question algebra to direct keyed sums or a ratio.
 /// Link traversal, FX, roll-ups, comparisons, inline and nested ratios remain
 /// refused until their evaluator semantics are qualified. No engine is selected.
-///
 /// # Errors
 /// Returns ordinary ontology/metric diagnostics first, then stable Core 03
 /// refusals for semantics outside this bounded profile.
@@ -277,7 +276,6 @@ pub fn admit(
 /// A snapshot or a linked time this profile cannot execute: more than one
 /// sum, or a time grouping off the sum's own (linked) time path.
 fn unsupported_time_shape(question: &QuestionIR, sums: &[KeyedSum]) -> bool {
-    // METRIC-GRAIN-LINK-1: one sum, grouped in time only along its own linked path.
     let linked = sums.first().and_then(|sum| {
         sum.time_link
             .as_ref()
@@ -290,7 +288,6 @@ fn unsupported_time_shape(question: &QuestionIR, sums: &[KeyedSum]) -> bool {
                     || &dimension.path.property != property
             })
     });
-    // METRIC-SNAPSHOT-ASOF-1: one snapshot sum; a time grouping buckets its own time.
     let snapshot_off_path = sums.iter().any(|sum| sum.as_of)
         && question.dimensions.iter().any(|dimension| {
             dimension.grain.is_some()
@@ -317,8 +314,6 @@ fn lower_sum(
     else {
         return Err(refuse());
     };
-    // An amount summed per currency (METRIC-UNIT-PARTITION-1) is summed as stored;
-    // the checker admitted the question only if it partitions by that currency.
     if object_type != &question.object_set
         || metric.time_dimension.links.len() > 1
         || metric
@@ -345,7 +340,6 @@ fn lower_sum(
     {
         return Err(refuse());
     }
-    // METRIC-SNAPSHOT-ASOF-1: the exact engine supports identity subjects only.
     let as_of = matches!(
         metric.additivity,
         norn_ir::metric::MetricAdditivity::SemiAdditive { .. }

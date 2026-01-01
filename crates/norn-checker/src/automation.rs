@@ -502,9 +502,6 @@ fn check_when_event(
                         format!("trigger action {action_id:?} is not admitted in this cell"),
                         "/when/actionId",
                     )),
-                    // #1704: a trigger action must be callable, as
-                    // `then.actionId` must: an action with no effect program
-                    // never commits, so the automation could never fire.
                     Some(action) if action.effect_program.is_none() => issues.push(issue(
                         AutomationIssueKind::ActionTargetMismatch,
                         format!("trigger action {action_id:?} has no executable effect program"),
@@ -1099,7 +1096,7 @@ mod tests {
         }
     }
 
-    /// #1704: an `event:action` trigger names an action that can commit, as
+    /// an `event:action` trigger names an action that can commit, as
     /// `then.actionId` must; an action with no effect program never fires it.
     #[test]
     fn refuses_a_trigger_action_without_an_effect_program() {

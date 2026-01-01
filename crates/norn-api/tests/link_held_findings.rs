@@ -1,10 +1,10 @@
-//! OBS-LINK-DISPUTE-1 (Sol, #1544 round 2, S2): a held link is disclosed as
+//! OBS-LINK-DISPUTE-1: a held link is disclosed as
 //! the link itself would be. A `core.boundary.link_held` finding names both
 //! endpoints, so a caller who may review the disputed source but may not see
 //! the target (no Population on it) gets neither the finding nor a count that
 //! includes it, on every read that serves findings: the object's findings,
 //! the quarantined list's open-finding counts and the inbox's held-back groups.
-//! Each of them confirms its snapshot after that policy (round 3, S2).
+//! Each of them confirms its snapshot after that policy (S2).
 #![cfg(not(target_arch = "wasm32"))]
 #![allow(
     clippy::expect_used,
@@ -246,7 +246,7 @@ impl ObjectAccess for Racing<'_> {
     }
 }
 
-/// OBS-LINK-DISPUTE-1 (Sol, #1544 round 3, S2): the held link's endpoint
+/// OBS-LINK-DISPUTE-1: the held link's endpoint
 /// policy runs outside the cell lock, so a commit can land while it runs;
 /// every read that serves findings then refuses (`object.snapshot_moved`)
 /// rather than disclose by the row it read before, as the link route does.
@@ -313,7 +313,7 @@ fn obs_link_dispute_held_link_disclosure_is_confirmed_at_its_snapshot() {
     assert_eq!(findings.findings.iter().filter(|f| is_held(f)).count(), 1);
 }
 
-/// OBS-LINK-DISPUTE-1 (round 4): the host delivers a page the cell refuses
+/// OBS-LINK-DISPUTE-1: the host delivers a page the cell refuses
 /// as spanning a dispute one record per page, each captured and committed
 /// before the next, as one by one: north lands before the conflicting
 /// re-send of south is captured.

@@ -1,24 +1,21 @@
-//! The versioned resource-limit profile (T2-LIM-1, ruling 2026-09-27 §1/§4).
-//!
+//! The versioned resource-limit profile (/§4).
 //! A [`ResourceLimitProfile`] is declarative data: the synchronous budget a
 //! cell turn is admitted under. It is versioned, content-addressed with
 //! `norn-canonical` (Norn1 canonical JSON, domain-tagged SHA-256), and its
 //! [`LimitProfileRef`] (id + version + hash) is recorded in receipts so a
 //! receipt names the exact limits it was admitted under.
-//!
 //! **Every number here is a v1 qualification target pending measurement**
-//! (ruling 2026-09-27 §1, "Tense"), not a benchmark result. Calibrating the
-//! fuel budgets and the per-turn aggregate caps is `T3-BUDGET-1` (#2775); any
+//! ("Tense"), not a benchmark result. Calibrating the
+//! fuel budgets and the per-turn aggregate caps is ``; any
 //! change to a value is a new profile version with a new hash, never an edit of
 //! `norn.limits/1`.
-//!
 //! This module only defines and hashes the data. Enforcement lives in
 //! `norn-kernel` (envelope counts in `step`, slice/byte ingress checks) and, for
-//! CPU/fuel/memory metering, in `T3-BUDGET-1`.
+//! CPU/fuel/memory metering, in ``.
 //!
 //! Units: durations are integer microseconds, sizes are bytes (`u64`), counts
 //! are `u32`, and fuel is the Norn ZEN metering unit (`zen_expression::meter`
-//! cost units of the pinned `Norn-cloud/zen` fork, NORN.md "Metering cost
+//! cost units of the pinned ZEN fork, NORN.md "Metering cost
 //! model": one per executed VM opcode, graph node visit, and decision-table
 //! row, plus data-proportional builtin charges).
 
@@ -35,7 +32,7 @@ pub const NORN_LIMITS_PROFILE_ID: &str = "norn.limits";
 pub const NORN_LIMITS_V1_VERSION: u32 = 1;
 
 /// Pinned content hash of `norn.limits/1`: lower-case hex SHA-256 of
-/// `NORN1_DOMAIN_TAG || canonical_json(ResourceLimitProfile::norn_limits_v1())`.
+/// `NORN1_DOMAIN_TAG || canonical_json(ResourceLimitProfile::norn_limits_v1)`.
 ///
 /// Golden value. A change here means the profile's bytes changed, which must
 /// be a new profile version instead (tested in `tests/limit_profile.rs`).
@@ -46,8 +43,7 @@ pub const NORN_LIMITS_V1_SHA256: &str =
 pub const LIMIT_PROFILE_HASH_PROFILE: HashProfile = HashProfile::Norn1;
 
 /// Host storage limit: maximum physical `SQLite` columns per projected object
-/// or link table (ruling 2026-09-25 §6).
-///
+/// or link table.
 /// Projected tables keep their system columns and earliest stored properties
 /// as physical columns within this budget and spill any remaining stored
 /// properties into `_overflow`. Both `norn-projections::sqlite_ddl` (table
@@ -59,8 +55,7 @@ pub const MAX_SQLITE_COLUMNS_PER_TABLE: usize = 100;
 const KIB: u64 = 1024;
 const MIB: u64 = 1024 * 1024;
 
-/// A versioned resource-limit profile (ruling 2026-09-27 §1).
-///
+/// A versioned resource-limit profile.
 /// All values are v1 qualification targets pending measurement.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -79,7 +74,7 @@ pub struct ResourceLimitProfile {
     pub memory: MemoryLimits,
     /// The per-decision output envelope.
     pub envelope: EnvelopeLimits,
-    /// An inline custom helper, only if D33 ever admits one.
+    /// An inline custom helper, only if ever admits one.
     pub helper: HelperLimits,
     /// Bounds on an analytical question. Absent from `norn.limits/1`, whose
     /// bytes and hash are unchanged; a profile without them bounds questions
@@ -89,7 +84,7 @@ pub struct ResourceLimitProfile {
     pub question: Option<QuestionLimits>,
 }
 
-/// Bounds on an analytical question (ruling 2026-11-12). A question returns a
+/// Bounds on an analytical question. A question returns a
 /// handful of aggregate rows but scans many source records, so the records it
 /// scans are bounded apart from [`SliceLimits::max_records`], which bounds the
 /// records a read returns. Over the bound a question is refused
@@ -105,14 +100,6 @@ pub struct QuestionLimits {
 }
 
 impl QuestionLimits {
-    /// The bound a profile without question limits applies. Measured on the
-    /// exact native engine (release build, one evaluation of a keyed sum, a
-    /// 4-vCPU sandbox): 10,000 rows in ~0.6 s and +6.5 MB, 100,000 in 6-8 s
-    /// and +170 MB, 1,000,000 in 55-82 s and +1.9 GB, linear at ~70 µs and
-    /// ~1.7 KB held per row (each row's contribution and member lineage are
-    /// kept until the answer is built). The bound is the ruling's floor,
-    /// 100,000 rows; past it an analytical engine answers or the question
-    /// narrows.
     pub const DEFAULT: Self = Self {
         max_scanned_records: QUESTION_MAX_SCANNED_RECORDS,
         max_scanned_bytes: QUESTION_MAX_SCANNED_BYTES,
@@ -125,7 +112,6 @@ const QUESTION_MAX_SCANNED_RECORDS: u32 = 100_000;
 /// [`QuestionLimits::DEFAULT`]'s decoded-bytes bound.
 const QUESTION_MAX_SCANNED_BYTES: u64 = 64 * MIB;
 
-// The ruling's floor: an analytical question scans at least 100,000 records.
 const _: () = assert!(QUESTION_MAX_SCANNED_RECORDS >= 100_000);
 
 /// Budget for one warm `decide` (§1 row 1).
@@ -139,7 +125,7 @@ pub struct DecideBudget {
     /// microseconds.
     pub fuel_envelope_micros: u64,
     /// Deterministic fuel per decision, in Norn ZEN metering units.
-    /// Provisional and uncalibrated until `T3-BUDGET-1`.
+    /// Provisional and uncalibrated until ``.
     pub fuel_units: u64,
 }
 
@@ -151,7 +137,7 @@ pub struct TurnBudget {
     /// Target p99 active CPU per turn, in microseconds.
     pub cpu_p99_micros: u64,
     /// Deterministic fuel per turn, in Norn ZEN metering units, shared by every
-    /// decision in the turn. Provisional and uncalibrated until `T3-BUDGET-1`.
+    /// decision in the turn. Provisional and uncalibrated until ``.
     pub fuel_units: u64,
 }
 
@@ -171,7 +157,7 @@ pub struct SliceLimits {
     pub qualification_ceiling_bytes: u64,
 }
 
-/// Working-memory targets (§1 row 4). Allocation metering is `T3-BUDGET-1`.
+/// Working-memory targets (§1 row 4). Allocation metering is ``.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MemoryLimits {
@@ -217,7 +203,7 @@ impl Default for EnvelopeLimits {
     }
 }
 
-/// Limits for an inline custom helper (§1 row 6). D33 admits none in v1, so
+/// Limits for an inline custom helper (§1 row 6). admits none in v1, so
 /// these only bind a future admission; the helper's fuel is charged to the
 /// enclosing decision and turn budget.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -232,7 +218,7 @@ pub struct HelperLimits {
 }
 
 impl ResourceLimitProfile {
-    /// The shipped default profile `norn.limits/1`: ruling 2026-09-27 §1 v1
+    /// The shipped default profile `norn.limits/1`: v1
     /// qualification targets, pending measurement.
     #[must_use]
     pub fn norn_limits_v1() -> Self {
@@ -242,14 +228,10 @@ impl ResourceLimitProfile {
             decide: DecideBudget {
                 cpu_p99_micros: 2_000,
                 fuel_envelope_micros: 5_000,
-                // Provisional: not calibrated. T3-BUDGET-1 calibrates against
-                // the 5 ms envelope on both hosts and publishes a new version.
                 fuel_units: 1_000_000,
             },
             turn: TurnBudget {
                 cpu_p99_micros: 10_000,
-                // Provisional: the turn/decide CPU ratio (10 ms / 2 ms) applied
-                // to the decide fuel. Uncalibrated until T3-BUDGET-1.
                 fuel_units: 5_000_000,
             },
             slice: SliceLimits {
@@ -416,7 +398,7 @@ impl ResourceLimitProfile {
 }
 
 /// The identity of the limit profile a turn or transition was admitted under,
-/// as recorded in receipts (ruling 2026-09-27 §1/§4).
+/// as recorded in receipts (/§4).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LimitProfileRef {

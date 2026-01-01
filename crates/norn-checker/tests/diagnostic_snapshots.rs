@@ -5,9 +5,8 @@
     reason = "integration-test crate"
 )]
 
-//! Invalid-fixture conformance and JSON-output snapshots (T1-CHK-2, #2525;
-//! the fixture manifest pattern of #2425).
-//!
+//! Invalid-fixture conformance and JSON-output snapshots (
+//! the fixture manifest pattern of ).
 //! `fixtures/invalid/manifest.json` lists each invalid artifact with the
 //! reason it is invalid, the JSON pointer the error is reported at
 //! (`error_at`), and the expected code. A checker that accepts any entry, or
@@ -47,8 +46,8 @@ fn invalid_fixtures_are_rejected_at_the_declared_code_and_pointer() {
     check_invalid_corpus("fixtures/invalid", "");
 }
 
-/// The canonical `RuleIR` v2 / Norn-profile rejection corpus (T3-DEC-1,
-/// #2669), which the `norn-decisions` evaluator gate (T3-DEC-2) reuses: every
+/// The canonical `RuleIR` v2 / Norn-profile rejection corpus (
+/// ), which the `norn-decisions` evaluator gate reuses: every
 /// fixture is rejected at its declared code and pointer, and every T2 code of
 /// the profile has a fixture.
 #[test]

@@ -1,7 +1,3 @@
-// Studio's record page (#1762 C2) through the renderer: one admitted page for every object type. Its
-// record is a context read the host serves (`BindingRead` `record`), each outcome leaves the state
-// the machine declares, each island draws only in the states it is held in, its text resolves
-// through the host's translations, and a page with no expression never loads the engine.
 import { expect, test } from "bun:test"
 import { renderToStaticMarkup } from "react-dom/server"
 import { recordPageArtifact } from "../../../registry/studio/record-page.ts"

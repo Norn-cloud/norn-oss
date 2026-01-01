@@ -1,6 +1,5 @@
-//! The `EntityIR` v2 artifact-set check (T1-ONT, #2844): the whole-model
+//! The `EntityIR` v2 artifact-set check: the whole-model
 //! check [`crate::check_entity_model`] over a set of `entity` artifacts.
-//!
 //! An `entity` artifact in the `EntityIR` v2 form carries exactly one
 //! definition (see [`norn_ir::EntityRoot`]): an object type (`objectType`), an
 //! interface (`interface`), an extension of another layer's object type
@@ -17,12 +16,11 @@
 //! packages (Norn Core, domain packages) the layer builds on: they are
 //! read-only, already checked, and only resolve names here. A tenant layer is
 //! checked as a [`TenantLayer`]: the tenant's id and its
-//! [`ExtensionNamespace`] (allocated by the registry, T8-REG-4). An artifact
+//! [`ExtensionNamespace`] (allocated by the registry). An artifact
 //! states which layer it belongs to through the envelope's existing
 //! `scope.tenantId`: every artifact of a tenant layer is scoped to exactly
 //! that layer's tenant id, and no artifact of a registry layer is tenant
 //! scoped. A disagreement is [`codes::LAYER_SCOPE_MISMATCH`].
-//!
 //! # Findings
 //!
 //! Every finding carries the owning artifact's id and a JSON pointer into
@@ -36,18 +34,16 @@
 //! definition member) as `entity.validation.invalid_payload` at `/payload`;
 //! such an artifact takes no part in the model. v1 `entity` artifacts and
 //! other kinds are not part of the v2 model and are skipped; consumers read v1
-//! through [`crate::entity_lowering`] (T1-ONT-4, #2517), and making lowered v1
-//! types resolvable here is #2848.
-//!
+//! through [`crate::entity_lowering`], and making lowered v1
+//! types resolvable here is.
 //! **Recommended API:** [`check_entity_artifacts`] runs the per-artifact
 //! check ([`crate::check_artifact`]) of every artifact in the layer plus the
 //! set check, and removes findings identical in `(code, artifactId,
 //! pointer)`, so each finding is reported once.
-//!
 //! This is the entity-model slice of artifact-set checking. Resolving the set
 //! itself — dependency and version closure, duplicate artifact identities,
-//! kind compatibility of references — is [`crate::artifact_set`] (T1-CHK-5,
-//! #2387); [`crate::check_artifact_set`] resolves a set and then runs
+//! kind compatibility of references — is [`crate::artifact_set`] (
+//! ); [`crate::check_artifact_set`] resolves a set and then runs
 //! [`check_entity_artifacts`] over it.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -397,7 +393,7 @@ fn model_findings(
 
 /// Check a catalog of shared property types on its own: the per-definition
 /// (T2) subset of [`crate::check_property_type_defs`] for an `EntityIR` v2
-/// `propertyTypes` entity artifact (#2844). A `ref` to a property type of
+/// `propertyTypes` entity artifact. A `ref` to a property type of
 /// another catalog, or to a registry value type, resolves only in the
 /// artifact-set check, so `unknown_ref` is dropped here. Spans are JSON
 /// pointers into the catalog array (`/0/type/name`).

@@ -110,7 +110,6 @@ async fn revisions_install_atomically_compare_and_set_and_survive_restore() {
     assert_eq!(installed.version, 2);
     assert_eq!(installed.canonical_set, canonical);
 
-    // Fable S6: a revision that is not a flow cannot change the model.
     let other_model = Model::from_definitions(&[], &[]).expect("another model");
     let remodelled = change(
         "studio.dashboard.m",
@@ -419,7 +418,7 @@ fn provisioning_reopen_adds_the_retained_table_to_an_older_file() {
     assert_eq!(listed[0].definition.id, "studio.dashboard.old");
 }
 
-/// #1469: a kernel set and the retained revisions riding it commit in one
+/// a kernel set and the retained revisions riding it commit in one
 /// transaction. One revision that is not the next of its id refuses the
 /// whole install: the set stays the active one and no revision is written.
 /// A good install commits both, and its journal record replays on restore.
@@ -571,7 +570,7 @@ impl norn_cell::engine::SqlEngine for ReadbackFault {
     }
 }
 
-/// #1469 S1: an install answers the revision its own transaction committed,
+/// an install answers the revision its own transaction committed,
 /// never a separate readback. A read that fails after the commit cannot turn
 /// a committed install into a refusal, so a host never keeps serving the
 /// old revision's policy over the new set.

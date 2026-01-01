@@ -1,4 +1,4 @@
-//! `norn-dev-host`: the native host behind `norn dev` (#207). See
+//! `norn-dev-host`: the native host behind `norn dev`. See
 //! [`norn_cell_do::dev`].
 
 fn main() -> std::process::ExitCode {

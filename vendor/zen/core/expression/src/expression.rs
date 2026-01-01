@@ -68,7 +68,7 @@ impl Expression<Standard> {
         self.evaluate_with(context, &mut vm)
     }
 
-    /// Norn (#1440): evaluate with an explicit offline IANA tzdb lookup.
+    /// Norn: evaluate with an explicit offline IANA tzdb lookup.
     pub fn evaluate_with_tzdb(
         &self,
         context: Variable,
@@ -109,7 +109,7 @@ impl Expression<Unary> {
         self.evaluate_with(context, &mut vm)
     }
 
-    /// Norn (#1440): evaluate unary test with an explicit offline IANA tzdb lookup.
+    /// Norn: evaluate unary test with an explicit offline IANA tzdb lookup.
     pub fn evaluate_with_tzdb(
         &self,
         context: Variable,

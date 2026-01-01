@@ -64,10 +64,8 @@ behavior. Some adjacent formatting follows direct rustfmt of touched files;
 pristine vendored Rust files are not formatted.
 
 Only this Ascent feature subgraph excludes `web-time`; the whole Norn
-workspace already contains unrelated `web-time` edges. No Norn crate consumes
-Ascent in this change: the checker integration is the next change. Manifest
-inspection is not a resolved dependency-graph claim. The integrating change
-must run standard Cargo resolution (never manually edit Cargo.lock), then
+workspace already contains unrelated `web-time` edges. Manifest inspection
+is not a resolved dependency-graph claim. An integrating crate must run standard Cargo resolution (never manually edit Cargo.lock), then
 inspect the actual consumer's normal dependency tree and prove that its Ascent
 subtree excludes `web-time` and `clock`.
 
@@ -79,7 +77,7 @@ parse small sequential/parallel and normal/run expansions and reject
 `Instant`, `web_time`, timeout methods and timing fields; separate cases
 require both timing attributes to return errors.
 
-These tests require off-host execution. From the repository root:
+From the repository root:
 
 ```sh
 cargo test --manifest-path third_party/ascent/ascent_macro/Cargo.toml --features no-clock no_clock_
@@ -87,8 +85,8 @@ cargo test --manifest-path third_party/ascent/ascent_macro/Cargo.toml --features
 
 A standalone runtime check needs the macro patch explicitly, because these
 packages are excluded from Norn's workspace (root patches do not apply when
-an excluded package is used as its own Cargo root). On the off-host checkout,
-with its absolute checkout path substituted:
+an excluded package is used as its own Cargo root). With the absolute checkout
+path substituted:
 
 ```sh
 cargo check --manifest-path third_party/ascent/ascent/Cargo.toml --no-default-features --features no-clock --config 'patch.crates-io.ascent_macro.path="/ABSOLUTE_CHECKOUT/third_party/ascent/ascent_macro"'
@@ -98,7 +96,7 @@ Also qualify the same runtime command with `--features no-clock,par`, and the
 default clocked profile, plus the workspace's relevant gates. Isolated macro
 unit tests resolve `ascent_base` normally.
 
-Qualification record (Rust 1.98.0, on a disposable Linux VM): the macro
+Qualification record (Rust 1.98.0): the macro
 `no_clock_` tests pass (2 passed); the runtime `cargo check` passes for
 `no-clock`, `no-clock,par` and the default clocked profile, and fails with the
 explicit `select either clock or no-clock` error when neither is selected. CI
@@ -108,7 +106,7 @@ this patch.
 Static integration preflight: relation columns require `Clone + Eq + Hash`;
 lattice columns additionally require `Lattice`, and parallel columns require
 `Send + Sync` (`ascent/src/internal.rs`). Existing Norn `facts::Value`,
-`facts::Predicate`, and `facts::Fact` lack `Hash` at this base. The next slice
+`facts::Predicate`, and `facts::Fact` lack `Hash` at this base. An integration
 must choose compatible typed columns or establish the needed bounds; this
 vendor patch changes no Norn types or inference semantics. Macro/runtime
 imports and existing dependency declarations are retained, with only

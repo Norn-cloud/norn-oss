@@ -1,14 +1,3 @@
-/**
- * Closed value schemas (T7-FLOW-1).
- *
- * The one schema language the builder emits is the checker's closed-schema
- * subset (`norn-checker` `validate_closed_schema`): one explicit `type`;
- * objects carry `properties`, optional `required`, and
- * `additionalProperties: false`; arrays carry `items`; strings may carry an
- * `enum` in RuleIR v2. RuleIR decisions additionally admit the existing nullable type pair. Function I/O, flow events, result
- * slots, and decision contracts are all written in it, and the Rust checker
- * validates every one; nothing here is a second type authority.
- */
 import type { PropertyType } from "./entity.ts"
 import { canonicalJson, type Json } from "../canonical.ts"
 
@@ -19,10 +8,6 @@ export interface JsonValueSchema extends Labels {
   readonly type: readonly ["null", "boolean", "number", "string", "array", "object"]
 }
 
-/**
- * Display-only labels (D66). The checker admits them on ActionIR input
- * schemas only; they never change the parsed type.
- */
 export interface Labels {
   readonly title?: string
   readonly description?: string

@@ -84,8 +84,6 @@ export const ISO_4217_CODE_SET = [
   { value: "ZWG" },
 ] as const
 
-// A stock's cost is summed per its ISO 4217 currency (METRIC-UNIT-PARTITION-1); a cost without its
-// currency is refused at the write (the invariant), and a holding with no cost may have neither.
 const StockValuationProperties = Schema.Struct({
   stock_cost: Schema.NullOr(Norn.decimal(6, { currency: "cost_currency", additivity: { kind: "semi_additive" } })),
   cost_currency: Schema.NullOr(Schema.Literals(ISO_4217)),
@@ -100,13 +98,9 @@ export const StockValuation = Norn.interfaceType({
 export const Holding = Norn.type({
   name: "canon.Holding", title: "Owner and location partitioned holding", version: "0.1.0", implements: [Resource, StockValuation],
   properties: Schema.Struct({
-    // A holding is a stock: summable across holdings at one instant, never over time. Every canon
-    // quantity is held in `unit` or, for money, `currency` (METRIC-UNIT-PARTITION-1); a holding's is
-    // also on its `quantity_basis`, since on-hand and available quantities never add (THREE-SYSTEMS).
     resource_code: Norn.ref("core.code"), quantity: Norn.ref("core.quantity", { additivity: { kind: "semi_additive" }, unitSource: ["unit", "currency", "quantity_basis"] }),
     unit: Schema.NullOr(Norn.ref("ucum.unit_code")), currency: Schema.NullOr(Norn.ref("core.code")),
     valuation_method: Schema.NullOr(Schema.Literals(["fifo", "moving_average"])),
-    // When the source observed this balance (valid time; METRIC-SNAPSHOT-ASOF-1 orders a holding's versions by it).
     observed_at: Norn.ref("iso8601.timestamp"),
     location: Schema.String, quantity_basis: Schema.Literals(["on_hand", "available"]), stock_cost: Schema.NullOr(Norn.decimal(6, { currency: "cost_currency", additivity: { kind: "semi_additive" } })),
     cost_currency: Schema.NullOr(Schema.Literals(ISO_4217)),
@@ -147,15 +141,11 @@ export const Delivery = Norn.type({
     { id: "reverses", target: "core.EconomicEvent", cardinality: { to: "one", from: "one" } },
   ],
 })
-// A posting's amount is a flow: additive, its time is its event's (METRIC-GRAIN-LINK-1), and its
-// sums split by `currency`, since core.money_amount binds none (METRIC-UNIT-PARTITION-1).
 export const Posting = Norn.type({
   name: "canon.Posting", title: "Signed ledger observation, not a posting command", version: "0.1.0", implements: [LedgerEffect],
   properties: Schema.Struct({ account_code: Norn.ref("core.code"), amount: Norn.ref("core.money_amount", { additivity: { kind: "additive" }, unitSource: ["currency"] }), currency: Norn.ref("core.code"), book: Schema.String, account_role: Schema.String }),
   links: [{ id: "event", target: Delivery, cardinality: { to: "one", from: "many", required: true } }],
 })
-// A settlement's amount is a flow summed per currency (METRIC-UNIT-PARTITION-1); its currency is
-// an ISO 4217 code, so "usd" is refused at the write instead of splitting a total from "USD".
 export const Settlement = Norn.interfaceType({
   name: "canon.Settlement", title: "Reported settlement evidence", version: "0.1.0",
   properties: Schema.Struct({ amount: Norn.decimal(6, { currency: "currency", additivity: { kind: "additive" } }), currency: Schema.Literals(ISO_4217), kind: Schema.Literals(["payment", "refund"]) }),
@@ -170,11 +160,6 @@ export const SettlementObservation = Norn.type({
   ],
 })
 
-/**
- * A keyed stock valuation policy (D66 demo): an upsert sets its enum
- * `valuation_method`, so a generated form shows labels, groups and a choice
- * the checker proves fits the property it writes.
- */
 export const ValuationPolicy = Norn.type({
   name: "canon.ValuationPolicy", title: "Stock valuation policy", version: "0.1.0",
   properties: Schema.Struct({ id: Schema.String, label: Schema.String, valuation_method: Schema.Literals(["fifo", "moving_average"]) }),
@@ -199,15 +184,6 @@ export const SetValuationPolicy = Norn.action({
   effect: { kind: "upsert_input_object", type: ValuationPolicy, objectIdField: "id" },
 })
 
-/**
- * LAW-LINK-MANY-1 (#611): an itemized document (an invoice, a receipt, an
- * order) and its lines. The concept owns the relation and the law that ties
- * them; every type that implements it is bound by that one law, with no copy
- * per type. The document reaches its lines through `lines`, which each
- * implementer meets with the inverse role of its line type's link to it, so
- * the sum is over the line objects in the model, never a field an import
- * computed.
- */
 export const ItemizedDocument = Norn.interfaceType({
   name: "canon.ItemizedDocument", title: "Itemized document", version: "0.1.0",
   description: "A document that states a total and lists the lines it is the sum of: an invoice, a receipt, an expense report or an order.",
@@ -221,13 +197,6 @@ export const LineItem = Norn.interfaceType({
   links: [{ id: "document", target: ItemizedDocument, cardinality: { to: "one", from: "many", required: true } }],
 })
 
-/**
- * The law of the concept: a document that lists lines states their sum as
- * its total. It is declared once, on `canon.ItemizedDocument`, and governs
- * every implementer (LAW-INTERFACE-1); a specialization cannot drop or
- * narrow it, since it is not the specialization's to declare. A document with
- * no lines is not bound by it. Correcting a line re-checks its document.
- */
 export const TotalMatchesLines = Norn.law({
   id: "canon.ItemizedDocument.total_matches_lines.law", title: "An itemized document's total equals the sum of its lines", version: "0.1.0",
   dependencies: [{ artifactId: "canon.ItemizedDocument.interface", kind: "entity", version: "0.1.0", required: true }],

@@ -1,9 +1,3 @@
-/**
- * Transform authoring (ViewIR v1, #341): typed relational plans as data over
- * ZEN, lowered to a `derived` artifact whose `calc` is `relational`. The Rust
- * checker types every node against the installed definitions; this builder
- * only resolves the inputs to their pinned entity artifacts.
- */
 import { type Json, toJson } from "../canonical.ts"
 import { type EnvelopeOptions, envelope } from "./envelope.ts"
 

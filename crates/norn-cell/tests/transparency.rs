@@ -264,7 +264,6 @@ fn untrusted_proof_inputs_return_errors_without_panicking() {
     let inclusion = InclusionProof::try_from_bytes(vec![]).expect("empty path");
     let consistency = ConsistencyProof::try_from_bytes(vec![]).expect("empty path");
     let checkpoint = |size| Checkpoint::new([0; 32], size);
-    // Sol's exact input, and both operands of the consistency boundary.
     assert!(
         checkpoint(u64::MAX)
             .verify_inclusion(&"leaf", 1_u64 << 63, &inclusion)

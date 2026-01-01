@@ -1,5 +1,4 @@
-//! MANIFEST-1 (#1381): a bulk dataset is governed as one manifest, not row by row.
-//!
+//! MANIFEST-1: a bulk dataset is governed as one manifest, not row by row.
 //! A load lands as columnar files in object storage (the data file and the
 //! held-set file, MANIFEST-LAND-1). The cell commits one [`DatasetManifest`]
 //! naming those files by content hash, together with what typed them:
@@ -7,7 +6,6 @@
 //! table and law-set pins, the counts and the valid-time range. That is one
 //! governed command with one receipt per dataset. Per-row writes are
 //! unchanged and stay the path for actions and corrections.
-//!
 //! - MANIFEST-COMMIT-1: a manifest commits as exactly one ledger event
 //!   ([`MANIFEST_EVENT`]). A load that names a request key commits under the
 //!   idempotency key `dataset.load:<key>`, bound in the same commit to the
@@ -107,7 +105,7 @@ pub struct ManifestFile {
     pub bytes: u64,
 }
 
-/// What a dataset was typed and checked by (MANIFEST-PIN-1).
+/// What a dataset was typed and checked by.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ManifestPins {
@@ -159,7 +157,7 @@ pub struct DatasetManifest {
     /// The admitted object type the rows are typed by.
     pub object_type: String,
     /// The cache identity: [`dataset_cache_id`] of the table and the two
-    /// files' digests (MANIFEST-CACHE-1).
+    /// files' digests.
     pub load: String,
     /// The source upload.
     pub source: ManifestSource,
@@ -289,7 +287,6 @@ fn counts_reconcile(manifest: &DatasetManifest) -> bool {
 impl<E: SqlEngine> CellStore<E> {
     /// MANIFEST-PIN-1: the pin of every law and invariant that governs
     /// `object_type` under the current definitions.
-    ///
     /// # Errors
     /// An unknown type, or a law whose scope cannot be resolved.
     pub fn dataset_laws_pin(&self, object_type: &str) -> Result<String, CellError> {
@@ -319,7 +316,6 @@ impl<E: SqlEngine> CellStore<E> {
     }
 
     /// MANIFEST-MARK-1: the declared markings of each marked column of `table`.
-    ///
     /// # Errors
     /// An unknown type.
     pub fn dataset_markings(
@@ -339,10 +335,9 @@ impl<E: SqlEngine> CellStore<E> {
 
     /// MANIFEST-COMMIT-1: commit `manifest` to `world` as one governed
     /// command and return its identity and receipt. The pins must be the
-    /// current ones (MANIFEST-PIN-1); the definitions version is read again
+    /// current ones; the definitions version is read again
     /// inside the commit. With a `request`, the commit binds its key to its
     /// fingerprint (MANIFEST-04).
-    ///
     /// # Errors
     /// `dataset.invalid` for a manifest that is not well formed,
     /// `dataset.stale_pins` for pins that are not current,
@@ -488,7 +483,6 @@ impl<E: SqlEngine> CellStore<E> {
     }
 
     /// MANIFEST-CURRENT-1: the current dataset of `object_type` in `world`.
-    ///
     /// # Errors
     /// A store error or an undecodable manifest event.
     pub fn dataset_manifest(
@@ -505,7 +499,6 @@ impl<E: SqlEngine> CellStore<E> {
     /// markings. Adding a marking in a later definitions version immediately
     /// governs every read of an already-loaded dataset, and removing one never
     /// unmarks columns already stamped in the manifest.
-    ///
     /// # Errors
     /// An unknown type or model error (fails closed).
     pub fn effective_dataset_markings(
@@ -557,7 +550,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
     }
 
     /// MANIFEST-CURRENT-1: the current dataset of `object_type` in `world`.
-    ///
     /// # Errors
     /// A store error or an undecodable manifest event.
     pub fn dataset_manifest(
@@ -565,8 +557,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         world: &str,
         object_type: &str,
     ) -> Result<Option<CommittedManifest>, CellError> {
-        // S8 (#1551 round 5): scanning `_norn_ledger` for dataset manifests
-        // requires verified history so tampered covered events cannot strip markings.
         self.check_history("dataset manifests")?;
         let found = self.conn.query_optional(
             &format!(
@@ -597,7 +587,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
     /// MANIFEST-MARK-1: the effective markings of every marked column of a
     /// committed dataset: the monotone union of `manifest.markings` and the
     /// type's current `effective_property_markings`.
-    ///
     /// # Errors
     /// An unknown type or model error (fails closed).
     pub fn effective_dataset_markings(

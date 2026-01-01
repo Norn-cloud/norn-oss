@@ -1,6 +1,6 @@
-//! Checks over `EntityIR` v2 interface definitions (T1-ONT-1c, #2513): names,
+//! Checks over `EntityIR` v2 interface definitions: names,
 //! required property ids and types, status, and the tenant rule; and required
-//! links (T1-ONT-1d, #2514). Conformance
+//! links. Conformance
 //! of implementing object types is an object-type check
 //! ([`crate::object_types::codes`]); both run in
 //! [`crate::check_entity_model`].

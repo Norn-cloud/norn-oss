@@ -2,14 +2,14 @@ import { Norn } from "@norn/authoring"
 import { Agent, AgentRole, Resource, Commitment } from "../../../registry/core/src/rea.ts"
 import { Catalog, Item, Party, PartyRole, Holding, OrderLine, ISO_4217_CODE_SET } from "../../../registry/packs/canon/records.ts"
 
-// Test fixture (#921): an ERPNext site's rows, read
-// through ERPNext's REST API by the generic pull engine (`norn.pull/1`). Native
-// doctypes carry native fields; the canonical references are custom fields
-// (`custom_norn_ref`, `custom_norn_role`). Feeds read rows after (modified, name)
-// in that order, only rows the organisation has referenced; `{{json:…}}` puts the
-// position into Frappe's JSON filters as quoted literals. The connection (base
-// URL, site and credentials) is server configuration; this pack names only the
-// secret ref.
+
+
+
+
+
+
+
+
 
 export const RestSource = Norn.sourceSchema({
   id: "erpnext.rest.source",

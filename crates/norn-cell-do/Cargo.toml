@@ -4,9 +4,7 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "shared hosted cell server, dev host and analytics daemon over the shared read services (ring 1; see AGENTS.md)"
-# Every integration test is a module of tests/suites.rs, one binary
-# (scripts/codemods/fold_integration_tests.py).
+description = "shared hosted cell server, dev host and analytics daemon over the shared read services (ring 1)"
 autotests = false
 
 [lib]
@@ -18,7 +16,6 @@ name = "norn-dev-host"
 path = "src/bin/norn-dev-host.rs"
 required-features = ["native"]
 
-# The tenant analytics engine next to the cell host (D102).
 [[bin]]
 name = "norn-olapd"
 path = "src/bin/norn-olapd.rs"
@@ -47,9 +44,6 @@ percent-encoding = "2.3.2"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.150"
 
-# `norn-dev-host` (#207): the native developer loop over a project's SQLite cell.
-# Behind the default `native` feature: a host that brings its own SQLite (the
-# Rivet host, crates/norn-cell-rivet) builds this crate without it.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 norn-cell = { path = "../norn-cell", default-features = false, features = ["native"], optional = true }
 clap = { version = "4.6.7", features = ["derive"], optional = true }
@@ -68,12 +62,7 @@ aes-gcm = { version = "=0.10.3", default-features = false, features = ["aes", "a
 oauth2 = { version = "=5.0.0", default-features = false }
 # OAuth state digests (`connections::service`).
 sha2 = "0.10.9"
-# Wipes owned key and credential buffers in a way the optimizer keeps
-# (VAULT-WIPE-1).
 zeroize = { version = "1.9.1", default-features = false, features = ["alloc"] }
-# EGRESS-QUIET-1: caps the `log` facade at `info` in every build of this
-# crate, so ureq's debug and trace records (request lines, wire rows with
-# headers) are compiled out and no logger can turn them on.
 log = { version = "0.4.33", default-features = false, features = ["max_level_info", "release_max_level_info"] }
 # Egress URL checks, parsed as the host `fetch` parses them.
 url = { version = "2.5.8", default-features = false, features = ["std"] }
@@ -99,10 +88,7 @@ default = ["native"]
 native = ["dep:norn-cell", "dep:clap", "dep:libc"]
 # Local smoke builds only: lets the Worker accept fixture principals.
 fixtures = []
-# `norn-dev-host` answers questions DuckDB can lower on DuckDB (QUERY-ENGINE-1)
-# and falls back to the native exact engine. Opt-in: it builds bundled DuckDB.
 duckdb = ["norn-cell/duckdb"]
-# D137: the native DataFusion analytical engine, selectable at startup next to DuckDB.
 datafusion = ["norn-cell/datafusion"]
 
 [lints]

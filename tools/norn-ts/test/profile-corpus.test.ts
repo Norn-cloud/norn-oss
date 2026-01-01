@@ -1,10 +1,3 @@
-/**
- * `norn-effect/2` profile pins, lockfile license audit, contract, and runtime
- * Effect export parity (T7-EFX-1).
- *
- * Full accept/reject corpus and export-path symbol resolution parity runs
- * natively in Rust (`crates/norn-authoring/tests/corpus_parity.rs`).
- */
 import { describe, expect, test } from "bun:test"
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"

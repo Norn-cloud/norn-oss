@@ -171,8 +171,6 @@ pub(super) fn check_governing_laws<E, C, T, V: CommitView + ?Sized>(
         }
         record_audit(audit, &write.key, report.applied_exceptions);
     }
-    // LAW-LINK-1: only a native commit refuses for its subjects; an observed
-    // commit's linked subjects are re-checked by the observation path.
     if authorization.is_some() {
         return Ok(());
     }
@@ -278,8 +276,6 @@ fn law_subjects<E, C, T, V: CommitView + ?Sized>(
             subjects.relinked.insert(source);
         }
     }
-    // LAW-LINK-MANY-1: a source whose link is added or removed (a line moved,
-    // added to or deleted from its document) re-checks the subject it links.
     for write in &commit.links {
         let key = model.canonical_link(&write.key);
         if subjects.direct.contains(&key.target) {

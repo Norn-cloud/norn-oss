@@ -50,7 +50,7 @@ fn legacy0_matches_recorded_artifact_hashes() {
     }
 }
 
-/// Legacy0 bytes must not depend on `serde_json/arbitrary_precision` (#2440):
+/// Legacy0 bytes must not depend on `serde_json/arbitrary_precision`:
 /// that feature keeps number literals verbatim, the default profile re-renders
 /// them from binary. CI runs this under both feature sets against one pin.
 #[test]
@@ -63,7 +63,7 @@ fn legacy0_number_rendering_is_independent_of_serde_json_features() {
     assert_eq!(String::from_utf8(canonical).ok().as_deref(), Some(expected));
 }
 
-/// Sol review of #2440: numbers constructed in memory keep their bits in
+/// Of numbers constructed in memory keep their bits in
 /// Legacy0 under both `serde_json` profiles. Under `arbitrary_precision` a
 /// constructed number is stored as its shortest rendering; re-parsing that with
 /// the historical parser would move near-halfway values by one bit. CI runs

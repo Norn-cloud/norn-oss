@@ -45,7 +45,6 @@ fn digest(
 /// QUESTION-LOCALE-1: EN/AR and other reviewed locales render the same admitted
 /// question, slot IDs, quantity units, denominator and temporal declarations.
 /// Runtime authorization and authenticated cutoffs remain the host's authority.
-///
 /// # Errors
 /// Uses existing wording refusals for incomplete/unknown locales, and existing
 /// compute refusal for an unrenderable contract. There is no guessed plan.

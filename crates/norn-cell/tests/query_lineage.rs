@@ -11,7 +11,7 @@ use norn_cell::test_door::TestCommit as _;
 use norn_cell::{CellError, CommitBatch};
 
 /// [`query_support::load_batch`], committed raw (this suite is compiled in
-/// the crate, #1485 S6).
+/// the crate).
 fn load(store: &mut norn_cell::CellStore) {
     store.commit(&load_batch()).expect("native fixture commit");
 }
@@ -50,8 +50,6 @@ fn data_lineage_reconciles_294_over_300_with_exact_fact_versions_and_restricted_
             member.fact.version,
             result.rows[WEEK].members[&member.fact.key].version
         );
-        // DATA-VALUES-1: a restricted bucket withholds every amount; the
-        // engine's own answer (no reader) keeps them.
         let expected = if trace.contributions.iter().any(|c| c.restricted) {
             None
         } else {
@@ -63,11 +61,9 @@ fn data_lineage_reconciles_294_over_300_with_exact_fact_versions_and_restricted_
             .read()
             .receipt_for_fact_version(WORLD, TYPE, &member.fact.key, member.fact.version)
             .expect("receipt");
-        // #1175: the receipt hash commits to the values; withheld with them.
         assert_eq!(member.receipt_hash, None);
         assert_eq!(member.recorded_at_ms, receipt.body.logical_time);
         assert_eq!(member.restricted, member.fact.key == "SYN-MELT-15-1");
-        // D53: one restricted member withholds every member's values in the bucket.
         assert!(member.values.is_none() && member.fact_digest.is_none());
     }
     let bytes = serde_json::to_string(&trace).expect("wire");
@@ -90,7 +86,7 @@ fn data_lineage_reconciles_294_over_300_with_exact_fact_versions_and_restricted_
     assert_eq!(head, store.verified_head().expect("unchanged"));
 }
 
-/// #1175: a single-write commit (no consumes, no idempotency key) has a
+/// a single-write commit (no consumes, no idempotency key) has a
 /// receipt hash that commits to its values, so a reader without the Values
 /// grant could test guesses offline. A restricted bucket withholds it; an
 /// unrestricted bucket keeps it (the host keys it for a reader without
@@ -257,7 +253,6 @@ proptest::proptest! {
             norn_ir::Decimal::parse(&format!("{recovered}e-3")).expect("numerator"),
             norn_ir::Decimal::parse(&format!("{input}e-3")).expect("denominator")]);
         for member in trace.contributions {
-            // DATA-VALUES-1: hidden values withhold every amount in the bucket.
             let expected = if hide { None } else { result.rows[WEEK].members[&member.fact.key].amounts.clone() };
             proptest::prop_assert_eq!(&member.amounts,&expected);
             proptest::prop_assert_eq!(member.values.is_none(),hide);

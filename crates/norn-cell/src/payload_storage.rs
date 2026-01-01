@@ -60,11 +60,6 @@ fn corrupt() -> CellError {
 }
 
 fn digest(scope: &str, world: &str, body: &str) -> Result<String, CellError> {
-    // The format and both length-delimited identities are part of the address.
-    // Body bytes already use the existing Norn1 storage normalization.
-    // INGEST-PACK-ONE-PASS-1: the canonical text of the tuple `[PREFIX,
-    // scope, world, body]`, written straight from its parts (before, the body
-    // was copied into a value tree first); debug builds compare the two.
     let mut preimage = String::with_capacity(
         PREFIX
             .len()
@@ -106,7 +101,7 @@ fn check_scope(engine: &impl SqlEngine, scope: &str) -> Result<(), CellError> {
 }
 
 /// [`check_scope`] of a batch's own spelling of its scope, as a packed
-/// record checks it before storing a body (EXPORT-RESIDUE-1).
+/// record checks it before storing a body.
 pub(crate) fn check_batch_scope(engine: &impl SqlEngine, scope: &str) -> Result<(), CellError> {
     check_scope(engine, &normalized(scope)?)
 }
@@ -246,8 +241,7 @@ fn placeholder(reference: &Reference) -> Value {
 /// exactly as [`decode_event`] reads it back: the stored text parsed, with a
 /// payload stored apart parsed from its body in place of its placeholder.
 /// The writer's journal and receipt proof use that value, so they see what a
-/// ledger reader sees whichever event shapes the classifiers overlap on
-/// (#1527 S1).
+/// ledger reader sees whichever event shapes the classifiers overlap on.
 pub(crate) fn encode_event(
     engine: &impl SqlEngine,
     seq: u64,
@@ -362,7 +356,7 @@ struct Packed {
     references: Vec<AtPath>,
 }
 
-/// A journal row's logical byte bound. A residue row (EXPORT-RESIDUE-1) is
+/// A journal row's logical byte bound. A residue row is
 /// also charged every row it is rebuilt from: its receipt, each ledger entry
 /// with its referenced body, and its context, with a per-entry allowance for
 /// the field names the rebuilt record spells out, and six times the raw DDL:
@@ -556,7 +550,6 @@ fn target<'a>(value: &'a mut Value, path: &[PathPart]) -> Result<&'a mut Value, 
 }
 
 /// Packed encoding of `record`, given its Norn1 canonical text.
-///
 /// INGEST-PACK-ONE-PASS-1: the canonical text is read once into the span of
 /// every node ([`spans`]). Norn1 text is compositional (a node's canonical
 /// body is its own span of the record's text) and already canonical (members

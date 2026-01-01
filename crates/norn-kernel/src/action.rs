@@ -1,11 +1,9 @@
-//! The ring-0 action transition (T2-KER-2a).
-//!
+//! The ring-0 action transition.
 //! Pure authority checks extracted from `norn-engine`'s action command
 //! validation and its versioned/authorized commit boundary. The engine is now
 //! the shell: it reads the relevant slice of its store, calls these functions
 //! (`decide`), and applies an accepted decision to storage (`commit`).
-//!
-//! Authority order (ruling 2026-09-25 §5; 2026-09-09 §4) as the engine has
+//! Authority order (2026-09-09 §4) as the engine has
 //! always applied it:
 //!
 //! 1. **Scope fail-closed** — [`check_action_command`] refuses a command
@@ -402,10 +400,9 @@ pub fn evolve_versioned<O: Ord + Clone>(
 }
 
 /// The versioned action transition as a [`Decider`].
-///
 /// `decide` is [`decide_versioned`]: a replay decides no events, a commit
 /// decides one [`ActionTransitionCommitted`]. No effects: external commands
-/// are T2-KER-2b.
+/// are.
 pub struct VersionedAction<O>(PhantomData<fn() -> O>);
 
 impl<O> VersionedAction<O> {

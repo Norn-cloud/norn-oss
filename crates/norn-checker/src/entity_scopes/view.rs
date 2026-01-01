@@ -1,4 +1,4 @@
-//! The scope-bound view admission resolves every entity name through (#1376).
+//! The scope-bound view admission resolves every entity name through.
 
 use std::borrow::Cow;
 use std::cell::OnceCell;

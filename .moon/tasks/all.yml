@@ -1,0 +1,70 @@
+implicitInputs:
+  - '$NORN_CI_TOOLCHAIN'
+  - '$CI'
+  - '/scripts/ci/task-env.sh'
+  - '/.moon/workspace.yml'
+  - '/.moon/toolchains.yml'
+  - '/.moon/tasks/**/*'
+  - '/**/moon.yml'
+
+fileGroups:
+  rust:
+    - "/Cargo.toml"
+    - "/Cargo.lock"
+    - "/.cargo/**/*"
+    - "/.config/nextest.toml"
+    - "/rustfmt.toml"
+    - "/clippy.toml"
+    - "/crates/**/*"
+    - "/vendor/**/*"
+    - "/third_party/**/*"
+    - "/registry/**/*"
+    - "/fixtures/**/*"
+    - "/verification/archive/rules-dmn-v1/**/*"
+    - "/verification/exact-arith-v1/**/*"
+    - "/verification/hosted-timers-v1/**/*"
+    - "/verification/kernel-l1/**/*"
+    - "/verification/kernel-v2/**/*"
+    - "/verification/ontology/**/*"
+    - "/verification/ordered-fold-v1/**/*"
+    - "/verification/profiles/**/*"
+    - "/verification/stripmine-2026-08-22/**/*"
+    - "/docs/platform/structured-physics.tsv"
+    - "/tools/norn-ts/**/*"
+    - "/tools/norn-py/examples/hr_pilot.py"
+    - "/apps/studio/test/fixtures/**/*"
+    - "/apps/studio/src/decisions/decision-sheet.widget.json"
+    - "/sdks/openapi/norn-api.openapi.json"
+    - "/scripts/ci/authoring.sh"
+    - "/scripts/ci/authoring-tests.sh"
+    - "/scripts/ci/wasm-parity.sh"
+    - "/scripts/importers/erpnext_runtime.py"
+    - "/scripts/importers/erpnext-runtime.lock.json"
+    - "$RUSTFLAGS"
+    - "$CARGO_ENCODED_RUSTFLAGS"
+    - "$CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS"
+    - "$RUSTDOCFLAGS"
+  wasm:
+    - "/Cargo.toml"
+    - "/Cargo.lock"
+    - "/.cargo/**/*"
+    - "/.config/nextest.toml"
+    - "/rustfmt.toml"
+    - "/clippy.toml"
+    - "/crates/**/*"
+    - "/vendor/**/*"
+    - "/third_party/**/*"
+    - "/registry/**/*"
+    - "/fixtures/**/*"
+    - "$RUSTFLAGS"
+    - "$CARGO_ENCODED_RUSTFLAGS"
+    - "$CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS"
+    - "$RUSTDOCFLAGS"
+  typescript:
+    - "**/*"
+    - "/tools/norn-ts/src/**/*"
+    - "/packages/norn-react/src/**/*"
+    - "/packages/norn-sdk/src/**/*"
+    - "/packages/norn-react/test/**/*"
+    - "/registry/**/*"
+    - "/fixtures/**/*"

@@ -1,7 +1,6 @@
-//! ENGINE-UPGRADE-1 (#1494): the engine version a cell's data was written
+//! ENGINE-UPGRADE-1: the engine version a cell's data was written
 //! with, the ordered migrations that bring an older cell up to this engine,
 //! and the refusals for a cell this engine cannot serve.
-//!
 //! A cell records its **storage version** in the `_norn_meta` row
 //! [`STAMP_KEY`]. The storage version is the compatibility contract between
 //! a cell and an engine: every change to what an engine writes that an
@@ -10,7 +9,6 @@
 //! interchangeable for a cell, so a host may roll back between them; across
 //! a bump it may not. The release channel is described in
 //! `docs/platform/engine-upgrades.md`.
-//!
 //! [`STORE_FORMAT`](crate::system::STORE_FORMAT) stays the format family:
 //! ledger events name it, so it never changes for an upgradable cell.
 //! Storage version 1 is every `norn.cell.store/8` cell written before the
@@ -64,35 +62,35 @@ pub const CHANNEL: &[StorageVersion] = &[
     },
     StorageVersion {
         version: 3,
-        change: "APPROVAL-RECOVERY-1 (#1483): the ledger events norn.approval.refused, norn.approval.consumed and norn.step.call_owned, and their ledger-derived tables _norn_approved_call and _norn_step_call",
+        change: "APPROVAL-RECOVERY-1: the ledger events norn.approval.refused, norn.approval.consumed and norn.step.call_owned, and their ledger-derived tables _norn_approved_call and _norn_step_call",
     },
     StorageVersion {
         version: 4,
-        change: "MAP-DERIVATION-1 (#1488): a mapping bundle records the runtime derivation it was captured under (`derivation`) and the quarantined bundle it reprocesses (`reprocesses`)",
+        change: "MAP-DERIVATION-1: a mapping bundle records the runtime derivation it was captured under (`derivation`) and the quarantined bundle it reprocesses (`reprocesses`)",
     },
     StorageVersion {
         version: 5,
-        change: "#1547 S2: the partial index _norn_marking_version_nonempty, the bounded probe of whether a cell's history holds a marking label; an engine of the storage version before it refuses a marking table with an index it does not know",
+        change: "the partial index _norn_marking_version_nonempty, the bounded probe of whether a cell's history holds a marking label; an engine of the storage version before it refuses a marking table with an index it does not know",
     },
     StorageVersion {
         version: 6,
-        change: "OPEN-CHECKPOINT-1 (#1533): _norn_open_checkpoint holds the last verified ledger head and its receipt root; an open verifies only the history after it",
+        change: "OPEN-CHECKPOINT-1: _norn_open_checkpoint holds the last verified ledger head and its receipt root; an open verifies only the history after it",
     },
     StorageVersion {
         version: 7,
-        change: "#1424 U1: transactional automation trigger outbox (_norn_automation_outbox), lossless outbox continuation (_norn_automation_outbox_continuation), indexed trigger projection (_norn_retained_automation_trigger), and server-bound retained definition authority (_norn_retained_authority). The definitions.installed diff carries an optional retained.authority audit object for automation installs only.",
+        change: "transactional automation trigger outbox (_norn_automation_outbox), lossless outbox continuation (_norn_automation_outbox_continuation), indexed trigger projection (_norn_retained_automation_trigger), and server-bound retained definition authority (_norn_retained_authority). The definitions.installed diff carries an optional retained.authority audit object for automation installs only.",
     },
     StorageVersion {
         version: 8,
-        change: "#1533 Part 1: sparse markings omit empty '[]' rows from _norn_marking_current and _norn_marking_version (and omit _norn_marking_subject rows when no non-empty markings exist), pin each snapshot's non-empty slot count in _norn_marking_snapshot.nonempty_slots for fail-closed tamper detection, and drop the strictly redundant _norn_link_version/source and _norn_link_version/target prefix indexes",
+        change: "sparse markings omit empty '[]' rows from _norn_marking_current and _norn_marking_version (and omit _norn_marking_subject rows when no non-empty markings exist), pin each snapshot's non-empty slot count in _norn_marking_snapshot.nonempty_slots for fail-closed tamper detection, and drop the strictly redundant _norn_link_version/source and _norn_link_version/target prefix indexes",
     },
     StorageVersion {
         version: 9,
-        change: "#1533 Part 2 (EXPORT-RESIDUE-1): a steady-state main-world _norn_export_journal row stores a norn.cell.export-residue/1 residue (commit, previous hash, batch, storage version) naming its store format, model hashes, DDL and bindings by content address in the new _norn_export_context table; readers rebuild the record from it, its receipt and its ledger span, and check the unchanged record hash. Earlier journal rows are not rewritten",
+        change: "EXPORT-RESIDUE-1: a steady-state main-world _norn_export_journal row stores a norn.cell.export-residue/1 residue (commit, previous hash, batch, storage version) naming its store format, model hashes, DDL and bindings by content address in the new _norn_export_context table; readers rebuild the record from it, its receipt and its ledger span, and check the unchanged record hash. Earlier journal rows are not rewritten",
     },
     StorageVersion {
         version: 10,
-        change: "D03 (#1699): _norn_outbox stores the queue each command waits in (`queue`, 'fifo' or 'parked'), set once at enqueue, and the partial index _norn_outbox/queue serves queue selection; upgrading backfills `queue` from each stored command's classification",
+        change: "_norn_outbox stores the queue each command waits in (`queue`, 'fifo' or 'parked'), set once at enqueue, and the partial index _norn_outbox/queue serves queue selection; upgrading backfills `queue` from each stored command's classification",
     },
     StorageVersion {
         version: 11,
@@ -100,7 +98,7 @@ pub const CHANNEL: &[StorageVersion] = &[
     },
     StorageVersion {
         version: 12,
-        change: "Core 08 Fork Unit 2b (#1947, FORK-EVIDENCE-1): newly minted fork commits bind their durable ForkPin into ReceiptBody.fork_pin, WrittenRow.fork_world, and LedgerEntry.fork_pin/hash, enabling auditable fork-local simulated Decision Card evidence while refusing fork-bound receipts as main evidence at every nesting depth",
+        change: "Core 08 Fork Unit 2b (FORK-EVIDENCE-1): newly minted fork commits bind their durable ForkPin into ReceiptBody.fork_pin, WrittenRow.fork_world, and LedgerEntry.fork_pin/hash, enabling auditable fork-local simulated Decision Card evidence while refusing fork-bound receipts as main evidence at every nesting depth",
     },
 ];
 
@@ -349,40 +347,8 @@ fn run_chain(
 /// The one migration step that brings a cell from `to - 1` to `to`.
 fn migrate_to<E: SqlEngine>(engine: &E, to: u32) -> Result<(), CellError> {
     match to {
-        // Version 2 adds the stamp alone, which `upgrade` writes after the chain.
-        // Version 3 adds the approval recovery tables. They derive from the
-        // ledger alone: the schema statements that follow the chain create
-        // them, and `BACKFILL_APPROVED_CALLS` fills `_norn_approved_call`
-        // from the cell's own approving decisions. No row is rewritten.
-        // Version 4 rewrites nothing: a bundle without `derivation` is
-        // derivation 1 and still verifies under it (MAP-DERIVATION-1).
-        // Version 5 (#1547) adds `_norn_marking_version_nonempty`, which the
-        // schema statements that follow the chain create from the rows the
-        // cell holds; no row is rewritten.
-        // Version 6 (OPEN-CHECKPOINT-1, #1533) adds `_norn_open_checkpoint`
-        // plus `_norn_quantity_history/commit_seq` and `_norn_quantity_posting/commit_seq`,
-        // created by the schema statements that follow the chain; the upgrading
-        // open then verifies the whole history and records its head there. No row
-        // is rewritten.
-        // Version 7 (#1424 U1) adds the automation outbox, continuation,
-        // trigger projection, and retained authority tables through the schema
-        // statements that follow the chain. Previously committed rows are unchanged.
-        // Version 9 (#1533 Part 2) adds `_norn_export_context` the same way,
-        // through the export journal's schema statements. Packed journal rows
-        // stay as written and decode beside residue rows.
-        // Version 12 (Core 08 Fork Unit 2b, #1947): newly minted fork commits
-        // bind `ForkPin` into `ReceiptBody.fork_pin`, `WrittenRow.fork_world`,
-        // and `LedgerEntry` hashes; existing main-world cells at <= 11 carry no
-        // fork-bound commits and need no rewrite.
         2..=7 | 9 | 12 => Ok(()),
-        // Version 8 (#1533 Part 1): sparse markings are backward-compatible with
-        // legacy stored `'[]'` rows (no marking row is rewritten); add and
-        // backfill `_norn_marking_snapshot.nonempty_slots`, and drop the two
-        // strict-prefix indexes on `_norn_link_version` so upgraded cells shed
-        // their write amplification too.
         8 => migrate_v8_sparse_markings(engine),
-        // Version 10 (D03, #1699): add and backfill `_norn_outbox.queue`; the
-        // schema statements that follow the chain create `_norn_outbox/queue`.
         10 => migrate_v10_outbox_queue(engine),
         // Version 11 (D1): create and backfill `_norn_outbox_record` from the
         // cell's existing outbox, claims, runs, and restore fences.
@@ -395,8 +361,6 @@ fn migrate_to<E: SqlEngine>(engine: &E, to: u32) -> Result<(), CellError> {
     }
 }
 
-/// D03 (#1699): add `_norn_outbox.queue` and classify every stored command
-/// once, through the same classifier enqueue uses.
 fn migrate_v10_outbox_queue<E: SqlEngine>(engine: &E) -> Result<(), CellError> {
     let has_column = engine
         .query_optional(

@@ -1,12 +1,3 @@
-// How a server answer becomes one of the declared call outcomes (UI-MACHINE-1). The classification
-// reads only what the server said: its status, and the `code` and `category` of a coded refusal
-// (`norn/refusal@2`). Nothing here judges permission; a refusal is shown as the server sent it.
-//
-// A route the host does not serve is `not_served`, never a network failure (the SDK's
-// `NornUnavailable.notServed`, `packages/norn-sdk/src/client.ts`): a 404 that is no coded refusal,
-// the coded `route.not_found`, and the 503 a deployment with no host bound answers
-// (`{ "error": NO_HOST_ERROR }`). Any other uncoded answer is a cell that did not answer.
-
 import { NO_HOST_ERROR } from "../../../norn-sdk/src/client.ts"
 import type { CallOutcome, Fields, RefusalCategory } from "./machine.ts"
 

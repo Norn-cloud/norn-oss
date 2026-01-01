@@ -1,23 +1,6 @@
 import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
 
-/**
- * OBS-EVIDENCE-1 / DATA-INGEST: where an extracted value was read, so lineage
- * can reach past the raw observation to the exact region of the source
- * document. A source evidence object is itself an observation produced by a
- * mapping, never a write authority; a renderer shows any type implementing
- * this interface the same way, whichever pack declares it.
- *
- * The box is in page fractions (0 to 1 from the top-left corner), so it does
- * not depend on the resolution the document was scanned or rendered at.
- * `confidence_bp` is the extractor's own score in basis points; it is not
- * evidence of correctness, and null means the extractor reported none.
- *
- * `subject_property` names the property the value was read for. Its object is
- * the one the evidence links to, unless `subject_type` and `subject_key` name
- * another (a row of that document, such as one printed line): a correction
- * of the value is an action on that object, taking that property.
- */
 export const SourceEvidence = Norn.interfaceType({
   name: "norn.SourceEvidence",
   title: "Source document evidence",

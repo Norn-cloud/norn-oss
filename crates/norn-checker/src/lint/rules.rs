@@ -1,13 +1,3 @@
-//! The lint rule registry: every ontology lint rule, with its stable rule id,
-//! the diagnostic code it emits, its tier, and its deterministic thresholds.
-//!
-//! Rule ids follow the 2026-09-09 ruling §6 (`NORN-OBJ-001` style), in the
-//! families of the rule corpus (T8-RUL-1 #2591: `NAME`, `OBJ`, `REL`, `SRC`,
-//! plus `MAP` for mapping coverage). Each rule emits exactly one diagnostic
-//! code, registered in [`crate::codes::REGISTRY`]; the severity of a rule is
-//! the severity of its code there, so the code registry is the single source
-//! of severity. Ids and codes are never renamed or reused.
-
 use norn_ir::DiagnosticSeverity;
 
 use super::smells::{
@@ -17,7 +7,7 @@ use super::smells::{
 use super::{duplicates, mapping, naming, provenance, smells};
 use crate::codes;
 
-/// The lint tier a rule belongs to (T8-LINT-1, T8-LINT-2).
+/// The lint tier a rule belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum LintTier {
     /// Naming, exact duplicates, provenance presence, mapping coverage.

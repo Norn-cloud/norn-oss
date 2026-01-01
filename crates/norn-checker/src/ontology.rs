@@ -2567,8 +2567,6 @@ fn validate_exact_mapping(
     artifact_id: Option<&str>,
 ) {
     let exact = fields.relation.as_deref() == Some("exact_match");
-    // Required on exact mappings; optional elsewhere, but typed the same
-    // when present (T1-IR-2).
     let mut ratify = |field: &str| {
         let field_path = format!("{path}.{field}");
         if exact {

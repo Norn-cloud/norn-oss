@@ -1,7 +1,6 @@
 //! Predicate reads: a complete, bounded read of every object of a type that
 //! matches an equality filter and an optional window, guarded against
-//! phantoms at commit (#1105; reused by #1104's property-selected slices).
-//!
+//! phantoms at commit (reused by 's property-selected slices).
 //! A turn that folds or lists the objects matching a predicate records the
 //! predicate and every member it saw ([`PredicateReadExpectation`]). Inside
 //! the commit transaction [`crate::check_commit`] asks the host for the

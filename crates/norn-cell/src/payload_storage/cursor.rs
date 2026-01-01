@@ -1,5 +1,5 @@
 //! Resumable, row-budget-bounded packed payload & export-journal readers (S10),
-//! residue rows included (EXPORT-RESIDUE-1).
+//! residue rows included.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;

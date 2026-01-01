@@ -1,4 +1,4 @@
-//! PRINCIPAL-INPUT-1 (#1091): a decide rule's declared principal inputs at
+//! PRINCIPAL-INPUT-1: a decide rule's declared principal inputs at
 //! the evaluator: admitted with their closed `principal` record, bound by the
 //! host, and never defaulted.
 

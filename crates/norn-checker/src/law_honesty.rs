@@ -1,5 +1,4 @@
 //! Honest per-law enforcement and proof classification (`LAW-HONESTY-1`).
-//!
 //! Delegates to [`crate::law_support::classify_law_support`] (shared 1:1 with
 //! `norn-kernel/src/governing_laws.rs` and `norn-cell/src/migration.rs`) so
 //! `norn check`, WASM consumers, and `CheckReceipt` projections never conflate

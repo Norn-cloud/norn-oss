@@ -1,4 +1,4 @@
-//! D136 parity suites on `DuckDB`: the engine under test and the hooks a
+//! Parity suites on `DuckDB`: the engine under test and the hooks a
 //! suite uses to inject a fault into, or read back, the engine's own files.
 
 use std::path::Path;

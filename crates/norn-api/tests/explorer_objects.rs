@@ -12,7 +12,6 @@ use norn_cell::catalog::CatalogSnapshot;
 use norn_cell::reactive::{DecodeBudget, ReactiveLimits};
 use norn_cell::read::LinkDirection;
 use norn_cell::{CellStore, InstalledDefinitionInput, MAIN_WORLD, Model};
-// Both rings, as a cell admits the set: it carries a widget (#1762 C2).
 use norn_checker::{EntityArtifactSetContext, receipt::ReceiptSources};
 use norn_ir::{ArtifactEnvelope, ArtifactKind, EntityRoot, ResourceLimitProfile, RuntimeValue};
 use norn_ui_checker::check_artifact_set_with_receipt;
@@ -64,8 +63,6 @@ fn registry_artifacts() -> Vec<ArtifactEnvelope> {
         "party.Brand.entity",
         "party.Organization.entity",
     ];
-    // packs/locale-ar labels the model in Arabic; it changes no model or object document. studio is
-    // Studio's server-held pages (#1762 C2): the demo workspace serves its record page.
     let mut paths: Vec<PathBuf> = [
         "core",
         "packs/canon",
@@ -274,7 +271,6 @@ fn three_systems_object_reads_are_the_cells_exact_documents() {
     }
     let mut cell =
         norn_cell::SqliteCell::new(store, "org_demo/dev", |_| BTreeMap::new()).expect("cell");
-    // Every snapshot row, including those with declared links, becomes an object (#877).
     for id in &captured {
         cell.process_mapping_bundle(id)
             .unwrap_or_else(|error| panic!("{id} was refused: {error}"));

@@ -19,7 +19,7 @@
     "entityVersion": "2.0",
     "objectType": {
       "name": "commerce.SalesOrder",
-      "description": "A sales order that is invoiced only after approval (T3-LIFE-3), and put on credit hold by the credit-hold rule when its total and the customer's exposure exceed the credit limit (#2952).",
+      "description": "A sales order that is invoiced only after approval, and put on credit hold by the credit-hold rule when its total and the customer's exposure exceed the credit limit.",
       "implements": [
         "commerce.Order"
       ],

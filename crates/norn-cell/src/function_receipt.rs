@@ -1,17 +1,15 @@
 //! RECEIPT-STORE-1 and the durable host's side of RECEIPT-CONSUME-1 (Core 07).
-//!
 //! A Function's recorded result becomes action evidence only through
 //! [`SqliteCell::retain_function_receipt`]: the cell reconciles the receipt
 //! it recorded for the command's pending delivery against the actual
 //! dispatched invocation and the command's persisted state, under this
 //! cell's scope, the `main` world and its clock, and retains only an accepted
 //! receipt. Intake commits no business effect and grants no authority.
-//!
 //! The cell's `CellHost::resolve_accepted_receipt` (`resolve`) finds
 //! retained evidence only under the current scope, `main` world and declared
 //! manifest, re-derives its dispatch pins, then re-runs reconciliation at the
 //! cell's current clock and state, rechecking the command's authority through
-//! the host's installed [`crate::ResultAuthority`] (T2-RES-1 step 8; a cell
+//! the host's installed [`crate::ResultAuthority`] (step 8; a cell
 //! without one serves no receipt effect). A re-issued, cancelled or expired
 //! command, revoked authority or a moved relevant-state pin refuses
 //! `action.receipt_not_accepted`, and a consumed delivery is
@@ -20,7 +18,6 @@
 //! the accepting action commit consumes. That commit is the only consumption
 //! record: the store's pending-delivery check refuses a second one in the
 //! same transaction as the business effect.
-//!
 //! Predicate and collection pins and written destinations have no qualified
 //! fence on this path; intake refuses them. Generic event export never
 //! restores retained evidence, and a fork never resolves it.
@@ -111,7 +108,7 @@ impl From<CellError> for ReceiptIntakeError {
     }
 }
 
-/// A host's Function command-authority recheck (T2-RES-1 step 8).
+/// A host's Function command-authority recheck (step 8).
 pub type ResultAuthority = Box<dyn ResultAuthorizer + Send>;
 
 /// How one commit treats a consumed `norn.function/v1` delivery, chosen per
@@ -147,7 +144,7 @@ struct Retained {
 impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
     /// RECEIPT-CONSUME-1: install (or, with `None`, remove) the command
     /// authority recheck that resolving a retained Function receipt, and the
-    /// commit accepting it, run at the cell's effective clock (T2-RES-1 step
+    /// commit accepting it, run at the cell's effective clock (step
     /// 8). Without one the cell serves no receipt effect
     /// (`action.receipt_effect_unsupported`) and accepts no Function result.
     pub fn set_result_authorizer(&mut self, authorizer: Option<ResultAuthority>) {
@@ -156,7 +153,6 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
 
     /// RECEIPT-STORE-1: reconcile an authenticated completion of a pending
     /// Function delivery and retain its receipt as action evidence.
-    ///
     /// `completion` must carry exactly the receipt this cell recorded as the
     /// pending result of `dispatched`'s command and generation, whose enqueued
     /// payload is the `norn.function/v1` envelope of `dispatched`'s
@@ -168,7 +164,6 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
     /// an accepted receipt is retained. A retry runs every check again and
     /// retains nothing new; a retry with another dispatch refuses. Nothing is
     /// committed to the ledger and the delivery stays pending.
-    ///
     /// # Errors
     /// A [`ReceiptIntakeError`]; nothing was retained.
     pub fn retain_function_receipt<A, R>(
@@ -199,13 +194,12 @@ where
     C: Serialize + DeserializeOwned,
     I: Serialize + DeserializeOwned,
 {
-    /// T2-RES-1: commit the record of a refused Function result: it consumes
+    /// Commit the record of a refused Function result: it consumes
     /// the pending `norn.function/v1` delivery `consumed` and applies nothing
     /// (its final store batch has no write, link, fact, event, effect or
     /// quantity posting). Every ordinary commit consuming such a delivery,
     /// even one applying nothing, runs the installed command-authority
-    /// recheck (RECEIPT-CONSUME-1).
-    ///
+    /// recheck.
     /// # Errors
     /// [`CommitError::ReceiptNotAccepted`] when `consumed` names no pending
     /// Function delivery or the batch applies something; otherwise as
@@ -496,10 +490,9 @@ pub(crate) fn follows_floor<E: SqlEngine>(
 /// action or [`Acceptance::commit`], and applies only while the dispatch's
 /// scope, deadline and the installed command-authority recheck hold at the
 /// commit's effective clock, `now` raised to the durable clock floor
-/// (T2-RES-1 step 8). Only a refusal record, which applies nothing (no
+/// (step 8). Only a refusal record, which applies nothing (no
 /// write, link, event or effect; [`SqliteCell::commit_result_refusal`]),
 /// consumes without it. A delivery no longer pending is the kernel's refusal.
-///
 /// # Errors
 /// [`CommitError::ReceiptNotAccepted`], or the host's read failure.
 pub(crate) fn check_consumption<S: SqlEngine, E, C, I>(
@@ -624,7 +617,6 @@ impl AcceptedReceiptStore for Resolved {
 /// RECEIPT-CONSUME-1: resolve `reference` to a checked binding under the
 /// cell's scope, `main`, `manifest`, effective clock and state, and the
 /// command authority its installed recheck grants now; `None` without one.
-///
 /// # Errors
 /// A typed binding refusal, or [`ReceiptBindingError::Store`] for a host
 /// failure.

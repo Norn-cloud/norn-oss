@@ -110,9 +110,6 @@ impl CellStore<NativeEngine> {
         // Fetch again by the verified addresses: even a changing remote prefix
         // cannot substitute bytes beneath this trusted manifest during replay.
         let records = load_prefix(exporter, &manifest).await?;
-        // ENGINE-UPGRADE-1: every record names the storage version that wrote
-        // it, inside its content address; one newer than this engine refuses
-        // before anything is staged or compared.
         for record in &records {
             crate::fork_evidence::verify_main_export_record(record)?;
             crate::engine_release::admit_export(
@@ -284,7 +281,7 @@ impl CellStore<NativeEngine> {
     }
 }
 
-/// What a read-only check of a stored cell's history found (#1423): how far
+/// What a read-only check of a stored cell's history found: how far
 /// its ledger is proven, and the first entry that is not.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryDiagnosis {
@@ -341,13 +338,12 @@ impl CellStore<NativeEngine> {
         diagnose(&engine).map(|(diagnosis, _)| diagnosis)
     }
 
-    /// The operator restore of a cell its open refuses (#1423): rebuild, into
+    /// The operator restore of a cell its open refuses: rebuild, into
     /// the absent `target`, the longest prefix of the source's own export
     /// journal whose history is proven, through the same typed replay as
     /// [`Self::restore_from`]. `source` is opened read-only; `staging` (an
     /// empty directory the operator owns) receives the prefix's export
     /// objects.
-    ///
     /// A prefix shorter than the cell's head drops commits, so it is restored
     /// only when `through` names exactly the diagnosed `proven_through`: the
     /// operator acknowledges the cut they read from [`Self::diagnose_history`].
@@ -413,8 +409,6 @@ impl CellStore<NativeEngine> {
 /// cache).
 fn diagnose(engine: &NativeEngine) -> Result<(HistoryDiagnosis, Vec<ExportRecord>), CellError> {
     engine.read_transaction(|| {
-        // ENGINE-UPGRADE-1: an older tool never diagnoses, and so never
-        // restores a prefix of, a cell a newer engine wrote.
         crate::engine_release::admission(engine)?;
         let records = journal(engine)?;
         let model = latest_model(&records)?;
@@ -499,7 +493,7 @@ fn trim_incomplete_atomic_prefix(records: &[ExportRecord], mut proven_through: u
 
 /// Every verified export journal record, in commit order. The provable
 /// journal ends before commit `k` when its row is lost, and also when it is a
-/// residue (EXPORT-RESIDUE-1) its context, receipt or ledger rows no longer
+/// residue its context, receipt or ledger rows no longer
 /// rebuild to its stored hash: the head and the ledger diagnosis still name
 /// `k`. Any other journal row that does not verify still refuses.
 fn journal(engine: &NativeEngine) -> Result<Vec<ExportRecord>, CellError> {

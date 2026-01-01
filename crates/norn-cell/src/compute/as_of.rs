@@ -1,5 +1,4 @@
 //! ASOF-KNOWLEDGE-1: cutoff-bound reader for historical question evaluation.
-//!
 //! [`AsOfReader`] is constructed only from an authenticated [`KnowledgeCutoff`]
 //! and a seeded [`crate::history::HistoryRead`] under the caller's single store
 //! transaction. It intentionally does not implement `Deref<Target = StoreReader>`
@@ -247,7 +246,7 @@ impl<'r, 'c, E: SqlEngine> AsOfReader<'r, 'c, E> {
 
     /// Historical contributions for one subject at this cutoff.
     ///
-    /// Linked-time questions (`plan.time_link()`) fail closed immediately because
+    /// Linked-time questions (`plan.time_link`) fail closed immediately because
     /// cutoff-indexed link reconstruction is not yet qualified.
     pub(crate) fn subject_contributions(
         &self,

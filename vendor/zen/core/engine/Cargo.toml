@@ -1,6 +1,6 @@
 [package]
 authors = ["GoRules Team <bot@gorules.io>"]
-description = "Business rules engine (Norn vendored and stripped; #3404)"
+description = "Business rules engine (Norn vendored and stripped)"
 name = "zen-engine"
 license = "MIT"
 version = "2.0.1"
@@ -13,7 +13,6 @@ publish = false
 doctest = false
 
 [dependencies]
-# Norn (#3404): fixed-seed maps only (`no-rng`), so there is no runtime RNG (getrandom).
 ahash = { version = "0.8", default-features = false, features = ["std", "no-rng"] }
 anyhow = "1"
 thiserror = "1"

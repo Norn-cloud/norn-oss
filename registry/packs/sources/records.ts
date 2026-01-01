@@ -1,15 +1,6 @@
 import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
 
-// Connected source systems and their sync runs (#921). report.json is one
-// report of each dataset, as the cell writes it. The cell's own sync
-// reports each run as an observation of the `norn-connect` source, and this
-// mapping lands it as typed objects, so Studio reads connections, freshness
-// and quarantine counts through the ordinary object routes. An end time is
-// RFC 3339 text, null while a run is still going. Times are what
-// the cell's clock read; nothing here implies a fresher view than the last
-// completed run.
-
 export const Synced = Norn.interfaceType({
   name: "source.Synced", title: "A record of the cell's own source sync", version: "0.1.0",
   properties: Schema.Struct({ id: Schema.String }),
@@ -66,10 +57,6 @@ export const SyncRun = Norn.type({
   ],
 })
 
-// An upload the cell completed (UPLOAD-RECORD-1): what it read back from
-// storage at `:complete` (URI, SHA-256, size, the CSV profile) and who
-// completed it, kept so the upload loads after the host restarts. Its id is
-// the SHA-256 of the sealed upload id, which `upload_id` carries.
 export const Upload = Norn.type({
   name: "source.Upload", title: "Completed upload", version: "0.1.0", implements: [Synced],
   properties: Schema.Struct({
@@ -96,7 +83,7 @@ export const RunSource = Norn.sourceSchema({
   source: {system: "norn-connect", instance: "cell", version: "norn-connect/1"},
   observedAt: "2026-11-12T00:00:00Z",
   adapter: {name: "norn-pull", version: "1"},
-  rawMetadata: {uri: "registry/packs/sources/report.json", sha256: "0522e67830bda54566f0999587a445b7a5d99af5285c9d0348f0089611d9f7e6"},
+  rawMetadata: {uri: "registry/packs/sources/report.json", sha256: "37ab208131301aa457b09e6b51517136df44650f12578aee7c8a4995954a1073"},
   datasets: [
     {id: "connection", nativeName: "Connection state after a sync run", kind: "document"},
     {id: "sync_run", nativeName: "Sync run report", kind: "document"},

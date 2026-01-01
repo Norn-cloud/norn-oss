@@ -6,7 +6,7 @@
     reason = "integration-test crate"
 )]
 
-//! #3080: a decide graph's `patch` record lowers to one canonical `set` per
+//! a decide graph's `patch` record lowers to one canonical `set` per
 //! property, each at its own type, in property-id order; other records decode
 //! as one canonical fact change; malformed patches are refused.
 

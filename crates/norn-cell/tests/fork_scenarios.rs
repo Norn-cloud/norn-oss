@@ -1,4 +1,4 @@
-//! Core 08 (E2, #1945, `WORLD-FORK`): virtual scenario clock (effective vs.
+//! Core 08 (E2,, `WORLD-FORK`): virtual scenario clock (effective vs.
 //! recorded time), deterministic recorded entropy, fixture external-result
 //! outcomes, nested `D_i -> S_i` isolation, and `FORK-NONINTERFERE`.
 
@@ -430,7 +430,6 @@ fn main_cell_refuses_fork_scenario_and_guards_clocks_scopes_and_fixtures() -> Te
         Arc::new(AtomicU64::new(0)),
     )?;
 
-    // Main never opens a simulated ForkScenario (FORK-SIMULATE-1).
     let main_open = ForkScenario::open(
         main_cell,
         BTreeMap::new(),

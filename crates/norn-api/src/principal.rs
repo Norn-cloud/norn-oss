@@ -1,5 +1,4 @@
-//! HOST-PRINCIPAL (#817): the trusted transport's identity seam.
-//!
+//! HOST-PRINCIPAL: the trusted transport's identity seam.
 //! The Studio Worker signs, per request, a short-lived `EdDSA` JWT for the
 //! session or API key it has verified. The host checks it against the
 //! issuer's published JWKS (signature, `iss`, `aud`, `exp`, `nbf`) and maps
@@ -62,7 +61,7 @@ pub struct Principal {
     pub auth_method: String,
     /// The table version the roles came from.
     pub role_table: &'static str,
-    /// AUTH-INDEPENDENT-PERSON (#618): the accountable person the issuer
+    /// AUTH-INDEPENDENT-PERSON: the accountable person the issuer
     /// names for a user (`norn.accountablePerson`); `None` when it names none.
     pub accountable_person: Option<String>,
 }

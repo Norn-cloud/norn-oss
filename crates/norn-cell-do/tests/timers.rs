@@ -359,8 +359,6 @@ fn a_flow_sleep_timer_fires_from_the_clock() {
     assert_eq!(state(&cell), json!("awaiting_retry_charge_attempt_1"));
 }
 
-// --- Retry eligibility (TIMER-RETRY-1) ---
-
 /// TIMER-RETRY-1: items that fail never starve the ones behind them. 65
 /// flow timers no host can deliver (their records do not decode) fall due
 /// before a decision's deadline: each try counts toward a wake's 64-item
@@ -527,8 +525,6 @@ fn a_flow_timer_runs_under_its_runs_pinned_rule() {
         "{charged}"
     );
 }
-
-// --- OPEN-CHECKPOINT-1 (#1551): the history scrub on the due-work clock ---
 
 /// The cell at `path` as a keyed host opens it (the test key).
 fn keyed_store(path: &Path) -> CellStore<NativeEngine> {

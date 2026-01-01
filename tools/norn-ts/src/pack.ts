@@ -1,13 +1,3 @@
-/**
- * A definition pack (T7-TS-4, #2692): every top-level `*.ts` module of a
- * directory compiled by the syntax compiler (ontology definitions, and
- * `Norn.flow` lowered to its Run type and decide rule), plus imported JSON IR artifacts
- * (such as a source schema imported from a source system) taken verbatim,
- * checked as one set by the Rust checker through its WASM ABI.
- *
- * Nothing here executes authored code: modules are compiled from syntax
- * (`src/compiler/definitions.ts`), and admission is the checker's.
- */
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs"
 import { dirname, join, relative, resolve, sep } from "node:path"
 import type { Json } from "./canonical.ts"
@@ -69,7 +59,6 @@ export type PackResult =
       /** Registry package artifacts, excluding ids authored by this pack. */
       readonly baseArtifacts: ReadonlyArray<Json>
       readonly profile: string
-      /** LAW-EXAMPLE-1 cases of every module; `norn check` runs them. */
       readonly examples: ReadonlyArray<CompiledExample>
       /** Retained definitions (`Norn.approval`), installed beside the set. */
       readonly retained: ReadonlyArray<RetainedDefinitionDoc>
@@ -259,7 +248,6 @@ export function admit(
   pack: Extract<PackResult, { readonly ok: true }>,
 ): { readonly report: CheckResult; readonly input: ReturnType<typeof admissionInput> } {
   const first = checkPack(checker, pack.artifacts, pack.baseArtifacts)
-  // MAPPING-SOURCE-REF-1: pins the checker hashed, then the set again.
   const artifacts = bindSourceSchemas(pack.artifacts, first.receipt)
   const checked = artifacts === pack.artifacts ? first : checkPack(checker, artifacts, pack.baseArtifacts)
   const flowSourceMap = pack.flowSourceMap ? finalizeFlowSourceMap(pack.flowSourceMap, pack.flows, checked.receipt) : undefined
@@ -288,13 +276,6 @@ export function pendingSourceSchemas(artifacts: ReadonlyArray<Json>): boolean {
   return artifacts.some(pending)
 }
 
-/**
- * MAPPING-SOURCE-REF-1: each mapping bound by reference to a source schema of
- * the same set gets the hash the Rust checker computed for that schema (its
- * receipt's candidate ref). Nothing here hashes: a schema the receipt does not
- * name leaves the pending pin, which the checker refuses. Returns `artifacts`
- * itself when nothing was pending.
- */
 export function bindSourceSchemas(artifacts: ReadonlyArray<Json>, receipt: unknown): ReadonlyArray<Json> {
   if (!artifacts.some(pending)) return artifacts
   const refs = receiptRefs(receipt)

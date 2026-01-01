@@ -1,7 +1,6 @@
-# `tools/norn-py` — Typed Python Authoring Spike (#1389 Option B)
+# `tools/norn-py` — Typed Python Authoring Spike
 
-Experimental, isolated symbolic-tracing Python 3.12+ authoring front end for Norn,
-approved under **Astra** and **Fable** rulings (2026-11-23, Epic #1595).
+Experimental, isolated symbolic-tracing Python 3.12+ authoring front end for Norn.
 
 ## Architectural Contract
 

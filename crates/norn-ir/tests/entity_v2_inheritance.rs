@@ -6,8 +6,8 @@
     reason = "integration-test crate"
 )]
 
-//! `EntityIR` v2 inheritance, interfaces, status, and namespaces (T1-ONT-1c,
-//! #2513): wire round-trip of the fixtures, the null-vs-omitted discipline,
+//! `EntityIR` v2 inheritance, interfaces, status, and namespaces (
+//! ): wire round-trip of the fixtures, the null-vs-omitted discipline,
 //! closed shapes, the canonical status form, and the emitted JSON Schemas.
 
 use norn_ir::{

@@ -1096,7 +1096,7 @@ fn deliver_rows(single: &mut Cell, by_page: &mut Cell, batch: &[(Value, String)]
 
 /// Deliver one page as a host does (`DevHost::ingest`): captured and
 /// committed whole, or, when the cell refuses a page that would capture a
-/// dispute after a record it commits (OBS-LINK-DISPUTE-1), one record per
+/// dispute after a record it commits, one record per
 /// page, each captured and committed in order.
 fn deliver_page(cell: &mut Cell, raws: &[Observed<RuntimeValue>], input: &MappingInput) {
     match cell.inject_mapping_page(raws, input) {
@@ -1158,7 +1158,7 @@ proptest::proptest! {
     }
 }
 
-/// #1490: the shrunk OBS-PAGE-EQUIV counterexample (its seed is also in
+/// the shrunk OBS-PAGE-EQUIV counterexample (its seed is also in
 /// `mapping_links.proptest-regressions`). Before the fix, one by one
 /// quarantined holding-north with a narrowed/wide plan mismatch while the
 /// page landed it.
@@ -1222,7 +1222,7 @@ const NORTH: &str = "demo/holding/owner/north/gold";
 const SOUTH: &str = "demo/holding/owner/south/gold";
 const OWNER: &str = "demo/party/owner";
 
-/// OBS-LINK-DISPUTE-1 (#1490): a conflicting re-send of a landed event
+/// OBS-LINK-DISPUTE-1: a conflicting re-send of a landed event
 /// freezes that record's claims. Its claim keeps its standing and its edge,
 /// so the older claim it superseded never comes back, on either path and
 /// whichever later commit reads the group.
@@ -1408,11 +1408,11 @@ fn page_row(cell: &mut Cell, members: &[String], provenance: norn_kernel::Proven
     page
 }
 
-/// OBS-LINK-DISPUTE-1 (Sol round 2, S1): a page captured by an earlier
+/// OBS-LINK-DISPUTE-1: a page captured by an earlier
 /// version can hold a dispute row between its members: here an unrelated
 /// party, the conflicting re-send of the referred party, then zed. One by
 /// one, zed's commit sees the conflict and holds the edge. The freeze reads
-/// the disputes that exist when a commit runs (round 4), so the old page's
+/// the disputes that exist when a commit runs, so the old page's
 /// one commit, which runs after the conflict was captured, holds it too.
 #[test]
 fn obs_link_dispute_inside_a_page_captured_before_the_split_applies_record_by_record() {
@@ -1457,11 +1457,11 @@ fn obs_link_dispute_inside_a_page_captured_before_the_split_applies_record_by_re
     }
 }
 
-/// OBS-LINK-DISPUTE-1 (Sol round 2, S3): a retried delivery commits under
+/// OBS-LINK-DISPUTE-1: a retried delivery commits under
 /// the disputes that exist when it is retried. An update to the referred
 /// party from another partition (it claims no link) is captured before the
 /// conflict and left pending; zed lands after the conflict, so the edge is
-/// held. Retrying the update re-plans the referred party's group: round 2
+/// held. Retrying the update re-plans the referred party's group:
 /// dated that plan at the update's old position and added the edge. The
 /// dispute exists at the retry, so the edge stays held; processed right
 /// away, the update finds zed absent and adds nothing. Both orders end in
@@ -1504,12 +1504,12 @@ fn position_of(db: &rusqlite::Connection, id: &str) -> i64 {
     .expect("inbox row")
 }
 
-/// The state a version before the run split (round 2) left in `cell` for
+/// The state a version before the run split left in `cell` for
 /// `rows` (an unrelated party, the referred party's conflicting re-send,
 /// zed), captured as one page: each record's own row, one page row naming
 /// both mapped records with the conflict row between them, and that page
 /// committed as one, holding the edge (the round-1 freeze read the
-/// disputes that existed at commit). Round 3 refuses to commit such a page
+/// disputes that existed at commit). refuses to commit such a page
 /// whole, so the test reaches that state by committing it while the
 /// unrelated record's inbox row is moved past the page, then moving it
 /// back: the positions end as they were captured.
@@ -1580,10 +1580,10 @@ fn legacy_page_committed_across_the_conflict(cell: &mut Cell, path: &Path, rows:
     assert_eq!(refers(cell), BTreeSet::new(), "the page held the edge");
 }
 
-/// OBS-LINK-DISPUTE-1 (Sol round 3, S3): an update to the referred party,
+/// OBS-LINK-DISPUTE-1: an update to the referred party,
 /// captured before the conflict, is retried after a page an earlier version
 /// committed across the conflict (the unrelated party before it, zed after
-/// it). Round 3 dated zed by that commit's earliest member, before the
+/// it). dated zed by that commit's earliest member, before the
 /// conflict, so the retry added the edge; one by one, zed lands after the
 /// conflict and the retry holds it. The freeze reads the dispute that exists
 /// at the retry, so both hold it.
@@ -1632,8 +1632,8 @@ fn obs_link_dispute_a_retry_after_a_legacy_page_keeps_the_edge_held() {
     same_end_state(&cells[0].1, &cells[1].1).expect("the legacy page equals one by one");
 }
 
-/// OBS-LINK-DISPUTE-1 (Sol round 3, S3a): zed is created by an action after
-/// the conflict, so no mapping delivery establishes it and round 3 had no
+/// OBS-LINK-DISPUTE-1 (a): zed is created by an action after
+/// the conflict, so no mapping delivery establishes it and had no
 /// inbox position to date it by. An update to the referred party captured
 /// before the conflict, retried afterwards, then added the disputed edge.
 /// The dispute exists at the retry, so the edge stays held, as it does when
@@ -1696,7 +1696,7 @@ fn obs_link_dispute_a_retry_after_an_action_created_target_keeps_the_edge_held()
     );
 }
 
-/// OBS-LINK-DISPUTE-1 (round 4): a page that would capture a new dispute row
+/// OBS-LINK-DISPUTE-1: a page that would capture a new dispute row
 /// after a record it commits captures nothing (its transaction rolls back),
 /// so the host can deliver its records one at a time. A page whose dispute
 /// comes before every record it commits is captured as before.
@@ -1749,7 +1749,7 @@ fn obs_link_dispute_a_page_never_captures_a_dispute_after_a_member() {
     assert_eq!(captured.pages.len(), 1, "{captured:?}");
 }
 
-/// OBS-LINK-DISPUTE-1 (Sol round 2, S4): two disputed contributions holding
+/// OBS-LINK-DISPUTE-1: two disputed contributions holding
 /// one edge make one held finding, with both claims' lineage.
 #[test]
 fn obs_link_dispute_one_held_finding_per_edge() {
@@ -1780,7 +1780,7 @@ fn obs_link_dispute_one_held_finding_per_edge() {
     );
 }
 
-/// OBS-LINK-DISPUTE-1 (Sol, #1544): paging never moves the dispute boundary.
+/// OBS-LINK-DISPUTE-1: paging never moves the dispute boundary.
 /// The referred party lands with a pending claim to the absent zed; then one
 /// batch holds zed and a conflicting re-send of the referred party, in either
 /// order. Zed first: one by one commits the edge before the conflict is
@@ -2142,8 +2142,8 @@ fn decimal_text_holding(path: &Path) -> (Cell, Value, String) {
     (cell, holding, id)
 }
 
-/// S1 (#1488): main already captured exact decimal text in unversioned
-/// bundles (MAPPING-DECIMAL-TEXT-1). Such a bundle, as main's code retained
+/// S1: main already captured exact decimal text in unversioned
+/// bundles. Such a bundle, as main's code retained
 /// it, still rechecks and lands: unversioned evidence verifies under either
 /// historical derivation.
 #[test]

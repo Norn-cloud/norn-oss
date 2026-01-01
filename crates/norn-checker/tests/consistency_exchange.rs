@@ -1,6 +1,6 @@
 //! Mapping obligations must bite: schema compatibility, instance validation
 //! and mapping totality each fire on a planted defect and stay silent on a
-//! clean exchange (norn#62, norn#63 lane D).
+//! clean exchange (norn#62, norn#63 ).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -372,8 +372,6 @@ fn a_mapping_with_an_equation_is_refused() {
 
 #[test]
 fn instance_validation_maps_the_source_as_its_equations_resolve_it() {
-    // Sol R1 S1 on #70: `S(_:n0, "a")` is `S("a", "a")` under the source EGD,
-    // which maps to `T("a")`, and the canon requires "b".
     let schema = BTreeMap::from([("S".to_owned(), vec!["x".to_owned(), "y".to_owned()])]);
     let source = Theory {
         dependencies: vec![egd(
@@ -419,8 +417,6 @@ fn instance_validation_maps_the_source_as_its_equations_resolve_it() {
 
 #[test]
 fn an_unpreserved_witness_is_the_verified_source_instance() {
-    // Sol R1 S2 on #70: the witness includes what the source constraints
-    // add (`R`), so it is itself a valid source instance.
     let schema = BTreeMap::from([
         ("S".to_owned(), vec!["x".to_owned()]),
         ("R".to_owned(), vec!["x".to_owned()]),
@@ -465,8 +461,6 @@ fn an_unpreserved_witness_is_the_verified_source_instance() {
 
 #[test]
 fn join_columns_count_as_mapped() {
-    // CodeRabbit on #70: `S(id, fk), R(fk, name) -> T(id, name)` uses both
-    // `fk` columns to select what reaches the target.
     let schema = BTreeMap::from([
         ("S".to_owned(), vec!["id".to_owned(), "fk".to_owned()]),
         (
@@ -500,9 +494,6 @@ fn join_columns_count_as_mapped() {
 
 #[test]
 fn a_redundant_self_join_does_not_hide_an_unmapped_column() {
-    // Sol R3 on #70: `S(id, note), S(other, note) -> T(id)` is equivalent to
-    // `S(id, note) -> T(id)`, and so is an identical duplicate atom; `note`
-    // never reaches the target. A real self-join still counts.
     let schema = BTreeMap::from([("S".to_owned(), vec!["id".to_owned(), "note".to_owned()])]);
     let (source, target) = (Theory::default(), Theory::default());
     let report = |body: &[Atom], head: &[Atom]| {
@@ -549,9 +540,6 @@ fn a_redundant_self_join_does_not_hide_an_unmapped_column() {
 
 #[test]
 fn a_mapping_unknown_value_is_not_a_false_unpreserved_witness() {
-    // CodeRabbit on #70: `SA(i) -> Invoice(i, c)` invents an unknown customer
-    // that the canon's equation may resolve to `SB`'s, so no concrete source
-    // instance breaks the one-customer EGD.
     let schema = BTreeMap::from([
         ("SA".to_owned(), vec!["i".to_owned()]),
         ("SB".to_owned(), vec!["i".to_owned(), "c".to_owned()]),
@@ -599,8 +587,6 @@ fn a_mapping_unknown_value_is_not_a_false_unpreserved_witness() {
 
 #[test]
 fn a_grounded_witness_never_collides_with_a_real_constant() {
-    // Sol on #70: a target constant spelled like a grounding value must not
-    // satisfy the constraint by accident.
     let schema = BTreeMap::from([("S".to_owned(), vec!["x".to_owned()])]);
     let source = Theory::default();
     let mapping = Theory {

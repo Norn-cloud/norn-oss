@@ -45,11 +45,9 @@ pub fn compile_ledger_pack(
 impl CompiledLedgerPack {
     /// Certifies symbolic conservation for every compiled template in this pack
     /// through the Aeneas-proved CONS-LINEAR-1 decision core.
-    ///
     /// Evidence is conditional on the lowering in
     /// [`crate::obligations::conservation::ledger`]; coefficients outside `i64`
     /// fail closed as [`crate::obligations::conservation::Failure::Unknown`].
-    ///
     /// # Errors
     ///
     /// Returns [`crate::obligations::conservation::Failure`] if the pack is
@@ -103,7 +101,6 @@ impl CompiledLedgerLeg {
 /// constant or coefficient residuals, so CONS-LINEAR-1 can check conservation
 /// directly through its Aeneas-proved decision core and surface algebraic
 /// counterexamples.
-///
 /// # Errors
 ///
 /// Returns the [`LedgerPackValidation`] report if any structural, scale,

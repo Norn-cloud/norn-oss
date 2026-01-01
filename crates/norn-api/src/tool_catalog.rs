@@ -1,6 +1,5 @@
-//! TOOL-MANIFEST-1 (#1762): the tools the server offers over its own routes,
+//! TOOL-MANIFEST-1: the tools the server offers over its own routes,
 //! declared next to the actions it offers ([`crate::action_catalog`]).
-//!
 //! Each declaration names its route by the route's generated `OpenAPI`
 //! operation (the `__path_*` type `utoipa` writes for it), never by a path:
 //! the method, path template and parameters are the route's own. The
@@ -9,7 +8,6 @@
 //! placeholders for the caller's object types and questions), annotations,
 //! the view a chat draws its answer with, to whom it is offered, and where
 //! each argument travels in the route's request.
-//!
 //! It is stamped onto that operation as `x-norn-tool`, so the published
 //! `OpenAPI` document carries the manifest;
 //! [`tool_operations`](crate::tool_catalog::tool_operations) returns the same

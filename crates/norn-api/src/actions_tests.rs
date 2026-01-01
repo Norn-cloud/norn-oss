@@ -748,7 +748,7 @@ fn a_replay_reports_the_version_as_of_its_commit_after_a_later_write() {
     );
 }
 
-/// ADMIT-CACHE-1 (#1533): one melt cell on a file, provisioned with `writer`,
+/// ADMIT-CACHE-1: one melt cell on a file, provisioned with `writer`,
 /// and a byte copy of it: the same cell twice.
 fn twin_files(writer: &str) -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
     let dir = tempfile::tempdir().unwrap();
@@ -850,11 +850,6 @@ fn mixed_calls() -> Vec<(ActionQuery, Option<&'static str>, &'static str, String
 
 #[test]
 fn cached_and_uncached_definitions_admit_and_refuse_identically() {
-    // ADMIT-CACHE-1 (#1533): a host keeps the verified definitions, the
-    // caller's PDP and the model's catalog work across calls. The reference
-    // reopens its copy of the same cell for every call, so each call verifies
-    // the retained set and derives every catalog from nothing. Every answer,
-    // and the whole store after, must be byte-identical.
     for writer in [DERIVES_LOSS, OMITS_LOSS] {
         let (_dir, a, b) = twin_files(writer);
         let cached = open_melt(&a, writer);
@@ -892,9 +887,6 @@ fn cached_and_uncached_definitions_admit_and_refuse_identically() {
 
 #[test]
 fn a_changed_definitions_identity_is_verified_again_before_any_call() {
-    // ADMIT-CACHE-1: the cache serves only the identity it verified. Another
-    // receipt digest on the active row (here a forged one) misses and is
-    // verified, and the forged receipt refuses the call.
     let (_dir, a, _b) = twin_files(DERIVES_LOSS);
     let host = open_melt(&a, DERIVES_LOSS);
     let operator = Some(OPERATOR);
@@ -967,11 +959,6 @@ fn edit_in_place(path: &std::path::Path, table: &str, column: &str, edit: fn(&mu
 
 #[test]
 fn a_warm_host_refuses_definitions_edited_in_place_as_a_fresh_host_does() {
-    // C1 (#1547): the cache is keyed by the definitions identity and by the
-    // store's foreign-write revision, so an in-place edit of the retained
-    // set or of its receipt that keeps the digest column misses the warm
-    // cache and is verified again. The warm host must refuse exactly as a
-    // host opened afresh on an identical, identically edited file.
     let drop_last_artifact: fn(&mut Value) = |set| {
         set.as_array_mut().unwrap().pop().unwrap();
     };
@@ -1085,12 +1072,6 @@ fn retained_bytes(path: &std::path::Path) -> Vec<String> {
 
 #[test]
 fn a_trigger_installed_from_outside_cannot_edit_the_definitions_on_a_host_commit() {
-    // S1 (#1547): another connection adds a trigger that rewrites the
-    // retained set on an ordinary host commit. That write rides the serving
-    // connection's own commit, which `data_version` does not count, so the
-    // warm cache would serve the old actions while a fresh host refuses. The
-    // serving connection refuses any statement that fires such a trigger, so
-    // the warm host answers as a fresh host does and the set is untouched.
     use norn_cell::engine::SqlEngine;
     let (_dir, a, b) = twin_files(DERIVES_LOSS);
     let warm = open_melt(&a, DERIVES_LOSS);
@@ -1160,8 +1141,6 @@ fn a_trigger_installed_from_outside_cannot_edit_the_definitions_on_a_host_commit
 
 #[test]
 fn an_install_drops_the_verified_definitions_of_the_last_revision() {
-    // ADMIT-CACHE-1: an install clears the cache, and the next call runs under
-    // the new revision, verified on its first call.
     let host = host();
     let operator = Some(OPERATOR);
     let pinned = |version| ActionQuery {
@@ -1609,15 +1588,6 @@ fn parameter_slice_executes_end_to_end_through_api_and_cell_store() {
     );
 }
 
-/// OPEN-CHECKPOINT-1 (#1551 round 5, Blockers 3, 6, 10):
-/// - An unchanged-target non-quantity action committing during an active
-///   history scrub succeeds cleanly with the target's live version instead of
-///   committing and then returning retryable `cell.verifying` (Blocker 3).
-/// - Kernel commit paths and `CommitError::Host` preserve typed `503
-///   cell.verifying` (retryable) and `503 cell.fenced` (fail-closed) instead
-///   of downgrading to `500 commit.host` / `500 host.error` (Blocker 10).
-/// - `timers::run_due` + `timers::next_due` on a fenced cell return terminal
-///   failure and `Ok(None)` without throwing `cell.fenced` (Blocker 6).
 fn order_edit_body(id: &str, values: &str, version: u64, key: &str) -> String {
     format!(
         r#"{{"input":{{"parentId":"{id}","parentValues":{values},"parentVersion":"{version}","rowOps":[]}},"idempotencyKey":"{key}"}}"#
@@ -1742,8 +1712,6 @@ fn open_checkpoint_scrub_actions_refusals_and_fenced_timers() {
     ));
     let host = host_of(reopened_store);
 
-    // Blocker 10 end-to-end: during Receipts phase, an idempotency-keyed kernel
-    // commit hits CommitError::Host(CellError::Verifying) -> 503 cell.verifying.
     {
         let mut cell = host.cell().unwrap();
         let err = norn_kernel::CellHost::commit_action_quantity(
@@ -1788,7 +1756,6 @@ fn open_checkpoint_scrub_actions_refusals_and_fenced_timers() {
         }
     }
 
-    // Blocker 3: unchanged-target non-quantity action commits during History scrub.
     let noop_body = order_edit_body("order-1", "{}", created.version, "noop-during-history");
     let noop = call(&host, &query, operator, ORDER_EDIT, &noop_body)
         .expect("unchanged-target action must not commit and return cell.verifying");
@@ -1828,7 +1795,6 @@ fn open_checkpoint_fenced_timers_and_action_refusal() {
     let query = scoped("org_demo");
     let operator = Some(OPERATOR);
 
-    // Blocker 6 + Blocker 10 (fenced): tamper covered fact -> fenced alarm cleanup.
     {
         use norn_cell::engine::SqlEngine as _;
         let raw = NativeEngine::open(&path, StoreOptions::default()).unwrap();
@@ -1928,10 +1894,6 @@ impl norn_cell::engine::SqlEngine for FenceCommitFaultEngine {
     }
 }
 
-/// Blocker 1 (S12, #1551 round 6): when durable fence persistence fails
-/// transiently during `run_due`, `run_due` and `next_due` MUST keep the alarm
-/// armed and retry persistence on the next wake until durable, only then
-/// returning `None`.
 #[test]
 fn open_checkpoint_failed_fence_write_keeps_alarm_armed_until_persisted() {
     use norn_cell::engine::SqlEngine as _;
@@ -2080,9 +2042,6 @@ impl norn_cell::engine::SqlEngine for SiblingUpdateAfterCommitEngine {
     }
 }
 
-/// Blocker 5 (S7/S5b, #1551 round 6): fresh and replayed responses for an
-/// untouched-target action MUST report the exact same target version at
-/// `commit_seq` even if a sibling updates the target immediately after commit.
 #[test]
 fn unchanged_target_fresh_and_replayed_receipts_agree_across_sibling_update() {
     use std::sync::Arc;
@@ -2263,7 +2222,7 @@ fn subtype_noop_documents() -> Vec<Value> {
     vec![base_order, special_order, upsert_special, noop_ancestor]
 }
 
-/// S7/S5b (#1551 round 8): `norn-api` fresh and replayed responses agree on the
+/// S7/S5b: `norn-api` fresh and replayed responses agree on the
 /// exact subtype target version when an ancestor-addressed upsert with
 /// unchanged property values reads a concrete subtype through a declared slice
 /// entry (which writes the concrete subtype via `slice_identity` to version 3

@@ -1,11 +1,3 @@
-//! Typed ConnectorIR root: the payload of a `connector` artifact (T1-IR-1d,
-//! #2509).
-//!
-//! Connectors lower to MappingIR plus ordinary observe/perform actions (ruling
-//! 2026-09-25 §11; kind consolidation is #2633, MappingIR is #2600). Until then
-//! this root mirrors today's validator exactly; nested objects keep unchecked
-//! members in `additional` (see [`crate::members`]).
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::BTreeMap;

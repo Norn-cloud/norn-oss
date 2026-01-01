@@ -1,5 +1,4 @@
 //! Retained definitions from the project's sources (DEV-DEFINITIONS-1).
-//!
 //! An approval (`Norn.approval`, or a `{ kind, id, payload }` JSON document
 //! in a source directory) is not an artifact of the definition set: the cell
 //! retains it beside the set. On a hosted cell a pack's approvals ride its
@@ -9,8 +8,7 @@
 //! (DEV-ONE-AUTHORITY-1: still no network route installs): the same
 //! admission, the same restatement, the same sign-off check. The developer
 //! signs by saving the source; the recorded sign-off names them.
-//!
-//! - DEV-DEFINITIONS-ATOMIC-1 (#1469 S2, S1 of #1477): the set, every changed
+//! - DEV-DEFINITIONS-ATOMIC-1 (S1 of ): the set, every changed
 //!   approval, every retirement and the action policy are committed in one
 //!   step under the serving write lock: one store transaction, one
 //!   definitions version, and the policy recompiled before any call is
@@ -22,7 +20,6 @@
 //!   so a renamed approval takes over its action with no ungated window.
 //! - A declaration that is not `{ kind, id, payload }`, or an id declared
 //!   twice, refuses before the cell is asked anything.
-//!
 //! DEV-READ-DEFINITIONS-1: a question or dashboard (`{ kind, id, payload }`
 //! JSON in a source directory) changes what the cell answers, never what it
 //! does, so it does not ride the set: once a revision is serving, the dev host
@@ -55,7 +52,7 @@ use super::policy::{self, DevActions};
 pub(crate) const SOURCE_KINDS: [&str; 3] = ["approval", "question", "dashboard"];
 
 /// The source kinds installed after the set, not with it
-/// (DEV-READ-DEFINITIONS-1), in install order.
+/// in install order.
 pub(crate) const READ_KINDS: [&str; 2] = ["question", "dashboard"];
 
 /// The approval revisions to commit with a set, and the events that report
@@ -458,9 +455,6 @@ pub(crate) fn commit<E: SqlEngine>(
             phase: "install",
             diagnostics: vec![serde_json::to_value(&refusal).unwrap_or(Value::Null)],
         })?;
-    // The report is read later; the policy of the committed revision (as
-    // its transaction wrote it, no readback) is in the slot before the lock
-    // is released (#1469 S1).
     let _ungoverned = policy::install_actions(actions, &installed.canonical_set, host.scope());
     Ok(Committed::Installed(Box::new(installed), prepared.events))
 }
@@ -591,7 +585,7 @@ mod tests {
         assert_eq!(refused[0]["definitionId"], json!("ops.a"));
     }
 
-    /// #1469 S2: the set adds an action whose approval is refused: nothing
+    /// the set adds an action whose approval is refused: nothing
     /// is published, so the action is never live ungated.
     #[test]
     fn a_refused_approval_installs_no_new_action() {
@@ -611,7 +605,7 @@ mod tests {
         assert!(record(&host, "ops.reconvert").is_none());
     }
 
-    /// #1469 S2 + S1 of #1477: a rename retires the old approval and
+    /// + S1 of a rename retires the old approval and
     /// installs the new one in the set's one commit: both revisions name the
     /// same definitions version and commit, so no call is served between.
     #[test]
@@ -688,7 +682,7 @@ mod tests {
         assert!(record(&host, "ops.new").is_none());
     }
 
-    /// #1469 S2: uniqueness is of the final declared set. Moving gate G
+    /// uniqueness is of the final declared set. Moving gate G
     /// from action A to B while a new G' gates A admits, and both revisions
     /// commit with the set; two declared gates on one action still refuse.
     #[test]

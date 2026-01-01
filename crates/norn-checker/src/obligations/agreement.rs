@@ -11,8 +11,7 @@
 //! solver they come from a finite enumeration around the model's constants. Inputs at the
 //! edge of the evaluator's 96-bit decimal range are always added, because the model
 //! assumes unbounded decimals: there the evaluator must give the exact value or refuse.
-//!
-//! Every input runs through `norn_expr::Expression`, plain and exact (VAL-EXACT-1). Inside
+//! Every input runs through `norn_expr::Expression`, plain and exact. Inside
 //! the engine range both must equal the model; beyond it the exact evaluator, the one the
 //! runtime uses for decimal reads, must equal the model or refuse. Any other answer is a
 //! `Mismatch`. No answer here is a proof: agreement checks the model, not the rule.

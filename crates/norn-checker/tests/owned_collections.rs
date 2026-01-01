@@ -6,7 +6,7 @@
     reason = "integration-test crate"
 )]
 
-//! Entity and `ActionIR` admission for owned ordered child collections (#3254).
+//! Entity and `ActionIR` admission for owned ordered child collections.
 
 use std::collections::BTreeSet;
 

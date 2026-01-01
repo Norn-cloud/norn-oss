@@ -1,6 +1,5 @@
-//! Instance semantics of `EntityIR` v2 object types (T1-ONT-4b, #2848): what
+//! Instance semantics of `EntityIR` v2 object types: what
 //! an authoritative object write of a type must satisfy.
-//!
 //! The engine validates objects against the **effective** object type, never
 //! against a raw definition. [`EffectiveCatalog`] builds it from a set of
 //! `entity` artifacts with the whole-model check's own tables
@@ -26,13 +25,12 @@
 //!   tuple: components in key order, each `text` component normalized by its
 //!   declared steps ([`normalize_text`]). Uniqueness of the tuples among live
 //!   objects is the store's commit-time rule.
-//!
 //! Features whose instance semantics are not implemented yet are reported by
 //! [`EffectiveObjectType::unsupported`], so callers fail closed: `decimal`
-//! (instance encoding is T3-NUM-1, #2770), the `email` and
-//! `uri` text formats (T1-ONT-3), registry value types (T8-STD-1), `json-ext`
+//! (instance encoding is), the `email` and
+//! `uri` text formats, registry value types, `json-ext`
 //! schemas other than the one-keyword form, keys with a match policy
-//! (T8-ID-1), links (no instance representation of a v2 link exists), and
+//! links (no instance representation of a v2 link exists), and
 //! invariants (they need ZEN Expression evaluation at commit).
 
 /// ID-UNIQUE-1: one canonical key binding per declaring root, scope and world.
@@ -99,7 +97,7 @@ pub struct EffectiveObjectType {
     /// chain: of its effective properties, of every declaration along its
     /// lineage and its extensions, and of its interfaces' requirements.
     pub referenced_property_types: BTreeSet<PropertyTypeName>,
-    /// The effective lifecycles (T3-LIFE-1/2): declared or inherited,
+    /// The effective lifecycles (/2): declared or inherited,
     /// restricted to the states the type's enum keeps, one per lifecycle
     /// property, ordered by property id.
     pub lifecycles: Vec<EffectiveLifecycle>,
@@ -136,9 +134,8 @@ impl EffectiveObjectType {
 impl EffectiveObjectType {
     /// The effective view of one definition on its own, with no catalog,
     /// supertype, interface, or extension: the view of a lowered `EntityIR`
-    /// v1 root (T1-ONT-4, #2517). A `ref` stays unresolved, so it is
+    /// v1 root. A `ref` stays unresolved, so it is
     /// unsupported.
-    ///
     /// # Errors
     ///
     /// Returns the unsupported feature when the definition names a supertype
@@ -271,10 +268,7 @@ impl EffectiveObjectType {
         }
         if let Some(key) = self.keys.iter().find(|key| key.match_policy.is_some()) {
             return Some(Unsupported {
-                feature: format!(
-                    "identity key '{}' with a match policy (entity resolution is T8-ID-1)",
-                    key.name.as_str()
-                ),
+                feature: format!("identity key '{}' with a match policy", key.name.as_str()),
                 path: "artifact.payload.objectType.identity",
             });
         }
@@ -577,10 +571,7 @@ impl EffectiveProperty {
         let base = match &self.kind {
             EffectiveKind::Base(base) => base,
             EffectiveKind::Registry(name) => {
-                return Some(format!(
-                    "registry value type '{}' on '{id}' (registry definitions are T8-STD-1)",
-                    name.as_str()
-                ));
+                return Some(format!("registry value type '{}' on '{id}'", name.as_str()));
             }
             EffectiveKind::Unresolved => return Some(format!("an unresolved ref on '{id}'")),
         };
@@ -593,9 +584,7 @@ impl EffectiveProperty {
                 } else {
                     "uri"
                 };
-                return Some(format!(
-                    "text format '{format}' on '{id}' (format validation is T1-ONT-3)"
-                ));
+                return Some(format!("text format '{format}' on '{id}'"));
             }
             PropertyType::Record { .. }
             | PropertyType::Text { .. }
@@ -626,10 +615,9 @@ impl EffectiveProperty {
                 | PropertyType::Enum { .. }
                 | PropertyType::Record { .. }
                 | PropertyType::DecimalBinding { .. }
-                | PropertyType::Ref { .. }) => format!(
-                    "property kind '{}' on '{id}' (instance encoding is T3-NUM-1, #2770)",
-                    other.kind().as_str()
-                ),
+                | PropertyType::Ref { .. }) => {
+                    format!("property kind '{}' on '{id}'", other.kind().as_str())
+                }
             });
         }
         self.patterns
@@ -1517,7 +1505,7 @@ fn json_ext_type(property_type: &PropertyType) -> Option<&'static str> {
 
 /// The value of a JSON integer literal (no fraction or exponent, in the
 /// `u64` or `i64` range); classified from the literal, so the result does not
-/// depend on `serde_json/arbitrary_precision` (#2440).
+/// depend on `serde_json/arbitrary_precision`.
 fn integer_literal(value: &Value) -> Option<i128> {
     let Value::Number(number) = value else {
         return None;
@@ -1562,7 +1550,7 @@ pub struct EffectiveKey {
     pub components: Vec<PropertyId>,
     /// Normalization steps per component.
     pub normalize: BTreeMap<PropertyId, Vec<Normalization>>,
-    /// The entity-resolution policy, when declared (T8-ID-1).
+    /// The entity-resolution policy, when declared.
     pub match_policy: Option<ResolutionPolicyName>,
     /// The business-numbering contract, when this key is generated by a
     /// naming series.

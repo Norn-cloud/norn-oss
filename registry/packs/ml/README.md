@@ -1,4 +1,4 @@
-# ml pack: model versions and their promotion (#1171)
+# ml pack: model versions and their promotion
 
 A model's definition is a `Norn.model` (ModelIR: input, features, target,
 typed outputs, trust, output contracts); its internals stay opaque. This
@@ -54,6 +54,6 @@ replay/wrong-run/wrong-manifest refusals, separation of duties
 `sdks/python/models/run-demo.sh` (`e2e_promotion.py` and `e2e_apply.py`)
 requires host-retained evaluation receipts (`NORN_EVALUATION_RECEIPT_1` and
 `NORN_EVALUATION_RECEIPT_10`; wiring supervisor receipt intake into
-`norn-dev-host` is tracked in `#1934`). The approval gate needs a hosted
+`norn-dev-host` is tracked). The approval gate needs a hosted
 cell's roles (a dev host declares none); `crates/norn-cell-do/tests/ml_approval.rs`
 admits the definition against the hosted grant table.

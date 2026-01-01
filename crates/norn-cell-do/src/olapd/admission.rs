@@ -1,4 +1,4 @@
-//! #1747: `norn-olapd`'s pre-admission bounds. A connection is read,
+//! `norn-olapd`'s pre-admission bounds. A connection is read,
 //! authenticated and its body digested in a bounded pre-admission stage,
 //! apart from the engine's workers: at most [`MAX_PENDING`] connections are
 //! in it at once, at most [`MAX_PENDING_PER_PEER`] from any one peer

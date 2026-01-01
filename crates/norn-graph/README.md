@@ -1,6 +1,6 @@
 # norn-graph
 
-Pure, synchronous, deterministic graph algorithms for #3334 slice 1. This is
+Pure, synchronous, deterministic graph algorithms. This is
 an off-commit-path library: no IO, clocks, unsafe code, hashing, runtime or Norn
 crate dependencies. Native and `wasm32-unknown-unknown` builds share the same
 implementation. Node identifiers are generic over `Ord + Clone`; all graph
@@ -79,8 +79,7 @@ existing proptest pin (test-only). Petgraph from the dependency shortlist was
 considered; this task forbids new external packages, and each traversal must
 share explicit step metering, including validation and cycle explanation. No
 external package/lockfile resolution changes are needed beyond this workspace
-member. Definitions, registry wiring, resource leveling and product views are
-outside this slice.
+member.
 
 Validation runs in a disposable sandbox, never on the shared agent host:
 

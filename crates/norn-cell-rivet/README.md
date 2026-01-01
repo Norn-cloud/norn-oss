@@ -1,6 +1,6 @@
 # norn-cell-rivet
 
-Ring 1. One tenant cell per Rivet actor (D131, #1130): the third host behind
+Ring 1. One tenant cell per Rivet actor: the third host behind
 the `SqlEngine` + `CellHost` seam, next to the native host and the Durable
 Object host (`norn-cell-do`). It uses Rivet's native Rust SDK, RivetKit 3.1.1
 with `sqlite-local`. The cell's SQLite runs in this process on Rivet's VFS. A

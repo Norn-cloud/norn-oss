@@ -1,4 +1,4 @@
-//! D137 parity suites on `DataFusion`: the engine under test and the hooks a
+//! Parity suites on `DataFusion`: the engine under test and the hooks a
 //! suite uses to inject a fault into, or read back, the engine's catalog and
 //! objects. Every answer a suite checks must name `datafusion`, so `DuckDB`
 //! can never satisfy these suites.

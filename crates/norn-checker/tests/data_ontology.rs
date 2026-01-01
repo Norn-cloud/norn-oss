@@ -164,7 +164,6 @@ fn quality_case_satisfies_life_sound_and_proof_lifecycle_graph() -> TestResult {
     assert_eq!(ending.state, "resolved");
     assert_eq!(ending.outcome, LifecycleOutcome::Completed);
 
-    // PROOF-LIFECYCLE (lifecycle_graph) + LIFE-SOUND-4 over pinned frozen bounds.
     let source_json = String::from_utf8(norn_canonical::canonical_json_exact_of(&data)?)?;
     let base_json = String::from_utf8(norn_canonical::canonical_json_exact_of(&base)?)?;
     let source = DefinitionSource::parse(&source_json, &base_json)
@@ -417,7 +416,6 @@ fn data_causal_1_laws_refuse_second_hop_and_weakening() -> TestResult {
     let base = core_base_artifacts()?;
     let data = data_pack_artifacts()?;
 
-    // Planted LAW-LINK-1 second-hop read must refuse with law.model.unknown_binding.
     let mut second_hop: Vec<Value> = data
         .iter()
         .map(serde_json::to_value)
@@ -457,8 +455,6 @@ fn data_causal_1_laws_refuse_second_hop_and_weakening() -> TestResult {
         "LAW-LINK-1 must refuse second-hop link reads: {hop_findings:#?}"
     );
 
-    // Replacing an installed DATA-CAUSAL-1 law identity on concrete DerivationLink
-    // must refuse with `law.model.weakens_inherited`.
     let mut installed = base;
     installed.extend(data.clone());
     let mut replacement = serde_json::to_value(

@@ -29,11 +29,11 @@ the same run to exist.
 - **Not typed values.** Params, tags and metric points live inside RunLog as
   canonical JSON text, so typed questions and laws cannot read them. A
   definition that needs a metric in a law (a promotion threshold, say)
-  records it as a typed field of its own (#1171).
+  records it as a typed field of its own.
 - **Metric values** keep float64 exactly: the shortest round-trip decimal
   text, or `NaN`, `Infinity`, `-Infinity`.
 - **Artifacts** are one root URI per run (`artifact_uri`); per-file URIs and
   digests are not modelled.
 - **No RunLog→Run link.** Creating a link costs time linear in the links its
-  target already has (measured on #1123), and a run has one RunLog per
+  target already has, and a run has one RunLog per
   batch, so `run_id` names the run instead. The Run→Experiment link stays.

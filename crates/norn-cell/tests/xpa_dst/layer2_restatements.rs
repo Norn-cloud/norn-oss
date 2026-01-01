@@ -250,7 +250,6 @@ pub fn assert_committed_sale_cost_and_margin(
 /// `prior_cutoff` returns the exact ORIGINAL W9 answers while live evaluation
 /// returns the exact RESTATED W9 answers and subsequent sales commit at the
 /// restated `unit_cost = 120` / `COST-LATE-0-V2`.
-///
 /// # Errors
 /// Returns an error if bitemporal preservation or restated W9 assertion fails.
 pub fn verify_late_arriving_unit_cost_on_existing_sku(seed: u64) -> Result<(), String> {

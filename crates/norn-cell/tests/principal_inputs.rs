@@ -1,8 +1,7 @@
 #![cfg(feature = "native")]
-//! PRINCIPAL-INPUT-1 (#1091): a synthetic approval decision that requires a
+//! PRINCIPAL-INPUT-1: a synthetic approval decision that requires a
 //! role under a scope, through the production `SQLite` host, the kernel
 //! commit path and the kernel PDP.
-//!
 //! An expense is approved by an action whose pinned decision declares three
 //! principal inputs and writes `approver_confirmed = principal.isApprover`;
 //! the expense's own invariant refuses an approval that is not confirmed.
@@ -35,7 +34,7 @@ type Cell = SqliteCell<FactEvent, JsonObject, JsonObject>;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 const EXPENSE: &str = "expense.Expense";
-/// An object only a holder of the approver role may file (#1760).
+/// An object only a holder of the approver role may file.
 const ADVANCE: &str = "expense.Advance";
 const UNAVAILABLE: &str = "decision.principal_input_unavailable";
 
@@ -240,7 +239,7 @@ fn admitted(artifact_id: &str, root: &RuleRoot) -> TestResult<SynchronousRule> {
     )?)
 }
 
-/// CREATE-WRITER-1 × PRINCIPAL-INPUT-1 (#1760): the writer of a governed
+/// CREATE-WRITER-1 × PRINCIPAL-INPUT-1: the writer of a governed
 /// create, declaring the same principal inputs as the approval decision.
 fn advance_rule() -> TestResult<SynchronousRule> {
     admitted(
@@ -784,7 +783,7 @@ fn an_input_that_cannot_be_resolved_fails_closed_and_names_no_value() -> TestRes
     Ok(())
 }
 
-/// CREATE-WRITER-1 × PRINCIPAL-INPUT-1 (#1760): the writer of a governed
+/// CREATE-WRITER-1 × PRINCIPAL-INPUT-1: the writer of a governed
 /// create receives the declared principal inputs through the same host
 /// resolution as a transition's decision, with the object the call creates
 /// as its subject. The create commits for a verified holder of the role and
@@ -905,7 +904,7 @@ fn a_governed_create_writer_reads_resolved_principal_inputs_and_fails_closed() -
     Ok(())
 }
 
-/// S3 (#1760): a duplicate `create_only` call under a new idempotency key on an
+/// S3: a duplicate `create_only` call under a new idempotency key on an
 /// existing target returns `WriteModeFailed` without invoking the PDP resolver.
 #[test]
 fn a_duplicate_create_only_refuses_before_resolving_principal_inputs() -> TestResult {

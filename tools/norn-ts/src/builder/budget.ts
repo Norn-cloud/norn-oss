@@ -64,10 +64,6 @@ export class ExpansionBudget {
     } finally { this.active.delete(value) }
   }
 
-  /**
-   * Start the next root module of a pack (#1110): work is bounded per module,
-   * while the output byte bound and the deadline stay pack-wide.
-   */
   beginModule(): void { this.work = 0 }
   /** Work charged since the last `beginModule`. */
   get workUsed(): number { return this.work }

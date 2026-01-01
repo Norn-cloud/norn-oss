@@ -1,4 +1,4 @@
-//! D102 / HOST-READ-5: the sources pack's own types, written by the cell's
+//! / HOST-READ-5: the sources pack's own types, written by the cell's
 //! connection reports (observations through the report mapping, run after
 //! run), profile on the engine exactly as the cell profiles them: a property
 //! named like an engine alias (`label`) is just a column.
@@ -24,7 +24,6 @@ use norn_cell_do::olap::InProcess;
 use norn_cell_do::policy::{DEMO_GRANTS, ReadPolicy};
 use norn_cell_do::principal::{DEMO_FIXTURES, FixturePrincipals};
 use norn_cell_do::server;
-// Both rings, as a cell admits the set: it carries a widget (#1762 C2).
 use norn_checker::{EntityArtifactSetContext, receipt::ReceiptSources};
 use norn_ir::{ArtifactEnvelope, ArtifactKind, EntityRoot, ResourceLimitProfile, RuntimeValue};
 use norn_ui_checker::check_artifact_set_with_receipt;

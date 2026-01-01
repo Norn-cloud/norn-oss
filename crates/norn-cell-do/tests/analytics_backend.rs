@@ -1,4 +1,4 @@
-//! D136 parity suites on `DuckDB`: the engine the plain suites run on.
+//! Parity suites on `DuckDB`: the engine the plain suites run on.
 
 #[path = "backends/duckdb.rs"]
 mod hooks;

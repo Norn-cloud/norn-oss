@@ -2419,7 +2419,7 @@
       "review": "needs_review"
     },
     "rule.validation.jdm_custom_node_rejected": {
-      "message": "customNode غير مقبول في ملف Norn: العُقد المخصصة المضمَّنة مرفوضة (D33)؛ استخدم دالة من المجمع",
+      "message": "customNode غير مقبول في ملف Norn: العُقد المخصصة المضمَّنة مرفوضة؛ استخدم دالة من المجمع",
       "review": "needs_review"
     },
     "rule.validation.jdm_cycle": {
@@ -2439,7 +2439,7 @@
       "review": "needs_review"
     },
     "rule.validation.jdm_hit_policy_rejected": {
-      "message": "سياسة المطابقة {$policy} غير مقبولة في ملف Norn: يقبل JDM السياستين first وcollect؛ سياسات DMN الأخرى تُترجم أو تُرفض عند مدخل DMN (T3-DEC-4)",
+      "message": "سياسة المطابقة {$policy} غير مقبولة في ملف Norn: يقبل JDM السياستين first وcollect؛ سياسات DMN الأخرى تُترجم أو تُرفض عند مدخل DMN",
       "review": "needs_review"
     },
     "rule.validation.jdm_invalid_edge": {

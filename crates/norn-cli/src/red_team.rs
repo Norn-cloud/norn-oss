@@ -1,6 +1,5 @@
 //! Auto-wired `RED-TEAM-1` advisory analysis and read-only obligation summary
 //! for `norn check`.
-//!
 //! Runs `norn_checker_wasm::analyze_red_team_json` and
 //! `norn_checker_wasm::analyze_obligations_json` on every admitted artifact
 //! set checked via `norn check` (`--artifacts`, `--source`, and MCP
@@ -13,7 +12,6 @@ use serde_json::Value;
 /// Check `artifacts_json` against `context_json` through the shared checker
 /// ABI and, when admitted, attach the `RED-TEAM-1` advisory report under
 /// `"redTeam"` and the read-only obligation summary under `"obligations"`.
-///
 /// Refused artifact sets are returned verbatim without running red-team or
 /// obligation analysis so invalid envelopes and zero-CI refusals keep their
 /// exact shape.

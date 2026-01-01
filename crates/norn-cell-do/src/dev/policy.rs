@@ -1,16 +1,14 @@
 //! The dev host's server policy: the local developer named by the project
 //! manifest, and a second local reviewer, each holding every grant on a
 //! loopback-only cell (DEV-LOOPBACK-1).
-//!
 //! A principal comes only from a session bearer token: `.norn/dev.token`
 //! names the manifest's actor, `.norn/dev.reviewer.token` the reviewer
 //! (`<actor>+reviewer`); any other caller is denied by default. The reviewer
 //! exists so an approval can be demonstrated locally: the requester of a
-//! parked call never decides it (#618), so a second local principal decides
+//! parked call never decides it, so a second local principal decides
 //! (DEV-REVIEWER-1). Both hold every role of the hosted grant table, so an
 //! approval's declared decider roles are the hosted ones. This is server
 //! policy, stated on every `ready` event, never client logic.
-//!
 //! DEV-ACCESS-1: holding every role is not holding every action. An action
 //! whose `access` names a policy is decided by that policy for each local
 //! principal, by the hosted cell's own [`ActionPolicy`] compiled from the
@@ -21,7 +19,6 @@
 //! An action that names no policy stays callable by the developer and the
 //! reviewer only (a hosted cell would not serve it at all); the `ready`
 //! event lists them.
-//!
 //! DEV-PRINCIPALS-1: a project may name more local principals
 //! (`dev.principals` in `norn.json`), each holding exactly the roles it
 //! declares and no role of the hosted table, so a pack whose access policy
@@ -82,7 +79,7 @@ fn demo_roles() -> Vec<String> {
         .clone()
 }
 
-/// The action policy of the active revision (DEV-ACCESS-1): the compiled
+/// The action policy of the active revision: the compiled
 /// policy, or why the revision's policies did not compile.
 pub(crate) type DevActions = Arc<RwLock<Result<Option<Arc<ActionPolicy>>, String>>>;
 
@@ -140,7 +137,7 @@ pub(crate) fn refresh_actions<E: norn_cell::engine::SqlEngine>(
     store(slot, compile_actions(host))
 }
 
-/// #1469 S1: compile the policy of the revision an install just committed
+/// compile the policy of the revision an install just committed
 /// (`canonical_set`, as its transaction wrote it) into `slot`, before the
 /// definitions lock is released: no readback stands between the commit and
 /// the policy that governs it.
@@ -165,16 +162,15 @@ fn store(slot: &DevActions, compiled: Result<Compiled, String>) -> Result<Vec<St
     answer
 }
 
-/// The project's named local principals (DEV-PRINCIPALS-1): each actor and
+/// The project's named local principals: each actor and
 /// exactly the roles it holds.
 pub(crate) type NamedPrincipals = Arc<BTreeMap<String, Vec<String>>>;
 
 /// Every grant to exactly the local actors; default deny for everyone else.
-/// Governed actions are decided by the active revision's policy
-/// (DEV-ACCESS-1).
+/// Governed actions are decided by the active revision's policy.
 pub(crate) struct LocalDeveloper {
     pub(crate) actors: Vec<String>,
-    /// The named principals and their roles (DEV-PRINCIPALS-1).
+    /// The named principals and their roles.
     named: NamedPrincipals,
     actions: DevActions,
 }
@@ -191,7 +187,7 @@ impl LocalDeveloper {
     }
 
     /// These local principals and the project's `named` ones, each holding
-    /// only its declared roles (DEV-PRINCIPALS-1).
+    /// only its declared roles.
     pub(crate) fn with_named(mut self, named: NamedPrincipals) -> Self {
         self.actors.extend(named.keys().cloned());
         self.named = named;
@@ -223,7 +219,7 @@ impl LocalDeveloper {
 }
 
 /// The roles a local principal holds: a named principal's declared roles
-/// (DEV-PRINCIPALS-1), otherwise every role of the hosted table.
+/// otherwise every role of the hosted table.
 fn local_roles(actor: &str, named: &BTreeMap<String, Vec<String>>) -> Vec<String> {
     named.get(actor).cloned().unwrap_or_else(demo_roles)
 }
@@ -258,16 +254,12 @@ impl Authorizer for LocalDeveloper {
             return Err(denied());
         }
         if request.action.access.is_none() {
-            // DEV-PRINCIPALS-1: a named principal holds only what a hosted
-            // cell grants its roles, and a hosted cell serves no ungoverned
-            // action.
             return if self.named.contains_key(request.actor) {
                 Err(denied())
             } else {
                 Ok(())
             };
         }
-        // DEV-ACCESS-1: a governed action is the policy's to decide.
         let policy = self.policy().ok_or_else(denied)?;
         policy.decide(&self.caller(request.actor), request)
     }
@@ -310,8 +302,6 @@ impl Authorizer for LocalDeveloper {
             return Err(norn_api::authz::read_denied());
         }
         if request.action.access.is_none() {
-            // DEV-PRINCIPALS-1: the local-developer grant is the developer's
-            // and the reviewer's, never a named principal's.
             if self.named.contains_key(request.actor) {
                 return Err(norn_api::authz::read_denied());
             }
@@ -345,8 +335,8 @@ impl Authorizer for LocalDeveloper {
 
 impl LocalDeveloper {
     /// Whether the local `actor` may perform `operation`. The developer and
-    /// the reviewer hold every grant of the loopback cell (DEV-LOOPBACK-1).
-    /// A named principal (DEV-PRINCIPALS-1) holds only what its declared
+    /// the reviewer hold every grant of the loopback cell.
+    /// A named principal holds only what its declared
     /// roles hold, decided as a hosted cell's [`crate::policy::ReadPolicy`]
     /// decides them: it reads; it calls only an action the active policy
     /// governs (which still decides each call); it decides only a decision
@@ -383,11 +373,11 @@ impl LocalDeveloper {
 /// The session tokens are the only credentials; each names one local actor.
 /// The verified actor is recorded in the slot for the request, as a hosted
 /// resolver records its caller, so an approved call commits as its requester
-/// and a run's steps act as its starter (ACTION-STEP-1).
+/// and a run's steps act as its starter.
 pub(crate) struct DevPrincipals {
     /// `(bearer, actor)` pairs.
     sessions: Vec<(String, String)>,
-    /// The named principals' roles (DEV-PRINCIPALS-1).
+    /// The named principals' roles.
     named: NamedPrincipals,
     slot: CallerSlot,
 }
@@ -465,7 +455,6 @@ pub(super) mod tests {
     //! The dev host answers ad-hoc questions over the metrics its active
     //! revision derives, through the same dispatch the HTTP transport uses,
     //! and re-derives them when a new revision is installed.
-    // #1485 S6: fixtures write through the kernel path, never a raw door.
     use super::*;
     use crate::seed::governed::GovernedCommit as _;
     use crate::server::{Request, handle_with};
@@ -728,8 +717,6 @@ pub(super) mod tests {
             totals.iter().any(|total| total.starts_with("7.25")),
             "{totals:?}"
         );
-        // No engine is wired here, so the cell answers; a host with the
-        // tenant's engine answers there alone (D102).
         assert_eq!(answer["engine"].as_str(), Some("cell"));
         // The trace of a bucket reaches the objects that contributed to it.
         let (bucket, _) = rows
@@ -799,7 +786,7 @@ pub(super) mod tests {
         );
     }
 
-    /// The measurement behind the question scan bound (ruling 2026-11-12):
+    /// The measurement behind the question scan bound:
     /// `NORN_SCAN_ROWS=<n> cargo test --release --config
     /// 'profile.release.debug-assertions=true' -p norn-cell-do --lib
     /// measure_question_scan -- --ignored --nocapture`, one process per `n`

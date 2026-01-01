@@ -1,20 +1,4 @@
 #!/usr/bin/env bash
-# Build the checker ABI as an npm-consumable ES module package (T1-CHK-4,
-# #2527) and print a size report.
-#
-# Usage: crates/norn-checker-wasm/scripts/build-pkg.sh [out-dir]
-#   out-dir defaults to <target-dir>/norn-checker-wasm/pkg (<target-dir>/norn-checker-wasm/engine
-#   with NORN_WASM_ENGINE=1).
-#
-# NORN_WASM_ENGINE=1 builds the ZEN engine alone (one evaluator, #1325): this crate without its default
-# `checker` feature, so the package exports only `evaluateExpression`, the same function as the
-# full package (tests/parity/engine-parity.mjs holds the two to the same answers).
-#
-# Needs the wasm32-unknown-unknown target and the wasm-bindgen CLI at exactly
-# the version pinned in crates/norn-checker-wasm/Cargo.toml. No wasm-pack,
-# no global npm tooling. The output is `--target web`: an ES module whose
-# default export `init()` fetches the .wasm next to it (bundlers such as Vite
-# resolve it), plus `initSync({ module })` for Node or pre-fetched bytes.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
@@ -82,8 +66,6 @@ cat > "${out}/package.json" <<JSON
 JSON
 
 run_wasm_opt() {
-  # Prefer native C++ binaryen 132 on Linux x86_64 (checksum-verified release binary,
-  # multi-threaded, ~10-15s vs ~3m under npx's single-threaded JS/WASM port, #1951).
   if [[ "$(uname -sm)" == "Linux x86_64" ]]; then
     local cache_dir="${CARGO_HOME:-$HOME/.cargo}/bin"
     local cached="${cache_dir}/wasm-opt-132"

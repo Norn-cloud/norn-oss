@@ -1,12 +1,3 @@
-// Native-vs-wasm parity for the checker ABI (T1-CHK-4, #2527).
-//
-// Usage: node parity.mjs <pkg-dir> <native-out-dir>
-//
-// Loads the npm package built by scripts/build-pkg.sh, runs every case of
-// cases.json through it, and requires each output to equal, byte for byte,
-// the native output tests/parity.rs wrote to <native-out-dir>/<name>.out
-// (NORN_CHECKER_WASM_PARITY_OUT). Arguments are built exactly as the native
-// test builds them: envelope files joined verbatim into a JSON array.
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";

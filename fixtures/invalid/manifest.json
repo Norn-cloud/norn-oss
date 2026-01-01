@@ -51,7 +51,7 @@
     },
     {
       "file": "wasm-boundary.customization.json",
-      "reason": "wasm is a retired executable boundary (inline custom execution is rejected in v1, D33; custom code is a pool Function)",
+      "reason": "wasm is a retired executable boundary (inline custom execution is rejected in v1; custom code is a pool Function)",
       "error_at": "/payload/executable/boundary",
       "code": "customization.validation.retired_boundary"
     },

@@ -1,5 +1,4 @@
-//! Links and invariants of an `EntityIR` v2 model (T1-ONT-1d, #2514).
-//!
+//! Links and invariants of an `EntityIR` v2 model.
 //! - **One member name space.** A type's properties, its links, and the
 //!   inverse roles of links that target it (directly, through a supertype,
 //!   or through an interface it implements) share one name space, so a role
@@ -19,7 +18,7 @@
 //!   satisfiable: no property requirement shares the id, and no two targets
 //!   are object types unrelated by inheritance.
 //! - **Namespaces.** Link ids, inverse roles, and invariant ids follow the
-//!   member rule of T1-ONT-1c: `ns__name` when a tenant type or an extension
+//!  member rule of `ns__name` when a tenant type or an extension
 //!   adds them, never containing `__` otherwise. An inverse role is a member
 //!   of its target, so a link declared without a namespace may not name one
 //!   on a target another layer owns (`foreign_inverse`).
@@ -462,8 +461,6 @@ impl<'a> Checker<'a, '_> {
                 MemberKind::Property(_) | MemberKind::Link(_),
                 MemberKind::Property(_) | MemberKind::Link(_),
             ) if existing.origin == member.origin => {}
-            // Property against property is T1-ONT-1c's (overrides and
-            // `extension_shadows_member`).
             (MemberKind::Property(_), MemberKind::Property(_)) => {
                 if member.origin == own {
                     table.insert(id, member);
@@ -990,10 +987,6 @@ impl<'a> Checker<'a, '_> {
             None => return,
         };
         let name = interface.name.as_str();
-        // LAW-LINK-MANY-1: an interface is a read contract, so an inverse role
-        // meets a link requirement: the role's sources must narrow the
-        // required target, and its view (`to` = the link's `from`, never
-        // required) the required cardinality.
         if let Some(MemberKind::Inverse(decl)) = table.get(id).map(|member| member.kind) {
             self.check_inverse_link_conformance(child_name, name, requirement, decl, at);
             return;
@@ -1486,10 +1479,7 @@ impl<'a> Checker<'a, '_> {
                     .is_err()
                 {
                     (
-                        Some(
-                            "cross-object constraints are not yet enforced; see epic #3121"
-                                .to_owned(),
-                        ),
+                        Some("cross-object constraints are not yet enforced".to_owned()),
                         true,
                     )
                 } else {

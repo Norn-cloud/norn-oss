@@ -10,7 +10,6 @@ import type { Machine, ValueType } from "./machine/machine.ts"
 /** Locale-keyed user-facing text, as older contracts carry it. */
 export type LocaleText = Readonly<Record<string, string>>
 
-/** A source message (UI-TEXT-1): its stable id, its source text and its optional context. */
 export interface Message { readonly msg: { readonly id: string; readonly source: string; readonly context?: string } }
 
 /** User-facing text: a source message, or locale-keyed text. */
@@ -105,7 +104,6 @@ export type DataQuery =
 
 export interface DataBinding { readonly bindingId: string; readonly object: ArtifactRef; readonly query: DataQuery }
 
-/** A read of the object a page's context names (UI-CONTEXT-READ-1): its type and key are two of the page's parameters. */
 export interface ContextRead { readonly bindingId: string; readonly pageId: string; readonly typeParameterId: string; readonly keyParameterId: string }
 
 export interface ActionBinding {

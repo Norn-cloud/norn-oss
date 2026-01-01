@@ -6,7 +6,7 @@
     reason = "integration-test crate"
 )]
 
-//! Lifecycle writes (T3-LIFE-2, #2673): the canonical fact change of a
+//! Lifecycle writes: the canonical fact change of a
 //! decide graph (T2), and decision and action writes of lifecycle properties
 //! against the effective lifecycles of an artifact set (T3). The negative
 //! artifact-set cases are `fixtures/ir/artifact-set/lifecycle-*.case.json`
@@ -374,9 +374,6 @@ fn lifecycle_string_enums_are_admitted_in_rule_ir_schemas_only() {
             )]
         );
     }
-    // D66: an ActionIR input string enum is well formed on its own; whether
-    // it fits the property it writes is checked over the artifact set
-    // (`action.validation.input_enum_*`). A malformed enum stays invalid.
     let mut action = read_json("ir/retail-reorder.action.json");
     action["payload"]["inputSchema"]["properties"]["skuId"] =
         json!({ "type": "string", "enum": ["a"] });
@@ -463,7 +460,7 @@ fn an_enum_input_must_fit_the_enum_property_it_writes() {
                 format!("/payload/inputSchema/properties/{field}/enum")
             )]
         );
-    } // Fable S8: an enum inside array items (at any depth) is an input enum too.
+    }
     for (schema, pointer) in [
         (
             json!({ "type": "array", "items": { "type": "string", "enum": ["web"] } }),
@@ -580,7 +577,7 @@ fn rush_with_dependency() -> Value {
     rush
 }
 
-/// A `fire_transition` action (T3-LIFE-3, #2867) on `object_kind`, defined
+/// A `fire_transition` action on `object_kind`, defined
 /// by `entity_artifact_id`: the submit-invoice fixture retargeted.
 fn transition_action(
     object_kind: &str,

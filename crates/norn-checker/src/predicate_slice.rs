@@ -1,5 +1,4 @@
-//! Admission checks for bounded predicate-keyed action slices (`SliceKey::Predicate`, #1586).
-//!
+//! Admission checks for bounded predicate-keyed action slices (`SliceKey::Predicate`).
 //! Predicate slices share the exact indexed-scalar property rule with bounded
 //! action aggregates (`crate::predicate_property`), ensuring hosts can fence
 //! and verify every matching object without a type scan or silent truncation.
@@ -205,7 +204,7 @@ fn slice_finding(artifact: &ArtifactEnvelope, pointer: &str, message: String) ->
     }
 }
 
-/// T2 validation of decoded action aggregates (#1105).
+/// T2 validation of decoded action aggregates.
 pub(crate) fn validate_action_aggregates_decoded(
     payload: &BTreeMap<String, JsonValue>,
     aggregates: &[ActionAggregateInput],

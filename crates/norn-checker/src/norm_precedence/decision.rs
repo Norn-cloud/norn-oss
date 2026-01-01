@@ -1,5 +1,4 @@
-//! U3 (#718, lane C-C): the trusted decision core of declared norm precedence.
-//!
+//! U3 (-C): the trusted decision core of declared norm precedence.
 //! This file is self-contained (no crate, collection, iterator or closure) so
 //! Charon and Aeneas extract it on its own. `scripts/verify-norm-precedence-aeneas.sh`
 //! proves it against `verification/semantics-v1/NornSem/Norm.lean`.

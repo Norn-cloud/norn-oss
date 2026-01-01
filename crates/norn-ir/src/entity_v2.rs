@@ -1,26 +1,22 @@
-//! EntityIR v2 vocabulary (ruling 2026-09-09 §5, extended by 2026-09-25 §2).
-//!
+//! EntityIR v2 vocabulary (extended by 2026-09-25 §2).
 //! An `entity` artifact carries one EntityIR v2 definition: an
-//! [`object::ObjectTypeDef`] ([`crate::EntityRootV2`], T1-IR-1b #2507), an
+//! [`object::ObjectTypeDef`] ([`crate::EntityRootV2`]), an
 //! [`interface::InterfaceDef`], an [`extension::ObjectTypeExtension`], or a
-//! catalog of [`property::PropertyTypeDef`]s (#2844); the v1 map-backed form
-//! ([`crate::EntityRootV1`]) keeps its wire bytes and hashes, and T1-ONT-4
-//! (#2517) lowers it into these types. Validation of these types lives in
+//! catalog of [`property::PropertyTypeDef`]s; the v1 map-backed form
+//! ([`crate::EntityRootV1`]) keeps its wire bytes and hashes, and
+//! lowers it into these types. Validation of these types lives in
 //! `norn-checker`.
-//!
-//! - [`property`]: shared property types (T1-ONT-1a, #2511).
+//! - [`property`]: shared property types.
 //! - [`object`]: object types, properties, identity (single/composite keys
-//!   and identity rules), defaults, and computed properties (T1-ONT-1b,
-//!   #2512); single inheritance and implemented interfaces (T1-ONT-1c,
-//!   #2513).
+//!  and identity rules), defaults, and computed properties (
+//!  ); single inheritance and implemented interfaces (.
 //! - [`interface`], [`status`], [`extension`]: interfaces, resource status,
-//!   and tenant/package extensions under an extension namespace (T1-ONT-1c,
-//!   #2513).
+//!  and tenant/package extensions under an extension namespace (.
 //! - [`link`], [`invariant`]: links with both-end cardinality, inverse roles,
 //!   and link properties; required links on interfaces; extension links; and
-//!   declared invariants (T1-ONT-1d, #2514).
+//!  declared invariants.
 //! - [`lifecycle`]: declared lifecycles, the allowed transitions of an
-//!   `enum` status property (T3-LIFE-1, #2672).
+//!  `enum` status property.
 
 use schemars::{Schema, schema_for};
 

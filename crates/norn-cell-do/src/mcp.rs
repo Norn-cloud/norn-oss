@@ -1,6 +1,5 @@
 //! `POST /v1/mcp`: the cell's tools over MCP's stateless Streamable HTTP
 //! transport, for the chat assistants a person already uses.
-//!
 //! The catalog is projected from what the cell declares, never written per
 //! screen: the route-backed tools of the server's manifest (TOOL-MANIFEST-1,
 //! [`norn_api::tool_catalog`], read by
@@ -11,9 +10,8 @@
 //! through [`crate::server::handle_all`] with the caller's own
 //! `Authorization` header and scope: the same routes, principal, policy and
 //! refusals a direct HTTP caller gets. Nothing here reads data, decides access
-//! or accepts SQL, table or column names (#733). The one tool without a route
+//! or accepts SQL, table or column names. The one tool without a route
 //! is `norn_explain`, which reads only the checker's code registry.
-//!
 //! The protocol itself is [`norn_api::mcp::Session`]. Each POST is answered
 //! on its own over the catalog rebuilt for its caller; tools that render in a
 //! chat carry the MCP Apps `ui.resourceUri` key (and its Apps SDK alias),

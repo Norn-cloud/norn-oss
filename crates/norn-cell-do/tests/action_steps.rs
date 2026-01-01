@@ -88,7 +88,7 @@ fn an_approved_step_runs_as_the_starter() {
     assert_eq!(cell.caller.current(), None);
 }
 
-/// STEP-NO-LAUNDERING (coordinator ruling): a starter without the right to
+/// STEP-NO-LAUNDERING: a starter without the right to
 /// convert cannot get a conversion run by routing it after a decision whose
 /// decider has that right. The step is denied as the starter, the run fails,
 /// and nothing is converted.
@@ -112,7 +112,7 @@ fn a_decider_lends_the_run_none_of_its_rights() {
     );
 }
 
-/// #1587: a flow's `norn.action@1` step may carry an optional `trace` context
+/// a flow's `norn.action@1` step may carry an optional `trace` context
 /// that propagates into the committed `norn.ActionCall` record and object
 /// version history.
 #[test]
@@ -203,15 +203,15 @@ fn a_flow_action_step_propagates_optional_trace_context() {
 }
 
 /// SHA-256 of the receipt and ledger rows [`flow_receipts_and_ledger_match_the_pre_u1_bytes`]
-/// reads, as the build before automations U1 (#1650, `f51541ce72`) wrote them, plus
-/// the one field AUTH-INDEPENDENT-PERSON (#618) adds: the run starter's
+/// reads, as the build before automations U1 (`f51541ce72`) wrote them, plus
+/// the one field AUTH-INDEPENDENT-PERSON adds: the run starter's
 /// `startedBy.accountablePerson`. Without that field the rows hash to the pre-U1
 /// `37486316913f7a28786a73fc7d515c0ef335ce5094a91d614c9c70f3adea384c`.
 const PRE_U1_FLOW_BYTES_SHA256: &str =
     "31027e19d7f8df6ac4bb52ab4cfffb299489f05ea95ade88adde52471df44275";
 
-/// #1704: a cell whose flow runs with no automation installed writes exactly
-/// the receipt and ledger bytes it wrote before automations U1 (#1650), so
+/// a cell whose flow runs with no automation installed writes exactly
+/// the receipt and ledger bytes it wrote before automations U1, so
 /// the outbox, its trigger index and its continuation leave every
 /// automation-free commit untouched.
 #[test]

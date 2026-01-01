@@ -433,8 +433,6 @@ proptest! {
             prop_assert_eq!(&standalone.input_schema, &tool.input_schema);
         }
 
-        // 3. ACTION-ACTOR-1 parity: every kernel actor-derived field is absent
-        //    from MCP properties and required, and supplying it is refused.
         for field in &actor_fields {
             prop_assert!(!projected_props.contains(field));
             prop_assert!(!projected_required.contains(field));

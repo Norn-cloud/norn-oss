@@ -898,7 +898,7 @@ pub fn repeating_fields(schema: &SourceSchemaIr) -> BTreeSet<(String, String)> {
         .collect()
 }
 
-/// Pins how XML text and attribute values decode, across quick-xml upgrades (#1266): the same
+/// Pins how XML text and attribute values decode, across quick-xml upgrades: the same
 /// block passes on 0.41 and 0.42.
 #[cfg(test)]
 mod decoding_tests {
@@ -941,7 +941,7 @@ mod decoding_tests {
 
     /// CDATA keeps `\r\n` as written: behaviour inherited from quick-xml 0.41 and kept by this
     /// port. It diverges from XML 1.0 §2.11, which normalizes line ends in the whole document
-    /// before parsing (follow-up: #1285).
+    /// before parsing (follow-up: ).
     #[test]
     fn text_resolves_references_normalizes_line_ends_and_keeps_the_inherited_raw_cdata() {
         let xml = format!(

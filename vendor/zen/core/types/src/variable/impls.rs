@@ -1,6 +1,6 @@
 #![expect(
     clippy::disallowed_types,
-    reason = "Norn #3404: conversions of caller-owned maps; the caller's hasher decides their order"
+    reason = "conversions of caller-owned maps; the caller's hasher decides their order"
 )]
 use crate::variable::Variable;
 use rust_decimal::Decimal;

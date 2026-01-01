@@ -24,7 +24,6 @@ use norn_api::transform_routes::{
     get_transform_row_lineage, get_transform_rows,
 };
 use norn_cell::engine::NativeEngine;
-// #1485 S6: fixtures write through the kernel path, never the raw door.
 
 use super::governed::GovernedCommit as _;
 use norn_cell::{CellStore, CommitBatch, FactWriteRow, LinkChange, MAIN_WORLD};
@@ -382,9 +381,6 @@ fn the_studio_fixture_is_what_the_transform_routes_serve() {
         })
         .collect();
     let plan = get_transform_plan(&host, &scope, actor, TRANSFORM, &Mapping).expect("plan");
-    // Studio's "Check a query": the same request body it sends. Summing amounts
-    // across currencies refuses (METRIC-UNIT-PARTITION-1); grouped by currency
-    // it admits.
     let checks: Vec<Value> = [
         "SELECT o.channel AS channel, SUM(o.amount) AS revenue FROM \"shop.Order\" o GROUP BY o.channel",
         "SELECT o.channel AS channel, o.currency AS currency, SUM(o.amount) AS revenue FROM \"shop.Order\" o GROUP BY o.channel, o.currency",

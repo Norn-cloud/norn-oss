@@ -1,6 +1,3 @@
-// The page runtime without React (#1762 milestone C): a failed or late engine is said, with a
-// person's Retry that replays what waited; a step the engine refuses is the page's fault, not a
-// frozen page; and everything a runtime read or sent stays in the workspace it was given.
 import { describe, expect, test } from "bun:test"
 import type { Classified, Clock } from "../src/machine/index.ts"
 import { lazyEngine, type CheckerEvaluator, type EngineLoader, type LazyEngine } from "../src/machine/evaluate.ts"

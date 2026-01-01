@@ -1,4 +1,4 @@
-//! ENGINE-UPGRADE-1 (#1494): the refusals of a cell open whose stored engine
+//! ENGINE-UPGRADE-1: the refusals of a cell open whose stored engine
 //! version this engine cannot serve. `norn-cell` raises them before any
 //! schema statement, definition decoding or history verification touches the
 //! file, so a refused open leaves the cell byte-for-byte unchanged.

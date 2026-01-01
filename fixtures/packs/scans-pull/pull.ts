@@ -1,13 +1,13 @@
 import { Norn } from "@norn/authoring"
 
-// The scanned-document extractor as a pull source (#921): the cell reads the
-// extractor's rows through the generic pull engine (`norn.pull/1`) and maps
-// them with the documents pack's own `docs.scans.mapping`, so a scan lands
-// exactly as a recorded snapshot does. The extractor answers
-// `POST /extractions {after: [version, id], limit}` with `{rows: [...]}` in
-// (version, id) order; each row is one Scanned Document with its printed
-// lines and field evidence nested. The connection (base URL) is server
-// configuration on the private network; the extractor takes no credential.
+
+
+
+
+
+
+
+
 
 export const ScansConnector = Norn.connector({
   id: "docs.scans.connector",

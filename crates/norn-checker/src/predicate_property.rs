@@ -1,8 +1,7 @@
 //! The one admission rule for properties that select objects in a bounded
-//! predicate read: #1105 aggregate filters and windows, and #1104's
+//! predicate read: aggregate filters and windows, and 's
 //! property-selected slices. Keeping it in one place stops the two forms from
 //! drifting.
-//!
 //! A predicate property is *indexed scalar*: a stored, non-computed, direct
 //! property of the type (links and related records are never implicit reads)
 //! whose kind is a comparable scalar. Hosts may index exactly these

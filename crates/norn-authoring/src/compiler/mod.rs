@@ -172,7 +172,7 @@ pub struct DefinitionsCompileOptions {
     /// Allow modules with no ontology definition (for example flow-only modules).
     pub allow_empty: bool,
     /// Override `NORN-AUTHORING-UNSAFE-ZEN` hard-error policy; defaults to
-    /// `envelope.registry_package_path.is_some()`.
+    /// `envelope.registry_package_path.is_some`.
     pub forbid_unsafe_zen: Option<bool>,
     /// Virtual tool root directory for source-map paths (for example `"/"`).
     pub tool_root: String,
@@ -414,7 +414,6 @@ pub fn compile_flow_vfs(
 /// Runs [`ProfileChecker::check_program`] first, lowers each accepted module, and
 /// binds same-project `Norn.sourceSchema` `Norn1` hashes onto pending `Norn.mapping`
 /// artifacts (`MAPPING-SOURCE-REF-1`).
-///
 /// # Errors
 ///
 /// Returns [`AuthoringError`] if any requested file is missing or invalid in `program`.
@@ -448,7 +447,6 @@ pub fn compile_definitions_program(
         ));
     }
 
-    // MAPPING-SOURCE-REF-1: bind same-project source schema Norn1 hashes onto pending mappings.
     let mut ok_indices: Vec<usize> = Vec::new();
     let mut batches: Vec<Vec<Value>> = Vec::new();
     for (idx, outcome) in outcomes.iter_mut().enumerate() {

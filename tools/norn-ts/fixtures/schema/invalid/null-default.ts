@@ -1,5 +1,5 @@
 // expect: NORN-FLOW-LITERAL
-// Missing vs null: a null default is refused (#2819); omit the default instead.
+
 import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
 

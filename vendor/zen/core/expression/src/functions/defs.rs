@@ -226,8 +226,6 @@ impl FunctionDefinition for CompositeFunction {
         }
 
         let is_optional = possible_types.len() != self.signatures.len();
-        // Norn (#3404): first-occurrence order, not hash order, so the type union is
-        // deterministic.
         let possible_types = dedup_in_order(possible_types);
 
         let type_union = possible_types.join(" | ");
@@ -262,7 +260,7 @@ impl FunctionDefinition for CompositeFunction {
     }
 }
 
-/// Norn (#3404): removes duplicates keeping first-occurrence order.
+/// Norn: removes duplicates keeping first-occurrence order.
 fn dedup_in_order(items: Vec<String>) -> Vec<String> {
     let mut out: Vec<String> = Vec::with_capacity(items.len());
     for item in items {

@@ -270,8 +270,6 @@ fn source_grants_apply_to_each_canonical_contribution_identity() {
     assert_eq!(trace.contributions.len(), 4);
     for contribution in trace.contributions {
         let selected = contribution.fact.key == "SYN-MELT-15-1";
-        // D53: the bucket mixes restricted and readable members, so no member's
-        // values or digest is disclosed; the restricted flag stays per member.
         assert!(contribution.values.is_none() && contribution.fact_digest.is_none());
         if let ContributionSource::Resolved { provenance } = &contribution.source {
             assert!(provenance.document_digest.is_none() && provenance.bundle_digest.is_none());

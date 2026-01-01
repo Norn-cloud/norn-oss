@@ -1,10 +1,9 @@
-//! OPEN-CHECKPOINT-1 (#1533): an open verifies the history after the cell's
+//! OPEN-CHECKPOINT-1: an open verifies the history after the cell's
 //! last verified checkpoint, and a tampered history is still refused: a
 //! checkpoint that no longer anchors the ledger, a replaced receipt it
 //! covers, or any change after it refuses the open, and an old row changed
 //! in place is refused when it is read and by a verification from genesis.
-//!
-//! Live state is never exempted (#1551 round 1): a changed balance, hold or
+//! Live state is never exempted: a changed balance, hold or
 //! timer, or a changed cell identity binding, refuses an open from a
 //! checkpoint at the head; a checkpoint never advances over a record it has
 //! not verified; and an old receipt changed in place is never served.
@@ -46,7 +45,7 @@ fn test_key_bytes() -> [u8; 32] {
     })
 }
 
-/// The host's open options: the test key (#1551 round 4).
+/// The host's open options: the test key.
 fn keyed() -> StoreOptions {
     StoreOptions {
         checkpoint_key: Some(norn_cell::CheckpointKey::from_bytes(test_key_bytes())),
@@ -197,7 +196,7 @@ fn an_open_from_the_checkpoint_admits_the_same_cell_a_genesis_open_admits() {
     assert_eq!(checkpoint(&path), None);
 }
 
-/// #1551 round 4: a checkpoint row changed by anyone without the key is
+/// a checkpoint row changed by anyone without the key is
 /// never trusted; the open verifies from genesis instead of refusing.
 #[test]
 fn a_checkpoint_row_changed_without_the_key_opens_from_genesis() {
@@ -485,12 +484,6 @@ fn an_old_receipt_changed_in_place_is_never_served() {
     refused(&path);
 }
 
-// ---------------------------------------------------------------------------
-// #1551 round 2 (genesis parity): every check a genesis open runs has a
-// checkpoint-open equivalent (the table in `src/open_checkpoint.rs`). Each
-// test below fails on 257baa27bb.
-// ---------------------------------------------------------------------------
-
 /// Norn1 hash of `value`, as the engine content-addresses its own data.
 fn norn1<T: serde::Serialize>(value: &T) -> String {
     use norn_ir::canonical::{HashProfile, canonical_json_of};
@@ -586,7 +579,7 @@ fn a_changed_identity_and_its_last_covered_export_record_refuse_an_open() {
 
 /// S3: a handle opened past a durable checkpoint never advances the next
 /// checkpoint over a ledger event that changed under it, between the two.
-/// #1551 round 4: nothing advances until the scrub has verified the history
+/// nothing advances until the scrub has verified the history
 /// the handle opened over; the scrub finds the changed event and fences the
 /// cell, which then commits nothing and drops its checkpoint. On 0030aa90b2
 /// the checkpoint did not advance either, but the cell kept serving it.
@@ -811,13 +804,6 @@ fn a_changed_superseded_definition_set_refuses_an_open_from_the_checkpoint() {
     refused(&path);
 }
 
-// ---------------------------------------------------------------------------
-// #1551 round 4: the checkpoint is MAC'd under a key outside the file, a
-// checkpointed open verifies live state, and the history scrub verifies the
-// rest, holding back the reads that need it. Each test notes how it fails
-// on 0030aa90b2.
-// ---------------------------------------------------------------------------
-
 /// Whether history reads are served (a genesis open, or a finished scrub).
 fn history_ready<E: SqlEngine>(store: &CellStore<E>) -> bool {
     match store.scrub_status() {
@@ -876,9 +862,6 @@ fn a_checkpoint_rewritten_with_the_history_it_covers_is_never_trusted() {
         open_unkeyed(&path).is_err(),
         "an unkeyed open admitted the rewritten history"
     );
-    // Commit 7's journal row is a residue rebuilt from that receipt
-    // (EXPORT-RESIDUE-1): the open refuses at its record before the ledger
-    // pass reaches the time check.
     let error = refused(&path);
     assert_eq!(
         error, "ledger corrupt at seq 7: export journal record does not verify",
@@ -1158,10 +1141,6 @@ fn a_trimmed_restore_reseeds_the_checkpoint_through_the_scrub() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// #1551 parked round-4 blockers and shoulds (S2, S4, S7, S8, S10, S11, S12, S13)
-// ---------------------------------------------------------------------------
-
 /// S2: a malformed or unparseable checkpoint row (wrong column type,
 /// half-null export pair, invalid MAC hex) falls back cleanly to a genesis
 /// open rather than failing or trusting partial fields; tampered history
@@ -1371,7 +1350,7 @@ fn historical_frames_are_gated_before_population_selection() {
     ));
 }
 
-/// S8: `ledger()`, `export_commit_count()`, `export_record()`, and
+/// S8: `ledger`, `export_commit_count`, `export_record`, and
 /// transparency proof reads are all gated until the history scrub finishes.
 #[test]
 fn ledger_export_and_transparency_reads_are_gated_until_scrub_ends() {
@@ -1768,7 +1747,7 @@ impl SqlEngine for NthCommitFault {
     }
 }
 
-/// S12 (#1551 round 5): if `fence_durably` fails transiently when scrub first
+/// S12: if `fence_durably` fails transiently when scrub first
 /// detects a defect, the handle keeps `fence_persisted = false` and retries
 /// persisting the durable fence on subsequent calls until `_norn_meta` records
 /// `open_checkpoint:fenced` and `_norn_open_checkpoint` is deleted.
@@ -1836,7 +1815,7 @@ fn transient_fence_persistence_failure_retries_until_durable() {
     );
 }
 
-/// S10 (#1551 round 5): trimmed restores at `<= MAX_ADVANCE` (`<= 256` commits,
+/// S10: trimmed restores at `<= MAX_ADVANCE` (`<= 256` commits,
 /// e.g. 100 and 200 commits) drop the stale past-end checkpoint immediately on
 /// open and advance cleanly on subsequent periodic checkpoints.
 #[test]
@@ -1884,7 +1863,7 @@ fn a_trimmed_restore_under_max_advance_drops_stale_checkpoint_and_advances() {
     }
 }
 
-/// S10 (#1551 round 5): if an external SQLite connection mutates an already-
+/// S10: if an external SQLite connection mutates an already-
 /// scrubbed earlier row between scrub transactions, `PRAGMA data_version`
 /// changes, forcing the scrub to restart from genesis instead of stamping a
 /// checkpoint over tampered history; the restarted scrub detects the tamper
@@ -1996,7 +1975,7 @@ fn measured_model() -> norn_cell::Model {
     .expect("model")
 }
 
-/// S7/S8 (#1551 round 5): `source_disagreements` scans `_norn_fact_values` and
+/// S7/S8: `source_disagreements` scans `_norn_fact_values` and
 /// must be gated by `history_gate` until the scrub finishes.
 #[test]
 fn source_disagreements_are_gated_until_scrub_ends() {
@@ -2053,7 +2032,7 @@ fn source_disagreements_are_gated_until_scrub_ends() {
     );
 }
 
-/// S7/S8 (#1551 round 5): `analytics_delta`, `dataset_manifest`,
+/// S7/S8: `analytics_delta`, `dataset_manifest`,
 /// `observation_is_quarantined`, `observation_findings`, and `analytics_source`
 /// all scan covered history and must refuse with `Verifying` until scrub ends
 /// and `Fenced` when fenced.
@@ -2179,7 +2158,7 @@ fn fork_is_refused_while_scrub_is_incomplete_or_fenced() {
     );
 }
 
-/// S10 (#1551 round 6): if a commit extends the ledger during scrub and an
+/// S10: if a commit extends the ledger during scrub and an
 /// external connection subsequently corrupts that suffix, the `data_version`
 /// restart refreshes the scrub target to the live tail and fences the cell.
 #[test]
@@ -2234,7 +2213,7 @@ fn external_suffix_corruption_after_mid_scrub_commit_restarts_and_fences() {
     assert!(matches!(open(&path), Err(CellError::Fenced(_))));
 }
 
-/// S8/S12 (#1551 round 6): `dump_filtered`/`dump` refuse during incomplete scrub
+/// S8/S12: `dump_filtered`/`dump` refuse during incomplete scrub
 /// and on a sibling durable fence; `flow_run`/`flow_runs`/`live_runs` refuse on
 /// a sibling durable fence.
 #[test]
@@ -2322,7 +2301,7 @@ impl SqlEngine for FenceOnBeginEngine {
     }
 }
 
-/// S12 (#1551 round 6): `CellStore::bind` checks the durable fence INSIDE its
+/// S12: `CellStore::bind` checks the durable fence INSIDE its
 /// write transaction, refusing if a sibling fences between pre-check and BEGIN.
 #[test]
 fn bind_refuses_when_sibling_fences_before_bind_transaction() {
@@ -2356,8 +2335,8 @@ fn bind_refuses_when_sibling_fences_before_bind_transaction() {
     assert!(rows.is_empty(), "fenced bind must not persist a binding");
 }
 
-/// S12 (#1551 round 7): an already-acquired `StoreReader` observes a sibling
-/// durable fence written after `store.read()` was called.
+/// S12: an already-acquired `StoreReader` observes a sibling
+/// durable fence written after `store.read` was called.
 #[test]
 fn existing_store_reader_refuses_when_sibling_fences_after_acquire() {
     let dir = tempfile::tempdir().expect("directory");
@@ -2635,7 +2614,7 @@ fn assert_budgeted_links_fenced(limits: &ReactiveLimits) {
     }
 }
 
-/// S10 (#1551 round 7): a quantity commit landing during scrub whose
+/// S10: a quantity commit landing during scrub whose
 /// `_norn_quantity_history` row is corrupted externally must be caught after
 /// restart and fence the cell durably.
 #[test]
@@ -2742,7 +2721,7 @@ fn scrub_measuring_total_wake_rows(
     }
 }
 
-/// S10 (#1551 round 7/10): restarting scrub after a sibling adds > 512 commits
+/// S10 (/10): restarting scrub after a sibling adds > 512 commits
 /// keeps the TOTAL SQL rows summed across all queries in each wake <= 512.
 #[test]
 fn restart_scrub_after_large_sibling_suffix_stays_within_512_row_bound() {
@@ -2793,7 +2772,7 @@ fn restart_scrub_after_large_sibling_suffix_stays_within_512_row_bound() {
     );
 }
 
-/// S10 (#1551 round 10): a > 256-commit quantity sibling suffix stays strictly
+/// S10: a > 256-commit quantity sibling suffix stays strictly
 /// within 512 TOTAL SQL rows summed across all queries in every scrub wake.
 #[test]
 fn quantity_scrub_after_large_sibling_suffix_stays_within_512_total_rows_per_wake() {
@@ -2890,7 +2869,7 @@ fn put_at(n: u64, logical_time: u64) -> CommitBatch {
     }
 }
 
-/// S10 (#1551 round 11/12): multi-row commits (both 64+ commits x 10 events/writes
+/// S10 (/12): multi-row commits (both 64+ commits x 10 events/writes
 /// AND a single jumbo commit with 300 events + 300 writes = 600 rows > 512)
 /// resume cleanly across wakes while staying strictly <= 512 total SQL rows per wake.
 #[test]
@@ -3023,7 +3002,7 @@ fn insert_rogue_quantity_history(engine: &NativeEngine, commit_seq: u64) {
         .expect("insert rogue quantity history");
 }
 
-/// S10 (#1551 round 10): ordinary-only commits arriving during `Live` stage
+/// S10: ordinary-only commits arriving during `Live` stage
 /// re-enter suffix verification so rogue append rows at that ordinary commit
 /// fence the cell, and the final live stage repeats beyond-tail probes.
 #[test]
@@ -3081,7 +3060,7 @@ fn ordinary_commit_during_quantity_live_stage_verifies_append_and_beyond_tail() 
     );
 }
 
-/// S10 (#1551 round 9): committing valid same-handle quantity postings between
+/// S10: committing valid same-handle quantity postings between
 /// `Phase::QuantityTail` suffix wakes must not falsely fence the cell.
 #[test]
 fn same_handle_quantity_commit_during_quantity_tail_completes_without_fencing() {

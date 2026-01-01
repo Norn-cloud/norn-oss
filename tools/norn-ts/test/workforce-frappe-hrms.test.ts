@@ -10,7 +10,7 @@ const WORKFORCE_PACK = join(REPO, "registry/packs/org/workforce-canon.pack.ts")
 const FRAPPE_PACK = join(REPO, "registry/packs/frappe-hrms/frappe-hrms.pack.ts")
 const FRAPPE_LINK = join(REPO, "registry/packs/frappe-hrms/frappe-hrms.link.ts")
 
-describe("workforce canon v0.2 + Frappe HRMS v16.60.0 map-only parity pack (#1592)", () => {
+describe("workforce canon v0.2 + Frappe HRMS v16.60.0 map-only parity pack", () => {
   const results = compileDefinitionFiles(
     [WORKFORCE_PACK, FRAPPE_PACK, FRAPPE_LINK],
     (path) => ({

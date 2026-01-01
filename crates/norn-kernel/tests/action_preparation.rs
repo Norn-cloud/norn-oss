@@ -332,7 +332,7 @@ fn action_actor_decimal_derivation_commits_and_forged_actor_refuses() {
     assert_eq!(storage.ledger(), []);
 }
 
-/// #1469 S7: a field the action derives from the actor refuses when the
+/// a field the action derives from the actor refuses when the
 /// caller sends it at all, `null` included.
 #[test]
 fn a_caller_null_in_an_actor_derived_field_refuses() {

@@ -7,7 +7,7 @@ binaries.
 
 - `principal`: `PrincipalResolver` is the one seam from transport credential
   to Norn principal. `TokenPrincipals` verifies the Studio Worker's signed host
-  token (#817); `FixturePrincipals` is for tests and local smoke builds only.
+  token; `FixturePrincipals` is for tests and local smoke builds only.
 - `seed`: provisions the public three-systems demo cell idempotently.
 - `base`: the trusted base this host compiles in (`registry/core/artifacts`'
   reserved-namespace artifacts).
@@ -30,13 +30,13 @@ binaries.
 
 ## Binaries
 
-- `norn-dev-host` (native): the host behind `norn dev` (#207). One process
+- `norn-dev-host` (native): the host behind `norn dev`. One process
   owns the project's SQLite cell, serves the same dispatch on a loopback
   address, and admits and installs each compiled set; a failed compile,
   admission or install keeps the last good revision serving.
 - `norn-olapd` (native, `duckdb` feature): the tenant analytics engine as a
   sidecar next to the cell host. It serves `norn_cell::analytics`' typed
-  operations over HTTP to the cells. OLAP-CRED-1 (#1493): each call carries
+  operations over HTTP to the cells. OLAP-CRED-1: each call carries
   the calling cell's own credential, an Ed25519-signed `nolap2.<kid>.<tenant>.
   <expires_ms>.<body sha256>.<sig>` the cell mints for its own tenant only,
   living two minutes (`norn_api::olap_credential`). The signature also covers
@@ -50,7 +50,7 @@ binaries.
   deploy them together.
 
   The daemon authorizes each request completely before it routes or parses it
-  (OLAP-04). #1747: the credential is verified from the request's head, for
+  (OLAP-04). The credential is verified from the request's head, for
   the operation the path names and the body digest it carries, before any
   body byte is read; the body then read must have that digest, and its
   `tenant` must be the credential's. Every refusal up to there (missing,

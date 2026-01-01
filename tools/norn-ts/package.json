@@ -13,7 +13,7 @@
     "norn-ts": "./src/cli.ts"
   },
   "private": true,
-  "description": "norn-effect/2 authoring profile: pinned effect declarations, native Rust authoring CLI bridge, conformance/rejection corpus (T7-EFX-1)",
+  "description": "norn-effect/2 authoring profile: pinned effect declarations, native Rust authoring CLI bridge, conformance/rejection corpus",
   "license": "Apache-2.0",
   "type": "module",
   "scripts": {

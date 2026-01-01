@@ -1,6 +1,5 @@
-//! Decider laws for the real action transition (T2-KER-3, #2536):
-//! `norn_kernel::action::VersionedAction` and `decide_authorized` (#2825).
-//!
+//! Decider laws for the real action transition:
+//! `norn_kernel::action::VersionedAction` and `decide_authorized`.
 //! Unlike `psm_action_transition.rs` (model refinement from the empty
 //! slice), these properties start from **arbitrary authority slices** —
 //! owner-version maps including `u64::MAX - 1` / `u64::MAX`, recorded and
@@ -707,8 +706,6 @@ fn psm_mutant_action_world_sensitive_idempotency_is_caught() {
         "{failure}"
     );
 }
-
-// ------------------------------------------- authorization stage (#2825)
 
 /// A shell with fixed verdicts that records which checks were asked for.
 struct Shell {

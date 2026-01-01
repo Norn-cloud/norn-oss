@@ -271,7 +271,7 @@ pub struct Expression {
 pub struct DialectExpression {
     /// OSI dialect name.
     pub dialect: Dialect,
-    /// Expression text; never executed by this slice.
+    /// Expression text; never executed by this change.
     pub expression: String,
 }
 

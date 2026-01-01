@@ -1,4 +1,3 @@
-// Deterministic core policy (#3299); host adapters retain their own arithmetic/collections.
 #![deny(
     clippy::float_arithmetic,
     clippy::integer_division,
@@ -278,7 +277,7 @@ pub use widget_ux::{
     WidgetView, WidgetViewKind, WidgetViewSubject, ZenCondition,
 };
 
-/// Representation-independent JSON number classification (issue #2440).
+/// Representation-independent JSON number classification.
 /// Re-exported so downstream kernel crates share one number rule without a
 /// direct `norn-canonical` edge.
 pub use norn_canonical::{JsonNumber, JsonNumberKind, json_tree_from_value};
@@ -289,7 +288,7 @@ pub use norn_canonical::counters;
 
 /// Norn1 canonical JSON and hash profiles, re-exported so ring-0 crates that
 /// content-address their own declarative data (the `norn-expr` type
-/// environment, T1-EXPR-2) use the one canonical form without a direct
+/// environment) use the one canonical form without a direct
 /// `norn-canonical` edge (SKELETON.md: `norn-expr ← zen-expression, ir`).
 pub mod canonical {
     pub use norn_canonical::{
@@ -398,21 +397,6 @@ pub struct ArtifactProvenance {
 mod policy_value;
 pub use policy_value::PolicyValue;
 
-// Generic JSON carried inside IR payloads.
-//
-// Deserialization goes through `norn_canonical::deserialize_json_tree`
-// (number rule: `norn_canonical::JsonNumber`) rather than a derived untagged visitor, so a
-// number decodes to the same `f64` whether or not
-// `serde_json/arbitrary_precision` is enabled anywhere in the build graph
-// (issue #2440). With that feature a derived untagged enum sees numbers as a
-// private single-entry map and silently decodes them as `Object`.
-//
-// `Deserialize` keeps each number's origin as `serde_json` reports it: JSON
-// text decodes like the historical default-profile parse, and
-// `serde_json::from_value` of an in-memory `Value` keeps the constructed bits
-// (see `norn_canonical::deserialize_json_tree`). `json_tree_from_value` is the
-// explicit in-memory conversion; `JsonValueDeserializer` decodes typed data
-// from a `JsonValue` with exact `f64`s.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 #[serde(untagged)]
 pub enum JsonValue {
@@ -434,11 +418,10 @@ impl<'de> Deserialize<'de> for JsonValue {
 }
 
 /// A `serde` deserializer over an owned [`JsonValue`].
-///
 /// Decoding typed data straight from IR JSON (instead of
 /// `serde_json::to_value` + `serde_json::from_value`) keeps every number's
 /// exact `f64` and never reaches `serde_json`'s number representation, so the
-/// result cannot depend on `serde_json/arbitrary_precision` (issue #2440).
+/// result cannot depend on `serde_json/arbitrary_precision`.
 /// Numbers are visited as `f64`, matching what `serde_json::from_value`
 /// produced for `to_value` of this type in the default profile.
 pub struct JsonValueDeserializer<E> {
@@ -567,9 +550,8 @@ impl norn_canonical::JsonTree for JsonValue {
 }
 
 /// Source text of one ZEN Expression (the IR's single expression language,
-/// ruling 2026-09-25 §3): a decision-table cell, switch condition, expression
+/// ): a decision-table cell, switch condition, expression
 /// assignment, or action precondition.
-///
 /// Stored verbatim; parsing and type checking belong to `norn-expr` and
 /// `norn-checker`.
 #[derive(
@@ -616,8 +598,7 @@ pub enum ActionEffectProgram {
     /// (`objectIdField`), pinned by Entity artifact identity. `lifecycle` is
     /// the lifecycle property and `transition` the transition id it declares;
     /// the lifecycle owns the source states, the target state, and the
-    /// guards, so the effect writes that one property and nothing else
-    /// (T3-LIFE-3, #2867).
+    /// guards, so the effect writes that one property and nothing else.
     FireTransition {
         object_id_field: String,
         object_kind: String,
@@ -852,12 +833,11 @@ impl JsonValue {
 /// A declared payload field, retaining the distinction between a missing key
 /// and an explicitly supplied JSON `null` while legacy diagnostics remain
 /// JSON-path based.
-///
 /// The value is stored as the raw wire JSON so decoding stays lenient (a
 /// malformed member becomes a `norn-checker` diagnostic, not a decode error).
 /// `T` is the member's typed contract: it is used only for the derived JSON
 /// Schema, and `norn-checker` decodes the raw value into `T` to report
-/// path-based diagnostics. Every member declares its contract (T1-IR-2): there
+/// path-based diagnostics. Every member declares its contract: there
 /// is no untyped default, so the reserved `extensions` slot is the only
 /// generic JSON member of a payload root.
 ///
@@ -1365,7 +1345,7 @@ define_payload_root!(
 // The View root ([`ViewIrPayload`]).
 define_payload_root!(
     /// The payload of a `source_schema` artifact: a discovered source schema
-    /// ([`source_schema::SourceSchemaIr`], T8-SRC-1).
+    /// ([`source_schema::SourceSchemaIr`]).
     #[schemars(with = "source_schema::SourceSchemaIr")]
     SourceSchemaPayload {
         required {
@@ -2110,7 +2090,7 @@ pub struct GraphLoadPlan {
     pub can_execute: bool,
 }
 
-/// Emit the envelope schema with `kind` and `payload` paired in each branch (T1-IR-2).
+/// Emit the envelope schema with `kind` and `payload` paired in each branch.
 #[must_use]
 pub fn artifact_envelope_schema() -> Schema {
     schema_for!(ArtifactEnvelope)
@@ -2163,7 +2143,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// #2440: generic IR JSON decodes to the same value from bytes, from a
+    /// generic IR JSON decodes to the same value from bytes, from a
     /// `serde_json::Value`, and through the flattened envelope, whether or not
     /// `serde_json/arbitrary_precision` is enabled (CI runs both).
     #[test]
@@ -2205,7 +2185,7 @@ mod tests {
         assert!(serde_json::from_str::<JsonValue>("1e400").is_err());
     }
 
-    /// #2440 review: a constructed near-halfway float keeps its bits through
+    /// review: a constructed near-halfway float keeps its bits through
     /// `to_value` -> `JsonValue` and through `JsonValueDeserializer`, under
     /// both `serde_json` profiles (CI runs both).
     #[test]

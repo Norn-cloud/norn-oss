@@ -77,7 +77,7 @@ mod tests {
 
     use super::Role;
 
-    /// #1723: an item compiled out under `cfg(kani)` breaks every Kani
+    /// an item compiled out under `cfg(kani)` breaks every Kani
     /// harness that depends on the crate, before the model checker starts.
     /// The crates those harnesses build never condition source on the
     /// absence of that cfg.

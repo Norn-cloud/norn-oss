@@ -467,7 +467,6 @@ pub(super) fn check_versions<E, C, T, V: CommitView + ?Sized>(
     view: &V,
     authorization: Option<&ObservationAuthorization>,
 ) -> Result<(), CommitError<V::Error>> {
-    // ID-STABLE-1: event payloads never establish the per-write observation authority.
     let authorized = authorization.map(ObservationAuthorization::indexed);
     for write in &commit.writes {
         if matches!(write.mutation, FactMutation::Put { .. }) {

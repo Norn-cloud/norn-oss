@@ -1,11 +1,3 @@
-//! Observed snapshot reconciliation (#2990, lead decision 2026-10-02).
-//!
-//! Observations record history, rather than authorizing commands. They use
-//! the effective declared lifecycle, skip guards, and retain the snapshot's
-//! provenance. An ambiguous or unreachable move emits a unified quality
-//! finding, never a `FactChange::Set` of a lifecycle property. Hosts admit the
-//! source and mapping before calling this path; command paths remain unchanged.
-
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::convert::Infallible;
 use std::ops::{Deref, DerefMut};
@@ -85,7 +77,7 @@ pub enum ObservationEvent {
         /// The typed, versioned finding.
         fact: DataQualityFinding,
     },
-    /// The source deleted the object (#3013). Nothing is erased: either its
+    /// The source deleted the object. Nothing is erased: either its
     /// lifecycle reached the mapping's `onDelete` terminal state through
     /// observed transitions (emitted before this event), or it was
     /// tombstoned ([`OBSERVED_TOMBSTONE_TYPE`]).
@@ -99,7 +91,7 @@ pub enum ObservationEvent {
         provenance: InstanceProvenance,
     },
     /// A tombstoned object was observed again under the same key: the
-    /// tombstone is lifted (#3013).
+    /// tombstone is lifted.
     ObservedRecreated {
         /// The object.
         key: FactKey,
@@ -108,7 +100,7 @@ pub enum ObservationEvent {
     },
 }
 
-/// The system type of observed-delete tombstones (#3013): one object per
+/// The system type of observed-delete tombstones: one object per
 /// tombstoned object, keyed by [`tombstone_key`], with `objectType`, `key`,
 /// `at` (when the source deleted it), `source` (the source record's stable
 /// id), `mappingVersion`, and `provenance` (the source delete's
@@ -696,10 +688,8 @@ impl ObservationAuthorization {
     /// confers no ownership on a source system and exempts no endpoint/type law.
     /// Sealing records intent only: standing and edge support are decided over
     /// the final claim set, so claims merged later can still refuse the edge.
-    ///
     /// The kernel sees prepared claims only. No production caller may land before
-    /// the #877 planner prepares every retained claim of the edge and contribution.
-    ///
+    /// the planner prepares every retained claim of the edge and contribution.
     /// # Errors
     /// Missing source expectation, undeclared role, or an unrelated mutation.
     pub fn seal_observed_link_claim<E, C, T>(
@@ -1046,10 +1036,6 @@ impl ObservationAuthorization {
     /// match an exact sealed mapping or pending-resolution intent.
     #[must_use]
     pub fn validates<E, C, T>(&self, commit: &CellCommit<E, C, T>) -> bool {
-        // INGEST-BATCH-1: every membership and count below is the same check
-        // as a scan of the commit, answered from indexes built once, so one
-        // page of N records validates in O(N) rather than O(N²). The checks,
-        // and what each refuses, are unchanged.
         let mut writes_by_key: BTreeMap<&FactKey, Vec<&FactWrite>> = BTreeMap::new();
         for write in &commit.writes {
             writes_by_key.entry(&write.key).or_default().push(write);
@@ -1185,7 +1171,6 @@ impl ObservationAuthorization {
     /// complete findings of every prepared write and guarded read whose type
     /// has a law that reads a link, over the state the commit leaves. The
     /// commit's own admission recomputes the same findings and compares them.
-    ///
     /// # Errors
     /// An unreadable link target, unsupported semantics or exhausted fuel.
     pub fn refresh_link_findings<E, C, T, V: crate::CommitView + ?Sized>(
@@ -1275,7 +1260,6 @@ impl ObservationAuthorization {
     /// subject is quarantined; the commit's admission recomputes and compares
     /// it. A change that restores the target resolves the finding through
     /// recovery, which reads the current target.
-    ///
     /// # Errors
     /// More linked subjects on one target than the bound, an unreadable
     /// subject or target, unsupported semantics or exhausted fuel.
@@ -1600,7 +1584,6 @@ pub fn observation_typed_fuel(
 /// rule by rule, by the per-row path's own evaluation: the effective values,
 /// every property check and invariant, then every governing law. A law that
 /// reads a link refuses: a dataset row has no links.
-///
 /// # Errors
 /// Invalid effective values, exhausted evaluation fuel, a law that reads a
 /// link, or unsupported law semantics.
@@ -1728,16 +1711,12 @@ pub fn verify_finding_values(
             && expected.message == finding.message
             && expected.outcome == finding.outcome
             && expected.severity == finding.severity
-            // DIAG-REASON-1: compared values, when recorded, are what the
-            // replay reads; a finding retained before they were recorded
-            // carries none and claims none.
             && (finding.values.is_empty() || expected.values == finding.values)
     }))
 }
 
 /// OBS-EVIDENCE-1: revalidate one rule under its pinned catalog, independent of old outcome values.
 /// The caller authenticates the finding and supplies its retained definition model.
-///
 /// # Errors
 /// Unsupported semantics, exhausted evaluation fuel or invalid finding construction.
 pub fn finding_rule_is_violated(
@@ -2086,7 +2065,6 @@ pub fn prepare_observed_snapshot(
 
 /// OBS-LINK-CLAIM-1: retain a claim as an ordinary observed registry object.
 /// The mapping boundary authenticates the claim against its retained bundle.
-///
 /// # Errors
 /// Invalid claim identity/properties or ordinary observation preparation failure.
 pub fn prepare_observed_link_claim_snapshot(
@@ -2184,7 +2162,7 @@ fn evaluate_observed_invariants(
 }
 
 /// Observed again under the same key: lift the tombstone (when the host read
-/// it into the slice), as an observed recreate (#3013).
+/// it into the slice), as an observed recreate.
 fn lift_tombstone(
     slice: &FactSlice,
     key: &FactKey,
@@ -2206,7 +2184,7 @@ fn lift_tombstone(
     }
 }
 
-/// An admitted source delete of one object (#3013).
+/// An admitted source delete of one object.
 #[derive(Debug, Clone, Copy)]
 pub struct ObservedDelete<'a> {
     /// The deleted object.
@@ -2218,25 +2196,6 @@ pub struct ObservedDelete<'a> {
     pub provenance: &'a InstanceProvenance,
 }
 
-/// Prepare a source delete against the read slice, which must hold the
-/// object and its [`tombstone_key`] (#3013, lead decision 2026-10-02).
-///
-/// Nothing is ever erased:
-///
-/// - an object that does not exist, or is already tombstoned, changes
-///   nothing (the delivery is still consumed by the host commit);
-/// - when every `onDelete` state is reachable by a unique shortest declared
-///   path, the object takes those paths as observed transitions
-///   (`snapshot_catch_up`, guards skipped; none when it already sits in
-///   them), one aggregate [`FactEvent::Modified`] is emitted when those
-///   transitions changed its stored values, then [`ObservationEvent::ObservedDeleted`] with
-///   `tombstoned: false`;
-/// - otherwise the object is tombstoned: a [`OBSERVED_TOMBSTONE_TYPE`]
-///   object records when and where it was deleted, and
-///   [`ObservationEvent::ObservedDeleted`] has `tombstoned: true`. The
-///   object keeps its values; hosts hide tombstoned objects from default
-///   reads.
-///
 /// # Errors
 ///
 /// Returns an [`ObservationRefusal`] without modifying state.

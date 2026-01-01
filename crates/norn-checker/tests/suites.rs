@@ -54,8 +54,6 @@ mod defined_concepts;
 mod definition_catalog;
 #[path = "definitions_diff.rs"]
 mod definitions_diff;
-#[path = "demo_measurements.rs"]
-mod demo_measurements;
 #[path = "deontic.rs"]
 mod deontic;
 #[path = "diagnosis.rs"]

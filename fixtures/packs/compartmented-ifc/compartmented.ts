@@ -1,15 +1,15 @@
 import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
 
-/**
- * Synthetic compartmented need-to-know disclosure benchmark (#1874).
- *
- * Exercises incomparable compartments (`compartment.alpha`, `compartment.beta`)
- * and their conjunction (`compartment.alpha` + `compartment.beta`) across point
- * reads, reveals, action references (`ACTION-REF-IFC-1`), `ORIGIN-DATAFLOW-1`,
- * `LIFE-SOUND`, `RED-TEAM-1`, Cedar policy enforcement, and `SqliteCell` commits.
- * Makes no claim of ordered Bell-LaPadula level dominance.
- */
+
+
+
+
+
+
+
+
+
 
 const Scope = ["orgId", "environmentId"] as const
 const Access = { artifactId: "intel.compartment.access.policy", version: "0.1.0" } as const

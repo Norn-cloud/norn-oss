@@ -101,7 +101,6 @@ fn scenario(trace: &Value, bounds: &Value, kind: &str) -> Result<GuaranteeScenar
         states,
     })
 }
-// PROOF-GUARANTEE-1: presentation carries actual bound records, never authority.
 fn assessment(kind: &str, status: &str, reason: &str) -> (GuaranteeVerdict, GuaranteeLevel) {
     let verdict = match (kind, status) {
         ("non_vacuity", "violation") | ("initialization" | "preservation", "ok") => {

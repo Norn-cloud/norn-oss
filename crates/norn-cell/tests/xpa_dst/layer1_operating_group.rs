@@ -74,7 +74,6 @@ pub(super) fn ccy_rev(
 /// combined management views, and the fail-closed 4-tier `OperatingGroup`
 /// projection ladder bound to real cell cuts and leg-bound verified `main`
 /// export records.
-///
 /// # Errors
 /// Returns an error if any isolation, authentication, or ladder refusal rule fails.
 pub fn verify_single_book_and_operating_group_ladder() -> Result<(), String> {

@@ -4,6 +4,8 @@ tasks:
     inputs:
       - "package.json"
       - "bun.lock"
+    deps:
+      - "authoring:install"
     options:
       cache: false
   typecheck:

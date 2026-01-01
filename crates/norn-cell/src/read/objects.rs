@@ -23,11 +23,11 @@ pub(super) type EffectiveMarkings = BTreeMap<String, Vec<String>>;
 
 const MAX_MARKING_SUMMARY_VARIANTS: usize = 4_096;
 /// Bound on historical fact versions scanned per concrete type to prove
-/// classification completeness; exceeding this bound fails closed (#1559).
+/// classification completeness; exceeding this bound fails closed.
 const MAX_HISTORY_COMPLETENESS_SCAN: i64 = 10_000;
 
 /// One grouped or filtered question path that holds (or cannot be proved free
-/// of) a marking label in the evaluated world (PRIVACY-4, S2 #1547/#1559).
+/// of) a marking label in the evaluated world (PRIVACY-4, S2 /#1559).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MarkedQuestionPath {
     /// A historical question reads retained versions where at least one
@@ -526,9 +526,8 @@ impl<'a, E: SqlEngine> StoreReader<'a, E> {
 
     /// Durable classifications of the occurrence/version of one fact,
     /// independent of its unchanged property values. Missing snapshot markers
-    /// return `None` and must fail closed; under sparse markings (#1533), a
+    /// return `None` and must fail closed; under sparse markings, a
     /// verified snapshot with no stored occurrence row represents the empty set.
-    ///
     /// # Errors
     /// Unknown type, malformed marking JSON, or a SQL-engine error.
     pub fn fact_occurrence_markings(
@@ -659,13 +658,12 @@ impl<'a, E: SqlEngine> StoreReader<'a, E> {
     }
 
     /// Whether any version, current, past or deleted, of `object_type` or a
-    /// subtype in `world` holds a label on `property` (S2, #1547). A question
+    /// subtype in `world` holds a label on `property` (S2). A question
     /// that reads history groups or filters on retained values, which the
     /// live [`Self::property_marking_summary`] does not see once a row is
     /// deleted or relabelled. One seek of the partial nonempty version index
     /// per concrete type, which `INDEXED BY` holds to: a plan that could not
     /// use it fails, never scans.
-    ///
     /// # Errors
     /// Unknown type or a SQL-engine error.
     pub fn property_history_marked(
@@ -723,11 +721,10 @@ impl<'a, E: SqlEngine> StoreReader<'a, E> {
     /// Whether any object version, current or past, holds a marking label.
     /// A cell that holds none serves every field as itself whatever its
     /// catalog; one that holds any projects them, and a label its catalog
-    /// does not resolve withholds its field (S2, S3, #1547). A declassified
+    /// does not resolve withholds its field (S2, S3). A declassified
     /// current label leaves the labels of the versions before it, so both
     /// tables count. One probe of each partial nonempty index, which
     /// `INDEXED BY` holds to: a plan that could not use it fails, never scans.
-    ///
     /// # Errors
     /// SQL errors.
     pub fn stores_markings(&self) -> Result<bool, CellError> {
@@ -825,8 +822,7 @@ impl<'a, E: SqlEngine> StoreReader<'a, E> {
     /// subtype) in `world` lacks an immutable marking snapshot or a property
     /// marking row for `property` (fail closed when historical classification
     /// evidence is missing or the indexed root range exceeds the history
-    /// completeness scan bound, #1559 S2c).
-    ///
+    /// completeness scan bound, c).
     /// # Errors
     /// Unknown type or a SQL-engine error.
     pub fn property_history_unclassified(

@@ -599,7 +599,6 @@ fn three_systems_derive_exactly_the_canon_flow_sums() {
         ("canon.OrderLine", "quantity", "due_at", false),
         ("canon.Holding", "quantity", "observed_at", true),
         ("canon.Holding", "stock_cost", "observed_at", true),
-        // METRIC-GRAIN-LINK-1: a posting has no time of its own; it takes its event's.
         ("canon.Posting", "amount", "occurred_at", false),
         // A settlement is summed per currency by its optional event's time; one
         // without an event is counted as unlinked, never bucketed.
@@ -619,7 +618,6 @@ fn three_systems_derive_exactly_the_canon_flow_sums() {
         )
     });
     assert_eq!(derived, BTreeSet::from(expected));
-    // METRIC-UNIT-PARTITION-1: each sum names where its unit is stored.
     for candidate in space.candidates() {
         let partition: Vec<_> = candidate
             .unit_partition

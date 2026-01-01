@@ -2,9 +2,6 @@ import { expect, test } from "bun:test"
 import { compileModule } from "../src/native-compiler.ts"
 import { checker } from "./checker.ts"
 
-// ModelIR (#1171 M1): `Norn.model` lowers to one `model` artifact whose
-// outputs reuse the property lowering; the Rust checker resolves the input
-// type and its features.
 const scope = { orgId: "org_demo", environmentId: "dev" }
 
 const SOURCE = `import { Schema } from "effect"

@@ -234,7 +234,7 @@ export interface paths {
         /**
          * `POST /v1/decisions/{id}:decide`.
          * @description For the approval of a parked action call (APPROVAL-1) the decider is
-         *     never the call's requester (#618), and no flow turn runs: the answer is
+         *     never the call's requester, and no flow turn runs: the answer is
          *     recorded, and an approved call then runs through the shared action
          *     dispatch only under the requester's current authority ([`AsStarter`]:
          *     the host runs it only when it can establish that authority, which a
@@ -526,7 +526,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * HOST-READ-3: one page of a grid query over a concept's objects (D67).
+         * HOST-READ-3: one page of a grid query over a concept's objects.
          * @description # Errors
          *     A denied gate (the opaque 403), an undeclared type (404), an invalid query
          *     (400 with every violation), a cursor that does not continue it (400
@@ -551,7 +551,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * HOST-READ-3: one object as a grid shows it (D67): withheld under
+         * HOST-READ-3: one object as a grid shows it: withheld under
          *     Population alone; absent, invisible and quarantined objects refuse alike.
          *     Row authorization runs outside the cell lock; the row and its quarantine
          *     are read under one snapshot.
@@ -622,7 +622,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * HOST-READ-4: where an object's current version came from (D67).
+         * HOST-READ-4: where an object's current version came from.
          * @description # Errors
          *     A denied gate (the opaque 403); an absent, quarantined, withheld or
          *     source-withheld object, or one without a retained source bundle (one 404);
@@ -646,7 +646,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * HOST-READ-4: one page of the links touching an object (D67).
+         * HOST-READ-4: one page of the links touching an object.
          * @description # Errors
          *     A denied gate (the opaque 403); an absent, invisible or quarantined object
          *     (404); an invalid query (400 with every violation); a cursor that does not
@@ -840,7 +840,7 @@ export interface paths {
         };
         /**
          * `GET /v1/questions:catalog`: the metrics, object types and engine bounds
-         *     an ad-hoc question is built from, for this caller (D67: only what the
+         *     an ad-hoc question is built from, for this caller (only what the
          *     caller may read the population of).
          *     # Errors
          *     No actor or a scope that is not this cell's (one opaque 403), or a host
@@ -866,7 +866,7 @@ export interface paths {
         put?: never;
         /**
          * F2b: admit an ad-hoc question against the cell's declared metrics and
-         *     answer it once, under the same row gates and D53 redaction as a named
+         *     answer it once, under the same row gates and redaction as a named
          *     question. Nothing is installed.
          *     # Errors
          *     Any ungranted metric or type, or an undeclared metric from a caller who
@@ -1110,7 +1110,7 @@ export interface components {
             commitSeq: number;
             /**
              * @description The receipt hash for a reader with Values over the whole cell, else
-             *     its keyed handle (D53): the raw hash chains every earlier event.
+             *     its keyed handle: the raw hash chains every earlier event.
              */
             receiptHash: string;
             /**
@@ -1186,7 +1186,7 @@ export interface components {
             diagnostics: components["schemas"]["RefusalDiagnostic"][];
             /**
              * @description The plain-words restatement of the admitted payload a signer signs
-             *     (D59); null when not admitted or the kind has no restatement.
+             *     null when not admitted or the kind has no restatement.
              */
             restatement: string | null;
             /** @description Lower-case hex SHA-256 of `restatement`; null with it. */
@@ -1339,7 +1339,7 @@ export interface components {
              * @description The commit.
              */
             commitSeq: number;
-            /** @description The receipt hash, or its keyed handle (D53). */
+            /** @description The receipt hash, or its keyed handle. */
             receiptHash: string;
             /**
              * Format: int64
@@ -1549,7 +1549,7 @@ export interface components {
             /**
              * @description The commit receipt's hash, for a reader granted Values on every object
              *     type of the cell; every other reader gets its keyed handle
-             *     (`norn.receipt/1`, D53), since the receipt commits to the ledger head
+             *     (`norn.receipt/1`), since the receipt commits to the ledger head
              *     and so to every earlier event's values. Null when the cell holds no
              *     handle key.
              */
@@ -1616,7 +1616,7 @@ export interface components {
         /** @description `POST /v1/cell/definitions:plan` and `:apply`. */
         DefinitionsChangeRequest: {
             /**
-             * @description The pack's approvals (#1469): admitted against the submitted set's
+             * @description The pack's approvals: admitted against the submitted set's
              *     actions, and installed with it in one transaction, so a new action
              *     is never live without its gate. A plan returns each one's
              *     restatement; an apply carries each one's `signoff` of it and the
@@ -1854,7 +1854,7 @@ export interface components {
         };
         /**
          * @description One effective-dated parameter resolved and pinned during an action commit
-         *     (D07, PARAM-EXACT-1, PARAM-BOUND-1).
+         *     (PARAM-EXACT-1, PARAM-BOUND-1).
          */
         NornActionActionParameterPin: {
             /**
@@ -1954,7 +1954,7 @@ export interface components {
             object: components["schemas"]["NornActionFactKey"];
             /**
              * @description Effective-dated parameter pins resolved by declared parameter slices
-             *     (D07, PARAM-EXACT-1, PARAM-BOUND-1).
+             *     (PARAM-EXACT-1, PARAM-BOUND-1).
              */
             parameterPins?: components["schemas"]["NornActionActionParameterPin"][];
             /** @description Successful precondition results, in declaration order. */
@@ -2436,7 +2436,7 @@ export interface components {
             severity: components["schemas"]["NornIrDiagnosticSeverity"];
             span: components["schemas"]["NornCheckerDiagnosticSpan"] | null;
             tier: components["schemas"]["NornCheckerTier"] | null;
-            /** @description A run that shows the finding, when the check found one; absent otherwise (D84: additive). */
+            /** @description A run that shows the finding, when the check found one; absent otherwise (additive). */
             witness?: components["schemas"]["NornCheckerWitness"];
         };
         /** @description A JSON pointer and optional source-text range for a checker finding. */
@@ -2989,7 +2989,7 @@ export interface components {
         /**
          * @description A reference to a unit of measure in a standard unit vocabulary (ruling
          *     2026-09-25 §27). The code is not interpreted here; resolving it against the
-         *     vocabulary is registry work (T8-STD-1).
+         *     vocabulary is registry work.
          */
         NornGuaranteesUnitRef: {
             /** @description The unit's code in `system` (UCUM `kg`, `m/s`; QUDT `unit:KiloGM`). */
@@ -3309,7 +3309,7 @@ export interface components {
             entitlement: components["schemas"]["NornIrEntitlementMatchKind"];
         };
         /**
-         * @description Restricted `AccessIR` v1 (T5-AZ-2, #2577; ruling 2026-08-27 §2/§7, retained by
+         * @description Restricted `AccessIR` v1 (/§7, retained by
          *     2026-09-25): the typed access predicate that `norn-authz` compiles to Cedar.
          *
          *     The grammar is closed. A rule is a conjunction (`allOf`) of typed
@@ -3318,7 +3318,7 @@ export interface components {
          *     carried here. Expressions may only compute typed context values outside
          *     Cedar; a rule compares such a value through [`AccessCondition::Context`].
          *
-         *     The [`PolicyRoot::Access`] form of a `policy` artifact (#2879).
+         *     The [`PolicyRoot::Access`] form of a `policy` artifact.
          */
         NornIrAccessIr: {
             accessVersion: components["schemas"]["NornIrIrVersion01"];
@@ -3331,7 +3331,7 @@ export interface components {
             /** @description Identity of the policy artifact; prefixes every compiled Cedar policy id. */
             policyId: string;
             /**
-             * @description Declared entries of the principal attribute catalog (#1091): the
+             * @description Declared entries of the principal attribute catalog: the
              *     roles, role profiles and scoped attributes a decision may read as
              *     typed principal inputs. A scoped attribute's type must agree with
              *     every `principalAttribute` use `norn-authz` infers for it.
@@ -3514,7 +3514,6 @@ export interface components {
          *     the lifecycle property and `transition` the transition id it declares;
          *     the lifecycle owns the source states, the target state, and the
          *     guards, so the effect writes that one property and nothing else
-         *     (T3-LIFE-3, #2867).
          */
         NornIrActionEffectProgramOneOf1: {
             /** @description Bind a host-authenticated Function result before firing the transition. */
@@ -4895,7 +4894,7 @@ export interface components {
             /**
              * Format: uint64
              * @description Deterministic fuel per decision, in Norn ZEN metering units.
-             *     Provisional and uncalibrated until `T3-BUDGET-1`.
+             *     Provisional and uncalibrated until ``.
              */
             fuel_units: number;
         };
@@ -5521,10 +5520,10 @@ export interface components {
          * @description Where customization code runs.
          *
          *     `effectful_ts` and `wasm` are retired and do not decode: there is no
-         *     server-side custom TypeScript runtime (ruling 2026-09-25 §11), and inline
-         *     custom execution is rejected in v1 (ruling 2026-09-27 compute boundary
-         *     §1/§2, D33). Custom code is a pool Function invoked through `perform`
-         *     (T1-FN-1, #2776). The checker reports them as
+         *     server-side custom TypeScript runtime (), and inline
+         *     custom execution is rejected in v1 ( compute boundary
+         *     §1/§2). Custom code is a pool Function invoked through `perform`
+         *     . The checker reports them as
          *     `customization.validation.retired_boundary`.
          * @enum {string}
          */
@@ -5602,7 +5601,7 @@ export interface components {
         };
         /**
          * @description The namespace a tenant (or a package) adds members under (`acme`).
-         *     Allocated by the registry (T8-REG-4); unique per tenant.
+         *     Allocated by the registry; unique per tenant.
          */
         NornIrExtensionNamespace: string;
         /**
@@ -5752,7 +5751,7 @@ export interface components {
         };
         /** @enum {string} */
         NornIrFoldOrderKind: "string" | "integer";
-        /** @description Declarative freshness requirement; it chooses no runtime in this slice. */
+        /** @description Declarative freshness requirement; it chooses no runtime in this change. */
         NornIrFreshnessPolicy: {
             /** @enum {string} */
             kind: "live";
@@ -5826,7 +5825,7 @@ export interface components {
             label?: string;
         };
         /**
-         * @description Limits for an inline custom helper (§1 row 6). D33 admits none in v1, so
+         * @description Limits for an inline custom helper (§1 row 6). admits none in v1, so
          *     these only bind a future admission; the helper's fuel is charged to the
          *     enclosing decision and turn budget.
          */
@@ -5881,11 +5880,11 @@ export interface components {
         /**
          * @description A declared identity rule: normalization applied to key components before
          *     comparison, and the entity-resolution policy that matches incoming records
-         *     to existing objects (T8-ID-1 resolves the reference and runs the policy).
+         *     to existing objects (resolves the reference and runs the policy).
          */
         NornIrIdentityRule: {
             /**
-             * @description Name of the entity-resolution policy artifact (T8-ID-1). Omitted:
+             * @description Name of the entity-resolution policy artifact. Omitted:
              *     records match only on equal normalized key values.
              */
             matchPolicy?: string;
@@ -6164,7 +6163,7 @@ export interface components {
              * @description Graph imports. In `zen-engine` an import names a policy document (a
              *     dictionary of output-column types). Norn has no such artifact: value
              *     types come from `EntityIR` v2, so no import resolves and the Norn
-             *     profile rejects every one (T3-DEC-1); the evaluator never loads one.
+             *     profile rejects every one; the evaluator never loads one.
              */
             imports?: string[];
             nodes: components["schemas"]["NornIrJdmNode"][];
@@ -6175,7 +6174,7 @@ export interface components {
          * @description JDM hit policy shared by decision tables and switch nodes.
          *
          *     DMN policies other than `first`, `collect` and `unique` translate or are
-         *     rejected at DMN ingress (T3-DEC-4); they have no JDM representation.
+         *     rejected at DMN ingress; they have no JDM representation.
          */
         NornIrJdmHitPolicy: ("first" | "collect") | "unique";
         /**
@@ -6254,7 +6253,7 @@ export interface components {
             type: "functionNode";
         };
         /**
-         * @description Custom (adapter-evaluated) node. Outside the Norn profile (D33 v1):
+         * @description Custom (adapter-evaluated) node. Outside the Norn profile (v1):
          *     decodable only so the checker can reject it with a diagnostic.
          */
         NornIrJdmNodeOneOf7: {
@@ -6284,7 +6283,7 @@ export interface components {
             /**
              * @description Key of the referenced decision graph: the `artifactId` of a `RuleIR` v2
              *     rule that the envelope declares as a required `rule` dependency. The
-             *     checker resolves it and bounds the sub-decision closure (T3-DEC-1).
+             *     checker resolves it and bounds the sub-decision closure.
              */
             key: string;
             /**
@@ -6979,7 +6978,7 @@ export interface components {
              * @description The terminal state a source delete of the record means (`cancelled`),
              *     reached by observed transitions when the lifecycle declares a unique
              *     shortest path to it; otherwise the deleted object is tombstoned
-             *     (#3013). Omitted when the mapping declares none.
+             *     . Omitted when the mapping declares none.
              */
             onDelete?: string;
             /** @description The lifecycle property. */
@@ -7021,7 +7020,7 @@ export interface components {
         /**
          * LimitProfileRef
          * @description The identity of the limit profile a turn or transition was admitted under,
-         *     as recorded in receipts (ruling 2026-09-27 §1/§4).
+         *     as recorded in receipts (/§4).
          */
         NornIrLimitProfileRef: {
             /** @description Profile family identifier. */
@@ -7502,7 +7501,7 @@ export interface components {
             member: components["schemas"]["NornIrMember"];
             version: string;
         };
-        /** @description Working-memory targets (§1 row 4). Allocation metering is `T3-BUDGET-1`. */
+        /** @description Working-memory targets (§1 row 4). Allocation metering is ``. */
         NornIrMemoryLimits: {
             /**
              * Format: uint64
@@ -7770,7 +7769,7 @@ export interface components {
             [key: string]: components["schemas"]["NornIrJsonValue"];
         };
         /**
-         * @description Where a model's predictions are written (#1171 M4): one object per scored
+         * @description Where a model's predictions are written: one object per scored
          *     input object, of a typed object type.
          *
          *     Admission (`norn-checker`, over a set): the type resolves in the candidate
@@ -8434,7 +8433,7 @@ export interface components {
         /** @description The closed set of principal attribute types. */
         NornIrPrincipalAttributeType: ("bool" | "long" | "string") | "stringSet";
         /**
-         * @description One declared entry of the principal attribute catalog (#1091): a name, a
+         * @description One declared entry of the principal attribute catalog: a name, a
          *     type and a source.
          */
         NornIrPrincipalCatalogEntry: {
@@ -8447,7 +8446,7 @@ export interface components {
         };
         /**
          * @description One declared principal input of a `decide` rule (PRINCIPAL-INPUT-1,
-         *     #1091): the typed column `principal.<name>` and where its value comes
+         *     ): the typed column `principal.<name>` and where its value comes
          *     from. The value is resolved by the host; a request never supplies it.
          */
         NornIrPrincipalInputDeclaration: {
@@ -8502,7 +8501,7 @@ export interface components {
              * @description A ZEN Expression over the object's other properties. A computed
              *     property is derived and read-only: no action writes it, and it has no
              *     default. It reads the object through `self` (`self.quantity`); the
-             *     checker parses it (T1-ONT-2) and types it (T1-EXPR-5).
+             *     checker parses it and types it.
              */
             computed?: string;
             /**
@@ -8911,7 +8910,7 @@ export interface components {
             path: components["schemas"]["NornIrDimensionPath"];
         };
         /**
-         * @description Bounds on an analytical question (ruling 2026-11-12). A question returns a
+         * @description Bounds on an analytical question (). A question returns a
          *     handful of aggregate rows but scans many source records, so the records it
          *     scans are bounded apart from [`SliceLimits::max_records`], which bounds the
          *     records a read returns. Over the bound a question is refused
@@ -9420,7 +9419,7 @@ export interface components {
         };
         /**
          * @description Source text of one ZEN Expression (the IR's single expression language,
-         *     ruling 2026-09-25 §3): a decision-table cell, switch condition, expression
+         *     ): a decision-table cell, switch condition, expression
          *     assignment, or action precondition.
          *
          *     Stored verbatim; parsing and type checking belong to `norn-expr` and
@@ -9429,7 +9428,7 @@ export interface components {
         NornIrRequirementZenExpression: string;
         /**
          * @description Why a source term has no correspondence (lead
-         *     ruling 2026-10-31 for `non_conforming`).
+         *     for `non_conforming`).
          * @enum {string}
          */
         NornIrResidualReason: "system_specific" | "canon_gap" | "non_conforming";
@@ -9453,7 +9452,7 @@ export interface components {
             value: components["schemas"]["NornIrResourceOperand"];
         };
         /**
-         * @description A versioned resource-limit profile (ruling 2026-09-27 §1).
+         * @description A versioned resource-limit profile ().
          *
          *     All values are v1 qualification targets pending measurement.
          */
@@ -9462,7 +9461,7 @@ export interface components {
             decide: components["schemas"]["NornIrDecideBudget"];
             /** @description The per-decision output envelope. */
             envelope: components["schemas"]["NornIrEnvelopeLimits"];
-            /** @description An inline custom helper, only if D33 ever admits one. */
+            /** @description An inline custom helper, only if ever admits one. */
             helper: components["schemas"]["NornIrHelperLimits"];
             /** @description Profile family identifier, e.g. `norn.limits`. */
             id: string;
@@ -9753,7 +9752,7 @@ export interface components {
             bytes?: components["schemas"]["NornIrRuleByteRange"] | null;
             pointer: string;
         };
-        /** @description A committed ledger event that triggers a `decide` rule (T3-DEC-3, #2671). */
+        /** @description A committed ledger event that triggers a `decide` rule. */
         NornIrRuleTrigger: components["schemas"]["NornIrRuleTriggerOneOf0"] | components["schemas"]["NornIrRuleTriggerOneOf1"] | components["schemas"]["NornIrRuleTriggerOneOf2"] | components["schemas"]["NornIrRuleTriggerOneOf3"] | components["schemas"]["NornIrRuleTriggerOneOf4"];
         /** @description A declared lifecycle transition fired on an object of `objectType`. */
         NornIrRuleTriggerOneOf0: {
@@ -9785,7 +9784,7 @@ export interface components {
         };
         /**
          * @description An object of `objectType` was deleted in its source: an observed
-         *     delete, tombstoned or reached as a terminal lifecycle state (#3013).
+         *     delete, tombstoned or reached as a terminal lifecycle state.
          */
         NornIrRuleTriggerOneOf2: {
             /**
@@ -9947,7 +9946,6 @@ export interface components {
         /**
          * @description One entry of a `decide` rule's declared read slice: one object, or (a
          *     [`SliceKey::Link`] key) the bounded list of objects a link reaches
-         *     (#3079).
          */
         NornIrSliceDeclaration: {
             /** @description How its key (or keys) are found. */
@@ -9958,7 +9956,7 @@ export interface components {
             objectType: string;
             /**
              * @description A [`SliceKey::Property`] entry whose key property is absent or null
-             *     is omitted instead of refusing the turn (#3079). A list entry is never
+             *     is omitted instead of refusing the turn. A list entry is never
              *     refused for being empty, so it needs no flag. Defaults to `false`; the
              *     canonical form omits `false`.
              */
@@ -10002,7 +10000,7 @@ export interface components {
         /**
          * @description Every target of link `link`, declared on the type of earlier
          *     single-object entry `from`, loaded as a list ordered by target key
-         *     and bounded by the limit profile's slice records (#3079).
+         *     and bounded by the limit profile's slice records.
          */
         NornIrSliceKeyOneOf6: {
             link: components["schemas"]["NornIrSliceKeyOneOf6PropertyLink"];
@@ -10015,7 +10013,7 @@ export interface components {
         };
         /**
          * @description Bounded predicate read over stored objects of the entry's type, fenced
-         *     into the commit's `predicate_reads` (`TXN-PHANTOM`, #1586).
+         *     into the commit's `predicate_reads` (`TXN-PHANTOM`).
          */
         NornIrSliceKeyOneOf7: {
             predicate: components["schemas"]["NornIrSliceKeyOneOf7PropertyPredicate"];
@@ -10294,7 +10292,7 @@ export interface components {
         NornIrSourceSchemaFormat: "norn.source-schema/1";
         /**
          * @description The payload of a `source_schema` artifact: a discovered source schema
-         *     ([`source_schema::SourceSchemaIr`], T8-SRC-1).
+         *     ([`source_schema::SourceSchemaIr`]).
          */
         NornIrSourceSchemaPayload: {
             /** @description The adapter that produced the document. */
@@ -10398,7 +10396,7 @@ export interface components {
         /**
          * @description A timestamp's declared source-offset policy. Both policies require an
          *     RFC 3339 date-time with an explicit offset; neither admits a local
-         *     date-time. Runtime storage canonicalizes both to UTC (#3112); raw source
+         *     date-time. Runtime storage canonicalizes both to UTC; raw source
          *     observations retain the original offset as source evidence.
          * @enum {string}
          */
@@ -10427,8 +10425,8 @@ export interface components {
              *     transition restates every inherited guard verbatim and may append its
              *     own, so the declaration it carries is the full effective guard set;
              *     dropping or replacing an inherited guard is a checker error. A guard
-             *     reads the object through `self`; the checker parses it (T1-ONT-2)
-             *     and types it (T1-EXPR-5, #2523); enforcement at commit is the
+             *     reads the object through `self`; the checker parses it
+             *     and types it; enforcement at commit is the
              *     kernel's. Omitted when empty.
              */
             guards?: components["schemas"]["NornIrZenExpression"][];
@@ -10512,7 +10510,7 @@ export interface components {
             /**
              * Format: uint64
              * @description Deterministic fuel per turn, in Norn ZEN metering units, shared by every
-             *     decision in the turn. Provisional and uncalibrated until `T3-BUDGET-1`.
+             *     decision in the turn. Provisional and uncalibrated until ``.
              */
             fuel_units: number;
         };
@@ -10551,7 +10549,7 @@ export interface components {
         /**
          * @description A reference to a unit of measure in a standard unit vocabulary (ruling
          *     2026-09-25 §27). The code is not interpreted here; resolving it against the
-         *     vocabulary is registry work (T8-STD-1).
+         *     vocabulary is registry work.
          */
         NornIrUnitRef: {
             /** @description The unit's code in `system` (UCUM `kg`, `m/s`; QUDT `unit:KiloGM`). */
@@ -11400,7 +11398,7 @@ export interface components {
             /** @description State the page opens in; it must have the `idle` role. */
             initialStateId: string;
             /**
-             * @description The backend lifecycle the page acts on (UI-LIFECYCLE-1, #1236). With it the checker
+             * @description The backend lifecycle the page acts on (UI-LIFECYCLE-1). With it the checker
              *     composes the page with that lifecycle: a page never shows an ending the object has not
              *     reached, and never sits in a state its assumptions about the object rule out.
              */
@@ -11915,7 +11913,7 @@ export interface components {
         /**
          * @description User-facing text in a Widget UX contract: a source message, or locale-keyed text.
          *
-         *     A message is shaped as GT shapes one (#1762): its source text, an optional context that tells
+         *     A message is shaped as GT shapes one: its source text, an optional context that tells
          *     two uses of one text apart, and a stable id, [`message_id`] of both. A host draws it through its
          *     translations, keyed by the id, and falls back to the source text. The checker refuses an id
          *     that is not the hash of its text and context, so no id is hand-written or left stale.
@@ -12169,7 +12167,7 @@ export interface components {
         };
         /**
          * @description Source text of one ZEN Expression (the IR's single expression language,
-         *     ruling 2026-09-25 §3): a decision-table cell, switch condition, expression
+         *     ): a decision-table cell, switch condition, expression
          *     assignment, or action precondition.
          *
          *     Stored verbatim; parsing and type checking belong to `norn-expr` and
@@ -12189,7 +12187,7 @@ export interface components {
              */
             commits: number;
             /**
-             * @description The last event hash for a reader with whole-world Values (D53);
+             * @description The last event hash for a reader with whole-world Values;
              *     otherwise a keyed handle of it, stable per revision: compare it only for equality.
              */
             hash: string;
@@ -12376,7 +12374,7 @@ export interface components {
             factDigest: string | null;
             /**
              * @description Emitting receipt identity; no export capability. Null when any member of
-             *     the bucket is restricted; a keyed handle (D53) for a reader without whole-world Values.
+             *     the bucket is restricted; a keyed handle for a reader without whole-world Values.
              */
             receiptHash: string | null;
             /**
@@ -12485,7 +12483,7 @@ export interface components {
         };
         /**
          * @description HOST-READ-4: one page of the links touching an object that the caller may
-         *     see at both ends (D67); links to rows it cannot see are neither listed nor
+         *     see at both ends; links to rows it cannot see are neither listed nor
          *     counted.
          */
         NornObjectLinkPage: {
@@ -12723,7 +12721,7 @@ export interface components {
             scanLimit: number;
         };
         /**
-         * @description One object as a grid query shows it (HOST-READ-3, D67). A row the caller
+         * @description One object as a grid query shows it (HOST-READ-3). A row the caller
          *     may count but not read is listed with `withheld: true` and nothing
          *     value-derived: no values and no version.
          */
@@ -12798,7 +12796,7 @@ export interface components {
             engine: components["schemas"]["NornQueryEngine"];
             /**
              * @description Quarantined identities excluded from the answer → their finding or evidence pin.
-             *     For a reader without whole-world Values (D53) each pin is a keyed handle: compare it only for equality.
+             *     For a reader without whole-world Values each pin is a keyed handle: compare it only for equality.
              */
             exclusions: {
                 [key: string]: string;
@@ -12814,7 +12812,7 @@ export interface components {
             knownAsOf: number;
             /**
              * @description Opaque handle to this result's membership and source lineage, for its
-             *     trace: keyed by the cell (D53), never a content hash of the rows.
+             *     trace: keyed by the cell, never a content hash of the rows.
              */
             lineageRef: string;
             /** @description Admitted mapping version/digest. */
@@ -12891,7 +12889,7 @@ export interface components {
              */
             nullCounts?: number[];
             /**
-             * @description DATA-VALUES-1 (D53): the reader lacks Values on a member and the bucket
+             * @description DATA-VALUES-1: the reader lacks Values on a member and the bucket
              *     has fewer members than the server's declared minimum, so `totals` is
              *     empty and `value` null; membership stays. Absent when false.
              */
@@ -13459,7 +13457,7 @@ export interface components {
         /**
          * @description `GET /v1/questions:catalog`: what this caller may build an ad-hoc question
          *     from, and what this cell's engine admits. Every metric and object type
-         *     listed is one the caller may read the population of (D67): a ratio only
+         *     listed is one the caller may read the population of: a ratio only
          *     when both its operands are, a type only when it is a readable metric's
          *     population. Nothing listed is a promise: `:evaluate` still admits.
          */
@@ -13804,7 +13802,7 @@ export interface components {
             executor?: string | null;
             /** @description What it records. */
             kind: components["schemas"]["StepReceiptKind"];
-            /** @description The receipt hash, or its keyed handle (D53). */
+            /** @description The receipt hash, or its keyed handle. */
             receiptHash: string;
             /**
              * Format: int64
@@ -16394,7 +16392,7 @@ export interface operations {
                 orgId: string;
                 /** @description Environment, matched against physical scope. */
                 environmentId: string;
-                /** @description The `lineageRef` handle a complete exact answer returned (keyed, D53). */
+                /** @description The `lineageRef` handle a complete exact answer returned (keyed). */
                 lineageRef: string;
                 /** @description Canonical bucket key from that result. */
                 bucket: string;

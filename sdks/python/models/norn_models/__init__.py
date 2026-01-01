@@ -1,4 +1,4 @@
-"""Apply a promoted model version to a cell's objects (#1171 M4).
+"""Apply a promoted model version to a cell's objects.
 
 A model is a `Norn.model` definition (ModelIR): its input object type, the
 features it reads, its typed outputs, the contracts every output must meet,

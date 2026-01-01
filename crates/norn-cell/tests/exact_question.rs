@@ -10,7 +10,7 @@ use norn_cell::test_door::TestCommit as _;
 use norn_cell::{CellError, CommitBatch, compute::Freshness};
 
 /// [`query_support::load_batch`], committed raw (this suite is compiled in
-/// the crate, #1485 S6).
+/// the crate).
 fn load(store: &mut norn_cell::CellStore) {
     store.commit(&load_batch()).expect("native fixture commit");
 }

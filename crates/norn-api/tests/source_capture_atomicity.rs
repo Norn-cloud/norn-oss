@@ -1,5 +1,4 @@
-//! SOURCE-CAPTURE-1 pinned regressions (Lane B3):
-//!
+//! SOURCE-CAPTURE-1 pinned regressions:
 //! 1. Pull capture failure immediately before `_norn_source_cursor` persistence
 //!    rolls back both inbox capture and cursor advancement atomically; retry
 //!    succeeds with zero lost rows.
@@ -391,12 +390,12 @@ mod tests {
     const ERPNEXT_CONFIG: &str = r#"[
       {"id": "erpnext.rest", "system": "erpnext", "label": "ERPNext REST",
        "connector": "erpnext.rest.connector", "mapping": "erpnext.rest.mapping",
-       "instance": "sandbox", "baseUrl": "http://erpnext-rest:8000",
+       "instance": "sandbox", "baseUrl": "http://erpnext.example:8000",
        "orgId": "org_demo", "environmentId": "dev", "secretRefs": ["erpnext_rest_token"],
        "headers": {"X-Frappe-Site-Name": "frontend"}},
       {"id": "odoo.rest", "system": "odoo", "label": "Odoo REST",
        "connector": "odoo.rest.connector", "mapping": "odoo.rest.mapping",
-       "instance": "sandbox", "baseUrl": "http://odoo-rest:8069",
+       "instance": "sandbox", "baseUrl": "http://odoo.example:8069",
        "orgId": "org_demo", "environmentId": "dev", "secretRefs": ["odoo_rest_api_key"]}
     ]"#;
 
@@ -943,7 +942,7 @@ mod tests {
             version: "legacy/end".into(),
             payload: norn_ir::runtime_object! {
                 "id" => "erpnext.rest", "system" => "erpnext", "label" => "ERPNext REST",
-                "target" => "http://erpnext-rest:8000", "auth" => "api_key", "status" => "ok",
+                "target" => "http://erpnext.example:8000", "auth" => "api_key", "status" => "ok",
                 "last_sync_started_at" => RECORDED_AT, "last_sync_ended_at" => RECORDED_AT,
                 "last_trigger" => "manual", "watermark" => legacy_json.as_str(),
                 "rows_read" => 1_u64, "rows_landed" => 1_u64, "rows_quarantined" => 0_u64,
@@ -1641,7 +1640,7 @@ mod tests {
     }
 
     /// Regression 14: when the sources report pack is installed, a real store
-    /// error during end-of-run `report()` fails the run instead of returning `ok`.
+    /// error during end-of-run `report` fails the run instead of returning `ok`.
     #[test]
     fn report_write_fault_with_report_pack_installed_fails_finish() {
         let (host, _fail_cursor, fail_ledger) = open_faultable_host(&rest_artifacts(&[]), None);
@@ -1712,7 +1711,7 @@ mod tests {
             version: "auth-fail/end".into(),
             payload: norn_ir::runtime_object! {
                 "id" => "erpnext.rest", "system" => "erpnext", "label" => "ERPNext REST",
-                "target" => "http://erpnext-rest:8000", "auth" => "api_key", "status" => "failed",
+                "target" => "http://erpnext.example:8000", "auth" => "api_key", "status" => "failed",
                 "last_sync_started_at" => RECORDED_AT, "last_sync_ended_at" => RECORDED_AT,
                 "last_trigger" => "manual", "watermark" => legacy_json.as_str(),
                 "rows_read" => 0_u64, "rows_landed" => 0_u64, "rows_quarantined" => 0_u64,
@@ -2067,11 +2066,11 @@ mod tests {
         let two_conns = r#"[
           {"id": "erpnext.a", "system": "erpnext", "label": "ERPNext A",
            "connector": "erpnext.rest.connector", "mapping": "erpnext.rest.mapping",
-           "instance": "sandbox", "baseUrl": "http://erpnext-rest:8000",
+           "instance": "sandbox", "baseUrl": "http://erpnext.example:8000",
            "orgId": "org_demo", "environmentId": "dev", "secretRefs": ["erpnext_rest_token"]},
           {"id": "erpnext.b", "system": "erpnext", "label": "ERPNext B",
            "connector": "erpnext.rest.connector", "mapping": "erpnext.rest.mapping",
-           "instance": "sandbox", "baseUrl": "http://erpnext-rest:8000",
+           "instance": "sandbox", "baseUrl": "http://erpnext.example:8000",
            "orgId": "org_demo", "environmentId": "dev", "secretRefs": ["erpnext_rest_token"]}
         ]"#;
         let mut sources = rest_sources(two_conns);

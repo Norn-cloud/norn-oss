@@ -1,6 +1,5 @@
 //! VIEW-ENGINE-1: an admitted transform lowered to embedded `DuckDB` over the
 //! same authorized snapshot the exact interpreter reads.
-//!
 //! Each input alias becomes one typed table of exactly the rows the reader
 //! may read; each link the plan joins along becomes one edge table. Every
 //! node lowers to one CTE carrying its columns, a sortable key column per
@@ -41,7 +40,6 @@ impl<E: SqlEngine> CellStore<E> {
     /// VIEW-ENGINE-1: evaluate an admitted transform in embedded `DuckDB` over
     /// the authorized snapshot [`Self::evaluate_transform`] reads; the
     /// envelope differs only in its engine label.
-    ///
     /// # Errors
     /// As [`Self::evaluate_transform`], and `core.compute.unsupported_engine`
     /// for a plan outside the lowered subset.

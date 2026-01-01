@@ -1,10 +1,3 @@
-# The Rivet host is its own workspace (D131, #1130): Rivet's embedded SQLite
-# (sqlite-embedded 3.1.1) links libsqlite3-sys 0.30 and norn-cell's native
-# engine links 0.39 (rusqlite 0.41). Cargo allows one `links = "sqlite3"` per
-# resolve, so the two cannot share the root lockfile. This crate builds
-# norn-cell, norn-api and norn-cell-do without native SQLite, as the Durable
-# Object host does (enabling it here fails to resolve), and pins RivetKit
-# exactly.
 [workspace]
 members = ["."]
 resolver = "2"
@@ -25,7 +18,7 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "one tenant cell per Rivet actor on Rivet's embedded SQLite (ring 1; D131)"
+description = "one tenant cell per Rivet actor on Rivet's embedded SQLite (ring 1)"
 
 [lib]
 path = "src/lib.rs"
@@ -139,7 +132,6 @@ empty_drop = "deny"
 same_name_method = "deny"
 verbose_file_reads = "deny"
 
-# Exhaustiveness, discarded effects, and avoidable allocation/copy/layout costs (#3299).
 wildcard_enum_match_arm = "deny"
 match_wildcard_for_single_variants = "deny"
 unwrap_in_result = "deny"

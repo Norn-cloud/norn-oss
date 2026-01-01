@@ -1,0 +1,130 @@
+tasks:
+  secrets:
+    command: "bash scripts/ci/secret-scan.sh"
+    inputs: []
+    options:
+      cache: false
+      runFromWorkspaceRoot: true
+  python:
+    command: "bash scripts/ci/python-checks.sh"
+    inputs: []
+    options:
+      cache: false
+      runFromWorkspaceRoot: true
+  workflow:
+    command: "bash scripts/ci/workflow-checks.sh"
+    inputs: []
+    options:
+      cache: false
+      runFromWorkspaceRoot: true
+  guard-suite:
+    command: "bash scripts/ci/guard-suite.sh"
+    inputs: []
+    deps:
+      - "rust:refresh"
+    options:
+      cache: false
+      runFromWorkspaceRoot: true
+  fixtures:
+    command: "bash scripts/ci/fixtures.sh"
+    inputs: []
+    deps:
+      - "rust:native"
+      - "authoring:install"
+    options:
+      cache: false
+      runFromWorkspaceRoot: true
+  clients:
+    command: "bash scripts/ci/clients.sh"
+    inputs:
+      - "group://rust"
+      - "/sdks/python/**/*"
+      - "/packages/norn-sdk/src/generated/**/*"
+    deps:
+      - "rust:native"
+      - "sdk:install"
+    options:
+      cache: false
+      runFromWorkspaceRoot: true
+  core:
+    command: "noop"
+    deps:
+      - "~:secrets"
+      - "~:guards"
+      - "~:core-checks"
+    options:
+      cache: false
+      runDepsInParallel: false
+  guards:
+    command: "noop"
+    deps:
+      - "~:python"
+      - "~:workflow"
+      - "~:guard-suite"
+    options:
+      cache: false
+  core-checks:
+    command: "noop"
+    deps:
+      - "rust:format"
+      - "guard:format"
+      - "lint-ts:eslint"
+      - "authoring:typecheck"
+      - "sdk:typecheck"
+      - "sdk:test"
+      - "react:typecheck"
+      - "react:test"
+    options:
+      cache: false
+  native-a:
+    command: "noop"
+    deps:
+      - "rust:tests-a"
+      - "rust:doctest"
+      - "guard:doctest"
+    options:
+      cache: false
+  native-b:
+    command: "noop"
+    deps:
+      - "rust:tests-b"
+      - "rust:features"
+    options:
+      cache: false
+  native-c:
+    command: "noop"
+    deps:
+      - "rust:tests-c"
+    options:
+      cache: false
+  lint-backend:
+    command: "noop"
+    deps:
+      - "rust:clippy"
+      - "guard:clippy"
+      - "rust:doc"
+      - "guard:doc"
+      - "wasm:target"
+      - "rust:duckdb"
+      - "rivet-rust:check"
+    options:
+      cache: false
+  authoring-wasm:
+    command: "noop"
+    deps:
+      - "authoring:test"
+      - "~:clients"
+      - "wasm:parity"
+    options:
+      cache: false
+  all:
+    command: "noop"
+    deps:
+      - "~:core"
+      - "~:native-a"
+      - "~:native-b"
+      - "~:native-c"
+      - "~:lint-backend"
+      - "~:authoring-wasm"
+    options:
+      cache: false

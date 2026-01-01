@@ -1,8 +1,8 @@
-//! Norn (#1436): the deterministic temporal corpus. Every expression is
+//! Norn: the deterministic temporal corpus. Every expression is
 //! `(category, source)`; `tests/temporal_corpus.rs` checks the engine's output
 //! for each category against digests recorded from the chrono implementation
 //! this crate used before it moved to jiff (the differential run is recorded
-//! on #1436).
+//! on ).
 
 /// SplitMix64: a fixed, dependency-free stream, so the corpus never drifts.
 struct Rng(u64);

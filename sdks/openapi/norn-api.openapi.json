@@ -1180,7 +1180,7 @@
           "crate::decisions"
         ],
         "summary": "`POST /v1/decisions/{id}:decide`.",
-        "description": "For the approval of a parked action call (APPROVAL-1) the decider is\nnever the call's requester (#618), and no flow turn runs: the answer is\nrecorded, and an approved call then runs through the shared action\ndispatch only under the requester's current authority ([`AsStarter`]:\nthe host runs it only when it can establish that authority, which a\ndecider's request never does). Otherwise the answer's `call` is\n`not_executed` and the requester's own authenticated retry runs it\n(APPROVAL-RECOVERY-1).\n\n# Errors\nIn this order: 404 `decision.not_found` (also for a caller who may not\ndecide it), 409 `decision.resolved`, 410 `decision.expired`, 403\n`decision.law_not_satisfied`, 422 `decision.unknown_choice` (`/choice`),\n`decision.note_too_long` (`/note`) or `request.invalid`, 409\n`decision.idempotency_conflict`; the flow's or the kernel's refusal of the\nrun's result turn; a host failure.",
+        "description": "For the approval of a parked action call (APPROVAL-1) the decider is\nnever the call's requester, and no flow turn runs: the answer is\nrecorded, and an approved call then runs through the shared action\ndispatch only under the requester's current authority ([`AsStarter`]:\nthe host runs it only when it can establish that authority, which a\ndecider's request never does). Otherwise the answer's `call` is\n`not_executed` and the requester's own authenticated retry runs it\n(APPROVAL-RECOVERY-1).\n\n# Errors\nIn this order: 404 `decision.not_found` (also for a caller who may not\ndecide it), 409 `decision.resolved`, 410 `decision.expired`, 403\n`decision.law_not_satisfied`, 422 `decision.unknown_choice` (`/choice`),\n`decision.note_too_long` (`/note`) or `request.invalid`, 409\n`decision.idempotency_conflict`; the flow's or the kernel's refusal of the\nrun's result turn; a host failure.",
         "operationId": "decide",
         "parameters": [
           {
@@ -2642,7 +2642,7 @@
         "tags": [
           "crate::object_routes"
         ],
-        "summary": "HOST-READ-3: one page of a grid query over a concept's objects (D67).",
+        "summary": "HOST-READ-3: one page of a grid query over a concept's objects.",
         "description": "# Errors\nA denied gate (the opaque 403), an undeclared type (404), an invalid query\n(400 with every violation), a cursor that does not continue it (400\n`query.cursor_invalid`), a commit since the cursor (409\n`object.snapshot_moved`), a sort or filter over more visible rows than one scan\n(413), or a host failure.",
         "operationId": "query_objects",
         "parameters": [
@@ -2937,7 +2937,7 @@
         "tags": [
           "crate::object_routes"
         ],
-        "summary": "HOST-READ-3: one object as a grid shows it (D67): withheld under\nPopulation alone; absent, invisible and quarantined objects refuse alike.\nRow authorization runs outside the cell lock; the row and its quarantine\nare read under one snapshot.",
+        "summary": "HOST-READ-3: one object as a grid shows it: withheld under\nPopulation alone; absent, invisible and quarantined objects refuse alike.\nRow authorization runs outside the cell lock; the row and its quarantine\nare read under one snapshot.",
         "description": "# Errors\nAs [`get_object`], and a commit between the row read and the closing\nsnapshot check, withheld or not (409 `object.snapshot_moved`, `retryable`).",
         "operationId": "get_object",
         "parameters": [
@@ -3389,7 +3389,7 @@
         "tags": [
           "crate::object_links"
         ],
-        "summary": "HOST-READ-4: where an object's current version came from (D67).",
+        "summary": "HOST-READ-4: where an object's current version came from.",
         "description": "# Errors\nA denied gate (the opaque 403); an absent, quarantined, withheld or\nsource-withheld object, or one without a retained source bundle (one 404);\na commit between the row and provenance reads (409 `object.snapshot_moved`);\nor a host failure.",
         "operationId": "get_object_lineage",
         "parameters": [
@@ -3564,7 +3564,7 @@
         "tags": [
           "crate::object_links"
         ],
-        "summary": "HOST-READ-4: one page of the links touching an object (D67).",
+        "summary": "HOST-READ-4: one page of the links touching an object.",
         "description": "# Errors\nA denied gate (the opaque 403); an absent, invisible or quarantined object\n(404); an invalid query (400 with every violation); a cursor that does not\ncontinue it (400 `query.cursor_invalid`); a commit since the cursor (409\n`object.snapshot_moved`); more visible links than one scan reads (413);\nor a host failure.",
         "operationId": "get_object_links",
         "parameters": [
@@ -4613,7 +4613,7 @@
           {
             "name": "lineageRef",
             "in": "query",
-            "description": "The `lineageRef` handle a complete exact answer returned (keyed, D53).",
+            "description": "The `lineageRef` handle a complete exact answer returned (keyed).",
             "required": true,
             "schema": {
               "type": "string"
@@ -4885,7 +4885,7 @@
         "tags": [
           "crate::question_routes"
         ],
-        "summary": "F2b: admit an ad-hoc question against the cell's declared metrics and\nanswer it once, under the same row gates and D53 redaction as a named\nquestion. Nothing is installed.\n# Errors\nAny ungranted metric or type, or an undeclared metric from a caller who\ncannot read every declared metric (one opaque 403, before admission); an\ninadmissible question, including an undeclared metric from a caller who\ncan (422 `question.refused` with diagnostics); a bound (413); or a\ncompute refusal.",
+        "summary": "F2b: admit an ad-hoc question against the cell's declared metrics and\nanswer it once, under the same row gates and redaction as a named\nquestion. Nothing is installed.\n# Errors\nAny ungranted metric or type, or an undeclared metric from a caller who\ncannot read every declared metric (one opaque 403, before admission); an\ninadmissible question, including an undeclared metric from a caller who\ncan (422 `question.refused` with diagnostics); a bound (413); or a\ncompute refusal.",
         "operationId": "evaluate_question",
         "parameters": [
           {
@@ -6080,7 +6080,7 @@
           },
           "receiptHash": {
             "type": "string",
-            "description": "The receipt hash for a reader with Values over the whole cell, else\nits keyed handle (D53): the raw hash chains every earlier event."
+            "description": "The receipt hash for a reader with Values over the whole cell, else\nits keyed handle: the raw hash chains every earlier event."
           },
           "recordedAtMs": {
             "type": "integer",
@@ -6245,7 +6245,7 @@
               "string",
               "null"
             ],
-            "description": "The plain-words restatement of the admitted payload a signer signs\n(D59); null when not admitted or the kind has no restatement."
+            "description": "The plain-words restatement of the admitted payload a signer signs\nnull when not admitted or the kind has no restatement."
           },
           "restatementSha256": {
             "type": [
@@ -6580,7 +6580,7 @@
           },
           "receiptHash": {
             "type": "string",
-            "description": "The receipt hash, or its keyed handle (D53)."
+            "description": "The receipt hash, or its keyed handle."
           },
           "recordedAtMs": {
             "type": "integer",
@@ -7107,7 +7107,7 @@
               "string",
               "null"
             ],
-            "description": "The commit receipt's hash, for a reader granted Values on every object\ntype of the cell; every other reader gets its keyed handle\n(`norn.receipt/1`, D53), since the receipt commits to the ledger head\nand so to every earlier event's values. Null when the cell holds no\nhandle key."
+            "description": "The commit receipt's hash, for a reader granted Values on every object\ntype of the cell; every other reader gets its keyed handle\n(`norn.receipt/1`), since the receipt commits to the ledger head\nand so to every earlier event's values. Null when the cell holds no\nhandle key."
           },
           "recordedAtMs": {
             "type": "integer",
@@ -7229,7 +7229,7 @@
             "items": {
               "$ref": "#/components/schemas/InstallDefinitionRequest"
             },
-            "description": "The pack's approvals (#1469): admitted against the submitted set's\nactions, and installed with it in one transaction, so a new action\nis never live without its gate. A plan returns each one's\nrestatement; an apply carries each one's `signoff` of it and the\n`expectedVersion` (revision) the plan reported. Any refusal installs\nnothing."
+            "description": "The pack's approvals: admitted against the submitted set's\nactions, and installed with it in one transaction, so a new action\nis never live without its gate. A plan returns each one's\nrestatement; an apply carries each one's `signoff` of it and the\n`expectedVersion` (revision) the plan reported. Any refusal installs\nnothing."
           },
           "artifacts": {
             "type": "array",
@@ -7425,7 +7425,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/SignoffRequest",
-                "description": "A sign-off of the payload's plain-words restatement (D59). The host\nrecomputes the restatement and records the installing principal."
+                "description": "A sign-off of the payload's plain-words restatement. The host\nrecomputes the restatement and records the installing principal."
               },
               {
                 "type": "null"
@@ -7737,7 +7737,7 @@
       },
       "NornActionActionParameterPin": {
         "type": "object",
-        "description": "One effective-dated parameter resolved and pinned during an action commit\n(D07, PARAM-EXACT-1, PARAM-BOUND-1).",
+        "description": "One effective-dated parameter resolved and pinned during an action commit\n(PARAM-EXACT-1, PARAM-BOUND-1).",
         "required": [
           "entry",
           "settingKey",
@@ -7908,7 +7908,7 @@
             "items": {
               "$ref": "#/components/schemas/NornActionActionParameterPin"
             },
-            "description": "Effective-dated parameter pins resolved by declared parameter slices\n(D07, PARAM-EXACT-1, PARAM-BOUND-1)."
+            "description": "Effective-dated parameter pins resolved by declared parameter slices\n(PARAM-EXACT-1, PARAM-BOUND-1)."
           },
           "preconditionOutcomes": {
             "type": "array",
@@ -10399,7 +10399,7 @@
       },
       "NornGuaranteesUnitRef": {
         "type": "object",
-        "description": "A reference to a unit of measure in a standard unit vocabulary (ruling\n2026-09-25 §27). The code is not interpreted here; resolving it against the\nvocabulary is registry work (T8-STD-1).",
+        "description": "A reference to a unit of measure in a standard unit vocabulary (ruling\n2026-09-25 §27). The code is not interpreted here; resolving it against the\nvocabulary is registry work.",
         "required": [
           "system",
           "code"
@@ -11155,7 +11155,7 @@
       },
       "NornIrAccessIr": {
         "type": "object",
-        "description": "Restricted `AccessIR` v1 (T5-AZ-2, #2577; ruling 2026-08-27 §2/§7, retained by\n2026-09-25): the typed access predicate that `norn-authz` compiles to Cedar.\n\nThe grammar is closed. A rule is a conjunction (`allOf`) of typed\nconditions under a **mandatory structural `scope` conjunct**; there is no\nexpression node, so an arbitrary ZEN Expression (or Cedar text) cannot be\ncarried here. Expressions may only compute typed context values outside\nCedar; a rule compares such a value through [`AccessCondition::Context`].\n\nThe [`PolicyRoot::Access`] form of a `policy` artifact (#2879).",
+        "description": "Restricted `AccessIR` v1 (/§7, retained by\n2026-09-25): the typed access predicate that `norn-authz` compiles to Cedar.\n\nThe grammar is closed. A rule is a conjunction (`allOf`) of typed\nconditions under a **mandatory structural `scope` conjunct**; there is no\nexpression node, so an arbitrary ZEN Expression (or Cedar text) cannot be\ncarried here. Expressions may only compute typed context values outside\nCedar; a rule compares such a value through [`AccessCondition::Context`].\n\nThe [`PolicyRoot::Access`] form of a `policy` artifact.",
         "required": [
           "accessVersion",
           "policyId",
@@ -11184,7 +11184,7 @@
             "items": {
               "$ref": "#/components/schemas/NornIrPrincipalCatalogEntry"
             },
-            "description": "Declared entries of the principal attribute catalog (#1091): the\nroles, role profiles and scoped attributes a decision may read as\ntyped principal inputs. A scoped attribute's type must agree with\nevery `principalAttribute` use `norn-authz` infers for it."
+            "description": "Declared entries of the principal attribute catalog: the\nroles, role profiles and scoped attributes a decision may read as\ntyped principal inputs. A scoped attribute's type must agree with\nevery `principalAttribute` use `norn-authz` infers for it."
           },
           "rules": {
             "type": "array",
@@ -11589,7 +11589,7 @@
       },
       "NornIrActionEffectProgramOneOf1": {
         "type": "object",
-        "description": "Fire one declared transition of the object the action input names\n(`objectIdField`), pinned by Entity artifact identity. `lifecycle` is\nthe lifecycle property and `transition` the transition id it declares;\nthe lifecycle owns the source states, the target state, and the\nguards, so the effect writes that one property and nothing else\n(T3-LIFE-3, #2867).",
+        "description": "Fire one declared transition of the object the action input names\n(`objectIdField`), pinned by Entity artifact identity. `lifecycle` is\nthe lifecycle property and `transition` the transition id it declares;\nthe lifecycle owns the source states, the target state, and the\nguards, so the effect writes that one property and nothing else.",
         "required": [
           "kind",
           "objectIdField",
@@ -12365,14 +12365,14 @@
           },
           {
             "type": "string",
-            "description": "SourceSchemaIR (T8-SRC-1): what discovery found in a source system.\nEvidence, never mapped directly to the ontology.",
+            "description": "SourceSchemaIR: what discovery found in a source system.\nEvidence, never mapped directly to the ontology.",
             "enum": [
               "source_schema"
             ]
           },
           {
             "type": "string",
-            "description": "MappingIR (T8-MAP-1a): an interface-scoped mapping from one source\nschema to EntityIR objects.",
+            "description": "MappingIR: an interface-scoped mapping from one source\nschema to EntityIR objects.",
             "enum": [
               "mapping"
             ]
@@ -15497,7 +15497,7 @@
           "fuel_units": {
             "type": "integer",
             "format": "uint64",
-            "description": "Deterministic fuel per decision, in Norn ZEN metering units.\nProvisional and uncalibrated until `T3-BUDGET-1`.",
+            "description": "Deterministic fuel per decision, in Norn ZEN metering units.\nProvisional and uncalibrated until ``.",
             "minimum": 0
           }
         },
@@ -17011,7 +17011,7 @@
       },
       "NornIrExecutableBoundary": {
         "type": "string",
-        "description": "Where customization code runs.\n\n`effectful_ts` and `wasm` are retired and do not decode: there is no\nserver-side custom TypeScript runtime (ruling 2026-09-25 §11), and inline\ncustom execution is rejected in v1 (ruling 2026-09-27 compute boundary\n§1/§2, D33). Custom code is a pool Function invoked through `perform`\n(T1-FN-1, #2776). The checker reports them as\n`customization.validation.retired_boundary`.",
+        "description": "Where customization code runs.\n\n`effectful_ts` and `wasm` are retired and do not decode: there is no\nserver-side custom TypeScript runtime (), and inline\ncustom execution is rejected in v1 ( compute boundary\n§1/§2). Custom code is a pool Function invoked through `perform`\n. The checker reports them as\n`customization.validation.retired_boundary`.",
         "enum": [
           "trusted_rust",
           "capability_rpc"
@@ -17294,7 +17294,7 @@
       },
       "NornIrExtensionNamespace": {
         "type": "string",
-        "description": "The namespace a tenant (or a package) adds members under (`acme`).\nAllocated by the registry (T8-REG-4); unique per tenant.",
+        "description": "The namespace a tenant (or a package) adds members under (`acme`).\nAllocated by the registry; unique per tenant.",
         "pattern": "^[a-z][a-z0-9]*$"
       },
       "NornIrFactRef": {
@@ -17771,7 +17771,7 @@
             "additionalProperties": false
           }
         ],
-        "description": "Declarative freshness requirement; it chooses no runtime in this slice."
+        "description": "Declarative freshness requirement; it chooses no runtime in this change."
       },
       "NornIrGapReason": {
         "type": "string",
@@ -17912,7 +17912,7 @@
       },
       "NornIrHelperLimits": {
         "type": "object",
-        "description": "Limits for an inline custom helper (§1 row 6). D33 admits none in v1, so\nthese only bind a future admission; the helper's fuel is charged to the\nenclosing decision and turn budget.",
+        "description": "Limits for an inline custom helper (§1 row 6). admits none in v1, so\nthese only bind a future admission; the helper's fuel is charged to the\nenclosing decision and turn budget.",
         "required": [
           "cpu_p99_micros",
           "aggregate_micros_per_decision",
@@ -18029,11 +18029,11 @@
       },
       "NornIrIdentityRule": {
         "type": "object",
-        "description": "A declared identity rule: normalization applied to key components before\ncomparison, and the entity-resolution policy that matches incoming records\nto existing objects (T8-ID-1 resolves the reference and runs the policy).",
+        "description": "A declared identity rule: normalization applied to key components before\ncomparison, and the entity-resolution policy that matches incoming records\nto existing objects (resolves the reference and runs the policy).",
         "properties": {
           "matchPolicy": {
             "type": "string",
-            "description": "Name of the entity-resolution policy artifact (T8-ID-1). Omitted:\nrecords match only on equal normalized key values.",
+            "description": "Name of the entity-resolution policy artifact. Omitted:\nrecords match only on equal normalized key values.",
             "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$"
           },
           "normalize": {
@@ -18666,7 +18666,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Graph imports. In `zen-engine` an import names a policy document (a\ndictionary of output-column types). Norn has no such artifact: value\ntypes come from `EntityIR` v2, so no import resolves and the Norn\nprofile rejects every one (T3-DEC-1); the evaluator never loads one."
+            "description": "Graph imports. In `zen-engine` an import names a policy document (a\ndictionary of output-column types). Norn has no such artifact: value\ntypes come from `EntityIR` v2, so no import resolves and the Norn\nprofile rejects every one; the evaluator never loads one."
           },
           "nodes": {
             "type": "array",
@@ -18699,13 +18699,13 @@
           },
           {
             "type": "string",
-            "description": "DMN `unique`, decision tables only (TABLE-UNIQUE-1, #1176): admission\nproves no two rows match one input, so evaluation selects at most one\nrow and row order never decides. A table the checker cannot prove\ndisjoint is refused, never admitted on trust.",
+            "description": "DMN `unique`, decision tables only (TABLE-UNIQUE-1): admission\nproves no two rows match one input, so evaluation selects at most one\nrow and row order never decides. A table the checker cannot prove\ndisjoint is refused, never admitted on trust.",
             "enum": [
               "unique"
             ]
           }
         ],
-        "description": "JDM hit policy shared by decision tables and switch nodes.\n\nDMN policies other than `first`, `collect` and `unique` translate or are\nrejected at DMN ingress (T3-DEC-4); they have no JDM representation."
+        "description": "JDM hit policy shared by decision tables and switch nodes.\n\nDMN policies other than `first`, `collect` and `unique` translate or are\nrejected at DMN ingress; they have no JDM representation."
       },
       "NornIrJdmNode": {
         "oneOf": [
@@ -19003,7 +19003,7 @@
       },
       "NornIrJdmNodeOneOf7": {
         "type": "object",
-        "description": "Custom (adapter-evaluated) node. Outside the Norn profile (D33 v1):\ndecodable only so the checker can reject it with a diagnostic.",
+        "description": "Custom (adapter-evaluated) node. Outside the Norn profile (v1):\ndecodable only so the checker can reject it with a diagnostic.",
         "required": [
           "type",
           "id",
@@ -19090,7 +19090,7 @@
           },
           "key": {
             "type": "string",
-            "description": "Key of the referenced decision graph: the `artifactId` of a `RuleIR` v2\nrule that the envelope declares as a required `rule` dependency. The\nchecker resolves it and bounds the sub-decision closure (T3-DEC-1)."
+            "description": "Key of the referenced decision graph: the `artifactId` of a `RuleIR` v2\nrule that the envelope declares as a required `rule` dependency. The\nchecker resolves it and bounds the sub-decision closure."
           },
           "orderedFold": {
             "$ref": "#/components/schemas/NornIrOrderedFold",
@@ -20913,7 +20913,7 @@
         "properties": {
           "onDelete": {
             "type": "string",
-            "description": "The terminal state a source delete of the record means (`cancelled`),\nreached by observed transitions when the lifecycle declares a unique\nshortest path to it; otherwise the deleted object is tombstoned\n(#3013). Omitted when the mapping declares none."
+            "description": "The terminal state a source delete of the record means (`cancelled`),\nreached by observed transitions when the lifecycle declares a unique\nshortest path to it; otherwise the deleted object is tombstoned\n. Omitted when the mapping declares none."
           },
           "property": {
             "type": "string",
@@ -21001,7 +21001,7 @@
       "NornIrLimitProfileRef": {
         "type": "object",
         "title": "LimitProfileRef",
-        "description": "The identity of the limit profile a turn or transition was admitted under,\nas recorded in receipts (ruling 2026-09-27 §1/§4).",
+        "description": "The identity of the limit profile a turn or transition was admitted under,\nas recorded in receipts (/§4).",
         "required": [
           "id",
           "version",
@@ -22154,7 +22154,7 @@
       },
       "NornIrMemoryLimits": {
         "type": "object",
-        "description": "Working-memory targets (§1 row 4). Allocation metering is `T3-BUDGET-1`.",
+        "description": "Working-memory targets (§1 row 4). Allocation metering is ``.",
         "required": [
           "max_turn_working_bytes",
           "live_footprint_target_bytes"
@@ -22840,7 +22840,7 @@
       },
       "NornIrModelPredictions": {
         "type": "object",
-        "description": "Where a model's predictions are written (#1171 M4): one object per scored\ninput object, of a typed object type.\n\nAdmission (`norn-checker`, over a set): the type resolves in the candidate\nset or the installed base; it has a text property `subject` (the scored\ninput object's id) and a text property `model_version` (the\n`ml.ModelVersion` id that produced it); and every output of the model is a\nproperty of it with the same id, the same type (a decimal's scale and unit,\nan enum's values as a superset) and the same nullability.",
+        "description": "Where a model's predictions are written: one object per scored\ninput object, of a typed object type.\n\nAdmission (`norn-checker`, over a set): the type resolves in the candidate\nset or the installed base; it has a text property `subject` (the scored\ninput object's id) and a text property `model_version` (the\n`ml.ModelVersion` id that produced it); and every output of the model is a\nproperty of it with the same id, the same type (a decimal's scale and unit,\nan enum's values as a superset) and the same nullability.",
         "required": [
           "objectType"
         ],
@@ -24269,7 +24269,7 @@
           },
           {
             "$ref": "#/components/schemas/NornIrAccessIr",
-            "description": "Restricted `AccessIR` (#2879), selected by `accessVersion`; compiled to\nCedar by `norn-authz` at admission."
+            "description": "Restricted `AccessIR`, selected by `accessVersion`; compiled to\nCedar by `norn-authz` at admission."
           }
         ],
         "description": "The payload of a `policy` (Access) artifact: the `AccessIR` form\n(`accessVersion` present), the versioned obligations form (any of\n`policyVersion`, `obligations`, `scopeRequired` present), or the\npre-versioned approval form."
@@ -24379,7 +24379,7 @@
       },
       "NornIrPrincipalCatalogEntry": {
         "type": "object",
-        "description": "One declared entry of the principal attribute catalog (#1091): a name, a\ntype and a source.",
+        "description": "One declared entry of the principal attribute catalog: a name, a\ntype and a source.",
         "required": [
           "name",
           "type",
@@ -24403,7 +24403,7 @@
       },
       "NornIrPrincipalInputDeclaration": {
         "type": "object",
-        "description": "One declared principal input of a `decide` rule (PRINCIPAL-INPUT-1,\n#1091): the typed column `principal.<name>` and where its value comes\nfrom. The value is resolved by the host; a request never supplies it.",
+        "description": "One declared principal input of a `decide` rule (PRINCIPAL-INPUT-1,\n): the typed column `principal.<name>` and where its value comes\nfrom. The value is resolved by the host; a request never supplies it.",
         "required": [
           "name",
           "kind"
@@ -24518,7 +24518,7 @@
         "properties": {
           "computed": {
             "type": "string",
-            "description": "A ZEN Expression over the object's other properties. A computed\nproperty is derived and read-only: no action writes it, and it has no\ndefault. It reads the object through `self` (`self.quantity`); the\nchecker parses it (T1-ONT-2) and types it (T1-EXPR-5)."
+            "description": "A ZEN Expression over the object's other properties. A computed\nproperty is derived and read-only: no action writes it, and it has no\ndefault. It reads the object through `self` (`self.quantity`); the\nchecker parses it and types it."
           },
           "constraints": {
             "$ref": "#/components/schemas/NornIrPropertyConstraints",
@@ -25483,7 +25483,7 @@
       },
       "NornIrQuestionLimits": {
         "type": "object",
-        "description": "Bounds on an analytical question (ruling 2026-11-12). A question returns a\nhandful of aggregate rows but scans many source records, so the records it\nscans are bounded apart from [`SliceLimits::max_records`], which bounds the\nrecords a read returns. Over the bound a question is refused\n(`core.compute.bound_exceeded`), never truncated.",
+        "description": "Bounds on an analytical question (). A question returns a\nhandful of aggregate rows but scans many source records, so the records it\nscans are bounded apart from [`SliceLimits::max_records`], which bounds the\nrecords a read returns. Over the bound a question is refused\n(`core.compute.bound_exceeded`), never truncated.",
         "required": [
           "max_scanned_records",
           "max_scanned_bytes"
@@ -27037,11 +27037,11 @@
       },
       "NornIrRequirementZenExpression": {
         "type": "string",
-        "description": "Source text of one ZEN Expression (the IR's single expression language,\nruling 2026-09-25 §3): a decision-table cell, switch condition, expression\nassignment, or action precondition.\n\nStored verbatim; parsing and type checking belong to `norn-expr` and\n`norn-checker`."
+        "description": "Source text of one ZEN Expression (the IR's single expression language,\n): a decision-table cell, switch condition, expression\nassignment, or action precondition.\n\nStored verbatim; parsing and type checking belong to `norn-expr` and\n`norn-checker`."
       },
       "NornIrResidualReason": {
         "type": "string",
-        "description": "Why a source term has no correspondence (lead\nruling 2026-10-31 for `non_conforming`).",
+        "description": "Why a source term has no correspondence (lead\nfor `non_conforming`).",
         "enum": [
           "system_specific",
           "canon_gap",
@@ -27104,7 +27104,7 @@
       },
       "NornIrResourceLimitProfile": {
         "type": "object",
-        "description": "A versioned resource-limit profile (ruling 2026-09-27 §1).\n\nAll values are v1 qualification targets pending measurement.",
+        "description": "A versioned resource-limit profile ().\n\nAll values are v1 qualification targets pending measurement.",
         "required": [
           "id",
           "version",
@@ -27126,7 +27126,7 @@
           },
           "helper": {
             "$ref": "#/components/schemas/NornIrHelperLimits",
-            "description": "An inline custom helper, only if D33 ever admits one."
+            "description": "An inline custom helper, only if ever admits one."
           },
           "id": {
             "type": "string",
@@ -28046,7 +28046,7 @@
             "$ref": "#/components/schemas/NornIrRuleTriggerOneOf4"
           }
         ],
-        "description": "A committed ledger event that triggers a `decide` rule (T3-DEC-3, #2671)."
+        "description": "A committed ledger event that triggers a `decide` rule."
       },
       "NornIrRuleTriggerOneOf0": {
         "type": "object",
@@ -28114,7 +28114,7 @@
       },
       "NornIrRuleTriggerOneOf2": {
         "type": "object",
-        "description": "An object of `objectType` was deleted in its source: an observed\ndelete, tombstoned or reached as a terminal lifecycle state (#3013).",
+        "description": "An object of `objectType` was deleted in its source: an observed\ndelete, tombstoned or reached as a terminal lifecycle state.",
         "required": [
           "on",
           "objectType"
@@ -28524,7 +28524,7 @@
       },
       "NornIrSliceDeclaration": {
         "type": "object",
-        "description": "One entry of a `decide` rule's declared read slice: one object, or (a\n[`SliceKey::Link`] key) the bounded list of objects a link reaches\n(#3079).",
+        "description": "One entry of a `decide` rule's declared read slice: one object, or (a\n[`SliceKey::Link`] key) the bounded list of objects a link reaches.",
         "required": [
           "name",
           "objectType",
@@ -28546,7 +28546,7 @@
           },
           "optional": {
             "type": "boolean",
-            "description": "A [`SliceKey::Property`] entry whose key property is absent or null\nis omitted instead of refusing the turn (#3079). A list entry is never\nrefused for being empty, so it needs no flag. Defaults to `false`; the\ncanonical form omits `false`."
+            "description": "A [`SliceKey::Property`] entry whose key property is absent or null\nis omitted instead of refusing the turn. A list entry is never\nrefused for being empty, so it needs no flag. Defaults to `false`; the\ncanonical form omits `false`."
           }
         },
         "additionalProperties": false
@@ -28715,7 +28715,7 @@
       },
       "NornIrSliceKeyOneOf6": {
         "type": "object",
-        "description": "Every target of link `link`, declared on the type of earlier\nsingle-object entry `from`, loaded as a list ordered by target key\nand bounded by the limit profile's slice records (#3079).",
+        "description": "Every target of link `link`, declared on the type of earlier\nsingle-object entry `from`, loaded as a list ordered by target key\nand bounded by the limit profile's slice records.",
         "required": [
           "link"
         ],
@@ -28746,7 +28746,7 @@
       },
       "NornIrSliceKeyOneOf7": {
         "type": "object",
-        "description": "Bounded predicate read over stored objects of the entry's type, fenced\ninto the commit's `predicate_reads` (`TXN-PHANTOM`, #1586).",
+        "description": "Bounded predicate read over stored objects of the entry's type, fenced\ninto the commit's `predicate_reads` (`TXN-PHANTOM`).",
         "required": [
           "predicate"
         ],
@@ -29318,7 +29318,7 @@
       },
       "NornIrSourceSchemaPayload": {
         "type": "object",
-        "description": "The payload of a `source_schema` artifact: a discovered source schema\n([`source_schema::SourceSchemaIr`], T8-SRC-1).",
+        "description": "The payload of a `source_schema` artifact: a discovered source schema\n([`source_schema::SourceSchemaIr`]).",
         "required": [
           "format",
           "source",
@@ -29571,7 +29571,7 @@
       },
       "NornIrTimezonePolicy": {
         "type": "string",
-        "description": "A timestamp's declared source-offset policy. Both policies require an\nRFC 3339 date-time with an explicit offset; neither admits a local\ndate-time. Runtime storage canonicalizes both to UTC (#3112); raw source\nobservations retain the original offset as source evidence.",
+        "description": "A timestamp's declared source-offset policy. Both policies require an\nRFC 3339 date-time with an explicit offset; neither admits a local\ndate-time. Runtime storage canonicalizes both to UTC; raw source\nobservations retain the original offset as source evidence.",
         "enum": [
           "utc",
           "offset"
@@ -29613,7 +29613,7 @@
             "items": {
               "$ref": "#/components/schemas/NornIrZenExpression"
             },
-            "description": "Boolean ZEN Expressions over the object's properties, evaluated on\nthe state before the change; the transition may be taken only when\nevery one holds (their conjunction). A subtype that redeclares the\ntransition restates every inherited guard verbatim and may append its\nown, so the declaration it carries is the full effective guard set;\ndropping or replacing an inherited guard is a checker error. A guard\nreads the object through `self`; the checker parses it (T1-ONT-2)\nand types it (T1-EXPR-5, #2523); enforcement at commit is the\nkernel's. Omitted when empty."
+            "description": "Boolean ZEN Expressions over the object's properties, evaluated on\nthe state before the change; the transition may be taken only when\nevery one holds (their conjunction). A subtype that redeclares the\ntransition restates every inherited guard verbatim and may append its\nown, so the declaration it carries is the full effective guard set;\ndropping or replacing an inherited guard is a checker error. A guard\nreads the object through `self`; the checker parses it\nand types it; enforcement at commit is the\nkernel's. Omitted when empty."
           },
           "id": {
             "type": "string",
@@ -29802,7 +29802,7 @@
           "fuel_units": {
             "type": "integer",
             "format": "uint64",
-            "description": "Deterministic fuel per turn, in Norn ZEN metering units, shared by every\ndecision in the turn. Provisional and uncalibrated until `T3-BUDGET-1`.",
+            "description": "Deterministic fuel per turn, in Norn ZEN metering units, shared by every\ndecision in the turn. Provisional and uncalibrated until ``.",
             "minimum": 0
           }
         },
@@ -29921,7 +29921,7 @@
       },
       "NornIrUnitRef": {
         "type": "object",
-        "description": "A reference to a unit of measure in a standard unit vocabulary (ruling\n2026-09-25 §27). The code is not interpreted here; resolving it against the\nvocabulary is registry work (T8-STD-1).",
+        "description": "A reference to a unit of measure in a standard unit vocabulary (ruling\n2026-09-25 §27). The code is not interpreted here; resolving it against the\nvocabulary is registry work.",
         "required": [
           "system",
           "code"
@@ -32378,7 +32378,7 @@
                 "type": "null"
               }
             ],
-            "description": "The backend lifecycle the page acts on (UI-LIFECYCLE-1, #1236). With it the checker\ncomposes the page with that lifecycle: a page never shows an ending the object has not\nreached, and never sits in a state its assumptions about the object rule out."
+            "description": "The backend lifecycle the page acts on (UI-LIFECYCLE-1). With it the checker\ncomposes the page with that lifecycle: a page never shows an ending the object has not\nreached, and never sits in a state its assumptions about the object rule out."
           },
           "machineVersion": {
             "type": "string",
@@ -33800,7 +33800,7 @@
             "description": "`{ \"<locale>\": \"<text>\", … }`."
           }
         ],
-        "description": "User-facing text in a Widget UX contract: a source message, or locale-keyed text.\n\nA message is shaped as GT shapes one (#1762): its source text, an optional context that tells\ntwo uses of one text apart, and a stable id, [`message_id`] of both. A host draws it through its\ntranslations, keyed by the id, and falls back to the source text. The checker refuses an id\nthat is not the hash of its text and context, so no id is hand-written or left stale."
+        "description": "User-facing text in a Widget UX contract: a source message, or locale-keyed text.\n\nA message is shaped as GT shapes one: its source text, an optional context that tells\ntwo uses of one text apart, and a stable id, [`message_id`] of both. A host draws it through its\ntranslations, keyed by the id, and falls back to the source text. The checker refuses an id\nthat is not the hash of its text and context, so no id is hand-written or left stale."
       },
       "NornIrWidgetTrust": {
         "type": "string",
@@ -34492,7 +34492,7 @@
       },
       "NornIrZenExpression": {
         "type": "string",
-        "description": "Source text of one ZEN Expression (the IR's single expression language,\nruling 2026-09-25 §3): a decision-table cell, switch condition, expression\nassignment, or action precondition.\n\nStored verbatim; parsing and type checking belong to `norn-expr` and\n`norn-checker`."
+        "description": "Source text of one ZEN Expression (the IR's single expression language,\n): a decision-table cell, switch condition, expression\nassignment, or action precondition.\n\nStored verbatim; parsing and type checking belong to `norn-expr` and\n`norn-checker`."
       },
       "NornLawEnrollment": {
         "type": "object",
@@ -34524,7 +34524,7 @@
           },
           "hash": {
             "type": "string",
-            "description": "The last event hash for a reader with whole-world Values (D53);\notherwise a keyed handle of it, stable per revision: compare it only for equality."
+            "description": "The last event hash for a reader with whole-world Values;\notherwise a keyed handle of it, stable per revision: compare it only for equality."
           },
           "seq": {
             "type": "integer",
@@ -34947,7 +34947,7 @@
               "string",
               "null"
             ],
-            "description": "Emitting receipt identity; no export capability. Null when any member of\nthe bucket is restricted; a keyed handle (D53) for a reader without whole-world Values."
+            "description": "Emitting receipt identity; no export capability. Null when any member of\nthe bucket is restricted; a keyed handle for a reader without whole-world Values."
           },
           "recordedAtMs": {
             "type": "integer",
@@ -35184,7 +35184,7 @@
       },
       "NornObjectLinkPage": {
         "type": "object",
-        "description": "HOST-READ-4: one page of the links touching an object that the caller may\nsee at both ends (D67); links to rows it cannot see are neither listed nor\ncounted.",
+        "description": "HOST-READ-4: one page of the links touching an object that the caller may\nsee at both ends; links to rows it cannot see are neither listed nor\ncounted.",
         "required": [
           "objectType",
           "id",
@@ -35684,7 +35684,7 @@
       },
       "NornQueriedRecord": {
         "type": "object",
-        "description": "One object as a grid query shows it (HOST-READ-3, D67). A row the caller\nmay count but not read is listed with `withheld: true` and nothing\nvalue-derived: no values and no version.",
+        "description": "One object as a grid query shows it (HOST-READ-3). A row the caller\nmay count but not read is listed with `withheld: true` and nothing\nvalue-derived: no values and no version.",
         "required": [
           "objectType",
           "id",
@@ -35852,7 +35852,7 @@
           },
           "exclusions": {
             "type": "object",
-            "description": "Quarantined identities excluded from the answer → their finding or evidence pin.\nFor a reader without whole-world Values (D53) each pin is a keyed handle: compare it only for equality.",
+            "description": "Quarantined identities excluded from the answer → their finding or evidence pin.\nFor a reader without whole-world Values each pin is a keyed handle: compare it only for equality.",
             "additionalProperties": {
               "type": "string"
             },
@@ -35876,7 +35876,7 @@
           },
           "lineageRef": {
             "type": "string",
-            "description": "Opaque handle to this result's membership and source lineage, for its\ntrace: keyed by the cell (D53), never a content hash of the rows."
+            "description": "Opaque handle to this result's membership and source lineage, for its\ntrace: keyed by the cell, never a content hash of the rows."
           },
           "mappingPin": {
             "type": "string",
@@ -36013,7 +36013,7 @@
           },
           "suppressed": {
             "type": "boolean",
-            "description": "DATA-VALUES-1 (D53): the reader lacks Values on a member and the bucket\nhas fewer members than the server's declared minimum, so `totals` is\nempty and `value` null; membership stays. Absent when false."
+            "description": "DATA-VALUES-1: the reader lacks Values on a member and the bucket\nhas fewer members than the server's declared minimum, so `totals` is\nempty and `value` null; membership stays. Absent when false."
           },
           "totals": {
             "type": "array",
@@ -37353,7 +37353,7 @@
       },
       "QuestionCatalog": {
         "type": "object",
-        "description": "`GET /v1/questions:catalog`: what this caller may build an ad-hoc question\nfrom, and what this cell's engine admits. Every metric and object type\nlisted is one the caller may read the population of (D67): a ratio only\nwhen both its operands are, a type only when it is a readable metric's\npopulation. Nothing listed is a promise: `:evaluate` still admits.",
+        "description": "`GET /v1/questions:catalog`: what this caller may build an ad-hoc question\nfrom, and what this cell's engine admits. Every metric and object type\nlisted is one the caller may read the population of: a ratio only\nwhen both its operands are, a type only when it is a readable metric's\npopulation. Nothing listed is a promise: `:evaluate` still admits.",
         "required": [
           "objectTypes",
           "metrics",
@@ -37411,7 +37411,7 @@
             "oneOf": [
               {
                 "type": "object",
-                "description": "The rarely present parts of a refusal, boxed so every refusal stays small.\nIts fields sit flat in the refusal, exactly where the restatement always\ndid, so the wire shape only gains `incidentId` (D84).",
+                "description": "The rarely present parts of a refusal, boxed so every refusal stays small.\nIts fields sit flat in the refusal, exactly where the restatement always\ndid, so the wire shape only gains `incidentId`.",
                 "properties": {
                   "decidedAt": {
                     "type": "string",
@@ -38106,7 +38106,7 @@
           },
           "receiptHash": {
             "type": "string",
-            "description": "The receipt hash, or its keyed handle (D53)."
+            "description": "The receipt hash, or its keyed handle."
           },
           "recordedAtMs": {
             "type": "integer",

@@ -16,7 +16,7 @@
 //! // The raw, unchecked commit is gone.
 //! use norn_cell::{CellStore, CommitBatch};
 //! fn bypass(store: &mut CellStore) {
-//!     let _ = store.commit_unchecked(&CommitBatch::default());
+//!  let _ = store.commit_unchecked(&CommitBatch::default);
 //! }
 //! ```
 //!
@@ -24,7 +24,7 @@
 //! // So is its probed variant, outside this crate's own test build.
 //! use norn_cell::{CellStore, CommitBatch};
 //! fn bypass(store: &mut CellStore) {
-//!     let _ = store.commit_probed_unchecked(&CommitBatch::default(), &mut |_| Ok(()));
+//!  let _ = store.commit_probed_unchecked(&CommitBatch::default, &mut |_| Ok);
 //! }
 //! ```
 //!
@@ -33,10 +33,9 @@
 //! use norn_cell::{CellStore, CommitBatch};
 //! fn bypass(store: &mut CellStore) {
 //!     let _ = store.commit_guarded_unchecked(
-//!         &CommitBatch::default(),
-//!         |_reader| Ok::<(), ()>(()),
-//!         &mut |_| Ok(()),
-//!     );
+//!  &CommitBatch::default,
+//!  |_reader| Ok::<,>,
+//!  &mut |_| Ok,.
 //! }
 //! ```
 //!
@@ -44,7 +43,7 @@
 //! // The system writes are private to the engine.
 //! use norn_cell::CellStore;
 //! fn bypass(store: &mut CellStore) {
-//!     let _ = store.apply_system_guarded(todo!(), |_| Ok(()), &mut |_| Ok(()));
+//!  let _ = store.apply_system_guarded(todo!, |_| Ok, &mut |_| Ok);
 //! }
 //! ```
 //!
@@ -53,12 +52,11 @@
 //! use norn_cell::{CellStore, CommitBatch};
 //! fn bypass(store: &mut CellStore) {
 //!     let _ = store.commit_guarded_submitted(
-//!         &CommitBatch::default(),
+//!  &CommitBatch::default,
 //!         None,
 //!         None,
-//!         |_reader| Err::<(norn_kernel::CommitSeal, (), Option<()>), ()>(()),
-//!         &mut |_| Ok(()),
-//!     );
+//!  |_reader| Err::<(norn_kernel::CommitSeal,, Option<>),>,
+//!  &mut |_| Ok,.
 //! }
 //! ```
 
@@ -160,7 +158,7 @@ pub(crate) enum SystemWrite {
         /// The rows.
         writes: Vec<FactWriteRow>,
     },
-    /// A dataset manifest's ledger event (MANIFEST-COMMIT-1).
+    /// A dataset manifest's ledger event.
     DatasetManifest {
         /// The request's retry key.
         idempotency_key: Option<String>,

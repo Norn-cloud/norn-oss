@@ -77,7 +77,6 @@ fn payload_root_schemas_are_checked_in_and_current() {
         assert_schema_is_current(&schema_dir, filename, &schema, update);
     }
 
-    // EntityIR v2 vocabulary (T1-ONT-1a): not an envelope root yet.
     assert_schema_is_current(
         &schema_dir,
         "property_type_def.schema.json",
@@ -85,7 +84,6 @@ fn payload_root_schemas_are_checked_in_and_current() {
         update,
     );
 
-    // EntityIR v2 object types (T1-ONT-1b): not an envelope root yet.
     assert_schema_is_current(
         &schema_dir,
         "object_type_def.schema.json",
@@ -93,8 +91,6 @@ fn payload_root_schemas_are_checked_in_and_current() {
         update,
     );
 
-    // EntityIR v2 interfaces and extensions (T1-ONT-1c): not envelope roots
-    // yet.
     assert_schema_is_current(
         &schema_dir,
         "interface_def.schema.json",
@@ -108,8 +104,6 @@ fn payload_root_schemas_are_checked_in_and_current() {
         update,
     );
 
-    // The canonical decide-graph fact change (T3-LIFE-2): the item contract
-    // of a decide graph's `facts` output list.
     assert_schema_is_current(
         &schema_dir,
         "fact_change.schema.json",
@@ -149,12 +143,6 @@ fn assert_schema_is_current(
         fs::write(&path, &rendered).expect("schema should write");
     }
 
-    // Compare as JSON values: object member order depends on the
-    // `serde_json` map backend, and `preserve_order` is feature-unified into
-    // any build that includes `norn-authz` via `cedar-policy` (#2882). Map
-    // equality is order-insensitive under both backends. A missing or stale
-    // file fails with the rendered schema between markers, so a CI-only
-    // workflow can check it in from the job log.
     let checked_in: Option<serde_json::Value> = fs::read_to_string(&path)
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok());
@@ -352,7 +340,7 @@ fn entity_payload_schema_is_the_v1_or_v2_typed_root() {
     );
 }
 
-/// Policy and `BusinessPack` publish their strict typed roots (T1-IR-2):
+/// Policy and `BusinessPack` publish their strict typed roots:
 /// a `oneOf` with one closed branch per form, with the form's own required
 /// set, and the branches are disjoint.
 #[test]
@@ -481,7 +469,7 @@ fn policy_and_business_pack_schemas_are_their_typed_forms() {
     );
 }
 
-/// The setting schema types `value` by `valueType` (T1-IR-2): one `oneOf`
+/// The setting schema types `value` by `valueType`: one `oneOf`
 /// branch per value type.
 #[test]
 fn setting_schema_types_value_by_value_type() {

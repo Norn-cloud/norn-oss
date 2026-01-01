@@ -110,7 +110,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         frontier: u64,
         limit: usize,
     ) -> Result<Vec<String>, CellError> {
-        // S7/S8 (#1551 round 5): scanning `_norn_fact_values` requires verified history.
         self.check_history("source disagreement history")?;
         let mut ids = std::collections::BTreeSet::new();
         let bound = i64::try_from(limit).unwrap_or(i64::MAX);
@@ -163,7 +162,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         frontier: Option<u64>,
         partition: &[PropertyId],
     ) -> Result<(Vec<Option<ObjectRecord>>, Vec<Reports>), CellError> {
-        // S7/S8 (#1551 round 5): scanning `_norn_fact_values` requires verified history.
         self.check_history("source disagreement history")?;
         let frontier = frontier.map(|f| to_i64(f, "frontier")).transpose()?;
         let rows = self.conn.query(
@@ -219,7 +217,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
     /// declared a mapping gap (`field_provenance` omits `property`), the stored
     /// row inherited its prior value rather than reporting a new one; when
     /// `walk_back` is true, walk back across consecutive gap versions carrying
-    /// that same value to find the actual reporting source (SOURCE-AGREE-1).
+    /// that same value to find the actual reporting source.
     /// Tombstones (`None` records) terminate the walkback.
     fn reported_claim(
         &self,
@@ -265,7 +263,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
     /// SOURCE-AGREE-1 for one subject at `frontier` (a commit; the current
     /// state when `None`), oldest first, resolved where the subject has
     /// returned to the earlier report.
-    ///
     /// # Errors
     /// More than 4096 versions (`core.compute.bound_exceeded`), an exhausted
     /// provenance budget, or unproven history.
@@ -350,7 +347,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
     /// reader may see (`visible`). At most [`rule::BOUND`] candidates are
     /// examined; past it the counts are lower bounds. `None` when no member
     /// is disputed.
-    ///
     /// # Errors
     /// As [`Self::source_disagreements`], or a gate's error.
     pub(crate) fn answer_disagreements<'g>(

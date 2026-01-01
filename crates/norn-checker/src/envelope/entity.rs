@@ -20,8 +20,6 @@ pub(super) fn validate_entity_payload(
     let Some(payload) = expect_object(value, "payload", diagnostics, artifact_id, CODE) else {
         return;
     };
-    // `entityVersion` selects the EntityIR v2 form (T1-IR-1b); without it the
-    // payload is EntityIR v1, checked below exactly as before.
     if crate::typed_roots::is_entity_ir_v2_payload(payload) {
         crate::typed_roots::validate_entity_ir_v2_payload(payload, diagnostics, artifact_id);
         return;
@@ -72,8 +70,6 @@ pub(super) fn validate_entity_payload(
         validate_entity_mutation_authority(authority, diagnostics, artifact_id);
     }
 
-    // `overlaySources` is engine-written provenance (`bac.rs` `add_field`):
-    // the customization artifact ids applied, possibly none (T1-IR-2).
     if let Some(overlay_sources) = payload.get("overlaySources") {
         validate_string_array(
             overlay_sources,

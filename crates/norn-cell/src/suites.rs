@@ -1,5 +1,4 @@
-//! `norn-cell`'s own suites that commit raw (#1485 S6).
-//!
+//! `norn-cell`'s own suites that commit raw.
 //! The raw, unchecked store commit ([`crate::test_door`]) exists only in this
 //! crate's `#[cfg(test)]` build, so the suites that need it are compiled here,
 //! inside the crate, from their files under `tests/` (as `suites::<name>`).

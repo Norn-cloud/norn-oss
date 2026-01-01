@@ -410,7 +410,6 @@ impl<E: SqlEngine> DevHost<E> {
     /// `connection_id` still belongs to `(lease_id, generation)` and has not
     /// expired at `now_ms`, and that the active mapping revision still matches
     /// `expected_binding`.
-    ///
     /// # Errors
     /// [`SourceCaptureError::LeaseFenced`] or store failure.
     pub fn ingest_source_report_checked(
@@ -443,8 +442,6 @@ impl<E: SqlEngine> DevHost<E> {
             let Some((_, first_input)) = rows.first() else {
                 return Ok(());
             };
-            // SYNC-REPORT-1: a cell without the report definitions keeps its
-            // in-memory state only; propagate every error once installed.
             if !cell.store().model().has_type("source.Connection")
                 || !cell.store().model().has_type("source.SyncRun")
                 || cell
@@ -493,7 +490,6 @@ impl<E: SqlEngine> DevHost<E> {
     /// one SQLite transaction under `advance`'s active fencing lease, or return
     /// a paced [`SourceCapturePlan::DisputeFallback`] when the page spans an
     /// `OBS-LINK-DISPUTE-1` conflict or identity finding.
-    ///
     /// # Errors
     /// Lease fencing, cursor conflict, framing refusals, or store failures.
     pub fn capture_source_page_planned(
@@ -609,7 +605,6 @@ impl<E: SqlEngine> DevHost<E> {
     /// atomically verifying the lease + recording `_norn_source_pending` per row
     /// before promotion and committing `_norn_source_cursor` (or a processed
     /// nonterminal replay marker) once the final row completes.
-    ///
     /// # Errors
     /// Lease fencing, cursor conflict, framing refusals, or store failures.
     pub fn step_source_dispute_fallback(
@@ -706,10 +701,8 @@ impl<E: SqlEngine> DevHost<E> {
     /// [`PendingSourceCapture`], strictly honoring `SYNC-YIELD-2` pacing even
     /// when a previously captured `mapping-page:` run is larger than `max_rows`
     /// or contains multiple quarantined members.
-    ///
     /// Fails closed if any expected captured observation id is absent from this
     /// cell's `_norn_inbox`.
-    ///
     /// # Errors
     /// Store or missing-inbox failures; mapping/commit refusals are returned as
     /// [`MappingOutcome::Quarantined`].
@@ -854,7 +847,6 @@ impl<E: SqlEngine> DevHost<E> {
     /// SOURCE-CAPTURE-1: capture a complete source page (or empty terminal page)
     /// atomically with `_norn_source_cursor`, process all captured rows into
     /// canonical tables, and clear `_norn_source_pending` once complete.
-    ///
     /// # Errors
     /// Lease fencing, cursor conflict, framing refusals, or store failures.
     pub fn ingest_source_page(

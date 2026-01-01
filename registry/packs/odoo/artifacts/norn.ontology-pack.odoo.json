@@ -18,7 +18,7 @@
         "mappingId": "map.norn.odoo.account.move",
         "relation": "close_match",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "sourceId": "source.odoo",
         "termId": "norn.odoo.account.move"
       },
@@ -32,7 +32,7 @@
         "mappingId": "map.norn.odoo.account.move.posting",
         "relation": "close_match",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "sourceId": "source.odoo",
         "termId": "norn.odoo.account.move.posting"
       },
@@ -46,7 +46,7 @@
         "mappingId": "map.norn.odoo.account.move.line",
         "relation": "close_match",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "sourceId": "source.odoo",
         "termId": "norn.odoo.account.move.line"
       },
@@ -60,7 +60,7 @@
         "mappingId": "map.norn.odoo.account.payment",
         "relation": "close_match",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "sourceId": "source.odoo",
         "termId": "norn.odoo.account.payment"
       },
@@ -74,7 +74,7 @@
         "mappingId": "map.norn.odoo.res.partner",
         "relation": "close_match",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "sourceId": "source.odoo",
         "termId": "norn.odoo.res.partner"
       },
@@ -88,7 +88,7 @@
         "mappingId": "map.norn.odoo.product.product",
         "relation": "close_match",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "sourceId": "source.odoo",
         "termId": "norn.odoo.product.product"
       },
@@ -102,7 +102,7 @@
         "mappingId": "map.norn.odoo.stock.picking",
         "relation": "close_match",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "sourceId": "source.odoo",
         "termId": "norn.odoo.stock.picking"
       },
@@ -116,7 +116,7 @@
         "mappingId": "map.norn.odoo.stock.move",
         "relation": "close_match",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "sourceId": "source.odoo",
         "termId": "norn.odoo.stock.move"
       },
@@ -130,7 +130,7 @@
         "mappingId": "map.norn.odoo.sale.order",
         "relation": "close_match",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "sourceId": "source.odoo",
         "termId": "norn.odoo.sale.order"
       }
@@ -321,7 +321,7 @@
         "termKind": "class"
       },
       {
-        "definition": "The accounting transaction a move posts: the move itself for a journal entry, the invoice's accounting for an invoice (lead ruling 2026-10-31).",
+        "definition": "The accounting transaction a move posts: the move itself for a journal entry, the invoice's accounting for an invoice.",
         "label": "account.move (posting view)",
         "semanticAuthority": "semantic_only",
         "status": "active",

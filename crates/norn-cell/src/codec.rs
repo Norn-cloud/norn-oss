@@ -1,6 +1,5 @@
 //! Property values ↔ SQLite values, by [`ValueEncoding`].
-//!
-//! Instance values are exact runtime values (#2770): decimals are exact
+//! Instance values are exact runtime values: decimals are exact
 //! [`norn_ir::Decimal`]s, stored as their canonical text and read back as numbers
 //! (an exact decimal string is also accepted on write). Integers are
 //! integral numbers or exact integer strings stored with SQLite's `INTEGER`

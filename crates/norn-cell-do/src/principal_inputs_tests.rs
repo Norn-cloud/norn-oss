@@ -1,4 +1,4 @@
-//! PRINCIPAL-INPUT-1 (#1091): this host's resolver, through the cell's own
+//! PRINCIPAL-INPUT-1: this host's resolver, through the cell's own
 //! compiled policies: the verified caller, the scope, the actor kinds this
 //! host issues, a missing policy, and a recorded principal acting.
 

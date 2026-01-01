@@ -189,7 +189,6 @@ impl TimingShapeError {
 /// respond under `law.timing = within {millis}`, returning the window in
 /// milliseconds; every other requirement timing is the untimed always/never
 /// fragment whose grade matches its wrapper.
-///
 /// # Errors
 /// Any other temporal pairing, a contradicting grade, or a zero,
 /// non-canonical, over-cap or overflowing duration.
@@ -227,7 +226,6 @@ pub fn within_shape(
 
 /// LAW-WORDING-LOCALE-1 for one requirement: every locale is complete,
 /// including the optional terms its root (`pack`) and timing (`within`) render.
-///
 /// # Errors
 /// The wording's own refusal, or `law.wording.incomplete_locale`.
 pub fn check_wording(
@@ -253,7 +251,6 @@ pub fn check_wording(
 /// Checked rendering: the admitted timing shape and LAW-WORDING-LOCALE-1 over
 /// every locale, then norn-ir's render-only projection. Refusal codes for
 /// pre-existing cases are unchanged.
-///
 /// # Errors
 /// The first timing, wording or rendering refusal.
 pub fn render_requirement(
@@ -320,7 +317,6 @@ impl RequirementRefusal {
 /// refuses timed laws until a cell activation monitor is bound.
 /// Exceptions/preferences remain declarations for `norm_precedence` grounding;
 /// they are never erased or converted into unconditional executable laws.
-///
 /// # Errors
 /// Refuses unbounded progress, unsupported deadlines, inconsistent grades and
 /// non-Boolean predicates.
@@ -354,14 +350,12 @@ impl DefeasibleWithinRefusal {
     }
 }
 
-/// LAW-WITHIN-1 with the LIFE-SOUND-9 relaxation (ruling on #1313, "Reading A gated by a
 /// proof"): a `within` obligation whose only extra is an exception tree (no condition, scope
 /// filter or defeat edge) is admitted when [`crate::lifecycle_soundness::cancellation_gate`]
 /// proves that in every live state where an applying exception could cancel the activation,
 /// the subject's `lifecycle` still reaches a declared good or compensated ending. Otherwise it
 /// is refused with the failing states and the smallest blocking set. Every other requirement is
 /// exactly [`check_requirement`]; without this proof a defeasible `within` stays refused.
-///
 /// # Errors
 /// [`DefeasibleWithinRefusal`].
 pub fn check_defeasible_requirement(
@@ -413,9 +407,6 @@ fn check(
         if within.calendar.is_some() {
             return Err(R::UnsupportedCalendar);
         }
-        // A pointwise condition, lifecycle/commitment scope filter or defeat
-        // edge on an activation has no admitted semantics yet; an exception
-        // only once LIFE-SOUND-9 proved its cancellations end well.
         if law.condition.is_some()
             || !law.scope.lifecycle_states.is_empty()
             || !law.scope.commitments.is_empty()

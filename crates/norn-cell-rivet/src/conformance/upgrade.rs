@@ -1,7 +1,6 @@
-//! ENGINE-UPGRADE-1 (#1494) on Rivet's embedded `SQLite`: the storage-version
+//! ENGINE-UPGRADE-1 on Rivet's embedded `SQLite`: the storage-version
 //! check lives in `norn-cell` below the host seam, so the Rivet host runs it
 //! with no host code. This probe proves it on a real actor database.
-//!
 //! - The storage version 1, 2 and 3 fixtures (`crates/norn-cell/tests/fixtures`,
 //!   written by those engines) are loaded into a fresh actor's database
 //!   through [`RivetEngine`]. Each opens through `CellStore`, upgrades in

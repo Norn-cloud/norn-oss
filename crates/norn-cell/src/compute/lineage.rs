@@ -41,14 +41,14 @@ pub struct NumericContribution {
     /// Stable versioned fact identity; never a catalog-enrichment edge.
     pub fact: FactRef,
     /// Sum operand, or numerator then denominator; no ratio attribution is invented.
-    /// `None` when any member of the bucket is restricted (DATA-VALUES-1):
+    /// `None` when any member of the bucket is restricted:
     /// amounts are row values, and one withheld amount would follow from the totals.
     pub amounts: Option<Vec<Option<Decimal>>>,
     /// Emitting receipt identity; a reference, not an independently verifiable proof.
-    /// `None` when any member of the bucket is restricted (DATA-VALUES-1): the
+    /// `None` when any member of the bucket is restricted: the
     /// receipt hash commits to the commit's values, so it would confirm a guess.
     /// The host shows other readers without whole-world Values the keyed
-    /// receipt handle in its place (D53).
+    /// receipt handle in its place.
     pub receipt_hash: Option<String>,
     /// Full-incarnation digest, disclosed only with the canonical property values.
     pub fact_digest: Option<String>,
@@ -106,7 +106,6 @@ impl<E: SqlEngine> CellStore<E> {
     }
 
     /// [`Self::trace_question`] for a caller that holds a handle to the
-    /// result pin rather than the pin itself (D53: a keyed public handle,
     /// [`keyed_lineage_handle`]): `matches` decides whether the recomputed
     /// internal pin is the one the handle names.
     /// # Errors
@@ -239,9 +238,6 @@ impl<E: SqlEngine> CellStore<E> {
             answered,
             visible,
             |snapshot, _scan| {
-                // A trace returns records and their sources: it decodes them under
-                // the slice bound on what a read returns, not the question's scan
-                // bound (ruling 2026-11-12).
                 let budget = &mut crate::reactive::DecodeBudget::new(
                     &crate::reactive::ReactiveLimits::from_profile(
                         &norn_ir::ResourceLimitProfile::norn_limits_v1(),
@@ -347,7 +343,7 @@ impl<E: SqlEngine> CellStore<E> {
     }
 }
 
-/// D53 (3) for a receipt coordinate: the public handle a reader without
+/// (3) for a receipt coordinate: the public handle a reader without
 /// whole-world Values sees in place of a receipt hash (HMAC under the cell's
 /// handle key, domain-separated from result pins). The receipt hash commits to
 /// its batch and to the ledger head, which chains every earlier event's values;
@@ -357,7 +353,7 @@ pub fn keyed_receipt_handle(key: &[u8], receipt_hash: &str) -> String {
     keyed_lineage_handle(key, &format!("norn.receipt/1:{receipt_hash}"))
 }
 
-/// #1175 (D53, item 3) for the ledger head: the public handle a reader
+/// (item 3) for the ledger head: the public handle a reader
 /// without whole-world Values sees in place of `revision.hash`, the unkeyed
 /// chain over every event's values (HMAC under the cell's handle key,
 /// domain-separated from result pins and receipt handles). It is stable per revision, so equality
@@ -367,7 +363,7 @@ pub fn keyed_revision_handle(key: &[u8], ledger_hash: &str) -> String {
     keyed_lineage_handle(key, &format!("norn.revision/1:{ledger_hash}"))
 }
 
-/// #1175 (D53, item 3) for quarantine exclusions: the public handle a reader
+/// (item 3) for quarantine exclusions: the public handle a reader
 /// without whole-world Values sees in place of a quarantine finding ID. The
 /// finding identity hashes the quarantined record's canonical values, unkeyed,
 /// so the raw ID confirms a guessed value offline; this HMAC under the cell's
@@ -388,7 +384,7 @@ pub fn keyed_cursor_handle(key: &[u8], scope: &str, cursor: &str) -> String {
     keyed_lineage_handle(key, &format!("norn.cursor/2:{scope}\0{cursor}"))
 }
 
-/// DATA-VALUES-1 (D53): one restricted member withholds every value-bearing
+/// DATA-VALUES-1: one restricted member withholds every value-bearing
 /// field of every member in the bucket: amounts, canonical values, the
 /// snapshot digest and the receipt hash (each a guessing oracle for the
 /// values: the receipt hash commits to the commit batch, values included, so a
@@ -417,7 +413,7 @@ fn withhold_restricted_bucket(contributions: &mut [NumericContribution]) {
     }
 }
 
-/// D53 (3): the public handle to a result pin. The internal `lineageRef` is a
+/// (3): the public handle to a result pin. The internal `lineageRef` is a
 /// content hash of the unredacted rows, so publishing it would let a reader
 /// verify a guess of a withheld value offline. The handle is
 /// HMAC-SHA-256(`key`, pin) as lowercase hex: without the cell's key it says

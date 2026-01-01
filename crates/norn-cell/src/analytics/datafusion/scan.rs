@@ -1,13 +1,3 @@
-//! D137: how the adapter runs `DataFusion`. A plan reads exactly the files a
-//! catalog snapshot (or a landing attempt) names, each confined to the
-//! tenant's private directory and never a link, and streams its batches
-//! (`execute_stream`) to a consumer one at a time: each batch is checked
-//! against the scan's byte budget and deadline before it is used, so no plan
-//! materializes more than its share of memory. Operators that need memory
-//! (sorts, joins) reserve it from the engine's fair spilling pool and spill
-//! to the tenant's capped spill directory. Arrow stays inside this module and
-//! its siblings.
-
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};

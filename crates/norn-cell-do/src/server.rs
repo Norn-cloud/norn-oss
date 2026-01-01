@@ -52,7 +52,7 @@ use crate::policy::{CallerSlot, CellObjectAccess, DEMO_GRANTS, READ_POLICY_ID, c
 use crate::principal::{PrincipalResolver, RequestScope};
 
 /// One finite HTTP response: a status and a JSON body. Its `Debug` shows
-/// the status and the body's length only (RESPONSE-DEBUG-1): a body can
+/// the status and the body's length only: a body can
 /// carry a secret meant for its one caller (`oauth:start`'s completion key).
 #[derive(Clone, PartialEq, Eq)]
 pub struct Response {
@@ -79,7 +79,7 @@ pub const MAX_QUERY_BYTES: usize = 2048;
 pub const MAX_OBJECT_QUERY_BYTES: usize = 8192;
 
 /// One finite HTTP request as the transport delivers it. Its `Debug` shows
-/// only the method and path (REQUEST-DEBUG-1): a query (an OAuth callback's
+/// only the method and path: a query (an OAuth callback's
 /// code), the `Authorization` header and a body (credentials) never print.
 #[derive(Clone, Copy)]
 pub struct Request<'a> {
@@ -146,11 +146,11 @@ routes! {
     /// `GET /v1/actions`.
     ActionCatalog => ("GET", "/v1/actions"),
     /// `POST /v1/cell:provision`, dispatched by the tenant before any cell
-    /// route (HOST-PROVISION-1).
+    /// route.
     Provision => ("POST", "/v1/cell:provision"),
-    /// `POST /v1/cell/definitions:plan` (HOST-INSTALL-1).
+    /// `POST /v1/cell/definitions:plan`.
     DefinitionsPlan => ("POST", "/v1/cell/definitions:plan"),
-    /// `POST /v1/cell/definitions:apply` (HOST-INSTALL-1).
+    /// `POST /v1/cell/definitions:apply`.
     DefinitionsApply => ("POST", "/v1/cell/definitions:apply"),
     /// `POST /v1/actions/{actionId}`.
     Action => ("POST", "/v1/actions/{actionId}"),
@@ -182,9 +182,9 @@ routes! {
     ObjectFindings => ("GET", "/v1/objects/{type}/{id}/findings"),
     /// `GET /v1/objects/{type}/{id}/history`.
     ObjectHistory => ("GET", "/v1/objects/{type}/{id}/history"),
-    /// `POST /v1/guard:prompt` (PRIVACY-GUARD-1).
+    /// `POST /v1/guard:prompt`.
     GuardPrompt => ("POST", "/v1/guard:prompt"),
-    /// `POST /v1/guard/{id}:restore` (PRIVACY-GUARD-1).
+    /// `POST /v1/guard/{id}:restore`.
     GuardRestore => ("POST", "/v1/guard/{id}:restore"),
     /// `POST /v1/objects/{type}/{id}/reveal` (PRIVACY-2).
     ObjectReveal => ("POST", "/v1/objects/{type}/{id}/reveal"),
@@ -199,7 +199,7 @@ routes! {
     /// `POST /v1/questions:trace`.
     QuestionsTrace => ("POST", "/v1/questions:trace"),
     /// `POST /v1/sources/{id}:sync`, dispatched by the published host's entry
-    /// point (`connect`), which runs the sync's fetch loop (#921).
+    /// point (`connect`), which runs the sync's fetch loop.
     SourceSync => ("POST", "/v1/sources/{id}:sync"),
     /// `POST /v1/uploads:begin`, dispatched by the entry point (`connect`).
     UploadBegin => ("POST", "/v1/uploads:begin"),
@@ -217,15 +217,15 @@ routes! {
     Mcp => ("POST", "/v1/mcp"),
     /// `GET /v1/questions:metrics`.
     QuestionsMetrics => ("GET", "/v1/questions:metrics"),
-    /// `POST /v1/runs` (RUN-ROUTES-1).
+    /// `POST /v1/runs`.
     RunStart => ("POST", "/v1/runs"),
-    /// `GET /v1/runs/{id}` (RUN-ROUTES-1).
+    /// `GET /v1/runs/{id}`.
     Run => ("GET", "/v1/runs/{id}"),
     /// `GET /v1/questions:catalog`.
     QuestionsCatalog => ("GET", "/v1/questions:catalog"),
     /// `GET /v1/decisions` (DECISIONS-1).
     Decisions => ("GET", "/v1/decisions"),
-    /// `GET /v1/decisions:requested` (APPROVAL-REQUESTED-1).
+    /// `GET /v1/decisions:requested`.
     DecisionsRequested => ("GET", "/v1/decisions:requested"),
     /// `POST /v1/decisions/{id}:decide` (DECISIONS-1).
     Decide => ("POST", "/v1/decisions/{id}:decide"),
@@ -236,13 +236,13 @@ routes! {
     /// `GET /v1/transforms/{transform}/plan`.
     TransformPlan => ("GET", "/v1/transforms/{transform}/plan"),
     /// `GET /v1/objects/{type}:export`, served by [`analytics`] on a host
-    /// with an analytics engine (D102).
+    /// with an analytics engine.
     ObjectExport => ("GET", "/v1/objects/{type}:export"),
     /// `POST /v1/datasets:load`, served by [`analytics`] on a host with an
-    /// analytics engine and an object store (D102).
+    /// analytics engine and an object store.
     DatasetLoad => ("POST", "/v1/datasets:load"),
     /// `GET /v1/datasets/{type}/rows/{row}:lineage`, served by [`analytics`]
-    /// on a host with an analytics engine (MANIFEST-LINEAGE-1).
+    /// on a host with an analytics engine.
     DatasetLineage => ("GET", "/v1/datasets/{type}/rows/{row}:lineage"),
     /// `POST /v1/transforms:compile`.
     TransformsCompile => ("POST", "/v1/transforms:compile"),
@@ -449,7 +449,7 @@ fn transform_refresh_path(path: &str) -> Option<&str> {
         .filter(|id| !id.is_empty() && !id.contains('/'))
 }
 
-/// `POST /v1/transforms/{transform}:refresh` (VIEW-MAT-1), scoped by the
+/// `POST /v1/transforms/{transform}:refresh`, scoped by the
 /// query string; the body is ignored.
 fn refresh<E: SqlEngine>(
     host: &DevHost<E>,
@@ -484,7 +484,7 @@ fn refresh<E: SqlEngine>(
 }
 
 /// `GET /v1/transforms/{transform}/rows`, `/rows/{row}/lineage` and `/plan`,
-/// scoped by the query string (VIEW-READ-1).
+/// scoped by the query string.
 fn transforms<E: SqlEngine>(
     host: &DevHost<E>,
     actor: Option<&str>,
@@ -601,7 +601,6 @@ pub fn handle_all<E: SqlEngine>(
     }
     // The verified principal lives exactly as long as this request.
     let _request = RequestScope::new(principals);
-    // INGEST-YIELD-1: a load waits between its pages while a read is served.
     let _reading = (request.method == "GET").then(|| host.reading());
     let actor = principals.resolve(request.authorization, request.now);
     if let Some(response) = crate::runs::dispatch(
@@ -736,8 +735,6 @@ fn route<E: SqlEngine>(
     } else if let Some(action) = action {
         governed_action(host, questions, actor, (method, action, query, body), now)
     } else if ad_hoc {
-        // A runtime that publishes no questions answers no ad-hoc question
-        // either: the base's answer, whatever the body (D84).
         let published = questions.filter(|runtime| runtime.publishes_questions());
         ad_hoc_question(host, published, actor, method, path, query, body)
     } else if path == "/v1/questions:catalog" {
@@ -767,9 +764,6 @@ fn route<E: SqlEngine>(
             "this host's read routes take GET",
         ))
     } else {
-        // A runtime that publishes no questions (a tenant's receipt handles)
-        // has no named question to answer: the base's 404, never a refusal
-        // that depends on the caller (D84).
         let published = questions.filter(|runtime| runtime.publishes_questions());
         match (question, published) {
             (None, _) if object.is_some() => object.map_or_else(
@@ -1031,7 +1025,7 @@ fn inbox<E: SqlEngine>(
 /// HOST-ACTION-1: `POST /v1/actions/{actionId}`, scoped by the query string
 /// (`orgId`, `environmentId`, optional `version` pin) with the call in a JSON
 /// body. The shared service authorizes, admits and commits; the cell's
-/// question runtime is its receipt-disclosure authority (D53), so a cell
+/// question runtime is its receipt-disclosure authority, so a cell
 /// without one serves no action.
 /// `GET /v1/actions`: the actions the caller may call, by the call's own gate.
 fn action_catalog<E: SqlEngine>(
@@ -1718,10 +1712,6 @@ fn without_engine(route: Route, method: &str) -> Refusal {
     }
 }
 
-/// D102: the routes of a host whose analytics run on the tenant's engine
-/// (`GET /v1/objects/{type}:export`, `POST /v1/datasets:load`), or `None`
-/// for any other request. `uploads` is the cell's completed uploads, when the
-/// host has an object store.
 pub fn analytics<E: SqlEngine>(
     host: &DevHost<E>,
     principals: &dyn PrincipalResolver,
@@ -1737,8 +1727,6 @@ pub fn analytics<E: SqlEngine>(
             .filter(|kind| !kind.is_empty() && !kind.contains('/'))
     };
     let (export, profile) = (leaf(":export"), leaf(":profile"));
-    // A loaded dataset's records live only in the engine (D102); every other
-    // type's grid is the cell's own.
     let records = leaf("")
         .filter(|kind| request.method == "GET" && !kind.contains(':'))
         .filter(|kind| {
@@ -1794,10 +1782,6 @@ pub fn analytics<E: SqlEngine>(
     }
     let _request = RequestScope::new(principals);
     let actor = principals.resolve(request.authorization, request.now);
-    // A caller nobody verified is answered by the cell's ordinary routes,
-    // exactly as on a scope with no cell: the engine path never parses or
-    // refuses for them first, so its answers cannot tell a provisioned
-    // tenant from a vacant one (#1297 r1 B1 on the analytics routes).
     let actor = actor.as_deref()?;
     let actor = Some(actor);
     let result = match (request.method, export, profile, uploads) {

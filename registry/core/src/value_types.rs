@@ -1,5 +1,5 @@
 //! Norn-authored core and standard value types (`core.value_types.entity`,
-//! `std.value_types.entity`, #1583).
+//! `std.value_types.entity`).
 
 use norn_ir::{
     ArtifactEnvelope, ArtifactLifecycle, ArtifactPayload, ArtifactProvenance, EntityIrVersion,

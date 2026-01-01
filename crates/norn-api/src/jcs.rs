@@ -34,8 +34,7 @@ pub fn canonicalize_text(text: &str) -> Result<String, String> {
 /// nearest its decimal text, strings and member names verbatim. Each
 /// validated number token goes straight to the binary64 parse, never through
 /// the Norn1 decimal expansion: `1e-1048576` reads as `0`, as JavaScript's
-/// `JSON.parse` reads it (#1526).
-///
+/// `JSON.parse` reads it.
 /// # Errors
 /// Malformed JSON (including duplicate member names, which I-JSON forbids),
 /// or a number that is not finite as a double.
@@ -46,7 +45,7 @@ pub fn read(text: &str) -> Result<Value, String> {
 /// `value` with every number token the double nearest its decimal text, read
 /// by the standard library's correctly rounded parse. `serde_json`'s default
 /// float parser can land one ULP off (RFC 8785 `values.json`:
-/// `333333333.33333329` must be `333333333.3333333`, #1429). Strings and
+/// `333333333.33333329` must be `333333333.3333333`). Strings and
 /// member names stay verbatim: JCS never normalizes them.
 fn doubles(value: &JsonValue) -> Result<Value, String> {
     Ok(match value {
@@ -198,8 +197,6 @@ mod tests {
 
     #[test]
     fn numbers_read_as_the_nearest_double() {
-        // RFC 8785 `values.json` (#1429): serde_json's default parser lands
-        // one ULP below the nearest double here.
         assert_eq!(
             canonicalize_text("[333333333.33333329]").unwrap(),
             "[333333333.3333333]"
@@ -215,7 +212,7 @@ mod tests {
         );
     }
 
-    /// #1526 S3: an exponent is read by the binary64 parse, never expanded,
+    /// an exponent is read by the binary64 parse, never expanded,
     /// so values JavaScript reads as 0 or a plain double are read so here.
     #[test]
     fn exponents_are_read_as_doubles_without_expansion() {

@@ -187,7 +187,7 @@
       ]
     },
     "FreshnessPolicy": {
-      "description": "Declarative freshness requirement; it chooses no runtime in this slice.",
+      "description": "Declarative freshness requirement; it chooses no runtime in this change.",
       "oneOf": [
         {
           "description": "Live series with a bounded age in milliseconds.",
@@ -777,7 +777,7 @@
       ]
     },
     "UnitRef": {
-      "description": "A reference to a unit of measure in a standard unit vocabulary (ruling\n2026-09-25 §27). The code is not interpreted here; resolving it against the\nvocabulary is registry work (T8-STD-1).",
+      "description": "A reference to a unit of measure in a standard unit vocabulary (ruling\n2026-09-25 §27). The code is not interpreted here; resolving it against the\nvocabulary is registry work.",
       "type": "object",
       "properties": {
         "code": {

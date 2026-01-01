@@ -1,5 +1,4 @@
 //! Domain-agnostic read-only multi-cell combined management view (`READ-LOCAL-1`).
-//!
 //! Projects multiple independent [`CellStore`] instances side-by-side at pinned
 //! local cuts without commingling ledgers, currencies, or write authority.
 //! Each cell snapshot fences the entire read with [`crate::StoreReader::snapshot_version`],
@@ -53,7 +52,6 @@ pub use self::spec::{
 pub type RowAccessDecider<'a> = &'a dyn Fn(&ObjectRecord) -> Result<RowAccess, CellError>;
 
 /// Pre-evaluation collection and transform authorization callback (`VIEW-READ-1`).
-///
 /// Hosts certifying whole-cell completeness must refuse callers lacking
 /// whole-population read authority here before scanning rows so invisible
 /// (`RowAccess::None`) rows never disclose their existence (`HOST-READ-2`).
@@ -174,7 +172,7 @@ pub struct CellViewInput<'a, E: SqlEngine> {
     pub whole_world_values: bool,
     /// Per-member Values access callback applied to every [`QueryResult`] row (`DATA-VALUES-1`).
     pub member_access: RowAccessDecider<'a>,
-    /// Minimum bucket size disclosed when any contributing member lacks Values (`DATA-VALUES-1`, D53).
+    /// Minimum bucket size disclosed when any contributing member lacks Values (`DATA-VALUES-1`).
     pub min_disclosed_bucket: usize,
     /// Required feed names whose durable cursors and live watermarks must match and be fresh.
     pub required_feeds: &'a [&'a str],
@@ -200,7 +198,6 @@ pub struct CellViewInput<'a, E: SqlEngine> {
 }
 
 /// Pinned local frontier, coverage, and disclosed question answers for one cell.
-///
 /// Omits raw ledger hashes (`DATA-VALUES-1`) and keys answer lineage/revision/finding
 /// handles according to [`CellViewInput::whole_world_values`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -243,7 +240,6 @@ pub struct CellCutSnapshot {
 }
 
 /// Read-only combined projection across multiple independent cells (`READ-LOCAL-1`).
-///
 /// Carries no cell handles or write authority; every cell retains its own local
 /// frontier, definition pin, and coverage diagnostics.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -347,7 +343,7 @@ fn evaluate_pinned_questions<E: SqlEngine>(
     Ok(answers)
 }
 
-/// Apply `DATA-VALUES-1` (D52/D53) per-member Values withholding, minimum-bucket
+/// Apply `DATA-VALUES-1` per-member Values withholding, minimum-bucket
 /// suppression, `membership_digest` redaction, Population fail-closed checks
 /// (`RowAccess::None`), and keyed revision/finding/lineage handles to one
 /// [`QueryResult`] inside the caller's fenced snapshot.
@@ -586,7 +582,6 @@ pub fn evaluate_cell_cut<E: SqlEngine>(
 
 /// Evaluate a read-only combined management view across independent cells
 /// (`READ-LOCAL-1`), refusing duplicate cell identities and unstable cuts.
-///
 /// # Errors
 /// Returns `CellError::ComputeRefused("core.compute.duplicate_cell")` if two
 /// inputs resolve to the same [`CellId`], or propagates any error from

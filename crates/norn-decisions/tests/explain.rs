@@ -178,7 +178,7 @@ fn looped_collect() -> Result<AdmittedDecision, Box<dyn std::error::Error>> {
     Ok(AdmittedDecision::admit(&rule, &BTreeMap::new(), binding)?)
 }
 
-/// #1708: a looped `collect` table traces one list of matched rows per
+/// a looped `collect` table traces one list of matched rows per
 /// iteration; the explanation reports every matched row, in iteration and
 /// then row order.
 #[test]

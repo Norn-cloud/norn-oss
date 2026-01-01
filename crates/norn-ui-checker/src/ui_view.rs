@@ -1,5 +1,4 @@
-//! Laws of a page's place in the UI ontology (UI-VIEW-1).
-//!
+//! Laws of a page's place in the UI ontology.
 //! A `WidgetPage.view` names a semantic view kind and the domain concept it presents. The laws keep
 //! the ontology honest: the kind fits the subject (a collection presents an object type, a form an
 //! action), an object-type or action subject is one the contract actually reads or calls, and each

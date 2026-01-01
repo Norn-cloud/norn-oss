@@ -355,7 +355,7 @@ const MAX_INPUT_TITLE_CHARS: usize = 120;
 /// The longest input description, in characters after trimming.
 const MAX_INPUT_DESCRIPTION_CHARS: usize = 2000;
 
-/// Stable `ActionIR` input-dialect codes (D66).
+/// Stable `ActionIR` input-dialect codes.
 pub mod input_codes {
     /// A `title` or `description` is not a bounded display string.
     pub const LABEL_INVALID: &str = "action.validation.input_label_invalid";
@@ -382,8 +382,6 @@ fn display_text(text: Option<&str>, max: usize, multiline: bool) -> bool {
     })
 }
 
-/// D66: an input node's optional `title` and `description` are display-only
-/// strings; they never change what the action admits.
 pub(super) fn validate_input_labels(
     schema: &BTreeMap<String, JsonValue>,
     path: &str,
@@ -429,9 +427,6 @@ fn input_property<'s>(
 
 static EMPTY_SCHEMA: BTreeMap<String, JsonValue> = BTreeMap::new();
 
-/// D66: `x-norn.groups: [{id, title, fields: [pointer]}]` on the input root.
-/// Ids are unique, titles bounded, every pointer names an input property, and
-/// no field is in two groups.
 pub(super) fn validate_input_groups(
     schema: &BTreeMap<String, JsonValue>,
     path: &str,
@@ -600,8 +595,6 @@ fn validate_action_effect_program(
     artifact_id: Option<&str>,
 ) {
     const CODE: &str = "action.validation.invalid_effect_program";
-    // The members every effect carries; `fire_transition` adds the
-    // transition it fires (T3-LIFE-3, #2867).
     const TARGET_MEMBERS: [&str; 5] = [
         "kind",
         "objectIdField",

@@ -5,10 +5,9 @@
     reason = "integration-test crate"
 )]
 
-//! Ontology lint (T8-LINT-1 #2593, T8-LINT-2 #2594): every registered rule
+//! Ontology lint: every registered rule
 //! has a positive fixture that emits its code with the registered severity
 //! and a negative fixture that does not.
-//!
 //! Fixtures live in `fixtures/ir/lint/<rule id>/{positive,negative}.json`.
 //! Each is `{ "artifacts": [envelope], "base": [envelope], "coverage":
 //! [coverage] }` (`base` and `coverage` optional); coverage uses the JSON
@@ -237,7 +236,6 @@ fn rules_have_both_warning_and_error_severities() {
 
 #[test]
 fn gating_is_separate_from_severity() {
-    // NORN-NAME-001 emits only warnings: reported, but not failing by default.
     let findings = lint_fixture("NORN-NAME-001", "positive");
     assert_ne!(findings, []);
     assert!(findings.iter().all(|finding| !finding.is_error()));
@@ -245,7 +243,6 @@ fn gating_is_separate_from_severity() {
     assert!(FailSeverity::Warning.fails(&findings));
     assert!(!FailSeverity::Never.fails(&findings));
 
-    // NORN-OBJ-001 emits an error, which fails the default gate.
     let findings = lint_fixture("NORN-OBJ-001", "positive");
     assert!(FailSeverity::default().fails(&findings));
 }

@@ -55,7 +55,7 @@ impl Decision {
         self.evaluate_with_opts(context, Default::default()).await
     }
 
-    /// Norn (#1440): evaluates a decision with an explicit offline IANA tzdb lookup.
+    /// Norn: evaluates a decision with an explicit offline IANA tzdb lookup.
     pub async fn evaluate_with_tzdb(
         &self,
         context: Variable,
@@ -75,7 +75,7 @@ impl Decision {
             .await
     }
 
-    /// Norn (#1440): evaluates a decision with advanced options and an explicit offline IANA tzdb lookup.
+    /// Norn: evaluates a decision with advanced options and an explicit offline IANA tzdb lookup.
     pub async fn evaluate_with_opts_and_tzdb(
         &self,
         context: Variable,
@@ -105,7 +105,7 @@ impl Decision {
             .await
     }
 
-    /// Norn (#1440): metered evaluation with an explicit offline IANA tzdb lookup.
+    /// Norn: metered evaluation with an explicit offline IANA tzdb lookup.
     pub async fn evaluate_metered_with_tzdb(
         &self,
         context: Variable,

@@ -1,8 +1,6 @@
 //! GRAPH-STATE-1 lifecycle legality at the shared commit boundary.
-//!
 //! Every host admits a commit through [`crate::check_commit`], whose
 //! compare-and-swap stage calls [`check_lifecycle_writes`] for every `Put`:
-//!
 //! - an object written for the first time begins every effective lifecycle
 //!   in an admitted initial state, and whatever the commit records about it
 //!   replays from that initialization ([`check_first_write_lifecycles`]);
@@ -30,7 +28,7 @@ use crate::decision_commit::{
 use crate::snapshot_observe::{ObservationAuthorization, ObservationEvent};
 
 /// Why the shared commit admission refused a write's lifecycle states
-/// (GRAPH-STATE-1): a first write's initialization, or an existing object's
+/// a first write's initialization, or an existing object's
 /// update. The same rule as a decision `create` followed by its `set`s and
 /// `transition`s, so both paths refuse the same states. Every variant carries
 /// the commit code `lifecycle.validation.undeclared_write`.
@@ -125,7 +123,6 @@ impl<X> DecisionRefusal<X> {
 
 /// GRAPH-STATE-1 for every `Put` of a commit, at every admission of every
 /// host.
-///
 /// An object absent from the transaction's pre-state begins each effective
 /// lifecycle in an admitted initial state, or reaches its written state only
 /// through the transitions the commit records for it, replayed in order from
@@ -137,7 +134,6 @@ impl<X> DecisionRefusal<X> {
 /// object in a state its lifecycle never reached nor move an existing one
 /// there. A host that cannot prove an existing lifecycle-bearing object's
 /// stored row refuses its update.
-///
 /// There is no caller-selectable flag: only the exact writes a sealed
 /// observation's opaque, kernel-prepared authorization covers reconcile
 /// lifecycles under their own evidence contract instead
@@ -327,7 +323,6 @@ pub(crate) fn with_initial_states<X>(
 /// (absent in the transaction's pre-state) with final `values`, given the
 /// fact events the same commit records for its canonical identity, in
 /// ledger order.
-///
 /// With no recorded evidence for the object, the final row is the creation:
 /// each effective lifecycle, inherited ones included, must hold an admitted
 /// initial state after defaults ([`with_initial_states`], the decision
@@ -375,7 +370,6 @@ pub(crate) fn check_first_write_lifecycles(
 /// the `Put` of `key` with final `values` over its `stored` row, given the
 /// fact events the same commit records for its canonical identity, in
 /// ledger order.
-///
 /// Any declared lifecycle that does not resolve to an effective state machine
 /// fails closed ([`LifecycleInitRefusal::Unresolved`]). The recorded events
 /// replay from the stored row under the decision path's own rules
@@ -383,7 +377,6 @@ pub(crate) fn check_first_write_lifecycles(
 /// under a `Put` are refused, a transition fires from the state the replay
 /// holds with its guards evaluated there, and a set never touches a lifecycle
 /// property and never lands in an immutable state. Then:
-///
 /// - every lifecycle property, inherited ones included, is written in exactly
 ///   the state that replay reaches. With no recorded transition that is the
 ///   stored state, so a `Put` alone never moves a lifecycle, a terminal state
@@ -495,7 +488,7 @@ struct LifecycleReplay<'r, 'a> {
     lifecycles: BTreeMap<PropertyId, Lifecycle>,
     /// Whether the kernel's owned-row admission prepared the commit.
     kernel_origin: bool,
-    /// The creator stamp of a kernel-prepared governed create (ACTOR-STAMP-1).
+    /// The creator stamp of a kernel-prepared governed create.
     stamp: Option<&'r CreatorStamp>,
     /// The object's stored row before the commit; `None` for a first write.
     stored: Option<&'r JsonObject>,
@@ -542,7 +535,7 @@ impl<'r, 'a> LifecycleReplay<'r, 'a> {
             .map_err(|error| unrecorded(&format!("the effective values are refused: {error}")))
     }
 
-    /// Whether only rules may write `property` (FA-PROTECT-1). A type with no
+    /// Whether only rules may write `property`. A type with no
     /// effective view cannot prove otherwise, so it fails closed.
     fn rules_only(&self, property: &str) -> bool {
         self.catalog
@@ -611,8 +604,7 @@ impl<'r, 'a> LifecycleReplay<'r, 'a> {
     /// A recorded deletion, refused as decision preparation refuses it: an
     /// object that already existed before the commit cannot be deleted and
     /// re-created under a `Put`, and a type with rules-only properties, or
-    /// with no effective view to prove it has none, cannot be deleted
-    /// (FA-PROTECT-1).
+    /// with no effective view to prove it has none, cannot be deleted.
     fn delete(&self, current: &mut Option<JsonObject>) -> Result<(), LifecycleInitRefusal> {
         if self.stored.is_some() {
             return Err(unrecorded(
@@ -961,7 +953,7 @@ mod stamped_replay_tests {
 #[cfg(test)]
 mod update_replay_tests {
     //! Direct `check_commit` regression tests for existing-object lifecycle
-    //! updates (#1687): delete+recreate resets (B2), unresolved lifecycles
+    //! updates: delete+recreate resets (B2), unresolved lifecycles
     //! (B3), and forged `Set`s satisfying transition guards (S1).
 
     use std::convert::Infallible;
@@ -1043,7 +1035,7 @@ mod update_replay_tests {
         }
     }
 
-    /// B2 (#1687): `[FactEvent::Deleted, FactEvent::Created]` (and
+    /// B2: `[FactEvent::Deleted, FactEvent::Created]` (and
     /// `[FactEvent::Created]` alone) cannot reset an existing terminal or
     /// immutable object through `check_commit`.
     #[test]
@@ -1122,7 +1114,7 @@ mod update_replay_tests {
         }
     }
 
-    /// B3 (#1687): an existing object whose declared lifecycle does not
+    /// B3: an existing object whose declared lifecycle does not
     /// resolve to an effective state machine fails closed with
     /// `LifecycleInitRefusal::Unresolved`, even when the lifecycle property's
     /// value is preserved.
@@ -1171,7 +1163,7 @@ mod update_replay_tests {
         );
     }
 
-    /// S1 (#1687): a forged `FactEvent::Set` that satisfies a transition guard
+    /// S1: a forged `FactEvent::Set` that satisfies a transition guard
     /// during replay while `written` holds a different value is refused, even
     /// when the target state is mutable. A truthful `Set` whose value matches
     /// `written` (alongside unrecorded non-lifecycle edits in the mutable

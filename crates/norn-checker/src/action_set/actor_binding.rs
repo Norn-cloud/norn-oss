@@ -1,11 +1,9 @@
-//! Ring 0 for trusted actor provenance (#1091, #1101).
-//!
+//! Ring 0 for trusted actor provenance.
 //! ACTOR-STAMP-1: a protected property is never written from caller input,
 //! by a writer, or by an owned-row derivation. The only admitted write is a
 //! create-only stamp: an input field whose sole derivation is the verified
 //! principal ([`norn_ir::ACTOR_SUBJECT_STAMP`], `inputRequired: false`), so a
 //! caller never supplies it and no update overwrites the recorded principal.
-//!
 //! ACTOR-INDEPENDENT-1: each `independentOf` property is a protected text
 //! actor property, with no default and no lifecycle, of the existing target a
 //! `fire_transition` reads. A guard covers the effective transition: every
@@ -71,7 +69,6 @@ pub(super) fn actor_binding_findings(
     if let (Some(ActionEffectProgram::UpsertInputObject { write_mode, .. }), Some(kind)) =
         (program, kind)
     {
-        // CREATE-WRITER-1: a generated key's allocation is not qualified with a writer.
         if root.synchronous_rule.is_some()
             && view.is_some_and(|view| view.keys.iter().any(|key| key.naming_series.is_some()))
         {
@@ -662,16 +659,6 @@ fn guard_of<'a>(artifact: Option<&'a ArtifactEnvelope>, root: &'a ActionRoot) ->
     }
 }
 
-/// ACTOR-INDEPENDENT-1 over the whole effective action set (Astra ruling on
-/// #1101): a guarded effective transition is guarded for every caller. Every
-/// action that fires a guarded transition of a related type declares each
-/// guarded property, and no synchronous writer may fire a guarded
-/// transition. Candidate and installed actions are checked against every
-/// guard in both directions, so the admission order cannot route around it:
-/// a conflict is reported on the candidate side (the unguarded candidate, or
-/// the candidate guard that an installed action or writer would bypass).
-/// Each firing action resolves type names through its own scoped view
-/// (#1376).
 pub(super) fn transition_guard_findings(
     actions: &[(&ArtifactEnvelope, ActionRoot)],
     artifacts: &[ArtifactEnvelope],
@@ -1056,7 +1043,7 @@ mod tests {
             .expect("invoice property")
     }
 
-    /// The scoped view (#1376) the fixture's actions resolve names through.
+    /// The scoped view the fixture's actions resolve names through.
     fn scoped(artifacts: &[ArtifactEnvelope]) -> ScopedView<'_> {
         ScopedView::of(&artifacts[0], artifacts, &[], &BTreeSet::new())
     }
@@ -1069,7 +1056,7 @@ mod tests {
         actor_binding_findings(&artifact, &approve, model)
     }
 
-    /// ACTOR-INDEPENDENT-1 (Astra blocker 3): a default, inherited default or
+    /// ACTOR-INDEPENDENT-1 (3): a default, inherited default or
     /// lifecycle initialization is not a stamped principal, so independence
     /// over it refuses; an unrelated protected property with a default admits.
     #[test]
@@ -1136,9 +1123,6 @@ mod tests {
             .collect()
     }
 
-    /// ACTOR-INDEPENDENT-1 (Astra ruling): a guarded transition is guarded for
-    /// every action. A sibling firing it without the guard refuses; the
-    /// unguarded receipt match a create writer fires admits.
     #[test]
     fn sibling_action_firing_a_guarded_transition_must_declare_the_guard() {
         let artifacts = artifacts();
@@ -1166,7 +1150,7 @@ mod tests {
         );
     }
 
-    /// ACTOR-INDEPENDENT-1 (Astra round 2): admission order cannot route
+    /// ACTOR-INDEPENDENT-1: admission order cannot route
     /// around a guard. A guard added after an unguarded sibling, or after a
     /// writer that may fire it, refuses on the guarding candidate.
     #[test]
@@ -1221,8 +1205,6 @@ mod tests {
         );
     }
 
-    /// ACTOR-INDEPENDENT-1 (Astra ruling): no writer may fire a guarded
-    /// transition, even on a secondary object.
     #[test]
     fn writer_firing_a_guarded_transition_refuses() {
         let widened = mutated(|documents| {

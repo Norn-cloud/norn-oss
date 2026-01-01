@@ -203,7 +203,6 @@ describe("classifyResponse", () => {
     expect(classifyResponse(502, { message: "Bad gateway" }).outcome).toBe("network_failure")
   })
 
-  // A route the host does not serve is `not_served`, never a network failure (#1762).
   test("a route the host does not serve is not_served", () => {
     expect(classifyResponse(404, undefined).outcome).toBe("not_served")
     expect(classifyResponse(404, { code: "route.not_found", message: "No such route." }).outcome).toBe("not_served")
@@ -222,8 +221,6 @@ describe("classifyResponse", () => {
   })
 })
 
-// Refusal codes (#1762, Fable should 3): a handler with a `code` fires only for that exact code, and
-// outranks its category's handler for that code alone; it never swallows the category.
 describe("refusal codes", () => {
   const refused = (eventId: string, refine: { readonly category?: "precondition" | "conflict"; readonly code?: string }) => ({ eventId, source: { kind: "outcome" as const, outcome: "refused" as const, ...refine } })
   const coded: Machine = {
@@ -297,9 +294,6 @@ describe("refusal codes", () => {
   })
 })
 
-// The lazy engine (#1762 milestone C): guard-free transitions run in plain TypeScript at once; a
-// message whose transition needs the engine waits, with every message after it, and replays in
-// order once the engine is here. A constant option (a Boolean or text literal) needs no engine.
 describe("lazy engine", () => {
   const guarded: Machine = {
     machineVersion: "0.1",

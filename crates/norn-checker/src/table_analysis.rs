@@ -1,11 +1,10 @@
 //! Exhaustive decision-table analysis over finite closed input schemas.
-//!
 //! Reuses the admitted schema parser and ZEN evaluator. This is an analysis of
 //! an already validated table, not an alternative JDM validator or evaluator.
 //! Unbounded domains, unsupported execution modes and exhausted budgets return
 //! an explicit unknown result. `first` prioritizes overlap and `collect`
 //! selects every matching row; `unique` forbids it, and its admission
-//! (TABLE-UNIQUE-1) is this analysis finding none.
+//! is this analysis finding none.
 
 use std::collections::{BTreeMap, BTreeSet};
 

@@ -70,11 +70,6 @@ test("supply-lab dashboard lowers its five tiles", () => {
   golden("supply.dashboard.json", result.dashboards)
 })
 
-// The supply-lab workspace on the real native host (`NORN_DEV_HOST_BIN`):
-// `norn init --template supply-lab`, `norn dev`, `norn seed`. Every seeded
-// call is sent by a named local principal holding only the role the pack's
-// access policy names (DEV-PRINCIPALS-1), so the pack acts, and refuses by
-// role, exactly as its Cedar policy says.
 const native = process.env.NORN_DEV_HOST_BIN
 if (process.env.CI && !native) throw new Error("the supply-lab workspace test requires NORN_DEV_HOST_BIN")
 const CLI = join(TOOL_ROOT, "src/cli.ts")
@@ -122,7 +117,6 @@ test("supply_lab_workspace: init, dev and seed admit the pack, seed the referenc
       await Bun.sleep(250)
     }
     expect(ready.principals.map((principal: { actor: string; roles: string[] }) => ({ actor: principal.actor, roles: principal.roles }))).toEqual(profile.principals)
-    // DEV-READ-DEFINITIONS-1: the bundled questions and dashboard are sources, installed by norn dev itself.
     const bundled = [...JSON.parse(readFileSync(join(DIR, "supply.questions.json"), "utf8")).map((q: { name: string }) => q.name), "supply.dashboard.supply_lab"].sort()
     const installed = () => events.filter((event) => event.event === "definition" && event.lifecycle === "active" && event.kind !== "approval").map((event) => event.id).sort()
     const settle = Date.now() + 60_000
@@ -150,7 +144,6 @@ test("supply_lab_workspace: init, dev and seed admit the pack, seed the referenc
     expect(await total("supply.StockMovement")).toBe(created_("supply.movement.record"))
     expect(await total("supply.ShipmentReceipt")).toBe(created_("supply.receipt.record") + created_("supply.receipt.record_blind"))
 
-    // DEV-PRINCIPALS-1: the clerk may record a movement, and may not draft an order (the planner's).
     const movement = { movement_id: "MV-LIVE-1", warehouse_id: "WH-A", sku_id: "SKU-WATER", qty: "5", unit: "each", movement_kind: "issue", occurred_at: "2026-10-20T12:00:00Z" }
     expect((await http("clerk:hana", "POST", "/v1/actions/supply.movement.record", { input: movement, idempotencyKey: "live-1" })).status).toBe(200)
     const order = { po_id: "PO-LIVE", supplier_id: "SUP-NILE", promised_at: "2026-11-01T00:00:00Z", currency: "EGP" }
@@ -183,9 +176,6 @@ test("supply_lab_workspace: init, dev and seed admit the pack, seed the referenc
     while (!events.slice(from).some((event) => event.event === "definition" && event.id === "supply.received_weekly" && event.lifecycle === "retired") && Date.now() < retireBy) await Bun.sleep(250)
     expect(events.slice(from).some((event) => event.event === "definition" && event.id === "supply.received_weekly" && event.lifecycle === "retired")).toBe(true)
 
-    // DEV-PRINCIPALS-1: a named principal holds only its roles' grants. An approval that only an
-    // `admin` decides gates drafting an order: the planner's draft waits on it, the clerk neither
-    // lists nor decides it, and the reviewer (every hosted role) does.
     const gated = events.length
     writeFileSync(join(dir, "definitions/questions/lab.po_gate.json"), JSON.stringify({ kind: "approval", id: "lab.po_gate", payload: {
       action: "supply.po.create", decider: { roles: ["admin"] }, question: "Draft this purchase order?", risk: "high" } }))

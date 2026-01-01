@@ -1,21 +1,3 @@
-//! HOST-PROVISION-1: tenant provisioning on the network host, through the
-//! same [`Tenant`] the Durable Object binding drives.
-//!
-//! - Only the declared provisioner (an owner of the scope's organization)
-//!   creates a cell; everyone else gets the one opaque denial and nothing is
-//!   written.
-//! - A submission carries no reserved-namespace artifact and names the host's
-//!   trusted base; the host supplies the base itself.
-//! - Provisioning is atomic under storage faults, replays an identical retry
-//!   (also after a restart) and refuses a different one.
-//! - A scope with no cell is indistinguishable from a provisioned one to a
-//!   caller nobody verified; a verified member is told `cell.not_provisioned`.
-//! - Two scopes are isolated: one's owner is nobody at the other.
-//!
-//! These are refusal-path and isolation pins on a new authority (D79: each
-//! names one decision of the server's permission system, which no existing
-//! property covers); the storage-fault law is a sweep over every statement
-//! of the provisioning transaction.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -711,7 +693,7 @@ fn an_identical_retry_replays_and_a_different_one_refuses() {
     assert_eq!(definitions(&mut cell, Some(&owner)), installed);
 }
 
-/// #1358: a cell answers "which connections?" from its first request: its
+/// a cell answers "which connections?" from its first request: its
 /// own sources pack is installed right after the provisioned revision, so an
 /// admin's and the owner's reads of `source.Connection` are an empty page,
 /// never a refusal. The provisioned revision, and so the receipt and its
@@ -757,7 +739,7 @@ fn a_provisioned_cell_serves_its_connections_from_the_start() {
     assert_eq!(definitions(&mut cell, Some(&owner)), installed);
 }
 
-/// #1036: Studio's connector page asks the cell `POST /v1/access:decide`,
+/// Studio's connector page asks the cell `POST /v1/access:decide`,
 /// and the kernel PDP decides each check under the cell's declared connector
 /// grants, for the caller's own roles. An admin reads and binds; a member
 /// and a viewer read but may not bind (a connector write); an action or a
@@ -1968,7 +1950,6 @@ fn a_cell_that_does_not_open_is_refused_never_retried_or_exposed() {
 /// cause, and the cause never reaches the caller.
 #[test]
 fn an_internal_failure_is_logged_with_an_incident_id_the_caller_gets() {
-    // #1710: this thread opts in to keeping its incident lines.
     norn_cell_do::incident::capture();
     let directory = tempfile::tempdir().unwrap();
     let scope = scope("org_a", "prod");

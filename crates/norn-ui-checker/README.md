@@ -1,6 +1,6 @@
 # `norn-ui-checker`
 
-Ring-1 UI and Widget UX checker extracted out of Ring-0 `norn-checker` (`#1613`).
+Ring-1 UI and Widget UX checker extracted out of Ring-0 `norn-checker`.
 
 ## Responsibility
 

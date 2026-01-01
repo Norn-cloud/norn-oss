@@ -1,6 +1,5 @@
 //! The `approval` retained-definition kind (APPROVAL-1): an organization's
 //! record that calling one admitted action waits for a person's decision.
-//!
 //! Payload `{action, decider: {roles, law?}, question, risk, expiresInMs?,
 //! when?}`.
 //! While an approval for an action is active, every call of that action, by
@@ -10,7 +9,6 @@
 //! the caller's own authority, decided again at that commit. Installing or
 //! revising one changes who may complete an action, so it is installed only by
 //! signing the server's words for it, as a flow is.
-//!
 //! APPROVAL-WHEN-1: `when` (`{property, op, value}`) narrows the approval to
 //! the calls whose written record satisfies it: the server compares the
 //! record the call would commit (its proposed values) with `value`, and only
@@ -218,9 +216,6 @@ fn check_when(when: &Value, findings: &mut Vec<RefusalDiagnostic>) {
                 .and_then(Value::as_str)
                 .is_some_and(|op| WHEN_OPS.contains(&op))
             && when.get("value").is_some_and(|value| {
-                // #1469 S10: a JSON number is exact only as an integer; a
-                // fractional threshold is decimal text, so it is compared
-                // and restated exactly as written.
                 value.is_string() || value.is_i64() || value.is_u64() || value.is_boolean()
             })
     });
@@ -245,15 +240,11 @@ fn when_words(when: &Value) -> Option<String> {
         "ge" => "≥",
         _ => return None,
     };
-    // #1469 S9: the operand is restated as JSON, so text is quoted and
-    // escaped (`"1"`) and a number or boolean is bare (`1`). Against a text
-    // property the two compare differently, so the signed words must differ.
     let value = when.get("value")?.to_string();
     Some(format!("{property} {op} {value}"))
 }
 
-/// The plain-words restatement a signer signs (D59). Deterministic.
-///
+/// The plain-words restatement a signer signs. Deterministic.
 /// # Errors
 /// The payload is not an approval.
 pub fn restate(canonical: &str) -> Result<String, String> {
@@ -267,7 +258,6 @@ pub fn restate(canonical: &str) -> Result<String, String> {
         .map_or_default(|roles| roles.iter().filter_map(Value::as_str).collect());
     let property = text("/when/property");
     let first = match (value.get("when").and_then(when_words), property) {
-        // APPROVAL-WHEN-1 fails closed: a condition it cannot evaluate parks.
         (Some(when), Some(property)) => format!(
             "A call of {action} that writes a record with {when} waits for a person to approve it, and so does one whose record's {property} is missing or cannot be compared; any other call commits at once."
         ),
@@ -391,7 +381,7 @@ mod tests {
         );
     }
 
-    /// #1469 S10: a decimal threshold is admitted and restated exactly as
+    /// a decimal threshold is admitted and restated exactly as
     /// written; a fractional JSON number, which a double would round, is
     /// refused.
     #[test]
@@ -411,7 +401,7 @@ mod tests {
         assert_eq!(found[0].code, codes::INVALID);
     }
 
-    /// #1469 S9: text and a number of the same digits compare differently,
+    /// text and a number of the same digits compare differently,
     /// so they restate differently: text is quoted and escaped.
     #[test]
     fn a_text_operand_restates_apart_from_a_number() {

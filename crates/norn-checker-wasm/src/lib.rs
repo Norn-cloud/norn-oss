@@ -1,7 +1,6 @@
-//! The checker ABI (T1-CHK-4, #2527): the one JSON-in/JSON-out surface the
+//! The checker ABI: the one JSON-in/JSON-out surface the
 //! TypeScript extractor, jdm-editor, the playground, and SDKs call instead of
 //! linking checker internals.
-//!
 //! Every function takes JSON text and returns JSON text, so no `serde`,
 //! `norn-ir`, or `zen-*` type crosses the boundary. The functions here are
 //! plain Rust; on `wasm32` the `wasm` module exports each one to
@@ -20,10 +19,9 @@
 //! type) is an [`AbiError`] (a thrown `Error` in JavaScript). Invalid
 //! *artifacts* are findings in the output, never an error.
 
-//!
 //! Without its default `checker` feature the crate is the ZEN engine alone: only
 //! [`evaluate_expression_json`] (`evaluateExpression`), the same function the full package
-//! exports, over `norn-expr` (one evaluator, #1325). Page machines load that build
+//! exports, over `norn-expr` (one evaluator). Page machines load that build
 //! (`scripts/build-pkg.sh` with `NORN_WASM_ENGINE=1`); `tests/parity/engine-parity.mjs` holds the
 //! two builds to the same answers.
 

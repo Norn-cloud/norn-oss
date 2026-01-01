@@ -1,23 +1,7 @@
-/**
- * How the renderer reads and calls: only through the workspace the server decided, and every answer
- * as a closed state (#1762).
- *
- * A page's data binding is read through its workspace's reader (`WidgetReader`, which Studio's
- * `ScopedReader` and `RecordedReader` implement): the reader is bound to the decided scope, and
- * answers each read already classified as one of the machine's call outcomes. An action binding is
- * called through `WidgetCalls`. The renderer turns those answers into `ReadState` and
- * `ActionCallState` (the closed unions of `state.ts`) and draws each with `matchReadState` /
- * `matchActionState`; nothing here judges permission.
- */
 import type { Classified } from "./machine/outcome.ts"
 import type { ActionCallState, ReadState, SentCall } from "./state.ts"
 import type { ContextRead, DataBinding } from "./ux.ts"
 
-/**
- * One data binding's read, as the reader serves it. `record` is a context read
- * (UI-CONTEXT-READ-1): the object the page's context names, with what the host reads beside it
- * (Studio: its links and lineage), its document the host's to draw.
- */
 export type BindingRead =
   | { readonly kind: "object"; readonly objectType: string; readonly id: string }
   | { readonly kind: "list"; readonly objectType: string; readonly size: number }

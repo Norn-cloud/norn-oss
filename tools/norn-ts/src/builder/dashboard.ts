@@ -14,12 +14,6 @@ export interface DashboardSpec {
   readonly tiles: ReadonlyArray<DashboardTileSpec>
 }
 
-/**
- * DASHBOARD-LOWER-1: the same payload Studio saves. Tiles get stable ids in
- * order and a two-column reading-order layout (numbers and pies half width
- * unless the author says otherwise); the origin says the version was
- * written as code. Whether each view fits its question is the cell's call.
- */
 export function lowerDashboard(dashboard: DashboardSpec): Json {
   let x = 0
   let y = 0

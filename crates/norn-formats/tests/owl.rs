@@ -284,7 +284,7 @@ fn owl_malformed_graph_is_refused() {
     assert!(error.message.contains("not absolute"), "{}", error.message);
 }
 
-/// A small ratio ontology for the restriction rules (S1/S2 of #1537): two
+/// A small ratio ontology for the restriction rules (S1/S2 of ): two
 /// `some` restrictions with different fillers on one property, a qualified
 /// `min 0`, a qualified `max 1`, a class-expression domain, and a range no
 /// member takes its target from.
@@ -555,7 +555,7 @@ fn owl_unrelated_universal_targets_still_conflict() {
     );
 }
 
-/// Data properties under filler-scoped `some` (S1 of #1537 round 2) and
+/// Data properties under filler-scoped `some` (S1 of ) and
 /// documentation that a definition displaces (S2): `notes` has no bound,
 /// `code` is functional, and `tag` is capped at one on the whole property.
 const NOTES: &str = concat!(

@@ -1,7 +1,7 @@
-// Decision followed by a read-only question step (QUESTION-STEP-1): an admin
-// decider's approval cannot escalate the run starter's authority on a
-// subsequent norn.question@1 step, and STEP-PIN-1 detects question definition
-// drift while parked on the decision.
+
+
+
+
 import { DECISION_FN, S, X, actionFn, catchTag, flow, perform, questionFn, route, succeed } from "../../src/builder/index.ts"
 
 const CHECK_STOCK = questionFn("freshness.order_line_qty")

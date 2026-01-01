@@ -4836,7 +4836,7 @@
       "code": "rule.validation.jdm_custom_node_rejected",
       "tier": "T2",
       "severity": "error",
-      "message": "customNode is not admitted by the Norn profile: inline custom nodes are rejected (D33); use a pool Function",
+      "message": "customNode is not admitted by the Norn profile: inline custom nodes are rejected; use a pool Function",
       "fix": "Remove the customNode from the decision graph and invoke a typed pool Function instead.",
       "no_fix": null
     },
@@ -4876,7 +4876,7 @@
       "code": "rule.validation.jdm_hit_policy_rejected",
       "tier": "T2",
       "severity": "error",
-      "message": "hit policy {policy} is not admitted by the Norn profile: JDM admits first and collect; other DMN hit policies are translated or rejected at DMN ingress (T3-DEC-4)",
+      "message": "hit policy {policy} is not admitted by the Norn profile: JDM admits first and collect; other DMN hit policies are translated or rejected at DMN ingress",
       "fix": "Set the node's content.hitPolicy to an admitted policy: \"first\", \"collect\" or \"unique\" on a decision table, \"first\" or \"collect\" on a switch.",
       "no_fix": null
     },

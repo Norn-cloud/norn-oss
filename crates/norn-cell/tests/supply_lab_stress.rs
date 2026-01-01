@@ -708,7 +708,7 @@ fn seeded() -> Result<Stress, String> {
 /// The reference seeding, as the calls a dev cell replays: `norn init
 /// --template supply-lab` copies this file into the project and `norn seed`
 /// sends each call as its actor, a named local principal holding the role the
-/// pack's access policy names (DEV-PRINCIPALS-1). Generated from `seeded()`,
+/// pack's access policy names. Generated from `seeded`,
 /// never written by hand; `NORN_PACKS_UPDATE=1` regenerates it.
 #[test]
 fn seed_calls_are_the_reference_seeding() -> Result<(), String> {
@@ -985,8 +985,6 @@ fn axis1_unit_partition_and_no_naive_additive_stock() -> Result<(), String> {
     wire["groupBy"] = json!([{"path": {"property": "as_of"}, "grain": "week"}, {"path": {"property": "warehouse_id"}},
         {"path": {"property": "sku_id"}}]);
     let saturated: QuestionIR = serde_json::from_value(wire).map_err(|e| format!("{e}"))?;
-    // At the group-by cap the free unit source cannot be added: it refuses as
-    // mixed units, never silently dropping a partition (METRIC-UNIT-PARTITION-1).
     let refused = admit(&stress.lab, &saturated).err().ok_or(
         "METRIC-UNIT-MIXED: a stock that cannot be partitioned by unit and basis must refuse",
     )?;
@@ -1376,8 +1374,6 @@ fn axis3_native_invalid_proposals_refuse_atomically() -> Result<(), String> {
         "sku_id": "SKU-WATER", "qty": "-50", "unit": "each", "movement_kind": "issue", "occurred_at": "2026-10-20T12:00:00Z"}))?;
     assert!(message.contains("movement_positive"), "{message}");
 
-    // Wave 0/1 cross-object guards & LAW-LINK-1 / LAW-LINK-MANY-1:
-    // 1. Closing a warehouse that still holds live stock refuses.
     stress.refused(
         "supply.warehouse.close",
         "ops:omar",
@@ -1401,7 +1397,6 @@ fn axis3_native_invalid_proposals_refuse_atomically() -> Result<(), String> {
         json!({"receipt_id": "RC-CLOSED", "supplier_id": "SUP-NILE", "warehouse_id": "WH-EMPTY", "line_id": "PO-1/1",
             "received_qty": "10", "damaged_qty": "0", "unit": "each", "received_at": "2026-07-17T08:00:00Z"}),
     )?;
-    // 3. Over-receiving against an order line refuses via LAW-LINK-MANY-1 (OrderLine.receipts_consistent).
     let (code, message) = stress.refused(
         "supply.receipt.record",
         "clerk:hana",
@@ -1416,8 +1411,6 @@ fn axis3_native_invalid_proposals_refuse_atomically() -> Result<(), String> {
     )?;
     assert_eq!(code, "core.laws.violated", "{message}");
     assert!(message.contains("receipts_consistent"), "{message}");
-    // 4. Inspecting more than a receipt received refuses via LAW-LINK-1 (Inspection.within_receipt)
-    // and cumulative over-inspection refuses via LAW-LINK-MANY-1 (ShipmentReceipt.inspections_within_received).
     let (code, message) = stress.refused(
         "supply.inspection.record",
         "clerk:hana",
@@ -1813,7 +1806,7 @@ fn forecast_evaluator_manifest_json() -> Value {
         "cache": "none",
         "capabilities": [],
         "dependencyClosure": {
-            "digest": "sha256:e936d0a4a4aefad37b2a58fa7b36dbf2d1d75fc6b175c850f2f0f221e3b682a2",
+            "digest": "sha256:6382d2b43002701ef60d782c3cad271874ebc61b681fea734da31952b56ceaaf",
             "entries": [
                 {
                     "digest": "sha256:07d4824036af339fa1b6ef769cc99d9c10a141769538b52b3b597c84f7a7b535",
@@ -1831,7 +1824,7 @@ fn forecast_evaluator_manifest_json() -> Value {
                     "name": "norn-evaluator-dockerfile"
                 },
                 {
-                    "digest": "sha256:f0b12ce3d5196e69c5ef12b2fc91961405cd54702cb6f6a0dbfc8b218c68de45",
+                    "digest": "sha256:24df08cbecc2f6659b8c5328693b98f0895ddf32f770fd97ddba8a465859f80f",
                     "kind": "library",
                     "name": "norn-evaluator-init"
                 },
@@ -2285,7 +2278,6 @@ fn accept_authenticated_evaluations(
             contracts_passed: true,
         },
     )?;
-    // RUN-BIND-1: a receipt dispatched for v2 cannot be accepted for v1.
     let (run_mismatch_code, _) = stress.refused(
         "ml.modelversion.accept_evaluation",
         "eng:dina",
@@ -2447,14 +2439,12 @@ fn axis6_promotion_is_pinned_to_k1_and_forecasts_need_production() -> Result<(),
         "ops:omar",
         json!({"version_id": "v0"}),
     )?;
-    // ACTOR-INDEPENDENT-1: the principal that registered a version never promotes it.
     let (_, own) = stress.refused(
         "ml.modelversion.promote",
         "eng:dina",
         json!({"version_id": "v1"}),
     )?;
     assert!(own.contains("ACTOR-INDEPENDENT-1"), "{own}");
-    // ANALYSIS-PUBLISH-1: evaluated on another revision than the pinned one.
     let (code, stale) = stress.refused(
         "ml.modelversion.promote",
         "ops:omar",
@@ -2684,8 +2674,6 @@ fn mapping_cell(lab: &Lab, dir: &Path) -> Result<MapCell, String> {
     let receipt =
         String::from_utf8(norn_ir::canonical::serialize(&wire).map_err(|e| format!("{e:?}"))?)
             .map_err(|e| format!("{e}"))?;
-    // INSTALL-SEAM-1: the same model the governed cells serve installs as the
-    // projection of exactly the checked set.
     let model = lab.model().clone();
     let mut cell = MapCell::open(
         &dir.join("map.sqlite"),
@@ -2840,7 +2828,6 @@ fn axis3_messy_feeds_quarantine_replay_stably_and_recover() -> Result<(), String
         (1, true),
         "negative quantity quarantined"
     );
-    // An unknown unit: the `unit` enum quarantines the row (MAP-ENUM-TEXT-1).
     let codes = quarantined(
         &mut cell,
         "e-3",
@@ -3024,10 +3011,8 @@ fn supplier_feed(cell: &mut MapCell) -> Result<(), String> {
     Ok(())
 }
 
-// ------------------------------ axis 4: three engines (QUERY-ENGINE-1, QUERY-THREE)
-
-/// Every supply-lab question on the exact cell, `DuckDB` (D136) and `DataFusion`
-/// (D137) at the same frontier: an engine answers with the exact envelope
+/// Every supply-lab question on the exact cell, `DuckDB` and `DataFusion`
+/// at the same frontier: an engine answers with the exact envelope
 /// (only the engine label differs) or refuses as an unsupported engine shape;
 /// the additive sums and the ratio of sums are answered by both.
 #[cfg(all(feature = "duckdb", feature = "datafusion"))]

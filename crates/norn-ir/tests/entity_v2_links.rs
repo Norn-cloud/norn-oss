@@ -6,7 +6,7 @@
     reason = "integration-test crate"
 )]
 
-//! `EntityIR` v2 links and invariants (T1-ONT-1d, #2514): wire round-trip of
+//! `EntityIR` v2 links and invariants: wire round-trip of
 //! the fixtures (1:1, 1:N, and N:M links, an inverse pair, link properties, a
 //! required interface link, an extension link, an invariant), the
 //! null-vs-omitted discipline, closed shapes, and the canonical cardinality
@@ -125,8 +125,6 @@ fn fixtures_cover_one_to_one_one_to_many_and_many_to_many() {
         .collect();
     assert_eq!(properties, ["role", "allocation"]);
 
-    // The technical view (ruling 2026-09-25 section 18): backedBy and
-    // derivedFrom are ordinary links.
     assert_eq!(link(&order, "backed_by").target.as_str(), "meta.Table");
     assert_eq!(link(&table, "derived_from").target.as_str(), "meta.Table");
 

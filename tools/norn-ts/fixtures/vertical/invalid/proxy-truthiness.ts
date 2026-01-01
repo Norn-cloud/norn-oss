@@ -1,11 +1,11 @@
 // expect: NORN-FLOW-EXPRESSION at line containing: if (classified.intent)
-// Proxy danger: truthiness of a perform result would test a proxy, not the value.
-// T7-EFX-3 (#2786) vertical fixture, Effect.gen source. Sequence -> route ->
-// typed failure -> finite retry timer -> accepted proposal -> terminal fact:
-// classify a WhatsApp message with the T1-FN-1 classifier (one retry after a
-// 2 s timer), route on the accepted intent, and hand an unsupported language
-// to a human. Builder twin: route-message.builder.ts; golden: route-message.ir.json;
-// event trace: trace.json (crates/norn-decisions/tests/flow_vertical.rs).
+
+
+
+
+
+
+
 import { Effect, Schedule } from "effect"
 import { Norn } from "@norn/authoring"
 import { classifyIntent } from "../support/classifier.source.ts"

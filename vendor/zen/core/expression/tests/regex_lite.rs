@@ -1,4 +1,4 @@
-//! Norn (#3404): pins the semantics of `matches()` / `extract()` on the only
+//! Norn: pins the semantics of `matches` / `extract` on the only
 //! regex backend, `regex-lite`. It is not Unicode-aware beyond matching
 //! codepoint by codepoint: `\d`, `\s`, `\w` and `\b` are ASCII-only, `\p{..}` /
 //! `\P{..}` do not compile, and `(?i)` only folds ASCII case. Any backend change
@@ -12,7 +12,7 @@ use zen_expression::variable::Variable;
 enum Outcome {
     Match,
     NoMatch,
-    /// The pattern does not compile (`matches()` returns an error).
+    /// The pattern does not compile (`matches` returns an error).
     Invalid,
 }
 
@@ -68,7 +68,7 @@ fn matches_follows_regex_lite() {
     }
 }
 
-/// `extract()` captures follow the same ASCII class definitions.
+/// `extract` captures follow the same ASCII class definitions.
 #[test]
 fn extract_follows_regex_lite() {
     let context: Variable = json!({ "s": "id: café42", "p": r"(\w+)(\d+)$" }).into();

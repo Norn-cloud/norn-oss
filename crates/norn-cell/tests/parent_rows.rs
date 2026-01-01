@@ -8,7 +8,7 @@
 )]
 
 //! Native SQLite integration coverage for atomic parent and ordered child-row
-//! action commits (#3254).
+//! action commits.
 
 use super::common;
 use super::quantity_support;

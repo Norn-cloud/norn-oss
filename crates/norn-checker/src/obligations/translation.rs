@@ -1,5 +1,4 @@
 //! TRANSLATION-PRESERVES-1: `Valid_S and Admit => Valid_T(f(x)) and O_T(f(x)) = O_S(x)`.
-//!
 //! Each goal lowers to a counterexample query and a non-vacuity query in
 //! `QF_UFLIA`. Decimals are integer coefficients at one common scale and unit,
 //! and text is an uninterpreted identity. Queries omit `(check-sat)`, which

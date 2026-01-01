@@ -153,7 +153,6 @@ impl<'a> LintSet<'a> {
                 self.layer_index = self.layer_index.saturating_add(1);
                 self.push_root(artifact, origin, *root);
             }
-            // v1 entities take part through their lowering (T1-ONT-4).
             Decoded::NotV2 => {
                 if let Ok(Some(lowered)) = entity_object_type(payload) {
                     self.object_types.push(Owned {

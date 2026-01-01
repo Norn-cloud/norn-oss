@@ -1,5 +1,4 @@
-//! A UI machine composed with a backend lifecycle (#1236, UI-MACHINE-1 × LIFE-SOUND).
-//!
+//! A UI machine composed with a backend lifecycle (UI-MACHINE-1 × LIFE-SOUND).
 //! [`compose`] builds the reachable product of two [`Net`]s. A UI edge either fires together
 //! with a backend transition (the UI's `accepted` edge from a state awaiting action A fires
 //! with A's transition) or alone while the backend stays put (refused, timeout, network failure,
@@ -46,10 +45,6 @@ impl ComposeError {
     }
 }
 
-/// The ending of a product state (coordinator rule, 2026-11-13). Both sides must have ended or
-/// be resting; otherwise the pair has no ending, so "the UI shows Done while the backend is still
-/// pending or stuck" is never Good. A breached, cancelled or compensated side makes the pair that
-/// outcome, worst first; the pair is Good only when the UI is Good, and Resting when the UI rests.
 #[must_use]
 pub const fn product_ending(ui: Option<Ending>, backend: Option<Ending>) -> Option<Ending> {
     match (ui, backend) {
@@ -135,7 +130,7 @@ impl Product {
         self.index.get(&(ui, backend)).copied()
     }
 
-    /// LIFE-SOUND coverage for #1236's `uncovered_transition`: the labels of the backend edges
+    /// LIFE-SOUND coverage for 's `uncovered_transition`: the labels of the backend edges
     /// some reachable product state takes.
     #[must_use]
     pub fn backend_labels(&self, backend: &Net) -> BTreeSet<usize> {
@@ -293,7 +288,6 @@ pub fn compose(ui: &Net, backend: &Net, sync: &[Sync]) -> Result<Product, Compos
 /// `s` is the state index, `step` is any declared edge (may and must alike, so it
 /// over-approximates), and `ending` names the ending states. Liveness and fairness questions
 /// (leads-to under fairness) are asked of this module; option to complete stays [`super::analyse`].
-///
 /// # Errors
 /// `module` is not a plain identifier.
 pub fn quint(net: &Net, module: &str) -> Result<String, ComposeError> {
@@ -447,9 +441,6 @@ mod tests {
         }
     }
 
-    /// Planted (coordinator, 2026-11-13): an idle page over a backend that waits on a UI
-    /// action is not Resting; the UI action is its only way on. Over a backend that can finish
-    /// alone, the idle page reaches an ending through interleaving.
     #[test]
     fn an_idle_ui_over_a_backend_awaiting_a_ui_action_is_not_resting() {
         let sync = [Sync::Together {

@@ -1,5 +1,4 @@
 //! Shared transaction glue of callback-style hosts (`Transact`, TXN-ATOMIC-1).
-//!
 //! Crate-private: the Workers engine uses it; only the test-only
 //! `fault-injection` feature publishes it, for the native harness and its
 //! mutants. Compiled only where it is used: on Workers (wasm32) and with
@@ -8,7 +7,7 @@
 use crate::CellError;
 
 /// A host's callback-style transaction primitive, such as a Durable Object's
-/// `storage.transactionSync` (TXN-ATOMIC-1). [`run_transaction`] holds the
+/// `storage.transactionSync`. [`run_transaction`] holds the
 /// decision logic every such host shares; an implementation supplies only
 /// the primitive and its host-specific thrown values.
 pub trait Transact {
@@ -49,8 +48,7 @@ impl Drop for Active<'_> {
 }
 
 /// [`SqlEngine::transaction`](super::SqlEngine::transaction) over a
-/// [`Transact`] primitive (TXN-ATOMIC-1).
-///
+/// [`Transact`] primitive.
 /// A transaction already open on `active` is refused here, not by the
 /// engine. Otherwise `f` runs once inside the primitive's transaction; its
 /// `Err` makes the callback throw the rollback marker, so the primitive rolls

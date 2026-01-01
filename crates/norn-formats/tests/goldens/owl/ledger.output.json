@@ -544,7 +544,7 @@
       "version": "0.1.0"
     },
     "evaluator": {
-      "name": "zen-engine (Norn-cloud/zen)",
+      "name": "zen-engine (vendored)",
       "version": "norn-v2.0.1-12"
     },
     "inputs": [

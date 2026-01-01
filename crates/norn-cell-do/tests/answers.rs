@@ -92,8 +92,6 @@ fn granted_principals_get_the_exact_live_answer() {
     assert_eq!(answer["freshness"], "exact");
     assert_eq!(answer["complete"], true);
     assert_ne!(answer["rows"].as_object().unwrap().len(), 0);
-    // Population alone answers the question with the same aggregate and
-    // membership; member amounts are row values and are withheld (DATA-VALUES-1).
     let guest = get(&cell, &answer_path(), SCOPE, GUEST);
     assert_eq!(guest.status, 200, "{}", guest.body);
     let guest = json(&guest);
@@ -150,13 +148,6 @@ fn ungranted_foreign_and_anonymous_reads_share_one_denial() {
     assert!(!anonymous.body.contains("analytics"));
 }
 
-/// The hosted path: `wasm.rs` serves the analytics scope as a seeded
-/// tenant. A caller who is not a verified member of the organization is
-/// answered exactly as a scope with no cell, decided before any question is
-/// looked up (#1297 r1 B1), so the published question never shows: its
-/// answer, its trace and an unknown question's answer refuse alike, and
-/// identically to a vacant scope (D84: the base's 404 `question.not_found`).
-/// A member is still answered.
 #[test]
 fn an_outsiders_question_is_answered_as_a_scope_with_no_cell_on_the_hosted_tenant() {
     let scope = analytics::analytics_scope();
@@ -209,7 +200,6 @@ fn an_outsiders_question_is_answered_as_a_scope_with_no_cell_on_the_hosted_tenan
         ] {
             let at_seeded = ask(&mut seeded, &seeded_principals, &path, auth);
             let at_vacant = ask(&mut vacant, &vacant_principals, &path, auth);
-            // D84: exactly the base's opaque 404 `question.not_found`.
             assert_eq!(
                 (at_seeded.status, &json(&at_seeded)["code"]),
                 (404, &serde_json::json!("question.not_found")),
@@ -321,9 +311,6 @@ fn cell_keyed(secret: Option<&[u8]>) -> Cell {
     (host, runtime, principals)
 }
 
-/// D53: without a stage lineage key the cell publishes no answer, a secret
-/// under 32 bytes is no key, and another stage's secret gives another handle
-/// that does not open this cell's traces.
 #[test]
 fn answers_need_the_stage_lineage_key_and_handles_are_per_secret() {
     assert_eq!(
@@ -407,7 +394,6 @@ fn the_configured_lineage_key_serves_authenticated_answers_and_traces() {
     let answer = get(&ours, &answer_path(), SCOPE, VIEWER);
     assert_eq!(answer.status, 200, "{}", answer.body);
     let answer = json(&answer);
-    // A keyed handle: 64 lowercase hex digits (HMAC-SHA-256), not the content hash.
     let handle = answer["lineageRef"].as_str().unwrap();
     assert!(
         handle.len() == 64

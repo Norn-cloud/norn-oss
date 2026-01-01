@@ -1,4 +1,4 @@
-//! #1765: mirror compaction streams the table's history within a memory
+//! mirror compaction streams the table's history within a memory
 //! bound, answering as resolving it all at once does; it refuses (leaving
 //! the mirror exact) rather than pass its bound; and no object outlives its
 //! records: a reset removes the old segments and anything a crash left, and
@@ -176,7 +176,6 @@ fn a_merge_past_its_bound_or_out_of_order_refuses() {
     let refused = merge(256 << 10, &table, 9, &paths, &dir.path().join("x.parquet"))
         .expect_err("one identity of 576 KiB under a 64 KiB share");
     assert_eq!(refused.code, EXHAUSTED);
-    // A segment written out of identity order (as before #1765) refuses.
     let unordered = dir.path().join("unordered.parquet");
     let rows = [
         row("b", 1, 1, 0, Some("x".to_owned())),

@@ -141,7 +141,7 @@
         "https://forge.etsi.org/etsi-software-license"
       ],
       "norn": {
-        "overlap": "Devices, functions, properties, commands, observations; Astra limits SAREF to industry packs.",
+        "overlap": "Devices, functions, properties, commands, observations; SAREF stays in industry packs.",
         "concepts": [
           "location.Space"
         ],
@@ -311,7 +311,7 @@
         ],
         "mapping": "planned",
         "mappingEvidence": [],
-        "importerIssue": "Norn-cloud/norn#1217"
+        "importerIssue": null
       },
       "priority": {
         "sapParity": "P2",

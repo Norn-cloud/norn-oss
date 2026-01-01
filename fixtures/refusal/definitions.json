@@ -9594,7 +9594,7 @@
           "format": "norn.source-schema/1",
           "observedAt": "2026-11-12T00:00:00Z",
           "rawMetadata": {
-            "sha256": "0522e67830bda54566f0999587a445b7a5d99af5285c9d0348f0089611d9f7e6",
+            "sha256": "37ab208131301aa457b09e6b51517136df44650f12578aee7c8a4995954a1073",
             "uri": "registry/packs/sources/report.json"
           },
           "source": {

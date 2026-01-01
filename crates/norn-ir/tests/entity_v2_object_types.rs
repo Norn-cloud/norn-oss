@@ -6,7 +6,7 @@
     reason = "integration-test crate"
 )]
 
-//! `EntityIR` v2 object types (T1-ONT-1b, #2512): identity (single and
+//! `EntityIR` v2 object types: identity (single and
 //! composite keys, identity rules), defaults, and computed properties. Wire
 //! round-trip of the fixtures, the null-vs-omitted discipline, closed shapes,
 //! and the emitted JSON Schema.

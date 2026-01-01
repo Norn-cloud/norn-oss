@@ -1,12 +1,11 @@
 //! Sealed, response-ready disclosure projections (B2).
-//!
 //! Every HTTP and MCP read route constructs its wire document through one of
 //! the private-constructor `Disclosed*` types in this module. Because the inner
 //! payload field is private and there is no `From<Raw>` or `DerefMut`, callers
 //! and transport serializers cannot emit raw `ObjectRecord`, `QueryResult`,
 //! `NumericTrace`, `InstanceSourceProvenance`, or `TransformResult` documents
 //! without passing through masking, dynamic `_norn_markings`,
-//! `discloses_source`, `fact_digest` redaction, keyed handles, and D53 bucket
+//! `discloses_source`, `fact_digest` redaction, keyed handles, and bucket
 //! suppression.
 //!
 //! Every `Disclosed*` wrapper uses `#[serde(transparent)]`, preserving the
@@ -174,7 +173,7 @@ sealed_projection_eq!(
     pub struct DisclosedTransformLineage(NornTransformLineage);
 );
 
-/// One projected question answer (live or historical) with D53 bucket
+/// One projected question answer (live or historical) with bucket
 /// suppression, keyed handles, and cutoff-receipt redaction enforced.
 #[derive(Debug, Serialize)]
 #[serde(transparent)]
@@ -226,7 +225,7 @@ impl sealed::Sealed for DisclosedAnswer {}
 impl DisclosedDocument for DisclosedAnswer {}
 
 /// One projected simulated fork question answer (`WORLD-ISOLATE-1`,
-/// `FORK-PIN-1`, D53) with bucket suppression, keyed handles, and fork-pin
+/// `FORK-PIN-1`) with bucket suppression, keyed handles, and fork-pin
 /// redaction enforced.
 #[derive(Debug, Serialize)]
 #[serde(transparent)]
@@ -260,7 +259,7 @@ impl sealed::Sealed for DisclosedForkAnswer {}
 impl DisclosedDocument for DisclosedForkAnswer {}
 
 /// One projected numeric trace with marked contribution redaction, `fact_digest`
-/// withholding, `source = Restricted`, keyed receipt handles, and D53 bucket
+/// withholding, `source = Restricted`, keyed receipt handles, and bucket
 /// suppression enforced.
 #[derive(Debug, Serialize)]
 #[serde(transparent)]
@@ -501,7 +500,7 @@ pub(crate) fn project_object_query_page(
     }
 }
 
-/// #1175 (DATA-VALUES-1, D53): key `revision.hash` when the reader lacks
+/// key `revision.hash` when the reader lacks
 /// whole-world unmarked Values (genesis stays raw).
 fn withhold_ledger_head(result: &mut QueryResult, key: &[u8], world: bool) {
     let genesis = result.revision.seq == 0 && result.revision.hash == GENESIS_HASH;
@@ -510,7 +509,7 @@ fn withhold_ledger_head(result: &mut QueryResult, key: &[u8], world: bool) {
     }
 }
 
-/// #1175 (DATA-VALUES-1, D53): key exclusion finding IDs when the reader lacks
+/// key exclusion finding IDs when the reader lacks
 /// whole-world unmarked Values.
 fn withhold_exclusions(result: &mut QueryResult, key: &[u8], world: bool) {
     if !world {
@@ -520,7 +519,7 @@ fn withhold_exclusions(result: &mut QueryResult, key: &[u8], world: bool) {
     }
 }
 
-/// #1175 (DATA-VALUES-1, D53): key the historical cutoff receipt coordinate
+/// key the historical cutoff receipt coordinate
 /// when the reader lacks whole-world unmarked Values.
 fn withhold_cutoff_receipt(
     historical: &mut HistoricalQuestionResult,
@@ -538,7 +537,7 @@ fn withhold_cutoff_receipt(
     Ok(())
 }
 
-/// Project one [`QuestionAnswer`] under D53 and `Sources`-gated cursor keying (`for_step` keys non-genesis handles).
+/// Project one [`QuestionAnswer`] under and `Sources`-gated cursor keying (`for_step` keys non-genesis handles).
 pub(crate) fn project_answer<E: SqlEngine>(
     (host, runtime, store): (&DevHost<E>, &dyn QuestionRuntime<E>, &CellStore<E>),
     (actor, question, key, plan): (&str, &str, &[u8], &QuestionPlan),
@@ -572,7 +571,7 @@ pub(crate) fn project_answer<E: SqlEngine>(
     Ok(DisclosedAnswer { inner: answer })
 }
 
-/// Core 08 (#1944, D53): project one simulated [`ForkQuestionResult`].
+/// Core 08: project one simulated [`ForkQuestionResult`].
 pub(crate) fn project_fork_answer<E: SqlEngine>(
     (host, runtime, store): (&DevHost<E>, &dyn QuestionRuntime<E>, &CellStore<E>),
     (actor, question, key, plan): (&str, &str, &[u8], &QuestionPlan),
@@ -713,7 +712,7 @@ fn stored_values_leave<E: SqlEngine>(
 
 /// Issue a sealed export permit after bracketing `stored_values_leave`,
 /// inherited Run question source grants, and `store.analytics_source` at one
-/// cell snapshot (S3, #1547).
+/// cell snapshot (S3).
 pub(crate) fn admit_export<E: SqlEngine>(
     host: &DevHost<E>,
     store: &CellStore<E>,

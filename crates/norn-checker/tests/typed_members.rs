@@ -5,10 +5,9 @@
     reason = "integration-test crate"
 )]
 
-//! The payload-root members that were generic JSON until T1-IR-2 (#2430,
-//! listed on #2384) are typed, and the checker reports a malformed value at
+//! The payload-root members that were generic JSON until (
+//! listed on ) are typed, and the checker reports a malformed value at
 //! the member under the kind's existing `*.validation.invalid_payload` code:
-//!
 //! | Kind | Member | Type |
 //! | --- | --- | --- |
 //! | entity (v1) | `overlaySources` | list of non-empty strings (may be empty) |

@@ -136,7 +136,6 @@ where
         .precondition_outcomes
         .clone_from(&preparation.precondition_outcomes);
     record.parameter_pins.clone_from(&slice.parameter_pins);
-    // PRINCIPAL-INPUT-1: resolved once, after the replay check, and recorded.
     if let Some(rule) = rule {
         record.principal_inputs =
             crate::principal_inputs::resolve::<H::Error>(rule, call, authorizer, &target)?;
@@ -167,8 +166,6 @@ where
         }
         None => None,
     };
-    // TRANSITION-PATCH-1: atomically apply declared companion property patches
-    // from derived/validated action input alongside the lifecycle transition.
     for (property, source_field) in set_fields {
         if accept_receipt.is_some_and(|declaration| {
             property == &declaration.digest_property
@@ -240,7 +237,7 @@ pub(super) enum WriterTarget {
     Created,
 }
 
-/// TXN-CLOSED-1 / CREATE-WRITER-1 (#1101): evaluate the pinned writer over the
+/// TXN-CLOSED-1 / CREATE-WRITER-1: evaluate the pinned writer over the
 /// captured slice, the trusted actor and the host-resolved `principal` inputs
 /// (PRINCIPAL-INPUT-1; `None` binds none, so a writer that declares principal
 /// inputs then refuses), admitting only its declared

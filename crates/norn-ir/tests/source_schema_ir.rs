@@ -5,7 +5,7 @@
     reason = "integration-test crate"
 )]
 
-//! `SourceSchemaIR` (T8-SRC-1, #2596): the published JSON Schema is checked
+//! `SourceSchemaIR`: the published JSON Schema is checked
 //! in and current, and the SQL, workbook, and Frappe fixtures decode and
 //! round-trip byte-for-byte as JSON values. Malformed documents
 //! (`tests/fixtures/source_schema/invalid/invalid_document.*`) fail to decode;

@@ -1,6 +1,6 @@
 # norn-checker-wasm
 
-The checker ABI (T1-CHK-4, #2527): one JSON-in/JSON-out surface over the Rust
+The checker ABI: one JSON-in/JSON-out surface over the Rust
 checker, so the TypeScript extractor, jdm-editor, SDKs, and the playground get
 the same diagnostics as `cargo test` instead of re-implementing or linking
 checker internals. Ring 1; see `boundary.json`.
@@ -21,8 +21,8 @@ profile, source, and evaluation failures. Invalid artifacts are findings.
 | `rendererCapabilities(uxJson)` | `renderer_capabilities_json` | sorted `["<family>:<name>", …]` — the renderer capabilities a `WidgetUx` contract requires (UI-VIEW-1, L6); a renderer lacking one refuses the contract |
 | `checkExpression(expr, envArtifactsJson, expectedType, selfType?)` | `check_expression_json` | `{format: "norn-checker-abi/expression@1", profile: "norn-zen/7", ok, inferred, diagnostics: [{code, message, span}], environment}` |
 | `evaluateExpression(expr, inputJson, profile?)` | `evaluate_expression_json` | `{format: "norn-checker-abi/evaluation@1", ok, profile: "norn-zen/7", unitsUsed, value | error}` — bounded `norn-expr` evaluation over explicit WidgetIR inputs |
-| `functionContract(manifestJson, invocationJson?, receiptJson?)` | `function_contract_json` | `{format: "norn-checker-abi/function@1", admitted, manifest: {digest, executionProfile}, invocation: {digest, inputIdentity, dependencyToken, actionKey}, receipt: {digest, resultIdentity}, diagnostics}` — the Function contract (T1-FN-1) admitted, with its Norn1 identities; finding pointers are prefixed `/manifest`, `/invocation`, `/receipt` |
-| `checkAgent(agentJson, contextJson)` | `check_agent_json` | `{format: "norn-checker-abi/agent@1", admitted, diagnostics}` — an agent definition payload (D58) admitted against `contextJson`; `diagnostics` is the `norn-checker/diagnostics@1` document with `agent.validation.*` codes and pointers into the payload |
+| `functionContract(manifestJson, invocationJson?, receiptJson?)` | `function_contract_json` | `{format: "norn-checker-abi/function@1", admitted, manifest: {digest, executionProfile}, invocation: {digest, inputIdentity, dependencyToken, actionKey}, receipt: {digest, resultIdentity}, diagnostics}` — the Function contract admitted, with its Norn1 identities; finding pointers are prefixed `/manifest`, `/invocation`, `/receipt` |
+| `checkAgent(agentJson, contextJson)` | `check_agent_json` | `{format: "norn-checker-abi/agent@1", admitted, diagnostics}` — an agent definition payload admitted against `contextJson`; `diagnostics` is the `norn-checker/diagnostics@1` document with `agent.validation.*` codes and pointers into the payload |
 | `toolPort(schemaJson)` | `tool_port_json` | `{format: "norn-checker-abi/tool-port@1", ok, port \| refusal: {code, path, message}}` — a gateway tool's JSON Schema as a Norn port type (`{kind: string\|enum\|integer\|number\|boolean\|date\|datetime\|list\|map\|nullable\|record, …}`), or the first unsupported subschema by JSON Pointer |
 | `toolEdge(sourceSchemaJson, targetSchemaJson)` | `tool_edge_json` | `{format: "norn-checker-abi/tool-edge@1", ok, refusal?: {code, path, expected, found} \| {code, path, message, side}}` — whether a source port may feed a target port |
 | `version()` | `version_json` | `{abi: "norn-checker-abi/1", crateVersion, checkerVersion, diagnosticsFormat, receiptFormat, exprProfile}` |
@@ -77,7 +77,7 @@ units; runtime failures retain the charged units.
 | `expr.input.key_collision` | `key`, `message` — two input object keys are one key after NFC normalization |
 | `expr.error.unknown` | `message` — reserved for a future unclassified evaluator error |
 
-`expr.output.invalid` is retired (D113): evaluation no longer issues a receipt, so no output conversion step can fail.
+`expr.output.invalid` is retired: evaluation no longer issues a receipt, so no output conversion step can fail.
 
 ## Build the npm package
 
@@ -114,8 +114,7 @@ built package (`tests/parity/parity.mjs`) and requires byte-identical output.
 
 ## Deferred
 
-The native C ABI (`norn_check(json_bytes)` over a `cdylib`) is the other half
-of #2527 and is not built yet: it needs `unsafe` FFI glue (the workspace
+The native C ABI (`norn_check(json_bytes)` over a `cdylib`) is the other half and is not built yet: it needs `unsafe` FFI glue (the workspace
 forbids `unsafe_code`) and has no consumer today. It will wrap the same
 `*_json` functions, so its output is the same bytes.
 

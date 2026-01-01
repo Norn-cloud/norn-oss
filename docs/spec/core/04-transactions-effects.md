@@ -1,6 +1,6 @@
 # Core 04: Checked transactions and effects
 
-Purpose [Astra]: every governed writer lowers into one closed checked calculus with complete read dependencies and one atomic commit. [Common conventions](README.md) apply.
+Purpose: every governed writer lowers into one closed checked calculus with complete read dependencies and one atomic commit. [Common conventions](README.md) apply.
 
 ## IR contract
 
@@ -11,7 +11,7 @@ Reuse `DecisionOutput`, `FactChange`, kernel `CellCommit`, `FactExpectation`, `F
 | Target semantic envelope | Required fields |
 |---|---|
 | Intent | `operation_id`, exact canonical `input_digest`, `actor`, `delegation_chain`, `scope`, `world`, `action: Pin`, `definition_generation`, `effective_at`, `user_preconditions`, `retry_ceiling`. |
-| Read set | point versions including absence, source/link partition membership fences including empty sets, definition/settings/authorization versions, order dependencies; use #324's `PartitionSlice` end-to-end. |
+| Read set | point versions including absence, source/link partition membership fences including empty sets, definition/settings/authorization versions, order dependencies; use `PartitionSlice` end-to-end. |
 | Checked proposal | intent, complete read set, `direct_writers`, `synchronous_closure: [Pin]`, ordered typed fact/link/state/quantity effects, outbox/timer changes, law evaluation results, setting-version bindings, input observation receipts. |
 | Commit result | `operation_id`, `input_digest`, committed revision, effect/receipt IDs, exact result digest; duplicate lookup remains authorized. |
 
@@ -50,18 +50,7 @@ GUARD-DIAGNOSTIC-1: a transition may declare `guardRefusalCode`, naming an error
 - **TXN-APPROVAL:** Given approved membership A+B, when membership becomes A+C, then refuse stale intent even if quantity totals match.
 - **TXN-CROSS:** Given one immediate law spanning two cells, when admitted as atomic, then refuse unless co-located; a declared pending commitment process remains distinct.
 
-## Main and gaps
-
-Present: `crates/norn-ir/src/{decision_output,fact_change,action}.rs`, `crates/norn-kernel/src/{decision_commit,cell_host,effect}.rs`, `crates/norn-cell/src/{host,store,write,quantity}.rs`. Main has atomic decision/CAS/outbox paths and generic quantity primitives, not demonstrated universal writer closure. Lane A #323/#324 and effect composition must converge here. Host #270/#308–#312 and sampled surface suite #317 are pending, not transaction proofs. Lane C #227 uses declared rules/templates; no production stock helper qualifies.
-
-## Work breakdown (one coherent unit per PR)
-
-1. Thread #324 complete reads through existing preparation and finalization; TXN-PHANTOM/TWO race tests (lane A).
-2. Bind admitted rule effects/quantity-template instances to one authority envelope; reject uncovered writers (A4).
-3. Integrate atomic finalization and crash/reopen/idempotent receipts; TXN-ALL/RETRY (A5).
-4. Add definition/settings/authorization conflict pins and stale-intent diagnostics with 05/06; TXN-APPROVAL/CROSS.
-5. Qualify host/surfaces #270, #308–#312, #317 against exact same generic actions/refusals; no transport-local permissions.
-6. Lane C receipt/delivery, then transfers/returns/corrections as declared rules after 03 folds and 05 safety; retain ERPNext oracle vectors.
+## Contracts
 
 ### RECEIPT-EFFECT-1 — reference-only receipt effects
 
@@ -219,7 +208,7 @@ An `approval` retained definition (`{action, decider: {roles, law?}, question,
 risk, expiresInMs?}`) makes every call of one admitted action wait for a person.
 At most one active approval gates an action; its decider roles are roles of the
 cell's declared role table; installing or revising one changes who may complete
-an action, so it is installed only by signing the server's restatement (#1094), as
+an action, so it is installed only by signing the server's restatement, as
 a flow is. While it is active, the shared action dispatch (every surface: HTTP,
 MCP's loopback, a flow's action step) runs the kernel's action pipeline for the
 call against a host that serves every read and stops at the commit point. A call
@@ -232,13 +221,13 @@ expiresAtMs}}`; a host with no verified principal for the caller denies it. The
 decision's identity binds the action, the input, the key and the requester, so
 the same call parks once and an approval approves exactly the call it was asked
 about. `GET /v1/decisions` lists it with its `call` to holders of a decider role,
-never to its requester, who cannot decide it either (#618).
-**APPROVAL-INDEPENDENT-1 (#618):** the requester and the decider are two
+never to its requester, who cannot decide it either.
+**APPROVAL-INDEPENDENT-1:** the requester and the decider are two
 accountable people: each verified principal names its person only through the
 issuer's explicit claim (`norn.accountablePerson`, never the session subject),
 a requester naming none parks nothing (opaque denial), and a decider naming
 none, or the requester's person through another session or assistant, may
-neither list nor decide the call. **APPROVAL-INTENT-1 (#618):** the parked
+neither list nor decide the call. **APPROVAL-INTENT-1:** the parked
 call records the prepared-intent digest of the commit it would make
 (`intentDigest`, over exact Unicode spelling: action, scope, world, turn,
 target, raw and effective input, pinned parameters, consumed delivery, the
@@ -270,7 +259,7 @@ retry drives it) runs the call and moves the run. Named scenarios (`crates/norn-
 **APPROVAL-STEP-PARKS**, **APPROVAL-STEP-REJECTED**, and on hosts serving MCP
 **APPROVAL-MCP-PARKS** (a tool call answers the same pending decision).
 
-**APPROVAL-REQUESTED-1** (#1531): a requester never lists their call among
+**APPROVAL-REQUESTED-1**: a requester never lists their call among
 the decisions waiting on them, so `GET /v1/decisions:requested` is where they
 read it: their own direct parked calls (never a flow step's, which its run's
 retry drives, and never anyone else's), each with its `status` (`pending`,
@@ -292,7 +281,7 @@ under their current authority, so a role revoked after parking is refused
 there. Named scenario (`crates/norn-cell-do/tests/approvals.rs`):
 **APPROVAL-REQUESTED-1**.
 
-**APPROVAL-RIDES-SET-1** (#1469): a pack's approvals ride its definitions
+**APPROVAL-RIDES-SET-1**: a pack's approvals ride its definitions
 apply (`POST /v1/cell/definitions:apply`, and MCP's `norn_apply_definitions`,
 which forwards the same `approvals`): each is admitted against the candidate
 set's actions, signed against the restatement the plan returned, and committed
@@ -312,7 +301,7 @@ provided.
 
 ### APPROVAL-RECOVERY-1 — an approved call survives a crash
 
-PARKED-CRASH for approvals (#1481). The approved call commits after the commit
+PARKED-CRASH for approvals. The approved call commits after the commit
 that records its approval, so a host can stop in between. Nothing ever runs
 an action call without a request: no wake, alarm or cold open dispatches one.
 
@@ -476,7 +465,7 @@ then two consumers, on two connections to one database file), **PARKED-CRASH**
 (restart before and after the consuming commit, redelivery from the persisted
 result), **PARKED-INTERLEAVING** (property).
 
-### Durable flow scheduling and identity (#515)
+### Durable flow scheduling and identity
 
 Flows remain compiled lifecycle/rule declarations. The pure kernel helpers in
 `flow_identity` and `timer_schedule` implement these named invariants:
@@ -526,7 +515,7 @@ and restore requirements are not implemented by the pure helpers alone.
 
 ## Bounded synchronous action profile
 
-CREATE-WRITER-1 (#1101): a governed create is an `upsert_input_object` effect
+CREATE-WRITER-1: a governed create is an `upsert_input_object` effect
 with `writeMode: create_only` and a pinned `synchronousRule`. The existence
 precondition is must-not-exist: an existing id refuses with
 `action.write_mode_failed` (no silent upsert). The kernel creates the target

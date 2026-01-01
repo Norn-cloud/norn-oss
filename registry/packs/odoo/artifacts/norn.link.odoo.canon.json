@@ -15,10 +15,10 @@
           "source.odoo"
         ],
         "fromTermId": "norn.odoo.account.move.posting",
-        "justification": "The posting view is a balanced accounting transaction; an invoice gives rise to one and is not one (lead ruling 2026-10-31).",
+        "justification": "The posting view is a balanced accounting transaction; an invoice gives rise to one and is not one.",
         "relation": "subsumed_by",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.finance.accounting.transaction"
         ]
@@ -33,7 +33,7 @@
         "justification": "For invoice moves it is the invoice's gives-rise-to; journal entries post themselves.",
         "relation": "subsumes",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.finance.invoice.gives.rise.to"
         ]
@@ -48,7 +48,7 @@
         "justification": "Invoices, credit notes and receipts are moves whose move_type says so.",
         "relation": "subsumes",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.finance.invoice"
         ]
@@ -63,7 +63,7 @@
         "justification": "A journal item is one debit or credit to one account.",
         "relation": "equivalent",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.finance.ledger.entry"
         ]
@@ -78,7 +78,7 @@
         "justification": "Every agent is a partner, but partners also hold contact and delivery addresses.",
         "relation": "subsumes",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.core.agent"
         ]
@@ -93,7 +93,7 @@
         "justification": "A variant is a purchasable resource type.",
         "relation": "subsumed_by",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.core.resource.type"
         ]
@@ -108,7 +108,7 @@
         "justification": "Receipts, deliveries and internal transfers all move stock.",
         "relation": "subsumed_by",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.core.event.transfer"
         ]
@@ -123,7 +123,7 @@
         "justification": "Moves include production consumption, so only the event superclass holds.",
         "relation": "subsumed_by",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.core.event"
         ]
@@ -138,7 +138,7 @@
         "justification": "A quotation is not yet a commitment; a confirmed order is.",
         "relation": "subsumes",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.commerce.order"
         ]
@@ -153,7 +153,7 @@
         "justification": "The invoiced partner; journal entries carry the field too.",
         "relation": "subsumes",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.finance.invoice.party"
         ]
@@ -168,7 +168,7 @@
         "justification": "The accounting date the move takes effect in the ledger; journal entries carry the field too.",
         "relation": "subsumes",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.finance.invoice.date.posting"
         ]
@@ -183,7 +183,7 @@
         "justification": "Due date; journal entries carry the field too.",
         "relation": "subsumes",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.finance.invoice.date.due"
         ]
@@ -198,7 +198,7 @@
         "justification": "Document currency; journal entries carry the field too.",
         "relation": "subsumes",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.finance.invoice.currency"
         ]
@@ -213,7 +213,7 @@
         "justification": "Total before tax; journal entries carry the field too.",
         "relation": "subsumes",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.finance.invoice.amount.net"
         ]
@@ -228,7 +228,7 @@
         "justification": "Total tax; journal entries carry the field too.",
         "relation": "subsumes",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.finance.invoice.amount.tax"
         ]
@@ -243,7 +243,7 @@
         "justification": "Total owed; journal entries carry the field too.",
         "relation": "subsumes",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.finance.invoice.amount.total"
         ]
@@ -258,7 +258,7 @@
         "justification": "Both are the derived amount still owed; journal entries carry the field too.",
         "relation": "subsumes",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.finance.invoice.amount.outstanding"
         ]
@@ -273,7 +273,7 @@
         "justification": "Inbound or outbound.",
         "relation": "subsumes",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.finance.payment.direction"
         ]
@@ -288,7 +288,7 @@
         "justification": "The paying or paid partner.",
         "relation": "subsumes",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.finance.payment.party"
         ]
@@ -303,7 +303,7 @@
         "justification": "Amount transferred.",
         "relation": "subsumes",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.finance.payment.amount"
         ]
@@ -318,7 +318,7 @@
         "justification": "Payment date.",
         "relation": "subsumes",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.finance.payment.date.posting"
         ]
@@ -333,7 +333,7 @@
         "justification": "Quantity moved, in the move's unit.",
         "relation": "subsumed_by",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.core.resource.quantity"
         ]
@@ -348,7 +348,7 @@
         "justification": "The customer.",
         "relation": "subsumes",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.commerce.order.party"
         ]
@@ -363,7 +363,7 @@
         "justification": "Order total.",
         "relation": "subsumes",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.commerce.order.amount.total"
         ]
@@ -378,7 +378,7 @@
         "justification": "Posting any move; posting an invoice is the canon action.",
         "relation": "subsumes",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.finance.invoice.post"
         ]
@@ -393,7 +393,7 @@
         "justification": "Reversal creates the opposite move and keeps the original.",
         "relation": "subsumes",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.finance.invoice.reverse"
         ]
@@ -408,7 +408,7 @@
         "justification": "Posts the payment.",
         "relation": "subsumes",
         "reviewedAt": "2026-10-31T00:00:00Z",
-        "reviewedBy": "lane-g (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "toTermIds": [
           "norn.finance.payment.post"
         ]
@@ -463,7 +463,7 @@
         "termId": "norn.odoo.account.move.line.credit"
       },
       {
-        "note": "Editing a posted move in place breaks the canon law that posted entries change only by reversal. Where Odoo keeps a trace of the posted version, the projection is a reversal followed by a new posting; in-place edits are flagged, and the law holds (lead ruling 2026-10-31).",
+        "note": "Editing a posted move in place breaks the canon law that posted entries change only by reversal. Where Odoo keeps a trace of the posted version, the projection is a reversal followed by a new posting; in-place edits are flagged, and the law holds.",
         "reason": "non_conforming",
         "termId": "norn.odoo.account.move.button.draft"
       },

@@ -44,11 +44,11 @@
         ],
         "mapping": "planned",
         "mappingEvidence": [],
-        "importerIssue": "Norn-cloud/norn#1217"
+        "importerIssue": null
       },
       "priority": {
         "sapParity": "P2",
-        "reason": "Capability and routing design (Norn-cloud/norn#1217)."
+        "reason": "Capability and routing design."
       },
       "notes": "The 1.1 JSON Schema URL could not be found (spec.openapis.org/arazzo/1.1/schema/ returned 404). Arazzo 1.1 adds async step coordination guidance.",
       "origin": "atlas-2026-11-11"
@@ -98,11 +98,11 @@
         ],
         "mapping": "planned",
         "mappingEvidence": [],
-        "importerIssue": "Norn-cloud/norn#1217"
+        "importerIssue": null
       },
       "priority": {
         "sapParity": "P2",
-        "reason": "Capability and routing design (Norn-cloud/norn#1217)."
+        "reason": "Capability and routing design."
       },
       "notes": "The JSON Schemas ship as a separate package (spec-json-schemas v6.11.1, 2026-01-30).",
       "origin": "atlas-2026-11-11"
@@ -156,7 +156,7 @@
         "mappingEvidence": [
           "crates/norn-api/src/contracts.rs"
         ],
-        "importerIssue": "Norn-cloud/norn#1217"
+        "importerIssue": null
       },
       "priority": {
         "sapParity": "P1",
@@ -211,7 +211,7 @@
         ],
         "mapping": "planned",
         "mappingEvidence": [],
-        "importerIssue": "Norn-cloud/norn#1217"
+        "importerIssue": null
       },
       "priority": {
         "sapParity": "P2",

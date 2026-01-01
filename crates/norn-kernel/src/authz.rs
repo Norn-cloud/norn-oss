@@ -1,7 +1,6 @@
-//! Authorization inside the kernel (T5-AZ-3, #2578).
-//!
+//! Authorization inside the kernel.
 //! The kernel repeats authorization on every call; a gateway pre-check is a
-//! convenience, never the trust boundary (ruling 2026-08-27 §7, 2026-09-25
+//! convenience, never the trust boundary (2026-09-25
 //! §16). A shell adapts the [`Pdp`] to action calls with
 //! [`PdpActionAuthorizer`], supplying a trusted request mapper and visibility
 //! decision. The PDP is `norn-authz`'s Cedar PDP under the AND rule (capability
@@ -14,7 +13,6 @@ pub use norn_authz::{
     PrincipalInput, ResourceInput, ScopeKey, UnboundProfile, VerifiedPrincipal, compile,
     compile_all_projected, infer_principal_attributes,
 };
-// PRINCIPAL-INPUT-1 (#1091): the shared catalog and the trusted resolver.
 pub use norn_authz::{
     HOLDS_ROLE_ACTION, HoldsRoleKey, HoldsRolePdp, HoldsRolePolicy, PrincipalContext,
     PrincipalInputUnavailable, admit_principal_catalog, holds_role_keys,

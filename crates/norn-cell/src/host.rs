@@ -1,6 +1,4 @@
-//! The [`CellHost`] driver over the normalized SQLite store
-//! (T4-CELL-2, #2676).
-//!
+//! The [`CellHost`] driver over the normalized SQLite store.
 //! [`SqliteCell`] implements the kernel's four-verb trait over one
 //! [`CellStore`]:
 //!
@@ -197,14 +195,12 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
         }
     }
 
-    /// The store, for in-crate captures the cell makes itself
-    /// (MAP-REPROCESS-1).
+    /// The store, for in-crate captures the cell makes itself.
     pub(crate) const fn store_mut(&mut self) -> &mut CellStore<S> {
         &mut self.store
     }
 
     /// FORK-LIFE-1: durable lifecycle state of this cell's fork (`None` on `main`).
-    ///
     /// # Errors
     /// Store read or fork-state decoding errors.
     pub fn fork_state(&self) -> Result<Option<crate::fork::ForkState>, CellError> {
@@ -212,7 +208,6 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
     }
 
     /// FORK-LIFE-1: close an open fork as `discarded`.
-    ///
     /// # Errors
     /// As [`CellStore::discard_fork`].
     pub fn discard_fork(&mut self) -> Result<(), CellError> {
@@ -220,7 +215,6 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
     }
 
     /// FORK-LIFE-1: close an open fork as `expired`.
-    ///
     /// # Errors
     /// As [`CellStore::expire_fork`].
     pub fn expire_fork(&mut self) -> Result<(), CellError> {
@@ -240,8 +234,7 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
     }
 
     /// Capture a page of raw source records read from one dataset
-    /// (OBS-PAGE-1); see [`CellStore::inject_mapping_page`].
-    ///
+    /// see [`CellStore::inject_mapping_page`].
     /// # Errors
     /// Framing refusals, invalid pins, or the durable inbox failure.
     pub fn inject_mapping_page(
@@ -397,7 +390,6 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
     /// MANIFEST-COMMIT-1: commit `manifest` as the current dataset of its
     /// type in the main world, at this host's clock and bound scope, and
     /// return its identity and receipt (MANIFEST-04 binds `request`).
-    ///
     /// # Errors
     /// As [`CellStore::commit_dataset_manifest`].
     pub fn commit_dataset_manifest(
@@ -456,7 +448,6 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
     /// due quantity timer the host selected) through the ordinary atomic
     /// commit path, consuming that timer incarnation with the release. One
     /// reservation that cannot expire never blocks another's expiry.
-    ///
     /// # Errors
     /// Corrupt timer/reservation correspondence or normal commit refusals;
     /// nothing is committed.
@@ -729,7 +720,7 @@ pub struct CommitRecord<E> {
     pub events: Vec<E>,
 }
 
-/// Typed data as an exact runtime value (#2770: through exact JSON text,
+/// Typed data as an exact runtime value (through exact JSON text,
 /// never `serde_json`'s binary numbers).
 pub(crate) fn to_runtime<T: Serialize + ?Sized>(value: &T) -> Result<Value, CellError> {
     norn_ir::runtime::encode(value).map_err(CellError::Encoding)
@@ -843,9 +834,6 @@ impl<S: SqlEngine> CommitView for GuardView<'_, '_, S> {
         else {
             return Ok(None);
         };
-        // OBS-EVIDENCE-1: a governed read never consumes a disputed source
-        // subject, so a disputed current match refuses the commit rather
-        // than being compared as an ordinary member.
         for object in &objects {
             self.0.refuse_disputed_subject(&object.key)?;
         }
@@ -1378,9 +1366,6 @@ where
         let reader = self.store.read();
         let mut events: BTreeMap<u64, Vec<E>> = BTreeMap::new();
         for entry in reader.ledger(0)? {
-            // A run start or a decision's resolution is the store's bookkeeping
-            // event (RUN-LEDGER-1, DECISION-LEDGER-1); it stays in the
-            // hash-chained ledger but is not an `E` to decode.
             if crate::flow_run::is_run_start(&entry.event)
                 || crate::flow_run::is_run_question_read(&entry.event)
                 || crate::decision_ledger::is_decision_resolved(&entry.event)
@@ -1473,7 +1458,6 @@ where
     /// head command's simulated result, with no claim and no dispatch, and
     /// return it for a commit to consume. A head that already has a result
     /// returns `None` and writes nothing; [`CellHost::perform`] redelivers it.
-    ///
     /// # Errors
     ///
     /// `core.world.simulation_forbidden` outside a fork; store or decode
@@ -1564,11 +1548,10 @@ where
 
     /// Commit a kernel-prepared turn that creates a flow's run object, and
     /// record the run in the run ledger in the same transaction
-    /// (RUN-LEDGER-1). The commit must create `start.run_id` as a
+    /// . The commit must create `start.run_id` as a
     /// `start.object_type` object; otherwise the store refuses
     /// `run.start_invalid` and nothing commits. A run id already started in
     /// this world refuses `run.exists`.
-    ///
     /// # Errors
     /// A [`CommitError`]; nothing was applied.
     pub fn commit_run_start(
@@ -1588,11 +1571,10 @@ where
 
     /// Commit a kernel-prepared turn that consumes a parked decision's
     /// recorded result, and record the decision's resolution in the decision
-    /// ledger in the same transaction (DECISION-LEDGER-1). The commit must
+    /// ledger in the same transaction. The commit must
     /// consume exactly `resolved`'s command and generation, and the decision
     /// must be open; otherwise the store refuses (`decision.*`) and nothing
     /// commits.
-    ///
     /// # Errors
     /// A [`CommitError`]; nothing was applied.
     pub fn commit_decision_resolution(
@@ -1655,7 +1637,6 @@ where
     /// alone, so the ledger records it and export replay rebuilds it. The
     /// decision must have approved a call with no refusal recorded yet;
     /// otherwise the store refuses (`approval.*`) and nothing commits.
-    ///
     /// # Errors
     /// A [`CommitError`]; nothing was applied.
     pub fn commit_approval_refusal(
@@ -1803,11 +1784,6 @@ where
             }
         }
         let mut batch = self.batch(&commit).map_err(CommitError::Host)?;
-        // RUN-LEDGER-1 / DECISION-LEDGER-1: the store records the run start
-        // or the decision's resolution in this commit's transaction; S6c,
-        // S5a: else the events attached for it.
-        // ACTOR-STAMP-1: attached and bookkeeping events count against the
-        // stamped envelope with the commit's events and created links.
         if let Some(proof) = &stamp {
             let attached = if bookkeeping.is_some() {
                 1
@@ -1901,14 +1877,10 @@ where
                 .type_catalog()
                 .with_governing_laws(model.law_artifacts());
             let model = CommitModel::new(&catalog);
-            // ACTOR-STAMP-1: a creator stamp is its own kernel admission.
-            // P3: the store writes only with the seal this check mints.
             let (seal, versions) = Proposed::new(&commit)
                 .authorize_with(authorization, owned_rows, stamp)?
                 .check(&model, &GuardView(reader))
                 .map(Checked::seal)?;
-            // RECEIPT-CONSUME-1: command authority and the deadline are
-            // rechecked at the commit's own clock, under its write lock.
             let receipts = (&self.receipts, self.scope.as_str(), self.now, mode);
             crate::function_receipt::check_consumption(reader, &commit, &batch, receipts)?;
             Ok((seal, versions, mapping_proof))

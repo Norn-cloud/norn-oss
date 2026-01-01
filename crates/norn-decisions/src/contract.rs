@@ -96,7 +96,7 @@ fn contract_members(
 }
 
 /// The `slice` and `event` records of a decide input, and its optional
-/// `principal` record (PRINCIPAL-INPUT-1).
+/// `principal` record.
 pub(crate) fn decide_input(
     rule: &RuleRoot,
 ) -> Result<(Schema, Schema, Option<Schema>), AdmissionError> {

@@ -1,10 +1,3 @@
-/**
- * T7-EFX-4 (#2787): Effect Schema syntax → EntityIR v2 and closed schemas.
- *
- * Run: `NORN_CHECKER_WASM_PKG=/path/to/pkg bun --cwd tools/norn-ts test schema-lowering`.
- * Refresh goldens after an intentional change: `UPDATE_GOLDENS=1 bun --cwd tools/norn-ts test schema-lowering`,
- * then review the diff.
- */
 import { describe, expect, test } from "bun:test"
 import { readFileSync, readdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
@@ -41,7 +34,6 @@ function compiled(name: string) {
 
 describe("Effect Schema -> EntityIR v2", () => {
   for (const name of ["invoice", "precision"]) {
-    // Two independent compilations plus admission need cold-start headroom (#3340).
     test(`${name}: golden EntityIR, byte-stable, admitted by the Rust checker`, () => {
       const result = compiled(name)
       const json = canonicalJson(result.artifacts)
@@ -83,7 +75,7 @@ describe("Effect Schema -> EntityIR v2", () => {
     expect(reading?.constraints).toBeUndefined()
   })
 
-  test("unknown keys: the checker refuses an unknown member in the lowered IR (closed decode, #2819)", () => {
+  test("unknown keys: the checker refuses an unknown member in the lowered IR (closed decode)", () => {
     if (!checker) return
     const [artifact] = JSON.parse(canonicalJson(compiled("precision").artifacts)) as Array<{ payload: { objectType: Record<string, unknown> } }>
     artifact!.payload.objectType.color = "blue"

@@ -19,7 +19,7 @@
     "entityVersion": "2.0",
     "objectType": {
       "name": "commerce.SalesOrder",
-      "description": "A sales order that is invoiced only after approval (T3-LIFE-3): the demo's agent refusal is submit_invoice on an order still in draft.",
+      "description": "A sales order that is invoiced only after approval: the demo's agent refusal is submit_invoice on an order still in draft.",
       "properties": [
         {
           "id": "so_number",

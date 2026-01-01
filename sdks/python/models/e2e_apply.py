@@ -1,4 +1,4 @@
-"""Applying a model end to end on a dev host (#1171 M4): typed predictions with
+"""Applying a model end to end on a dev host: typed predictions with
 lineage to the model version, refused before any write when a contract fails.
 
     python e2e_apply.py /path/to/project
@@ -21,8 +21,6 @@ from norn_regression.cell import Refused  # noqa: E402
 
 cell = Cell.from_project(sys.argv[1])
 http = cell.client.get_httpx_client()
-# DEV-REVIEWER-1: the registrant never promotes its own version (ACTOR-INDEPENDENT-1),
-# so the dev host's reviewer principal promotes it.
 REVIEWER = {"Authorization": "Bearer " + (Path(sys.argv[1]) / ".norn/dev.reviewer.token").read_text().strip()}
 where = {"orgId": cell.org_id, "environmentId": cell.environment_id}
 MODEL = "sales.churn_model"

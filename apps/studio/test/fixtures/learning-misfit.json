@@ -1,5 +1,5 @@
 {
-  "contract": "learning.misfit_by_law and learning.triage_over_time answers in the served NornQueryResult envelope (#1208, #1220 L-4). Replace with fixtures written by the learning pack's question route tests once served.",
+  "contract": "learning.misfit_by_law and learning.triage_over_time answers in the served NornQueryResult envelope. Replace with fixtures written by the learning pack's question route tests once served.",
   "misfitByLaw": {
     "queryPin": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
     "definitionPin": "sha256:2222222222222222222222222222222222222222222222222222222222222222",

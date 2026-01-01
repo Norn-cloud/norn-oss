@@ -1,5 +1,5 @@
 //! Verifies that `norn-kernel` enforces interface invariants reading
-//! registry-typed (`Norn.ref`) properties at commit time (#1583).
+//! registry-typed (`Norn.ref`) properties at commit time.
 
 use norn_ir::{
     ArtifactEnvelope, InterfaceDef, ObjectTypeDef, PropertyId, PropertyTypeDef, TransitionId,

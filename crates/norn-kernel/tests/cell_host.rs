@@ -1,5 +1,4 @@
-//! `CellHost` contract tests (T4-CELL-1, #2675).
-//!
+//! `CellHost` contract tests.
 //! - `cell_host_laws_hold_for_memory_cell`: the host-agnostic `CellHost` laws
 //!   (`norn_testkit::cell_host`) against the in-memory reference host.
 //! - Three mutant hosts prove the laws can fail: one leaks the enqueues of a
@@ -600,8 +599,6 @@ fn cell_host_check_commit_link_refusal_order() {
         })
     );
     assert!(fixed(&commit(vec![delete_k1()], vec![link(4, 1, false)])).is_ok());
-    // #3018: an undeclared link is refused before anything else; so is a
-    // second `owner` (to-one) from one source.
     assert_eq!(
         fixed(&commit(vec![], vec![link(18, 1, true)])).map_err(|error| error.code()),
         Err("commit.link_target")

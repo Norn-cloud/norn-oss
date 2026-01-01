@@ -435,8 +435,7 @@ fn request(operation: Value, fences: Vec<Value>) -> QuantityRequest {
         ("balanceVersions".into(), Value::Array(fences)),
         ("operation".into(), operation),
     ]));
-    serde_json::from_value(packet)
-        .expect("quantity v2 requires #3356; never reinterpret a v2 trace as v1")
+    serde_json::from_value(packet).expect("never reinterpret a quantity v2 trace as v1")
 }
 
 fn fence(i: usize, version: i64) -> Value {
@@ -447,7 +446,7 @@ fn initialized(db: &Path) -> CellStore {
     assert_eq!(
         norn_ir::quantity_ledger::QUANTITY_CELL_VERSION,
         "norn.quantity.commit/2",
-        "v2 conformance needs #3356 and an isolated build target"
+        "v2 conformance needs an isolated build target"
     );
     let mut store = CellStore::open(db, model(), StoreOptions::default()).expect("cell");
     store.bind("scope", "tenant/proof").expect("scope");

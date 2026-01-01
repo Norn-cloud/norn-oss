@@ -1,5 +1,4 @@
-//! PRINCIPAL-INPUT-1 (#1091): a request never supplies the principal.
-//!
+//! PRINCIPAL-INPUT-1: a request never supplies the principal.
 //! A decision reads the acting principal only through the inputs it declares,
 //! and the host resolves those from the verified principal and the PDP. The
 //! decide input member that carries them is `principal`, so a body that

@@ -1,5 +1,4 @@
-//! Checks over `EntityIR` v2 shared property types (T1-ONT-1a, #2511).
-//!
+//! Checks over `EntityIR` v2 shared property types.
 //! `norn-ir` only decodes [`PropertyTypeDef`]s; every consistency rule is a
 //! diagnostic here: the name grammar, unique names (also against the registry
 //! value types a catalog may reference), resolvable and acyclic `ref`s, the
@@ -329,10 +328,10 @@ pub(crate) struct ResolvedType<'a> {
     /// name last).
     pub(crate) names: Vec<&'a PropertyTypeName>,
     /// The first additivity a `ref` on the chain declares, the use site
-    /// first (METRIC-ADDITIVITY-REF-1).
+    /// first.
     pub(crate) declared_additivity: Option<&'a PropertyAdditivity>,
     /// The first unit source a `ref` on the chain declares, the use site
-    /// first (METRIC-UNIT-PARTITION-1).
+    /// first.
     pub(crate) declared_unit_source: Option<&'a [PropertyId]>,
 }
 

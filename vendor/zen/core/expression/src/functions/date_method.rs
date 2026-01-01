@@ -1,4 +1,4 @@
-//! Norn (#3404): the names of upstream's legacy date methods. The parser still
+//! Norn: the names of upstream's legacy date methods. The parser still
 //! recognises them so a call is reported, but none is registered
 //! (`MethodRegistry`) and their chrono-based implementations were removed.
 

@@ -5,8 +5,7 @@
     reason = "integration-test crate"
 )]
 
-//! `MappingIR` checks (T8-MAP-1a, #2600) through the artifact-set checker.
-//!
+//! `MappingIR` checks through the artifact-set checker.
 //! The set is a test slice of Norn Core (`tests/fixtures/mapping/model/`),
 //! the Frappe `SourceSchemaIR` fixture as a `source_schema` artifact, and
 //! the `ERPNext` mapping payload fixture
@@ -14,7 +13,7 @@
 //! to that schema by hash. The set checks clean, and every invalid payload
 //! fixture reports the code its file name starts with
 //! (`<validation|model>.<detail>.<case>.json` → `mapping.<validation|model>.<detail>`).
-//! The compiled mapping (T8-MAP-1b, #2601) yields actions that pass the
+//! The compiled mapping yields actions that pass the
 //! artifact-set check, coverage for every map, and, applied to `ERPNext`
 //! documents, action invocations, link patches, and provenance.
 
@@ -1391,10 +1390,6 @@ fn composition_pack_can_contain_mapping_and_source_schema() {
     );
     assert_eq!(findings, [], "{findings:#?}");
 }
-
-// ---------------------------------------------------------------------------
-// T8-MAP-1b (#2601): compile to actions + coverage, and apply
-// ---------------------------------------------------------------------------
 
 fn erpnext_mapping() -> ArtifactEnvelope {
     mapping_artifact(
@@ -2914,7 +2909,7 @@ fn source_decimal_ingress_preserves_digits_beyond_binary64() {
     );
 }
 
-/// #3013: a lifecycle rule's `onDelete` must name a terminal state of its
+/// a lifecycle rule's `onDelete` must name a terminal state of its
 /// lifecycle.
 #[test]
 fn on_delete_must_name_a_terminal_state() {

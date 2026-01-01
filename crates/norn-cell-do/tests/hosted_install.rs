@@ -1,7 +1,6 @@
 //! HOST-INSTALL-1: a running tenant cell takes a pack through
 //! `POST /v1/cell/definitions:plan` and `:apply`, on the same [`Tenant`] the
 //! Durable Object binding drives.
-//!
 //! End to end on a provisioned cell, with the batches fixture pack: a broken
 //! pack is refused with the checker's diagnostic and changes nothing;
 //! a member may not apply; the owner's plan names the new type; an admin's
@@ -9,9 +8,8 @@
 //! mass is refused and a correct one accepted; a restart reopens the cell at
 //! the applied revision; and a law change the stored batches break is held back
 //! with findings naming them.
-//!
 //! These pin decisions of the server's permission and admission system that
-//! no existing property covers (D79).
+//! no existing property covers.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -216,7 +214,6 @@ fn a_pack_is_planned_and_applied_on_a_running_cell() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("cell.sqlite");
     let mut cell = provisioned(&path);
-    // Provisioning installs the cell's own sources pack after its set (#1358).
     let base = cell.version();
     // Before the pack, the cell serves no batches.
     assert_ne!(cell.batches().status, 200);
@@ -306,8 +303,6 @@ fn a_pack_is_planned_and_applied_on_a_running_cell() {
         Some(1)
     );
 
-    // HOST-REOPEN-1: a restarted host reopens the cell at the applied
-    // revision, with the batch and its law.
     drop(cell);
     let mut cell = Cell::opened(&path);
     assert_eq!(cell.version(), base + 1);
@@ -318,8 +313,6 @@ fn a_pack_is_planned_and_applied_on_a_running_cell() {
     let lossy = cell.batch("m3", "50.000", "49.000", "0.000");
     assert!(lossy.status >= 400, "{}", lossy.body);
 
-    // HOST-INSTALL-LIVE-1: a law the stored batch breaks is held back, with a
-    // finding naming the batch; nothing changes.
     let stricter = with_law("self.input_g == self.output_g");
     let held = cell.change(PLAN_PATH, Some("owner"), &stricter, None);
     assert_eq!(held.status, 409, "{}", held.body);
@@ -367,7 +360,7 @@ impl Cell {
     }
 }
 
-/// #1469: a pack's approval installs with its action in one transaction. A
+/// a pack's approval installs with its action in one transaction. A
 /// refusal anywhere (an unknown role, a sign-off of other words, a stale
 /// revision) publishes nothing: the action is not live at all. A good apply
 /// makes it live already gated: its first call waits for a decision.
@@ -465,7 +458,7 @@ fn a_new_action_is_never_live_without_its_gate() {
     assert_eq!(json_of(&again)["outcome"], "unchanged", "{}", again.body);
 }
 
-/// #1469: an apply whose gate cannot install leaves the new action out
+/// an apply whose gate cannot install leaves the new action out
 /// entirely, and no call commits it ungated at any point. The tenant serves
 /// one request at a time (`Tenant::handle` takes `&mut self`, as the Durable
 /// Object's input gate does), so the only moments a call can arrive are
@@ -578,7 +571,7 @@ impl Cell {
     }
 }
 
-/// "Add batch tracking" from an agent (#520): the pack planned and applied
+/// "Add batch tracking" from an agent: the pack planned and applied
 /// through MCP answers exactly what the routes answer, only a definition
 /// writer is offered the tools, and the pack's action is a tool afterwards.
 #[test]
@@ -673,7 +666,7 @@ fn an_agent_plans_and_applies_a_pack_through_mcp() {
     assert_eq!(unknown["isError"], true, "{unknown}");
 }
 
-/// #1469 S3 through MCP: the hosted plan and apply tools carry the pack's
+/// through MCP: the hosted plan and apply tools carry the pack's
 /// approvals and their sign-offs to the same routes as HTTP. A refused
 /// approval publishes nothing; a signed apply makes the action live already
 /// gated, so its first call waits.
@@ -725,7 +718,7 @@ fn an_agent_applies_a_pack_with_its_gate_through_mcp() {
     assert_eq!(first.status, 202, "the first call waits: {}", first.body);
 }
 
-/// #1469 S3: a plan reports each approval changed or unchanged by its own
+/// a plan reports each approval changed or unchanged by its own
 /// payload, signed or not; a gate-only change plans the next version, and
 /// the same gate again plans nothing.
 #[test]
@@ -757,7 +750,7 @@ fn a_plan_reports_each_gate_change() {
     assert_eq!(revised["nextVersion"], installed + 1, "{revised}");
 }
 
-/// #1469 S9: a gate on text `"1"` and one on the number `1` compare
+/// a gate on text `"1"` and one on the number `1` compare
 /// differently, so their restatements differ: a sign-off of one's words is
 /// refused for the other, over HTTP and over MCP, and nothing is published.
 #[test]
@@ -804,7 +797,7 @@ fn a_signoff_pins_the_operand_type() {
     assert_eq!(cell.version(), base, "nothing was published");
 }
 
-/// #1469 S2 over HTTP: one gate per action is of the change's final set. A
+/// over HTTP: one gate per action is of the change's final set. A
 /// change that moves gate G off the pack's action while a new G' gates it
 /// plans and applies in one version; both revisions are compare-and-set.
 #[test]
@@ -855,7 +848,6 @@ fn a_change_moves_a_gate_and_replaces_it() {
     assert_eq!(twice.status, 422, "two gates on one action: {}", twice.body);
 }
 
-// PRINCIPAL-INPUT-1 (#1091): the synthetic review pack on the hosted cell.
 #[path = "support/review_pack.rs"]
 mod review_pack;
 use review_pack::{APPROVE, DOCUMENT, admin_role, approval_rule, approve_action, review_base};
@@ -971,8 +963,6 @@ fn principal_inputs_survive_a_rollback_and_a_restart() {
         recorded
     );
 
-    // HOST-REOPEN-1: a restarted host reopens the cell under the model its
-    // installed revision recorded, with the kept column and its values.
     drop(cell);
     let mut cell = Cell::opened(&path);
     assert_eq!(cell.version(), base + 3);

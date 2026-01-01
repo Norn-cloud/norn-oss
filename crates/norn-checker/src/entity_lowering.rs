@@ -1,5 +1,4 @@
-//! `EntityIR` v1 → v2 lowering (T1-ONT-4, #2517).
-//!
+//! `EntityIR` v1 → v2 lowering.
 //! `EntityIR` v1 (`objectKind` plus a `fields` map, [`EntityRootV1`]) stays a
 //! valid wire form during the migration to `EntityIR` v2, and its bytes and
 //! hashes never change: lowering is a **read-side view**, not
@@ -28,7 +27,7 @@
 //! | `overlaySources` | dropped (engine provenance of applied overlays, not part of the type) |
 //!
 //! **`number` is not a decimal.** `EntityIR` v2 has no binary floating-point
-//! kind (OPEN-DECISIONS D37), and a `decimal` needs a declared scale. A v1
+//! kind (OPEN-DECISIONS ), and a `decimal` needs a declared scale. A v1
 //! `number` admits any JSON number, so every finite scale would either reject
 //! or round values v1 accepts, and lowering would change which stored objects
 //! are valid. No existing fixture uses `number`, so there is no evidence for a
@@ -37,7 +36,6 @@
 //! the JSON Schema `{ "type": "number" }`, exactly the values v1 admits. A v2
 //! artifact authored from it declares an exact `decimal` with a chosen scale.
 //! `object` and `array` lower the same way, because they are not scalars.
-//!
 //! **Names are kept verbatim.** A v1 field name is the key of stored object
 //! payloads, so the property id is the field name even where it does not
 //! follow the v2 member id grammar (`skuId`). The lowered root is a consumer
@@ -45,12 +43,11 @@
 //! authored from a v1 one chooses conforming ids, which is a data migration.
 //!
 //! # Relations
-//!
 //! A v1 `relation` artifact stays v1. [`lower_relation_v1`] maps it onto the
 //! v2 [`Link`] it describes, declared on its `from` type: the link id is the
 //! relation artifact's envelope `name` (v1 has no role name), the target is
 //! `to`, there is no inverse role, and the cardinality maps as documented in
-//! `docs/platform/entity-ir-v2.md` (#2845). An omitted v1 cardinality is
+//! `docs/platform/entity-ir-v2.md`. An omitted v1 cardinality is
 //! many-to-many, the engine's existing default and the only reading that
 //! constrains nothing.
 //!
@@ -209,7 +206,7 @@ pub fn lower_relation_v1(name: &str, relation: &RelationRoot) -> LoweredRelation
 }
 
 /// The v2 cardinality of a v1 relation cardinality, read from `from` to
-/// `to` (#2845); omitted is many-to-many.
+/// `to`; omitted is many-to-many.
 #[must_use]
 pub const fn lower_cardinality_v1(cardinality: Option<RelationCardinalityV1>) -> LinkCardinality {
     let (to, from) = match cardinality {

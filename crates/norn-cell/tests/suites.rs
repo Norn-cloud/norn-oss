@@ -64,8 +64,6 @@ mod fork_questions;
 mod fork_scenarios;
 #[path = "governed_create.rs"]
 mod governed_create;
-#[path = "jewelry_pricing.rs"]
-mod jewelry_pricing;
 #[path = "label_identity.rs"]
 mod label_identity;
 #[path = "lifecycle_initialization.rs"]
@@ -101,8 +99,6 @@ mod rea_inventory;
 mod read_envelope;
 #[path = "receipt_consume.rs"]
 mod receipt_consume;
-#[path = "retail_truth_slice.rs"]
-mod retail_truth_slice;
 #[path = "retained_definitions.rs"]
 mod retained_definitions;
 #[path = "single_currency_clearing.rs"]

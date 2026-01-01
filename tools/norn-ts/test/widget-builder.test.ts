@@ -1,5 +1,3 @@
-// Widget UX authoring (#1762): a typed page lowers to a `widget` artifact, and the Rust checker's
-// laws judge it. UI SDK primitives, options and callbacks are typed from the pinned catalog.
 import { expect, test } from "bun:test"
 import { W } from "../src/builder/index.ts"
 import { checker, CHECKER_PKG_ENV } from "./checker.ts"

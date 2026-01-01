@@ -147,7 +147,6 @@ impl<X> From<norn_decisions::DecisionError> for ActionRefusal<X> {
                     .fuel_units,
             };
         }
-        // PRINCIPAL-INPUT-1: the column's path, never a value.
         if let DecisionError::PrincipalInputType { path } = &error {
             return Self::PrincipalInputUnavailable {
                 input: path.clone(),
@@ -173,16 +172,12 @@ pub(crate) fn resolve<'a, X>(
     catalog: &TypeCatalog<'a>,
     call: &ActionCall<'_>,
 ) -> Result<Option<&'a SynchronousRule>, ActionRefusal<X>> {
-    // TXN-CLOSED-1: bound the fixed link closure before any host access.
     if call.action.create_links.len() > 16 {
         return Err(refused("createLinks exceeds the admitted bound of sixteen"));
     }
     let Some(pin) = &call.action.synchronous_rule else {
         return Ok(None);
     };
-    // CREATE-WRITER-1 (#1101): a writer composes with a transition of an
-    // existing target or with the create of a new one; never an upsert that
-    // could silently update, a draft patch, or an owned-row mutation.
     if !matches!(
         call.action.effect_program,
         Some(

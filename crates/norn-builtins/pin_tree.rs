@@ -39,8 +39,6 @@ fn walk(root: &Path, dir: &Path, files: &mut Vec<(String, Vec<u8>)>) -> Result<(
         if kind.is_dir() {
             walk(root, &path, files)?;
         } else if !kind.is_file() {
-            // HOST-TREE-1 hashes regular files only; reading a FIFO or a
-            // device could block or never end.
             return Err(format!("{}: not a regular file", path.display()));
         } else {
             let relative = path

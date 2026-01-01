@@ -80,9 +80,6 @@ fn entity_payload_admits_engine_generated_overlay_sources() {
 
 #[test]
 fn unknown_payload_field_kept_by_the_decoder_is_a_checker_diagnostic() {
-    // Counterpart of norn-ir's
-    // `envelope_kind_is_the_payload_tag_and_mismatched_roots_cannot_be_encoded_by_kind`,
-    // whose `validate()` assertion moved here with the validator (T1-CHK-1).
     let envelope: ArtifactEnvelope = serde_json::from_value(json!({
         "irVersion": "0.1",
         "artifactId": "test.relation",

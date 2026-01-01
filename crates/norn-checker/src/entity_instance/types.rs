@@ -3,7 +3,7 @@
 use norn_ir::{DefaultValue, Lifecycle, PropertyId, PropertyType, PropertyTypeName};
 
 /// One effective lifecycle of an object type: the machine the checker
-/// enforces and the diagram renders (ruling 2026-09-25 §2, "this one list").
+/// enforces and the diagram renders ("this one list").
 #[derive(Debug, Clone, PartialEq)]
 pub struct EffectiveLifecycle {
     /// The lifecycle property's effective enum values (the states), in
@@ -30,7 +30,7 @@ pub struct Unsupported {
 pub enum EffectiveKind {
     /// A local, non-`ref` type.
     Base(PropertyType),
-    /// A registry value type, whose definition is not available (T8-STD-1).
+    /// A registry value type, whose definition is not available.
     Registry(PropertyTypeName),
     /// A `ref` that does not resolve.
     Unresolved,

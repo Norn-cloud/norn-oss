@@ -1,14 +1,14 @@
-/**
- * The fixture Widget UX page the state-matrix harness proves `<NornAppRenderer>` on (#1762
- * milestone C), written with the typed widget builder (`tools/norn-ts`, `W`) and admitted by the
- * checker against the recorded demo definitions (`fixtures/demo/explorer`). It reads one bounded
- * page of records, edits a note through a ZEN assignment (the lazy engine's path), and saves
- * through a ledgered action behind a UI SDK alert dialog held open while it is asked and sent. It
- * places one island of each tier.
- *
- * Every pending state handles every outcome, and every error state offers a person's Retry or
- * Close (L2, L4); the checker proves it (`test/matrix-page.test.ts`).
- */
+
+
+
+
+
+
+
+
+
+
+
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import * as W from "../../../../tools/norn-ts/src/builder/widget.ts"

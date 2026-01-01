@@ -1,15 +1,14 @@
-//! `norn-olapd` (D102): the tenant analytics engine as a native sidecar next
+//! `norn-olapd`: the tenant analytics engine as a native sidecar next
 //! to the cell host. It serves the typed operations of
 //! [`norn_cell::analytics`] over a bounded HTTP/1.1 transport to one caller,
-//! the cell. OLAP-CRED-1 (#1493): every call carries the calling cell's own
+//! the cell. OLAP-CRED-1: every call carries the calling cell's own
 //! credential ([`norn_api::olap_credential`]), bound to that call's operation
 //! and body, and the daemon serves it only for the one tenant that
 //! credential names; there is no shared token. The daemon holds public keys
 //! only, read from its keyring file on every call, so a key is added or
 //! rotated out without a restart.
-//!
 //! OLAP-04: authorization comes first and is complete before the daemon
-//! routes or parses anything. #1747: the credential carries the digest of
+//! routes or parses anything. the credential carries the digest of
 //! the body it was minted for, signed, so it is verified against the
 //! operation the path names from the request's head alone, before a single
 //! body byte is read or a body buffer allocated; the body then read must
@@ -32,13 +31,12 @@
 //! response time can tell such a credential from garbage. Key ids are not
 //! secret, and nothing about any tenant (whether it exists, what it holds)
 //! changes the time of a refusal.
-//!
-//! #1710: every connection's reads and writes run against absolute
+//! every connection's reads and writes run against absolute
 //! deadlines (`transport`), so how long one peer holds a connection is
 //! bounded. The head must arrive within `HEAD_DEADLINE` and within
 //! `MAX_HEAD_BYTES`, read no further than that budget; a body earns its time
 //! by the bytes that arrived, not the length it declares; and an answer has
-//! a deadline sized to its length. #1747: that reading happens in a bounded
+//! a deadline sized to its length. that reading happens in a bounded
 //! pre-admission stage apart from the engine's workers (`admission`): at
 //! most `MAX_PENDING` connections, `MAX_PENDING_PER_PEER` from one peer
 //! address, each on its own thread. Only a request whose credential and
@@ -47,7 +45,6 @@
 //! [`ENGINE_QUEUE`]; a full stage, a full queue or too many held body bytes
 //! is answered `503` at once. So idle, trickling or forged connections,
 //! however many, never hold an engine worker.
-//!
 //! The cell still authorizes every request before it sends it and checks
 //! every answer. The daemon holds no storage credentials; a load reads a
 //! presigned URL the cell minted for that one object. OLAP-02: each tenant
@@ -92,9 +89,9 @@ use transport::{
 
 /// Largest dataset file a load downloads, in bytes.
 const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
-/// #1747: engine workers: authenticated calls run on at most this many at once.
+/// engine workers: authenticated calls run on at most this many at once.
 pub const ENGINE_WORKERS: usize = 8;
-/// #1747: authenticated calls waiting for an engine worker; more are answered 503.
+/// authenticated calls waiting for an engine worker; more are answered 503.
 pub const ENGINE_QUEUE: usize = 8;
 /// The variable of the retired shared token; its presence refuses startup.
 const RETIRED_TOKEN: &str = "NORN_SECRET_DUCKDB_TOKEN";
@@ -108,8 +105,6 @@ pub struct Config {
     pub keys_file: PathBuf,
     /// Engine settings: `NORN_OLAP_DATA`, `NORN_OLAP_MEMORY_LIMIT`, `NORN_OLAP_THREADS`.
     pub settings: Settings,
-    /// D136: the one engine this daemon runs, `NORN_OLAP_ENGINE` (`duckdb`,
-    /// the default, or `datafusion` in a build with it).
     pub engine: AnalyticalEngineId,
 }
 
@@ -133,7 +128,7 @@ impl Config {
     pub fn from_vars(var: impl Fn(&str) -> Option<OsString>) -> Result<Self, String> {
         if var(RETIRED_TOKEN).is_some() {
             return Err(format!(
-                "{RETIRED_TOKEN} is retired (#1493): cells present their own credentials; \
+                "{RETIRED_TOKEN} is retired: cells present their own credentials; \
                  unset it (even empty) and set NORN_OLAP_KEYS_FILE"
             ));
         }
@@ -275,7 +270,6 @@ pub fn serve(listener: &TcpListener, config: Config, clock: Arc<dyn Clock>) -> s
     serve_with(listener, config, clock, Arc::new(NoSeam))
 }
 
-/// D136: the one engine `selected` at startup, over `settings`.
 fn open_engine(
     selected: AnalyticalEngineId,
     settings: Settings,
@@ -348,7 +342,6 @@ pub fn serve_with(
                 continue;
             }
         };
-        // #1747: a slot in the bounded pre-admission stage, or 503 at once.
         let Some(pending) = stream
             .peer_addr()
             .ok()
@@ -369,7 +362,7 @@ pub fn serve_with(
     Ok(())
 }
 
-/// #1747: an authenticated, digest-verified, scoped call waiting for an
+/// an authenticated, digest-verified, scoped call waiting for an
 /// engine worker, with the body bytes it holds.
 struct Job {
     stream: TcpStream,
@@ -405,7 +398,7 @@ fn work(queue: &Mutex<Receiver<Job>>, engine: &dyn AnalyticalEngine, gate: &Gate
 
 const BUSY_BODY: &[u8] = b"{\"code\":\"analytics.busy\"}";
 
-/// #1747: the one answer to a connection the daemon has no room for, sent
+/// the one answer to a connection the daemon has no room for, sent
 /// without waiting on the accept loop: a peer that does not read it holds nothing.
 fn busy(stream: &TcpStream) {
     let answer = b"HTTP/1.1 503 Service Unavailable\r\ncontent-type: application/json\r\ncache-control: no-store\r\ncontent-length: 25\r\nconnection: close\r\n\r\n{\"code\":\"analytics.busy\"}";
@@ -460,7 +453,7 @@ impl Named {
 }
 
 impl Gate {
-    /// #1747: the credential verified from the request's head alone, for
+    /// the credential verified from the request's head alone, for
     /// the operation the path names, before any body is read or allocated:
     /// its signature covers the body digest it declares.
     fn verify_head(&self, head: &Head) -> Result<Verified, Denied> {
@@ -538,7 +531,7 @@ impl Scoped for SettleRequest {
     }
 }
 
-/// DEV-ONE-WRITE-1 (#1533): head and body go out in one write with
+/// DEV-ONE-WRITE-1: head and body go out in one write with
 /// `TCP_NODELAY`, so an answer never waits for the client's delayed ACK.
 fn respond(stream: &TcpStream, status: u16, kind: &str, body: &[u8]) -> std::io::Result<()> {
     let head = format!(
@@ -569,7 +562,7 @@ const fn reason(status: u16) -> &'static str {
     }
 }
 
-/// #1747: one connection's pre-admission, on its own thread and off the
+/// one connection's pre-admission, on its own thread and off the
 /// engine's workers: its head, its credential verified from the head, its
 /// body read within the transport's bounds and checked against the digest
 /// the credential signed, and its scope. Only then is it queued for an
@@ -955,7 +948,6 @@ fn export(call: &Call<'_>, engine: &dyn AnalyticalEngine) -> std::io::Result<()>
             "HTTP/1.1 200 OK\r\ncontent-type: {kind}\r\ncache-control: no-store\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n"
         );
         stream.set_nodelay(true)?;
-        // #1710: the whole answer is sent within its own deadline.
         let mut out = Deadlined::new(stream, write_budget(length))?;
         out.write_all(head.as_bytes())?;
         std::io::copy(&mut file, &mut out)?;

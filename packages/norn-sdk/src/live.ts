@@ -1,11 +1,3 @@
-// The client side of live reads (UI-LIVE-1, `norn.live.v1`): one socket per page, one wire
-// subscription per path however many views listen, and a cache that holds only what the cell last
-// sent for each path. It never polls and never computes data: a view shows the cell's answer or
-// says it has none yet. An expired token closes the socket with 4401 and the client reconnects at
-// once (the host mints a fresh token per upgrade); any other loss reconnects with backoff, and
-// after `maxFailures` failed opens the client reports `unavailable` so views can say so. The frames
-// are the contract's (`LiveClientMessage`, `LiveServerMessage`, generated from
-// `crates/norn-api/src/live.rs`).
 import type { components } from "./generated/norn-api.ts"
 import { routeRefusalOf, type Refusal } from "./client.ts"
 import { parseExactJson, type ExactJson } from "./exact-json.ts"

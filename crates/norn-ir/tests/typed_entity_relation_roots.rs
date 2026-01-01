@@ -6,8 +6,7 @@
     reason = "integration-test crate"
 )]
 
-//! T1-IR-1b: typed Entity (`EntityIR` v1 or v2) and Relation (v1) roots.
-//!
+//! Typed Entity (`EntityIR` v1 or v2) and Relation (v1) roots.
 //! Every entity and relation fixture decodes through the lenient envelope root
 //! *and* through the strict typed root, and both re-encode to the same
 //! canonical JSON: the v1 wire is unchanged, and v2 is a new, separately
@@ -294,8 +293,6 @@ fn optional_members_may_be_omitted_but_not_null() {
     let mut payload = v1_payload();
     payload["fields"]["total"]["required"] = Value::Null;
     assert!(!decodes::<EntityRootV1>(payload), "v1 required: null");
-    // `overlaySources` is a list of customization artifact ids (T1-IR-2):
-    // omitted or a string list is valid, `null` or any other JSON is not.
     let mut payload = v1_payload();
     payload["overlaySources"] = json!([]);
     assert!(decodes::<EntityRootV1>(payload.clone()));
@@ -327,7 +324,6 @@ const SET_EXTENSION: &str =
 
 #[test]
 fn v2_definition_forms_decode_into_their_roots_and_are_disjoint() {
-    // #2844: interface, extension, and property type catalog forms.
     let interface = payload_json(SET_INTERFACE);
     let root: EntityRoot = assert_typed_roundtrip("party.interface.entity.json", &interface);
     let EntityRoot::V2Interface(form) = &root else {

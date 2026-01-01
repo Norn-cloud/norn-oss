@@ -14,7 +14,7 @@ pub struct Caller {
     pub actor_kind: &'static str,
     /// The declared role table the roles came from.
     pub role_table: &'static str,
-    /// AUTH-INDEPENDENT-PERSON (#618): the accountable person the verified
+    /// AUTH-INDEPENDENT-PERSON: the accountable person the verified
     /// token names, if it names one.
     pub accountable_person: Option<String>,
 }

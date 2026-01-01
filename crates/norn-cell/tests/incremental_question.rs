@@ -12,7 +12,7 @@ use norn_cell::test_door::TestCommit as _;
 use norn_cell::{CellError, CellStore, CommitBatch, CommitOutcome, FactWriteRow, StoreOptions};
 
 /// [`query_support::load_batch`], committed raw (this suite is compiled in
-/// the crate, #1485 S6).
+/// the crate).
 fn load(store: &mut norn_cell::CellStore) {
     store.commit(&load_batch()).expect("native fixture commit");
 }
@@ -54,9 +54,6 @@ impl SqlEngine for CountedEngine {
     }
 }
 
-// QUERY-ENGINE-1: eager advance only; seed, commit and canonical oracle are untimed.
-// In-memory, single-threaded, at most 80 members (plan cap 100), no source disputes.
-// Member cloning/lineage and rechecking the source index remain unoptimized costs.
 #[allow(clippy::print_stdout, reason = "explicit bounded benchmark output")]
 fn measure_advance(members: usize, changed: bool) -> usize {
     let (base, plan, context) = fixture();

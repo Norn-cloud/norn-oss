@@ -1,5 +1,4 @@
-//! `MappingIR` compilation and application (T8-MAP-1b, #2601).
-//!
+//! `MappingIR` compilation and application.
 //! [`super::compile_mapping_artifact`] lowers an admitted mapping to ordinary runtime
 //! primitives (AGENTS.md: connectors compile to actions, object patches,
 //! and ledger events):
@@ -16,9 +15,8 @@
 //!   the source fields the rule reads) or declares a gap for, and the source
 //!   fields it ignores. The ontology lint consumes it; the artifact-set
 //!   check refuses a mapping that leaves a required member uncovered.
-//!
 //! Integer properties travel as JSON numbers; decimals as exact decimal
-//! strings (OPEN-DECISIONS D37, the encoding of decimal defaults); text,
+//! strings (OPEN-DECISIONS, the encoding of decimal defaults); text,
 //! dates, timestamps, durations, and enums as strings.
 //!
 //! [`CompiledMapping::apply`] runs the compiled mapping over source
@@ -209,7 +207,7 @@ pub(super) struct CompiledLifecycleRule {
     /// Present for legacy transition expressions; maps transition ids to
     /// the destination states they observe.
     pub(super) transition_destinations: Option<BTreeMap<String, String>>,
-    /// The terminal state a source delete means (#3013).
+    /// The terminal state a source delete means.
     pub(super) on_delete: Option<String>,
     pub(super) source_fields: Vec<String>,
 }
@@ -1734,12 +1732,11 @@ impl CompiledMapping {
             .map_err(|refusals| refusals.iter().map(RowRefusal::diagnostic).collect())
     }
 
-    /// [`Self::apply`], with each refusal explained (MAP-EXPLAIN-1): the
+    /// [`Self::apply`], with each refusal explained: the
     /// mapping rule (map) that refused the row and, when a source field does
     /// not conform to its declared type, that field, its value and the
     /// declared type, so a quarantined row says what to fix without parsing
     /// a message.
-    ///
     /// # Errors
     /// As [`Self::apply`], one [`RowRefusal`] per refused map and row.
     pub fn apply_explained(
@@ -1752,8 +1749,7 @@ impl CompiledMapping {
 
     /// [`Self::apply_explained`] under an exact runtime [`Derivation`]:
     /// retained evidence is verified under the derivation it was captured
-    /// with, never re-derived implicitly under a newer one (MAP-DERIVATION-1).
-    ///
+    /// with, never re-derived implicitly under a newer one.
     /// # Errors
     /// As [`Self::apply_explained`].
     pub fn apply_derived(
@@ -2186,7 +2182,7 @@ impl CompiledMapping {
         }))
     }
 
-    /// What a source delete of `document` means (#3013): for every top-level
+    /// What a source delete of `document` means: for every top-level
     /// map of its dataset, the object it removes (key and source record from
     /// the map's subject and source-record rules) and the `onDelete` states of
     /// its lifecycles. A delete payload may be partial (Shopify sends only the
@@ -2194,7 +2190,6 @@ impl CompiledMapping {
     /// the key rules must evaluate. A guarded map requires a complete source
     /// record (every declared input field present and conforming) because a
     /// partial delete cannot safely select a conditional branch.
-    ///
     /// # Errors
     ///
     /// A map whose subject or source-record rule does not yield a non-empty
@@ -3103,7 +3098,7 @@ impl Derivation {
     }
 }
 
-/// One map's refusal of one source row (MAP-EXPLAIN-1): the stable code, the
+/// One map's refusal of one source row: the stable code, the
 /// mapping rule that refused it, the document it came from and, when a
 /// source field does not conform to its declared type, which field, what it
 /// held and what was declared.
@@ -3249,16 +3244,9 @@ pub(super) fn conform(
             number_value(number)
         }
         (Some(Json::Number(number)), Type::Number | Type::Decimal { .. }) => number_value(number),
-        // MAP-DECIMAL-TEXT-1: exact decimal text (`"1234.50"`), as the action
-        // boundary takes it (VAL-EXACT-1) and as ERP exports and careful
-        // extractors write money and quantities, conforms to a declared
-        // decimal (a source schema's `decimal` reads as an exact `Number`)
-        // through the same strict JSON-decimal grammar; any other
-        // text (`"1,234"`, `"1e3"`, `" 5"`) still refuses, naming the grammar.
         (Some(Json::String(text)), Type::Number | Type::Decimal { .. })
             if derivation == Derivation::V2 =>
         {
-            // VAL-EXACT-1: the action boundary's own strict wire decoder.
             norn_ir::Decimal::parse_wire(text).map_err(|failure| failure.to_string())?;
             number_value(text)
         }
@@ -3349,7 +3337,7 @@ fn any_value(value: &norn_canonical::JsonValue) -> Result<Value, String> {
 }
 
 /// Encode an evaluated property value for the action input, exactly
-/// (#2770, #3014). Nullable properties retain explicit null so an observed
+/// . Nullable properties retain explicit null so an observed
 /// removal clears a previously stored value. Numbers keep their decimal digits: an integer property takes
 /// an `i64`, a decimal one the exact evaluated decimal.
 pub(super) fn encode(value: &Value, ty: &Type) -> Result<Option<RuntimeValue>, String> {
@@ -3651,7 +3639,7 @@ mod conform_tests {
         );
     }
 
-    /// S1 (#1488): the second unversioned derivation is main's
+    /// S1: the second unversioned derivation is main's
     /// MAPPING-DECIMAL-TEXT-1, exactly: plain decimal text conforms and other
     /// text refuses with the generic wording, never the wire grammar's.
     #[test]
@@ -3675,7 +3663,6 @@ mod conform_tests {
 
     #[test]
     fn a_refused_value_names_itself_and_the_type_expected() {
-        // Text outside the wire grammar names the grammar (MAP-DECIMAL-TEXT-1).
         let text = conform(
             Some(&Json::String("1,000.00".to_owned())),
             &decimal(),

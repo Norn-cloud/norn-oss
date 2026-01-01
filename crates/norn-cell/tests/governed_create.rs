@@ -1,6 +1,5 @@
 #![cfg(feature = "native")]
-//! CREATE-WRITER-1 / ACTOR-STAMP-1 / ACTOR-INDEPENDENT-1 (#1101, #1091).
-//!
+//! CREATE-WRITER-1 / ACTOR-STAMP-1 / ACTOR-INDEPENDENT-1.
 //! Through the production SQLite host: a governed create stamps its creator
 //! from the verified principal, a writer computes the new record's remaining
 //! fields and a second object in the same receipt, and only a different,
@@ -426,7 +425,6 @@ fn submitter_creates_and_only_an_independent_approver_decides() {
     assert_eq!(integer(&invoice, "total"), 105);
     let posting = values(&cell, POSTING, "INV-1").expect("posting in the same receipt");
     assert_eq!(integer(&posting, "amount"), 105);
-    // TXN-IDEMPOTENT-1: an exact retry replays and writes nothing new.
     let dump = cell.store().read().dump().unwrap();
     assert!(matches!(
         commit_action(&mut cell, &catalog, &created, &members).unwrap(),
@@ -746,7 +744,7 @@ fn create_writer_cannot_write_the_creator_or_create_its_target() {
     }
 }
 
-/// ACTOR-STAMP-1 at shared host admission (Astra blocker 2): a direct
+/// ACTOR-STAMP-1 at shared host admission (2): a direct
 /// `CellHost::commit` cannot create an object with a protected creator,
 /// change or clear an existing one, or delete an object that carries one.
 #[test]
@@ -822,7 +820,7 @@ fn seed_receipt(cell: &mut Cell) {
     cell.commit(proposal).unwrap();
 }
 
-/// CREATE-WRITER-1 (#1101) with an unguarded secondary transition: raising a
+/// CREATE-WRITER-1 with an unguarded secondary transition: raising a
 /// payable stamps its submitter and matches its goods receipt in one commit.
 /// A host that binds no transition guards lets no writer fire a transition.
 #[test]
@@ -862,10 +860,6 @@ fn create_writer_fires_an_unguarded_secondary_transition_atomically() {
     assert_eq!(text(&receipt, "status"), Some("matched"));
 }
 
-/// ACTOR-INDEPENDENT-1 at commit (Astra ruling): the guard covers the
-/// effective transition. A writer firing the guarded approval on another
-/// invoice refuses, and a sibling action that omits `independentOf` is held
-/// to the guard bound from the admitted actions.
 #[test]
 fn guarded_transition_holds_for_writers_and_sibling_actions() {
     let directory = tempfile::tempdir().unwrap();
@@ -938,7 +932,7 @@ fn guarded_transition_holds_for_writers_and_sibling_actions() {
     assert_eq!(cell.store().read().dump().unwrap(), dump);
 }
 
-/// ACTOR-STAMP-1 with a quantity effect (Astra round 2): the stamped create
+/// ACTOR-STAMP-1 with a quantity effect: the stamped create
 /// and its posting commit in one transaction under the stamp's admission.
 #[test]
 fn stamped_create_with_a_quantity_effect_commits_atomically() {
@@ -1031,7 +1025,7 @@ fn stamped_create_with_a_quantity_effect_commits_atomically() {
     );
 }
 
-/// ACTOR-STAMP-1 (Astra round 2): a protected default is compared as hosts
+/// ACTOR-STAMP-1: a protected default is compared as hosts
 /// store it, so an ordinary create of a type with a protected timestamp
 /// default given with an offset admits its canonical UTC value.
 #[test]
@@ -1077,7 +1071,7 @@ fn protected_default_is_compared_in_its_canonical_form() {
     assert_eq!(refusal.code(), "commit.immutable_object", "{refusal}");
 }
 
-/// ACTOR-STAMP-1 ordering (Astra round 2): a create that lost a race to a
+/// ACTOR-STAMP-1 ordering: a create that lost a race to a
 /// concurrent create by another principal is the retryable version
 /// `Conflict`, never a permanent protected refusal.
 #[test]
@@ -1189,7 +1183,7 @@ impl CellHost for Tamper<'_> {
     }
 }
 
-/// ACTOR-STAMP-1 (Astra round 3): the stamp proof seals the prepared links
+/// ACTOR-STAMP-1: the stamp proof seals the prepared links
 /// as the owned-row proof does. A perimeter host that drops one gets the
 /// plain admission, which refuses the stamped creator; the untouched
 /// transaction commits with its link.
@@ -1240,7 +1234,7 @@ fn a_stamped_create_whose_prepared_links_changed_refuses() {
     );
 }
 
-/// ACTOR-INDEPENDENT-1 (Astra round 3): a guard reaches across ancestry. A
+/// ACTOR-INDEPENDENT-1: a guard reaches across ancestry. A
 /// base-type transition on an object whose subtype introduces a protected
 /// actor refuses with guards bound (the subtype action's guard applies) and
 /// with guards unbound (fail closed), never slipping through either path.
@@ -1308,7 +1302,7 @@ fn a_base_transition_on_a_subtype_with_a_protected_actor_refuses_bound_or_unboun
     }
 }
 
-/// ACTOR-STAMP-1 (Astra round 4): the stamped envelope counts the commit's
+/// ACTOR-STAMP-1: the stamped envelope counts the commit's
 /// events, its created links and every event the host attaches to the same
 /// transaction. A linked stamped create at the exact event ceiling commits;
 /// the same create with one attached audit event refuses atomically.
@@ -1415,7 +1409,7 @@ fn a_stamped_create_at_its_event_ceiling_refuses_one_attached_event() {
     ));
 }
 
-/// CREATE-WRITER-1 (Astra rounds 7 and 8): a writer value is checked against
+/// CREATE-WRITER-1 (rounds 7 and 8): a writer value is checked against
 /// its property before it folds into the create. An invalid `set` refuses
 /// with the property's own error in either order around a valid `set`, before
 /// preparation or any host commit; the valid value alone commits.

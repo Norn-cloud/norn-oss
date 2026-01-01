@@ -1,8 +1,3 @@
-/**
- * How a released package finds its pieces (ALPHA-ACT local, #521): the checker
- * WASM and the dev host each have three states: the environment override, the
- * packaged copy, and neither. The override always wins, even when it is wrong.
- */
 import { expect, test } from "bun:test"
 import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"

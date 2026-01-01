@@ -90,10 +90,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         if instance.object_type == norn_ir::mapping::OBSERVED_LINK_CLAIM_TYPE {
             return Ok(None);
         }
-        // A trace reads and hashes the whole receipt of the fact's commit; an
-        // OBS-PAGE-1 page commit's receipt lists every fact the page wrote, so
-        // that one read gets an allowance sized to the largest page the law
-        // admits rather than the caller's slice budget.
         let receipt = budget
             .with_allowance(TRACE_RECEIPT_ALLOWANCE, |budget| {
                 self.receipt_for_fact_version_with_budget(

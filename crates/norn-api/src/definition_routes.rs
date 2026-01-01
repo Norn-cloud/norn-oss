@@ -200,7 +200,7 @@ pub struct DefinitionKinds {
     builtins: Option<crate::flow_definitions::Builtins>,
 }
 
-/// The deterministic plain-words restatement generator (D59), shared with
+/// The deterministic plain-words restatement generator, shared with
 /// Studio through the checker: a kind, its admitted canonical payload and
 /// the cell's admitted metric declarations (labels and ratio operands are
 /// not in a `QuestionIR`) in, the restatement a signer read out. `Err` when
@@ -306,7 +306,7 @@ pub struct InstallDefinitionRequest {
     pub payload: Box<RawValue>,
     /// The id's current version; absent requires that the id is unused.
     pub expected_version: Option<u64>,
-    /// A sign-off of the payload's plain-words restatement (D59). The host
+    /// A sign-off of the payload's plain-words restatement. The host
     /// recomputes the restatement and records the installing principal.
     pub signoff: Option<SignoffRequest>,
 }
@@ -348,7 +348,7 @@ pub struct AdmitDefinitionResponse {
     /// Every finding, each pointing into the payload.
     pub diagnostics: Vec<RefusalDiagnostic>,
     /// The plain-words restatement of the admitted payload a signer signs
-    /// (D59); null when not admitted or the kind has no restatement.
+    /// null when not admitted or the kind has no restatement.
     #[schema(required = true, nullable = true)]
     pub restatement: Option<String>,
     /// Lower-case hex SHA-256 of `restatement`; null with it.
@@ -362,7 +362,7 @@ pub struct AdmitDefinitionResponse {
 pub struct DefinitionReceipt {
     /// The commit receipt's hash, for a reader granted Values on every object
     /// type of the cell; every other reader gets its keyed handle
-    /// (`norn.receipt/1`, D53), since the receipt commits to the ledger head
+    /// (`norn.receipt/1`), since the receipt commits to the ledger head
     /// and so to every earlier event's values. Null when the cell holds no
     /// handle key.
     #[schema(required = true, nullable = true)]
@@ -533,9 +533,6 @@ pub fn authorize<E: SqlEngine>(
     Ok(())
 }
 
-/// A write's id: valid, and not a new id in a reserved namespace. An id that
-/// already names a retained definition keeps its revisions (D84: existing
-/// definitions stay readable, retirable and revisable).
 fn check_new_id<E: SqlEngine>(host: &DevHost<E>, id: &str) -> Result<(), Refusal> {
     check_id(id)?;
     if crate::kernel_set::is_reserved(id) {
@@ -1271,7 +1268,7 @@ fn restate<E: SqlEngine>(
         })
 }
 
-/// The receipt of `record`'s commit as `actor` may see it (#1164, D53): the
+/// The receipt of `record`'s commit as `actor` may see it: the
 /// raw hash only for a reader with whole-world Values, else its keyed handle.
 fn receipt<E: SqlEngine>(
     host: &DevHost<E>,
@@ -1399,14 +1396,9 @@ fn append<E: SqlEngine>(
                     flow,
                     &previously_owned,
                 )?;
-                // The model a restarted host rebuilds from the new set: with
-                // the kernel's action types on a cell that serves actions,
-                // never the bare admitted model there (DEFS-REOPEN-1).
                 let serving = crate::host::serves_actions(cell.store().model());
                 let model = crate::host::reopen_model(&admitted.canonical_set, serving)?;
                 crate::host::check_reopens(&model, &admitted.canonical_set, serving)?;
-                // DEFS-REOPEN-1: the cell's own policy must serve the new
-                // model too; one that cannot refuses before any write.
                 let candidate: Vec<norn_ir::ObjectTypeDef> =
                     model.object_types().cloned().collect();
                 host.authorizer.admits_model(&candidate)?;
@@ -1477,7 +1469,6 @@ fn append<E: SqlEngine>(
                     CellError::RetainedDefinitionConflict { .. }
                     | CellError::DefinitionVersionConflict { .. },
                 ) => return Err(version_conflict()),
-                // HOST-INSTALL-LIVE-1: the install's live-law check refused.
                 Err(error) => {
                     return Err(crate::cell_definitions::live_law_refusal(&error)
                         .unwrap_or_else(|| Refusal::host(error)));
@@ -1543,10 +1534,6 @@ pub fn install_definition<E: SqlEngine>(
     if !admitted(&diagnostics) {
         return Err(refused(diagnostics));
     }
-    // Fable S7: nothing checks a sign-off when a run starts, so a flow is
-    // installed only once a signer signs its words. A cell that cannot
-    // restate a flow cannot install one (fail closed).
-    // An approval or automation changes what the system does: signed, like a flow.
     if matches!(request.kind.as_str(), "flow" | "approval" | "automation")
         && request.signoff.is_none()
     {
@@ -1609,7 +1596,7 @@ pub fn install_definition<E: SqlEngine>(
     )
 }
 
-/// One approval riding a kernel definitions apply (#1469): admitted against
+/// One approval riding a kernel definitions apply: admitted against
 /// the candidate set's actions, restated, and (on apply) signed.
 #[derive(Debug)]
 pub(crate) struct RidingApproval {

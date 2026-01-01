@@ -1,4 +1,4 @@
-//! EXPORT-RESIDUE-1 (#1533 Part 2): a steady-state main-world journal row
+//! EXPORT-RESIDUE-1: a steady-state main-world journal row
 //! stores a residue that rebuilds its record byte for byte (the stored Norn1
 //! hash is the full record's), every other row keeps the packed encoding,
 //! any change to a row a residue is rebuilt from refuses, and budgeted reads

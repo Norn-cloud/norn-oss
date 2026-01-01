@@ -1,7 +1,6 @@
 //! One scope's cell on this host: vacant until it is provisioned, then
 //! served. Portable Rust; the Durable Object binding is thin glue over it and
 //! the native tests drive the same code.
-//!
 //! - A **vacant** scope holds no store and writes nothing. A verified member
 //!   of its organization is told `cell.not_provisioned` (404); anyone else
 //!   gets exactly what a provisioned cell answers a caller nobody verified
@@ -13,7 +12,7 @@
 //! - A restarted host reopens the cell at its active definitions
 //!   (HOST-REOPEN-1): the model is rebuilt from the retained set and nothing
 //!   is written.
-//! - Governed actions (HOST-ACTION-2, #1252) are decided by the scope's own
+//! - Governed actions (HOST-ACTION-2) are decided by the scope's own
 //!   policy ([`ActionPolicy`]), compiled from the active definitions and
 //!   recompiled before the first request after they change. A tenant cell's
 //!   receipt handles are keyed by the stage's lineage key; without one it
@@ -54,16 +53,13 @@ use crate::server::{self, Request, Response};
 /// for a provisioning attempt (a refused attempt consumes its engine).
 pub type OpenEngine<E> = Box<dyn Fn() -> Result<E, String>>;
 
-/// `POST /v1/access:decide`: Studio's connector permission checks (#1036).
+/// `POST /v1/access:decide`: Studio's connector permission checks.
 pub const ACCESS_DECIDE_PATH: &str = "/v1/access:decide";
 
 /// The retained-definition kinds every cell of this host admits.
 #[must_use]
 pub fn host_kinds(table: &'static GrantTable) -> DefinitionKinds {
-    // Dashboards are built in; agents wait for lane CANVAS's checker.
     DefinitionKinds::default()
-        // Sign-offs verify against the checker's words, as Studio shows
-        // them; D59: a flow is installed by signing the server's words for it.
         .with_restater(definition_routes::checker_restatement)
         // A binding runs as a role of the cell's declared grant table.
         .with_roles(table.entries.iter().map(|(role, _)| *role))
@@ -72,7 +68,7 @@ pub fn host_kinds(table: &'static GrantTable) -> DefinitionKinds {
 }
 
 /// The receipt-disclosure authority of a cell that publishes no questions:
-/// the handle key that keys its receipt coordinates (D53), and nothing else.
+/// the handle key that keys its receipt coordinates, and nothing else.
 struct ReceiptHandles {
     key: Vec<u8>,
     catalog: EffectiveCatalog,
@@ -281,14 +277,13 @@ impl<E: SqlEngine> Serving<E> {
 
 /// Which part of the cell answered a request ([`Tenant::serve`]).
 pub enum Served {
-    /// A source or upload route (#921), with what the host does next.
+    /// A source or upload route, with what the host does next.
     Connect(crate::connect::Routed),
     /// Any other route.
     Cell(Response),
 }
 
 /// TENANT-ISOLATION-1 (S1, S2): a scope's membership gate, without its cell.
-///
 /// Who a request reaches the cell as is decided from the scope, the host's
 /// grant table, the request's token and the receipt handles every cell of
 /// the host is served with, and nothing else: no storage is opened or read.
@@ -438,9 +433,6 @@ impl Outside<'_> {
             // The shared refusal: a caller outside the cell is denied everything.
             server::respond_at(Err(norn_api::authz::read_denied()), request.now)
         } else {
-            // Served with what a provisioned cell of this host is served
-            // with (its receipt handles, its kinds), so no route branches
-            // on whether the scope has a cell (#1297 r1).
             let questions = self
                 .handles
                 .map(|handles| -> &dyn AdHocQuestions<E> { handles });
@@ -488,9 +480,8 @@ pub struct Tenant<E: SqlEngine> {
     /// PRIVACY-1: the stage's lineage key, which the cell's pseudonym key
     /// is derived from with its scope; none without one.
     pseudonym_secret: Option<Vec<u8>>,
-    /// D102: the link to the tenant analytics engine, once the host has one.
     engine: Option<crate::olap::Exchange>,
-    /// Studio's connector checks, decided by the PDP (#1036).
+    /// Studio's connector checks, decided by the PDP.
     connectors: crate::policy::ConnectorPolicy,
 }
 
@@ -562,11 +553,10 @@ impl<E: SqlEngine> Tenant<E> {
         })
     }
 
-    /// The same cell, its receipt coordinates keyed with `handle_key` (D53)
+    /// The same cell, its receipt coordinates keyed with `handle_key`
     /// when it publishes no questions of its own: the disclosure authority a
     /// decision and an action call answer with. Without it such a cell
     /// decides nothing and serves no action.
-    ///
     /// # Errors
     /// A key shorter than [`MIN_HANDLE_KEY_BYTES`]: the cell refuses to serve
     /// weakly keyed handles.
@@ -709,10 +699,6 @@ impl<E: SqlEngine> Tenant<E> {
         self.base.sha256()
     }
 
-    /// D102: answer questions, loads and exports on the tenant analytics
-    /// engine the host reaches; without it the cell has no analytics.
-    /// OLAP-CRED-1: `issuer` is the host's signing key; every call carries a
-    /// credential it mints for this cell's own tenant.
     pub fn enable_analytics(&mut self, issuer: norn_api::olap_credential::Issuer, engine: Engine) {
         let tenant = norn_cell::analytics::TenantId::of_scope(&self.scope.key());
         let capabilities = norn_cell::analytics::EngineCapabilities::of(engine);
@@ -736,11 +722,6 @@ impl<E: SqlEngine> Tenant<E> {
             .and_then(|engine| engine.take_pending(now_ms))
     }
 
-    /// D102: a load or an export on a served cell with an engine, reading
-    /// `uploads` for loads; `None` for any other request, and for a caller
-    /// who is not a verified member, whom [`Self::handle`] answers as a scope
-    /// with no cell (TENANT-ISOLATION-1): the engine routes never parse,
-    /// read or ask the engine for an outsider.
     pub fn handle_analytics(
         &self,
         principals: &dyn PrincipalResolver,
@@ -780,7 +761,7 @@ impl<E: SqlEngine> Tenant<E> {
 
     /// Serve one request as the deployed host does, in its order: the
     /// membership gate (decided once, TENANT-ISOLATION-1), the cell's source
-    /// and upload routes (`connect`, #921), then the engine routes (D102,
+    /// and upload routes (`connect`), then the engine routes (
     /// reading `connect`'s uploads), then the cell's other routes. The
     /// Durable Object binding calls exactly this, so the native tests drive
     /// the deployed dispatch.
@@ -895,7 +876,7 @@ impl<E: SqlEngine> Tenant<E> {
         }
     }
 
-    /// `POST /v1/access:decide` (#1036): the connector checks Studio asks,
+    /// `POST /v1/access:decide`: the connector checks Studio asks,
     /// decided for the request's verified principal under the declared
     /// [`crate::policy::CONNECTOR_GRANTS`], each check decided by the kernel
     /// PDP: `{checks: [{action, resource: {type, id}}]}` to
@@ -1127,7 +1108,7 @@ impl<E: SqlEngine> Tenant<E> {
     }
 }
 
-/// #1358: install the cell's own sources pack (`source.Connection`,
+/// install the cell's own sources pack (`source.Connection`,
 /// `source.SyncRun`, `source.Upload` and the mapping that lands the cell's
 /// reports) as the governed revision after the provisioned one, so a new cell
 /// answers "which connections?" with an empty list, never a refusal. The
@@ -1161,11 +1142,9 @@ fn handles(key: Option<&[u8]>) -> Result<Option<ReceiptHandles>, SeedError> {
 
 /// HOST-REOPEN-1: the cell `engine` holds, at its active definitions with
 /// the model rebuilt from the retained set; vacant when it holds none.
-///
 /// The inner `Err` is a stored cell this host cannot open (its definitions do
 /// not read, or its layout is not the one they rebuild): the caller serves it
 /// as a refusal state.
-///
 /// # Errors
 /// The engine's definitions cannot be read, or the store is bound to
 /// another scope: never served, and never told apart from a vacant scope.
@@ -1193,8 +1172,6 @@ fn reopen<E: SqlEngine>(
     let opened = (|| {
         let artifacts = norn_api::kernel_set::retained_artifacts(&active.canonical_set)
             .map_err(|e| format!("active definitions: {e}"))?;
-        // The serving model every install path checks against (DEFS-REOPEN-1):
-        // the kernel's action types are part of it, as provisioned.
         let model = norn_api::kernel_set::serving_model_installed(&artifacts, &active.model_hash)
             .map_err(|e| format!("active definitions: {e}"))?;
         CellStore::from_engine(engine, model).map_err(|e| format!("open: {e}"))
@@ -1212,7 +1189,7 @@ fn reopen<E: SqlEngine>(
 }
 
 /// The cell's own collections, for `GET /v1/access`: every model type but the
-/// kernel's call records, which only definition writers read (#1297 r2 B2).
+/// kernel's call records, which only definition writers read.
 fn collections<'a>(
     object_types: impl IntoIterator<Item = &'a norn_ir::ObjectTypeDef>,
 ) -> Vec<String> {

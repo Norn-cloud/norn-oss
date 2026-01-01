@@ -363,8 +363,6 @@ fn confined_discovery_charges_every_visited_entry_against_the_call_budget() -> T
     Ok(())
 }
 
-// OBS-EVIDENCE-1: invalid imports remain source facts with findings, while
-// authoritative reads exclude them; replay must not append another finding.
 const OBSERVATION_TS: &str = r#"import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
 export const Identified = Norn.interfaceType({

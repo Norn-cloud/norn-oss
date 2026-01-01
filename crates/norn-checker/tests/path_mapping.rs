@@ -538,8 +538,6 @@ fn runtime_admission_enforces_required_paths_and_budget() {
         .iter()
         .find(|d| d.code == "consistency.path_mapping.preserved")
         .unwrap();
-    // The identity mapping is certified by chase certificates (#718 U7), so
-    // its evidence is a proof, not a bounded search.
     assert!(
         evidence.message.starts_with("certified;"),
         "{}",

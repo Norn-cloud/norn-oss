@@ -1,5 +1,4 @@
-//! Pure `MetricIR`/`QuestionIR` validation (#3301 slice 1).
-//!
+//! Pure `MetricIR`/`QuestionIR` validation.
 //! Checks use the admitted effective ontology, including inherited and inverse
 //! roles. A successful check is a definition check, never evaluation evidence.
 
@@ -38,8 +37,7 @@ pub mod codes {
     /// Metric currency must match the amount type's authoritative currency source.
     pub const CURRENCY_SOURCE_MISMATCH: &str = "metric.validation.currency_source_mismatch";
     /// Currency and rate inputs require total paths. A time path may be
-    /// partial: rows it does not reach are skipped and counted
-    /// (METRIC-GRAIN-LINK-1).
+    /// partial: rows it does not reach are skipped and counted.
     pub const PARTIAL_PATH: &str = "metric.validation.partial_path";
     /// Overlapping fan-out buckets cannot be rolled up as scalars.
     pub const FAN_OUT_ROLLUP: &str = "question.validation.fan_out_rollup";
@@ -428,7 +426,7 @@ fn is_numeric(property: &EffectiveProperty) -> bool {
 }
 
 /// The registry value type of an ISO 4217 code: a scalar code, so a currency
-/// source can be grouped by and fixed (METRIC-UNIT-PARTITION-1).
+/// source can be grouped by and fixed.
 fn is_iso_currency(property: &EffectiveProperty) -> bool {
     matches!(&property.kind, EffectiveKind::Registry(name) if name.as_str() == "iso4217.currency_code")
 }
@@ -854,8 +852,6 @@ impl<'a> Checker<'a> {
     }
 
     fn time_and_filters(&mut self, metric: &BoundMetric, root: &str, at: &str) {
-        // METRIC-GRAIN-LINK-1: a partial time path is admitted; rows an optional
-        // link does not reach have no time and are skipped and counted.
         if let Some(path) = self.path(root, &metric.time_dimension, &format!("{at}/timeDimension"))
             && (path.fan_out || path.properties.iter().any(|p| !is_time(p) || p.nullable))
         {
@@ -955,9 +951,6 @@ impl<'a> Checker<'a> {
         } else if let Some(singleton) = singleton.filter(|_| !nullable) {
             Some(SignatureCurrency::Code(singleton))
         } else {
-            // METRIC-UNIT-PARTITION-1: without a conversion, amounts in several
-            // currencies (or none) aggregate per currency; questions partition
-            // by it, and amounts without one form their own group.
             Some(SignatureCurrency::Per(binding.property.clone()))
         }
     }
@@ -1169,8 +1162,6 @@ impl<'a> Checker<'a> {
             if !visited.insert((source.name.as_str(), symmetric)) {
                 continue;
             }
-            // METRIC-SNAPSHOT-ASOF-1: only the declared last-value snapshot of each
-            // measured object aggregates a balance; other subject keys keep refusing.
             if matches!(source.additivity, MetricAdditivity::SemiAdditive { .. })
                 && !(source.snapshot
                     && source.snapshot_groupings.is_empty()
@@ -1350,7 +1341,6 @@ impl<'a> Checker<'a> {
         if rollup.across.is_empty() && !rollup.over_time {
             self.reject(codes::INVALID_ROLLUP, at);
         }
-        // METRIC-UNIT-PARTITION-1: rolling up across a unit source mixes units.
         if let BoundMeasure::Property {
             object_type,
             aggregate,

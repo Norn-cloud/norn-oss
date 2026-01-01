@@ -1,14 +1,6 @@
 import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
 
-// SOURCE-AGREE-1 (07-world-boundary): two sources may report different values of
-// a measure's unit, currency or basis for one record. The cell derives that
-// finding from verified history and never excludes the record for it. A data
-// steward may accept a disagreement with a reason, which marks the finding
-// acknowledged, and reopen it with a reason. The review is keyed by the
-// finding's id, so a later disagreement (another finding) is not covered by an
-// earlier acceptance. The reviewer is the verified actor, never caller input.
-
 const Review = Schema.Struct({
   id: Schema.String,
   status: Schema.Literals(["accepted", "reopened"]),

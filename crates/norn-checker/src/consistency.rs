@@ -1,5 +1,4 @@
-//! Consistency engine (norn#63 lane D).
-//!
+//! Consistency engine (norn#63 ).
 //! Definitions and mappings lower to a [`Theory`] of closed-world
 //! dependencies; the bounded [`chase`] finds contradictions as concrete
 //! conflicts. The checks are separate obligations (norn#62), each with its

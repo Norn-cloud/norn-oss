@@ -1,4 +1,4 @@
-//! Admission tests for UI effect subtraction and invocation provenance (#3178).
+//! Admission tests for UI effect subtraction and invocation provenance.
 
 use crate::{JsonAt, TestMust};
 use std::collections::BTreeSet;

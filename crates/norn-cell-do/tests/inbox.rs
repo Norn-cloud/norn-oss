@@ -15,8 +15,7 @@
 //!   pseudonym, never its name.
 //! - A connection whose connector is not installed is not set up, so it is
 //!   not a failed source: only a genuinely failed sync is listed and counted.
-//!
-//! Correspondence pins on the route (D79): each names one gate the inbox
+//! Correspondence pins on the route: each names one gate the inbox
 //! summarizes; the fix's arithmetic is a property test in `norn-api`.
 #![allow(
     clippy::unwrap_used,

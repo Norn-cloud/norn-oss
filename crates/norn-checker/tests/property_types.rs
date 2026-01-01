@@ -16,7 +16,7 @@
     clippy::large_futures
 )]
 
-//! `check_property_type_defs` (T1-ONT-1a, #2511): the per-kind fixtures form
+//! `check_property_type_defs`: the per-kind fixtures form
 //! a valid catalog, and every diagnostic code has a negative case.
 
 use std::collections::BTreeSet;

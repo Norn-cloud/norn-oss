@@ -1,10 +1,9 @@
 //! `RivetEngine`: [`SqlEngine`] over one Rivet actor's embedded `SQLite`.
-//!
 //! The seam is synchronous and Rivet's `SQLite` is async, so the engine lives on
 //! the actor's cell thread ([`crate::thread`]) and blocks on each statement
 //! from there. With `RivetKit`'s `sqlite-local` feature `SQLite` runs in this
 //! process on Rivet's VFS; a commit returns once the VFS commit is fsynced on
-//! a majority of the control plane's instances (#1130, spike section 1).
+//! a majority of the control plane's instances (spike section 1).
 //!
 //! A transaction is one `RivetKit` manual transaction (`begin_transaction`, then
 //! `commit` or `rollback`). Norn refuses a nested transaction before the

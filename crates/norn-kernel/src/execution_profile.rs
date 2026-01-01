@@ -1,5 +1,4 @@
 //! TXN-CELL-1: atomic admission covers proposal keys and every supported read.
-//!
 //! A local profile is not a splitting certificate. Unsupported inherited laws
 //! retain their existing refusal; applicability never supplies ownership evidence.
 

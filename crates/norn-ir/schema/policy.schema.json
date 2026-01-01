@@ -10,7 +10,7 @@
       "$ref": "#/$defs/ApprovalPolicyRoot"
     },
     {
-      "description": "Restricted `AccessIR` (#2879), selected by `accessVersion`; compiled to\nCedar by `norn-authz` at admission.",
+      "description": "Restricted `AccessIR`, selected by `accessVersion`; compiled to\nCedar by `norn-authz` at admission.",
       "$ref": "#/$defs/AccessIr"
     }
   ],
@@ -99,7 +99,7 @@
       ]
     },
     "AccessIr": {
-      "description": "Restricted `AccessIR` v1 (T5-AZ-2, #2577; ruling 2026-08-27 §2/§7, retained by\n2026-09-25): the typed access predicate that `norn-authz` compiles to Cedar.\n\nThe grammar is closed. A rule is a conjunction (`allOf`) of typed\nconditions under a **mandatory structural `scope` conjunct**; there is no\nexpression node, so an arbitrary ZEN Expression (or Cedar text) cannot be\ncarried here. Expressions may only compute typed context values outside\nCedar; a rule compares such a value through [`AccessCondition::Context`].\n\nThe [`PolicyRoot::Access`] form of a `policy` artifact (#2879).",
+      "description": "Restricted `AccessIR` v1 (/§7, retained by\n2026-09-25): the typed access predicate that `norn-authz` compiles to Cedar.\n\nThe grammar is closed. A rule is a conjunction (`allOf`) of typed\nconditions under a **mandatory structural `scope` conjunct**; there is no\nexpression node, so an arbitrary ZEN Expression (or Cedar text) cannot be\ncarried here. Expressions may only compute typed context values outside\nCedar; a rule compares such a value through [`AccessCondition::Context`].\n\nThe [`PolicyRoot::Access`] form of a `policy` artifact.",
       "type": "object",
       "properties": {
         "accessVersion": {
@@ -124,7 +124,7 @@
           "type": "string"
         },
         "principalCatalog": {
-          "description": "Declared entries of the principal attribute catalog (#1091): the\nroles, role profiles and scoped attributes a decision may read as\ntyped principal inputs. A scoped attribute's type must agree with\nevery `principalAttribute` use `norn-authz` infers for it.",
+          "description": "Declared entries of the principal attribute catalog: the\nroles, role profiles and scoped attributes a decision may read as\ntyped principal inputs. A scoped attribute's type must agree with\nevery `principalAttribute` use `norn-authz` infers for it.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/PrincipalCatalogEntry"
@@ -647,7 +647,7 @@
       ]
     },
     "PrincipalCatalogEntry": {
-      "description": "One declared entry of the principal attribute catalog (#1091): a name, a\ntype and a source.",
+      "description": "One declared entry of the principal attribute catalog: a name, a\ntype and a source.",
       "type": "object",
       "properties": {
         "name": {

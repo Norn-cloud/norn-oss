@@ -4,9 +4,7 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "ZEN Expression type environment + static checker (ring 0; see AGENTS.md)"
-# Every integration test is a module of tests/suites.rs, one binary
-# (scripts/codemods/fold_integration_tests.py).
+description = "ZEN Expression type environment + static checker (ring 0)"
 autotests = false
 
 [lib]
@@ -24,9 +22,6 @@ jiff = { version = "=0.2.37", default-features = false, features = ["std"] }
 # EntityIR v2 types the type environment is derived from, and the Norn1
 # canonical form (re-exported) it is content-addressed with.
 norn-ir = { path = "../norn-ir" }
-# The vendored zen crate set (vendor/zen, #3404) has no features: the Norn
-# profile (regex-lite, strict errors, ordered maps, pure temporal values,
-# metering, bounded strings) is its only behaviour.
 zen-expression = { workspace = true }
 
 [lints]

@@ -189,7 +189,7 @@ fn receipt_schema_keeps_exact_number_guidance_on_runtime_value_fields() {
     }
 }
 
-/// #1701: a receipt pin on a supertype and a write of its concrete subtype
+/// a receipt pin on a supertype and a write of its concrete subtype
 /// are one expectation: the same version adds no read (reads stay disjoint
 /// from writes), another version is a stale read; an untouched object's pin
 /// is a new read.
@@ -323,7 +323,7 @@ fn bind_call(action: &ActionRoot) -> ActionCall<'_> {
     }
 }
 
-/// AUTH-INDEPENDENT-PERSON (#618), exhaustive over the evidence a commit was
+/// AUTH-INDEPENDENT-PERSON, exhaustive over the evidence a commit was
 /// decided on: with everything else equal, a changed pinned parameter, fact
 /// read, link read or predicate membership alone is another prepared commit,
 /// and a commit under the unchanged one's approval is refused.

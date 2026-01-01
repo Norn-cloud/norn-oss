@@ -185,7 +185,7 @@ pub const SEED_ROWS_KEY: &str = norn_cell::provision::DEMO_ROWS_KEY;
 /// world, committed once by the fixed-input provisioning operation
 /// ([`norn_cell::provision::demo_rows`]). The demo grants give the `viewer`
 /// role Population alone, so these rows are listed for it with their values
-/// withheld (D67), and read whole by `admin`.
+/// withheld, and read whole by `admin`.
 pub const SEED_ITEMS: [(&str, &str, &str); 6] = norn_cell::provision::DEMO_ITEMS;
 
 /// Synthetic parties: id, display name and kind.
@@ -196,7 +196,6 @@ fn seed_rows<E: SqlEngine>(store: &mut CellStore<E>, scope: &CellScope) -> Resul
     norn_cell::provision::demo_rows(store, &scope.key()).map_err(|e| fail("demo rows")(&e))
 }
 
-// #1485 S6: this crate's fixtures write through the kernel path, never a raw door.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "../../norn-cell/tests/support/governed.rs"]
 pub(crate) mod governed;

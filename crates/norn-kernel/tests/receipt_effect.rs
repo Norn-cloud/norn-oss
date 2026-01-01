@@ -630,8 +630,6 @@ fn receipt_refusals_have_distinct_codes_and_stable_categories() {
 
 #[test]
 fn evidence_never_consumes_a_delivery_other_than_its_own_command_and_generation() {
-    // Sol S1 on #1043: generation-1 evidence whose `acceptance.consumed` names
-    // the run's pending generation-2 delivery must not commit against it.
     let types = run_types();
     let catalog = TypeCatalog::new(&types);
     let action = decide_action();

@@ -1,16 +1,3 @@
-//! D137 (#1533, #1661): the tenant analytics engine on `DataFusion`. It answers
-//! the typed operations of [`super::AnalyticalEngine`] exactly as the `DuckDB`
-//! engine does, over one directory per tenant (ANALYTICS-TENANT-1): a SQLite
-//! catalog (`catalog.sqlite3`), the only publication point, and immutable
-//! Parquet objects named by their digest (`objects/`).
-//!
-//! `DataFusion` scans exactly the objects a catalog snapshot names (an explicit
-//! file list, each confined to the tenant's object directory, never a link)
-//! on one shared, bounded runtime: a fair spilling memory pool, a capped
-//! per-tenant spill directory and a cap on decoded bytes per scan. Every
-//! answer is then computed in exact arithmetic over the decoded cells; no
-//! caller text is ever a statement, an expression or a path.
-
 mod aggregate;
 mod attempts;
 mod catalog;
@@ -262,7 +249,6 @@ impl Engine {
 
     /// ANALYTICS-FRONTIER-1: the mirror's frontier for a world; a changed
     /// model, schema or link set resets the mirror first.
-    ///
     /// # Errors
     /// An engine failure.
     pub fn frontier(&self, request: &FrontierRequest) -> Outcome<FrontierResponse> {
@@ -282,7 +268,6 @@ impl Engine {
     }
 
     /// QUERY-ENGINE-1: evaluate a lowered question exactly.
-    ///
     /// # Errors
     /// The Core 03 refusals the exact engine would give, a frontier the
     /// mirror has not reached, or a stale source.
@@ -304,7 +289,6 @@ impl Engine {
     }
 
     /// BULK-LOAD-1: load `file` (already downloaded) as the dataset's only load.
-    ///
     /// # Errors
     /// `bulk.digest_mismatch`, an unreadable file, or an engine failure.
     pub fn load(&self, request: &LoadRequest, file: &Path) -> Outcome<LoadResponse> {
@@ -314,7 +298,6 @@ impl Engine {
     }
 
     /// MANIFEST-LAND-1 / MANIFEST-LAWS-1: land `request` in a fresh attempt.
-    ///
     /// # Errors
     /// As the `DuckDB` engine's landing.
     pub fn land(
@@ -326,7 +309,6 @@ impl Engine {
     }
 
     /// MANIFEST-LAWS-1: settle a page of an attempt's residue rows.
-    ///
     /// # Errors
     /// A stale, busy or unknown attempt, or an invalid finding.
     pub fn settle(&self, request: &SettleRequest) -> Outcome<LandResponse> {
@@ -334,7 +316,6 @@ impl Engine {
     }
 
     /// MANIFEST-CACHE-1: keep an attempt's written files as its cache identity.
-    ///
     /// # Errors
     /// A stale, busy or unknown attempt, a digest mismatch, or a refused send.
     pub fn store(
@@ -358,7 +339,6 @@ impl Engine {
     }
 
     /// MANIFEST-LINEAGE-1: what the landing holds for one source row.
-    ///
     /// # Errors
     /// A cold dataset, a stale load, or an engine failure.
     pub fn lineage(&self, request: &LineageRequest) -> Outcome<LineageResponse> {

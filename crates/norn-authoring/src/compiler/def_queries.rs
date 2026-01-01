@@ -190,7 +190,7 @@ impl DefinitionCompiler<'_> {
         if self.string(checker, Self::member(&time, "basis", time_node)?)? != "effective" {
             return Err(CompileError::new(
                 "core.compute.unsupported_engine",
-                "knowledge-time questions require authenticated cell history and qualified ASOF-KNOWLEDGE-1 policy admission (#497); a caller timestamp is not a cutoff",
+                "knowledge-time questions require authenticated cell history and qualified ASOF-KNOWLEDGE-1 policy admission; a caller timestamp is not a cutoff",
                 time_node,
             ));
         }

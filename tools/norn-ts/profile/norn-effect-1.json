@@ -1,6 +1,6 @@
 {
   "profile": "norn-effect/2",
-  "status": "T7-EFX-1 (#2784); ruling knowledge/architecture/design-rulings-2026-09-27-authoring-effect-profile.md §1-§5",
+  "status": "authoring effect profile",
   "spec": "knowledge/architecture/build-plan-2026-09-09/norn-effect-profile-v1.md",
   "identity": "Symbol identity is <package>/<declaring .d.ts path without extension>#<qualified declared name>, computed from the TypeScript checker after following import/re-export aliases. Spelling never matters.",
   "pins": {
@@ -38,7 +38,7 @@
     },
     "NORN-FLOW-LOOP": {
       "summary": "General JS loop (while, do, for, for-in, for-of) or loop control.",
-      "fix": "Bounded iteration arrives only as a qualified Norn pattern (T7-EFX-6/7); use a retry schedule or explicit steps."
+      "fix": "Bounded iteration arrives only as a qualified Norn pattern; use a retry schedule or explicit steps."
     },
     "NORN-FLOW-CAPTURE": {
       "summary": "Mutable or opaque capture: let/var, assignment, ++/--, arbitrary closures, function-valued (non-inline) continuations.",
@@ -46,7 +46,7 @@
     },
     "NORN-FLOW-CONCURRENCY": {
       "summary": "Interruption, fibers, fork/race/timeout, Queue/PubSub/Ref/Deferred/streams, or a concurrency option on Effect.all.",
-      "fix": "v1 is sequential. Explicit Norn parallel forms arrive after qualification (T7-EFX-6)."
+      "fix": "v1 is sequential. Explicit Norn parallel forms arrive after qualification."
     },
     "NORN-FLOW-CONTEXT": {
       "summary": "Layer provisioning, Context services, or ambient context reads.",
@@ -121,9 +121,9 @@
     "all": "Effect.all([...]) sequential -> sequence with tuple result slots",
     "retry-schedule": "Effect.retry + Schedule.recurs/spaced/exponential/max -> attempt counter, retry timer, re-enqueued command",
     "sleep": "Effect.sleep -> timer request + timer event",
-    "schema": "Schema structural subset + Norn value types (Norn.decimal/ref/timestamp/date) -> EntityIR v2 properties / closed Function and action schemas (T7-EFX-4)",
-    "ontology": "Norn.type / Norn.interfaceType -> EntityIR v2 object types and interfaces (properties from the Schema subset, links, keys, literal defaults, declared lifecycles); Norn.action -> ActionIR; Norn.access -> AccessIR; Norn.decision -> RuleIR v2; Norn.mapping -> MappingIR (T7-EFX-4, T7-TS-2, T7-TS-3)",
-    "tool-toolkit": "Tool / Toolkit (effect/unstable/ai) -> ActionIR projection -> MCP/OpenAPI (T7-EFX-5)"
+    "schema": "Schema structural subset + Norn value types (Norn.decimal/ref/timestamp/date) -> EntityIR v2 properties / closed Function and action schemas",
+    "ontology": "Norn.type / Norn.interfaceType -> EntityIR v2 object types and interfaces (properties from the Schema subset, links, keys, literal defaults, declared lifecycles); Norn.action -> ActionIR; Norn.access -> AccessIR; Norn.decision -> RuleIR v2; Norn.mapping -> MappingIR",
+    "tool-toolkit": "Tool / Toolkit (effect/unstable/ai) -> ActionIR projection -> MCP/OpenAPI"
   },
   "admitted": [
     { "symbol": "@norn/authoring#Norn.parseDate", "probe": "norn.Norn.parseDate", "row": "ontology", "use": "call", "context": "any" },
@@ -170,12 +170,12 @@
     { "symbol": "@norn/authoring#Norn.connector", "probe": "norn.Norn.connector", "row": "ontology", "use": "call", "context": "definition" },
     { "symbol": "@norn/authoring#Norn.mapping", "probe": "norn.Norn.mapping", "row": "ontology", "use": "call", "context": "definition" },
     { "symbol": "@norn/authoring#Norn.law", "probe": "norn.Norn.law", "row": "ontology", "use": "call", "context": "definition" },
-    { "symbol": "@norn/authoring#Norn.obligation", "probe": "norn.Norn.obligation", "row": "ontology", "use": "call", "context": "definition", "note": "A norm over a type in the same module, lowered into its normative slot (#1176)" },
-    { "symbol": "@norn/authoring#Norn.prohibition", "probe": "norn.Norn.prohibition", "row": "ontology", "use": "call", "context": "definition", "note": "A norm over a type in the same module, lowered into its normative slot (#1176)" },
-    { "symbol": "@norn/authoring#Norn.permission", "probe": "norn.Norn.permission", "row": "ontology", "use": "call", "context": "definition", "note": "A defeater norm over a type in the same module; grants nothing (#1176)" },
+    { "symbol": "@norn/authoring#Norn.obligation", "probe": "norn.Norn.obligation", "row": "ontology", "use": "call", "context": "definition", "note": "A norm over a type in the same module, lowered into its normative slot" },
+    { "symbol": "@norn/authoring#Norn.prohibition", "probe": "norn.Norn.prohibition", "row": "ontology", "use": "call", "context": "definition", "note": "A norm over a type in the same module, lowered into its normative slot" },
+    { "symbol": "@norn/authoring#Norn.permission", "probe": "norn.Norn.permission", "row": "ontology", "use": "call", "context": "definition", "note": "A defeater norm over a type in the same module; grants nothing" },
     { "symbol": "@norn/authoring#Norn.example", "probe": "norn.Norn.example", "row": "ontology", "use": "call", "context": "definition", "note": "A checked case of a law or norm, run by norn check with the checker's law semantics (LAW-EXAMPLE-1)" },
     { "symbol": "@norn/authoring#Norn.labels", "probe": "norn.Norn.labels", "row": "ontology", "use": "call", "context": "definition", "note": "A standalone labels catalog: a tenant or locale pack labels definitions another layer owns (LABEL-LOCALE-1)" },
-    { "symbol": "@norn/authoring#Norn.model", "probe": "norn.Norn.model", "row": "ontology", "use": "call", "context": "definition", "note": "ModelIR: a typed predictive model whose internals stay opaque (#1171)" },
+    { "symbol": "@norn/authoring#Norn.model", "probe": "norn.Norn.model", "row": "ontology", "use": "call", "context": "definition", "note": "ModelIR: a typed predictive model whose internals stay opaque" },
     { "symbol": "@norn/authoring#Norn.transform", "probe": "norn.Norn.transform", "row": "ontology", "use": "call", "context": "definition", "note": "ViewIR v1: a typed relational transform; the Rust checker admits its plan" },
     { "symbol": "@norn/authoring#Norn.setting", "probe": "norn.Norn.setting", "row": "ontology", "use": "call", "context": "definition", "note": "SettingIR: effective-dated governed configuration parameter (PARAM-EXACT-1)" },
     { "symbol": "@norn/authoring#Norn.decimal", "probe": "norn.Norn.decimal", "row": "schema", "use": "call", "context": "definition", "note": "Norn value type: exact decimal with a declared scale (EntityIR `decimal`); Effect has no exact fixed-scale number" },
@@ -210,7 +210,7 @@
     { "symbol": "effect/Schema#Finite", "probe": "effect.Schema.Finite", "row": "schema", "use": "value", "context": "definition" },
     { "symbol": "effect/Schema#Literal", "probe": "effect.Schema.Literal", "row": "schema", "use": "call", "context": "definition" },
     { "symbol": "effect/Schema#Literals", "probe": "effect.Schema.Literals", "row": "schema", "use": "call", "context": "definition" },
-    { "symbol": "effect/Schema#ArraySchema", "probe": "effect.Schema.Array", "row": "schema", "use": "call", "context": "definition", "note": "exported as `Schema.Array`; bound required at lowering (T7-EFX-4)" },
+    { "symbol": "effect/Schema#ArraySchema", "probe": "effect.Schema.Array", "row": "schema", "use": "call", "context": "definition", "note": "exported as `Schema.Array`; bound required at lowering" },
     { "symbol": "effect/Schema#Union", "probe": "effect.Schema.Union", "row": "schema", "use": "call", "context": "definition" },
     { "symbol": "effect/Schema#TaggedUnion", "probe": "effect.Schema.TaggedUnion", "row": "schema", "use": "call", "context": "definition" },
     { "symbol": "effect/Schema#optionalKey", "probe": "effect.Schema.optionalKey", "row": "schema", "use": "call", "context": "definition" },
@@ -272,7 +272,7 @@
     { "symbol": "effect/Schema#suspend", "probe": "effect.Schema.suspend", "code": "NORN-FLOW-SCHEMA-PROJECTION" },
     { "symbol": "effect/Schema#declare", "probe": "effect.Schema.declare", "code": "NORN-FLOW-SCHEMA-PROJECTION" },
     { "symbol": "effect/Schema#Date", "probe": "effect.Schema.Date", "code": "NORN-FLOW-SCHEMA-PROJECTION" },
-    { "symbol": "effect/Schema#Number", "probe": "effect.Schema.Number", "code": "NORN-FLOW-SCHEMA-PROJECTION", "note": "admits NaN/Infinity; use Int or Finite until T3-NUM-1 qualifies numeric wire types" },
+    { "symbol": "effect/Schema#Number", "probe": "effect.Schema.Number", "code": "NORN-FLOW-SCHEMA-PROJECTION", "note": "admits NaN/Infinity; use Int or Finite until numeric wire types are qualified" },
     { "symbol": "effect/Schema#BigInt", "probe": "effect.Schema.BigInt", "code": "NORN-FLOW-SCHEMA-PROJECTION" }
   ],
   "rejectedModules": [
@@ -315,10 +315,10 @@
   ],
   "defaultCode": "NORN-FLOW-UNSUPPORTED-CALL",
   "reservedIntrinsics": {
-    "Norn.relation": "T7-TS-2 (v1 declares links inline in Norn.type)",
-    "Norn.lifecycle": "T7-TS-2 (v1 declares lifecycles inline in Norn.type)",
-    "Norn.connector": "T7-TS-2",
-    "Norn.task": "T7-EFX-7"
+    "Norn.relation": "deferred (v1 declares links inline in Norn.type)",
+    "Norn.lifecycle": "deferred (v1 declares lifecycles inline in Norn.type)",
+    "Norn.connector": "deferred",
+    "Norn.task": "deferred"
   },
   "rejectedConstructs": [
     { "construct": "JS try/catch/finally/throw", "code": "NORN-FLOW-TYPED-FAILURE-CATCH", "fixtures": ["reject/try-catch-around-yield.ts", "reject/throw.ts"] },

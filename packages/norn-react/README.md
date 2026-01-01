@@ -1,6 +1,6 @@
 # @norn/react
 
-The React renderer of admitted Widget UX documents (#1762 milestone C). Studio
+The React renderer of admitted Widget UX documents. Studio
 (`apps/studio`) imports it by path.
 
 - `src/renderer.tsx`: `<NornAppRenderer>` renders one page of an admitted app in

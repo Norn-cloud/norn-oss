@@ -6,7 +6,7 @@
     reason = "integration-test crate"
 )]
 
-//! #2848: effective object types for instance validation, built from a set of
+//! effective object types for instance validation, built from a set of
 //! `entity` artifacts with the whole-model check's own tables.
 
 use norn_checker::entity_scopes::ScopedView;

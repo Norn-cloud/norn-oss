@@ -17,12 +17,11 @@
     clippy::large_futures
 )]
 
-//! T7-EFX-3 (#2786): the vertical flow fixture's golden event trace.
-//!
+//! The vertical flow fixture's golden event trace.
 //! `tools/norn-ts/fixtures/vertical/route-message.ir.json` is the flow
 //! `crm.route_message` compiled from TypeScript (`Effect.gen` source and data
 //! builder agree byte for byte, `bun test vertical-fixture`): it performs the
-//! T1-FN-1 WASM intent classifier with one retry after a timer, routes on the
+//! WASM intent classifier with one retry after a timer, routes on the
 //! accepted intent, and catches `UnsupportedLanguage`. This test admits its
 //! `decide` rule, delivers the events of `trace.json` one by one against the
 //! Run's current state, applies the emitted facts, and checks the Run status,
@@ -155,7 +154,6 @@ fn flow_vertical_trace_matches_the_golden() {
             if observed != expected {
                 failures.push(format!("{label}: expected {expected}, got {observed}"));
             }
-            // Every perform targets the T1-FN-1 Function the flow declares.
             for command in &commands {
                 let manifest =
                     read_json(&repo_root().join(trace["function"]["manifest"].as_str().unwrap()));

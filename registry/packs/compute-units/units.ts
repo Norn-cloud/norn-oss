@@ -1,13 +1,3 @@
-/**
- * `compute-units` pack: Extended UCUM / ISO 80000 / IEC 80000-13 unit catalogs
- * and ISO 15944-4 REA compute / AI metering concepts.
- *
- * Lives outside `registry/core/artifacts/core.units.json` so embedded cell base
- * fixtures remain untouched while domain packs can explicitly pin exact
- * compute, storage, sub-second time, AI, and physical UCUM vocabularies
- * (`VAL-UNIT-1`) and price compute usage with exact `Norn.rate` dimensional
- * algebra (`VAL-RATE`: `Rate<USD, {token}> × Quantity<{token}> → Money<USD>`).
- */
 import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
 import { Agent, Resource, EconomicEvent, Hold, Commitment } from "../../core/src/rea.ts"
@@ -339,10 +329,6 @@ export const usageEventComputeUnit = Norn.law("metered_in_compute_unit", {
   because: "Compute usage events meter an admitted compute or storage UCUM unit rather than a currency.",
 })
 
-// Scoped to `{token}` events so GPU/storage events are not forced to bill per `{token}`.
-// Note: `core.EconomicEvent.quantity` carries polymorphic `unitSource: ["unit", "currency"]`
-// while `token_quantity` is statically typed as `Quantity<{token}>`, so `VAL-UNIT-1` keeps
-// their spaces distinct; host pricing actions (`compute.usage.price`) supply `token_quantity`.
 export const usageEventTokenBilledExact = Norn.law("token_usage_billed_exact", {
   on: UsageEvent,
   when: (self) => self.unit === "{token}",

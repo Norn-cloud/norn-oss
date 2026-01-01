@@ -4,7 +4,7 @@
     {
       "artifactId": "retail.reorder_decision.rule",
       "code": "rule.validation.jdm_custom_node_rejected",
-      "message": "customNode is not admitted by the Norn profile: inline custom nodes are rejected (D33); use a pool Function",
+      "message": "customNode is not admitted by the Norn profile: inline custom nodes are rejected; use a pool Function",
       "remediation": "fix_definition",
       "severity": "error",
       "span": {

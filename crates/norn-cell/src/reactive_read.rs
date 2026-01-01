@@ -1331,8 +1331,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
     }
 
     /// At most `limit` object ids of `object_type`'s root table in `world`,
-    /// in id order, after `after`: bounded paging over one type (#2694).
-    ///
+    /// in id order, after `after`: bounded paging over one type.
     /// # Errors
     /// Unknown type; SQL engine errors.
     pub fn ids_after(

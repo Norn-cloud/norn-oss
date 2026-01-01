@@ -7,8 +7,7 @@
     reason = "VIEW-ROWS-1 native conformance"
 )]
 
-//! A `ViewIR` v1 transform evaluated over one authorized cell snapshot
-//! (VIEW-ROWS-1, VIEW-LINEAGE-1, VIEW-ENGINE-1).
+//! A `ViewIR` v1 transform evaluated over one authorized cell snapshot.
 
 use norn_cell::test_door::TestCommit as _;
 use std::collections::{BTreeMap, BTreeSet};
@@ -258,7 +257,6 @@ fn rows_the_reader_may_only_count_are_excluded_and_counted() {
             })
         })
         .expect("evaluated");
-    // VIEW-ROWS-1: north's orders lose their region instead of revealing it.
     assert!(!result.complete);
     assert_eq!(
         result.withheld,

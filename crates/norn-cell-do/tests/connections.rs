@@ -1,4 +1,4 @@
-//! Connector credentials (D126): the vault, OAuth + PKCE, single-flight
+//! Connector credentials: the vault, OAuth + PKCE, single-flight
 //! refresh, the egress client and the routes' authorization.
 #![cfg(not(target_arch = "wasm32"))]
 #![allow(
@@ -273,7 +273,6 @@ fn vault_round_trips_and_binds_each_value_to_its_cell_slot_and_revision() {
     let (revision, opened) = vault.get("connection:a").expect("get").expect("value");
     assert_eq!((revision, opened.expose()), (3, &b"hello"[..]));
     let (_, sealed) = vault.sealed("connection:a").expect("row").expect("sealed");
-    // Another slot, revision or cell does not open it (VAULT-AAD-1).
     assert_eq!(
         vault.open_sealed("connection:b", 3, &sealed),
         Err(VaultError::Integrity)
@@ -339,7 +338,6 @@ fn rotation_rewraps_the_cell_dek_from_v1_to_v2_without_touching_ciphertext() {
         [(1, "prod-eu-v2".to_owned())]
     );
     assert_eq!(both.rewrap().expect("idempotent"), 0);
-    // VAULT-ROTATE-1: the credential's ciphertext is byte-for-byte unchanged.
     assert_eq!(
         both.sealed("connection:a").expect("row").expect("sealed"),
         before
@@ -831,8 +829,6 @@ fn oauth_state_is_single_use_bound_to_its_principal_and_expires() {
     let challenge = query_param(&url, "code_challenge");
     let state = query_param(&url, "state");
 
-    // S5b, OAUTH-SESSION-1: another principal, another session (a wrong
-    // key) or another connection can't complete it, and spends nothing.
     for (actor, connection, presented) in [
         ("intruder", "acme.main", key.as_str()),
         ("owner", "acme.main", "another-sessions-key"),
@@ -1042,8 +1038,6 @@ fn the_write_only_api_is_owner_only_and_never_returns_or_stores_a_credential() {
     let path_of = "/v1/connections/acme.main/credentials";
     let outside =
         norn_cell_do::server::outside::<NativeEngine>(&request("PUT", path_of, scope, None, ""));
-    // CONN-AUTHZ-1: a viewer, an anonymous caller, another scope: the
-    // outside answer, and the vault is never opened.
     for (who, query) in [
         (Some("viewer-token"), scope),
         (None, scope),
@@ -1746,8 +1740,6 @@ fn a_transient_vault_open_failure_is_not_cached_forever() {
     assert_eq!(attempts.load(Ordering::SeqCst), 2);
 }
 
-// ------------------------------------------------------------ round 2
-
 fn json_of(response: &norn_cell_do::server::Response) -> serde_json::Value {
     serde_json::from_str(&response.body).expect("json")
 }
@@ -2110,8 +2102,6 @@ fn timed_out_lookups_never_accumulate_beyond_the_bound() {
     assert_eq!(hanging.calls.load(Ordering::SeqCst), MAX_LOOKUPS);
     assert_eq!(egress.outstanding_lookups(), MAX_LOOKUPS);
     assert_eq!(busy, 8);
-    // S2 (round 3): a busy resolver answers at once; it is never retried
-    // through the backoff.
     assert_eq!(
         BUSY_SLEEPS.load(Ordering::SeqCst),
         0,
@@ -2205,8 +2195,6 @@ fn debug_output_carries_no_secret() {
     ] {
         assert!(!printed.contains(secret), "the {label} is printed");
     }
-    // RESPONSE-DEBUG-1: `oauth:start`'s answer carries the completion key
-    // for its one caller; its `Debug` shows the status and length only.
     let (_dir, path) = temp_db();
     let server = token_server(Arc::new(AtomicUsize::new(0)), Duration::ZERO);
     let driver = Driver::new(&path, server.port);
@@ -2239,7 +2227,7 @@ fn debug_output_carries_no_secret() {
     );
 }
 
-/// S4 (round 3), GRANT-REVOKE-1: `revokeGrant=true` is decided at grant
+/// S4, GRANT-REVOKE-1: `revokeGrant=true` is decided at grant
 /// scope before anything is deleted. A manager of one connection without
 /// that authority is refused, and the credential, its row and the provider
 /// grant all stay; a plain disconnect still works for them.
@@ -2369,7 +2357,7 @@ impl PrincipalResolver for Numbered {
     fn end_request(&self) {}
 }
 
-/// S5a (round 3), OAUTH-HANDOFF-1: a start is admitted before it stores
+/// S5a, OAUTH-HANDOFF-1: a start is admitted before it stores
 /// anything, so a start refused at capacity leaves no row; a reservation
 /// evicted for a principal's newer one, or expired, takes its row and
 /// sealed verifier with it.

@@ -8,9 +8,8 @@
     missing_docs,
     reason = "measurement harness"
 )]
-//! Admission at ontology scale (#1512, #1417): one measurement per process,
+//! Admission at ontology scale: one measurement per process,
 //! so the process's peak resident set is the measured set's.
-//!
 //! Ignored in CI: it reads an OWL import written by `norn-format-read
 //! --emit-dir <dir> --align <table>` (the originals are fetched by pin,
 //! never committed). `scripts/bench_ontology_admission.py` runs it once per

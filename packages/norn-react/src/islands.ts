@@ -1,17 +1,3 @@
-/**
- * Catalog islands (UI-CATALOG-1, #1762): custom UI a page places through its catalog, in two tiers.
- *
- * - **Tier 1, presentational** (`trust: "opaque_island"`): it receives only its authorized props,
- *   each a ZEN expression over the page machine's fields, and an `emit` for its declared events.
- * - **Tier 2, stateful** (`trust: "contract_checked"`): it also receives the page's server states
- *   as closed unions (`ReadState`, `ActionCallState`), and must draw them through `matchReadState` /
- *   `matchActionState`, so a state it leaves out does not compile.
- *
- * `norn codegen --ts` emits `RequiredCatalogRegistry<W, States>` from the admitted widget: the
- * registry a renderer must be given for widget `W`, one island per declared entry, each typed by
- * its entry. A missing island, an extra one, or one whose props or events differ from its entry
- * fails to compile. `IslandStates` is the `States` this renderer passes a Tier 2 island.
- */
 import type { BindingCallState, BindingReadState } from "./reads.ts"
 import type { CatalogEntry, Trust } from "./ux.ts"
 

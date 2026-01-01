@@ -3,12 +3,12 @@ import { Norn } from "@norn/authoring"
 import { SourceEvidence, SourceDocument as ScanProvenance } from "../../../registry/core/src/evidence.ts"
 import { ItemizedDocument, LineItem } from "../../../registry/packs/canon/records.ts"
 
-/**
- * Scanned source documents (#588, #343): receipts, invoices and expense
- * reports read by an extractor, each extracted value carrying the evidence of
- * where it was read. Test fixture: every document is a deterministic synthetic
- * scan (`fixtures/documents/scans.snapshot.json`).
- */
+
+
+
+
+
+
 
 // Money is a flow: a document's total, a line's amount and a booked entry's amount each add up
 // across records and over time, so the cell derives their sums by each type's own date (a scanned
@@ -87,15 +87,15 @@ export const FieldEvidence = Norn.type({
   links: [{ id: "of", target: ScannedDocument, cardinality: { to: "one", from: "many", required: true } }],
 })
 
-// LAW A (caught at the source) is not declared here: it is the law of
-// `canon.ItemizedDocument`, which this pack's documents implement, summed over
-// the line objects that link to each document (LAW-LINK-MANY-1).
 
-/**
- * LAW B (LAW-LINK-1): a document booked to a journal entry must carry that
- * entry's amount. It reads the one entry the document links to, in the same
- * snapshot; a document with no booked entry is not bound by it.
- */
+
+
+
+
+
+
+
+
 export const TotalMatchesLedger = Norn.law({
   id: "docs.ScannedDocument.total_matches_ledger.law", title: "A booked document's total equals its journal entry", version: "0.1.0",
   dependencies: [{ artifactId: "docs.ScannedDocument.entity", kind: "entity", version: "0.1.0", required: true }],

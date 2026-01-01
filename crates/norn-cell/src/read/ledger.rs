@@ -15,7 +15,7 @@ use crate::store::Receipt;
 use crate::system::{GENESIS_HASH, LEDGER, RECEIPT};
 
 /// Where a ledger verification from a checkpoint takes the quantity
-/// boundary in force at that checkpoint (OPEN-CHECKPOINT-1).
+/// boundary in force at that checkpoint.
 #[derive(Debug, Clone, Copy)]
 enum BoundaryAtCheckpoint {
     /// From the reader's cache, else by reading the receipts.
@@ -128,23 +128,17 @@ impl<E: SqlEngine> StoreReader<'_, E> {
     ///
     /// SQL engine or decode errors.
     pub fn ledger(&self, from: u64) -> Result<Vec<LedgerEntry>, CellError> {
-        // S8 (#1551): `ledger(from)` reads entries with `seq >= from`;
-        // anything covering the checkpoint waits until the scrub finishes.
         self.check_ledger(from.saturating_sub(1))?;
         self.ledger_range(from, None)
     }
 
     /// At most `limit` ledger entries with `seq > after`, in order: one page,
-    /// read with a bounded query (#2970), so a caller never loads the whole
+    /// read with a bounded query, so a caller never loads the whole
     /// backlog to take a batch.
-    ///
     /// # Errors
     ///
     /// SQL engine or decode errors.
     pub fn ledger_page(&self, after: u64, limit: usize) -> Result<Vec<LedgerEntry>, CellError> {
-        // S8 (#1551 round 4): an entry is served on its own hash, which does
-        // not prove it is the chain's; entries the open checkpoint covers
-        // wait until the scrub has verified the chain through them.
         self.check_ledger(after)?;
         // No stored sequence exceeds the host's exact-integer bound, so a cursor at or past it
         // has nothing after it.
@@ -385,7 +379,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         limit: usize,
         budget: &mut DecodeBudget,
     ) -> Result<Option<Vec<LedgerEntry>>, CellError> {
-        // S8 (#1551): check the scrub barrier before scanning ledger rows.
         self.check_ledger(after)?;
         if limit == 0 {
             return Ok(Some(Vec::new()));
@@ -630,12 +623,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
             };
             let expected_pin =
                 self.cached_receipt_fork_pin(store_pin.as_ref(), entry.commit_seq, &mut pin_cache)?;
-            // Every served entry still hashes to its stored digest, so an
-            // event changed in place is never served, also one before an
-            // open checkpoint that no open re-reads (#1551 round 2). Result
-            // placeholders must never escape when their encoding index is
-            // missing or changed; a diagnosis read (`verify` off) checks them
-            // alone. Valid legacy lookalikes retain their own hash.
             if verify || entry.event.get("type").and_then(Value::as_str) == Some("command.result") {
                 if crate::read::entry_hash_with_pin(
                     entry.seq,
@@ -671,11 +658,10 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         Ok(out)
     }
 
-    /// #1423: the first ledger entry, in sequence order, whose committed value
+    /// the first ledger entry, in sequence order, whose committed value
     /// proof the store refuses ([`CellError::HistoricalValueUnproven`] or
     /// [`CellError::LedgerCorrupt`]), with its refusal; `None` when every entry
     /// is proven. Read-only: an operator's diagnosis of a cell its open refuses.
-    ///
     /// # Errors
     /// SQL engine or decode errors, which are never read as a refusal.
     #[cfg(feature = "native")]
@@ -735,8 +721,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         self.check_live()?;
         let found = receipt_by_key(self.conn, world, key)?;
         if found.is_none() {
-            // S4 (#1551): a lookup miss cannot conclude "first commit" until
-            // the scrub has verified every covered receipt's lookup columns.
             self.check_receipt_miss()?;
         }
         Ok(found)
@@ -766,9 +750,8 @@ impl<E: SqlEngine> StoreReader<'_, E> {
 
     /// At most `limit` receipts with `commit_seq > after`, in commit order:
     /// the bounded cursor log that reactive subscriptions publish and resume
-    /// from (#2694). Each receipt's lookup columns are checked against its
+    /// from. Each receipt's lookup columns are checked against its
     /// hashed body, as in [`Self::receipts`].
-    ///
     /// # Errors
     ///
     /// SQL engine or decode errors; [`CellError::LedgerCorrupt`] when a
@@ -937,10 +920,9 @@ impl<E: SqlEngine> StoreReader<'_, E> {
     }
 
     /// [`Self::verify_ledger`] for the suffix after `checkpoint`, a head an
-    /// earlier verification of this file returned (#2975): reads and checks
+    /// earlier verification of this file returned: reads and checks
     /// only the events and receipts after it, so a caller that keeps the
     /// last verified head pays for new commits, not for the whole ledger.
-    ///
     /// The prefix through the checkpoint is not re-verified. What is checked
     /// is that the checkpoint still anchors the file: the event at its
     /// sequence number still has its hash, and its last receipt still ends
@@ -964,7 +946,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
     }
 
     /// [`Self::verify_ledger_with_boundary`] from an open checkpoint that
-    /// names the quantity boundary in force at it (OPEN-CHECKPOINT-1), so no
+    /// names the quantity boundary in force at it, so no
     /// receipt before it is read to find the boundary. The boundary is still
     /// checked against the cell's recorded pointer and against every
     /// quantity event after the checkpoint.
@@ -1004,9 +986,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
             }
         }
         let store_pin = crate::fork::read_pin_unvalidated_state(self.conn)?;
-        // S1 (#1551 round 2): logical time never goes back across receipts,
-        // checked here, in the one verifier every open and checkpoint write
-        // shares, from the anchor receipt's own time (0 from genesis).
         let mut time_floor = 0_u64;
         if checkpoint.commits > 0 {
             let anchor = self.receipts_after(checkpoint.commits.saturating_sub(1), 1)?;
@@ -1211,7 +1190,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
     }
 }
 
-/// A history refusal names the ledger entry it stopped at (#1423), so the
+/// A history refusal names the ledger entry it stopped at, so the
 /// operator the `cell.unopenable` reason reaches can find it. The fact key
 /// is not repeated: the sequence and commit locate it.
 fn unproven_at(entry: &LedgerEntry, error: CellError) -> CellError {

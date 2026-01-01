@@ -1,4 +1,4 @@
-//! D102 / HOST-READ-3: a loaded dataset's records page is the native grid's.
+//! / HOST-READ-3: a loaded dataset's records page is the native grid's.
 //! Upload types are defined and loaded through observations (their admitted
 //! mappings, MANIFEST-03); each type's rows are read through the cell's own
 //! grid, then loaded as that type's dataset, whose grid the engine answers:
@@ -63,7 +63,6 @@ impl Transport for Loading {
                 engine.settle(&request)
             }
             "store" => {
-                // MANIFEST-LAND-1: the landed files go to their PUT URLs.
                 let request: StoreRequest = serde_json::from_str(&call.body).expect("a store");
                 engine.store(&request, |data, held| {
                     let mut files = self.1.lock().unwrap();
@@ -427,9 +426,6 @@ fn a_loaded_datasets_grid_equals_the_native_grid_of_the_same_rows() {
             );
             continue;
         }
-        // MANIFEST-LINEAGE-1: a dataset row traces to the manifest that
-        // admitted it and to its source and data files, by content hash and
-        // row offset; a row past the source is absent.
         let lineage_path = format!("/v1/datasets/{name}/rows/1:lineage");
         let (traced, routed) = get(&host, &principals, &transport, ADMIN, &lineage_path, SCOPE);
         assert!(routed, "{name}: a dataset row's lineage is the engine's");

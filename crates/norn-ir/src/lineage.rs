@@ -1,7 +1,6 @@
-//! The lineage input contract (T12-VIEW-2, #2718; ruling 2026-09-25 §18:
+//! The lineage input contract (:
 //! "Lineage is therefore a traversal over ordinary relations, not a separate
 //! lineage store").
-//!
 //! A [`LineageInput`] is what a lineage traversal reads, assembled from data
 //! the platform already keeps; nothing here is a second store:
 //!

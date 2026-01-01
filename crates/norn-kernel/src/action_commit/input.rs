@@ -299,7 +299,6 @@ pub fn prepare_action_input<'a, X>(
 /// artifact version and exact raw input that the kernel will commit.
 /// ACTION-ACTOR-1: `actor.subjectId` is this authenticated host principal;
 /// caller identity fields refuse and a preparation cannot move to another actor.
-///
 /// # Errors
 ///
 /// Refuses missing required input, invalid derived values or final input,
@@ -324,7 +323,6 @@ pub fn prepare_action_input_for_call<'a, X>(
 /// ACTION-CLOCK-1: prepares one action call's pre-slice input with both the
 /// authenticated principal (`actor.subjectId`) and the server commit clock
 /// (`clock.nowMillis`, `clock.nowIso`).
-///
 /// # Errors
 ///
 /// Refuses missing required input, spoofed actor/clock fields, invalid derived
@@ -358,9 +356,6 @@ fn normalize_action_input<X>(
     .map_err(|violation| ActionRefusal::InvalidInput {
         field: violation.path,
     })?;
-    // ACTION-ACTOR-1 / ACTION-CLOCK-1: server-stamped identity and clock fields
-    // are never caller-supplied, not even as `null` or a value that derivation
-    // would overwrite.
     if let Some(field) = actor_derived_fields(action)
         .into_iter()
         .chain(clock_derived_fields(action))
@@ -368,8 +363,6 @@ fn normalize_action_input<X>(
     {
         return Err(ActionRefusal::InvalidInput { field });
     }
-    // ORIGIN-DATAFLOW-1: purely server-derived fields (never reading caller
-    // input) refuse non-null caller overrides.
     if let Some(field) = norn_expr::schema::trusted_server_derived_fields(action)
         .into_iter()
         .find(|field| raw_input.get(field).is_some_and(|v| !v.is_null()))
@@ -841,7 +834,7 @@ fn check_receipt_input_bound<X>(raw_input: &JsonObject) -> Result<usize, ActionR
     Ok(raw_bytes)
 }
 
-/// AUTOMATION-1 (#1704): apply the receipt input bound a call to `action`
+/// AUTOMATION-1: apply the receipt input bound a call to `action`
 /// with `raw_input` would meet at runtime, under the same condition
 /// ([`receipt_input_bound_applies`]). Admission passes the static input with
 /// the runtime-injected target id, so an input refused here is refused for

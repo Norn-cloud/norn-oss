@@ -1,6 +1,5 @@
-//! Context reads (UI-CONTEXT-READ-1), source messages (UI-TEXT-1) and the states a catalog island
+//! Context reads, source messages and the states a catalog island
 //! is drawn in.
-//!
 //! - A context read names the object its page's context supplies: two required text parameters of
 //!   that page, the object type and its key, with no entity bound to either. Only that page's
 //!   machine reads it, and no property, field, form, filter or list names it: the bindings those

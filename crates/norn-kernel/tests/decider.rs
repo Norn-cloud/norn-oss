@@ -1,4 +1,4 @@
-//! Decider form, closed effect ADT, and tick-shaped `step` (T2-KER-1): wire
+//! Decider form, closed effect ADT, and tick-shaped `step`: wire
 //! shapes, world capabilities, and checked counters. The `step` rules
 //! themselves (decide → world check → caps → perform-outside-main → evolve,
 //! replay, purity, rejection) are property-tested against an independent

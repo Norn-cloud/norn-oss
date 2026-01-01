@@ -1,9 +1,3 @@
-/**
- * Typed handles of the engine's host built-in Functions (FUNCTION-HOST-1,
- * Core 07). The Rust crate `norn-builtins` owns each contract; these handles
- * restate its schema documents for `perform`, and `test/builtins.test.ts`
- * fails if they drift from `crates/norn-builtins/src/schemas`.
- */
 import * as S from "./schema.ts"
 import { fn, taggedError, type FnRef } from "./flow.ts"
 
@@ -17,13 +11,6 @@ const OPTION = S.record({
   scope: S.text(),
 })
 
-/**
- * `norn.decision@1`: ask a person (D58). Lower it as `perform` followed by `route` on `choice`.
- * Only the cell resolves it, by issuing the receipt for a verified decider.
- * The schemas cannot carry these bounds, so the cell enforces them: question and note at most 500
- * characters, one to nine options, unique option ids, `agentPick` naming an option, `expiresInMs` at
- * most seven days, and `choice` naming an option.
- */
 export const DECISION_FN: FnRef = fn({
   id: "norn.decision",
   version: "1",
@@ -53,7 +40,6 @@ const TRACE_CONTEXT = S.record(
   ["intentRef", "sessionDigest"],
 )
 
-/** Supported explicit pin fields on `norn.action@1` steps (STEP-PIN-1). */
 export type ActionStepPinField = "artifactId" | "version" | "digest" | "definitionsVersion"
 
 const ACTION_STEP_PIN_FIELDS: ReadonlyMap<ActionStepPinField, S.ValueSchema> = new Map<
@@ -81,17 +67,6 @@ function actionStepPinSchema(fields: ReadonlyArray<ActionStepPinField>): S.Objec
   return S.record(properties)
 }
 
-/**
- * `norn.action@1` (ACTION-STEP-1): a step that calls the governed action `action` with an input of
- * `input`'s shape (the action's own input record) and optional `trace` context (and optional `pin`
- * when `options.pinFields` declares the required pin fields; every declared pin field is required
- * in the closed schema so empty `pin: {}` is rejected statically, matching `action.input.json`).
- * The cell executes it through the ordinary action path, under the run starter's authority for the
- * whole run; a person who decided an earlier step lends it nothing. Its output is the action's
- * target. Its typed failures are `Denied` (the starter may not call the action) and `Refused` (any
- * other refusal, with its `code`). One handle per action: the input schema is the action's, the
- * Function is the same.
- */
 export function actionFn(
   action: string,
   input: S.ObjectSchema,
@@ -113,10 +88,8 @@ export function actionFn(
   })
 }
 
-/** Supported explicit pin fields on `norn.question@1` steps (STEP-PIN-1). */
 export type QuestionStepPinField = ActionStepPinField
 
-/** Supported monotonic freshness guard fields on `norn.question@1` steps (QUERY-FRESH-1). */
 export type QuestionFreshnessField = "maxAgeMs" | "requireExact"
 
 const QUESTION_FRESHNESS_FIELDS: ReadonlyMap<QuestionFreshnessField, S.ValueSchema> = new Map<
@@ -200,19 +173,9 @@ export interface QuestionFnOptions {
   readonly asOf?: boolean
   /** Freshness guard fields required when `freshness` is supplied (rejects empty `{}`). */
   readonly freshnessFields?: readonly [QuestionFreshnessField, ...QuestionFreshnessField[]]
-  /** Explicit STEP-PIN-1 fields required when `pin` is supplied (rejects empty `{}`). */
   readonly pinFields?: readonly [QuestionStepPinField, ...QuestionStepPinField[]]
 }
 
-/**
- * `norn.question@1` (QUESTION-STEP-1): a read-only flow step that evaluates the admitted question
- * `question` through `QuestionRuntime` under the run starter's authority and markings disclosure,
- * enforcing `STEP-PIN-1` pins and `#1905` `RequiredSources` freshness. Its output is `Answered`
- * (structured rows/value plus pins). Its typed failures are `StaleSource` (stale or incomplete
- * required sources, carrying `code`, `freshness`, `complete`, and `sources`), `Denied` (permission,
- * visibility, or markings disclosure refusal), and `Refused` (pin mismatch or other deterministic
- * refusal with `code`).
- */
 function isQuestionParamScalar(schema: S.ValueSchema): boolean {
   const isScalarType = (t: string): boolean =>
     t === "string" || t === "integer" || t === "number" || t === "boolean" || t === "null"

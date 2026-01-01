@@ -1,13 +1,3 @@
-/**
- * Localized labels (LABEL-LOCALE-1, `crates/norn-ir/src/labels.rs`).
- *
- * A definition carries its labels inline (`label`, `localizedDescription`,
- * `propertyLabels`, `valueLabels`, `needsReview`), and the lowering emits
- * them as a separate `labels` artifact, `<owner artifact id>.labels`. The
- * definition's own artifact never contains them, so localizing never changes
- * its hash, the cell model hash or any evidence identity. The Rust checker is
- * the authority on tags, blank text, bidi controls and unknown targets.
- */
 import type { Json } from "../canonical.ts"
 import { type EnvelopeOptions, envelope } from "./envelope.ts"
 
@@ -112,11 +102,6 @@ export interface TypeLabels extends Localized {
   readonly values?: Readonly<Record<string, Readonly<Record<string, LocaleText>>>>
 }
 
-/**
- * A standalone labels catalog (`Norn.labels`): a tenant or locale pack labels
- * definitions another layer owns, without touching them. Its labels replace
- * the installed ones for the same target and locale (LABEL-LOCALE-1).
- */
 export interface LabelsDef {
   readonly _tag: "Labels"
   /** The artifact id (`locale.ar_eg.labels`). */

@@ -128,7 +128,6 @@ pub trait LinkTargets {
     /// whose forward `link` targets the subject, read through its inverse
     /// `role`, with their values; empty when none does. A caller that cannot
     /// read them refuses, so a law never sums a partial set.
-    ///
     /// # Errors
     /// The snapshot cannot be read, or a source's values cannot be proven.
     fn sources(
@@ -269,7 +268,6 @@ pub(crate) fn law_expressions(law: &LawIR) -> impl Iterator<Item = &str> {
 /// order: a declared to-one forward link and its target's properties, or an
 /// inverse role and its sources' own properties. A to-many forward link, a
 /// second hop, or an inverse role more than one link declares refuses.
-///
 /// # Errors
 /// An unparsable expression, a to-many forward link, a second hop, or an
 /// ambiguous inverse role.
@@ -346,8 +344,7 @@ pub fn law_link_reads(
     Ok(reads.into_iter().collect())
 }
 
-/// Whether any governing law of `object_type` reads a link (LAW-LINK-1).
-///
+/// Whether any governing law of `object_type` reads a link.
 /// # Errors
 /// As [`TypeCatalog::governing_laws`] and [`law_link_reads`].
 pub fn reads_links(
@@ -387,9 +384,7 @@ impl LinkLawIndex {
     }
 }
 
-/// LAW-LINK-1 / LAW-LINK-MANY-1: every link a governing law reads, by
-/// subject type. Derived once per catalog plan (ADMIT-CACHE-2).
-///
+/// subject type. Derived once per catalog plan.
 /// # Errors
 /// As [`law_link_reads`].
 pub fn link_law_index(catalog: &TypeCatalog<'_>) -> Result<LinkLawIndex, LawEvaluationError> {
@@ -488,9 +483,6 @@ fn law_operands(
                 operands.insert(path.join("."), value.clone());
             }
         }
-        // LAW-LINK-MANY-1: a property the law reads from an inverse role's
-        // sources (`map(self.lines, #.amount)`) is the list of every source's
-        // value, in the order the law read them (`lines.amount`).
         let Ok(elements) = norn_expr::expression_element_paths(text, "self") else {
             continue;
         };
@@ -563,7 +555,6 @@ impl TypeCatalog<'_> {
     /// LAW-COMPLETE-1: never silently omit an applicable inherited/effective law.
     /// LAW-INTERFACE-1: a law scoped to exactly one type or interface governs it
     /// and every type that extends or implements it, once per governed type.
-    ///
     /// # Errors
     /// Unknown subject, malformed declaration, or scope unsupported until B2.
     pub fn governing_laws(
@@ -581,7 +572,7 @@ impl TypeCatalog<'_> {
 
     /// The positions of the retained laws that govern `object_type`, in
     /// retained order: the derivation [`Self::governing_laws`] is decided
-    /// by, kept once per plan for a declared type (ADMIT-CACHE-2).
+    /// by, kept once per plan for a declared type.
     fn governing_positions(
         &self,
         object_type: &ObjectTypeName,
@@ -603,7 +594,6 @@ impl TypeCatalog<'_> {
             }
             return Err(LawEvaluationError::Invalid(object_type.as_str().to_owned()));
         }
-        // LAW-COMPLETE-1: unresolved interface ancestors cannot hide retained laws.
         let _ = self
             .invariants(object_type)
             .map_err(|missing| LawEvaluationError::Invalid(missing.as_str().to_owned()))?;
@@ -629,7 +619,6 @@ impl TypeCatalog<'_> {
 /// it: its declaration and the rule identity its findings carry. A law with
 /// semantics the per-row evaluator refuses, or that reads a link, is refused
 /// here too.
-///
 /// # Errors
 /// Unsupported semantics, a link read, or an undecodable law.
 pub fn law_rule(
@@ -805,7 +794,6 @@ pub(crate) fn classify(
 }
 /// LAW-COMMIT-1 / OBS-EVIDENCE-1: evaluate retained direct laws, never caller payloads.
 /// A law that reads a link refuses here (LAW-LINK-1 needs [`evaluate_linked`]).
-///
 /// # Errors
 /// Incomplete scope, unsupported semantics, invalid context or exhausted fuel.
 pub fn evaluate(
@@ -819,7 +807,6 @@ pub fn evaluate(
 
 /// LAW-COMMIT-1 / §8.1: as [`evaluate`], retaining explicit audit attribution
 /// for every governing law lifted by an admitted `unless` exception tree.
-///
 /// # Errors
 /// As [`evaluate`].
 pub fn evaluate_with_audit(
@@ -834,7 +821,6 @@ pub fn evaluate_with_audit(
 /// LAW-COMMIT-1 / LAW-LINK-1: evaluate retained direct laws over the subject's
 /// values and, for a law that reads a to-one link, its target's values in the
 /// same snapshot (`self.<link>` is `null` when there is no target).
-///
 /// # Errors
 /// Incomplete scope, unsupported semantics, invalid context, an unreadable
 /// link target, or exhausted fuel.
@@ -851,7 +837,6 @@ pub fn evaluate_linked(
 /// LAW-COMMIT-1 / LAW-LINK-1 / §8.1: as [`evaluate_linked`], returning both
 /// violated laws and explicit [`AppliedLawException`] audit records for every
 /// governing law lifted by an admitted `unless` exception tree.
-///
 /// # Errors
 /// As [`evaluate_linked`].
 pub fn evaluate_linked_with_audit(

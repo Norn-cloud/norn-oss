@@ -502,7 +502,6 @@ fn scope_members(
 /// LAW-COMPLETE-1 / LAW-CONTAINED-INSTANCE-1: project unchanged laws with every
 /// origin/retained instance path. Empty instances are not non-vacuity evidence.
 /// This structural projection grants no runtime or proof authority.
-///
 /// # Errors
 /// Refuses inadmissible inputs, unavailable subjects, unresolved app/pack instances
 /// and incomplete provenance under the supplied graph/path budget.
@@ -1455,7 +1454,6 @@ fn link_reads(
         let Ok(paths) = norn_expr::expression_read_paths(source, "self") else {
             continue;
         };
-        // LAW-LINK-MANY-1: what each closure reads from the sources of a role.
         let elements = norn_expr::expression_element_paths(source, "self").unwrap_or_default();
         // One finding per distinct reason, however often the source repeats a read.
         let mut said = BTreeSet::new();

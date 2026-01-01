@@ -1,4 +1,4 @@
-//! Pure OSI/`MetricFlow` interchange and ontology projection (#2627, #3301).
+//! Pure OSI/`MetricFlow` interchange and ontology projection.
 //! No SQL execution or independently authored semantic dataset is admitted.
 
 use std::collections::BTreeMap;

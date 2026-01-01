@@ -1,13 +1,12 @@
 //! Typed transform reads (`ViewIR` v1, VIEW-READ-1, VIEW-ROWS-1): one
 //! transform's rows, one row's lineage and its admitted plan.
-//!
 //! A transform is admitted against the cell's installed definitions on every
 //! read, so the plan a reader sees is the one the checker admits now. Reading
 //! rows needs the transform's collection grant and Population on every object
 //! type it reads, decided before evaluation with one opaque refusal; each
 //! input row then enters only with Population and Values, and a row the
 //! reader may only count is excluded and counted. No physical table, SQL or
-//! row locator crosses this boundary (#733).
+//! row locator crosses this boundary.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -64,7 +63,7 @@ pub struct NornColumnOrigin {
     pub property: String,
 }
 
-/// One typed column of a transform's row (VIEW-TYPE-1).
+/// One typed column of a transform's row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct NornTransformColumn {
@@ -86,11 +85,11 @@ pub struct NornTransformColumn {
     /// Effective markings of the origins.
     pub markings: Vec<String>,
     /// The column of the same row holding this quantity's currency
-    /// (VIEW-AGG-1): null when it has none or the row does not carry it.
+    /// null when it has none or the row does not carry it.
     #[schema(required = true, nullable = true)]
     pub currency_from: Option<String>,
     /// The columns of the same row whose values together are this
-    /// quantity's unit (METRIC-UNIT-PARTITION-1), in declaration order;
+    /// quantity's unit, in declaration order;
     /// empty when it has none or the row does not carry them.
     pub unit_from: Vec<String>,
     /// What readers call the column, as its definition labels it; null when
@@ -151,7 +150,7 @@ pub struct NornTransformPage {
     pub next_after: Option<String>,
 }
 
-/// One input row a transform row derives from (VIEW-LINEAGE-1).
+/// One input row a transform row derives from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct NornTransformMember {
@@ -420,7 +419,7 @@ fn check_inherited_inputs<E: SqlEngine>(
 }
 
 /// The rows a reader is served: live, or a materialized transform's stored
-/// result when the reader may read every input row (VIEW-MAT-1), together with
+/// result when the reader may read every input row, together with
 /// the effective column markings, live head commit and marking catalog checked
 /// on the same cell guard.
 struct EvaluatedTransform {
@@ -639,8 +638,7 @@ pub fn get_transform_rows<E: SqlEngine>(
     ))
 }
 
-/// One row's lineage: the input rows it derives from (VIEW-LINEAGE-1).
-///
+/// One row's lineage: the input rows it derives from.
 /// # Errors
 /// As [`get_transform_rows`], and a row this reader does not see now (404
 /// `transform.row_not_found`).
@@ -769,7 +767,7 @@ fn plan_document(plan: &TransformPlan) -> NornTransformPlan {
     }
 }
 
-/// A SQL transform to compile against the installed definitions (VIEW-SQL-1).
+/// A SQL transform to compile against the installed definitions.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CompileTransformRequest {
@@ -803,7 +801,6 @@ pub struct NornCompiledTransform {
 /// VIEW-SQL-1: lower a SQL query to a transform and admit it as installing
 /// it would: the installed set re-admitted whole with it added, on the base
 /// the installed receipt records. Nothing is installed and no SQL runs.
-///
 /// # Errors
 /// A denied definitions read (the opaque 403), no installed definitions
 /// (404 `defs.version_not_found`) or a host failure. A query the dialect or
@@ -891,7 +888,6 @@ pub fn compile_transform<E: SqlEngine>(
 /// VIEW-MAT-1: recompute and store a materialized transform's result. Only
 /// a reader who may read every input row refreshes; the stored result is
 /// then served to such readers until the inputs change.
-///
 /// # Errors
 /// A denied gate, or a reader who may not read every input row (the same
 /// opaque 403), an undeclared transform (404), a transform that is not

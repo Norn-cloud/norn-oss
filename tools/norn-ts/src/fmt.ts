@@ -3,7 +3,6 @@ import { extname, join, relative, resolve } from "node:path"
 import { formatSourceNative } from "./native-compiler.ts"
 import { ProjectError, readProject } from "./project.ts"
 
-/** FMT-SEMANTIC-1: formatting runs in native Rust `norn fmt` and never executes source or deletes unused imports. */
 export function formatSource(file: string, text: string): string {
   return formatSourceNative(file, text)
 }

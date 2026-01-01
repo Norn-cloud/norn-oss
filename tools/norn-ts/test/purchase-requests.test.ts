@@ -1,21 +1,3 @@
-/**
- * The builder loop on the purchase-requests fixture (#1450), end to end over
- * the real native host (`NORN_DEV_HOST_BIN`) and a real SQLite cell:
- * define → load → workflow → approval, as the dogfood run walked it.
- *
- * - DEV-DEFINITIONS-1: the sources' `Norn.approval` is installed by the dev
- *   host through the hosted admit, sign-off and install path, and retired
- *   when the sources drop it.
- * - APPROVAL-WHEN-1: a submit over 1000 parks; the requester never decides it.
- * - APPROVAL-RECOVERY-1: the sign-off runs nothing; the requester's own retry
- *   of the parked submit commits it once.
- * - DEV-ACCESS-1: the access policy decides every local principal's call,
- *   so a requester never approves their own request (structured refusal).
- * - CALLER-FIELD-1: `requester` is the caller; a caller cannot supply it.
- * - MAPPING-SOURCE-REF-1 / MAPPING-DECIMAL-TEXT-1: the ERPNext export loads
- *   through a mapping bound to the project's source schema by reference,
- *   with its decimal text amounts.
- */
 import { expect, test } from "bun:test"
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process"
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
@@ -92,7 +74,6 @@ test("purchase_requests_builder_loop: load, workflow, approval and separation of
       http(token, "POST", `/v1/actions/purchasing.request.${action}`, { input, idempotencyKey: key })
     const request = async (id: string) => (await http(developer, "GET", `/v1/objects/purchasing.PurchaseRequest/${id}`)).body
 
-    // DEV-DEFINITIONS-1: the approval was installed by signing its restatement.
     const installed = await dev.next((event) => event.event === "definition" && event.id === "purchasing.large_requests", 0)
     expect(installed).toMatchObject({ kind: "approval", version: 1, lifecycle: "active" })
     expect(installed.restatement).toContain(`amount > "1000" waits for a person to approve it`)
@@ -105,7 +86,6 @@ test("purchase_requests_builder_loop: load, workflow, approval and separation of
     expect(dev.events.some((event) => event.event === "loaded")).toBe(true)
     expect((await request("MAT-MR-2026-00002")).values).toMatchObject({ amount: 7800, status: "submitted", requester: "amira@example.test" })
 
-    // CALLER-FIELD-1: the server sets the requester; a caller cannot.
     const forged = await act(developer, "create", { request_id: "PR-F", amount: "50.00", currency: "USD", supplier_id: "SUP-0001", requester: "someone@example.test" }, "c-forged")
     expect({ status: forged.status, code: forged.body.code }).toEqual({ status: 400, code: "action.invalid_input" })
     expect((await act(developer, "create", { request_id: "PR-1", amount: "2500.00", currency: "USD", supplier_id: "SUP-0001" }, "c-1")).status).toBe(200)
@@ -121,7 +101,6 @@ test("purchase_requests_builder_loop: load, workflow, approval and separation of
     expect(small.status).toBe(422)
     expect(JSON.stringify(small.body)).toContain("guard")
 
-    // APPROVAL-WHEN-1: a submit over 1000 waits for a decider.
     const parked = await act(developer, "submit", { request_id: "PR-1" }, "s-1")
     expect(parked.status).toBe(202)
     expect((await request("PR-1")).values.status).toBe("draft")
@@ -133,9 +112,6 @@ test("purchase_requests_builder_loop: load, workflow, approval and separation of
     expect({ status: own.status, code: own.body.code }).toEqual({ status: 404, code: "decision.not_found" })
     const signed = await http(reviewer, "POST", `/v1/decisions/${decision}:decide`, { choice: "approve", idempotencyKey: "sign" })
     expect(signed.status).toBe(200)
-    // APPROVAL-RECOVERY-1: the reviewer's sign-off runs nothing. The call
-    // commits only on its requester's own authenticated retry, under the
-    // requester's current authority, exactly as approved (same key, input).
     expect(signed.body.call).toEqual({ committed: false, state: "not_executed" })
     expect((await request("PR-1")).values.status).toBe("draft")
     expect((await act(developer, "submit", { request_id: "PR-1" }, "s-1")).status).toBe(200)
@@ -143,13 +119,11 @@ test("purchase_requests_builder_loop: load, workflow, approval and separation of
     const replayed = await http(reviewer, "POST", `/v1/decisions/${decision}:decide`, { choice: "approve", idempotencyKey: "sign" })
     expect(replayed.body.call).toEqual({ committed: true, state: "committed" })
 
-    // ACTION-CATALOG-STATE-1: the cell offers only what can act on PR-1 now.
     const offered = async (id: string) => ((await http(reviewer, "GET", `/v1/actions?objectKind=purchasing.PurchaseRequest&objectId=${id}`)).body.items as Event[])
       .map((item) => item.actionId).sort()
     expect(await offered("PR-1")).toEqual(["purchasing.request.approve", "purchasing.request.create", "purchasing.request.reject"])
     expect((await http(reviewer, "GET", "/v1/actions?objectKind=purchasing.PurchaseRequest&objectId=PR-NONE")).status).toBe(404)
 
-    // DEV-ACCESS-1: the requester never approves their own request.
     const selfApproved = await act(developer, "approve", { request_id: "PR-1" }, "a-own")
     expect({ status: selfApproved.status, code: selfApproved.body.code }).toEqual({ status: 403, code: "authz.denied" })
     expect((await request("PR-1")).values.status).toBe("submitted")
@@ -190,9 +164,6 @@ test("a refused row names the field, its value and the type expected", async () 
     const fatal = await dev.next((event) => event.event === "fatal", 0, 120_000)
     expect(fatal.diagnostic.code).toBe("norn.dev.load_refused")
     expect(fatal.diagnostic.message).toContain("mapping.runtime.invalid_record")
-    // MAP-EXPLAIN-1: the refusal names the record, the map, the field, the
-    // value as sent and the declared type. Decimal text is accepted only when
-    // exact (MAP-DECIMAL-TEXT-1), so a thousands separator is still refused.
     expect(fatal.diagnostic.message).toContain("Material Request MAT-MR-2026-00002 was refused by the mapping")
     expect(fatal.diagnostic.message).toContain('field grand_total = "7,800.00", expected decimal')
   } finally {
@@ -215,8 +186,6 @@ test("norn check, norn explain and norn dev read the project through one loader"
   expect(event.definitions).toEqual(pack.retained)
   expect(pack.retained.map((definition) => definition.id)).toEqual(["purchasing.large_requests"])
   expect(pack.artifacts.map((artifact) => (artifact as { artifactId: string }).artifactId)).toContain("norn.ObservedLinkClaim.entity")
-  // The mapping binds its source schema by reference: the compiler pins the
-  // schema's Norn1 hash (MAPPING-SOURCE-REF-1), and the checker verifies it.
   expect(pendingSourceSchemas(pack.artifacts)).toBe(false)
   const { checker } = await import("./checker.ts")
   if (!checker) return
@@ -226,9 +195,6 @@ test("norn check, norn explain and norn dev read the project through one loader"
   expect(pendingSourceSchemas(input.artifacts)).toBe(false)
 }, 120_000)
 
-// DEV-DEFINITIONS-1: a gate the author declared is never silently dropped. A
-// JSON source that names the approval kind but is malformed, an id two JSON
-// sources declare, and a default-exported approval each refuse the compile.
 test("a malformed, duplicated or default-exported approval refuses the compile", async () => {
   const { readProject } = await import("../src/project.ts")
   const { compileProjectPack } = await import("../src/worker.ts")
@@ -261,8 +227,6 @@ test("a malformed, duplicated or default-exported approval refuses the compile",
   }
 }, 120_000)
 
-// #1469 S10: a fractional threshold compiles to its exact decimal text, never
-// a double (`1000.10`, not `1000.1`); an integer stays a number.
 test("a decimal approval threshold compiles exactly as written", async () => {
   const { readProject } = await import("../src/project.ts")
   const { compileProjectPack } = await import("../src/worker.ts")
@@ -286,9 +250,6 @@ test("a decimal approval threshold compiles exactly as written", async () => {
   }
 }, 120_000)
 
-// #1469 S10: a JSON source's numbers are checked as written, before any
-// rounding: a fractional threshold (`1000.00000000000001` would parse as
-// 1000) refuses the compile; an integer keeps its exact value.
 test("a JSON approval threshold is refused unless it is exact as written", async () => {
   const { readProject } = await import("../src/project.ts")
   const { compileProjectPack } = await import("../src/worker.ts")
@@ -319,8 +280,6 @@ test("a JSON approval threshold is refused unless it is exact as written", async
   }
 }, 120_000)
 
-// #1469 S10: the compiler lowers a threshold from its source text, through a
-// `const` reference, before any Number conversion.
 test("a const or long decimal approval threshold compiles exactly", async () => {
   const { readProject } = await import("../src/project.ts")
   const { compileProjectPack } = await import("../src/worker.ts")

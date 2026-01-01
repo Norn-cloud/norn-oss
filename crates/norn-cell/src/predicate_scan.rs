@@ -1,4 +1,4 @@
-//! Predicate reads over the normalized store (#2770 split from `host`): the
+//! Predicate reads over the normalized store (split from `host`): the
 //! bounded enumeration a [`norn_kernel::PredicateQuery`] admits against.
 
 use norn_kernel::cell_host::JsonObject;

@@ -1,6 +1,5 @@
-//! MANIFEST-BENCH-1 (#1381): BPI Challenge 2019 admitted through one dataset
+//! MANIFEST-BENCH-1: BPI Challenge 2019 admitted through one dataset
 //! manifest, measured phase by phase, beside the per-row path on a slice.
-//!
 //! Opt-in: the log is fetched at test time by `scripts/bench_bpi.py`, with
 //! its pinned SHA-256 and licence check, and flattened by its `csv` command
 //! outside the checkout. Nothing of it is committed.

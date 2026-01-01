@@ -14,6 +14,8 @@
 )]
 
 use super::hosted_read::Mapping;
+use super::query_support::governed::GovernedCommit as _;
+use super::query_support::{CLOCK, TYPE, object_type};
 use norn_api::authz::{AccessRequest, Authorizer, ReadCapability, ReadRequest};
 use norn_api::host::DevHost;
 use norn_api::object_query::ObjectQueryParams;
@@ -23,9 +25,6 @@ use norn_api::refusal::Refusal;
 use norn_api::routes::object_counts;
 use norn_api::scope::{CellScope, ScopeQuery};
 use norn_cell::engine::NativeEngine;
-// #1485 S6: fixtures write through the kernel path, never the raw door.
-use super::query_support::governed::GovernedCommit as _;
-use super::query_support::{CLOCK, TYPE, object_type};
 use norn_cell::{CellStore, CommitBatch, FactWriteRow, MAIN_WORLD};
 use norn_ir::RuntimeValue as V;
 use proptest::prelude::*;

@@ -16,7 +16,7 @@
     clippy::large_futures
 )]
 
-//! The provenance envelope on instances (T8-ID-1, #2603, provenance part):
+//! The provenance envelope on instances (provenance part):
 //! wire round-trip, closed shapes, omitted-vs-`null`, stable ids, and the
 //! published schema.
 

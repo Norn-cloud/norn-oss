@@ -27,8 +27,6 @@ impl Rational {
         }
         let mut a = numerator.checked_abs()?;
         let mut b = denominator;
-        // Euclid's algorithm. The loop leaves through `break`, not `?`, so the
-        // closure extracts to Lean (#717); a failed remainder still refuses.
         let divisor = loop {
             if b == 0 {
                 break Some(a);

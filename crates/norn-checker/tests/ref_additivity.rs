@@ -212,8 +212,6 @@ fn an_inline_requirement_still_needs_the_same_additivity() {
     assert!(errors(&artifacts).contains(object_codes::INTERFACE_PROPERTY_TYPE_MISMATCH));
 }
 
-// ----- METRIC-UNIT-PARTITION-1 ---------------------------------------------------
-
 /// A flow whose unit is stored beside it, in `unit` or (for money) `currency`.
 fn flow(quantity: &Value, required: &Value) -> Vec<ArtifactEnvelope> {
     let mut artifacts = model(

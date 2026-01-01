@@ -73,8 +73,7 @@ impl AdmittedDecision {
         Self::admit_in(root, sub_decisions, binding, TzdbBundle::default_bundle())
     }
 
-    /// [`Self::admit`] against an explicit versioned [`TzdbBundle`] (`#1440`).
-    ///
+    /// [`Self::admit`] against an explicit versioned [`TzdbBundle`] (``).
     /// # Errors
     ///
     /// An [`AdmissionError`] when any admission check fails.
@@ -88,8 +87,7 @@ impl AdmittedDecision {
     }
 
     /// [`Self::admit`], with the rule's `defaults` member as exact runtime
-    /// values parsed from the artifact's source text (#2770).
-    ///
+    /// values parsed from the artifact's source text.
     /// # Errors
     ///
     /// As [`Self::admit`]; [`AdmissionError::InvalidDefault`] when a numeric
@@ -210,14 +208,13 @@ pub fn evaluate(
     evaluate_in(decision, slice, event, budget, TzdbBundle::default_bundle())
 }
 
-/// [`evaluate`] against an explicit versioned [`TzdbBundle`] (`#1440`).
-///
+/// [`evaluate`] against an explicit versioned [`TzdbBundle`] (``).
 /// The bundle digest must match the bundle the decision was admitted under.
 ///
 /// # Errors
 ///
 /// As [`evaluate`], or [`DecisionError::TzdbMismatch`] when `tzdb` differs from
-/// `decision.tzdb_sha256()`.
+/// `decision.tzdb_sha256`.
 pub fn evaluate_in(
     decision: &AdmittedDecision,
     slice: &ValidatedSlice,
@@ -246,8 +243,7 @@ pub fn evaluate_explained(
     evaluate_explained_in(decision, slice, event, budget, TzdbBundle::default_bundle())
 }
 
-/// [`evaluate_explained`] against an explicit versioned [`TzdbBundle`] (`#1440`).
-///
+/// [`evaluate_explained`] against an explicit versioned [`TzdbBundle`] (``).
 /// # Errors
 ///
 /// As [`evaluate_in`].
@@ -287,8 +283,7 @@ pub fn evaluate_explained_with_fact_check(
 }
 
 /// [`evaluate_explained_with_fact_check`] against an explicit versioned
-/// [`TzdbBundle`] (`#1440`).
-///
+/// [`TzdbBundle`] (``).
 /// # Errors
 ///
 /// As [`evaluate_explained_with_fact_check`], or [`DecisionError::TzdbMismatch`].
@@ -330,7 +325,6 @@ fn evaluate_with(
             evaluated: tzdb.sha256().to_owned(),
         });
     }
-    // PRINCIPAL-INPUT-1: declared inputs are bound or nothing evaluates.
     if decision.principal_contract().is_some() != event.principal.is_some() {
         return Err(DecisionError::PrincipalInputUnavailable {
             decision: decision.rule_id().to_owned(),
@@ -480,7 +474,7 @@ fn collect_rows(mut nodes: Vec<NodeTrace>, rows: &mut Vec<MatchedRow>, depth: us
 /// The records one element of a node's trace list stands for. A row or a
 /// child-graph trace (a `collect` table's row, or one iteration of a looped
 /// `first` table or sub-decision) is itself; one iteration of a looped
-/// `collect` table is its list of matched rows, in row order (#1708).
+/// `collect` table is its list of matched rows, in row order.
 fn trace_records(item: &Variable) -> Vec<Variable> {
     match item {
         Variable::Object(_) => vec![item.clone()],
@@ -573,7 +567,7 @@ fn decode_link_change(link: &Value, index: usize) -> Result<LinkChange, Decision
 }
 
 /// A validated fact item as canonical [`FactChange`]s, exactly: one, or one
-/// `set` per property of a `patch` (#3080, [`lower_fact_record`]).
+/// `set` per property of a `patch` ([`lower_fact_record`]).
 fn fact_changes(
     fact: &Value,
     index: usize,
@@ -675,10 +669,9 @@ fn map_engine_error(error: &EvaluationError) -> DecisionError {
 const PATCH_MEMBERS: [&str; 4] = ["op", "objectType", "key", "patch"];
 
 /// The canonical fact changes one decide-output `facts` record stands for
-/// (#3080): a `patch` record lowers to one [`FactChange::Set`] per property
+/// a `patch` record lowers to one [`FactChange::Set`] per property
 /// of its `patch` record, in property-id order; any other record decodes as
 /// one [`FactChange`].
-///
 /// # Errors
 ///
 /// The record is not a fact change: an unknown op, a member its op does not

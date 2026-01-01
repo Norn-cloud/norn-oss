@@ -8,7 +8,7 @@
 
 //! Two-domain correspondence and commit-time enforcement for `core.time`,
 //! `core.TimeInterval`, and `norn-zen/7` temporal interval / DST builtins
-//! (#1584): HR shift scheduling and equipment maintenance booking share the
+//! HR shift scheduling and equipment maintenance booking share the
 //! exact same core interface and kernel invariant evaluation with zero
 //! domain-specific kernel code.
 

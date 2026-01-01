@@ -1,4 +1,4 @@
-//! PRINCIPAL-INPUT-1 (#1091): a synthetic review pack, shared by the hosted
+//! PRINCIPAL-INPUT-1: a synthetic review pack, shared by the hosted
 //! cell tests and the `norn dev` tests. A document is recorded, then approved
 //! by an action whose pinned decision writes `confirmed = principal.isAdmin`.
 use serde_json::{Value, json};

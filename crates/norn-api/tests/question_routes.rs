@@ -10,6 +10,9 @@
 #[path = "../../norn-cell/tests/support/query_lineage.rs"]
 mod lineage_support;
 
+use super::query_support;
+use super::query_support::governed::GovernedCommit as _;
+use super::query_support::*;
 use norn_api::{
     authz::{AccessRequest, Authorizer, ReadCapability, ReadRequest},
     host::DevHost,
@@ -20,10 +23,6 @@ use norn_api::{
     refusal::{Refusal, RefusalCategory},
     scope::{CellScope, ScopeQuery},
 };
-// #1485 S6: fixtures write through the kernel path, never the raw door.
-use super::query_support;
-use super::query_support::governed::GovernedCommit as _;
-use super::query_support::*;
 use norn_cell::{
     CellStore, CommitBatch, FactWriteRow, KnowledgeCutoff, LedgerHead, ObjectRecord,
     compute::{
@@ -63,7 +62,7 @@ enum Mode {
     Historical,
     MissingCutoff,
     WrongCutoff,
-    /// The cutoff is K2: one write, of SYN-MELT-15-1 (#1175).
+    /// The cutoff is K2: one write, of SYN-MELT-15-1.
     SingleWriteCutoff,
     /// WEEK keeps only SYN-MELT-15-1: its other members move a week earlier.
     Singleton,
@@ -78,7 +77,7 @@ struct Runtime {
     resolved: Arc<AtomicUsize>,
     min_disclosed: usize,
 }
-/// The fixture cell's lineage handle key (D53).
+/// The fixture cell's lineage handle key.
 const HANDLE_KEY: [u8; 32] = [7; 32];
 struct Policy;
 impl Authorizer for Policy {
@@ -92,9 +91,6 @@ impl Authorizer for Policy {
                 ["reader", "auditor", "partial", "mixed", "slice"].contains(&actor)
                     && !(actor == "partial" && request.access.resource().id == "SYN-MELT-15-1")
             }
-            // `mixed` sees every member's values but one. `slice` sees every
-            // row's values but holds no collection grant (whole-world Values,
-            // #1175); only `auditor` does.
             ReadCapability::Values => {
                 let id = request.access.resource().id.as_str();
                 let collection = id == request.access.resource().object_type;
@@ -203,7 +199,6 @@ impl QuestionRuntime<NativeEngine> for Runtime {
 fn configured(mode: Mode) -> (DevHost<NativeEngine>, Runtime) {
     let (mut store, mut plan, mut context) = fixture();
     context.scope = physical().key();
-    // #1485 S6: fixtures land through the kernel path, in the main world.
     context.world = norn_cell::MAIN_WORLD.into();
     let initial = store
         .commit(&CommitBatch {
@@ -915,7 +910,7 @@ fn carries(wire: &str, token: &str) -> bool {
     })
 }
 
-/// D53 (1): in a bucket where the reader lacks Values on any member, no
+/// (1): in a bucket where the reader lacks Values on any member, no
 /// value-bearing field of any member reaches the wire, in the answer or the
 /// trace. A member's property cannot be reconstructed from the totals minus
 /// the others, because no other member's property is there.
@@ -984,7 +979,7 @@ fn a_mixed_bucket_discloses_no_member_value_from_which_the_hidden_one_follows() 
     assert_eq!(mixed.rows[WEEK].totals, auditor.rows[WEEK].totals);
 }
 
-/// #1175: a historical answer names its cutoff commit. Its receipt hash commits
+/// a historical answer names its cutoff commit. Its receipt hash commits
 /// to that commit's values, so for a single write the reader lacks Values on it
 /// would confirm a guess offline. Such a reader sees the keyed receipt handle,
 /// and the raw hash appears nowhere in its document; `mixed` lacks Values on
@@ -1014,7 +1009,7 @@ fn a_historical_cutoff_on_a_restricted_single_write_withholds_its_receipt_hash()
     assert_eq!(commit("auditor").0, raw);
 }
 
-/// #1175 (B3): a cell whose ledger chains actual values. K1 writes every
+/// (B3): a cell whose ledger chains actual values. K1 writes every
 /// fixture row with a `created` event each, K2 sets SYN-MELT-15-1's
 /// `recovered` with a `set` event. Returns the host, its runtime, the head
 /// after K1 (the predecessor a reader may already hold) and the head after
@@ -1024,7 +1019,6 @@ fn a_historical_cutoff_on_a_restricted_single_write_withholds_its_receipt_hash()
 fn with_value_events(historical: bool) -> (DevHost<NativeEngine>, Runtime, Chain) {
     let (mut store, base, mut context) = fixture();
     context.scope = physical().key();
-    // #1485 S6: fixtures land through the kernel path, in the main world.
     context.world = norn_cell::MAIN_WORLD.into();
     let writes = fixture_writes();
     store
@@ -1133,7 +1127,7 @@ struct Chain {
     live: LedgerHead,
 }
 
-/// #1175 (B3): `revision.hash` is the unkeyed ledger chain hash. A reader who
+/// (B3): `revision.hash` is the unkeyed ledger chain hash. A reader who
 /// saw the K1 head and then reads the K2 answer could hash candidate values
 /// of K2's one restricted `set` event and compare. A reader without
 /// whole-world Values sees the keyed revision handle instead, in the answer
@@ -1189,7 +1183,7 @@ fn a_live_answer_and_its_trace_withhold_the_ledger_head_from_a_reader_without_va
     assert_eq!(trace("auditor", &audited.lineage_ref).result.revision, head);
 }
 
-/// #1175 (B3): a historical answer's revision is the cutoff ledger head, the
+/// (B3): a historical answer's revision is the cutoff ledger head, the
 /// same unkeyed chain. A reader without whole-world Values (`slice`
 /// included) sees the keyed revision handle and the keyed receipt handle for
 /// the cutoff commit; neither the cutoff head, its predecessor, the live head
@@ -1234,7 +1228,7 @@ fn a_historical_answer_withholds_its_cutoff_ledger_head_from_a_reader_without_va
     assert_eq!(commit.0, receipt);
 }
 
-/// #1175: one commit writes every fixture row, across buckets, and its receipt
+/// one commit writes every fixture row, across buckets, and its receipt
 /// hash commits to all of their values and to the ledger head. A reader
 /// without whole-world Values sees the keyed receipt handle on every
 /// contribution, even in a bucket whose members it may all read (`slice`
@@ -1300,7 +1294,7 @@ fn a_shared_commit_withholds_its_receipt_hash_from_every_bucket_it_wrote() {
     }
 }
 
-/// D53 (2): to a reader lacking Values on any of its members, a bucket with
+/// (2): to a reader lacking Values on any of its members, a bucket with
 /// fewer members than the declared minimum discloses no aggregate: `value`
 /// null, no totals, `suppressed`. A reader with every Values grant sees it, and
 /// buckets at or above the minimum keep their aggregate.
@@ -1351,7 +1345,7 @@ fn a_bucket_below_the_minimum_is_suppressed_for_a_reader_missing_values() {
     }
 }
 
-/// D53 (3): the public `lineageRef` is a keyed handle, never the content hash
+/// (3): the public `lineageRef` is a keyed handle, never the content hash
 /// of the rows. Recomputing the hash from restored (unredacted) rows does not
 /// produce it, the internal pin does not open a trace, and only this cell's
 /// key maps the handle back.
@@ -1467,7 +1461,7 @@ fn a_short_handle_key_refuses() {
     );
 }
 
-/// #1175 (B4): a cell holding a real quarantined observation, the retained
+/// (B4): a cell holding a real quarantined observation, the retained
 /// quarantine fixture's capture of SYN-MELT-15-1 with `recovered` 80 000 above
 /// its input (`fixtures/demo/answers/scrap-yield.quarantine.finding.json`).
 /// With `historical`, the answer is at that capture's cutoff and a corrected
@@ -1569,7 +1563,7 @@ fn with_quarantine(
     )
 }
 
-/// #1175 (B4): `result.exclusions` maps a quarantined record to its finding
+/// (B4): `result.exclusions` maps a quarantined record to its finding
 /// ID, and the finding identity hashes that record's canonical values without
 /// a key, so the raw ID confirms a guessed hidden value offline. A reader
 /// without whole-world Values (`reader` with Population only, `mixed`, and
@@ -1603,7 +1597,7 @@ fn a_live_answer_withholds_its_quarantine_finding_ids_from_a_reader_without_valu
     );
 }
 
-/// #1175 (B4): a historical answer at the quarantining capture keeps the
+/// (B4): a historical answer at the quarantining capture keeps the
 /// exclusion after a later correction cleared it live; its finding ID follows
 /// the same projection as the live answer's.
 #[test]
@@ -1636,7 +1630,7 @@ fn a_historical_answer_withholds_its_quarantine_finding_ids_from_a_reader_withou
 /// Every registry pack, derived as a cell would: no listed metric names an
 /// internal encoding (a semantic model's `norn_path_…` field or an encoded
 /// object name). A linked time is its definition's path: the property and the
-/// links to it (METRIC-GRAIN-LINK-1).
+/// links to it.
 #[test]
 fn no_listed_metric_names_an_internal_encoding_in_any_pack() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -1780,7 +1774,7 @@ fn fixture_keys() -> Vec<String> {
         .collect()
 }
 
-/// S2 (#1547): a deleted row keeps its labelled versions. A source labelled
+/// S2: a deleted row keeps its labelled versions. A source labelled
 /// every conversion's `metal` (`pii.contact`), then every conversion was
 /// deleted, so no live row carries the label and the live check passes. An
 /// as-of answer at the cutoff before the delete, and a live trace as answered
@@ -1883,7 +1877,7 @@ fn a_historical_question_on_a_deleted_labelled_field_is_refused() {
     );
 }
 
-/// S2a (#1547): a metric's default filter is a predicate on row values too.
+/// S2a: a metric's default filter is a predicate on row values too.
 /// The question neither groups nor filters by anything; its sums carry
 /// `metal = gold` as their metrics' default, the only predicate it reads. Every conversion's `metal` was
 /// labelled and then deleted, so the as-of total at the cutoff before the
@@ -2004,7 +1998,6 @@ fn a_question_on_a_field_whose_values_carry_a_runtime_label_is_refused_at_answer
     let labeled = |labels: bool| {
         let (mut store, plan, mut context) = fixture();
         context.scope = physical().key();
-        // #1485 S6: fixtures land through the kernel path, in the main world.
         context.world = norn_cell::MAIN_WORLD.into();
         install_runtime_marking(&mut store, &context.scope);
         let writes = fixture_writes();
@@ -2431,7 +2424,7 @@ fn run_marking_race(secret_metal: &str, kind: MarkingRaceKind) -> Refusal {
     }
 }
 
-/// S2b (#1559): if another connection commits a labelled row between the
+/// S2b: if another connection commits a labelled row between the
 /// pre-evaluation marking check and evaluation, both `get_answer` (including
 /// transient-delete and evaluator-error paths) and `get_numeric_trace` discard
 /// the raced result and refuse without leaking any bucket key. Two worlds
@@ -2685,7 +2678,7 @@ fn seed_main_and_fork_hosts() -> ForkHostFixture {
     assert_ne!(
         main_head.hash,
         norn_cell::system::GENESIS_HASH,
-        "main ledger head must be non-genesis so D53 revision keying is exercised"
+        "main ledger head must be non-genesis so revision keying is exercised"
     );
     let main_cutoff = KnowledgeCutoff {
         recorded_at: LogicalTime::from_millis(main_commit.receipt().body.logical_time),
@@ -2717,7 +2710,7 @@ fn seed_main_and_fork_hosts() -> ForkHostFixture {
     assert_ne!(
         fork_head.hash,
         norn_cell::system::GENESIS_HASH,
-        "fork ledger head must be non-genesis so D53 revision keying is exercised"
+        "fork ledger head must be non-genesis so revision keying is exercised"
     );
     assert_ne!(fork_head.hash, main_head.hash);
 
@@ -2754,8 +2747,6 @@ fn seed_main_and_fork_hosts() -> ForkHostFixture {
 }
 
 fn assert_fork_restricted_disclosure(f: &ForkHostFixture) {
-    // Restricted reader (`mixed` lacks Values on SYN-MELT-15-1): D53 suppresses
-    // the 5-row bucket (min_disclosed = 6) and keys revision, pin.base, and fork pins.
     let main_mixed = get_answer(&f.main_host, &scope(), Some("mixed"), QUESTION, &f.runtime)
         .expect("main mixed answer");
     let fork_mixed = get_fork_answer(&f.fork_host, &scope(), Some("mixed"), QUESTION, &f.runtime)
@@ -2793,9 +2784,9 @@ fn assert_fork_restricted_disclosure(f: &ForkHostFixture) {
     );
 }
 
-/// Core 08 (E1, #1944): `get_fork_answer` on a forked host dispatches through
+/// Core 08 (E1): `get_fork_answer` on a forked host dispatches through
 /// `evaluate_in_fork`, labels the answer simulated under the durable fork pin,
-/// enforces D53 bucket suppression and keyed fork handles, refuses cross-world
+/// enforces bucket suppression and keyed fork handles, refuses cross-world
 /// misuse on `get_answer` and `get_fork_answer`, and composes cleanly through
 /// `compare_main_and_fork`.
 #[test]

@@ -3,22 +3,19 @@
 //! Ring 0 — pure, portable semantic core; see `AGENTS.md` for the allowed and
 //! forbidden dependencies. `norn-ir` holds the typed IR; every check over it
 //! lives here (SKELETON.md: "`validate_*` functions move to `norn-checker`").
-//!
-//! T1-CHK-1 (#2524) moved the existing validators out of `norn-ir` with zero
+//! Moved the existing validators out of `norn-ir` with zero
 //! behaviour change: artifact-envelope and graph-load checks ([`envelope`]),
 //! ontology packs ([`ontology`]), sealing ([`sealing`]), the quantity-ledger
 //! checker and posting boundary ([`quantity_ledger`], [`posting`]). They still
 //! emit the legacy [`norn_ir::Diagnostic`] wire type; [`Diagnostic`] is the
 //! checker model with stable codes and JSON-pointer [`Span`]s that they map
 //! onto. Every code is registered in [`codes`], and [`diagnostics_to_json`]
-//! is the stable JSON output (T1-CHK-2).
-//!
+//! is the stable JSON output.
 //! [`check_artifact_set_with_receipt`] issues the [`CheckReceipt`] of an
 //! artifact-set check: the set's identity, the resource-limit profile, the
 //! ZEN Expression type environment and checker profile, the checker version,
-//! and a digest of the findings ([`receipt`], #2851).
+//! and a digest of the findings ([`receipt`]).
 
-// Deterministic core policy (#3299); host adapters retain their own arithmetic/collections.
 #![deny(clippy::disallowed_types)]
 
 pub mod action_set;

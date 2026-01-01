@@ -6,11 +6,6 @@ import { isMessage, msg, messageId } from "../src/builder/widget.ts"
 import { TOOL_ROOT } from "../src/profile.ts"
 import { checker } from "./checker.ts"
 
-/**
- * Studio's server-held pages (#1762 milestone C2): `registry/studio/*.ts` lower to
- * `registry/studio/artifacts/<artifactId>.json`, the definitions the demo workspace serves, and each
- * page's islands to the registry Studio is typed by. NORN_PACKS_UPDATE=1 regenerates both.
- */
 const REPO = join(TOOL_ROOT, "../..")
 const update = process.env.NORN_PACKS_UPDATE === "1"
 const { recordPageArtifact, RECORD_PAGE_ID } = await import("../../../registry/studio/record-page.ts")

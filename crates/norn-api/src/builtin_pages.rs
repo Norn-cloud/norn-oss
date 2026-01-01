@@ -1,8 +1,7 @@
 //! Studio's built-in page documents: the lowered pages of `registry/studio/artifacts`, compiled
 //! into every host and served on `GET /v1/definitions` (`builtins`) to each workspace that has not
 //! installed a definition with the same id.
-//!
-//! Studio draws its record page from a definition the cell serves (#1762 C2). A workspace that
+//! Studio draws its record page from a definition the cell serves. A workspace that
 //! never installed one (a pack project, any `norn init` template, a hosted cell) still has records
 //! to open, so the host serves the page itself. The workspace's own definition wins: a workspace
 //! that installed `norn.studio.record.widget` is served that, and no built-in beside it.

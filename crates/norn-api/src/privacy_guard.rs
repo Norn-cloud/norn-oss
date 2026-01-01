@@ -1,8 +1,6 @@
 //! PRIVACY-GUARD-1: the AI never sees personal data.
-//!
 //! Every model or agent call Norn makes sends a prompt through this guard
 //! first (`POST /v1/guard:prompt`):
-//!
 //! - **Markings first.** Values of marked properties are replaced by typed
 //!   placeholder tokens numbered per call (`[CUSTOMER_1]`, `[EMAIL_1]`): the
 //!   context records the caller names, and any marked value of the cell that
@@ -19,7 +17,6 @@
 //!   is all a model receives, and each token's source (a field reference
 //!   with its markings, or a detected literal). Nothing returned to the
 //!   caller carries a value.
-//!
 //! A reply is restored with `POST /v1/guard/{id}:restore`: a field token
 //! becomes its value only when the PDP allows the reader `norn.reveal` for
 //! every marking of the field, and each such restore is a logged reveal
@@ -564,8 +561,7 @@ fn revealable<E: SqlEngine>(host: &DevHost<E>, actor: &str, markings: &[String])
 
 /// Replace marked values (context fields first, then any marked value the
 /// text names) and detected identifiers with numbered tokens.
-///
-/// GUARD-ORACLE-1 (#1702): a context field the caller may not reveal is
+/// GUARD-ORACLE-1: a context field the caller may not reveal is
 /// tokenized by its identity alone, never by its value, and free text is
 /// matched only against `revealed` values: so the prompt reads the same
 /// whether a guess in the text equals such a field or not.
@@ -652,7 +648,7 @@ fn tokenize(
 
 /// The context block: each record's fields, marked ones as tokens.
 /// Every marked property, stored or not and whatever its type, shows as its
-/// token (GUARD-ORACLE-1); the rest as stored.
+/// token; the rest as stored.
 fn context_block(rows: &[ObjectRecord], field_tokens: &BTreeMap<FieldRef, String>) -> String {
     let mut block = String::new();
     for row in rows {
@@ -706,7 +702,6 @@ fn checked_key(request: &NornGuardRequest) -> Result<&str, Refusal> {
 }
 
 /// PRIVACY-GUARD-1: tokenize a prompt for a model call (see the module docs).
-///
 /// # Errors
 /// An invalid body (400), a denied or unreadable context record (404), or a
 /// host failure. Nothing is sent anywhere: the caller sends `safePrompt`.
@@ -726,11 +721,6 @@ pub fn guard<E: SqlEngine>(
         context_fields,
         scanned,
     } = read_candidates(host, request)?;
-    // Only values this caller may reveal are matched in free text: matching
-    // any other would confirm a value (and name its record) to someone who
-    // may only see its pseudonym. Those fall to the detector pass. A context
-    // field is no exception (GUARD-ORACLE-1): reading its row is not
-    // revealing its value.
     let revealed = |candidate: &Candidate| revealable(host, actor, &candidate.markings);
     let scanned: Vec<Candidate> = scanned
         .into_iter()
@@ -890,7 +880,6 @@ fn pieces<'a>(text: &'a str, known: &BTreeMap<&str, &Entry>) -> Vec<(&'a str, bo
 }
 
 /// PRIVACY-GUARD-1: restore a text that uses a guard's tokens for `actor`.
-///
 /// # Errors
 /// An invalid body (400), an unknown guard (404), a denied gate (403) or a
 /// host failure.

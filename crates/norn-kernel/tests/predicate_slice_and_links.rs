@@ -1,4 +1,4 @@
-//! End-to-end acceptance tests for issue #1586:
+//! End-to-end acceptance tests for issue
 //! - Generic bounded `SliceKey::Predicate` fenced reads (`TXN-PHANTOM`)
 //! - Checked `DecisionOutput.links: Vec<LinkChange>` for atomic multi-object
 //!   `synchronousRule` writers (lifting the static 16-link cap)
@@ -938,10 +938,6 @@ fn unauthorized_predicate_member_and_invalid_decision_links_refuse_with_zero_wri
     );
     Ok(())
 }
-
-// =========================================================================
-// Round-1 adversarial regression tests (Blockers 1, 2, 3, 4, 6, 7)
-// =========================================================================
 
 fn put_link(
     cell: &mut Cell,
@@ -2015,7 +2011,7 @@ fn r3_blocker4_hidden_row_past_max_items_plus_one_conceals_as_target_not_found()
     Ok(())
 }
 
-/// AUTH-INDEPENDENT-PERSON (#618): an approval binds the predicate membership
+/// AUTH-INDEPENDENT-PERSON: an approval binds the predicate membership
 /// its commit was decided on, which also decides the markings its writes
 /// inherit. A new member in the window that overlaps nothing changes the
 /// prepared commit, and the commit under the earlier approval is refused.

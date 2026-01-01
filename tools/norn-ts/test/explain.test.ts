@@ -1,12 +1,3 @@
-/**
- * #517 `norn explain` in a project: init → explain → break → explain names the
- * source line and the registry's guidance → repair. The report is the checker
- * ABI's `norn/explain@2`, the same one the native `norn explain --defs` prints.
- *
- * One diagnostic model: whatever makes `norn explain` refuse, every diagnostic
- * it prints is `norn/diagnostic@2` with a registered code and exactly that
- * code's registered guidance (`expectV2`).
- */
 import { expect, test } from "bun:test"
 import { spawnSync } from "node:child_process"
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"

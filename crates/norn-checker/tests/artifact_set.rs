@@ -6,9 +6,8 @@
     reason = "integration-test crate"
 )]
 
-//! T1-CHK-5 (#2387): the artifact-set resolver and the T3 entry point that
+//! The artifact-set resolver and the T3 entry point that
 //! runs the per-kind set checks over the resolved set.
-//!
 //! The cases are data: `fixtures/ir/artifact-set/*.case.json` each name an
 //! installed base, an optional tenant layer, and candidate artifacts (a
 //! fixture path under `fixtures/`, optionally with top-level envelope members
@@ -360,7 +359,7 @@ fn kind_compatibility_is_layered() {
     assert!(may_reference(&ArtifactKind::Mapping, &BusinessPack));
 }
 
-/// T3-DEC-1: each `RuleIR` v2 sub-decision set code has a negative case.
+/// Each `RuleIR` v2 sub-decision set code has a negative case.
 #[test]
 fn rule_ir_v2_sub_decision_codes_have_negative_cases() {
     use norn_checker::jdm_profile::codes as profile;
@@ -374,7 +373,7 @@ fn rule_ir_v2_sub_decision_codes_have_negative_cases() {
     }
 }
 
-/// T1-CHK-3 (#2526, #2417): each scope, identity, effect-target, and
+/// Each scope, identity, effect-target, and
 /// write-set code of the set check has a negative case, and is a registered
 /// T3 code.
 #[test]
@@ -411,7 +410,7 @@ fn set_check_codes_have_negative_cases() {
     }
 }
 
-/// T3-LIFE-2 (#2673): every lifecycle-write code of a decision or an action
+/// Every lifecycle-write code of a decision or an action
 /// has a negative artifact-set case, and the write hook's
 /// `lifecycle.validation.undeclared_write` is reached from a decide graph.
 #[test]
@@ -456,8 +455,6 @@ fn lifecycle_write_codes_have_negative_cases() {
         ]),
         "a direct lifecycle write is rejected from a decision, an upsert, and a transition action"
     );
-    // T3-LIFE-3 (#2867): a transition action's lifecycle and transition id
-    // are checked like a decision's, each with its own negative case.
     let transition_actions: BTreeSet<(String, String)> = cases()
         .iter()
         .flat_map(|(_, case)| case["expect"].as_array().cloned().unwrap_or_default())

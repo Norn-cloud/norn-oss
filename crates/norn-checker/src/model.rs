@@ -1,6 +1,5 @@
-//! `ModelIR` admission (#1171 M1): a model is a typed definition whose
+//! `ModelIR` admission: a model is a typed definition whose
 //! internals stay opaque.
-//!
 //! Per model (`check_local`): the payload decodes into the strict
 //! [`ModelRoot`]; the model id, the input type name, every feature, the
 //! target, every output and every contract id are well-formed, and ids are
@@ -11,7 +10,6 @@
 //! names an output and its rule applies to that output's type (`range` and
 //! `finite` to numeric outputs, `oneOf` to categorical ones and only with
 //! declared enum values).
-//!
 //! Over an artifact set (`check_model_set`): each candidate model's input
 //! object type resolves in the candidate set or the installed base, and every
 //! feature and the target names a property of it (own, inherited through
@@ -20,7 +18,7 @@
 //! boolean or `enum` for the target. A `ref` property is resolved through the
 //! shared property types of the set and the base; one that does not resolve
 //! there is refused rather than guessed. A model that names a predictions
-//! type (#1171 M4) is admitted only when that type resolves, has text
+//! type is admitted only when that type resolves, has text
 //! properties `subject` and `model_version`, and declares every output as a
 //! property of the same type (a decimal's scale and unit, an enum's values
 //! as a superset) and the same nullability. A model never trains on

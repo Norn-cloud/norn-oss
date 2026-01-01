@@ -1,11 +1,9 @@
-//! Lifecycle soundness, structural layer (LIFE-SOUND-1..8, Core 05; #1126).
-//!
+//! Lifecycle soundness, structural layer (LIFE-SOUND-1..8, Core 05).
 //! "No dead ends": every run of a lifecycle reaches a good or compensated ending. The local
 //! check `lifecycle.validation.dead_end_state` only finds a state with no exit; a cycle with no
 //! way out (a trap) passes it. This pass lowers the effective machine to a
 //! `soundness::Net` and checks option to complete over the whole graph, with timers
 //! and external events as edges so they are visible to it:
-//!
 //! - an unguarded transition, timer or event is a **must** edge; a guarded one is **may**, so
 //!   a state whose only way to an ending crosses a guard is Unknown (`completion_unknown`),
 //!   never a pass. Guards and laws are decided over finite rows by
@@ -63,7 +61,7 @@ pub mod codes {
     /// A governing law refuses a fact transition (graph layer).
     pub const FACT_REFUSED: &str = "lifecycle.soundness.fact_refused";
     /// A defeasible `within` deadline could be cancelled by its exception in a state from
-    /// which no declared good or compensated ending is reachable (LIFE-SOUND-9).
+    /// which no declared good or compensated ending is reachable.
     pub const CANCELLATION_DEAD_END: &str = "lifecycle.soundness.cancellation_dead_end";
 }
 
@@ -394,8 +392,6 @@ pub(crate) fn check_machine(machine: &Machine<'_>) -> Vec<Finding> {
         return out;
     }
     let net = net(machine);
-    // D84: a chart that declares no LIFE-SOUND member keeps its admission output except for
-    // refuted findings; Unknown and a missing ending are reported once the chart opts in.
     let opted_in = !machine.endings.is_empty()
         || !machine.events.is_empty()
         || machine.transitions.iter().any(|edge| {
@@ -459,7 +455,6 @@ pub(crate) fn check_machine(machine: &Machine<'_>) -> Vec<Finding> {
             .and_then(|position| verdict.states.get(position))
             .is_some_and(|outcome| outcome.reachable)
     };
-    // LIFE-SOUND-6: every reachable non-terminal state handles or ignores every event.
     for event in &machine.events {
         for state in machine.states.iter().copied() {
             if machine.terminal.contains(state) || !reachable(state) {
@@ -485,7 +480,6 @@ pub(crate) fn check_machine(machine: &Machine<'_>) -> Vec<Finding> {
             }
         }
     }
-    // LIFE-SOUND-7: waiting on the world needs a deadline, and a deadline needs a remedy.
     for state in machine.states.iter().copied() {
         if machine.terminal.contains(state) || !reachable(state) {
             continue;
@@ -644,7 +638,6 @@ fn check_compensation(machine: &Machine<'_>, out: &mut Vec<Finding>) {
     }
 }
 
-/// Why a defeasible `within` deadline is refused (LIFE-SOUND-9; ruling on #1313).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CancellationRefusal {
     /// The trigger is not a transition of the lifecycle.
@@ -705,7 +698,6 @@ fn good_outcome(outcome: Option<LifecycleOutcome>) -> bool {
 /// ending (`completed`, `compensated`, `resting`) is reachable along unguarded edges. An
 /// unclassified terminal is not a declared ending. The relaxation is gated by this proof, never
 /// a default.
-///
 /// # Errors
 /// [`CancellationRefusal`]: an unknown trigger, or the failing states with the smallest
 /// blocking set.
@@ -1197,7 +1189,7 @@ mod tests {
     }
 
     /// With no ending only the completion findings are moot: a timer cycle and an
-    /// unhandled event are still reported (LIFE-SOUND-6, LIFE-SOUND-7).
+    /// unhandled event are still reported.
     #[test]
     fn a_chart_without_endings_still_checks_timers_and_events() {
         let states = ["a", "b"];
@@ -1253,7 +1245,6 @@ mod tests {
             ]
         }));
         let states = ["active", "building"];
-        // D84: a chart that declares no LIFE-SOUND member keeps its admission output.
         assert_eq!(
             check_machine(&Machine::declared(&chart, states.to_vec())),
             []

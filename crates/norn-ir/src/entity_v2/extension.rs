@@ -1,18 +1,3 @@
-//! Tenant and package extensions of object types (T1-ONT-1c, #2513; ruling
-//! 2026-09-09 §5 "tenant extension namespace", narrowed by 2026-09-25 §27).
-//!
-//! Base types are read-only to the layers that install them. A layer adds to
-//! an installed type through an [`ObjectTypeExtension`]: new properties
-//! whose ids are `ns__name`, where `ns` is the layer's
-//! [`ExtensionNamespace`] (the Salesforce managed-package model). Base
-//! member ids never contain `__`, so an extension member can never shadow a
-//! base member, today or after a base package upgrade, and two layers'
-//! extensions never collide. An extension may also add links (T1-ONT-1d,
-//! #2514), whose ids and inverse roles are `ns__name` too.
-//!
-//! Every rule (namespace grammar, member prefixes, shadowing, the tenant
-//! layer's namespace) is a `norn-checker` diagnostic, not a decode error.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -30,7 +15,7 @@ pub const EXTENSION_NAMESPACE_PATTERN: &str = r"^[a-z][a-z0-9]*$";
 pub const EXTENSION_MEMBER_SEPARATOR: &str = "__";
 
 /// The namespace a tenant (or a package) adds members under (`acme`).
-/// Allocated by the registry (T8-REG-4); unique per tenant.
+/// Allocated by the registry; unique per tenant.
 #[derive(
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]

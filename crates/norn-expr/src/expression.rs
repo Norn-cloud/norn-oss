@@ -65,10 +65,8 @@ fn zen_tzdb(bundle: &TzdbBundle) -> Arc<dyn TzdbLookup> {
 }
 
 /// A compiled ZEN standard expression, ready to evaluate repeatedly.
-///
 /// Compilation checks syntax only; it does not type-check the expression
-/// against an environment (T1-EXPR-2/3) or enforce the Norn profile
-/// (T1-EXPR-6).
+/// against an environment (/3) or enforce the Norn profile.
 #[derive(Clone)]
 pub struct Expression {
     source: String,
@@ -139,7 +137,7 @@ impl Expression {
     /// independent expressions without refunding the work before a runtime
     /// error.
     ///
-    /// `units_used` reports charged work, capped at `budget.units()`. A charge
+    /// `units_used` reports charged work, capped at `budget.units`. A charge
     /// that exceeds the remaining budget can exhaust evaluation before all
     /// remaining units are spent.
     #[must_use]
@@ -215,7 +213,6 @@ impl Expression {
     /// VAL-EXACT-1: the compile [`Self::evaluate_admitted_metered`] runs before
     /// evaluating, as an admission check. An expression this accepts compiles
     /// at every evaluation; one it refuses would refuse every evaluation.
-    ///
     /// # Errors
     /// The exact profile's findings, when the expression needs that profile.
     pub fn check_admitted(
@@ -227,7 +224,6 @@ impl Expression {
     }
 
     /// VAL-EXACT-1: [`Self::check_admitted`] against an explicit versioned [`TzdbBundle`].
-    ///
     /// # Errors
     /// The exact profile's findings, when the expression needs that profile.
     pub fn check_admitted_in(
@@ -560,9 +556,6 @@ impl Expression {
                 });
             }
             let result = result.map_err(map_isolate_error)?;
-            // Converting the result copies every value it holds, and zen
-            // values share structure (`map(xs, xs)` is |xs| handles to one
-            // list), so the copy is charged too before it is made (T1-EXPR-4).
             let output = copy_cost(&result, meter.remaining());
             meter
                 .charge(output)
@@ -719,11 +712,10 @@ impl fmt::Debug for UnaryTest {
 }
 
 /// How an admitted expression runs in one environment for one expected type.
-///
 /// Only [`Expression::prepare_admitted`] makes one, so its choice of evaluator
 /// cannot be forged, and it remembers the source it was prepared from:
 /// [`Expression::evaluate_prepared`] refuses one prepared from a different
-/// expression (VAL-EXACT-1).
+/// expression.
 #[derive(Clone, Debug)]
 pub struct PreparedAdmission {
     source: String,
@@ -889,7 +881,7 @@ fn copy_cost(value: &Variable, cap: u64) -> u64 {
 
 /// The `norn-expr/4` source bounds (length, bracket nesting), checked before
 /// zen parses and compiles recursively: an over-deep source is rejected as a
-/// compile error instead of exhausting the stack (T1-EXPR-4, #2852 risk).
+/// compile error instead of exhausting the stack (risk).
 fn source_bounds(source: &str, unary: bool) -> Result<(), ExprError> {
     match crate::check::bounds::lexical(source, &crate::check::StructuralLimits::NORN_EXPR_4, unary)
     {

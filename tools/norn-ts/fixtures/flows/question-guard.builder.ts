@@ -1,7 +1,7 @@
-// Read-only question guard (QUESTION-STEP-1): evaluates an admitted question
-// with RequiredSources freshness enforcement. Stale or incomplete required
-// sources settle as typed StaleSource and withhold the downstream action;
-// fresh Answered results route into the governed action.
+
+
+
+
 import { S, X, actionFn, catchTag, flow, perform, questionFn, route, succeed } from "../../src/builder/index.ts"
 
 const CHECK_STOCK = questionFn("freshness.order_line_qty")

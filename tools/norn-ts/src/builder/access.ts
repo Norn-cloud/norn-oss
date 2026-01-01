@@ -1,10 +1,3 @@
-/**
- * Closure-free AccessIR builder (T7-TS-2, #2690): the lowering target of
- * `Norn.access`. Mirrors `AccessIr` in `crates/norn-ir/src/access.rs`: permit
- * rules, each a conjunction of typed conditions under a mandatory structural
- * scope conjunct. The grammar is closed (no expression node); the Rust
- * checker validates it and compiles it to Cedar.
- */
 import type { Json } from "../canonical.ts"
 import { type BuildDiagnostic, Diagnostics, type SourceLocation, located } from "./diagnostics.ts"
 import { type EnvelopeOptions, envelope } from "./envelope.ts"
@@ -45,12 +38,6 @@ export interface AccessRuleDecl {
   readonly allOf?: ReadonlyArray<AccessCondition>
 }
 
-/**
- * One declared entry of the principal attribute catalog (#1091), mirroring
- * `PrincipalCatalogEntry` in `crates/norn-ir/src/access.rs`: a role (`bool`),
- * a named role bundle (`stringSet`) or a scoped attribute a decision may read
- * as a typed principal input.
- */
 export interface PrincipalCatalogEntry {
   readonly name: string
   readonly type: "bool" | "long" | "string" | "stringSet"

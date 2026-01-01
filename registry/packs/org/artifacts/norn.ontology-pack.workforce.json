@@ -18,7 +18,7 @@
         "mappingId": "map.norn.org.unit.w3c-org",
         "relation": "close_match",
         "reviewedAt": "2026-11-23T00:00:00Z",
-        "reviewedBy": "hr-vertical (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "sourceId": "source.w3c-org",
         "termId": "norn.org.unit"
       },
@@ -32,7 +32,7 @@
         "mappingId": "map.norn.org.post.w3c-org",
         "relation": "close_match",
         "reviewedAt": "2026-11-23T00:00:00Z",
-        "reviewedBy": "hr-vertical (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "sourceId": "source.w3c-org",
         "termId": "norn.org.post"
       },
@@ -46,7 +46,7 @@
         "mappingId": "map.norn.org.membership.w3c-org",
         "relation": "close_match",
         "reviewedAt": "2026-11-23T00:00:00Z",
-        "reviewedBy": "hr-vertical (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "sourceId": "source.w3c-org",
         "termId": "norn.org.membership"
       },
@@ -60,7 +60,7 @@
         "mappingId": "map.norn.time.calendar.w3c-time",
         "relation": "related_match",
         "reviewedAt": "2026-11-23T00:00:00Z",
-        "reviewedBy": "hr-vertical (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "sourceId": "source.w3c-time",
         "termId": "norn.time.calendar"
       },
@@ -74,7 +74,7 @@
         "mappingId": "map.norn.hr.pii.compensation.dpv",
         "relation": "close_match",
         "reviewedAt": "2026-11-26T00:00:00Z",
-        "reviewedBy": "hr-vertical (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "sourceId": "source.w3c-dpv",
         "termId": "norn.hr.marking.pii.compensation"
       },
@@ -88,7 +88,7 @@
         "mappingId": "map.norn.hr.pii.gov.id.dpv",
         "relation": "close_match",
         "reviewedAt": "2026-11-26T00:00:00Z",
-        "reviewedBy": "hr-vertical (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "sourceId": "source.w3c-dpv",
         "termId": "norn.hr.marking.pii.gov.id"
       },
@@ -102,7 +102,7 @@
         "mappingId": "map.norn.hr.pii.demographic.dpv",
         "relation": "related_match",
         "reviewedAt": "2026-11-26T00:00:00Z",
-        "reviewedBy": "hr-vertical (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "sourceId": "source.w3c-dpv",
         "termId": "norn.hr.marking.pii.demographic"
       },
@@ -116,7 +116,7 @@
         "mappingId": "map.norn.hr.pii.biometric.dpv",
         "relation": "close_match",
         "reviewedAt": "2026-11-26T00:00:00Z",
-        "reviewedBy": "hr-vertical (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "sourceId": "source.w3c-dpv",
         "termId": "norn.hr.marking.pii.biometric"
       },
@@ -130,7 +130,7 @@
         "mappingId": "map.norn.hr.pii.medical.dpv",
         "relation": "close_match",
         "reviewedAt": "2026-11-26T00:00:00Z",
-        "reviewedBy": "hr-vertical (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "sourceId": "source.w3c-dpv",
         "termId": "norn.hr.marking.pii.medical"
       },
@@ -144,7 +144,7 @@
         "mappingId": "map.norn.hr.pii.performance.dpv",
         "relation": "close_match",
         "reviewedAt": "2026-11-26T00:00:00Z",
-        "reviewedBy": "hr-vertical (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "sourceId": "source.w3c-dpv",
         "termId": "norn.hr.marking.pii.performance"
       },
@@ -158,7 +158,7 @@
         "mappingId": "map.norn.hr.employment.hropen",
         "relation": "close_match",
         "reviewedAt": "2026-11-26T00:00:00Z",
-        "reviewedBy": "hr-vertical (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "sourceId": "source.hr-open-standards",
         "termId": "norn.hr.employment"
       },
@@ -172,7 +172,7 @@
         "mappingId": "map.norn.hr.attendance.event.hropen",
         "relation": "close_match",
         "reviewedAt": "2026-11-26T00:00:00Z",
-        "reviewedBy": "hr-vertical (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "sourceId": "source.hr-open-standards",
         "termId": "norn.hr.attendance.event"
       },
@@ -186,7 +186,7 @@
         "mappingId": "map.norn.hr.payroll.payslip.hropen",
         "relation": "close_match",
         "reviewedAt": "2026-11-26T00:00:00Z",
-        "reviewedBy": "hr-vertical (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "sourceId": "source.hr-open-standards",
         "termId": "norn.hr.payroll.payslip"
       },
@@ -200,7 +200,7 @@
         "mappingId": "map.norn.hr.talent.job.opening.hropen",
         "relation": "close_match",
         "reviewedAt": "2026-11-26T00:00:00Z",
-        "reviewedBy": "hr-vertical (agent, proposed)",
+        "reviewedBy": "agent (proposed)",
         "sourceId": "source.hr-open-standards",
         "termId": "norn.hr.talent.job.opening"
       }

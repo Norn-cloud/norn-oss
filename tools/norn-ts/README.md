@@ -7,19 +7,19 @@ Install the exact dependencies with `bun install --frozen-lockfile`.
 
 ## Fast local setup (no Rust build)
 
-Download the verified prebuilt runtime (`norn-checker-wasm`, `norn-dev-host`, and `norn`) once into `~/.cache/norn/runtime/`:
+Download the verified prebuilt runtime (`norn-checker-wasm`, `norn-dev-host`, and `norn`) once into `$XDG_CACHE_HOME/norn/runtime/`:
 
 ```bash
 bun src/cli.ts setup                  # or from repo root: scripts/dev/fetch-local-runtime.sh
 ```
 
-Once cached, `norn check`, `norn explain`, and `norn dev` auto-discover `~/.cache/norn/runtime/` with zero extra environment variables (respecting `XDG_CACHE_HOME` and `NORN_CACHE_DIR`). Override with `NORN_CHECKER_WASM_PKG` or `NORN_DEV_HOST_BIN` whenever testing a local Rust build (for example from `crates/norn-checker-wasm/scripts/build-pkg.sh`).
+Once cached, `norn check`, `norn explain`, and `norn dev` auto-discover `$XDG_CACHE_HOME/norn/runtime/` with zero extra environment variables (respecting `XDG_CACHE_HOME` and `NORN_CACHE_DIR`). Override with `NORN_CHECKER_WASM_PKG` or `NORN_DEV_HOST_BIN` whenever testing a local Rust build (for example from `crates/norn-checker-wasm/scripts/build-pkg.sh`).
 
 ## Which CLI (`norn` vs `norn-ts`)
 
 This package's `bin` is `norn-ts` (`src/cli.ts`), so it never collides on `PATH` with
-the native Rust CLI `norn` (`crates/norn-cli`, cached at `~/.cache/norn/runtime/bin/norn`,
-[#1451](https://github.com/Norn-cloud/norn-oss/issues/1451)). From this directory, run
+the native Rust CLI `norn` (`crates/norn-cli`, cached at `$XDG_CACHE_HOME/norn/runtime/bin/norn`,
+). From this directory, run
 `norn-ts` as `bun src/cli.ts`; in a project made by `norn-ts init`, run `bunx norn-ts`.
 Native Rust `norn` also provides `check --source`, `check --artifacts`, `compile`, `fmt`,
 `test`, `dev`, `explain`, `eval`, `mcp`, and `cell`. See the
@@ -27,10 +27,10 @@ Native Rust `norn` also provides `check --source`, `check --artifacts`, `compile
 
 ## Commands
 
-- `setup [--version TAG] [--base-url URL]` fetches and SHA-256 verifies the prebuilt `norn-checker-wasm`, `norn-dev-host`, and `norn` runtime into `~/.cache/norn/runtime/`.
+- `setup [--version TAG] [--base-url URL]` fetches and SHA-256 verifies the prebuilt `norn-checker-wasm`, `norn-dev-host`, and `norn` runtime into `$XDG_CACHE_HOME/norn/runtime/`.
 - `init <dir>` creates a project (`norn.json`, `src/`, `AGENTS.md`) and installs it.
 - `dev [--port N] [--json]` runs the native dev host (`norn-dev-host`, from
-  `norn-cell-do`; auto-discovered from `~/.cache/norn/runtime/bin/norn-dev-host`
+  `norn-cell-do`; auto-discovered from `$XDG_CACHE_HOME/norn/runtime/bin/norn-dev-host`
   after `norn setup`, or overridden via `NORN_DEV_HOST_BIN`) over the
   project and reinstalls every save that is admitted.
 - `fmt [path...] [--check]` formats typed sources.

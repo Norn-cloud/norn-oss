@@ -4,4 +4,4 @@
 #
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
-cc 3003cec250c8b8aaee6661733f49affc3119ddbcce6491eefec6618355b86155 # shrinks to text = "1900-01-01T00:00:00-00:00" (#1455)
+cc 3003cec250c8b8aaee6661733f49affc3119ddbcce6491eefec6618355b86155 # shrinks to text = "1900-01-01T00:00:00-00:00"

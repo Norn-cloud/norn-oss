@@ -1,5 +1,5 @@
 //! Artifact-envelope and graph-load checks, moved verbatim from `norn-ir`
-//! (T1-CHK-1, #2524). Diagnostic codes, messages, and paths are unchanged.
+//! . Diagnostic codes, messages, and paths are unchanged.
 
 mod action;
 mod closed_schema;
@@ -53,7 +53,7 @@ pub const IDENTIFIER_TOO_LONG: &str = "identifier.validation.too_long";
 /// checked by Ring-0 `norn-checker` alone without Ring-1 `norn-ui-checker`.
 pub const WIDGET_RING1_REQUIRED: &str = "widget.validation.ring1_required";
 
-/// Method-call sugar for [`validate_artifact`], so `artifact.validate()` keeps
+/// Method-call sugar for [`validate_artifact`], so `artifact.validate` keeps
 /// working for callers after the validator moved out of `norn-ir`.
 pub trait ArtifactValidation {
     /// Validate the envelope and its kind payload; see [`validate_artifact`].
@@ -70,8 +70,7 @@ impl ArtifactValidation for ArtifactEnvelope {
     }
 }
 /// Validate one artifact envelope and its kind payload.
-///
-/// Moved verbatim from `norn_ir::ArtifactEnvelope::validate` (T1-CHK-1); the
+/// Moved verbatim from `norn_ir::ArtifactEnvelope::validate`; the
 /// diagnostics (codes, messages, paths) are unchanged for Ring-0 kinds.
 /// `ArtifactPayload::Widget` fails closed here because widget validation lives
 /// in Ring-1 `norn-ui-checker`.
@@ -226,9 +225,6 @@ fn validate_kind_payload(artifact: &ArtifactEnvelope, diagnostics: &mut Vec<Diag
         ArtifactPayload::Entity(_) => validate_entity_payload(&payload, diagnostics, artifact_id),
         ArtifactPayload::Relation(relation) => {
             validate_relation_payload(&payload, diagnostics, artifact_id, &artifact.name);
-            // There is no RelationIR v2: an EntityIR v2 relation is a link
-            // declared on its source object type (T1-IR-1b). `entityVersion`
-            // is not a relation member, so it is also an unknown field.
             if relation.unknown_fields().contains("entityVersion") {
                 diagnostics.push(invalid_diagnostic(
                     crate::typed_roots::codes::RELATION_V2_IS_LINK,

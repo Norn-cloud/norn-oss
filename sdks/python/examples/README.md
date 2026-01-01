@@ -10,14 +10,14 @@ action route.
 
 ## What a data person cannot do yet
 
-- **No SQL and no bulk export.** Reads are typed routes only (#733); there is
+- **No SQL and no bulk export.** Reads are typed routes only; there is
   no Arrow or Parquet export. A dataframe is built from paged JSON, at most 200
   rows a page, and a sort or filter reads at most 10,000 visible rows.
 - **No typed questions on the dev host.** The local development host declares
   no metrics, so `/v1/questions/...` refuses there; the demo does not use them.
 - **No lineage without ingested data.** `/v1/objects/{type}/{id}/lineage`
   answers only for objects produced by a mapping from source data; nothing can
-  ingest into a dev cell yet (#921), so every object here returns 404 for it.
+  ingest into a dev cell yet, so every object here returns 404 for it.
 - **No real-source data.** Sources and sync are not connected to a cell yet.
 - **No package index install.** The client is generated from a checkout; it is
   not published.

@@ -27,11 +27,11 @@ pub struct NornNumericContribution {
     #[schema(schema_with = fact_schema)]
     pub fact: serde_json::Value,
     /// Sum or numerator/denominator; raw exact JSON numbers. Null when any
-    /// member of the bucket is restricted (DATA-VALUES-1).
+    /// member of the bucket is restricted.
     #[schema(required = true, schema_with = crate::answers::amounts_schema)]
     pub amounts: Option<Vec<Option<String>>>,
     /// Emitting receipt identity; no export capability. Null when any member of
-    /// the bucket is restricted; a keyed handle (D53) for a reader without whole-world Values.
+    /// the bucket is restricted; a keyed handle for a reader without whole-world Values.
     #[schema(required = true, nullable = true)]
     pub receipt_hash: Option<String>,
     /// Full incarnation digest, disclosed with canonical values.

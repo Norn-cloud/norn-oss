@@ -6,8 +6,7 @@
     reason = "integration-test crate"
 )]
 
-//! T1-IR-1e: typed Setting and `BusinessPack` (composition and ontology) roots.
-//!
+//! Typed Setting and `BusinessPack` (composition and ontology) roots.
 //! Every fixture of these kinds decodes through the lenient envelope root *and*
 //! through the strict typed root, and both re-encode to the same canonical
 //! JSON. The two new envelope fixtures pin their Norn1 canonical hashes.
@@ -157,8 +156,6 @@ fn setting_fixture_decodes_into_the_typed_root() {
         .remove("value");
     assert!(!decodes::<SettingRoot>(missing_value));
 
-    // `value` is typed by `valueType` (T1-IR-2): a disagreement does not
-    // decode, and every value type round-trips with its own JSON type.
     for (value_type, value, expected) in [
         ("text", json!("reorder"), true),
         ("text", json!(5), false),
@@ -253,7 +250,7 @@ fn ontology_pack_fixtures_decode_into_the_typed_root() {
 }
 
 /// An exact mapping carries `ratifiedBy`/`ratifiedAt`; on the other relations
-/// they are optional but still strings (T1-IR-2): `null` or a number does not
+/// they are optional but still strings: `null` or a number does not
 /// decode.
 #[test]
 fn ontology_mapping_ratification_members() {

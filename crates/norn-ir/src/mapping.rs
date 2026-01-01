@@ -1,39 +1,3 @@
-//! `MappingIR`: reviewed, interface-scoped mappings from a discovered source
-//! schema to `EntityIR` objects (T8-MAP-1a, #2600; ruling 2026-09-25 §27
-//! "map interfaces, not systems"; decision record
-//! `knowledge/architecture/build-plan-2026-09-09/source-discovery-decision.md`).
-//!
-//! The lowering is `SourceSchemaIR → MappingIR → EntityIR`: a
-//! [`MappingIr`] reads records of the datasets a
-//! [`crate::source_schema::SourceSchemaIr`] declares and produces objects of
-//! `EntityIR` v2 object types that implement the interfaces it is scoped to.
-//! Nothing maps a source system wholesale; a mapping names the interfaces it
-//! covers.
-//!
-//! The expressive subset follows R2RML/RML: per [`ObjectMap`] (an RML
-//! *triples map*) a logical source (a dataset, optionally nested in a parent
-//! document's child table: the RML iterator), a subject rule (the object's
-//! key), property maps, link maps (RML *referencing object maps*, joined to
-//! another map by the target key), and explicit gaps. Lifecycle properties
-//! are not written by property maps: a [`LifecycleMap`] emits the state the
-//! source reports, and the kernel reconciles it through declared transitions
-//! (ruling 2026-09-25 §2).
-//!
-//! **Transforms are ZEN Expressions, never code.** Every rule is a bounded
-//! `norn-expr/4` expression over `input`, the source record (a closed record
-//! of the dataset's fields), type-checked by `norn-checker`'s `mapping`
-//! module against the target member's type. The transform id of a rule is
-//! `<map id>.<member>` ([`ObjectMap::transform_id`]); every produced fact
-//! records the source record, the mapping key, and the transform
-//! (provenance, T8-MAP-1b).
-//!
-//! A mapping is the payload of a `mapping` artifact. It binds to exactly
-//! one `source_schema` artifact by id, version, and hash, and names its
-//! target interfaces and object types by the artifact ids of the `entity`
-//! artifacts that define them (Norn Core, through the registry package's
-//! dependencies). Transforms read only the source record: no actor, clock,
-//! slice, or IO.
-
 use schemars::{JsonSchema, Schema, schema_for};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -671,7 +635,7 @@ pub struct LifecycleMap {
     /// The terminal state a source delete of the record means (`cancelled`),
     /// reached by observed transitions when the lifecycle declares a unique
     /// shortest path to it; otherwise the deleted object is tombstoned
-    /// (#3013). Omitted when the mapping declares none.
+    /// . Omitted when the mapping declares none.
     #[serde(
         default,
         deserialize_with = "present_non_null",
@@ -750,7 +714,7 @@ pub struct IgnoredField {
     pub reason: String,
 }
 
-/// One call of an action compiled from a mapping (T8-MAP-1b): the observe
+/// One call of an action compiled from a mapping: the observe
 /// upsert of a mapped object.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -758,7 +722,7 @@ pub struct ActionInvocation {
     /// The compiled action's `actionId`.
     pub action_id: String,
     /// The action input, conforming to the action's input schema, as exact
-    /// runtime values (#2770): decimals keep their digits.
+    /// runtime values: decimals keep their digits.
     pub input: RuntimeObject,
 }
 
@@ -862,7 +826,6 @@ impl ObservedLinkClaim {
     /// OBS-LINK-CONTRIBUTION-1: one source row/role contributes through a mapping.
     /// A new occurrence or mapping version replaces that contribution, preserving
     /// every earlier claim as evidence.
-    ///
     /// # Errors
     /// The contribution cannot be canonically encoded.
     pub fn contribution_id(&self) -> Result<String, crate::canonical::CanonicalJsonError> {
@@ -892,7 +855,7 @@ impl ObservedLinkClaim {
 }
 
 /// What a source delete of one record means under one [`ObjectMap`]
-/// (#3013): the object it removes and, when the map declares `onDelete`
+/// the object it removes and, when the map declares `onDelete`
 /// states, the terminal lifecycle states it reaches.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -910,7 +873,7 @@ pub struct MappedDelete {
     pub provenance: InstanceProvenance,
 }
 
-/// What one source record produces under one [`ObjectMap`] (T8-MAP-1b).
+/// What one source record produces under one [`ObjectMap`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MappedRecord {

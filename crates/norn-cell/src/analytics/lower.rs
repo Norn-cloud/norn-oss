@@ -244,13 +244,11 @@ const fn grain_of(grain: TimeGrain) -> Grain {
 /// QUERY-ENGINE-1: the plan as the engine's typed question. Anything outside
 /// the lowered profile refuses with `core.compute.unsupported_engine`; it is
 /// never approximated.
-///
 /// # Errors
 /// Unsupported semantics, or a window that is not a pair of timestamps.
 pub fn lower(plan: &QuestionPlan) -> Result<Lowered, CellError> {
     let question = plan.question();
     let first = plan.sums().first().ok_or_else(refused)?;
-    // METRIC-GRAIN-LINK-1: the time is the linked object's, read as one column.
     let time_link = time_link(plan)?;
     let window = Window {
         column: match &time_link {

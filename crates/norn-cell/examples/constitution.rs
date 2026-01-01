@@ -1,4 +1,4 @@
-//! MVP-CONSTITUTION / T4-C2: finite runtime correspondence, not an inductive proof.
+//! MVP-CONSTITUTION / finite runtime correspondence, not an inductive proof.
 use std::{collections::BTreeMap, collections::BTreeSet, error::Error, io::Write as _};
 
 use norn_cell::{CellStore, Model, SqliteCell};

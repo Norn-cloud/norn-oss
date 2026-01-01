@@ -1,6 +1,6 @@
 # Authored jewelry contract
 
-Dependency: stock definitions #227; model references #232 and #243. Evidence in
+Evidence in
 this unit is structural admission and exact input normalization, not posting.
 
 - `sourceProvenance`: compiled stock and jewelry artifacts each retain the path

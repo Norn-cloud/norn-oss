@@ -1,5 +1,4 @@
-//! A host's own provisioning writes: fixed inputs only (#1375 S4, #1444 fix 5).
-//!
+//! A host's own provisioning writes: fixed inputs only (fix 5).
 //! The engine writes without a law check only through its closed system-write set;
 //! an authored write reaches storage only through the kernel path
 //! ([`crate::host`]). A host still seeds two fixed, synthetic row sets
@@ -12,7 +11,7 @@
 //! // There is no operation that takes caller-chosen rows.
 //! use norn_cell::{CellStore, CommitBatch};
 //! fn bypass(store: &mut CellStore) {
-//!     let _ = norn_cell::provision::demo_rows(store, "scope", &CommitBatch::default());
+//!  let _ = norn_cell::provision::demo_rows(store, "scope", &CommitBatch::default);
 //! }
 //! ```
 //!
@@ -20,10 +19,9 @@
 //! // The former trusted door is gone.
 //! use norn_cell::trusted::TrustedCommit;
 //! ```
-//!
 //! ```compile_fail
 //! // Nor is the raw test door reachable from another crate, in any build:
-//! // doctests link the ordinary debug build (#1485 S6).
+//! // doctests link the ordinary debug build.
 //! use norn_cell::test_door::TestCommit;
 //! ```
 

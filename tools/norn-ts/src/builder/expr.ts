@@ -1,15 +1,3 @@
-/**
- * Typed expression nodes and their ZEN Expression rendering (T7-FLOW-1).
- *
- * Expressions v1 of ruling 2026-09-27 authoring-effect-profile §3: literals,
- * immutable references with declared property paths, bounded array and record
- * construction, scalar `==`/`!=`, numeric ordering, and strict boolean
- * `and`/`or`/`not`. Nodes are plain data. ZEN text is rendered from the nodes
- * by {@link render}; source text is never copied into an expression.
- * {@link typeOf} types a node against the schemas of the references in scope,
- * so a read of an undeclared path is a `NORN-FLOW-SLICE` finding before the
- * Rust checker sees the artifact.
- */
 import { assignable } from "./assignable.ts"
 import type { Json } from "../canonical.ts"
 import {
@@ -518,8 +506,6 @@ function closureElement(expr: Extract<Expr, { _tag: "Closure" }>, scope: Scope, 
 
 function operand(expr: Expr, scope: Scope, binders: Binders): string {
   const text = renderIn(expr, scope, binders)
-  // `dateBefore` / `timestampBefore` / `timestampAtOrBefore` are calls in the
-  // AST but render as comparisons, so they are compound operands like any other (#1109).
   const atomic = ["Literal", "Input", "Bound", "List", "Record", "Call", "Closure"].includes(expr._tag)
     && !(expr._tag === "Call" && (expr.fn === "dateBefore" || expr.fn === "timestampBefore" || expr.fn === "timestampAtOrBefore"))
   return atomic ? text : `(${text})`

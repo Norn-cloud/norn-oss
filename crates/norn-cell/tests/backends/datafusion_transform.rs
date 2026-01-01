@@ -1,4 +1,4 @@
-//! VIEW-ENGINE-1 parity on `DataFusion` (#1765): every answer this backend
+//! VIEW-ENGINE-1 parity on `DataFusion`: every answer this backend
 //! checks must name `datafusion`, so `DuckDB` can never satisfy the suite.
 
 use norn_cell::compute::Engine;

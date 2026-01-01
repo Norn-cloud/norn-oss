@@ -1,5 +1,5 @@
 //! `norn cell plan|apply`: change a running hosted cell's definitions
-//! (HOST-INSTALL-1) through its governed routes. The cell decides: it admits
+//! through its governed routes. The cell decides: it admits
 //! the pack over its active set, refuses with the checker's findings, and
 //! installs only for an owner or admin. This client reads the pack, sends it,
 //! and prints the cell's answer.
@@ -910,7 +910,7 @@ mod tests {
             "http://127.0.0.1:8787",
             "http://[::1]:8787",
             "http://localhost:8787",
-            "https://alpha.norn.cloud",
+            "https://cells.example.com",
             "https://studio.example/api/host",
             "http://localhost/api/host",
         ] {
@@ -933,8 +933,8 @@ mod tests {
             "http://[::1]:8787"
         );
         assert_eq!(
-            Endpoint::parse("https://alpha.norn.cloud/api/host")?.origin(),
-            "https://alpha.norn.cloud"
+            Endpoint::parse("https://cells.example.com/api/host")?.origin(),
+            "https://cells.example.com"
         );
         Ok(())
     }
@@ -1002,14 +1002,14 @@ mod tests {
             "http://[not-ipv6]:8787",
             "https://host[x]/",
             "https://host[x]:443/api",
-            "https://alpha.norn.cloud#frag",
-            "https://alpha.norn.cloud/api/host#frag",
+            "https://cells.example.com#frag",
+            "https://cells.example.com/api/host#frag",
         ] {
             assert!(Endpoint::parse(url).is_err(), "{url} must be refused");
         }
         for url in [
-            "https://alpha.norn.cloud?foo=1",
-            "https://alpha.norn.cloud/api?foo=1",
+            "https://cells.example.com?foo=1",
+            "https://cells.example.com/api?foo=1",
         ] {
             let Err(refused) = Client::new(&target(url, None)) else {
                 return Err(format!("{url} was admitted").into());
@@ -1026,7 +1026,7 @@ mod tests {
             ("http://127.0.0.1:8787", true),
             ("http://[::1]:8787", true),
             ("http://localhost:8787", true),
-            ("https://alpha.norn.cloud", false),
+            ("https://cells.example.com", false),
         ] {
             let config = Endpoint::parse(url)?
                 .configure(ureq::Agent::config_builder().proxy(Some(proxy.clone())))
@@ -1164,7 +1164,7 @@ mod tests {
             collect_cookies(&headers),
             Some("sid=new; csrf=tok1".to_owned())
         );
-        assert!(Endpoint::parse("HTTPS://alpha.norn.cloud")?.is_https());
+        assert!(Endpoint::parse("HTTPS://cells.example.com")?.is_https());
         Ok(())
     }
 

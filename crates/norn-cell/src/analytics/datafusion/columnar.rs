@@ -1,10 +1,3 @@
-//! D137: Arrow inside the adapter alone. Cells become Arrow columns only to
-//! be written as Parquet and are read back into cells as soon as a scan
-//! answers, so no Arrow type (59.x here, 60.x under `DuckDB`) crosses the
-//! adapter. The column layout is the one the `DuckDB` engine writes (each
-//! value under its property id, an instant's key as `<id>:t` and `<id>:n`),
-//! so either engine reads the other's data and held-set files.
-
 use std::fs::File;
 use std::path::Path;
 use std::sync::Arc;
@@ -178,14 +171,14 @@ impl Sink {
         Self::open(path, schema, true, ROW_GROUP_BYTES)
     }
 
-    /// #1765: a new file at `path` of `schema` whose row groups are written
+    /// a new file at `path` of `schema` whose row groups are written
     /// out once they buffer `bytes` (or [`ROW_GROUP_BYTES`], if less), so
     /// the writer holds no more than a memory bound allows.
     pub(super) fn bounded(path: &Path, schema: &SchemaRef, bytes: usize) -> Outcome<Self> {
         Self::open(path, schema, true, bytes.clamp(1, ROW_GROUP_BYTES))
     }
 
-    /// NB2 (#1765): a new staged part at `path` of `schema`, written without
+    /// NB2: a new staged part at `path` of `schema`, written without
     /// dictionary encoding. A staged part is read back in batches sized by
     /// its row groups' `total_byte_size / num_rows`; a dictionary would make
     /// that average understate wide repeated strings, which decode in full.

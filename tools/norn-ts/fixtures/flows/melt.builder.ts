@@ -1,6 +1,6 @@
-// Approve a melt: a person decides, and on approval the cell calls the
-// governed action `constitution.melt.convert` itself, under the authority of
-// whoever started the run (ACTION-STEP-1), never the decider's.
+
+
+
 import { DECISION_FN, S, X, actionFn, flow, perform, route, succeed } from "../../src/builder/index.ts"
 
 const CONVERT = actionFn("constitution.melt.convert", S.record({ id: S.text(), input_fine_g: S.text(), output_fine_g: S.text() }))

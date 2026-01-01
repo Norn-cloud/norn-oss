@@ -1,6 +1,3 @@
-// Issue #1586: typed authoring for SliceKey::Predicate, ActionMeta.aggregates,
-// TypeMeta.ownedCollections, and ActionEffectSpec mutate_parent_with_rows,
-// admitted end-to-end through @norn/checker-wasm.
 import { describe, expect, test } from "bun:test"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"

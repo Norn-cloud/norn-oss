@@ -87,7 +87,7 @@
       "ignoredFields": [
         {
           "field": "items",
-          "reason": "order lines are mapped by the sales_order_line map (T8-MAP-1)"
+          "reason": "order lines are mapped by the sales_order_line map"
         }
       ]
     }

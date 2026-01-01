@@ -1,9 +1,3 @@
-/**
- * Setting authoring (`SettingRoot`, PARAM-EXACT-1 / PARAM-BOUND-1 / VAL-EXACT-1):
- * effective-dated, reviewed, scoped configuration values compiled to `setting`
- * artifacts. Numeric settings require exact `DecimalLiteral` strings; binary
- * JavaScript numbers are refused.
- */
 import { type Json, toJson } from "../canonical.ts"
 import { type EnvelopeOptions, envelope } from "./envelope.ts"
 
@@ -49,11 +43,6 @@ const MAX_DECIMAL_SCALE = 28
 const MAX_DECIMAL_MANTISSA = (1n << 96n) - 1n
 const RFC3339_PATTERN = /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?([Zz]|[+-](\d{2}):(\d{2}))$/
 
-/**
- * VAL-EXACT-1: strict wire decimal grammar (`-?(0|[1-9][0-9]*)(\.[0-9]+)?`)
- * within the shared `norn_ir::Decimal` precision bound (96-bit mantissa, at
- * most 28 fractional digits).
- */
 export function isValidDecimalLiteral(text: string): boolean {
   if (!DECIMAL_LITERAL_PATTERN.test(text)) return false
   const unsigned = text.startsWith("-") ? text.slice(1) : text

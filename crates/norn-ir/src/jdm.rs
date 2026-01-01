@@ -1,18 +1,16 @@
 //! RuleIR v2 decision graph: the GoRules JSON Decision Model (JDM) under the
-//! Norn profile (ruling 2026-09-25 §3).
-//!
+//! Norn profile.
 //! These are the wire types only. They mirror the JDM model of the pinned
-//! `Norn-cloud/zen` tag (`core/types/src/decision/mod.rs`: `DecisionNode`,
+//! ZEN fork tag (`core/types/src/decision/mod.rs`: `DecisionNode`,
 //! `DecisionNodeKind`, `DecisionEdge`, and the per-node content structs) so a
 //! graph authored in `jdm-editor` decodes here and reaches `zen-engine`
 //! unchanged, but they are closed: every struct denies unknown members, so a
 //! graph that `zen-engine` would silently accept with an extra member is a
 //! decode diagnostic in `norn-checker` instead.
-//!
 //! The Norn profile admits `inputNode`, `outputNode`, `expressionNode`,
 //! `decisionTableNode`, `switchNode`, and `decisionNode` (sub-decision).
-//! `functionNode` (ruling 2026-09-25 §3) and `customNode` (ruling 2026-09-27
-//! compute boundary; D33 decided v1: no inline custom node) are still
+//! `functionNode` and `customNode` (
+//! compute boundary; decided v1: no inline custom node) are still
 //! *decodable* — [`JdmNode::FunctionNode`] and [`JdmNode::CustomNode`] — so the
 //! checker rejects them with a stable diagnostic at the node's path instead of
 //! failing the whole graph decode. The admission policy (which node types the
@@ -52,7 +50,7 @@ pub struct JdmGraph {
     /// Graph imports. In `zen-engine` an import names a policy document (a
     /// dictionary of output-column types). Norn has no such artifact: value
     /// types come from `EntityIR` v2, so no import resolves and the Norn
-    /// profile rejects every one (T3-DEC-1); the evaluator never loads one.
+    /// profile rejects every one; the evaluator never loads one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub imports: Vec<String>,
     /// `jdm-editor` graph settings; editor metadata, ignored by evaluation.
@@ -166,7 +164,7 @@ pub enum JdmNode {
         /// Opaque: `zen-engine` accepts a source string (v1) or `{ "source" }` (v2).
         content: JsonValue,
     },
-    /// Custom (adapter-evaluated) node. Outside the Norn profile (D33 v1):
+    /// Custom (adapter-evaluated) node. Outside the Norn profile (v1):
     /// decodable only so the checker can reject it with a diagnostic.
     CustomNode {
         id: String,
@@ -281,15 +279,14 @@ pub struct JdmSchemaContent {
 }
 
 /// JDM hit policy shared by decision tables and switch nodes.
-///
 /// DMN policies other than `first`, `collect` and `unique` translate or are
-/// rejected at DMN ingress (T3-DEC-4); they have no JDM representation.
+/// rejected at DMN ingress; they have no JDM representation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum JdmHitPolicy {
     First,
     Collect,
-    /// DMN `unique`, decision tables only (TABLE-UNIQUE-1, #1176): admission
+    /// DMN `unique`, decision tables only: admission
     /// proves no two rows match one input, so evaluation selects at most one
     /// row and row order never decides. A table the checker cannot prove
     /// disjoint is refused, never admitted on trust.
@@ -466,7 +463,7 @@ pub struct JdmSubDecisionContent {
     pub ordered_fold: Option<OrderedFold>,
     /// Key of the referenced decision graph: the `artifactId` of a `RuleIR` v2
     /// rule that the envelope declares as a required `rule` dependency. The
-    /// checker resolves it and bounds the sub-decision closure (T3-DEC-1).
+    /// checker resolves it and bounds the sub-decision closure.
     pub key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_field: Option<String>,

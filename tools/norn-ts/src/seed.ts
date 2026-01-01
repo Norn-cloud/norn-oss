@@ -1,17 +1,3 @@
-/**
- * `norn seed`: replay a project's seed (`seed/calls.json`, `norn-calls/1`, as
- * `norn init --template` lays it out) into its running `norn dev`, through the
- * cell's own action route. Each call is sent by its `actor`, a local principal
- * of the session (the developer, the reviewer or a named one,
- * DEV-PRINCIPALS-1), with its own idempotency key. The cell decides every call
- * by the pack's access policy, laws and lifecycles; a call it refuses stops the
- * seed with the cell's refusal, and a call it parks for a decision (202) is
- * reported as parked and the seed goes on. Sending the seed again replays: the
- * same keys commit nothing new. Questions and dashboards are sources, which `norn dev`
- * installs itself (DEV-READ-DEFINITIONS-1).
- *
- * It decides nothing and holds no policy: the dev host is the only authority.
- */
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs"
 import { isAbsolute, join, relative, resolve, sep } from "node:path"
 import { ProjectError, readProject } from "./project.ts"

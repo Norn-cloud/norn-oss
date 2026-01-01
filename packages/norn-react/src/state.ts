@@ -1,13 +1,3 @@
-/**
- * Norn's UI states as closed unions (#1762, Milestone A): every state a workspace, a read and a governed
- * call can be in, each a plain discriminated union on `kind` with its data and no flag that changes
- * what a state means, so they can later be generated from the backend's definitions. Each union has an
- * exhaustive matcher: a page that leaves a state out does not compile (`test/state-types.test.ts`).
- *
- * This module imports nothing (Studio's `test/workspace-reads-lint.test.ts`): what a state carries (a
- * scope, a reader, a document, a receipt) is a type parameter, so any renderer takes it as it is.
- */
-
 /** A state no union member describes: unreachable when the matcher's arms are exhaustive. */
 function unknownState(state: never): never {
   throw new Error(`Unknown state: ${JSON.stringify(state)}`)

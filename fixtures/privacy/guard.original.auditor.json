@@ -14,7 +14,7 @@
       "text": ": she was charged twice on card "
     },
     {
-      "text": "4539 1488 0343 6467",
+      "text": "4111 1111 1111 1111",
       "token": "[CARD_1]",
       "kind": "CARD",
       "state": "restored"
@@ -23,7 +23,7 @@
       "text": ". Reach her at "
     },
     {
-      "text": "amira.haddad@fastmail.com",
+      "text": "amira.haddad@mail.example",
       "token": "[EMAIL_1]",
       "kind": "EMAIL",
       "state": "restored"
@@ -32,7 +32,7 @@
       "text": " or "
     },
     {
-      "text": "+20 100 555 0132",
+      "text": "+1 202 555 0132",
       "token": "[PHONE_1]",
       "kind": "PHONE",
       "state": "restored"

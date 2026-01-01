@@ -112,14 +112,9 @@ test("law exceptions never pass through a statement or render from two homes", (
   expect(() => renderDeontic({ ...rule, exceptions: [exception] })).toThrow("law.exception.two_homes")
 })
 
-// A1 (#1176): closures, `sum` and calendar-day helpers render the norn-zen/6
-// forms (`crates/norn-expr/README.md`) and the Rust checker admits them in laws.
 describe("closures, sum and day helpers", () => {
   const line = S.record({ amount: S.integer, sku: S.text() })
   const entry = S.record({ status: S.text(["draft", "posted"]), issue_date: S.text(), due_date: S.text(), debit: S.integer, credit: S.integer, debit_sku: S.text(), credit_sku: S.text(), lines: S.array(line) })
-  // The kernel binds a law's `self` to the subject's own properties, so these laws iterate a list built from them.
-  // A law sums over linked objects through an inverse role (LAW-LINK-MANY-1, `canon.ItemizedDocument`'s law); a
-  // to-many forward link of an object type stays refused.
   const entryType = E.objectType({
     name: "books.JournalEntry", title: "Journal entry", version: "0.1.0",
     properties: [E.property("status", E.enumeration("draft", "posted")), E.property("issue_date", E.date), E.property("due_date", E.date), E.property("debit", E.integer), E.property("credit", E.integer), E.property("debit_sku", E.text()), E.property("credit_sku", E.text())],
@@ -175,7 +170,6 @@ describe("closures, sum and day helpers", () => {
   }, 30_000)
 })
 
-// A2 (#1176): TypeScript lambdas in laws and guards lower statically to the A1 forms.
 test("typed lambdas in laws and guards compile to norn-zen/6 and are admitted", () => {
   const compiled = compileDefinitions(join(TOOL_ROOT, "corpus/accept/law-closures.ts"), { scope: options.scope, sourcePath: "corpus/accept/law-closures.ts" })
   if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics))
@@ -193,7 +187,6 @@ test("typed lambdas in laws and guards compile to norn-zen/6 and are admitted", 
   }
 }, 30_000)
 
-// A3 (#1176): law(name, { on, ... }) infers everything but the meaning.
 describe("law v2", () => {
   const source = "corpus/accept/law-v2.ts"
   const compiled = compileDefinitions(join(TOOL_ROOT, source), { scope: options.scope, sourcePath: source })
@@ -274,7 +267,6 @@ export const law = Norn.law("solvent", { on: Account, ${spec}, because: "x" })
     expect(refuse("must: (self) => self.balance >= 0, within: { before: (self) => Norn.addDays(self.opened, 3) }")).toMatchObject({ codes: expect.arrayContaining(["NORN-FLOW-EXPRESSION"]), line: 4 })
     expect(refuse("must: (self) => self.balance >= 0, within: { days: 0 }")).toMatchObject({ codes: expect.arrayContaining(["NORN-FLOW-LITERAL"]), line: 4 })
     expect(refuse("must: (self) => self.account_id > \"a\"")).toMatchObject({ codes: expect.arrayContaining(["NORN-FLOW-EXPRESSION"]), line: 4 })
-    // A date ordered against a timestamp is refused, not parsed to one kind (#1253 review).
     expect(refuse("must: (self) => self.opened < self.closes_at")).toMatchObject({ codes: expect.arrayContaining(["NORN-FLOW-TYPE"]), line: 4 })
     // Past 2^53 a Number round trip would round this down; the exact value is past u64 milliseconds.
     expect(refuse("must: (self) => self.balance >= 0, within: { days: 9007199254740993 }")).toMatchObject({ codes: expect.arrayContaining(["NORN-FLOW-LITERAL"]), line: 4 })

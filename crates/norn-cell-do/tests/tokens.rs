@@ -1,4 +1,4 @@
-//! Verified host tokens (#817) through the cell's dispatch: the Studio
+//! Verified host tokens through the cell's dispatch: the Studio
 //! Worker's signed five-minute token becomes a principal, its role becomes a
 //! grant only through the declared tables, and every failure is one denial.
 #![allow(

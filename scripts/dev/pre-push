@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+zero=0000000000000000000000000000000000000000
+demoted=(--force-warn clippy::too_many_lines --force-warn clippy::similar_names --force-warn clippy::items_after_statements
+  --force-warn clippy::match_wildcard_for_single_variants --force-warn clippy::wildcard_enum_match_arm)
+changed=$(
+  while read -r _ local_sha _ remote_sha; do
+    [[ $local_sha != "$zero" ]] || continue
+    if [[ $remote_sha == "$zero" ]]; then
+      base=$(git merge-base "$local_sha" origin/main 2> /dev/null || git rev-parse "$local_sha^")
+    else
+      base=$remote_sha
+    fi
+    git diff --name-only "$base" "$local_sha"
+  done | sort -u
+)
+[[ -n $changed ]] || exit 0
+scope_text=$(printf '%s\n' "$changed" | python3 -I -c '
+import sys, tomllib
+from pathlib import Path
+members = tomllib.loads(Path("Cargo.toml").read_text())["workspace"]["members"]
+shared = ("Cargo.toml", "Cargo.lock", "rustfmt.toml", "clippy.toml", "vendor/", "third_party/", ".cargo/")
+packages, everything = set(), False
+for path in (line.strip() for line in sys.stdin if line.strip()):
+    if path.startswith(shared):
+        everything = True
+    for member in members:
+        if path.startswith(member + "/"):
+            packages.add(tomllib.loads(Path(member, "Cargo.toml").read_text())["package"]["name"])
+if everything:
+    print("--workspace")
+else:
+    for name in sorted(packages):
+        print(f"-p\n{name}")
+')
+snapshot() { { git diff --binary; git ls-files --others --exclude-standard; } | sha256sum; }
+before=$(snapshot)
+cargo fmt --all
+if [[ -n $scope_text ]]; then
+  mapfile -t scope <<< "$scope_text"
+  cargo clippy --fix --allow-dirty --allow-staged --locked "${scope[@]}" --all-targets -- "${demoted[@]}"
+fi
+if [[ $(snapshot) != "$before" ]]; then
+  echo "pre-push: cargo fmt or cargo clippy --fix changed the tree; review and commit the changes, then push again" >&2
+  git status --short >&2
+  exit 1
+fi

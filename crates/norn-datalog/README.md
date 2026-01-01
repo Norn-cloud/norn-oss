@@ -1,7 +1,6 @@
 # norn-datalog
 
-Shared portable Datalog contracts for the definition and record backends
-(Norn-cloud/norn#565): the rule AST, structural validation, and a small
+Shared portable Datalog contracts for the definition and record backends: the rule AST, structural validation, and a small
 metered reference executor that runs an admitted program over finite input
 facts. It produces derived relations as data (used as a test oracle and by
 opt-in advisory `norn-checker::red_team` analyses), never admission gates or

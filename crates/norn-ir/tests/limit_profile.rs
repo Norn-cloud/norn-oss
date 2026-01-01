@@ -1,4 +1,4 @@
-//! `norn.limits/1`: canonical bytes and golden content hash (T2-LIM-1).
+//! `norn.limits/1`: canonical bytes and golden content hash.
 
 use norn_ir::{
     EnvelopeLimits, LimitProfileRef, NORN_LIMITS_PROFILE_ID, NORN_LIMITS_V1_SHA256,
@@ -103,7 +103,7 @@ fn norn_limits_v1_canonical_bytes_match_golden_file() {
     assert_eq!(norn_canonical::canonicalize_json(golden).unwrap(), bytes);
 }
 
-/// Question bounds (ruling 2026-11-12) are additive: `norn.limits/1` declares
+/// Question bounds are additive: `norn.limits/1` declares
 /// none, so its bytes are unchanged and it bounds questions by the default;
 /// a profile that declares them commits to them in its canonical bytes.
 #[test]

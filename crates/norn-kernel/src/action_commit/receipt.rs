@@ -42,8 +42,6 @@ pub(super) fn resolve_receipt_effect<H: CellHost + ?Sized>(
         Ok(None) => return Err(refuse(ReceiptRefusal::EffectUnsupported)),
         Err(error) => return Err(error.into_refusal().map_or_else(host_failure, refuse)),
     };
-    // The host authenticates; the kernel re-checks the pins it can see.
-    // RUN-BIND-1: a receipt resolves only the run it was dispatched under.
     binding
         .check_commit(&declaration.manifest_digest, &target.key)
         .map_err(refuse)?;
@@ -98,7 +96,7 @@ pub(super) fn consume_receipt<X>(
 }
 
 /// Each receipt pin joins the commit's expectations by canonical identity
-/// (hierarchy root and key, #1701): a pin on a supertype of an object the
+/// (hierarchy root and key): a pin on a supertype of an object the
 /// commit writes or reads as its concrete type is that same expectation, so
 /// a pin at the same version adds nothing (reads stay disjoint from writes)
 /// and a pin at another version is a stale read.

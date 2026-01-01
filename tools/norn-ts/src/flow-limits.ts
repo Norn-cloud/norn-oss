@@ -1,16 +1,3 @@
-/**
- * Flow limits for `norn plan` (T7-TS-4, #2692): per flow, the maximum
- * attempts and retry delays of every perform, the sleep timers, the durable
- * steps and decision rows, and the maximum fan-out (commands and timers one
- * decision emits), checked against the builder's static bounds
- * (`FLOW_LIMITS`) and the cell's `norn.limits/1` envelope caps.
- *
- * Attempts, delays, and steps come from the compiled definition (exact);
- * fan-out comes from the lowered decide rule's rows, which the builder
- * renders. The resource profile is read from the Rust-owned canonical golden
- * (`crates/norn-ir/tests/golden/norn.limits.v1.canonical.json`), never
- * restated here.
- */
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import type { Json } from "./canonical.ts"

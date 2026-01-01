@@ -12,7 +12,7 @@ There are two clearly separated CLIs with distinct names:
 
 | CLI | Where it lives | Use it for |
 | --- | --- | --- |
-| **`norn`** (native Rust binary) | `crates/norn-cli`, cached at `~/.cache/norn/runtime/bin/norn` | `check --source <path>`, `check --artifacts <path>`, `compile`, `fmt`, `profile`, `question`, `dashboard`, `test`, `dev`, `explain`, `eval`, `mcp`, `remote`, `cell`, `source`, `capabilities`, `openapi`, `source-digest`, `version` |
+| **`norn`** (native Rust binary) | `crates/norn-cli`, cached at `$XDG_CACHE_HOME/norn/runtime/bin/norn` | `check --source <path>`, `check --artifacts <path>`, `compile`, `fmt`, `profile`, `question`, `dashboard`, `test`, `dev`, `explain`, `eval`, `mcp`, `remote`, `cell`, `source`, `capabilities`, `openapi`, `source-digest`, `version` |
 | **`norn-ts`** (TypeScript project & SDK CLI) | `tools/norn-ts` (`bun tools/norn-ts/src/cli.ts`, or `bunx norn-ts` inside a project) | `setup`, `init`, `codegen --ts`, `seed`, `plan`, `apply`, plus TS-wrapped `dev`, `check`, `compile`, `fmt`, `profile`, `question`, `dashboard`, `explain` |
 
 **Zero-CI downstream rule:** Downstream Norn apps compile, format, check, and test locally via `norn` / `bunx norn-ts` with zero CI. Never add `.github/workflows/` inside a `norn.json` project — `norn check --source` refuses it.
@@ -34,7 +34,7 @@ cd /tmp/my-app
 # 3. Edit src/*.ts, format, check, and serve locally
 bunx norn-ts fmt --check
 bunx norn-ts check src --org local --env dev
-~/.cache/norn/runtime/bin/norn check --source src   # native Rust check (reads scope from norn.json)
+$XDG_CACHE_HOME/norn/runtime/bin/norn check --source src   # native Rust check (reads scope from norn.json)
 bunx norn-ts dev                                    # hot-checks & installs every save on 127.0.0.1
 ```
 
@@ -42,7 +42,7 @@ While `bunx norn-ts dev` is running:
 - URL is in `.norn/dev.json`; bearer tokens are in `.norn/dev.token` (actor) and `.norn/dev.reviewer.token` (independent reviewer).
 - Inspect any declaration: `bunx norn-ts explain action <id>` or `bunx norn-ts explain concept <Name>`.
 - Generate typed SDK declarations: `bunx norn-ts codegen --ts src --out src/generated/norn.d.ts` (add `--check` to assert zero drift).
-- Serve MCP over stdio to an agent: `~/.cache/norn/runtime/bin/norn mcp`.
+- Serve MCP over stdio to an agent: `$XDG_CACHE_HOME/norn/runtime/bin/norn mcp`.
 
 ---
 
@@ -318,7 +318,7 @@ Note that `fromCaller` fields (`submitted_by`) are omitted from `ActionMap` inpu
 
 Do not waste time trying to author around these — report the gap instead:
 - **No `concept()`, `.where()` defined classifiers, or conjunctive pack overlays** yet (tracked in `docs/authoring/dx-spec.md`).
-- **No commit-path evaluation of defeasible `unless` / `severity: { override }` laws** yet (`#1126`; authoring/admission accepts `unless` syntax, runtime returns `core.laws.unsupported_semantics`).
+- **No commit-path evaluation of defeasible `unless` / `severity: { override }` laws** yet (authoring/admission accepts `unless` syntax, runtime returns `core.laws.unsupported_semantics`).
 - **No `norn call` CLI subcommand** yet — call actions via `curl` against `.norn/dev.json` or `@norn/sdk`.
 - **Python authoring (`tools/norn-py`)** covers entities, interfaces, markings, and laws only — flows, decisions, and actions are TypeScript-only.
 - **No public npm/PyPI/crates.io registry packages** yet — internal projects install `@norn/authoring`, `@norn/cli`, and `@norn/sdk` from a checkout (`file:` dependencies created by `norn-ts init`) or `drop-*` release archives.

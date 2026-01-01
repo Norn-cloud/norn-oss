@@ -1,10 +1,9 @@
 //! Typed ActionIR root and its MCP tool shape.
-//!
 //! Canonical ActionIR is an MCP-compatible tool (name, title, description,
 //! closed input/output schemas) plus Norn fields: scope, typed boolean
 //! preconditions, the whitelisted effect program, idempotency, ledger
 //! category, compensation, access, and the declared write set (rulings
-//! 2026-08-27 §2 and 2026-09-25 §16; #2417). MCP is a projection of this root
+//! 2026-08-27 §2 and 2026-09-25 §16). MCP is a projection of this root
 //! ([`McpTool`]); canonical IR is never reconstructed from an MCP tool.
 //!
 //! The envelope's [`crate::ActionPayload`] stays the lenient wire root (unknown
@@ -55,7 +54,7 @@ pub struct ActionRoot {
     /// commit against the versions they read.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub slice: Vec<SliceDeclaration>,
-    /// Bounded exact folds over stored objects (#1105), read by preconditions
+    /// Bounded exact folds over stored objects, read by preconditions
     /// by name and resolved in the action's commit against the matched set.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub aggregates: Vec<ActionAggregateInput>,
@@ -89,7 +88,7 @@ pub struct ActionRoot {
     /// Typed links to captured or proposed objects in the same checked commit.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub create_links: Vec<ActionCreateLink>,
-    /// Declared write set (#2417): every entity kind the action may change and
+    /// Declared write set: every entity kind the action may change and
     /// how. The checker verifies effect targets are a subset.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub writes: Vec<ActionWrite>,
@@ -163,7 +162,6 @@ impl<'de> Deserialize<'de> for ActionRuleRef {
             artifact_id: String,
             version: String,
         }
-        // TXN-RULE-1: schema and decoder agree on the object-only wire form.
         let pin: Pin = crate::members::deserialize_object(deserializer)?;
         Ok(Self {
             artifact_id: pin.artifact_id,
@@ -557,7 +555,7 @@ pub struct ActionQuantityParameter {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ActionCreateLink {
-    /// Optional source written by the same synchronous proposal (TXN-ATOMIC-1).
+    /// Optional source written by the same synchronous proposal.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -591,7 +589,6 @@ impl<'de> Deserialize<'de> for ActionLinkSource {
             object_type: String,
             id_field: String,
         }
-        // TXN-CLOSED-1: the decoder retains the schema's object-only source binding.
         let source: Source = crate::members::deserialize_object(deserializer)?;
         Ok(Self {
             object_type: source.object_type,

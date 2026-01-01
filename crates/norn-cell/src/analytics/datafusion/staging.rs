@@ -134,7 +134,7 @@ pub(super) fn held_bytes(row: &HeldRow) -> usize {
         .fold(base, |total, text| total.saturating_add(text.len()))
 }
 
-/// Append held rows to a held-set sink. NB3 (#1765): in slices of at most
+/// Append held rows to a held-set sink. NB3: in slices of at most
 /// [`columnar::MAX_BATCH_BYTES`] text bytes ([`held_slices`]), so many
 /// rules' findings on wide rows never overflow a `Utf8` array's `i32`
 /// offsets.

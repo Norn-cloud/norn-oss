@@ -76,8 +76,7 @@ impl<E, C, T> Default for Decision<E, C, T> {
 pub type DecisionOf<D> =
     Decision<<D as Decider>::Event, <D as Decider>::Command, <D as Decider>::Input>;
 
-/// A pure, synchronous decider (ruling 2026-09-25 §3, §5).
-///
+/// A pure, synchronous decider (§5).
 /// Implementations must be deterministic functions of their arguments: no IO,
 /// no clock, no entropy other than [`Observations`], no interior mutability
 /// that changes results. `decide` must not return effects on rejection (it

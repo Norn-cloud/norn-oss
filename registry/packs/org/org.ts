@@ -1,14 +1,3 @@
-/**
- * `org` foundation pack (#1591, Astra ruling 2026-11-23).
- *
- * Minimal W3C Organization Ontology (`org:OrganizationalUnit`, `org:Post`,
- * `org:Membership`) anchored to Norn's REA core (`core.Agent`, `core.AgentRole`)
- * and `identity.BusinessUnit`.
- *
- * Guardrail: `org.OrgUnit` NEVER replaces or forks `identity.BusinessUnit` as a
- * Cedar/AccessIR security scope dimension. Employment/membership is always a
- * relationship (`org.Membership`), never a subtype of `core.Agent`.
- */
 import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
 import { Agent, AgentRole } from "../../core/src/rea.ts"

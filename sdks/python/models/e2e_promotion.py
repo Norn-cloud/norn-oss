@@ -1,4 +1,4 @@
-"""Model promotion end to end on a dev host (#1171 M2/M3): registered versions,
+"""Model promotion end to end on a dev host: registered versions,
 authenticated evaluation receipts, separation of duties, and the promotion law.
 
     NORN_EVALUATION_RECEIPT_1=sha256:... python e2e_promotion.py /path/to/project
@@ -20,7 +20,6 @@ def call(action: str, values: dict, key: str):
     return answer.status_code, answer.json()
 
 
-# DEV-REVIEWER-1: the dev host's second local principal, with the developer's grants.
 REVIEWER = {"Authorization": "Bearer " + (Path(sys.argv[1]) / ".norn/dev.reviewer.token").read_text().strip()}
 
 
@@ -86,7 +85,6 @@ ok("ml.modelversion.accept_evaluation", {"version_id": "churn@1", "evaluation_re
 evaluated = version("churn@1")
 assert evaluated["status"] == "evaluated" and evaluated["evaluation_receipt"] == receipt_1, evaluated
 
-# Separation of duties (ACTOR-INDEPENDENT-1): the registrant cannot promote its own version.
 status, body = call("ml.modelversion.promote", {"version_id": "churn@1"}, "promote-self")
 assert status != 200 and version("churn@1")["status"] == "evaluated", (status, body)
 

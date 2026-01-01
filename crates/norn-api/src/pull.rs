@@ -1,7 +1,6 @@
-//! The generic pull engine (`norn.pull/1`, #921): one sans-IO adapter for every
+//! The generic pull engine (`norn.pull/1`): one sans-IO adapter for every
 //! HTTP source, driven by a declared profile carried in the source's
 //! `connector` artifact at `extensions["norn.pull/1"]`.
-//!
 //! The engine knows no vendor. A profile names, per source-schema dataset, the
 //! request to send (method, path, query and JSON body templates), where the
 //! items are in a response, how pages advance (a keyset over the source's own
@@ -17,13 +16,11 @@
 //! inside a longer string a token is replaced by its text, and `{{json:x}}` by
 //! its JSON literal (quoted and escaped), for sources that take JSON inside a
 //! query parameter.
-//!
 //! | token | value |
 //! |---|---|
 //! | `version`, `id` | the keyset position: the stored watermark, then the last row of each page |
 //! | `cursor` | the server cursor (`null` on the first page) |
 //! | `size` | the declared page size |
-//!
 //! PULL-WATERMARK-1: a keyset feed asks for rows after `(version, id)` in
 //! `(version, id)` order and advances to the last row of each page, so a row
 //! that changes while the feed runs moves behind the position and is read
@@ -252,7 +249,6 @@ impl Watermark {
 }
 
 /// Ephemeral cursor advancement produced by [`Pull::accept`].
-///
 /// SOURCE-CAPTURE-1: accepting an HTTP page never mutates durable watermarks;
 /// the caller passes this advance into the cell's atomic page-capture
 /// transaction and calls [`Pull::confirm`] only after durable commit succeeds.
@@ -593,7 +589,6 @@ impl Pull {
     }
 
     /// The durably confirmed watermark of every dataset.
-    ///
     /// SOURCE-CAPTURE-1: [`Self::accept`] keeps fetched cursor progress
     /// ephemeral and never mutates this map until the caller confirms durable
     /// capture via [`Self::confirm`].
@@ -1091,7 +1086,6 @@ mod tests {
             RuntimeValue::String("7".into())
         );
         assert!(pull.next_request().is_none());
-        // SOURCE-CAPTURE-1: fetched cursor stays ephemeral until confirmed.
         assert!(pull.watermarks().is_empty());
         pull.confirm(&page.advance);
         assert_eq!(

@@ -62,9 +62,6 @@ fn fixtures() -> Vec<Fixture> {
             canonical_hash: "65d8dc7acc7c1f2c22b10527551a1dee79ed170a70c2cbeb42375bf9ee61d612",
             raw_sha256: "df8b153b0dcbcaa9cd690f22b84691be9aece2d83d1296bcf8a404df187f58f5",
         },
-        // T1-IR-1b (#2507): new fixtures, newly pinned (no existing pin moved).
-        // Re-pinned by T1-ONT-2 (#2515): its computed expression now reads
-        // the object through `self` (the expression-site convention).
         Fixture {
             name: "fixtures/ir/retail-sku-v2.entity.json",
             source: include_str!("../../../fixtures/ir/retail-sku-v2.entity.json").into(),

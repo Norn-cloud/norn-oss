@@ -1,11 +1,3 @@
-//! Resource status of an EntityIR v2 definition (T1-ONT-1c, #2513; ruling
-//! 2026-09-09 §5: "resource status (`experimental`/`active`/`deprecated`)").
-//!
-//! The status is the maturity of a *definition* (an object type or an
-//! interface), not a business state of its objects. A business status
-//! property and its declared allowed transitions (ruling 2026-09-25 §2,
-//! "declared lifecycles") are [`super::lifecycle`] (T3-LIFE-1, #2672).
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 

@@ -1,12 +1,3 @@
-/**
- * The closure-free flow data builder (T7-FLOW-1, #2649).
- *
- * Run: `bun --cwd tools/norn-ts test flow-builder`. With
- * `NORN_CHECKER_WASM_PKG` set to a built `norn-checker-wasm` package (CI job
- * `norn-ts-authoring`), every golden artifact set must be admitted by the
- * Rust checker; in CI the package is required.
- * Refresh goldens after an intentional change: `UPDATE_GOLDENS=1 bun test flow-builder`.
- */
 import { describe, expect, test } from "bun:test"
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"

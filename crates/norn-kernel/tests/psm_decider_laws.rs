@@ -1,5 +1,4 @@
-//! Decider laws as property tests over toy deciders (T2-KER-3, #2536).
-//!
+//! Decider laws as property tests over toy deciders.
 //! Laws (model-free ones from `norn_testkit::laws`, the composition law from
 //! `norn_testkit::compose`), each from arbitrary initial states and
 //! arbitrary worlds / envelope caps:

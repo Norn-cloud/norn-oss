@@ -1,4 +1,4 @@
-//! TOOL-MANIFEST-1 (#1762): a route-backed tool is read from its `OpenAPI`
+//! TOOL-MANIFEST-1: a route-backed tool is read from its `OpenAPI`
 //! operation, and a declaration that does not fit the operation is refused.
 use norn_ir::JsonValue;
 use norn_projections::tool_manifest::{

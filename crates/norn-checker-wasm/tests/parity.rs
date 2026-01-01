@@ -6,8 +6,7 @@
     reason = "integration-test crate"
 )]
 
-//! The checker ABI natively (T1-CHK-4, #2527).
-//!
+//! The checker ABI natively.
 //! Runs every case of `tests/parity/cases.json` through the ABI and checks it
 //! against the checker called directly. With `NORN_CHECKER_WASM_PARITY_OUT`
 //! set, each case's output is also written to `<dir>/<name>.out`; the CI job
@@ -613,7 +612,6 @@ fn version_names_the_formats() {
 
 #[test]
 fn runtime_values_match_the_pinned_golden() {
-    // The norn-ir golden document (#2770): same canonical bytes and hash.
     let output = json_of(&output_of("runtime-value-golden"));
     let golden = read("crates/norn-ir/tests/golden/runtime-decimals.json");
     let golden: Value = serde_json::from_str(&golden).expect("golden");
@@ -654,8 +652,6 @@ fn authored_host_refusal_is_preserved_by_the_shared_abi() {
 
 #[test]
 fn function_contracts_match_the_pinned_golden() {
-    // The norn-ir golden identities (T1-FN-1, #2776): the same digests
-    // natively here and, through the parity run, on wasm32.
     let golden: Value =
         serde_json::from_str(&read("fixtures/function/golden.json")).expect("golden");
     for profile in ["wasm", "container", "effectful"] {

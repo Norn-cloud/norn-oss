@@ -1,24 +1,21 @@
-//! Checks over `EntityIR` v2 object types (T1-ONT-1b, #2512): property ids,
+//! Checks over `EntityIR` v2 object types: property ids,
 //! identity (single and composite keys, identity rules), defaults, and
 //! computed properties.
-//!
 //! `norn-ir` only decodes [`ObjectTypeDef`]s; every consistency rule is a
 //! diagnostic here. A property's type is resolved through the catalog of
 //! shared property types (checked on its own by
 //! [`crate::check_property_type_defs`]); inline types and property-level
 //! constraints reuse that check's `property_type.validation.*` codes.
-//!
-//! Status, inheritance, interfaces, and namespaces (T1-ONT-1c, #2513) are
+//! Status, inheritance, interfaces, and namespaces are
 //! whole-model rules in [`crate::entity_model`]; their codes are listed here
 //! too, because they are findings about object types. A type's keys and
 //! defaults are checked against its effective properties (declared,
 //! inherited, and added by extensions).
-//!
 //! Every ZEN Expression site of the model (computed properties, invariants,
-//! lifecycle guards) must parse (T1-ONT-2, #2515; `check_zen_syntax`).
+//! lifecycle guards) must parse (`check_zen_syntax`).
 //! Invariant expressions are also bound and required to type-check as bool in
-//! `entity_model::links`; other expression-site typing follows T1-EXPR-5
-//! (#2523). Sites read through `self`
+//! `entity_model::links`; other expression-site typing follows
+//! . Sites read through `self`
 //! (`self.net_weight * self.reorder_quantity`), never bare property names
 //! (`docs/platform/entity-ir-v2.md`, "Expression sites").
 //!
@@ -109,11 +106,9 @@ pub mod codes {
     pub const COMPUTED_WITH_DEFAULT: &str = "object_type.validation.computed_with_default";
     /// A computed expression is blank.
     pub const EMPTY_COMPUTED: &str = "object_type.validation.empty_computed";
-    /// A computed expression does not parse as a ZEN Expression (T1-ONT-2,
-    /// #2515; syntax only, typing is T1-EXPR-5).
+    /// A computed expression does not parse as a ZEN Expression (
+    /// syntax only, typing is ).
     pub const INVALID_COMPUTED: &str = "object_type.validation.invalid_computed";
-
-    // T1-ONT-1c (#2513): status, inheritance, interfaces, namespaces.
 
     /// A local object type has the name of an installed base object type or
     /// interface; base types are read-only.
@@ -201,8 +196,6 @@ pub mod codes {
     /// An owned collection does not match its many/from-one link, exact child
     /// type, stable text id, ordering integer, or platform row bound.
     pub const INVALID_OWNED_COLLECTION: &str = "object_type.validation.invalid_owned_collection";
-
-    // T1-ONT-1d (#2514): links and invariants.
 
     /// A link id or inverse role does not follow `[a-z][a-z0-9_]*`.
     pub const INVALID_LINK_ID: &str = "object_type.validation.invalid_link_id";
@@ -482,7 +475,7 @@ pub(crate) fn check_property_shape(
 /// Report `code` at `at` when the non-blank ZEN Expression `source` does not
 /// parse. Syntax only: `norn_expr::Expression::compile` is the engine's own
 /// parser, so an admitted site never fails to compile at runtime. Names,
-/// the `self` binding, and types are checked by T1-EXPR-5 (#2523).
+/// the `self` binding, and types are checked by.
 pub(crate) fn check_zen_syntax(
     source: &str,
     code: &str,
@@ -1313,7 +1306,6 @@ fn check_identity_rule(
             ));
             continue;
         }
-        // Registry types: applicability is the registry's (T8-STD-1).
         if let Some(base) = properties.get(id).and_then(Resolved::base)
             && base.kind() != PropertyKind::Text
         {
@@ -1344,7 +1336,7 @@ fn check_default(
         TypeResolution::Registry => {
             out.push(unchecked(
                 at,
-                "the property's type is a registry value type whose definition is not available here (T8-STD-1)",
+                "the property's type is a registry value type whose definition is not available here",
             ));
             return;
         }
@@ -1368,7 +1360,7 @@ fn check_default(
                 Some(TextFormat::Email | TextFormat::Uri) => {
                     out.push(unchecked(
                         at,
-                        "email and uri formats are validated with instance values (T1-ONT-3)",
+                        "email and uri formats are validated with instance values",
                     ));
                     return;
                 }
@@ -1414,7 +1406,7 @@ fn check_default(
         }
         PropertyType::Duration {} => out.push(unchecked(
             at,
-            "the duration literal encoding is not fixed yet (T3-NUM-1)",
+            "the duration literal encoding is not fixed yet",
         )),
         PropertyType::Enum { values } => {
             let declared = match value {

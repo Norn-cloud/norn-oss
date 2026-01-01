@@ -85,7 +85,7 @@ pub struct ExportRecord {
     pub ddl_hash: String,
     /// Norn1 hash of all replay-relevant object and property-type definitions.
     pub model_hash: String,
-    /// Model DDL, retained for #2716's cell-file rebuild.
+    /// Model DDL, retained for 's cell-file rebuild.
     pub ddl_sql: String,
     /// Identity bindings from the cell file (including tenant scope).
     pub bindings: BTreeMap<String, String>,
@@ -112,7 +112,7 @@ pub struct ExportRecord {
     /// Never executable SQL; restore derives DDL from these typed definitions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub initial_model: Option<ModelDefinitionSnapshot>,
-    /// ENGINE-UPGRADE-1 (#1494): the storage version of the engine that
+    /// ENGINE-UPGRADE-1: the storage version of the engine that
     /// committed this batch ([`crate::engine_release`]), content-addressed
     /// with the rest of the record. A record written before the field has
     /// none and counts as storage version 1; a restore refuses an export
@@ -122,7 +122,7 @@ pub struct ExportRecord {
     /// Original automation continuation, when matching paused in this commit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub automation_continuation: Option<crate::automation_outbox::AutomationOutboxContinuation>,
-    /// #1704: evidence of the inline candidates recorded before the pause,
+    /// evidence of the inline candidates recorded before the pause,
     /// present exactly when a matcher version 2 commit paused. A restore
     /// accepts the continuation only when its replay records the same set.
     /// Absent, it leaves the record's bytes and hash unchanged.

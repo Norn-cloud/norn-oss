@@ -9,12 +9,12 @@ as do the 10 Norn cases. Equivalence evidence covers 13 models over non-null,
 declared-domain inputs. The four other models are explicitly excluded from that
 claim, with one successful-execution no-hit witness per model:
 
-| Model | Issue | Reason | Witness input | DMN result | Known translated result |
-| --- | --- | --- | --- | --- | --- |
-| 0108-first-hitpolicy | #2929 | Declared defaults discarded | Age 19, High, affordable | `{Status: "Declined", Rate: "Standard"}` | null / no command |
-| 0109-ruleOrder-hitpolicy | #2929 | Declared defaults discarded | Age 19, High, affordable | `{Status: "Declined", Rate: "Standard"}` | `[]` in a command |
-| 0110-outputOrder-hitpolicy | #2930 | Empty nonaggregate result differs | Age 19, Medium, unaffordable | null / no command | `[]` in a command |
-| 0119-multi-collect-hitpolicy | #2930 | Empty nonaggregate result differs | Age 19, Medium, unaffordable | null / no command | `[]` in a command |
+| Model | Reason | Witness input | DMN result | Known translated result |
+| --- | --- | --- | --- | --- |
+| 0108-first-hitpolicy | Declared defaults discarded | Age 19, High, affordable | `{Status: "Declined", Rate: "Standard"}` | null / no command |
+| 0109-ruleOrder-hitpolicy | Declared defaults discarded | Age 19, High, affordable | `{Status: "Declined", Rate: "Standard"}` | `[]` in a command |
+| 0110-outputOrder-hitpolicy | Empty nonaggregate result differs | Age 19, Medium, unaffordable | null / no command | `[]` in a command |
+| 0119-multi-collect-hitpolicy | Empty nonaggregate result differs | Age 19, Medium, unaffordable | null / no command | `[]` in a command |
 
 DMN 1.5 section 10.3.2.10 step 2 returns the declared default (a context for
 multiple outputs), or null if absent, before hit-policy aggregation. Source:

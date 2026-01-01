@@ -133,8 +133,6 @@ impl<S: SqlEngine> HistoryRead<'_, '_, S> {
         budget: &mut crate::reactive::DecodeBudget,
     ) -> Result<HistoricalEvidence, CellError> {
         let reader = self.reader;
-        // S7 (#1551 round 4): the selection trusts that every version it
-        // scans is present, which the scrub proves for the covered history.
         reader.check_history("as-of reads")?;
         reader.select_evidence_known_at_with_budget(
             world,
@@ -245,7 +243,6 @@ pub(crate) fn materialize_historical_values(
 impl<'c, E: SqlEngine> StoreReader<'c, E> {
     /// OBS-EVIDENCE-1: resolve governing laws from the exact retained definition version.
     /// Never falls back to current definitions or accepts caller-provided laws.
-    ///
     /// # Errors
     /// Missing/corrupt retained version, mismatched snapshot, or scope unsupported until B2.
     pub fn governing_laws_at(
@@ -393,7 +390,7 @@ impl<'c, E: SqlEngine> StoreReader<'c, E> {
         Ok(snapshot)
     }
 
-    /// #1423: the model that wrote a snapshot of `commit_seq` whose hash is
+    /// the model that wrote a snapshot of `commit_seq` whose hash is
     /// `model_hash`, when it is not today's: the retained install that the
     /// commit's hashed receipt pins. A writer model no retained install proves
     /// is `None`; event bytes never choose the model.
@@ -456,7 +453,6 @@ impl<'c, E: SqlEngine> StoreReader<'c, E> {
         id: &str,
         commit_seq: u64,
     ) -> Result<u64, CellError> {
-        // S7 (#1551 round 4): `MAX(version)` trusts the scan's completeness.
         self.check_history("as-of reads")?;
         if commit_seq > 0
             && let Some(receipt) = self.receipt_at(commit_seq)?
@@ -568,7 +564,6 @@ impl<'c, E: SqlEngine> StoreReader<'c, E> {
     /// ASOF-KNOWLEDGE-1: recorded time comes from the receipt, never an event's
     /// claimed effective timestamp. No partial evidence is returned on exhaustion.
     /// Authorization and selecting the eligible incarnation belong to the host.
-    ///
     /// # Errors
     /// Missing/corrupt snapshot or receipt, identity mismatch, or engine failure.
     pub fn fact_version_evidence_with_budget(
@@ -620,7 +615,6 @@ impl<'c, E: SqlEngine> StoreReader<'c, E> {
     /// ASOF-KNOWLEDGE-1: choose the newest authenticated incarnation known by
     /// the inclusive cutoff. Effective-time interpretation and authorization
     /// remain with the declared question and exporting host.
-    ///
     /// # Errors
     /// Corrupt/missing version proof, invalid identity or storage failure.
     pub fn fact_evidence_known_at_with_budget(
@@ -631,7 +625,6 @@ impl<'c, E: SqlEngine> StoreReader<'c, E> {
         known_as_of: KnowledgeCutoff,
         budget: &mut crate::reactive::DecodeBudget,
     ) -> Result<HistoricalEvidence, CellError> {
-        // S7 (#1551): gate historical reads before touching frontier receipts or history scans.
         self.check_history("as-of reads")?;
         let mut history = self.history_read();
         if known_as_of.frontier > 0 {
@@ -779,7 +772,6 @@ impl<'c, E: SqlEngine> StoreReader<'c, E> {
         cutoff: KnowledgeCutoff,
         budget: &mut crate::reactive::DecodeBudget,
     ) -> Result<Option<HistoricalFrame>, CellError> {
-        // S7 (#1551): gate historical frames before frontier lookup or population selection.
         self.check_history("historical frames")?;
         if cutoff.frontier == 0 {
             return Ok(Some(HistoricalFrame {
@@ -879,7 +871,6 @@ impl<'c, E: SqlEngine> StoreReader<'c, E> {
     /// METRIC-SNAPSHOT-ASOF-1: every stored version of one object, oldest
     /// first, each read through its proof; tombstones are left out. `None`
     /// when the budget or the 4096-version bound runs out.
-    ///
     /// # Errors
     /// Missing/corrupt proof or engine failure.
     pub(crate) fn object_versions_with_budget(
@@ -890,8 +881,6 @@ impl<'c, E: SqlEngine> StoreReader<'c, E> {
         through: Option<u64>,
         budget: &mut crate::reactive::DecodeBudget,
     ) -> Result<Option<Vec<ObjectRecord>>, CellError> {
-        // S7 (#1551 round 4): a version list (history, as-of metrics) is
-        // complete only once the scrub has proven the covered history.
         self.check_history("version history")?;
         if let Some(commit) = through
             && commit > 0
@@ -932,7 +921,6 @@ impl<'c, E: SqlEngine> StoreReader<'c, E> {
     /// Enforces ASOF-KNOWLEDGE-1 for pinned historical inputs.
     /// This checks knowledge availability, not effective-time selection or
     /// latest-version membership. Authorization remains the host's responsibility.
-    ///
     /// # Errors
     /// [`CellError::TemporalLeakage`] for later knowledge; missing/corrupt proof
     /// or engine failure. Budget exhaustion returns no historical values.
@@ -1375,9 +1363,9 @@ impl<'c, E: SqlEngine> StoreReader<'c, E> {
 
     /// A creation payload is proven by the writer's effective-value contract
     /// under the model that wrote its snapshot: today's, or the retained
-    /// install its commit pins (#1423), so an install after the creation's
+    /// install its commit pins, so an install after the creation's
     /// own does not unprove it. Writes before any install (definitions
-    /// version 0) still prove only under today's model (#1426).
+    /// version 0) still prove only under today's model.
     fn created_values_proven(
         &self,
         commit_seq: u64,
@@ -2177,15 +2165,11 @@ impl<'c, E: SqlEngine> StoreReader<'c, E> {
             finding.status,
         )?
         .with_evidence_digest(digest.clone())?;
-        // LAW-LINK-1: the pinned targets are proven by the replay against
-        // exactly those versions, which the caller has just performed.
         let canonical = if finding.links.is_empty() {
             canonical
         } else {
             canonical.with_links(finding.links.clone())?
         };
-        // DIAG-REASON-1: the compared values are proven by the same replay
-        // (`verify_finding_values` compares them), and are not identity.
         let canonical = canonical.with_values(finding.values.clone());
         if canonical.id != finding.id || canonical.dedupe_key != finding.dedupe_key {
             return Ok(None);

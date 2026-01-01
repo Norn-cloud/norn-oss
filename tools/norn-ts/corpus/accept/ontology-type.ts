@@ -1,6 +1,3 @@
-// Intent: Norn.type / Norn.interfaceType -> EntityIR v2 object types and interfaces
-// (T7-EFX-4, T7-TS-2): properties from the Schema subset plus the Norn value types
-// (exact decimal, registry ref, timestamp, date); keys, literal defaults, lifecycles.
 import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
 

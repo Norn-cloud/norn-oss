@@ -13,7 +13,7 @@ use norn_cell::{CommitBatch, KnowledgeCutoff};
 use norn_kernel::LogicalTime;
 
 /// [`query_support::load_batch`], committed raw (this suite is compiled in
-/// the crate, #1485 S6).
+/// the crate).
 fn load(store: &mut norn_cell::CellStore) {
     store.commit(&load_batch()).expect("native fixture commit");
 }

@@ -1,5 +1,3 @@
-// PRINCIPAL-INPUT-1 (#1091): typed authoring of a decide rule's declared principal
-// inputs and of the principal attribute catalog, admitted through @norn/checker-wasm.
 import { describe, expect, test } from "bun:test"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"

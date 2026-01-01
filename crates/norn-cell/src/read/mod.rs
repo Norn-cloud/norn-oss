@@ -75,9 +75,6 @@ pub(crate) fn decode_receipts(rows: Vec<Vec<SqlValue>>) -> Result<Vec<Receipt>, 
             });
         }
         let hash: String = row.get(5)?;
-        // A historical read serves only a receipt whose body still hashes to
-        // its stored digest, the leaf the transparency root is built from
-        // (OPEN-CHECKPOINT-1: an open from a checkpoint never re-reads it).
         if hash_json(&body)? != hash {
             return Err(CellError::LedgerCorrupt {
                 seq: commit_seq,
@@ -301,9 +298,6 @@ pub(crate) fn receipt_by_key(
     world: &str,
     key: &str,
 ) -> Result<Option<Receipt>, CellError> {
-    // The same columns `receipt_at` reads, decoded the same way (S4, #1551
-    // round 2): the hashed body's own world and key must be the ones looked
-    // up, so a changed lookup column never returns another world's receipt.
     let rows = conn.query(
         &format!(
             "SELECT \"commit_seq\", \"world\", \"idempotency_key\", \"request_hash\", \"receipt\", \"receipt_hash\" FROM \"{RECEIPT}\" WHERE \"world\" = ?1 AND \"idempotency_key\" = ?2 LIMIT 2"
@@ -416,10 +410,10 @@ pub struct StoreReader<'a, E: SqlEngine = DefaultEngine> {
     /// The receipt cache is either shared across reads (revision-checked) or
     /// belongs to one read-only pass inside a transaction where nothing writes.
     pub(crate) verified_receipts: ScopedCache<'a, crate::history::VerifiedReceipts>,
-    /// OPEN-CHECKPOINT-1 (#1551 round 4): which history reads wait for the
+    /// OPEN-CHECKPOINT-1: which history reads wait for the
     /// cell's scrub. Open on every reader but the store's served one.
     pub(crate) history_gate: crate::scrub::Gate,
-    /// S12 (#1551 round 7): live scrub reference so even an already-acquired
+    /// S12: live scrub reference so even an already-acquired
     /// served reader observes local and sibling durable fences via `data_version`.
     pub(crate) live_scrub: Option<&'a std::cell::RefCell<crate::scrub::Scrub>>,
     /// FORK-LIFE-1: live fork pin and state so reads on a closed fork fail closed.
@@ -476,7 +470,7 @@ impl<'a, E: SqlEngine> StoreReader<'a, E> {
         self
     }
 
-    /// S12 (#1551 round 7) & FORK-LIFE-1: fail closed on a local or sibling
+    /// S12 & FORK-LIFE-1: fail closed on a local or sibling
     /// durable fence, or on a closed fork.
     pub(crate) fn check_live(&self) -> Result<(), CellError> {
         self.history_gate.refuse_fenced()?;

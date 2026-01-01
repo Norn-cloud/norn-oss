@@ -1,7 +1,3 @@
-//! D102: this host's transports to the tenant analytics engine. The seam,
-//! the exchange and the routes are `norn_api::analytics_routes`; a host only
-//! says how a call reaches the engine.
-
 use std::sync::{Mutex, PoisonError};
 
 use norn_api::analytics_routes::{EngineAnswer, EngineCall, Transport};
@@ -51,7 +47,7 @@ impl Exchange {
     /// credential is bound to the call's operation and to the digest of the
     /// exact body the host sends, computed here from that body (never taken
     /// from the call's own `digest`, which names a load without its URL).
-    /// #1747: the credential carries that digest, signed, so the engine
+    /// the credential carries that digest, signed, so the engine
     /// verifies it before it reads the body.
     pub fn take_pending(&self, now_ms: u64) -> Option<EngineCall> {
         *self.answer.lock().unwrap_or_else(PoisonError::into_inner) = None;
@@ -167,7 +163,7 @@ pub fn refusal_status(code: &str) -> u16 {
     }
 }
 
-/// The cell's completed uploads, for loads (#921).
+/// The cell's completed uploads, for loads.
 impl norn_api::analytics_routes::Uploads for crate::connect::Connect {
     fn record(&self, id: &str) -> Option<norn_api::analytics_routes::UploadRecord> {
         self.upload_record(id)

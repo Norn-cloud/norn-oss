@@ -1,17 +1,14 @@
-//! TENANT-ISOLATION-1 (#1450: the audit found no cross-tenant suite): a
+//! TENANT-ISOLATION-1 (the audit found no cross-tenant suite): a
 //! principal of tenant A addressing tenant B gets exactly what a scope with no
 //! cell answers, and no data, on every route the cell serves.
-//!
 //! The suite is table-driven over the host's own route list: [`probes`]
 //! matches [`Route`] exhaustively, so a route added without a row does not
 //! compile, and every row must name its route ([`Route::of`]). MCP tools are
 //! rows too, checked against the catalog the cell lists to its owner.
-//!
 //! Every request goes through [`Tenant::serve`], the dispatch the Durable
 //! Object binding calls (source and upload routes, then the engine routes,
-//! then the cell), with the analytics engine (olapd, D102) enabled. Each
+//! then the cell), with the analytics engine (olapd) enabled. Each
 //! answer is compared with the same request at a vacant cell of B's scope:
-//!
 //! - the same status and the same bytes;
 //! - the same work: the storage statements the request ran (an outsider's
 //!   request reads nothing at B, as nothing exists to read at a vacant
@@ -40,7 +37,6 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-// #1485 S6: fixtures write through the kernel path, never the raw door.
 use super::governed;
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -237,7 +233,6 @@ fn connect() -> Connect {
 
 fn host(tenant: Tenant<Counting>, calls: Rc<Cell<u64>>) -> Host {
     let mut tenant = tenant.with_receipt_handles(Some(&LINEAGE_KEY)).unwrap();
-    // OLAP-CRED-1: the engine calls carry this cell's own credential.
     tenant.enable_analytics(
         norn_api::olap_credential::Issuer::parse(&format!(
             "k1:{}",
@@ -1042,7 +1037,6 @@ fn analytics_b() -> Host {
         definitions,
         catalog,
     } = analytics::provision(Counting::new(&calls), &scope).unwrap();
-    // A loaded dataset is a committed manifest (#1381 MANIFEST-COMMIT-1).
     let table = store.analytics_table(analytics::TYPE).unwrap();
     let binding = BTreeMap::new();
     let (data, held) = ("ab".repeat(32), "cd".repeat(32));
@@ -1328,7 +1322,7 @@ fn park_direct_call(b: &mut Host, scope: &CellScope) -> String {
         .to_owned()
 }
 
-/// #1532 S5: B's direct parked call, named by its id. Its requester reads
+/// B's direct parked call, named by its id. Its requester reads
 /// it (the control). Every outsider at B is answered as at a vacant scope,
 /// with no storage touched; B's other members, and A's members in A's own
 /// cell, read no item, at exactly the cost of an id that exists nowhere.
@@ -1354,8 +1348,6 @@ fn a_parked_call_by_id_is_its_requesters_alone() {
         assert_eq!(served.calls, 0, "{outsider:?}");
         assert!(!served.response.body.contains(&parked), "{outsider:?}");
     }
-    // While it waits, and once B's owner approved it (its payload then
-    // reads through the resolved decision).
     for phase in ["pending", "approved"] {
         for role in ["owner", "admin", "viewer"] {
             let member = user(&ids.scope.org_id, role);
@@ -1426,7 +1418,7 @@ fn a_parked_call_by_id_is_its_requesters_alone() {
     }
 }
 
-/// #1486 (Two-World Non-Interference): incident identifiers returned to
+/// (Two-World Non-Interference): incident identifiers returned to
 /// callers are 128-bit random tokens (`inc-<32 lowercase hex>`) with no
 /// isolate-wide sequence counter or clock. Triggering internal errors for
 /// Tenant B between two Tenant A errors changes nothing distinguishable in
@@ -1434,7 +1426,6 @@ fn a_parked_call_by_id_is_its_requesters_alone() {
 /// records each incident with its monotonic `(seq N)`.
 #[test]
 fn incident_ids_do_not_leak_another_tenants_errors() {
-    // #1710: this thread opts in to keeping its incident lines.
     norn_cell_do::incident::capture();
     let parse_opaque = |response: &Response| -> String {
         assert_eq!(response.status, 500, "{}", response.body);
