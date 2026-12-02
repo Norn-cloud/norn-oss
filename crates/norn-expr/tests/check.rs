@@ -2316,7 +2316,8 @@ fn val_exact_ternary_arms_nanoseconds_and_temporal_amounts()
         currency_source: None,
         per_unit: None,
     };
-    let ternary_cases: &[(&str, &Type, &[(bool, bool, &str)])] = &[
+    type TernaryCase<'a> = (&'a str, &'a Type, &'a [(bool, bool, &'a str)]);
+    let ternary_cases: &[TernaryCase<'_>] = &[
         (
             "round(self.flag ? seconds_between(timestamp(self.start_ts), timestamp(self.one_sec_ts)) / 3 : 0, 2, 'half_even')",
             &Type::Number,
