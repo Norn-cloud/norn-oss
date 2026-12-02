@@ -63,10 +63,10 @@ pub use engine::{
 pub use error::{
     ContentKindError, EvaluationError, SchemaCompileError, StrictErrorSite, StrictEvaluationError,
 };
+pub use zen_expression::Variable;
 /// Norn `metering`: operation budget used by `Decision::evaluate_metered`.
 pub use zen_expression::meter;
-pub use zen_expression::Variable;
 
 /// Norn: explicit offline IANA tzdb lookup passed to decision graphs.
 pub use zen_expression::temporal::{LocalWallTime, ResolvedLocalOffset, TzdbLookup};
-pub use zen_expression::{scaled, Isolate};
+pub use zen_expression::{Isolate, scaled};

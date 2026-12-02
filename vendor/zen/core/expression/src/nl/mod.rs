@@ -6,8 +6,8 @@ pub use token::{EditHint, EnumOption, NlToken, NlTokenKind, OpChoice, OpSym, Typ
 use serde::Serialize;
 use std::rc::Rc;
 
-use crate::intellisense::diagnostic::Diagnostic;
 use crate::intellisense::NlLabelResolver;
+use crate::intellisense::diagnostic::Diagnostic;
 use crate::variable::VariableType;
 
 pub fn encode_string(value: &str) -> Option<String> {

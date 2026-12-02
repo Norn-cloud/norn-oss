@@ -7,16 +7,16 @@ use petgraph::prelude::{EdgeIndex, NodeIndex, StableDiGraph};
 use petgraph::visit::{EdgeRef, IntoNodeIdentifiers, VisitMap, Visitable};
 use petgraph::{Incoming, Outgoing};
 use std::ops::Deref;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use crate::config::ZEN_CONFIG;
 use crate::model::{
     DecisionEdge, DecisionNode, DecisionNodeKind, SwitchStatement, SwitchStatementHitPolicy,
 };
 use crate::{DecisionGraphTrace, StrictErrorSite, StrictEvaluationError};
-use zen_expression::variable::{ToVariable, Variable};
 use zen_expression::Isolate;
+use zen_expression::variable::{ToVariable, Variable};
 
 pub(crate) type StableDiDecisionGraph = StableDiGraph<Arc<DecisionNode>, Arc<DecisionEdge>>;
 

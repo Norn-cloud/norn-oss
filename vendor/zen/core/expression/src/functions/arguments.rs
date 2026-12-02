@@ -1,5 +1,5 @@
-use crate::variable::DynamicVariable;
 use crate::Variable;
+use crate::variable::DynamicVariable;
 use anyhow::Context;
 use rust_decimal::Decimal;
 use std::ops::Deref;

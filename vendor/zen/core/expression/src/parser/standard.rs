@@ -1,9 +1,9 @@
 use crate::lexer::{Bracket, Identifier, TokenKind};
+use crate::parser::NodeMetadata;
 use crate::parser::ast::{AstNodeError, Node};
 use crate::parser::constants::{Associativity, BINARY_OPERATORS, UNARY_OPERATORS};
 use crate::parser::parser::Parser;
 use crate::parser::result::ParserResult;
-use crate::parser::NodeMetadata;
 
 #[derive(Debug)]
 pub struct Standard;

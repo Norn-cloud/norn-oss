@@ -5,15 +5,15 @@
 //! Constructors outside the VM are unmetered and inspect at most 35 bytes.
 //! Dates and UTC instants range from year 0001 through 9999 inclusive.
 
+use crate::Variable;
+use crate::functions::InternalFunction;
 use crate::functions::arguments::Arguments;
 use crate::functions::defs::{FunctionDefinition, FunctionSignature, StaticFunction};
-use crate::functions::InternalFunction;
 use crate::variable::{DynamicVariable, VariableType};
-use crate::Variable;
-use jiff::civil::{Date, DateTime, Time};
 use jiff::Span;
-use rust_decimal::prelude::ToPrimitive;
+use jiff::civil::{Date, DateTime, Time};
 use rust_decimal::Decimal;
+use rust_decimal::prelude::ToPrimitive;
 use serde_json::Value;
 use std::any::Any;
 use std::cmp::Ordering;
@@ -180,11 +180,7 @@ impl Temporal {
                 return Err(TemporalError::InvalidTimestamp);
             }
             let seconds = hours * 3600 + minutes * 60;
-            if offset[0] == b'-' {
-                -seconds
-            } else {
-                seconds
-            }
+            if offset[0] == b'-' { -seconds } else { seconds }
         };
         if hour > 23 || minute > 59 || second > 59 {
             return Err(TemporalError::InvalidTimestamp);
