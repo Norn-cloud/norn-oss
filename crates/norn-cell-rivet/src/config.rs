@@ -505,7 +505,7 @@ pub(crate) mod tests {
             role_table: STUDIO_ROLES.version,
             accountable_person: None,
         };
-        assert_eq!(grants.capabilities(&out.roles), [] as [ReadCapability; 0]);
+        assert_eq!(grants.capabilities(&out.roles), Vec::new());
         assert!(!grants.writes_definitions(&out.roles) && !grants.provisions(&out.roles));
         assert!(CLOUD_TYPES.iter().all(|t| !reads.permits_request(
             &out,
@@ -559,10 +559,7 @@ pub(crate) mod tests {
             let caps = grants.capabilities(&c.roles);
             if role == "cloud.reconciler" {
                 assert_eq!(caps, [ReadCapability::Population, ReadCapability::Values]);
-                assert_eq!(
-                    DEMO_GRANTS.capabilities(&c.roles),
-                    [] as [ReadCapability; 0]
-                );
+                assert_eq!(DEMO_GRANTS.capabilities(&c.roles), Vec::new());
             }
             let src = caps.contains(&ReadCapability::Sources);
             assert_eq!(
