@@ -762,12 +762,28 @@ pub fn get_object_lineage_at<E: SqlEngine>(
 ) -> Result<DisclosedSourceLineage, Refusal> {
     let (_epoch, actor) = collection(host, scope, actor, object_type, access)?;
     let mut start = None;
-    let row = reviewable(host, access, &actor, (object_type, id), &mut start)?;
-    if version == 0 || version > row.version {
-        return Err(not_found());
-    }
-    let fact = FactRef::new(row.object_type.as_str(), &row.id, version);
     locked(host, access, &mut start, |reader| {
+        let snapshot = (version > 0 && reader.model().has_type(object_type))
+            .then(|| reader.object_at_version(MAIN_WORLD, object_type, id, version))
+            .and_then(Result::ok)
+            .flatten()
+            .filter(|record| {
+                record.id == id && reader.model().is_a(&record.object_type, object_type)
+            })
+            .ok_or_else(not_found)?;
+        let sources = reader
+            .run_question_source_types(MAIN_WORLD, &snapshot.object_type, &snapshot.id)
+            .map_err(|_unreadable| not_found())?;
+        let readable = [Population, Values, Sources]
+            .into_iter()
+            .all(|capability| permitted(host, access, &actor, &snapshot, capability))
+            && [Population, Values].into_iter().all(|capability| {
+                question_sources_permitted(host, access, &actor, &sources, capability)
+            });
+        if !readable {
+            return Err(not_found());
+        }
+        let fact = FactRef::new(snapshot.object_type.as_str(), &snapshot.id, version);
         project_source_lineage(host, reader, &fact, &mut budget())?.ok_or_else(not_found)
     })
 }

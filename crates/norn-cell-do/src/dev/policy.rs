@@ -25,23 +25,33 @@
 //! names its own roles can be acted on, and refused, by role on `norn dev`
 //! as on a cell that grants those roles. Each has its own session token
 //! (`.norn/dev.principal.<n>.token`, listed in `.norn/dev.json`). Like the
-//! developer and the reviewer it reads everything on this loopback cell;
-//! only what it may *do* is narrowed: each call by the active policy (an
-//! action no policy governs is refused to it, as a hosted cell serves none),
+//! developer and the reviewer it reads what the hosted grant table gives its
+//! roles, under the declared read rules; what it may *do* is narrowed: each
+//! call by the active policy (an action no policy governs is refused to it, as a hosted cell serves none),
 //! each decision by its declared decider roles held alongside some grant of
 //! the hosted table (as a hosted cell decides it), and every hosted-admin
 //! operation
 //! (writing definitions, syncing sources, managing connections, provisioning,
 //! starting runs) by the hosted grant table over its declared roles, so a
 //! pack role that table does not name holds none of them.
+//!
+//! DEV-READ-1: holding every role is not reading every row either. A
+//! type the active revision's `norn.read` rules govern is read by each local
+//! principal exactly as a hosted cell's [`crate::reads::DeclaredReads`]
+//! decides it for a caller holding the same roles (the developer and the
+//! reviewer hold the hosted table's), so a cashier never sees a manager-only
+//! till amount on `norn dev`. A read also needs the hosted grant table to give
+//! the actor's roles that capability. Rules that do not compile deny every read.
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock, RwLock};
 
 use crate::actions::ActionPolicy;
 use crate::policy::{Caller, CallerSlot, DEMO_GRANTS, RUN_STARTERS};
 use crate::principal::PrincipalResolver;
+use crate::reads::{DeclaredReads, ReadStage};
 use norn_api::authz::{
-    AccessRequest, Authorizer, DenyAll, Operation, ReadRequest, RefusalDetailRequest,
+    AccessRequest, Authorizer, DenyAll, Operation, ReadCapability, ReadRequest,
+    RefusalDetailRequest,
 };
 use norn_api::definition_routes::DefinitionKinds;
 use norn_api::refusal::Refusal;
@@ -79,38 +89,57 @@ fn demo_roles() -> Vec<String> {
         .clone()
 }
 
-/// The action policy of the active revision: the compiled
-/// policy, or why the revision's policies did not compile.
-pub(crate) type DevActions = Arc<RwLock<Result<Option<Arc<ActionPolicy>>, String>>>;
+/// The policies of the active revision: its action policy (DEV-ACCESS-1) and
+/// its declared read rules, each compiled or why it did not compile.
+pub(crate) struct DevPolicies {
+    actions: Result<Option<Arc<ActionPolicy>>, String>,
+    reads: Result<Arc<DeclaredReads>, String>,
+}
 
-/// A new, empty action slot: no governed action is callable until the first
-/// revision's policy is compiled into it.
+/// Where the active revision's policies are installed.
+pub(crate) type DevActions = Arc<RwLock<DevPolicies>>;
+
+/// A new, empty slot: no governed action is callable and no read rule is
+/// declared until the first revision's policies are compiled into it.
 pub(crate) fn dev_actions() -> DevActions {
-    Arc::new(RwLock::new(Ok(None)))
+    Arc::new(RwLock::new(DevPolicies {
+        actions: Ok(None),
+        reads: Ok(Arc::new(DeclaredReads::none())),
+    }))
 }
 
 /// The active revision's action policy and the actions no policy governs.
 type Compiled = (Option<ActionPolicy>, Vec<String>);
 
+/// The active revision's action policy and declared read rules.
+type CompiledSet = (Result<Compiled, String>, Result<DeclaredReads, String>);
+
 fn compile_actions<E: norn_cell::engine::SqlEngine>(
     host: &norn_api::host::DevHost<E>,
-) -> Result<Compiled, String> {
-    let Some(active) = host
-        .active_definitions()
-        .map_err(|refusal| refusal.explanation)?
-    else {
-        return Ok((None, Vec::new()));
-    };
-    compile_set(&active.canonical_set, host.scope())
+) -> CompiledSet {
+    match host.active_definitions() {
+        Ok(Some(active)) => compile_set(&active.canonical_set, host.scope()),
+        Ok(None) => (Ok((None, Vec::new())), Ok(DeclaredReads::none())),
+        Err(refusal) => (Err(refusal.explanation.clone()), Err(refusal.explanation)),
+    }
 }
 
-fn compile_set(
-    canonical_set: &str,
+fn compile_set(canonical_set: &str, scope: &norn_api::scope::CellScope) -> CompiledSet {
+    match norn_api::kernel_set::retained_artifacts(canonical_set) {
+        Ok(artifacts) => (
+            compile_governed(&artifacts, scope),
+            crate::reads::compile_artifacts(&artifacts),
+        ),
+        Err(reason) => (Err(reason.clone()), Err(reason)),
+    }
+}
+
+fn compile_governed(
+    artifacts: &[norn_ir::ArtifactEnvelope],
     scope: &norn_api::scope::CellScope,
 ) -> Result<Compiled, String> {
-    let artifacts = norn_api::kernel_set::retained_artifacts(canonical_set)?;
     let model =
-        norn_api::kernel_set::kernel_model(&artifacts).map_err(|error| format!("{error:?}"))?;
+        norn_api::kernel_set::kernel_model(artifacts).map_err(|error| format!("{error:?}"))?;
     let ungoverned = artifacts
         .iter()
         .filter(|artifact| artifact.kind() == norn_ir::ArtifactKind::Action)
@@ -122,7 +151,7 @@ fn compile_set(
             action.access.is_none().then_some(action.action_id)
         })
         .collect();
-    let policy = ActionPolicy::compile(&model, &artifacts, scope).map_err(|error| error.0)?;
+    let policy = ActionPolicy::compile(&model, artifacts, scope).map_err(|error| error.0)?;
     Ok((policy, ungoverned))
 }
 
@@ -149,10 +178,14 @@ pub(crate) fn install_actions(
     store(slot, compile_set(canonical_set, scope))
 }
 
-fn store(slot: &DevActions, compiled: Result<Compiled, String>) -> Result<Vec<String>, String> {
-    let (stored, answer) = match compiled {
+fn store(slot: &DevActions, (compiled, reads): CompiledSet) -> Result<Vec<String>, String> {
+    let (actions, answer) = match compiled {
         Ok((policy, ungoverned)) => (Ok(policy.map(Arc::new)), Ok(ungoverned)),
         Err(reason) => (Err(reason.clone()), Err(reason)),
+    };
+    let stored = DevPolicies {
+        actions,
+        reads: reads.map(Arc::new),
     };
     match slot.write() {
         Ok(mut guard) => *guard = stored,
@@ -202,12 +235,81 @@ impl LocalDeveloper {
         local_caller(actor, &self.named)
     }
 
+    /// Whether local `actor`'s roles hold `capability` in the hosted grant
+    /// table, as a hosted cell grants it: a pack role the table does
+    /// not name reads nothing on its own.
+    fn holds(&self, actor: &str, capability: ReadCapability) -> bool {
+        self.is(actor)
+            && DEMO_GRANTS
+                .capabilities(&local_roles(actor, &self.named))
+                .contains(&capability)
+    }
+
     /// The active revision's governed policy, if it compiled.
     fn policy(&self) -> Option<Arc<ActionPolicy>> {
         self.actions
             .read()
             .ok()
-            .and_then(|slot| slot.as_ref().ok().cloned().flatten())
+            .and_then(|slot| slot.actions.as_ref().ok().cloned().flatten())
+    }
+
+    /// The active revision's declared read rules, or `None` when
+    /// they did not compile: then every read is denied.
+    fn reads(&self) -> Option<Arc<DeclaredReads>> {
+        self.actions
+            .read()
+            .ok()
+            .and_then(|slot| slot.reads.as_ref().ok().map(Arc::clone))
+    }
+
+    /// whether local `actor` may read what `access` asks under the
+    /// declared read rules, as a hosted cell decides it for a caller holding
+    /// the same roles; a type no rule governs stays readable to every local
+    /// actor (DEV-LOOPBACK-1).
+    fn reads_request(
+        &self,
+        actor: &str,
+        capability: ReadCapability,
+        access: &norn_kernel::authz::AccessRequest,
+    ) -> bool {
+        self.holds(actor, capability)
+            && access.capability() == crate::policy::capability_name(capability)
+            && access.action_id() == crate::policy::READ_ACTION
+            && self
+                .reads()
+                .is_some_and(|reads| reads.permits_request(&self.caller(actor), access))
+    }
+
+    /// whether local `actor` may read, inside an action called in
+    /// `scope`, the object `(object_type, id)` with its committed `values`
+    /// (`None` when absent), or with `id` the type, every row at once.
+    fn action_reads(
+        &self,
+        actor: &str,
+        scope: &BTreeMap<String, String>,
+        (object_type, id): (&str, &str),
+        values: Option<&norn_kernel::cell_host::JsonObject>,
+    ) -> bool {
+        if !self.holds(actor, ReadCapability::Values) {
+            return false;
+        }
+        let Some(reads) = self.reads() else {
+            return false;
+        };
+        if !reads.governs(object_type) {
+            return true;
+        }
+        let Some(key) = action_scope(scope) else {
+            return false;
+        };
+        let attributes = values.map_or_else(BTreeMap::new, crate::reads::row_attributes);
+        reads.permits(
+            &self.caller(actor),
+            Some(&key),
+            (object_type, id, &key),
+            crate::policy::capability_name(norn_api::authz::ReadCapability::Values),
+            ReadStage::Row(&attributes),
+        )
     }
 
     /// Whether the active policy governs `action_id`, as a hosted cell's
@@ -216,6 +318,26 @@ impl LocalDeveloper {
         self.policy()
             .is_some_and(|policy| policy.callable(action_id))
     }
+}
+
+/// The kernel's scope key of an action call's named scope dimensions;
+/// `None` (deny) for an unknown dimension or no organization.
+fn action_scope(scope: &BTreeMap<String, String>) -> Option<norn_kernel::authz::ScopeKey> {
+    if scope.keys().any(|key| {
+        !matches!(
+            key.as_str(),
+            "orgId" | "tenantId" | "workspaceId" | "environmentId" | "businessUnitId"
+        )
+    }) {
+        return None;
+    }
+    Some(norn_kernel::authz::ScopeKey {
+        org: scope.get("orgId")?.clone(),
+        tenant: scope.get("tenantId").cloned(),
+        workspace: scope.get("workspaceId").cloned(),
+        environment: scope.get("environmentId").cloned(),
+        business_unit: scope.get("businessUnitId").cloned(),
+    })
 }
 
 /// The roles a local principal holds: a named principal's declared roles
@@ -237,14 +359,24 @@ fn local_caller(actor: &str, named: &BTreeMap<String, Vec<String>>) -> Caller {
 
 impl Authorizer for LocalDeveloper {
     fn read(&self, request: &ReadRequest<'_>) -> Result<(), Refusal> {
-        if self.is(&request.access.principal().subject_id) {
+        if self.reads_request(
+            &request.access.principal().subject_id,
+            request.capability,
+            request.access,
+        ) {
             Ok(())
         } else {
             Err(norn_api::authz::read_denied())
         }
     }
     fn read_unconditional(&self, request: &ReadRequest<'_>) -> bool {
+        let access = request.access;
+        let actor = &access.principal().subject_id;
         self.read(request).is_ok()
+            && self.reads().is_some_and(|reads| {
+                !reads.governs(&access.resource().object_type)
+                    || reads.unconditional(&self.caller(actor), access)
+            })
     }
     fn action(&self, request: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
         let denied = || ActionDenial::Forbidden {
@@ -264,7 +396,12 @@ impl Authorizer for LocalDeveloper {
         policy.decide(&self.caller(request.actor), request)
     }
     fn action_read(&self, request: &ActionReadAuthzRequest<'_>) -> Result<(), ActionDenial> {
-        if self.is(request.actor) {
+        if self.action_reads(
+            request.actor,
+            request.scope,
+            (request.target.object_type.as_str(), &request.target.key),
+            request.target_values,
+        ) {
             Ok(())
         } else {
             Err(ActionDenial::Invisible)
@@ -274,7 +411,13 @@ impl Authorizer for LocalDeveloper {
         &self,
         request: &ActionReadTypeAuthzRequest<'_>,
     ) -> Result<(), ActionDenial> {
-        if self.is(request.actor) {
+        let object_type = request.object_type.as_str();
+        if self.action_reads(
+            request.actor,
+            request.scope,
+            (object_type, object_type),
+            None,
+        ) {
             Ok(())
         } else {
             Err(ActionDenial::Invisible)
@@ -1000,3 +1143,7 @@ pub(super) mod tests {
 )]
 #[path = "principals_tests.rs"]
 mod principals_tests;
+
+#[cfg(test)]
+#[path = "read_policy_tests.rs"]
+mod read_policy_tests;

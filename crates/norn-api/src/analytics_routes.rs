@@ -1982,7 +1982,8 @@ pub fn record_object<E: SqlEngine>(
     transport: &dyn Transport,
 ) -> Result<crate::privacy::DisclosedQueriedObject, Refusal> {
     use norn_cell::analytics::{PageRequest, PageResponse};
-    let values = uniform_gate(host, scope, actor, object_type, access)?;
+    let (_epoch, reader) =
+        crate::object_routes::collection(host, scope, actor, object_type, access)?;
     let guard = host.cell()?;
     let store = guard.store();
     let ((), source, _snapshot, _start_version) = decided_source(host, store, object_type, |r| {
@@ -2018,6 +2019,28 @@ pub fn record_object<E: SqlEngine>(
         .into_iter()
         .next()
         .ok_or_else(crate::object_routes::not_found)?;
+    let record = ObjectRecord {
+        object_type: object_type.to_owned(),
+        id: row.id.clone(),
+        scope: host.scope().key(),
+        version: row.version,
+        values: row
+            .values
+            .iter()
+            .filter_map(|(name, value)| {
+                Some((
+                    name.clone(),
+                    norn_cell::analytics::runtime_value(value).ok()?,
+                ))
+            })
+            .collect(),
+    };
+    let permits =
+        |capability| crate::object_routes::permitted(host, access, &reader, &record, capability);
+    if !permits(crate::authz::ReadCapability::Population) {
+        return Err(crate::object_routes::not_found());
+    }
+    let values = permits(crate::authz::ReadCapability::Values);
     let marks = dataset_marks(host, store, object_type)?;
     queried(object_type, &host.scope().key(), row, values, &marks)
 }

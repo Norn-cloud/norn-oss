@@ -31,13 +31,7 @@ use norn_api::refusal::Refusal;
 use norn_api::scope::{CellScope, ScopeQuery};
 use norn_cell::CellStore;
 use norn_cell::engine::SqlEngine;
-
-use norn_api::authz::ReadCapability;
-use norn_api::question_routes::{QuestionRuntime, QuestionSnapshot};
-use norn_cell::ObjectRecord;
 use norn_checker::EffectiveCatalog;
-use norn_checker::metric::compute::QuestionPlan;
-use norn_ir::MetricDefinition;
 
 use crate::actions::ActionPolicy;
 use crate::analytics::DemoQuestions;
@@ -67,72 +61,8 @@ pub fn host_kinds(table: &'static GrantTable) -> DefinitionKinds {
         .with_builtins(norn_cell::builtin_registered)
 }
 
-/// The receipt-disclosure authority of a cell that publishes no questions:
-/// the handle key that keys its receipt coordinates, and nothing else.
-struct ReceiptHandles {
-    key: Vec<u8>,
-    catalog: EffectiveCatalog,
-}
-
-impl<E: SqlEngine> QuestionRuntime<E> for ReceiptHandles {
-    fn plan(&self, _question: &str) -> Result<QuestionPlan, Refusal> {
-        Err(norn_api::authz::read_denied())
-    }
-    fn snapshot(
-        &self,
-        _store: &CellStore<E>,
-        _plan: &QuestionPlan,
-        _actor: &str,
-    ) -> Result<QuestionSnapshot, Refusal> {
-        Err(norn_api::authz::read_denied())
-    }
-    fn access(
-        &self,
-        _scope: &CellScope,
-        _actor: &str,
-        _question: &str,
-        _capability: ReadCapability,
-        _row: Option<&ObjectRecord>,
-    ) -> Result<norn_kernel::authz::AccessRequest, Refusal> {
-        Err(norn_api::authz::read_denied())
-    }
-    fn min_disclosed_bucket(&self) -> usize {
-        norn_api::question_routes::DEFAULT_MIN_DISCLOSED_BUCKET
-    }
-    fn handle_key(&self) -> &[u8] {
-        &self.key
-    }
-}
-
-impl<E: SqlEngine> AdHocQuestions<E> for ReceiptHandles {
-    /// Receipt handles answer no question: a definition naming one is
-    /// refused as unavailable, never as an authorization failure.
-    fn publishes_questions(&self) -> bool {
-        false
-    }
-    fn definitions(&self) -> &[MetricDefinition] {
-        &[]
-    }
-    fn catalog(&self) -> &EffectiveCatalog {
-        &self.catalog
-    }
-    fn max_rows(&self) -> u32 {
-        0
-    }
-    fn max_buckets(&self) -> usize {
-        0
-    }
-    fn admit(
-        &self,
-        question: &norn_ir::QuestionIR,
-        max_rows: u32,
-    ) -> Result<norn_checker::metric::compute::QuestionPlan, Vec<norn_checker::Diagnostic>> {
-        norn_api::question_routes::admit_declared::<E>(self, question, max_rows)
-    }
-    fn unit_partition(&self, _metric: &str) -> Vec<String> {
-        Vec::new()
-    }
-}
+mod receipt_handles;
+use receipt_handles::ReceiptHandles;
 
 /// The smallest lineage key a cell's receipt handles are keyed with, in bytes.
 pub const MIN_HANDLE_KEY_BYTES: usize = 32;
@@ -150,6 +80,9 @@ struct Serving<E: SqlEngine> {
     actions: ActionSlot,
     /// Where the cell's reveal policy is installed (PRIVACY-2).
     reveal: RevealSlot,
+    /// Where the active definitions' declared read rules are installed
+    /// refreshed before any request reads.
+    reads: crate::reads::ReadsSlot,
     /// The definitions version the installed action policy was compiled from.
     compiled: Option<u64>,
     /// Why the active definitions installed no action policy, if they failed.
@@ -172,11 +105,13 @@ impl<E: SqlEngine> Serving<E> {
             .with_caller(Arc::clone(caller));
         let actions = policy.action_slot();
         let reveal = policy.reveal_slot();
+        let reads = policy.reads_slot();
         let role_reads = policy.role_reads();
         let object_types = collections(store.model().object_types());
         let host = DevHost::from_store(store, scope.clone(), |command| command.payload.clone())
             .map_err(|refusal| SeedError(refusal.code))?
             .with_authorizer(policy);
+        crate::reads::refresh(&reads, &host);
         Ok(Self {
             host,
             questions,
@@ -184,6 +119,7 @@ impl<E: SqlEngine> Serving<E> {
             role_reads,
             actions,
             reveal,
+            reads,
             compiled: None,
             policy_error: None,
             policy_compiles: 0,
@@ -199,6 +135,7 @@ impl<E: SqlEngine> Serving<E> {
     /// install no action policy: the cell then serves no action, and the
     /// reason is kept for the operator ([`Tenant::action_policy_error`]).
     fn refresh_definitions(&mut self) {
+        crate::reads::refresh(&self.reads, &self.host);
         let version = match self.host.active_definitions_version() {
             Ok(version) => version,
             Err(refusal) => {
@@ -611,6 +548,7 @@ impl<E: SqlEngine> Tenant<E> {
             return Ok(norn_api::timers::DueWork::default());
         };
         let configured = connect.map(Connect::configured_bindings);
+        crate::reads::refresh(&serving.reads, &serving.host);
         self.with_questions(serving, now_ms, configured, |questions| {
             crate::runs::run_due_with_runtime(
                 &serving.host,
@@ -663,6 +601,16 @@ impl<E: SqlEngine> Tenant<E> {
         match &self.state {
             State::Unopenable(reason) => Some(reason),
             State::Vacant | State::Serving(_) => None,
+        }
+    }
+
+    /// The definitions version the declared read rules were last
+    /// compiled from, or `None` before any or after a failed read.
+    #[must_use]
+    pub fn declared_reads_version(&self) -> Option<u64> {
+        match &self.state {
+            State::Serving(serving) => serving.reads.read().ok().and_then(|state| state.version()),
+            State::Vacant | State::Unopenable(_) => None,
         }
     }
 
@@ -741,6 +689,7 @@ impl<E: SqlEngine> Tenant<E> {
     ) -> Option<Response> {
         match (&self.state, &self.engine) {
             (State::Serving(serving), Some(engine)) => {
+                crate::reads::refresh(&serving.reads, &serving.host);
                 server::analytics(&serving.host, principals, engine, uploads, request)
             }
             (State::Serving(_) | State::Vacant | State::Unopenable(_), _) => None,

@@ -80,6 +80,8 @@ mod conformance_reference;
 mod connections;
 #[path = "decisions.rs"]
 mod decisions;
+#[path = "declared_reads.rs"]
+mod declared_reads;
 #[path = "definitions.rs"]
 mod definitions;
 #[path = "evaluate.rs"]

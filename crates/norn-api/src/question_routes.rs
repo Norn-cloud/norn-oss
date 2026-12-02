@@ -482,9 +482,10 @@ pub(crate) fn disclosed_receipt<E: SqlEngine>(
     }))
 }
 
-/// whether `actor` holds Values over the whole world: a
-/// collection-level grant on every object type of the cell, decided by the
-/// host policy without reading cell data. Raw ledger and receipt hashes chain
+/// whether `actor` holds Values over the whole world: an
+/// unconditional grant on every object type of the cell, its collection and
+/// every row at once, decided by the host policy without reading
+/// cell data. Raw ledger and receipt hashes chain
 /// every event's values, so only such a reader sees them. An unmappable or
 /// mismatched mapping is no grant.
 pub(crate) fn world_values<E: SqlEngine>(
@@ -504,12 +505,16 @@ pub(crate) fn world_values<E: SqlEngine>(
             runtime
                 .collection_access(host.scope(), actor, Values, name)
                 .is_ok_and(|access| {
+                    let mut every = access.clone();
+                    norn_cell::compute::ALL_MEMBERS.clone_into(&mut every.resource_mut().id);
                     access.principal().subject_id == actor
                         && access.resource().object_type == name
                         && access.resource().id == name
-                        && host.read_permitted(&ReadRequest {
-                            capability: Values,
-                            access: &access,
+                        && [&access, &every].into_iter().all(|request| {
+                            host.read_unconditional(&ReadRequest {
+                                capability: Values,
+                                access: request,
+                            })
                         })
                 })
         })

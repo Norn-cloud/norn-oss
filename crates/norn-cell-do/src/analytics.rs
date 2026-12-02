@@ -397,7 +397,9 @@ impl<E: SqlEngine> QuestionRuntime<E> for DemoQuestions {
                 object_type: row.map_or(TYPE, |row| row.object_type.as_str()).into(),
                 id: row.map_or(question, |row| row.id.as_str()).into(),
                 scope: key,
-                attributes: BTreeMap::new(),
+                attributes: row.map_or_else(crate::reads::collection_attributes, |row| {
+                    crate::reads::row_attributes(&row.values)
+                }),
             },
             BTreeMap::new(),
             Binding::Unbound(UnboundProfile::HostedRead),

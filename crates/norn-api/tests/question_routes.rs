@@ -88,13 +88,14 @@ impl Authorizer for Policy {
         let actor = request.access.principal().subject_id.as_str();
         let allowed = match request.capability {
             ReadCapability::Population => {
-                ["reader", "auditor", "partial", "mixed", "slice"].contains(&actor)
+                ["reader", "auditor", "partial", "mixed", "slice", "rowwise"].contains(&actor)
                     && !(actor == "partial" && request.access.resource().id == "SYN-MELT-15-1")
             }
             ReadCapability::Values => {
                 let id = request.access.resource().id.as_str();
                 let collection = id == request.access.resource().object_type;
                 actor == "auditor"
+                    || actor == "rowwise"
                     || (actor == "mixed" && !collection && id != "SYN-MELT-15-1")
                     || (actor == "slice" && !collection)
             }
@@ -105,6 +106,11 @@ impl Authorizer for Policy {
         } else {
             Err(Refusal::invalid("private policy diagnostic"))
         }
+    }
+    /// Only `auditor` reads whatever the rows hold; `rowwise` holds Values
+    /// on every collection and row, but under rules decided row by row.
+    fn read_unconditional(&self, request: &ReadRequest<'_>) -> bool {
+        self.read(request).is_ok() && request.access.principal().subject_id == "auditor"
     }
 }
 fn physical() -> CellScope {
@@ -1001,7 +1007,7 @@ fn a_historical_cutoff_on_a_restricted_single_write_withholds_its_receipt_hash()
             serde_json::to_string(&answer).expect("document"),
         )
     };
-    for actor in ["reader", "mixed"] {
+    for actor in ["reader", "mixed", "rowwise"] {
         let (handle, document) = commit(actor);
         assert_eq!(handle, keyed_receipt_handle(&HANDLE_KEY, &raw), "{actor}");
         assert!(!document.contains(&raw), "{actor}: {document}");

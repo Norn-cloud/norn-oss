@@ -686,6 +686,150 @@ fn dataset_lineage_requires_values_and_sources_capabilities() {
     }
 }
 
+/// (#6): a dataset point read keeps the collection gate, then
+/// decides the fetched row under the declared read rules; a withheld row
+/// answers exactly as an absent one.
+#[test]
+fn dataset_point_reads_decide_the_fetched_row() {
+    let scope = seed::demo_scope();
+    let store = seed::provision(NativeEngine::open_in_memory().unwrap(), &scope).expect("demo");
+    let policy = ReadPolicy::compile(store.model().object_types(), &scope, &DEMO_GRANTS).unwrap();
+    let principals = FixturePrincipals::new(DEMO_FIXTURES, policy.caller());
+    let reads = policy.reads_slot();
+    let host = DevHost::from_store(store, scope.clone(), |command| command.payload.clone())
+        .unwrap()
+        .with_authorizer(policy);
+    let csv_text = "contact_id,email,score\nC1,alice@example.com,10\nC2,bob@example.com,90\n";
+    let table = norn_api::uploads::parse_csv(csv_text).unwrap();
+    let load_req: norn_api::uploads::LoadRequest = serde_json::from_value(json!({
+        "typeName": "Contacts",
+        "columns": [{"id": "score", "type": "integer", "measure": true}]
+    }))
+    .unwrap();
+    let generated = norn_api::uploads::generate(
+        &table,
+        &load_req,
+        "s3://uploads/demo/contacts.csv",
+        &hex_digest(csv_text.as_bytes()),
+        "2026-11-12T12:00:00Z",
+    )
+    .unwrap();
+    norn_api::uploads::install(&host, &generated, norn_cell::provision::DEMO_ROWS_AT + 1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let transport = Loading(
+        InProcess(
+            Engine::new(Settings {
+                root: dir.path().to_path_buf(),
+                memory_limit: "256MB".into(),
+                threads: 1,
+            })
+            .unwrap(),
+        ),
+        Mutex::default(),
+    );
+    transport.1.lock().unwrap().insert(
+        "file://contacts".into(),
+        b"row_id,contact_id,email,score\nr1,C1,alice@example.com,10\nr2,C2,bob@example.com,90\n"
+            .to_vec(),
+    );
+    let files = Files(&transport);
+    let load = server::analytics(
+        &host,
+        &principals,
+        &transport,
+        Some(&files),
+        &server::Request {
+            method: "POST",
+            path: "/v1/datasets:load",
+            query: SCOPE,
+            authorization: ADMIN,
+            now: 0,
+            body: &json!({"uploadId": "contacts", "objectType": "upload.Contacts"}).to_string(),
+        },
+    )
+    .expect("load route");
+    assert_eq!(load.status, 200, "{}", load.body);
+    let (page, _) = get(
+        &host,
+        &principals,
+        &transport,
+        ADMIN,
+        "/v1/objects/upload.Contacts",
+        &query(None, None),
+    );
+    assert_eq!(page.status, 200, "{}", page.body);
+    let page: Value = serde_json::from_str(&page.body).unwrap();
+    let id_of = |email: &str| {
+        page["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|record| record["values"]["email"] == email)
+            .and_then(|record| record["id"].as_str())
+            .unwrap()
+            .to_owned()
+    };
+    let (low, high) = (id_of("alice@example.com"), id_of("bob@example.com"));
+
+    // Admins read a contact only while its score is under 50.
+    let rule: norn_ir::ArtifactEnvelope = serde_json::from_value(json!({
+        "artifactId": "upload.contacts.read.policy", "dependencies": [], "irVersion": "0.1",
+        "kind": "policy", "lifecycle": "active", "name": "contact reads", "namespace": "upload",
+        "payload": {
+            "accessVersion": "0.1", "policyId": "upload.contacts.read",
+            "rules": [{
+                "ruleId": "low_scores", "actions": ["norn.read"],
+                "resourceType": "upload.Contacts",
+                "scope": {"dimensions": ["org", "environment"]},
+                "allOf": [
+                    {"role": {"anyOf": ["admin"]}},
+                    {"resource": {"name": "score", "op": "lt", "value": 50}}
+                ]
+            }]
+        },
+        "provenance": {"source": "authoring_sdk", "sourcePath": "tests/analytics_records.rs"},
+        "scope": {"orgId": "org_demo", "environmentId": "dev"}, "version": "0.1.0"
+    }))
+    .unwrap();
+    host.install_artifacts(&[rule], norn_cell::provision::DEMO_ROWS_AT + 10)
+        .expect("install the read rule");
+    norn_cell_do::reads::refresh(&reads, &host);
+    assert!(
+        norn_cell_do::reads::current(&reads).is_some_and(|rules| rules.governs("upload.Contacts"))
+    );
+
+    let point = |id: &str| {
+        get(
+            &host,
+            &principals,
+            &transport,
+            ADMIN,
+            &format!("/v1/objects/upload.Contacts/{}", encode(id)),
+            SCOPE,
+        )
+    };
+    let (readable, routed) = point(&low);
+    assert!(routed && readable.status == 200, "{}", readable.body);
+    assert!(
+        readable.body.contains("alice@example.com"),
+        "{}",
+        readable.body
+    );
+    let (withheld, routed) = point(&high);
+    assert!(routed, "{}", withheld.body);
+    assert_eq!(withheld.status, 404, "{}", withheld.body);
+    assert!(
+        !withheld.body.contains("bob@example.com"),
+        "{}",
+        withheld.body
+    );
+    let (absent, _) = point("no-such-contact");
+    assert_eq!(
+        (absent.status, absent.body.as_str()),
+        (withheld.status, withheld.body.as_str())
+    );
+}
+
 /// B2 + B3 / MANIFEST-MARK-1: adding a marking to a column in a definitions
 /// update after a dataset was already loaded (with `manifest.markings == {}`)
 /// immediately governs every dataset read path:
