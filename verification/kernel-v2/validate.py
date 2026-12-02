@@ -13,7 +13,7 @@ def validate():
         raise RuntimeError("kernel-v2 validation requires Python assertions enabled")
     manifest = json.loads((HERE / "manifest.json").read_text())
     assert manifest["schemaVersion"] == "norn.verification.kernel-v2/1"
-    assert manifest["quint"] == "0.32.0" and manifest["apalache"] == "0.56.1"
+    assert manifest["quint"] == "0.35.0" and manifest["backend"] == "veil"
     harness = (ROOT / "crates/norn-cell/tests/kernel_quint.rs").read_text()
     gates = json.loads((HERE.parent / "coverage-v1/promoted-gates.json").read_text())["gates"]
     gates = {gate["id"]: gate for gate in gates}
@@ -24,8 +24,13 @@ def validate():
         assert path.is_file() and ".." not in Path(model["path"]).parts
         source = path.read_text()
         gate = gates["kernel-v2-" + path.stem]
-        command = model.get("checkCommand", "quint verify verification/kernel-v2/" + model["path"] +
-            " --backend apalache --invariants invariant --max-steps " + str(model["maxSteps"]))
+        # Veil checks a finite model's whole reachable state space ("explicit"), within its
+        # declared state constraints if any, or every execution of up to maxSteps steps ("symbolic").
+        assert model.get("checkMode") in ("explicit", "symbolic", "sampled", "exhaustive-scenarios")
+        command = model.get("checkCommand", "quint verify --backend veil verification/kernel-v2/" + model["path"] +
+            " --invariants invariant" + (" --symbolic --max-steps " + str(model["maxSteps"])
+                                         if model["checkMode"] == "symbolic" else "") +
+            "".join(" --state-constraints " + name for name in model.get("stateConstraints", [])))
         assert gate["command"] == command
         expected_results = [] if model.get("checkMode") in ("sampled", "exhaustive-scenarios") else ["target/verification-results/kernel-v2-" + path.stem + ".json"]
         assert gate["resultArtifacts"] == expected_results
