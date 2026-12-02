@@ -3287,6 +3287,22 @@
             }
           },
           {
+            "name": "validAt",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "validTime",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "type",
             "in": "path",
             "description": "The object type (concept) name; percent-escapes are decoded.",
@@ -8051,6 +8067,38 @@
           }
         }
       },
+      "NornActionInterval": {
+        "type": "object",
+        "description": "The interval an action moves: each end's input field and the record property it writes.",
+        "required": [
+          "start",
+          "end"
+        ],
+        "properties": {
+          "end": {
+            "$ref": "#/components/schemas/NornActionIntervalBound"
+          },
+          "start": {
+            "$ref": "#/components/schemas/NornActionIntervalBound"
+          }
+        }
+      },
+      "NornActionIntervalBound": {
+        "type": "object",
+        "description": "One end of an interval an action moves.",
+        "required": [
+          "input",
+          "property"
+        ],
+        "properties": {
+          "input": {
+            "type": "string"
+          },
+          "property": {
+            "type": "string"
+          }
+        }
+      },
       "NornActionObjectTypeName": {
         "type": "string",
         "description": "Qualified name of an object type: dotted lower-case namespace segments and\na PascalCase type name (`retail.Sku`, `hr.Employee`), the form v1\n`objectKind` already uses. The namespace segments are the type's domain\nnamespace ([`Self::domain`]).",
@@ -8095,6 +8143,16 @@
             "type": "object",
             "description": "The input a caller supplies: the admitted input schema, in the action's closed input dialect, without the fields the server derives from the verified actor (ACTION-ACTOR-1), which a caller never supplies.",
             "additionalProperties": true
+          },
+          "interval": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NornActionInterval"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "objectIdField": {
             "type": "string",
@@ -11729,6 +11787,38 @@
         },
         "additionalProperties": false
       },
+      "NornIrActionInterval": {
+        "type": "object",
+        "required": [
+          "start",
+          "end"
+        ],
+        "properties": {
+          "end": {
+            "$ref": "#/components/schemas/NornIrActionIntervalBound"
+          },
+          "start": {
+            "$ref": "#/components/schemas/NornIrActionIntervalBound"
+          }
+        },
+        "additionalProperties": false
+      },
+      "NornIrActionIntervalBound": {
+        "type": "object",
+        "required": [
+          "input",
+          "property"
+        ],
+        "properties": {
+          "input": {
+            "type": "string"
+          },
+          "property": {
+            "$ref": "#/components/schemas/NornIrPropertyId"
+          }
+        },
+        "additionalProperties": false
+      },
       "NornIrActionLinkSource": {
         "type": "object",
         "description": "A declared input-key source for a link within one action proposal.",
@@ -11812,6 +11902,9 @@
           },
           "inputSchema": {
             "$ref": "#/components/schemas/NornIrActionPayloadPropertyInputSchema"
+          },
+          "interval": {
+            "$ref": "#/components/schemas/NornIrActionInterval"
           },
           "ledgerCategory": {
             "type": "string"

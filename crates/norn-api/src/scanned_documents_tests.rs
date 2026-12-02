@@ -907,6 +907,97 @@ fn corrected_with_history(host: &DevHost<NativeEngine>, slipped: u64) {
         &Access,
     )
     .expect("the imported version keeps its lineage");
+    valid_time_reads(host, newest.version);
+}
+
+struct NoDocuments;
+impl crate::object_routes::ObjectAccess for NoDocuments {
+    fn access(
+        &self,
+        scope: &CellScope,
+        actor: &str,
+        capability: ReadCapability,
+        object_type: &str,
+        row: Option<&ObjectRecord>,
+    ) -> Result<norn_kernel::authz::AccessRequest, Refusal> {
+        if row.is_some_and(|row| row.object_type == DOCUMENT) {
+            return Err(read_denied());
+        }
+        Access.access(scope, actor, capability, object_type, row)
+    }
+}
+
+fn valid_time_reads(host: &DevHost<NativeEngine>, newest: u64) {
+    let issued = {
+        let cell = host.cell().expect("cell");
+        let reader = cell.store().read();
+        let row = reader
+            .object(MAIN_WORLD, DOCUMENT, "SCAN-RPT-1117")
+            .expect("read")
+            .expect("document");
+        text(&row, "issued_on")
+    };
+    let day_before = issued
+        .parse::<jiff::civil::Date>()
+        .expect("issue date")
+        .yesterday()
+        .expect("a day before")
+        .to_string();
+    let read =
+        |id: &str, at: &str, property: &str, access: &dyn crate::object_routes::ObjectAccess| {
+            crate::object_review::get_object_valid_at(
+                host,
+                &scope_query(),
+                Some(STEWARD),
+                (DOCUMENT, id),
+                &crate::object_review::ValidTimeQuery {
+                    valid_at: Some(at.to_owned()),
+                    valid_time: Some(property.to_owned()),
+                },
+                access,
+            )
+        };
+    let as_of =
+        read("SCAN-RPT-1117", &issued, "issued_on", &Access).expect("valid on its issue date");
+    let versions: Vec<u64> = as_of
+        .versions
+        .iter()
+        .map(|version| version.version)
+        .collect();
+    assert_eq!(versions, [newest], "{as_of:#?}");
+    let corrected = read("SCAN-RPT-1117", &issued, "issued_on", &CorrectedOnly)
+        .expect("the corrected version is readable under the row rule");
+    assert_eq!(corrected.versions.len(), 1);
+    let absent = serde_json::to_value(
+        read("SCAN-RPT-9999", &issued, "issued_on", &Access).expect_err("no such document"),
+    )
+    .expect("refusal");
+    for refused in [
+        read("SCAN-RPT-1117", &day_before, "issued_on", &Access),
+        read("SCAN-RPT-1117", &issued, "issued_on", &NoDocuments),
+    ] {
+        let refusal =
+            serde_json::to_value(refused.expect_err("refused like absence")).expect("refusal");
+        assert_eq!(refusal, absent);
+    }
+    for invalid in [
+        read("SCAN-RPT-1117", &issued, "total", &Access),
+        read("SCAN-RPT-1117", "yesterday", "issued_on", &Access),
+    ] {
+        assert_eq!(invalid.expect_err("invalid").status, 400);
+    }
+    let lone = crate::object_review::get_object_valid_at(
+        host,
+        &scope_query(),
+        Some(STEWARD),
+        (DOCUMENT, "SCAN-RPT-1117"),
+        &crate::object_review::ValidTimeQuery {
+            valid_at: Some(issued),
+            valid_time: None,
+        },
+        &Access,
+    );
+    assert_eq!(lone.expect_err("validAt needs validTime").status, 400);
 }
 
 /// A caller whose row-level grant opened only with the correction

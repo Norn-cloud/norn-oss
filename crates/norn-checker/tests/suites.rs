@@ -22,6 +22,8 @@ mod action_compensation;
 mod action_effect_program;
 #[path = "action_firing.rs"]
 mod action_firing;
+#[path = "action_interval.rs"]
+mod action_interval;
 #[path = "action_slice_set.rs"]
 mod action_slice_set;
 #[path = "analytics_and_units.rs"]

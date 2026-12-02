@@ -31,7 +31,7 @@ use norn_api::object_links::{ObjectLinkParams, get_object_lineage, get_object_li
 use norn_api::object_profile::get_object_profile;
 use norn_api::object_query::{MAX_CURSOR_BYTES, ObjectQueryParams};
 use norn_api::object_review::{
-    get_object_findings, get_object_history, get_object_lineage_at, get_quarantined_objects,
+    get_object_findings, get_object_history_at, get_object_lineage_at, get_quarantined_objects,
 };
 use norn_api::object_routes::{get_object_query, get_queried_object};
 use norn_api::privacy::serialize_disclosed;
@@ -1341,10 +1341,10 @@ fn reviewed<E: SqlEngine>(
     (object_type, id, leaf): (&str, &str, &str),
     query: &str,
 ) -> Result<String, Refusal> {
-    let allowed: &[&str] = if leaf == "lineage" {
-        &["orgId", "environmentId", "version"]
-    } else {
-        &["orgId", "environmentId"]
+    let allowed: &[&str] = match leaf {
+        "lineage" => &["orgId", "environmentId", "version"],
+        "history" => &["orgId", "environmentId", "validAt", "validTime"],
+        _ => &["orgId", "environmentId"],
     };
     let fields = parse(query, allowed)?;
     let scope = ScopeQuery {
@@ -1360,12 +1360,12 @@ fn reviewed<E: SqlEngine>(
             id,
             &CellObjectAccess,
         )?),
-        ("history", _) => serialize_disclosed(&get_object_history(
+        ("history", _) => serialize_disclosed(&get_object_history_at(
             cell(host)?,
             &scope,
             actor,
-            object_type,
-            id,
+            (object_type, id),
+            &norn_api::object_review::ValidTimeQuery::from_fields(&fields),
             &CellObjectAccess,
         )?),
         (_, Some(version)) => {

@@ -154,10 +154,14 @@ export interface ActionDef extends Localized {
   /** ActionIR `access`: the policy artifact that authorizes calls. */
   readonly access?: { readonly artifactId: string; readonly version?: string }
   readonly independentOf?: ReadonlyArray<string>
+  readonly interval?: ActionInterval
   /** The compensating action's id. */
   readonly compensation?: string
   readonly at?: SourceLocation
 }
+
+export interface ActionIntervalBound { readonly input: string; readonly property: string }
+export interface ActionInterval { readonly start: ActionIntervalBound; readonly end: ActionIntervalBound }
 
 type At = { readonly at?: SourceLocation | undefined }
 
@@ -285,6 +289,7 @@ export function lowerAction(def: ActionDef, options: EnvelopeOptions): ActionBui
     compensation: def.compensation === undefined ? undefined : { actionId: def.compensation },
     access: def.access,
     independentOf: omitEmpty(def.independentOf ?? []),
+    interval: def.interval === undefined ? undefined : { start: { ...def.interval.start }, end: { ...def.interval.end } },
   }
   const artifact = envelope(
     { kind: "action", dependencies: [...pinnedDependencies(def.dependencies, "entity"), ...(def.synchronousRule ? [{ ...def.synchronousRule, kind: "rule", required: true }] : [])], artifactId: `${def.id}.action`, namespace: def.id.slice(0, def.id.indexOf(".")), name: def.title, version: def.version },

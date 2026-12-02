@@ -2021,6 +2021,16 @@ export interface components {
             /** @description The object type it names. */
             objectKind: string;
         };
+        /** @description The interval an action moves: each end's input field and the record property it writes. */
+        NornActionInterval: {
+            end: components["schemas"]["NornActionIntervalBound"];
+            start: components["schemas"]["NornActionIntervalBound"];
+        };
+        /** @description One end of an interval an action moves. */
+        NornActionIntervalBound: {
+            input: string;
+            property: string;
+        };
         /**
          * @description Qualified name of an object type: dotted lower-case namespace segments and
          *     a PascalCase type name (`retail.Sku`, `hr.Employee`), the form v1
@@ -2046,6 +2056,7 @@ export interface components {
             inputSchema: {
                 [key: string]: unknown;
             };
+            interval?: components["schemas"]["NornActionInterval"] | null;
             /** @description The input field that names the target object. */
             objectIdField: string;
             /** @description The object type its effect targets. */
@@ -3578,6 +3589,14 @@ export interface components {
              */
             inputRequired?: boolean;
         };
+        NornIrActionInterval: {
+            end: components["schemas"]["NornIrActionIntervalBound"];
+            start: components["schemas"]["NornIrActionIntervalBound"];
+        };
+        NornIrActionIntervalBound: {
+            input: string;
+            property: components["schemas"]["NornIrPropertyId"];
+        };
         /** @description A declared input-key source for a link within one action proposal. */
         NornIrActionLinkSource: {
             /** @description Required string input field containing its identity. */
@@ -3599,6 +3618,7 @@ export interface components {
             idempotent: boolean;
             independentOf?: components["schemas"]["NornIrPropertyId"][];
             inputSchema: components["schemas"]["NornIrActionPayloadPropertyInputSchema"];
+            interval?: components["schemas"]["NornIrActionInterval"];
             ledgerCategory?: string;
             ledgered: boolean;
             outputSchema: components["schemas"]["NornIrActionPayloadPropertyOutputSchema"];
@@ -15658,6 +15678,8 @@ export interface operations {
                 orgId: string;
                 /** @description Environment (required). */
                 environmentId: string;
+                validAt?: string;
+                validTime?: string;
             };
             header?: never;
             path: {

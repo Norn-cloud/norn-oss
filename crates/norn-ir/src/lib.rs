@@ -108,11 +108,11 @@ pub use access::{
 };
 pub use action::{
     ACTOR_SUBJECT_STAMP, AccessRef, ActionCommand, ActionCommandChildMerge, ActionCommandOperation,
-    ActionCompensation, ActionCreateLink, ActionInputDerivation, ActionLinkSource,
-    ActionQuantityEffect, ActionQuantityOperation, ActionQuantityParameter, ActionRoot,
-    ActionRuleRef, ActionUiEffect, ActionUiEffects, ActionWrite, CLOCK_NOW_ISO_STAMP,
-    CLOCK_NOW_MILLIS_STAMP, MAX_INTENT_REF_BYTES, MAX_TRACE_ID_BYTES, McpTool, McpToolAnnotations,
-    TraceContext, TraceContextError, WriteChange,
+    ActionCompensation, ActionCreateLink, ActionInputDerivation, ActionInterval,
+    ActionIntervalBound, ActionLinkSource, ActionQuantityEffect, ActionQuantityOperation,
+    ActionQuantityParameter, ActionRoot, ActionRuleRef, ActionUiEffect, ActionUiEffects,
+    ActionWrite, CLOCK_NOW_ISO_STAMP, CLOCK_NOW_MILLIS_STAMP, MAX_INTENT_REF_BYTES,
+    MAX_TRACE_ID_BYTES, McpTool, McpToolAnnotations, TraceContext, TraceContextError, WriteChange,
 };
 pub use aggregate_input::{ActionAggregateInput, AggregateFunction, AggregateWindow};
 pub use business_pack::{
@@ -1186,7 +1186,8 @@ define_payload_root!(ActionPayload {
         compensation => "compensation" as ActionCompensation,
         access => "access" as AccessRef,
         independent_of => "independentOf" as Vec<PropertyId>,
-        ui_effects => "uiEffects" as ActionUiEffects
+        ui_effects => "uiEffects" as ActionUiEffects,
+        interval => "interval" as ActionInterval
     }
 });
 

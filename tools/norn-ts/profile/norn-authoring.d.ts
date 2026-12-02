@@ -638,6 +638,10 @@ declare module "@norn/authoring" {
       readonly access?: AccessDefinition | { readonly artifactId: string; readonly version?: string }
       readonly fromCaller?: ReadonlyArray<keyof I["Type"] & string>
       readonly independentOf?: ReadonlyArray<string>
+      readonly interval?: {
+        readonly start: { readonly input: keyof I["Type"] & string; readonly property: string }
+        readonly end: { readonly input: keyof I["Type"] & string; readonly property: string }
+      }
     }
 
     /** An ActionIR action. */

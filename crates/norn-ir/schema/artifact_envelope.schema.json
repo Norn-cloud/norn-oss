@@ -944,6 +944,38 @@
         "expression"
       ]
     },
+    "ActionInterval": {
+      "type": "object",
+      "properties": {
+        "end": {
+          "$ref": "#/$defs/ActionIntervalBound"
+        },
+        "start": {
+          "$ref": "#/$defs/ActionIntervalBound"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "start",
+        "end"
+      ]
+    },
+    "ActionIntervalBound": {
+      "type": "object",
+      "properties": {
+        "input": {
+          "type": "string"
+        },
+        "property": {
+          "$ref": "#/$defs/PropertyId"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "input",
+        "property"
+      ]
+    },
     "ActionLinkSource": {
       "description": "A declared input-key source for a link within one action proposal.",
       "type": "object",
@@ -1026,6 +1058,9 @@
           "additionalProperties": {
             "$ref": "#/$defs/JsonValue"
           }
+        },
+        "interval": {
+          "$ref": "#/$defs/ActionInterval"
         },
         "ledgerCategory": {
           "type": "string"

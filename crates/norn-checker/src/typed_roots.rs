@@ -179,36 +179,38 @@ fn validate_action_transaction_members(
             artifact_id,
         ));
     }
-    if payload.contains_key("createLinks") {
-        let _ = decode_member!(
-            Vec<norn_ir::ActionCreateLink>,
-            payload,
-            "createLinks",
-            ACTION_CODE,
-            diagnostics,
-            artifact_id
-        );
-    }
-    if payload.contains_key("quantityEffect") {
-        let _ = decode_member!(
-            norn_ir::ActionQuantityEffect,
-            payload,
-            "quantityEffect",
-            ACTION_CODE,
-            diagnostics,
-            artifact_id
-        );
-    }
-    if payload.contains_key("independentOf") {
-        let _ = decode_member!(
-            Vec<norn_ir::PropertyId>,
-            payload,
-            "independentOf",
-            ACTION_CODE,
-            diagnostics,
-            artifact_id
-        );
-    }
+    let _ = decode_member!(
+        Vec<norn_ir::ActionCreateLink>,
+        payload,
+        "createLinks",
+        ACTION_CODE,
+        diagnostics,
+        artifact_id
+    );
+    let _ = decode_member!(
+        norn_ir::ActionQuantityEffect,
+        payload,
+        "quantityEffect",
+        ACTION_CODE,
+        diagnostics,
+        artifact_id
+    );
+    let _ = decode_member!(
+        Vec<norn_ir::PropertyId>,
+        payload,
+        "independentOf",
+        ACTION_CODE,
+        diagnostics,
+        artifact_id
+    );
+    let _ = decode_member!(
+        norn_ir::ActionInterval,
+        payload,
+        "interval",
+        ACTION_CODE,
+        diagnostics,
+        artifact_id
+    );
 }
 
 pub(crate) fn validate_action_typed_members(

@@ -154,6 +154,26 @@ pub struct NornActionSummary {
     /// leaves the object in, so a receipt can say what the record is now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to_state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interval: Option<NornActionInterval>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+#[schema(
+    description = "The interval an action moves: each end's input field and the record property it writes."
+)]
+pub struct NornActionInterval {
+    pub start: NornActionIntervalBound,
+    pub end: NornActionIntervalBound,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+#[schema(description = "One end of an interval an action moves.")]
+pub struct NornActionIntervalBound {
+    pub input: String,
+    pub property: String,
 }
 
 /// One input field that names a record of `objectKind`.
@@ -256,6 +276,16 @@ fn summary(action: &ActionRoot) -> Result<Option<NornActionSummary>, Refusal> {
         input_schema: caller_input_schema(action)?,
         input_links: existing_targets(action),
         to_state: None,
+        interval: action.interval.as_ref().map(|interval| NornActionInterval {
+            start: NornActionIntervalBound {
+                input: interval.start.input.clone(),
+                property: interval.start.property.as_str().to_owned(),
+            },
+            end: NornActionIntervalBound {
+                input: interval.end.input.clone(),
+                property: interval.end.property.as_str().to_owned(),
+            },
+        }),
         ui_effects: NornActionUiEffects {
             irreversible: effects.contains(&ActionUiEffect::Irreversible),
             destructive: effects.contains(&ActionUiEffect::Destructive),

@@ -50,6 +50,7 @@ const ACTION_ALLOWED: &[&str] = &[
     "access",
     "fromCaller",
     "independentOf",
+    "interval",
     "label",
     "localizedDescription",
     "needsReview",
@@ -363,7 +364,40 @@ impl DefinitionCompiler<'_> {
                 );
             }
         }
+        if let Some(interval) = spec.members.get("interval") {
+            payload.insert(
+                "interval".to_owned(),
+                self.compile_action_interval(checker, interval)?,
+            );
+        }
         Ok(Value::Object(payload))
+    }
+
+    fn compile_action_interval(
+        &self,
+        checker: &mut Checker,
+        node: P<Node>,
+    ) -> Result<Value, CompileError> {
+        let ends = self.closed_record(checker, node, &["start", "end"], &["start", "end"])?;
+        let mut interval = Map::new();
+        for end in ["start", "end"] {
+            let bound_node = Self::member(&ends, end, node)?;
+            let bound = self.closed_record(
+                checker,
+                bound_node,
+                &["input", "property"],
+                &["input", "property"],
+            )?;
+            let mut lowered = Map::new();
+            for key in ["input", "property"] {
+                lowered.insert(
+                    key.to_owned(),
+                    Value::String(self.string(checker, Self::member(&bound, key, bound_node)?)?),
+                );
+            }
+            interval.insert(end.to_owned(), Value::Object(lowered));
+        }
+        Ok(Value::Object(interval))
     }
 
     fn append_action_reads_and_guards(
