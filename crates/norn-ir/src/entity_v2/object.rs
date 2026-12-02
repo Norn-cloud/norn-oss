@@ -12,7 +12,7 @@
 //! Rules that shape the wire:
 //! - **Keys are the object's own business identity.** The identity of a record
 //!   in an external system (`ERPNext.Employee/EMP182`) is provenance carried
-//!  per source system on ingested facts, not a
+//!   per source system on ingested facts, not a
 //!   key property: several source identities may resolve to one object, and
 //!   flattening them into one key is forbidden.
 //! - **Key order is significant.** A key value is the ordered tuple of its
@@ -21,7 +21,7 @@
 //! - **Defaults are literals.** A default is a JSON literal of the property's
 //!   type, never an expression: a clock- or context-dependent initial value is
 //!   an action input. Integer and decimal defaults are exact decimal strings
-//!  (`"0.00"`), never JSON numbers (OPEN-DECISIONS ).
+//!   (`"0.00"`), never JSON numbers (OPEN-DECISIONS ).
 //! - **Omitted vs `null`** follows optional members may be omitted, and
 //!   an explicit `null` is rejected, including `"default": null` (an absent
 //!   default already means "no value").
@@ -33,8 +33,8 @@
 //!   key, invariant, and implemented interface of its single supertype;
 //!   redeclaring an inherited property or link id may only narrow it.
 //! - **Links** ([`super::link`]) and **invariants** ([`super::invariant`])
-//!  arrived with; declared **lifecycles**
-//!  ([`super::lifecycle`]) with.
+//!   arrived with; declared **lifecycles**
+//!   ([`super::lifecycle`]) with.
 //!
 //! Every consistency rule (names, key components, admissible key kinds,
 //! nullability, normalization applicability, default type checks) is a

@@ -12,10 +12,10 @@
 //!    ([`codes::JDM_FUNCTION_NODE_REJECTED`]; JavaScript is forbidden in the
 //!    deterministic core), `customNode` including its `zen-tmpl` template
 //!    fields, which are never decoded ([`codes::JDM_CUSTOM_NODE_REJECTED`];
-//!  v1), any other `type` ([`codes::JDM_UNKNOWN_NODE_TYPE`]), and a
+//!    v1), any other `type` ([`codes::JDM_UNKNOWN_NODE_TYPE`]), and a
 //!    decision-table or switch `hitPolicy` other than `first` and `collect`
 //!    ([`codes::JDM_HIT_POLICY_REJECTED`]; other DMN policies translate or are
-//!  rejected at DMN ingress).
+//!    rejected at DMN ingress).
 //! 2. **Decode** into the closed wire types; a member that does not decode is
 //!    `rule.validation.invalid_payload` at its path.
 //! 3. **Imports**: `zen-engine` imports name policy documents (dictionaries of
@@ -37,7 +37,7 @@
 //!    last statement (anything after it is dead); `isDefault` agrees with the
 //!    empty condition ([`codes::JDM_SWITCH_DEFAULT`]). A default only
 //!    guarantees that a branch is selected; totality and output-schema
-//!  conformance come from typing and output validation.
+//!    conformance come from typing and output validation.
 //!    Every statement has an outgoing edge ([`codes::JDM_SWITCH_UNCONNECTED_BRANCH`]).
 //! 6. **Cells.** Every decision-table cell is keyed by a declared column id
 //!    ([`codes::JDM_UNKNOWN_COLUMN`]). Every expression site compiles as ZEN

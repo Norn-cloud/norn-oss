@@ -11,7 +11,7 @@
 //!   objects but do not reject unknown ones, so every nested typed struct keeps
 //!   its unchecked members verbatim in a flattened `additional` map. Closing
 //!   them is a validator behaviour change and is tracked separately from the
-//!  root members (typed every root member; see the crate docs).
+//!   root members (typed every root member; see the crate docs).
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

@@ -46,8 +46,8 @@ fn invalid_fixtures_are_rejected_at_the_declared_code_and_pointer() {
     check_invalid_corpus("fixtures/invalid", "");
 }
 
-/// The canonical `RuleIR` v2 / Norn-profile rejection corpus (
-/// ), which the `norn-decisions` evaluator gate reuses: every
+/// The canonical `RuleIR` v2 / Norn-profile rejection corpus
+/// , which the `norn-decisions` evaluator gate reuses: every
 /// fixture is rejected at its declared code and pointer, and every T2 code of
 /// the profile has a fixture.
 #[test]

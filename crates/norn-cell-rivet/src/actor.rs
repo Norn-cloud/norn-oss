@@ -3,7 +3,7 @@
 //! and its wake (`wake.mjs`); the decisions are the cell's, in
 //! [`crate::core`], run on the actor's cell thread.
 //! - Nothing is written in `create` or `on_start`: `RivetKit` holds a new
-//!  actor's startup writes in memory until startup completes (
+//!   actor's startup writes in memory until startup completes (
 //!   section 1), so the cell opens on the first request and provisioning is
 //!   acknowledged only from a request.
 //! - The cell's identity is the rows in its own database (`Tenant::open`

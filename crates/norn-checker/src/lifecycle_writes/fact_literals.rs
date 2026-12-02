@@ -12,7 +12,7 @@
 //!   its literal `lifecycle` (or every `lifecycle` enum value when that is
 //!   computed) of its literal `objectType`, or, when that is computed, of
 //!   every resolved `objectType` enum value that declares the lifecycle, at
-//!  least one of which must
+//!   least one of which must
 //!   ([`codes::UNDECLARED_TRANSITION_LITERAL`]);
 //! - a literal state in a `create` record's `values` for a lifecycle
 //!   property is admitted by that value's enum and is an initial state

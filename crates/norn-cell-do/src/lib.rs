@@ -3,7 +3,7 @@
 //! run over any [`norn_cell::engine::SqlEngine`] (native SQLite in `norn-dev-host` and
 //! tests, and Rivet's embedded SQLite in `crates/norn-cell-rivet`).
 //! - [`principal`]: the one seam that turns transport credentials into a Norn
-//!  principal, and the server policy for fixture principals (until ).
+//!   principal, and the server policy for fixture principals (until ).
 //! - [`analytics`]: the scrap-yield cell and its admitted question runtime.
 //! - [`policy`]: HOST-READ-1 data-read decisions by the kernel PDP over an
 //!   `AccessIR` policy compiled against the cell model's Cedar projection.
@@ -20,10 +20,10 @@
 //! - `connections` (native only): connector credentials in a per-cell
 //!  vault, OAuth + PKCE, single-flight refresh and the pinned egress client.
 //! - `dev` (native, `native` feature): `norn-dev-host`, the developer loop over a
-//!  project's own SQLite cell, serving the same dispatch on loopback.
+//!   project's own SQLite cell, serving the same dispatch on loopback.
 //! - [`olap`]: the cell's link to its tenant analytics engine.
 //! - `olapd` (native, `duckdb`): `norn-olapd`, the tenant analytics engine
-//!  the cell host reaches for analytical questions and loads.
+//!   the cell host reaches for analytical questions and loads.
 
 pub mod actions;
 pub mod analytics;

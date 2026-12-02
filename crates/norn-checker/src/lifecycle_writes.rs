@@ -12,7 +12,7 @@
 //!   a string `enum` of the object types it writes.
 //! - Every member an emitted op carries is declared (`create`: `values`;
 //!   `set`: `property`, `value`; `transition`: `lifecycle`, `transition`;
-//!  `patch`: `patch`), and no other member is.
+//!   `patch`: `patch`), and no other member is.
 //! - `property`, `lifecycle`, and `transition` are string `enum`s, and
 //!   `values` and `patch` are closed records.
 //! The evaluator validates every emitted record against this schema

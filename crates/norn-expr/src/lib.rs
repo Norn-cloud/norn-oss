@@ -20,18 +20,18 @@
 //! so an engine change never ripples into the kernel (SKELETON.md; the
 //! `public-api-boundary` CI job checks this with `cargo public-api`).
 //! - [`Expression`] compiles and evaluates standard expressions under an
-//!  explicit operation budget; [`EvaluationAttempt`] preserves
+//!   explicit operation budget; [`EvaluationAttempt`] preserves
 //!   consumed units when evaluation returns an error.
 //! - [`ZenTypeEnv::from_artifact_set`] derives the closed, versioned,
 //!   content-addressed type environment of an `EntityIR` v2 artifact set, with
-//!  the closed [`actor`] operand.
+//!   the closed [`actor`] operand.
 //! - [`check_expression`] type-checks an expression against it under the
 //!   `norn-zen/7` profile: the `norn-expr/4` structural grammar with explicit
 //!   temporal constructors, same-kind ordering, checked temporal arithmetic,
 //!   proper-interval and pinned-IANA DST builtins, and bounded string normalization
 //!   ([`check`]). [`check_unary`] checks
 //!   a decision-table [`UnaryTest`] against its column's subject type the same
-//!  way.
+//!   way.
 //! - [`temporal`] exposes pure validation for `EntityIR` dates and strict
 //!   RFC 3339 timestamps plus canonical UTC timestamp formatting. Entity
 //!   temporal properties remain JSON strings; checked expression temporals

@@ -42,8 +42,8 @@
 //! pointer)`, so each finding is reported once.
 //! This is the entity-model slice of artifact-set checking. Resolving the set
 //! itself — dependency and version closure, duplicate artifact identities,
-//! kind compatibility of references — is [`crate::artifact_set`] (
-//! ); [`crate::check_artifact_set`] resolves a set and then runs
+//! kind compatibility of references — is [`crate::artifact_set`]
+//! ; [`crate::check_artifact_set`] resolves a set and then runs
 //! [`check_entity_artifacts`] over it.
 
 use std::collections::{BTreeMap, BTreeSet};

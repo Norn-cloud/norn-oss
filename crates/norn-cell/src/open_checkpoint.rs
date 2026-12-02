@@ -8,7 +8,7 @@
 //! - Forging a checkpoint needs the key. The row is MAC'd (HMAC-SHA256,
 //!   [`CheckpointKey`]) over every column and the cell's identity, under a
 //!   key the host keeps outside the file. A pin stored in the file cannot
-//!  authenticate itself (S2); only the MAC makes the pins trusted.
+//!   authenticate itself (S2); only the MAC makes the pins trusted.
 //! - Missing key, a malformed row, a MAC that does not verify, no identity,
 //!   or a checkpoint past the end of the file (a restore that trimmed
 //!   history): the open is a genesis open, never a refusal.

@@ -383,7 +383,7 @@ pub trait CommitView {
 ///    the current version ([`CommitError::Conflict`]); an object is put only
 ///    as its live concrete type ([`CommitError::TypeMismatch`]); every link
 ///    write matches the current link version ([`CommitError::LinkConflict`]);
-///  first-write and update lifecycles stay legal;
+///    first-write and update lifecycles stay legal;
 ///    all written versions have a representable successor ([`CommitError::Overflow`]);
 /// 4. **endpoints** — no link dangles once the commit applies
 ///    ([`CommitError::DanglingLink`]): both endpoints of every added link

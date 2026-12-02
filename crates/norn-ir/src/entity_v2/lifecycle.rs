@@ -19,8 +19,8 @@
 //!   over a different property.
 //! - **A transition is named and may leave several states.** `cancel` from
 //!   `draft` and `submitted` is one transition: its [`TransitionId`] is the
-//!  name actions, classifier label spaces, and
-//!  transition contracts (§25) refer to. The lifecycle does not
+//!   name actions, classifier label spaces, and
+//!   transition contracts (§25) refer to. The lifecycle does not
 //!   name the action that fires it: the action refers to the transition, so
 //!   the lifecycle stays the single owner of the machine.
 //! - **Inheritance only narrows.** A subtype inherits its supertype's

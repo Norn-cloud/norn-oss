@@ -61,7 +61,7 @@
 //!   active, enabled, bound rules. Resume from receipt writes, retained action
 //!   calls, and historical versions (including tombstones) with the recorded
 //!   matcher version and cursor. Insert candidates idempotently before
-//!  draining and apply the dispatch checks above. During a scrub,
+//!   draining and apply the dispatch checks above. During a scrub,
 //!   retry gated as-of reads without advancing the cursor. Retain the required
 //!   history until expansion completes.
 

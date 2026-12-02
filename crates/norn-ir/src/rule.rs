@@ -4,7 +4,7 @@
 //! covers both executable generations:
 //! - **RuleIR v1** (`ruleVersion` [`RULE_IR_V1_VERSION`]): the closed decision
 //!   table ([`RuleDecisionV1`]) that `norn-engine`'s closed evaluator
-//!  (`RuleCondition`) still runs until replaces it.
+//!   (`RuleCondition`) still runs until replaces it.
 //! - **RuleIR v2** (`ruleVersion` [`RULE_IR_V2_VERSION`]): a GoRules JDM graph
 //!   2026-09-25 §3), and the [`RuleContractV2`] it implements. Evaluation
 //!  lands with `norn-decisions`.
@@ -92,8 +92,8 @@ pub struct RuleRoot {
     /// Omitted when empty (a decision no host triggers).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub triggers: Vec<RuleTrigger>,
-    /// RuleIR v2 `decide`: the declared read slice, loaded in order (
-    /// ). Each entry is one object, named like the member of the
+    /// RuleIR v2 `decide`: the declared read slice, loaded in order
+    /// . Each entry is one object, named like the member of the
     /// `slice` input record it fills. Omitted when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub slice: Vec<SliceDeclaration>,

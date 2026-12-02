@@ -1,5 +1,5 @@
-//! The `source_schema` and `mapping` artifact-set check (
-//! ): run by [`crate::check_artifact_set`] over the candidates and
+//! The `source_schema` and `mapping` artifact-set check
+//! : run by [`crate::check_artifact_set`] over the candidates and
 //! the installed base. See the [`super`] module docs.
 
 use std::collections::BTreeSet;

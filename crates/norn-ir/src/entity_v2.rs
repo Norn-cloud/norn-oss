@@ -8,15 +8,15 @@
 //! `norn-checker`.
 //! - [`property`]: shared property types.
 //! - [`object`]: object types, properties, identity (single/composite keys
-//!  and identity rules), defaults, and computed properties (
-//!  ); single inheritance and implemented interfaces (.
+//!  and identity rules), defaults, and computed properties
+//!  ; single inheritance and implemented interfaces (.
 //! - [`interface`], [`status`], [`extension`]: interfaces, resource status,
 //!  and tenant/package extensions under an extension namespace (.
 //! - [`link`], [`invariant`]: links with both-end cardinality, inverse roles,
 //!   and link properties; required links on interfaces; extension links; and
-//!  declared invariants.
+//!   declared invariants.
 //! - [`lifecycle`]: declared lifecycles, the allowed transitions of an
-//!  `enum` status property.
+//!   `enum` status property.
 
 use schemars::{Schema, schema_for};
 

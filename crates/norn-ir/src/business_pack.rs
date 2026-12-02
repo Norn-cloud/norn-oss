@@ -603,7 +603,7 @@ pub struct LinkResidual {
 }
 
 /// Why a source term has no correspondence (lead
-///  for `non_conforming`).
+/// for `non_conforming`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ResidualReason {

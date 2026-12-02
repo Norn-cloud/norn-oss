@@ -49,7 +49,7 @@
           {
             "name": "objectId",
             "in": "query",
-            "description": "With `objectKind`: only actions that can act on this object in its\ncurrent lifecycle state (ACTION-CATALOG-STATE-1).",
+            "description": "With `objectKind`: only actions that can act on this object in its\ncurrent lifecycle state.",
             "required": false,
             "schema": {
               "type": "string"
@@ -850,8 +850,7 @@
         "tags": [
           "crate::analytics_routes"
         ],
-        "summary": "MANIFEST-LINEAGE-1: trace one dataset row, as a question answer or the\nrecords grid names it, to the manifest that admitted it, the source\nupload and the data file, each by content hash and row offset, with what\nheld it back. Held-back rows are traced too. Requires Population, Values\nand Sources on the type; no value is disclosed.",
-        "description": "# Errors\nA denied gate (one opaque 403), no dataset or no such row (404), or an\nunreachable engine.",
+        "summary": "MANIFEST-LINEAGE-1: trace one dataset row, as a question answer or the\nrecords grid names it, to the manifest that admitted it, the source\nupload and the data file, each by content hash and row offset, with what\nheld it back. Held-back rows are traced too. Requires Population, Values\nand Sources on the type; no value is disclosed.\n# Errors\nA denied gate (one opaque 403), no dataset or no such row (404), or an\nunreachable engine.",
         "operationId": "dataset_lineage",
         "parameters": [
           {
@@ -947,8 +946,7 @@
         "tags": [
           "crate::analytics_routes"
         ],
-        "summary": "BULK-LOAD-1: load a completed upload into the tenant's engine as the\ndataset `objectType`, typed by that admitted definition. The engine reads\nthe object through a presigned URL, verifies its SHA-256, types every row,\nand quarantines a row it cannot type (or that misses a required value)\nwith its reason. The load becomes the dataset's current one when its\nmanifest commits; each row traces to `(uri, sha256, row)`. The load is\nreported as a run of the type's `upload` connection, as the cell's own\nobservations (SYNC-REPORT-1).",
-        "description": "MANIFEST-03: a load is decided exactly as an observation load of the\nsame rows: `SyncSource(\"upload\")` and the destination connection's own\ngrant (`SyncSource(\"upload.<type>\")`), an admitted mapping onto the type\nthat the load binds its columns by, and the markings a write of those\nrows would carry. A mapping or marking bulk ingest cannot enforce is\nrefused, never loaded unchecked.\n\n# Errors\nA denied caller (one opaque 403), an unknown upload or type (404), a\nchanged file (`bulk.digest_mismatch`, 422), a mapping or marking bulk\ningest cannot enforce (422), stale pins or a reused request key (409), or\nan unreachable engine.",
+        "summary": "BULK-LOAD-1: load a completed upload into the tenant's engine as the\ndataset `objectType`, typed by that admitted definition. The engine reads\nthe object through a presigned URL, verifies its SHA-256, types every row,\nand quarantines a row it cannot type (or that misses a required value)\nwith its reason. The load becomes the dataset's current one when its\nmanifest commits; each row traces to `(uri, sha256, row)`. The load is\nreported as a run of the type's `upload` connection, as the cell's own\nobservations (SYNC-REPORT-1).\nMANIFEST-03: a load is decided exactly as an observation load of the\nsame rows: `SyncSource(\"upload\")` and the destination connection's own\ngrant (`SyncSource(\"upload.<type>\")`), an admitted mapping onto the type\nthat the load binds its columns by, and the markings a write of those\nrows would carry. A mapping or marking bulk ingest cannot enforce is\nrefused, never loaded unchecked.\n# Errors\nA denied caller (one opaque 403), an unknown upload or type (404), a\nchanged file (`bulk.digest_mismatch`, 422), a mapping or marking bulk\ningest cannot enforce (422), stale pins or a reused request key (409), or\nan unreachable engine.",
         "operationId": "load_dataset",
         "parameters": [
           {
@@ -1180,7 +1178,7 @@
           "crate::decisions"
         ],
         "summary": "`POST /v1/decisions/{id}:decide`.",
-        "description": "For the approval of a parked action call (APPROVAL-1) the decider is\nnever the call's requester, and no flow turn runs: the answer is\nrecorded, and an approved call then runs through the shared action\ndispatch only under the requester's current authority ([`AsStarter`]:\nthe host runs it only when it can establish that authority, which a\ndecider's request never does). Otherwise the answer's `call` is\n`not_executed` and the requester's own authenticated retry runs it\n(APPROVAL-RECOVERY-1).\n\n# Errors\nIn this order: 404 `decision.not_found` (also for a caller who may not\ndecide it), 409 `decision.resolved`, 410 `decision.expired`, 403\n`decision.law_not_satisfied`, 422 `decision.unknown_choice` (`/choice`),\n`decision.note_too_long` (`/note`) or `request.invalid`, 409\n`decision.idempotency_conflict`; the flow's or the kernel's refusal of the\nrun's result turn; a host failure.",
+        "description": "For the approval of a parked action call (APPROVAL-1) the decider is\nnever the call's requester, and no flow turn runs: the answer is\nrecorded, and an approved call then runs through the shared action\ndispatch only under the requester's current authority ([`AsStarter`]:\nthe host runs it only when it can establish that authority, which a\ndecider's request never does). Otherwise the answer's `call` is\n`not_executed` and the requester's own authenticated retry runs it.\n# Errors\nIn this order: 404 `decision.not_found` (also for a caller who may not\ndecide it), 409 `decision.resolved`, 410 `decision.expired`, 403\n`decision.law_not_satisfied`, 422 `decision.unknown_choice` (`/choice`),\n`decision.note_too_long` (`/note`) or `request.invalid`, 409\n`decision.idempotency_conflict`; the flow's or the kernel's refusal of the\nrun's result turn; a host failure.",
         "operationId": "decide",
         "parameters": [
           {
@@ -1315,8 +1313,7 @@
         "tags": [
           "crate::decisions"
         ],
-        "summary": "`GET /v1/decisions:requested`: the caller's own approval-gated calls, as\ntheir requester sees them (APPROVAL-1, APPROVAL-RECOVERY-1). A requester\nnever decides their call and never lists it among the decisions waiting\non them; this is where they learn that it was approved and retry it\n(`canRun`), with the exact input and key it parked with. Without `id`:\nthe calls pending a decider before their deadline and those approved and\nnot yet run. With `id`: that decision in any state, or no item when it is\nnot the caller's direct call (the cell does not say which).",
-        "description": "The caller is the host's verified principal, compared as the dispatch\ncompares it (subject, actor kind and role table): the same subject under\nanother kind or role table is someone else, and reads nothing. Its calls\nare found by that identity before any parked payload is loaded, so\nanother requester's id costs what an id that exists nowhere costs.\n\n# Errors\nMissing or foreign scope; a missing caller (one opaque 403); an invalid\nid; a host failure.",
+        "summary": "`GET /v1/decisions:requested`: the caller's own approval-gated calls, as\ntheir requester sees them (APPROVAL-1, APPROVAL-RECOVERY-1). A requester\nnever decides their call and never lists it among the decisions waiting\non them; this is where they learn that it was approved and retry it\n(`canRun`), with the exact input and key it parked with. Without `id`:\nthe calls pending a decider before their deadline and those approved and\nnot yet run. With `id`: that decision in any state, or no item when it is\nnot the caller's direct call (the cell does not say which).\nThe caller is the host's verified principal, compared as the dispatch\ncompares it (subject, actor kind and role table): the same subject under\nanother kind or role table is someone else, and reads nothing. Its calls\nare found by that identity before any parked payload is loaded, so\nanother requester's id costs what an id that exists nowhere costs.\n# Errors\nMissing or foreign scope; a missing caller (one opaque 403); an invalid\nid; a host failure.",
         "operationId": "requested_decisions",
         "parameters": [
           {
@@ -2231,8 +2228,7 @@
         "tags": [
           "crate::privacy_guard"
         ],
-        "summary": "PRIVACY-GUARD-1: restore a text that uses a guard's tokens for `actor`.",
-        "description": "# Errors\nAn invalid body (400), an unknown guard (404), a denied gate (403) or a\nhost failure.",
+        "summary": "PRIVACY-GUARD-1: restore a text that uses a guard's tokens for `actor`.\n# Errors\nAn invalid body (400), an unknown guard (404), a denied gate (403) or a\nhost failure.",
         "operationId": "guard_restore",
         "parameters": [
           {
@@ -2339,8 +2335,7 @@
         "tags": [
           "crate::privacy_guard"
         ],
-        "summary": "PRIVACY-GUARD-1: tokenize a prompt for a model call (see the module docs).",
-        "description": "# Errors\nAn invalid body (400), a denied or unreadable context record (404), or a\nhost failure. Nothing is sent anywhere: the caller sends `safePrompt`.",
+        "summary": "PRIVACY-GUARD-1: tokenize a prompt for a model call (see the module docs).\n# Errors\nAn invalid body (400), a denied or unreadable context record (404), or a\nhost failure. Nothing is sent anywhere: the caller sends `safePrompt`.",
         "operationId": "guard_prompt",
         "parameters": [
           {
@@ -2642,8 +2637,7 @@
         "tags": [
           "crate::object_routes"
         ],
-        "summary": "HOST-READ-3: one page of a grid query over a concept's objects.",
-        "description": "# Errors\nA denied gate (the opaque 403), an undeclared type (404), an invalid query\n(400 with every violation), a cursor that does not continue it (400\n`query.cursor_invalid`), a commit since the cursor (409\n`object.snapshot_moved`), a sort or filter over more visible rows than one scan\n(413), or a host failure.",
+        "summary": "HOST-READ-3: one page of a grid query over a concept's objects.\n# Errors\nA denied gate (the opaque 403), an undeclared type (404), an invalid query\n(400 with every violation), a cursor that does not continue it (400\n`query.cursor_invalid`), a commit since the cursor (409\n`object.snapshot_moved`), a sort or filter over more visible rows than one scan\n(413), or a host failure.",
         "operationId": "query_objects",
         "parameters": [
           {
@@ -2937,8 +2931,7 @@
         "tags": [
           "crate::object_routes"
         ],
-        "summary": "HOST-READ-3: one object as a grid shows it: withheld under\nPopulation alone; absent, invisible and quarantined objects refuse alike.\nRow authorization runs outside the cell lock; the row and its quarantine\nare read under one snapshot.",
-        "description": "# Errors\nAs [`get_object`], and a commit between the row read and the closing\nsnapshot check, withheld or not (409 `object.snapshot_moved`, `retryable`).",
+        "summary": "HOST-READ-3: one object as a grid shows it: withheld under\nPopulation alone; absent, invisible and quarantined objects refuse alike.\nRow authorization runs outside the cell lock; the row and its quarantine\nare read under one snapshot.\n# Errors\nAs [`get_object`], and a commit between the row read and the closing\nsnapshot check, withheld or not (409 `object.snapshot_moved`, `retryable`).",
         "operationId": "get_object",
         "parameters": [
           {
@@ -3100,8 +3093,7 @@
         "tags": [
           "crate::object_review"
         ],
-        "summary": "HOST-READ-6: an object's quality findings, including while it is quarantined.",
-        "description": "# Errors\nA denied gate (the opaque 403); an absent, withheld or source-withheld\nobject (one 404); a commit between the reads (409 `object.snapshot_moved`);\nor a host failure.",
+        "summary": "HOST-READ-6: an object's quality findings, including while it is quarantined.\n# Errors\nA denied gate (the opaque 403); an absent, withheld or source-withheld\nobject (one 404); a commit between the reads (409 `object.snapshot_moved`);\nor a host failure.",
         "operationId": "get_object_findings",
         "parameters": [
           {
@@ -3264,8 +3256,7 @@
         "tags": [
           "crate::object_review"
         ],
-        "summary": "HOST-READ-6: an object's proven versions, newest first, with what wrote each.",
-        "description": "# Errors\nA denied gate (the opaque 403); an absent or withheld object (one 404;\nSources is not needed, and gates only each version's lineage); a commit\nbetween the reads (409 `object.snapshot_moved`); or a host failure.",
+        "summary": "HOST-READ-6: an object's proven versions, newest first, with what wrote each.\n# Errors\nA denied gate (the opaque 403); an absent or withheld object (one 404;\nSources is not needed, and gates only each version's lineage); a commit\nbetween the reads (409 `object.snapshot_moved`); or a host failure.",
         "operationId": "get_object_history",
         "parameters": [
           {
@@ -3389,8 +3380,7 @@
         "tags": [
           "crate::object_links"
         ],
-        "summary": "HOST-READ-4: where an object's current version came from.",
-        "description": "# Errors\nA denied gate (the opaque 403); an absent, quarantined, withheld or\nsource-withheld object, or one without a retained source bundle (one 404);\na commit between the row and provenance reads (409 `object.snapshot_moved`);\nor a host failure.",
+        "summary": "HOST-READ-4: where an object's current version came from.\n# Errors\nA denied gate (the opaque 403); an absent, quarantined, withheld or\nsource-withheld object, or one without a retained source bundle (one 404);\na commit between the row and provenance reads (409 `object.snapshot_moved`);\nor a host failure.",
         "operationId": "get_object_lineage",
         "parameters": [
           {
@@ -3564,8 +3554,7 @@
         "tags": [
           "crate::object_links"
         ],
-        "summary": "HOST-READ-4: one page of the links touching an object.",
-        "description": "# Errors\nA denied gate (the opaque 403); an absent, invisible or quarantined object\n(404); an invalid query (400 with every violation); a cursor that does not\ncontinue it (400 `query.cursor_invalid`); a commit since the cursor (409\n`object.snapshot_moved`); more visible links than one scan reads (413);\nor a host failure.",
+        "summary": "HOST-READ-4: one page of the links touching an object.\n# Errors\nA denied gate (the opaque 403); an absent, invisible or quarantined object\n(404); an invalid query (400 with every violation); a cursor that does not\ncontinue it (400 `query.cursor_invalid`); a commit since the cursor (409\n`object.snapshot_moved`); more visible links than one scan reads (413);\nor a host failure.",
         "operationId": "get_object_links",
         "parameters": [
           {
@@ -3937,8 +3926,7 @@
         "tags": [
           "crate::analytics_routes"
         ],
-        "summary": "D102: every row of `object_type` the caller may read, with the named\nproperties plus `id` and `version`, from the tenant's engine, exact at the\ncell's verified head (or a dataset's current load). The caller needs\nPopulation and Values on the type; quarantined rows are left out, as on a\npage. The host streams the engine's file; the snapshot it is exact at is\nthe `Norn-Snapshot` header (`c<commit>` or `l<load>`).",
-        "description": "# Errors\nA denied gate (one opaque 403), an unknown type (404), an unknown,\nrepeated or reserved column or an unknown format (400), or an\nunreachable engine.",
+        "summary": "properties plus `id` and `version`, from the tenant's engine, exact at the\ncell's verified head (or a dataset's current load). The caller needs\nPopulation and Values on the type; quarantined rows are left out, as on a\npage. The host streams the engine's file; the snapshot it is exact at is\nthe `Norn-Snapshot` header (`c<commit>` or `l<load>`).\n# Errors\nA denied gate (one opaque 403), an unknown type (404), an unknown,\nrepeated or reserved column or an unknown format (400), or an\nunreachable engine.",
         "operationId": "export_objects",
         "parameters": [
           {
@@ -4048,8 +4036,7 @@
         "tags": [
           "crate::object_routes"
         ],
-        "summary": "HOST-READ-7: the exact value counts of `object_type`'s categorical\nproperties over the caller's authorized snapshot, narrowed by a filter.",
-        "description": "# Errors\nA denied gate (the opaque 403), an undeclared type (404), an invalid filter\nor a property that is not a declared text, choice or yes/no property (400\n`query.invalid`, every violation at its pointer), a commit while the\nsnapshot was read (409 `object.snapshot_moved`, retryable), or a host failure.",
+        "summary": "HOST-READ-7: the exact value counts of `object_type`'s categorical\nproperties over the caller's authorized snapshot, narrowed by a filter.\n# Errors\nA denied gate (the opaque 403), an undeclared type (404), an invalid filter\nor a property that is not a declared text, choice or yes/no property (400\n`query.invalid`, every violation at its pointer), a commit while the\nsnapshot was read (409 `object.snapshot_moved`, retryable), or a host failure.",
         "operationId": "get_object_facets",
         "parameters": [
           {
@@ -4173,8 +4160,7 @@
         "tags": [
           "crate::object_routes"
         ],
-        "summary": "HOST-READ-5: profile the caller's authorized snapshot of `object_type`.",
-        "description": "# Errors\nA denied gate (the opaque 403), an undeclared type (404), an engine that\ncannot prove one snapshot (503), a commit while the snapshot was read\n(409 `object.snapshot_moved`, `retryable`), or a host failure.",
+        "summary": "HOST-READ-5: profile the caller's authorized snapshot of `object_type`.\n# Errors\nA denied gate (the opaque 403), an undeclared type (404), an engine that\ncannot prove one snapshot (503), a commit while the snapshot was read\n(409 `object.snapshot_moved`, `retryable`), or a host failure.",
         "operationId": "get_object_profile",
         "parameters": [
           {
@@ -4297,8 +4283,7 @@
         "tags": [
           "crate::object_review"
         ],
-        "summary": "HOST-READ-6: the ids of a type's quarantined objects the caller may review,\nso a grid's quarantine count can lead to them.",
-        "description": "# Errors\nA denied gate (the opaque 403), an undeclared type (404), a commit while\nthe rows were read (409 `object.snapshot_moved`), or a host failure.",
+        "summary": "HOST-READ-6: the ids of a type's quarantined objects the caller may review,\nso a grid's quarantine count can lead to them.\n# Errors\nA denied gate (the opaque 403), an undeclared type (404), a commit while\nthe rows were read (409 `object.snapshot_moved`), or a host failure.",
         "operationId": "get_quarantined_objects",
         "parameters": [
           {
@@ -4791,7 +4776,7 @@
         "tags": [
           "crate::question_routes"
         ],
-        "summary": "`GET /v1/questions:catalog`: the metrics, object types and engine bounds\nan ad-hoc question is built from, for this caller (D67: only what the\ncaller may read the population of).\n# Errors\nNo actor or a scope that is not this cell's (one opaque 403), or a host\nfailure reading the model.",
+        "summary": "`GET /v1/questions:catalog`: the metrics, object types and engine bounds\ncaller may read the population of).\n# Errors\nNo actor or a scope that is not this cell's (one opaque 403), or a host\nfailure reading the model.",
         "operationId": "question_catalog",
         "parameters": [
           {
@@ -5024,7 +5009,7 @@
         "tags": [
           "crate::question_routes"
         ],
-        "summary": "F2b: list the metrics an ad-hoc question may name. A metric is listed\nonly when the caller may read its concept's population (HOST-READ-1), so\nthe list never names a concept the caller cannot read.\n# Errors\nNo actor, or a host failure.",
+        "summary": "F2b: list the metrics an ad-hoc question may name. A metric is listed\nonly when the caller may read its concept's population, so\nthe list never names a concept the caller cannot read.\n# Errors\nNo actor, or a host failure.",
         "operationId": "list_metrics",
         "parameters": [
           {
@@ -5729,8 +5714,7 @@
         "tags": [
           "crate::transform_routes"
         ],
-        "summary": "One row's lineage: the input rows it derives from (VIEW-LINEAGE-1).",
-        "description": "# Errors\nAs [`get_transform_rows`], and a row this reader does not see now (404\n`transform.row_not_found`).",
+        "summary": "One row's lineage: the input rows it derives from.\n# Errors\nAs [`get_transform_rows`], and a row this reader does not see now (404\n`transform.row_not_found`).",
         "operationId": "get_transform_row_lineage",
         "parameters": [
           {
@@ -5844,8 +5828,7 @@
         "tags": [
           "crate::transform_routes"
         ],
-        "summary": "VIEW-MAT-1: recompute and store a materialized transform's result. Only\na reader who may read every input row refreshes; the stored result is\nthen served to such readers until the inputs change.",
-        "description": "# Errors\nA denied gate, or a reader who may not read every input row (the same\nopaque 403), an undeclared transform (404), a transform that is not\nmaterialized (400), a bound (413), a stale or failed evaluation (422) or\na host failure.",
+        "summary": "VIEW-MAT-1: recompute and store a materialized transform's result. Only\na reader who may read every input row refreshes; the stored result is\nthen served to such readers until the inputs change.\n# Errors\nA denied gate, or a reader who may not read every input row (the same\nopaque 403), an undeclared transform (404), a transform that is not\nmaterialized (400), a bound (413), a stale or failed evaluation (422) or\na host failure.",
         "operationId": "refresh_transform",
         "parameters": [
           {
@@ -5960,8 +5943,7 @@
         "tags": [
           "crate::transform_routes"
         ],
-        "summary": "VIEW-SQL-1: lower a SQL query to a transform and admit it as installing\nit would: the installed set re-admitted whole with it added, on the base\nthe installed receipt records. Nothing is installed and no SQL runs.",
-        "description": "# Errors\nA denied definitions read (the opaque 403), no installed definitions\n(404 `defs.version_not_found`) or a host failure. A query the dialect or\nthe checker refuses is a 200 with `admitted: false` and its diagnostics.",
+        "summary": "VIEW-SQL-1: lower a SQL query to a transform and admit it as installing\nit would: the installed set re-admitted whole with it added, on the base\nthe installed receipt records. Nothing is installed and no SQL runs.\n# Errors\nA denied definitions read (the opaque 403), no installed definitions\n(404 `defs.version_not_found`) or a host failure. A query the dialect or\nthe checker refuses is a 200 with `admitted: false` and its diagnostics.",
         "operationId": "compile_transform",
         "parameters": [
           {
@@ -6334,7 +6316,7 @@
       },
       "CompileTransformRequest": {
         "type": "object",
-        "description": "A SQL transform to compile against the installed definitions (VIEW-SQL-1).",
+        "description": "A SQL transform to compile against the installed definitions.",
         "required": [
           "id",
           "title",
@@ -6467,7 +6449,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/DecidedCall",
-                "description": "For an approved action call (APPROVAL-1), where it stands after this\ncall (APPROVAL-RECOVERY-1): on a replay its recorded outcome, or, while\nit is approved and not yet executed, what running it now answered."
+                "description": "For an approved action call (APPROVAL-1), where it stands after this\ncall: on a replay its recorded outcome, or, while\nit is approved and not yet executed, what running it now answered."
               },
               {
                 "type": "null"
@@ -6519,7 +6501,7 @@
       },
       "DecidedCallState": {
         "type": "string",
-        "description": "Where an approved action call stands (APPROVAL-RECOVERY-1).",
+        "description": "Where an approved action call stands.",
         "enum": [
           "committed",
           "refused",
@@ -6849,7 +6831,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/DecidedCall",
-                "description": "For an approval of a parked action call, where the call stands\n(APPROVAL-RECOVERY-1), read only: nothing runs. Present for the\napprover and for a reader of the run."
+                "description": "For an approval of a parked action call, where the call stands\nread only: nothing runs. Present for the\napprover and for a reader of the run."
               },
               {
                 "type": "null"
@@ -8089,7 +8071,7 @@
             "items": {
               "$ref": "#/components/schemas/NornActionInputLink"
             },
-            "description": "Input fields that name an existing record (a link the action creates\nto it), so a form offers a picker of that type's records\n(ACTION-CATALOG-LINKS-1). Omitted when none."
+            "description": "Input fields that name an existing record (a link the action creates\nto it), so a form offers a picker of that type's records\n. Omitted when none."
           },
           "inputSchema": {
             "type": "object",
@@ -9046,8 +9028,7 @@
             ]
           },
           "witness": {
-            "$ref": "#/components/schemas/NornCheckerWitness",
-            "description": "A run that shows the finding, when the check found one; absent otherwise (D84: additive)."
+            "$ref": "#/components/schemas/NornCheckerWitness"
           }
         }
       },
@@ -9461,7 +9442,7 @@
           },
           "connectionId": {
             "type": "string",
-            "description": "The `upload` connection the load is reported under (SYNC-REPORT-1)."
+            "description": "The `upload` connection the load is reported under."
           },
           "data": {
             "$ref": "#/components/schemas/NornDatasetFile",
@@ -10399,7 +10380,6 @@
       },
       "NornGuaranteesUnitRef": {
         "type": "object",
-        "description": "A reference to a unit of measure in a standard unit vocabulary (ruling\n2026-09-25 §27). The code is not interpreted here; resolving it against the\nvocabulary is registry work.",
         "required": [
           "system",
           "code"
@@ -11155,7 +11135,7 @@
       },
       "NornIrAccessIr": {
         "type": "object",
-        "description": "Restricted `AccessIR` v1 (/§7, retained by\n2026-09-25): the typed access predicate that `norn-authz` compiles to Cedar.\n\nThe grammar is closed. A rule is a conjunction (`allOf`) of typed\nconditions under a **mandatory structural `scope` conjunct**; there is no\nexpression node, so an arbitrary ZEN Expression (or Cedar text) cannot be\ncarried here. Expressions may only compute typed context values outside\nCedar; a rule compares such a value through [`AccessCondition::Context`].\n\nThe [`PolicyRoot::Access`] form of a `policy` artifact.",
+        "description": "Restricted `AccessIR` v1 (/§7, retained by\n2026-09-25): the typed access predicate that `norn-authz` compiles to Cedar.\nThe grammar is closed. A rule is a conjunction (`allOf`) of typed\nconditions under a **mandatory structural `scope` conjunct**; there is no\nexpression node, so an arbitrary ZEN Expression (or Cedar text) cannot be\ncarried here. Expressions may only compute typed context values outside\nCedar; a rule compares such a value through [`AccessCondition::Context`].\nThe [`PolicyRoot::Access`] form of a `policy` artifact.",
         "required": [
           "accessVersion",
           "policyId",
@@ -11524,7 +11504,7 @@
           },
           "source": {
             "$ref": "#/components/schemas/NornIrActionLinkSource",
-            "description": "Optional source written by the same synchronous proposal (TXN-ATOMIC-1)."
+            "description": "Optional source written by the same synchronous proposal."
           },
           "targetIdField": {
             "type": "string",
@@ -12555,7 +12535,7 @@
       },
       "NornIrCalcExprOneOf2": {
         "type": "object",
-        "description": "ViewIR v1 (VIEW-TYPE-1): a closed relational plan over the declared\ninputs. Every node is typed by the checker against the effective\ncatalog; nothing in it is executed raw.",
+        "description": "ViewIR v1: a DAG of closed, typed operators. `output` names the node whose\nrows the view returns. Node ids are local to the view.",
         "required": [
           "kind",
           "nodes",
@@ -17011,7 +16991,7 @@
       },
       "NornIrExecutableBoundary": {
         "type": "string",
-        "description": "Where customization code runs.\n\n`effectful_ts` and `wasm` are retired and do not decode: there is no\nserver-side custom TypeScript runtime (), and inline\ncustom execution is rejected in v1 ( compute boundary\n§1/§2). Custom code is a pool Function invoked through `perform`\n. The checker reports them as\n`customization.validation.retired_boundary`.",
+        "description": "Where customization code runs.\n`effectful_ts` and `wasm` are retired and do not decode: there is no\nserver-side custom TypeScript runtime, and inline\ncustom execution is rejected in v1 ( compute boundary\n§1/§2). Custom code is a pool Function invoked through `perform`\n. The checker reports them as\n`customization.validation.retired_boundary`.",
         "enum": [
           "trusted_rust",
           "capability_rpc"
@@ -18699,13 +18679,13 @@
           },
           {
             "type": "string",
-            "description": "DMN `unique`, decision tables only (TABLE-UNIQUE-1): admission\nproves no two rows match one input, so evaluation selects at most one\nrow and row order never decides. A table the checker cannot prove\ndisjoint is refused, never admitted on trust.",
+            "description": "DMN `unique`, decision tables only: admission\nproves no two rows match one input, so evaluation selects at most one\nrow and row order never decides. A table the checker cannot prove\ndisjoint is refused, never admitted on trust.",
             "enum": [
               "unique"
             ]
           }
         ],
-        "description": "JDM hit policy shared by decision tables and switch nodes.\n\nDMN policies other than `first`, `collect` and `unique` translate or are\nrejected at DMN ingress; they have no JDM representation."
+        "description": "JDM hit policy shared by decision tables and switch nodes.\nDMN policies other than `first`, `collect` and `unique` translate or are\nrejected at DMN ingress; they have no JDM representation."
       },
       "NornIrJdmNode": {
         "oneOf": [
@@ -20863,7 +20843,7 @@
       },
       "NornIrLifecycleEvent": {
         "type": "object",
-        "description": "An external event kind a lifecycle receives (LIFE-SOUND-6).",
+        "description": "An external event kind a lifecycle receives.",
         "required": [
           "id"
         ],
@@ -20933,7 +20913,7 @@
       },
       "NornIrLifecycleOutcome": {
         "type": "string",
-        "description": "How a lifecycle run ended (LIFE-SOUND-1).",
+        "description": "How a lifecycle run ended.",
         "enum": [
           "completed",
           "compensated",
@@ -22334,7 +22314,7 @@
         "properties": {
           "conversion": {
             "$ref": "#/components/schemas/NornIrCurrencyConversion",
-            "description": "Converts the amounts to one target currency. Without it, amounts whose currency is not a single code aggregate per currency (METRIC-UNIT-PARTITION-1)."
+            "description": "Converts the amounts to one target currency. Without it, amounts whose currency is not a single code aggregate per currency."
           },
           "property": {
             "$ref": "#/components/schemas/NornIrDimensionPath",
@@ -22840,7 +22820,7 @@
       },
       "NornIrModelPredictions": {
         "type": "object",
-        "description": "Where a model's predictions are written: one object per scored\ninput object, of a typed object type.\n\nAdmission (`norn-checker`, over a set): the type resolves in the candidate\nset or the installed base; it has a text property `subject` (the scored\ninput object's id) and a text property `model_version` (the\n`ml.ModelVersion` id that produced it); and every output of the model is a\nproperty of it with the same id, the same type (a decimal's scale and unit,\nan enum's values as a superset) and the same nullability.",
+        "description": "Where a model's predictions are written: one object per scored\ninput object, of a typed object type.\nAdmission (`norn-checker`, over a set): the type resolves in the candidate\nset or the installed base; it has a text property `subject` (the scored\ninput object's id) and a text property `model_version` (the\n`ml.ModelVersion` id that produced it); and every output of the model is a\nproperty of it with the same id, the same type (a decimal's scale and unit,\nan enum's values as a superset) and the same nullability.",
         "required": [
           "objectType"
         ],
@@ -24760,7 +24740,7 @@
       },
       "NornIrPropertyOrigin": {
         "type": "string",
-        "description": "ORIGIN-DATAFLOW-1: declared write-origin provenance of a stored property.\n\nEvery non-`Caller` origin restricts which action mechanisms may write the\nproperty at admission time (and `immutableAfterCreate` is additionally\nenforced on every non-observation commit in `norn-kernel`), eliminating\ncaller-spoofed timestamps, derived calculations, and external evidence.",
+        "description": "ORIGIN-DATAFLOW-1: declared write-origin provenance of a stored property.\nEvery non-`Caller` origin restricts which action mechanisms may write the\nproperty at admission time (and `immutableAfterCreate` is additionally\nenforced on every non-observation commit in `norn-kernel`), eliminating\ncaller-spoofed timestamps, derived calculations, and external evidence.",
         "enum": [
           "caller",
           "actor",
@@ -25483,7 +25463,7 @@
       },
       "NornIrQuestionLimits": {
         "type": "object",
-        "description": "Bounds on an analytical question (). A question returns a\nhandful of aggregate rows but scans many source records, so the records it\nscans are bounded apart from [`SliceLimits::max_records`], which bounds the\nrecords a read returns. Over the bound a question is refused\n(`core.compute.bound_exceeded`), never truncated.",
+        "description": "Bounds on an analytical question. A question returns a\nhandful of aggregate rows but scans many source records, so the records it\nscans are bounded apart from [`SliceLimits::max_records`], which bounds the\nrecords a read returns. Over the bound a question is refused\n(`core.compute.bound_exceeded`), never truncated.",
         "required": [
           "max_scanned_records",
           "max_scanned_bytes"
@@ -27037,11 +27017,11 @@
       },
       "NornIrRequirementZenExpression": {
         "type": "string",
-        "description": "Source text of one ZEN Expression (the IR's single expression language,\n): a decision-table cell, switch condition, expression\nassignment, or action precondition.\n\nStored verbatim; parsing and type checking belong to `norn-expr` and\n`norn-checker`."
+        "description": "Source text of one ZEN Expression (the IR's single expression language,\n): a decision-table cell, switch condition, expression\nassignment, or action precondition.\nStored verbatim; parsing and type checking belong to `norn-expr` and\n`norn-checker`."
       },
       "NornIrResidualReason": {
         "type": "string",
-        "description": "Why a source term has no correspondence (lead\nfor `non_conforming`).",
+        "description": "Why a source term has no correspondence (lead\n for `non_conforming`).",
         "enum": [
           "system_specific",
           "canon_gap",
@@ -27104,7 +27084,7 @@
       },
       "NornIrResourceLimitProfile": {
         "type": "object",
-        "description": "A versioned resource-limit profile ().\n\nAll values are v1 qualification targets pending measurement.",
+        "description": "A versioned resource-limit profile.\nAll values are v1 qualification targets pending measurement.",
         "required": [
           "id",
           "version",
@@ -29513,8 +29493,7 @@
             "type": "string"
           },
           "rulingRef": {
-            "type": "string",
-            "description": "The ruling that settled a divergence this correspondence resolves."
+            "type": "string"
           },
           "toTermIds": {
             "type": "array",
@@ -29650,7 +29629,7 @@
       },
       "NornIrTransitionMode": {
         "type": "string",
-        "description": "Whether a transition records a fact or asks for a change (LIFE-SOUND-5).",
+        "description": "Whether a transition records a fact or asks for a change.",
         "enum": [
           "request",
           "fact"
@@ -29701,7 +29680,7 @@
             "$ref": "#/components/schemas/NornIrTransitionTriggerOneOf1"
           }
         ],
-        "description": "What fires a transition (LIFE-SOUND-3). Omitted: an action fires it."
+        "description": "What fires a transition. Omitted: an action fires it."
       },
       "NornIrTransitionTriggerOneOf0": {
         "type": "object",
@@ -29921,7 +29900,6 @@
       },
       "NornIrUnitRef": {
         "type": "object",
-        "description": "A reference to a unit of measure in a standard unit vocabulary (ruling\n2026-09-25 §27). The code is not interpreted here; resolving it against the\nvocabulary is registry work.",
         "required": [
           "system",
           "code"
@@ -30132,7 +30110,7 @@
             "$ref": "#/components/schemas/NornIrViewNodeOneOf7"
           }
         ],
-        "description": "One closed relational operator (VIEW-TYPE-1). No arbitrary function node."
+        "description": "One closed relational operator. No arbitrary function node."
       },
       "NornIrViewNodeOneOf0": {
         "type": "object",
@@ -30212,7 +30190,7 @@
       },
       "NornIrViewNodeOneOf3": {
         "type": "object",
-        "description": "A join along a declared link or a declared key equivalence (VIEW-JOIN-1).",
+        "description": "A join along a declared link or a declared key equivalence.",
         "required": [
           "op",
           "left",
@@ -30261,7 +30239,7 @@
       },
       "NornIrViewNodeOneOf4": {
         "type": "object",
-        "description": "Grouped measures under the metric layer's additivity laws (VIEW-AGG-1).",
+        "description": "Grouped measures under the metric layer's additivity laws.",
         "required": [
           "op",
           "input",
@@ -30298,7 +30276,7 @@
       },
       "NornIrViewNodeOneOf5": {
         "type": "object",
-        "description": "Ranking, offsets and running totals over a total order (VIEW-ORDER-1).",
+        "description": "Ranking, offsets and running totals over a total order.",
         "required": [
           "op",
           "input",
@@ -30343,7 +30321,7 @@
       },
       "NornIrViewNodeOneOf6": {
         "type": "object",
-        "description": "Same-shaped inputs, tagged by branch (VIEW-UNION-1).",
+        "description": "Same-shaped inputs, tagged by branch.",
         "required": [
           "op",
           "inputs",
@@ -30372,7 +30350,7 @@
       },
       "NornIrViewNodeOneOf7": {
         "type": "object",
-        "description": "One row per key, chosen by a total order (VIEW-ORDER-1).",
+        "description": "One row per key, chosen by a total order.",
         "required": [
           "op",
           "input",
@@ -30744,7 +30722,7 @@
       },
       "NornIrWidgetCatalogEntry": {
         "type": "object",
-        "description": "One catalog component (UI-CATALOG-1): custom UI in any framework, joined\nto Norn only through these typed contracts. A renderer is an\nimplementation of the catalog.",
+        "description": "One catalog component: custom UI in any framework, joined\nto Norn only through these typed contracts. A renderer is an\nimplementation of the catalog.",
         "required": [
           "entryId",
           "label",
@@ -30995,7 +30973,7 @@
       },
       "NornIrWidgetComponentOneOf10": {
         "type": "object",
-        "description": "A control whose only effect is to raise the page machine's `user`\nevents that name this node (UI-MACHINE-1). A `choice` or `text`\ncontrol sends its value as the event payload member `value`.",
+        "description": "A control whose only effect is to raise the page machine's `user`\nevents that name this node. A `choice` or `text`\ncontrol sends its value as the event payload member `value`.",
         "required": [
           "kind",
           "label",
@@ -31236,7 +31214,7 @@
       },
       "NornIrWidgetComponentOneOf9": {
         "type": "object",
-        "description": "An instance of a catalog component (UI-CATALOG-1): its props bound by\nZEN expressions over the page machine's `input.fields`, its declared\nevents raised as the page machine's `user` events that name this node.\nThe entry `ui-sdk:<component>` is that UI SDK primitive at the version\nthe checker's catalog pins: props are its options, events its callbacks.",
+        "description": "An instance of a catalog component: its props bound by\nZEN expressions over the page machine's `input.fields`, its declared\nevents raised as the page machine's `user` events that name this node.\nThe entry `ui-sdk:<component>` is that UI SDK primitive at the version\nthe checker's catalog pins: props are its options, events its callbacks.",
         "required": [
           "kind",
           "entry"
@@ -31344,7 +31322,7 @@
       },
       "NornIrWidgetContextRead": {
         "type": "object",
-        "description": "One read of the object a page's context names (UI-CONTEXT-READ-1): its type and its key are\ntwo required text parameters of one page, so the page serves every object type the cell\nserves. The cell decides the read; the checker has no entity to check its values against, so\nnothing but a catalog island draws it, and the island draws them as the cell projected them.",
+        "description": "One read of the object a page's context names: its type and its key are\ntwo required text parameters of one page, so the page serves every object type the cell\nserves. The cell decides the read; the checker has no entity to check its values against, so\nnothing but a catalog island draws it, and the island draws them as the cell projected them.",
         "required": [
           "bindingId",
           "pageId",
@@ -32341,7 +32319,7 @@
       },
       "NornIrWidgetMachine": {
         "type": "object",
-        "description": "A page's interaction statechart (UI-MACHINE-1).\n\nClient state is the typed `fields` record, changed only by the `assign`\nof a transition that a declared event fires. Effects are closed: call a\ndeclared action binding, read a declared data binding, call a declared\nhost operation, cancel the awaited call, or navigate. The machine grants\nno authority: the server decides every call and read it names.",
+        "description": "A page's interaction statechart.\nClient state is the typed `fields` record, changed only by the `assign`\nof a transition that a declared event fires. Effects are closed: call a\ndeclared action binding, read a declared data binding, call a declared\nhost operation, cancel the awaited call, or navigate. The machine grants\nno authority: the server decides every call and read it names.",
         "required": [
           "machineVersion",
           "initialStateId",
@@ -32378,7 +32356,7 @@
                 "type": "null"
               }
             ],
-            "description": "The backend lifecycle the page acts on (UI-LIFECYCLE-1). With it the checker\ncomposes the page with that lifecycle: a page never shows an ending the object has not\nreached, and never sits in a state its assumptions about the object rule out."
+            "description": "The backend lifecycle the page acts on. With it the checker\ncomposes the page with that lifecycle: a page never shows an ending the object has not\nreached, and never sits in a state its assumptions about the object rule out."
           },
           "machineVersion": {
             "type": "string",
@@ -33099,7 +33077,7 @@
             "items": {
               "$ref": "#/components/schemas/NornIrWidgetBehavior"
             },
-            "description": "Accessibility behaviours this node requires (UI-VIEW-1)."
+            "description": "Accessibility behaviours this node requires."
           },
           "children": {
             "type": "array",
@@ -33327,7 +33305,7 @@
           },
           "machine": {
             "$ref": "#/components/schemas/NornIrWidgetMachine",
-            "description": "Declared interaction statechart of this page (UI-MACHINE-1). The\nrenderer executes only this machine; the checker proves it has no\nabsorbing non-terminal state and that every pending state handles\nevery server outcome."
+            "description": "Declared interaction statechart of this page. The\nrenderer executes only this machine; the checker proves it has no\nabsorbing non-terminal state and that every pending state handles\nevery server outcome."
           },
           "name": {
             "type": "string",
@@ -33343,7 +33321,7 @@
           },
           "view": {
             "$ref": "#/components/schemas/NornIrWidgetView",
-            "description": "What this page is in the UI ontology (UI-VIEW-1): a semantic view\nkind bound to the domain concept it presents. Renderer-neutral."
+            "description": "What this page is in the UI ontology: a semantic view\nkind bound to the domain concept it presents. Renderer-neutral."
           }
         },
         "additionalProperties": false
@@ -33800,11 +33778,11 @@
             "description": "`{ \"<locale>\": \"<text>\", … }`."
           }
         ],
-        "description": "User-facing text in a Widget UX contract: a source message, or locale-keyed text.\n\nA message is shaped as GT shapes one: its source text, an optional context that tells\ntwo uses of one text apart, and a stable id, [`message_id`] of both. A host draws it through its\ntranslations, keyed by the id, and falls back to the source text. The checker refuses an id\nthat is not the hash of its text and context, so no id is hand-written or left stale."
+        "description": "User-facing text in a Widget UX contract: a source message, or locale-keyed text.\nA message is shaped as GT shapes one: its source text, an optional context that tells\ntwo uses of one text apart, and a stable id, [`message_id`] of both. A host draws it through its\ntranslations, keyed by the id, and falls back to the source text. The checker refuses an id\nthat is not the hash of its text and context, so no id is hand-written or left stale."
       },
       "NornIrWidgetTrust": {
         "type": "string",
-        "description": "Where a catalog component stands on the trust ladder (UI-CATALOG-1).",
+        "description": "Where a catalog component stands on the trust ladder.",
         "enum": [
           "native",
           "contract_checked",
@@ -33854,14 +33832,14 @@
             "items": {
               "$ref": "#/components/schemas/NornIrWidgetCatalogEntry"
             },
-            "description": "Catalog components this contract declares (UI-CATALOG-1): custom UI written in any\nframework, each with a typed props contract, declared events and its machine."
+            "description": "Catalog components this contract declares: custom UI written in any\nframework, each with a typed props contract, declared events and its machine."
           },
           "contextReads": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/NornIrWidgetContextRead"
             },
-            "description": "Reads of one object whose type and key a page's context supplies (UI-CONTEXT-READ-1): a\npage that presents any object type, such as Studio's record page. A page machine reads\none as it reads a data binding; no property, field, form, filter or list names one, since\nno entity is bound to check them against, so only catalog islands draw it."
+            "description": "Reads of one object whose type and key a page's context supplies: a\npage that presents any object type, such as Studio's record page. A page machine reads\none as it reads a data binding; no property, field, form, filter or list names one, since\nno entity is bound to check them against, so only catalog islands draw it."
           },
           "dataBindings": {
             "type": "array",
@@ -34027,7 +34005,7 @@
       },
       "NornIrWidgetView": {
         "type": "object",
-        "description": "A page's place in the UI ontology (UI-VIEW-1).\n\nA view is a semantic, typed UI concept, never a visual one. Its four\ncontracts are the page's typed data bindings (data), its `machine`\n(interaction), the `behaviors` on its nodes (accessibility), and the\ncapability catalog `norn-ui-checker` derives from the contract\n(what a renderer must implement to draw it). Renderers are compile\ntargets of this contract; swapping one never touches the page.",
+        "description": "A page's place in the UI ontology.\nA view is a semantic, typed UI concept, never a visual one. Its four\ncontracts are the page's typed data bindings (data), its `machine`\n(interaction), the `behaviors` on its nodes (accessibility), and the\ncapability catalog `norn-ui-checker` derives from the contract\n(what a renderer must implement to draw it). Renderers are compile\ntargets of this contract; swapping one never touches the page.",
         "required": [
           "kind",
           "subject"
@@ -34492,7 +34470,7 @@
       },
       "NornIrZenExpression": {
         "type": "string",
-        "description": "Source text of one ZEN Expression (the IR's single expression language,\n): a decision-table cell, switch condition, expression\nassignment, or action precondition.\n\nStored verbatim; parsing and type checking belong to `norn-expr` and\n`norn-checker`."
+        "description": "Source text of one ZEN Expression (the IR's single expression language,\n): a decision-table cell, switch condition, expression\nassignment, or action precondition.\nStored verbatim; parsing and type checking belong to `norn-expr` and\n`norn-checker`."
       },
       "NornLawEnrollment": {
         "type": "object",
@@ -34879,7 +34857,7 @@
             "items": {
               "type": "string"
             },
-            "description": "To-one links to the object holding [`Self::time_property`] (METRIC-GRAIN-LINK-1); empty when local."
+            "description": "To-one links to the object holding [`Self::time_property`]; empty when local."
           },
           "timeProperty": {
             "type": [
@@ -35114,7 +35092,7 @@
       },
       "NornObjectFindings": {
         "type": "object",
-        "description": "An object's quality findings (OBS-EVIDENCE-1), open and resolved.",
+        "description": "An object's quality findings, open and resolved.",
         "required": [
           "objectType",
           "id",
@@ -35684,7 +35662,7 @@
       },
       "NornQueriedRecord": {
         "type": "object",
-        "description": "One object as a grid query shows it (HOST-READ-3). A row the caller\nmay count but not read is listed with `withheld: true` and nothing\nvalue-derived: no values and no version.",
+        "description": "One object as a grid query shows it. A row the caller\nmay count but not read is listed with `withheld: true` and nothing\nvalue-derived: no values and no version.",
         "required": [
           "objectType",
           "id",
@@ -35982,7 +35960,6 @@
               "null"
             ],
             "format": "int64",
-            "description": "D102: contributing members, present when `members` is not listed\nbecause the population exceeds the question's bound (the analytics\nengine answered); the trace pages them.",
             "minimum": 0
           },
           "members": {
@@ -36500,7 +36477,7 @@
       },
       "NornTransformColumn": {
         "type": "object",
-        "description": "One typed column of a transform's row (VIEW-TYPE-1).",
+        "description": "One typed column of a transform's row.",
         "required": [
           "name",
           "type",
@@ -36523,7 +36500,7 @@
               "string",
               "null"
             ],
-            "description": "The column of the same row holding this quantity's currency\n(VIEW-AGG-1): null when it has none or the row does not carry it."
+            "description": "The column of the same row holding this quantity's currency\nnull when it has none or the row does not carry it."
           },
           "identity": {
             "type": [
@@ -36570,7 +36547,7 @@
             "items": {
               "type": "string"
             },
-            "description": "The columns of the same row whose values together are this\nquantity's unit (METRIC-UNIT-PARTITION-1), in declaration order;\nempty when it has none or the row does not carry them."
+            "description": "The columns of the same row whose values together are this\nquantity's unit, in declaration order;\nempty when it has none or the row does not carry them."
           }
         }
       },
@@ -36655,7 +36632,7 @@
       },
       "NornTransformMember": {
         "type": "object",
-        "description": "One input row a transform row derives from (VIEW-LINEAGE-1).",
+        "description": "One input row a transform row derives from.",
         "required": [
           "input",
           "objectType",
@@ -37628,7 +37605,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/DecidedCall",
-                "description": "Once it is approved, where the call stands (APPROVAL-RECOVERY-1)."
+                "description": "Once it is approved, where the call stands."
               },
               {
                 "type": "null"

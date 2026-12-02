@@ -8,7 +8,7 @@
 //!
 //! 1. **Schema** ([`AuthzSchema`]): the Norn base fragment
 //!    ([`NORN_BASE_SCHEMA`]) composed with the fragment `norn-projections`
-//!  projects from `EntityIR` v2 + `ActionIR`.
+//!    projects from `EntityIR` v2 + `ActionIR`.
 //! 2. **Compile + admit at T2** ([`compile`]): typed
 //!    [`norn_ir::access::AccessIr`] lowers to Cedar `permit` policies, each
 //!    carrying the mandatory structural scope conjunct, then the set is

@@ -12,7 +12,7 @@
 //! with the `native` feature; each host's engine determines its durability.
 //! - [`Model`]: the object model a store is opened with, projected to
 //!   normalized object/link tables by `norn-projections`
-//!  (`sqlite_ddl`).
+//!   (`sqlite_ddl`).
 //! - [`CellStore`]: the normalized store,
 //!   shared by native and host adapters:
 //!   object and link tables, and the ledger, receipt, outbox, timer, and run
@@ -20,8 +20,8 @@
 //!   consumed delivery, facts, events, the receipt, enqueued commands, and
 //!   timers in one SQLite transaction; reopening verifies the ledger hash
 //!   chain ([`StoreReader::verify_ledger`]).
-//! - [`reactive`]: reactive queries over declared read slices (
-//!  ): coalesced, commit-invalidated, fan-out-capped, profile-bounded.
+//! - [`reactive`]: reactive queries over declared read slices
+//!   : coalesced, commit-invalidated, fan-out-capped, profile-bounded.
 //! - [`SqliteCell`]: the shared `CellHost` driver over
 //!   that store: `commit` runs the kernel's `check_commit` inside the store's
 //!   commit transaction, `perform` durably claims before dispatch and records
