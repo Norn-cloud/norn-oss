@@ -27,8 +27,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::{
     ArtifactEnvelope, WidgetArtifactRef, WidgetComponent, WidgetDismissalMethod,
-    WidgetFieldControl, WidgetFieldTarget, WidgetNavigationDestination, WidgetNode,
-    WidgetOverrideValue, WidgetSectionKind, WidgetText, WidgetUx,
+    WidgetFieldControl, WidgetFieldTarget, WidgetMachineCall, WidgetMachineEffect,
+    WidgetNavigationDestination, WidgetNode, WidgetOverrideValue, WidgetSectionKind, WidgetText,
+    WidgetUx,
 };
 
 use norn_checker::{Diagnostic, DiagnosticCode, DiagnosticRemediation, DiagnosticSeverity, Span};
@@ -322,6 +323,23 @@ impl Facts {
             stack: Vec::new(),
             host: None,
         };
+        for page in &ux.pages {
+            let started = page.machine.iter().flat_map(|machine| {
+                machine
+                    .transitions
+                    .iter()
+                    .flat_map(|transition| &transition.effects)
+            });
+            for effect in started {
+                if let WidgetMachineEffect::Start {
+                    call: WidgetMachineCall::Action { binding_id },
+                    ..
+                } = effect
+                {
+                    facts.uses.insert(binding_id.clone());
+                }
+            }
+        }
         for (index, page) in ux.pages.iter().enumerate() {
             facts
                 .page_pointer
