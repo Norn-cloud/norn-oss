@@ -390,6 +390,235 @@ pub(super) fn records(source: &str) -> Vec<Record> {
     parser.records
 }
 
+/// Every closed fact-change object literal of a fact-list expression when
+/// the expression is provably composed only of array literals, ternary
+/// branches, parentheses, and closed object literals. Returns `None` if any
+/// dynamic or opaque element could emit an arbitrary fact at runtime.
+pub(super) fn closed_fact_records(source: &str) -> Option<Vec<Record>> {
+    if norn_expr::Expression::compile(source).is_err() {
+        return None;
+    }
+    let tokens = tokens(source);
+    let mut out = Vec::new();
+    parse_fact_list(&tokens, 0, &mut out).then_some(out)
+}
+
+fn matching_close(tokens: &[Token<'_>], open_pos: usize) -> Option<usize> {
+    let mut stack = Vec::new();
+    for (offset, token) in tokens.get(open_pos..)?.iter().enumerate() {
+        match token {
+            Token::Punct('(') => stack.push(')'),
+            Token::Punct('[') => stack.push(']'),
+            Token::Punct('{') => stack.push('}'),
+            Token::Punct(close @ (')' | ']' | '}')) => {
+                if stack.pop() != Some(*close) {
+                    return None;
+                }
+                if stack.is_empty() {
+                    return open_pos.checked_add(offset);
+                }
+            }
+            Token::Ident(_) | Token::Str(_) | Token::Scalar(_) | Token::Punct(_) | Token::Other => {
+                if offset == 0 {
+                    return None;
+                }
+            }
+        }
+    }
+    None
+}
+
+fn is_ternary_question(tokens: &[Token<'_>], index: usize) -> bool {
+    if index == 0 || tokens.get(index) != Some(&Token::Punct('?')) {
+        return false;
+    }
+    let prev = index.checked_sub(1).and_then(|pos| tokens.get(pos));
+    let next = index.checked_add(1).and_then(|pos| tokens.get(pos));
+    prev != Some(&Token::Punct('?')) && !matches!(next, Some(Token::Punct('?' | '.')))
+}
+
+fn find_top_level_ternary(tokens: &[Token<'_>]) -> Option<(usize, usize)> {
+    let mut stack = Vec::new();
+    let mut question_pos = None;
+    for (index, token) in tokens.iter().enumerate() {
+        if stack.is_empty() && is_ternary_question(tokens, index) {
+            question_pos = Some(index);
+            break;
+        }
+        match token {
+            Token::Punct('(') => stack.push(')'),
+            Token::Punct('[') => stack.push(']'),
+            Token::Punct('{') => stack.push('}'),
+            Token::Punct(close @ (')' | ']' | '}')) => {
+                if stack.pop() != Some(*close) {
+                    return None;
+                }
+            }
+            Token::Ident(_) | Token::Str(_) | Token::Scalar(_) | Token::Punct(_) | Token::Other => {
+            }
+        }
+    }
+    let q_pos = question_pos?;
+    let after_q = q_pos.checked_add(1)?;
+    let mut ternary_depth: usize = 0;
+    for (offset, token) in tokens.get(after_q..)?.iter().enumerate() {
+        let index = after_q.checked_add(offset)?;
+        if stack.is_empty() {
+            if is_ternary_question(tokens, index) {
+                ternary_depth = ternary_depth.saturating_add(1);
+                continue;
+            }
+            if *token == Token::Punct(':') {
+                if ternary_depth == 0 {
+                    return Some((q_pos, index));
+                }
+                ternary_depth = ternary_depth.saturating_sub(1);
+                continue;
+            }
+        }
+        match token {
+            Token::Punct('(') => stack.push(')'),
+            Token::Punct('[') => stack.push(']'),
+            Token::Punct('{') => stack.push('}'),
+            Token::Punct(close @ (')' | ']' | '}')) => {
+                if stack.pop() != Some(*close) {
+                    return None;
+                }
+            }
+            Token::Ident(_) | Token::Str(_) | Token::Scalar(_) | Token::Punct(_) | Token::Other => {
+            }
+        }
+    }
+    None
+}
+
+fn split_top_level_commas<'a, 's>(tokens: &'a [Token<'s>]) -> Option<Vec<&'a [Token<'s>]>> {
+    let mut items = Vec::new();
+    let mut stack = Vec::new();
+    let mut start: usize = 0;
+    for (index, token) in tokens.iter().enumerate() {
+        if stack.is_empty() && *token == Token::Punct(',') {
+            let slice = tokens.get(start..index)?;
+            if slice.is_empty() {
+                return None;
+            }
+            items.push(slice);
+            start = index.checked_add(1)?;
+            continue;
+        }
+        match token {
+            Token::Punct('(') => stack.push(')'),
+            Token::Punct('[') => stack.push(']'),
+            Token::Punct('{') => stack.push('}'),
+            Token::Punct(close @ (')' | ']' | '}')) => {
+                if stack.pop() != Some(*close) {
+                    return None;
+                }
+            }
+            Token::Ident(_) | Token::Str(_) | Token::Scalar(_) | Token::Punct(_) | Token::Other => {
+            }
+        }
+    }
+    if !stack.is_empty() {
+        return None;
+    }
+    let tail = tokens.get(start..)?;
+    if !tail.is_empty() {
+        items.push(tail);
+    }
+    Some(items)
+}
+
+fn parse_fact_list(tokens: &[Token<'_>], depth: usize, out: &mut Vec<Record>) -> bool {
+    let Some(last) = tokens.len().checked_sub(1) else {
+        return false;
+    };
+    if depth > MAX_DEPTH {
+        return false;
+    }
+    if tokens.first() == Some(&Token::Punct('(')) && matching_close(tokens, 0) == Some(last) {
+        return tokens
+            .get(1..last)
+            .is_some_and(|inner| parse_fact_list(inner, depth.saturating_add(1), out));
+    }
+    if let Some((q_pos, colon_pos)) = find_top_level_ternary(tokens) {
+        let Some(then_start) = q_pos.checked_add(1) else {
+            return false;
+        };
+        let Some(else_start) = colon_pos.checked_add(1) else {
+            return false;
+        };
+        let (Some(then_branch), Some(else_branch)) =
+            (tokens.get(then_start..colon_pos), tokens.get(else_start..))
+        else {
+            return false;
+        };
+        let next_depth = depth.saturating_add(1);
+        return parse_fact_list(then_branch, next_depth, out)
+            && parse_fact_list(else_branch, next_depth, out);
+    }
+    if tokens.first() == Some(&Token::Punct('[')) && matching_close(tokens, 0) == Some(last) {
+        let Some(inner) = tokens.get(1..last) else {
+            return false;
+        };
+        if inner.is_empty() {
+            return true;
+        }
+        let Some(items) = split_top_level_commas(inner) else {
+            return false;
+        };
+        let next_depth = depth.saturating_add(1);
+        return items
+            .into_iter()
+            .all(|item| parse_fact_item(item, next_depth, out));
+    }
+    false
+}
+
+fn parse_fact_item(tokens: &[Token<'_>], depth: usize, out: &mut Vec<Record>) -> bool {
+    let Some(last) = tokens.len().checked_sub(1) else {
+        return false;
+    };
+    if depth > MAX_DEPTH {
+        return false;
+    }
+    if tokens.first() == Some(&Token::Punct('(')) && matching_close(tokens, 0) == Some(last) {
+        return tokens
+            .get(1..last)
+            .is_some_and(|inner| parse_fact_item(inner, depth.saturating_add(1), out));
+    }
+    if let Some((q_pos, colon_pos)) = find_top_level_ternary(tokens) {
+        let Some(then_start) = q_pos.checked_add(1) else {
+            return false;
+        };
+        let Some(else_start) = colon_pos.checked_add(1) else {
+            return false;
+        };
+        let (Some(then_branch), Some(else_branch)) =
+            (tokens.get(then_start..colon_pos), tokens.get(else_start..))
+        else {
+            return false;
+        };
+        let next_depth = depth.saturating_add(1);
+        return parse_fact_item(then_branch, next_depth, out)
+            && parse_fact_item(else_branch, next_depth, out);
+    }
+    if tokens.first() == Some(&Token::Punct('{')) && matching_close(tokens, 0) == Some(last) {
+        let mut parser = Parser {
+            tokens,
+            pos: 0,
+            records: Vec::new(),
+            complete: true,
+        };
+        let record = parser.object(0);
+        if parser.pos == tokens.len() && parser.complete && record.has_closed_keys() {
+            out.push(record);
+            return true;
+        }
+    }
+    false
+}
+
 /// One complete scalar or object literal; other expressions stay computed.
 pub(super) fn whole_value(source: &str) -> Value {
     let tokens = tokens(source);
@@ -417,7 +646,34 @@ pub(super) fn whole_literal(source: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Record, Value, records, whole_literal};
+    use super::{Record, Value, closed_fact_records, records, whole_literal};
+
+    #[test]
+    fn closed_fact_records_accepts_arrays_and_ternaries_and_rejects_dynamic_items() {
+        let valid = closed_fact_records(
+            "event.kind == 'a' ? [{op: 'transition', objectType: 'ledger.JournalEntry', key: event.id, lifecycle: 'status', transition: 'post'}] : [{op: 'patch', objectType: 'commerce.Invoice', key: event.id, patch: {note: 'ok'}}]",
+        )
+        .expect("closed ternary of literal fact arrays");
+        assert_eq!(valid.len(), 2);
+        assert_eq!(valid[0].literal("transition"), Some("post"));
+        assert_eq!(valid[1].literal("op"), Some("patch"));
+
+        assert_eq!(closed_fact_records("[]").expect("empty list").len(), 0);
+
+        for dynamic in [
+            "event.facts",
+            "[{op: 'transition', objectType: 'ledger.JournalEntry', key: 'k', lifecycle: 'status', transition: 'post'}, event.extra]",
+            "event.kind == 'a' ? [{op: 'transition', objectType: 'ledger.JournalEntry', key: 'k', lifecycle: 'status', transition: 'post'}] : event.extra",
+            "[{op: 'transition', objectType: 'ledger.JournalEntry', objectType: 'commerce.Invoice', key: 'k', lifecycle: 'status', transition: 'post'}]",
+            "[{op: 'transition', objectType: 'ledger.JournalEntry', ...event}]",
+        ] {
+            assert_eq!(
+                closed_fact_records(dynamic),
+                None,
+                "dynamic fact expression must fail closed: {dynamic}"
+            );
+        }
+    }
 
     #[test]
     fn closed_key_evidence_requires_complete_unique_literal_members() {

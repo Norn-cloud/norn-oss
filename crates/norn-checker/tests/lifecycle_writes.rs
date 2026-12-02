@@ -1065,6 +1065,205 @@ fn uncertain_patch_keys_keep_the_full_schema_refusal() {
     }
 }
 
+fn journal_entry_and_invoice_entities() -> (Value, Value) {
+    let mut journal = purchase_order_entity();
+    journal["artifactId"] = json!("ledger.JournalEntry.entity");
+    journal["namespace"] = json!("ledger");
+    journal["name"] = json!("Journal entry");
+    journal["payload"]["objectType"] = json!({
+        "name": "ledger.JournalEntry",
+        "properties": [
+            { "id": "entry_id", "type": { "kind": "text" } },
+            {
+                "id": "status",
+                "type": { "kind": "enum", "values": [{ "value": "draft" }, { "value": "posted" }] },
+                "default": "draft"
+            }
+        ],
+        "identity": [{ "name": "primary", "properties": ["entry_id"] }],
+        "lifecycles": [{
+            "property": "status",
+            "initial": ["draft"],
+            "terminal": ["posted"],
+            "transitions": [{ "id": "post", "from": ["draft"], "to": "posted" }]
+        }]
+    });
+
+    let mut invoice = purchase_order_entity();
+    invoice["artifactId"] = json!("commerce.Invoice.entity");
+    invoice["namespace"] = json!("commerce");
+    invoice["name"] = json!("Invoice");
+    invoice["payload"]["objectType"] = json!({
+        "name": "commerce.Invoice",
+        "properties": [
+            { "id": "invoice_id", "type": { "kind": "text" } },
+            { "id": "note", "type": { "kind": "text" } },
+            {
+                "id": "status",
+                "type": { "kind": "enum", "values": [{ "value": "open" }, { "value": "paid" }] },
+                "default": "open"
+            }
+        ],
+        "identity": [{ "name": "primary", "properties": ["invoice_id"] }],
+        "lifecycles": [{
+            "property": "status",
+            "initial": ["open"],
+            "terminal": ["paid"],
+            "transitions": [{ "id": "mark_paid", "from": ["open"], "to": "paid" }]
+        }]
+    });
+    (journal, invoice)
+}
+
+fn multi_object_transition_rule(
+    ops: Value,
+    transitions: Value,
+    include_patch: bool,
+    expression: &str,
+) -> Value {
+    let mut rule = approval_rule();
+    let items = &mut rule["payload"]["outputSchema"]["properties"]["facts"]["items"];
+    let mut properties = json!({
+        "op": { "type": "string", "enum": ops },
+        "objectType": { "type": "string", "enum": ["ledger.JournalEntry", "commerce.Invoice"] },
+        "key": { "type": "string" },
+        "lifecycle": { "type": "string", "enum": ["status"] },
+        "transition": { "type": "string", "enum": transitions }
+    });
+    if include_patch {
+        properties["patch"] = json!({
+            "type": "object",
+            "properties": { "note": { "type": "string" } },
+            "required": [],
+            "additionalProperties": false
+        });
+    }
+    items["properties"] = properties;
+    items["required"] = json!(["op", "objectType", "key"]);
+    items["additionalProperties"] = json!(false);
+    rule["payload"]["graph"]["nodes"][1]["content"]["expressions"][0]["value"] = json!(expression);
+    rule
+}
+
+#[test]
+fn multi_object_distinct_status_lifecycles_scope_transitions_to_declaring_type() {
+    let (journal, invoice) = journal_entry_and_invoice_entities();
+
+    // JournalEntry transitions `status:post` while Invoice is patched; both
+    // declare a `status` lifecycle, but `post` targets only JournalEntry.
+    let transition_and_patch = multi_object_transition_rule(
+        json!(["transition", "patch"]),
+        json!(["post"]),
+        true,
+        "[{op: 'transition', objectType: 'ledger.JournalEntry', key: event.poNumber, lifecycle: 'status', transition: 'post'}, {op: 'patch', objectType: 'commerce.Invoice', key: event.poNumber, patch: {note: 'posted'}}]",
+    );
+    assert_eq!(
+        set_diagnostics(vec![journal.clone(), invoice.clone(), transition_and_patch]),
+        Vec::new()
+    );
+
+    // Both types fire their own distinct `status` transitions in one atomic decision.
+    let distinct_transitions = multi_object_transition_rule(
+        json!(["transition"]),
+        json!(["post", "mark_paid"]),
+        false,
+        "[{op: 'transition', objectType: 'ledger.JournalEntry', key: event.poNumber, lifecycle: 'status', transition: 'post'}, {op: 'transition', objectType: 'commerce.Invoice', key: event.poNumber, lifecycle: 'status', transition: 'mark_paid'}]",
+    );
+    assert_eq!(
+        set_diagnostics(vec![
+            journal.clone(),
+            invoice.clone(),
+            distinct_transitions.clone()
+        ]),
+        Vec::new()
+    );
+
+    // The same scoped multi-object transitions in a decisionTableNode whole-facts column.
+    let mut table_rule = distinct_transitions;
+    table_rule["payload"]["graph"]["nodes"][1] = json!({
+        "id": "emit",
+        "name": "emit",
+        "type": "decisionTableNode",
+        "content": {
+            "hitPolicy": "first",
+            "inputs": [{ "id": "condition" }],
+            "outputs": [
+                { "id": "facts", "field": "facts" },
+                { "id": "commands", "field": "commands" },
+                { "id": "timers", "field": "timers" }
+            ],
+            "rules": [{
+                "_id": "row",
+                "condition": "true",
+                "facts": "[{op: 'transition', objectType: 'ledger.JournalEntry', key: event.poNumber, lifecycle: 'status', transition: 'post'}, {op: 'transition', objectType: 'commerce.Invoice', key: event.poNumber, lifecycle: 'status', transition: 'mark_paid'}]",
+                "commands": "[]",
+                "timers": "[]"
+            }]
+        }
+    });
+    assert_eq!(
+        set_diagnostics(vec![journal, invoice, table_rule]),
+        Vec::new()
+    );
+}
+
+#[test]
+fn multi_object_invalid_or_dynamic_transitions_still_fail_closed() {
+    let (journal, invoice) = journal_entry_and_invoice_entities();
+
+    // Firing `post` on Invoice (whose `status` lifecycle declares only `mark_paid`) is refused.
+    let wrong_target = multi_object_transition_rule(
+        json!(["transition"]),
+        json!(["post"]),
+        false,
+        "[{op: 'transition', objectType: 'commerce.Invoice', key: event.poNumber, lifecycle: 'status', transition: 'post'}]",
+    );
+    let wrong_findings = set_findings(vec![journal.clone(), invoice.clone(), wrong_target]);
+    assert!(
+        wrong_findings
+            .iter()
+            .any(|(code, _)| code == codes::UNKNOWN_TRANSITION),
+        "wrong target must fail with unknown_transition: {wrong_findings:?}"
+    );
+    assert!(
+        wrong_findings
+            .iter()
+            .any(|(code, _)| code == codes::UNDECLARED_TRANSITION_LITERAL),
+        "wrong target must fail with undeclared_transition_literal: {wrong_findings:?}"
+    );
+
+    // Dynamic objectType, dynamic transition, dynamic extra fact item, or
+    // unclosed spread all fail closed against every declaring type.
+    for (label, expression) in [
+        (
+            "dynamic objectType",
+            "[{op: 'transition', objectType: event.kind, key: event.poNumber, lifecycle: 'status', transition: 'post'}]",
+        ),
+        (
+            "dynamic transition",
+            "[{op: 'transition', objectType: 'ledger.JournalEntry', key: event.poNumber, lifecycle: 'status', transition: event.kind}]",
+        ),
+        (
+            "dynamic extra fact item",
+            "[{op: 'transition', objectType: 'ledger.JournalEntry', key: event.poNumber, lifecycle: 'status', transition: 'post'}, event]",
+        ),
+        (
+            "dynamic op",
+            "[{op: event.kind, objectType: 'ledger.JournalEntry', key: event.poNumber, lifecycle: 'status', transition: 'post'}]",
+        ),
+    ] {
+        let rule =
+            multi_object_transition_rule(json!(["transition"]), json!(["post"]), false, expression);
+        let findings = set_findings(vec![journal.clone(), invoice.clone(), rule]);
+        assert!(
+            findings
+                .iter()
+                .any(|(code, _)| code == codes::UNKNOWN_TRANSITION),
+            "{label} must fail closed with unknown_transition: {findings:?}"
+        );
+    }
+}
+
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(64))]
     #[test]
