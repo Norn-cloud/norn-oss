@@ -355,7 +355,7 @@ pub fn certify_ledger_pack(pack: &CompiledLedgerPack) -> Result<LedgerPackCertif
 
 /// Certifies template-level symbolic conservation for a sealed
 /// [`LedgerPackSeal`] through the Aeneas-proved [`check`] decision core,
-/// binding `seal.pack_sha256` into the returned certification.
+/// binding `seal.pack_sha256()` into the returned certification.
 ///
 /// # Errors
 ///

@@ -2615,7 +2615,7 @@ fn land(engine: &Engine, request: &LandRequest) -> norn_cell::analytics::LandRes
         .expect("landed")
 }
 
-/// The attempt directories of `tenant` under `root`.
+/// The attempt directories of `tenant()` under `root`.
 fn attempts(root: &std::path::Path) -> Vec<String> {
     let scratch = root.join("t").join(tenant().as_str()).join("scratch");
     let mut names: Vec<String> = std::fs::read_dir(scratch).map_or_default(|entries| {

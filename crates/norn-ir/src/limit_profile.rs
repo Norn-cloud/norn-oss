@@ -6,12 +6,12 @@
 //! receipt names the exact limits it was admitted under.
 //! **Every number here is a v1 qualification target pending measurement**
 //! ("Tense"), not a benchmark result. Calibrating the
-//! fuel budgets and the per-turn aggregate caps is ``; any
+//! fuel budgets and the per-turn aggregate caps; any
 //! change to a value is a new profile version with a new hash, never an edit of
 //! `norn.limits/1`.
 //! This module only defines and hashes the data. Enforcement lives in
 //! `norn-kernel` (envelope counts in `step`, slice/byte ingress checks) and, for
-//! CPU/fuel/memory metering, in ``.
+//! CPU/fuel/memory metering, in the evaluator.
 //!
 //! Units: durations are integer microseconds, sizes are bytes (`u64`), counts
 //! are `u32`, and fuel is the Norn ZEN metering unit (`zen_expression::meter`
@@ -32,7 +32,7 @@ pub const NORN_LIMITS_PROFILE_ID: &str = "norn.limits";
 pub const NORN_LIMITS_V1_VERSION: u32 = 1;
 
 /// Pinned content hash of `norn.limits/1`: lower-case hex SHA-256 of
-/// `NORN1_DOMAIN_TAG || canonical_json(ResourceLimitProfile::norn_limits_v1)`.
+/// `NORN1_DOMAIN_TAG || canonical_json(ResourceLimitProfile::norn_limits_v1())`.
 ///
 /// Golden value. A change here means the profile's bytes changed, which must
 /// be a new profile version instead (tested in `tests/limit_profile.rs`).
@@ -125,7 +125,7 @@ pub struct DecideBudget {
     /// microseconds.
     pub fuel_envelope_micros: u64,
     /// Deterministic fuel per decision, in Norn ZEN metering units.
-    /// Provisional and uncalibrated until ``.
+    /// Provisional and uncalibrated.
     pub fuel_units: u64,
 }
 
@@ -137,7 +137,7 @@ pub struct TurnBudget {
     /// Target p99 active CPU per turn, in microseconds.
     pub cpu_p99_micros: u64,
     /// Deterministic fuel per turn, in Norn ZEN metering units, shared by every
-    /// decision in the turn. Provisional and uncalibrated until ``.
+    /// decision in the turn. Provisional and uncalibrated.
     pub fuel_units: u64,
 }
 
@@ -157,7 +157,7 @@ pub struct SliceLimits {
     pub qualification_ceiling_bytes: u64,
 }
 
-/// Working-memory targets (§1 row 4). Allocation metering is ``.
+/// Working-memory targets (§1 row 4). Allocation metering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MemoryLimits {

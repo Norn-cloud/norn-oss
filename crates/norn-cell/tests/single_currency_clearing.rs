@@ -9,7 +9,7 @@
 //!   `RED-TEAM-1` (asserting completeness plus the three control classes), and
 //!   `LAW-HONESTY-1`.
 //! - Compiled Cedar `AccessIr` enforcement (`runtime-enforced`): role and scope
-//!  denials, pack-wide transition guards (`transition_guards(actions.values)`),
+//!   denials, pack-wide transition guards (`transition_guards(actions.values())`),
 //!   and maker-checker self-approval refusal via `independentOf` even when the
 //!   principal holds both `maker` and `checker` roles.
 //! - Payment-to-ledger binding & REA settlement path (`runtime-enforced`):

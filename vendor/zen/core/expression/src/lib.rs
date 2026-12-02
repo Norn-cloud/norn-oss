@@ -18,9 +18,9 @@
 //! use rust_decimal_macros::dec;
 //! use serde_json::json;
 //!
-//! fn main {
+//! fn main() {
 //!     let context = json!({ "tax": { "percentage": 10 } });
-//!  let tax_amount = evaluate_expression("50 * tax.percentage / 100", context.into).unwrap;
+//!     let tax_amount = evaluate_expression("50 * tax.percentage / 100", context.into()).unwrap();
 //!
 //!     assert_eq!(tax_amount, Variable::Number(dec!(5)));
 //! }
@@ -36,15 +36,15 @@
 //! use rust_decimal_macros::dec;
 //! use serde_json::json;
 //!
-//! fn main {
+//! fn main() {
 //!     let context = json!({ "tax": { "percentage": 10 } });
-//!  let mut isolate = Isolate::with_environment(context.into);
+//!     let mut isolate = Isolate::with_environment(context.into());
 //!
 //!     // Fast 🚀
 //!     for _ in 0..1_000 {
-//!  let tax_amount = isolate.run_standard("50 * tax.percentage / 100").unwrap;
-//!     assert_eq!(tax_amount, Variable::Number(dec!(5)));
-//! }
+//!         let tax_amount = isolate.run_standard("50 * tax.percentage / 100").unwrap();
+//!         assert_eq!(tax_amount, Variable::Number(dec!(5)));
+//!     }
 //! }
 //! ```
 //!

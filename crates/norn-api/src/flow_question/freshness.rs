@@ -574,7 +574,7 @@ fn record_bad_source(bad: &mut BTreeSet<String>, source: &str, partition: Option
     bad.insert(entry);
 }
 
-/// Evaluate the `` `RequiredSources` freshness guard strictly against the
+/// Evaluate the `RequiredSources` freshness guard strictly against the
 /// SAME authenticated snapshot (`result` and `required`) used for the answer
 /// evaluation. Any incomplete, missing, quarantined, or lagging required source
 /// returns typed `(StaleSource, emitted_sources)` even if `result.freshness`

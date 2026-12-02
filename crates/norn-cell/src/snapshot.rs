@@ -15,7 +15,7 @@
 //! # use norn_cell::snapshot::{Fork, Snapshot};
 //! # use norn_cell::engine::NativeEngine;
 //! fn fork_head(snapshot: &Snapshot<'_, Fork, NativeEngine>) {
-//!  let _ = snapshot.head_command;
+//!     let _ = snapshot.head_command();
 //! }
 //! ```
 //!
@@ -23,7 +23,7 @@
 //! # use norn_cell::snapshot::{Main, Snapshot};
 //! # use norn_cell::engine::NativeEngine;
 //! fn main_head(snapshot: &Snapshot<'_, Main, NativeEngine>) {
-//!  let _ = snapshot.head_command;
+//!     let _ = snapshot.head_command();
 //! }
 //! ```
 

@@ -137,7 +137,7 @@ impl Expression {
     /// independent expressions without refunding the work before a runtime
     /// error.
     ///
-    /// `units_used` reports charged work, capped at `budget.units`. A charge
+    /// `units_used` reports charged work, capped at `budget.units()`. A charge
     /// that exceeds the remaining budget can exhaust evaluation before all
     /// remaining units are spent.
     #[must_use]

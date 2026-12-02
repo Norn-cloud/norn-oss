@@ -712,7 +712,7 @@ fn capture_observed_item(
 }
 
 /// Exact authenticated schema replay: a quarantined v1 observation
-/// cannot pass `proves` or escape quarantine in `review_findings_at` via
+/// cannot pass `proves()` or escape quarantine in `review_findings_at` via
 /// out-of-band SQLite edits targeting v2/v3 default or nullable columns — every
 /// such edit must fail closed with `UnprovenCorrection`.
 #[test]

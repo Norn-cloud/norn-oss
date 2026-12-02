@@ -121,7 +121,7 @@ pub trait Authorizer: Send + Sync {
         Err(read_denied())
     }
     /// Whether a read grant for `request` is policy-backed and unconditional
-    /// across every concrete instance of `request.access.resource.object_type`
+    /// across every concrete instance of `request.access.resource().object_type`
     /// (uniform type-level policy with no row-level predicates).
     ///
     /// Defaults to `false` (fail-closed) so row-conditional policies cannot

@@ -3,7 +3,7 @@
 //! Detector, and Seeded Multi-Entity DST.
 //! Exercises real `origin/main` registry packs (`ml`, `tracking`, `canon`,
 //! `time`, `org`) plus an Order-to-Cash `SoD` & immutable-terminal pack against
-//! file-backed [`ObservedSqliteCell`] with clean reopen and `verify_ledger`.
+//! file-backed [`ObservedSqliteCell`] with clean reopen and `verify_ledger()`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -165,7 +165,7 @@ fn build_mbt_receipt(
 }
 
 /// File-backed [`ObservedSqliteCell`] implementing [`PackHost`] with real
-/// SQLite clean reopen and `verify_ledger` integrity verification.
+/// SQLite clean reopen and `verify_ledger()` integrity verification.
 struct SqlitePackHost {
     _dir: TempDir,
     db_path: PathBuf,

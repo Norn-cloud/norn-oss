@@ -46,7 +46,7 @@ import {
   readActiveGenerationId,
 } from "./runtime-cache.ts"
 
-const DEFAULT_REPO = "Norn-cloud/norn"
+const DEFAULT_REPO = "Norn-cloud/norn-oss"
 const SETUP_DOWNLOAD_TIMEOUT_MS = 600_000
 const MAX_REDIRECTS = 5
 const MAX_EXTRACTED_BYTES = 256 * 1024 * 1024

@@ -896,7 +896,7 @@ impl EntityCell {
         Ok((next_cursor, clean))
     }
 
-    /// Refresh all 4 feed watermark heartbeats to `self.now`.
+    /// Refresh all 4 feed watermark heartbeats to `self.now()`.
     pub fn refresh_watermarks(&mut self) {
         let now_ms = self.now().as_millis();
         for parts in self.watermarks.values_mut() {

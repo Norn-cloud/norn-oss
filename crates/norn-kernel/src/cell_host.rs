@@ -959,13 +959,13 @@ pub struct Checked<'c, E, C, T> {
 ///
 /// ```compile_fail,E0451
 /// // A seal cannot be forged outside the kernel.
-/// let _ = norn_kernel::cell_host::CommitSeal { _admitted: };
+/// let _ = norn_kernel::cell_host::CommitSeal { _admitted: () };
 /// ```
 ///
 /// ```compile_fail,E0451
 /// // Nor a `Checked` stage built without running the check.
 /// use norn_kernel::{CellCommit, Checked, CommitVersions};
-/// fn forge(commit: &CellCommit<,,>, versions: CommitVersions) -> Checked<'_,,,> {
+/// fn forge(commit: &CellCommit<(), (), ()>, versions: CommitVersions) -> Checked<'_, (), (), ()> {
 ///     Checked { commit, versions }
 /// }
 /// ```
@@ -973,7 +973,7 @@ pub struct Checked<'c, E, C, T> {
 /// ```compile_fail,E0599
 /// // Nor copied to commit a second time.
 /// fn twice(seal: norn_kernel::cell_host::CommitSeal) {
-///  let _again = seal.clone;
+///     let _again = seal.clone();
 /// }
 /// ```
 #[derive(Debug)]

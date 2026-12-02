@@ -15,11 +15,11 @@
 //! use zen_engine::DecisionEngine;
 //!
 //! async fn evaluate(jdm_graph: &str) {
-//!  let decision_content: DecisionContent = serde_json::from_str(jdm_graph).unwrap;
-//!  let engine = DecisionEngine::default;
-//!  let decision = engine.create_decision(Arc::new(decision_content)).unwrap;
+//!     let decision_content: DecisionContent = serde_json::from_str(jdm_graph).unwrap();
+//!     let engine = DecisionEngine::default();
+//!     let decision = engine.create_decision(Arc::new(decision_content)).unwrap();
 //!
-//!  let result = decision.evaluate(json!({ "input": 12 }).into).await;
+//!     let result = decision.evaluate(json!({ "input": 12 }).into()).await;
 //! }
 //! ```
 //!

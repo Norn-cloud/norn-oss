@@ -11,7 +11,7 @@
 //! // There is no operation that takes caller-chosen rows.
 //! use norn_cell::{CellStore, CommitBatch};
 //! fn bypass(store: &mut CellStore) {
-//!  let _ = norn_cell::provision::demo_rows(store, "scope", &CommitBatch::default);
+//!     let _ = norn_cell::provision::demo_rows(store, "scope", &CommitBatch::default());
 //! }
 //! ```
 //!

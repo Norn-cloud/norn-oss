@@ -47,8 +47,8 @@ pub(crate) struct Step {
     pub(crate) asg: Vec<usize>,
 }
 
-/// A chase state over elements `0 … rep.len - 1`. `rep[x]` is the class of
-/// element `x`; an element at or beyond `rep.len` is its own class.
+/// A chase state over elements `0 … rep.len() - 1`. `rep[x]` is the class of
+/// element `x`; an element at or beyond `rep.len()` is its own class.
 #[derive(Debug, Clone)]
 pub(crate) struct State {
     pub(crate) atoms: Vec<Atom>,

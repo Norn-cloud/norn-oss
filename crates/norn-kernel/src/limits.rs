@@ -14,7 +14,7 @@
 //! A host can enforce caller-configured aggregate event/command/timer counts
 //! with [`crate::TurnEnvelopeMeter`]. The limit profile does not define those
 //! aggregate counts yet. Fuel calibration, whole-host turn budgeting, and
-//! allocation metering remain ``. Every number in the
+//! allocation metering. Every number in the
 //! shipped profile is a v1 qualification target pending measurement.
 
 use std::fmt;

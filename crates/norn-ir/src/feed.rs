@@ -673,7 +673,7 @@ pub fn reduce_runtime_field(
 /// Associative composition of two [`FieldPatch`] updates in chronological order
 /// (`earlier` followed by `later`), with identity [`FieldPatch::Absent`].
 ///
-/// Law: `reduce_field(reduce_field(s, p1, null).as_ref, p2, null) ==
+/// Law: `reduce_field(reduce_field(s, p1, null).as_ref(), p2, null) ==
 ///       reduce_field(s, &compose_field_patch(p1, p2), null)`.
 #[must_use]
 pub fn compose_field_patch<V: Clone>(

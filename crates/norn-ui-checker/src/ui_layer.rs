@@ -21,7 +21,7 @@
 //!   `heldIn` is the one source of whether a layer is open. A prop reads only the machine's fields,
 //!   never its state, and UI SDK keeps a layer whose `open` is set as `open` says whatever Escape,
 //!   an outside press, a Close part or Cancel asks (its `.d.ts`: "Pass it to control the dialog";
-//!  a controlled component ignores `cancel`, "since the next value comes from you"). So `open`
+//!   a controlled component ignores `cancel()`, "since the next value comes from you"). So `open`
 //!   is refused on every layer with dismissal attempts, and `defaultOpen`, which opens it on load,
 //!   on such a layer that refuses a dismissal or names `heldIn`. A held layer is controlled the
 //!   same way: it stays open as long as its state lasts, whatever Escape asks. So a layer that

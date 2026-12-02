@@ -357,7 +357,7 @@ pub(crate) fn admit_with_work(
     }
 }
 
-/// The composite `first; then` of `first: target -> middle` and
+/// The composite `first ; then` of `first: target -> middle` and
 /// `then: middle -> source`, substituting `then`'s images into `first`'s
 /// paths. Non-functional components refuse rather than composing.
 ///

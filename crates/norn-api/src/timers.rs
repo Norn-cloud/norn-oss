@@ -424,7 +424,7 @@ fn dispatch_due_item<'w, E: SqlEngine>(
 
 /// Dispatch parked `norn.question@1` steps (already-parked or newly parked by
 /// timers fired during this wake) under each run's recorded starter, without
-/// holding `host.cell` across `drive_run`. `as_requester` always returns
+/// holding `host.cell()` across `drive_run`. `as_requester` always returns
 /// `None` so APPROVAL-RECOVERY-1 is preserved on alarm wakes.
 fn drive_wake_questions<E: SqlEngine>(
     host: &DevHost<E>,

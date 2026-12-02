@@ -23,7 +23,7 @@
 //! | arithmetic | `+ - * /` and unary `-`/`+` on numbers; `+` on two strings concatenates. Division returns null on zero or quotient overflow, so its result is nullable unless the divisor is a literal with absolute value at least one; other decimal overflow is a typed runtime error |
 //! | comparison | `==`/`!=` on two non-null scalars of one type (strings and enum values are one type; raw date/timestamp wire values compare for same-kind equality; parsed date/timestamp values compare semantically); `< <= > >=` on numbers or two parsed values of one temporal kind |
 //! | membership | `x in list` / `x not in list` with `x` a non-null bool, number, or string and `list` a non-null list of that scalar kind (disjoint literal sets and `[]` are always-constant); `n in [a..b]` (any brackets) with number `n`, `a`, `b`. A range is admitted only as the right side of `in` |
-//! | logic | `and`, `or`, `not` on booleans; `c ? a: b` with a boolean condition and branches of one type |
+//! | logic | `and`, `or`, `not` on booleans; `c ? a : b` with a boolean condition and branches of one type |
 //! | builtins | `len(string or list)`; `split(string, "")` (Unicode scalars plus empty ends); `lower`/`upper`/`trim(string)`; `contains`/`startsWith`/`endsWith(string, string)`; `tokens(text, 'alnum', maxCount, maxLength)` with literal integer caps 0..=256; `take(text, maxScalars)` with a literal integer cap 0..=16384; `join(list of strings, separator)` with a literal separator of at most 256 bytes; `abs`/`floor`/`ceil(number)`; `round`/`trunc(number[, p])` with `p` an integer literal 0..=28; `sum(list of numbers)`; `date(text)` / `timestamp(text)`; `days_between(date, date)` / `add_days(date, integer)`; `seconds_between(timestamp, timestamp)` / `add_seconds(timestamp, integer)`; `intervals_overlap` / `interval_gap_seconds` / `interval_intersection_seconds`; `resolve_local_timestamp` |
 //! | closures | `some`/`all`/`none`/`one`/`filter`/`count(list, bool body)`, `map(list, body)` with a non-null body, `flatMap(list, list body)`; the body is itself `norn-expr/4` |
 //! | unary tests | ([`check_unary`]) parts joined by `,`/`or`/`and`; each part, as zen desugars it (`> 5` is `$ > 5`, `'a'` is `$ == 'a'`, `[1..5]` and `[1, 2]` are `$ in ...`, a boolean part is used as is), a non-null `bool` under the rules above. `""` is the wildcard |
@@ -45,7 +45,7 @@
 //! builtins are unconditional in the vendored engine.
 //! Not in `norn-zen/7`: user-defined functions and recursion (zen has
 //! neither beyond assignments, which are rejected), string templates, slices, indexing other than the
-//! in-bounds literal form, dynamic reads, ambient date/time operations (`d`, date
+//! in-bounds literal form, dynamic reads, ambient date/time operations (`d()`, date
 //! methods, date ranges, epoch-seconds/millis builtins), a range anywhere but the right of `in`, conversions
 //! (`string`/`number`/`bool`), `merge`/`mergeDeep`/`values`/`keys`, regex,
 //! aggregates over possibly-empty lists other than `sum`/`count`, `in` on a
@@ -567,7 +567,7 @@ pub fn validate_unary_evaluation_source(
 ///
 /// Used when single-artifact (T2) validation defers member typing (for example
 /// on an unresolved `PropertyType::Ref` or external supertype) so disallowed
-/// builtins (`rand`, `d`, `keys(...)`, etc.) and unsupported constructs
+/// builtins (`rand()`, `d()`, `keys(...)`, etc.) and unsupported constructs
 /// still fail closed locally.
 ///
 /// # Errors

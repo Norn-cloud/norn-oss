@@ -1,4 +1,4 @@
-//! Pinned offline IANA tzdb bundle verification (``).
+//! Pinned offline IANA tzdb bundle verification.
 //!
 //! Verifies that the committed binary tzdb bundles under
 //! `crates/norn-expr/data/tzdb/`, their matching `registry/standards/*.source.json`

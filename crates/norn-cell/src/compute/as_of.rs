@@ -246,7 +246,7 @@ impl<'r, 'c, E: SqlEngine> AsOfReader<'r, 'c, E> {
 
     /// Historical contributions for one subject at this cutoff.
     ///
-    /// Linked-time questions (`plan.time_link`) fail closed immediately because
+    /// Linked-time questions (`plan.time_link()`) fail closed immediately because
     /// cutoff-indexed link reconstruction is not yet qualified.
     pub(crate) fn subject_contributions(
         &self,

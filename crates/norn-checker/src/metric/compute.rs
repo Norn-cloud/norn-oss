@@ -135,7 +135,7 @@ impl QuestionPlan {
     }
 
     /// Core 08 (`WORLD-FORK`): narrow this admitted plan's exclusive effective
-    /// window end to `min(end, plan.question.time_window.end)`.
+    /// window end to `min(end, plan.question().time_window.end)`.
     ///
     /// Never widens a plan beyond its admitted upper bound. Returns `None` if
     /// `end` or the declared window timestamps are malformed, or if `end` is

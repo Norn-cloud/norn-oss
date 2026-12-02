@@ -1350,7 +1350,7 @@ fn historical_frames_are_gated_before_population_selection() {
     ));
 }
 
-/// S8: `ledger`, `export_commit_count`, `export_record`, and
+/// S8: `ledger()`, `export_commit_count()`, `export_record()`, and
 /// transparency proof reads are all gated until the history scrub finishes.
 #[test]
 fn ledger_export_and_transparency_reads_are_gated_until_scrub_ends() {
@@ -2336,7 +2336,7 @@ fn bind_refuses_when_sibling_fences_before_bind_transaction() {
 }
 
 /// S12: an already-acquired `StoreReader` observes a sibling
-/// durable fence written after `store.read` was called.
+/// durable fence written after `store.read()` was called.
 #[test]
 fn existing_store_reader_refuses_when_sibling_fences_after_acquire() {
     let dir = tempfile::tempdir().expect("directory");

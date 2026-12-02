@@ -35,23 +35,23 @@
 //!
 //! ```
 //! # use std::collections::BTreeMap;
-//! # fn main -> Result<, Box<dyn std::error::Error>> {
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! use norn_decisions::{AdmittedDecision, DecisionBinding, evaluate};
 //! use norn_expr::{EvaluationBudget, Value};
 //!
 //! # let fixture: serde_json::Value =
 //! #     serde_json::from_str(include_str!("../tests/zen_corpus/expression_node.json"))?;
-//! # let rule: norn_ir::RuleRoot = serde_json::from_value(fixture["rule"].clone)?;
+//! # let rule: norn_ir::RuleRoot = serde_json::from_value(fixture["rule"].clone())?;
 //! let binding = DecisionBinding {
-//!  profile_id: "norn-zen/6".to_owned,
-//!  environment_hash: "sha256:…".to_owned,
+//!     profile_id: "norn-zen/6".to_owned(),
+//!     environment_hash: "sha256:…".to_owned(),
 //! };
-//! let decision = AdmittedDecision::admit(&rule, &BTreeMap::new, binding)?;
+//! let decision = AdmittedDecision::admit(&rule, &BTreeMap::new(), binding)?;
 //! let slice = decision.validate_slice(Value::object([("amount", Value::from(7))]))?;
 //! let event = decision.type_event(Value::object([("kind", Value::from("submitted"))]))?;
-//! let output = evaluate(&decision, &slice, &event, EvaluationBudget::default)?;
-//! assert_eq!(output.output.commands.len, 1);
-//! # Ok
+//! let output = evaluate(&decision, &slice, &event, EvaluationBudget::default())?;
+//! assert_eq!(output.output.commands.len(), 1);
+//! # Ok(())
 //! # }
 //! ```
 

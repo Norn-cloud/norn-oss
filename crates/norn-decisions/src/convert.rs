@@ -2,7 +2,7 @@
 //! bridges to canonical JSON.
 //! Numbers never pass through `f64` or serde here: a decimal travels as its
 //! canonical text into the engine's decimal (`str::parse`) and back
-//! (`normalize.to_string`). At the current fork pin, serializing an engine
+//! (`normalize().to_string()`). At the current fork pin, serializing an engine
 //! value with serde truncates fractions (upstream, ledger PR ), so
 //! engine output is converted by hand. The engine's decimal type is never
 //! named; it is reached through `Variable::Number` inference, so

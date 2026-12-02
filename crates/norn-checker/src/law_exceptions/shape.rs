@@ -79,7 +79,7 @@ fn position<T: PartialEq>(ids: &[T], id: &T) -> Option<usize> {
 }
 
 /// Whether following `parents` from exception `start` reaches `law` within
-/// `ids.len` lookups. Each node has one parent, so a longer walk is a cycle.
+/// `ids.len()` lookups. Each node has one parent, so a longer walk is a cycle.
 fn reaches_law<T: PartialEq>(law: &T, ids: &[T], parents: &[T], start: usize) -> bool {
     let mut node = start;
     let mut steps = 0_usize;
@@ -254,7 +254,7 @@ fn clear_level(target: &mut [bool]) {
 /// Whether the law `law` is lifted, given the evaluated conditions `matched`:
 /// some exception overriding it has a holding condition and is not itself
 /// lifted, where an exception is lifted when some exception overriding it is
-/// matched and not lifted. The fold runs `ids.len` rounds over the scratch
+/// matched and not lifted. The fold runs `ids.len()` rounds over the scratch
 /// slices `level` and `next` (one entry per exception); afterwards `level[k]`
 /// is whether exception `k` is lifted. Siblings never short-circuit each
 /// other, and no recursion is used.

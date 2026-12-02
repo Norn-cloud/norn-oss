@@ -115,7 +115,7 @@ pub const OPENLINEAGE_SPEC_VERSION: &str = "2-0-2";
 pub const OPENLINEAGE_RUN_EVENT_SCHEMA_URL: &str =
     "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/RunEvent";
 
-pub const NORN_COMMIT_FACET_SCHEMA_URL: &str = "https://raw.githubusercontent.com/Norn-cloud/norn/main/crates/norn-projections/schemas/openlineage-norn-facets.json#/$defs/NornCommitRunFacet";
+pub const NORN_COMMIT_FACET_SCHEMA_URL: &str = "https://raw.githubusercontent.com/Norn-cloud/norn-oss/main/crates/norn-projections/schemas/openlineage-norn-facets.json#/$defs/NornCommitRunFacet";
 
 pub const NORN_NAMESPACE: &str = "norn";
 

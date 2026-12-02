@@ -48,12 +48,12 @@
 //!
 //! let expr = Expression::compile("price * quantity")?;
 //! let context = Value::object([
-//!  ("price", Value::Number("12.50".parse?)),
+//!     ("price", Value::Number("12.50".parse()?)),
 //!     ("quantity", Value::Number(Number::from(3))),
 //! ]);
 //! let evaluation = expr.evaluate(&context, EvaluationBudget::new(100))?;
-//! assert_eq!(evaluation.value, &Value::Number("37.5".parse?));
-//! # Ok::<, norn_expr::ExprError>
+//! assert_eq!(evaluation.value(), &Value::Number("37.5".parse()?));
+//! # Ok::<(), norn_expr::ExprError>(())
 //! ```
 
 #![forbid(unsafe_code)]

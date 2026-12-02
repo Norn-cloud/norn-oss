@@ -56,7 +56,7 @@ where
 /// IR JSON numbers are binary64 ([`JsonValue::Number`]), so a count written
 /// as `3` and one decoded as `3.0` are the same value. This accepts any
 /// integral, non-negative number up to 2^53 (the exact-integer range of
-/// binary64), matching the validators' `fract == 0.0` checks; each member's
+/// binary64), matching the validators' `fract() == 0.0` checks; each member's
 /// lower bound stays a checker rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, JsonSchema)]
 #[serde(transparent)]

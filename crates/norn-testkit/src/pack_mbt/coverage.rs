@@ -305,7 +305,7 @@ pub struct DomainCoverageReport {
 }
 
 impl DomainCoverageReport {
-    /// Returns `Ok` when every declared transition was exercised at least once.
+    /// Returns `Ok(())` when every declared transition was exercised at least once.
     ///
     /// # Errors
     ///
@@ -321,7 +321,7 @@ impl DomainCoverageReport {
         }
     }
 
-    /// Returns `Ok` when every declared immutable state and immutable entity
+    /// Returns `Ok(())` when every declared immutable state and immutable entity
     /// had its refusal exercised at least once.
     ///
     /// # Errors
@@ -338,7 +338,7 @@ impl DomainCoverageReport {
         }
     }
 
-    /// Returns `Ok` when every Cedar rule had both an `allow` and a `deny` hit.
+    /// Returns `Ok(())` when every Cedar rule had both an `allow` and a `deny` hit.
     ///
     /// # Errors
     ///
@@ -354,7 +354,7 @@ impl DomainCoverageReport {
         }
     }
 
-    /// Returns `Ok` when every governing law had both `holds` and `violated` exercised.
+    /// Returns `Ok(())` when every governing law had both `holds` and `violated` exercised.
     ///
     /// # Errors
     ///

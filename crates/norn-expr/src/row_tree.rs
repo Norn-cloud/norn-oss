@@ -68,7 +68,7 @@ pub enum RowExpr {
     Or(Box<RowExpr>, Box<RowExpr>),
     /// `x ?? y`.
     Coalesce(Box<RowExpr>, Box<RowExpr>),
-    /// `c ? x: y`.
+    /// `c ? x : y`.
     Conditional(Box<RowExpr>, Box<RowExpr>, Box<RowExpr>),
 }
 

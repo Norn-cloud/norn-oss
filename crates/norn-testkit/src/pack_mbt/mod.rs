@@ -20,9 +20,8 @@
 //!    writes), full Cedar & `SoD` matrix (`PermissionDenied` + zero ledger
 //!    events), and `LAW-EXAMPLE-1` runtime parity against a real [`PackHost`].
 //! 4. **Seeded Multi-Entity Stateful DST** ([`dst`], `sampled`): seeded,
-//!    shrinkable `proptest` operation sequences with virtual clock steps
-//!  (``), random crash/reopen recovery, and `verify_ledger` integrity
-//!  checks (generalizing ``).
+//!    shrinkable `proptest` operation sequences with virtual clock steps,
+//!    random crash/reopen recovery, and `verify_ledger` integrity checks.
 
 pub(crate) mod cedar;
 pub mod coverage;
@@ -50,7 +49,7 @@ use norn_kernel::{
     World, commit_decision, load_slice, transition_guards,
 };
 
-/// Honest evidence classification for verification outputs (`AGENTS.md`, ``).
+/// Honest evidence classification for verification outputs (`AGENTS.md`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum EvidenceLevel {
     /// Derived purely from static IR structure without executing runtime paths.
@@ -301,14 +300,14 @@ fn mapped_fields(
 ///
 /// Implemented for `MemoryCell` (in-memory reference host) and for file-backed
 /// `SqliteCell` / `ObservedSqliteCell` (real SQLite durability, crash/reopen,
-/// and `verify_ledger`).
+/// and `verify_ledger()`).
 pub trait PackHost: CellHost<Event = FactEvent, Command = JsonObject, Input = JsonObject> {
     /// Current committed ledger entry count (used to prove zero ledger writes
     /// on every refused transition, immutable write, law violation, or Cedar
     /// denial).
     fn ledger_len(&self) -> usize;
 
-    /// Current logical clock of the cell (`` virtual time).
+    /// Current logical clock of the cell (virtual time).
     fn logical_now(&self) -> LogicalTime;
 
     /// Advances the cell's virtual clock by `delta_millis`.

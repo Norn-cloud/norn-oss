@@ -240,7 +240,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
     }
 
     /// Whether a retained definition set is installed at `version`, without
-    /// loading it: exactly `installed_definitions(Some(version)).is_some`
+    /// loading it: exactly `installed_definitions(Some(version)).is_some()`
     /// for any version at or below the active one.
     ///
     /// # Errors

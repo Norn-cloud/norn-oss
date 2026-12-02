@@ -106,7 +106,7 @@ impl<E, C, I, S: SqlEngine> ForkScenario<E, C, I, S> {
     /// # Errors
     /// `core.world.simulation_forbidden` if `cell` is not a fork (`main`);
     /// `core.compute.stale_input` if `clock.recorded` precedes the store's
-    /// clock floor or `cell.now`; store read errors otherwise.
+    /// clock floor or `cell.now()`; store read errors otherwise.
     pub fn open(
         mut cell: SqliteCell<E, C, I, S>,
         parameter_pins: BTreeMap<String, RuntimeValue>,
@@ -366,7 +366,7 @@ impl<E, C, I, S: SqlEngine> ForkScenario<E, C, I, S> {
     /// # Errors
     /// `core.compute.stale_input` if the store's active definition pin drifted,
     /// if `base_context.scope` mismatches, or if `clock.effective` precedes
-    /// `plan.question.time_window.start`; `core.world.fork_invalid_world` on
+    /// `plan.question().time_window.start`; `core.world.fork_invalid_world` on
     /// an unrelated `base_context.world`; evaluator errors otherwise.
     pub fn evaluate_question(
         &self,

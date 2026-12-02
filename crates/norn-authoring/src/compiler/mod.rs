@@ -172,7 +172,7 @@ pub struct DefinitionsCompileOptions {
     /// Allow modules with no ontology definition (for example flow-only modules).
     pub allow_empty: bool,
     /// Override `NORN-AUTHORING-UNSAFE-ZEN` hard-error policy; defaults to
-    /// `envelope.registry_package_path.is_some`.
+    /// `envelope.registry_package_path.is_some()`.
     pub forbid_unsafe_zen: Option<bool>,
     /// Virtual tool root directory for source-map paths (for example `"/"`).
     pub tool_root: String,

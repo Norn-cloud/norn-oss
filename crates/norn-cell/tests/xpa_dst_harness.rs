@@ -273,22 +273,3 @@ fn layer5_benchmark_generators_and_scorecard_smoke() -> Result<(), String> {
     }
     Ok(())
 }
-
-/// Full-scale CI benchmark entrypoint (`XPA_BENCH_SCALE=smoke|medium|full`,
-/// `XPA_DST_SEED=<u64|0xHEX>`). Marked `#[ignore]` so default CI test shards stay
-/// fast and shared dev hosts are never overloaded.
-#[test]
-#[ignore = "CI full-scale xP&A benchmark; run with -- --ignored --nocapture and XPA_BENCH_SCALE=medium|full"]
-fn xpa_layer5_scale_benchmark() -> Result<(), String> {
-    let scale = BenchScale::from_env(BenchScale::Medium)?;
-    let seed = active_seeds()?.into_iter().next().unwrap_or(PRIMARY_SEED);
-    let scorecard =
-        run_benchmark_scorecard(scale, seed).map_err(|e| format_replay_err(seed, None, &e))?;
-    let json_text =
-        serde_json::to_string_pretty(&scorecard).map_err(|e| format!("scorecard json: {e}"))?;
-    let markdown = scorecard.render_markdown();
-    let mut out = std::io::stdout();
-    writeln!(out, "{markdown}").map_err(|e| format!("write markdown: {e}"))?;
-    writeln!(out, "```json\n{json_text}\n```").map_err(|e| format!("write json: {e}"))?;
-    Ok(())
-}

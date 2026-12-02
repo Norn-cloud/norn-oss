@@ -15497,7 +15497,7 @@
           "fuel_units": {
             "type": "integer",
             "format": "uint64",
-            "description": "Deterministic fuel per decision, in Norn ZEN metering units.\nProvisional and uncalibrated until ``.",
+            "description": "Deterministic fuel per decision, in Norn ZEN metering units.\nProvisional and uncalibrated.",
             "minimum": 0
           }
         },
@@ -22154,7 +22154,7 @@
       },
       "NornIrMemoryLimits": {
         "type": "object",
-        "description": "Working-memory targets (§1 row 4). Allocation metering is ``.",
+        "description": "Working-memory targets (§1 row 4). Allocation metering.",
         "required": [
           "max_turn_working_bytes",
           "live_footprint_target_bytes"
@@ -29802,7 +29802,7 @@
           "fuel_units": {
             "type": "integer",
             "format": "uint64",
-            "description": "Deterministic fuel per turn, in Norn ZEN metering units, shared by every\ndecision in the turn. Provisional and uncalibrated until ``.",
+            "description": "Deterministic fuel per turn, in Norn ZEN metering units, shared by every\ndecision in the turn. Provisional and uncalibrated.",
             "minimum": 0
           }
         },

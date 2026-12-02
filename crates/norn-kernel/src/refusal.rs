@@ -1,8 +1,8 @@
 //! The runtime refusal taxonomy.
 //! Every kernel refusal has:
-//! - a stable `code` (an API contract; the existing `code` strings, never
+//! - a stable `code` (an API contract; the existing `code()` strings, never
 //!   renamed);
-//! - a `category` ([`RefusalCategory`]) that a shell maps to a transport
+//! - a `category()` ([`RefusalCategory`]) that a shell maps to a transport
 //!   status (HTTP, MCP tool error);
 //! - a safe form, [`Refusable::refusal`]: `{code, category, message}` with a
 //!   message a caller may see.

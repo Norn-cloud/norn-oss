@@ -1221,7 +1221,7 @@ impl<'arena, 'token_ref, Flavor> Parser<'arena, 'token_ref, Flavor> {
     }
 
     /// Conditional
-    /// condition_node ? on_true: on_false
+    /// condition_node ? on_true : on_false
     pub(crate) fn conditional<F>(
         &self,
         condition: &'arena Node<'arena>,

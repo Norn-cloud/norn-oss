@@ -682,7 +682,7 @@ pub enum RowPredicate {
     And(Box<RowPredicate>, Box<RowPredicate>),
     /// `x or y`.
     Or(Box<RowPredicate>, Box<RowPredicate>),
-    /// `c ? x: y`.
+    /// `c ? x : y`.
     Conditional(Box<RowPredicate>, Box<RowPredicate>, Box<RowPredicate>),
 }
 

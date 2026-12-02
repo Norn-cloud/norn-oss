@@ -4894,7 +4894,7 @@ export interface components {
             /**
              * Format: uint64
              * @description Deterministic fuel per decision, in Norn ZEN metering units.
-             *     Provisional and uncalibrated until ``.
+             *     Provisional and uncalibrated.
              */
             fuel_units: number;
         };
@@ -7501,7 +7501,7 @@ export interface components {
             member: components["schemas"]["NornIrMember"];
             version: string;
         };
-        /** @description Working-memory targets (§1 row 4). Allocation metering is ``. */
+        /** @description Working-memory targets (§1 row 4). Allocation metering. */
         NornIrMemoryLimits: {
             /**
              * Format: uint64
@@ -10510,7 +10510,7 @@ export interface components {
             /**
              * Format: uint64
              * @description Deterministic fuel per turn, in Norn ZEN metering units, shared by every
-             *     decision in the turn. Provisional and uncalibrated until ``.
+             *     decision in the turn. Provisional and uncalibrated.
              */
             fuel_units: number;
         };

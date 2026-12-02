@@ -1666,7 +1666,7 @@ mod properties {
         }
     }
 
-    /// The tree the ZEN that `zen` emits for `ex` must parse to: `ex` node
+    /// The tree the ZEN that `zen()` emits for `ex` must parse to: `ex` node
     /// for node, its columns as `scope` names them. `None` for a call, which
     /// is not a row expression.
     fn expected(ex: &Ex, scope: &Scope) -> Option<RowExpr> {
@@ -2279,7 +2279,7 @@ mod properties {
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(512))]
 
-        /// `zen` builds ZEN text; this proves the text means the SQL. A
+        /// `zen()` builds ZEN text; this proves the text means the SQL. A
         /// query filtering and projecting adversarial expressions is lowered,
         /// and each emitted ZEN expression, parsed by the engine's own ZEN
         /// parser, equals the parsed SQL expression node for node: the same

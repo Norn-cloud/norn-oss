@@ -150,13 +150,13 @@ pub fn runtime_semantics_support(law: &LawIR) -> Result<(), &'static str> {
     }
 }
 
-/// Boolean shorthand for `runtime_scope_support(law).is_ok`.
+/// Boolean shorthand for `runtime_scope_support(law).is_ok()`.
 #[must_use]
 pub fn runtime_scope_supported(law: &LawIR) -> bool {
     runtime_scope_support(law).is_ok()
 }
 
-/// Boolean shorthand for `runtime_semantics_support(law).is_ok`.
+/// Boolean shorthand for `runtime_semantics_support(law).is_ok()`.
 #[must_use]
 pub fn runtime_semantics_supported(law: &LawIR) -> bool {
     runtime_semantics_support(law).is_ok()

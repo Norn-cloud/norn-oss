@@ -1473,7 +1473,7 @@ fn exception(id: &str, overrides: &str, condition: &str) -> Value {
     })
 }
 
-/// `laws[0]` (`erpnext.no_unpaid_ship`) with the given exception tree.
+/// `laws()[0]` (`erpnext.no_unpaid_ship`) with the given exception tree.
 fn excepted(exceptions: Vec<Value>) -> Value {
     let mut law = laws()[0].clone();
     law["payload"]["exceptions"] = Value::Array(exceptions);

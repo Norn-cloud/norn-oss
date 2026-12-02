@@ -1640,7 +1640,7 @@ mod tests {
     }
 
     /// Regression 14: when the sources report pack is installed, a real store
-    /// error during end-of-run `report` fails the run instead of returning `ok`.
+    /// error during end-of-run `report()` fails the run instead of returning `ok`.
     #[test]
     fn report_write_fault_with_report_pack_installed_fails_finish() {
         let (host, _fail_cursor, fail_ledger) = open_faultable_host(&rest_artifacts(&[]), None);

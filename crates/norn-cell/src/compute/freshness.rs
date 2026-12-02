@@ -134,7 +134,7 @@ pub(crate) fn parse_rfc3339_ms(text: &str) -> Option<u64> {
 /// `{"version": "<string>", "id": <string|number>}` with no unknown fields,
 /// rejecting `null`, booleans, arrays, objects, or malformed entries while
 /// allowing valid empty-feed initial cursors (e.g. `{"version":"","id":""}`)
-/// and preserving exact raw numeric `id` tokens matching `Watermark::cursor_json`.
+/// and preserving exact raw numeric `id` tokens matching `Watermark::cursor_json()`.
 pub(crate) fn validate_cursor_json(raw: &str) -> Option<String> {
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]

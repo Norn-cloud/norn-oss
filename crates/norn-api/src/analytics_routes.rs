@@ -4348,7 +4348,7 @@ mod tests {
         }
 
         /// Conditional `Population`: allows `demo.Item` collection/`ALL_MEMBERS`
-        /// via `read`, denies subtype `demo.DerivedItem` or `tier == "secret"`,
+        /// via `read()`, denies subtype `demo.DerivedItem` or `tier == "secret"`,
         /// and is NOT unconditional on the descendant or attribute.
         struct SubtypeConditionalPopAuthz {
             deny_derived_type: bool,

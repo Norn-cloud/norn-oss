@@ -384,7 +384,7 @@ impl Refusal {
     }
 
     /// The same refusal with the category its source declared (a kernel
-    /// refusal's `category`).
+    /// refusal's `category()`).
     #[must_use]
     pub fn with_category(mut self, category: RefusalCategory) -> Self {
         self.category = category;

@@ -765,7 +765,7 @@ test("parseSha256Sums rejects duplicate entries and malformed lines", () => {
 })
 
 test("resolveReleaseBaseUrl rejects invalid or traversal --repo values", () => {
-  expect(resolveReleaseBaseUrl({ repo: "Norn-cloud/norn", env: {} }).baseUrl).toBe("https://github.com/Norn-cloud/norn-oss/releases/latest/download")
+  expect(resolveReleaseBaseUrl({ repo: "Norn-cloud/norn-oss", env: {} }).baseUrl).toBe("https://github.com/Norn-cloud/norn-oss/releases/latest/download")
   for (const bad of ["../attacker/repo", "owner/..", "./repo", "owner/repo?x=1", "owner/repo#frag", "just-one"]) {
     expect(() => resolveReleaseBaseUrl({ repo: bad, env: {} })).toThrow("refusing invalid repository")
   }
