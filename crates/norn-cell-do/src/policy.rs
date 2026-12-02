@@ -968,6 +968,12 @@ impl RoleReads {
         self.table.version
     }
 
+    /// The declared grant table backing this cell's read policy.
+    #[must_use]
+    pub const fn grant_table(&self) -> &'static GrantTable {
+        self.table
+    }
+
     /// Whether `role` alone may read `capability` of `object_type`: the PDP's
     /// decision, as for any caller holding only that role. The kernel's own
     /// call records are read by definition writers only, as for a caller. A

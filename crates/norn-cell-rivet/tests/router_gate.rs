@@ -14,7 +14,7 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use ed25519_dalek::{Signer as _, SigningKey};
 use http::StatusCode;
 use norn_cell_rivet::actor::{MAX_PROVISION_BODY, now_ms};
-use norn_cell_rivet::config::HostConfig;
+use norn_cell_rivet::config::{CELL_ZERO_ORG, HostConfig, HostProfile};
 use norn_cell_rivet::gate::COLD_BACKOFF;
 use norn_cell_rivet::router::{Router, app};
 use rivetkit::client::{Client, ClientConfig};
@@ -37,12 +37,19 @@ fn now() -> u64 {
     now_ms() / 1000
 }
 
-/// A host token signed by `signer` for `org`, issued `age` seconds ago.
-fn token_with(signer: &SigningKey, org: &str, age: u64) -> String {
+/// A host token signed by `signer` with explicit identity claims, issued `age` seconds ago.
+fn token_with_claims(
+    signer: &SigningKey,
+    org: &str,
+    kind: &str,
+    role: &str,
+    amr: &str,
+    age: u64,
+) -> String {
     let issued = now().saturating_sub(age);
     let claims = json!({ "iss": ISSUER, "aud": "norn-host", "sub": "u1",
             "iat": issued, "exp": issued.saturating_add(290),
-            "norn": { "kind": "user", "org": org, "role": "owner", "amr": "password" } });
+            "norn": { "kind": kind, "org": org, "role": role, "amr": amr } });
     let head = URL_SAFE_NO_PAD.encode(json!({ "alg": "EdDSA", "kid": "k1" }).to_string());
     let body = URL_SAFE_NO_PAD.encode(claims.to_string());
     let signature = signer.sign(format!("{head}.{body}").as_bytes());
@@ -50,6 +57,11 @@ fn token_with(signer: &SigningKey, org: &str, age: u64) -> String {
         "Bearer {head}.{body}.{}",
         URL_SAFE_NO_PAD.encode(signature.to_bytes())
     )
+}
+
+/// A host token signed by `signer` for `org`, issued `age` seconds ago.
+fn token_with(signer: &SigningKey, org: &str, age: u64) -> String {
+    token_with_claims(signer, org, "user", "owner", "password", age)
 }
 
 fn token(org: &str) -> String {
@@ -117,12 +129,18 @@ async fn start_issuer_mock() -> (std::net::SocketAddr, Arc<AtomicUsize>, Arc<Ato
 /// A router in front of a counting engine, with a controllable JWKS mock.
 /// The gate uses its real (production) cold-start backoff ([`COLD_BACKOFF`]).
 async fn host() -> Host {
+    host_with(HostProfile::Standard, false, vec!["dev".to_owned()]).await
+}
+
+async fn host_with(profile: HostProfile, profile_invalid: bool, environments: Vec<String>) -> Host {
     let (engine_addr, engine_connections, engine_connected) = start_counting_engine().await;
     let (issuer_addr, jwks_fetches, jwks_ok) = start_issuer_mock().await;
     let config = Arc::new(HostConfig {
+        profile,
+        profile_invalid,
         issuer: Some(ISSUER.to_owned()),
         jwks_url: Some(format!("http://{issuer_addr}/jwks")),
-        environments: vec!["dev".to_owned()],
+        environments,
         ..HostConfig::default()
     });
     let client = Client::new(ClientConfig::new(format!("http://default:t@{engine_addr}")));
@@ -376,4 +394,158 @@ async fn jwks_unreachable_at_cold_start_backs_off_and_recovers() {
         host.engine_connections.load(Ordering::SeqCst) > 0,
         "the gate did not recover: an admitted request did not reach the engine"
     );
+}
+
+#[tokio::test]
+async fn cell_zero_profile_admits_verified_cloud_principals() {
+    let host = host_with(HostProfile::CellZero, false, vec!["prod".to_owned()]).await;
+    let signer = key();
+    let cell_zero_me = format!("/v1/me?orgId={CELL_ZERO_ORG}&environmentId=prod");
+    let admitted = [
+        (
+            "cloud.reconciler",
+            token_with_claims(
+                &signer,
+                CELL_ZERO_ORG,
+                "service",
+                "cloud.reconciler",
+                "api_key",
+                10,
+            ),
+        ),
+        (
+            "cloud.viewer",
+            token_with_claims(
+                &signer,
+                CELL_ZERO_ORG,
+                "user",
+                "cloud.viewer",
+                "password",
+                10,
+            ),
+        ),
+    ];
+    for (label, auth) in admitted {
+        let before = host.engine_connections.load(Ordering::SeqCst);
+        let response = host
+            .http
+            .get(format!("{}{cell_zero_me}", host.url))
+            .header("authorization", auth)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status().as_u16(),
+            503,
+            "{label} should pass the gate and hit the counting engine"
+        );
+        assert!(
+            host.engine_connections.load(Ordering::SeqCst) > before,
+            "{label} did not reach the engine"
+        );
+    }
+}
+
+#[tokio::test]
+async fn cell_zero_profile_refuses_unauthenticated_non_cloud_and_wrong_scope_requests() {
+    let host = host_with(HostProfile::CellZero, false, vec!["prod".to_owned()]).await;
+    let signer = key();
+    let cell_zero_me = format!("/v1/me?orgId={CELL_ZERO_ORG}&environmentId=prod");
+    let reconciler = token_with_claims(
+        &signer,
+        CELL_ZERO_ORG,
+        "service",
+        "cloud.reconciler",
+        "api_key",
+        10,
+    );
+    let refused = [
+        ("unauthenticated", cell_zero_me.as_str(), None),
+        (
+            "studio owner",
+            cell_zero_me.as_str(),
+            Some(token_with_claims(
+                &signer,
+                CELL_ZERO_ORG,
+                "user",
+                "owner",
+                "password",
+                10,
+            )),
+        ),
+        (
+            "studio admin",
+            cell_zero_me.as_str(),
+            Some(token_with_claims(
+                &signer,
+                CELL_ZERO_ORG,
+                "user",
+                "admin",
+                "password",
+                10,
+            )),
+        ),
+        (
+            "service cloud.admin",
+            cell_zero_me.as_str(),
+            Some(token_with_claims(
+                &signer,
+                CELL_ZERO_ORG,
+                "service",
+                "cloud.admin",
+                "api_key",
+                10,
+            )),
+        ),
+        (
+            "foreign org reconciler",
+            cell_zero_me.as_str(),
+            Some(token_with_claims(
+                &signer,
+                "org_a",
+                "service",
+                "cloud.reconciler",
+                "api_key",
+                10,
+            )),
+        ),
+        (
+            "non-cloud scope targeted with cloud.reconciler",
+            "/v1/me?orgId=org_a&environmentId=prod",
+            Some(reconciler.clone()),
+        ),
+        ("unscoped request", "/v1/me", Some(reconciler)),
+    ];
+    for (case, path, authorization) in refused {
+        let mut request = host.http.get(format!("{}{path}", host.url));
+        if let Some(authorization) = authorization {
+            request = request.header("authorization", authorization);
+        }
+        let (status, body) = refusal(request.send().await.unwrap()).await;
+        assert_eq!(status, 403, "{case}: {body}");
+        assert_eq!(body["code"], "authz.denied", "{case}");
+    }
+    assert_eq!(
+        host.engine_connections.load(Ordering::SeqCst),
+        0,
+        "a refused CellZero request reached the engine"
+    );
+}
+
+#[tokio::test]
+async fn invalid_host_profile_fails_closed_at_the_gate() {
+    let host = host_with(HostProfile::Standard, true, vec!["dev".to_owned()]).await;
+    let (status, body) = refusal(
+        host.http
+            .get(format!("{}/v1/me?orgId=org_a&environmentId=dev", host.url))
+            .header("authorization", token("org_a"))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, 503, "invalid profile must fail closed: {body}");
+    assert_eq!(body["code"], "host.unavailable");
+    assert_eq!(host.engine_connections.load(Ordering::SeqCst), 0);
+    assert_eq!(host.jwks_fetches.load(Ordering::SeqCst), 0);
 }

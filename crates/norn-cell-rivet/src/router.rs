@@ -25,7 +25,7 @@ use tokio_tungstenite::tungstenite::Message as UpstreamMessage;
 use crate::actor::{
     CELL_ACTOR, CELL_HEADER, LARGE_BODY_PATHS, MAX_BODY, MAX_PROVISION_BODY, cell_key,
 };
-use crate::config::HostConfig;
+use crate::config::{HostConfig, HostProfile};
 use crate::gate::{Admission, Gate};
 use norn_api::scope::CellScope;
 
@@ -245,11 +245,12 @@ impl Router {
                 )));
             }
         }
+        let allow_demo = self.config.profile == HostProfile::Standard;
         let named = match (orgs.as_slice(), envs.as_slice()) {
             ([org], [env])
                 if org_part(org)
                     && environment_part(env)
-                    && (is_demo(org, env)
+                    && ((allow_demo && is_demo(org, env))
                         || self
                             .config
                             .environments

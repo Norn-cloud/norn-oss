@@ -77,7 +77,12 @@ async fn main() -> Result<()> {
     let listener = tokio::net::TcpListener::bind(&listen)
         .await
         .with_context(|| format!("listen on {listen}"))?;
-    tracing::info!(listen = %listen, conformance = config.conformance, "norn-cell-rivet serving");
+    tracing::info!(
+        listen = %listen,
+        profile = ?config.profile,
+        conformance = config.conformance,
+        "norn-cell-rivet serving"
+    );
     let routing = axum::serve(nodelay(listener), app(router)).with_graceful_shutdown({
         let shutdown = shutdown.clone();
         async move { shutdown.cancelled().await }

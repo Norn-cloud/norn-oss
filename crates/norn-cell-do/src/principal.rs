@@ -17,7 +17,7 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use norn_api::principal::{Principal, STUDIO_ROLES, TokenVerifier};
+use norn_api::principal::{Principal, RoleTable, STUDIO_ROLES, TokenVerifier};
 use norn_api::refusal::Refusal;
 use norn_api::scope::CellScope;
 
@@ -111,6 +111,7 @@ pub struct TokenPrincipals {
 /// routes to before anything reaches a cell.
 pub struct IssuerKeys {
     issuer: String,
+    roles: &'static RoleTable,
     keys: Mutex<Keys>,
 }
 
@@ -183,14 +184,30 @@ fn token_kid(token: &str) -> Option<String> {
 }
 
 impl IssuerKeys {
-    /// Admit the pinned issuer's JWKS, fetched at `now` (Unix seconds).
+    /// Admit the pinned issuer's JWKS, fetched at `now` (Unix seconds), using
+    /// the standard Studio role table ([`STUDIO_ROLES`]).
     ///
     /// # Errors
     /// The document is not a JWKS or publishes no Ed25519 key.
     pub fn new(issuer: &str, jwks: &str, now: u64) -> Result<Self, Refusal> {
-        let verifier = TokenVerifier::from_jwks(issuer, HOST_AUDIENCE, jwks, &STUDIO_ROLES)?;
+        Self::with_roles(issuer, jwks, &STUDIO_ROLES, now)
+    }
+
+    /// Admit the pinned issuer's JWKS, fetched at `now` (Unix seconds), mapping
+    /// verified token roles through the declared `roles` table.
+    ///
+    /// # Errors
+    /// The document is not a JWKS or publishes no Ed25519 key.
+    pub fn with_roles(
+        issuer: &str,
+        jwks: &str,
+        roles: &'static RoleTable,
+        now: u64,
+    ) -> Result<Self, Refusal> {
+        let verifier = TokenVerifier::from_jwks(issuer, HOST_AUDIENCE, jwks, roles)?;
         Ok(Self {
             issuer: issuer.to_owned(),
+            roles,
             keys: Mutex::new(Keys {
                 verifier,
                 kids: kids(jwks),
@@ -227,7 +244,7 @@ impl IssuerKeys {
         fetched: u64,
         now: impl FnOnce() -> u64,
     ) -> Result<(), Refusal> {
-        let verifier = TokenVerifier::from_jwks(&self.issuer, HOST_AUDIENCE, jwks, &STUDIO_ROLES)?;
+        let verifier = TokenVerifier::from_jwks(&self.issuer, HOST_AUDIENCE, jwks, self.roles)?;
         let mut keys = self.keys.lock().map_err(Refusal::host)?;
         let observed = now();
         keys.verifier = verifier;
@@ -323,7 +340,7 @@ impl IssuerKeys {
 
 impl TokenPrincipals {
     /// Admit the pinned issuer's JWKS, fetched at `now` (Unix seconds), for
-    /// `cell`.
+    /// `cell`, using the standard Studio role table ([`STUDIO_ROLES`]).
     ///
     /// # Errors
     /// The document is not a JWKS or publishes no Ed25519 key.
@@ -334,10 +351,26 @@ impl TokenPrincipals {
         slot: Arc<CallerSlot>,
         now: u64,
     ) -> Result<Self, Refusal> {
+        Self::with_roles(issuer, jwks, &STUDIO_ROLES, cell, slot, now)
+    }
+
+    /// Admit the pinned issuer's JWKS, fetched at `now` (Unix seconds), for
+    /// `cell`, mapping verified token roles through the declared `roles` table.
+    ///
+    /// # Errors
+    /// The document is not a JWKS or publishes no Ed25519 key.
+    pub fn with_roles(
+        issuer: &str,
+        jwks: &str,
+        roles: &'static RoleTable,
+        cell: CellScope,
+        slot: Arc<CallerSlot>,
+        now: u64,
+    ) -> Result<Self, Refusal> {
         Ok(Self {
             cell,
             slot,
-            keys: IssuerKeys::new(issuer, jwks, now)?,
+            keys: IssuerKeys::with_roles(issuer, jwks, roles, now)?,
         })
     }
 

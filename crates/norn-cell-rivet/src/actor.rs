@@ -42,7 +42,7 @@ use serde_json::{Value, json};
 use tokio::sync::{Mutex, MutexGuard};
 
 use crate::alarm::{Alarm, WAKE_ACTION};
-use crate::config::{FIXTURE_STAGES, HostConfig};
+use crate::config::{FIXTURE_STAGES, HostConfig, HostProfile};
 use crate::core::{Call, CellCore, OpenArgs, Reply};
 use crate::egress::{perform, read_bounded};
 use crate::thread::{CellGone, CellThread};
@@ -644,7 +644,13 @@ impl CellActor {
         scope: &CellScope,
         worlds: Option<Arc<crate::fork::RivetWorlds>>,
     ) -> Result<bool> {
-        let fixtures = norn_cell_do::fixtures_enabled();
+        if self.config.profile_invalid {
+            return Err(anyhow!(
+                "NORN_HOST_PROFILE is not recognized; refusing to open cell"
+            ));
+        }
+        let fixtures =
+            self.config.profile == HostProfile::Standard && norn_cell_do::fixtures_enabled();
         if fixtures
             && !self
                 .config
@@ -661,6 +667,7 @@ impl CellActor {
             None => None,
         };
         let args = OpenArgs {
+            profile: self.config.profile,
             scope: scope.clone(),
             issuer: self.config.issuer.clone(),
             jwks_at_ms: jwks.as_ref().map_or_else(now_ms, |jwks| jwks.at),

@@ -4,7 +4,125 @@
 
 use std::sync::{Arc, OnceLock};
 
+use norn_api::authz::ReadCapability;
+use norn_api::principal::{RoleTable, STUDIO_ROLES};
+use norn_api::scope::CellScope;
 use norn_cell::engine_release::{EngineVersion, STORAGE_VERSION, UPGRADES_FROM};
+use norn_cell_do::policy::{DEMO_GRANTS, GrantTable};
+
+/// Cell Zero's own organization id (`registry/packs/cloud/actions.ts`).
+pub const CELL_ZERO_ORG: &str = "norn_cloud";
+
+/// Norn Cloud's control-plane ("Cell Zero") roles (`cloud.access.policy`).
+///
+/// - `cloud.viewer`: read-only access (users or service keys).
+/// - `cloud.operator`: reads plus cell request and drain (users or service keys).
+/// - `cloud.reconciler`: reads plus provisioning transitions and quota recount
+///   (service keys or users).
+/// - `cloud.admin`: organizations, quotas, API keys, definition writes and cell
+///   provisioning (human users only; never a service key).
+pub const CELL_ZERO_ROLES: RoleTable = RoleTable {
+    version: "cell-zero-roles/1",
+    entries: &[
+        ("cloud.viewer", &["cloud.viewer"], true),
+        ("cloud.operator", &["cloud.operator"], true),
+        ("cloud.reconciler", &["cloud.reconciler"], true),
+        ("cloud.admin", &["cloud.admin"], false),
+    ],
+};
+
+/// Cell Zero's host read, definition-write, and provisioning grant table over
+/// [`CELL_ZERO_ROLES`].
+///
+/// Every declared `cloud.*` role holds `Population` and `Values` capabilities
+/// so the cloud pack's declared `norn.read` rules (`cloud.access.policy`:
+/// `read_orgs`, `read_cells`, `read_keys`) govern reads of `cloud.Organization`,
+/// `cloud.CellInstance`, and `cloud.ApiKey`, and so `cloud.operator`,
+/// `cloud.reconciler`, and `cloud.admin` can perform fenced slice/aggregate
+/// reads inside their governed actions. Only `cloud.admin` holds `Sources`,
+/// definition-write, and cell-provisioning authority. Non-cloud roles hold
+/// nothing and fail closed.
+pub const CELL_ZERO_GRANTS: GrantTable = GrantTable {
+    version: "norn-cell-zero-grants/1",
+    entries: &[
+        (
+            "cloud.viewer",
+            &[ReadCapability::Population, ReadCapability::Values],
+        ),
+        (
+            "cloud.operator",
+            &[ReadCapability::Population, ReadCapability::Values],
+        ),
+        (
+            "cloud.reconciler",
+            &[ReadCapability::Population, ReadCapability::Values],
+        ),
+        (
+            "cloud.admin",
+            &[
+                ReadCapability::Population,
+                ReadCapability::Values,
+                ReadCapability::Sources,
+            ],
+        ),
+    ],
+    definition_writers: &["cloud.admin"],
+    provisioners: &["cloud.admin"],
+};
+
+/// The host's identity and grant profile, pinned by `NORN_HOST_PROFILE`
+/// (never chosen by a request).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum HostProfile {
+    /// Standard multi-tenant Studio host ([`STUDIO_ROLES`], [`DEMO_GRANTS`]).
+    #[default]
+    Standard,
+    /// Norn Cloud's control plane ("Cell Zero"): serves only [`CELL_ZERO_ORG`],
+    /// maps verified JWT tokens through [`CELL_ZERO_ROLES`], and grants access
+    /// through [`CELL_ZERO_GRANTS`] alongside the cloud pack's declared
+    /// `norn.read` policy.
+    CellZero,
+}
+
+impl HostProfile {
+    /// Parse a `NORN_HOST_PROFILE` environment value. Returns `None` for any
+    /// unrecognized value so the host fails closed.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim() {
+            "standard" => Some(Self::Standard),
+            "cell_zero" | "cell-zero" => Some(Self::CellZero),
+            _ => None,
+        }
+    }
+
+    /// The declared token role table for this profile.
+    #[must_use]
+    pub const fn role_table(self) -> &'static RoleTable {
+        match self {
+            Self::Standard => &STUDIO_ROLES,
+            Self::CellZero => &CELL_ZERO_ROLES,
+        }
+    }
+
+    /// The declared host grant table for this profile.
+    #[must_use]
+    pub const fn grant_table(self) -> &'static GrantTable {
+        match self {
+            Self::Standard => &DEMO_GRANTS,
+            Self::CellZero => &CELL_ZERO_GRANTS,
+        }
+    }
+
+    /// Whether this profile serves cells of `scope`.
+    #[must_use]
+    pub fn admits_scope(self, scope: &CellScope) -> bool {
+        match self {
+            Self::Standard => true,
+            Self::CellZero => scope.org_id == CELL_ZERO_ORG,
+        }
+    }
+}
 
 /// Stages a `fixtures` build may serve.
 pub const FIXTURE_STAGES: &[&str] = &["smoke", "test"];
@@ -81,6 +199,12 @@ pub(crate) const fn admission_floor(channel: &[RivetkitRelease]) -> u32 {
 /// Everything the host reads from its environment.
 #[derive(Clone, Default)]
 pub struct HostConfig {
+    /// `NORN_HOST_PROFILE`: the host's identity and grant profile
+    /// (`standard` by default, or `cell_zero` / `cell-zero` for Cell Zero).
+    pub profile: HostProfile,
+    /// Set when `NORN_HOST_PROFILE` carried an unrecognized value: the gate
+    /// and cell open fail closed instead of falling back to `standard`.
+    pub profile_invalid: bool,
     /// `NORN_HOST_ISSUER`: the token issuer; required without `fixtures`.
     pub issuer: Option<String>,
     /// `NORN_HOST_JWKS_URL`: the issuer's pinned key document.
@@ -139,6 +263,8 @@ impl HostConfig {
 impl std::fmt::Debug for HostConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HostConfig")
+            .field("profile", &self.profile)
+            .field("profile_invalid", &self.profile_invalid)
             .field("issuer", &self.issuer)
             .field("jwks_url", &self.jwks_url)
             .field("olap_url", &self.olap_url)
@@ -157,6 +283,19 @@ impl HostConfig {
     /// Read the configuration from the environment.
     #[must_use]
     pub fn from_env() -> Self {
+        let (profile, profile_invalid) = match var("NORN_HOST_PROFILE") {
+            None => (HostProfile::Standard, false),
+            Some(raw) => match HostProfile::parse(&raw) {
+                Some(profile) => (profile, false),
+                None => {
+                    tracing::error!(
+                        value = %raw,
+                        "NORN_HOST_PROFILE is not recognized; host will fail closed"
+                    );
+                    (HostProfile::Standard, true)
+                }
+            },
+        };
         let stage = var("NORN_STAGE");
         let connect_vars = std::env::vars()
             .filter(|(name, _)| {
@@ -182,6 +321,8 @@ impl HostConfig {
             && stage.as_deref() == Some("test")
             && var("NORN_CONFORMANCE").as_deref() == Some("synthetic");
         Self {
+            profile,
+            profile_invalid,
             issuer: var("NORN_HOST_ISSUER"),
             jwks_url: var("NORN_HOST_JWKS_URL"),
             lineage_key: var("NORN_LINEAGE_KEY"),
@@ -263,10 +404,355 @@ pub fn check_engine_transport(endpoint: &str, plaintext: Option<&str>) -> Result
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        PLAINTEXT_SINGLE_HOST, RIVETKIT_CHANNEL, RIVETKIT_VERSION, check_engine_transport,
-    };
+    use std::sync::Arc;
+
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+    use ed25519_dalek::{Signer as _, SigningKey};
+    use norn_api::authz::{AccessRequest, Authorizer as _, Operation, ReadCapability};
+    use norn_api::principal::STUDIO_ROLES;
+    use norn_api::scope::CellScope;
     use norn_cell::engine_release::STORAGE_VERSION;
+    use norn_cell_do::policy::{Caller, CallerSlot, DEMO_GRANTS, Provisioners, collection_access};
+    use norn_cell_do::principal::{IssuerKeys, PrincipalResolver as _, TokenPrincipals};
+    use serde_json::json;
+
+    use super::{
+        CELL_ZERO_GRANTS, CELL_ZERO_ORG, CELL_ZERO_ROLES, HostProfile, PLAINTEXT_SINGLE_HOST,
+        RIVETKIT_CHANNEL, RIVETKIT_VERSION, check_engine_transport,
+    };
+
+    const TEST_ISSUER: &str = "https://cloud.test";
+    const TEST_NOW: u64 = 1_770_000_000;
+
+    fn test_signing_key() -> SigningKey {
+        SigningKey::from_bytes(&[7; 32])
+    }
+
+    fn test_jwks(signer: &SigningKey) -> String {
+        json!({
+            "keys": [{
+                "kty": "OKP",
+                "crv": "Ed25519",
+                "alg": "EdDSA",
+                "kid": "k1",
+                "x": URL_SAFE_NO_PAD.encode(signer.verifying_key().as_bytes())
+            }]
+        })
+        .to_string()
+    }
+
+    fn sign_token(
+        signer: &SigningKey,
+        sub: &str,
+        kind: &str,
+        org: &str,
+        role: &str,
+        amr: &str,
+    ) -> String {
+        let claims = json!({
+            "iss": TEST_ISSUER,
+            "aud": "norn-host",
+            "sub": sub,
+            "iat": TEST_NOW.saturating_sub(10),
+            "exp": TEST_NOW.saturating_add(280),
+            "norn": {
+                "kind": kind,
+                "org": org,
+                "role": role,
+                "amr": amr
+            }
+        });
+        let head = URL_SAFE_NO_PAD.encode(json!({ "alg": "EdDSA", "kid": "k1" }).to_string());
+        let body = URL_SAFE_NO_PAD.encode(claims.to_string());
+        let signature = signer.sign(format!("{head}.{body}").as_bytes());
+        format!(
+            "{head}.{body}.{}",
+            URL_SAFE_NO_PAD.encode(signature.to_bytes())
+        )
+    }
+
+    #[test]
+    fn host_profile_parsing_and_scope_admission() {
+        assert_eq!(HostProfile::parse("standard"), Some(HostProfile::Standard));
+        assert_eq!(HostProfile::parse("cell_zero"), Some(HostProfile::CellZero));
+        assert_eq!(
+            HostProfile::parse(" cell-zero "),
+            Some(HostProfile::CellZero)
+        );
+        assert_eq!(HostProfile::parse(""), None);
+        assert_eq!(HostProfile::parse("cloud"), None);
+        assert_eq!(HostProfile::parse("CELL_ZERO"), None);
+
+        let cell_zero_scope = CellScope {
+            org_id: CELL_ZERO_ORG.to_owned(),
+            environment_id: "prod".to_owned(),
+        };
+        let demo_scope = CellScope {
+            org_id: "org_demo".to_owned(),
+            environment_id: "dev".to_owned(),
+        };
+        let tenant_scope = CellScope {
+            org_id: "org_tenant".to_owned(),
+            environment_id: "prod".to_owned(),
+        };
+        assert!(HostProfile::CellZero.admits_scope(&cell_zero_scope));
+        assert!(!HostProfile::CellZero.admits_scope(&demo_scope));
+        assert!(!HostProfile::CellZero.admits_scope(&tenant_scope));
+        assert!(HostProfile::Standard.admits_scope(&cell_zero_scope));
+        assert!(HostProfile::Standard.admits_scope(&demo_scope));
+        assert!(HostProfile::Standard.admits_scope(&tenant_scope));
+
+        assert_eq!(
+            HostProfile::CellZero.role_table().version,
+            CELL_ZERO_ROLES.version
+        );
+        assert_eq!(
+            HostProfile::CellZero.grant_table().version,
+            CELL_ZERO_GRANTS.version
+        );
+        assert_eq!(
+            HostProfile::Standard.role_table().version,
+            STUDIO_ROLES.version
+        );
+        assert_eq!(
+            HostProfile::Standard.grant_table().version,
+            DEMO_GRANTS.version
+        );
+    }
+
+    const CLOUD_TYPES: [&str; 3] = ["cloud.Organization", "cloud.CellInstance", "cloud.ApiKey"];
+
+    fn cell_zero_scope() -> CellScope {
+        CellScope {
+            org_id: CELL_ZERO_ORG.to_owned(),
+            environment_id: "prod".to_owned(),
+        }
+    }
+
+    fn cloud_pack_reads() -> norn_cell_do::reads::DeclaredReads {
+        let cloud_set = format!(
+            "[{},{},{},{}]",
+            include_str!("../../../registry/packs/cloud/artifacts/cloud.Organization.entity.json"),
+            include_str!("../../../registry/packs/cloud/artifacts/cloud.CellInstance.entity.json"),
+            include_str!("../../../registry/packs/cloud/artifacts/cloud.ApiKey.entity.json"),
+            include_str!("../../../registry/packs/cloud/artifacts/cloud.access.policy.json"),
+        );
+        norn_cell_do::reads::compile_set(&cloud_set)
+            .expect("cloud pack declared norn.read rules must compile")
+    }
+
+    fn cell_zero_harness() -> (SigningKey, CellScope, Arc<CallerSlot>, TokenPrincipals) {
+        let signer = test_signing_key();
+        let jwks = test_jwks(&signer);
+        let scope = cell_zero_scope();
+        let slot = Arc::new(CallerSlot::default());
+        let principals = TokenPrincipals::with_roles(
+            TEST_ISSUER,
+            &jwks,
+            HostProfile::CellZero.role_table(),
+            scope.clone(),
+            Arc::clone(&slot),
+            TEST_NOW,
+        )
+        .expect("cell zero token principals");
+        (signer, scope, slot, principals)
+    }
+
+    #[test]
+    fn cell_zero_authorizes_cloud_reconciler_and_cloud_roles_over_cloud_pack_reads() {
+        let (signer, scope, slot, principals) = cell_zero_harness();
+        let grants = HostProfile::CellZero.grant_table();
+        let provisioners = Provisioners::new(grants, Arc::clone(&slot));
+        let declared_reads = cloud_pack_reads();
+        for object_type in CLOUD_TYPES {
+            assert!(declared_reads.governs(object_type));
+        }
+
+        // Verified cloud.reconciler service principal: authorized under CellZero grants
+        // and the cloud pack's declared norn.read rules, NOT under DEMO_GRANTS.
+        let reconciler_auth = format!(
+            "Bearer {}",
+            sign_token(
+                &signer,
+                "reconciler-1",
+                "service",
+                CELL_ZERO_ORG,
+                "cloud.reconciler",
+                "api_key",
+            )
+        );
+        let subject = principals
+            .resolve(Some(&reconciler_auth), TEST_NOW)
+            .expect("verified cloud.reconciler must resolve");
+        assert_eq!(subject, "service:reconciler-1");
+        let caller = slot.current().expect("reconciler caller recorded");
+        assert_eq!(caller.roles, vec!["cloud.reconciler".to_owned()]);
+        assert_eq!(caller.actor_kind, "service");
+        assert_eq!(caller.role_table, CELL_ZERO_ROLES.version);
+        assert_eq!(
+            grants.capabilities(&caller.roles),
+            vec![ReadCapability::Population, ReadCapability::Values]
+        );
+        assert!(DEMO_GRANTS.capabilities(&caller.roles).is_empty());
+        for object_type in CLOUD_TYPES {
+            for capability in [ReadCapability::Population, ReadCapability::Values] {
+                let access = collection_access(&scope, &caller.subject_id, capability, object_type);
+                assert!(declared_reads.permits_request(&caller, &access));
+            }
+        }
+        assert!(
+            provisioners
+                .authorize(&AccessRequest {
+                    scope: &scope,
+                    actor: Some(&subject),
+                    operation: Operation::ProvisionCell,
+                })
+                .is_err()
+        );
+        principals.end_request();
+
+        // Remaining declared cloud roles: viewer, operator (service), admin (human user).
+        for (sub, kind, role, amr, expect_admin) in [
+            ("viewer-1", "user", "cloud.viewer", "password", false),
+            ("operator-1", "service", "cloud.operator", "api_key", false),
+            ("admin-1", "user", "cloud.admin", "password", true),
+        ] {
+            let auth = format!(
+                "Bearer {}",
+                sign_token(&signer, sub, kind, CELL_ZERO_ORG, role, amr)
+            );
+            let resolved = principals
+                .resolve(Some(&auth), TEST_NOW)
+                .unwrap_or_else(|| panic!("{role} must resolve"));
+            let caller = slot.current().expect("cloud caller recorded");
+            assert_eq!(caller.roles, vec![role.to_owned()]);
+            assert_eq!(grants.writes_definitions(&caller.roles), expect_admin);
+            assert_eq!(grants.provisions(&caller.roles), expect_admin);
+            assert_eq!(
+                grants
+                    .capabilities(&caller.roles)
+                    .contains(&ReadCapability::Sources),
+                expect_admin
+            );
+            for object_type in CLOUD_TYPES {
+                let access = collection_access(
+                    &scope,
+                    &caller.subject_id,
+                    ReadCapability::Values,
+                    object_type,
+                );
+                assert!(declared_reads.permits_request(&caller, &access));
+            }
+            let provision = provisioners.authorize(&AccessRequest {
+                scope: &scope,
+                actor: Some(&resolved),
+                operation: Operation::ProvisionCell,
+            });
+            assert_eq!(provision.is_ok(), expect_admin);
+            principals.end_request();
+        }
+    }
+
+    #[test]
+    fn cell_zero_rejects_unauthenticated_non_cloud_and_foreign_principals() {
+        let (signer, scope, slot, principals) = cell_zero_harness();
+        let grants = HostProfile::CellZero.grant_table();
+        let provisioners = Provisioners::new(grants, Arc::clone(&slot));
+        let declared_reads = cloud_pack_reads();
+
+        // Unauthenticated caller fails closed.
+        assert!(principals.resolve(None, TEST_NOW).is_none());
+        assert!(slot.current().is_none());
+        assert!(
+            provisioners
+                .authorize(&AccessRequest {
+                    scope: &scope,
+                    actor: None,
+                    operation: Operation::ProvisionCell,
+                })
+                .is_err()
+        );
+
+        // Non-cloud Studio principals, service cloud.admin, and foreign-org tokens fail closed.
+        for (label, kind, org, role, amr) in [
+            ("studio owner", "user", CELL_ZERO_ORG, "owner", "password"),
+            ("studio admin", "user", CELL_ZERO_ORG, "admin", "password"),
+            ("studio member", "user", CELL_ZERO_ORG, "member", "password"),
+            ("studio viewer", "user", CELL_ZERO_ORG, "viewer", "password"),
+            (
+                "service cloud.admin",
+                "service",
+                CELL_ZERO_ORG,
+                "cloud.admin",
+                "api_key",
+            ),
+            (
+                "foreign org reconciler",
+                "service",
+                "org_other",
+                "cloud.reconciler",
+                "api_key",
+            ),
+        ] {
+            let auth = format!("Bearer {}", sign_token(&signer, "u1", kind, org, role, amr));
+            assert!(
+                principals.resolve(Some(&auth), TEST_NOW).is_none(),
+                "{label} must be refused by CellZero"
+            );
+            assert!(slot.current().is_none());
+            principals.end_request();
+        }
+
+        // Even if a non-cloud caller reached the grant table or declared read PDP, both fail closed.
+        let studio_owner = Caller {
+            subject_id: "user:outsider".to_owned(),
+            roles: vec!["owner".to_owned()],
+            actor_kind: "user",
+            role_table: STUDIO_ROLES.version,
+            accountable_person: None,
+        };
+        assert!(grants.capabilities(&studio_owner.roles).is_empty());
+        assert!(!grants.writes_definitions(&studio_owner.roles));
+        assert!(!grants.provisions(&studio_owner.roles));
+        for object_type in CLOUD_TYPES {
+            let access = collection_access(
+                &scope,
+                &studio_owner.subject_id,
+                ReadCapability::Population,
+                object_type,
+            );
+            assert!(!declared_reads.permits_request(&studio_owner, &access));
+        }
+    }
+
+    #[test]
+    fn cell_zero_issuer_keys_retain_cloud_roles_across_jwks_refresh() {
+        let signer = test_signing_key();
+        let jwks = test_jwks(&signer);
+        let scope = cell_zero_scope();
+        let reconciler_jwt = sign_token(
+            &signer,
+            "reconciler-1",
+            "service",
+            CELL_ZERO_ORG,
+            "cloud.reconciler",
+            "api_key",
+        );
+        let studio_jwt = sign_token(&signer, "u1", "user", CELL_ZERO_ORG, "owner", "password");
+        let keys = IssuerKeys::with_roles(
+            TEST_ISSUER,
+            &jwks,
+            HostProfile::CellZero.role_table(),
+            TEST_NOW,
+        )
+        .expect("cell zero issuer keys");
+        assert!(keys.principal(&reconciler_jwt, &scope, TEST_NOW).is_some());
+        assert!(keys.principal(&studio_jwt, &scope, TEST_NOW).is_none());
+        let later = TEST_NOW.saturating_add(60);
+        keys.replace_jwks(&jwks, later).expect("jwks refresh");
+        assert!(keys.principal(&reconciler_jwt, &scope, later).is_some());
+        assert!(keys.principal(&studio_jwt, &scope, later).is_none());
+    }
 
     #[test]
     fn engine_transport_refuses_cleartext_tokens_off_the_machine() {
