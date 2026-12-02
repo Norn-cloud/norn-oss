@@ -826,7 +826,7 @@ trait StoreExt {
     fn obj(&self, world: &str, ty: &str, key: &str) -> Option<norn_cell::ObjectRecord>;
 }
 
-impl StoreExt for CellStore {
+impl<E: norn_cell::engine::SqlEngine> StoreExt for CellStore<E> {
     fn put_batch(&mut self, logical_time: u64, writes: Vec<FactWriteRow>) -> CommitOutcome {
         self.commit(&batch(logical_time, writes)).expect("commit")
     }

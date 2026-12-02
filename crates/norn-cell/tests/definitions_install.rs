@@ -417,7 +417,7 @@ trait StoreExt {
     fn obj(&self, world: &str, ty: &str, key: &str) -> Option<norn_cell::ObjectRecord>;
 }
 
-impl StoreExt for CellStore {
+impl<E: SqlEngine> StoreExt for CellStore<E> {
     fn try_inst(
         &mut self,
         model: &Model,
