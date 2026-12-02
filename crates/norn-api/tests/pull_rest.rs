@@ -369,7 +369,7 @@ const CONFIG: &str = r#"[
 
 /// The sandbox's single-label hosts, which a deployment admits by listing
 /// them (SYNC-URL-1, `NORN_SOURCE_ALLOWED_HOSTS`).
-const SANDBOX_HOSTS: &str = "erpnext-rest,odoo-rest";
+const SANDBOX_HOSTS: &str = "erpnext.example,odoo.example";
 
 fn secrets() -> BTreeMap<String, String> {
     BTreeMap::from([

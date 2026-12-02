@@ -1,3 +1,6 @@
+// Typed schema, tool, and toolkit declarations.
+// Covers their extraction into authoring artifacts.
+
 import { Data, Schema } from "effect"
 import { Tool, Toolkit } from "effect/unstable/ai"
 
