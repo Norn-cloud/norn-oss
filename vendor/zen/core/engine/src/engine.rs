@@ -1,9 +1,9 @@
-use crate::EvaluationError;
 use crate::decision::Decision;
 use crate::decision_graph::graph::DecisionGraphResponse;
 use crate::error::ContentKindError;
 use crate::loader::{DynamicLoader, LoaderResult, NoopLoader};
 use crate::model::{DecisionContent, GraphContent};
+use crate::EvaluationError;
 use serde_json::Value;
 use std::fmt::Debug;
 use std::sync::Arc;

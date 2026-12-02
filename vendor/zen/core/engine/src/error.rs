@@ -1,6 +1,6 @@
-use crate::DecisionGraphValidationError;
 use crate::engine::EvaluationTraceKind;
 use crate::loader::LoaderError;
+use crate::DecisionGraphValidationError;
 use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
 use serde_json::Value;

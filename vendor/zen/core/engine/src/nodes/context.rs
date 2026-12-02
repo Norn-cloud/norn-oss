@@ -1,12 +1,12 @@
-use crate::ZEN_CONFIG;
-use crate::nodes::NodeError;
 use crate::nodes::definition::{NodeDataType, TraceDataType};
 use crate::nodes::extensions::NodeHandlerExtensions;
 use crate::nodes::result::{NodeResponse, NodeResult};
+use crate::nodes::NodeError;
+use crate::ZEN_CONFIG;
 use serde_json::Value;
 use std::cell::RefCell;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use zen_expression::Isolate;
 use zen_types::variable::{ToVariable, Variable};
 

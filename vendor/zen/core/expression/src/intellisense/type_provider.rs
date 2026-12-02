@@ -151,12 +151,7 @@ impl TypesProvider {
                 if let Some(f) = from {
                     let from_type = self.determine(f, scope.clone());
                     if !from_type.satisfies(&VariableType::Number) {
-                        self.set_error(
-                            f,
-                            format!(
-                                "Invalid slice index: expected a `number`, but found `{from_type}`."
-                            ),
-                        );
+                        self.set_error(f, format!("Invalid slice index: expected a `number`, but found `{from_type}`."));
                     }
                 }
 
@@ -296,9 +291,7 @@ impl TypesProvider {
                         };
                         Self::maybe_nullable(field, node_nullable)
                     }
-                    _ => Error(format!(
-                        "Expression of type `{property_type}` cannot be used to index `{node_type}`."
-                    )),
+                    _ => Error(format!("Expression of type `{property_type}` cannot be used to index `{node_type}`.")),
                 }
             }
             Node::Binary {
@@ -314,13 +307,8 @@ impl TypesProvider {
                         ArithmeticOperator::Add => match (left_type.widen(), right_type.widen()) {
                             (VariableType::Number, VariableType::Number) => V(VariableType::Number),
                             (VariableType::String, VariableType::String) => V(VariableType::String),
-                            (
-                                VariableType::Any,
-                                VariableType::Number | VariableType::String | VariableType::Any,
-                            ) => V(VariableType::Any),
-                            (VariableType::Number | VariableType::String, VariableType::Any) => {
-                                V(VariableType::Any)
-                            }
+                            (VariableType::Any, VariableType::Number | VariableType::String | VariableType::Any) => V(VariableType::Any),
+                            (VariableType::Number | VariableType::String, VariableType::Any) => V(VariableType::Any),
                             _ => Error(format!(
                                 "Operator `{operator}` cannot be applied to types `{left_type}` and `{right_type}`."
                             )),
@@ -329,68 +317,55 @@ impl TypesProvider {
                         | ArithmeticOperator::Multiply
                         | ArithmeticOperator::Divide
                         | ArithmeticOperator::Modulus
-                        | ArithmeticOperator::Power => {
-                            match (left_type.deref(), right_type.deref()) {
-                                (
-                                    VariableType::Number | VariableType::Any,
-                                    VariableType::Number | VariableType::Any,
-                                ) => V(VariableType::Number),
-                                _ => Error(format!(
-                                    "Operator `{operator}` cannot be applied to types `{left_type}` and `{right_type}`."
-                                )),
-                            }
-                        }
+                        | ArithmeticOperator::Power => match (left_type.deref(), right_type.deref()) {
+                            (VariableType::Number | VariableType::Any, VariableType::Number | VariableType::Any) => V(VariableType::Number),
+                            _ => Error(format!(
+                                "Operator `{operator}` cannot be applied to types `{left_type}` and `{right_type}`."
+                            )),
+                        },
                     },
                     Operator::Logical(l) => match l {
                         LogicalOperator::And | LogicalOperator::Or | LogicalOperator::Not => {
                             match (left_type.deref(), right_type.deref()) {
-                                (
-                                    VariableType::Bool | VariableType::Any,
-                                    VariableType::Bool | VariableType::Any,
-                                ) => V(VariableType::Bool),
+                                (VariableType::Bool | VariableType::Any, VariableType::Bool | VariableType::Any) => V(VariableType::Bool),
                                 _ => Error(format!(
                                     "Operator `{operator}` cannot be applied to types `{left_type}` and `{right_type}`."
                                 )),
                             }
                         }
-                        LogicalOperator::NullishCoalescing => match &left_type.kind {
-                            VariableType::Nullable(inner) => {
-                                V(inner.as_ref().merge(&right_type.kind))
-                            }
-                            VariableType::Null => {
-                                if self.strict {
-                                    on_fly_error.replace(
+                        LogicalOperator::NullishCoalescing => {
+                            match &left_type.kind {
+                                VariableType::Nullable(inner) => {
+                                    V(inner.as_ref().merge(&right_type.kind))
+                                }
+                                VariableType::Null => {
+                                    if self.strict {
+                                        on_fly_error.replace(
                                             "Lint: Left-hand side of `??` is always null; the fallback is always used.".to_string(),
                                         );
+                                    }
+                                    TypeInfo::from(right_type.kind)
                                 }
-                                TypeInfo::from(right_type.kind)
-                            }
-                            VariableType::Any => TypeInfo::from(left_type.kind),
-                            _ => {
-                                if self.strict {
-                                    on_fly_error.replace(format!(
+                                VariableType::Any => TypeInfo::from(left_type.kind),
+                                _ => {
+                                    if self.strict {
+                                        on_fly_error.replace(format!(
                                             "Lint: Left-hand side of `??` is never null (`{left_type}`); the fallback is redundant."
                                         ));
+                                    }
+                                    TypeInfo::from(left_type.kind)
                                 }
-                                TypeInfo::from(left_type.kind)
                             }
-                        },
+                        }
                     },
                     Operator::Comparison(comp) => match comp {
                         ComparisonOperator::Equal => {
                             match check_enum_comparison(&left_type, &right_type) {
-                                Some(Some(err)) => {
-                                    on_fly_error.replace(err);
-                                }
+                                Some(Some(err)) => { on_fly_error.replace(err); }
                                 Some(None) => {}
                                 None => {
-                                    let always_false =
-                                        Self::structured_comparison(&left_type, &right_type)
-                                            || (types_disjoint(&left_type, &right_type)
-                                                && !left_type.is_nullable()
-                                                && !right_type.is_nullable()
-                                                && !left_type.is_null()
-                                                && !right_type.is_null());
+                                    let always_false = Self::structured_comparison(&left_type, &right_type)
+                                        || (types_disjoint(&left_type, &right_type) && !left_type.is_nullable() && !right_type.is_nullable() && !left_type.is_null() && !right_type.is_null());
                                     if always_false {
                                         on_fly_error.replace(format!(
                                             "Hint: Expression will always evaluate to `false` because `{left_type}` != `{right_type}`."
@@ -400,21 +375,14 @@ impl TypesProvider {
                             }
 
                             V(VariableType::Bool)
-                        }
+                        },
                         ComparisonOperator::NotEqual => {
                             match check_enum_comparison(&left_type, &right_type) {
-                                Some(Some(err)) => {
-                                    on_fly_error.replace(err);
-                                }
+                                Some(Some(err)) => { on_fly_error.replace(err); }
                                 Some(None) => {}
                                 None => {
-                                    let always_true =
-                                        Self::structured_comparison(&left_type, &right_type)
-                                            || (types_disjoint(&left_type, &right_type)
-                                                && !left_type.is_nullable()
-                                                && !right_type.is_nullable()
-                                                && !left_type.is_null()
-                                                && !right_type.is_null());
+                                    let always_true = Self::structured_comparison(&left_type, &right_type)
+                                        || (types_disjoint(&left_type, &right_type) && !left_type.is_nullable() && !right_type.is_nullable() && !left_type.is_null() && !right_type.is_null());
                                     if always_true {
                                         on_fly_error.replace(format!(
                                             "Hint: Expression will always evaluate to `true` because `{left_type}` != `{right_type}`."
@@ -424,66 +392,46 @@ impl TypesProvider {
                             }
 
                             V(VariableType::Bool)
-                        }
+                        },
                         ComparisonOperator::LessThan
                         | ComparisonOperator::GreaterThan
                         | ComparisonOperator::LessThanOrEqual
-                        | ComparisonOperator::GreaterThanOrEqual => {
-                            match (left_type.deref(), right_type.deref()) {
-                                (
-                                    VariableType::Date | VariableType::Any,
-                                    VariableType::Date | VariableType::Any,
-                                ) => V(VariableType::Bool),
-                                (
-                                    VariableType::Timestamp | VariableType::Any,
-                                    VariableType::Timestamp | VariableType::Any,
-                                ) => V(VariableType::Bool),
-                                (
-                                    VariableType::Number | VariableType::Any,
-                                    VariableType::Number | VariableType::Any,
-                                ) => V(VariableType::Bool),
-                                _ => Error(format!(
-                                    "Operator `{operator}` cannot be applied to types `{left_type}` and `{right_type}`."
-                                )),
-                            }
-                        }
-                        ComparisonOperator::In | ComparisonOperator::NotIn => {
-                            match (left_type.widen(), right_type.widen()) {
-                                (_, VariableType::Array(inner_type)) => {
-                                    match check_enum_comparison(&left_type, &inner_type) {
-                                        Some(Some(err)) => {
-                                            on_fly_error.replace(err);
-                                        }
-                                        Some(None) => {}
-                                        None => {
-                                            if types_disjoint(&left_type, &inner_type) {
-                                                let expected = match comp {
-                                                    ComparisonOperator::In => "false",
-                                                    _ => "true",
-                                                };
+                        | ComparisonOperator::GreaterThanOrEqual => match (left_type.deref(), right_type.deref()) {
+                            (VariableType::Date | VariableType::Any, VariableType::Date | VariableType::Any) => V(VariableType::Bool),
+                            (VariableType::Timestamp | VariableType::Any, VariableType::Timestamp | VariableType::Any) => V(VariableType::Bool),
+                            (VariableType::Number | VariableType::Any, VariableType::Number | VariableType::Any) => V(VariableType::Bool),
+                            _ => Error(format!(
+                                "Operator `{operator}` cannot be applied to types `{left_type}` and `{right_type}`."
+                            )),
+                        },
+                        ComparisonOperator::In | ComparisonOperator::NotIn => match (left_type.widen(), right_type.widen()) {
+                            (_, VariableType::Array(inner_type)) => {
+                                match check_enum_comparison(&left_type, &inner_type) {
+                                    Some(Some(err)) => { on_fly_error.replace(err); }
+                                    Some(None) => {}
+                                    None => {
+                                        if types_disjoint(&left_type, &inner_type) {
+                                            let expected = match comp {
+                                                ComparisonOperator::In => "false",
+                                                _ => "true"
+                                            };
 
-                                                on_fly_error.replace(format!(
+                                            on_fly_error.replace(format!(
                                                 "Hint: Expression will always evaluate to `{expected}`. because array contains element of type `{inner_type}`, and `{left_type}` != `{inner_type}`."
                                             ));
-                                            }
                                         }
                                     }
+                                }
 
-                                    V(VariableType::Bool)
-                                }
-                                (
-                                    VariableType::Number | VariableType::Date,
-                                    VariableType::Interval,
-                                ) => V(VariableType::Bool),
-                                (VariableType::String, VariableType::Object(_)) => {
-                                    V(VariableType::Bool)
-                                }
-                                (VariableType::Any, _) => V(VariableType::Bool),
-                                (_, VariableType::Any) => V(VariableType::Bool),
-                                _ => Error(format!(
-                                    "Operator `{operator}` cannot be applied to types `{left_type}` and `{right_type}`."
-                                )),
-                            }
+                                V(VariableType::Bool)
+                            },
+                            (VariableType::Number | VariableType::Date, VariableType::Interval) => V(VariableType::Bool),
+                            (VariableType::String, VariableType::Object(_)) => V(VariableType::Bool),
+                            (VariableType::Any, _) => V(VariableType::Bool),
+                            (_, VariableType::Any) => V(VariableType::Bool),
+                            _ => Error(format!(
+                                "Operator `{operator}` cannot be applied to types `{left_type}` and `{right_type}`."
+                            ))
                         }
                     },
                     _ => V(VariableType::Any),
@@ -882,9 +830,7 @@ impl TypesProvider {
             if let Some(node) = arg_nodes.first() {
                 self.set_error(
                     node,
-                    format!(
-                        "Argument of type `{arg}` may be `null`; use `?? []` to provide a fallback."
-                    ),
+                    format!("Argument of type `{arg}` may be `null`; use `?? []` to provide a fallback."),
                 );
             }
         }

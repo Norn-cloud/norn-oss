@@ -1,7 +1,7 @@
 use crate::compiler::{Compare, FetchFastTarget, Jump, Opcode};
 use crate::functions::arguments::Arguments;
 use crate::functions::registry::FunctionRegistry;
-use crate::functions::{MethodRegistry, internal};
+use crate::functions::{internal, MethodRegistry};
 use crate::scope::Scope;
 use crate::variable::Variable;
 use crate::variable::Variable::*;
@@ -157,7 +157,7 @@ fn check_scaled_value(
                 return Err(OpcodeErr {
                     opcode: "ScaledArithmetic".into(),
                     message: "unsupported profiled value".into(),
-                });
+                })
             }
         }
     }
@@ -410,7 +410,7 @@ impl<'parent_ref, 'bytecode_ref> VMInner<'parent_ref, 'bytecode_ref> {
                         continue;
                     }
                     Opcode::In if exact => {
-                        return Err(failure("membership outside the exact arithmetic profile"));
+                        return Err(failure("membership outside the exact arithmetic profile"))
                     }
                     Opcode::Negate if exact && !at_rescale => {
                         if let Some(Number(number)) = self.peek(0) {
@@ -1522,15 +1522,15 @@ impl VMInner<'_, '_> {
                     && !meter.exact_arithmetic()
                     && !self.in_exact_site_scope() =>
             {
-                return Ok(());
+                return Ok(())
             }
             Opcode::ExactSiteEnd if matches!(self.exact_sites.last(), Some(ExactFrame::Legacy)) => {
-                return Ok(());
+                return Ok(())
             }
             Opcode::Rescale { .. }
                 if matches!(self.exact_sites.last(), Some(ExactFrame::Legacy)) =>
             {
-                return meter.charge(4).map_err(crate::vm::VMError::BudgetExhausted);
+                return meter.charge(4).map_err(crate::vm::VMError::BudgetExhausted)
             }
             _ => {}
         }
@@ -1552,7 +1552,7 @@ impl VMInner<'_, '_> {
     /// result above it exhausts the meter regardless of the exact value.
     fn data_cost(&self, op: &Opcode, cap: u64, steps: &mut u64) -> u64 {
         use crate::functions::{FunctionKind, InternalFunction as F};
-        use crate::meter::cost::{REGEX_COMPILE, deep_size_capped, nested_size_capped, size};
+        use crate::meter::cost::{deep_size_capped, nested_size_capped, size, REGEX_COMPILE};
         use std::cell::Cell;
 
         let size_of = |n: usize| self.peek(n).map(size).unwrap_or(0);

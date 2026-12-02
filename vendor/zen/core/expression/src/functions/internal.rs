@@ -386,10 +386,10 @@ impl From<&InternalFunction> for Rc<dyn FunctionDefinition> {
 pub(crate) mod imp {
     use crate::functions::arguments::Arguments;
     use crate::functions::{MAX_JOIN_BYTES, MAX_TAKE_SCALARS, MAX_TOKEN_BYTES, MAX_TOKEN_COUNT};
-    use crate::vm::VmDate;
     use crate::vm::date::DynamicVariableExt;
+    use crate::vm::VmDate;
     use crate::{Variable as V, Variable};
-    use anyhow::{Context, anyhow};
+    use anyhow::{anyhow, Context};
     use regex_lite::Regex;
     use rust_decimal::prelude::{FromPrimitive, ToPrimitive};
     use rust_decimal::{Decimal, RoundingStrategy};

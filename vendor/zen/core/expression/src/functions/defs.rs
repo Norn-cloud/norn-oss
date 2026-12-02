@@ -1,6 +1,6 @@
-use crate::Variable;
 use crate::functions::arguments::Arguments;
 use crate::variable::VariableType;
+use crate::Variable;
 use std::rc::Rc;
 
 pub trait FunctionDefinition {
@@ -197,9 +197,7 @@ impl FunctionDefinition for CompositeFunction {
             })
             .collect::<Vec<_>>()
             .join("\n");
-        typecheck.general = Some(format!(
-            "No function overload matches provided arguments. Available overloads:\n{available_signatures}"
-        ));
+        typecheck.general = Some(format!("No function overload matches provided arguments. Available overloads:\n{available_signatures}"));
 
         typecheck
     }

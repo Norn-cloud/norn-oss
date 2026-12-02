@@ -7,8 +7,8 @@ use serde::Serialize;
 use std::ops::Deref;
 use std::rc::Rc;
 use std::sync::Arc;
-use zen_expression::Isolate;
 use zen_expression::variable::ToVariable;
+use zen_expression::Isolate;
 use zen_types::decision::{
     DecisionTableContent, DecisionTableHitPolicy, DecisionTableInputField, TransformAttributes,
 };

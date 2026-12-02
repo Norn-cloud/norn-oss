@@ -5,8 +5,8 @@ use crate::lexer::token::{
     Bracket, ComparisonOperator, Identifier, LogicalOperator, Operator, Token, TokenKind,
 };
 use crate::lexer::{LexerError, QuotationMark, TemplateString};
-use bumpalo::Bump;
 use bumpalo::collections::Vec as BumpVec;
+use bumpalo::Bump;
 use std::str::FromStr;
 
 #[derive(Debug, Default)]

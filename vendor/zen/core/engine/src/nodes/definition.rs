@@ -1,6 +1,6 @@
-use crate::nodes::NodeError;
 use crate::nodes::context::NodeContext;
 use crate::nodes::result::NodeResult;
+use crate::nodes::NodeError;
 use serde::{Deserialize, Serialize};
 use std::fmt::Debug;
 use zen_types::decision::TransformAttributes;
