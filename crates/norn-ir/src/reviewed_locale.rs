@@ -61,7 +61,9 @@ impl QuestionWording {
     }
 }
 
+/// REVIEWED-LOCALE-1: every entry is complete, tags are unique ignoring case,
 /// and selection matches exactly without fallback. Preserve 's wire errors.
+///
 /// # Errors
 /// Returns the existing wording code for invalid, duplicate or incomplete entries.
 pub fn validate<T>(

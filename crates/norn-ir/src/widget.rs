@@ -1,4 +1,5 @@
 //! Typed WidgetIR root: the payload of a `widget` artifact.
+//!
 //! WidgetIR is the canonical UI model (AGENTS.md); OpenUI/shadcn renderers are
 //! projection hints only. The shape mirrors today's validator exactly; nested
 //! objects keep unchecked members in `additional` (see [`crate::members`]).

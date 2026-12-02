@@ -1,5 +1,6 @@
 //! Decider laws and a pre-extraction reference for the ring-0 action
 //! transition.
+//!
 //! The model is a transcription of the check order `norn-engine`'s
 //! `commit_versioned_action_effect` applied before the extraction (identity →
 //! protocol ownership → exact replay → duplicate/missing preconditions → CAS
@@ -313,36 +314,23 @@ fn foreign_transition_ids_are_refused_before_replay() {
 
 #[test]
 fn action_command_scope_fails_closed_before_identity_fields() {
+    use ActionCommandRejection::{BlankField, MissingOrgScope};
     let shape = |org_id, action_id, action_version, idempotency_key| ActionCommandShape {
         org_id,
         action_id,
         action_version,
         idempotency_key,
     };
-    assert_eq!(
-        check_action_command(&shape(None, "", None, "")),
-        Err(ActionCommandRejection::MissingOrgScope)
-    );
-    assert_eq!(
-        check_action_command(&shape(Some("  "), "a", None, "k")),
-        Err(ActionCommandRejection::MissingOrgScope)
-    );
-    assert_eq!(
-        check_action_command(&shape(Some("org"), " ", None, "k")),
-        Err(ActionCommandRejection::BlankField)
-    );
-    assert_eq!(
-        check_action_command(&shape(Some("org"), "a", Some(""), "k")),
-        Err(ActionCommandRejection::BlankField)
-    );
-    assert_eq!(
-        check_action_command(&shape(Some("org"), "a", None, "\t")),
-        Err(ActionCommandRejection::BlankField)
-    );
-    assert_eq!(
-        check_action_command(&shape(Some("org"), "a", Some("1"), "k")),
-        Ok(())
-    );
+    for (command, expected) in [
+        (shape(None, "", None, ""), Err(MissingOrgScope)),
+        (shape(Some("  "), "a", None, "k"), Err(MissingOrgScope)),
+        (shape(Some("org"), " ", None, "k"), Err(BlankField)),
+        (shape(Some("org"), "a", Some(""), "k"), Err(BlankField)),
+        (shape(Some("org"), "a", None, "\t"), Err(BlankField)),
+        (shape(Some("org"), "a", Some("1"), "k"), Ok(())),
+    ] {
+        assert_eq!(check_action_command(&command), expected, "{command:?}");
+    }
 }
 
 // ------------------------------------------------- authorization stage

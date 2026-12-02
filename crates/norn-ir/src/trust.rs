@@ -1,5 +1,6 @@
 //! VIEW-TRUST-1: how far a definition's output can be trusted without
 //! running it.
+//!
 //! Levels order strongest first: `Native < Proven < ContractChecked <
 //! Opaque` under [`Ord`], so composing definitions takes the maximum, the
 //! weakest level of its parts ([`TrustLevel::compose`]).

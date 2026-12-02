@@ -4,6 +4,7 @@
 //!
 //! Every section is the summary of an existing read, under that read's own
 //! gates, and nothing else:
+//!
 //! - **Held-back records, grouped by the rule that holds them.** A type is
 //!   scanned only when the caller passes its collection gate (as
 //!   `GET /v1/objects/{type}:quarantined`), and a record is listed only when
@@ -18,6 +19,7 @@
 //! - **Sources with errors**: `source.Connection` records whose last sync
 //!   `failed` or was `partial`, through `GET /v1/objects/source.Connection`'s
 //!   own query, gates and projection.
+//!
 //! A suggested fix is computed by the server from the law the finding pins,
 //! never per pack: for an equality law `self.p == <rhs>`, the expected value
 //! is `<rhs>` over the values the law compared (the finding's DIAG-REASON-1
@@ -83,7 +85,7 @@ pub const MAX_INBOX_SOURCES: usize = 20;
 pub const SOURCE_SCAN_BOUND: usize = 500;
 /// Links read in each direction to find what a record's law compared.
 const NEIGHBOR_BOUND: usize = 64;
-/// The connection type sync reports land as.
+/// The connection type sync reports land as (SYNC-REPORT-1).
 const CONNECTION_TYPE: &str = crate::sources::CONNECTION_TYPE;
 
 /// `GET /v1/inbox` query: the scope.

@@ -1,4 +1,5 @@
 //! Compartmented need-to-know disclosure benchmark.
+//!
 //! Exercises incomparable flat compartments (`compartment.alpha`,
 //! `compartment.beta`) and their conjunction (`compartment.alpha` +
 //! `compartment.beta`) over a typed TypeScript pack compiled into
@@ -16,6 +17,7 @@
 //!   positive `ACTION-REF-IFC-1` allow witness with committed link verification,
 //!   marked predicate influence refusal leaving state unchanged, and
 //!   conjunction taint propagation.
+//!
 //! Honest scope: models flat incomparable need-to-know compartments and their
 //! conjunction; makes no claim of ordered Bell-LaPadula dominance.
 #[cfg(not(target_arch = "wasm32"))]

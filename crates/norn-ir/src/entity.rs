@@ -1,15 +1,17 @@
 //! Typed Entity and Relation roots.
+//!
 //! An `entity` artifact payload has two forms, selected by the presence of
 //! `entityVersion`:
+//!
 //! - **EntityIR v1** (no `entityVersion`): [`EntityRootV1`], the map-backed
 //!   form every existing fixture and stored artifact uses (`objectKind` and a
 //!   `fields` map of eight JSON-typed field kinds). Its wire bytes and hashes
 //!   are unchanged: v1 payloads are never rewritten into v2, because lowering
-//!  is not canonicalization. `norn_checker::entity_lowering` (
-//!  ) lowers a v1 root into the v2 structs for consumers.
+//!   is not canonicalization. `norn_checker::entity_lowering`
+//!   lowers a v1 root into the v2 structs for consumers.
 //! - **EntityIR v2** (`entityVersion` [`ENTITY_IR_V2_VERSION`]): exactly one
 //!   EntityIR v2 definition from [`crate::entity_v2`], in one of five
-//!  definition forms selected by the member that carries it:
+//!   definition forms selected by the member that carries it:
 //!   - `objectType` ([`EntityRootV2`]): one [`ObjectTypeDef`] — properties,
 //!     identity, inheritance, interfaces, links, and invariants;
 //!   - `interface` ([`EntityInterfaceRootV2`]): one [`InterfaceDef`];

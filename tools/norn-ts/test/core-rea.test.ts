@@ -10,23 +10,31 @@ import { checker } from "./checker.ts"
 // registry/core/artifacts/<artifactId>.json.
 const REPO = resolve(TOOL_ROOT, "../..")
 
-function pack() {
+function corePack() {
   const result = compilePack(join(REPO, "registry/core/src"), { scope: {}, registry: "registry/core", root: REPO })
   if (!result.ok) throw new Error(JSON.stringify(result.failures))
   return result
 }
 
-/** The artifacts compiled from one module of the core registry source. */
-function fromModule(compiled: ReturnType<typeof pack>, module: string) {
+function reaPack() {
+  const result = compilePack(join(REPO, "registry/packs/rea"), { scope: {}, registry: "registry/packs/rea", root: REPO })
+  if (!result.ok) throw new Error(JSON.stringify(result.failures))
+  return result
+}
+
+/** The artifacts compiled from one module of a registry source directory. */
+function fromModule(compiled: ReturnType<typeof corePack>, module: string) {
   return compiled.artifacts.filter((artifact) => compiled.sources.get((artifact as { artifactId: string }).artifactId)?.endsWith(module))
 }
 
 const PRIMITIVES = [
   "core.Agent",
   "core.AgentRole",
+  "core.BalancedConversion",
   "core.Claim",
   "core.Commitment",
   "core.Conversion",
+  "core.DualityExchange",
   "core.EconomicEvent",
   "core.Exchange",
   "core.Hold",
@@ -40,6 +48,9 @@ const PRIMITIVES = [
 ]
 
 const CORE_LAWS = [
+  "core.BalancedConversion.inputs_and_outputs",
+  "core.DualityExchange.duality_transfers",
+  "core.DualityExchange.participation_agents",
   "core.EconomicEvent.reversal_matches_original",
   "core.Hold.measure_matches_resource",
   "core.HoldableResource.open_holds_within_quantity",
@@ -49,8 +60,8 @@ const CORE_LAWS = [
   "core.ValuedLedgerEffect.currency_matches_event",
 ]
 
-test("the core physics pack declares exactly its primitives and executable core laws", () => {
-  const ids = fromModule(pack(), "rea.ts").map((artifact) => (artifact as { artifactId: string }).artifactId).sort()
+test("the L2 REA profile pack declares exactly its primitives and executable REA laws", () => {
+  const ids = fromModule(reaPack(), "rea.ts").map((artifact) => (artifact as { artifactId: string }).artifactId).sort()
   const expected = [
     ...PRIMITIVES.map((name) => `${name}.interface`),
     ...CORE_LAWS.map((name) => `${name}.law`),
@@ -58,23 +69,26 @@ test("the core physics pack declares exactly its primitives and executable core 
   expect(ids).toEqual(expected)
 })
 
-test("checked-in core physics artifacts are exactly the compiler's output", () => {
-  for (const artifact of pack().artifacts) {
+test("checked-in core and REA artifacts are exactly the compiler's output", () => {
+  for (const artifact of corePack().artifacts) {
     const id = (artifact as { artifactId: string }).artifactId
     expect(readFileSync(join(REPO, "registry/core/artifacts", `${id}.json`), "utf8")).toBe(`${JSON.stringify(artifact, null, 2)}\n`)
   }
+  for (const artifact of reaPack().artifacts) {
+    const id = (artifact as { artifactId: string }).artifactId
+    expect(readFileSync(join(REPO, "registry/packs/rea/artifacts", `${id}.json`), "utf8")).toBe(`${JSON.stringify(artifact, null, 2)}\n`)
+  }
 })
 
-// The primitives depend only on the shared value types. The rest of the public
-// registry is not a closed set yet (core.Order names core.Party), so it is not
-// part of this admission.
+// The primitives depend only on the shared value types.
 const VALUE_TYPES = new Set(["core.value_types.entity", "std.value_types.entity", "core.time"])
 
-test.skipIf(!checker)("Rust admits the core physics and temporal interfaces over the shared value types", () => {
-  const compiled = pack()
-  const base = compiled.baseArtifacts.filter((artifact) => VALUE_TYPES.has((artifact as { artifactId: string }).artifactId))
+test.skipIf(!checker)("Rust admits the L2 REA profile and temporal interfaces over the shared value types", () => {
+  const compiledCore = corePack()
+  const compiledRea = reaPack()
+  const base = compiledCore.baseArtifacts.filter((artifact) => VALUE_TYPES.has((artifact as { artifactId: string }).artifactId))
   expect(base.length).toBe(VALUE_TYPES.size)
-  const interfaces = [...fromModule(compiled, "rea.ts"), ...fromModule(compiled, "time.ts")]
+  const interfaces = [...fromModule(compiledRea, "rea.ts"), ...fromModule(compiledCore, "time.ts")]
   const report = checkPack(checker!, JSON.parse(JSON.stringify(interfaces)), JSON.parse(JSON.stringify(base)))
   expect(report.diagnostics.diagnostics).toEqual([])
   expect(report.admitted).toBe(true)
@@ -105,7 +119,7 @@ function bothCommitmentAndClaim(artifacts: ReadonlyArray<Payload>): string[] {
 }
 
 test("no registry type is both a core.Commitment and a core.Claim", () => {
-  const compiled = pack()
+  const compiled = reaPack()
   const claim = compiled.artifacts.find((artifact) => (artifact as { artifactId: string }).artifactId === "core.Claim.interface") as { payload?: { interface?: { disjointWith?: string[] } } }
   expect(claim?.payload?.interface?.disjointWith).toEqual(["core.Commitment"])
   const all = [...compiled.artifacts, ...compiled.baseArtifacts] as Payload[]

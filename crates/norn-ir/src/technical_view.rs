@@ -1,5 +1,6 @@
-//! The technical-view vocabulary (
+//! The technical-view vocabulary.
 //! "One object definition, two projections").
+//!
 //! The OpenMetadata-shaped technical vocabulary is ordinary `EntityIR` object
 //! types in the [`TECHNICAL_NAMESPACE`] namespace ([`TechnicalType`]):
 //! `Source`, `Dataset`, `Table`, `Column`, `Pipeline`, `Mapping`,
@@ -112,6 +113,7 @@ impl LineageRelation {
         }
     }
 
+    /// The ruling's relation name (`backedBy`, `derivedFrom`).
     #[must_use]
     pub const fn relation_name(self) -> &'static str {
         match self {

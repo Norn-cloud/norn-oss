@@ -1,4 +1,5 @@
-//! Schemas for the cell's typed-question answers.
+//! Schemas for the cell's typed-question answers (QUERY-ENGINE-1, ASOF-KNOWLEDGE-1).
+//!
 //! The documents are produced by `norn_cell::compute`; these types only describe
 //! their JSON. Decimals are raw JSON number tokens: read their text, never a
 //! binary float, to keep the server's exact value and scale.
@@ -181,6 +182,9 @@ pub struct NornQueryRow {
     #[serde(default, rename = "nullCounts")]
     #[schema(required = false)]
     pub null_counts: Vec<u64>,
+    /// Contributing members, present when `members` is not listed
+    /// because the population exceeds the question's bound (the analytics
+    /// engine answered); the trace pages them.
     #[serde(default, rename = "memberCount")]
     #[schema(required = false)]
     pub member_count: Option<u64>,
@@ -198,7 +202,7 @@ pub struct NornQueryRow {
 pub struct NornQueryMember {
     /// Original cell object version.
     pub version: u64,
-    /// Operand contributions, in `totals` order; null when withheld.
+    /// Operand contributions, in `totals` order; null when withheld (DATA-VALUES-1).
     #[schema(required = true, schema_with = amounts_schema)]
     pub amounts: Option<Vec<Option<String>>>,
     /// The reader holds no Values grant on this member; absent when false.

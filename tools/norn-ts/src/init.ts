@@ -81,7 +81,7 @@ export async function init(args: readonly string[]): Promise<void> {
 }
 
 /** The registry templates `norn init` lays out from a checkout (`templates/<name>/template.json`). */
-const PACK_TEMPLATES = ["three-systems", "supply-lab"] as const
+const PACK_TEMPLATES = ["three-systems"] as const
 const TEMPLATES = ["starter", "empty", ...PACK_TEMPLATES] as const
 type PackTemplateName = (typeof PACK_TEMPLATES)[number]
 
@@ -112,7 +112,7 @@ interface PackLayout {
 }
 
 /**
- * A pack template (`three-systems`, `supply-lab`): registry packs as a hosted
+ * The `three-systems` pack template: registry packs as a hosted
  * tenant provisions them, from this checkout's registry
  * (`templates/<name>/template.json` names the parts): the host's trusted base
  * from `registry/core`, each pack's generated artifacts, the packs' committed
@@ -128,7 +128,11 @@ function packTemplate(name: PackTemplateName): PackLayout {
   const profile = JSON.parse(readFileSync(join(TOOL_ROOT, "templates", name, "template.json"), "utf8")) as PackProfile
   const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`
   const files: Record<string, string> = {}
-  for (const id of profile.core) files[`definitions/core/${id}.json`] = readFileSync(join(registry, "core/artifacts", `${id}.json`), "utf8")
+  const coreOrRea = (id: string) => {
+    const corePath = join(registry, "core/artifacts", `${id}.json`)
+    return existsSync(corePath) ? corePath : join(registry, "packs/rea/artifacts", `${id}.json`)
+  }
+  for (const id of profile.core) files[`definitions/core/${id}.json`] = readFileSync(coreOrRea(id), "utf8")
   for (const pack of profile.packs) {
     const dir = join(registry, "packs", pack, "artifacts")
     for (const file of readdirSync(dir).filter((name) => name.endsWith(".json")).sort()) files[`definitions/packs/${pack}/${file}`] = readFileSync(join(dir, file), "utf8")

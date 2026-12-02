@@ -32,8 +32,8 @@ impl ActionAuthorizer for Allow {
 fn base() -> Result<Vec<ArtifactEnvelope>> {
     [
         include_str!("../../../registry/core/artifacts/core.units.json"),
-        include_str!("../../../registry/core/artifacts/core.Process.interface.json"),
-        include_str!("../../../registry/core/artifacts/core.Conversion.interface.json"),
+        include_str!("../../../registry/packs/rea/artifacts/core.Process.interface.json"),
+        include_str!("../../../registry/packs/rea/artifacts/core.Conversion.interface.json"),
     ]
     .into_iter()
     .map(|s| serde_json::from_str(s).map_err(Into::into))

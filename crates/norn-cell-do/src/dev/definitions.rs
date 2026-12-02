@@ -1,4 +1,5 @@
 //! Retained definitions from the project's sources (DEV-DEFINITIONS-1).
+//!
 //! An approval (`Norn.approval`, or a `{ kind, id, payload }` JSON document
 //! in a source directory) is not an artifact of the definition set: the cell
 //! retains it beside the set. On a hosted cell a pack's approvals ride its
@@ -8,6 +9,7 @@
 //! (DEV-ONE-AUTHORITY-1: still no network route installs): the same
 //! admission, the same restatement, the same sign-off check. The developer
 //! signs by saving the source; the recorded sign-off names them.
+//!
 //! - DEV-DEFINITIONS-ATOMIC-1 (S1 of ): the set, every changed
 //!   approval, every retirement and the action policy are committed in one
 //!   step under the serving write lock: one store transaction, one
@@ -20,6 +22,7 @@
 //!   so a renamed approval takes over its action with no ungated window.
 //! - A declaration that is not `{ kind, id, payload }`, or an id declared
 //!   twice, refuses before the cell is asked anything.
+//!
 //! DEV-READ-DEFINITIONS-1: a question or dashboard (`{ kind, id, payload }`
 //! JSON in a source directory) changes what the cell answers, never what it
 //! does, so it does not ride the set: once a revision is serving, the dev host
@@ -52,7 +55,7 @@ use super::policy::{self, DevActions};
 pub(crate) const SOURCE_KINDS: [&str; 3] = ["approval", "question", "dashboard"];
 
 /// The source kinds installed after the set, not with it
-/// in install order.
+/// (DEV-READ-DEFINITIONS-1), in install order.
 pub(crate) const READ_KINDS: [&str; 2] = ["question", "dashboard"];
 
 /// The approval revisions to commit with a set, and the events that report
@@ -441,7 +444,13 @@ pub(crate) fn commit<E: SqlEngine>(
         phase: "definitions",
         diagnostics,
     })?;
-    if active.canonical_set == admitted.input.canonical_set && prepared.riding.is_empty() {
+    let keeps_model = host.serving().is_ok_and(|stored| {
+        !norn_api::action_admission::gains_function_commands(stored, &admitted.model)
+    });
+    if active.canonical_set == admitted.input.canonical_set
+        && prepared.riding.is_empty()
+        && keeps_model
+    {
         return Ok(Committed::Unchanged);
     }
     let installed = host
@@ -605,9 +614,8 @@ mod tests {
         assert!(record(&host, "ops.reconvert").is_none());
     }
 
-    /// + S1 of a rename retires the old approval and
-    /// installs the new one in the set's one commit: both revisions name the
-    /// same definitions version and commit, so no call is served between.
+    /// A rename retires the old approval and installs the new one in a single
+    /// commit. Both revisions name the same definitions version and commit.
     #[test]
     fn a_rename_retires_and_replaces_in_one_commit() {
         let host = cell();
@@ -749,6 +757,56 @@ mod tests {
             commit_of(&host, false, &gate, 6_000).expect("same"),
             Committed::Unchanged
         ));
+    }
+
+    fn identical_save(host: &DevHost<NativeEngine>) -> Committed {
+        let active = host.active_definitions().unwrap().unwrap();
+        let artifacts = norn_api::kernel_set::retained_artifacts(&active.canonical_set).unwrap();
+        let model =
+            norn_api::kernel_set::serving_model_keeping(&artifacts, host.serving().unwrap())
+                .unwrap();
+        let input = norn_cell::InstalledDefinitionInput {
+            canonical_set: active.canonical_set.clone(),
+            registry: Vec::new(),
+            receipt_sha256: active.receipt_sha256.clone(),
+            admission_receipt: active.admission_receipt.clone(),
+            readmission: None,
+            diff: json!({}),
+            installed_at: active.installed_at + 1,
+            layout: None,
+        };
+        commit(
+            host,
+            ACTOR,
+            dev_kinds(),
+            &[],
+            Admitted { model, input },
+            &active,
+            &dev_actions(),
+            active.installed_at + 1,
+        )
+        .expect("saved")
+    }
+
+    #[test]
+    fn a_legacy_receipt_cell_gains_function_commands_on_its_first_identical_save() {
+        let documents: Vec<Value> = serde_json::from_str(include_str!(
+            "../../../norn-api/tests/function_receipt_set.json"
+        ))
+        .unwrap();
+        let store = crate::dev::http::action_cell::admitted_store(
+            &documents,
+            norn_api::action_admission::prepare_action_model,
+        );
+        let scope = CellScope {
+            org_id: "org_demo".into(),
+            environment_id: "dev".into(),
+        };
+        let host = DevHost::from_store(store, scope, |command| command.payload.clone()).unwrap();
+        assert!(!host.serving().unwrap().function_commands);
+        assert!(matches!(identical_save(&host), Committed::Installed(..)));
+        assert!(host.serving().unwrap().function_commands);
+        assert!(matches!(identical_save(&host), Committed::Unchanged));
     }
 }
 

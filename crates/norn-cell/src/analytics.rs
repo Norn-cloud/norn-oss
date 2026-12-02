@@ -197,7 +197,7 @@ pub struct MirrorRow {
     /// Values aligned with the table's columns; `None` is a tombstone.
     pub values: Option<Vec<Value>>,
     /// The model the version was committed under: an answer at a knowledge
-    /// cutoff reads only versions of the model in force.
+    /// cutoff reads only versions of the model in force (ASOF-KNOWLEDGE-1).
     #[serde(default)]
     pub model: String,
     /// A value failed its property's check: a question reading this row refuses.
@@ -255,7 +255,7 @@ pub struct SyncRequest {
     pub links: Vec<LinkEdge>,
 }
 
-/// One link edge a commit changed: whether it is
+/// One link edge a commit changed (METRIC-GRAIN-LINK-1): whether it is
 /// live after its last change, and the commit of that change. The mirror
 /// keeps each edge's latest state, so an answer through a link is exact
 /// only at a frontier no edge of that link changed after.
@@ -545,6 +545,8 @@ pub struct EvaluateResponse {
     /// object, so no time: skipped and counted.
     #[serde(default)]
     pub unlinked: u64,
+    /// The engine and the snapshot it read; the cell accepts only an
+    /// exact read (`Freshness::Exact`) of the snapshot it prepared.
     pub provenance: SnapshotProvenance,
 }
 
@@ -682,7 +684,7 @@ pub enum RowPredicate {
     And(Box<RowPredicate>, Box<RowPredicate>),
     /// `x or y`.
     Or(Box<RowPredicate>, Box<RowPredicate>),
-    /// `c ? x: y`.
+    /// `c ? x : y`.
     Conditional(Box<RowPredicate>, Box<RowPredicate>, Box<RowPredicate>),
 }
 
@@ -723,11 +725,11 @@ pub struct RuleCheck {
     pub predicate: Option<RowPredicate>,
     /// The value the predicate must have (`always`: true, `never`: false).
     pub expect: bool,
-    /// MANIFEST-LAWS-1 (S2): static rule fuel bound ([`rule_fuel`]); rows exceeding [`row_fuel`] fall back per-row.
+    /// MANIFEST-LAWS-1: static rule fuel bound ([`rule_fuel`]); rows exceeding [`row_fuel`] fall back per-row.
     pub fuel: u64,
 }
 
-/// MANIFEST-LAWS-1 (S2): per-row decide fuel budget (`snapshot_observe::observation_rule_findings`).
+/// MANIFEST-LAWS-1: per-row decide fuel budget (`snapshot_observe::observation_rule_findings`).
 #[must_use]
 pub fn row_fuel() -> u64 {
     norn_ir::ResourceLimitProfile::norn_limits_v1()
@@ -743,7 +745,7 @@ pub const RULE_FUEL: u64 = 64;
 /// exact decimal site to a few more.
 pub const NODE_FUEL: u64 = 16;
 
-/// MANIFEST-LAWS-1 (S2): the static part of a rule's fuel bound: [`RULE_FUEL`]
+/// MANIFEST-LAWS-1: the static part of a rule's fuel bound: [`RULE_FUEL`]
 /// and [`NODE_FUEL`] for each node of its ZEN sources (the condition's
 /// too), counted before lowering, so a `??` the lowering drops is still
 /// paid for.
@@ -752,14 +754,14 @@ pub fn rule_fuel(nodes: u64) -> u64 {
     RULE_FUEL.saturating_add(NODE_FUEL.saturating_mul(nodes))
 }
 
-/// / MANIFEST-LAWS-1 (S1): maximum engine calls one request may make.
+/// / MANIFEST-LAWS-1: maximum engine calls one request may make.
 pub const MAX_ENGINE_STEPS: u32 = 64;
-/// MANIFEST-LAWS-1 (S1): maximum residue pages per landing (land, settles,
+/// MANIFEST-LAWS-1: maximum residue pages per landing (land, settles,
 /// store fit [`MAX_ENGINE_STEPS`]; more is [`RESIDUE_EXCEEDED`]).
 pub const MAX_RESIDUE_PAGES: u32 = MAX_ENGINE_STEPS - 2;
 /// Residue rows one page carries at most.
 pub const RESIDUE_PAGE_ROWS: u32 = 2_000;
-/// MANIFEST-LAWS-1 (S6): serialized bytes one page's residue rows take at
+/// MANIFEST-LAWS-1: serialized bytes one page's residue rows take at
 /// most; a page ends before the row that would pass it.
 pub const RESIDUE_PAGE_BYTES: usize = 4 << 20;
 /// A landing whose residue takes more than [`MAX_RESIDUE_PAGES`] pages, or
@@ -1092,6 +1094,7 @@ pub struct ProfileResponse {
     pub quarantined: u64,
     /// Per requested column.
     pub columns: Vec<ColumnProfile>,
+    /// The engine and the snapshot it read, accepted only if read exactly.
     pub provenance: SnapshotProvenance,
 }
 
@@ -1105,7 +1108,7 @@ pub enum ExportFormat {
     Jsonl,
 }
 
-/// A comparison of the records grammar, lowered by the cell.
+/// A comparison of the records grammar (HOST-READ-3), lowered by the cell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PageOp {

@@ -1,4 +1,5 @@
-//! Versioned offline IANA timezone database bundles (``).
+//! Versioned offline IANA timezone database bundles.
+//!
 //! Each bundle is a deterministic, self-contained binary image (`NTZDB01\0`)
 //! carrying an embedded IANA release identifier, a strictly sorted case-sensitive
 //! zone index sharing deduplicated `TZif` byte ranges across aliases, and the raw
@@ -859,8 +860,8 @@ impl TzdbCatalog {
     ///
     /// # Errors
     ///
-    /// Returns [`TzdbBundleError::InvalidRelease`] if `bundle.release` is
-    /// empty, or [`TzdbBundleError::DuplicateRelease`] if `bundle.release` is
+    /// Returns [`TzdbBundleError::InvalidRelease`] if `bundle.release()` is
+    /// empty, or [`TzdbBundleError::DuplicateRelease`] if `bundle.release()` is
     /// already present with a different SHA-256 digest.
     pub fn with_bundle(mut self, bundle: TzdbBundle) -> Result<Self, TzdbBundleError> {
         if bundle.release().is_empty() {

@@ -91,6 +91,8 @@ pub enum Rounding {
     HalfEven,
     /// Round half away from zero (`"half_away_from_zero"`).
     HalfAwayFromZero,
+    /// Round toward negative infinity.
+    Floor,
 }
 
 impl Rounding {
@@ -105,6 +107,7 @@ impl Rounding {
             "toward_zero" => Ok(Self::TowardZero),
             "half_even" => Ok(Self::HalfEven),
             "half_away_from_zero" => Ok(Self::HalfAwayFromZero),
+            "floor" => Ok(Self::Floor),
             _ => Err(PyAuthoringError::with_optional_span(
                 CODE_SCHEMA,
                 format!("unsupported rounding mode '{raw}'"),
@@ -121,6 +124,7 @@ impl Rounding {
             Self::TowardZero => "toward_zero",
             Self::HalfEven => "half_even",
             Self::HalfAwayFromZero => "half_away_from_zero",
+            Self::Floor => "floor",
         }
     }
 }

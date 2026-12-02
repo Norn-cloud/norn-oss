@@ -384,7 +384,7 @@ impl Refusal {
     }
 
     /// The same refusal with the category its source declared (a kernel
-    /// refusal's `category`).
+    /// refusal's `category()`).
     #[must_use]
     pub fn with_category(mut self, category: RefusalCategory) -> Self {
         self.category = category;
@@ -526,7 +526,7 @@ impl Refusal {
     /// Map a kernel [`norn_kernel::CommitError<norn_cell::CellError>`] on a
     /// host-internal commit path to a [`Refusal`], preserving typed
     /// `cell.verifying` and `cell.fenced` instead of returning non-retryable
-    /// `500 host.error`.
+    /// `500 host.error` (OPEN-CHECKPOINT-1).
     #[must_use]
     pub fn from_commit_host_error(error: &norn_kernel::CommitError<norn_cell::CellError>) -> Self {
         if let norn_kernel::CommitError::Host(host_error) = error {

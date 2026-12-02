@@ -88,13 +88,14 @@ impl Authorizer for Policy {
         let actor = request.access.principal().subject_id.as_str();
         let allowed = match request.capability {
             ReadCapability::Population => {
-                ["reader", "auditor", "partial", "mixed", "slice"].contains(&actor)
+                ["reader", "auditor", "partial", "mixed", "slice", "rowwise"].contains(&actor)
                     && !(actor == "partial" && request.access.resource().id == "SYN-MELT-15-1")
             }
             ReadCapability::Values => {
                 let id = request.access.resource().id.as_str();
                 let collection = id == request.access.resource().object_type;
                 actor == "auditor"
+                    || actor == "rowwise"
                     || (actor == "mixed" && !collection && id != "SYN-MELT-15-1")
                     || (actor == "slice" && !collection)
             }
@@ -105,6 +106,11 @@ impl Authorizer for Policy {
         } else {
             Err(Refusal::invalid("private policy diagnostic"))
         }
+    }
+    /// Only `auditor` reads whatever the rows hold; `rowwise` holds Values
+    /// on every collection and row, but under rules decided row by row.
+    fn read_unconditional(&self, request: &ReadRequest<'_>) -> bool {
+        self.read(request).is_ok() && request.access.principal().subject_id == "auditor"
     }
 }
 fn physical() -> CellScope {
@@ -1001,7 +1007,7 @@ fn a_historical_cutoff_on_a_restricted_single_write_withholds_its_receipt_hash()
             serde_json::to_string(&answer).expect("document"),
         )
     };
-    for actor in ["reader", "mixed"] {
+    for actor in ["reader", "mixed", "rowwise"] {
         let (handle, document) = commit(actor);
         assert_eq!(handle, keyed_receipt_handle(&HANDLE_KEY, &raw), "{actor}");
         assert!(!document.contains(&raw), "{actor}: {document}");
@@ -1630,7 +1636,7 @@ fn a_historical_answer_withholds_its_quarantine_finding_ids_from_a_reader_withou
 /// Every registry pack, derived as a cell would: no listed metric names an
 /// internal encoding (a semantic model's `norn_path_…` field or an encoded
 /// object name). A linked time is its definition's path: the property and the
-/// links to it.
+/// links to it (METRIC-GRAIN-LINK-1).
 #[test]
 fn no_listed_metric_names_an_internal_encoding_in_any_pack() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -1651,17 +1657,10 @@ fn no_listed_metric_names_an_internal_encoding_in_any_pack() {
     // Every pack at once over the core base packs implement, as the registry's
     // admission test checks them (registry standards such as iso4217 are not installed).
     let mut set: Vec<norn_ir::ArtifactEnvelope> = [
-        "core.Agent.interface",
-        "core.AgentRole.interface",
-        "core.Resource.interface",
-        "core.Commitment.interface",
-        "core.Hold.interface",
-        "core.EconomicEvent.interface",
-        "core.LedgerEffect.interface",
-        "core.Claim.interface",
         "core.TimeInterval.interface",
         "identity.BusinessUnit.entity",
         "identity.Directory.interface",
+        "party.Brand.entity",
         "party.Organization.entity",
         "norn.SourceEvidence.interface",
         "norn.SourceDocument.interface",

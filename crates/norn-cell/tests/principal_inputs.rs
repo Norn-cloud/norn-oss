@@ -2,6 +2,7 @@
 //! PRINCIPAL-INPUT-1: a synthetic approval decision that requires a
 //! role under a scope, through the production `SQLite` host, the kernel
 //! commit path and the kernel PDP.
+//!
 //! An expense is approved by an action whose pinned decision declares three
 //! principal inputs and writes `approver_confirmed = principal.isApprover`;
 //! the expense's own invariant refuses an approval that is not confirmed.

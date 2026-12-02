@@ -112,6 +112,7 @@ pub struct Grading {
     pub grades: Vec<Graded>,
     /// One finding per disagreeing rule.
     pub findings: Vec<Finding>,
+    pub checks: Vec<Value>,
 }
 
 impl Grading {
@@ -262,14 +263,54 @@ pub fn grade_rules(
     registry: &BTreeSet<PropertyTypeName>,
     evidence: &[Evidence],
 ) -> Grading {
+    grade_rules_with(artifacts, registry, evidence, true)
+}
+
+#[must_use]
+pub fn grade_rules_with(
+    artifacts: &[ArtifactEnvelope],
+    registry: &BTreeSet<PropertyTypeName>,
+    evidence: &[Evidence],
+    derive: bool,
+) -> Grading {
     let mut grading = Grading::default();
-    for rule in agreement::rules(artifacts, registry) {
+    let (rules, pin_findings) = agreement::rules_with_pin_findings(artifacts, registry);
+    grading
+        .findings
+        .extend(pin_findings.into_iter().map(|diagnostic| Finding {
+            code: crate::core_preservation::codes::CONSTITUTIONAL_DEFEAT,
+            severity: "error",
+            artifact_id: diagnostic.artifact_id.unwrap_or_default(),
+            member: String::new(),
+            message: diagnostic.message,
+            witness: Value::Null,
+        }));
+    for rule in rules {
         let verdict = agreement::verdict(&rule);
         let (entry, finding) = graded(rule, &verdict, evidence);
         grading.grades.push(entry);
         grading.findings.extend(finding);
     }
+    if derive {
+        grading.checks = derived_checks(artifacts, registry);
+    }
     grading
+}
+
+#[must_use]
+pub fn derived_checks(
+    artifacts: &[ArtifactEnvelope],
+    registry: &BTreeSet<PropertyTypeName>,
+) -> Vec<Value> {
+    use crate::obligations::lifecycle::derived::{LifecycleCheck, check_lifecycles};
+    use crate::obligations::values::{ValueCheck, check_values};
+    let lifecycles = check_lifecycles(artifacts, registry);
+    let values = check_values(artifacts, registry);
+    lifecycles
+        .iter()
+        .map(LifecycleCheck::to_json)
+        .chain(values.iter().map(ValueCheck::to_json))
+        .collect()
 }
 
 impl Graded {
@@ -334,6 +375,11 @@ pub fn sidecar(
         "findings": grading.findings.iter().map(Finding::to_json).collect::<Vec<_>>(),
         "refused": grading.refused(),
     });
+    if !grading.checks.is_empty()
+        && let Some(object) = body.as_object_mut()
+    {
+        object.insert("checks".to_owned(), Value::Array(grading.checks.clone()));
+    }
     let digest =
         RECEIPT_HASH_PROFILE.hash_canonical_bytes(&norn_canonical::canonical_json_of(&body)?);
     if let Some(object) = body.as_object_mut() {

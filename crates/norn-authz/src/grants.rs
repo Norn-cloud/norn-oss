@@ -1,4 +1,4 @@
-//! The capability conjunct of the AND rule, evaluated by Cedar (.
+//! The capability conjunct of the AND rule, evaluated by Cedar
 //! Each [`CapabilityGrant`] lowers to one Cedar `permit` over a fixed,
 //! Norn-owned capability schema ([`CAPABILITY_SCHEMA`]). The policy compares
 //! every field exactly, so the semantics are those of `norn-engine`'s

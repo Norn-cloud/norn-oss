@@ -109,6 +109,7 @@ fn a_disagreement_grades_unknown_and_refuses_only_protected_rules() {
         let grading = Grading {
             grades: vec![entry],
             findings: vec![finding],
+            checks: Vec::new(),
         };
         assert_eq!(grading.refused(), protected);
     }
@@ -224,6 +225,7 @@ fn grading_never_touches_the_check_receipt() {
 #[test]
 fn registry_rules_grade_from_real_evidence_only() {
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut checked = BTreeSet::new();
     let mut listing = Vec::new();
     for (dir, pool, ids) in corpus() {
         if !dir.starts_with("registry") {
@@ -238,6 +240,9 @@ fn registry_rules_grade_from_real_evidence_only() {
         {
             let slot = counts.entry(entry.grade.as_str()).or_default();
             *slot = slot.saturating_add(1);
+            if entry.grade == Grade::Checked {
+                checked.insert(entry.artifact_id.clone());
+            }
             if entry.grade != Grade::Unknown {
                 listing.push(format!(
                     "{} {} {}",
@@ -253,14 +258,142 @@ fn registry_rules_grade_from_real_evidence_only() {
         counts.get("checked").copied().unwrap_or_default(),
         counts.get("unknown").copied().unwrap_or_default(),
     ];
-    // Without attached evidence nothing is Proved. On 2026-11-29 the registry graded
-    // 0 Proved, 4 Checked and 135 Unknown; new packs may only add to it.
+    // The public registry supplies checked evidence for these rules. Without
+    // attached proof evidence none of its rules are Proved.
     assert_eq!(
         found[0], 0,
         "proved, checked, unknown {found:?}: {listing:#?}"
     );
+    for expected in [
+        "bi.CertifiedMetric.freshness_sla_positive.law",
+        "bi.MetricSlice.denominator_non_zero.law",
+        "cloud.Organization.entity",
+    ] {
+        assert!(
+            checked.contains(expected),
+            "{expected} must be checked; proved, checked, unknown {found:?}: {listing:#?}"
+        );
+    }
+}
+
+fn pinned(artifacts: &[norn_ir::ArtifactEnvelope]) -> serde_json::Value {
+    crate::core_preservation::profile::pin_envelope(
+        &crate::core_preservation::profile::PinSpec {
+            artifact_id: "test.profile",
+            namespace: "test",
+            name: "Test profile",
+            profile_id: "test.grading",
+            version: "0.1.0",
+            anchor: "test.Amount.entity",
+            source_path: "crates/norn-checker/src/grades/tests.rs",
+        },
+        artifacts,
+    )
+    .expect("pin")
+}
+
+fn protected_and_findings(artifacts: &[norn_ir::ArtifactEnvelope]) -> (bool, Vec<&'static str>) {
+    let grading = grade_rules(artifacts, &BTreeSet::new(), &[]);
+    let protected = grading
+        .grades
+        .iter()
+        .find(|entry| entry.artifact_id == "test.Amount.positive.law")
+        .expect("the law is graded")
+        .protected;
+    (protected, grading.findings.iter().map(|f| f.code).collect())
+}
+
+/// GRADE-1 trusts only verified pins: a verified pin protects its law, a pin
+/// whose digest does not recompute or whose member was substituted protects
+/// nothing, and each failed verification reaches the caller as a finding.
+#[test]
+fn grading_protects_only_through_verified_pins_and_reports_failed_ones() {
+    let defeat = crate::core_preservation::codes::CONSTITUTIONAL_DEFEAT;
+    let members = fixture();
+    let pin = pinned(&members);
+    let with_pin = |pin: serde_json::Value, members: Vec<norn_ir::ArtifactEnvelope>| {
+        let mut set = members;
+        set.push(serde_json::from_value(pin).expect("pin envelope"));
+        set
+    };
+
+    let (protected, findings) = protected_and_findings(&with_pin(pin.clone(), members.clone()));
+    assert!(protected, "a verified pin protects its member law");
+    assert!(findings.is_empty(), "{findings:?}");
+
+    let mut forged = pin.clone();
+    forged["payload"]["extensions"]["norn.profile/1.0.0"]["digest"] = json!("00".repeat(32));
+    let (protected, findings) = protected_and_findings(&with_pin(forged, members.clone()));
+    assert!(!protected, "a pin that does not verify protects nothing");
+    assert!(findings.contains(&defeat), "{findings:?}");
+
+    let mut substituted = members;
+    let mut law = serde_json::to_value(&substituted[1]).expect("law json");
+    law["payload"]["rationale"] = json!("Amounts are positive, reworded.");
+    substituted[1] = serde_json::from_value(law).expect("law");
+    let (protected, findings) = protected_and_findings(&with_pin(pin, substituted));
+    assert!(!protected, "a substituted member is not protected");
+    assert!(findings.contains(&defeat), "{findings:?}");
+}
+
+/// GRADE-1 exports: a law the pin exports but no installed, verified member
+/// declares is a constitutional defeat and protects nothing; so is a profile
+/// slot that does not parse (`laws: null`).
+#[test]
+fn grading_refuses_undeclared_exports_and_malformed_profile_slots() {
+    use crate::core_preservation::profile::{PinnedMember, profile_digest};
+    let defeat = crate::core_preservation::codes::CONSTITUTIONAL_DEFEAT;
+    let members = fixture();
+    let pin = pinned(&members);
+    let with_pin = |pin: serde_json::Value| {
+        let mut set = members.clone();
+        set.push(serde_json::from_value(pin).expect("pin envelope"));
+        set
+    };
+
+    let mut overreaching = pin.clone();
+    let slot = &mut overreaching["payload"]["extensions"]["norn.profile/1.0.0"];
+    let pinned_members: Vec<PinnedMember> = slot["members"]
+        .as_array()
+        .expect("members")
+        .iter()
+        .map(|member| PinnedMember {
+            artifact_id: member["artifactId"].as_str().expect("id").to_owned(),
+            version: member["version"].as_str().expect("version").to_owned(),
+            digest: member["digest"].as_str().expect("digest").to_owned(),
+        })
+        .collect();
+    let laws = vec![
+        "test.amount_positive".to_owned(),
+        "test.undeclared".to_owned(),
+    ];
+    slot["laws"] = json!(laws);
+    slot["digest"] =
+        json!(profile_digest("test.grading", "0.1.0", &pinned_members, &laws).expect("digest"));
+    let grading = grade_rules(&with_pin(overreaching), &BTreeSet::new(), &[]);
+    let defeats: Vec<&str> = grading
+        .findings
+        .iter()
+        .filter(|finding| finding.code == defeat)
+        .map(|finding| finding.message.as_str())
+        .collect();
     assert!(
-        found[1] >= 4,
-        "proved, checked, unknown {found:?}: {listing:#?}"
+        defeats
+            .iter()
+            .any(|message| message.contains("test.undeclared")),
+        "{grading:?}"
     );
+    assert!(
+        grading
+            .grades
+            .iter()
+            .all(|entry| entry.member != "test.undeclared"),
+        "an undeclared export grades nothing: {grading:?}"
+    );
+
+    let mut malformed = pin;
+    malformed["payload"]["extensions"]["norn.profile/1.0.0"]["laws"] = json!(null);
+    let (protected, findings) = protected_and_findings(&with_pin(malformed));
+    assert!(!protected, "a malformed slot protects nothing");
+    assert!(findings.contains(&defeat), "{findings:?}");
 }

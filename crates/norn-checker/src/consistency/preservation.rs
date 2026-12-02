@@ -1,4 +1,5 @@
 //! U7: chase certificates for path-mapping preservation.
+//!
 //! A path mapping lowers to mapping rules (full TGDs, one head atom each)
 //! that pull source data into the target. It preserves a target EGD when
 //! every source instance satisfying the source theory pulls back to an

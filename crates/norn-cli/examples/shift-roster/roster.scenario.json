@@ -1,0 +1,151 @@
+{
+  "name": "shift roster: solver receipt retained, refused when forged, published once",
+  "org": "org_demo",
+  "env": "dev",
+  "pack": { "source": "roster.ts" },
+  "functionAuthorities": ["svc.roster-solver"],
+  "steps": [
+    {
+      "op": "action",
+      "actionId": "roster.demand.set",
+      "idempotencyKey": "demand-w49",
+      "actor": { "userId": "planner-1", "roles": ["member"] },
+      "input": { "demand_id": "w49", "shifts": 14 },
+      "expect": { "ok": true }
+    },
+    {
+      "op": "action",
+      "actionId": "roster.week.open",
+      "idempotencyKey": "open-w49",
+      "actor": { "userId": "planner-1", "roles": ["member"] },
+      "input": { "week_id": "w49" },
+      "expect": { "ok": true }
+    },
+    {
+      "op": "retain_function_receipt",
+      "commandId": "roster-w49-forged",
+      "authority": "svc.roster-solver",
+      "manifest": "sha256:fb12b19046c61637e3ad8c2ecbf81444cca8bc36262cbd9368f93a0cb9e02226",
+      "inputs": { "week": "w49", "shifts": 14 },
+      "pins": [{ "type": "roster.Demand", "id": "w49" }],
+      "result": { "assignment": "S1:worker-a S2:worker-b" },
+      "fault": "forged",
+      "expect": { "ok": false, "refusalCode": "receipt.intake_refused", "diagnosticCode": "receipt.unauthenticated" }
+    },
+    {
+      "op": "retain_function_receipt",
+      "commandId": "roster-w49-tampered",
+      "authority": "svc.roster-solver",
+      "manifest": "sha256:fb12b19046c61637e3ad8c2ecbf81444cca8bc36262cbd9368f93a0cb9e02226",
+      "inputs": { "week": "w49", "shifts": 14 },
+      "pins": [{ "type": "roster.Demand", "id": "w49" }],
+      "result": { "assignment": "S1:worker-a S2:worker-b" },
+      "fault": "tampered",
+      "expect": { "ok": false, "refusalCode": "receipt.intake_refused", "diagnosticCode": "receipt.unauthenticated" }
+    },
+    {
+      "op": "retain_function_receipt",
+      "commandId": "roster-w49-inputs",
+      "authority": "svc.roster-solver",
+      "manifest": "sha256:fb12b19046c61637e3ad8c2ecbf81444cca8bc36262cbd9368f93a0cb9e02226",
+      "inputs": { "week": "w49", "shifts": 14 },
+      "pins": [{ "type": "roster.Demand", "id": "w49" }],
+      "result": { "assignment": "S1:worker-a S2:worker-b" },
+      "fault": "inputsDiffer",
+      "expect": { "ok": false, "refusalCode": "receipt.intake_refused", "diagnosticCode": "receipt.inputs_differ" }
+    },
+    {
+      "op": "retain_function_receipt",
+      "commandId": "roster-w49-mismatch",
+      "authority": "svc.roster-solver",
+      "manifest": "sha256:fb12b19046c61637e3ad8c2ecbf81444cca8bc36262cbd9368f93a0cb9e02226",
+      "inputs": { "week": "w49", "shifts": 14 },
+      "pins": [{ "type": "roster.Demand", "id": "w49" }],
+      "result": { "assignment": "S1:worker-a S2:worker-b" },
+      "fault": "otherDispatch",
+      "expect": { "ok": false, "refusalCode": "receipt.intake_refused", "diagnosticCode": "receipt.binding_mismatch" }
+    },
+    {
+      "op": "retain_function_receipt",
+      "commandId": "roster-w49-unlisted",
+      "authority": "svc.unlisted-solver",
+      "manifest": "sha256:fb12b19046c61637e3ad8c2ecbf81444cca8bc36262cbd9368f93a0cb9e02226",
+      "inputs": { "week": "w49", "shifts": 14 },
+      "pins": [{ "type": "roster.Demand", "id": "w49" }],
+      "result": { "assignment": "S1:worker-a S2:worker-b" },
+      "expect": { "ok": false, "refusalCode": "receipt.intake_refused", "diagnosticCode": "receipt.unauthorized" }
+    },
+    {
+      "op": "retain_function_receipt",
+      "as": "w49",
+      "commandId": "roster-w49",
+      "runId": "w49",
+      "authority": "svc.roster-solver",
+      "manifest": "sha256:fb12b19046c61637e3ad8c2ecbf81444cca8bc36262cbd9368f93a0cb9e02226",
+      "inputs": { "week": "w49", "shifts": 14 },
+      "pins": [{ "type": "roster.Demand", "id": "w49" }],
+      "result": { "assignment": "S1:worker-a S2:worker-b" },
+      "expect": { "ok": true }
+    },
+    {
+      "op": "action",
+      "actionId": "roster.week.publish",
+      "idempotencyKey": "publish-w49",
+      "actor": { "userId": "planner-1", "roles": ["member"] },
+      "input": { "week_id": "w49" },
+      "receiptInputs": { "receipt": "w49" },
+      "expect": { "ok": true, "assertReceipt": true }
+    },
+    {
+      "op": "get_object",
+      "type": "roster.Week",
+      "id": "w49",
+      "actor": { "userId": "planner-1", "roles": ["member"] },
+      "expect": { "ok": true, "fields": { "status": "published", "assignment": "S1:worker-a S2:worker-b" } }
+    },
+    {
+      "op": "action",
+      "actionId": "roster.week.open",
+      "idempotencyKey": "open-w50",
+      "actor": { "userId": "planner-1", "roles": ["member"] },
+      "input": { "week_id": "w50" },
+      "expect": { "ok": true }
+    },
+    {
+      "op": "retain_function_receipt",
+      "as": "w50",
+      "commandId": "roster-w50",
+      "runId": "w50",
+      "authority": "svc.roster-solver",
+      "manifest": "sha256:fb12b19046c61637e3ad8c2ecbf81444cca8bc36262cbd9368f93a0cb9e02226",
+      "inputs": { "week": "w50", "shifts": 14 },
+      "pins": [{ "type": "roster.Demand", "id": "w49" }],
+      "result": { "assignment": "S1:worker-c S2:worker-d" },
+      "expect": { "ok": true }
+    },
+    {
+      "op": "action",
+      "actionId": "roster.demand.set",
+      "idempotencyKey": "demand-w49-raise",
+      "actor": { "userId": "planner-1", "roles": ["member"] },
+      "input": { "demand_id": "w49", "shifts": 16 },
+      "expect": { "ok": true }
+    },
+    {
+      "op": "action",
+      "actionId": "roster.week.publish",
+      "idempotencyKey": "publish-w50",
+      "actor": { "userId": "planner-1", "roles": ["member"] },
+      "input": { "week_id": "w50" },
+      "receiptInputs": { "receipt": "w50" },
+      "expect": { "ok": false }
+    },
+    {
+      "op": "get_object",
+      "type": "roster.Week",
+      "id": "w50",
+      "actor": { "userId": "planner-1", "roles": ["member"] },
+      "expect": { "ok": true, "fields": { "status": "draft" } }
+    }
+  ]
+}

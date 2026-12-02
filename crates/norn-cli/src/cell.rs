@@ -1,5 +1,5 @@
 //! `norn cell plan|apply`: change a running hosted cell's definitions
-//! through its governed routes. The cell decides: it admits
+//! (HOST-INSTALL-1) through its governed routes. The cell decides: it admits
 //! the pack over its active set, refuses with the checker's findings, and
 //! installs only for an owner or admin. This client reads the pack, sends it,
 //! and prints the cell's answer.

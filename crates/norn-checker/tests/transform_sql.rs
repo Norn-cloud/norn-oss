@@ -94,7 +94,7 @@ fn refused(sql: &str, code: &str) {
     let found = compile(sql).expect_err("refused");
     assert!(
         found.iter().any(|d| d.code == code),
-        "expected {code}, found {found:#?}"
+        "{sql}: expected {code}, found {found:#?}"
     );
 }
 
@@ -378,18 +378,12 @@ fn assert_unsupported(queries: &[&str]) {
 }
 
 #[test]
-fn a_modifier_on_a_group_key_or_coalesce_is_refused_never_dropped() {
+fn modifiers_and_keys_selected_twice_are_refused_never_dropped() {
     assert_unsupported(&[
         "SELECT COUNT(*) AS n FROM \"shop.Order\" o GROUP BY DATE_TRUNC('week', o.placed_at) OVER (ORDER BY o.id)",
         "SELECT COUNT(*) AS n FROM \"shop.Order\" o GROUP BY DATE_TRUNC(DISTINCT 'week', o.placed_at)",
         "SELECT COUNT(*) AS n FROM \"shop.Customer\" c GROUP BY COALESCE(DISTINCT c.region, c.email)",
         "SELECT COALESCE(c.region, c.email) OVER (ORDER BY c.id) AS k FROM \"shop.Customer\" c",
-    ]);
-}
-
-#[test]
-fn a_group_key_or_column_selected_under_two_names_is_refused_never_dropped() {
-    assert_unsupported(&[
         "SELECT region AS a, region AS b, COUNT(*) AS n FROM \"shop.Customer\" GROUP BY region",
         "SELECT region AS a, region AS a, COUNT(*) AS n FROM \"shop.Customer\" GROUP BY region",
         "SELECT c.region AS a, c.email AS a FROM \"shop.Customer\" c",
@@ -413,35 +407,15 @@ fn a_key_join_and_windows_lower_to_typed_operators() {
 
 #[test]
 fn what_has_no_typed_operator_is_refused_never_run() {
-    // An ad-hoc join on arbitrary columns.
-    refused(
+    // `ORDER BY`, `DISTINCT`, `UNION` and `HAVING` are in `OUTSIDE_THE_DIALECT`.
+    for sql in [
+        // An ad-hoc join on arbitrary columns.
         "SELECT o.amount AS amount FROM \"shop.Order\" o JOIN \"shop.Lead\" l ON o.note = l.source",
-        SQL_UNSUPPORTED,
-    );
-    refused(
-        "SELECT o.amount AS amount FROM \"shop.Order\" o ORDER BY o.amount",
-        SQL_UNSUPPORTED,
-    );
-    refused(
-        "SELECT DISTINCT o.note AS note FROM \"shop.Order\" o",
-        SQL_UNSUPPORTED,
-    );
-    refused(
-        "SELECT o.note AS note FROM \"shop.Order\" o UNION SELECT l.source AS note FROM \"shop.Lead\" l",
-        SQL_UNSUPPORTED,
-    );
-    refused(
-        "SELECT o.note AS note, COUNT(*) AS n FROM \"shop.Order\" o GROUP BY o.note HAVING COUNT(*) > 1",
-        SQL_UNSUPPORTED,
-    );
-    refused(
         "SELECT o.amount AS amount FROM \"shop.Missing\" o",
-        SQL_UNSUPPORTED,
-    );
-    refused(
         "SELECT UPPER(o.note) AS note FROM \"shop.Order\" o",
-        SQL_UNSUPPORTED,
-    );
+    ] {
+        refused(sql, SQL_UNSUPPORTED);
+    }
     // The kernel's laws apply to SQL exactly as to an authored plan.
     refused(
         "SELECT o.note AS note, SUM(o.rate) AS total FROM \"shop.Order\" o GROUP BY o.note",
@@ -618,53 +592,47 @@ fn filtered(condition: &str) -> String {
 }
 
 #[test]
-fn deeply_nested_parentheses_are_refused_by_the_depth_bound() {
-    let condition = format!("{}o.amount > 0{}", "(".repeat(5000), ")".repeat(5000));
-    refused_saying(
-        &refused_on_a_small_stack(filtered(&condition)),
-        "too deeply",
-    );
-}
-
-#[test]
-fn a_deep_not_chain_is_refused_by_the_depth_bound() {
-    let condition = format!("{}o.amount > 0", "NOT ".repeat(3000));
-    refused_saying(
-        &refused_on_a_small_stack(filtered(&condition)),
-        "too deeply",
-    );
-}
-
-#[test]
-fn a_deep_negation_chain_is_refused_by_the_depth_bound() {
-    let condition = format!("{}o.amount > 0", "- ".repeat(5000));
-    refused_saying(
-        &refused_on_a_small_stack(filtered(&condition)),
-        "too deeply",
-    );
-}
-
-#[test]
-fn a_long_operator_chain_is_refused_by_the_depth_bound() {
-    let condition = format!("o.amount{} > 0", " + o.amount".repeat(500));
-    refused_saying(
-        &refused_on_a_small_stack(filtered(&condition)),
-        "too deeply",
-    );
-    let condition = vec!["o.amount > 0"; 500].join(" AND ");
-    refused_saying(
-        &refused_on_a_small_stack(filtered(&condition)),
-        "too deeply",
-    );
-}
-
-#[test]
-fn source_past_the_size_bound_is_refused_before_it_is_read() {
-    let condition = format!("{}o.amount > 0{}", "(".repeat(40_000), ")".repeat(40_000));
-    refused_saying(
-        &refused_on_a_small_stack(filtered(&condition)),
-        "bytes, more than",
-    );
+fn conditions_past_the_depth_or_size_bound_are_refused() {
+    for (label, condition, words) in [
+        (
+            "nested parentheses",
+            format!("{}o.amount > 0{}", "(".repeat(5000), ")".repeat(5000)),
+            "too deeply",
+        ),
+        (
+            "NOT chain",
+            format!("{}o.amount > 0", "NOT ".repeat(3000)),
+            "too deeply",
+        ),
+        (
+            "negation chain",
+            format!("{}o.amount > 0", "- ".repeat(5000)),
+            "too deeply",
+        ),
+        (
+            "operator chain",
+            format!("o.amount{} > 0", " + o.amount".repeat(500)),
+            "too deeply",
+        ),
+        (
+            "AND chain",
+            vec!["o.amount > 0"; 500].join(" AND "),
+            "too deeply",
+        ),
+        (
+            "source past the size bound, refused before it is read",
+            format!("{}o.amount > 0{}", "(".repeat(40_000), ")".repeat(40_000)),
+            "bytes, more than",
+        ),
+    ] {
+        let found = refused_on_a_small_stack(filtered(&condition));
+        assert!(
+            found
+                .iter()
+                .any(|d| d.code == SQL_UNSUPPORTED && d.message.contains(words)),
+            "{label}: expected {SQL_UNSUPPORTED} saying {words:?}, found {found:#?}"
+        );
+    }
 }
 
 #[test]
@@ -685,16 +653,19 @@ const NESTED_LEVELS: usize = 24;
 /// the depth refusal (whatever else refuses it is not the depth bound, and
 /// the run must not overflow); one level past it, the depth bound refuses it.
 #[track_caller]
-fn holds_at_the_depth_bound(shape: impl Fn(usize) -> String) {
+fn holds_at_the_depth_bound(label: &str, shape: impl Fn(usize) -> String) {
     if let Err(found) = on_a_small_stack(shape(NESTED_LEVELS)) {
         assert!(
             found.iter().all(|d| !d.message.contains("too deeply")),
-            "{found:#?}"
+            "{label}: {found:#?}"
         );
     }
-    refused_saying(
-        &refused_on_a_small_stack(shape(NESTED_LEVELS + 1)),
-        "too deeply",
+    let found = refused_on_a_small_stack(shape(NESTED_LEVELS + 1));
+    assert!(
+        found
+            .iter()
+            .any(|d| d.code == SQL_UNSUPPORTED && d.message.contains("too deeply")),
+        "{label}: expected {SQL_UNSUPPORTED} saying \"too deeply\", found {found:#?}"
     );
 }
 
@@ -704,26 +675,24 @@ fn wrapped(levels: usize, wrap: impl Fn(String) -> String) -> String {
     filtered(&format!("{inner} > 0"))
 }
 
-#[test]
-fn nested_parentheses_hold_at_the_depth_bound() {
-    holds_at_the_depth_bound(|levels| wrapped(levels, |inner| format!("({inner})")));
-}
+/// Wraps a condition one level deeper.
+type Wrap = fn(String) -> String;
 
 #[test]
-fn nested_coalesce_calls_hold_at_the_depth_bound() {
-    holds_at_the_depth_bound(|levels| wrapped(levels, |inner| format!("coalesce({inner}, 0)")));
-}
-
-#[test]
-fn nested_case_branches_hold_at_the_depth_bound() {
-    holds_at_the_depth_bound(|levels| {
-        wrapped(levels, |inner| {
+fn nested_shapes_hold_at_the_depth_bound() {
+    let wraps: [(&str, Wrap); 3] = [
+        ("parentheses", |inner| format!("({inner})")),
+        ("coalesce calls", |inner| format!("coalesce({inner}, 0)")),
+        ("case branches", |inner| {
             format!("CASE WHEN o.amount > 0 THEN o.amount ELSE {inner} END")
-        })
-    });
+        }),
+    ];
+    for (label, wrap) in wraps {
+        holds_at_the_depth_bound(label, |levels| wrapped(levels, wrap));
+    }
     // A parenthesised ELSE spends two levels per CASE; an odd remainder is a
     // parenthesis.
-    holds_at_the_depth_bound(|levels| {
+    holds_at_the_depth_bound("parenthesised case branches", |levels| {
         let cases = (levels - 1) / 2;
         let inner = (0..cases).fold(
             if (levels - 1) % 2 == 1 {
@@ -735,11 +704,7 @@ fn nested_case_branches_hold_at_the_depth_bound() {
         );
         filtered(&format!("{inner} > 0"))
     });
-}
-
-#[test]
-fn nested_window_keys_hold_at_the_depth_bound() {
-    holds_at_the_depth_bound(|levels| {
+    holds_at_the_depth_bound("window keys", |levels| {
         let key = (1..levels).fold("o.note".to_owned(), |inner, _| {
             format!("sum(o.amount) OVER (PARTITION BY {inner})")
         });

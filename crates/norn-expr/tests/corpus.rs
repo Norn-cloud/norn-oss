@@ -18,7 +18,7 @@
 )]
 
 //! The zen-expression corpus against the `norn-expr/4` structural grammar in
-//! the `norn-zen/6` profile (.
+//! the `norn-zen/6` profile
 //! `tests/fixtures/zen_corpus.json` is the fork's own evaluation corpus
 //! (`standard.csv`, `date.csv`, `unary.csv`; provenance in the file). Every
 //! row gets a Norn verdict, pinned in `tests/golden/zen_corpus_verdicts.txt`

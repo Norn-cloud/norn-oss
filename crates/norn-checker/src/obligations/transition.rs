@@ -1,4 +1,5 @@
 //! PROOF-TRANSITION-1: exact affine views of the checker-owned relation.
+//!
 //! This consumes the same normalized expressions as Quint, never declarations
 //! or emitted solver text. Integers are coefficients in the retained common
 //! scale/unit, not floating point. All finite input/presence assumptions remain

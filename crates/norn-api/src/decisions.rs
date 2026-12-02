@@ -5,13 +5,14 @@
 //! The parked command is the open decision: its request (question, options,
 //! risk, decider roles, expiry) is the step's input. Its id is opaque and
 //! bound to the command's generation.
+//!
 //! `GET /v1/decisions?state=pending` lists the open decisions the caller may
 //! decide, soonest deadline first. `POST /v1/decisions/{id}:decide` records
 //! the caller's choice: the cell checks the decider (the host operation
 //! [`crate::authz::Operation::Decide`] over the request's declared roles and law), the
 //! deadline, the choice and the note, then records the result and commits the
 //! run's result turn with the decision's resolution in one commit
-//! . A decider adds a condition; never authority: the run's
+//! (DECISION-LEDGER-1). A decider adds a condition; never authority: the run's
 //! later steps keep acting under the run starter's authority. A caller who may
 //! not decide sees exactly what a caller asking for an absent decision sees.
 //!
@@ -406,8 +407,7 @@ pub struct DecisionResolution {
     pub at_ms: u64,
     /// The chosen option, only for a reader who may read the run.
     pub choice: Option<String>,
-    /// For an approval of a parked action call, where the call stands
-    /// read only: nothing runs. Present for the
+    /// For an approval of a parked action call, its read-only state. Present for the
     /// approver and for a reader of the run.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub call: Option<DecidedCall>,
@@ -732,7 +732,7 @@ fn options(request: &DecisionRequest) -> Vec<DecisionOptionDocument> {
 }
 
 /// The run a parked call's step belongs to, when a flow step made the call:
-/// the step attempt recorded when it parked (S6b), so an attempt that ended
+/// the step attempt recorded when it parked, so an attempt that ended
 /// before the decision still names its run; else the parked call's own id,
 /// which is not a run.
 fn call_run<E: SqlEngine>(
@@ -1211,11 +1211,13 @@ fn requested_call<E: SqlEngine>(
 /// the calls pending a decider before their deadline and those approved and
 /// not yet run. With `id`: that decision in any state, or no item when it is
 /// not the caller's direct call (the cell does not say which).
+///
 /// The caller is the host's verified principal, compared as the dispatch
 /// compares it (subject, actor kind and role table): the same subject under
 /// another kind or role table is someone else, and reads nothing. Its calls
 /// are found by that identity before any parked payload is loaded, so
 /// another requester's id costs what an id that exists nowhere costs.
+///
 /// # Errors
 /// Missing or foreign scope; a missing caller (one opaque 403); an invalid
 /// id; a host failure.
@@ -1317,6 +1319,7 @@ fn by(row: &DecisionRow, actor: &str) -> Option<String> {
 /// the host runs it only when it can establish that authority, which a
 /// decider's request never does). Otherwise the answer's `call` is
 /// `not_executed` and the requester's own authenticated retry runs it.
+///
 /// # Errors
 /// In this order: 404 `decision.not_found` (also for a caller who may not
 /// decide it), 409 `decision.resolved`, 410 `decision.expired`, 403
@@ -1409,10 +1412,11 @@ fn decide_held<E: SqlEngine>(
 /// shared action dispatch under the requester's current authority when the
 /// host can establish it (`as_requester`; else nothing runs), and the
 /// dispatch lets only exactly the approved call past
-/// its gate, recording a refusal that
+/// its gate (APPROVAL-REVISION-1, APPROVAL-PIN-1), recording a refusal that
 /// decides it. A committed or refused call is answered as recorded and
 /// nothing runs. `None` when the decision approved no call (an approval
 /// recorded before approved calls were is backfilled when the cell opens).
+///
 /// # Errors
 /// A host failure reading the call.
 fn run_approved<E: SqlEngine>(
@@ -1467,6 +1471,7 @@ fn run_approved<E: SqlEngine>(
                 action_id: &held.call.action,
                 request: &request,
                 now,
+                propose: false,
             },
             disclosure,
             Some(&command),

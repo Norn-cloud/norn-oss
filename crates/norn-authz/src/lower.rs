@@ -1,12 +1,14 @@
 //! `AccessIR` → Cedar policy compiler.
+//!
 //! Every [`AccessRule`] lowers to exactly one Cedar `permit`:
 //!
 //! ```text
 //! @id("<ruleId>")
-//! permit (
+//! permit.
 //!   principal is Norn::Actor,
 //!   action in [Norn::Action::"<actionId>", ...],
-//!  resource is <a::b::Type>.
+//!   resource is <a::b::Type>
+//! )
 //! when {
 //!   principal.scope == context.scope &&
 //!   resource.scope == context.scope &&
@@ -41,6 +43,11 @@ use crate::admit::{CompiledPolicy, ValidatedPolicySet, admit};
 use crate::base::AuthzSchema;
 use crate::diag::{AuthzCode, AuthzDiagnostic, AuthzError};
 use crate::request::EntitlementCatalog;
+
+mod generic;
+
+pub use self::generic::expand_generic_access_rules;
+use self::generic::generic_expansions;
 
 /// Cedar entity type of every principal.
 pub const ACTOR_TYPE: &str = "Norn::Actor";
@@ -509,19 +516,8 @@ fn lower_generic_rules<'a>(
                 continue;
             }
         };
-        for (resource_type, action_ids) in &catalog.resource_actions {
-            if action_ids.is_empty() {
-                continue;
-            }
-            let expansion_id = format!("{}@{}", rule.rule_id, resource_type.as_str());
-            let lowered = AccessRule {
-                rule_id: expansion_id.clone(),
-                actions: action_ids.clone(),
-                resource_type: resource_type.clone(),
-                scope: rule.scope.clone(),
-                all_of: rule.all_of.clone(),
-            };
-            let cedar_id = format!("{}/{}", access.policy_id, expansion_id);
+        for lowered in generic_expansions(rule, catalog) {
+            let cedar_id = format!("{}/{}", access.policy_id, lowered.rule_id);
             let mut rule_diagnostics = Vec::new();
             let (text, scope_probe) = lower_rule(&lowered, projection, &mut rule_diagnostics);
             if rule_diagnostics.is_empty() {

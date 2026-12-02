@@ -3,6 +3,7 @@
 //! Ring 0 — pure, portable semantic core; see `AGENTS.md` for the allowed and
 //! forbidden dependencies. `norn-ir` holds the typed IR; every check over it
 //! lives here (SKELETON.md: "`validate_*` functions move to `norn-checker`").
+//!
 //! Moved the existing validators out of `norn-ir` with zero
 //! behaviour change: artifact-envelope and graph-load checks ([`envelope`]),
 //! ontology packs ([`ontology`]), sealing ([`sealing`]), the quantity-ledger
@@ -11,6 +12,7 @@
 //! checker model with stable codes and JSON-pointer [`Span`]s that they map
 //! onto. Every code is registered in [`codes`], and [`diagnostics_to_json`]
 //! is the stable JSON output.
+//!
 //! [`check_artifact_set_with_receipt`] issues the [`CheckReceipt`] of an
 //! artifact-set check: the set's identity, the resource-limit profile, the
 //! ZEN Expression type environment and checker profile, the checker version,

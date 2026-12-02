@@ -50,6 +50,7 @@ pub enum ResolvedLocalOffset {
 
 /// Explicit, immutable lookup interface for a versioned offline IANA timezone
 /// database bundle injected into a [`crate::vm::VM`] or [`crate::Isolate`].
+///
 /// Lookup must be exact, case-sensitive, and consult timezones already parsed
 /// at bundle admission so evaluation performs zero TZif decoding; no host
 /// zoneinfo or global mutable state may be consulted.

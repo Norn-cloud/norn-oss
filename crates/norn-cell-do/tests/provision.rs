@@ -1,3 +1,21 @@
+//! HOST-PROVISION-1: tenant provisioning on the network host, through the
+//! same [`Tenant`] the Durable Object binding drives.
+//!
+//! - Only the declared provisioner (an owner of the scope's organization)
+//!   creates a cell; everyone else gets the one opaque denial and nothing is
+//!   written.
+//! - A submission carries no reserved-namespace artifact and names the host's
+//!   trusted base; the host supplies the base itself.
+//! - Provisioning is atomic under storage faults, replays an identical retry
+//!   (also after a restart) and refuses a different one.
+//! - A scope with no cell is indistinguishable from a provisioned one to a
+//!   caller nobody verified; a verified member is told `cell.not_provisioned`.
+//! - Two scopes are isolated: one's owner is nobody at the other.
+//!
+//! These are refusal-path and isolation pins on a new authority (each
+//! names one decision of the server's permission system, which no existing
+//! property covers); the storage-fault law is a sweep over every statement
+//! of the provisioning transaction.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -262,11 +280,17 @@ fn the_compiled_in_base_is_the_seeds_reserved_artifacts() {
     seeded.sort_by_key(id);
     compiled.sort_by_key(id);
     assert_eq!(compiled, seeded);
-    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../registry/core/artifacts");
+    let core_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../registry/core/artifacts");
+    let rea_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../registry/packs/rea/artifacts");
     for source in base::SOURCES {
         let artifact: Value = serde_json::from_str(source).unwrap();
-        let on_disk =
-            std::fs::read_to_string(directory.join(format!("{}.json", id(&artifact)))).unwrap();
+        let file = format!("{}.json", id(&artifact));
+        let path = if core_dir.join(&file).exists() {
+            core_dir.join(&file)
+        } else {
+            rea_dir.join(&file)
+        };
+        let on_disk = std::fs::read_to_string(path).unwrap();
         assert_eq!(source, on_disk, "{}", id(&artifact));
     }
     let trusted = base::trusted_base().unwrap();
@@ -691,6 +715,54 @@ fn an_identical_retry_replays_and_a_different_one_refuses() {
     }
     let mut cell = open(&path, &scope);
     assert_eq!(definitions(&mut cell, Some(&owner)), installed);
+}
+
+/// A provisioning retry for a cell that exists is checked against the base its
+/// first revision was admitted over, even once the host compiles another
+/// base: the original `baseSha256` replays, and the new base's is another
+/// submission.
+#[test]
+fn a_retry_replays_against_the_base_its_cell_was_provisioned_over() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = file(&directory, "a");
+    let scope = scope("org_a", "prod");
+    let owner = user("org_a", "owner");
+    let original = base::trusted_base().unwrap();
+    let body = submission_on(original.sha256(), &full());
+    let mut cell = open(&path, &scope);
+    let first = json_of(&provision(&mut cell, Some(&owner), &body));
+    assert_eq!(first["outcome"], "provisioned");
+    drop(cell);
+
+    let mut sources: Vec<&str> = base::SOURCES.to_vec();
+    sources.push(include_str!(
+        "../../../fixtures/ir/legacy-core/core.Order.interface.json"
+    ));
+    let later = TrustedBase::from_sources(&sources).unwrap();
+    let later_sha256 = later.sha256().to_owned();
+    assert_ne!(later_sha256, original.sha256());
+    let Cell { tenant, tokens } = open(&path, &scope);
+    let mut cell = Cell {
+        tenant: tenant.with_base(later),
+        tokens,
+    };
+    let response = provision(&mut cell, Some(&owner), &body);
+    assert_eq!(response.status, 200, "{}", response.body);
+    let mut receipt = json_of(&response);
+    assert_eq!(receipt["outcome"], "replayed");
+    assert_eq!(receipt["baseSha256"], original.sha256());
+    receipt["outcome"] = json!("provisioned");
+    assert_eq!(receipt, first);
+
+    let other = provision(
+        &mut cell,
+        Some(&owner),
+        &submission_on(&later_sha256, &full()),
+    );
+    assert_eq!(
+        (other.status, code(&other).as_str()),
+        (409, provision::codes::BASE_MISMATCH)
+    );
 }
 
 /// a cell answers "which connections?" from its first request: its
@@ -1682,7 +1754,7 @@ fn post<'a>(path: &'a str, query: &'a str, authorization: &'a str, body: &'a str
     }
 }
 
-/// UPLOAD-RECORD-2 (S5): a caller's recorded export never lands the cell's
+/// UPLOAD-RECORD-2: a caller's recorded export never lands the cell's
 /// own records: an upload record naming another scope's object, sent as an
 /// observation through the cell's own `norn-connect` mapping, is refused,
 /// and nothing is kept.

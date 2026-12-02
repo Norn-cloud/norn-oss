@@ -697,7 +697,8 @@ fn withhold_answer_values<E: SqlEngine>(
 
 /// Population decides membership; concrete members without Values are recorded
 /// in `disclosure.withheld`, while a synthetic `GrainProbe` Values denial
-/// applies only to compact/sidecar answers via `disclosure.probe_applies_to`.
+/// applies only to compact/sidecar answers via `disclosure.probe_applies_to`
+/// (DATA-VALUES-1).
 fn withhold_values(
     result: &mut norn_cell::compute::QueryResult,
     disclosure: &crate::flow_question::RowDisclosureState,

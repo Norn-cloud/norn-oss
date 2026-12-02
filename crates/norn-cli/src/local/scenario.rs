@@ -3,11 +3,12 @@
 //! Each scenario runs against a fresh `DevHost<NativeEngine>` with a deterministic
 //! `ManualClock` (never wall-clock time) and fail-closed authorization.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
 use norn_api::actions::ActionQuery;
-use norn_api::local_cell::{LocalActor, LocalCell, ScenarioCell};
+use norn_api::local_cell::{FixtureDispatch, LocalActor, LocalCell, ScenarioCell};
 use norn_api::object_query::ObjectQueryParams;
 use norn_api::routes::DefinitionsQuery;
 use norn_api::scope::ScopeQuery;
@@ -22,8 +23,8 @@ use super::pack::{
 };
 use super::scenario_assert::{
     StepExpect, check_action_result, check_apply_result, check_defs_result,
-    check_get_object_result, check_list_objects_result, check_plan_result, render_json_summary,
-    render_text_summary, step_report_entry,
+    check_get_object_result, check_list_objects_result, check_plan_result, check_receipt_result,
+    render_json_summary, render_text_summary, step_report_entry,
 };
 use super::scenario_parse::{load_scenario, parse_scenario};
 use super::scenario_schema::scenario_json_schema;
@@ -39,6 +40,7 @@ pub(super) struct Scenario {
     pub(super) clock_ms: Option<u64>,
     pub(super) pack: Option<PackInput>,
     pub(super) base_packs: Vec<PathBuf>,
+    pub(super) function_authorities: Vec<String>,
     pub(super) steps: Vec<ScenarioStep>,
     /// When set (MCP `norn.test`), every pack compiles confined inside this directory.
     pub(super) boundary_root: Option<PathBuf>,
@@ -88,6 +90,14 @@ pub(super) struct ActionStep {
     pub(super) scope: StepScope,
     pub(super) version: Option<u64>,
     pub(super) input: RuntimeValue,
+    pub(super) receipt_inputs: Vec<(String, String)>,
+    pub(super) expect: StepExpect,
+}
+
+#[derive(Debug)]
+pub(super) struct RetainReceiptStep {
+    pub(super) bind: Option<String>,
+    pub(super) dispatch: FixtureDispatch,
     pub(super) expect: StepExpect,
 }
 
@@ -136,6 +146,7 @@ pub(super) enum ScenarioStep {
     Action(Box<ActionStep>),
     GetObject(Box<GetObjectStep>),
     ListObjects(Box<ListObjectsStep>),
+    RetainFunctionReceipt(Box<RetainReceiptStep>),
     /// Trusted fixture input; facts are always derived by the retained mapping.
     Observation {
         observed: RuntimeValue,
@@ -145,6 +156,8 @@ pub(super) enum ScenarioStep {
     /// Reviewed quarantine assertion as the step's actor, never a business write.
     AssertQuarantine(Box<AssertQuarantineStep>),
 }
+
+type Receipts = BTreeMap<String, String>;
 
 // One literal per line: the contract lexer and its line-regex cross-check (scripts/ci) must
 // agree, and a dotted action id inside a multi-line raw string reads as a code to the regex.
@@ -161,7 +174,18 @@ const SCENARIO_AFTER_HELP: &str = concat!(
     "      \"input\": { \"contact_id\": \"c-1\", \"email\": \"a@example.com\" },\n",
     "      \"expect\": { \"ok\": true, \"assertReceipt\": true } }\n",
     "  ]\n",
-    "}",
+    "}\n",
+    "\n",
+    "Function receipts (a solver proposal retained as action evidence):\n",
+    "  \"functionAuthorities\": [\"svc.roster-solver\"] lets this test cell accept results of that service authority.\n",
+    "  { \"op\": \"retain_function_receipt\", \"as\": \"w49\", \"commandId\": \"roster-w49\",\n",
+    "    \"authority\": \"svc.roster-solver\", \"manifest\": \"sha256:<64 hex, the action's manifestDigest>\",\n",
+    "    \"pins\": [{ \"type\": \"roster.Demand\", \"id\": \"w49\" }], \"result\": { \"assignment\": \"S1:worker-a\" } }\n",
+    "  A test-mode fixture executor signs the receipt; the host verifies the signature and the cell\n",
+    "  reconciles it through its real intake. \"fault\": tampered | forged | inputsDiffer | otherDispatch\n",
+    "  makes the cell refuse it (refusalCode receipt.intake_refused, diagnosticCode receipt.<reason>).\n",
+    "  Publish it with an action step: \"receiptInputs\": { \"receipt\": \"w49\" } fills the input field\n",
+    "  with the retained digest. A full example lives in crates/norn-cli/examples/shift-roster.",
 );
 
 /// Arguments for `norn test`.
@@ -412,6 +436,7 @@ fn confine_scenario_paths(scenario: &mut Scenario, workspace_root: &Path) -> Res
             | ScenarioStep::Action(_)
             | ScenarioStep::GetObject(_)
             | ScenarioStep::ListObjects(_)
+            | ScenarioStep::RetainFunctionReceipt(_)
             | ScenarioStep::Observation { .. }
             | ScenarioStep::AssertQuarantine(_) => {}
         }
@@ -440,11 +465,16 @@ fn run_scenario(scenario: &Scenario) -> Result<ScenarioOutcome, String> {
         }
         Err(BootFailure::Io(msg)) => return Err(msg),
     };
+    if !scenario.function_authorities.is_empty() {
+        cell.grant_function_authorities(&scenario.function_authorities)
+            .map_err(|refusal| format!("{}: {}", scenario.name, super::format_refusal(&refusal)))?;
+    }
+    let mut receipts = Receipts::new();
     let mut reports = Vec::with_capacity(scenario.steps.len());
     let mut all_ok = true;
     for (idx, step) in scenario.steps.iter().enumerate() {
         let op = step_op_name(step);
-        match execute_step(&cell, scenario, step) {
+        match execute_step(&cell, scenario, step, &mut receipts) {
             Ok(Ok(())) => reports.push(step_report_entry(idx, op, true, None)),
             Ok(Err(assertion_err)) => {
                 all_ok = false;
@@ -471,6 +501,7 @@ const fn step_op_name(step: &ScenarioStep) -> &'static str {
         ScenarioStep::Action(_) => "action",
         ScenarioStep::GetObject(_) => "get_object",
         ScenarioStep::ListObjects(_) => "list_objects",
+        ScenarioStep::RetainFunctionReceipt(_) => "retain_function_receipt",
         ScenarioStep::Observation { .. } => "observation",
         ScenarioStep::AssertQuarantine(_) => "assert_quarantine",
     }
@@ -498,6 +529,7 @@ fn execute_step(
     cell: &ScenarioCell,
     scenario: &Scenario,
     step: &ScenarioStep,
+    receipts: &mut Receipts,
 ) -> Result<Result<(), String>, String> {
     match step {
         ScenarioStep::Observation {
@@ -513,10 +545,39 @@ fn execute_step(
         ScenarioStep::Defs(s) => Ok(run_defs_step(cell, scenario, s)),
         ScenarioStep::Plan(s) => run_plan_step(cell, scenario, s),
         ScenarioStep::Apply(s) => run_apply_step(cell, scenario, s),
-        ScenarioStep::Action(s) => run_action_step(cell, scenario, s),
+        ScenarioStep::Action(s) => run_action_step(cell, scenario, s, receipts),
         ScenarioStep::GetObject(s) => Ok(run_get_object_step(cell, scenario, s)),
         ScenarioStep::ListObjects(s) => Ok(run_list_objects_step(cell, scenario, s)),
+        ScenarioStep::RetainFunctionReceipt(s) => Ok(run_retain_step(cell, s, receipts)),
     }
+}
+
+fn run_retain_step(
+    cell: &ScenarioCell,
+    step: &RetainReceiptStep,
+    receipts: &mut Receipts,
+) -> Result<(), String> {
+    let retained = cell.retain_fixture_receipt(&step.dispatch);
+    if let (Ok(digest), Some(name)) = (&retained, &step.bind) {
+        receipts.insert(name.clone(), digest.clone());
+    }
+    check_receipt_result(retained, &step.expect)
+}
+
+fn with_receipts(step: &ActionStep, receipts: &Receipts) -> Result<RuntimeValue, String> {
+    if step.receipt_inputs.is_empty() {
+        return Ok(step.input.clone());
+    }
+    let RuntimeValue::Object(mut input) = step.input.clone() else {
+        return Err("`receiptInputs` needs an object `input`".to_owned());
+    };
+    for (field, name) in &step.receipt_inputs {
+        let digest = receipts.get(name).ok_or_else(|| {
+            format!("receipt `{name}` was not retained by an earlier retain_function_receipt step")
+        })?;
+        input.insert(field.clone(), RuntimeValue::String(digest.clone()));
+    }
+    Ok(RuntimeValue::Object(input))
 }
 
 fn run_defs_step(cell: &LocalCell, scenario: &Scenario, step: &DefsStep) -> Result<(), String> {
@@ -564,6 +625,7 @@ fn run_action_step(
     cell: &LocalCell,
     scenario: &Scenario,
     step: &ActionStep,
+    receipts: &Receipts,
 ) -> Result<Result<(), String>, String> {
     let sq = step_scope_query(scenario, &step.scope);
     let query = ActionQuery {
@@ -571,7 +633,11 @@ fn run_action_step(
         environment_id: sq.environment_id,
         version: step.version,
     };
-    let body = encode_action_body(&step.input, &step.idempotency_key)?;
+    let input = match with_receipts(step, receipts) {
+        Ok(input) => input,
+        Err(unbound) => return Ok(Err(unbound)),
+    };
+    let body = encode_action_body(&input, &step.idempotency_key)?;
     Ok(check_action_result(
         cell.call_action(&query, step.actor.as_ref(), &step.action_id, &body),
         &step.expect,

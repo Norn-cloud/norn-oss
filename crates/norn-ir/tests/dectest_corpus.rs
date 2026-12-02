@@ -11,11 +11,13 @@
 
 //! IBM General Decimal Arithmetic testcases (dectest 2.62) against
 //! `norn_ir::runtime::Decimal`.
+//!
 //! The testcases are not vendored: their licence is unresolved, so
 //! `scripts/importers/erpnext_runtime.py` fetches the pinned
 //! `speleotrove.com/decimal/dectest.zip` outside the tree, checks its digest
 //! and each member's, and `scripts/ci/core.sh` hands the directory over in
 //! `NORN_UPSTREAM_FIXTURE_DIR` like every other upstream test input.
+//!
 //! Claimed subset, the operations `Decimal` has:
 //! - **parse** (`toSci`, `toEng`, `apply`): `Decimal::parse` accepts exactly the
 //!   JSON number grammar. Every operand outside it (`NaN`, `Inf`, `.5`, `1.`,

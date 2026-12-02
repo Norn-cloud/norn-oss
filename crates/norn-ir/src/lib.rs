@@ -68,6 +68,8 @@ pub mod flow_source_map;
 pub mod function;
 pub mod i18n;
 pub mod identifier_limits;
+pub mod interval;
+pub use interval::{ImproperInterval, Interval, IntervalOrdering};
 pub mod jdm;
 pub mod layout;
 pub mod limit_profile;
@@ -108,11 +110,11 @@ pub use access::{
 };
 pub use action::{
     ACTOR_SUBJECT_STAMP, AccessRef, ActionCommand, ActionCommandChildMerge, ActionCommandOperation,
-    ActionCompensation, ActionCreateLink, ActionInputDerivation, ActionLinkSource,
-    ActionQuantityEffect, ActionQuantityOperation, ActionQuantityParameter, ActionRoot,
-    ActionRuleRef, ActionUiEffect, ActionUiEffects, ActionWrite, CLOCK_NOW_ISO_STAMP,
-    CLOCK_NOW_MILLIS_STAMP, MAX_INTENT_REF_BYTES, MAX_TRACE_ID_BYTES, McpTool, McpToolAnnotations,
-    TraceContext, TraceContextError, WriteChange,
+    ActionCompensation, ActionCreateLink, ActionInputDerivation, ActionInterval,
+    ActionIntervalBound, ActionLinkSource, ActionQuantityEffect, ActionQuantityOperation,
+    ActionQuantityParameter, ActionRoot, ActionRuleRef, ActionUiEffect, ActionUiEffects,
+    ActionWrite, CLOCK_NOW_ISO_STAMP, CLOCK_NOW_MILLIS_STAMP, MAX_INTENT_REF_BYTES,
+    MAX_TRACE_ID_BYTES, McpTool, McpToolAnnotations, TraceContext, TraceContextError, WriteChange,
 };
 pub use aggregate_input::{ActionAggregateInput, AggregateFunction, AggregateWindow};
 pub use business_pack::{
@@ -418,6 +420,7 @@ impl<'de> Deserialize<'de> for JsonValue {
 }
 
 /// A `serde` deserializer over an owned [`JsonValue`].
+///
 /// Decoding typed data straight from IR JSON (instead of
 /// `serde_json::to_value` + `serde_json::from_value`) keeps every number's
 /// exact `f64` and never reaches `serde_json`'s number representation, so the
@@ -549,9 +552,10 @@ impl norn_canonical::JsonTree for JsonValue {
     }
 }
 
-/// Source text of one ZEN Expression (the IR's single expression language,
-/// ): a decision-table cell, switch condition, expression
+/// Source text of one ZEN Expression (the IR's single expression language):
+/// a decision-table cell, switch condition, expression
 /// assignment, or action precondition.
+///
 /// Stored verbatim; parsing and type checking belong to `norn-expr` and
 /// `norn-checker`.
 #[derive(
@@ -833,6 +837,7 @@ impl JsonValue {
 /// A declared payload field, retaining the distinction between a missing key
 /// and an explicitly supplied JSON `null` while legacy diagnostics remain
 /// JSON-path based.
+///
 /// The value is stored as the raw wire JSON so decoding stays lenient (a
 /// malformed member becomes a `norn-checker` diagnostic, not a decode error).
 /// `T` is the member's typed contract: it is used only for the derived JSON
@@ -1186,7 +1191,8 @@ define_payload_root!(ActionPayload {
         compensation => "compensation" as ActionCompensation,
         access => "access" as AccessRef,
         independent_of => "independentOf" as Vec<PropertyId>,
-        ui_effects => "uiEffects" as ActionUiEffects
+        ui_effects => "uiEffects" as ActionUiEffects,
+        interval => "interval" as ActionInterval
     }
 });
 

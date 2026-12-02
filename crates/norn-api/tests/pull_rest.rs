@@ -1,6 +1,7 @@
 //! recorded responses of an `ERPNext` site and an Odoo database, pulled
 //! by the generic engine from each fixture pack's `norn.pull/1` profile, land as
 //! canonical objects through the cell's own mapping path (`DevHost::ingest`).
+//!
 //! The responses are each API's first pages, recorded from the real APIs over
 //! synthetic rows (fixtures/connectors/rest); a request for a later page gets an
 //! empty page.
@@ -368,7 +369,7 @@ const CONFIG: &str = r#"[
 
 /// The sandbox's single-label hosts, which a deployment admits by listing
 /// them (SYNC-URL-1, `NORN_SOURCE_ALLOWED_HOSTS`).
-const SANDBOX_HOSTS: &str = "erpnext-rest,odoo-rest";
+const SANDBOX_HOSTS: &str = "erpnext.example,odoo.example";
 
 fn secrets() -> BTreeMap<String, String> {
     BTreeMap::from([
@@ -2094,7 +2095,7 @@ fn an_evicted_host_keeps_the_recorded_sync_schedule() {
     );
 }
 
-/// TIMER-ALARM-1 (S8): a cell from before connection records were
+/// TIMER-ALARM-1: a cell from before connection records were
 /// recorded has no `source.Connection` type. That is no recorded schedule,
 /// not a restore error: the host opens, and its scheduled connection is due
 /// as one never synced.

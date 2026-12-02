@@ -1,4 +1,5 @@
-//! The in-memory reference [`CellHost`] and the host-agnostic `CellHost` laws.
+//! The in-memory reference [`CellHost`] and the host-agnostic `CellHost` laws
+//!
 //! [`MemoryCell`] is the reference host: plain collections, no IO, the
 //! outside world a deterministic responder function. It is test support and
 //! makes no durability claim.
@@ -125,6 +126,7 @@ pub type Responder<C, I> = Box<dyn FnMut(&Command<C>) -> I>;
 /// [`norn_kernel::check_commit`] and then applies everything, so it is atomic by
 /// construction. Time and external observations are injected by the test
 /// ([`MemoryCell::advance_to`], [`MemoryCell::inject`]).
+///
 /// Objects and links are stored by canonical identity: one object
 /// answers to every type of its hierarchy ([`MemoryCell::with_types`]), and
 /// reads through a type the live object is not report its version only.
@@ -661,6 +663,7 @@ impl<E: 'static, C, I: Clone + norn_kernel::serde::Serialize> MemoryCell<E, C, I
             seq,
             written,
             linked,
+            attribution: None,
         })
     }
 }
@@ -1964,6 +1967,7 @@ impl CellModel {
             seq: LedgerSeq(seq),
             written,
             linked,
+            attribution: None,
         })
     }
 
@@ -3453,6 +3457,7 @@ pub fn override_object_types() -> Vec<ObjectTypeDef> {
 /// (`commit.link_target`), two targets are refused
 /// (`commit.link_cardinality`), and one `Child` target commits — while a
 /// `Base` source keeps the wide `Base.owner`.
+///
 /// # Panics
 ///
 /// If the host admits or refuses differently.

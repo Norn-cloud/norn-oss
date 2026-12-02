@@ -127,7 +127,10 @@ impl<E: 'static, C, T, V: CommitView + ?Sized> CommitStages<CommitError<V::Error
                         Ok(())
                     }
                     CommitStage::Cardinality => check_cardinality(commit, post, &stages.links),
-                    CommitStage::RequiredLinks => check_required_links(commit, post, authorization),
+                    CommitStage::RequiredLinks => {
+                        check_required_links(commit, post, authorization)?;
+                        super::path_equations::check_path_equations(commit, post)
+                    }
                     CommitStage::Acyclic => check_acyclic_links(commit, post),
                     CommitStage::Invariants => check_invariants(commit, post, authorization)
                         .map_err(InvariantAdmissionError::into_commit_error),

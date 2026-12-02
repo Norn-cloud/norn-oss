@@ -1,4 +1,5 @@
 //! The compare-and-swap decision of commit admission (K1/K3).
+//!
 //! A commit names, for each object it reads and then each object it writes,
 //! the version the turn observed. [`first_conflict`] reads the current version
 //! of each in that order and reports the first that differs; nothing after it

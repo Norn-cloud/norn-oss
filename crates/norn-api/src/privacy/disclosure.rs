@@ -1,4 +1,5 @@
 //! Sealed, response-ready disclosure projections (B2).
+//!
 //! Every HTTP and MCP read route constructs its wire document through one of
 //! the private-constructor `Disclosed*` types in this module. Because the inner
 //! payload field is private and there is no `From<Raw>` or `DerefMut`, callers
@@ -500,7 +501,7 @@ pub(crate) fn project_object_query_page(
     }
 }
 
-/// key `revision.hash` when the reader lacks
+/// (DATA-VALUES-1): key `revision.hash` when the reader lacks
 /// whole-world unmarked Values (genesis stays raw).
 fn withhold_ledger_head(result: &mut QueryResult, key: &[u8], world: bool) {
     let genesis = result.revision.seq == 0 && result.revision.hash == GENESIS_HASH;
@@ -509,7 +510,7 @@ fn withhold_ledger_head(result: &mut QueryResult, key: &[u8], world: bool) {
     }
 }
 
-/// key exclusion finding IDs when the reader lacks
+/// (DATA-VALUES-1): key exclusion finding IDs when the reader lacks
 /// whole-world unmarked Values.
 fn withhold_exclusions(result: &mut QueryResult, key: &[u8], world: bool) {
     if !world {
@@ -519,7 +520,7 @@ fn withhold_exclusions(result: &mut QueryResult, key: &[u8], world: bool) {
     }
 }
 
-/// key the historical cutoff receipt coordinate
+/// (DATA-VALUES-1): key the historical cutoff receipt coordinate
 /// when the reader lacks whole-world unmarked Values.
 fn withhold_cutoff_receipt(
     historical: &mut HistoricalQuestionResult,
@@ -712,7 +713,7 @@ fn stored_values_leave<E: SqlEngine>(
 
 /// Issue a sealed export permit after bracketing `stored_values_leave`,
 /// inherited Run question source grants, and `store.analytics_source` at one
-/// cell snapshot (S3).
+/// cell snapshot.
 pub(crate) fn admit_export<E: SqlEngine>(
     host: &DevHost<E>,
     store: &CellStore<E>,

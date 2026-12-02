@@ -1,4 +1,5 @@
 //! A question, and a dashboard of questions, in plain words (sign-off).
+//!
 //! A person signs off on a question by reading it back in words generated
 //! from its IR, never a model's paraphrase. The cell recomputes the same
 //! words when it installs the definition and compares their hash with the one

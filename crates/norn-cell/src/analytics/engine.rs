@@ -261,7 +261,7 @@ pub(super) fn dataset_table(name: &str) -> String {
     ident(&format!("d:{name}"))
 }
 
-/// The mirrored edges of one link table.
+/// The mirrored edges of one link table (METRIC-GRAIN-LINK-1).
 fn link_table(name: &str) -> String {
     ident(&format!("k:{name}"))
 }
@@ -521,6 +521,7 @@ impl Engine {
     /// ANALYTICS-FRONTIER-1: the mirror's frontier for a world. A table whose
     /// pin changed (or is new) clears the whole mirror, which then syncs from
     /// the first commit again.
+    ///
     /// # Errors
     /// An engine failure.
     pub fn frontier(&self, request: &FrontierRequest) -> Outcome<FrontierResponse> {
@@ -578,6 +579,7 @@ impl Engine {
     }
 
     /// QUERY-ENGINE-1: evaluate a lowered question exactly.
+    ///
     /// # Errors
     /// The Core 03 refusals the exact engine would give, a frontier the
     /// mirror has not reached (`analytics.frontier_behind`), or a stale load.
@@ -664,6 +666,7 @@ impl Engine {
     /// load. The digest must be the recorded one; every row is typed by its
     /// column, and a row that is not (or misses a required value) is
     /// quarantined with the first reason, in column order.
+    ///
     /// # Errors
     /// `bulk.digest_mismatch`, an unreadable file, or an engine failure.
     pub fn load(&self, request: &LoadRequest, file: &Path) -> Outcome<LoadResponse> {
@@ -691,10 +694,12 @@ impl Engine {
     /// per-row evaluator ([`Self::settle`]); every other decision stands
     /// (LAW-04). With no residue the attempt's two Parquet files are written
     /// (`Self::landing`).
+    ///
     /// LAW-01: nothing a reader sees changes. Staging is the attempt's own,
     /// a retry is another attempt, and a dataset is read only at a stored
     /// cache identity a committed manifest names. A refused step drops the
     /// attempt's staging.
+    ///
     /// MANIFEST-02: every file is made read-only before it is hashed, in a
     /// directory only this process writes, so the bytes hashed are the bytes
     /// read and sent.
@@ -777,13 +782,15 @@ impl Engine {
     /// finding of a rule the engine did not leave to that row refuses, and
     /// so does a step of an attempt that is not staged (another attempt's
     /// retry never resets this one's findings, LAW-01).
+    ///
     /// OLAP-02: the settle takes the attempt by its engine-minted token,
-    /// only while it has residue, for exactly the request it landed (
+    /// only while it has residue, for exactly the request it landed.
     /// the landing contract recorded at land time, so a settle that echoes
     /// the landing but changes the load is refused before the attempt is
     /// taken), and while nothing else holds it; a refusal to take it touches
     /// nothing. Once taken, a refused settle drops the attempt's staging and
     /// removes it; it is the one owner.
+    ///
     /// # Errors
     /// [`ATTEMPT_UNKNOWN`], [`ATTEMPT_BUSY`], `core.compute.stale_input`
     /// for an attempt that is not staged or a `through` that is not the
@@ -921,6 +928,7 @@ impl Engine {
     /// landing answered; it moves into the tenant's object directory under
     /// that digest (an object already there must be the same digest).
     /// `send` sends the two files (data, held) to their objects first.
+    ///
     /// OLAP-02: the store takes the attempt by its engine-minted token, and
     /// only once its files are written, for exactly the request it landed
     /// and the answer it gave (the answer stored is the engine's own
@@ -931,6 +939,7 @@ impl Engine {
     /// replay of an attempt already stored must be that receipt's request
     /// (only the presigned URLs may differ) and answers the receipt's
     /// answer, removing nothing; any other body is stale.
+    ///
     /// # Errors
     /// [`ATTEMPT_UNKNOWN`], [`ATTEMPT_BUSY`], `core.compute.stale_input`,
     /// `bulk.digest_mismatch`, what `send` refuses, or an I/O or engine
@@ -1055,6 +1064,7 @@ impl Engine {
     /// MANIFEST-LINEAGE-1: what the landing holds for one source row:
     /// whether it was admitted, why it was refused, and every rule it fails.
     /// Held-back rows are answered too: lineage reaches every source row.
+    ///
     /// # Errors
     /// `analytics.dataset_cold` if the kept files are absent,
     /// `core.compute.stale_input` for another landing, or an engine failure.
@@ -1148,6 +1158,7 @@ impl Engine {
     /// every clause holds for, ordered by the keys (absent values last in
     /// either direction) then identity, from `offset`; and how many match.
     /// Text compares by bytes, numbers exactly, instants by their ordering key.
+    ///
     /// # Errors
     /// An unknown column, a comparison its kind does not take, or a stale source.
     pub fn page(&self, request: &PageRequest) -> Outcome<PageResponse> {
@@ -2713,7 +2724,7 @@ struct Parsed {
 }
 
 #[allow(clippy::too_many_lines, reason = "one arm per column kind")]
-/// MANIFEST-LAWS-1 (S4): a number the per-row decoder cannot hold exactly
+/// MANIFEST-LAWS-1: a number the per-row decoder cannot hold exactly
 /// (an Integer: a signed 64-bit integer; a Decimal: `norn_ir::Decimal`, a
 /// 96-bit mantissa and at most 28 fractional digits once canonical) is not
 /// typed, whichever rules read it.
@@ -3133,7 +3144,7 @@ enum Lineage {
     Skip,
 }
 
-/// The load step under the tenant's lock, in one transaction (
+/// The load step under the tenant's lock, in one transaction.
 /// with a direct load's lineage, so neither commits without the other).
 fn load_locked(
     conn: &Connection,
@@ -3206,7 +3217,7 @@ fn held_columns(table: &TableSchema) -> Vec<String> {
     columns
 }
 
-/// MANIFEST-LAWS-1 (S3): the held-set value columns of a typed staged row
+/// MANIFEST-LAWS-1: the held-set value columns of a typed staged row
 /// (`d`), as the text the per-row path holds: each value's text, a number
 /// as its canonical decimal (`1.500` is `1.5`).
 pub(super) fn held_values(table: &TableSchema) -> Vec<String> {
@@ -3617,7 +3628,7 @@ fn check_sql(check: &RuleCheck, table: &TableSchema) -> Outcome<(Frag, Frag)> {
     Ok((residue, fails))
 }
 
-/// MANIFEST-LAWS-1 (S2): a bound, in SQL over the row, on the fuel the
+/// MANIFEST-LAWS-1: a bound, in SQL over the row, on the fuel the
 /// per-row evaluator charges for `check`: its static part
 /// ([`RuleCheck::fuel`]) and the data its operations read, as ZEN's meter
 /// charges it (an equality, `in` or text `+` its operands' sizes; every
@@ -3801,12 +3812,13 @@ fn rule_counts(
     Ok((counts, held))
 }
 
-/// MANIFEST-LAWS-1 (S6): the residue page after row `after`: the next
+/// MANIFEST-LAWS-1: the residue page after row `after`: the next
 /// residue rows in row order, at most `limit` of them (clamped to
 /// `1..=RESIDUE_PAGE_ROWS`), with their present values, ending before the
 /// row that would take the page's serialized rows past
 /// [`RESIDUE_PAGE_BYTES`]. A row that alone passes the bound is
 /// [`RESIDUE_EXCEEDED`].
+///
 /// `DuckDB` materializes a query's whole result before its first
 /// row is read, so the wide values are never in the candidate query. It
 /// reads the next row ids, their rules and each row's value bytes (a lower
@@ -3981,11 +3993,11 @@ fn too_wide(row: u64) -> EngineRefusal {
     )
 }
 
-/// MANIFEST-LAWS-1 (S1): refuse a landing whose residue takes more than
+/// MANIFEST-LAWS-1: refuse a landing whose residue takes more than
 /// [`MAX_RESIDUE_PAGES`] pages of `limit` rows (or holds a row larger than a
 /// page), so every host settles it within [`super::MAX_ENGINE_STEPS`] calls.
 /// Pages are counted as [`residue_page`] answers them, each settle ending
-/// at its page's last row (S5), so the count is the settles the landing
+/// at its page's last row, so the count is the settles the landing
 /// takes. Checked before the first answer; the caller drops the staging.
 fn residue_fits(conn: &Connection, table: &TableSchema, limit: u32) -> Outcome<()> {
     let mut after = 0;

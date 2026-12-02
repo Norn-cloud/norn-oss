@@ -26,6 +26,7 @@ export * as C from "./connector.ts"
 export * as SS from "./source-schema.ts"
 export * as OP from "./ontology-pack.ts"
 export * as PL from "./pack-link.ts"
+export * as CP from "./pack.ts"
 
 export * as Q from "./question.ts"
 export * as LB from "./labels.ts"

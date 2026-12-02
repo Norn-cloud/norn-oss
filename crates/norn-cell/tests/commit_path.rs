@@ -1,4 +1,5 @@
 //! Commit-path work counters and the receipt replay gate.
+//!
 //! `commit_counters_by_size` prints one `COMMIT-COUNTERS` JSON line per size:
 //! the deterministic work one checked commit does, at 10, 100 and 1,000 rows
 //! per commit and at 10, 100 and 1,000 installed laws.

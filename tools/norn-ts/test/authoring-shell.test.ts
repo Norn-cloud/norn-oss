@@ -126,13 +126,12 @@ export const Q = Norn.question({
 })
 
 test("a mapping bound to a source schema by reference carries the schema's Norn1 hash", () => {
-  const sources = join(REPO, "registry/packs/supply-lab/sources.ts")
-  // As the registry compiles a pack: its envelopes carry their source paths.
-  const results = compileDefinitionFiles([sources], (path) => ({ scope: {}, sourcePath: relative(REPO, path), registryPackagePath: "registry/packs/supply-lab" })).map(ok)
+  const registryPackagePath = "registry/packs/sources"
+  const sources = join(REPO, registryPackagePath, "records.ts")
+  const results = compileDefinitionFiles([sources], (path) => ({ scope: {}, sourcePath: relative(REPO, path), registryPackagePath })).map(ok)
   const artifacts = results.flatMap((result) => result.artifacts) as any[]
-  const erp = artifacts.find((a) => a.artifactId === "supply.erp_supplier.mapping")
-  // The hash Phase 1 pinned by hand from the Rust checker's refusal, now computed.
-  expect(erp.payload.source.sha256).toBe("30ec888a4da1e67bd9b4d690bd3eb18cd9b559ca31622de64017dd8b6e7b4ffb")
+  const mapping = artifacts.find((a) => a.artifactId === "norn.connect.mapping")
+  expect(mapping.payload.source.sha256).toBe("4b00eeeb4fb7d4ba10509721861a07fad745c526d23ef042d985a851793e3ba3")
   expect(artifacts.some((a) => a.payload?.source?.sha256 === PENDING_SOURCE_SHA256)).toBe(false)
 })
 

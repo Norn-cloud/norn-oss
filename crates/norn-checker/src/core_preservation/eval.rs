@@ -10,7 +10,9 @@ use norn_ir::{
     RuntimeValue,
 };
 
-use super::{GoverningCoreRule, codes, finding, governing_core_rules, is_core_name};
+use super::closure::{Decided, Outcome};
+use super::profile::Protection;
+use super::{GoverningCoreRule, codes, finding, governing_core_rules};
 use crate::lifecycle_writes::{LiteralFactWrite, extract_literal_fact_writes};
 use crate::{Diagnostic, DiagnosticWitness, EffectiveCatalog, EffectiveObjectType};
 
@@ -401,7 +403,9 @@ pub(super) fn check_rule_literal_writes(
     interfaces: &BTreeMap<InterfaceName, InterfaceDef>,
     base_laws: &[(&ArtifactEnvelope, LawIR)],
     candidate_laws: &[(&ArtifactEnvelope, LawIR)],
+    protected: &Protection,
     findings: &mut Vec<Diagnostic>,
+    decided: &mut Decided,
 ) {
     let writes = extract_literal_fact_writes(rule_artifact);
     if writes.is_empty() {
@@ -418,12 +422,19 @@ pub(super) fn check_rule_literal_writes(
         if !effective
             .interfaces
             .iter()
-            .any(|iface| is_core_name(iface.as_str()))
-            && !is_core_name(object_type)
+            .any(|iface| protected.name(iface.as_str()))
+            && !protected.name(object_type)
         {
             continue;
         }
-        let rules = governing_core_rules(effective, catalog, interfaces, base_laws, candidate_laws);
+        let rules = governing_core_rules(
+            effective,
+            catalog,
+            interfaces,
+            base_laws,
+            candidate_laws,
+            protected,
+        );
         if rules.is_empty() {
             continue;
         }
@@ -437,7 +448,11 @@ pub(super) fn check_rule_literal_writes(
             if !needed.iter().all(|f| state_map.contains_key(f)) {
                 continue;
             }
-            match evaluate_core_rule(rule, &state_map, &mut work) {
+            let result = evaluate_core_rule(rule, &state_map, &mut work);
+            let pair = format!("rule:{}", write.pointer);
+            let outcome = Outcome::of_eval(result);
+            decided.record(&rule_artifact.artifact_id, &pair, &rule.id, outcome);
+            match result {
                 Ok(true) => {}
                 Ok(false) => {
                     let state_assignment = state_map

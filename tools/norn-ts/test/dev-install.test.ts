@@ -59,9 +59,11 @@ test("a pack installs live on norn dev: broken pack refused, the pack installs, 
     // The registry layout the batches pack imports from (its Holding link), and
     // the three-systems set as pre-compiled artifacts, one envelope per file.
     cpSync(join(REPO, "registry/core/src"), join(dir, "registry/core/src"), { recursive: true })
-    mkdirSync(join(dir, "registry/packs/canon"), { recursive: true })
-    for (const file of readdirSync(join(REPO, "registry/packs/canon")).filter((f) => f.endsWith(".ts"))) {
-      cpSync(join(REPO, "registry/packs/canon", file), join(dir, "registry/packs/canon", file))
+    for (const pack of ["rea", "canon"]) {
+      mkdirSync(join(dir, `registry/packs/${pack}`), { recursive: true })
+      for (const file of readdirSync(join(REPO, `registry/packs/${pack}`)).filter((f) => f.endsWith(".ts"))) {
+        cpSync(join(REPO, `registry/packs/${pack}`, file), join(dir, `registry/packs/${pack}`, file))
+      }
     }
     mkdirSync(join(dir, "fixtures/packs/batches"), { recursive: true })
     mkdirSync(join(dir, "base"))

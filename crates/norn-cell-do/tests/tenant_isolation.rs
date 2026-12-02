@@ -1,21 +1,24 @@
 //! TENANT-ISOLATION-1 (the audit found no cross-tenant suite): a
 //! principal of tenant A addressing tenant B gets exactly what a scope with no
 //! cell answers, and no data, on every route the cell serves.
+//!
 //! The suite is table-driven over the host's own route list: [`probes`]
 //! matches [`Route`] exhaustively, so a route added without a row does not
 //! compile, and every row must name its route ([`Route::of`]). MCP tools are
 //! rows too, checked against the catalog the cell lists to its owner.
+//!
 //! Every request goes through [`Tenant::serve`], the dispatch the Durable
 //! Object binding calls (source and upload routes, then the engine routes,
 //! then the cell), with the analytics engine (olapd) enabled. Each
 //! answer is compared with the same request at a vacant cell of B's scope:
+//!
 //! - the same status and the same bytes;
 //! - the same work: the storage statements the request ran (an outsider's
 //!   request reads nothing at B, as nothing exists to read at a vacant
 //!   scope), so no timing shape tells the two apart;
-//! - the same token verifications (S2), and no storage statement at all;
+//! - the same token verifications, and no storage statement at all;
 //! - no engine call (olapd is never asked for an outsider), no continuation
-//!   or sync left for the host, and no deadline moved (S8);
+//!   or sync left for the host, and no deadline moved;
 //! - none of B's identifiers or data in the body.
 //!
 //! Inside A's own cell, a member naming B's scope, or B's decision and run
@@ -197,12 +200,12 @@ struct Answer {
     calls: u64,
     /// Whether it asked the analytics engine (olapd) anything.
     engine: bool,
-    /// Token verifications the request asked for (S2).
+    /// Token verifications the request asked for.
     resolves: u64,
     /// Whether it left work for the host to continue: a fetch to make and
-    /// resume, or a sync to run (S8).
+    /// resume, or a sync to run.
     continued: bool,
-    /// Whether the cell's next deadline moved: an alarm the host would arm (S8).
+    /// Whether the cell's next deadline moved: an alarm the host would arm.
     scheduled: bool,
 }
 
@@ -647,6 +650,20 @@ fn probes(route: Route, ids: &Ids) -> Vec<Probe> {
         Route::TransformsCompile => post("/v1/transforms:compile".into(), json!({})),
         Route::TransformRefresh => post(format!("/v1/transforms/{transform}:refresh"), json!({})),
         Route::Inbox => get("/v1/inbox".into()),
+        Route::ScenarioFork => post("/v1/scenarios:fork".into(), json!({"name": "what-if"})),
+        Route::Scenarios => get("/v1/scenarios".into()),
+        Route::Scenario => get("/v1/scenarios/scn-1".into()),
+        Route::ScenarioDiff => get("/v1/scenarios/scn-1:diff".into()),
+        Route::ScenarioPropose => post("/v1/scenarios/scn-1:propose".into(), json!({})),
+        Route::ScenarioDiscard => post("/v1/scenarios/scn-1:discard".into(), json!({})),
+        Route::ScenarioActionCatalog => get("/v1/scenarios/scn-1/actions".into()),
+        Route::ScenarioAction => post(
+            format!("/v1/scenarios/scn-1/actions/{action}"),
+            json!({"input": {"id": object}, "idempotencyKey": "k-1"}),
+        ),
+        Route::ScenarioObjects => get(format!("/v1/scenarios/scn-1/objects/{kind}")),
+        Route::ScenarioObject => get(format!("/v1/scenarios/scn-1/objects/{kind}/{object}")),
+        Route::ScenarioAnswer => get(format!("/v1/scenarios/scn-1/questions/{question}/answer")),
     }
 }
 

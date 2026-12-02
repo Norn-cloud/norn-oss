@@ -32,6 +32,7 @@ export type CallFn =
   | "date"
   | "timestamp"
   | "sum"
+  | "round"
   | "floor"
   | "days_between"
   | "add_days"
@@ -71,7 +72,10 @@ export const coalesce = (value: Expr, fallback: Expr): Expr => ({ _tag: "Coalesc
 
 /** `sum(list of numbers)`; zen sums an empty list to 0. */
 export const sum = (list: Expr): Expr => call("sum", list)
-/** `floor(number)`: exact integer floor in `norn-zen/7`. */
+/** Explicit exact rounding site; half_away_from_zero implements half-up. */
+export const round = (value: Expr, scale: Expr, mode: Expr): Expr => call("round", value, scale, mode)
+
+/** `floor(number)`: integer floor for non-exact expressions. */
 export const floor = (value: Expr): Expr => call("floor", value)
 /** `take(text, maxScalars)`: bounded Unicode scalar prefix in `norn-zen/7`. */
 export const take = (value: Expr, maxScalars: Expr): Expr => call("take", value, maxScalars)
@@ -173,7 +177,7 @@ export class ExprError extends Error {
   }
 }
 
-const IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/
+const IDENT = /^[a-z_]\w*$/i
 
 /** A ZEN string literal; v1 admits no escape sequences (their ZEN semantics are not qualified yet). */
 export function zenString(value: string): string {
@@ -215,7 +219,7 @@ function resolve(binding: Binding | undefined, name: string, path: ReadonlyArray
   let optional = false
   let zenPath = "zen" in binding ? binding.zen : ""
   for (const segment of path) {
-    const arrayIndex = schema.type === "array" && /^(0|[1-9][0-9]*)$/.test(segment) && Number.isSafeInteger(Number(segment))
+    const arrayIndex = schema.type === "array" && /^(?:0|[1-9]\d*)$/.test(segment) && Number.isSafeInteger(Number(segment))
     if (arrayIndex && "zen" in binding) {
       throw new ExprError("NORN-FLOW-SLICE", "runtime array indexes are outside the admitted expression profile")
     }
@@ -236,7 +240,7 @@ function resolve(binding: Binding | undefined, name: string, path: ReadonlyArray
       const field = expr.fields.find(([key]) => key === segment)
       if (!field) throw new ExprError("NORN-FLOW-SLICE", `\`${[name, ...path].join(".")}\` reads ${segment}, which is not set`)
       expr = field[1]
-    } else if (expr._tag === "List" && /^(0|[1-9][0-9]*)$/.test(segment)) {
+    } else if (expr._tag === "List" && /^(?:0|[1-9]\d*)$/.test(segment)) {
       const item = expr.items[Number(segment)]
       if (!item) throw new ExprError("NORN-FLOW-SLICE", `list index ${segment} is not set`)
       expr = item
@@ -273,7 +277,7 @@ function freshAlias(scope: Scope, binders: Binders, element: ValueSchema): strin
       used.add(name)
       reserveSchema(binding.schema)
       if ("inline" in binding) reserveScope(binding.scope)
-      else for (const id of binding.zen.match(/[A-Za-z_][A-Za-z0-9_]*/g) ?? []) used.add(id)
+      else for (const id of binding.zen.match(/[a-z_]\w*/gi) ?? []) used.add(id)
     }
   }
   reserveScope(scope)
@@ -285,6 +289,61 @@ function freshAlias(scope: Scope, binders: Binders, element: ValueSchema): strin
   let i = 0
   while (used.has(`b${i}`)) i++
   return `b${i}`
+}
+
+/** The reads `condition` proves non-null when it evaluates to `holds`: the ZEN checker's guards. */
+function nullGuards(expr: Expr, holds: boolean, out: Array<{ readonly name: string; readonly path: ReadonlyArray<string> }>): void {
+  if (expr._tag === "Not") return nullGuards(expr.operand, !holds, out)
+  if (expr._tag === "Compare" && (expr.op === "==" || expr.op === "!=")) {
+    if (holds !== (expr.op === "!=")) return
+    const isNull = (e: Expr) => e._tag === "Literal" && e.value === null
+    const read = isNull(expr.left) ? expr.right : isNull(expr.right) ? expr.left : undefined
+    if (read?._tag === "Input") out.push({ name: read.name, path: read.path })
+    return
+  }
+  if (expr._tag === "Logical" && holds === (expr.op === "and")) {
+    nullGuards(expr.left, holds, out)
+    nullGuards(expr.right, holds, out)
+  }
+}
+
+const LITERAL_READ_PATH = /^[a-z_]\w*(?:\.[a-z_]\w*)*$/i
+
+/** `schema` with the read at `path` present and non-null (a member read through `null` is `null`). */
+function narrowSchema(schema: ValueSchema, path: ReadonlyArray<string>): ValueSchema {
+  const inner = nonNull(schema)
+  const [head, ...tail] = path
+  if (head === undefined) return inner
+  if (inner.type !== "object" || !Object.hasOwn(inner.properties, head)) return schema
+  const member = inner.properties[head]!
+  const required = inner.required?.includes(head)
+    ? inner.required
+    : [...Object.keys(inner.properties).filter((name) => name === head || inner.required?.includes(name))]
+  return { ...inner, properties: { ...inner.properties, [head]: narrowSchema(member, tail) }, required }
+}
+
+/**
+ * `scope` with the reads `condition` proves non-null (when it evaluates to `holds`) narrowed.
+ * Mirrors `expr_narrow.rs`: only reads that render to a ZEN literal path narrow, as in ZEN.
+ */
+function narrowedScope(condition: Expr, holds: boolean, scope: Scope): Scope {
+  const guards: Array<{ readonly name: string; readonly path: ReadonlyArray<string> }> = []
+  nullGuards(condition, holds, guards)
+  if (guards.length === 0) return scope
+  const next = new Map(scope)
+  for (const { name, path } of guards) {
+    const binding = next.get(name)
+    if (!binding) continue
+    let zen: string
+    try {
+      zen = resolve(binding, name, path).zen
+    } catch {
+      continue
+    }
+    if (!LITERAL_READ_PATH.test(zen)) continue
+    next.set(name, { ...binding, schema: narrowSchema(binding.schema, path) })
+  }
+  return next
 }
 
 /** The closed schema of `expr` in `scope`, or {@link ExprError}. */
@@ -314,6 +373,17 @@ function infer(expr: Expr, scope: Scope, binders: Binders): ValueSchema {
       }
       if (expr.fn === "sum") {
         if (args.length !== 1 || args[0]?.type !== "array" || !isNumeric(args[0].items)) throw new ExprError("NORN-FLOW-EXPRESSION", "sum expects a list of numbers")
+        return numberSchema
+      }
+      if (expr.fn === "round") {
+        if (args.length !== 3 || !isNumeric(args[0]!)) throw new ExprError("NORN-FLOW-EXPRESSION", "round expects a number, literal scale and mode")
+        const scale = expr.args[1], mode = expr.args[2]
+        if (scale?._tag !== "Literal" || typeof scale.value !== "number" || !Number.isInteger(scale.value) || scale.value < 0 || scale.value > 18 || mode?._tag !== "Literal" || typeof mode.value !== "string" || !["refuse", "toward_zero", "half_even", "half_away_from_zero", "floor"].includes(mode.value)) throw new ExprError("NORN-FLOW-EXPRESSION", "round requires a literal scale 0..18 and supported exact mode")
+        const source = args[0]!
+        if ("nornType" in source && source.nornType) {
+          const { rounding: _rounding, ...decimal } = source.nornType
+          return { type: "number", nornType: { ...decimal, scale: scale.value } }
+        }
         return numberSchema
       }
       if (expr.fn === "floor") {
@@ -375,11 +445,11 @@ function infer(expr: Expr, scope: Scope, binders: Binders): ValueSchema {
       // Empty arrays acquire the other branch's item type.
       const empty = (e: Expr) => e._tag === "List" && e.items.length === 0
       if (empty(expr.yes) || empty(expr.no)) {
-        const other = infer(empty(expr.yes) ? expr.no : expr.yes, scope, binders)
+        const other = empty(expr.yes) ? infer(expr.no, narrowedScope(expr.condition, false, scope), binders) : infer(expr.yes, narrowedScope(expr.condition, true, scope), binders)
         if (!("items" in other)) throw new ExprError("NORN-FLOW-EXPRESSION", "empty list needs an array on the other branch")
         return other
       }
-      const merged = mergeSchemas(infer(expr.yes, scope, binders), infer(expr.no, scope, binders))
+      const merged = mergeSchemas(infer(expr.yes, narrowedScope(expr.condition, true, scope), binders), infer(expr.no, narrowedScope(expr.condition, false, scope), binders))
       if (typeof merged === "string") throw new ExprError("NORN-FLOW-EXPRESSION", merged)
       return merged
     }
@@ -417,7 +487,8 @@ function infer(expr: Expr, scope: Scope, binders: Binders): ValueSchema {
       return boolean
     }
     case "Logical": {
-      const left = infer(expr.left, scope, binders), right = infer(expr.right, scope, binders)
+      // The right operand runs only when `left` is true (`and`) or false (`or`).
+      const left = infer(expr.left, scope, binders), right = infer(expr.right, narrowedScope(expr.left, expr.op === "and", scope), binders)
       if (left.type !== "boolean" || right.type !== "boolean") throw new ExprError("NORN-FLOW-EXPRESSION", `${expr.op} takes booleans, not ${left.type} and ${right.type}`)
       return boolean
     }
@@ -515,7 +586,7 @@ function operand(expr: Expr, scope: Scope, binders: Binders): string {
 export function assignmentError(expr: Expr, expected: ValueSchema, scope: Scope, path = "$"): string | undefined {
   if (expr._tag === "Conditional") {
     if (typeOf(expr.condition, scope).type !== "boolean") return `${path} condition must be boolean`
-    return assignmentError(expr.yes, expected, scope, path) ?? assignmentError(expr.no, expected, scope, path)
+    return assignmentError(expr.yes, expected, narrowedScope(expr.condition, true, scope), path) ?? assignmentError(expr.no, expected, narrowedScope(expr.condition, false, scope), path)
   }
   if (expr._tag === "Coalesce") {
     const source = typeOf(expr.value, scope)

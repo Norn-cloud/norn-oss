@@ -35,6 +35,7 @@ impl ParameterError {
 }
 
 /// PARAM-EXACT-1: `[from,to)` has at most one winner at a recorded revision.
+///
 /// # Errors
 /// Refuses invalid intervals and equal-precedence overlap, even for equal values.
 pub fn unique_active(

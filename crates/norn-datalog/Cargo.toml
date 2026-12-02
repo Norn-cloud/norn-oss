@@ -12,7 +12,6 @@ path = "tests/suites.rs"
 
 [dependencies]
 norn-canonical = { path = "../norn-canonical" }
-norn-graph = { path = "../norn-graph" }
 norn-ir = { path = "../norn-ir" }
 serde = { version = "1.0.228", features = ["derive"] }
 

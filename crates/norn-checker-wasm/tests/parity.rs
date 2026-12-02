@@ -7,6 +7,7 @@
 )]
 
 //! The checker ABI natively.
+//!
 //! Runs every case of `tests/parity/cases.json` through the ABI and checks it
 //! against the checker called directly. With `NORN_CHECKER_WASM_PARITY_OUT`
 //! set, each case's output is also written to `<dir>/<name>.out`; the CI job
@@ -21,8 +22,8 @@ use norn_checker::{
 };
 use norn_checker_wasm::{
     canonical_runtime_value_json, check_agent_json, check_artifact_set_json, check_expression_json,
-    evaluate_expression_json, function_contract_json, lifecycle_diagrams_json,
-    renderer_capabilities_json, version_json,
+    evaluate_expression_json, function_contract_json, grades_sidecar_json, lifecycle_diagrams_json,
+    renderer_capabilities_json, rule_grades_json, version_json,
 };
 use norn_expr::{EvaluationBudget, Expression, Value as ExprValue};
 use norn_ir::ResourceLimitProfile;
@@ -148,6 +149,7 @@ fn run(case: &Value) -> String {
     let result = match case["call"].as_str().expect("call") {
         "checkArtifactSet" => check_artifact_set_json(&artifacts_text(case), &context_text(case)),
         "lifecycleDiagrams" => lifecycle_diagrams_json(&artifacts_text(case)),
+        "ruleGrades" => rule_grades_json(&artifacts_text(case)),
         "checkExpression" => check_expression_json(
             case["expr"].as_str().expect("expr"),
             &artifacts_text(case),
@@ -866,4 +868,61 @@ fn fixture_sources(
         installed.as_array().expect("fixture"),
     )
     .expect("fixture")
+}
+
+#[test]
+fn rule_grades_carry_the_derived_checks() {
+    let output = output_of("derived-checks-seeded-bugs");
+    let document = json_of(&output);
+    let checks = document["checks"].as_array().expect("checks");
+    let codes: Vec<&str> = checks
+        .iter()
+        .flat_map(|check| check["findings"].as_array().expect("findings"))
+        .map(|finding| finding["code"].as_str().expect("code"))
+        .collect();
+    for expected in [
+        "lifecycle.soundness.trap",
+        "domain.lifecycle.dead_transition",
+        "domain.lifecycle.dead_state",
+        "domain.value.never_true",
+    ] {
+        assert!(codes.contains(&expected), "{expected}: {codes:?}");
+    }
+    let lifecycle = checks
+        .iter()
+        .find(|check| check["kind"] == "lifecycle")
+        .expect("lifecycle check");
+    assert_eq!(lifecycle["grade"], "proved");
+    assert_eq!(lifecycle["fragment"], "finite-exhaustive");
+    let guard = checks
+        .iter()
+        .find(|check| check["kind"] == "guard" && check["member"] == "status.archive guard 0")
+        .expect("guard check");
+    assert_eq!(guard["grade"], "proved");
+    assert_eq!(guard["fragment"], "linear-integer");
+}
+
+#[test]
+fn a_refused_report_gets_no_derived_checks() {
+    let case = cases()
+        .into_iter()
+        .find(|case| case["name"] == "derived-checks-seeded-bugs")
+        .expect("case");
+    let artifacts = artifacts_text(&case);
+    let report = |admitted: bool| {
+        serde_json::json!({
+            "admitted": admitted,
+            "receiptSha256": "ab".repeat(32),
+            "receipt": {"artifactSet": {"artifacts": []}},
+        })
+        .to_string()
+    };
+    let refused = json_of(&grades_sidecar_json(&artifacts, &report(false)).expect("sidecar"));
+    assert_eq!(refused.get("checks"), None);
+    let admitted = json_of(&grades_sidecar_json(&artifacts, &report(true)).expect("sidecar"));
+    assert!(
+        admitted["checks"]
+            .as_array()
+            .is_some_and(|checks| !checks.is_empty())
+    );
 }

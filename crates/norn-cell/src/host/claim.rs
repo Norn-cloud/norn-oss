@@ -1,5 +1,6 @@
 //! & D1: perform claims, durable reconciliation, and late-outcome
 //! attachment over the immutable per-generation outbox ledger.
+//!
 //! A claim reads one FIFO row, replays its
 //! [`norn_kernel::world::outbox_ledger::OperationLedger`] from
 //! `_norn_outbox_record` to derive its

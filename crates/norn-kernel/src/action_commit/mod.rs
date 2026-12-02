@@ -1,6 +1,7 @@
 //! The action commit path: authorized calls commit through
 //! [`crate::decision_commit`] in one [`CellHost::commit`] (fact writes, ledger
 //! events, and idempotency record).
+//!
 //! Checks (each refusing with nothing committed):
 //! 1. **Command & scope** (fail-closed): [`crate::action::check_action_command`] and `scopeRequired`.
 //! 2. **Effect**: `fire_transition`, `upsert_input_object`, or owned-rows mutation.

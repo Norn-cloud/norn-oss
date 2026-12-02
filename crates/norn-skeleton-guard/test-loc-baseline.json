@@ -1,0 +1,32 @@
+{
+  "_comment": "Shrink-only per-package test LOC ceilings keyed by package name (src/test_loc.rs). Tests are a budget: a package may not exceed its ceiling, ceilings may only shrink, and only packages absent on the base may gain an entry, at exactly their measured test LOC (CI: scripts/baseline-shrink-only.sh).",
+  "rust": {
+    "norn-api": 36836,
+    "norn-authoring": 3735,
+    "norn-authoring-py": 1894,
+    "norn-authz": 2783,
+    "norn-builtins": 1752,
+    "norn-canonical": 1282,
+    "norn-cell": 109889,
+    "norn-cell-do": 46428,
+    "norn-cell-rivet": 965,
+    "norn-checker": 76808,
+    "norn-checker-wasm": 1239,
+    "norn-cli": 8960,
+    "norn-datalog": 1113,
+    "norn-decisions": 4579,
+    "norn-expr": 11427,
+    "norn-formats": 3002,
+    "norn-ir": 10404,
+    "norn-kernel": 36783,
+    "norn-projections": 3839,
+    "norn-skeleton-guard": 4483,
+    "norn-testkit": 21328,
+    "norn-ui-checker": 8921
+  },
+  "ts": {
+    "@norn/authoring": 12595,
+    "@norn/react": 3187,
+    "@norn/sdk": 6756
+  }
+}

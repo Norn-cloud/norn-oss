@@ -1,5 +1,6 @@
 //! Structural fingerprints of object types, the deterministic
 //! basis of the smells and of nearest-concept retrieval.
+//!
 //! A fingerprint has two views of one object type:
 //!
 //! - its **shape**: the sorted multiset of member features with the member

@@ -1,4 +1,5 @@
 //! `CellHost` contract tests.
+//!
 //! - `cell_host_laws_hold_for_memory_cell`: the host-agnostic `CellHost` laws
 //!   (`norn_testkit::cell_host`) against the in-memory reference host.
 //! - Three mutant hosts prove the laws can fail: one leaks the enqueues of a
@@ -232,6 +233,7 @@ fn cell_host_commit_is_one_transaction_for_facts_events_and_enqueue() {
                 version: FactVersion(1),
             }],
             linked: vec![],
+            attribution: None,
         }
     );
     let entry = &cell.ledger()[0];

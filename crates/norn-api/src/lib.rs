@@ -5,6 +5,7 @@ pub mod action_admission;
 pub mod action_catalog;
 /// HOST-ACTION-1: the one governed action service shared by transports.
 pub mod actions;
+/// Questions, loads and exports on the tenant analytics engine.
 pub mod analytics_routes;
 /// Typed-question answer documents.
 pub mod answers;
@@ -90,8 +91,9 @@ mod pull_feed;
 pub mod question_routes;
 /// Authorized read services shared by transports.
 pub mod routes;
-/// Start, read and list runs of installed flows.
+/// Start, read and list runs of installed flows (RUN-ROUTES-1).
 pub mod run_routes;
+pub mod scenarios;
 /// In-cell source sync over the pull engine: claims, steps and run reports.
 pub mod sources;
 /// STEP-PIN-1 (D2): target-definition pinning for parked `norn.action@1` flow steps.
@@ -104,7 +106,7 @@ pub mod trace_contract;
 pub mod transform_routes;
 /// File uploads: signed storage URLs, CSV profiling, generated definitions and row loads.
 pub mod uploads;
-/// The `view` retained-definition kind.
+/// The `view` retained-definition kind (VIEW-DEF-1).
 pub mod view_definitions;
 
 /// The trusted transport's identity seam: verified host tokens to Norn principals.

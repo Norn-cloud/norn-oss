@@ -1,5 +1,6 @@
 //! `MappingIR` checks: a mapping is well-formed on its
 //! own (T2) and binds to its source schema and target model (T3).
+//!
 //! A mapping is the payload of a `mapping` artifact; [`check_mapping_artifacts`]
 //! runs inside [`crate::check_artifact_set`] and checks every candidate
 //! mapping against the set (and the installed base):

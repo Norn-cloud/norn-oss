@@ -64,6 +64,9 @@
         "$ref": "#/$defs/JsonValue"
       }
     },
+    "interval": {
+      "$ref": "#/$defs/ActionInterval"
+    },
     "ledgerCategory": {
       "type": "string"
     },
@@ -335,7 +338,7 @@
           "type": "string"
         },
         "source": {
-          "description": "Optional source written by the same synchronous proposal (TXN-ATOMIC-1).",
+          "description": "Optional source written by the same synchronous proposal.",
           "$ref": "#/$defs/ActionLinkSource"
         },
         "targetIdField": {
@@ -525,6 +528,38 @@
       "required": [
         "field",
         "expression"
+      ]
+    },
+    "ActionInterval": {
+      "type": "object",
+      "properties": {
+        "end": {
+          "$ref": "#/$defs/ActionIntervalBound"
+        },
+        "start": {
+          "$ref": "#/$defs/ActionIntervalBound"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "start",
+        "end"
+      ]
+    },
+    "ActionIntervalBound": {
+      "type": "object",
+      "properties": {
+        "input": {
+          "type": "string"
+        },
+        "property": {
+          "$ref": "#/$defs/PropertyId"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "input",
+        "property"
       ]
     },
     "ActionLinkSource": {
@@ -1244,7 +1279,7 @@
       ]
     },
     "ZenExpression": {
-      "description": "Source text of one ZEN Expression (the IR's single expression language,\n): a decision-table cell, switch condition, expression\nassignment, or action precondition.\n\nStored verbatim; parsing and type checking belong to `norn-expr` and\n`norn-checker`.",
+      "description": "Source text of one ZEN Expression (the IR's single expression language):\na decision-table cell, switch condition, expression\nassignment, or action precondition.\n\nStored verbatim; parsing and type checking belong to `norn-expr` and\n`norn-checker`.",
       "type": "string"
     }
   }

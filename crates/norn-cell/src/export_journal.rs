@@ -259,6 +259,7 @@ pub(crate) struct ExportRecordRef<'a> {
 }
 
 /// Persist a commit's replayable export record in the same engine transaction.
+///
 /// INGEST-JOURNAL-MEMORY-1: `entries` are the ledger entries this commit's
 /// writer just appended (`append_events`), so the record is built from memory
 /// instead of reading the ledger span back. Every `created` and `modified`
@@ -384,9 +385,10 @@ impl<E: SqlEngine> CellStore<E> {
     /// cell identity against the owning store. Unqualified history stays local.
     ///
     /// # Errors
+    ///
     /// `core.world.fork_evidence_forbidden` for a commit minted after the
-    /// fork's lineage left main; [`CellError::Verifying`]
-    /// while the history scrub is incomplete (S8); [`CellError::Fenced`] on a
+    /// fork's lineage left main (FORK-EVIDENCE-1); [`CellError::Verifying`]
+    /// while the history scrub is incomplete; [`CellError::Fenced`] on a
     /// fenced cell; engine errors, invalid JSON, or an export record whose
     /// content hash does not verify.
     pub fn export_record(&self, commit_seq: u64) -> Result<Option<ExportRecord>, CellError> {

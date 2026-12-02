@@ -1,6 +1,7 @@
 //! HOST-ACTION-2: on a provisioned tenant cell, `POST
 //! /v1/actions/{actionId}` is decided by the scope's own policy through the
 //! kernel PDP, for the principal a verified host token names.
+//!
 //! - A policy that grants only `admin` admits an admin, and refuses member,
 //!   viewer, owner, a service principal and another organization's admin.
 //! - A service principal holds only the roles the declared table lets a
@@ -9,6 +10,7 @@
 //!   action another policy governs; a pin to another policy version refuses.
 //! - Every refusal is the one opaque action denial, the same bytes as for an
 //!   action that does not exist, and commits nothing.
+//!
 //! These are refusal-path and isolation pins on a new authority: each
 //! names one decision of the server's permission system.
 #![allow(
@@ -725,7 +727,7 @@ fn tile_question() -> Value {
 /// A tenant cell keys receipt handles with the stage's lineage key but
 /// publishes no questions: an admin's dashboard with a question tile, or a
 /// saved question, is refused with the base's 422 finding
-/// `definition.question_unavailable`, never an authorization denial.
+/// `definition.question_unavailable`, never an authorization denial
 #[test]
 fn a_question_install_on_a_tenant_cell_is_unavailable_not_denied() {
     let directory = tempfile::tempdir().unwrap();
@@ -796,6 +798,36 @@ fn every_role_reads_its_access_on_a_tenant_cell() {
         let expected = if values { "permit" } else { "deny" };
         assert_eq!(decision("values"), json!(expected), "{who}: {document}");
     }
+}
+
+#[test]
+fn access_lists_the_live_collections_and_never_the_function_command_record() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut artifacts: Vec<Value> = serde_json::from_str(include_str!(
+        "../../norn-api/tests/function_receipt_set.json"
+    ))
+    .unwrap();
+    for artifact in &mut artifacts {
+        artifact["scope"] = json!({ "orgId": "org_a", "environmentId": "prod" });
+    }
+    let mut cell = provisioned(&directory.path().join("a.sqlite"), &artifacts);
+    let mut asked = |object_type: &str| {
+        cell.tenant
+            .handle(
+                &cell.tokens,
+                &Request {
+                    method: "GET",
+                    path: "/v1/access",
+                    query: &format!("{QUERY}&objectType={object_type}"),
+                    authorization: Some(&user("admin")),
+                    now: NOW,
+                    body: "",
+                },
+            )
+            .status
+    };
+    assert_eq!(asked("demo.Week"), 200);
+    assert_eq!(asked("norn.FunctionCommand"), 403);
 }
 
 /// A flow install adds its run type to a live tenant cell, and the read
@@ -1046,6 +1078,9 @@ fn outsiders_cannot_tell_a_vacant_scope_from_a_tenant_with_live_questions() {
     assert!(compared >= 200, "{compared}");
 }
 
+/// A tenant cell publishes no questions, so a named question is the
+/// base's 404 `question.not_found` on a vacant scope and a provisioned one
+/// alike, for every caller and with any query (r3 should 1).
 #[test]
 fn a_named_question_is_not_found_on_vacant_and_provisioned_cells_alike() {
     let directory = tempfile::tempdir().unwrap();
@@ -1085,6 +1120,9 @@ fn a_named_question_is_not_found_on_vacant_and_provisioned_cells_alike() {
     }
 }
 
+/// A tenant cell publishes no questions, so an ad-hoc question is the
+/// base's 403 whatever its body (malformed included), on a vacant scope and
+/// a provisioned one alike (r4 should 1).
 #[test]
 fn an_ad_hoc_question_is_the_base_refusal_on_a_tenant_cell() {
     let directory = tempfile::tempdir().unwrap();

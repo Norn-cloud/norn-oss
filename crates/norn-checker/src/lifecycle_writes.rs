@@ -1,20 +1,24 @@
-//! 2026-09-25 §2): "The checker verifies that every rule that writes that
+//! Lifecycle writes of decisions and actions
+//! "The checker verifies that every rule that writes that
 //! property only emits declared transitions."
+//!
 //! # The fact change (T2)
 //!
 //! A decide graph's `facts` items are [`norn_ir::FactChange`] records. The
 //! graph's `outputSchema` declares the item schema as one closed record over
 //! [`norn_ir::FACT_CHANGE_MEMBERS`] (`validate_fact_change_schema`, run with
 //! the decision contract; [`codes::INVALID_FACT_CHANGE`]):
+//!
 //! - `op`, `objectType`, and `key` are declared and required; `key` is a
 //!   string.
 //! - `op` is a string `enum` of the ops the decision emits, and `objectType`
 //!   a string `enum` of the object types it writes.
 //! - Every member an emitted op carries is declared (`create`: `values`;
 //!   `set`: `property`, `value`; `transition`: `lifecycle`, `transition`;
-//!  `patch`: `patch`), and no other member is.
+//!   `patch`: `patch`), and no other member is.
 //! - `property`, `lifecycle`, and `transition` are string `enum`s, and
 //!   `values` and `patch` are closed records.
+//!
 //! The evaluator validates every emitted record against this schema
 //! so the enums bound what a decision can write whatever its
 //! expressions compute: a computed transition id is constrained by the
@@ -30,6 +34,7 @@
 //! name (declared or inherited, [`crate::EffectiveObjectType::lifecycles`]).
 //! Every combination the schema admits is checked, because the closed schema
 //! cannot correlate an object type with a property:
+//!
 //! - every `objectType` value names an object type of the set or the base
 //!   ([`codes::UNKNOWN_FACT_OBJECT_TYPE`]) the rule's scope can see
 //!   ([`crate::artifact_set::codes::INCOMPATIBLE_SCOPE`]);
@@ -64,6 +69,7 @@
 //! - a type whose effective lifecycles cannot be resolved (the catalog is
 //!   blocked by a finding on an artifact it depends on) fails closed
 //!   ([`codes::UNRESOLVED_LIFECYCLES`]): its status writes cannot be checked.
+//!
 //! Actions follow the same rule ([`crate::action_set`]): `upsert_input_object`
 //! may modify, so an input schema property that is a lifecycle property of
 //! the target is a [`codes::DIRECT_WRITE`], and a created object takes its

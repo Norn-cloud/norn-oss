@@ -11,10 +11,10 @@
       "1d538ebe3e9a2c5307c49eebd2713a83a7b831ef467a48ec8e2d9aaed1f0a5c5"
     ]
   ],
-  "definitionsDigest": "9f89a042c3858669edc4a065634afe2bb11f300273bd300c954789f436f0de63",
+  "definitionsDigest": "0d58fec2306bec09c13afc48aa39b7e54f5eac652357f0479a74e1b336df16c1",
   "definitionsVersion": 1,
   "diagnostics": [],
-  "digest": "6e089ffa25b514e3c94f1bf9e0db52533e6b378d46636f9c62eb2a5546e9a61b",
+  "digest": "3340c6f7e5f93fdd97eda7aefd899bc867361db057d13edae0534594d1d7f3b7",
   "input": {
     "connectorInstance": "demo",
     "dataset": "Warehouse Lot Balance",

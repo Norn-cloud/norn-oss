@@ -1,4 +1,5 @@
 //! Expression fixtures evaluated through the `norn-expr` wrapper.
+//!
 //! These run natively under `cargo test`. `wasm32-unknown-unknown` is covered
 //! by the CI `wasm32` job building `norn-expr` for that target; the fork's own
 //! CI runs the metering determinism tests on wasm32 with wasm-bindgen-test and

@@ -135,7 +135,7 @@ impl QuestionPlan {
     }
 
     /// Core 08 (`WORLD-FORK`): narrow this admitted plan's exclusive effective
-    /// window end to `min(end, plan.question.time_window.end)`.
+    /// window end to `min(end, plan.question().time_window.end)`.
     ///
     /// Never widens a plan beyond its admitted upper bound. Returns `None` if
     /// `end` or the declared window timestamps are malformed, or if `end` is
@@ -163,6 +163,7 @@ impl QuestionPlan {
 /// COMPUTE-DETERMINISTIC-1: lower the existing metric/question algebra to direct keyed sums or a ratio.
 /// Link traversal, FX, roll-ups, comparisons, inline and nested ratios remain
 /// refused until their evaluator semantics are qualified. No engine is selected.
+///
 /// # Errors
 /// Returns ordinary ontology/metric diagnostics first, then stable Core 03
 /// refusals for semantics outside this bounded profile.

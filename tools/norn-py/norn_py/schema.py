@@ -77,7 +77,7 @@ S = TypeVar("S", bound=StrEnum)
 
 OBJECT_TYPE_NAME_RE = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*\.[A-Z][A-Za-z0-9]*$")
 
-Rounding = Literal["refuse", "toward_zero", "half_even", "half_away_from_zero"]
+Rounding = Literal["refuse", "toward_zero", "half_even", "half_away_from_zero", "floor"]
 TextFormat = Literal["email", "uri", "uuid"]
 TimezonePolicy = Literal["utc", "offset"]
 Multiplicity = Literal["one", "many"]
@@ -274,7 +274,7 @@ def ref_type(name: str) -> PropertyTypeSpec:
     return _make_spec(_RefSpec(name))
 
 
-_VALID_ROUNDING: frozenset[str] = frozenset({"refuse", "toward_zero", "half_even", "half_away_from_zero"})
+_VALID_ROUNDING: frozenset[str] = frozenset({"refuse", "toward_zero", "half_even", "half_away_from_zero", "floor"})
 
 
 def _require_non_negative_int(value: int, label: str) -> None:

@@ -55,10 +55,10 @@ declare module "@norn/authoring" {
      * number for authoring only; on the wire it is an exact number token and
      * never a binary float. `scale` is a non-negative integer literal.
      */
-    function decimal(scale: number, options?: ({ readonly unit?: UnitRef } | { readonly currency: string } | { readonly unitSource: ReadonlyArray<string> }) & { readonly additivity?: PropertyAdditivity; readonly rounding?: "refuse" | "toward_zero" | "half_even" | "half_away_from_zero" }): Schema.Finite
+    function decimal(scale: number, options?: ({ readonly unit?: UnitRef } | { readonly currency: string } | { readonly unitSource: ReadonlyArray<string> }) & { readonly additivity?: PropertyAdditivity; readonly rounding?: "refuse" | "toward_zero" | "half_even" | "half_away_from_zero" | "floor" }): Schema.Finite
 
     /** VAL-RATE: a typed currency-per-unit decimal; general compound units are not admitted. */
-    function rate(scale: number, options: { readonly currency: string; readonly perUnit: UnitRef; readonly rounding?: "refuse" | "toward_zero" | "half_even" | "half_away_from_zero" }): Schema.Finite
+    function rate(scale: number, options: { readonly currency: string; readonly perUnit: UnitRef; readonly rounding?: "refuse" | "toward_zero" | "half_even" | "half_away_from_zero" | "floor" }): Schema.Finite
 
     function ref(name: NumericValueType, options?: { readonly additivity?: PropertyAdditivity; readonly unitSource?: ReadonlyArray<string> }): Schema.Finite
     function ref(name: TextValueType, options?: { readonly additivity?: PropertyAdditivity; readonly unitSource?: ReadonlyArray<string> }): Schema.String
@@ -638,6 +638,10 @@ declare module "@norn/authoring" {
       readonly access?: AccessDefinition | { readonly artifactId: string; readonly version?: string }
       readonly fromCaller?: ReadonlyArray<keyof I["Type"] & string>
       readonly independentOf?: ReadonlyArray<string>
+      readonly interval?: {
+        readonly start: { readonly input: keyof I["Type"] & string; readonly property: string }
+        readonly end: { readonly input: keyof I["Type"] & string; readonly property: string }
+      }
     }
 
     /** An ActionIR action. */
@@ -988,7 +992,7 @@ declare module "@norn/authoring" {
         readonly order: ReadonlyArray<{ readonly property: keyof I & string; readonly kind: "string" | "integer" }>
         readonly maxItems: number
         readonly maxAccumulatorBytes: number
-        readonly arithmetic: { readonly scale: number; readonly rounding: "refuse" | "toward_zero" | "half_even" | "half_away_from_zero" }
+        readonly arithmetic: { readonly scale: number; readonly rounding: "refuse" | "toward_zero" | "half_even" | "half_away_from_zero" | "floor" }
       },
     ): S
 
@@ -1010,6 +1014,8 @@ declare module "@norn/authoring" {
     function sum(values: ReadonlyArray<number>): number
     /** Exact greatest integer less than or equal to `value` (`floor`). */
     function floor(value: number): number
+    /** Exact rounding at a literal scale (0..18). Half-up ties round away from zero. */
+    function round(value: number, scale: number, mode: "refuse" | "toward_zero" | "half_even" | "half_away_from_zero" | "floor"): number
     /** Signed calendar days from `start` to `end` (`days_between`); raw date text is parsed. */
     function daysBetween(start: string, end: string): number
     /** The calendar date `days` after `date` (`add_days`); a parsed date, comparable with other parsed dates. */
@@ -1121,6 +1127,29 @@ declare module "@norn/authoring" {
       readonly residuals?: ReadonlyArray<{ readonly termId: string; readonly reason: "system_specific" | "canon_gap" | "non_conforming"; readonly note: string }>
     }
     function packLink(meta: PackLinkSpec): { readonly _tag: "NornPackLink" }
+
+    type PackArtifactKind =
+      | "entity" | "relation" | "action" | "rule" | "connector" | "widget" | "customization" | "setting"
+      | "business_pack" | "policy" | "source_schema" | "mapping" | "law" | "defined_concept" | "labels" | "model"
+    interface PackPin {
+      readonly artifactId: string
+      readonly version: string
+      readonly kind: PackArtifactKind
+    }
+    type PackHandleTag =
+      | "NornType" | "NornInterface" | "NornAction" | "NornAccess" | "NornDecision" | "NornLaw" | "NornMapping"
+      | "NornConnector" | "NornSourceSchema" | "NornSetting" | "NornLabels" | "NornModel" | "NornMarkings"
+      | "NornOntologyPack" | "NornPackLink" | "NornPack"
+    type PackMember = { readonly _tag: PackHandleTag } | PackPin
+    interface PackSpec {
+      readonly id: string
+      readonly title: string
+      readonly version: string
+      readonly provides?: ReadonlyArray<string>
+      readonly artifacts: ReadonlyArray<PackMember>
+    }
+    interface PackDefinition { readonly _tag: "NornPack" }
+    function pack(meta: PackSpec): PackDefinition
 
     /** Opaque mapping definition; the syntax compiler lowers the call. */
     interface MappingDefinition {

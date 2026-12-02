@@ -18,40 +18,42 @@ use norn_api::provision::TrustedBase;
 use crate::seed::SeedError;
 
 /// The trusted base: one artifact envelope each.
-pub const SOURCES: [&str; 33] = [
-    include_str!("../../../registry/core/artifacts/core.Agent.interface.json"),
-    include_str!("../../../registry/core/artifacts/core.AgentRole.interface.json"),
-    include_str!("../../../registry/core/artifacts/core.Claim.interface.json"),
-    include_str!("../../../registry/core/artifacts/core.Commitment.interface.json"),
-    include_str!("../../../registry/core/artifacts/core.Conversion.interface.json"),
-    include_str!("../../../registry/core/artifacts/core.EconomicEvent.interface.json"),
+pub const SOURCES: [&str; 34] = [
+    include_str!("../../../registry/packs/rea/artifacts/core.Agent.interface.json"),
+    include_str!("../../../registry/packs/rea/artifacts/core.AgentRole.interface.json"),
+    include_str!("../../../registry/packs/rea/artifacts/core.Claim.interface.json"),
+    include_str!("../../../registry/packs/rea/artifacts/core.Commitment.interface.json"),
+    include_str!("../../../registry/packs/rea/artifacts/core.Conversion.interface.json"),
+    include_str!("../../../registry/packs/rea/artifacts/core.EconomicEvent.interface.json"),
     include_str!(
-        "../../../registry/core/artifacts/core.EconomicEvent.reversal_matches_original.law.json"
+        "../../../registry/packs/rea/artifacts/core.EconomicEvent.reversal_matches_original.law.json"
     ),
-    include_str!("../../../registry/core/artifacts/core.Exchange.interface.json"),
-    include_str!("../../../registry/core/artifacts/core.Hold.interface.json"),
-    include_str!("../../../registry/core/artifacts/core.Hold.measure_matches_resource.law.json"),
-    include_str!("../../../registry/core/artifacts/core.HoldableResource.interface.json"),
+    include_str!("../../../registry/packs/rea/artifacts/core.Exchange.interface.json"),
+    include_str!("../../../registry/packs/rea/artifacts/core.Hold.interface.json"),
     include_str!(
-        "../../../registry/core/artifacts/core.HoldableResource.open_holds_within_quantity.law.json"
+        "../../../registry/packs/rea/artifacts/core.Hold.measure_matches_resource.law.json"
     ),
-    include_str!("../../../registry/core/artifacts/core.LedgerEffect.interface.json"),
-    include_str!("../../../registry/core/artifacts/core.Process.interface.json"),
-    include_str!("../../../registry/core/artifacts/core.Resource.interface.json"),
-    include_str!("../../../registry/core/artifacts/core.ReversibleEvent.interface.json"),
+    include_str!("../../../registry/packs/rea/artifacts/core.HoldableResource.interface.json"),
     include_str!(
-        "../../../registry/core/artifacts/core.ReversibleEvent.no_reversal_of_reversal.law.json"
+        "../../../registry/packs/rea/artifacts/core.HoldableResource.open_holds_within_quantity.law.json"
+    ),
+    include_str!("../../../registry/packs/rea/artifacts/core.LedgerEffect.interface.json"),
+    include_str!("../../../registry/packs/rea/artifacts/core.Process.interface.json"),
+    include_str!("../../../registry/packs/rea/artifacts/core.Resource.interface.json"),
+    include_str!("../../../registry/packs/rea/artifacts/core.ReversibleEvent.interface.json"),
+    include_str!(
+        "../../../registry/packs/rea/artifacts/core.ReversibleEvent.no_reversal_of_reversal.law.json"
     ),
     include_str!(
-        "../../../registry/core/artifacts/core.ReversibleEvent.reversal_flag_requires_link.law.json"
+        "../../../registry/packs/rea/artifacts/core.ReversibleEvent.reversal_flag_requires_link.law.json"
     ),
     include_str!("../../../registry/core/artifacts/core.TimeInterval.interface.json"),
-    include_str!("../../../registry/core/artifacts/core.ValuedEvent.effects_balance.law.json"),
-    include_str!("../../../registry/core/artifacts/core.ValuedEvent.interface.json"),
+    include_str!("../../../registry/packs/rea/artifacts/core.ValuedEvent.effects_balance.law.json"),
+    include_str!("../../../registry/packs/rea/artifacts/core.ValuedEvent.interface.json"),
     include_str!(
-        "../../../registry/core/artifacts/core.ValuedLedgerEffect.currency_matches_event.law.json"
+        "../../../registry/packs/rea/artifacts/core.ValuedLedgerEffect.currency_matches_event.law.json"
     ),
-    include_str!("../../../registry/core/artifacts/core.ValuedLedgerEffect.interface.json"),
+    include_str!("../../../registry/packs/rea/artifacts/core.ValuedLedgerEffect.interface.json"),
     include_str!("../../../registry/core/artifacts/core.analytics.Restatement.entity.json"),
     include_str!(
         "../../../registry/core/artifacts/core.analytics.RestatementEvidence.interface.json"
@@ -62,6 +64,7 @@ pub const SOURCES: [&str; 33] = [
     ),
     include_str!("../../../registry/core/artifacts/core.analytics.restatement.approve.action.json"),
     include_str!("../../../registry/core/artifacts/core.analytics.restatement_policy.law.json"),
+    include_str!("../../../registry/core/artifacts/core.profile.json"),
     include_str!("../../../registry/core/artifacts/core.time.json"),
     include_str!("../../../registry/core/artifacts/core.units.json"),
     include_str!("../../../registry/core/artifacts/core.value_types.entity.json"),

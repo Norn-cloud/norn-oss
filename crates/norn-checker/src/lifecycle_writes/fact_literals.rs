@@ -1,8 +1,10 @@
 //! Literal values of a decide graph's fact changes.
+//!
 //! The output schema's enums bound every value a decision can emit, and the
 //! evaluator validates output against them. A literal value in an expression
 //! site that feeds the facts is also checked here, directly and per record
 //! ([`super::literals`] reads the object literals):
+//!
 //! - every literal `op`, `objectType`, `property`, `lifecycle`, and
 //!   `transition` of a fact-change record (an object literal with an `op` or
 //!   `objectType` member), and every whole-literal cell of a decision-table
@@ -12,7 +14,7 @@
 //!   its literal `lifecycle` (or every `lifecycle` enum value when that is
 //!   computed) of its literal `objectType`, or, when that is computed, of
 //!   every resolved `objectType` enum value that declares the lifecycle, at
-//!  least one of which must
+//!   least one of which must
 //!   ([`codes::UNDECLARED_TRANSITION_LITERAL`]);
 //! - a literal state in a `create` record's `values` for a lifecycle
 //!   property is admitted by that value's enum and is an initial state

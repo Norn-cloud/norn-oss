@@ -1,0 +1,96 @@
+{
+  "artifactId": "location.site.register.action",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "action",
+  "lifecycle": "active",
+  "name": "Register a physical site",
+  "namespace": "location",
+  "payload": {
+    "actionId": "location.site.register",
+    "effectProgram": {
+      "entityArtifactId": "location.Site.entity",
+      "entityArtifactVersion": "0.1.0",
+      "kind": "upsert_input_object",
+      "objectIdField": "site_code",
+      "objectKind": "location.Site",
+      "writeMode": {
+        "kind": "create_only"
+      }
+    },
+    "idempotent": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "accuracy_m": {
+          "nornType": {
+            "kind": "decimal",
+            "scale": 3
+          },
+          "type": "number"
+        },
+        "display_name": {
+          "type": "string"
+        },
+        "latitude": {
+          "nornType": {
+            "kind": "decimal",
+            "scale": 6
+          },
+          "type": "number"
+        },
+        "longitude": {
+          "nornType": {
+            "kind": "decimal",
+            "scale": 6
+          },
+          "type": "number"
+        },
+        "site_code": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "site_code",
+        "display_name",
+        "latitude",
+        "longitude",
+        "accuracy_m"
+      ],
+      "type": "object"
+    },
+    "ledgered": true,
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "site_code": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "site_code"
+      ],
+      "type": "object"
+    },
+    "preconditions": [
+      "((((latitude >= -90) and (latitude <= 90)) and (longitude >= -180)) and (longitude <= 180)) and (accuracy_m >= 0)"
+    ],
+    "scopeRequired": [
+      "orgId",
+      "environmentId"
+    ],
+    "title": "Register a physical site",
+    "writes": [
+      {
+        "change": "created",
+        "entityKind": "location.Site"
+      }
+    ]
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/place/artifacts/location.site.register.action.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

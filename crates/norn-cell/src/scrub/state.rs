@@ -1,4 +1,5 @@
 //! Closed handle-level lifecycle state for the post-open history scrub (`D5`, OPEN-CHECKPOINT-1).
+//!
 //! Replaces parallel `Option`/boolean fields on [`Gate`] and [`Scrub`] with
 //! closed enums so impossible combinations (such as unproven idempotency
 //! without a covered prefix, persisted fence without a finding, or a fork
@@ -25,7 +26,7 @@ pub(crate) enum Gate {
         /// Whether covered receipt lookup columns are still unproven (Phase 1, S4).
         idempotency_unproven: bool,
     },
-    /// The cell has been fenced by the history scrub (S12).
+    /// The cell has been fenced by the history scrub.
     Fenced,
 }
 
@@ -33,7 +34,7 @@ impl Gate {
     /// Nothing is held back.
     pub(crate) const OPEN: Self = Self::Open;
 
-    /// Refuse if the cell has been fenced by the history scrub (S12).
+    /// Refuse if the cell has been fenced by the history scrub.
     ///
     /// # Errors
     /// [`CellError::Fenced`] on a fenced cell.
@@ -56,7 +57,7 @@ impl Gate {
         }
     }
 
-    /// A ledger page after `after` (S8).
+    /// A ledger page after `after`.
     ///
     /// # Errors
     /// [`CellError::Verifying`] or [`CellError::Fenced`].
@@ -70,7 +71,7 @@ impl Gate {
         }
     }
 
-    /// An idempotency lookup missed before receipt scrub completed (S4).
+    /// An idempotency lookup missed before receipt scrub completed.
     ///
     /// # Errors
     /// [`CellError::Verifying`] or [`CellError::Fenced`].
@@ -128,7 +129,7 @@ pub(crate) enum Advance {
     Seed,
 }
 
-/// Whether a local fence finding has been durably persisted to `_norn_meta` (S12).
+/// Whether a local fence finding has been durably persisted to `_norn_meta`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FenceDurability {
     PendingPersist,
@@ -144,7 +145,7 @@ enum ScrubCoverage {
     UnverifiedPrefix {
         covered: LedgerHead,
         /// True while Phase 1 (`Receipts`) has not yet proven covered receipt
-        /// lookup columns (S4).
+        /// lookup columns.
         idempotency_unproven: bool,
     },
 }
@@ -196,7 +197,7 @@ enum ScrubState {
     Stepping(Box<SteppingScrub>),
     /// Unfenced fork handle: never runs a scrub or advances checkpoints.
     Fork,
-    /// Fenced handle (main or fork): refuses commits and history reads (S12).
+    /// Fenced handle (main or fork): refuses commits and history reads.
     Fenced {
         finding: String,
         durability: FenceDurability,
@@ -207,7 +208,7 @@ enum ScrubState {
 #[derive(Debug)]
 pub(crate) struct Scrub {
     state: ScrubState,
-    /// Last `PRAGMA data_version` at which no sibling durable fence existed (S12).
+    /// Last `PRAGMA data_version` at which no sibling durable fence existed.
     fence_checked_dv: Option<u64>,
     /// `PRAGMA data_version` at open or last verified checkpoint (S10 catch-up baseline).
     baseline_dv: Option<u64>,
@@ -290,7 +291,7 @@ impl Scrub {
     }
 
     /// A fork's scrub state: only created from an unfenced, scrub-verified
-    /// parent (S13), and never runs a scrub or records a checkpoint of its own.
+    /// parent, and never runs a scrub or records a checkpoint of its own.
     pub(crate) fn for_fork(&self) -> Self {
         let state = match &self.state {
             ScrubState::Fenced {
@@ -495,7 +496,7 @@ impl Scrub {
 
     /// Start closing the gap from the validated checkpoint (genesis with
     /// none) to `target` off the commit path, pinned to the open/validated
-    /// `PRAGMA data_version` baseline so any external write before wake 1 restarts (S10).
+    /// `PRAGMA data_version` baseline so any external write before wake 1 restarts.
     pub(crate) fn catch_up(&mut self, target: LedgerHead, boundary: Option<FormatBoundary>) {
         if !matches!(self.state, ScrubState::Idle { .. }) {
             return;

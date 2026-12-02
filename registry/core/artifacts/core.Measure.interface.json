@@ -1,0 +1,56 @@
+{
+  "irVersion": "0.1",
+  "artifactId": "core.Measure.interface",
+  "kind": "entity",
+  "namespace": "core",
+  "name": "Measure",
+  "version": "0.1.0",
+  "lifecycle": "active",
+  "scope": {},
+  "dependencies": [],
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/core/src/constitution.rs"
+  },
+  "payload": {
+    "interface": {
+      "name": "core.Measure",
+      "description": "L1 constitution: an exact amount (unscaled integer text at a unit precision) in a declared unit of a standard vocabulary. Generated from norn_ir::UnitRef and norn_ir::quantity_ledger::EvaluatedLedgerLeg; read-only.",
+      "properties": [
+        {
+          "id": "unit_system",
+          "type": {
+            "kind": "enum",
+            "values": [
+              {
+                "value": "ucum"
+              },
+              {
+                "value": "qudt"
+              }
+            ]
+          }
+        },
+        {
+          "id": "unit_code",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "unit_precision",
+          "type": {
+            "kind": "integer"
+          }
+        },
+        {
+          "id": "amount_unscaled",
+          "type": {
+            "kind": "text"
+          }
+        }
+      ]
+    },
+    "entityVersion": "2.0"
+  }
+}

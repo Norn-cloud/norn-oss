@@ -55,7 +55,7 @@ fn admitted_catalog(
 
 fn sales_order() -> ArtifactEnvelope {
     envelope(read_json(
-        "registry/core/artifacts/commerce.SalesOrder.entity.json",
+        "fixtures/ir/legacy-core/commerce.SalesOrder.entity.json",
     ))
 }
 
@@ -1135,7 +1135,7 @@ fn ambiguous_installed_mapping_targets_never_select_a_version() {
 #[test]
 fn local_lifecycle_states_keep_inherited_property_ownership() {
     let mut parent: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../registry/core/artifacts/commerce.SalesOrder.entity.json"
+        "../../../fixtures/ir/legacy-core/commerce.SalesOrder.entity.json"
     ))
     .expect("fixture");
     parent["payload"]["objectType"]["implements"] = serde_json::json!([]);

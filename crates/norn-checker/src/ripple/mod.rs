@@ -6,10 +6,9 @@
 //! fact-write schemas, `law`, `policy`, `derived`, `mapping` including `pathMappings` and
 //! `LawInterpretation`, `defined_concept`, `model`, `widget`, `customization`, `labels`,
 //! `business_pack`, `connector`, `setting`, `source_schema`) with explicit O(N) indexing and
-//! step-level budget metering, then runs metered reverse [`norn_graph::reachability`]
-//! (`Direction::Upstream`) under the remaining caller-supplied [`Budget`] to compute the exact
-//! transitive ripple set with shortest concrete explanation chains (`via`) and impact
-//! classifications.
+//! step-level budget metering, then runs the metered reverse Datalog `reach` query
+//! (`Direction::Upstream`) to compute the exact transitive ripple set with shortest
+//! concrete explanation chains (`via`) and impact classifications.
 //!
 //! Fail-closed completeness: exhausting `nodes`, `edges`, or `steps` or encountering any
 //! projection/decode error returns [`RippleStatus::Unknown`] with empty `ripples` and explicit
@@ -17,9 +16,11 @@
 
 mod project;
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 
-use norn_graph::{Budget, Direction, Error as GraphError, Graph, Limit, reachability};
+use norn_datalog::graph::{
+    Budget, Direction, Error as GraphError, Graph, Limit, explanation_paths, reachability,
+};
 use norn_ir::{ArtifactEnvelope, ArtifactKind};
 use serde_json::{Map, Value, json};
 
@@ -307,11 +308,7 @@ pub fn compute_ripple_effects_with_budget(
         Err(
             GraphError::DuplicateNode(_)
             | GraphError::UnknownNode(_)
-            | GraphError::MissingValue(_)
-            | GraphError::NegativeValue(_)
             | GraphError::Cycle(_)
-            | GraphError::NotTree
-            | GraphError::Arithmetic(_)
             | GraphError::Invariant,
         ) => {
             return RippleReport::unknown_reason(
@@ -406,79 +403,13 @@ fn trace_paths(
     budget: Budget,
     steps: &mut usize,
 ) -> Result<PathTraceResult, BudgetRefusal> {
-    let mut dependents: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for (dependent, dependency) in edges {
+    explanation_paths(roots, edges, &mut || {
         *steps = steps.saturating_add(1);
         if *steps > budget.max_steps {
             return Err(BudgetRefusal::from_limit(Limit::Steps, budget.max_steps));
         }
-        dependents
-            .entry(dependency.as_str())
-            .or_default()
-            .push(dependent.as_str());
-    }
-    let mut triggered_by: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let mut best_via: BTreeMap<String, Vec<String>> = BTreeMap::new();
-
-    for root in roots {
-        let mut parent: BTreeMap<&str, Option<&str>> = BTreeMap::from([(root.as_str(), None)]);
-        let mut queue = VecDeque::from([root.as_str()]);
-        while let Some(current) = queue.pop_front() {
-            *steps = steps.saturating_add(1);
-            if *steps > budget.max_steps {
-                return Err(BudgetRefusal::from_limit(Limit::Steps, budget.max_steps));
-            }
-            triggered_by
-                .entry(current.to_owned())
-                .or_default()
-                .insert(root.clone());
-            let path = reconstruct_path(current, &parent);
-            update_best_path(&mut best_via, current, path);
-            if let Some(next_nodes) = dependents.get(current) {
-                for &next in next_nodes {
-                    *steps = steps.saturating_add(1);
-                    if *steps > budget.max_steps {
-                        return Err(BudgetRefusal::from_limit(Limit::Steps, budget.max_steps));
-                    }
-                    if !parent.contains_key(next) {
-                        parent.insert(next, Some(current));
-                        queue.push_back(next);
-                    }
-                }
-            }
-        }
-    }
-    Ok((triggered_by, best_via))
-}
-
-fn reconstruct_path(target: &str, parent: &BTreeMap<&str, Option<&str>>) -> Vec<String> {
-    let mut path = vec![target.to_owned()];
-    let mut cursor = target;
-    while let Some(Some(prev)) = parent.get(cursor) {
-        path.push((*prev).to_owned());
-        cursor = prev;
-    }
-    path.reverse();
-    path
-}
-
-fn update_best_path(
-    best_via: &mut BTreeMap<String, Vec<String>>,
-    target: &str,
-    candidate: Vec<String>,
-) {
-    match best_via.get_mut(target) {
-        None => {
-            best_via.insert(target.to_owned(), candidate);
-        }
-        Some(existing) => {
-            if candidate.len() < existing.len()
-                || (candidate.len() == existing.len() && candidate < *existing)
-            {
-                *existing = candidate;
-            }
-        }
-    }
+        Ok(())
+    })
 }
 
 fn classify_impact(

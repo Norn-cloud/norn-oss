@@ -56,6 +56,19 @@ fn registry_artifacts() -> Vec<ArtifactEnvelope> {
         "commerce.SalesOrder.entity",
         "core.Order.interface",
         "core.Entitlement.entity",
+        // The L1 constitution concepts (decision 2026-11-29) and new L2 REA
+        // duality/conversion extensions are not in the hosted trusted base yet;
+        // the core profile pin is.
+        "core.Change.interface",
+        "core.Measure.interface",
+        "core.Observation.interface",
+        "core.Occurrence.interface",
+        "core.BalancedConversion.interface",
+        "core.BalancedConversion.inputs_and_outputs.law",
+        "core.DualityExchange.interface",
+        "core.DualityExchange.duality_transfers.law",
+        "core.DualityExchange.participation_agents.law",
+        "rea.profile",
         "identity.BusinessUnit.entity",
         "identity.Directory.interface",
         "location.Region.entity",
@@ -65,6 +78,7 @@ fn registry_artifacts() -> Vec<ArtifactEnvelope> {
     ];
     let mut paths: Vec<PathBuf> = [
         "core",
+        "packs/rea",
         "packs/canon",
         "packs/erpnext",
         "packs/shopify",
@@ -78,7 +92,29 @@ fn registry_artifacts() -> Vec<ArtifactEnvelope> {
             .map(|entry| entry.expect("entry").path())
     })
     .collect();
-    paths.sort();
+    paths.sort_by(|left, right| {
+        let key = |path: &std::path::Path| {
+            let text = path.to_string_lossy();
+            let (tier, dir) = if text.contains("registry/core/artifacts/")
+                || text.contains("registry/packs/rea/artifacts/")
+            {
+                (0_u8, "")
+            } else {
+                (
+                    1_u8,
+                    path.parent()
+                        .and_then(|parent| parent.to_str())
+                        .unwrap_or_default(),
+                )
+            };
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default();
+            (tier, dir.to_owned(), name.to_owned())
+        };
+        key(left).cmp(&key(right))
+    });
     paths
         .into_iter()
         .map(|path| {

@@ -1,5 +1,6 @@
 //! Governed fixture writes: the kernel path, for fixtures outside
 //! `norn-cell`'s own tests.
+//!
 //! The raw store commit runs no law check, so it exists only in `norn-cell`'s
 //! own `#[cfg(test)]` build (`test_door`). A fixture anywhere else writes
 //! through [`SqliteCell`], whose commit runs the shared kernel admission

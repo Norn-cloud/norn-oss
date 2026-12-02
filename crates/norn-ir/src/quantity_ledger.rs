@@ -1,4 +1,5 @@
 //! Conserved-quantity ledger pack IR types.
+//!
 //! The pure seal-time checker, evaluator, and posting boundary that consume
 //! these types live in `norn_checker::quantity_ledger`.
 //!

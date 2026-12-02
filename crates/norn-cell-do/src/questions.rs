@@ -1,6 +1,7 @@
 //! Ad-hoc questions over the metrics a cell's active definitions revision
-//! derives, for any host that serves [`crate::server`]: the
+//! derives (METRIC-DERIVE-1), for any host that serves [`crate::server`]: the
 //! dev host and a hosted cell alike.
+//!
 //! The metrics are derived from the active revision's admitted artifacts
 //! (sums of properties declared additive, declared ratios and conserved
 //! ratios, each at a time grain), never declared by a request, and derived
@@ -41,6 +42,7 @@ struct Derived {
 
 /// The dev host's question authority across revisions: the per-session
 /// lineage handle key, and the metric space of the last revision asked about.
+///
 /// METRIC-DERIVE-1: the metrics are derived from the active revision's
 /// admitted artifacts (sums of properties declared additive, declared ratios
 /// and conserved ratios, each at a time grain), never declared by a request.
@@ -322,7 +324,7 @@ impl<E: SqlEngine> QuestionRuntime<E> for DerivedRuntime<'_> {
     /// the active revision as the mapping pin, the cell's persisted clock
     /// advanced by the trusted request clock (`request_now_ms`), and real
     /// connector cursors/watermarks/heartbeats for every external source
-    /// feeding the question's types.
+    /// feeding the question's types (QUERY-FRESH-1).
     fn snapshot(
         &self,
         store: &CellStore<E>,
@@ -420,7 +422,9 @@ impl<E: SqlEngine> QuestionRuntime<E> for DerivedRuntime<'_> {
                     .into(),
                 id: row.map_or(question, |row| row.id.as_str()).into(),
                 scope: key,
-                attributes: BTreeMap::new(),
+                attributes: row.map_or_else(crate::reads::collection_attributes, |row| {
+                    crate::reads::row_attributes(&row.values)
+                }),
             },
             BTreeMap::new(),
             Binding::Unbound(UnboundProfile::HostedRead),
@@ -460,6 +464,16 @@ impl<E: SqlEngine> QuestionRuntime<E> for DerivedRuntime<'_> {
 }
 
 impl<E: SqlEngine> AdHocQuestions<E> for DerivedRuntime<'_> {
+    fn in_world(
+        &self,
+        host: &DevHost<E>,
+    ) -> Result<Option<norn_api::question_routes::WorldQuestions<'_, E>>, Refusal> {
+        let world = self
+            .metrics
+            .questions_at(host, self.request_now_ms.unwrap_or(0))?
+            .with_configured(Some(self.effective_configured_bindings()));
+        Ok(Some(Box::new(world)))
+    }
     fn definitions(&self) -> &[MetricDefinition] {
         &self.derived.definitions
     }

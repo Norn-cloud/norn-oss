@@ -11,7 +11,8 @@
 //! solver they come from a finite enumeration around the model's constants. Inputs at the
 //! edge of the evaluator's 96-bit decimal range are always added, because the model
 //! assumes unbounded decimals: there the evaluator must give the exact value or refuse.
-//! Every input runs through `norn_expr::Expression`, plain and exact. Inside
+//!
+//! Every input runs through `norn_expr::Expression`, plain and exact (VAL-EXACT-1). Inside
 //! the engine range both must equal the model; beyond it the exact evaluator, the one the
 //! runtime uses for decimal reads, must equal the model or refuse. Any other answer is a
 //! `Mismatch`. No answer here is a proof: agreement checks the model, not the rule.
@@ -22,7 +23,9 @@ use norn_expr::{Evaluation, EvaluationBudget, ExprError, Expression, Number, Val
 use std::collections::{BTreeMap, BTreeSet};
 
 mod rules;
-pub use rules::{Rule, RuleKind, Verdict, fields, rules, verdict, verdict_with};
+pub use rules::{
+    Rule, RuleKind, Verdict, fields, rules, rules_with_pin_findings, verdict, verdict_with,
+};
 
 /// The largest decimal coefficient the evaluator holds: `2^96 - 1`.
 pub const ENGINE_LIMIT: i128 = 79_228_162_514_264_337_593_543_950_335;

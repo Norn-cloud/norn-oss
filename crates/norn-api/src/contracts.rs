@@ -259,6 +259,7 @@ pub struct NornCheckerDiagnostic {
     /// Suggested remediation, using the canonical Norn IR enum schema.
     #[schema(required = true, nullable = true, schema_with = diagnostic_remediation_schema)]
     pub remediation: Option<String>,
+    /// A run that shows the finding, when the check found one; absent otherwise (additive).
     #[schema(required = false, nullable = false)]
     pub witness: Option<NornCheckerWitness>,
 }

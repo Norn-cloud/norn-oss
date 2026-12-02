@@ -49,6 +49,7 @@ const contextText = (c) => {
 const calls = {
   checkArtifactSet: (c) => abi.checkArtifactSet(artifactsText(c), contextText(c)),
   lifecycleDiagrams: (c) => abi.lifecycleDiagrams(artifactsText(c)),
+  ruleGrades: (c) => abi.ruleGrades(artifactsText(c)),
   checkExpression: (c) =>
     abi.checkExpression(c.expr, artifactsText(c), c.expectedType, c.selfType),
   evaluateExpression: (c) => abi.evaluateExpression(c.expr, evaluationInputText(c), c.profile),

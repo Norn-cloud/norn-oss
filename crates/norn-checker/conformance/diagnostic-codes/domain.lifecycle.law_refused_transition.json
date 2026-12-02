@@ -1,0 +1,7 @@
+{
+  "code": "domain.lifecycle.law_refused_transition",
+  "message": "an enabled lifecycle transition leads to a state a governing law refuses, so the action that fires it fails at commit: {detail}",
+  "severity": "warning",
+  "since": "0.2.0",
+  "tier": "T3"
+}

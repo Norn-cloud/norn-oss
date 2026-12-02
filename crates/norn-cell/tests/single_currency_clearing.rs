@@ -1,15 +1,17 @@
 //! Single-currency clearing benchmark.
+//!
 //! One USD clearing book, one cell, one fixed quantity template
 //! (`usd_clearing_debit`), and one pinned ISO 20022 `pacs.008.001.10` payment
 //! subset profile authored in `fixtures/packs/single-currency-clearing/clearing.ts`
 //! and compiled into `fixtures/packs/single-currency-clearing/artifacts/`.
+//!
 //! Covers:
 //! - Static admission & analyzers (`structural`): Ring-0 admission with REA
 //!   core base (`core.Hold`, `core.LedgerEffect`, `core.EconomicEvent`),
 //!   `RED-TEAM-1` (asserting completeness plus the three control classes), and
 //!   `LAW-HONESTY-1`.
 //! - Compiled Cedar `AccessIr` enforcement (`runtime-enforced`): role and scope
-//!  denials, pack-wide transition guards (`transition_guards(actions.values)`),
+//!   denials, pack-wide transition guards (`transition_guards(actions.values())`),
 //!   and maker-checker self-approval refusal via `independentOf` even when the
 //!   principal holds both `maker` and `checker` roles.
 //! - Payment-to-ledger binding & REA settlement path (`runtime-enforced`):
@@ -25,6 +27,7 @@
 //!   balance version, both hold-expiry vs capture race orderings (with the
 //!   screening receipt kept live), and orderly disk reopen + idempotent retry —
 //!   asserting exact refusal variants and byte-for-byte unchanged DB state.
+//!
 //! Honest evidence boundary: maker-checker control, Cedar role/scope enforcement,
 //! payment-to-debit binding, REA hold/entry recording, and receipt-backed
 //! reservation capture integrity over a pinned `pacs.008.001.10` subset; makes
@@ -186,21 +189,22 @@ mod tests {
     fn load_clearing_pack() -> ClearingPack {
         let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let core_dir = manifest_dir.join("../../registry/core/artifacts");
+        let rea_dir = manifest_dir.join("../../registry/packs/rea/artifacts");
         let base_files = [
-            "std.value_types.entity.json",
-            "core.value_types.entity.json",
-            "core.Agent.interface.json",
-            "core.Resource.interface.json",
-            "core.Commitment.interface.json",
-            "core.Hold.interface.json",
-            "core.EconomicEvent.interface.json",
-            "core.LedgerEffect.interface.json",
+            (&core_dir, "std.value_types.entity.json"),
+            (&core_dir, "core.value_types.entity.json"),
+            (&rea_dir, "core.Agent.interface.json"),
+            (&rea_dir, "core.Resource.interface.json"),
+            (&rea_dir, "core.Commitment.interface.json"),
+            (&rea_dir, "core.Hold.interface.json"),
+            (&rea_dir, "core.EconomicEvent.interface.json"),
+            (&rea_dir, "core.LedgerEffect.interface.json"),
         ];
         let mut base_raw = Vec::with_capacity(base_files.len());
         let mut property_types = Vec::new();
         let mut interfaces = Vec::new();
-        for file in &base_files {
-            let raw = fs::read_to_string(core_dir.join(file)).expect("read core base artifact");
+        for (dir, file) in &base_files {
+            let raw = fs::read_to_string(dir.join(file)).expect("read core base artifact");
             let val: Json = serde_json::from_str(&raw).expect("parse core base json");
             if let Some(pts) = val.pointer("/payload/propertyTypes") {
                 let decoded: Vec<PropertyTypeDef> =

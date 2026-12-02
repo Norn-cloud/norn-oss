@@ -59,7 +59,7 @@ ID-RENAME's bounded recorded-history profile retains typed stable-ID references 
 
 The authored boundary is shared kernel `check_commit` with its existing sealed per-write observation authority, plus canonical store `FactChange::Create`. Raw actorless `CellStore::commit(CommitBatch)` and `Put` remain trusted embedding primitives, not authored contracts; authored adapters use the checked boundary. Event JSON cannot establish observation authority, and no `FactMutation` flag is introduced.
 
-The `version_kani.rs` harness imports the production deletion/successor core over full `u64` versions and live/absent states. Its scope excludes SQL, source authority and complete replay; those require the native correspondence scenarios below.
+The inline Verus contracts in `crates/norn-kernel/src/version_check.rs` (`kernel-inline-verus`) prove the production deletion/successor core over all `u64` versions and live/absent states; `crates/norn-kernel/tests/fact_version.rs` (CI test shards) is the boundary-exhaustive second lens through the public `FactVersion` API. Its scope excludes SQL, source authority and complete replay; those require the native correspondence scenarios below.
 
 Evidence expected: structural codec/schema checks; runtime-enforced uniqueness/reference constraints; sampled transport/replay correspondence; generated arithmetic side conditions over the same exact-number semantics. Do not infer universal identity correctness from a hash function.
 

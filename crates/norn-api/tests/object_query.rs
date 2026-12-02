@@ -230,6 +230,8 @@ fn grid_queries() -> Vec<ObjectQueryParams> {
     queries
 }
 
+/// Two cells that differ only in the withheld rows' values give a
+/// Population-only caller byte-identical responses, page by page.
 #[test]
 fn withheld_values_never_change_a_population_only_response() {
     let (low, _low) = host_of(writes([(Some("1"), Some("gold")), (None, None)]));
@@ -628,4 +630,72 @@ fn a_withheld_object_read_detects_a_commit_during_authorization() {
         (moved.status, moved.code.as_str(), moved.retryable),
         (409, "object.snapshot_moved", true)
     );
+}
+
+#[test]
+fn one_denied_row_before_the_batch_cutoff_does_not_change_visible_summaries() {
+    const BOUND: usize = 255;
+    let rows = (0..257)
+        .map(|index| row(&format!("R-{index:05}"), Some("1"), Some("gold")))
+        .collect();
+    let (host, dir) = host_of(rows);
+    let response = || {
+        let page = norn_api::object_routes::get_object_query_within(
+            &host,
+            (&scope(), Some("few")),
+            TYPE,
+            &ObjectQueryParams::default(),
+            &Mapping,
+            BOUND,
+        )
+        .unwrap();
+        let mut page = serde_json::to_value(page).unwrap();
+        // Continuation tokens bind the committed cut, which changes on any
+        // commit. Their authority fence is not a visible-row count.
+        page.as_object_mut().unwrap().remove("next");
+        let facets = norn_api::object_facets::get_object_facets_within(
+            &host,
+            (&scope(), Some("few")),
+            TYPE,
+            &norn_api::object_facets::ObjectFacetParams::default(),
+            &Mapping,
+            BOUND,
+        )
+        .unwrap();
+        let profile = norn_api::object_profile::get_object_profile_within(
+            &host,
+            &scope(),
+            Some("few"),
+            TYPE,
+            &Mapping,
+            BOUND,
+        )
+        .unwrap();
+        (
+            page,
+            serde_json::to_value(facets).unwrap(),
+            serde_json::to_value(profile).unwrap(),
+        )
+    };
+    let before = response();
+    assert_eq!(
+        before.0["total"],
+        json!({"count": 256, "approximate": true})
+    );
+    let mut store = CellStore::open(
+        &dir.path().join("cell.sqlite"),
+        norn_cell::Model::from_definitions(&[nullable_type()], &[]).unwrap(),
+        norn_cell::StoreOptions::default(),
+    )
+    .unwrap();
+    store
+        .commit(&CommitBatch {
+            world: MAIN_WORLD.into(),
+            scope: physical().key(),
+            logical_time: CLOCK + 1,
+            writes: vec![row("H-before-cutoff", Some("999"), Some("silver"))],
+            ..CommitBatch::default()
+        })
+        .unwrap();
+    assert_eq!(before, response());
 }

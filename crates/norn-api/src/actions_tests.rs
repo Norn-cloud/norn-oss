@@ -59,6 +59,10 @@ impl Authorizer for Policy {
             Err(read_denied())
         }
     }
+    /// The auditor reads every row whatever its values.
+    fn read_unconditional(&self, request: &ReadRequest<'_>) -> bool {
+        self.read(request).is_ok()
+    }
     fn action(&self, request: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
         if Self::acts(request.actor) {
             Ok(())
@@ -1588,6 +1592,15 @@ fn parameter_slice_executes_end_to_end_through_api_and_cell_store() {
     );
 }
 
+/// OPEN-CHECKPOINT-1:
+/// - An unchanged-target non-quantity action committing during an active
+///   history scrub succeeds cleanly with the target's live version instead of
+///   committing and then returning retryable `cell.verifying`.
+/// - Kernel commit paths and `CommitError::Host` preserve typed `503
+///   cell.verifying` (retryable) and `503 cell.fenced` (fail-closed) instead
+///   of downgrading to `500 commit.host` / `500 host.error`.
+/// - `timers::run_due` + `timers::next_due` on a fenced cell return terminal
+///   failure and `Ok(None)` without throwing `cell.fenced`.
 fn order_edit_body(id: &str, values: &str, version: u64, key: &str) -> String {
     format!(
         r#"{{"input":{{"parentId":"{id}","parentValues":{values},"parentVersion":"{version}","rowOps":[]}},"idempotencyKey":"{key}"}}"#
@@ -1894,6 +1907,10 @@ impl norn_cell::engine::SqlEngine for FenceCommitFaultEngine {
     }
 }
 
+/// When durable fence persistence fails
+/// transiently during `run_due`, `run_due` and `next_due` MUST keep the alarm
+/// armed and retry persistence on the next wake until durable, only then
+/// returning `None`.
 #[test]
 fn open_checkpoint_failed_fence_write_keeps_alarm_armed_until_persisted() {
     use norn_cell::engine::SqlEngine as _;
@@ -2042,6 +2059,9 @@ impl norn_cell::engine::SqlEngine for SiblingUpdateAfterCommitEngine {
     }
 }
 
+/// Fresh and replayed responses for an
+/// untouched-target action MUST report the exact same target version at
+/// `commit_seq` even if a sibling updates the target immediately after commit.
 #[test]
 fn unchanged_target_fresh_and_replayed_receipts_agree_across_sibling_update() {
     use std::sync::Arc;

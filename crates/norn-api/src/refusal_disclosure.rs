@@ -66,6 +66,9 @@ where
     fn verified_principal(&self, actor: &str) -> Option<norn_cell::flow_run::RunStarter> {
         self.inner.verified_principal(actor)
     }
+    fn authority_version(&self) -> Option<u64> {
+        self.inner.authority_version()
+    }
     fn admits_model(&self, object_types: &[norn_ir::ObjectTypeDef]) -> Result<(), Refusal> {
         self.inner.admits_model(object_types)
     }

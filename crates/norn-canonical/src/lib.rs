@@ -27,6 +27,7 @@ use byte_len::CanonicalSink;
 pub use byte_len::canonical_json_byte_len;
 
 /// Deterministic per-thread work counters for the commit path.
+///
 /// Counts, never timings: each counter is the number of times a piece of work
 /// ran on the current thread since the last [`counters::take`]. Without the
 /// `counters` feature every function is an empty inline body and [`counters::take`]
@@ -552,6 +553,7 @@ pub fn parse(input: impl AsRef<[u8]>) -> Result<JsonValue, CanonicalJsonError> {
 /// which normalizes. Exact-byte commitments instead retain the original input
 /// or [`serialize_json_verbatim`] output; this parser validates those bytes,
 /// but its normalized numbers must not replace the commitment's bytes.
+///
 /// # Errors
 ///
 /// Returns the same errors as [`parse`].
@@ -565,6 +567,7 @@ pub fn parse_json_verbatim(input: impl AsRef<[u8]>) -> Result<JsonValue, Canonic
 /// itself (JCS's binary64 read), so an exponent such as `1e-1048576`
 /// is never expanded and so never meets [`MAX_CANONICAL_NUMBER_BYTES`].
 /// Duplicate member names are refused as by [`parse`].
+///
 /// # Errors
 ///
 /// Returns the same errors as [`parse`], except a number's exact expansion.
@@ -599,10 +602,12 @@ pub fn serialize_json_verbatim<T: Serialize + ?Sized>(
 }
 
 /// Sort generated JSON object keys without normalizing Unicode or number tokens.
+///
 /// PROOF-BIND-1: generated commitments have identical bytes under either Serde
 /// map backend. Arrays retain order; strings retain their exact Unicode spelling,
 /// and numbers retain the serialized token, without floating-point conversion.
 /// This is distinct from Norn1 equivalence and from raw source-byte commitments.
+///
 /// # Errors
 /// Returns serialization errors or the validation errors of [`parse_json_tokens`].
 pub fn canonical_json_exact_of<T: Serialize + ?Sized>(
@@ -686,14 +691,16 @@ pub fn canonicalize_json(input: impl AsRef<[u8]>) -> Result<Vec<u8>, CanonicalJs
 /// the typed serialization path for Norn1 hashes. Existing exact-byte
 /// commitments instead use [`serialize_json_verbatim`], also owned by this
 /// crate; the skeleton guard rejects raw Serde JSON byte encodings elsewhere.
+///
 /// # Errors
 ///
 /// [`CanonicalJsonError::Serialize`] if Serde JSON cannot encode the value,
 /// or any Norn1 canonicalization error (for example a non-finite number).
 ///
 /// # Panics
+///
 /// Debug builds only: if the direct encoding and the text path ever produce
-/// different bytes, which is a bug in this crate.
+/// different bytes (INGEST-CANONICAL-ONCE-1), which is a bug in this crate.
 pub fn canonical_json_of<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>, CanonicalJsonError> {
     if let Some(direct) = direct::to_value(value)
         && let Ok(bytes) = serialize(&direct)

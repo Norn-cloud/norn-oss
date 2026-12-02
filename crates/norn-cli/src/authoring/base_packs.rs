@@ -675,12 +675,13 @@ class Item(
         let scratch = Scratch::new("core-dir")?;
         let ts_root = tools_norn_ts_root();
         let core_dir = repo_root().join("registry/core/artifacts");
+        let rea_dir = repo_root().join("registry/packs/rea/artifacts");
         let bad_source = scratch.write("bad_role.ts", BAD_ROLE_TS)?;
 
         let refused = execute_check_source(&CheckSourceRequest {
             source: &bad_source,
             context: None,
-            base: &[core_dir],
+            base: &[core_dir, rea_dir],
             org: Some("org_demo"),
             env: Some("dev"),
             forbid_unsafe_zen: false,
@@ -708,17 +709,61 @@ class Item(
         Ok(())
     }
 
+    fn write_profile_pin_for_ts_base(
+        scratch: &Scratch,
+        base_ts: &Path,
+        ts_root: &Path,
+    ) -> Result<PathBuf, Box<dyn Error>> {
+        let mut budget = super::InvocationBudget::new();
+        let merged = super::merge_base_packs_into_context(
+            r#"{"registry":[],"base":[],"tenant":null}"#,
+            None,
+            &[],
+            &[base_ts.to_path_buf()],
+            &super::BasePackScope {
+                org: Some("org_demo"),
+                env: Some("dev"),
+                forbid_unsafe_zen: false,
+                tool_root: Some(ts_root),
+                boundary_root: None,
+            },
+            &mut budget,
+        )
+        .map_err(|_err| "compiling base TS pack failed")?;
+        let context: Value = serde_json::from_str(&merged)?;
+        let first = context
+            .pointer("/base/0")
+            .ok_or("compiled base TS produced no artifacts")?;
+        let spec = json!({
+            "artifactId": "test.guarded.profile",
+            "namespace": "test",
+            "name": "Test guarded profile pin",
+            "profileId": "norn.test.guarded",
+            "version": "0.1.0",
+            "anchor": first.get("artifactId").ok_or("compiled base artifact has no id")?,
+            "sourcePath": "crates/norn-cli/src/authoring/base_packs.rs",
+        });
+        let pin = norn_checker_wasm::profile_pin_json(
+            &spec.to_string(),
+            &Value::Array(vec![first.clone()]).to_string(),
+        )
+        .map_err(|error| error.to_string())?;
+        let pin: Value = serde_json::from_str(&pin)?;
+        scratch.write("guarded.profile.json", &serde_json::to_string_pretty(&pin)?)
+    }
+
     #[test]
     fn cli_base_ts_pack_catches_core_law_violation_in_specializing_source() -> TestResult {
         let scratch = Scratch::new("ts-base")?;
         let ts_root = tools_norn_ts_root();
         let base_ts = scratch.write("core_base.ts", GUARDED_BASE_TS)?;
+        let profile_pin = write_profile_pin_for_ts_base(&scratch, &base_ts, &ts_root)?;
         let app_ts = scratch.write("app.ts", BREAK_BUCKET_TS)?;
 
         let refused = execute_check_source(&CheckSourceRequest {
             source: &app_ts,
             context: None,
-            base: &[base_ts],
+            base: &[base_ts, profile_pin],
             org: Some("org_demo"),
             env: Some("dev"),
             forbid_unsafe_zen: false,

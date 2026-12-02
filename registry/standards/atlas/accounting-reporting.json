@@ -152,7 +152,7 @@
         ],
         "mapping": "done",
         "mappingEvidence": [
-          "registry/core/src/rea.ts"
+          "registry/packs/rea/rea.ts"
         ],
         "importerIssue": null
       },

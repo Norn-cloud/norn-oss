@@ -673,4 +673,51 @@ proptest! {
         let width: usize = result.relations.iter().flat_map(|relation| &relation.tuples).map(Vec::len).sum();
         prop_assert_eq!(width, usage.derived_values);
     }
+
+    #[test]
+    fn graph_reachability_refuses_exactly_past_the_walk_charge(
+        (nodes, edges, seeds) in graphs(),
+        upstream in any::<bool>(),
+    ) {
+        use norn_datalog::graph::{self, Budget, BudgetExceeded, Direction, Error, Graph, Limit};
+        let direction = if upstream { Direction::Upstream } else { Direction::Downstream };
+        let subject = Graph { nodes: (0..nodes).collect::<Vec<_>>(), edges: edges.clone() };
+        let budget = |max_steps| Budget { max_nodes: nodes, max_edges: edges.len(), max_steps };
+        let found = graph::reachability(&subject, &seeds, direction, budget(usize::MAX)).unwrap();
+        let degree = |node: &usize| {
+            edges
+                .iter()
+                .filter(|(from, to)| if upstream { to == node } else { from == node })
+                .count()
+        };
+        let charge = nodes + edges.len() + seeds.len() + found.len() + found.iter().map(degree).sum::<usize>();
+        prop_assert_eq!(graph::reachability(&subject, &seeds, direction, budget(charge)), Ok(found));
+        prop_assert_eq!(
+            graph::reachability(&subject, &seeds, direction, budget(charge - 1)),
+            Err(Error::BudgetExceeded(BudgetExceeded { resource: Limit::Steps, limit: charge - 1 }))
+        );
+    }
+}
+
+#[test]
+fn a_ten_thousand_node_chain_stays_linear_in_engine_work() {
+    use norn_datalog::graph::{Budget, Direction, Graph, reachability_with_work};
+    let nodes = 10_000_usize;
+    let chain = Graph {
+        nodes: (0..nodes).collect::<Vec<_>>(),
+        edges: (0..nodes - 1).map(|node| (node, node + 1)).collect(),
+    };
+    let charge = nodes + (nodes - 1) + 1 + nodes + (nodes - 1);
+    let budget = |max_steps| Budget {
+        max_nodes: nodes,
+        max_edges: nodes - 1,
+        max_steps,
+    };
+    let (found, work) =
+        reachability_with_work(&chain, &[0], Direction::Downstream, budget(charge)).unwrap();
+    assert_eq!(found.len(), nodes);
+    assert!(work <= 32 * (2 * nodes), "{work}");
+    assert!(
+        reachability_with_work(&chain, &[0], Direction::Downstream, budget(charge - 1)).is_err()
+    );
 }

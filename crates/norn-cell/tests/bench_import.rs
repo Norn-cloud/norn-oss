@@ -149,7 +149,7 @@ fn artifacts(target: &Target) -> (Vec<ArtifactEnvelope>, Vec<ArtifactEnvelope>) 
     } else {
         (
             "core.Agent.interface",
-            "core/artifacts/core.Agent.interface.json",
+            "packs/rea/artifacts/core.Agent.interface.json",
         )
     };
     let (entity, interface, laws) = if staged {

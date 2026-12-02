@@ -64,5 +64,21 @@ inspection exist only on that cell type, which only `norn test` builds (the
 `norn-api` `scenario-harness` feature); file-backed and `norn dev` cells never
 expose them. The intake seam uses the existing host's Core 07 observation path,
 admitted mappings and logical clock. Neither operation performs network IO or
-accepts Function receipts. Function receipt intake still requires a qualified
-host authorizer.
+accepts Function receipts; the `retain_function_receipt` step below does.
+
+`norn perform ACTION --input JSON --idempotency-key KEY --actor ID --role ROLE
+--org ID --env ID [--db FILE] [--source PATH]` runs one governed action against
+a local cell through the same admission, checker, kernel and access rules as
+`norn dev` and `norn test`. With `--db` the cell is a SQLite file that
+`norn dev --db FILE` also serves; refusals print the cell's refusal and exit 1.
+
+`norn test` retains a Function receipt (for example a roster solver's proposal)
+through the cell's real `retain_function_receipt` intake with a
+`retain_function_receipt` step. The scenario grants the service authorities its
+test cell accepts (`functionAuthorities`); a test-mode fixture executor signs
+the receipt, the host verifies the signature, and the cell reconciles the
+dispatch, inputs, pins, deadline and authority. A `fault` (`tampered`, `forged`,
+`inputsDiffer`, `otherDispatch`) or an unlisted authority makes the cell refuse
+it with `receipt.intake_refused` and a `receipt.<reason>` diagnostic. An action
+step's `receiptInputs` passes the retained digest to an action that accepts the
+receipt. `examples/shift-roster` runs the whole path on a synthetic shift roster.

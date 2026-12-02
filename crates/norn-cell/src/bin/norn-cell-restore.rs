@@ -1,5 +1,6 @@
 //! `norn-cell-restore`: the operator path for a cell its open refuses
 //! (`cell.unopenable`).
+//!
 //! - `norn-cell-restore diagnose <cell.sqlite>` reads the file and prints how
 //!   far its history is proven and the first ledger entry the store's own
 //!   value proofs refuse.

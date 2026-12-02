@@ -1,0 +1,99 @@
+{
+  "irVersion": "0.1",
+  "artifactId": "roles.profile",
+  "kind": "business_pack",
+  "namespace": "org",
+  "name": "Roles L2 profile pin",
+  "version": "0.1.0",
+  "lifecycle": "active",
+  "scope": {},
+  "dependencies": [
+    {
+      "artifactId": "norn.ontology-pack.workforce",
+      "kind": "business_pack",
+      "version": "0.2.0",
+      "required": false
+    },
+    {
+      "artifactId": "org.Membership.valid_date_range.law",
+      "kind": "law",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "org.OrgUnit.entity",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "org.OrgUnit.kind_is_organization.law",
+      "kind": "law",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "org.Post.entity",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    }
+  ],
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/core/src/constitution.rs"
+  },
+  "payload": {
+    "packId": "norn.profile.roles",
+    "packVersion": "0.1.0",
+    "packKind": "composition",
+    "artifacts": [
+      {
+        "artifactId": "org.Membership.entity",
+        "kind": "entity",
+        "version": "0.1.0"
+      }
+    ],
+    "extensions": {
+      "norn.profile/1.0.0": {
+        "members": [
+          {
+            "artifactId": "norn.ontology-pack.workforce",
+            "version": "0.2.0",
+            "digest": "ca2ff87afe2eb2e148239aa0b3b7fc30d54e8d1862ed07ecc1926e8878f90ba8"
+          },
+          {
+            "artifactId": "org.Membership.entity",
+            "version": "0.1.0",
+            "digest": "0825edcc7ce116637934a8fcffa76a34da4ddfbd7b9b71971c1f1a1b8f6dc6b8"
+          },
+          {
+            "artifactId": "org.Membership.valid_date_range.law",
+            "version": "0.1.0",
+            "digest": "389f88d1e08354cf6cea3fb5e2317999cfc3889c0e7a33d8e0c08dfa8b286525"
+          },
+          {
+            "artifactId": "org.OrgUnit.entity",
+            "version": "0.1.0",
+            "digest": "b9977bcfb275992d542c6b1db38e95f12386d2fa58a5c4f3ca93dc000922f7d8"
+          },
+          {
+            "artifactId": "org.OrgUnit.kind_is_organization.law",
+            "version": "0.1.0",
+            "digest": "9d17848f3cb7d21918bfb2eea67475620a6f4f32d47435bb27924d3888fb2918"
+          },
+          {
+            "artifactId": "org.Post.entity",
+            "version": "0.1.0",
+            "digest": "f82a31fa4ac902a469482d0a70f52d1739652c5173ad0adfa7480a2fbe5b0be3"
+          }
+        ],
+        "laws": [
+          "org.Membership.valid_date_range",
+          "org.OrgUnit.kind_is_organization"
+        ],
+        "digest": "797a23bf00c647375567ca6e97bc3691bf8c00ff930dc675b2d4a8c10edda895"
+      }
+    }
+  }
+}

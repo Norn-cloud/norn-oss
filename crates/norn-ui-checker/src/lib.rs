@@ -1,4 +1,5 @@
 //! `norn-ui-checker`: Ring-1 UI and Widget UX admission diagnostics.
+//!
 //! Composes strictly above Ring-0 [`norn_checker`] semantic admission with
 //! Ring-1 UI/widget validation: widget artifact envelopes ([`envelope`]),
 //! typed Widget UX contracts ([`widget_ux`]), interaction rules
@@ -390,6 +391,7 @@ pub fn check_artifact_set_with_flow_source_map(
 
 /// EXPLAIN-CLOSURE-1 composed strictly above Ring-0 + Ring-1 UI/widget
 /// admission checks.
+///
 /// # Errors
 ///
 /// As [`norn_checker::explain::explain`].

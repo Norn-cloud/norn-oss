@@ -1,6 +1,7 @@
 //! DIAG-DISCLOSE-1 on a hosted cell: a governed action's refusal
 //! detail is disclosed by the PDP under the declared `REFUSAL_DISCLOSERS`
 //! policy, never by an endpoint or a client claim.
+//!
 //! The documents pack is provisioned on a tenant cell and its scans are loaded
 //! through the cell's own mapping. Invoice INV-1041 prints lines 18.50 +
 //! 12.00 and a total of 30.50; a correction of its total to 30.00 breaks
@@ -11,6 +12,7 @@
 //! admin or owner reads which law refused, on which document, with which
 //! values. A member (analyst) gets the redacted refusal, and a viewer (guest),
 //! who may not call it, the one opaque action denial.
+//!
 //! Refusal-path pins on one decision of the server's permission system.
 #![allow(
     clippy::unwrap_used,

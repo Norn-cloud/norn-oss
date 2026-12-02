@@ -19,6 +19,7 @@
 )]
 
 //! The DMN TCK applicable subset (CI job `dmn-tck`).
+//!
 //! `tests/dmn_tck/cases/` holds the compliance-level-2 decision-table models
 //! of the DMN TCK at the commit pinned in `tests/dmn_tck/manifest.json`,
 //! translated by `tests/dmn_tck/translate.py` into RuleIR v2 decide rules with
@@ -122,7 +123,7 @@ fn manifest_is_pinned_and_matches_the_translated_cases() {
         assert_ne!(reason.len(), 0);
         assert_eq!(
             manifest["excluded"]["compliance-level-2"][model],
-            format!("#{issue}: {reason} (guarded by a no-hit witness)")
+            format!("{reason} (guarded by a no-hit witness)")
         );
         let witness_name = entry["witness"].as_str().unwrap();
         assert_eq!(witness_name, format!("{model}.json"));

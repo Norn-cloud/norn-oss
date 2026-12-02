@@ -1,4 +1,5 @@
 //! `norn-testkit`: shared property-test harness for Norn Deciders.
+//!
 //! Test support only — take it as a `[dev-dependencies]` entry; the skeleton
 //! guard rejects it as a normal or build dependency (see `AGENTS.md`).
 //!
@@ -38,6 +39,7 @@
 //! [`CellHost`](norn_kernel::CellHost) ([`cell_host::MemoryCell`]) and the
 //! host-agnostic `CellHost` laws ([`cell_host::check_cell_host`]) every host
 //! driver runs.
+//!
 //! [`run`] / [`check`] drive the machine with a deterministic seed, persist
 //! failures to a committed `*.proptest-regressions` file beside the test,
 //! shrink failures to a minimal transition sequence, and return

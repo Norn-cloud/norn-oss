@@ -12,6 +12,7 @@
 //! it is covered by the configuration-time check of the base URL's literal
 //! host (SYNC-URL-1), which refuses an internal address the operator does
 //! not list.
+//!
 //! Every other outbound call (the issuer's keys, the analytics engine,
 //! presigned storage reads) goes to an endpoint the operator configured, on
 //! [`Outbound::any`].

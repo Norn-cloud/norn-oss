@@ -1,4 +1,4 @@
-//! Expression and unary-test checking entry points (default `2025b` and explicit [`TzdbBundle`], ``).
+//! Expression and unary-test checking entry points (default `2025b` and explicit [`TzdbBundle`]).
 
 use std::collections::BTreeMap;
 

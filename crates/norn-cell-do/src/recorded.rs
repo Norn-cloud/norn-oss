@@ -1,6 +1,7 @@
 //! Recorded source exports: the snapshot shape of
 //! `registry/packs/*/synthetic.json`, loaded through the cell's own mapping
 //! path by `norn dev --load` and by `POST /v1/observations:load`.
+//!
 //! `{ "profile": "...", "snapshot": [{ "dataset", "record", "sourceVersion"? }] }`,
 //! plus optional `"incremental"` changes, `"source"`, `"mapping"` and
 //! `"connectorInstance"` (default
@@ -11,6 +12,7 @@
 //! lexicographically: a later row with the same identity and a higher version
 //! is that record's next change. Without one, a row is the snapshot event at
 //! version `1`.
+//!
 //! RECORDED-INCREMENTAL-1: an `"incremental"` row is
 //! `{ "sequence", "operation": "upsert", "dataset", "record", "sourceVersion"? }`
 //! and loads after every snapshot row, in file order. Without a

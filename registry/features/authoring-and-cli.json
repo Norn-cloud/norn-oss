@@ -139,6 +139,7 @@
       "evidenceTier": "runtime-enforced",
       "surfaces": [
         "cli:norn dev",
+        "cli:norn perform",
         "cli:norn version",
         "cli:norn-ts codegen",
         "cli:norn-ts dev",

@@ -1,6 +1,6 @@
 import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
-import { Agent, EconomicEvent, Hold, LedgerEffect, Resource } from "../../../registry/core/src/rea.ts"
+import { Agent, EconomicEvent, Hold, LedgerEffect, Resource } from "../../../registry/packs/rea/rea.ts"
 
 
 

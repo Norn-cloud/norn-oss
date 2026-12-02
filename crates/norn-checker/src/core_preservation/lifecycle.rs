@@ -7,15 +7,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use norn_expr::{Expression, Value};
 use norn_ir::{
-    ArtifactEnvelope, EntityRoot, InterfaceDef, InterfaceName, LawIR, LifecycleOutcome,
-    PropertyType, Transition, TransitionTrigger,
+    ArtifactEnvelope, EntityRoot, LifecycleOutcome, PropertyType, Transition, TransitionTrigger,
 };
 
+use super::closure::{Decided, InForce, Outcome};
 use super::eval::{
     EvalStop, MAX_FINITE_ENUM, WORK_BUDGET, eval_bool, evaluate_core_rule, expr_value_to_string,
     rule_single_hop_fields,
 };
-use super::{GoverningCoreRule, codes, finding, governing_core_rules, is_core_name};
+use super::{GoverningCoreRule, codes, finding, governing_core_rules};
 use crate::entity_artifacts::{Decoded, decode_v2};
 use crate::entity_instance::{EffectiveKind, EffectiveLifecycle, EffectiveObjectType};
 use crate::entity_scopes::ScopedViews;
@@ -61,12 +61,17 @@ struct LifecycleReportContext<'a> {
 
 pub(super) fn check_core_lifecycle_preservation(
     artifacts: &[ArtifactEnvelope],
-    interfaces: &BTreeMap<InterfaceName, InterfaceDef>,
-    base_laws: &[(&ArtifactEnvelope, LawIR)],
-    candidate_laws: &[(&ArtifactEnvelope, LawIR)],
+    laws: &InForce<'_, '_>,
     views: &mut ScopedViews<'_>,
     findings: &mut Vec<Diagnostic>,
+    decided: &mut Decided,
 ) {
+    let (interfaces, base_laws, candidate_laws, protected) = (
+        laws.interfaces,
+        laws.base_laws,
+        laws.candidate_laws,
+        laws.protected,
+    );
     for artifact in artifacts {
         let Decoded::Root(root) = decode_v2(artifact) else {
             continue;
@@ -83,22 +88,28 @@ pub(super) fn check_core_lifecycle_preservation(
         if effective.lifecycles.is_empty() {
             continue;
         }
-        let governs_core = is_core_name(type_name)
+        let governs_core = protected.name(type_name)
             || effective
                 .interfaces
                 .iter()
-                .any(|iface| is_core_name(iface.as_str()));
+                .any(|iface| protected.name(iface.as_str()));
         if !governs_core {
             continue;
         }
-        let all_rules =
-            governing_core_rules(effective, catalog, interfaces, base_laws, candidate_laws);
+        let all_rules = governing_core_rules(
+            effective,
+            catalog,
+            interfaces,
+            base_laws,
+            candidate_laws,
+            protected,
+        );
         if all_rules.is_empty() {
             continue;
         }
 
         for machine in &effective.lifecycles {
-            check_one_lifecycle(artifact, effective, machine, &all_rules, findings);
+            check_one_lifecycle(artifact, effective, machine, &all_rules, findings, decided);
         }
     }
 }
@@ -109,17 +120,112 @@ fn check_one_lifecycle(
     machine: &EffectiveLifecycle,
     all_rules: &[GoverningCoreRule],
     findings: &mut Vec<Diagnostic>,
+    decided: &mut Decided,
 ) {
     let chart = &machine.lifecycle;
     let property = chart.property.as_str();
-    let object_type = effective.name.as_str();
     let (relevant_rules, domains) = collect_lifecycle_domains(effective, machine, all_rules);
     if relevant_rules.is_empty() {
         return;
     }
+    let run = lifecycle_run(
+        artifact,
+        effective,
+        machine,
+        &relevant_rules,
+        &domains,
+        findings,
+    );
+    for transition in &chart.transitions {
+        let writer = format!("transition:{property}.{}", transition.id.as_str());
+        for rule in &relevant_rules {
+            let outcome = run.outcome(transition.id.as_str(), &rule.id);
+            if let Some(outcome) = outcome {
+                decided.record(artifact.artifact_id.as_str(), &writer, &rule.id, outcome);
+            }
+        }
+    }
+}
 
+/// What one exit finding concluded for its transition and laws.
+struct ExitOutcome {
+    transition: String,
+    laws: Vec<String>,
+    outcome: Outcome,
+}
+
+impl ExitOutcome {
+    fn of(exit: &ExitFailure, outcome: Outcome) -> Self {
+        Self {
+            transition: exit.transition.clone(),
+            laws: exit.laws.clone(),
+            outcome,
+        }
+    }
+
+    fn concerns(&self, transition: &str, law: &str) -> bool {
+        self.transition == transition && self.laws.iter().any(|id| id == law)
+    }
+}
+
+/// How far the lifecycle check got.
+enum LifecycleRun {
+    /// It ran out of budget before deciding any transition.
+    Stopped,
+    /// An initial state was refused; that is an initialization outcome, not
+    /// a transition's.
+    InitialRefused,
+    /// The transition graph was built and its exits reported.
+    Checked {
+        graph: LifecycleGraph,
+        reported: Vec<ExitOutcome>,
+    },
+}
+
+impl LifecycleRun {
+    /// The outcome of `transition` against `law`, where the check determined
+    /// one: a reported exit's finding, nothing for an exit the commit check
+    /// polices, and preserved when no exit of the transition reaches the law.
+    fn outcome(&self, transition: &str, law: &str) -> Option<Outcome> {
+        match self {
+            Self::Stopped => Some(Outcome::Undecided),
+            Self::InitialRefused => None,
+            Self::Checked { graph, reported } => {
+                let worst = reported
+                    .iter()
+                    .filter(|exit| exit.concerns(transition, law))
+                    .map(|exit| exit.outcome)
+                    .max();
+                if worst.is_some() {
+                    return worst;
+                }
+                let policed = graph
+                    .blocked_exits
+                    .iter()
+                    .chain(&graph.unknown_exits)
+                    .any(|exit| {
+                        exit.transition == transition && exit.laws.iter().any(|id| id == law)
+                    });
+                (!policed).then_some(Outcome::Preserved)
+            }
+        }
+    }
+}
+
+/// Evaluate one lifecycle against its governing laws, pushing its findings.
+fn lifecycle_run(
+    artifact: &ArtifactEnvelope,
+    effective: &EffectiveObjectType,
+    machine: &EffectiveLifecycle,
+    relevant_rules: &[&GoverningCoreRule],
+    domains: &BTreeMap<String, Vec<Value>>,
+    findings: &mut Vec<Diagnostic>,
+) -> LifecycleRun {
+    let chart = &machine.lifecycle;
+    let property = chart.property.as_str();
+    let object_type = effective.name.as_str();
     let ordered_fields: Vec<String> = domains.keys().cloned().collect();
-    let Some(rows) = build_rows(&ordered_fields, &domains) else {
+    let Some(rows) = build_rows(&ordered_fields, domains) else {
         findings.push(finding(
             codes::PRESERVATION_UNKNOWN,
             artifact,
@@ -129,13 +235,13 @@ fn check_one_lifecycle(
             ),
             None,
         ));
-        return;
+        return LifecycleRun::Stopped;
     };
 
     let mut work = WORK_BUDGET;
-    let Some(eval_by_row) = evaluate_rows(&rows, &relevant_rules, &mut work) else {
+    let Some(eval_by_row) = evaluate_rows(&rows, relevant_rules, &mut work) else {
         findings.push(lifecycle_budget_finding(artifact, object_type, property));
-        return;
+        return LifecycleRun::Stopped;
     };
 
     if let Some(init_diag) = check_illegal_initial_states(
@@ -147,7 +253,7 @@ fn check_one_lifecycle(
         &eval_by_row,
     ) {
         findings.push(init_diag);
-        return;
+        return LifecycleRun::InitialRefused;
     }
 
     let initial: Vec<usize> = rows
@@ -175,11 +281,14 @@ fn check_one_lifecycle(
     let Some(graph) = build_lifecycle_graph(chart, &rows, &eval_by_row, &known_fields, &mut work)
     else {
         findings.push(lifecycle_budget_finding(artifact, object_type, property));
-        return;
+        return LifecycleRun::Stopped;
     };
 
     if graph.blocked_exits.is_empty() && graph.unknown_exits.is_empty() {
-        return;
+        return LifecycleRun::Checked {
+            graph,
+            reported: Vec::new(),
+        };
     }
 
     let ctx = LifecycleReportContext {
@@ -189,7 +298,8 @@ fn check_one_lifecycle(
         rows: &rows,
         lawful_edges: &graph.lawful_edges,
     };
-    report_lifecycle_exits(&ctx, chart, initial, &graph, findings);
+    let reported = report_lifecycle_exits(&ctx, chart, initial, &graph, findings);
+    LifecycleRun::Checked { graph, reported }
 }
 
 fn collect_lifecycle_domains<'a>(
@@ -439,7 +549,7 @@ fn report_lifecycle_exits(
     initial: Vec<usize>,
     graph: &LifecycleGraph,
     findings: &mut Vec<Diagnostic>,
-) {
+) -> Vec<ExitOutcome> {
     let ending = |state: &str| match chart
         .endings
         .iter()
@@ -491,15 +601,34 @@ fn report_lifecycle_exits(
     };
     let verdict = soundness::analyse(&net);
     let mut reported = BTreeSet::new();
+    let mut outcomes = Vec::new();
+    let mut sink = (findings, &mut outcomes);
     report_blocked_exits(
         ctx,
         &net,
         &verdict,
         &graph.blocked_exits,
         &mut reported,
-        findings,
+        &mut sink,
     );
-    report_unknown_exits(ctx, &verdict, &graph.unknown_exits, &mut reported, findings);
+    report_unknown_exits(
+        ctx,
+        &verdict,
+        &graph.unknown_exits,
+        &mut reported,
+        &mut sink,
+    );
+    outcomes
+}
+
+/// Where exit findings go: the findings, and each one's outcome for its
+/// transition and laws.
+type ExitSink<'f> = (&'f mut Vec<Diagnostic>, &'f mut Vec<ExitOutcome>);
+
+fn push_exit(sink: &mut ExitSink<'_>, exit: &ExitFailure, diagnostic: Diagnostic) {
+    let outcome = Outcome::of(std::slice::from_ref(&diagnostic));
+    sink.1.push(ExitOutcome::of(exit, outcome));
+    sink.0.push(diagnostic);
 }
 
 fn report_blocked_exits<'a>(
@@ -508,7 +637,7 @@ fn report_blocked_exits<'a>(
     verdict: &soundness::Verdict,
     blocked_exits: &'a [ExitFailure],
     reported_rows: &mut BTreeSet<(usize, &'a str)>,
-    findings: &mut Vec<Diagnostic>,
+    sink: &mut ExitSink<'_>,
 ) {
     let (property, object_type) = (ctx.property, ctx.object_type);
     for blocked in blocked_exits {
@@ -525,28 +654,31 @@ fn report_blocked_exits<'a>(
             {
                 let state_label = state_label_at(ctx.rows, blocked.from, property);
                 let core_law_id = blocked.laws.join(", ");
-                findings.push(finding(
-                    codes::PRESERVATION_UNKNOWN,
-                    ctx.artifact,
-                    "/payload/objectType/lifecycles",
-                    format!(
-                        "reachable state {property}={state_label} on {object_type:?} has transition {:?} blocked by core law(s) {core_law_id:?} and no proved lawful exit (remaining exits are unevaluated or conditionally guarded)",
-                        blocked.transition
+                push_exit(
+                    sink,
+                    blocked,
+                    finding(
+                        codes::PRESERVATION_UNKNOWN,
+                        ctx.artifact,
+                        "/payload/objectType/lifecycles",
+                        format!(
+                            "reachable state {property}={state_label} on {object_type:?} has transition {:?} blocked by core law(s) {core_law_id:?} and no proved lawful exit (remaining exits are unevaluated or conditionally guarded)",
+                            blocked.transition
+                        ),
+                        None,
                     ),
-                    None,
-                ));
+                );
             }
             continue;
         }
         if !reported_rows.insert((blocked.from, blocked.transition.as_str())) {
             continue;
         }
-        findings.push(build_blocked_exit_finding(
-            ctx,
-            net,
+        push_exit(
+            sink,
             blocked,
-            law_blocked_stuck,
-        ));
+            build_blocked_exit_finding(ctx, net, blocked, law_blocked_stuck),
+        );
     }
 }
 
@@ -615,7 +747,7 @@ fn report_unknown_exits<'a>(
     verdict: &soundness::Verdict,
     unknown_exits: &'a [ExitFailure],
     reported_rows: &mut BTreeSet<(usize, &'a str)>,
-    findings: &mut Vec<Diagnostic>,
+    sink: &mut ExitSink<'_>,
 ) {
     let (property, object_type) = (ctx.property, ctx.object_type);
     for unknown in unknown_exits {
@@ -630,16 +762,20 @@ fn report_unknown_exits<'a>(
         }
         let state_label = state_label_at(ctx.rows, unknown.from, property);
         let core_law_id = unknown.laws.join(", ");
-        findings.push(finding(
-            codes::PRESERVATION_UNKNOWN,
-            ctx.artifact,
-            "/payload/objectType/lifecycles",
-            format!(
-                "reachable state {property}={state_label} on {object_type:?} has no proved lawful exit: destination of transition {:?} could not be statically evaluated against governing core law(s) {core_law_id:?}",
-                unknown.transition
+        push_exit(
+            sink,
+            unknown,
+            finding(
+                codes::PRESERVATION_UNKNOWN,
+                ctx.artifact,
+                "/payload/objectType/lifecycles",
+                format!(
+                    "reachable state {property}={state_label} on {object_type:?} has no proved lawful exit: destination of transition {:?} could not be statically evaluated against governing core law(s) {core_law_id:?}",
+                    unknown.transition
+                ),
+                None,
             ),
-            None,
-        ));
+        );
     }
 }
 

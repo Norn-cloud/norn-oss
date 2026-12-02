@@ -11,6 +11,7 @@
 //! Norn: `naming_series_date_at`, `canonical_timestamp` and
 //! `timestamp_ordering_key` give the outputs recorded from the chrono /
 //! chrono-tz 0.10.4 build they replaced (merge-base `3f787c06c4`, tzdb 2025b).
+//!
 //! The corpus is every pre-2100 offset transition of the zones below, each
 //! probed at -1 s, -1 ms, 0, +1 ms and +1 s, and each spelled as an RFC 3339
 //! timestamp in the offset on either side of it; plus a grid of pre- and

@@ -1,5 +1,6 @@
 //! CONS-LINEAR-1 auto-lowering from compiled quantity ledger packs and
 //! [`norn_ir::ActionQuantityEffect`] actions into exact-rational conservation systems.
+//!
 //! Evidence boundary: the per-writer weighted-balance decision in
 //! [`crate::obligations::conservation::decision::check_writer`] is proved by
 //! Aeneas/Lean (`ConservationProof.lean`). This adapter is reviewed glue (structural
@@ -261,11 +262,13 @@ fn lower_template_writer(
 
 /// Lowers every template in a [`CompiledLedgerPack`] into exact-rational
 /// CONS-LINEAR-1 [`Coordinate`]s and [`Writer`]s.
+///
 /// Each distinct `(account_id, unit_id, layer)` becomes one unit-weight
 /// coordinate scoped by `(pack, layer)` and unit `unit_id`. Every template
 /// becomes one [`Writer`] with `Delta::Affine`, parameter columns in canonical
 /// sorted order, and the affine constant in the final column. Multiple legs
 /// targeting the same `(account_id, unit_id, layer)` accumulate exactly.
+///
 /// # Errors
 ///
 /// Returns [`Failure::Malformed`] on empty/invalid identifiers, empty packs or
@@ -355,7 +358,7 @@ pub fn certify_ledger_pack(pack: &CompiledLedgerPack) -> Result<LedgerPackCertif
 
 /// Certifies template-level symbolic conservation for a sealed
 /// [`LedgerPackSeal`] through the Aeneas-proved [`check`] decision core,
-/// binding `seal.pack_sha256` into the returned certification.
+/// binding `seal.pack_sha256()` into the returned certification.
 ///
 /// # Errors
 ///

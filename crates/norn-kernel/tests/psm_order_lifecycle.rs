@@ -1,6 +1,7 @@
 //! Worked example of the `norn-testkit` proptest-state-machine template
 //! an order lifecycle decider checked against an independent
 //! transition-table model.
+//!
 //! Copy this file to start a new `psm_*` suite. The harness checks, on every
 //! generated turn, the Decider laws `norn-kernel` documents: `decide`/`step`
 //! determinism under identical `Observations`; `step` = world check →

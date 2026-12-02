@@ -86,7 +86,7 @@ const fn is_legacy_derivation(derivation: &u32) -> bool {
 /// The checker derivations a retained bundle's number can name. An
 /// unversioned bundle (`1`) was captured either before decimal text
 /// conformed or under main's MAPPING-DECIMAL-TEXT-1, so it verifies under
-/// either (S1).
+/// either.
 fn derivations_of(version: u32) -> Result<&'static [Derivation], CellError> {
     match version {
         1 => Ok(&[Derivation::V1DecimalText, Derivation::V1]),
@@ -529,7 +529,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         self.derived_mapping_bundle(raw, input, version, Derivation::CURRENT, None)
     }
 
-    /// The bundle `raw` derives under an exact `derivation`.
+    /// The bundle `raw` derives under an exact `derivation` (MAP-DERIVATION-1).
     /// Its address is the capture address every derivation shares, so a replay
     /// of a captured event finds the row it already has; only an explicit
     /// reprocessing (`reprocesses`) gets an address of its own.
@@ -546,7 +546,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
     }
 
     /// [`Self::derived_mapping_bundle`] under an already proven `plan`,
-    /// remembered as derived under it.
+    /// remembered as derived under it (INGEST-DERIVE-ONCE-1).
     fn derive_under(
         &self,
         plan: Arc<MappingPlan>,
@@ -684,6 +684,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
     /// INGEST-GROUP-1: what records of `input` can write and link to under
     /// the active definitions, as identity roots (a subtype and its root
     /// share keys).
+    ///
     /// # Errors
     /// No active definitions, a mapping that does not compile, or a type the
     /// model cannot root (an interface link target): the caller then keeps
@@ -1011,6 +1012,7 @@ mod derive_once_recheck {
         let mut artifacts: Vec<ArtifactEnvelope> = Vec::new();
         for dir in [
             "core",
+            "packs/rea",
             "packs/canon",
             "packs/erpnext",
             "packs/shopify",

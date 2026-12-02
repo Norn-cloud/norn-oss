@@ -1,4 +1,5 @@
 //! Bounded, fenced predicate-keyed slice reads (`SliceKey::Predicate`).
+//!
 //! Resolves a predicate slice entry to a [`crate::PredicateQuery`], enforces
 //! type-level and per-record read authorization before exposing values or
 //! revealing match-count / byte bounds, bounds record count and canonical bytes

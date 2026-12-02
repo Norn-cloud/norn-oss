@@ -1,4 +1,6 @@
-//! The normalized SQLite-format cell store over a host-provided [`SqlEngine`].
+//! The normalized SQLite-format cell store over a host-provided [`SqlEngine`]
+//! ().
+//!
 //! Objects and links live in the tables the DDL projection derives from the
 //! object model ([`Model`]); events, receipts, the command outbox, timers,
 //! the observation inbox, `perform` runs, and version high-water marks live in the
@@ -16,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 #[cfg(feature = "native")]
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use norn_ir::{FactChange, RuntimeValue as Value};
 use serde::{Deserialize, Serialize};
@@ -425,7 +427,7 @@ pub struct StoreOptions {
 
 /// The native page cache a file-backed store keeps when
 /// [`StoreOptions::cache_pages`] is `None`: 16 MiB, so one import page's
-/// transaction fits without spilling.
+/// transaction fits without spilling (INGEST-CACHE-1).
 pub const DEFAULT_CACHE_KIB: u32 = 16 * 1024;
 
 /// One retained, checker-admitted definition set installed in the cell.
@@ -1162,6 +1164,7 @@ fn validate_readmission(
 /// A whole-object write: the `CellHost` commit's fact write, after the
 /// kernel's compare-and-swap check (the new version is the current one plus
 /// one; versions never repeat for an id within its type hierarchy).
+///
 /// Externally tagged (`{"put": {...}}`): an internally tagged decoder would
 /// buffer the exact values through `f64`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1800,6 +1803,8 @@ pub struct CellStore<E: SqlEngine = DefaultEngine> {
     pub(crate) model: Model,
     pub(crate) candidate_validator: Cell<Option<CandidateValidator<E>>>,
     pub(crate) commit_precondition: RefCell<Option<CommitPrecondition>>,
+    /// Authority used to prepare a governed action, fenced in its write transaction.
+    pub(crate) action_definitions_version: Arc<Mutex<Option<u64>>>,
     #[cfg(feature = "native")]
     pub(crate) export_notify: Arc<Notify>,
     /// The last head this store verified: verification at open,
@@ -2205,6 +2210,7 @@ impl<E: SqlEngine> CellStore<E> {
     /// provisioning transaction; a retry reopens the bound identity without
     /// calling it. Callers that expect one identity check it with
     /// [`Self::require_cell_id`].
+    ///
     /// # Errors
     /// As [`Self::provision_definitions`], plus an identity source failure,
     /// which rolls the provisioning back.
@@ -2221,6 +2227,7 @@ impl<E: SqlEngine> CellStore<E> {
     /// [`Self::provision_definitions`], with every `riding` retained revision
     /// (a pack's approvals) appended in the provisioning transaction: the
     /// first set is never live without them.
+    ///
     /// # Errors
     /// As [`Self::provision_definitions`], plus a riding revision that is not
     /// the first of its id; any of them provisions nothing.
@@ -2384,6 +2391,7 @@ impl<E: SqlEngine> CellStore<E> {
             model,
             candidate_validator: Cell::new(None),
             commit_precondition: RefCell::default(),
+            action_definitions_version: Arc::default(),
             #[cfg(feature = "native")]
             export_notify: Arc::new(Notify::new()),
             verified: RefCell::new(LedgerHead::genesis()),
@@ -2555,6 +2563,7 @@ impl<E: SqlEngine> CellStore<E> {
 
     /// Open with an injectable identity source, called only for a fresh store.
     /// CELL-ID-1: existing identities and legacy unqualified histories are retained.
+    ///
     /// # Errors
     /// Store admission or identity source failure.
     pub fn from_engine_with_identity_source(
@@ -2569,7 +2578,7 @@ impl<E: SqlEngine> CellStore<E> {
     /// every check that can refuse the file has passed: the format and
     /// storage version, the ledger, receipts and definition history, the
     /// fork pin and, when `expected` is given, the cell identity. A refused
-    /// open rolls everything back.
+    /// open rolls everything back (ENGINE-UPGRADE-1).
     pub(crate) fn open_admitted(
         conn: E,
         model: Model,
@@ -2636,7 +2645,7 @@ impl<E: SqlEngine> CellStore<E> {
     /// receipt, readmission against the version before it, ledger event,
     /// retained model and governing laws all agree with the retained row.
     /// Run for every install after an open checkpoint and, on every open,
-    /// for the version active at the checkpoint (S6): live
+    /// for the version active at the checkpoint: live
     /// catalog reads consume its retained set.
     #[allow(
         clippy::too_many_lines,
@@ -2810,6 +2819,7 @@ impl<E: SqlEngine> CellStore<E> {
     /// each call extends the remembered head over the new suffix with
     /// [`StoreReader::verify_ledger_from`], so a reader that reports the head
     /// on every page does not re-read the whole ledger.
+    ///
     /// When the remembered head no longer anchors the file (for example a
     /// transaction that was observed and then rolled back), the whole ledger
     /// is verified again, so a stale cache can cost time but never pass a
@@ -3235,6 +3245,15 @@ impl<E: SqlEngine> CellStore<E> {
                 CommitOrigin::Host(_) | CommitOrigin::Current | CommitOrigin::Provisioning(..) => None,
             };
             let actual_version = active_definition_version(&self.conn)?;
+            if let Some(expected) = *self.action_definitions_version.lock().map_err(|error| {
+                CellError::Engine(format!("action definitions fence poisoned: {error}"))
+            })? && actual_version != Some(expected) {
+                return Err(CellError::DefinitionVersionConflict {
+                    expected: Some(expected),
+                    actual: actual_version,
+                }.into());
+            }
+            crate::read::refuse_stale_model(&self.conn, &self.model, actual_version)?;
             if let Some(pre) = self.commit_precondition.borrow().as_ref() {
                 if actual_version != pre.expected_definitions_version {
                     return Err(CellError::ForkMergeRefused {
@@ -3661,7 +3680,8 @@ impl<E: SqlEngine> CellStore<E> {
     /// without altering the active head, and returns `false`.
     ///
     /// # Errors
-    /// `core.world.perform_forbidden` in a fork; SQL engine
+    ///
+    /// `core.world.perform_forbidden` in a fork (WORLD-ISOLATE-1); SQL engine
     /// errors otherwise.
     pub fn record_performed(
         &mut self,
@@ -3786,6 +3806,7 @@ mod identity_history_tests {
             interfaces: vec![],
             binding_indexes: vec![],
             law_artifacts: vec![],
+            path_equations: std::collections::BTreeMap::new(),
         }
     }
 

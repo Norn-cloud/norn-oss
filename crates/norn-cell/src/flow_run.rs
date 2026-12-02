@@ -1,10 +1,12 @@
 //! RUN-LEDGER-1: the cell's ledger of admitted flow runs.
+//!
 //! A run is the object of its flow's generated Run type, whose lifecycle is
 //! the flow's state machine. A commit starts a run by carrying one
 //! [`RUN_STARTED`] ledger event together with the write that creates the run
 //! object; the store then records the run in `_norn_flow_run` inside the same
 //! SQLite transaction. Every later commit that writes a run object refreshes
 //! the row's state, version and update time in that commit's transaction.
+//!
 //! The ledger is derived only from committed batches (their events and
 //! writes), so export replay rebuilds it exactly, on every engine that runs
 //! the store's SQL (the native engine and `WorkersEngine` alike). The row is
@@ -95,7 +97,7 @@ pub struct FlowRef {
 }
 
 /// The verified principal who started a run, as the host recorded it from
-/// the request that started it. A run's action steps act
+/// the request that started it (ACTION-STEP-1). A run's action steps act
 /// under exactly this authority for the whole run: the roles are those the
 /// host verified at start, so a role revoked later still holds for this run
 /// until it ends (a waiting run is bounded by its decisions' seven-day
@@ -732,6 +734,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
     /// object exists and its lifecycle state is not a terminal state of its
     /// Run type's lifecycle. A Run type the model no longer declares counts
     /// as live, so a retire guard fails closed.
+    ///
     /// # Errors
     /// SQL engine or decode errors.
     pub fn live_runs(&self, world: &str, flow: &str) -> Result<u64, CellError> {

@@ -5,9 +5,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::expr::{
-    BinaryOp, Binders, Binding, CallFn, ClosureFn, CompareOp, Expr, ExprError, Scope, TemporalKind,
-    temporal_kind,
+    BinaryOp, Binders, Binding, CallFn, ClosureFn, CompareOp, Expr, ExprError, LogicalOp, Scope,
+    TemporalKind, temporal_kind,
 };
+use super::expr_narrow::narrowed_scope;
 use super::expr_render::{render_operand, zen_key};
 use super::value_schema::{ObjectSchema, ValueSchema, literal_schema, merge_schemas};
 
@@ -246,7 +247,10 @@ pub(crate) fn infer(
         Expr::Compare { op, left, right } => infer_compare(*op, left, right, scope, binders),
         Expr::Logical { op, left, right } => {
             let l = infer(left, scope, binders)?;
-            let r = infer(right, scope, binders)?;
+            // The right operand runs only when `left` is true (`&&`) or
+            // false (`||`), so it sees the reads that outcome proves non-null.
+            let narrowed = narrowed_scope(left, *op == LogicalOp::And, scope);
+            let r = infer(right, narrowed.as_ref().unwrap_or(scope), binders)?;
             if !matches!(l, ValueSchema::Boolean { .. })
                 || !matches!(r, ValueSchema::Boolean { .. })
             {
@@ -343,10 +347,18 @@ fn infer_conditional(
             "conditional expects a boolean condition",
         ));
     }
+    let yes_scope = narrowed_scope(condition, true, scope);
+    let no_scope = narrowed_scope(condition, false, scope);
+    let yes_scope = yes_scope.as_ref().unwrap_or(scope);
+    let no_scope = no_scope.as_ref().unwrap_or(scope);
     let yes_empty = matches!(yes, Expr::List(items) if items.is_empty());
     let no_empty = matches!(no, Expr::List(items) if items.is_empty());
     if yes_empty || no_empty {
-        let other = infer(if yes_empty { no } else { yes }, scope, binders)?;
+        let other = if yes_empty {
+            infer(no, no_scope, binders)?
+        } else {
+            infer(yes, yes_scope, binders)?
+        };
         if !matches!(other, ValueSchema::Array { .. }) {
             return Err(ExprError::new(
                 "NORN-FLOW-EXPRESSION",
@@ -355,8 +367,8 @@ fn infer_conditional(
         }
         return Ok(other);
     }
-    let l = infer(yes, scope, binders)?;
-    let r = infer(no, scope, binders)?;
+    let l = infer(yes, yes_scope, binders)?;
+    let r = infer(no, no_scope, binders)?;
     merge_schemas(&l, &r, "$").map_err(|msg| ExprError::new("NORN-FLOW-EXPRESSION", msg))
 }
 
@@ -499,6 +511,48 @@ fn infer_compare(
     Ok(ValueSchema::boolean())
 }
 
+pub(crate) fn validate_round_site(args: &[Expr]) -> Result<u32, ExprError> {
+    let scale = match args.get(1) {
+        Some(Expr::Literal(value)) => value
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|n| *n <= 18),
+        _ => None,
+    };
+    let mode = match args.get(2) {
+        Some(Expr::Literal(value)) => value.as_str().and_then(super::value_types::Rounding::parse),
+        _ => None,
+    };
+    match (args.len(), scale, mode) {
+        (3, Some(scale), Some(_)) => Ok(scale),
+        _ => Err(ExprError::new(
+            "NORN-FLOW-EXPRESSION",
+            "round expects a number, literal scale 0..18 and supported exact mode",
+        )),
+    }
+}
+
+fn infer_round(args: &[Expr], arg_types: &[ValueSchema]) -> Result<ValueSchema, ExprError> {
+    let scale = validate_round_site(args)?;
+    if !arg_types.first().is_some_and(ValueSchema::is_numeric) {
+        return Err(ExprError::new(
+            "NORN-FLOW-EXPRESSION",
+            "round expects a number",
+        ));
+    }
+    if let Some(ValueSchema::Number {
+        norn_type: Some(decimal),
+        ..
+    }) = arg_types.first()
+    {
+        let mut decimal = decimal.as_ref().clone();
+        decimal.scale = scale;
+        decimal.rounding = None;
+        return Ok(ValueSchema::exact_decimal(decimal));
+    }
+    Ok(ValueSchema::number())
+}
+
 fn infer_call(
     func: CallFn,
     args: &[Expr],
@@ -538,6 +592,7 @@ fn infer_call(
                 "sum expects a list of numbers",
             ))
         }
+        CallFn::Round => infer_round(args, &arg_types),
         CallFn::Floor => {
             if arg_types.len() == 1 && arg_types.first().is_some_and(ValueSchema::is_numeric) {
                 return Ok(ValueSchema::integer());
@@ -663,6 +718,7 @@ fn infer_temporal_call(
         | CallFn::Date
         | CallFn::Timestamp
         | CallFn::Sum
+        | CallFn::Round
         | CallFn::Floor => Ok(ValueSchema::null_value()),
     }
 }

@@ -1,4 +1,5 @@
 //! FEED-MODE-1 end-to-end regressions:
+//!
 //! 1. Pull `FeedMode::Patch` preserves absent JSON keys while keeping explicit
 //!    `null`, stamps `"feed_mode": "patch"` on sealed observations, and leaves
 //!    `FeedMode::FullSnapshot` wire envelopes byte-identical.
@@ -1210,8 +1211,8 @@ mod tests {
             "NORN_SECRET_ERPNEXT_REST_TOKEN".to_owned(),
             "key:secret".to_owned(),
         )]);
-        let mut sources =
-            Sources::with_allowed_hosts(scope, config, &secrets, "erpnext-rest").expect("sources");
+        let mut sources = Sources::with_allowed_hosts(scope, config, &secrets, "erpnext.example")
+            .expect("sources");
         sources
             .claim("erpnext.rest", Trigger::Manual, "user:owner@demo", T0)
             .expect("claim");

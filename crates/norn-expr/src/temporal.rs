@@ -171,6 +171,7 @@ pub fn validate_local_timestamp(value: &str) -> Result<(), TemporalError> {
 /// Resolves an offset-free local wall-clock timestamp in the operational
 /// default IANA tzdb bundle (`2025b`) under an explicit DST policy, returning
 /// its canonical UTC RFC 3339 timestamp (`TIME-PIN-1`, `TIME-DST`).
+///
 /// # Errors
 ///
 /// Returns [`TemporalError::InvalidLocalTimestamp`],
@@ -193,11 +194,13 @@ pub fn resolve_local_timestamp(
 
 /// Resolves an offset-free local wall-clock timestamp in an explicit
 /// [`TzdbBundle`] under an explicit DST policy, returning its canonical UTC
-/// RFC 3339 timestamp (`TIME-PIN-1`, `TIME-DST`, ``).
+/// RFC 3339 timestamp (`TIME-PIN-1`, `TIME-DST`).
+///
 /// Nonexistent spring-forward wall times are always refused with
 /// [`TemporalError::NonexistentLocalTime`]. Ambiguous fall-back wall times are
 /// refused under [`DstPolicy::Reject`] and disambiguated deterministically
 /// under [`DstPolicy::Earlier`] or [`DstPolicy::Later`].
+///
 /// # Errors
 ///
 /// Returns [`TemporalError::InvalidLocalTimestamp`],
@@ -298,7 +301,8 @@ pub fn naming_series_date_at(
 }
 
 /// Converts a supplied Unix epoch-millisecond commit instant to a local date
-/// using an explicit versioned [`TzdbBundle`] (``).
+/// using an explicit versioned [`TzdbBundle`].
+///
 /// This function reads no clock or global timezone state.
 ///
 /// # Errors
@@ -524,6 +528,7 @@ fn shift(reading: DateTime, seconds: i64) -> Option<DateTime> {
 
 /// Formats a UTC epoch millisecond instant in canonical RFC 3339 (`Z`) form
 /// matching `Norn.timestamp("utc")` (`ACTION-CLOCK-1`).
+///
 /// # Errors
 ///
 /// Returns [`TemporalError::InstantOutOfRange`] when `millis` exceeds `jiff`'s

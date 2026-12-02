@@ -1,8 +1,10 @@
 //! HOST-PROVISION-1: the host-neutral tenant provisioning contract,
 //! `POST /v1/cell:provision`.
+//!
 //! One service for every network host. A host supplies its own storage
 //! engine, its compiled-in [`TrustedBase`](crate::provision::TrustedBase) and its server policy; this module
 //! decides nothing about who the caller is.
+//!
 //! - **Authority** is the host's [`Authorizer`](crate::authz::Authorizer) deciding
 //!   [`Operation::ProvisionCell`](crate::authz::Operation::ProvisionCell) for the verified actor on the physical
 //!   scope ([`authorize`](crate::provision::authorize)). A cell that does not exist yet has no definitions,
@@ -82,9 +84,20 @@ impl TrustedBase {
     /// A source that is not an artifact envelope, an id outside the reserved
     /// namespaces, or a repeated id.
     pub fn from_sources(sources: &[&str]) -> Result<Self, String> {
-        let mut entries = Vec::with_capacity(sources.len());
+        let mut values = Vec::with_capacity(sources.len());
         for source in sources {
-            let value = RuntimeValue::from_json_text(source).map_err(|error| error.to_string())?;
+            values.push(RuntimeValue::from_json_text(source).map_err(|error| error.to_string())?);
+        }
+        Self::from_values(values)
+    }
+
+    /// The base made of `values`, each one artifact envelope.
+    ///
+    /// # Errors
+    /// As [`Self::from_sources`].
+    pub fn from_values(values: Vec<RuntimeValue>) -> Result<Self, String> {
+        let mut entries = Vec::with_capacity(values.len());
+        for value in values {
             let artifact: ArtifactEnvelope = norn_ir::runtime::decode(&value)?;
             if !kernel_set::is_reserved(&artifact.artifact_id) {
                 return Err(format!(
@@ -547,6 +560,46 @@ pub fn provision_cell<E: SqlEngine>(
         })?;
     let receipt = receipt(&store, base, ProvisionOutcome::Provisioned)?;
     Ok((store, receipt))
+}
+
+/// The trusted base an existing cell's first revision was admitted over,
+/// rebuilt from that revision's retained set: the artifacts its receipt
+/// recorded as base, or its reserved artifacts when the revision kept no
+/// receipt body. A provisioning retry is checked against it, never against a
+/// base this host compiled later.
+///
+/// # Errors
+/// The cell has no first revision, or its retained set does not read.
+pub fn first_revision_base<E: SqlEngine>(host: &DevHost<E>) -> Result<TrustedBase, Refusal> {
+    let _epoch = host.definition_read()?;
+    let cell = host.cell()?;
+    let first = cell
+        .store()
+        .read()
+        .installed_definitions(Some(1))
+        .map_err(Refusal::host)?
+        .ok_or_else(conflict)?;
+    let ids = kernel_set::base_ids(first.admission_receipt.as_deref()).map_err(Refusal::host)?;
+    let RuntimeValue::Array(values) =
+        RuntimeValue::from_json_text(&first.canonical_set).map_err(Refusal::host)?
+    else {
+        return Err(Refusal::host(
+            "retained definitions must be an artifact array",
+        ));
+    };
+    let mut base = Vec::new();
+    for value in values {
+        let artifact: ArtifactEnvelope = norn_ir::runtime::decode(&value).map_err(Refusal::host)?;
+        let in_base = if ids.is_empty() {
+            kernel_set::is_reserved(&artifact.artifact_id)
+        } else {
+            ids.contains(&artifact.artifact_id)
+        };
+        if in_base {
+            base.push(value);
+        }
+    }
+    TrustedBase::from_values(base).map_err(Refusal::host)
 }
 
 /// Answer a provisioning request for a cell that already exists, from its

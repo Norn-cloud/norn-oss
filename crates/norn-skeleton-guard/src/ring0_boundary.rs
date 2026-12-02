@@ -15,7 +15,7 @@
 //!    The remaining Ring-1 UI/widget modules still inside `norn-checker`
 //!    (`widget_ux/`, `envelope/widget.rs`, `ui_{catalog,interaction,lifecycle,machine,view}.rs`)
 //!    are frozen as a shrink-only migration list in `baseline.json`
-//!    `ring0_ui_modules` until `` extracts them to `norn-ui-checker`.
+//!    `ring0_ui_modules` until extracts them to `norn-ui-checker`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -534,9 +534,9 @@ pub fn baseline_ring0_ui_modules(baseline_json: &str) -> Result<BTreeSet<String>
 /// `ring0_ui_modules` migration list in `baseline.json`:
 ///
 /// - Any module not in `baseline.json` fails closed with `ring0-ui-module`
-///   (referencing `` and `norn-ui-checker`).
+///   (referencing and `norn-ui-checker`).
 /// - Any baseline entry no longer present fails with `stale-ring0-ui-baseline`
-///   so `` drains the list down to `[]` as modules are extracted.
+///   so drains the list down to `[]` as modules are extracted.
 ///
 /// # Errors
 ///

@@ -1,5 +1,6 @@
 //! Atomic definition installation with governed, authorized backfill actions
 //! (`HOST-INSTALL-LIVE-1`).
+//!
 //! Runs preflight, candidate DDL, the definition-version commit, an ordered
 //! sequence of admitted [`BackfillActionCall`]s executed through the kernel's
 //! real [`commit_action`] boundary (with [`ActionAuthorizer`] enforcement and
@@ -59,6 +60,7 @@ impl<S: SqlEngine> SqliteCell<FactEvent, JsonObject, JsonObject, S> {
     /// Install a checker-admitted definition set together with an ordered
     /// sequence of governed backfill action calls in a single atomic store
     /// transaction (`HOST-INSTALL-LIVE-1`).
+    ///
     /// Every backfill call runs through the kernel's [`commit_action`] path
     /// against `candidate_model`, enforcing `authorizer`, `ACTOR-STAMP-1`,
     /// link/slot invariants, disputed-subject checks, and zero side-effect
@@ -67,6 +69,7 @@ impl<S: SqlEngine> SqliteCell<FactEvent, JsonObject, JsonObject, S> {
     /// `HOST-INSTALL-LIVE-1` proves every live object against the candidate's
     /// governing laws. Any authorization, action, commit, or law refusal rolls
     /// back DDL, definitions, and every backfill write together.
+    ///
     /// # Errors
     ///
     /// A version conflict, authorization denial, action/commit refusal,
@@ -143,6 +146,7 @@ impl<S: SqlEngine> SqliteCell<FactEvent, JsonObject, JsonObject, S> {
 }
 
 /// Governing laws active during each in-transaction backfill commit.
+///
 /// Every law already present in `previous` and every candidate law whose
 /// subject is a newly added type (not in `previous`) runs on every backfill
 /// step. Only newly introduced laws targeting a pre-existing type (such as
@@ -194,6 +198,7 @@ fn run_install_and_backfill_tx<S: SqlEngine>(
 ) -> Result<(InstalledDefinitionSet, Vec<Receipt>), CellError> {
     cell.store.refuse_fork_write()?;
     let actual_version = active_definition_version(&cell.store.conn)?;
+    crate::read::refuse_stale_model(&cell.store.conn, &cell.store.model, actual_version)?;
     check_fork_precondition(cell, actual_version)?;
     let cell_scope =
         crate::definition_scope::effective_cell_scope(&cell.store.conn, Some(cell.scope.as_str()))?;
@@ -257,6 +262,12 @@ fn run_install_and_backfill_tx<S: SqlEngine>(
         backfill,
         authorizer,
         atomic_through,
+    )?;
+    crate::migration::path_equations::validate_candidate_path_equations(
+        &cell.store.conn,
+        &cell.store.model,
+        candidate_model,
+        true,
     )?;
     let checked = crate::migration::validate_candidate_laws(
         &cell.store.conn,

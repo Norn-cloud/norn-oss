@@ -8,7 +8,7 @@
 //!
 //! 1. **Schema** ([`AuthzSchema`]): the Norn base fragment
 //!    ([`NORN_BASE_SCHEMA`]) composed with the fragment `norn-projections`
-//!  projects from `EntityIR` v2 + `ActionIR`.
+//!    projects from `EntityIR` v2 + `ActionIR`.
 //! 2. **Compile + admit at T2** ([`compile`]): typed
 //!    [`norn_ir::access::AccessIr`] lowers to Cedar `permit` policies, each
 //!    carrying the mandatory structural scope conjunct, then the set is
@@ -20,7 +20,9 @@
 //!    semantics) ∧ the Biscuit slot ([`Delegation`]; any token denies until
 //!    Biscuit lands) ∧ the admitted [`ValidatedPolicySet`]. Any error
 //!    denies. The kernel calls it through `norn_kernel::authz`.
+//!
 //! # Where the PDP runs
+//!
 //! In the kernel, on every call: the gateway may pre-check, but the kernel
 //! repeats authorization (retained by 2026-09-25 §16).
 //! The kernel is a `wasm32-unknown-unknown`, synchronous ring-0 crate, so this
@@ -59,7 +61,8 @@ pub use grants::CAPABILITY_SCHEMA;
 pub use lower::{
     ACTION_TYPE, ACTOR_TYPE, DECLASSIFY_ACTION_ID, MARKING_RESOURCE_TYPE, REVEAL_ACTION_ID,
     ROLE_TYPE, SCOPE_ATTRIBUTE, compile, compile_all, compile_all_projected,
-    compile_all_projected_with_entitlements, infer_principal_attributes,
+    compile_all_projected_with_entitlements, expand_generic_access_rules,
+    infer_principal_attributes,
 };
 pub use pdp::{ConjunctOutcome, DenyReason, DeterminingPolicy, Pdp, PdpDecision, PdpExplanation};
 pub use principal_inputs::{

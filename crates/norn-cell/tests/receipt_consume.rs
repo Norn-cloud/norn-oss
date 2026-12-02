@@ -347,7 +347,7 @@ fn put(key: FactKey, expected: FactVersion, values: &[(&str, &str)]) -> FactWrit
 
 /// A new run waiting on its confirmation: created in its initial state and
 /// moved by `ask` in the same commit, so the recorded transition admits its
-/// first, non-initial state.
+/// first, non-initial state (GRAPH-STATE-1).
 fn awaiting_run(run: &str) -> (FactWrite, [FactEvent; 2]) {
     let key = FactKey::new(RUN, run);
     let events = [

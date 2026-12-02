@@ -334,6 +334,59 @@ fn extend_rows(
     Ok(expanded)
 }
 
+pub(crate) fn snapshot_of(
+    pool: &[ArtifactEnvelope],
+    registry: &BTreeSet<norn_ir::PropertyTypeName>,
+    catalog: &EffectiveCatalog,
+    bounds: &Bounds,
+) -> Result<Result<Snapshot, String>, ChallengeError> {
+    let laws = super::law_bindings(pool)?;
+    let object = catalog
+        .object_type_named(&bounds.object_type)
+        .and_then(Result::ok);
+    Ok(object
+        .ok_or_else(|| "unavailable effective subject".into())
+        .and_then(|object| {
+            if let Some(reason) = super::unsupported_binding(object, &laws) {
+                return Err(reason);
+            }
+
+            require(
+                bounds
+                    .frozen
+                    .keys()
+                    .all(|name| name != &bounds.property && object.property(name).is_some()),
+                "extra frozen scalar domain",
+            )?;
+            require(
+                !object.keys.iter().any(|key| {
+                    key.components
+                        .iter()
+                        .any(|member| member.as_str() == bounds.property)
+                }),
+                "lifecycle-dependent identity is outside profile",
+            )?;
+            let applicable = laws
+                .iter()
+                .filter(|(_, law)| {
+                    object.lineage.iter().any(|ty| ty.as_str() == law.subject)
+                        || object
+                            .interfaces
+                            .iter()
+                            .any(|ty| ty.as_str() == law.subject)
+                })
+                .map(|(artifact, law)| (artifact.artifact_id.clone(), law.clone()))
+                .collect();
+            let invariants = integrity_invariants(pool, object)?;
+            let invariant_env = if invariants.is_empty() {
+                None
+            } else {
+                Some(build_invariant_env(pool, registry, object)?)
+            };
+            freeze(object, bounds, applicable, invariants, invariant_env)
+        }))
+}
+
 impl ApprovedContract {
     /// Reconstruct admission and exact scalar inputs before any relation or solver runs.
     /// # Errors
@@ -375,51 +428,10 @@ impl ApprovedContract {
             .cloned()
             .collect();
         let catalog = EffectiveCatalog::from_artifacts_with_registry(&pool, registry);
-        let laws = super::law_bindings(&pool)?;
         let object = catalog
             .object_type_named(&bounds.object_type)
             .and_then(Result::ok);
-        let snapshot = object
-            .ok_or_else(|| "unavailable effective subject".into())
-            .and_then(|object| {
-                if let Some(reason) = super::unsupported_binding(object, &laws) {
-                    return Err(reason);
-                }
-
-                require(
-                    bounds
-                        .frozen
-                        .keys()
-                        .all(|name| name != &bounds.property && object.property(name).is_some()),
-                    "extra frozen scalar domain",
-                )?;
-                require(
-                    !object.keys.iter().any(|key| {
-                        key.components
-                            .iter()
-                            .any(|member| member.as_str() == bounds.property)
-                    }),
-                    "lifecycle-dependent identity is outside profile",
-                )?;
-                let applicable = laws
-                    .iter()
-                    .filter(|(_, law)| {
-                        object.lineage.iter().any(|ty| ty.as_str() == law.subject)
-                            || object
-                                .interfaces
-                                .iter()
-                                .any(|ty| ty.as_str() == law.subject)
-                    })
-                    .map(|(artifact, law)| (artifact.artifact_id.clone(), law.clone()))
-                    .collect();
-                let invariants = integrity_invariants(&pool, object)?;
-                let invariant_env = if invariants.is_empty() {
-                    None
-                } else {
-                    Some(build_invariant_env(&pool, registry, object)?)
-                };
-                freeze(object, bounds, applicable, invariants, invariant_env)
-            });
+        let snapshot = snapshot_of(&pool, registry, &catalog, bounds)?;
         let document = serde_json::json!({"profile":"norn.lifecycle.frozen/2","objectType":bounds.object_type,"property":bounds.property,"frozenScalarsJson":String::from_utf8(domains).map_err(|_error|ChallengeError::LossyInput)?,"seed":bounds.seed,"maxModeledObjects":1,"maxNodes":4096,"maxSnapshotBytes":4_194_304,"maxFields":16,"maxStates":128,"maxTransitions":128,"maxFrozenLiteralBytes":10_000,"maxSelectorBytes":10_000,"maxPinnedBoundsBytes":65_536,"maxSteps":object.and_then(|object|object.lifecycle(&bounds.property)).map(|machine|machine.states.len()),"interpretation":snapshot.as_ref().map(|snapshot|&snapshot.fields).ok(),"frame":"one admitted subject; scalar context and external references frozen; pre-authorized declared transitions only"});
         let bytes = norn_canonical::canonical_json_exact_of(&document)
             .map_err(|_error| ChallengeError::LossyInput)?;

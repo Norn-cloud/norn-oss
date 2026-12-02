@@ -21,7 +21,7 @@ fn gate_record(grain: &str, id: &str, scope: &str) -> ObjectRecord {
 }
 
 /// Check `GrainProbe` `ALL_MEMBERS` clearance across the declared root grain
-/// and every concrete subtype descendant in `store.model`, since the
+/// and every concrete subtype descendant in `store.model()`, since the
 /// analytical mirror for `grain` includes rows of every descendant subtype.
 pub(super) fn grain_admitted<E: SqlEngine>(
     store: &CellStore<E>,
@@ -41,7 +41,7 @@ pub(super) fn grain_admitted<E: SqlEngine>(
 }
 
 /// Check `LinkedTargetProbe` `ALL_MEMBERS` clearance across the declared linked
-/// target type and every concrete subtype descendant in `store.model`.
+/// target type and every concrete subtype descendant in `store.model()`.
 pub(super) fn linked_targets_admitted<E: SqlEngine>(
     store: &CellStore<E>,
     plan: &QuestionPlan,
@@ -66,7 +66,7 @@ pub(super) fn linked_targets_admitted<E: SqlEngine>(
 
 /// Same-snapshot verification that every listed member's concrete linked target
 /// row clears `visible(..., RowVisibilityRole::LinkedTarget)`. Compact sidecar
-/// buckets (`member_count.is_some && members.is_empty`, above the exact
+/// buckets (`member_count.is_some() && members.is_empty()`, above the exact
 /// scan bound) proceed only under the policy-backed unconditional whole-type
 /// clearance verified by [`linked_targets_admitted`].
 pub(super) fn linked_rows_admitted<E: SqlEngine>(
@@ -215,7 +215,7 @@ fn resolve_mirrored_member<E: SqlEngine>(
 /// solely on whole-type unconditional `GrainProbe` clearance (and withhold
 /// inline Values whenever `Values` is conditional) rather than authorizing
 /// synthetic empty-attribute records. Then count disputed members
-/// with the exact engine's own function.
+/// (SOURCE-AGREE-1) with the exact engine's own function.
 pub(super) fn finish_answer<E: SqlEngine>(
     store: &CellStore<E>,
     plan: &QuestionPlan,

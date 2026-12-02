@@ -47,6 +47,7 @@ impl FoldPlan {
                 IrRounding::TowardZero => Rounding::TowardZero,
                 IrRounding::HalfEven => Rounding::HalfEven,
                 IrRounding::HalfAwayFromZero => Rounding::HalfAwayFromZero,
+                IrRounding::Floor => Rounding::Floor,
             },
         };
         let meter = meter.with_arithmetic(profile);

@@ -1,9 +1,11 @@
 //! Admission of a compiled artifact set by the native checker (the same code
 //! as the WASM checker), and the cell model it installs.
+//!
 //! DEV-ONE-AUTHORITY-1: the compile worker's artifacts are untrusted input.
 //! Only what this checker admits reaches [`norn_api::host::DevHost`].
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_api::action_admission::Serving;
 use norn_cell::{InstalledDefinitionInput, Model};
 use norn_checker::{EntityArtifactSetContext, ReceiptSources};
 use norn_ir::{ArtifactEnvelope, ArtifactKind, EntityRoot, ResourceLimitProfile, RuntimeValue};
@@ -95,6 +97,45 @@ pub(crate) fn bind_source_schemas(artifacts: &[Value]) -> Vec<Value> {
         .collect()
 }
 
+fn trusted_copy(artifact_id: &str) -> Option<&'static Vec<u8>> {
+    static BASE: std::sync::OnceLock<BTreeMap<String, Vec<u8>>> = std::sync::OnceLock::new();
+    BASE.get_or_init(|| {
+        crate::base::SOURCES
+            .iter()
+            .filter_map(|source| {
+                let value = RuntimeValue::from_json_text(source).ok()?;
+                let id = serde_json::from_str::<Value>(source)
+                    .ok()?
+                    .get("artifactId")?
+                    .as_str()?
+                    .to_owned();
+                Some((id, value.canonical_json().ok()?))
+            })
+            .collect()
+    })
+    .get(artifact_id)
+}
+
+fn matches_trusted_base(envelope: &ArtifactEnvelope, value: &RuntimeValue) -> Result<(), Refused> {
+    let Some(expected) = trusted_copy(&envelope.artifact_id) else {
+        return Err(Refused::one(
+            "norn.dev.untrusted_base",
+            format!("{} is not in the host's trusted base", envelope.artifact_id),
+        ));
+    };
+    if value.canonical_json().ok().as_deref() == Some(expected.as_slice()) {
+        Ok(())
+    } else {
+        Err(Refused::one(
+            "norn.dev.untrusted_base",
+            format!(
+                "{} differs from the host's trusted base copy",
+                envelope.artifact_id
+            ),
+        ))
+    }
+}
+
 /// Admit `artifacts` with the shared checker. Any `core.` or `std.` artifact is
 /// the retained trusted base, as the cell host treats it.
 ///
@@ -104,7 +145,7 @@ pub(crate) fn bind_source_schemas(artifacts: &[Value]) -> Vec<Value> {
 pub(crate) fn admit(
     artifacts: &[Value],
     installed_at: u64,
-    keeps: bool,
+    keeps: Serving,
 ) -> Result<Admitted, Refused> {
     let artifacts = bind_source_schemas(artifacts);
     let envelopes: Vec<ArtifactEnvelope> = artifacts
@@ -134,6 +175,7 @@ pub(crate) fn admit(
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for (envelope, value) in envelopes.iter().zip(values.iter()) {
         if trusted(envelope) {
+            matches_trusted_base(envelope, value)?;
             base.push(envelope.clone());
             base_values.push(value.clone());
         } else {
@@ -215,15 +257,59 @@ fn checked_definitions(envelopes: &[ArtifactEnvelope]) -> Result<Model, Refused>
     Ok(definitions)
 }
 
+pub(crate) fn derived_checks(artifacts: &[Value]) -> Vec<Value> {
+    let envelopes: Result<Vec<ArtifactEnvelope>, _> = bind_source_schemas(artifacts)
+        .into_iter()
+        .map(serde_json::from_value)
+        .collect();
+    envelopes.map_or_else(
+        |_error| Vec::new(),
+        |envelopes| norn_checker::grades::derived_checks(&envelopes, &BTreeSet::new()),
+    )
+}
+
+pub(crate) fn report_derived_checks(out: &mut super::Events, artifacts: &[Value]) {
+    let checks = derived_checks(artifacts);
+    let findings: Vec<String> = checks
+        .iter()
+        .flat_map(|check| {
+            let grade = check
+                .get("grade")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown");
+            check
+                .get("findings")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .map(move |finding| {
+                    let field = |key: &str| finding.get(key).and_then(Value::as_str).unwrap_or("");
+                    format!("  {grade} {}: {}", field("code"), field("message"))
+                })
+        })
+        .collect();
+    if findings.is_empty() {
+        return;
+    }
+    out.emit(
+        &json!({ "event": "checks", "checks": checks }),
+        &format!(
+            "· checks: {} derived, {} finding(s)\n{}",
+            checks.len(),
+            findings.len(),
+            findings.join("\n")
+        ),
+    );
+}
+
 /// Whether the cell `serving` holds already records the call record's
-/// `principalInputs` column. Every later revision keeps it.
-pub(crate) fn keeps(serving: &super::http::Serving) -> bool {
-    serving.read().is_ok_and(|guard| {
-        guard
-            .as_ref()
-            .and_then(|host| host.serving().ok())
-            .is_some_and(|served| served.principal_inputs)
-    })
+/// `principalInputs` column. Every later revision keeps it (PRINCIPAL-INPUT-1).
+pub(crate) fn keeps(serving: &super::http::Serving) -> Serving {
+    serving
+        .read()
+        .ok()
+        .and_then(|guard| guard.as_ref().and_then(|host| host.serving().ok()))
+        .unwrap_or(Serving::ACTIONS)
 }
 
 /// HOST-REOPEN-1: the model a restarted dev host reopens `active` under: the
@@ -232,16 +318,12 @@ pub(crate) fn keeps(serving: &super::http::Serving) -> bool {
 pub(crate) fn installed_model(active: &norn_cell::InstalledDefinitionSet) -> Result<Model, String> {
     let artifacts = retained_envelopes(&active.canonical_set)?;
     let definitions = definitions_model(&artifacts)?;
-    let model = serving(&definitions, &artifacts, false)?;
-    if model.model_hash() == active.model_hash {
-        return Ok(model);
-    }
-    let kept = serving(&definitions, &artifacts, true)?;
-    Ok(if kept.model_hash() == active.model_hash {
-        kept
-    } else {
-        model
-    })
+    norn_api::action_admission::prepare_action_model_installed(
+        &definitions,
+        &artifacts,
+        &active.model_hash,
+    )
+    .map_err(|refusal| refusal.message)
 }
 
 /// `definitions` with the kernel's action receipt and owned-row types, and
@@ -250,7 +332,7 @@ pub(crate) fn installed_model(active: &norn_cell::InstalledDefinitionSet) -> Res
 fn serving(
     definitions: &Model,
     artifacts: &[ArtifactEnvelope],
-    keeps: bool,
+    keeps: Serving,
 ) -> Result<Model, String> {
     norn_api::action_admission::prepare_action_model_keeping(definitions, artifacts, keeps)
         .map_err(|refusal| refusal.message)
@@ -344,3 +426,74 @@ pub(crate) fn source_mapped(diagnostics: Vec<Value>, source_map: &[Value]) -> Ve
 #[cfg(test)]
 #[path = "principal_inputs_tests.rs"]
 pub(in crate::dev) mod principal_inputs_tests;
+
+#[cfg(test)]
+mod trusted_base_tests {
+    use serde_json::Value;
+
+    use super::admit;
+
+    fn units() -> Value {
+        serde_json::from_str(include_str!(
+            "../../../../registry/core/artifacts/core.units.json"
+        ))
+        .expect("core.units")
+    }
+
+    #[test]
+    fn the_worker_trusted_base_list_is_the_host_trusted_base() {
+        let listed: Value =
+            serde_json::from_str(include_str!("../../../../registry/core/trusted-base.json"))
+                .expect("trusted-base.json");
+        let mut host: Vec<String> = crate::base::SOURCES
+            .iter()
+            .map(|source| {
+                serde_json::from_str::<Value>(source).expect("base source")["artifactId"]
+                    .as_str()
+                    .expect("artifactId")
+                    .to_owned()
+            })
+            .collect();
+        host.sort();
+        let listed: Vec<String> = listed["artifactIds"]
+            .as_array()
+            .expect("artifactIds")
+            .iter()
+            .map(|id| id.as_str().expect("id").to_owned())
+            .collect();
+        assert_eq!(
+            listed, host,
+            "regenerate registry/core/trusted-base.json from base::SOURCES"
+        );
+    }
+
+    #[test]
+    fn a_project_copy_of_a_base_artifact_must_match_the_trusted_base() {
+        let mut shadowed = units();
+        shadowed["name"] = Value::from("Shadowed units");
+        let refused = admit(&[shadowed], 1_000, super::Serving::ACTIONS)
+            .map(|_admitted| ())
+            .map_err(|refused| refused.diagnostics)
+            .expect_err("a differing core.units is refused");
+        assert_eq!(refused[0]["code"], "norn.dev.untrusted_base", "{refused:?}");
+        let mut invented = units();
+        invented["artifactId"] = Value::from("core.project_units");
+        let refused = admit(&[invented], 1_000, super::Serving::ACTIONS)
+            .map(|_admitted| ())
+            .map_err(|refused| refused.diagnostics)
+            .expect_err("a core artifact the host does not carry is refused");
+        assert_eq!(refused[0]["code"], "norn.dev.untrusted_base", "{refused:?}");
+        let same = admit(&[units()], 1_000, super::Serving::ACTIONS)
+            .map_err(|refused| refused.diagnostics);
+        assert!(
+            same.as_ref().map_or_else(
+                |diagnostics| diagnostics
+                    .iter()
+                    .all(|d| d["code"] != "norn.dev.untrusted_base"),
+                |_admitted| true
+            ),
+            "{:?}",
+            same.err()
+        );
+    }
+}

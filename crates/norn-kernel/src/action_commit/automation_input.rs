@@ -107,6 +107,7 @@ fn nested_schema_pointer(base_pointer: &str, schema_path: &str) -> String {
 /// and reserved identity-field checks (`ACTION-ACTOR-1`) as
 /// [`super::prepare_action_input_for_call`], so invalid automations refuse at
 /// admission instead of failing on every run.
+///
 /// # Errors
 /// Returns one or more [`AutomationInputViolation`] items when the static
 /// input violates the action's closed input contract.

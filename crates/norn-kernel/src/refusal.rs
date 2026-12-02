@@ -1,8 +1,9 @@
 //! The runtime refusal taxonomy.
+//!
 //! Every kernel refusal has:
-//! - a stable `code` (an API contract; the existing `code` strings, never
+//! - a stable `code` (an API contract; the existing `code()` strings, never
 //!   renamed);
-//! - a `category` ([`RefusalCategory`]) that a shell maps to a transport
+//! - a `category()` ([`RefusalCategory`]) that a shell maps to a transport
 //!   status (HTTP, MCP tool error);
 //! - a safe form, [`Refusable::refusal`]: `{code, category, message}` with a
 //!   message a caller may see.
@@ -156,7 +157,7 @@ pub trait Refusable {
 const fn law_category(reason: &crate::governing_laws::LawEvaluationError) -> RefusalCategory {
     use crate::governing_laws::LawEvaluationError as Law;
     match reason {
-        Law::Violated(_) => RefusalCategory::Precondition,
+        Law::Violated(_) | Law::PathEquation => RefusalCategory::Precondition,
         Law::BudgetExceeded | Law::LinkFanOutExceeded { .. } => RefusalCategory::Limit,
         Law::UnsupportedUntilB2(_) | Law::Unsupported(_) | Law::Invalid(_) => {
             RefusalCategory::Invalid

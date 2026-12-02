@@ -142,7 +142,8 @@ pub(crate) struct VerifiedHistory {
 
 impl<E: SqlEngine> CellStore<E> {
     /// S12: retry any pending fence persistence and fail closed
-    /// on either a local or durable fence (sibling handle), or a closed fork.
+    /// on either a local or durable fence (sibling handle), or a closed fork
+    /// (FORK-LIFE-1).
     pub(crate) fn check_writable(&self) -> Result<(), CellError> {
         self.persist_pending_fence();
         self.scrub.borrow().refuse_fenced()?;
@@ -164,7 +165,7 @@ impl<E: SqlEngine> CellStore<E> {
     }
 
     /// Retry persisting a local fence marker that previously failed transiently
-    /// (S12).
+    /// .
     pub(crate) fn persist_pending_fence(&self) {
         let Some(finding) = self.scrub.borrow().pending_fence_finding() else {
             return;
@@ -177,7 +178,7 @@ impl<E: SqlEngine> CellStore<E> {
         }
     }
 
-    /// Observe any durable fence recorded by a sibling handle (S12).
+    /// Observe any durable fence recorded by a sibling handle.
     pub(crate) fn sync_durable_fence(&self) {
         if self.scrub.borrow().is_fenced() {
             return;
@@ -195,8 +196,8 @@ impl<E: SqlEngine> CellStore<E> {
         self.scrub.borrow().gate()
     }
 
-    /// Served reader carrying the history gate, live fence tracking (S12),
-    /// and live fork-state gate.
+    /// Served reader carrying the history gate, live fence tracking,
+    /// and live fork-state gate (FORK-LIFE-1).
     pub(crate) fn served_reader(&self) -> StoreReader<'_, E> {
         self.verifier()
             .with_history_gate(self.served_gate())
@@ -233,9 +234,9 @@ impl<E: SqlEngine> CellStore<E> {
         Ok(())
     }
 
-    /// Admit the file's history: from its open
+    /// Admit the file's history (OPEN-CHECKPOINT-1): from its open
     /// checkpoint when it has one, else from genesis. Refuses immediately if
-    /// the cell carries a durable scrub fence (S12).
+    /// the cell carries a durable scrub fence.
     pub(crate) fn verify_history(
         &self,
         pass: &RefCell<crate::history::VerifiedReceipts>,
@@ -831,7 +832,7 @@ impl<E: SqlEngine> CellStore<E> {
 
     /// Record `checkpoint` inside the scrub seed transaction unless a sibling
     /// already recorded an authentic checkpoint at or past `checkpoint.head.commits`
-    /// that does not exceed the live receipt tail (S10).
+    /// that does not exceed the live receipt tail.
     pub(crate) fn record_scrub_checkpoint(
         &self,
         checkpoint: OpenCheckpoint,

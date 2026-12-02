@@ -12,7 +12,9 @@ use crate::AbiError;
 /// outcome its pages use, and the agent capabilities every renderer needs, as
 /// sorted `<family>:<name>` strings. A renderer that lacks one must refuse
 /// the contract.
+///
 /// Returns a JSON array of strings.
+///
 /// # Errors
 ///
 /// [`AbiError::InvalidInput`] when `ux_json` is not a decodable `WidgetUx`

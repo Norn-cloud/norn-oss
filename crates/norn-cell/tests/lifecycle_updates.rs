@@ -5,6 +5,7 @@
 //! only through the transitions the same commit records, replayed in order
 //! from the stored row, and changes nothing else in an immutable state. A
 //! refused update leaves no effect: no row, no version, no ledger entry.
+//!
 //! The same per-write boundary governs a sealed observation: its
 //! authorization exempts exactly the writes it prepared, in every admission
 //! stage, so an unsealed write riding an observed commit can neither move a
@@ -957,6 +958,7 @@ fn an_observed_transition_is_no_evidence_for_an_unsealed_update() {
         to: "submitted".into(),
         synthesized: ObservationSynthesis::SnapshotCatchUp,
         provenance: source_provenance(),
+        time_roles: None,
     };
     let (_, moved) = refusal(
         cell.commit(put(

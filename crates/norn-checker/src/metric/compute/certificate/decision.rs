@@ -1,4 +1,5 @@
 //! COMPUTE-DETERMINISTIC-1 decision core: per-node DBSP algebra verdicts.
+//!
 //! This file imports nothing from the crate, so the pinned Charon/Aeneas
 //! extract the production body standalone (`scripts/verify-checker-certificates-aeneas.sh`).
 //! `certificate.rs` re-exports the operator types and maps each verdict to its

@@ -35,7 +35,7 @@ use norn_ir::{ObjectTypeDef, ResourceLimitProfile, TimezonePolicy};
 
 /// The Norn1 hash of `PROFILE.md`, pinned with the profile id: editing the
 /// profile without bumping `CHECKER_PROFILE` (and re-pinning) fails here.
-const PROFILE_MD_HASH: &str = "4e4457f67932ce02b381e0f0662612a1c4ba65598e840d2c1c109a1f2ae0246e";
+const PROFILE_MD_HASH: &str = "9f4b621c84626919c7b5389ace01710801c9082d16bbb6f382061337f65be04a";
 
 fn probe_env() -> ZenTypeEnv {
     let model = Model::retail();
@@ -852,7 +852,7 @@ fn nullable_division_requires_handling() {
 
 /// A law's response is evaluated only when its condition holds, so it reads
 /// the paths the condition proves non-null as non-null (LAW-LINK-1's
-/// `when: self.link != null`). The profile's own expressions never narrow.
+/// `when: self.link != null`). Inline short-circuit guards narrow as well.
 #[test]
 fn a_guarding_condition_narrows_only_the_reads_it_proves() {
     let env = probe_env();
@@ -868,10 +868,14 @@ fn a_guarding_condition_narrows_only_the_reads_it_proves() {
     };
     let read = "input.maybe.x == input.s";
     refused(read, &Type::Bool, &[codes::NULLABLE]);
-    refused(
-        "input.maybe != null and input.maybe.x == input.s",
-        &Type::Bool,
-        &[codes::NULLABLE],
+    assert!(
+        norn_expr::check_expression(
+            &Expression::compile("input.maybe != null and input.maybe.x == input.s")
+                .expect("source"),
+            &env,
+            &Type::Bool,
+        )
+        .is_ok()
     );
     for guard in [
         "input.maybe != null",

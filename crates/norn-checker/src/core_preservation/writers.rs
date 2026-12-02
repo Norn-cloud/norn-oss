@@ -10,6 +10,7 @@ use norn_ir::{
     JsonValue, LawIR, UpsertWriteMode,
 };
 
+use super::closure::{Decided, InForce, Outcome};
 use super::eval::{
     EvalStop, MAX_COMBINATIONS, PreconditionVerdict, WORK_BUDGET, apply_derivations,
     budget_unknown_finding, check_rule_literal_writes, derive_input_dependencies,
@@ -17,6 +18,7 @@ use super::eval::{
     extract_fixed_schema_value, preconditions_admit, rule_single_hop_fields, serde_value_to_expr,
     slice_constrained_input_fields,
 };
+use super::profile::Protection;
 use super::transitions::check_fire_transition_action;
 use super::{GoverningCoreRule, codes, decode_action, finding, governing_core_rules};
 use crate::entity_scopes::ScopedViews;
@@ -24,12 +26,17 @@ use crate::{Diagnostic, DiagnosticWitness, EffectiveCatalog, EffectiveObjectType
 
 pub(super) fn check_core_writer_preservation(
     artifacts: &[ArtifactEnvelope],
-    interfaces: &BTreeMap<InterfaceName, InterfaceDef>,
-    base_laws: &[(&ArtifactEnvelope, LawIR)],
-    candidate_laws: &[(&ArtifactEnvelope, LawIR)],
+    laws: &InForce<'_, '_>,
     views: &mut ScopedViews<'_>,
     findings: &mut Vec<Diagnostic>,
+    decided: &mut Decided,
 ) {
+    let (interfaces, base_laws, candidate_laws, protected) = (
+        laws.interfaces,
+        laws.base_laws,
+        laws.candidate_laws,
+        laws.protected,
+    );
     let mut checked_rules: BTreeSet<(String, String)> = BTreeSet::new();
 
     for artifact in artifacts {
@@ -46,7 +53,9 @@ pub(super) fn check_core_writer_preservation(
             interfaces,
             base_laws,
             candidate_laws,
+            protected,
             findings,
+            decided,
         );
 
         if let Some(rule_ref) = &root.synchronous_rule
@@ -68,7 +77,9 @@ pub(super) fn check_core_writer_preservation(
                 interfaces,
                 base_laws,
                 candidate_laws,
+                protected,
                 findings,
+                decided,
             );
         }
     }
@@ -89,7 +100,9 @@ pub(super) fn check_core_writer_preservation(
             interfaces,
             base_laws,
             candidate_laws,
+            protected,
             findings,
+            decided,
         );
     }
 }
@@ -106,7 +119,9 @@ fn check_action_effect(
     interfaces: &BTreeMap<InterfaceName, InterfaceDef>,
     base_laws: &[(&ArtifactEnvelope, LawIR)],
     candidate_laws: &[(&ArtifactEnvelope, LawIR)],
+    protected: &Protection,
     findings: &mut Vec<Diagnostic>,
+    decided: &mut Decided,
 ) {
     match &root.effect_program {
         Some(ActionEffectProgram::UpsertInputObject {
@@ -116,8 +131,14 @@ fn check_action_effect(
             ..
         }) => {
             if let Some(Ok(effective)) = catalog.object_type_named(object_kind) {
-                let rules =
-                    governing_core_rules(effective, catalog, interfaces, base_laws, candidate_laws);
+                let rules = governing_core_rules(
+                    effective,
+                    catalog,
+                    interfaces,
+                    base_laws,
+                    candidate_laws,
+                    protected,
+                );
                 if !rules.is_empty() {
                     check_upsert_action(
                         artifact,
@@ -129,6 +150,7 @@ fn check_action_effect(
                         pool,
                         &rules,
                         findings,
+                        decided,
                     );
                 }
             }
@@ -141,8 +163,14 @@ fn check_action_effect(
             ..
         }) => {
             if let Some(Ok(effective)) = catalog.object_type_named(object_kind) {
-                let rules =
-                    governing_core_rules(effective, catalog, interfaces, base_laws, candidate_laws);
+                let rules = governing_core_rules(
+                    effective,
+                    catalog,
+                    interfaces,
+                    base_laws,
+                    candidate_laws,
+                    protected,
+                );
                 if !rules.is_empty() {
                     check_fire_transition_action(
                         artifact,
@@ -153,6 +181,7 @@ fn check_action_effect(
                         set_fields,
                         &rules,
                         findings,
+                        decided,
                     );
                 }
             }
@@ -309,6 +338,7 @@ fn check_upsert_action(
     pool: &[ArtifactEnvelope],
     rules: &[GoverningCoreRule],
     findings: &mut Vec<Diagnostic>,
+    decided: &mut Decided,
 ) {
     let base = build_upsert_base(root, effective, object_id_field, write_mode, catalog, pool);
     let prop_refs: BTreeSet<&str> = base.prop_names.iter().map(String::as_str).collect();
@@ -321,6 +351,7 @@ fn check_upsert_action(
         let Some(ordered_fields) = determinable_upsert_fields(&needed, &base) else {
             continue;
         };
+        let before = findings.len();
         let Some(assignments) = expand_assignments(&ordered_fields, &base.finite_domains) else {
             findings.push(finding(
                 codes::PRESERVATION_UNKNOWN,
@@ -332,6 +363,12 @@ fn check_upsert_action(
                 ),
                 None,
             ));
+            decided.record(
+                artifact.artifact_id.as_str(),
+                "action",
+                &rule.id,
+                Outcome::Undecided,
+            );
             continue;
         };
         evaluate_upsert_assignments(
@@ -345,6 +382,12 @@ fn check_upsert_action(
             &assignments,
             &mut work,
             findings,
+        );
+        decided.record(
+            artifact.artifact_id.as_str(),
+            "action",
+            &rule.id,
+            Outcome::of(findings.get(before..).unwrap_or_default()),
         );
     }
 }

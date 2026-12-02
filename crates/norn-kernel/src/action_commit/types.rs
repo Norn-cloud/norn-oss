@@ -234,6 +234,7 @@ pub trait ActionAuthorizer {
     /// PRINCIPAL-INPUT-1: resolves the declared principal inputs of the
     /// action's pinned decision from the verified principal and the PDP,
     /// never from the call. The default resolves nothing (fail closed).
+    ///
     /// # Errors
     ///
     /// The first declared input that cannot be resolved.
@@ -374,7 +375,8 @@ pub struct ActionCallRecord {
     /// Successful precondition results, in declaration order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub precondition_outcomes: Vec<ActionPreconditionOutcome>,
-    /// Effective-dated parameter pins resolved by declared parameter slices.
+    /// Effective-dated parameter pins resolved by declared parameter slices
+    /// (PARAM-EXACT-1, PARAM-BOUND-1).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parameter_pins: Vec<ActionParameterPin>,
     /// The actor.

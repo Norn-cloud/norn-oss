@@ -1,7 +1,8 @@
 //! QUESTION-STEP-1: read-only evaluation of parked `norn.question@1` flow steps
 //! through [`crate::question_routes::QuestionRuntime`] under the run starter's authority, with
 //! `STEP-PIN-1` dependency-closure pinning, `PRIVACY-1`/`PRIVACY-3`/`PRIVACY-4`
-//! disclosure guards, and `` `RequiredSources` freshness enforcement.
+//! disclosure guards, and `RequiredSources` freshness enforcement.
+//!
 //! A `norn.question@1` step never mutates business state: it reads a bounded
 //! snapshot through the shared read authority, refuses unauthorized readers or
 //! restricted markings with `Denied` (never leaking values), refuses stale or
@@ -126,6 +127,7 @@ pub(crate) struct QuestionStepContext<'a> {
 
 /// Capture canonical plan digests (`question_name -> plan_digest`) for every
 /// static named question declared by `runtime` (`STEP-PIN-1`).
+///
 /// # Errors
 /// A host failure encoding a declared plan's canonical digest.
 pub fn capture_named_question_pins<E: SqlEngine>(

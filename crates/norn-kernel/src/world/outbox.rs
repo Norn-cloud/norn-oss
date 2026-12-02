@@ -1,3 +1,32 @@
+//! The outbox command lifecycle as one total, pure transition.
+//!
+//! Names the lifecycle requested → dispatched → succeeded / failed /
+//! outcome-unknown → reconciliation-required → compensation-pending →
+//! compensated, ending when a commit consumes a recorded result. Every state
+//! is one [`OutboxState`] variant and every change one [`OutboxEvent`]; a
+//! host applies a change only through [`step`], which either returns the next
+//! state and generation or refuses with a typed [`OutboxRefusal`]. A new
+//! lifecycle condition is a new variant, so every `match` over the lifecycle
+//! breaks until it handles it.
+//!
+//! Laws (exhaustive-finite evidence in this module's tests, over every
+//! `(state, event)` pair and a bounded breadth-first exploration):
+//!
+//! - **Total:** [`step`] returns for every input and never panics.
+//! - **Terminal absorbs:** [`OutboxState::Compensated`] and
+//!   [`OutboxState::Consumed`] refuse every event with
+//!   [`OutboxRefusal::Terminal`].
+//! - **Monotone generation:** an accepted event never lowers the generation.
+//! - **Fenced never claimed:** a row in
+//!   [`OutboxState::ReconciliationRequired`] refuses every
+//!   [`OutboxEvent::Claim`]; only [`OutboxEvent::Reconciled`] at a generation
+//!   above the fence returns it to [`OutboxState::Requested`].
+//! - **One claim per generation:** [`OutboxEvent::Claim`] succeeds only from
+//!   [`OutboxState::Requested`] at the row's generation, and no sequence of
+//!   events returns a claimed generation to `Requested`.
+//! - **No silent divergence:** a reissue at the row's generation with a
+//!   different payload is [`OutboxRefusal::PayloadDiverged`], never a no-op.
+//!
 //! [`Queue`] is the queue a command waits in, set once when it is first
 //! enqueued and stored with it, never re-derived from its mutable payload.
 //! [`OperationKey`] is the identity of the business operation: it takes no

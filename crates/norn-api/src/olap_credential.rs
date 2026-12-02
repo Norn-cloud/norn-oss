@@ -1,11 +1,14 @@
 //! OLAP-CRED-1: the per-cell credential a cell presents to
 //! `norn-olapd`, the tenant analytics engine.
+//!
 //! A credential names exactly one tenant (the cell's own database), an
 //! expiry and the SHA-256 of the exact body its call sends
 //! ([`body_digest`]), signed with Ed25519 by the host's signing key:
+//!
 //! ```text
 //! nolap2.<kid>.<tenant>.<expires_ms>.<body digest, hex>.<signature, base64url>
 //! ```
+//!
 //! The signature also covers the one operation the call performs, which
 //! the engine reads from the request's path; it does not travel in the
 //! credential. So a credential captured from one call cannot be presented
@@ -251,6 +254,7 @@ impl Keyring {
     /// head: the declared digest is part of what was signed, so a forged,
     /// rotated-out, expired or other-operation credential is refused before
     /// any body is read. The body itself must then match ([`Verified::body`]).
+    ///
     /// # Errors
     /// Why the credential is refused.
     pub fn verify_head(&self, credential: &str, op: &str, now_ms: u64) -> Result<Verified, Denied> {

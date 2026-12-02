@@ -10,6 +10,7 @@
 )]
 //! Admission at ontology scale: one measurement per process,
 //! so the process's peak resident set is the measured set's.
+//!
 //! Ignored in CI: it reads an OWL import written by `norn-format-read
 //! --emit-dir <dir> --align <table>` (the originals are fetched by pin,
 //! never committed). `scripts/bench_ontology_admission.py` runs it once per
@@ -262,6 +263,7 @@ fn owl_scale_admission() {
             ];
             let dirs = [
                 "registry/core/artifacts",
+                "registry/packs/rea/artifacts",
                 "registry/packs/canon/artifacts",
                 "registry/packs/erpnext/artifacts",
                 "registry/packs/shopify/artifacts",

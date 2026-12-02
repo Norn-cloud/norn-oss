@@ -231,6 +231,7 @@ pub(crate) fn variables(atoms: &[Atom]) -> BTreeSet<&str> {
 
 /// Lower PATH-EQ-1 declarations to shared-root EGDs, retaining their origins.
 /// This validates shape and paths, not preservation through a mapping.
+///
 /// # Errors
 /// Malformed declarations or paths outside the functional concrete-type fragment.
 pub fn lower_path_equations(

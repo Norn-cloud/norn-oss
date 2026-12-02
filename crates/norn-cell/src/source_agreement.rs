@@ -217,7 +217,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
     /// declared a mapping gap (`field_provenance` omits `property`), the stored
     /// row inherited its prior value rather than reporting a new one; when
     /// `walk_back` is true, walk back across consecutive gap versions carrying
-    /// that same value to find the actual reporting source.
+    /// that same value to find the actual reporting source (SOURCE-AGREE-1).
     /// Tombstones (`None` records) terminate the walkback.
     fn reported_claim(
         &self,
@@ -263,6 +263,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
     /// SOURCE-AGREE-1 for one subject at `frontier` (a commit; the current
     /// state when `None`), oldest first, resolved where the subject has
     /// returned to the earlier report.
+    ///
     /// # Errors
     /// More than 4096 versions (`core.compute.bound_exceeded`), an exhausted
     /// provenance budget, or unproven history.
@@ -347,6 +348,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
     /// reader may see (`visible`). At most [`rule::BOUND`] candidates are
     /// examined; past it the counts are lower bounds. `None` when no member
     /// is disputed.
+    ///
     /// # Errors
     /// As [`Self::source_disagreements`], or a gate's error.
     pub(crate) fn answer_disagreements<'g>(

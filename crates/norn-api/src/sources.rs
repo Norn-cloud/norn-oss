@@ -1,10 +1,12 @@
 //! In-cell source sync: the cell pulls its connected source systems
 //! itself, through the generic engine ([`crate::pull`]), and lands every row
 //! through its own mapping path ([`DevHost::ingest`](crate::host::DevHost::ingest)).
+//!
 //! The host owns the network: it asks [`Sources::step`](crate::sources::Sources::step) for the next request,
 //! sends it exactly as planned and hands back the status and body. Credentials
 //! are server configuration resolved here by the connector's secret reference
 //! (`NORN_SECRET_<REF>`); a request carries them and nothing else does.
+//!
 //! SYNC-ONE-1: a connection runs at most one sync. [`Sources::claim`](crate::sources::Sources::claim) and
 //! [`Sources::due`](crate::sources::Sources::due) check and mark it in one call, so two requests can never
 //! start two syncs of one connection.
@@ -50,7 +52,7 @@ pub use capture::{
 };
 
 /// The server variable listing the hosts a base URL may name although they
-/// are internal or plain http: comma-separated host names or IP
+/// are internal or plain http (SYNC-URL-1): comma-separated host names or IP
 /// literals (IPv6 in brackets), for self-hosters whose sources run on their
 /// own network. Empty by default.
 pub const ALLOWED_HOSTS_VAR: &str = "NORN_SOURCE_ALLOWED_HOSTS";
@@ -98,7 +100,7 @@ pub struct ConnectionConfig {
     #[serde(default = "default_every")]
     pub every_minutes: u32,
     /// Rows per source request for every feed, in place of the connector's
-    /// a host tunes how many requests a sync makes without a
+    /// (SYNC-PAGE-1): a host tunes how many requests a sync makes without a
     /// new definitions version. At most the pull's item bound
     /// ([`Limits`]); the cell still maps and commits
     /// what a request returns in its own pages
@@ -168,7 +170,7 @@ pub struct RunSummary {
 }
 
 /// The connector instance of the schemas the cell writes itself (its sync
-/// reports), reserved: no configured connection uses it.
+/// reports), reserved: no configured connection uses it (SYNC-INSTANCE-1).
 pub const CELL_INSTANCE: &str = "cell";
 
 /// SYNC-LEASE-1: a run the host has not stepped for this long was abandoned
@@ -177,7 +179,7 @@ pub const CELL_INSTANCE: &str = "cell";
 /// once per fetch (bounded at 30 s) or page commit.
 pub const RUN_LEASE_MS: u64 = 10 * 60 * 1000;
 
-/// Whether `run` still holds its connection at `now_ms`.
+/// Whether `run` still holds its connection at `now_ms` (SYNC-LEASE-1).
 fn held(run: &Run, now_ms: u64) -> bool {
     now_ms.saturating_sub(run.stepped_ms) < RUN_LEASE_MS
 }
@@ -220,7 +222,7 @@ struct Run {
     trigger: Trigger,
     actor: String,
     started_ms: u64,
-    /// When the host last stepped the run.
+    /// When the host last stepped the run (SYNC-LEASE-1).
     stepped_ms: u64,
     /// SYNC-YIELD-2: the most rows the next step maps, as the host paces it.
     step_rows: usize,
@@ -252,12 +254,12 @@ struct Run {
 #[derive(Default)]
 struct ConnectionState {
     run: Option<Run>,
-    /// Rows the last step mapped, for the host's pacing.
+    /// Rows the last step mapped, for the host's pacing (SYNC-YIELD-2).
     mapped: usize,
     last_end_ms: Option<u64>,
     watermarks: Option<BTreeMap<String, Watermark>>,
     /// The schedule was read back from the cell's durable sync record
-    /// so an evicted host never resyncs early.
+    /// (TIMER-ALARM-1), so an evicted host never resyncs early.
     restored: bool,
 }
 
@@ -280,7 +282,8 @@ impl std::fmt::Debug for Sources {
 impl Sources {
     /// The connections in `config` (a JSON array of [`ConnectionConfig`])
     /// that the cell serving `scope` owns, with the `secrets` (keyed by their
-    /// environment names) they bind.
+    /// environment names) they bind (SOURCE-SCOPE-1).
+    ///
     /// # Errors
     /// Malformed configuration, a duplicate id, a base URL SYNC-URL-1
     /// refuses, or a secret bound in two scopes.
@@ -383,6 +386,7 @@ impl Sources {
     }
 
     /// SYNC-ONE-1: claim a sync of `id` for `actor`, or refuse.
+    ///
     /// # Errors
     /// [`ClaimError::Unknown`], [`ClaimError::Running`], or
     /// [`ClaimError::Busy`] while another connection of the cell syncs.
@@ -412,6 +416,7 @@ impl Sources {
     /// acquire its durable fencing lease on `host` immediately so the returned
     /// run ID (`{id}/{now_ms}/g{generation}`) matches both `RunSummary.run` and
     /// the stored `source.SyncRun` record.
+    ///
     /// # Errors
     /// Outer `Err` reports a durable lease-store failure; inner `Err` reports
     /// [`ClaimError::Unknown`], [`ClaimError::Running`] (including an active
@@ -476,7 +481,7 @@ impl Sources {
             .map(|(id, _)| id.clone())
     }
 
-    /// Rows the last step of `id` mapped.
+    /// Rows the last step of `id` mapped (SYNC-YIELD-2).
     #[must_use]
     pub fn mapped(&self, id: &str) -> usize {
         self.state.get(id).map_or(0, |s| s.mapped)
@@ -505,10 +510,12 @@ impl Sources {
             .map(|_| id)
     }
 
-    /// from the cell's durable connection record, once per
+    /// TIMER-ALARM-1: read each scheduled connection's last sync end back
+    /// from the cell's durable connection record (SYNC-REPORT-1), once per
     /// host instance, so a host that was evicted keeps the schedule the
     /// cell recorded instead of syncing every connection at once. A
     /// connection the cell holds no ended sync for stays never synced.
+    ///
     /// # Errors
     /// The cell could not be read: nothing is restored, and the host claims
     /// nothing on the schedule until it can be.
@@ -1123,7 +1130,7 @@ pub fn rfc3339(ms: u64) -> String {
         )
 }
 
-/// One upload's load, as reported.
+/// One upload's load, as reported (SYNC-REPORT-1).
 #[derive(Debug, Clone)]
 pub struct UploadRun<'a> {
     /// The connection id, e.g. `upload.sales`.

@@ -35,6 +35,7 @@ pub fn canonicalize_text(text: &str) -> Result<String, String> {
 /// validated number token goes straight to the binary64 parse, never through
 /// the Norn1 decimal expansion: `1e-1048576` reads as `0`, as JavaScript's
 /// `JSON.parse` reads it.
+///
 /// # Errors
 /// Malformed JSON (including duplicate member names, which I-JSON forbids),
 /// or a number that is not finite as a double.

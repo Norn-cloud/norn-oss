@@ -1,4 +1,5 @@
 //! Fail-closed Python AST sandbox preflight mirroring `tools/norn-py/norn_py/sandbox.py`.
+//!
 //! Parses authored Python source in-process with `ruff_python_parser` and walks
 //! the `ruff_python_ast` tree with zero Python execution, enforcing:
 //! - closed module and symbol import allowlists (rejecting relative and `*` imports),

@@ -12,11 +12,18 @@
 //!   and emit [`codes::PRESERVATION_UNKNOWN`] (never a silent pass) if any
 //!   budget is exhausted.
 
+mod closure;
 mod eval;
 mod lifecycle;
 mod link_bindings;
+mod mapping;
+pub mod profile;
 mod transitions;
 mod writers;
+
+pub use closure::{Analyzer, CommitCheck, Grade, LawGrade, WriterCoverage};
+use closure::{Decided, InForce};
+use profile::Protection;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -53,10 +60,6 @@ pub mod codes {
     /// Bounded finite core-law preservation exploration exhausted its work or
     /// state budget and failed closed rather than passing silently.
     pub const PRESERVATION_UNKNOWN: &str = "core.laws.preservation_unknown";
-}
-
-pub(crate) fn is_core_name(name: &str) -> bool {
-    name.starts_with("core.")
 }
 
 pub(crate) fn decode_law(artifact: &ArtifactEnvelope) -> Option<LawIR> {
@@ -140,34 +143,156 @@ pub(crate) fn check_core_preservation_set_in<'a>(
         .collect();
 
     let mut findings = Vec::new();
+    let protected = profile::protection(base, artifacts, &mut findings);
 
     check_constitutional_non_defeasibility(
         artifacts,
         &base_laws,
         &candidate_laws,
+        &protected,
         views,
         &mut findings,
     );
-    check_core_law_enrollment(artifacts, &base_laws, &candidate_laws, views, &mut findings);
-    link_bindings::check_required_core_link_bindings(artifacts, &interfaces, views, &mut findings);
-    writers::check_core_writer_preservation(
+    check_core_law_enrollment(
         artifacts,
-        &interfaces,
         &base_laws,
         &candidate_laws,
+        &protected,
         views,
         &mut findings,
     );
-    lifecycle::check_core_lifecycle_preservation(
+    let laws = InForce {
+        interfaces: &interfaces,
+        base_laws: &base_laws,
+        candidate_laws: &candidate_laws,
+        protected: &protected,
+    };
+    check_writers(
         artifacts,
-        &interfaces,
-        &base_laws,
-        &candidate_laws,
+        &laws,
         views,
         &mut findings,
+        &mut Decided::default(),
     );
+    check_installed_writers(artifacts, context, &laws, views, &mut findings);
 
     findings
+}
+
+/// Every writer analyzer over `writers` (PINNED-PRESERVATION-1).
+fn check_writers(
+    writers: &[ArtifactEnvelope],
+    laws: &InForce<'_, '_>,
+    views: &mut ScopedViews<'_>,
+    findings: &mut Vec<Diagnostic>,
+    decided: &mut Decided,
+) {
+    link_bindings::check_required_core_link_bindings(
+        writers,
+        laws.interfaces,
+        laws.protected,
+        views,
+        findings,
+    );
+    writers::check_core_writer_preservation(writers, laws, views, findings, decided);
+    lifecycle::check_core_lifecycle_preservation(writers, laws, views, findings, decided);
+    mapping::check_mapping_writers(writers, laws, views, findings, decided);
+    closure::check_migration_backfills(writers, laws, views, findings, decided);
+    closure::check_uncovered_writers(writers, laws, views, findings);
+}
+
+/// Re-check installed writers the candidates can reach (a pin, law,
+/// interface, extension or property catalog), reporting only what the
+/// candidates introduce: findings over the full closure that the installed
+/// base alone does not produce.
+fn check_installed_writers(
+    artifacts: &[ArtifactEnvelope],
+    context: &EntityArtifactSetContext<'_>,
+    laws: &InForce<'_, '_>,
+    views: &mut ScopedViews<'_>,
+    findings: &mut Vec<Diagnostic>,
+) {
+    if !closure::candidates_reach_base(artifacts) {
+        return;
+    }
+    let installed = closure::base_writers(context.base);
+    if installed.is_empty() {
+        return;
+    }
+    let mut after = Vec::new();
+    check_writers(&installed, laws, views, &mut after, &mut Decided::default());
+    if after.is_empty() {
+        return;
+    }
+    let base = context.base;
+    let interfaces = collect_interfaces(base, &[]);
+    let base_laws: Vec<(&ArtifactEnvelope, LawIR)> = base
+        .iter()
+        .filter_map(|artifact| decode_law(artifact).map(|law| (artifact, law)))
+        .collect();
+    let mut ignored = Vec::new();
+    let protected = profile::protection(base, &[], &mut ignored);
+    let before_laws = InForce {
+        interfaces: &interfaces,
+        base_laws: &base_laws,
+        candidate_laws: &[],
+        protected: &protected,
+    };
+    let mut before_views = ScopedViews::new(&[], base, context.registry);
+    let mut before = Vec::new();
+    check_writers(
+        &installed,
+        &before_laws,
+        &mut before_views,
+        &mut before,
+        &mut Decided::default(),
+    );
+    findings.extend(
+        after
+            .into_iter()
+            .filter(|finding| !before.contains(finding)),
+    );
+}
+
+/// Every writer of the installed and candidate closure that targets a type a
+/// pinned profile protects, with the analyzer that decides it and the
+/// [`Grade`] of each governing law of its target (PINNED-PRESERVATION-1). A
+/// writer whose analyzer is [`Analyzer::None`] is refused as unknown by
+/// [`check_core_preservation_set`]; a [`Grade::Proved`] pair holds in every
+/// set that check admits, a [`Grade::Refuted`] pair is a violation that check
+/// refuses, and a [`Grade::CommitChecked`] pair names the commit-time check
+/// that refuses a violating write.
+#[must_use]
+pub fn protected_writer_inventory(
+    artifacts: &[ArtifactEnvelope],
+    context: &EntityArtifactSetContext<'_>,
+) -> Vec<WriterCoverage> {
+    let base = context.base;
+    let interfaces = collect_interfaces(base, artifacts);
+    let base_laws: Vec<(&ArtifactEnvelope, LawIR)> = base
+        .iter()
+        .filter_map(|artifact| decode_law(artifact).map(|law| (artifact, law)))
+        .collect();
+    let candidate_laws: Vec<(&ArtifactEnvelope, LawIR)> = artifacts
+        .iter()
+        .filter_map(|artifact| decode_law(artifact).map(|law| (artifact, law)))
+        .collect();
+    let mut ignored = Vec::new();
+    let protected = profile::protection(base, artifacts, &mut ignored);
+    let laws = InForce {
+        interfaces: &interfaces,
+        base_laws: &base_laws,
+        candidate_laws: &candidate_laws,
+        protected: &protected,
+    };
+    let mut views = ScopedViews::new(artifacts, base, context.registry);
+    let mut writers = closure::base_writers(base);
+    writers.extend(artifacts.iter().cloned());
+    let mut inventory = closure::inventory(&writers, &laws, &mut views);
+    let mut decided = Decided::default();
+    check_writers(&writers, &laws, &mut views, &mut Vec::new(), &mut decided);
+    decided.grade(&mut inventory);
+    inventory
 }
 
 fn collect_interfaces(
@@ -214,16 +339,17 @@ pub(crate) fn governing_core_rules(
     interfaces: &BTreeMap<InterfaceName, InterfaceDef>,
     base_laws: &[(&ArtifactEnvelope, LawIR)],
     candidate_laws: &[(&ArtifactEnvelope, LawIR)],
+    protected: &Protection,
 ) -> Vec<GoverningCoreRule> {
     let mut rules = Vec::new();
     let mut seen_ids = BTreeSet::new();
 
     for iface_name in &object_type.interfaces {
-        if !is_core_name(iface_name.as_str()) {
+        if !protected.name(iface_name.as_str()) {
             continue;
         }
         for def in interface_lineage(iface_name, interfaces) {
-            if !is_core_name(def.name.as_str()) {
+            if !protected.name(def.name.as_str()) {
                 continue;
             }
             for invariant in &def.invariants {
@@ -234,7 +360,7 @@ pub(crate) fn governing_core_rules(
 
     let type_name = object_type.name.as_str();
     for (_, law) in base_laws.iter().chain(candidate_laws.iter()) {
-        if !is_core_name(&law.id) && !is_core_name(&law.subject) {
+        if !protected.law(&law.id) && !protected.name(&law.subject) {
             continue;
         }
         let applies = catalog
@@ -286,19 +412,20 @@ fn check_constitutional_non_defeasibility(
     artifacts: &[ArtifactEnvelope],
     base_laws: &[(&ArtifactEnvelope, LawIR)],
     candidate_laws: &[(&ArtifactEnvelope, LawIR)],
+    protected: &Protection,
     views: &mut ScopedViews<'_>,
     findings: &mut Vec<Diagnostic>,
 ) {
     let core_laws_by_id: BTreeMap<&str, &LawIR> = base_laws
         .iter()
-        .filter(|(_, law)| is_core_name(&law.id))
+        .filter(|(_, law)| protected.law(&law.id))
         .map(|(_, law)| (law.id.as_str(), law))
         .collect();
     let all_core_laws: Vec<&LawIR> = base_laws
         .iter()
         .chain(candidate_laws.iter())
         .map(|(_, law)| law)
-        .filter(|law| is_core_name(&law.id))
+        .filter(|law| protected.law(&law.id))
         .collect();
 
     for (artifact, law) in candidate_laws {
@@ -307,13 +434,14 @@ fn check_constitutional_non_defeasibility(
             law,
             &core_laws_by_id,
             &all_core_laws,
+            protected,
             views,
             findings,
         );
     }
 
     for artifact in artifacts {
-        check_normative_extension_defeat(artifact, &core_laws_by_id, findings);
+        check_normative_extension_defeat(artifact, &core_laws_by_id, protected, findings);
     }
 }
 
@@ -322,12 +450,13 @@ fn check_candidate_law_defeat(
     law: &LawIR,
     core_laws_by_id: &BTreeMap<&str, &LawIR>,
     all_core_laws: &[&LawIR],
+    protected: &Protection,
     views: &mut ScopedViews<'_>,
     findings: &mut Vec<Diagnostic>,
 ) {
-    let is_core_artifact = is_core_name(&artifact.artifact_id);
+    let is_core_artifact = protected.member(&artifact.artifact_id);
 
-    if is_core_name(&law.id) && !is_core_artifact {
+    if protected.law(&law.id) && !is_core_artifact {
         let reason = format!(
             "non-core artifact {:?} cannot declare or shadow constitutional law {:?}",
             artifact.artifact_id, law.id
@@ -365,7 +494,7 @@ fn check_candidate_law_defeat(
     }
 
     for (index, exception) in law.exceptions.iter().enumerate() {
-        if is_core_name(&exception.overrides)
+        if protected.law(&exception.overrides)
             && (!is_core_artifact || core_laws_by_id.contains_key(exception.overrides.as_str()))
         {
             let reason = format!(
@@ -462,6 +591,7 @@ fn contradicts_core_modality(core_law: &LawIR, candidate: &LawIR) -> bool {
 fn check_normative_extension_defeat(
     artifact: &ArtifactEnvelope,
     core_laws_by_id: &BTreeMap<&str, &LawIR>,
+    protected: &Protection,
     findings: &mut Vec<Diagnostic>,
 ) {
     let payload_json = artifact.payload.to_json_value();
@@ -476,19 +606,20 @@ fn check_normative_extension_defeat(
     if let Ok(slot_value) = serde_json::to_value(normative)
         && let Ok(rules) = decode_slot(&slot_value)
     {
-        check_typed_normative_rules(artifact, &rules, core_laws_by_id, findings);
+        check_typed_normative_rules(artifact, &rules, core_laws_by_id, protected, findings);
         return;
     }
-    check_untyped_normative_rules(artifact, normative, core_laws_by_id, findings);
+    check_untyped_normative_rules(artifact, normative, core_laws_by_id, protected, findings);
 }
 
 fn check_typed_normative_rules(
     artifact: &ArtifactEnvelope,
     rules: &[DeonticRule],
     core_laws_by_id: &BTreeMap<&str, &LawIR>,
+    protected: &Protection,
     findings: &mut Vec<Diagnostic>,
 ) {
-    let is_core_artifact = is_core_name(&artifact.artifact_id);
+    let is_core_artifact = protected.member(&artifact.artifact_id);
     for (index, rule) in rules.iter().enumerate() {
         let rule_id = rule.law.id.as_str();
         let pointer = format!("/payload/extensions/norn.normative~11.0.0/{index}");
@@ -498,9 +629,9 @@ fn check_typed_normative_rules(
         // `rule.defeated_by` is the WINNER over the enclosing `rule`.
         // Downstream yielding to `core.*` (`downstream.defeated_by = [core.*]`) is
         // lawful; a `core.*` rule losing to a non-`core.*` rule is constitutional defeat.
-        if is_core_name(rule_id) {
+        if protected.law(rule_id) {
             for winner in &rule.defeated_by {
-                if !is_core_name(winner) {
+                if !protected.law(winner) {
                     reported_non_core_defeat = true;
                     let reason = format!(
                         "constitutional core rule {rule_id:?} cannot be defeated by non-core rule {winner:?}"
@@ -511,7 +642,7 @@ fn check_typed_normative_rules(
         }
 
         for exception in rule.exceptions.iter().chain(rule.law.exceptions.iter()) {
-            if is_core_name(&exception.overrides)
+            if protected.law(&exception.overrides)
                 && (!is_core_artifact || core_laws_by_id.contains_key(exception.overrides.as_str()))
             {
                 let reason = format!(
@@ -528,12 +659,12 @@ fn check_typed_normative_rules(
             }
         }
 
-        if rule.modality == DeonticModality::Permission && is_core_name(rule_id) {
+        if rule.modality == DeonticModality::Permission && protected.law(rule_id) {
             let reason = format!(
                 "normative permission {rule_id:?} cannot defeat or relax constitutional core law {rule_id:?}"
             );
             findings.push(defeat_finding(artifact, &pointer, rule_id, rule_id, reason));
-        } else if !is_core_artifact && is_core_name(rule_id) && !reported_non_core_defeat {
+        } else if !is_core_artifact && protected.law(rule_id) && !reported_non_core_defeat {
             let reason = format!(
                 "non-core artifact {:?} cannot declare or shadow constitutional core rule {rule_id:?}",
                 artifact.artifact_id
@@ -547,9 +678,10 @@ fn check_untyped_normative_rules(
     artifact: &ArtifactEnvelope,
     normative: &JsonValue,
     core_laws_by_id: &BTreeMap<&str, &LawIR>,
+    protected: &Protection,
     findings: &mut Vec<Diagnostic>,
 ) {
-    let is_core_artifact = is_core_name(&artifact.artifact_id);
+    let is_core_artifact = protected.member(&artifact.artifact_id);
     let rules: Vec<&JsonValue> = match normative {
         JsonValue::Array(items) => items.iter().collect(),
         JsonValue::Object(obj) => match obj.get("rules") {
@@ -577,15 +709,15 @@ fn check_untyped_normative_rules(
             .and_then(|law| law.get("id"))
             .and_then(JsonValue::as_string)
             .or_else(|| obj.get("id").and_then(JsonValue::as_string))
-            .unwrap_or(artifact.artifact_id.as_str());
+            .unwrap_or(&artifact.artifact_id);
         let pointer = format!("/payload/extensions/norn.normative~11.0.0/{index}");
         let mut reported_non_core_defeat = false;
 
-        if is_core_name(rule_id)
+        if protected.law(rule_id)
             && let Some(JsonValue::Array(winners)) = obj.get("defeatedBy")
         {
             for winner in winners.iter().filter_map(JsonValue::as_string) {
-                if !is_core_name(winner) {
+                if !protected.law(winner) {
                     reported_non_core_defeat = true;
                     let reason = format!(
                         "constitutional core rule {rule_id:?} cannot be defeated by non-core rule {winner:?}"
@@ -610,7 +742,7 @@ fn check_untyped_normative_rules(
                 .as_object()
                 .and_then(|ex| ex.get("overrides"))
                 .and_then(JsonValue::as_string)
-                && is_core_name(overrides)
+                && protected.law(overrides)
                 && (!is_core_artifact || core_laws_by_id.contains_key(overrides))
             {
                 let reason = format!(
@@ -626,12 +758,12 @@ fn check_untyped_normative_rules(
             .get("modality")
             .and_then(JsonValue::as_string)
             .is_some_and(|m| m.eq_ignore_ascii_case("permission"));
-        if is_permission && is_core_name(rule_id) {
+        if is_permission && protected.law(rule_id) {
             let reason = format!(
                 "normative permission {rule_id:?} cannot defeat or relax constitutional core law {rule_id:?}"
             );
             findings.push(defeat_finding(artifact, &pointer, rule_id, rule_id, reason));
-        } else if !is_core_artifact && is_core_name(rule_id) && !reported_non_core_defeat {
+        } else if !is_core_artifact && protected.law(rule_id) && !reported_non_core_defeat {
             let reason = format!(
                 "non-core artifact {:?} cannot declare or shadow constitutional core rule {rule_id:?}",
                 artifact.artifact_id
@@ -648,6 +780,7 @@ fn check_core_law_enrollment(
     artifacts: &[ArtifactEnvelope],
     base_laws: &[(&ArtifactEnvelope, LawIR)],
     candidate_laws: &[(&ArtifactEnvelope, LawIR)],
+    protected: &Protection,
     views: &mut ScopedViews<'_>,
     findings: &mut Vec<Diagnostic>,
 ) {
@@ -655,7 +788,7 @@ fn check_core_law_enrollment(
         .iter()
         .chain(candidate_laws.iter())
         .map(|(_, law)| law)
-        .filter(|law| is_core_name(&law.id))
+        .filter(|law| protected.law(&law.id))
         .collect();
     if core_laws.is_empty() {
         return;
@@ -678,14 +811,14 @@ fn check_core_law_enrollment(
             .interfaces
             .iter()
             .map(InterfaceName::as_str)
-            .filter(|name| is_core_name(name))
+            .filter(|name| protected.name(name))
             .collect();
         let lineage: BTreeSet<&str> = effective
             .lineage
             .iter()
             .map(norn_ir::ObjectTypeName::as_str)
             .collect();
-        if core_ifaces.is_empty() && !lineage.iter().any(|n| is_core_name(n)) {
+        if core_ifaces.is_empty() && !lineage.iter().any(|n| protected.name(n)) {
             continue;
         }
         let bound_env = view
@@ -724,7 +857,7 @@ fn check_core_law_enrollment(
             let relaxed = effective
                 .interfaces
                 .iter()
-                .find(|iface| iface.as_str() == subject && is_core_name(iface.as_str()))
+                .find(|iface| iface.as_str() == subject && protected.name(iface.as_str()))
                 .and_then(|iface| view.env()?.clone().bind_interface_self(iface).ok())
                 .is_some_and(|iface_env| interface_law_strictly_valid(law, &iface_env));
             check_law_binding_on_subtype(artifact, type_name, law, env, relaxed, findings);

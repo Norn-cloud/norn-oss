@@ -31,6 +31,7 @@
     "core.analytics.restatement.activate.action",
     "core.analytics.restatement.approve.action",
     "core.analytics.restatement_policy.law",
+    "core.profile",
     "core.time",
     "core.units",
     "core.value_types.entity",

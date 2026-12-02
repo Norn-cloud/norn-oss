@@ -643,6 +643,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
     /// the source's hierarchy (sibling types may each declare it) whose row
     /// was written to a target of the same canonical identity. It is the one
     /// the latest change of that link wrote.
+    ///
     /// # Errors
     ///
     /// Unknown type; no type in the hierarchy declares `link`; SQL engine
@@ -1297,6 +1298,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
     /// declaring type hierarchy, or its target through the written target
     /// type: the object's type, a supertype, or an interface it implements.
     /// Empty when the object does not exist.
+    ///
     /// # Errors
     ///
     /// Unknown type; SQL engine errors.

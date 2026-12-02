@@ -1,7 +1,8 @@
 //! The static type check of one ZEN standard expression against a closed
 //! [`ZenTypeEnv`], and of one unary test against a typed
 //! subject, under the `norn-expr/4` structural grammar,
-//! published as `norn-zen/7`, and its structural and cost bounds.
+//! published as `norn-zen/7`, and its structural and cost bounds
+//!
 //! The checker admits a small positive grammar with explicit typed runtime
 //! errors for invalid dynamic temporal text and non-integer temporal amounts.
 //! Everything outside the grammar is rejected with
@@ -23,7 +24,7 @@
 //! | arithmetic | `+ - * /` and unary `-`/`+` on numbers; `+` on two strings concatenates. Division returns null on zero or quotient overflow, so its result is nullable unless the divisor is a literal with absolute value at least one; other decimal overflow is a typed runtime error |
 //! | comparison | `==`/`!=` on two non-null scalars of one type (strings and enum values are one type; raw date/timestamp wire values compare for same-kind equality; parsed date/timestamp values compare semantically); `< <= > >=` on numbers or two parsed values of one temporal kind |
 //! | membership | `x in list` / `x not in list` with `x` a non-null bool, number, or string and `list` a non-null list of that scalar kind (disjoint literal sets and `[]` are always-constant); `n in [a..b]` (any brackets) with number `n`, `a`, `b`. A range is admitted only as the right side of `in` |
-//! | logic | `and`, `or`, `not` on booleans; `c ? a: b` with a boolean condition and branches of one type |
+//! | logic | `and`, `or`, `not` on booleans; `c ? a : b` with a boolean condition and branches of one type |
 //! | builtins | `len(string or list)`; `split(string, "")` (Unicode scalars plus empty ends); `lower`/`upper`/`trim(string)`; `contains`/`startsWith`/`endsWith(string, string)`; `tokens(text, 'alnum', maxCount, maxLength)` with literal integer caps 0..=256; `take(text, maxScalars)` with a literal integer cap 0..=16384; `join(list of strings, separator)` with a literal separator of at most 256 bytes; `abs`/`floor`/`ceil(number)`; `round`/`trunc(number[, p])` with `p` an integer literal 0..=28; `sum(list of numbers)`; `date(text)` / `timestamp(text)`; `days_between(date, date)` / `add_days(date, integer)`; `seconds_between(timestamp, timestamp)` / `add_seconds(timestamp, integer)`; `intervals_overlap` / `interval_gap_seconds` / `interval_intersection_seconds`; `resolve_local_timestamp` |
 //! | closures | `some`/`all`/`none`/`one`/`filter`/`count(list, bool body)`, `map(list, body)` with a non-null body, `flatMap(list, list body)`; the body is itself `norn-expr/4` |
 //! | unary tests | ([`check_unary`]) parts joined by `,`/`or`/`and`; each part, as zen desugars it (`> 5` is `$ > 5`, `'a'` is `$ == 'a'`, `[1..5]` and `[1, 2]` are `$ in ...`, a boolean part is used as is), a non-null `bool` under the rules above. `""` is the wildcard |
@@ -39,13 +40,15 @@
 //! checking. Temporal arithmetic accepts integer-valued numbers at runtime,
 //! rejects fractional literals during checking, and fails with a typed
 //! evaluation error for fractional dynamic values or range overflow.
+//!
 //! `tokens` recognizes maximal ASCII `[A-Za-z0-9]+` runs; non-ASCII scalars
 //! are boundaries after Norn's NFC input normalization. `take` counts Unicode
 //! scalar values. `join` refuses output above 16 KiB. The bounded string
 //! builtins are unconditional in the vendored engine.
+//!
 //! Not in `norn-zen/7`: user-defined functions and recursion (zen has
 //! neither beyond assignments, which are rejected), string templates, slices, indexing other than the
-//! in-bounds literal form, dynamic reads, ambient date/time operations (`d`, date
+//! in-bounds literal form, dynamic reads, ambient date/time operations (`d()`, date
 //! methods, date ranges, epoch-seconds/millis builtins), a range anywhere but the right of `in`, conversions
 //! (`string`/`number`/`bool`), `merge`/`mergeDeep`/`values`/`keys`, regex,
 //! aggregates over possibly-empty lists other than `sum`/`count`, `in` on a
@@ -53,6 +56,7 @@
 //! test, and every other builtin.
 //! Widening the profile further belongs to, each addition
 //! proven total.
+//!
 //! # Bounds
 //!
 //! "Non-recursive" is not "bounded" (zen adoption review F3), so an admitted
@@ -98,9 +102,15 @@ use crate::{Expression, Number, UnaryTest};
 
 pub(crate) mod bounds;
 mod cost;
+mod guards;
+mod lowered;
 mod sites;
 mod tzdb;
 pub(crate) mod units;
+
+pub use guards::condition_null_guards;
+use guards::{guard_key, narrow_zen_assumed, null_guards};
+use lowered::{lowered_cost, validate_lowered_source};
 use units::{Operand, Operation, exact_type, expected_exact_type};
 pub(crate) use units::{decimal_destination, validate_exact_environment};
 
@@ -567,7 +577,7 @@ pub fn validate_unary_evaluation_source(
 ///
 /// Used when single-artifact (T2) validation defers member typing (for example
 /// on an unresolved `PropertyType::Ref` or external supertype) so disallowed
-/// builtins (`rand`, `d`, `keys(...)`, etc.) and unsupported constructs
+/// builtins (`rand()`, `d()`, `keys(...)`, etc.) and unsupported constructs
 /// still fail closed locally.
 ///
 /// # Errors
@@ -929,6 +939,7 @@ struct Analysis {
     exact: bool,
     notes: Vec<Diagnostic>,
     runtime_source: Result<String, String>,
+    cross_check_guards: Vec<Vec<String>>,
 }
 fn analyze_expression(
     ast: &Node<'_>,
@@ -966,6 +977,7 @@ fn analyze_expression(
             exact: false,
             notes: Vec::new(),
             runtime_source: Ok(source.to_owned()),
+            cross_check_guards: Vec::new(),
         };
     }
     let mut checker = Checker::new(env, metadata, None, tzdb);
@@ -1011,6 +1023,7 @@ fn analyze_expression(
         exact,
         notes: checker.notes,
         runtime_source,
+        cross_check_guards: checker.cross_check_guards,
     }
 }
 
@@ -1082,6 +1095,7 @@ pub(super) fn check_guarded(
         exact,
         notes,
         runtime_source,
+        cross_check_guards,
     }) = outcome
     else {
         return Err(vec![Diagnostic {
@@ -1124,7 +1138,12 @@ pub(super) fn check_guarded(
         diagnostics.extend(validate_lowered_source(&runtime_source, span));
     }
     // Cross-check: zen's strict analysis must not report an error either.
-    let root = narrow_zen_assumed(&ZenEnv::new(env).root(None), options.assumed);
+    // The local checker has already proved every nullable use safe. ZEN's
+    // cross-check lacks scalar branch narrowing, so retain those established
+    // read types for its secondary structural analysis.
+    let mut cross_check_guards = cross_check_guards;
+    cross_check_guards.extend_from_slice(options.assumed);
+    let root = narrow_zen_assumed(&ZenEnv::new(env).root(None), &cross_check_guards);
     let analysis = intellisense.analyze(source, &root);
     diagnostics.extend(upstream_errors(&analysis.diagnostics));
     if !diagnostics.is_empty() {
@@ -1137,7 +1156,7 @@ pub(super) fn check_guarded(
             span,
         }]);
     }
-    let cost = lowered_cost(source, &runtime_source, cost, options.limits, span)?;
+    let cost = lowered_cost(source, &runtime_source, cost, env, expected, options, span)?;
     Ok((
         CheckedExpression {
             inferred,
@@ -1148,48 +1167,6 @@ pub(super) fn check_guarded(
         },
         construction,
     ))
-}
-
-fn lowered_cost(
-    source: &str,
-    runtime_source: &str,
-    cost: u64,
-    limits: &ResourceLimitProfile,
-    span: (u32, u32),
-) -> Result<CostEstimate, Vec<Diagnostic>> {
-    let quantizers = runtime_source
-        .matches("round((")
-        .count()
-        .saturating_sub(source.matches("round((").count());
-    within_budget(
-        cost.saturating_mul(if runtime_source.contains("== null ? null : round") {
-            2
-        } else {
-            1
-        })
-        .saturating_add(
-            u64::try_from(quantizers)
-                .unwrap_or(u64::MAX)
-                .saturating_mul(8),
-        ),
-        limits,
-        span,
-    )
-}
-
-fn validate_lowered_source(source: &str, span: (u32, u32)) -> Vec<Diagnostic> {
-    let mut parser = IntelliSense::new();
-    parser
-        .with_ast(source, false, |ast, metadata| {
-            sites::exact_admission(ast, metadata, false)
-        })
-        .unwrap_or_else(|| {
-            vec![Diagnostic {
-                code: codes::SYNTAX,
-                message: "lowered exact sites do not parse".into(),
-                span,
-            }]
-        })
 }
 
 fn construction_source(
@@ -1390,9 +1367,10 @@ fn structural(found: &InferredType, expected: &Type, env: &ZenTypeEnv) -> bool {
                 !matches!(
                     field.source,
                     FieldSource::Property { .. } | FieldSource::Builtin
-                ) || fields
-                    .get(field_name)
-                    .is_some_and(|found| assignable(found, &field.ty, env))
+                ) || fields.get(field_name).map_or_else(
+                    || matches!(field.ty, Type::Optional(_)),
+                    |found| assignable(found, &field.ty, env),
+                )
             })
         }),
         _ => false,
@@ -1487,48 +1465,6 @@ impl<'a> ZenEnv<'a> {
     }
 }
 
-/// Apply `condition_null_guards` assumed non-null paths to the zen upstream
-/// root type so `check_expression_under` narrows both Norn's checker and zen's
-/// strict cross-check consistently.
-fn narrow_zen_assumed(root: &VariableType, assumed: &[Vec<String>]) -> VariableType {
-    if assumed.is_empty() {
-        return root.clone();
-    }
-    let mut paths: Vec<&[String]> = assumed.iter().map(Vec::as_slice).collect();
-    paths.sort_by_key(|path| path.len());
-    let mut current = root.clone();
-    for path in paths {
-        current = narrow_zen_path(&current, path);
-    }
-    current
-}
-
-fn narrow_zen_path(ty: &VariableType, path: &[String]) -> VariableType {
-    let Some((head, tail)) = path.split_first() else {
-        return if let VariableType::Nullable(inner) = ty {
-            inner.as_ref().clone()
-        } else {
-            ty.clone()
-        };
-    };
-    let VariableType::Object(members) = ty else {
-        return ty.clone();
-    };
-    let cloned = VariableType::empty_object();
-    if let VariableType::Object(target) = &cloned {
-        let mut out = target.borrow_mut();
-        for (name, field) in members.borrow().iter() {
-            let next = if name.as_ref() == head.as_str() {
-                narrow_zen_path(field, tail)
-            } else {
-                field.clone()
-            };
-            out.insert(Rc::clone(name), next);
-        }
-    }
-    cloned
-}
-
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
@@ -1605,7 +1541,7 @@ fn optional(ty: T) -> T {
 
 /// The one type two values of types `a` and `b` share, if any: equal types,
 /// strings (known sets join), lists and literal records of joinable shapes
-/// with exactly the same fields, and `null` joining into an optional.
+/// with missing fields joining into optionals, and `null` joining into an optional.
 fn join(a: &T, b: &T) -> Option<T> {
     Some(match (a, b) {
         (T::Null, T::Null) => T::Null,
@@ -1619,12 +1555,17 @@ fn join(a: &T, b: &T) -> Option<T> {
         (T::Number(a), T::Number(b)) => T::Number(units::join(a, b)?),
         (T::List(a), T::List(b)) => T::List(Box::new(join(a, b)?)),
         (T::Record(Rec::Literal(a)), T::Record(Rec::Literal(b))) => {
-            if a.len() != b.len() {
-                return None;
-            }
             let mut fields = BTreeMap::new();
-            for (name, left) in a {
-                fields.insert(name.clone(), join(left, b.get(name)?)?);
+            for name in a.keys().chain(b.keys()) {
+                if fields.contains_key(name) {
+                    continue;
+                }
+                let ty = match (a.get(name), b.get(name)) {
+                    (Some(left), Some(right)) => join(left, right)?,
+                    (Some(ty), None) | (None, Some(ty)) => optional(ty.clone()),
+                    (None, None) => return None,
+                };
+                fields.insert(name.clone(), ty);
             }
             T::Record(Rec::Literal(fields))
         }
@@ -1701,77 +1642,11 @@ struct Checker<'a> {
     exact_math: bool,
     allow_narrowed_null_checks: bool,
     /// Literal read paths a guarding condition proved non-null: a law's
-    /// response is evaluated only when its condition holds. Expressions in
-    /// the profile itself never narrow.
+    /// response is evaluated only when its condition holds. Short-circuit
+    /// operands and selected conditional branches retain only their guards.
     non_null: Vec<Vec<String>>,
+    cross_check_guards: Vec<Vec<String>>,
     tzdb: &'a crate::temporal::TzdbBundle,
-}
-
-/// The literal read paths `node` proves non-null when it evaluates to
-/// `holds`: `p != null` (`p == null` when false), a conjunction when true, a
-/// disjunction when false, and negation. Nothing else is a guard.
-fn null_guards(node: &Node<'_>, holds: bool) -> Vec<Vec<String>> {
-    match node {
-        Node::Parenthesized(inner) => null_guards(inner, holds),
-        Node::Unary {
-            node: operand,
-            operator: Operator::Logical(LogicalOperator::Not),
-        } => null_guards(operand, !holds),
-        Node::Binary {
-            left,
-            operator:
-                Operator::Comparison(
-                    comparison @ (ComparisonOperator::Equal | ComparisonOperator::NotEqual),
-                ),
-            right,
-        } => {
-            let proves = holds == matches!(comparison, ComparisonOperator::NotEqual);
-            let path = match (unparenthesized(left), unparenthesized(right)) {
-                (Node::Null, other) | (other, Node::Null) => crate::reads::literal_path(other),
-                _ => None,
-            };
-            path.filter(|_| proves).into_iter().collect()
-        }
-        Node::Binary {
-            left,
-            operator: Operator::Logical(logical @ (LogicalOperator::And | LogicalOperator::Or)),
-            right,
-        } if holds == matches!(logical, LogicalOperator::And) => {
-            let mut guards = null_guards(left, holds);
-            guards.extend(null_guards(right, holds));
-            guards
-        }
-        Node::Null
-        | Node::Bool(_)
-        | Node::Number(_)
-        | Node::String(_)
-        | Node::TemplateString(_)
-        | Node::Pointer
-        | Node::Array(_)
-        | Node::Object(_)
-        | Node::Assignments { .. }
-        | Node::Identifier(_)
-        | Node::Closure { .. }
-        | Node::Root
-        | Node::Member { .. }
-        | Node::Slice { .. }
-        | Node::Interval { .. }
-        | Node::Conditional { .. }
-        | Node::Unary { .. }
-        | Node::Binary { .. }
-        | Node::FunctionCall { .. }
-        | Node::MethodCall { .. }
-        | Node::Error { .. } => Vec::new(),
-    }
-}
-
-/// The literal read paths a condition proves non-null when it holds. A law's
-/// response is checked under its condition (`when: self.link != null`).
-#[must_use]
-pub fn condition_null_guards(condition: &Expression) -> Vec<Vec<String>> {
-    IntelliSense::new()
-        .with_ast(condition.source(), false, |ast, _| null_guards(ast, true))
-        .unwrap_or_default()
 }
 
 /// The node inside any number of parentheses.
@@ -1839,24 +1714,29 @@ impl<'a> Checker<'a> {
             exact_math: false,
             allow_narrowed_null_checks: false,
             non_null: Vec::new(),
+            cross_check_guards: Vec::new(),
             tzdb,
         }
     }
 
-    /// Whether the guarding condition proved `node`'s literal read path
-    /// non-null, and no closure alias shadows its root.
+    /// Whether the guarding condition proved `node`'s read (a literal path
+    /// or a pure computed read, see [`guard_key`]) non-null, and no closure
+    /// alias shadows any identifier it reads.
     fn guarded(&self, node: &Node<'_>) -> bool {
         if self.non_null.is_empty() {
             return false;
         }
-        let Some(path) = crate::reads::literal_path(node) else {
+        let mut roots = Vec::new();
+        let Some(key) = guard_key(node, &mut roots) else {
             return false;
         };
-        let shadowed = self
-            .scopes
-            .iter()
-            .any(|scope| scope.alias.as_deref() == path.first().map(String::as_str));
-        !shadowed && self.non_null.contains(&path)
+        let shadowed = self.scopes.iter().any(|scope| {
+            scope
+                .alias
+                .as_ref()
+                .is_some_and(|alias| roots.contains(alias))
+        });
+        !shadowed && self.non_null.contains(&key)
     }
 
     /// The record a member read goes through: a guarded path reads as
@@ -2284,7 +2164,15 @@ impl<'a> Checker<'a> {
     }
 
     fn infer(&mut self, node: &Node<'_>, expected: Option<&T>) -> Option<T> {
-        let ty = self.infer_node(node, expected)?;
+        let mut ty = self.infer_node(node, expected)?;
+        if self.guarded(node)
+            && let T::Optional(inner) = ty
+        {
+            if let Some(path) = crate::reads::literal_path(node) {
+                self.cross_check_guards.push(path);
+            }
+            ty = *inner;
+        }
         self.types.insert(address(node), ty.clone());
         Some(ty)
     }
@@ -2346,17 +2234,27 @@ impl<'a> Checker<'a> {
                 on_true,
                 on_false,
             } => {
+                let guards_yes = null_guards(condition, true);
+                let guards_no = null_guards(condition, false);
                 let condition = self.boolean(condition);
+                let saved = self.non_null.len();
                 let empty = |n: &Node<'_>| matches!(n, Node::Array(items) if items.is_empty());
                 // An empty-list branch takes the other branch's type.
                 let (yes, no) = if expected.is_none() && empty(on_true) {
+                    self.non_null.extend(guards_no);
                     let no = self.infer(on_false, None);
+                    self.non_null.truncate(saved);
+                    self.non_null.extend(guards_yes);
                     (self.infer(on_true, no.as_ref()), no)
                 } else {
+                    self.non_null.extend(guards_yes);
                     let yes = self.infer(on_true, expected);
+                    self.non_null.truncate(saved);
+                    self.non_null.extend(guards_no);
                     let no = self.infer(on_false, expected.or(yes.as_ref()));
                     (yes, no)
                 };
+                self.non_null.truncate(saved);
                 let (yes, no) = (yes?, no?);
                 condition?;
                 match join(&yes, &no) {
@@ -2921,7 +2819,13 @@ impl<'a> Checker<'a> {
             }
             Operator::Logical(LogicalOperator::And | LogicalOperator::Or) => {
                 let l = self.boolean(left);
+                let saved = self.non_null.len();
+                self.non_null.extend(null_guards(
+                    left,
+                    matches!(operator, Operator::Logical(LogicalOperator::And)),
+                ));
                 let r = self.boolean(right);
+                self.non_null.truncate(saved);
                 l.and(r).map(|()| T::Bool)
             }
             Operator::Logical(LogicalOperator::NullishCoalescing) => {
@@ -2944,7 +2848,7 @@ impl<'a> Checker<'a> {
                         | T::ParsedTimestamp
                         | T::List(_)
                         | T::Record(_)) => {
-                            if self.allow_narrowed_null_checks {
+                            if self.allow_narrowed_null_checks || self.guarded(left) {
                                 ty
                             } else {
                                 return self.report(
@@ -2988,7 +2892,7 @@ impl<'a> Checker<'a> {
                         | T::ParsedTimestamp
                         | T::List(_)
                         | T::Record(_)) => {
-                            if self.allow_narrowed_null_checks {
+                            if self.allow_narrowed_null_checks || self.guarded(other) {
                                 Some(T::Bool)
                             } else {
                                 self.report(
@@ -3274,7 +3178,11 @@ impl<'a> Checker<'a> {
                     || !matches!(
                         arguments.get(2),
                         Some(Node::String(
-                            "refuse" | "toward_zero" | "half_even" | "half_away_from_zero"
+                            "refuse"
+                                | "toward_zero"
+                                | "half_even"
+                                | "half_away_from_zero"
+                                | "floor"
                         ))
                     )
                 {

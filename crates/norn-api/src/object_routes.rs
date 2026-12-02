@@ -1,4 +1,5 @@
 //! HOST-READ-2: authorized typed object pages and objects.
+//!
 //! Every read passes the shared HOST-READ-1 gate for the collection, then each
 //! row is decided on its own: a record appears only when the principal holds
 //! both Population and Values for that exact row. Visibility is applied
@@ -8,7 +9,7 @@
 //! get if the unreadable rows did not exist. The work behind a page is bounded
 //! by the collection, which only the server can grow; its latency is the one
 //! remaining channel. An absent, an invisible and a quarantined object refuse
-//! the same way. No table, column, row locator or SQL crosses this boundary.
+//! the same way. No table, column, row locator or SQL crosses this boundary
 
 use crate::{
     authz::{
@@ -55,6 +56,13 @@ pub trait ObjectAccess: Send + Sync {
         object_type: &str,
         row: Option<&ObjectRecord>,
     ) -> Result<norn_kernel::authz::AccessRequest, Refusal>;
+
+    /// A local read's policy and data revision, captured before authorization.
+    /// Every read section must agree with this fence.
+    #[doc(hidden)]
+    fn read_version(&self) -> Option<(u64, Option<(u64, u64)>)> {
+        None
+    }
 
     /// Fault-injection seam for tests: called inside each locked read section
     /// of a page, after its opening head check and before its reads. A host
@@ -276,9 +284,11 @@ fn uniform_row<'h, E: SqlEngine>(
     Ok((epoch, actor, every))
 }
 
+/// The collection gate, then the row gate asked once for every row of
 /// `object_type`, for a host whose read policy decides rows by their type
 /// alone (it is asked for [`norn_cell::compute::ALL_MEMBERS`]). The answer is
 /// whether the caller may also read the rows' values.
+///
 /// # Errors
 /// A denied collection or population gate (one opaque 403).
 pub fn uniform_gate<E: SqlEngine>(
@@ -300,6 +310,7 @@ pub fn uniform_gate<E: SqlEngine>(
 /// as [`crate::object_links::get_object_lineage`] and
 /// [`crate::object_review::get_object_findings`]). Fails closed with the opaque
 /// 403 before any row, manifest or engine call is touched.
+///
 /// # Errors
 /// A denied collection, population, values or sources gate (one opaque 403).
 pub(crate) fn uniform_sources_gate<E: SqlEngine>(
@@ -601,7 +612,11 @@ pub(crate) fn locked<E: SqlEngine, T>(
     let cell = host.cell()?;
     let reader = cell.store().read();
     let version = version_of(&reader)?;
-    if *start.get_or_insert(version) != version {
+    if access
+        .read_version()
+        .is_some_and(|expected| expected != version)
+        || *start.get_or_insert(version) != version
+    {
         return Err(snapshot_moved());
     }
     access.within_snapshot();
@@ -669,6 +684,7 @@ pub(crate) fn scan_listed<E: SqlEngine>(
         let (held, catalog, marked) = locked(host, access, &mut start, |reader| {
             held_and_marked(host, reader, &seen)
         })?;
+        scan.version = start.unwrap_or_default();
         for (((readable, row), quarantined), markings) in seen.into_iter().zip(held).zip(marked) {
             if quarantined {
                 scan.quarantined = scan.quarantined.saturating_add(1);
@@ -682,19 +698,18 @@ pub(crate) fn scan_listed<E: SqlEngine>(
                     row,
                 ));
             }
-        }
-        scan.version = start.unwrap_or_default();
-        let visible = u64::try_from(scan.listed.len())
-            .unwrap_or(u64::MAX)
-            .saturating_add(scan.quarantined);
-        if visible > u64::try_from(max).unwrap_or(u64::MAX) {
-            return Ok(scan);
+            // Stop at the same visible coordinate irrespective of where a raw
+            // SQL batch ended. Denied rows cannot change totals or summaries.
+            let visible = scan
+                .listed
+                .len()
+                .saturating_add(usize::try_from(scan.quarantined).unwrap_or(usize::MAX));
+            if visible > max || scan.listed.len() >= want {
+                return Ok(scan);
+            }
         }
         if ended {
             scan.exhausted = true;
-            return Ok(scan);
-        }
-        if scan.listed.len() >= want {
             return Ok(scan);
         }
     }
@@ -727,6 +742,7 @@ fn continued(text: Option<&str>, bound: [&str; 3]) -> Result<Option<Cursor>, Ref
 }
 
 /// HOST-READ-3: one page of a grid query over a concept's objects.
+///
 /// # Errors
 /// A denied gate (the opaque 403), an undeclared type (404), an invalid query
 /// (400 with every violation), a cursor that does not continue it (400
@@ -863,6 +879,7 @@ pub fn get_object_query_within<E: SqlEngine>(
 /// Population alone; absent, invisible and quarantined objects refuse alike.
 /// Row authorization runs outside the cell lock; the row and its quarantine
 /// are read under one snapshot.
+///
 /// # Errors
 /// As [`get_object`], and a commit between the row read and the closing
 /// snapshot check, withheld or not (409 `object.snapshot_moved`, `retryable`).

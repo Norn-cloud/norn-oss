@@ -671,6 +671,7 @@ pub fn evaluate_with_budget<E: SqlEngine>(
 /// admits are part of the result, and the bound counts visible items only,
 /// so a hidden object never shortens (and so reveals itself in) a result
 /// (per-object read authorization of subscriptions).
+///
 /// # Errors
 /// SQL engine or decode errors; an unknown type.
 pub fn evaluate_visible_with_budget<E: SqlEngine>(

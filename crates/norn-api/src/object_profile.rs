@@ -1,10 +1,12 @@
 //! HOST-READ-5: `GET /v1/objects/{type}:profile`, a column profile of the
 //! caller's authorized snapshot of a concept's objects.
+//!
 //! The profile reads the same snapshot a grid query reads, through the same
 //! gates: the collection gate first, then each row on its own. Only rows
 //! whose values the caller may see are profiled; a withheld row is counted as
 //! withheld and none of its values is counted anywhere. Quarantined rows are
 //! left out, as on a page.
+//!
 //! The engine is the native exact one: decimals are compared exactly,
 //! quantiles are taken by rank (nearest rank, never interpolated), and no
 //! number passes through a float. The work is bounded by the same visible-row
@@ -416,6 +418,7 @@ fn fill(out: &mut NornPropertyProfile, sorted: &[RuntimeValue]) {
 }
 
 /// HOST-READ-5: profile the caller's authorized snapshot of `object_type`.
+///
 /// # Errors
 /// A denied gate (the opaque 403), an undeclared type (404), an engine that
 /// cannot prove one snapshot (503), a commit while the snapshot was read
@@ -428,6 +431,22 @@ pub fn get_object_profile<E: SqlEngine>(
     object_type: &str,
     access: &dyn ObjectAccess,
 ) -> Result<NornObjectProfile, Refusal> {
+    get_object_profile_within(host, scope, actor, object_type, access, MAX_QUERY_SCAN)
+}
+
+/// The profile under the same visible-row bound as a normal request.
+/// This test seam changes no production limit.
+/// # Errors
+/// As [`get_object_profile`].
+#[doc(hidden)]
+pub fn get_object_profile_within<E: SqlEngine>(
+    host: &DevHost<E>,
+    scope: &ScopeQuery,
+    actor: Option<&str>,
+    object_type: &str,
+    access: &dyn ObjectAccess,
+    max_scan: usize,
+) -> Result<NornObjectProfile, Refusal> {
     let (_epoch, actor) = collection(host, scope, actor, object_type, access)?;
     let properties =
         crate::object_routes::effective_properties(host, object_type)?.ok_or_else(not_found)?;
@@ -436,7 +455,7 @@ pub fn get_object_profile<E: SqlEngine>(
         access,
         &actor,
         object_type,
-        (None, usize::MAX, MAX_QUERY_SCAN),
+        (None, usize::MAX, max_scan),
     )?;
     let readable: Vec<_> = scan
         .listed
@@ -450,7 +469,7 @@ pub fn get_object_profile<E: SqlEngine>(
         withheld_rows: count(withheld),
         quarantined_rows: scan.quarantined,
         approximate: !scan.exhausted,
-        scan_limit: count(MAX_QUERY_SCAN),
+        scan_limit: count(max_scan),
         engine: "cell".into(),
         properties: properties
             .iter()

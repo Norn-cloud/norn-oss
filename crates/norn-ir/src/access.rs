@@ -1,9 +1,11 @@
 //! Typed Access root: the payload of a `policy` artifact.
+//!
 //! The rulings' "Access" primitive (2026-08-27 §2/§7, 2026-09-25 §2) is carried
 //! on the wire by the existing `policy` kind; the kind string is unchanged. An
 //! action's [`crate::AccessRef`] names a policy artifact.
 //!
 //! Three forms, selected by their members:
+//!
 //! - [`AccessIr`] (`accessVersion` present): the restricted access
 //!   predicate (`allOf`, mandatory structural `scope` conjunct, directional
 //!   `rel`, roles), compiled to Cedar by `norn-authz` at admission, never from
@@ -187,13 +189,15 @@ pub struct ApprovalPolicyRoot {
     pub extensions: Option<JsonObject>,
 }
 
-/// Restricted `AccessIR` v1 (/§7, retained by
-/// 2026-09-25): the typed access predicate that `norn-authz` compiles to Cedar.
+/// Restricted `AccessIR` v1 is the typed access predicate that
+/// `norn-authz` compiles to Cedar.
+///
 /// The grammar is closed. A rule is a conjunction (`allOf`) of typed
 /// conditions under a **mandatory structural `scope` conjunct**; there is no
 /// expression node, so an arbitrary ZEN Expression (or Cedar text) cannot be
 /// carried here. Expressions may only compute typed context values outside
 /// Cedar; a rule compares such a value through [`AccessCondition::Context`].
+///
 /// The [`PolicyRoot::Access`] form of a `policy` artifact.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

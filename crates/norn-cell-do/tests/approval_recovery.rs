@@ -18,8 +18,8 @@
 use std::path::{Path, PathBuf};
 
 use super::step_cell::{
-    APPROVER, Cell, DERIVES_LOSS, FLOW_ID, MELT_ACTION, NAMES, NOW, OPERATOR, REVOKED, SCOPE, call,
-    call_with, cell_on, melt_body, melt_store_on,
+    APPROVER, Cell, DERIVES_LOSS, FLOW_ID, MELT_ACTION, NAMES, NOW, OPERATOR, REVOKED, SCOPE,
+    admit_and_install, call, call_with, cell_on, melt_body, melt_store_on,
 };
 use norn_api::timers::{DueWork, next_due, run_due};
 use norn_cell::engine::{
@@ -48,26 +48,10 @@ fn store(path: &Path) -> CellStore<NativeEngine> {
 
 /// Install the approval gating the melt action, deciders `admin`.
 fn gate<E: SqlEngine>(cell: &Cell<E>) {
-    let mut body = json!({ "kind": "approval", "id": APPROVAL_ID, "payload": {
+    let body = json!({ "kind": "approval", "id": APPROVAL_ID, "payload": {
         "action": MELT_ACTION, "decider": { "roles": ["admin"] },
         "question": "Convert this melt?", "risk": "high" } });
-    let (status, admitted) = call(
-        cell,
-        "POST",
-        "/v1/definitions:admit",
-        OPERATOR,
-        &body.to_string(),
-    );
-    assert_eq!(status, 200, "{admitted}");
-    body["signoff"] = json!({ "restatementSha256": admitted["restatementSha256"] });
-    let (status, installed) = call(
-        cell,
-        "POST",
-        "/v1/definitions:install",
-        OPERATOR,
-        &body.to_string(),
-    );
-    assert_eq!(status, 200, "{installed}");
+    admit_and_install(cell, body, None);
 }
 
 /// The melt object as the operator reads it: its status and document.
@@ -257,7 +241,7 @@ fn an_approved_call_lost_to_a_restart_is_visible_and_the_retry_commits_it_once()
     assert_eq!(commit_count(&path), before, "nothing new");
 }
 
-/// APPROVAL-RECOVERY-REPLAY (S2): the approver's replay of the decide never
+/// APPROVAL-RECOVERY-REPLAY: the approver's replay of the decide never
 /// runs the call: the approver's request cannot carry the requester's
 /// current authority. The call stays approved and not executed until the
 /// requester's own retry commits it, once.
@@ -293,7 +277,7 @@ fn melt_as_approver<E: SqlEngine>(cell: &Cell<E>) -> u16 {
     .0
 }
 
-/// APPROVAL-RECOVERY-REVOKED (S2): the requester's roles are revoked after
+/// APPROVAL-RECOVERY-REVOKED: the requester's roles are revoked after
 /// the call parked. Neither the approval nor its replay runs the call with
 /// the roles recorded when it parked, and the requester's own retry is
 /// decided under its current authority: denied, and not recorded, so the
@@ -382,7 +366,7 @@ fn restore(path: &Path, target: &Path, directory: &Path) {
     });
 }
 
-/// APPROVAL-RECOVERY-REFUSED (S11): the approved call is refused when the
+/// APPROVAL-RECOVERY-REFUSED: the approved call is refused when the
 /// requester's retry runs it (another call created the melt first), and the
 /// refusal is recorded with the category it was served with: every later
 /// retry, and a cell restored from the export, answers exactly that
@@ -447,30 +431,13 @@ fn revise_gate_from<E: SqlEngine>(cell: &Cell<E>, revision: u64) {
     } else {
         format!("Convert this melt now ({revision})?")
     };
-    let mut body = json!({ "kind": "approval", "id": APPROVAL_ID, "payload": {
+    let body = json!({ "kind": "approval", "id": APPROVAL_ID, "payload": {
         "action": MELT_ACTION, "decider": { "roles": ["admin"] },
         "question": question, "risk": "high" } });
-    let (status, admitted) = call(
-        cell,
-        "POST",
-        "/v1/definitions:admit",
-        OPERATOR,
-        &body.to_string(),
-    );
-    assert_eq!(status, 200, "{admitted}");
-    body["signoff"] = json!({ "restatementSha256": admitted["restatementSha256"] });
-    body["expectedVersion"] = json!(revision);
-    let (status, installed) = call(
-        cell,
-        "POST",
-        "/v1/definitions:install",
-        OPERATOR,
-        &body.to_string(),
-    );
-    assert_eq!(status, 200, "{installed}");
+    admit_and_install(cell, body, Some(revision));
 }
 
-/// APPROVAL-RECOVERY-UPGRADE (S9): a cell whose approval was recorded
+/// APPROVAL-RECOVERY-UPGRADE: a cell whose approval was recorded
 /// before approved calls were (its file has no `_norn_approved_call`) is
 /// upgraded in place when it opens: the approval carries its call exactly
 /// as an export restore of the same ledger rebuilds it, before and after

@@ -1,10 +1,12 @@
 //! HOST-INSTALL-1: change a running cell's kernel definitions, plan first.
+//!
 //! `POST /v1/cell/definitions:plan` and `POST /v1/cell/definitions:apply`
 //! take a pack's artifacts (none in a reserved namespace) and admit them over
 //! the cell's active set the way an install does ([`kernel_set::admit_over`]):
 //! the retained artifacts, any of the same id replaced by its new version,
 //! re-admitted whole on the base the retained receipt records. Nothing is
 //! removed through this path.
+//!
 //! - **Authority** is [`Operation::WriteDefinitions`](crate::authz::Operation::WriteDefinitions) (the grant table's
 //!   definition writers: owner and admin), decided with the explicit scope
 //!   before the body is read. Anyone else gets the one opaque 403.
@@ -389,13 +391,14 @@ fn candidate<E: SqlEngine>(
         &added,
         &changed,
     ));
-    let unchanged = admitted.canonical_set == active.canonical_set;
-    let (model, new_object_types, next_version, checked_objects) = {
+    let (model, unchanged, new_object_types, next_version, checked_objects) = {
         let cell = host.cell()?;
         let store = cell.store();
         let serving = serves_actions(store.model());
         let model = reopen_model(&admitted.canonical_set, serving)
             .map_err(|refusal| unservable(refusal.explanation))?;
+        let unchanged = admitted.canonical_set == active.canonical_set
+            && !crate::action_admission::gains_function_commands(serving, &model);
         let (next_version, checked) = if unchanged {
             (active.version, 0)
         } else {
@@ -420,7 +423,7 @@ fn candidate<E: SqlEngine>(
             .filter(|name| !served.contains(name))
             .map(str::to_owned)
             .collect();
-        (model, new_object_types, next_version, checked)
+        (model, unchanged, new_object_types, next_version, checked)
     };
     Ok((
         Candidate {
@@ -692,7 +695,7 @@ pub struct SourceApproval {
     pub restatement: Option<String>,
 }
 
-/// The dev host's source approvals: each of
+/// The dev host's source approvals (DEV-DEFINITIONS-1): each of
 /// `declared` (`(id, payload)`) admitted, restated and signed by `actor` at
 /// `signed_at` the way `:apply` admits an approval riding a set, against
 /// `canonical_set`'s actions; and the retirement of every active approval
@@ -701,6 +704,7 @@ pub struct SourceApproval {
 /// approvals append nothing. The revisions ride one install of the set
 /// ([`DevHost::install_definitions_riding`]), so none of them, and no
 /// action of the set, is ever live without the others.
+///
 /// # Errors
 /// The id of the first refused approval and its refusal; a refusal returns
 /// nothing to commit.

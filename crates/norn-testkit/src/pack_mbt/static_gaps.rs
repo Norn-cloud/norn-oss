@@ -1,4 +1,5 @@
 //! Static Structural Gap Detector over admitted pack IR.
+//!
 //! Operates strictly on IR (no IO, no runtime cell) and labels every finding
 //! honestly as [`EvidenceLevel::Structural`] or [`EvidenceLevel::ExhaustiveFinite`].
 //! Never invents business policy: high-impact actions lacking separation-of-duties

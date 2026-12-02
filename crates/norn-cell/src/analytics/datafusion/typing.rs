@@ -6,7 +6,7 @@ use super::super::{Column, ColumnKind, PointLaw};
 use super::values::{Cell, Dec, DecError, in_bulk_domain, parse_date, parse_timestamp};
 use super::{Outcome, refusal};
 
-/// A number the per-row decoder cannot hold exactly (S4).
+/// A number the per-row decoder cannot hold exactly.
 const OUT_OF_RANGE: &str = "bulk.out_of_range";
 const LAW: &str = "bulk.unsupported_law";
 

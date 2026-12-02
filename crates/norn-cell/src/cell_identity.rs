@@ -51,11 +51,12 @@ pub(crate) fn read(engine: &impl SqlEngine) -> Result<Option<CellId>, CellError>
 }
 
 /// Every export record committed after `checkpoint` (or every record, with
-/// none) names this cell's identity.
+/// none) names this cell's identity (OPEN-CHECKPOINT-1).
+///
 /// The current binding is live state, so a checkpoint never exempts it: the
 /// last export record at or before the checkpoint must be the one it pinned
 /// (same commit, same stored digest), hash-verify and name the current
-/// identity too (S2). Changing the binding, even together
+/// identity too. Changing the binding, even together
 /// with that record and its stored digest, therefore refuses an open at a
 /// head checkpoint, where no record follows it, as it refuses a genesis
 /// open.
@@ -70,9 +71,10 @@ pub(crate) fn verify_history_after(
     verify_records_between(engine, commits, u64::MAX)
 }
 
-/// The checkpoint's export pin (S2): the last record at or
+/// The checkpoint's export pin: the last record at or
 /// before it is the one it pinned, hash-verifies and names the live
-/// binding. Shared by the open, the scrub and every advancement (S3).
+/// binding. Shared by the open, the scrub and every advancement.
+///
 /// # Errors
 /// A different, missing or foreign record; SQL failures.
 pub(crate) fn verify_export_pin(
@@ -245,6 +247,7 @@ impl<E: SqlEngine> CellStore<E> {
     }
 
     /// CELL-ID-1: validate an explicitly expected identity; never adopt an old file.
+    ///
     /// # Errors
     /// Missing, malformed or different identity.
     pub fn require_cell_id(&self, expected: &CellId) -> Result<(), CellError> {

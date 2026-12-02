@@ -53,7 +53,7 @@ pub const IDENTIFIER_TOO_LONG: &str = "identifier.validation.too_long";
 /// checked by Ring-0 `norn-checker` alone without Ring-1 `norn-ui-checker`.
 pub const WIDGET_RING1_REQUIRED: &str = "widget.validation.ring1_required";
 
-/// Method-call sugar for [`validate_artifact`], so `artifact.validate` keeps
+/// Method-call sugar for [`validate_artifact`], so `artifact.validate()` keeps
 /// working for callers after the validator moved out of `norn-ir`.
 pub trait ArtifactValidation {
     /// Validate the envelope and its kind payload; see [`validate_artifact`].
@@ -70,6 +70,7 @@ impl ArtifactValidation for ArtifactEnvelope {
     }
 }
 /// Validate one artifact envelope and its kind payload.
+///
 /// Moved verbatim from `norn_ir::ArtifactEnvelope::validate`; the
 /// diagnostics (codes, messages, paths) are unchanged for Ring-0 kinds.
 /// `ArtifactPayload::Widget` fails closed here because widget validation lives

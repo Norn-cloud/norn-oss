@@ -1,4 +1,5 @@
 //! CONS-LINEAR-1 decision core: one writer's weighted coefficient balance.
+//!
 //! This file imports nothing from the crate, so the pinned Charon/Aeneas
 //! extract the production body standalone (`scripts/verify-checker-certificates-aeneas.sh`).
 //! The glue in `conservation.rs` supplies exact rationals and the scope/unit
@@ -36,6 +37,7 @@ pub enum Refusal<N> {
 /// scope/unit class; `rows[i]` is its affine delta (parameter columns, then the
 /// constant). Accepts only when, in every class and every column, the weighted
 /// coefficients sum to exactly zero.
+///
 /// # Errors
 /// Malformed shape, representation overflow, or a nonzero weighted total.
 pub fn check_writer<N: ExactArithmetic>(

@@ -28,6 +28,21 @@ use serde_json::{Value, json};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
+/// `check_artifact_set` of `candidates` over the installed `base`.
+fn check_over(
+    candidates: &[ArtifactEnvelope],
+    base: &[ArtifactEnvelope],
+) -> Vec<norn_checker::Diagnostic> {
+    check_artifact_set(
+        candidates,
+        &EntityArtifactSetContext {
+            registry: &BTreeSet::new(),
+            base,
+            tenant: None,
+        },
+    )
+}
+
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
@@ -42,61 +57,25 @@ fn load_envelope(path: &Path) -> TestResult<ArtifactEnvelope> {
 
 fn core_base_artifacts() -> TestResult<Vec<ArtifactEnvelope>> {
     let core = repo_root().join("registry/core/artifacts");
+    let rea = repo_root().join("registry/packs/rea/artifacts");
     let mut base = Vec::new();
-    for name in [
-        "core.Agent.interface.json",
-        "core.TimeInterval.interface.json",
-        "core.value_types.entity.json",
-        "core.time.json",
+    for (dir, name) in [
+        (&rea, "core.Agent.interface.json"),
+        (&core, "core.TimeInterval.interface.json"),
+        (&core, "core.value_types.entity.json"),
+        (&core, "core.time.json"),
+        (&core, "core.profile.json"),
     ] {
-        base.push(load_envelope(&core.join(name))?);
+        base.push(load_envelope(&dir.join(name))?);
     }
-    base.push(load_envelope(
+    let privacy_markings = load_envelope(
         &repo_root().join("registry/privacy/artifacts/privacy.markings.entity.json"),
-    )?);
-    let extra_markings: ArtifactEnvelope = serde_json::from_value(json!({
-        "irVersion": "0.1",
-        "artifactId": "core.extra_markings.entity",
-        "kind": "entity",
-        "namespace": "core",
-        "name": "Core extra markings",
-        "version": "0.1.0",
-        "lifecycle": "active",
-        "scope": {},
-        "dependencies": [],
-        "provenance": { "source": "system" },
-        "payload": {
-            "entityVersion": "2.0",
-            "markings": [
-                {
-                    "id": "pii.financial",
-                    "label": "Financial PII",
-                    "severity": "high",
-                    "category": "pii.financial",
-                    "mask": { "kind": "redacted" }
-                },
-                {
-                    "id": "confidential.finance",
-                    "label": "Confidential finance",
-                    "severity": "high",
-                    "category": "confidential.finance",
-                    "mask": { "kind": "redacted" }
-                },
-                {
-                    "id": "pii.health",
-                    "label": "Health PII",
-                    "severity": "high",
-                    "category": "pii.health",
-                    "mask": { "kind": "redacted" }
-                }
-            ]
-        }
-    }))?;
+    )?;
     assert!(
-        extra_markings.validate().is_ok(),
-        "extra markings envelope validates"
+        privacy_markings.validate().is_ok(),
+        "shipped privacy markings envelope validates"
     );
-    base.push(extra_markings);
+    base.push(privacy_markings);
     Ok(base)
 }
 
@@ -125,14 +104,7 @@ fn law_payload(artifacts: &[ArtifactEnvelope], artifact_id: &str) -> TestResult<
 fn data_pack_admits_cleanly_over_core_base() -> TestResult {
     let base = core_base_artifacts()?;
     let data = data_pack_artifacts()?;
-    let findings = check_artifact_set(
-        &data,
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &base,
-            tenant: None,
-        },
-    );
+    let findings = check_over(&data, &base);
     assert_eq!(
         findings,
         [],
@@ -256,14 +228,7 @@ fn quality_case_planted_trap_triggers_soundness_refusal() -> TestResult {
         .into_iter()
         .map(serde_json::from_value)
         .collect::<Result<_, _>>()?;
-    let trap_findings = check_artifact_set(
-        &trapped_envelopes,
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &base,
-            tenant: None,
-        },
-    );
+    let trap_findings = check_over(&trapped_envelopes, &base);
     assert!(
         trap_findings
             .iter()
@@ -331,14 +296,7 @@ fn snapshot_record_supersedes_is_acyclic_and_rejects_subtype_weakening() -> Test
         }
     }))?;
     with_weaker_sub.push(weaker_subtype);
-    let findings = check_artifact_set(
-        &with_weaker_sub,
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &base,
-            tenant: None,
-        },
-    );
+    let findings = check_over(&with_weaker_sub, &base);
     assert!(
         findings
             .iter()
@@ -440,14 +398,7 @@ fn data_causal_1_laws_refuse_second_hop_and_weakening() -> TestResult {
         .into_iter()
         .map(serde_json::from_value)
         .collect::<Result<_, _>>()?;
-    let hop_findings = check_artifact_set(
-        &second_hop_envelopes,
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &base,
-            tenant: None,
-        },
-    );
+    let hop_findings = check_over(&second_hop_envelopes, &base);
     assert!(
         hop_findings.iter().any(|d| {
             d.code.as_str() == law_codes::UNKNOWN_BINDING && d.message.contains("is a second hop")
@@ -490,14 +441,7 @@ fn data_causal_1_laws_refuse_second_hop_and_weakening() -> TestResult {
         json!("self.derivation_id != 'exempt'"),
     );
     let replacement_env: ArtifactEnvelope = serde_json::from_value(replacement)?;
-    let replace_findings = check_artifact_set(
-        &[replacement_env],
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &installed,
-            tenant: None,
-        },
-    );
+    let replace_findings = check_over(&[replacement_env], &installed);
     assert!(
         replace_findings
             .iter()

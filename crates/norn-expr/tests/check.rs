@@ -581,11 +581,7 @@ fn review_counterexamples_are_rejected() {
         ("string(actor)", UNSUPPORTED_CONSTRUCT),
         ("number('x')", UNSUPPORTED_CONSTRUCT),
         ("number(self.name)", UNSUPPORTED_CONSTRUCT),
-        (
-            "(actor.actorKind == 'user' ? {a: 1} : {}).a + 1",
-            TYPE_ERROR,
-        ),
-        ("[{a: 1}, {}]", TYPE_ERROR),
+        ("(actor.actorKind == 'user' ? {a: 1} : {}).a + 1", NULLABLE),
         // Removed legacy date methods and d() registry entries fail to compile.
         ("self.launched_at.year()", SYNTAX),
         ("d(self.name, 'UTC').year()", SYNTAX),
@@ -2994,4 +2990,266 @@ fn inherited_expression_permits_narrowed_null_checks_without_weakening_strict_mo
         Err(vec![codes::NULLABLE])
     );
     Ok(())
+}
+
+#[test]
+fn explicit_null_guards_narrow_only_the_selected_branch() {
+    let env = ZenTypeEnv::input_only(
+        std::collections::BTreeMap::from([("amount".to_owned(), Type::Integer.optional())]),
+        EnvOptions::default(),
+    )
+    .expect("environment");
+    for source in [
+        "input.amount != null and input.amount > 0",
+        "input.amount == null or input.amount > 0",
+        "input.amount == null ? false : input.amount > 0",
+        "input.amount != null ? input.amount > 0 : false",
+    ] {
+        assert!(
+            check(&env, source, &Type::Bool).is_ok(),
+            "{source}: {:?}",
+            check(&env, source, &Type::Bool)
+        );
+        for value in [Value::Null, Value::Number("2".parse().expect("number"))] {
+            let expression = Expression::compile(source).expect("compile");
+            let context = Value::object([("input", Value::object([("amount", value)]))]);
+            assert!(
+                expression
+                    .evaluate_metered(&context, EvaluationBudget::new(1000))
+                    .result
+                    .is_ok()
+            );
+        }
+    }
+    for source in [
+        "input.amount > 0",
+        "input.amount != null or input.amount > 0",
+        "input.amount == null and input.amount > 0",
+        "input.amount != null ? false : input.amount > 0",
+        "(input.amount != null and input.amount > 0) or input.amount > 1",
+    ] {
+        assert!(check(&env, source, &Type::Bool).is_err(), "{source}");
+    }
+}
+
+#[test]
+fn explicit_rounding_at_signed_ties_and_maximum_scale() {
+    let env = ZenTypeEnv::input_only(std::collections::BTreeMap::new(), EnvOptions::default())
+        .expect("env");
+    let empty = Value::object([] as [(&str, Value); 0]);
+    for (mode, positive_tie, negative_tie, max_scale_negative) in [
+        ("refuse", None, None, None),
+        ("toward_zero", Some("1"), Some("-1"), Some("-1")),
+        ("half_even", Some("1"), Some("-1"), Some("-1")),
+        (
+            "half_away_from_zero",
+            Some("1.01"),
+            Some("-1.01"),
+            Some("-1.000000000000000001"),
+        ),
+        (
+            "floor",
+            Some("1"),
+            Some("-1.01"),
+            Some("-1.000000000000000001"),
+        ),
+    ] {
+        for (input, scale, expected) in [
+            ("1.005", 2, positive_tie),
+            ("-1.005", 2, negative_tie),
+            ("-1.0000000000000000005", 18, max_scale_negative),
+            ("-1.000000000000000001", 18, Some("-1.000000000000000001")),
+        ] {
+            let source = format!("round({input}, {scale}, '{mode}')");
+            let expression = Expression::compile(&source).expect("compile");
+            check_expression(&expression, &env, &Type::Number).expect("admit");
+            let result = expression.evaluate_admitted_metered(
+                &empty,
+                EvaluationBudget::new(1000),
+                &env,
+                &Type::Number,
+            );
+            if let Some(expected) = expected {
+                assert_eq!(
+                    result.result.expect("evaluate").into_value(),
+                    Value::Number(expected.parse().expect("decimal")),
+                    "{source}"
+                );
+            } else {
+                assert!(result.result.is_err(), "{source}");
+            }
+        }
+    }
+    for source in ["round(1.005, 19, 'floor')", "round(1.005, 2, 'unknown')"] {
+        let expression = Expression::compile(source);
+        assert!(
+            expression.is_err()
+                || check_expression(&expression.expect("compile"), &env, &Type::Number).is_err()
+        );
+    }
+}
+
+#[test]
+fn heterogeneous_patches_join_missing_fields_as_nullable() {
+    let env = ZenTypeEnv::input_only(std::collections::BTreeMap::new(), EnvOptions::default())
+        .expect("env");
+    assert!(check(&env, "[{a: 1}, {}]", &Type::Json).is_ok());
+    let source = "[{op: 'patch', objectType: 'Invoice', key: 'invoice', patch: {paid: 1, remaining: 2}}, {op: 'patch', objectType: 'Settlement', key: 'settlement', patch: {allocated: 1}}]";
+    assert!(
+        check(&env, source, &Type::Json).is_ok(),
+        "{:?}",
+        check(&env, source, &Type::Json)
+    );
+    // Missing members remain nullable; a heterogeneous list cannot establish
+    // that every patch carries the invoice-only field.
+    let unsafe_read = format!("map({source}, #.patch.paid + 1)");
+    assert!(check(&env, &unsafe_read, &Type::Json).is_err());
+}
+
+/// A computed lookup returned into a nullable Decimal is
+/// lowered to `(e) == null ? null : round((e), ..)`. The generated guard must
+/// narrow the identical computed read, and the cost must stay finite.
+#[test]
+fn guarded_computed_lookup_reaches_nullable_decimal_output() {
+    let env = ZenTypeEnv::input_only(
+        std::collections::BTreeMap::from([
+            ("kind".to_owned(), Type::enumeration(["sale", "refund"])),
+            ("saleAmount".to_owned(), decimal(2)),
+            ("refundAmount".to_owned(), decimal(2)),
+        ]),
+        EnvOptions::default(),
+    )
+    .expect("env");
+    let output = decimal(2).optional();
+    let amount = || Value::Number("12.34".parse().expect("decimal"));
+    let context = |kind: &str| {
+        Value::object([(
+            "input",
+            Value::object([
+                ("kind", Value::String(kind.to_owned())),
+                ("saleAmount", amount()),
+                ("refundAmount", amount()),
+            ]),
+        )])
+    };
+    for source in [
+        "({sale: input.saleAmount})[input.kind]",
+        "({sale: input.saleAmount})[trim(input.kind)]",
+        "({sale: input.saleAmount})[lower(trim(input.kind))] != null ? ({sale: input.saleAmount})[lower(trim(input.kind))] + input.refundAmount : null",
+        "({sale: input.saleAmount})[input.kind] != null ? round(({sale: input.saleAmount})[input.kind], 2, 'floor') : null",
+        "({sale: input.saleAmount})[input.kind] == null ? null : ({sale: input.saleAmount})[input.kind] + input.refundAmount",
+    ] {
+        let expression = Expression::compile(source).expect("compile");
+        let checked = expression
+            .check_typed(&env, &output)
+            .unwrap_or_else(|diagnostics| panic!("{source}: {diagnostics:?}"));
+        let units = checked.cost().units();
+        assert!(
+            units <= ResourceLimitProfile::norn_limits_v1().decide.fuel_units,
+            "{source}: {units}"
+        );
+        let hit = expression
+            .evaluate_typed_metered(
+                &context("sale"),
+                EvaluationBudget::new(units),
+                &env,
+                &output,
+            )
+            .result
+            .unwrap_or_else(|error| panic!("{source}: {error:?}"))
+            .into_value();
+        assert!(matches!(hit, Value::Number(_)), "{source}: {hit:?}");
+        let miss = expression
+            .evaluate_typed_metered(
+                &context("refund"),
+                EvaluationBudget::new(units),
+                &env,
+                &output,
+            )
+            .result
+            .unwrap_or_else(|error| panic!("{source}: {error:?}"))
+            .into_value();
+        assert_eq!(miss, Value::Null, "{source}");
+    }
+    assert_eq!(
+        Expression::compile("({sale: input.saleAmount})[input.kind]")
+            .expect("compile")
+            .evaluate_typed_metered(&context("sale"), EvaluationBudget::default(), &env, &output)
+            .result
+            .expect("evaluate")
+            .into_value(),
+        amount()
+    );
+    // Negative: no guard, a guard on a different read, or a guard that does
+    // not hold in the selected branch never lets `null` reach arithmetic or
+    // an explicit rounding site; the refusal is a type finding, not fuel.
+    for source in [
+        "round(({sale: input.saleAmount})[input.kind], 2, 'floor')",
+        "({sale: input.saleAmount})[input.kind] + input.refundAmount",
+        "({sale: input.saleAmount})[trim(input.kind)] != null ? ({sale: input.saleAmount})[lower(input.kind)] + input.refundAmount : null",
+        "({sale: input.saleAmount})[input.kind] != null ? ({sale: input.refundAmount})[input.kind] + input.refundAmount : null",
+        "({sale: input.saleAmount})[input.kind] != null ? null : ({sale: input.saleAmount})[input.kind] + input.refundAmount",
+        "({sale: input.saleAmount})[input.kind] != null or ({sale: input.saleAmount})[input.kind] > input.refundAmount ? input.refundAmount : null",
+    ] {
+        let found = check(&env, source, &output).expect_err(source);
+        assert!(found.contains(&codes::NULLABLE), "{source}: {found:?}");
+        assert!(
+            !found.contains(&codes::COST_EXCEEDS_BUDGET),
+            "{source}: {found:?}"
+        );
+    }
+}
+
+/// The exact ZEN text `norn-authoring` renders for
+/// guarded action preconditions (`action_precondition_null_guards_narrow_like_zen`)
+/// narrows here too, and the unguarded renderings refuse as nullable.
+#[test]
+fn authoring_rendered_null_guards_admit_in_zen() {
+    let guarded = [
+        "(input.amount != null) and (input.amount > 0)",
+        "(input.amount == null) or (input.amount > 0)",
+        "(input.amount != null) ? (input.amount > 0) : false",
+    ];
+    let unguarded = [
+        "input.amount > 0",
+        "(input.amount != null) or (input.amount > 0)",
+        "(input.amount == null) and (input.amount > 0)",
+        "(input.amount != null) ? false : (input.amount > 0)",
+        "((input.amount != null) and (input.amount > 0)) or (input.amount > 1)",
+    ];
+    for amount in [Type::Integer, decimal(2)] {
+        let env = ZenTypeEnv::input_only(
+            std::collections::BTreeMap::from([("amount".to_owned(), amount.clone().optional())]),
+            EnvOptions::default(),
+        )
+        .expect("env");
+        for source in guarded {
+            let found = check(&env, source, &Type::Bool);
+            if matches!(amount, Type::Integer) {
+                assert!(found.is_ok(), "{source}: {found:?}");
+            }
+            assert!(
+                found
+                    .as_ref()
+                    .err()
+                    .is_none_or(|found_codes| !found_codes.contains(&codes::NULLABLE)),
+                "{amount} {source}: {found:?}"
+            );
+            for value in [Value::Null, Value::Number("2".parse().expect("number"))] {
+                let context = Value::object([("input", Value::object([("amount", value)]))]);
+                let result = Expression::compile(source)
+                    .expect("compile")
+                    .evaluate_metered(&context, EvaluationBudget::new(1000))
+                    .result;
+                assert!(result.is_ok(), "{source}: {result:?}");
+            }
+        }
+        for source in unguarded {
+            let found = check(&env, source, &Type::Bool).expect_err(source);
+            assert!(
+                found.contains(&codes::NULLABLE),
+                "{amount} {source}: {found:?}"
+            );
+        }
+    }
 }

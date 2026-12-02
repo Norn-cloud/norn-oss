@@ -37,7 +37,7 @@ export interface Shape {
 
 export type ShapeName =
   | "ActionCommit" | "TraceContext" | "ActionReceipt" | "PendingDecision"
-  | "NornActionUiEffects" | "NornActionInputLink" | "NornActionSummary" | "NornActionCatalog"
+  | "NornActionUiEffects" | "NornActionInputLink" | "NornActionInterval" | "NornActionIntervalBound" | "NornActionSummary" | "NornActionCatalog"
   | "Refusal" | "RefusalDiagnostic" | "RefusalSpan" | "NornIrRefusalReason" | "NornIrDataQualityRuleRef" | "NornIrInvariantOwner"
 
 const string: Check = { kind: "string" }
@@ -66,6 +66,8 @@ export const SHAPES: Readonly<Record<ShapeName, Check>> = {
   PendingDecision: object({ id: string, expiresAtMs: count }),
   NornActionUiEffects: object({ destructive: boolean, irreversible: boolean, money: { kind: "array", of: string } }),
   NornActionInputLink: object({ field: string, objectKind: string }),
+  NornActionInterval: object({ start: shape("NornActionIntervalBound"), end: shape("NornActionIntervalBound") }),
+  NornActionIntervalBound: object({ input: string, property: string }),
   NornActionSummary: object(
     {
       actionId: string, title: string, objectKind: string, objectIdField: string, inputSchema: { kind: "record" }, uiEffects: shape("NornActionUiEffects"),
@@ -75,6 +77,7 @@ export const SHAPES: Readonly<Record<ShapeName, Check>> = {
       description: { kind: "nullable", of: string },
       toState: { kind: "nullable", of: string },
       inputLinks: { kind: "array", of: shape("NornActionInputLink") },
+      interval: nullOr("oneOf", shape("NornActionInterval")),
     },
   ),
   NornActionCatalog: object({ definitionsVersion: count, items: { kind: "array", of: shape("NornActionSummary") } }),

@@ -107,6 +107,8 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         Ok(())
     }
 
+    /// Identities of `root` with any source or identity finding, the
+    /// candidates an analytical answer checks for exclusion.
     pub(crate) fn source_finding_keys(&self, root: &str) -> Result<BTreeSet<String>, CellError> {
         self.with_source_dispute_index(|index| {
             index

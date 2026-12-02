@@ -1,4 +1,5 @@
 //! RFC 6962 conformance against transparency-dev/merkle's vectors.
+//!
 //! The corpus is vendored byte-identical under `third_party/transparency-dev-merkle`
 //! (Apache-2.0, pinned in `registry/standards/transparency-dev-merkle.source.json`):
 //! `testonly/constants.go` gives eight leaves and the root of every prefix tree,

@@ -1,3 +1,6 @@
+// Ontology type declarations in typed source.
+// Covers metadata emitted for ontology types.
+
 import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
 

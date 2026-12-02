@@ -35,7 +35,7 @@ pub(super) struct HeldRow {
     pub values: Vec<Option<String>>,
 }
 
-/// MANIFEST-LAWS-1 (S3): a typed row's held-set values: each value's text, a
+/// MANIFEST-LAWS-1: a typed row's held-set values: each value's text, a
 /// number as its canonical decimal.
 pub(super) fn held_values(row: &TypedRow) -> Vec<Option<String>> {
     row.cells

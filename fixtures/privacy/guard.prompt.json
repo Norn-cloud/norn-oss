@@ -1,6 +1,6 @@
 {
   "guardId": 3,
-  "receiptHash": "ab3afa8dc2a03c4ed78ce4bbc93720e93cf902fa912aa69f7f789e8d2e9ca1bd",
+  "receiptHash": "4e05729db5c0ba6835454828f4baf059277dac27b2abc7321ca8d9a16b95d963",
   "safePrompt": "Show weekly refunds for [CUSTOMER_1]: she was charged twice on card [CARD_1]. Reach her at [EMAIL_1] or [PHONE_1].",
   "tokens": [
     {

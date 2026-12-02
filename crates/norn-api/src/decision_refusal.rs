@@ -1,4 +1,4 @@
-//! Decision answer validation and refusal disclosure helpers.
+//! Decision answer validation and refusal disclosure helpers (DIAG-DISCLOSE-1).
 
 use std::collections::BTreeMap;
 
@@ -16,7 +16,7 @@ use crate::refusal::{Refusal, RefusalDiagnostic, codes};
 pub const DECISION_REFUSAL_ACTION: &str = "norn.decision.decide";
 
 /// The single governed action resource bound to a decision's decider-law
-/// refusal disclosure check: the parked call's action for
+/// refusal disclosure check (DIAG-DISCLOSE-1): the parked call's action for
 /// an approval decision, or [`DECISION_REFUSAL_ACTION`] for a flow's
 /// `norn.decision@1` step. Never an OR across multiple resources and never
 /// chosen from client-supplied choice fields.
@@ -28,7 +28,7 @@ pub(crate) fn decider_law_action(decision: &OpenDecision) -> &str {
 }
 
 /// Whether `actor` holds explicit refusal-detail disclosure authority for
-/// `decision`'s decider-law refusal, checked against the
+/// `decision`'s decider-law refusal (DIAG-DISCLOSE-1), checked against the
 /// single resource [`decider_law_action`] binds.
 pub(crate) fn disclose_decider_law_refusal<E: SqlEngine>(
     host: &DevHost<E>,

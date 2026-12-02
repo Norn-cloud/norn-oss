@@ -559,73 +559,37 @@ fn red_team_handles_multi_lifecycle_fact_trigger_and_non_identity_sod_fail_close
 }
 
 #[test]
-fn red_team_rejects_unprotected_field_as_sod() {
-    let order = multi_lifecycle_order_entity();
-    let create = order_create_action();
-    let submit = transition_action(
-        "hr.order.submit",
-        "hr.Order",
-        "approval_state",
-        "submit",
-        &[],
-    );
-    // `requester` is NOT protected (caller-writable); `requester != principal.id` MUST NOT count as SoD!
-    let policy = envelope(
-        "policy",
-        "hr.order.unprotected_sod.policy",
-        "Unprotected SoD policy",
-        &json!({
-            "accessVersion": "0.1",
-            "policyId": "hr.order.unprotected_sod",
-            "rules": [{
-                "ruleId": "clerk_unprotected_requester_sod",
-                "actions": ["hr.order.create", "hr.order.submit"],
-                "resourceType": "hr.Order",
-                "scope": { "dimensions": ["org", "environment"] },
-                "allOf": [
-                    { "role": { "anyOf": ["clerk"] } },
-                    { "resource": { "name": "requester", "op": "ne", "value": { "principalAttribute": "id" } } }
-                ]
-            }]
-        }),
-    );
-
-    let report = analyze_red_team(&[order, create, submit, policy]);
-    assert!(
-        report.is_complete(),
-        "{:?} {:?}",
-        report.evaluation_errors,
-        report.decode_errors
-    );
-    assert!(
-        report
-            .self_ratifiable_transitions
-            .iter()
-            .any(|f| f.action_id == "hr.order.submit" && f.role == "clerk"),
-        "unprotected `requester` ne principal.id must not suppress self_ratifiable: {:?}",
-        report.self_ratifiable_transitions
-    );
-}
-
-#[test]
-fn red_team_accepts_protected_creator_sod_predicate() {
-    let order = multi_lifecycle_order_entity();
-    let create = order_create_action();
-    let submit = transition_action(
-        "hr.order.submit",
-        "hr.Order",
-        "approval_state",
-        "submit",
-        &[],
-    );
-    let policy = envelope(
-        "policy",
-        "hr.order.protected_sod.policy",
-        "Protected SoD policy",
-        &json!({
-            "accessVersion": "0.1",
-            "policyId": "hr.order.protected_sod",
-            "rules": [
+fn red_team_counts_only_protected_fields_as_sod() {
+    let clerk_rule = |rule_id: &str, actions: Value, field: &str| {
+        json!({
+            "ruleId": rule_id,
+            "actions": actions,
+            "resourceType": "hr.Order",
+            "scope": { "dimensions": ["org", "environment"] },
+            "allOf": [
+                { "role": { "anyOf": ["clerk"] } },
+                { "resource": { "name": field, "op": "ne", "value": { "principalAttribute": "id" } } }
+            ]
+        })
+    };
+    for (label, policy_id, title, rules, self_ratifiable) in [
+        // `requester` is NOT protected (caller-writable); `requester != principal.id` MUST NOT count as SoD!
+        (
+            "unprotected `requester` ne principal.id must not suppress self_ratifiable",
+            "hr.order.unprotected_sod",
+            "Unprotected SoD policy",
+            json!([clerk_rule(
+                "clerk_unprotected_requester_sod",
+                json!(["hr.order.create", "hr.order.submit"]),
+                "requester"
+            )]),
+            true,
+        ),
+        (
+            "protected `created_by` ne principal.id should satisfy SoD",
+            "hr.order.protected_sod",
+            "Protected SoD policy",
+            json!([
                 {
                     "ruleId": "clerk_create",
                     "actions": ["hr.order.create"],
@@ -633,30 +597,50 @@ fn red_team_accepts_protected_creator_sod_predicate() {
                     "scope": { "dimensions": ["org", "environment"] },
                     "allOf": [{ "role": { "anyOf": ["clerk"] } }]
                 },
-                {
-                    "ruleId": "clerk_submit_with_protected_sod",
-                    "actions": ["hr.order.submit"],
-                    "resourceType": "hr.Order",
-                    "scope": { "dimensions": ["org", "environment"] },
-                    "allOf": [
-                        { "role": { "anyOf": ["clerk"] } },
-                        { "resource": { "name": "created_by", "op": "ne", "value": { "principalAttribute": "id" } } }
-                    ]
-                }
-            ]
-        }),
-    );
-
-    let report = analyze_red_team(&[order, create, submit, policy]);
-    assert!(
-        report.is_complete(),
-        "{:?} {:?}",
-        report.evaluation_errors,
-        report.decode_errors
-    );
-    assert!(
-        report.self_ratifiable_transitions.is_empty(),
-        "protected `created_by` ne principal.id should satisfy SoD: {:?}",
-        report.self_ratifiable_transitions
-    );
+                clerk_rule(
+                    "clerk_submit_with_protected_sod",
+                    json!(["hr.order.submit"]),
+                    "created_by"
+                )
+            ]),
+            false,
+        ),
+    ] {
+        let policy = envelope(
+            "policy",
+            &format!("{policy_id}.policy"),
+            title,
+            &json!({ "accessVersion": "0.1", "policyId": policy_id, "rules": rules }),
+        );
+        let submit = transition_action(
+            "hr.order.submit",
+            "hr.Order",
+            "approval_state",
+            "submit",
+            &[],
+        );
+        let report = analyze_red_team(&[
+            multi_lifecycle_order_entity(),
+            order_create_action(),
+            submit,
+            policy,
+        ]);
+        assert!(
+            report.is_complete(),
+            "{label}: {:?} {:?}",
+            report.evaluation_errors,
+            report.decode_errors
+        );
+        let transitions = &report.self_ratifiable_transitions;
+        if self_ratifiable {
+            assert!(
+                transitions
+                    .iter()
+                    .any(|f| f.action_id == "hr.order.submit" && f.role == "clerk"),
+                "{label}: {transitions:?}"
+            );
+        } else {
+            assert!(transitions.is_empty(), "{label}: {transitions:?}");
+        }
+    }
 }

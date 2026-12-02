@@ -1,5 +1,5 @@
 import { Norn } from "@norn/authoring"
-import { Agent, AgentRole, Resource, Commitment, EconomicEvent } from "../../core/src/rea.ts"
+import { Agent, AgentRole, Resource, Commitment, EconomicEvent } from "../rea/rea.ts"
 import { Catalog, Item, Party, PartyRole, Holding, OrderLine, Delivery, Settlement, SettlementObservation, ISO_4217_CODE_SET } from "../canon/records.ts"
 
 export const Source = Norn.sourceSchema({

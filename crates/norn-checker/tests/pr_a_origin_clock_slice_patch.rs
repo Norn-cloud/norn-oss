@@ -28,6 +28,22 @@ fn envelope(kind: &str, artifact_id: &str, name: &str, payload: &Value) -> Artif
     .expect("envelope decodes")
 }
 
+/// A ledgered, idempotent `test.<stem>` action (artifact `test.<stem>.action`)
+/// requiring `orgId` and `environmentId`, with a closed empty output, plus `members`.
+fn action(stem: &str, title: &str, members: Value) -> ArtifactEnvelope {
+    let mut payload = json!({
+        "actionId": format!("test.{stem}"),
+        "scopeRequired": ["orgId", "environmentId"],
+        "idempotent": true,
+        "ledgered": true,
+        "outputSchema": { "type": "object", "additionalProperties": false, "properties": {} }
+    });
+    if let (Some(object), Value::Object(members)) = (payload.as_object_mut(), members) {
+        object.extend(members);
+    }
+    envelope("action", &format!("test.{stem}.action"), title, &payload)
+}
+
 fn payout_entity() -> ArtifactEnvelope {
     envelope(
         "entity",
@@ -79,15 +95,10 @@ fn check(artifacts: &[ArtifactEnvelope]) -> Vec<String> {
 }
 
 fn create_payout_action() -> ArtifactEnvelope {
-    envelope(
-        "action",
-        "test.payout.create.action",
+    action(
+        "payout.create",
         "Create payout",
-        &json!({
-            "actionId": "test.payout.create",
-            "scopeRequired": ["orgId", "environmentId"],
-            "idempotent": true,
-            "ledgered": true,
+        json!({
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -100,7 +111,6 @@ fn create_payout_action() -> ArtifactEnvelope {
                 },
                 "required": ["id", "payslip_id", "generation", "stamped_at", "created_by"]
             },
-            "outputSchema": { "type": "object", "additionalProperties": false, "properties": {} },
             "derive": [
                 { "field": "created_by", "expression": "actor.subjectId", "inputRequired": false },
                 { "field": "stamped_at", "expression": "clock.nowIso", "inputRequired": false },
@@ -120,15 +130,10 @@ fn create_payout_action() -> ArtifactEnvelope {
 }
 
 fn retry_payout_action() -> ArtifactEnvelope {
-    envelope(
-        "action",
-        "test.payout.retry.action",
+    action(
+        "payout.retry",
         "Retry failed payout",
-        &json!({
-            "actionId": "test.payout.retry",
-            "scopeRequired": ["orgId", "environmentId"],
-            "idempotent": true,
-            "ledgered": true,
+        json!({
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -138,7 +143,6 @@ fn retry_payout_action() -> ArtifactEnvelope {
                 },
                 "required": ["id", "next_generation"]
             },
-            "outputSchema": { "type": "object", "additionalProperties": false, "properties": {} },
             "slice": [{
                 "name": "instruction",
                 "objectType": "test.Payout",
@@ -164,15 +168,10 @@ fn retry_payout_action() -> ArtifactEnvelope {
 }
 
 fn confirm_payout_action() -> ArtifactEnvelope {
-    envelope(
-        "action",
-        "test.payout.confirm.action",
+    action(
+        "payout.confirm",
         "Confirm payout",
-        &json!({
-            "actionId": "test.payout.confirm",
-            "scopeRequired": ["orgId", "environmentId"],
-            "idempotent": true,
-            "ledgered": true,
+        json!({
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -182,7 +181,6 @@ fn confirm_payout_action() -> ArtifactEnvelope {
                 },
                 "required": ["id", "receipt"]
             },
-            "outputSchema": { "type": "object", "additionalProperties": false, "properties": {} },
             "writes": [{ "entityKind": "test.Payout", "change": "modified" }],
             "effectProgram": {
                 "kind": "fire_transition",
@@ -218,15 +216,10 @@ fn admits_clock_origin_post_slice_derive_and_transition_set_fields() {
 
 #[test]
 fn refuses_origin_violations_and_immutable_updates() {
-    let bad_upsert = envelope(
-        "action",
-        "test.payout.bad_update.action",
+    let bad_upsert = action(
+        "payout.bad_update",
         "Bad update",
-        &json!({
-            "actionId": "test.payout.bad_update",
-            "scopeRequired": ["orgId", "environmentId"],
-            "idempotent": true,
-            "ledgered": true,
+        json!({
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -239,7 +232,6 @@ fn refuses_origin_violations_and_immutable_updates() {
                 },
                 "required": ["id", "payslip_id", "generation", "stamped_at", "last_evidence_digest"]
             },
-            "outputSchema": { "type": "object", "additionalProperties": false, "properties": {} },
             "writes": [{ "entityKind": "test.Payout", "change": "modified" }],
             "effectProgram": {
                 "kind": "upsert_input_object",
@@ -272,22 +264,16 @@ fn refuses_origin_violations_and_immutable_updates() {
 
 #[test]
 fn refuses_slice_key_cycles_in_post_slice_derive() {
-    let cyclic = envelope(
-        "action",
-        "test.payout.cyclic.action",
+    let cyclic = action(
+        "payout.cyclic",
         "Cyclic slice derive",
-        &json!({
-            "actionId": "test.payout.cyclic",
-            "scopeRequired": ["orgId", "environmentId"],
-            "idempotent": true,
-            "ledgered": true,
+        json!({
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": { "id": { "type": "string" } },
                 "required": ["id"]
             },
-            "outputSchema": { "type": "object", "additionalProperties": false, "properties": {} },
             "slice": [{
                 "name": "instruction",
                 "objectType": "test.Payout",
@@ -335,15 +321,10 @@ fn enforces_subtype_origin_inheritance_and_caller_taint() {
             }
         }),
     );
-    let subtype_spoof = envelope(
-        "action",
-        "test.wire.spoof.action",
+    let subtype_spoof = action(
+        "wire.spoof",
         "Subtype spoof",
-        &json!({
-            "actionId": "test.wire.spoof",
-            "scopeRequired": ["orgId", "environmentId"],
-            "idempotent": true,
-            "ledgered": true,
+        json!({
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -354,7 +335,6 @@ fn enforces_subtype_origin_inheritance_and_caller_taint() {
                 },
                 "required": ["id", "payslip_id", "stamped_at"]
             },
-            "outputSchema": { "type": "object", "additionalProperties": false, "properties": {} },
             "writes": [{ "entityKind": "test.WirePayout", "change": "modified" }],
             "effectProgram": {
                 "kind": "upsert_input_object",
@@ -381,15 +361,10 @@ fn enforces_subtype_origin_inheritance_and_caller_taint() {
 
 #[test]
 fn refuses_caller_passthrough_reserved_clock_and_bad_set_fields_type() {
-    let passthrough_derived = envelope(
-        "action",
-        "test.payout.passthrough.action",
+    let passthrough_derived = action(
+        "payout.passthrough",
         "Passthrough derived",
-        &json!({
-            "actionId": "test.payout.passthrough",
-            "scopeRequired": ["orgId", "environmentId"],
-            "idempotent": true,
-            "ledgered": true,
+        json!({
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -400,7 +375,6 @@ fn refuses_caller_passthrough_reserved_clock_and_bad_set_fields_type() {
                 },
                 "required": ["id", "caller_gen", "generation"]
             },
-            "outputSchema": { "type": "object", "additionalProperties": false, "properties": {} },
             "derive": [
                 { "field": "generation", "expression": "input.caller_gen", "inputRequired": false }
             ],
@@ -423,15 +397,10 @@ fn refuses_caller_passthrough_reserved_clock_and_bad_set_fields_type() {
         "{passthrough_errs:?}"
     );
 
-    let bad_clock_and_patch = envelope(
-        "action",
-        "test.payout.bad_patch.action",
+    let bad_clock_and_patch = action(
+        "payout.bad_patch",
         "Bad clock and patch",
-        &json!({
-            "actionId": "test.payout.bad_patch",
-            "scopeRequired": ["orgId", "environmentId"],
-            "idempotent": true,
-            "ledgered": true,
+        json!({
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -442,7 +411,6 @@ fn refuses_caller_passthrough_reserved_clock_and_bad_set_fields_type() {
                 },
                 "required": ["id", "wrong_type"]
             },
-            "outputSchema": { "type": "object", "additionalProperties": false, "properties": {} },
             "writes": [{ "entityKind": "test.Payout", "change": "modified" }],
             "effectProgram": {
                 "kind": "fire_transition",
@@ -472,157 +440,97 @@ fn refuses_caller_passthrough_reserved_clock_and_bad_set_fields_type() {
 }
 
 #[test]
-fn refuses_base_action_writing_subtype_tightened_origin() {
-    let base = envelope(
-        "entity",
-        "test.BaseDoc.entity",
-        "BaseDoc",
-        &json!({
-            "entityVersion": "2.0",
-            "objectType": {
-                "name": "test.BaseDoc",
-                "properties": [
-                    { "id": "id", "type": { "kind": "text" } },
-                    { "id": "stamped_at", "type": { "kind": "timestamp", "timezone": "utc" } },
-                    { "id": "state", "type": { "kind": "enum", "values": [{ "value": "open" }, { "value": "closed" }] }, "default": "open" }
-                ],
-                "identity": [{ "name": "primary", "properties": ["id"] }],
-                "lifecycles": [{
-                    "property": "state",
-                    "initial": ["open"],
-                    "terminal": ["closed"],
-                    "transitions": [{ "id": "close", "from": ["open"], "to": "closed" }]
-                }]
-            }
-        }),
-    );
-    let sub = envelope(
-        "entity",
-        "test.AuditedDoc.entity",
-        "AuditedDoc",
-        &json!({
-            "entityVersion": "2.0",
-            "objectType": {
-                "name": "test.AuditedDoc",
-                "extends": "test.BaseDoc",
-                "properties": [
-                    { "id": "stamped_at", "type": { "kind": "timestamp", "timezone": "utc" }, "origin": "clock" }
-                ]
-            }
-        }),
-    );
-    let base_close = envelope(
-        "action",
-        "test.base_doc.close.action",
-        "Close base doc",
-        &json!({
-            "actionId": "test.base_doc.close",
-            "scopeRequired": ["orgId", "environmentId"],
-            "idempotent": true,
-            "ledgered": true,
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": { "id": { "type": "string" }, "caller_ts": { "type": "string" } },
-                "required": ["id", "caller_ts"]
-            },
-            "outputSchema": { "type": "object", "additionalProperties": false, "properties": {} },
-            "writes": [{ "entityKind": "test.BaseDoc", "change": "modified" }],
-            "effectProgram": {
-                "kind": "fire_transition",
-                "objectKind": "test.BaseDoc",
-                "objectIdField": "id",
-                "entityArtifactId": "test.BaseDoc.entity",
-                "entityArtifactVersion": "1.0.0",
-                "lifecycle": "state",
-                "transition": "close",
-                "setFields": { "stamped_at": "caller_ts" }
-            }
-        }),
-    );
-    let errs = check(&[base, sub, base_close]);
-    assert!(
-        errs.iter()
-            .any(|e| e.contains("origin `clock`") && e.contains("test.AuditedDoc")),
-        "base action writing subtype-tightened clock property must fail closed: {errs:?}"
-    );
-}
-
-#[test]
-fn refuses_base_action_writing_subtype_protected_property() {
-    let base = envelope(
-        "entity",
-        "test.BaseNote.entity",
-        "BaseNote",
-        &json!({
-            "entityVersion": "2.0",
-            "objectType": {
-                "name": "test.BaseNote",
-                "properties": [
-                    { "id": "id", "type": { "kind": "text" } },
-                    { "id": "memo", "type": { "kind": "text" } },
-                    { "id": "state", "type": { "kind": "enum", "values": [{ "value": "open" }, { "value": "closed" }] }, "default": "open" }
-                ],
-                "identity": [{ "name": "primary", "properties": ["id"] }],
-                "lifecycles": [{
-                    "property": "state",
-                    "initial": ["open"],
-                    "terminal": ["closed"],
-                    "transitions": [{ "id": "close", "from": ["open"], "to": "closed" }]
-                }]
-            }
-        }),
-    );
-    let sub = envelope(
-        "entity",
-        "test.SealedNote.entity",
-        "SealedNote",
-        &json!({
-            "entityVersion": "2.0",
-            "objectType": {
-                "name": "test.SealedNote",
-                "extends": "test.BaseNote",
-                "properties": [
-                    { "id": "memo", "type": { "kind": "text" }, "protected": true }
-                ]
-            }
-        }),
-    );
-    let base_close = envelope(
-        "action",
-        "test.base_note.close.action",
-        "Close base note",
-        &json!({
-            "actionId": "test.base_note.close",
-            "scopeRequired": ["orgId", "environmentId"],
-            "idempotent": true,
-            "ledgered": true,
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": { "id": { "type": "string" }, "memo_in": { "type": "string" } },
-                "required": ["id", "memo_in"]
-            },
-            "outputSchema": { "type": "object", "additionalProperties": false, "properties": {} },
-            "writes": [{ "entityKind": "test.BaseNote", "change": "modified" }],
-            "effectProgram": {
-                "kind": "fire_transition",
-                "objectKind": "test.BaseNote",
-                "objectIdField": "id",
-                "entityArtifactId": "test.BaseNote.entity",
-                "entityArtifactVersion": "1.0.0",
-                "lifecycle": "state",
-                "transition": "close",
-                "setFields": { "memo": "memo_in" }
-            }
-        }),
-    );
-    let errs = check(&[base, sub, base_close]);
-    assert!(
-        errs.iter()
-            .any(|e| e.contains("protected property") && e.contains("test.SealedNote")),
-        "base action writing subtype-tightened protected property must fail closed: {errs:?}"
-    );
+fn refuses_base_action_writing_subtype_tightened_member() {
+    for (label, stem, sub, field, base_property, sub_property, input, expected) in [
+        (
+            "subtype-tightened clock origin",
+            "Doc",
+            "AuditedDoc",
+            "stamped_at",
+            json!({ "id": "stamped_at", "type": { "kind": "timestamp", "timezone": "utc" } }),
+            json!({ "id": "stamped_at", "type": { "kind": "timestamp", "timezone": "utc" }, "origin": "clock" }),
+            "caller_ts",
+            "origin `clock`",
+        ),
+        (
+            "subtype-tightened protected property",
+            "Note",
+            "SealedNote",
+            "memo",
+            json!({ "id": "memo", "type": { "kind": "text" } }),
+            json!({ "id": "memo", "type": { "kind": "text" }, "protected": true }),
+            "memo_in",
+            "protected property",
+        ),
+    ] {
+        let lower = stem.to_lowercase();
+        let base = envelope(
+            "entity",
+            &format!("test.Base{stem}.entity"),
+            &format!("Base{stem}"),
+            &json!({
+                "entityVersion": "2.0",
+                "objectType": {
+                    "name": format!("test.Base{stem}"),
+                    "properties": [
+                        { "id": "id", "type": { "kind": "text" } },
+                        base_property,
+                        { "id": "state", "type": { "kind": "enum", "values": [{ "value": "open" }, { "value": "closed" }] }, "default": "open" }
+                    ],
+                    "identity": [{ "name": "primary", "properties": ["id"] }],
+                    "lifecycles": [{
+                        "property": "state",
+                        "initial": ["open"],
+                        "terminal": ["closed"],
+                        "transitions": [{ "id": "close", "from": ["open"], "to": "closed" }]
+                    }]
+                }
+            }),
+        );
+        let subtype = envelope(
+            "entity",
+            &format!("test.{sub}.entity"),
+            sub,
+            &json!({
+                "entityVersion": "2.0",
+                "objectType": {
+                    "name": format!("test.{sub}"),
+                    "extends": format!("test.Base{stem}"),
+                    "properties": [sub_property]
+                }
+            }),
+        );
+        let base_close = action(
+            &format!("base_{lower}.close"),
+            &format!("Close base {lower}"),
+            json!({
+                "inputSchema": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": { "id": { "type": "string" }, input: { "type": "string" } },
+                    "required": ["id", input]
+                },
+                "writes": [{ "entityKind": format!("test.Base{stem}"), "change": "modified" }],
+                "effectProgram": {
+                    "kind": "fire_transition",
+                    "objectKind": format!("test.Base{stem}"),
+                    "objectIdField": "id",
+                    "entityArtifactId": format!("test.Base{stem}.entity"),
+                    "entityArtifactVersion": "1.0.0",
+                    "lifecycle": "state",
+                    "transition": "close",
+                    "setFields": { field: input }
+                }
+            }),
+        );
+        let errs = check(&[base, subtype, base_close]);
+        let subtype_name = format!("test.{sub}");
+        assert!(
+            errs.iter()
+                .any(|e| e.contains(expected) && e.contains(subtype_name.as_str())),
+            "{label}: base action writing a {label} must fail closed: {errs:?}"
+        );
+    }
 }
 
 #[test]

@@ -1,7 +1,9 @@
 //! BENCH-LATENCY-1: durable governed-commit cost as history grows.
+//!
 //! The `law_check_control` samples are a control, not a finding: they evaluate one
 //! object's values already in memory and read no history, so they are flat in
 //! history size by construction and say nothing about laws that read history.
+//!
 //! The database goes in `NORN_BENCH_DIR` when set, otherwise in the system temp
 //! directory, which is memory-backed (tmpfs) on some hosts. Commit samples are
 //! durable, disk-backed results only when that directory is on disk, so set
@@ -94,7 +96,7 @@ fn governed_commit_and_law_check_latency_by_history_size() {
         .collect();
     definitions.push(audit_type());
     let interface: ArtifactEnvelope = serde_json::from_str(include_str!(
-        "../../../registry/core/artifacts/core.Process.interface.json"
+        "../../../registry/packs/rea/artifacts/core.Process.interface.json"
     ))
     .expect("core Process");
     let payload = serde_json::to_value(interface.payload.to_json_value()).expect("payload");

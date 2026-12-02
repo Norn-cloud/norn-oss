@@ -1,5 +1,6 @@
 //! Instance semantics of `EntityIR` v2 object types: what
 //! an authoritative object write of a type must satisfy.
+//!
 //! The engine validates objects against the **effective** object type, never
 //! against a raw definition. [`EffectiveCatalog`] builds it from a set of
 //! `entity` artifacts with the whole-model check's own tables
@@ -25,6 +26,7 @@
 //!   tuple: components in key order, each `text` component normalized by its
 //!   declared steps ([`normalize_text`]). Uniqueness of the tuples among live
 //!   objects is the store's commit-time rule.
+//!
 //! Features whose instance semantics are not implemented yet are reported by
 //! [`EffectiveObjectType::unsupported`], so callers fail closed: `decimal`
 //! (instance encoding is), the `email` and
@@ -136,6 +138,7 @@ impl EffectiveObjectType {
     /// supertype, interface, or extension: the view of a lowered `EntityIR`
     /// v1 root. A `ref` stays unresolved, so it is
     /// unsupported.
+    ///
     /// # Errors
     ///
     /// Returns the unsupported feature when the definition names a supertype

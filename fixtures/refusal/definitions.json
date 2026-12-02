@@ -115,12 +115,12 @@
           },
           {
             "artifactId": "norn.connect.mapping",
-            "sha256": "a7c0f65dbdfe39310d510b0678beef0af96ae55ac90801e7b375020692c3f1bb",
+            "sha256": "abe19a774e81befe8a14e5a6ec007aed38e8100e238fc8d75bb4f55a8176ba1d",
             "version": "0.1.0"
           },
           {
             "artifactId": "norn.connect.source",
-            "sha256": "3dba3f7839bedd02f62ece31aec12c6b6c3ab406a3f94ab75ddb2e110a96301b",
+            "sha256": "4b00eeeb4fb7d4ba10509721861a07fad745c526d23ef042d985a851793e3ba3",
             "version": "0.1.0"
           },
           {
@@ -147,92 +147,92 @@
         "base": [
           {
             "artifactId": "core.Agent.interface",
-            "sha256": "f7ca4c743eceef44f7c67748551a03dff40b04e049e4f02a4544fec14fa5aebe",
+            "sha256": "4a2c7970cfc3f38997e07ac3f9226197a440a71e9e436664d765fc86beecc8be",
             "version": "0.2.0"
           },
           {
             "artifactId": "core.AgentRole.interface",
-            "sha256": "1fdf993857a4b3b05bca78cf360d56a87140162b0a844f27dab707b86437b697",
+            "sha256": "b188dfe64553b7c475634ad79eaac40d5752c25748789032da6a9309676b4e06",
             "version": "0.2.0"
           },
           {
             "artifactId": "core.Claim.interface",
-            "sha256": "c17471feb74112b7bf775807a0b97656867f5f1ea2cf6244e688cc8beda8ebf4",
+            "sha256": "142c4c9a7f21738da2485124190ababdf5435da05c9ec44137934bf175e19552",
             "version": "0.2.0"
           },
           {
             "artifactId": "core.Commitment.interface",
-            "sha256": "875932e4996c9c9c29381d21269ac13335ba231a59e2d11b0426caeb7263453a",
+            "sha256": "c1a335059912d443f896f75a57b0039610f5e4490c340d73ca2517f5c0bc3dd6",
             "version": "0.2.0"
           },
           {
             "artifactId": "core.Conversion.interface",
-            "sha256": "ddc0ba95de063cbe25ac846584d7fa9e50edc749b1faba98f043828fe4f46b60",
+            "sha256": "f49db88efe3717b1081838ea8b068350d12508069c7993cabef323cb69156d94",
             "version": "0.1.0"
           },
           {
             "artifactId": "core.EconomicEvent.interface",
-            "sha256": "797c46f2829d68d67af6965264ea2ebe60de2a735705cfca9001d4ea7ccfbffc",
+            "sha256": "9d7d566dfdda678b305ed75156849bfabe15ee746b08971c232f406d49bc133a",
             "version": "0.2.0"
           },
           {
             "artifactId": "core.EconomicEvent.reversal_matches_original.law",
-            "sha256": "32966d5684c0b591041d6a673b89e44051905f60dc2a5334b0cd8cdf1c460e39",
+            "sha256": "e52881e931ac7234476a839c1db89b4829c7c014840c0c3831ab22c2b198a396",
             "version": "0.2.0"
           },
           {
             "artifactId": "core.Exchange.interface",
-            "sha256": "fc8f74263366d82aeaf57df780657dd5f303358fa53398a081a7c3295bc1cd72",
+            "sha256": "ea465524664b1f6f2845f317b37b625ce65ff4576363f7261c9d7da6493299be",
             "version": "0.1.0"
           },
           {
             "artifactId": "core.Hold.interface",
-            "sha256": "6cb06eaf6c3a6e253f2a1a7c604d8c680c724738294de14aa7e14d9dadeb00b7",
+            "sha256": "ab2ebdb84ba8b7efdb1c60cef90468783f40d629b21a5b0f1186e7ef595632bd",
             "version": "0.2.0"
           },
           {
             "artifactId": "core.Hold.measure_matches_resource.law",
-            "sha256": "3859a43dd63889f03b5427007b0e2297f627d5e68e629a2eec49503c8c1fc804",
+            "sha256": "3c2c7e26b3292ac2948268df51ef0ccf3b7d7ac9836c6db88308f3e25f8038fa",
             "version": "0.2.0"
           },
           {
             "artifactId": "core.HoldableResource.interface",
-            "sha256": "15e39c121eb2f183572fcaf8d9b83f4c08c0bb9abe5f367d09c4d0d3fa3f15f4",
+            "sha256": "998fd837a640d4d283ce6a32053fba5c55e47fe6294d822c4e68220ad5007984",
             "version": "0.2.0"
           },
           {
             "artifactId": "core.HoldableResource.open_holds_within_quantity.law",
-            "sha256": "9836d3bc12dd84acc2907acfd470692fdbbcea58c0e98abf5973c1d15c0200ea",
+            "sha256": "8e1cf9ab4a5e4ae5da3c6051e7552fb7b14cff89ed1edbb3577c10b0b003b40c",
             "version": "0.2.0"
           },
           {
             "artifactId": "core.LedgerEffect.interface",
-            "sha256": "9b986ec7503f76cb823df1467f7a9ea8cbfe100b492d15a109858fc0a3886419",
+            "sha256": "0185c7a36f1b2c4fff8886812286a491b2629e79bed18fbb80f998cc02582611",
             "version": "0.2.0"
           },
           {
             "artifactId": "core.Process.interface",
-            "sha256": "5ab57fee6b5b6048c2707b97aef3b3bc8bdaeacca250cedf3fc39bb05686fdff",
+            "sha256": "6bc7bbffb909aab0687a93851202daee5f48297371e089301fc6e87ecbfadc30",
             "version": "0.1.0"
           },
           {
             "artifactId": "core.Resource.interface",
-            "sha256": "fdc74e434e61a0b09cc29de4e6ede5069dbe3fe9515f639ed654775989caec6d",
+            "sha256": "479aabc02e6ad320665a09cf1aa52f8d98dd82abb81dd18f141172aaa02bc9e9",
             "version": "0.2.0"
           },
           {
             "artifactId": "core.ReversibleEvent.interface",
-            "sha256": "6533de01ddc6520a0c2aee0125eb6cffcd8f8672127af3c97d17255be32bcc0d",
+            "sha256": "a3d40a48f0d5838ba1cc9ab71a1894784c01dec4f9262371a18904b01fba940f",
             "version": "0.2.0"
           },
           {
             "artifactId": "core.ReversibleEvent.no_reversal_of_reversal.law",
-            "sha256": "a70baa0bb094264cef52486ea89f85d785841d82a70d467ecd726ba8867ad0f0",
+            "sha256": "eed31dca8ddfebbea11c371b47fa2cfdb23dcc8bd8c10d5b025fc79baa41e756",
             "version": "0.2.0"
           },
           {
             "artifactId": "core.ReversibleEvent.reversal_flag_requires_link.law",
-            "sha256": "ae354e4e9051e1fa9ae82e11c23f3c06eee8a669072a80956631ee81e0f6a981",
+            "sha256": "bd7518ea9270e7f763b907e04ebfc82b735cfdaaed802a2ac96cffafc31e9eab",
             "version": "0.2.0"
           },
           {
@@ -242,22 +242,22 @@
           },
           {
             "artifactId": "core.ValuedEvent.effects_balance.law",
-            "sha256": "e400ec62f630981711ee5eab36879631f2d078562bb0fb05a566c9e425a8efab",
+            "sha256": "8bc433d54e9a6b84234e650bd9cf51d32a493e7380b748e721f1810bd3491690",
             "version": "0.2.0"
           },
           {
             "artifactId": "core.ValuedEvent.interface",
-            "sha256": "52fe9595469ab4eb1f1acce9ae66685a21944f04663cb409bb853f32a902b133",
+            "sha256": "a377db904d392cd640f2e05ca01bf68ac8a56b1604c7ae43e149647fac21ee88",
             "version": "0.2.0"
           },
           {
             "artifactId": "core.ValuedLedgerEffect.currency_matches_event.law",
-            "sha256": "b988750e8f499de1b45973fb27908a6a36847e68565f0c5079086f073183889a",
+            "sha256": "7f5c0bd746c4e06df0a1d25366e79ab618e5e8359ff5949abfcdf2ed2476276e",
             "version": "0.2.0"
           },
           {
             "artifactId": "core.ValuedLedgerEffect.interface",
-            "sha256": "25abf55569631b7d4d8b965c07da440f3e213623a424b6da0271c0a7e5ae5fad",
+            "sha256": "5483c79547445bc14a0a4ada05f7da8455bdfaaa77b3a45d6ee7844c666fa2cb",
             "version": "0.2.0"
           },
           {
@@ -291,6 +291,11 @@
             "version": "0.1.0"
           },
           {
+            "artifactId": "core.profile",
+            "sha256": "7be8fb0579783ebd3f5c9a9e56d33de552e7efa82cfcc0f964830d3d17f3d702",
+            "version": "0.1.0"
+          },
+          {
             "artifactId": "core.time",
             "sha256": "e011c4fbfb4190fbe5724ed95832bd6fef24ea745071412b42dedaf3de28df89",
             "version": "1.0.0"
@@ -311,7 +316,7 @@
             "version": "0.2.0"
           }
         ],
-        "sha256": "508edb205eea11d6ef736ae6c8b611e8f08630f25a8d2bb30cd7c26df96bb00b"
+        "sha256": "4e9beca1c8728b5aa559c0cf857ad1d76465035d17554a62c5d914533597475c"
       },
       "checker": {
         "name": "norn-checker",
@@ -336,7 +341,7 @@
         "version": 3
       }
     },
-    "receiptSha256": "d873f526fdf63ffe00a63a3a43adf7bbe1ac2cacf0be3b583951d6b77bb64029",
+    "receiptSha256": "de3cf5c56f826a52d817c20d73ab3264257b4ce46277f1cdc49f54df5170b53c",
     "diagnostics": null,
     "registry": [],
     "baseArtifactIds": [
@@ -369,6 +374,7 @@
       "core.analytics.restatement.activate.action",
       "core.analytics.restatement.approve.action",
       "core.analytics.restatement_policy.law",
+      "core.profile",
       "core.time",
       "core.units",
       "core.value_types.entity",
@@ -426,7 +432,7 @@
         },
         "provenance": {
           "source": "system",
-          "sourcePath": "registry/core/artifacts/core.Agent.interface.json"
+          "sourcePath": "registry/packs/rea/artifacts/core.Agent.interface.json"
         },
         "scope": {},
         "version": "0.2.0"
@@ -511,7 +517,7 @@
         },
         "provenance": {
           "source": "system",
-          "sourcePath": "registry/core/artifacts/core.AgentRole.interface.json"
+          "sourcePath": "registry/packs/rea/artifacts/core.AgentRole.interface.json"
         },
         "scope": {},
         "version": "0.2.0"
@@ -611,7 +617,7 @@
         },
         "provenance": {
           "source": "system",
-          "sourcePath": "registry/core/artifacts/core.Claim.interface.json"
+          "sourcePath": "registry/packs/rea/artifacts/core.Claim.interface.json"
         },
         "scope": {},
         "version": "0.2.0"
@@ -814,7 +820,7 @@
         },
         "provenance": {
           "source": "system",
-          "sourcePath": "registry/core/artifacts/core.Commitment.interface.json"
+          "sourcePath": "registry/packs/rea/artifacts/core.Commitment.interface.json"
         },
         "scope": {},
         "version": "0.2.0"
@@ -839,7 +845,7 @@
         },
         "provenance": {
           "source": "system",
-          "sourcePath": "registry/core/artifacts/core.Conversion.interface.json"
+          "sourcePath": "registry/packs/rea/artifacts/core.Conversion.interface.json"
         },
         "scope": {},
         "version": "0.1.0"
@@ -993,7 +999,7 @@
         },
         "provenance": {
           "source": "system",
-          "sourcePath": "registry/core/artifacts/core.EconomicEvent.interface.json"
+          "sourcePath": "registry/packs/rea/artifacts/core.EconomicEvent.interface.json"
         },
         "scope": {},
         "version": "0.2.0"
@@ -1044,7 +1050,7 @@
         },
         "provenance": {
           "source": "system",
-          "sourcePath": "registry/core/artifacts/core.EconomicEvent.reversal_matches_original.law.json"
+          "sourcePath": "registry/packs/rea/artifacts/core.EconomicEvent.reversal_matches_original.law.json"
         },
         "scope": {},
         "version": "0.2.0"
@@ -1069,7 +1075,7 @@
         },
         "provenance": {
           "source": "system",
-          "sourcePath": "registry/core/artifacts/core.Exchange.interface.json"
+          "sourcePath": "registry/packs/rea/artifacts/core.Exchange.interface.json"
         },
         "scope": {},
         "version": "0.1.0"
@@ -1262,7 +1268,7 @@
         },
         "provenance": {
           "source": "system",
-          "sourcePath": "registry/core/artifacts/core.Hold.interface.json"
+          "sourcePath": "registry/packs/rea/artifacts/core.Hold.interface.json"
         },
         "scope": {},
         "version": "0.2.0"
@@ -1318,7 +1324,7 @@
         },
         "provenance": {
           "source": "system",
-          "sourcePath": "registry/core/artifacts/core.Hold.measure_matches_resource.law.json"
+          "sourcePath": "registry/packs/rea/artifacts/core.Hold.measure_matches_resource.law.json"
         },
         "scope": {},
         "version": "0.2.0"
@@ -1368,7 +1374,7 @@
         },
         "provenance": {
           "source": "system",
-          "sourcePath": "registry/core/artifacts/core.HoldableResource.interface.json"
+          "sourcePath": "registry/packs/rea/artifacts/core.HoldableResource.interface.json"
         },
         "scope": {},
         "version": "0.2.0"
@@ -1425,7 +1431,7 @@
         },
         "provenance": {
           "source": "system",
-          "sourcePath": "registry/core/artifacts/core.HoldableResource.open_holds_within_quantity.law.json"
+          "sourcePath": "registry/packs/rea/artifacts/core.HoldableResource.open_holds_within_quantity.law.json"
         },
         "scope": {},
         "version": "0.2.0"
@@ -1497,7 +1503,7 @@
         },
         "provenance": {
           "source": "system",
-          "sourcePath": "registry/core/artifacts/core.LedgerEffect.interface.json"
+          "sourcePath": "registry/packs/rea/artifacts/core.LedgerEffect.interface.json"
         },
         "scope": {},
         "version": "0.2.0"
@@ -1519,7 +1525,7 @@
         },
         "provenance": {
           "source": "system",
-          "sourcePath": "registry/core/artifacts/core.Process.interface.json"
+          "sourcePath": "registry/packs/rea/artifacts/core.Process.interface.json"
         },
         "scope": {},
         "version": "0.1.0"
@@ -1640,7 +1646,7 @@
         },
         "provenance": {
           "source": "system",
-          "sourcePath": "registry/core/artifacts/core.Resource.interface.json"
+          "sourcePath": "registry/packs/rea/artifacts/core.Resource.interface.json"
         },
         "scope": {},
         "version": "0.2.0"
@@ -1692,7 +1698,7 @@
         },
         "provenance": {
           "source": "system",
-          "sourcePath": "registry/core/artifacts/core.ReversibleEvent.interface.json"
+          "sourcePath": "registry/packs/rea/artifacts/core.ReversibleEvent.interface.json"
         },
         "scope": {},
         "version": "0.2.0"
@@ -1743,7 +1749,7 @@
         },
         "provenance": {
           "source": "system",
-          "sourcePath": "registry/core/artifacts/core.ReversibleEvent.no_reversal_of_reversal.law.json"
+          "sourcePath": "registry/packs/rea/artifacts/core.ReversibleEvent.no_reversal_of_reversal.law.json"
         },
         "scope": {},
         "version": "0.2.0"
@@ -1794,7 +1800,7 @@
         },
         "provenance": {
           "source": "system",
-          "sourcePath": "registry/core/artifacts/core.ReversibleEvent.reversal_flag_requires_link.law.json"
+          "sourcePath": "registry/packs/rea/artifacts/core.ReversibleEvent.reversal_flag_requires_link.law.json"
         },
         "scope": {},
         "version": "0.2.0"
@@ -1907,7 +1913,7 @@
         },
         "provenance": {
           "source": "system",
-          "sourcePath": "registry/core/artifacts/core.ValuedEvent.effects_balance.law.json"
+          "sourcePath": "registry/packs/rea/artifacts/core.ValuedEvent.effects_balance.law.json"
         },
         "scope": {},
         "version": "0.2.0"
@@ -1972,7 +1978,7 @@
         },
         "provenance": {
           "source": "system",
-          "sourcePath": "registry/core/artifacts/core.ValuedEvent.interface.json"
+          "sourcePath": "registry/packs/rea/artifacts/core.ValuedEvent.interface.json"
         },
         "scope": {},
         "version": "0.2.0"
@@ -2028,7 +2034,7 @@
         },
         "provenance": {
           "source": "system",
-          "sourcePath": "registry/core/artifacts/core.ValuedLedgerEffect.currency_matches_event.law.json"
+          "sourcePath": "registry/packs/rea/artifacts/core.ValuedLedgerEffect.currency_matches_event.law.json"
         },
         "scope": {},
         "version": "0.2.0"
@@ -2079,7 +2085,7 @@
         },
         "provenance": {
           "source": "system",
-          "sourcePath": "registry/core/artifacts/core.ValuedLedgerEffect.interface.json"
+          "sourcePath": "registry/packs/rea/artifacts/core.ValuedLedgerEffect.interface.json"
         },
         "scope": {},
         "version": "0.2.0"
@@ -2547,6 +2553,291 @@
         "provenance": {
           "source": "system",
           "sourcePath": "registry/core/artifacts/core.analytics.restatement_policy.law.json"
+        },
+        "scope": {},
+        "version": "0.1.0"
+      },
+      {
+        "artifactId": "core.profile",
+        "dependencies": [
+          {
+            "artifactId": "core.Change.interface",
+            "kind": "entity",
+            "required": false,
+            "version": "0.1.0"
+          },
+          {
+            "artifactId": "core.Entitlement.entity",
+            "kind": "entity",
+            "required": false,
+            "version": "0.1.0"
+          },
+          {
+            "artifactId": "core.Measure.interface",
+            "kind": "entity",
+            "required": false,
+            "version": "0.1.0"
+          },
+          {
+            "artifactId": "core.Observation.interface",
+            "kind": "entity",
+            "required": false,
+            "version": "0.1.0"
+          },
+          {
+            "artifactId": "core.Occurrence.interface",
+            "kind": "entity",
+            "required": false,
+            "version": "0.1.0"
+          },
+          {
+            "artifactId": "core.TimeInterval.interface",
+            "kind": "entity",
+            "required": false,
+            "version": "0.1.0"
+          },
+          {
+            "artifactId": "core.analytics.Restatement.entity",
+            "kind": "entity",
+            "required": false,
+            "version": "0.1.0"
+          },
+          {
+            "artifactId": "core.analytics.RestatementEvidence.interface",
+            "kind": "entity",
+            "required": false,
+            "version": "0.1.0"
+          },
+          {
+            "artifactId": "core.analytics.restatement.access.policy",
+            "kind": "policy",
+            "required": false,
+            "version": "0.1.0"
+          },
+          {
+            "artifactId": "core.analytics.restatement.activate.action",
+            "kind": "action",
+            "required": false,
+            "version": "0.1.0"
+          },
+          {
+            "artifactId": "core.analytics.restatement.approve.action",
+            "kind": "action",
+            "required": false,
+            "version": "0.1.0"
+          },
+          {
+            "artifactId": "core.analytics.restatement_policy.law",
+            "kind": "law",
+            "required": false,
+            "version": "0.1.0"
+          },
+          {
+            "artifactId": "core.time",
+            "kind": "entity",
+            "required": false,
+            "version": "1.0.0"
+          },
+          {
+            "artifactId": "core.units",
+            "kind": "entity",
+            "required": false,
+            "version": "1.0.0"
+          },
+          {
+            "artifactId": "identity.BusinessUnit.entity",
+            "kind": "entity",
+            "required": false,
+            "version": "0.3.0"
+          },
+          {
+            "artifactId": "identity.Directory.interface",
+            "kind": "entity",
+            "required": false,
+            "version": "0.1.0"
+          },
+          {
+            "artifactId": "norn.ObservedLinkClaim.entity",
+            "kind": "entity",
+            "required": false,
+            "version": "0.1.0"
+          },
+          {
+            "artifactId": "norn.SourceDocument.interface",
+            "kind": "entity",
+            "required": false,
+            "version": "0.1.0"
+          },
+          {
+            "artifactId": "norn.SourceEvidence.interface",
+            "kind": "entity",
+            "required": false,
+            "version": "0.1.0"
+          },
+          {
+            "artifactId": "party.Brand.entity",
+            "kind": "entity",
+            "required": false,
+            "version": "0.1.0"
+          },
+          {
+            "artifactId": "party.Organization.entity",
+            "kind": "entity",
+            "required": false,
+            "version": "0.1.0"
+          },
+          {
+            "artifactId": "std.value_types.entity",
+            "kind": "entity",
+            "required": false,
+            "version": "0.2.0"
+          }
+        ],
+        "irVersion": "0.1",
+        "kind": "business_pack",
+        "lifecycle": "active",
+        "name": "Core profile pin",
+        "namespace": "core",
+        "payload": {
+          "artifacts": [
+            {
+              "artifactId": "core.value_types.entity",
+              "kind": "entity",
+              "version": "0.2.0"
+            }
+          ],
+          "extensions": {
+            "norn.profile/1.0.0": {
+              "digest": "af3441cebeaf4e9f411add795f64f795821a61e91eb4136265a217f126a21086",
+              "laws": [
+                "core.analytics.restatement_policy"
+              ],
+              "members": [
+                {
+                  "artifactId": "core.Change.interface",
+                  "digest": "7be9fff4ae4e6b991af83924ee664b7779d62c0b6ee5b4d923f1c336a5572af3",
+                  "version": "0.1.0"
+                },
+                {
+                  "artifactId": "core.Entitlement.entity",
+                  "digest": "edf7f2060f0168fad218d0f00c89dd4e1de401d1d0b27f7db0f7d910678febc1",
+                  "version": "0.1.0"
+                },
+                {
+                  "artifactId": "core.Measure.interface",
+                  "digest": "cefa54b740b6f81e9b6e7d9efc20d58c781c27ced52d59f8c88d191d998881af",
+                  "version": "0.1.0"
+                },
+                {
+                  "artifactId": "core.Observation.interface",
+                  "digest": "1435f8aa41248831b309d4bf39fdab6447257f41bd22eb493efb1811c39b8b1b",
+                  "version": "0.1.0"
+                },
+                {
+                  "artifactId": "core.Occurrence.interface",
+                  "digest": "cc106af9a2b1fe7fb9ef8d77f90ae7ab40009b7748f1bb6b3008673c1f808d80",
+                  "version": "0.1.0"
+                },
+                {
+                  "artifactId": "core.TimeInterval.interface",
+                  "digest": "d846dcf72448a05baaa4e59c3de2786b2136829bcc9becac7843a51098031207",
+                  "version": "0.1.0"
+                },
+                {
+                  "artifactId": "core.analytics.Restatement.entity",
+                  "digest": "fda4660c4f4fc87364c2c37efd2710b227434882ea2b4299d986d94d2294df55",
+                  "version": "0.1.0"
+                },
+                {
+                  "artifactId": "core.analytics.RestatementEvidence.interface",
+                  "digest": "fdf38db554bf2afb4c45d10a177eeb182dad65d80eaab68efeb1b1de85627ea3",
+                  "version": "0.1.0"
+                },
+                {
+                  "artifactId": "core.analytics.restatement.access.policy",
+                  "digest": "8467e8946a0a6a40bc7d53e9bf4e4edf10e68de41977d6ed4b226d68181df8e3",
+                  "version": "0.1.0"
+                },
+                {
+                  "artifactId": "core.analytics.restatement.activate.action",
+                  "digest": "c167bf8fbac6a1b1512769f0e51a99438be6360375939a42575d67af5394f9e1",
+                  "version": "0.1.0"
+                },
+                {
+                  "artifactId": "core.analytics.restatement.approve.action",
+                  "digest": "c9b6906d0daf80825a919b8aa2c0d3ccc7bbab3be08d9b94428820908187bc1a",
+                  "version": "0.1.0"
+                },
+                {
+                  "artifactId": "core.analytics.restatement_policy.law",
+                  "digest": "cc80a6a975f847c9df890ca8d51fd361c2eac56102d191032a1f2383b828d1a4",
+                  "version": "0.1.0"
+                },
+                {
+                  "artifactId": "core.time",
+                  "digest": "2f7d19798903483dc2ca97fb3de07a245933202955b845fbdef1c30a170ebd13",
+                  "version": "1.0.0"
+                },
+                {
+                  "artifactId": "core.units",
+                  "digest": "b3e25c00f7f722c9aca02f668a35628f77e5bc7b53b63f2794667ddecf68f0b7",
+                  "version": "1.0.0"
+                },
+                {
+                  "artifactId": "core.value_types.entity",
+                  "digest": "734704502a4d40eb53e84c30f82d0b831f7ce6f6a295104ce36c23586649280d",
+                  "version": "0.2.0"
+                },
+                {
+                  "artifactId": "identity.BusinessUnit.entity",
+                  "digest": "10b8a1ceb4d1ac2da0d557e6744f8afcca49b65b7908692cf04c9cbf6beaf9a9",
+                  "version": "0.3.0"
+                },
+                {
+                  "artifactId": "identity.Directory.interface",
+                  "digest": "2e1de0c6465d34b5e73a8c202b8605acf4c5bf591f16779468e19c9e3203dad1",
+                  "version": "0.1.0"
+                },
+                {
+                  "artifactId": "norn.ObservedLinkClaim.entity",
+                  "digest": "8437219a8971f340d9a8ce1761f89bda10a0d7863bccc7707d066873f7a76db4",
+                  "version": "0.1.0"
+                },
+                {
+                  "artifactId": "norn.SourceDocument.interface",
+                  "digest": "87fb1b1fda4099e373b4be221df27cff24f062b167ba79875ff39e2be853cf12",
+                  "version": "0.1.0"
+                },
+                {
+                  "artifactId": "norn.SourceEvidence.interface",
+                  "digest": "b5217a54f79714640ffdb8a7fd73a2f0da62d2f369ffc1af960a13c16d068c3f",
+                  "version": "0.1.0"
+                },
+                {
+                  "artifactId": "party.Brand.entity",
+                  "digest": "d95b09e50ef89234b961e44e5bf616c172e667dc12692b851644ff3d0150d9f4",
+                  "version": "0.1.0"
+                },
+                {
+                  "artifactId": "party.Organization.entity",
+                  "digest": "116d4621f2407b05d54033f6d80b6b3ac7bf1d4fb6eeb2815df09f504946d205",
+                  "version": "0.1.0"
+                },
+                {
+                  "artifactId": "std.value_types.entity",
+                  "digest": "14c5fbfb0584de07de6e5958fa93d543eda48f717de09c890a58acaef6572a19",
+                  "version": "0.2.0"
+                }
+              ]
+            }
+          },
+          "packId": "norn.core",
+          "packKind": "composition",
+          "packVersion": "0.1.0"
+        },
+        "provenance": {
+          "source": "system",
+          "sourcePath": "registry/core/src/constitution.rs"
         },
         "scope": {},
         "version": "0.1.0"
@@ -9896,7 +10187,7 @@
           ],
           "source": {
             "schemaId": "norn.connect.source",
-            "sha256": "3dba3f7839bedd02f62ece31aec12c6b6c3ab406a3f94ab75ddb2e110a96301b",
+            "sha256": "4b00eeeb4fb7d4ba10509721861a07fad745c526d23ef042d985a851793e3ba3",
             "version": "0.1.0"
           }
         },

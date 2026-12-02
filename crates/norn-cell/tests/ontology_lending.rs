@@ -1,4 +1,5 @@
 //! A lending cell over an imported OWL vocabulary.
+//!
 //! The OWL reader turns an ontology's classes into interfaces. This file
 //! makes records of them: object types that implement the imported
 //! interfaces, a borrower (a legal entity playing the borrower role) and a

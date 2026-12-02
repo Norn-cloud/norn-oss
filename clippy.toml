@@ -11,7 +11,7 @@ allow-indexing-slicing-in-tests = true
 allow-dbg-in-tests = true
 allow-print-in-tests = true
 
-# Activated by crate-root denies in norn-kernel, norn-canonical, norn-checker, and norn-graph.
+# Activated by crate-root denies in norn-kernel, norn-canonical, and norn-checker.
 disallowed-types = [
   { path = "std::collections::HashMap", reason = "core iteration must be deterministic; use BTreeMap or IndexMap" },
   { path = "std::collections::HashSet", reason = "core iteration must be deterministic; use BTreeSet or IndexSet" },

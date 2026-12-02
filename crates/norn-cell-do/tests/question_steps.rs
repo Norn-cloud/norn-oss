@@ -1,6 +1,6 @@
 //! QUESTION-STEP-1 end-to-end integration tests through the DO fetch dispatch:
 //! generic read-only `norn.question@1` perform steps in flows with
-//! `RequiredSources` (``) freshness enforcement, `PRIVACY-1`/`PRIVACY-3`/
+//! `RequiredSources` freshness enforcement, `PRIVACY-1`/`PRIVACY-3`/
 //! `PRIVACY-4` disclosure/markings refusal, `STEP-PIN-1` pin verification and
 //! run-start drift detection, and no authority escalation from prior deciders.
 
@@ -74,8 +74,8 @@ const PARTIAL: Option<&str> = Some("Bearer fixture:partial@demo");
 /// permissions, but is denied row-level (`ALL_MEMBERS`/row) access on
 /// `canon.OrderLine`.
 const ROW_BLIND: Option<&str> = Some("Bearer fixture:row_blind@demo");
-/// Holds collection-level and synthetic `ALL_MEMBERS` `read` clearance on
-/// `canon.OrderLine` plus full Run permissions, but `read_unconditional`
+/// Holds collection-level and synthetic `ALL_MEMBERS` `read()` clearance on
+/// `canon.OrderLine` plus full Run permissions, but `read_unconditional()`
 /// returns `false` on `canon.OrderLine` (row-conditional policy).
 const ROW_CONDITIONAL: Option<&str> = Some("Bearer fixture:row_cond@demo");
 /// Holds `canon.OrderLine` and Run grants, but is denied read access on
@@ -102,7 +102,7 @@ const TEST_FIXTURES: &[(&str, &[&str])] = &[
 
 const T0: u64 = 1_794_484_800_000;
 const T0_SECS: u64 = T0 / 1_000;
-const SANDBOX_HOSTS: &str = "erpnext-rest";
+const SANDBOX_HOSTS: &str = "erpnext.example";
 const QUESTION_ID: &str = "freshness.order_line_qty";
 const RUN_A_QUESTION_ID: &str = "freshness.run_a_weight";
 const GUARD_FLOW_ID: &str = "ops.question_guard";
@@ -1216,7 +1216,7 @@ fn fresh_question_step_answers_routes_and_completes() {
     assert_eq!(cell.caller.current(), None);
 }
 
-/// Negative 1 (`` `RequiredSources`): unsynced/incomplete and aged/stale
+/// Negative 1 (`RequiredSources`): unsynced/incomplete and aged/stale
 /// required sources both settle as typed `StaleSource`, allowing the flow's
 /// decide table to withhold downstream actions with zero business mutations.
 #[test]
@@ -1371,15 +1371,16 @@ fn restricted_markings_on_question_settle_denied_without_leaking_values() {
     );
 }
 
-/// Negative 3 (`STEP-PIN-1`): explicit pin mismatch and run-start definition
-/// drift both fail closed with typed `Refused` codes without firing actions.
+/// Negative 3a (`STEP-PIN-1`): an explicit pin mismatch fails closed with a
+/// typed `Refused` code without firing actions. Negative 3b (run-start
+/// definition drift) is a case of
+/// `parked_question_step_drift_settles_definition_changed`.
 #[test]
 #[allow(
-    clippy::unwrap_used,
     clippy::indexing_slicing,
     reason = "integration test fixture and assertions"
 )]
-fn step_pin_mismatch_and_definition_drift_refuse_fail_closed() {
+fn step_pin_mismatch_refuses_fail_closed() {
     // 3a: Explicit pin mismatch (`version: "99"`).
     let pin_cell = QuestionCell::open(true, false);
     pin_cell.install_order_line_question(60_000, None);
@@ -1410,29 +1411,48 @@ fn step_pin_mismatch_and_definition_drift_refuse_fail_closed() {
         json!({ "_tag": "Refused", "code": question_step_codes::PIN_MISMATCH }),
         "{pin_obj}"
     );
+}
 
-    // 3b: Retained question modified while run is parked on `ask_review`.
-    let drift_cell = QuestionCell::open(true, false);
-    drift_cell.install_order_line_question(60_000, None);
-    drift_cell.install_decide_then_question_flow();
-    drift_cell.sync_erpnext(T0);
-
-    let (status, opened) = drift_cell.call_at(
+/// Starts a `DECIDE_FLOW_ID` run as `MEMBER` and checks it parks on
+/// `ask_review`.
+#[allow(
+    clippy::indexing_slicing,
+    reason = "integration test fixture and assertions"
+)]
+fn start_parked_decide_run(cell: &QuestionCell, case: &str, run_id: &str) {
+    let (status, opened) = cell.call_at(
         "POST",
         "/v1/runs",
         SCOPE,
         MEMBER,
-        &json!({ "flow": DECIDE_FLOW_ID, "runId": "q-drift-1" }).to_string(),
+        &json!({ "flow": DECIDE_FLOW_ID, "runId": run_id }).to_string(),
         T0_SECS.saturating_add(5),
     );
-    assert_eq!(status, 201, "{opened}");
-    assert_eq!(opened["state"], json!("awaiting_perform_ask_review"));
+    assert_eq!(status, 201, "{case}: {opened}");
+    assert_eq!(
+        opened["state"],
+        json!("awaiting_perform_ask_review"),
+        "{case}: {opened}"
+    );
+}
 
-    // Update the retained question definition to revision 2 while parked.
-    drift_cell.install_order_line_question(30_000, Some(1));
-
+/// Approves the parked run's pending decision as `ADMIN` and checks the run's
+/// `norn.question@1` step settled `Refused { definition_changed }`. `strict`
+/// also checks that decision was the only one pending and no action fired.
+#[allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    reason = "integration test fixture and assertions"
+)]
+fn assert_approval_settles_definition_changed(
+    cell: &QuestionCell,
+    case: &str,
+    run_id: &str,
+    idempotency_key: &str,
+    strict: bool,
+) {
     let pending = format!("{SCOPE}&state=pending");
-    let (_, page) = drift_cell.call_at(
+    let (_, page) = cell.call_at(
         "GET",
         "/v1/decisions",
         &pending,
@@ -1440,35 +1460,113 @@ fn step_pin_mismatch_and_definition_drift_refuse_fail_closed() {
         "",
         T0_SECS.saturating_add(6),
     );
-    assert_eq!(page["total"], json!(1), "{page}");
+    if strict {
+        assert_eq!(page["total"], json!(1), "{case}: {page}");
+    }
     let decision_id = page["items"][0]["id"].as_str().unwrap().to_owned();
-
-    let (status, decided) = drift_cell.call_at(
+    let (status, decided) = cell.call_at(
         "POST",
         &format!("/v1/decisions/{decision_id}:decide"),
         SCOPE,
         ADMIN,
-        &json!({ "choice": "approve", "idempotencyKey": "k-drift-q" }).to_string(),
+        &json!({ "choice": "approve", "idempotencyKey": idempotency_key }).to_string(),
         T0_SECS.saturating_add(6),
     );
-    assert_eq!(status, 200, "{decided}");
+    assert_eq!(status, 200, "{case}: {decided}");
     assert_eq!(
         decided["run"]["state"],
         json!("failed_refused"),
-        "{decided}"
+        "{case}: {decided}"
     );
-    assert_eq!(drift_cell.melt_status(), 404);
-    let (_, drift_obj) = drift_cell.call(
+    if strict {
+        assert_eq!(cell.melt_status(), 404, "{case}");
+    }
+    let (_, run_obj) = cell.call(
         "GET",
-        "/v1/objects/ops.DecideThenQuestionRun/q-drift-1",
+        &format!("/v1/objects/ops.DecideThenQuestionRun/{run_id}"),
         ADMIN,
         "",
     );
     assert_eq!(
-        drift_obj["values"]["slots"]["failure"],
+        run_obj["values"]["slots"]["failure"],
         json!({ "_tag": "Refused", "code": question_step_codes::DEFINITION_CHANGED }),
-        "{drift_obj}"
+        "{case}: {run_obj}"
     );
+}
+
+/// One `STEP-PIN-1` run-start drift case: a label, the run id, the approval's
+/// idempotency key, the cell to open, and the change made while the run is
+/// parked on `ask_review`.
+type DriftCase = (
+    &'static str,
+    &'static str,
+    &'static str,
+    fn() -> QuestionCell,
+    fn(&QuestionCell),
+);
+
+/// `STEP-PIN-1` run-start drift: changing what an in-flight
+/// `norn.question@1` step was pinned to while its run is parked on
+/// `ask_review` settles the step `Refused { definition_changed }` on approval
+/// and fires no action. The pinned inputs changed: the retained question
+/// itself (Negative 3b, revision 2); only its dependency
+/// `erpnext.rest.mapping`, with the retained question and `model_hash`
+/// unchanged (Negative 6); a connector artifact bound solely through a
+/// persisted `source.Connection` record's `mapping_id`/`connector_id` (
+/// Finding 5); and only that persisted binding (`connector_id`), with the
+/// definitions version and every connector artifact version unchanged (
+/// Should 3).
+#[test]
+fn parked_question_step_drift_settles_definition_changed() {
+    let cases: [DriftCase; 4] = [
+        (
+            "retained question revised",
+            "q-drift-1",
+            "k-drift-q",
+            || QuestionCell::open(true, false),
+            |cell| {
+                cell.install_order_line_question(30_000, Some(1));
+            },
+        ),
+        (
+            "dependency-only mapping upgrade",
+            "q-dep-drift-1",
+            "k-dep-drift",
+            || QuestionCell::open(true, false),
+            QuestionCell::upgrade_erpnext_mapping,
+        ),
+        (
+            "source.Connection-bound connector upgrade",
+            "q-conn-drift-1",
+            "k-conn-drift",
+            bound_connector_cell,
+            |cell| cell.upgrade_artifact_version("erpnext.bound.connector", "0.1.1"),
+        ),
+        (
+            "source.Connection binding-only change",
+            "q-bind-drift-1",
+            "k-bind-drift",
+            || {
+                QuestionCell::open_with(
+                    true,
+                    false,
+                    None,
+                    std::slice::from_ref(&alt_connector()),
+                    None,
+                )
+            },
+            rebind_to_alt_connector,
+        ),
+    ];
+    for (case, run_id, idempotency_key, open, drift) in cases {
+        let cell = open();
+        cell.install_order_line_question(60_000, None);
+        cell.install_decide_then_question_flow();
+        cell.sync_erpnext(T0);
+        start_parked_decide_run(&cell, case, run_id);
+        drift(&cell);
+        assert_approval_settles_definition_changed(&cell, case, run_id, idempotency_key, true);
+    }
 }
 
 /// Negative 4: a privileged decider approving an earlier `norn.decision@1` step
@@ -2094,77 +2192,6 @@ fn unsynced_stale_source_does_not_leak_to_unauthorized_starter_or_run_reader() {
     );
 }
 
-/// Negative 6 (Finding 4 — STEP-PIN-1 dependency-only drift): modifying a
-/// mapping in the question's dependency closure (`erpnext.rest.mapping`) while
-/// keeping both the retained question and `model_hash` unchanged causes an
-/// in-flight parked `norn.question@1` step to settle `Refused` with
-/// `question_step.definition_changed`.
-#[test]
-#[allow(
-    clippy::unwrap_used,
-    clippy::indexing_slicing,
-    reason = "integration test fixture and assertions"
-)]
-fn dependency_only_mapping_upgrade_drifts_in_flight_question_step() {
-    let cell = QuestionCell::open(true, false);
-    cell.install_order_line_question(60_000, None);
-    cell.install_decide_then_question_flow();
-    cell.sync_erpnext(T0);
-
-    let (status, opened) = cell.call_at(
-        "POST",
-        "/v1/runs",
-        SCOPE,
-        MEMBER,
-        &json!({ "flow": DECIDE_FLOW_ID, "runId": "q-dep-drift-1" }).to_string(),
-        T0_SECS.saturating_add(5),
-    );
-    assert_eq!(status, 201, "{opened}");
-    assert_eq!(opened["state"], json!("awaiting_perform_ask_review"));
-
-    // Upgrade only `erpnext.rest.mapping` while the run is parked on `ask_review`.
-    cell.upgrade_erpnext_mapping();
-
-    let pending = format!("{SCOPE}&state=pending");
-    let (_, page) = cell.call_at(
-        "GET",
-        "/v1/decisions",
-        &pending,
-        ADMIN,
-        "",
-        T0_SECS.saturating_add(6),
-    );
-    assert_eq!(page["total"], json!(1), "{page}");
-    let decision_id = page["items"][0]["id"].as_str().unwrap().to_owned();
-
-    let (status, decided) = cell.call_at(
-        "POST",
-        &format!("/v1/decisions/{decision_id}:decide"),
-        SCOPE,
-        ADMIN,
-        &json!({ "choice": "approve", "idempotencyKey": "k-dep-drift" }).to_string(),
-        T0_SECS.saturating_add(6),
-    );
-    assert_eq!(status, 200, "{decided}");
-    assert_eq!(
-        decided["run"]["state"],
-        json!("failed_refused"),
-        "{decided}"
-    );
-    assert_eq!(cell.melt_status(), 404);
-    let (_, run_obj) = cell.call(
-        "GET",
-        "/v1/objects/ops.DecideThenQuestionRun/q-dep-drift-1",
-        ADMIN,
-        "",
-    );
-    assert_eq!(
-        run_obj["values"]["slots"]["failure"],
-        json!({ "_tag": "Refused", "code": question_step_codes::DEFINITION_CHANGED }),
-        "{run_obj}"
-    );
-}
-
 /// Negative 7 (Finding 4 — parameter binding enforcement): dynamic `params`
 /// that attempt to replace an admitted question filter predicate settle
 /// `Refused { code: "question_step.invalid_param" }`, and undeclared `params`
@@ -2675,6 +2702,13 @@ fn run_routes_and_start_retries_enforce_all_members_row_gate() {
     );
 }
 
+/// (Require `read_unconditional` at persisted Run &
+/// inherited object boundaries): a row-conditional caller (`ROW_CONDITIONAL`)
+/// whose `read()` permits both collection and synthetic `ALL_MEMBERS` on
+/// `canon.OrderLine` (while `read_unconditional()` returns `false`) must be
+/// denied on `GET /v1/runs/{id}`, exact `POST /v1/runs` retry, object get,
+/// object history, and omitted from object list, whereas a uniform-policy
+/// `MEMBER` with the same role is permitted.
 #[test]
 #[allow(
     clippy::unwrap_used,
@@ -2821,23 +2855,19 @@ fn commit_bound_connection(store: &mut CellStore<NativeEngine>, scope: &CellScop
         .expect("commit bound source.Connection");
 }
 
-/// Finding 5 (`STEP-PIN-1` persisted `source.Connection` binding via
-/// `mapping_id`/`connector_id`): upgrading a connector artifact bound solely
-/// through a persisted `source.Connection` record's `mapping_id`/`connector_id`
-/// fields drifts an in-flight `norn.question@1` step with
-/// `question_step.definition_changed`.
-#[test]
+/// A cell holding a connector artifact (`erpnext.bound.connector`) bound
+/// solely through the persisted `source.Connection` record
+/// [`commit_bound_connection`] writes.
 #[allow(
-    clippy::unwrap_used,
     clippy::expect_used,
     clippy::indexing_slicing,
-    reason = "integration test fixture and assertions"
+    reason = "integration test fixture"
 )]
-fn source_connection_bound_connector_upgrade_drifts_in_flight_question_step() {
+fn bound_connector_cell() -> QuestionCell {
     let mut extra_conn: ArtifactEnvelope =
         load_artifact("fixtures/packs/erpnext-rest/artifacts/erpnext.rest.connector.json");
-    extra_conn.artifact_id = "erpnext.bound.connector".to_owned();
-    extra_conn.name = "Bound connector".to_owned();
+    "erpnext.bound.connector".clone_into(&mut extra_conn.artifact_id);
+    "Bound connector".clone_into(&mut extra_conn.name);
     extra_conn.dependencies.clear();
     let mut payload_json =
         serde_json::to_value(extra_conn.payload.to_json_value()).expect("payload json");
@@ -2848,70 +2878,13 @@ fn source_connection_bound_connector_upgrade_drifts_in_flight_question_step() {
         serde_json::from_value(payload_json).expect("rewritten connector json"),
     )
     .expect("rewritten connector payload");
-
-    let cell = QuestionCell::open_with(
+    QuestionCell::open_with(
         true,
         false,
         None,
         std::slice::from_ref(&extra_conn),
         Some(&commit_bound_connection),
-    );
-    cell.install_order_line_question(60_000, None);
-    cell.install_decide_then_question_flow();
-    cell.sync_erpnext(T0);
-
-    let (status, opened) = cell.call_at(
-        "POST",
-        "/v1/runs",
-        SCOPE,
-        MEMBER,
-        &json!({ "flow": DECIDE_FLOW_ID, "runId": "q-conn-drift-1" }).to_string(),
-        T0_SECS.saturating_add(5),
-    );
-    assert_eq!(status, 201, "{opened}");
-    assert_eq!(opened["state"], json!("awaiting_perform_ask_review"));
-
-    // Upgrade ONLY the connector bound via `source.Connection.mapping_id`/`connector_id`.
-    cell.upgrade_artifact_version("erpnext.bound.connector", "0.1.1");
-
-    let pending = format!("{SCOPE}&state=pending");
-    let (_, page) = cell.call_at(
-        "GET",
-        "/v1/decisions",
-        &pending,
-        ADMIN,
-        "",
-        T0_SECS.saturating_add(6),
-    );
-    assert_eq!(page["total"], json!(1), "{page}");
-    let decision_id = page["items"][0]["id"].as_str().unwrap().to_owned();
-
-    let (status, decided) = cell.call_at(
-        "POST",
-        &format!("/v1/decisions/{decision_id}:decide"),
-        SCOPE,
-        ADMIN,
-        &json!({ "choice": "approve", "idempotencyKey": "k-conn-drift" }).to_string(),
-        T0_SECS.saturating_add(6),
-    );
-    assert_eq!(status, 200, "{decided}");
-    assert_eq!(
-        decided["run"]["state"],
-        json!("failed_refused"),
-        "{decided}"
-    );
-    assert_eq!(cell.melt_status(), 404);
-    let (_, run_obj) = cell.call(
-        "GET",
-        "/v1/objects/ops.DecideThenQuestionRun/q-conn-drift-1",
-        ADMIN,
-        "",
-    );
-    assert_eq!(
-        run_obj["values"]["slots"]["failure"],
-        json!({ "_tag": "Refused", "code": question_step_codes::DEFINITION_CHANGED }),
-        "{run_obj}"
-    );
+    )
 }
 
 const TWO_ERPNEXT_CONNS: &str = r#"[
@@ -2960,6 +2933,76 @@ fn serve_cell(
     }
 }
 
+/// Opens the demo scope's hosted `Tenant` over the cell stored at `db`, with
+/// its fixture principals and the `Connect` variables the connection configs
+/// read.
+#[allow(clippy::expect_used, reason = "integration test fixture")]
+fn open_hosted_tenant(db: PathBuf) -> (CellScope, Tenant<NativeEngine>, FixturePrincipals, String) {
+    let scope = CellScope {
+        org_id: "org_demo".into(),
+        environment_id: "dev".into(),
+    };
+    let tenant = Tenant::open(
+        scope.clone(),
+        &DEMO_GRANTS,
+        Box::new(move || {
+            NativeEngine::open(&db, StoreOptions::default()).map_err(|e| e.to_string())
+        }),
+        Some(&[7; 32]),
+    )
+    .expect("tenant open");
+    let principals = FixturePrincipals::new(TEST_FIXTURES, tenant.caller());
+    let vars = json!({
+        "NORN_SECRET_ERPNEXT_REST_TOKEN": "key:secret",
+        "NORN_SOURCE_ALLOWED_HOSTS": SANDBOX_HOSTS,
+    })
+    .to_string();
+    (scope, tenant, principals, vars)
+}
+
+/// Starts a `TIMER_FLOW_ID` run named `run_id` on the hosted tenant.
+fn start_timer_run(
+    tenant: &mut Tenant<NativeEngine>,
+    connect: &mut Connect,
+    principals: &FixturePrincipals,
+    run_id: &str,
+) -> Response {
+    serve_cell(
+        tenant,
+        connect,
+        principals,
+        "POST",
+        "/v1/runs",
+        &json!({ "flow": TIMER_FLOW_ID, "runId": run_id }).to_string(),
+        T0_SECS.saturating_add(5).saturating_mul(1_000),
+    )
+}
+
+/// Reads the `TIMER_FLOW_ID` run `run_id` from the hosted tenant at `now_ms`.
+#[allow(
+    clippy::unwrap_used,
+    reason = "integration test fixture and assertions"
+)]
+fn read_timer_run(
+    tenant: &mut Tenant<NativeEngine>,
+    connect: &mut Connect,
+    principals: &FixturePrincipals,
+    run_id: &str,
+    now_ms: u64,
+) -> Value {
+    let resp = serve_cell(
+        tenant,
+        connect,
+        principals,
+        "GET",
+        &format!("/v1/objects/ops.TimerQuestionGuardRun/{run_id}"),
+        "",
+        now_ms,
+    );
+    assert_eq!(resp.status, 200, "{run_id}: {}", resp.body);
+    serde_json::from_str(&resp.body).unwrap()
+}
+
 /// Finding 6 (Hosted `Tenant::run_due` parity with HTTP configured
 /// sources): a hosted `Tenant` with a synced primary connection and an unsynced
 /// secondary configured connection (`Connect`) waking a sleeping timer flow via
@@ -2975,45 +3018,16 @@ fn serve_cell(
 fn hosted_tenant_run_due_enforces_configured_unsynced_connection() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = dir.path().join("cell.sqlite");
-    let scope = CellScope {
-        org_id: "org_demo".into(),
-        environment_id: "dev".into(),
-    };
     {
         let seed = QuestionCell::open_with(true, false, Some(&db), &[], None);
         seed.install_order_line_question(60_000, None);
         seed.install_timer_question_guard_flow();
         seed.sync_erpnext(T0);
     }
-
-    let mut tenant = Tenant::open(
-        scope.clone(),
-        &DEMO_GRANTS,
-        Box::new(move || {
-            NativeEngine::open(&db, StoreOptions::default()).map_err(|e| e.to_string())
-        }),
-        Some(&[7; 32]),
-    )
-    .expect("tenant open");
-    let principals = FixturePrincipals::new(TEST_FIXTURES, tenant.caller());
-    let vars = json!({
-        "NORN_SECRET_ERPNEXT_REST_TOKEN": "key:secret",
-        "NORN_SOURCE_ALLOWED_HOSTS": SANDBOX_HOSTS,
-    })
-    .to_string();
+    let (scope, mut tenant, principals, vars) = open_hosted_tenant(db);
     let mut connect = Connect::new(&scope, TWO_ERPNEXT_CONNS, &vars).expect("connect");
 
-    let start_ms = T0_SECS.saturating_add(5).saturating_mul(1_000);
-    let start_body = json!({ "flow": TIMER_FLOW_ID, "runId": "q-tenant-wake-1" }).to_string();
-    let started_resp = serve_cell(
-        &mut tenant,
-        &mut connect,
-        &principals,
-        "POST",
-        "/v1/runs",
-        &start_body,
-        start_ms,
-    );
+    let started_resp = start_timer_run(&mut tenant, &mut connect, &principals, "q-tenant-wake-1");
     assert_eq!(started_resp.status, 201, "{}", started_resp.body);
     let started: Value = serde_json::from_str(&started_resp.body).unwrap();
     assert_eq!(started["state"], json!("sleeping_wait_sync"), "{started}");
@@ -3024,17 +3038,13 @@ fn hosted_tenant_run_due_enforces_configured_unsynced_connection() {
     assert!(work.steps >= 1, "{work:#?}");
     assert!(work.failed.is_empty(), "{work:#?}");
 
-    let obj_resp = serve_cell(
+    let run_obj = read_timer_run(
         &mut tenant,
         &mut connect,
         &principals,
-        "GET",
-        "/v1/objects/ops.TimerQuestionGuardRun/q-tenant-wake-1",
-        "",
+        "q-tenant-wake-1",
         due,
     );
-    assert_eq!(obj_resp.status, 200, "{}", obj_resp.body);
-    let run_obj: Value = serde_json::from_str(&obj_resp.body).unwrap();
     assert_eq!(
         run_obj["values"]["slots"]["result"]["outcome"],
         json!("withheld_stale"),
@@ -3162,6 +3172,11 @@ fn call_export(cell: &QuestionCell, object_type: &str, auth: Option<&str>) -> Re
     )
 }
 
+/// (Inherited `RunQuestionRead` clearance on transform reads
+/// and analytical object profiles): a caller with direct Run grants lacking
+/// inherited question source grants (`BLIND`, `PARTIAL`) is refused with 403
+/// on both `GET /v1/transforms/{id}/rows` and `profile_objects`, while a
+/// caller holding inherited grants (`ADMIN`) is allowed on both.
 #[test]
 #[allow(
     clippy::unwrap_used,
@@ -3255,46 +3270,29 @@ fn transform_reads_and_analytical_profile_enforce_inherited_question_clearance()
     assert_eq!(admin_prof.rows, 1);
 }
 
-/// Should 3 (`STEP-PIN-1` binding-only drift): changing ONLY the
-/// persisted `source.Connection` binding (`connector_id`) while keeping the
-/// definitions version and all connector artifact versions unchanged refuses
-/// the in-flight `norn.question@1` step with `question_step.definition_changed`.
-#[test]
+/// A second connector artifact, `erpnext.alt.connector`, that
+/// `ERPNEXT_ALT_CONFIG` binds in place of `erpnext.rest.connector`.
+fn alt_connector() -> ArtifactEnvelope {
+    let mut alt_conn =
+        load_artifact("fixtures/packs/erpnext-rest/artifacts/erpnext.rest.connector.json");
+    "erpnext.alt.connector".clone_into(&mut alt_conn.artifact_id);
+    "Alt ERPNext connector".clone_into(&mut alt_conn.name);
+    alt_conn
+}
+
+/// Re-binds ONLY the persisted `source.Connection` row (`erpnext.rest.mapping`
+/// -> `erpnext.alt.connector`) without touching definitions or connector
+/// artifact versions, and checks the definitions version did not move.
 #[allow(
-    clippy::unwrap_used,
     clippy::expect_used,
-    clippy::indexing_slicing,
     reason = "integration test fixture and assertions"
 )]
-fn source_connection_binding_only_drift_refuses_in_flight_question_step() {
-    let mut alt_conn: ArtifactEnvelope =
-        load_artifact("fixtures/packs/erpnext-rest/artifacts/erpnext.rest.connector.json");
-    alt_conn.artifact_id = "erpnext.alt.connector".to_owned();
-    alt_conn.name = "Alt ERPNext connector".to_owned();
-
-    let cell = QuestionCell::open_with(true, false, None, std::slice::from_ref(&alt_conn), None);
-    cell.install_order_line_question(60_000, None);
-    cell.install_decide_then_question_flow();
-    cell.sync_erpnext(T0);
-
-    let (status, opened) = cell.call_at(
-        "POST",
-        "/v1/runs",
-        SCOPE,
-        MEMBER,
-        &json!({ "flow": DECIDE_FLOW_ID, "runId": "q-bind-drift-1" }).to_string(),
-        T0_SECS.saturating_add(5),
-    );
-    assert_eq!(status, 201, "{opened}");
-    assert_eq!(opened["state"], json!("awaiting_perform_ask_review"));
-
+fn rebind_to_alt_connector(cell: &QuestionCell) {
     let defs_ver_before = cell
         .host
         .active_definitions_version()
         .expect("defs version")
         .expect("installed");
-    // Re-bind ONLY the `source.Connection` row (`erpnext.rest.mapping` -> `erpnext.alt.connector`)
-    // without touching definitions or connector artifact versions.
     cell.sync_erpnext_with(ERPNEXT_ALT_CONFIG, T0.saturating_add(5_500), true);
     assert_eq!(
         cell.host
@@ -3303,45 +3301,6 @@ fn source_connection_binding_only_drift_refuses_in_flight_question_step() {
             .expect("installed"),
         defs_ver_before,
         "binding-only drift must not bump definitions version"
-    );
-
-    let pending = format!("{SCOPE}&state=pending");
-    let (_, page) = cell.call_at(
-        "GET",
-        "/v1/decisions",
-        &pending,
-        ADMIN,
-        "",
-        T0_SECS.saturating_add(6),
-    );
-    assert_eq!(page["total"], json!(1), "{page}");
-    let decision_id = page["items"][0]["id"].as_str().unwrap().to_owned();
-
-    let (status, decided) = cell.call_at(
-        "POST",
-        &format!("/v1/decisions/{decision_id}:decide"),
-        SCOPE,
-        ADMIN,
-        &json!({ "choice": "approve", "idempotencyKey": "k-bind-drift" }).to_string(),
-        T0_SECS.saturating_add(6),
-    );
-    assert_eq!(status, 200, "{decided}");
-    assert_eq!(
-        decided["run"]["state"],
-        json!("failed_refused"),
-        "{decided}"
-    );
-    assert_eq!(cell.melt_status(), 404);
-    let (_, run_obj) = cell.call(
-        "GET",
-        "/v1/objects/ops.DecideThenQuestionRun/q-bind-drift-1",
-        ADMIN,
-        "",
-    );
-    assert_eq!(
-        run_obj["values"]["slots"]["failure"],
-        json!({ "_tag": "Refused", "code": question_step_codes::DEFINITION_CHANGED }),
-        "{run_obj}"
     );
 }
 
@@ -3572,6 +3531,11 @@ fn commit_linked_time_records(store: &mut CellStore<NativeEngine>, scope: &CellS
         .expect("commit linked time records");
 }
 
+/// (Linked time target row gate in native evaluator & flow
+/// question step): a starter who can read the grain (`demo.Entry`) with full
+/// Population+Values but lacks clearance on the linked time target (`demo.Event`,
+/// at collection, Values-only, or row level) settles `Denied`, while an
+/// authorized starter (`ADMIN`) succeeds.
 #[test]
 #[allow(
     clippy::unwrap_used,
@@ -3725,13 +3689,9 @@ fn commit_second_erpnext_connection_at(db_path: &std::path::Path) {
 /// while a flow run is parked refuses the `norn.question@1` step with
 /// `question_step.definition_changed`.
 #[test]
-#[allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    reason = "second connection drift test"
-)]
+#[allow(clippy::expect_used, reason = "second connection drift test")]
 fn second_connection_to_same_connector_drifts_in_flight_question_step() {
+    const CASE: &str = "second connection to the same connector";
     let dir = tempfile::tempdir().expect("tempdir");
     let db = dir.path().join("cell.sqlite");
     {
@@ -3739,57 +3699,19 @@ fn second_connection_to_same_connector_drifts_in_flight_question_step() {
         cell.install_order_line_question(60_000, None);
         cell.install_decide_then_question_flow();
         cell.sync_erpnext(T0);
-
-        let (status, opened) = cell.call_at(
-            "POST",
-            "/v1/runs",
-            SCOPE,
-            MEMBER,
-            &json!({ "flow": DECIDE_FLOW_ID, "runId": "q-second-conn-1" }).to_string(),
-            T0_SECS.saturating_add(5),
-        );
-        assert_eq!(status, 201, "{opened}");
-        assert_eq!(opened["state"], json!("awaiting_perform_ask_review"));
+        start_parked_decide_run(&cell, CASE, "q-second-conn-1");
     }
 
     // Add a second `source.Connection` bound to the EXACT SAME connector + mapping.
     commit_second_erpnext_connection_at(&db);
 
     let cell = QuestionCell::reopen_at(&db);
-    let pending = format!("{SCOPE}&state=pending");
-    let (_, page) = cell.call_at(
-        "GET",
-        "/v1/decisions",
-        &pending,
-        ADMIN,
-        "",
-        T0_SECS.saturating_add(6),
-    );
-    let decision_id = page["items"][0]["id"].as_str().unwrap().to_owned();
-    let (status, decided) = cell.call_at(
-        "POST",
-        &format!("/v1/decisions/{decision_id}:decide"),
-        SCOPE,
-        ADMIN,
-        &json!({ "choice": "approve", "idempotencyKey": "k-second-conn" }).to_string(),
-        T0_SECS.saturating_add(6),
-    );
-    assert_eq!(status, 200, "{decided}");
-    assert_eq!(
-        decided["run"]["state"],
-        json!("failed_refused"),
-        "{decided}"
-    );
-    let (_, run_obj) = cell.call(
-        "GET",
-        "/v1/objects/ops.DecideThenQuestionRun/q-second-conn-1",
-        ADMIN,
-        "",
-    );
-    assert_eq!(
-        run_obj["values"]["slots"]["failure"],
-        json!({ "_tag": "Refused", "code": question_step_codes::DEFINITION_CHANGED }),
-        "{run_obj}"
+    assert_approval_settles_definition_changed(
+        &cell,
+        CASE,
+        "q-second-conn-1",
+        "k-second-conn",
+        false,
     );
 }
 
@@ -3807,46 +3729,17 @@ fn second_connection_to_same_connector_drifts_in_flight_question_step() {
 fn configured_only_connection_binding_change_drifts_in_flight_question_step() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = dir.path().join("cell.sqlite");
-    let scope = CellScope {
-        org_id: "org_demo".into(),
-        environment_id: "dev".into(),
-    };
     {
         let seed = QuestionCell::open_with(true, false, Some(&db), &[], None);
         seed.install_order_line_question(60_000, None);
         seed.install_timer_question_guard_flow();
         seed.sync_erpnext(T0);
     }
-
-    let mut tenant = Tenant::open(
-        scope.clone(),
-        &DEMO_GRANTS,
-        Box::new(move || {
-            NativeEngine::open(&db, StoreOptions::default()).map_err(|e| e.to_string())
-        }),
-        Some(&[7; 32]),
-    )
-    .expect("tenant open");
-    let principals = FixturePrincipals::new(TEST_FIXTURES, tenant.caller());
-    let vars = json!({
-        "NORN_SECRET_ERPNEXT_REST_TOKEN": "key:secret",
-        "NORN_SOURCE_ALLOWED_HOSTS": SANDBOX_HOSTS,
-    })
-    .to_string();
+    let (scope, mut tenant, principals, vars) = open_hosted_tenant(db);
     let mut connect_one = Connect::new(&scope, ERPNEXT_CONFIG, &vars).expect("connect one");
     let connect_two = Connect::new(&scope, TWO_ERPNEXT_CONNS, &vars).expect("connect two");
 
-    let start_ms = T0_SECS.saturating_add(5).saturating_mul(1_000);
-    let start_body = json!({ "flow": TIMER_FLOW_ID, "runId": "q-cfg-drift-1" }).to_string();
-    let started_resp = serve_cell(
-        &mut tenant,
-        &mut connect_one,
-        &principals,
-        "POST",
-        "/v1/runs",
-        &start_body,
-        start_ms,
-    );
+    let started_resp = start_timer_run(&mut tenant, &mut connect_one, &principals, "q-cfg-drift-1");
     assert_eq!(started_resp.status, 201, "{}", started_resp.body);
 
     let due = tenant.next_due().expect("next_due").expect("timer due");
@@ -3854,17 +3747,13 @@ fn configured_only_connection_binding_change_drifts_in_flight_question_step() {
     assert_eq!(work.timers, 1, "{work:#?}");
     assert!(work.steps >= 1, "{work:#?}");
 
-    let obj_resp = serve_cell(
+    let run_obj = read_timer_run(
         &mut tenant,
         &mut connect_one,
         &principals,
-        "GET",
-        "/v1/objects/ops.TimerQuestionGuardRun/q-cfg-drift-1",
-        "",
+        "q-cfg-drift-1",
         due,
     );
-    assert_eq!(obj_resp.status, 200, "{}", obj_resp.body);
-    let run_obj: Value = serde_json::from_str(&obj_resp.body).unwrap();
     assert_eq!(
         run_obj["values"]["slots"]["failure"],
         json!({ "_tag": "Refused", "code": question_step_codes::DEFINITION_CHANGED }),
@@ -4319,6 +4208,11 @@ fn commit_subtype_linked_orders(store: &mut CellStore<NativeEngine>, scope: &Cel
         .expect("commit subtype linked orders");
 }
 
+/// (Explicit grain vs linked-target role for descendant
+/// subtype linked targets): `demo.BaseOrder` links via `parent_order` to its
+/// descendant subtype `demo.TimedOrder`. Starters who can read `demo.BaseOrder`
+/// but lack `Values` (`PARTIAL`) or `Population` (`BASE_ONLY`) on
+/// `demo.TimedOrder` must settle `Denied`, while `ADMIN` succeeds.
 #[test]
 #[allow(
     clippy::unwrap_used,
@@ -4400,6 +4294,11 @@ fn subtype_linked_target_denies_starter_without_target_clearance() {
     assert_eq!(admin_run["state"], json!("completed"), "{admin_run}");
 }
 
+/// (Key revision hash before persisting EVERY non-genesis
+/// step answer): `ADMIN` holds whole-world `Values` and settles a non-genesis
+/// question step; a later reader (`ORDER_ONLY`) who has clearance on
+/// `canon.OrderLine` and the Run (but lacks whole-world `Values`) observes only
+/// the keyed revision handle in persisted history, never the raw ledger head.
 #[test]
 #[allow(
     clippy::unwrap_used,
@@ -4483,52 +4382,24 @@ fn step_answer_keys_non_genesis_revision_hash_even_for_world_values_starter() {
 fn configured_connector_id_replacement_drifts_in_flight_question_step() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = dir.path().join("cell.sqlite");
-    let scope = CellScope {
-        org_id: "org_demo".into(),
-        environment_id: "dev".into(),
-    };
-    let mut alt_conn =
-        load_artifact("fixtures/packs/erpnext-rest/artifacts/erpnext.rest.connector.json");
-    alt_conn.artifact_id = "erpnext.alt.connector".to_owned();
-    alt_conn.name = "Alt ERPNext connector".to_owned();
     {
         let seed = QuestionCell::open_with(
             true,
             false,
             Some(&db),
-            std::slice::from_ref(&alt_conn),
+            std::slice::from_ref(&alt_connector()),
             None,
         );
         seed.install_order_line_question(60_000, None);
         seed.install_timer_question_guard_flow();
     }
-
-    let mut tenant = Tenant::open(
-        scope.clone(),
-        &DEMO_GRANTS,
-        Box::new(move || {
-            NativeEngine::open(&db, StoreOptions::default()).map_err(|e| e.to_string())
-        }),
-        Some(&[7; 32]),
-    )
-    .expect("tenant open");
-    let principals = FixturePrincipals::new(TEST_FIXTURES, tenant.caller());
-    let vars = json!({
-        "NORN_SECRET_ERPNEXT_REST_TOKEN": "key:secret",
-        "NORN_SOURCE_ALLOWED_HOSTS": SANDBOX_HOSTS,
-    })
-    .to_string();
+    let (scope, mut tenant, principals, vars) = open_hosted_tenant(db);
     let mut connect_initial = Connect::new(&scope, ERPNEXT_CONFIG, &vars).expect("connect v1");
-    let start_ms = T0_SECS.saturating_add(5).saturating_mul(1_000);
-    let start_body = json!({ "flow": TIMER_FLOW_ID, "runId": "q-cfg-conn-1" }).to_string();
-    let started_resp = serve_cell(
+    let started_resp = start_timer_run(
         &mut tenant,
         &mut connect_initial,
         &principals,
-        "POST",
-        "/v1/runs",
-        &start_body,
-        start_ms,
+        "q-cfg-conn-1",
     );
     assert_eq!(started_resp.status, 201, "{}", started_resp.body);
 
@@ -4542,17 +4413,13 @@ fn configured_connector_id_replacement_drifts_in_flight_question_step() {
     assert!(work.steps >= 1, "{work:#?}");
     assert!(work.failed.is_empty(), "{work:#?}");
 
-    let obj_resp = serve_cell(
+    let run_obj = read_timer_run(
         &mut tenant,
         &mut connect_replaced,
         &principals,
-        "GET",
-        "/v1/objects/ops.TimerQuestionGuardRun/q-cfg-conn-1",
-        "",
+        "q-cfg-conn-1",
         due,
     );
-    assert_eq!(obj_resp.status, 200, "{}", obj_resp.body);
-    let run_obj: Value = serde_json::from_str(&obj_resp.body).unwrap();
     assert_eq!(
         run_obj["values"]["slots"]["failure"],
         json!({ "_tag": "Refused", "code": question_step_codes::DEFINITION_CHANGED }),
@@ -4906,19 +4773,10 @@ fn serving_questions_named_runtime_applies_scoped_connector_bindings() {
     .to_string();
     let mut connect_v1 = Connect::new(&scope, ERPNEXT_CONFIG, &vars).expect("connect v1");
     let mut connect_v2 = Connect::new(&scope, ERPNEXT_ALT_CONFIG, &vars).expect("connect v2");
-    let start_ms = T0_SECS.saturating_add(5).saturating_mul(1_000);
 
     // 1. Unchanged config on `serving_questions` passes the independent run-start
     //    pin for static `demo.yield_week` and settles cleanly via RequiredSources.
-    let ok_resp = serve_cell(
-        &mut tenant,
-        &mut connect_v1,
-        &principals,
-        "POST",
-        "/v1/runs",
-        &json!({ "flow": TIMER_FLOW_ID, "runId": "q-serving-ok" }).to_string(),
-        start_ms,
-    );
+    let ok_resp = start_timer_run(&mut tenant, &mut connect_v1, &principals, "q-serving-ok");
     assert_eq!(ok_resp.status, 201, "{}", ok_resp.body);
     let due_ok = tenant.next_due().expect("next_due").expect("timer due");
     let work_ok = tenant
@@ -4926,17 +4784,13 @@ fn serving_questions_named_runtime_applies_scoped_connector_bindings() {
         .expect("run_due ok");
     assert_eq!(work_ok.timers, 1, "{work_ok:#?}");
     assert!(work_ok.failed.is_empty(), "{work_ok:#?}");
-    let ok_obj_resp = serve_cell(
+    let ok_obj = read_timer_run(
         &mut tenant,
         &mut connect_v1,
         &principals,
-        "GET",
-        "/v1/objects/ops.TimerQuestionGuardRun/q-serving-ok",
-        "",
+        "q-serving-ok",
         due_ok,
     );
-    assert_eq!(ok_obj_resp.status, 200, "{}", ok_obj_resp.body);
-    let ok_obj: Value = serde_json::from_str(&ok_obj_resp.body).unwrap();
     assert_eq!(
         ok_obj["values"]["status"],
         json!("completed"),
@@ -4964,20 +4818,101 @@ fn serving_questions_named_runtime_applies_scoped_connector_bindings() {
         .expect("run_due drift");
     assert_eq!(work_drift.timers, 1, "{work_drift:#?}");
     assert!(work_drift.failed.is_empty(), "{work_drift:#?}");
-    let drift_obj_resp = serve_cell(
+    let drift_obj = read_timer_run(
         &mut tenant,
         &mut connect_v2,
         &principals,
-        "GET",
-        "/v1/objects/ops.TimerQuestionGuardRun/q-serving-drift",
-        "",
+        "q-serving-drift",
         due_drift,
     );
-    assert_eq!(drift_obj_resp.status, 200, "{}", drift_obj_resp.body);
-    let drift_obj: Value = serde_json::from_str(&drift_obj_resp.body).unwrap();
     assert_eq!(
         drift_obj["values"]["slots"]["failure"],
         json!({ "_tag": "Refused", "code": question_step_codes::DEFINITION_CHANGED }),
         "replacing configured connector ID on serving_questions must drift STEP-PIN-1: {drift_obj}"
     );
+}
+
+#[test]
+#[allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    reason = "integration test fixture and assertions"
+)]
+fn a_scenario_answers_retained_questions_and_diffs_their_metrics() {
+    let mut cell = QuestionCell::open(false, false);
+    cell.install_order_line_question(60_000, None);
+    cell.host = cell.host.with_forker(
+        norn_api::scenarios::Forker::copying(),
+        norn_api::scenarios::MAX_FORK_BYTES,
+    );
+    let (status, scenario) = cell.call(
+        "POST",
+        "/v1/scenarios:fork",
+        ADMIN,
+        &json!({ "name": "questions" }).to_string(),
+    );
+    assert_eq!(status, 200, "{scenario}");
+    let id = scenario["id"].as_str().unwrap();
+    let (status, answer) = cell.call(
+        "GET",
+        &format!("/v1/scenarios/{id}/questions/{QUESTION_ID}/answer"),
+        ADMIN,
+        "",
+    );
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["simulated"], json!(true), "{answer}");
+    let (status, live) = cell.call(
+        "GET",
+        &format!("/v1/questions/{QUESTION_ID}/answer"),
+        ADMIN,
+        "",
+    );
+    assert_eq!(status, 200, "{live}");
+    let (status, diff) = cell.call_at(
+        "GET",
+        &format!("/v1/scenarios/{id}:diff"),
+        &format!("{SCOPE}&question={QUESTION_ID}"),
+        ADMIN,
+        "",
+        T0_SECS.saturating_add(5),
+    );
+    assert_eq!(status, 200, "{diff}");
+    assert!(diff["metrics"][0]["comparison"].is_object(), "{diff}");
+}
+
+#[test]
+#[allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    reason = "integration test fixture and assertions"
+)]
+fn a_retired_question_is_not_served_in_a_scenario() {
+    let mut cell = QuestionCell::open(false, false);
+    cell.install_order_line_question(60_000, None);
+    let (status, retired) = cell.call(
+        "POST",
+        &format!("/v1/definitions/{QUESTION_ID}:retire"),
+        ADMIN,
+        &json!({ "expectedVersion": 1 }).to_string(),
+    );
+    assert_eq!(status, 200, "{retired}");
+    cell.host = cell.host.with_forker(
+        norn_api::scenarios::Forker::copying(),
+        norn_api::scenarios::MAX_FORK_BYTES,
+    );
+    let (status, scenario) = cell.call(
+        "POST",
+        "/v1/scenarios:fork",
+        ADMIN,
+        &json!({ "name": "retired" }).to_string(),
+    );
+    assert_eq!(status, 200, "{scenario}");
+    let id = scenario["id"].as_str().unwrap();
+    let (status, answer) = cell.call(
+        "GET",
+        &format!("/v1/scenarios/{id}/questions/{QUESTION_ID}/answer"),
+        ADMIN,
+        "",
+    );
+    assert!(matches!(status, 403 | 404), "{status} {answer}");
 }

@@ -2,7 +2,7 @@
 //! sidecar.
 
 use crate::checker::{AbiError, envelopes_or_invalid, parse_array};
-use norn_checker::grades::{Finding, Graded, grade_rules, sidecar};
+use norn_checker::grades::{Finding, Graded, grade_rules_with, sidecar};
 use norn_checker::receipt::ArtifactRef;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -14,23 +14,18 @@ fn invalid(argument: &'static str, detail: impl Into<String>) -> AbiError {
     }
 }
 
-fn grading(artifacts_json: &str) -> Result<norn_checker::grades::Grading, AbiError> {
+fn grading(artifacts_json: &str, derive: bool) -> Result<norn_checker::grades::Grading, AbiError> {
     let artifacts = parse_array("artifacts", artifacts_json)?;
     let envelopes = envelopes_or_invalid("artifacts", &artifacts)?;
-    Ok(grade_rules(&envelopes, &BTreeSet::new(), &[]))
+    Ok(grade_rules_with(&envelopes, &BTreeSet::new(), &[], derive))
 }
 
-/// GRADE-1: every rule's grade in `artifacts_json`, unpinned, for explanations:
-/// `{"grades", "findings", "refused"}`.
-///
-/// # Errors
-///
-/// Invalid JSON or undecodable artifact envelopes.
 pub fn rule_grades_json(artifacts_json: &str) -> Result<String, AbiError> {
-    let grading = grading(artifacts_json)?;
+    let grading = grading(artifacts_json, true)?;
     let document = json!({
         "grades": grading.grades.iter().map(Graded::to_json).collect::<Vec<_>>(),
         "findings": grading.findings.iter().map(Finding::to_json).collect::<Vec<_>>(),
+        "checks": grading.checks,
         "refused": grading.refused(),
     });
     serde_json::to_string(&document).map_err(|error| AbiError::Receipt(error.to_string()))
@@ -73,7 +68,8 @@ pub fn grades_sidecar_json(artifacts_json: &str, report_json: &str) -> Result<St
         .iter()
         .map(pin)
         .collect::<Result<Vec<_>, _>>()?;
-    let grading = grading(artifacts_json)?;
+    let admitted = report.get("admitted").and_then(Value::as_bool) == Some(true);
+    let grading = grading(artifacts_json, admitted)?;
     let document =
         sidecar(&grading, receipt, &pins).map_err(|error| AbiError::Receipt(error.to_string()))?;
     serde_json::to_string(&document).map_err(|error| AbiError::Receipt(error.to_string()))

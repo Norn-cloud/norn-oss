@@ -1,4 +1,4 @@
-//! The session's state on disk: the cell it
+//! The session's state on disk (DEV-CONFINED-1, HOST-REOPEN-1): the cell it
 //! reopens, the lock, the session tokens and the owner-only `.norn` files, all
 //! inside the project and never written through a symlink.
 
@@ -60,6 +60,10 @@ pub(super) fn reopen(
         .map_err(|refusal| Failure::setup("norn.cell.scope_mismatch", refusal.message))?
         .with_authorizer(
             LocalDeveloper::for_actor(actor, Arc::clone(actions)).with_named(Arc::clone(named)),
+        )
+        .with_forker(
+            norn_api::scenarios::Forker::copying(),
+            norn_api::scenarios::MAX_FORK_BYTES,
         );
     Ok((Some(host), loaded))
 }
@@ -102,9 +106,10 @@ pub(super) fn lock(state: &Path) -> Result<File, Failure> {
 
 pub(super) struct Token {
     pub(super) bearer: String,
-    /// The local reviewer's session token.
+    /// The local reviewer's session token (DEV-REVIEWER-1).
     pub(super) reviewer: String,
-    /// Each named principal's session token, in manifest order.
+    /// Each named principal's session token, in manifest order
+    /// (DEV-PRINCIPALS-1).
     pub(super) principals: Vec<String>,
     pub(super) handle_key: [u8; 32],
 }

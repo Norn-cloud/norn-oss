@@ -135,35 +135,35 @@ fn iso4217_table_matches_canon_records_and_is_strictly_sorted() -> TestResult {
 fn materialized_value_types_validate_scalars_and_iso4217_codes() -> TestResult {
     let catalog = combined_catalog()?;
 
-    let currency = property("iso4217.currency_code", &catalog);
-    for valid in ["USD", "EUR", "EGP", "JPY", "GBP", "XAU"] {
-        assert!(
-            currency
-                .check_runtime_value(&RuntimeValue::from(valid))
+    for (name, value, admitted) in [
+        ("iso4217.currency_code", "USD", true),
+        ("iso4217.currency_code", "EUR", true),
+        ("iso4217.currency_code", "EGP", true),
+        ("iso4217.currency_code", "JPY", true),
+        ("iso4217.currency_code", "GBP", true),
+        ("iso4217.currency_code", "XAU", true),
+        ("iso4217.currency_code", "", false),
+        ("iso4217.currency_code", "US", false),
+        ("iso4217.currency_code", "USDD", false),
+        ("iso4217.currency_code", "usd", false),
+        ("iso4217.currency_code", "XXX", false),
+        ("iso4217.currency_code", "XTS", false),
+        ("iso4217.currency_code", "123", false),
+        ("ucum.unit_code", "kg", true),
+        ("ucum.unit_code", "{each}", true),
+        ("ucum.unit_code", "", false),
+        ("ucum.unit_code", "k g", false),
+        ("iso8601.date", "2026-11-23", true),
+        ("iso8601.date", "2026-11-23T00:00:00Z", false),
+    ] {
+        assert_eq!(
+            property(name, &catalog)
+                .check_runtime_value(&RuntimeValue::from(value))
                 .is_ok(),
-            "active ISO 4217 code {valid} should be admitted"
+            admitted,
+            "{name} {value:?}"
         );
     }
-    for invalid in ["", "US", "USDD", "usd", "XXX", "XTS", "123"] {
-        assert!(
-            currency
-                .check_runtime_value(&RuntimeValue::from(invalid))
-                .is_err(),
-            "non-active or malformed currency code {invalid} must be refused"
-        );
-    }
-
-    let unit = property("ucum.unit_code", &catalog);
-    assert!(unit.check_runtime_value(&RuntimeValue::from("kg")).is_ok());
-    assert!(
-        unit.check_runtime_value(&RuntimeValue::from("{each}"))
-            .is_ok()
-    );
-    assert!(unit.check_runtime_value(&RuntimeValue::from("")).is_err());
-    assert!(
-        unit.check_runtime_value(&RuntimeValue::from("k g"))
-            .is_err()
-    );
 
     let quantity = property("core.quantity", &catalog);
     let valid_qty = RuntimeValue::from_json(json!(12.345_678))
@@ -172,16 +172,6 @@ fn materialized_value_types_validate_scalars_and_iso4217_codes() -> TestResult {
     let invalid_qty = RuntimeValue::from_json(json!(12.345_678_9))
         .map_err(|err| format!("invalid decimal: {err:?}"))?;
     assert!(quantity.check_runtime_value(&invalid_qty).is_err());
-
-    let date = property("iso8601.date", &catalog);
-    assert!(
-        date.check_runtime_value(&RuntimeValue::from("2026-11-23"))
-            .is_ok()
-    );
-    assert!(
-        date.check_runtime_value(&RuntimeValue::from("2026-11-23T00:00:00Z"))
-            .is_err()
-    );
     Ok(())
 }
 
@@ -189,41 +179,41 @@ fn materialized_value_types_validate_scalars_and_iso4217_codes() -> TestResult {
 fn core_rea_interfaces_admit_with_materialized_value_types_and_pinned_dependencies() -> TestResult {
     let base = vec![value_types::core_pack()?, value_types::std_pack()?];
     let artifacts: Vec<ArtifactEnvelope> = [
-        include_str!("../../../registry/core/artifacts/core.Agent.interface.json"),
-        include_str!("../../../registry/core/artifacts/core.AgentRole.interface.json"),
-        include_str!("../../../registry/core/artifacts/core.Resource.interface.json"),
-        include_str!("../../../registry/core/artifacts/core.Commitment.interface.json"),
-        include_str!("../../../registry/core/artifacts/core.Hold.interface.json"),
-        include_str!("../../../registry/core/artifacts/core.EconomicEvent.interface.json"),
-        include_str!("../../../registry/core/artifacts/core.LedgerEffect.interface.json"),
-        include_str!("../../../registry/core/artifacts/core.Claim.interface.json"),
-        include_str!("../../../registry/core/artifacts/core.Process.interface.json"),
-        include_str!("../../../registry/core/artifacts/core.Conversion.interface.json"),
-        include_str!("../../../registry/core/artifacts/core.Exchange.interface.json"),
-        include_str!("../../../registry/core/artifacts/core.HoldableResource.interface.json"),
-        include_str!("../../../registry/core/artifacts/core.ValuedEvent.interface.json"),
-        include_str!("../../../registry/core/artifacts/core.ValuedLedgerEffect.interface.json"),
-        include_str!("../../../registry/core/artifacts/core.ReversibleEvent.interface.json"),
+        include_str!("../../../registry/packs/rea/artifacts/core.Agent.interface.json"),
+        include_str!("../../../registry/packs/rea/artifacts/core.AgentRole.interface.json"),
+        include_str!("../../../registry/packs/rea/artifacts/core.Resource.interface.json"),
+        include_str!("../../../registry/packs/rea/artifacts/core.Commitment.interface.json"),
+        include_str!("../../../registry/packs/rea/artifacts/core.Hold.interface.json"),
+        include_str!("../../../registry/packs/rea/artifacts/core.EconomicEvent.interface.json"),
+        include_str!("../../../registry/packs/rea/artifacts/core.LedgerEffect.interface.json"),
+        include_str!("../../../registry/packs/rea/artifacts/core.Claim.interface.json"),
+        include_str!("../../../registry/packs/rea/artifacts/core.Process.interface.json"),
+        include_str!("../../../registry/packs/rea/artifacts/core.Conversion.interface.json"),
+        include_str!("../../../registry/packs/rea/artifacts/core.Exchange.interface.json"),
+        include_str!("../../../registry/packs/rea/artifacts/core.HoldableResource.interface.json"),
+        include_str!("../../../registry/packs/rea/artifacts/core.ValuedEvent.interface.json"),
+        include_str!("../../../registry/packs/rea/artifacts/core.ValuedLedgerEffect.interface.json"),
+        include_str!("../../../registry/packs/rea/artifacts/core.ReversibleEvent.interface.json"),
         include_str!(
-            "../../../registry/core/artifacts/core.Hold.measure_matches_resource.law.json"
+            "../../../registry/packs/rea/artifacts/core.Hold.measure_matches_resource.law.json"
         ),
         include_str!(
-            "../../../registry/core/artifacts/core.EconomicEvent.reversal_matches_original.law.json"
+            "../../../registry/packs/rea/artifacts/core.EconomicEvent.reversal_matches_original.law.json"
         ),
         include_str!(
-            "../../../registry/core/artifacts/core.ReversibleEvent.no_reversal_of_reversal.law.json"
+            "../../../registry/packs/rea/artifacts/core.ReversibleEvent.no_reversal_of_reversal.law.json"
         ),
         include_str!(
-            "../../../registry/core/artifacts/core.ReversibleEvent.reversal_flag_requires_link.law.json"
+            "../../../registry/packs/rea/artifacts/core.ReversibleEvent.reversal_flag_requires_link.law.json"
         ),
         include_str!(
-            "../../../registry/core/artifacts/core.HoldableResource.open_holds_within_quantity.law.json"
+            "../../../registry/packs/rea/artifacts/core.HoldableResource.open_holds_within_quantity.law.json"
         ),
         include_str!(
-            "../../../registry/core/artifacts/core.ValuedEvent.effects_balance.law.json"
+            "../../../registry/packs/rea/artifacts/core.ValuedEvent.effects_balance.law.json"
         ),
         include_str!(
-            "../../../registry/core/artifacts/core.ValuedLedgerEffect.currency_matches_event.law.json"
+            "../../../registry/packs/rea/artifacts/core.ValuedLedgerEffect.currency_matches_event.law.json"
         ),
     ]
     .into_iter()
@@ -248,110 +238,83 @@ fn core_rea_interfaces_admit_with_materialized_value_types_and_pinned_dependenci
 }
 
 #[test]
-fn unbodied_and_non_scalar_refs_remain_fail_closed_in_invariants() -> TestResult {
+fn single_object_invariants_refuse_opaque_refs_and_cross_object_link_reads() -> TestResult {
     let catalog = combined_catalog()?;
-    let registry = BTreeSet::from([PropertyTypeName("external.unbodied_code".to_owned())]);
-
-    let unbodied: ObjectTypeDef = serde_json::from_value(json!({
-        "name": "test.UnbodiedInvariant",
-        "properties": [
-            { "id": "ext", "type": { "kind": "ref", "name": "external.unbodied_code" } }
-        ],
-        "invariants": [
-            { "id": "reads_ext", "expression": "self.ext != ''", "message": "must be non-empty" }
-        ]
-    }))?;
-
-    let findings = check_entity_model(
-        &EntityModel {
-            object_types: &[unbodied],
-            ..EntityModel::EMPTY
-        },
-        &EntityContext {
-            catalog: &catalog,
-            registry: &registry,
-            base: EntityModel::EMPTY,
-            tenant: None,
-        },
-    );
-    assert!(
-        findings.iter().any(|d| d.code.as_str()
-            == "object_type.validation.invalid_invariant_expression"
-            && d.message.contains("opaque")),
-        "unbodied registry ref must remain fail-closed (opaque): {findings:?}"
-    );
-
-    let non_scalar: ObjectTypeDef = serde_json::from_value(json!({
-        "name": "test.NonScalarInvariant",
-        "properties": [
-            { "id": "health", "type": { "kind": "ref", "name": "core.health_information" } }
-        ],
-        "invariants": [
-            { "id": "reads_health", "expression": "self.health != null", "message": "must exist" }
-        ]
-    }))?;
-
-    let findings = check_entity_model(
-        &EntityModel {
-            object_types: &[non_scalar],
-            ..EntityModel::EMPTY
-        },
-        &EntityContext {
-            catalog: &catalog,
-            registry: &BTreeSet::new(),
-            base: EntityModel::EMPTY,
-            tenant: None,
-        },
-    );
-    assert!(
-        findings.iter().any(|d| d.code.as_str()
-            == "object_type.validation.invalid_invariant_expression"
-            && d.message.contains("opaque")),
-        "non-scalar json-ext ref must remain fail-closed (opaque): {findings:?}"
-    );
-    Ok(())
-}
-
-#[test]
-fn single_object_invariant_scope_still_refuses_cross_object_link_reads() -> TestResult {
-    let catalog = combined_catalog()?;
-    let parent: ObjectTypeDef = serde_json::from_value(json!({
-        "name": "test.Owner",
-        "properties": [
-            { "id": "code", "type": { "kind": "ref", "name": "core.code" } }
-        ]
-    }))?;
-    let child: ObjectTypeDef = serde_json::from_value(json!({
-        "name": "test.Item",
-        "properties": [
-            { "id": "quantity", "type": { "kind": "ref", "name": "core.quantity" } }
-        ],
-        "links": [
-            { "id": "owner", "target": "test.Owner", "cardinality": { "to": "one", "from": "many", "required": true } }
-        ],
-        "invariants": [
-            { "id": "cross_owner", "expression": "self.quantity > 0 and self.owner.code != ''", "message": "cross-object must refuse" }
-        ]
-    }))?;
-
-    let findings = check_entity_model(
-        &EntityModel {
-            object_types: &[parent, child],
-            ..EntityModel::EMPTY
-        },
-        &EntityContext {
-            catalog: &catalog,
-            registry: &BTreeSet::new(),
-            base: EntityModel::EMPTY,
-            tenant: None,
-        },
-    );
-    assert!(
-        findings.iter().any(|d| d.code.as_str()
-            == "object_type.validation.invalid_invariant_expression"
-            && d.message.contains("reads a link or inverse role")),
-        "cross-object invariant must remain refused: {findings:?}"
-    );
+    for (label, object_types, registry, refusal) in [
+        (
+            "unbodied registry ref",
+            json!([{
+                "name": "test.UnbodiedInvariant",
+                "properties": [
+                    { "id": "ext", "type": { "kind": "ref", "name": "external.unbodied_code" } }
+                ],
+                "invariants": [
+                    { "id": "reads_ext", "expression": "self.ext != ''", "message": "must be non-empty" }
+                ]
+            }]),
+            BTreeSet::from([PropertyTypeName("external.unbodied_code".to_owned())]),
+            "opaque",
+        ),
+        (
+            "non-scalar json-ext ref",
+            json!([{
+                "name": "test.NonScalarInvariant",
+                "properties": [
+                    { "id": "health", "type": { "kind": "ref", "name": "core.health_information" } }
+                ],
+                "invariants": [
+                    { "id": "reads_health", "expression": "self.health != null", "message": "must exist" }
+                ]
+            }]),
+            BTreeSet::new(),
+            "opaque",
+        ),
+        (
+            "cross-object link read",
+            json!([
+                {
+                    "name": "test.Owner",
+                    "properties": [
+                        { "id": "code", "type": { "kind": "ref", "name": "core.code" } }
+                    ]
+                },
+                {
+                    "name": "test.Item",
+                    "properties": [
+                        { "id": "quantity", "type": { "kind": "ref", "name": "core.quantity" } }
+                    ],
+                    "links": [
+                        { "id": "owner", "target": "test.Owner", "cardinality": { "to": "one", "from": "many", "required": true } }
+                    ],
+                    "invariants": [
+                        { "id": "cross_owner", "expression": "self.quantity > 0 and self.owner.code != ''", "message": "cross-object must refuse" }
+                    ]
+                }
+            ]),
+            BTreeSet::new(),
+            "reads a link or inverse role",
+        ),
+    ] {
+        let object_types: Vec<ObjectTypeDef> = serde_json::from_value(object_types)?;
+        let findings = check_entity_model(
+            &EntityModel {
+                object_types: &object_types,
+                ..EntityModel::EMPTY
+            },
+            &EntityContext {
+                catalog: &catalog,
+                registry: &registry,
+                base: EntityModel::EMPTY,
+                tenant: None,
+            },
+        );
+        assert!(
+            findings.iter().any(|d| d.code.as_str()
+                == "object_type.validation.invalid_invariant_expression"
+                && d.message.contains(refusal)),
+            "{label} must remain fail-closed: {findings:?}"
+        );
+    }
     Ok(())
 }
 
@@ -596,10 +559,10 @@ fn new_env_v3_receipts_distinguish_inherited_vs_redeclared_decimal_binding_owner
 fn core_commitment_and_claim_disjointness_is_enforced_by_checker() -> TestResult {
     let mut base = vec![value_types::core_pack()?, value_types::std_pack()?];
     for raw in [
-        include_str!("../../../registry/core/artifacts/core.Agent.interface.json"),
-        include_str!("../../../registry/core/artifacts/core.Resource.interface.json"),
-        include_str!("../../../registry/core/artifacts/core.Commitment.interface.json"),
-        include_str!("../../../registry/core/artifacts/core.Claim.interface.json"),
+        include_str!("../../../registry/packs/rea/artifacts/core.Agent.interface.json"),
+        include_str!("../../../registry/packs/rea/artifacts/core.Resource.interface.json"),
+        include_str!("../../../registry/packs/rea/artifacts/core.Commitment.interface.json"),
+        include_str!("../../../registry/packs/rea/artifacts/core.Claim.interface.json"),
     ] {
         base.push(serde_json::from_str(raw)?);
     }

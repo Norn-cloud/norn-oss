@@ -222,6 +222,7 @@ fn admit_with(
 /// would leave the cell serving no action, so it is refused here, before
 /// anything is installed. A set that declares no catalog is not checked.
 /// `model` is the set's model before the kernel's own types are added.
+///
 /// # Errors
 /// The catalog disagrees with the access rules, as one
 /// `artifact_set.policy.principal_catalog_conflict` finding.
@@ -319,12 +320,13 @@ pub fn kernel_model(artifacts: &[ArtifactEnvelope]) -> Result<Model, KernelRefus
 /// HOST-REOPEN-1: the model a host serves `artifacts` under, as provisioning
 /// installs it and a restarted host rebuilds it from the retained set: the
 /// kernel model with the kernel's action receipt and owned-row types. Every
-/// definitions install uses it, so no install commits a
+/// definitions install uses it (DEFS-REOPEN-1), so no install commits a
 /// layout the next open would refuse.
+///
 /// # Errors
 /// The set's model does not project, or declares a kernel-reserved name.
 pub fn serving_model(artifacts: &[ArtifactEnvelope]) -> Result<Model, String> {
-    serving_model_keeping(artifacts, false)
+    serving_model_keeping(artifacts, crate::action_admission::Serving::ACTIONS)
 }
 
 /// [`serving_model`], keeping the call record's `principalInputs` column when
@@ -334,40 +336,50 @@ pub fn serving_model(artifacts: &[ArtifactEnvelope]) -> Result<Model, String> {
 /// As [`serving_model`].
 pub fn serving_model_keeping(
     artifacts: &[ArtifactEnvelope],
-    keep_principal_inputs: bool,
+    kept: crate::action_admission::Serving,
 ) -> Result<Model, String> {
-    let model = kernel_model(artifacts).map_err(|refusal| match refusal {
+    crate::action_admission::prepare_action_model_keeping(&projected(artifacts)?, artifacts, kept)
+        .map_err(|refusal| refusal.message)
+}
+
+fn projected(artifacts: &[ArtifactEnvelope]) -> Result<Model, String> {
+    kernel_model(artifacts).map_err(|refusal| match refusal {
         KernelRefusal::Refused(findings) => findings
             .iter()
             .map(|f| format!("{}: {}", f.code, f.message))
             .collect::<Vec<_>>()
             .join("; "),
         KernelRefusal::Invalid(detail) => detail,
-    })?;
-    crate::action_admission::prepare_action_model_keeping(&model, artifacts, keep_principal_inputs)
-        .map_err(|refusal| refusal.message)
+    })
 }
 
 /// HOST-REOPEN-1 for a restarted host: the serving model of the installed
 /// revision whose recorded model hash is `model_hash`. That is
 /// [`serving_model`], unless the revision was installed keeping the call
 /// record's `principalInputs` column: the recorded hash says which.
+///
 /// # Errors
 /// As [`serving_model`].
+pub(crate) fn recorded_model<E: norn_cell::engine::SqlEngine>(
+    reader: &norn_cell::StoreReader<'_, E>,
+    set: &norn_cell::InstalledDefinitionSet,
+) -> Result<Model, norn_cell::CellError> {
+    if reader.model().model_hash() == set.model_hash {
+        return Ok(reader.model().clone());
+    }
+    reader.retained_definition_model(set.version)
+}
+
 pub fn serving_model_installed(
     artifacts: &[ArtifactEnvelope],
     model_hash: &str,
 ) -> Result<Model, String> {
-    let model = serving_model(artifacts)?;
-    if model.model_hash() == model_hash {
-        return Ok(model);
-    }
-    let kept = serving_model_keeping(artifacts, true)?;
-    Ok(if kept.model_hash() == model_hash {
-        kept
-    } else {
-        model
-    })
+    crate::action_admission::prepare_action_model_installed(
+        &projected(artifacts)?,
+        artifacts,
+        model_hash,
+    )
+    .map_err(|refusal| refusal.message)
 }
 
 /// Admit `added` over an installed set, as installing it would: the retained

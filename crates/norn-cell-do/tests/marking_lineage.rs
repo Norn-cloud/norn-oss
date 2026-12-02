@@ -1,6 +1,7 @@
 //! a hosted cell provisioned with the privacy set (`canon.Party`'s
 //! `display_name` marked `pii.contact`) and fed by `ERPNext`, then Shopify, each
 //! through the cell's own mappings, as `POST /v1/observations:load` lands them.
+//!
 //! - A Holding declares no marking: none of its values carries `pii.contact`
 //!   and its profile is of the values, though the page that wrote it read
 //!   the marked Parties it links to (before the fix, every Holding property
@@ -9,6 +10,7 @@
 //!   `kind` clear.
 //! - The marked `display_name` stays marked on every Party: a member's list,
 //!   record and facets show the pseudonym, never the value.
+//!
 //! Lineage pins on the privacy boundary: each names one label a read
 //! path decides by.
 #![allow(

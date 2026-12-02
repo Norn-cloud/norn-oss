@@ -1,4 +1,5 @@
 //! Exhaustive small-world disclosure noninterference regressions (B2).
+//!
 //! Compares pairs of cells `W0` vs `Wk` that differ strictly in withheld,
 //! masked, dynamically `_norn_markings`-tagged, or restricted fields across
 //! every sealed `Disclosed*` projection surface:

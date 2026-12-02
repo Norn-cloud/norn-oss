@@ -271,6 +271,11 @@ impl DemoQuestions {
         self
     }
 
+    /// Key this cell's lineage handles with the host's secret (the
+    /// `NORN_LINEAGE_KEY` Worker secret, one per stage). The cell's own scope
+    /// is mixed in, so two cells under one secret never share a handle.
+    /// A secret shorter than [`MIN_LINEAGE_KEY_BYTES`] leaves the runtime
+    /// keyless, so every answer and trace refuses.
     #[must_use]
     pub fn with_handle_key(mut self, secret: &[u8]) -> Self {
         self.handle_key = if secret.len() < MIN_LINEAGE_KEY_BYTES {
@@ -397,7 +402,9 @@ impl<E: SqlEngine> QuestionRuntime<E> for DemoQuestions {
                 object_type: row.map_or(TYPE, |row| row.object_type.as_str()).into(),
                 id: row.map_or(question, |row| row.id.as_str()).into(),
                 scope: key,
-                attributes: BTreeMap::new(),
+                attributes: row.map_or_else(crate::reads::collection_attributes, |row| {
+                    crate::reads::row_attributes(&row.values)
+                }),
             },
             BTreeMap::new(),
             Binding::Unbound(UnboundProfile::HostedRead),

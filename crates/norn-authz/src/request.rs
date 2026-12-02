@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use norn_ir::ObjectTypeName;
 use norn_ir::entitlement::Entitlement;
 
-/// The closed set of actor kinds.
+/// The closed set of actor kinds ().
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ActorKind {
     /// A human user.
@@ -144,7 +144,7 @@ impl ScopeKey {
 /// compare exactly (numbers are carried as their decimal text).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct CommitBinding {
-    /// Action id; must equal [`AccessRequest::action_id`].
+    /// Action id; must equal [`AccessRequest::action_id()`].
     pub action_id: String,
     /// Resource kind: the resource's object type; must equal
     /// [`ResourceInput::object_type`].
@@ -265,6 +265,9 @@ pub struct ResourceInput {
     pub attributes: BTreeMap<String, AttrValue>,
 }
 
+/// The delegation slot of the AND rule. Until Biscuit lands
+/// only a direct principal passes; any
+/// presented token denies.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Delegation {
     /// The principal acts directly (no delegated token).
@@ -283,11 +286,11 @@ pub enum Delegation {
 /// // A principal cannot be assembled as a struct literal outside the boundary.
 /// use norn_authz::{ActorKind, PrincipalInput, VerifiedPrincipal};
 /// let input = PrincipalInput {
-///  subject_id: "service:key".into,
+///     subject_id: "service:key".into(),
 ///     actor_kind: ActorKind::User,
 ///     agent_session_id: None,
-///  roles: Vec::new,
-///  attributes: Default::default,
+///     roles: Vec::new(),
+///     attributes: Default::default(),
 /// };
 /// let _ = VerifiedPrincipal { input };
 /// ```
@@ -373,7 +376,7 @@ pub enum Binding {
 ///     UnboundProfile,
 /// };
 /// let scope = ScopeKey {
-///  org: "o".into,
+///     org: "o".into(),
 ///     tenant: None,
 ///     workspace: None,
 ///     environment: None,
@@ -381,22 +384,22 @@ pub enum Binding {
 /// };
 /// let _ = AccessRequest {
 ///     principal: PrincipalInput {
-///  subject_id: "service:key".into,
-///     actor_kind: ActorKind::User,
-///     agent_session_id: None,
-///  roles: Vec::new,
-///  attributes: Default::default,
+///         subject_id: "service:key".into(),
+///         actor_kind: ActorKind::User,
+///         agent_session_id: None,
+///         roles: Vec::new(),
+///         attributes: Default::default(),
 ///     },
-///  scope: Some(scope.clone),
-///  capability: "norn.read".into,
-///  action_id: "norn.read".into,
+///     scope: Some(scope.clone()),
+///     capability: "norn.read".into(),
+///     action_id: "norn.read".into(),
 ///     resource: ResourceInput {
-///  object_type: "a.b.C".into,
-///  id: "1".into,
+///         object_type: "a.b.C".into(),
+///         id: "1".into(),
 ///         scope,
-///  attributes: Default::default,
+///         attributes: Default::default(),
 ///     },
-///  context: Default::default,
+///     context: Default::default(),
 ///     binding: Binding::Unbound(UnboundProfile::HostedRead),
 ///     delegation: Delegation::Direct,
 /// };

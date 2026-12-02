@@ -1,6 +1,7 @@
 //! The provenance envelope on instances (provenance part;
-//! : "Provenance is not a feature; it is refusing to
+//! "Provenance is not a feature; it is refusing to
 //! discard the observation").
+//!
 //! Every fact that entered from outside carries one [`InstanceProvenance`]
 //! per contributing source record: the record's identity in its source system
 //! ([`SourceRecordRef`]), the [`MappingVersion`] and optional transform that

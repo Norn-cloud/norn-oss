@@ -556,7 +556,7 @@ fn owl_unrelated_universal_targets_still_conflict() {
 }
 
 /// Data properties under filler-scoped `some` (S1 of ) and
-/// documentation that a definition displaces (S2): `notes` has no bound,
+/// documentation that a definition displaces: `notes` has no bound,
 /// `code` is functional, and `tag` is capped at one on the whole property.
 const NOTES: &str = concat!(
     "<https://example.org/onto/Ratios/> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#Ontology> .\n",

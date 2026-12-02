@@ -29,7 +29,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 const TRANSFORM: &str = "shop.revenue_by_region";
-/// The same plan, materialized with a manual refresh.
+/// The same plan, materialized with a manual refresh (VIEW-MAT-1).
 const STORED: &str = "shop.revenue_stored";
 const CLOCK: u64 = 1_792_972_800_000;
 const NOW: LogicalTime = LogicalTime::from_millis(CLOCK);
@@ -58,7 +58,7 @@ impl Authorizer for Policy {
     fn read(&self, request: &ReadRequest<'_>) -> Result<(), Refusal> {
         let resource = request.access.resource().id.as_str();
         let allowed = match request.access.principal().subject_id.as_str() {
-            "full" => true,
+            "full" | "rowwise" | "nosub" => true,
             "pop" => request.capability == ReadCapability::Population || resource != "c-north",
             "noview" => resource != TRANSFORM,
             "nocust" => resource != "shop.Customer",
@@ -70,15 +70,26 @@ impl Authorizer for Policy {
             Err(Refusal::invalid("private policy diagnostic"))
         }
     }
+    /// `full` reads every row whatever its values; `rowwise` reads every
+    /// row there is today, but under a rule decided row by row; `nosub` is
+    /// `full` except on the row-less `shop.RushOrder`, decided row by row.
+    fn read_unconditional(&self, request: &ReadRequest<'_>) -> bool {
+        let subject = request.access.principal().subject_id.as_str();
+        let rush = request.access.resource().object_type == "shop.RushOrder";
+        self.read(request).is_ok() && (subject == "full" || (subject == "nosub" && !rush))
+    }
 }
 
-fn types() -> [Value; 2] {
+/// The fixture's types; `shop.RushOrder` extends `shop.Order` and holds no
+/// rows, so a scan of orders can read it without any row of it existing.
+fn types() -> [Value; 3] {
     [
         json!({"name": "shop.Order", "properties": [
             {"id": "amount", "type": {"kind": "decimal", "scale": 2, "additivity": {"kind": "additive"}}}
         ], "links": [{"id": "customer", "target": "shop.Customer",
             "cardinality": {"to": "one", "from": "many"}}]}),
         json!({"name": "shop.Customer", "properties": [{"id": "region", "type": {"kind": "text"}}]}),
+        json!({"name": "shop.RushOrder", "extends": "shop.Order", "properties": []}),
     ]
 }
 
@@ -92,7 +103,7 @@ fn artifact(id: &str, kind: &str, dependencies: Value, payload: Value) -> Value 
 }
 
 fn definitions() -> Vec<Value> {
-    let [order, customer] = types();
+    let [order, customer, rush] = types();
     let pin = |id: &str| json!({"artifactId": id, "kind": "entity", "version": "0.1.0", "required": true});
     let input = |id: &str, alias: &str| json!({"artifactId": id, "kind": "entity", "version": "0.1.0", "alias": alias});
     let mut documents = vec![
@@ -107,6 +118,12 @@ fn definitions() -> Vec<Value> {
             "entity",
             json!([]),
             json!({"entityVersion": "2.0", "objectType": customer}),
+        ),
+        artifact(
+            "shop.RushOrder",
+            "entity",
+            json!([pin("shop.Order")]),
+            json!({"entityVersion": "2.0", "objectType": rush}),
         ),
         artifact(
             TRANSFORM,
@@ -221,6 +238,80 @@ fn host() -> (DevHost<NativeEngine>, tempfile::TempDir) {
         .unwrap()
         .with_authorizer(Policy);
     (host, directory)
+}
+
+/// an id created as `shop.RushOrder`, then deleted. Its
+/// recreation as another type is refused by the kernel (`IdentityReuse`), so
+/// a live row of another type is the out-of-type case; `/lineage/{version}`
+/// resolves the requested type's own snapshot, and every request, through
+/// the subtype or its base, is the uniform 404 (no mapping lineage), never a
+/// host failure.
+#[test]
+fn lineage_at_a_recreated_sibling_is_the_uniform_404() {
+    let (host, directory) = host();
+    drop(host);
+    let objects: Vec<ObjectTypeDef> = types()
+        .into_iter()
+        .map(|value| serde_json::from_value(value).unwrap())
+        .collect();
+    let model = norn_cell::Model::from_definitions(&objects, &[]).unwrap();
+    let path = directory.path().join("cell.sqlite");
+    let mut store = CellStore::open(&path, model, norn_cell::StoreOptions::default()).unwrap();
+    let amount = V::from(Decimal::parse("5.00").unwrap());
+    let rows = [
+        put("shop.RushOrder", "o9", &[("amount", amount.clone())]),
+        FactWriteRow::Delete {
+            object_type: "shop.RushOrder".into(),
+            key: "o9".into(),
+        },
+    ];
+    let mut commit = |tick: u64, row: FactWriteRow| {
+        store.commit(&CommitBatch {
+            world: MAIN_WORLD.into(),
+            scope: physical().key(),
+            logical_time: CLOCK.saturating_add(tick),
+            writes: vec![row],
+            ..CommitBatch::default()
+        })
+    };
+    for (tick, row) in (1_u64..).zip(rows) {
+        commit(tick, row).unwrap();
+    }
+    let reused = commit(3, put("shop.Order", "o9", &[("amount", amount)]))
+        .expect_err("an identity is never reused as another type");
+    assert!(
+        format!("{reused:?}").contains("IdentityReuse"),
+        "{reused:?}"
+    );
+    let host = DevHost::from_store(store, physical(), |command| command.payload.clone())
+        .unwrap()
+        .with_authorizer(Policy);
+    let absent = norn_api::object_review::get_object_lineage_at(
+        &host,
+        &scope(),
+        Some("full"),
+        ("shop.Order", "o404", 1),
+        &Mapping,
+    )
+    .expect_err("absent");
+    assert_eq!(absent.status, 404, "{absent:?}");
+    for object_type in ["shop.RushOrder", "shop.Order"] {
+        for version in [1, 2, 3] {
+            let refusal = norn_api::object_review::get_object_lineage_at(
+                &host,
+                &scope(),
+                Some("full"),
+                (object_type, "o9", version),
+                &Mapping,
+            )
+            .expect_err("no mapping lineage");
+            assert_eq!(
+                serde_json::to_string(&refusal).unwrap(),
+                serde_json::to_string(&absent).unwrap(),
+                "{object_type} v{version}"
+            );
+        }
+    }
 }
 
 fn params(limit: Option<&str>, after: Option<&str>) -> TransformRowsParams {
@@ -469,6 +560,23 @@ fn refresh_needs_every_input_row_and_labels_the_rows() {
     let partial_page = rows("pop", STORED).expect("rows");
     assert_eq!(partial_page.materialization, None);
     assert!(!partial_page.complete);
+    let rowwise = rows("rowwise", STORED).expect("rows");
+    assert_eq!(rowwise.materialization, None);
+    assert_eq!(rowwise.rows, page.rows);
+    let refused = refresh_transform(&host, &scope(), Some("rowwise"), STORED, &Mapping, NOW)
+        .expect_err("a row-conditional reader");
+    assert_eq!(
+        serde_json::to_string(&refused).unwrap(),
+        serde_json::to_string(&denied).unwrap()
+    );
+    let nosub = rows("nosub", STORED).expect("rows");
+    assert_eq!(nosub.materialization, None);
+    let refused = refresh_transform(&host, &scope(), Some("nosub"), STORED, &Mapping, NOW)
+        .expect_err("a reader not cleared on a subtype");
+    assert_eq!(
+        serde_json::to_string(&refused).unwrap(),
+        serde_json::to_string(&denied).unwrap()
+    );
     // The plan names the policy; a transform evaluated on every read does
     // not refresh.
     let plan = get_transform_plan(&host, &scope(), Some("full"), STORED, &Mapping).expect("plan");

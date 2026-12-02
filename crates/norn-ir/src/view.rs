@@ -1,9 +1,11 @@
 //! Typed ViewIR v0 root: the payload of a `derived` artifact.
+//!
 //! The rulings' "View" primitive is carried on the wire by the existing
 //! `derived` kind; the kind string is unchanged (folding View into Widget is
 //! ). A derived view is pure, deterministic, and recompute-on-read over
 //! Source-bearing entity/relation facts and other derived views; no IO, no
 //! nondeterminism, no side effects.
+//!
 //! The shape mirrors today's validator exactly; nested objects keep unchecked
 //! members in `additional` (see [`crate::members`]).
 
@@ -137,9 +139,10 @@ pub enum CalcExpr {
         additional: JsonObject,
     },
     /// Effectful TS leaf reference. Rejected inside a Derived view.
-    EffectfulTs {
-        source_ref: String,
-    },
+    EffectfulTs { source_ref: String },
+    /// ViewIR v1: a closed relational plan over the declared
+    /// inputs. Every node is typed by the checker against the effective
+    /// catalog; nothing in it is executed raw.
     Relational(RelationalPlan),
 }
 

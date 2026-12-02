@@ -284,7 +284,7 @@
     ],
     "source": {
       "schemaId": "norn.connect.source",
-      "sha256": "3dba3f7839bedd02f62ece31aec12c6b6c3ab406a3f94ab75ddb2e110a96301b",
+      "sha256": "4b00eeeb4fb7d4ba10509721861a07fad745c526d23ef042d985a851793e3ba3",
       "version": "0.1.0"
     }
   },

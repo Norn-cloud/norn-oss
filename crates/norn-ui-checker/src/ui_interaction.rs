@@ -1,4 +1,5 @@
 //! Interaction rules over a server-driven UI document ("Verified UI").
+//!
 //! A widget's typed UX contract is lowered into base facts (relations over node, page,
 //! item and binding ids). Stratified rules then derive violations. The rules are plain
 //! relational joins with negation over finite sets, written in the Datalog notation of
@@ -15,6 +16,7 @@
 //!   `missing_control`, `dead_binding`, `kb_trap`; and aggregation (needs `count` in the target
 //!   language): `too_deep`.
 //! - 2, negation over stratum 1: `unnamed` (negates `named`).
+//!
 //! What these rules establish is **structural**: a restore target, a close path or a
 //! control exists *in the document*. They do not prove that the target is still mounted
 //! when a dialog closes (the renderer statechart in PR handles that at run time) and

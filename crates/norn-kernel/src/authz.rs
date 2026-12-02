@@ -1,4 +1,5 @@
 //! Authorization inside the kernel.
+//!
 //! The kernel repeats authorization on every call; a gateway pre-check is a
 //! convenience, never the trust boundary (2026-09-25
 //! §16). A shell adapts the [`Pdp`] to action calls with
@@ -18,6 +19,7 @@ pub use norn_authz::{
     PrincipalInputUnavailable, admit_principal_catalog, holds_role_keys,
     principal_attribute_catalog, resolve_principal_inputs, scope_dimensions,
 };
+pub use norn_authz::{cedar_projection, expand_generic_access_rules};
 
 /// A denied authorization.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]

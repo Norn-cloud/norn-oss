@@ -1,5 +1,6 @@
 //! Typed transform reads (`ViewIR` v1, VIEW-READ-1, VIEW-ROWS-1): one
 //! transform's rows, one row's lineage and its admitted plan.
+//!
 //! A transform is admitted against the cell's installed definitions on every
 //! read, so the plan a reader sees is the one the checker admits now. Reading
 //! rows needs the transform's collection grant and Population on every object
@@ -35,6 +36,9 @@ use crate::privacy::{
 };
 use crate::refusal::Refusal;
 use crate::scope::ScopeQuery;
+
+mod clearance;
+use clearance::inputs_cleared;
 
 /// Rows on one page when `limit` is absent.
 const DEFAULT_LIMIT: usize = 100;
@@ -84,8 +88,7 @@ pub struct NornTransformColumn {
     pub origins: Vec<NornColumnOrigin>,
     /// Effective markings of the origins.
     pub markings: Vec<String>,
-    /// The column of the same row holding this quantity's currency
-    /// null when it has none or the row does not carry it.
+    /// The column of the same row holding this quantity's currency, or null when the row does not carry a currency.
     #[schema(required = true, nullable = true)]
     pub currency_from: Option<String>,
     /// The columns of the same row whose values together are this
@@ -419,7 +422,7 @@ fn check_inherited_inputs<E: SqlEngine>(
 }
 
 /// The rows a reader is served: live, or a materialized transform's stored
-/// result when the reader may read every input row, together with
+/// result when the reader may read every input row (VIEW-MAT-1), together with
 /// the effective column markings, live head commit and marking catalog checked
 /// on the same cell guard.
 struct EvaluatedTransform {
@@ -446,9 +449,19 @@ fn evaluate<E: SqlEngine>(
         .map_err(Refusal::host)?;
     let plan = installed_plan(store, transform)?;
     input_gates(host, access, &actor, &plan)?;
+    let mut live;
+    let cleared = plan.materialization.is_none()
+        || inputs_cleared(host, store.model(), (access, &actor), &plan);
+    let served_plan = if cleared {
+        &plan
+    } else {
+        live = plan.clone();
+        live.materialization = None;
+        &live
+    };
     let (served, classified) = store
         .serve_transform_checked(
-            &plan,
+            served_plan,
             (MAIN_WORLD, &host.scope().key()),
             |row| Ok(row_access(host, access, &actor, row)),
             now.as_millis(),
@@ -639,6 +652,7 @@ pub fn get_transform_rows<E: SqlEngine>(
 }
 
 /// One row's lineage: the input rows it derives from.
+///
 /// # Errors
 /// As [`get_transform_rows`], and a row this reader does not see now (404
 /// `transform.row_not_found`).
@@ -801,6 +815,7 @@ pub struct NornCompiledTransform {
 /// VIEW-SQL-1: lower a SQL query to a transform and admit it as installing
 /// it would: the installed set re-admitted whole with it added, on the base
 /// the installed receipt records. Nothing is installed and no SQL runs.
+///
 /// # Errors
 /// A denied definitions read (the opaque 403), no installed definitions
 /// (404 `defs.version_not_found`) or a host failure. A query the dialect or
@@ -888,6 +903,7 @@ pub fn compile_transform<E: SqlEngine>(
 /// VIEW-MAT-1: recompute and store a materialized transform's result. Only
 /// a reader who may read every input row refreshes; the stored result is
 /// then served to such readers until the inputs change.
+///
 /// # Errors
 /// A denied gate, or a reader who may not read every input row (the same
 /// opaque 403), an undeclared transform (404), a transform that is not
@@ -915,6 +931,9 @@ pub fn refresh_transform<E: SqlEngine>(
         return Err(Refusal::invalid(
             "the transform is evaluated on every read; only a materialized transform refreshes",
         ));
+    }
+    if !inputs_cleared(host, store.model(), (access, &actor), &plan) {
+        return Err(read_denied());
     }
     store
         .refresh_transform_checked(

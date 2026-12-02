@@ -14,7 +14,8 @@ use serde::{Deserialize, Serialize};
 
 use super::types::{ActionCall, ActionRefusal};
 
-/// One effective-dated parameter resolved and pinned during an action commit.
+/// One effective-dated parameter resolved and pinned during an action commit
+/// (PARAM-EXACT-1, PARAM-BOUND-1).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

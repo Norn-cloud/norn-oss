@@ -392,6 +392,9 @@ fn exact_totals(result: &QueryResult) -> BTreeMap<String, Vec<String>> {
         .collect()
 }
 
+/// MEMBERSHIP-DIGEST-1: past the plan's bound the exact
+/// engine refuses, the engine answers with counts and digests, and paging
+/// the members recomputes each digest.
 #[test]
 fn a_population_past_the_bound_answers_with_digests_that_paging_recomputes() {
     let (_dir, engine) = engine();
@@ -562,6 +565,9 @@ fn a_sync_that_skips_commits_is_refused() {
     );
 }
 
+/// A batch carries the mirror generation (model and table schemas) it
+/// was encoded under; once the mirror is reset to another, the batch is
+/// refused before any row is applied or the frontier moves.
 #[test]
 fn a_batch_of_another_mirror_generation_is_refused() -> Result<(), Box<dyn std::error::Error>> {
     let (dir, mut engine) = engine();
@@ -2615,7 +2621,7 @@ fn land(engine: &Engine, request: &LandRequest) -> norn_cell::analytics::LandRes
         .expect("landed")
 }
 
-/// The attempt directories of `tenant` under `root`.
+/// The attempt directories of `tenant()` under `root`.
 fn attempts(root: &std::path::Path) -> Vec<String> {
     let scratch = root.join("t").join(tenant().as_str()).join("scratch");
     let mut names: Vec<String> = std::fs::read_dir(scratch).map_or_default(|entries| {

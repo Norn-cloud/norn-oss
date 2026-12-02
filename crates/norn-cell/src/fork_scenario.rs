@@ -2,6 +2,7 @@
 //! (effective vs. recorded time), recorded deterministic entropy, pinned
 //! definitions/parameters, and external-result fixture dispatch for forked
 //! worlds.
+//!
 //! [`ForkScenario`] wraps a forked [`SqliteCell`] with an explicit
 //! [`WorldContext`] so scenario runs:
 //! - separate virtual effective business time from virtual recorded ledger
@@ -106,7 +107,7 @@ impl<E, C, I, S: SqlEngine> ForkScenario<E, C, I, S> {
     /// # Errors
     /// `core.world.simulation_forbidden` if `cell` is not a fork (`main`);
     /// `core.compute.stale_input` if `clock.recorded` precedes the store's
-    /// clock floor or `cell.now`; store read errors otherwise.
+    /// clock floor or `cell.now()`; store read errors otherwise.
     pub fn open(
         mut cell: SqliteCell<E, C, I, S>,
         parameter_pins: BTreeMap<String, RuntimeValue>,
@@ -179,6 +180,7 @@ impl<E, C, I, S: SqlEngine> ForkScenario<E, C, I, S> {
     }
 
     /// FORK-LIFE-1: durable lifecycle state of this scenario's fork.
+    ///
     /// # Errors
     /// As [`SqliteCell::fork_state`].
     pub fn fork_state(&self) -> Result<Option<crate::fork::ForkState>, CellError> {
@@ -186,6 +188,7 @@ impl<E, C, I, S: SqlEngine> ForkScenario<E, C, I, S> {
     }
 
     /// FORK-LIFE-1: close this scenario's fork as `discarded`.
+    ///
     /// # Errors
     /// As [`SqliteCell::discard_fork`].
     pub fn discard_fork(&mut self) -> Result<(), CellError> {
@@ -193,6 +196,7 @@ impl<E, C, I, S: SqlEngine> ForkScenario<E, C, I, S> {
     }
 
     /// FORK-LIFE-1: close this scenario's fork as `expired`.
+    ///
     /// # Errors
     /// As [`SqliteCell::expire_fork`].
     pub fn expire_fork(&mut self) -> Result<(), CellError> {
@@ -366,7 +370,7 @@ impl<E, C, I, S: SqlEngine> ForkScenario<E, C, I, S> {
     /// # Errors
     /// `core.compute.stale_input` if the store's active definition pin drifted,
     /// if `base_context.scope` mismatches, or if `clock.effective` precedes
-    /// `plan.question.time_window.start`; `core.world.fork_invalid_world` on
+    /// `plan.question().time_window.start`; `core.world.fork_invalid_world` on
     /// an unrelated `base_context.world`; evaluator errors otherwise.
     pub fn evaluate_question(
         &self,
@@ -451,11 +455,13 @@ where
     /// command atomically from this scenario's registered fixtures and record
     /// it for that exact `(command_id, generation)` without claiming,
     /// dispatching, or re-reading the head.
+    ///
     /// Returns `Ok(None)` when the outbox is empty, the head already has a
     /// recorded simulated result (which [`Self::perform`] redelivers), or the
     /// guarded store write observes a concurrent head change. Refuses
     /// `core.world.perform_forbidden` if a pending command has no registered
     /// fixture so a fork can never fall back to a live responder.
+    ///
     /// # Errors
     /// `core.world.perform_forbidden` if no fixture is registered for the
     /// pending head command; `core.world.simulation_forbidden` outside a fork;
@@ -497,9 +503,11 @@ where
     /// current verified head, inheriting `main_horizon` unchanged
     /// (`FORK-PIN-1`, `FORK-EVIDENCE-1`), along with `parameter_pins` and
     /// registered fixtures.
+    ///
     /// Exploratory clock advances, entropy draws, timers, and additional
     /// fixtures applied to `S_i` stay strictly inside `S_i` and never
     /// contaminate `D_i` or `main`.
+    ///
     /// # Errors
     /// As [`crate::CellStore::fork`] and [`Self::open`].
     pub fn fork_nested(

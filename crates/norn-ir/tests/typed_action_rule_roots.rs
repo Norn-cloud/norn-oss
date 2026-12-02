@@ -7,6 +7,7 @@
 )]
 
 //! Typed Action and Rule roots.
+//!
 //! Every Action/Rule fixture decodes through the lenient envelope root *and*
 //! through the strict typed root (`ActionRoot` / `RuleRoot`), and both
 //! re-encode to the same canonical JSON. The two new envelope fixtures pin

@@ -2,12 +2,14 @@
 //! law (`canon.ItemizedDocument.total_matches_lines`, LAW-INTERFACE-1): a
 //! document the law holds back is read and corrected through the cell's own
 //! routes, as Studio's quarantined-record page does.
+//!
 //! The scanned-documents fixture pack is provisioned on a tenant cell and its scans are loaded
 //! through the cell's own mapping. INV-1042 prints lines 30.00 + 40.00 + 2.00
 //! and INV-1043 one line of 72.00, but the import read both totals (and
 //! INV-1043's line) as 720. The lines law holds INV-1042 back, and the ledger
 //! law (its journal entry books 72.00) INV-1043. Then, also after the
 //! host reopens the cell:
+//!
 //! - the plain read of each is the one 404 (held-back values stay out of
 //!   every answer), while an admin reads it as quarantined, with its open
 //!   findings, through its findings and its history;
@@ -20,6 +22,7 @@
 //!
 //! A host opened without the stage's lineage key cannot commit a receipt: it
 //! tells a verified member so (typed, retryable), never the opaque 403.
+//!
 //! Correspondence pins on the governed correction path.
 #![allow(
     clippy::unwrap_used,
@@ -250,13 +253,17 @@ fn loaded_with(path: &Path, handle_key: Option<&[u8]>) -> Cell {
 
 impl Cell {
     fn get(&mut self, path: &str, role: &str) -> (u16, Value) {
+        self.get_at(path, QUERY, role)
+    }
+
+    fn get_at(&mut self, path: &str, query: &str, role: &str) -> (u16, Value) {
         let auth = user(role);
         let response = self.tenant.handle(
             &self.tokens,
             &Request {
                 method: "GET",
                 path,
-                query: QUERY,
+                query,
                 authorization: Some(&auth),
                 now: NOW,
                 body: "",
@@ -288,6 +295,40 @@ impl Cell {
             history.to_string().contains("720"),
             "{id}: the imported total: {history}"
         );
+        self.valid_at(&document, &history);
+    }
+
+    fn valid_at(&mut self, document: &str, history: &Value) {
+        let issued = history["versions"][0]["values"]["issued_on"]
+            .as_str()
+            .expect("an issue date")
+            .to_owned();
+        let leaf = format!("{document}/history");
+        let (status, as_of) = self.get_at(
+            &leaf,
+            &format!("{QUERY}&validAt={issued}&validTime=issued_on"),
+            "admin",
+        );
+        assert_eq!(status, 200, "{as_of}");
+        assert_eq!(
+            as_of["versions"][0]["version"], history["versions"][0]["version"],
+            "{as_of}"
+        );
+        assert_eq!(as_of["versions"].as_array().map(Vec::len), Some(1));
+        let (status, before) = self.get_at(
+            &leaf,
+            &format!("{QUERY}&validAt=1900-01-01&validTime=issued_on"),
+            "admin",
+        );
+        assert_eq!(status, 404, "{before}");
+        let (status, absent) = self.get_at(
+            "/v1/objects/docs.ScannedDocument/SCAN-NONE/history",
+            &format!("{QUERY}&validAt={issued}&validTime=issued_on"),
+            "admin",
+        );
+        assert_eq!((status, &absent), (404, &before));
+        let (status, invalid) = self.get_at(&leaf, &format!("{QUERY}&validAt={issued}"), "admin");
+        assert_eq!(status, 400, "{invalid}");
     }
 
     /// The released document `id`: its plain read serves `total`.
@@ -415,7 +456,7 @@ impl Cell {
 }
 
 /// The scanned-documents pack's `tools/list` for each role, byte for byte
-/// its action tools beside the generic ones,
+/// (MCP-TOOLS-SNAPSHOT-1): its action tools beside the generic ones,
 /// with and without the definition tools.
 #[test]
 fn the_documents_tools_list_is_byte_for_byte_the_snapshot() {

@@ -1,6 +1,6 @@
 import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
-import { Agent, Resource, EconomicEvent, Hold, Commitment } from "../../core/src/rea.ts"
+import { Agent, Resource, EconomicEvent, Hold, Commitment } from "../rea/rea.ts"
 
 // ---------------------------------------------------------------- Unit catalogs
 

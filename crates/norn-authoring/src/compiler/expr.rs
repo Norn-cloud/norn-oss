@@ -100,6 +100,8 @@ pub(crate) enum CallFn {
     Timestamp,
     /// `sum`
     Sum,
+    /// Exact `round(value, scale, mode)`
+    Round,
     /// `floor`
     Floor,
     /// `days_between`
@@ -140,6 +142,7 @@ impl CallFn {
             Self::Date => "date",
             Self::Timestamp => "timestamp",
             Self::Sum => "sum",
+            Self::Round => "round",
             Self::Floor => "floor",
             Self::DaysBetween => "days_between",
             Self::AddDays => "add_days",
@@ -650,6 +653,7 @@ pub(crate) fn temporal_kind(expr: &Expr) -> Option<TemporalKind> {
         | CallFn::TimestampBefore
         | CallFn::TimestampAtOrBefore
         | CallFn::Sum
+        | CallFn::Round
         | CallFn::Floor
         | CallFn::DaysBetween
         | CallFn::SecondsBetween
@@ -732,10 +736,14 @@ pub(crate) fn assignment_error(
         if !matches!(type_of(condition, scope)?, ValueSchema::Boolean { .. }) {
             return Ok(Some(format!("{path} condition must be boolean")));
         }
-        if let Some(problem) = assignment_error(yes, expected, scope, path)? {
+        let yes_scope = super::expr_narrow::narrowed_scope(condition, true, scope);
+        if let Some(problem) =
+            assignment_error(yes, expected, yes_scope.as_ref().unwrap_or(scope), path)?
+        {
             return Ok(Some(problem));
         }
-        return assignment_error(no, expected, scope, path);
+        let no_scope = super::expr_narrow::narrowed_scope(condition, false, scope);
+        return assignment_error(no, expected, no_scope.as_ref().unwrap_or(scope), path);
     }
     if let Expr::Coalesce { value, fallback } = expr {
         let source = type_of(value, scope)?;

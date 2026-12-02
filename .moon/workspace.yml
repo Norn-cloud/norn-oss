@@ -26,7 +26,6 @@ projects:
   norn-decisions: "crates/norn-decisions"
   norn-expr: "crates/norn-expr"
   norn-formats: "crates/norn-formats"
-  norn-graph: "crates/norn-graph"
   norn-ir: "crates/norn-ir"
   norn-kernel: "crates/norn-kernel"
   norn-projections: "crates/norn-projections"

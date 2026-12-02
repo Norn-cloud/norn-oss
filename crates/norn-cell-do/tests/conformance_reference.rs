@@ -1,4 +1,5 @@
 //! The host conformance suite's native reference.
+//!
 //! This test owns the request script that `apps/norn-cell-rivet/conformance`
 //! replays on every cell host (the native Rivet host, or any deployed cell
 //! host by URL): a sequence of governed definition installs, refusals,
@@ -205,7 +206,7 @@ impl<E: SqlEngine> Cell<E> {
     }
 }
 
-/// A head as the exact bytes the cell serializes (what `ledgerHead`
+/// A head as the exact bytes the cell serializes (what `ledgerHead()`
 /// returns in a `fixtures` Wasm build): the hosted runner compares strings.
 fn head_json(head: &LedgerHead) -> String {
     serde_json::to_string(head).unwrap()

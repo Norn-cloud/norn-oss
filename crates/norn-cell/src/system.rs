@@ -1,5 +1,6 @@
 //! The cell store's system tables, in the admitted SQLite
 //! subset (`norn_projections::sqlite_ddl::ADMITTED_SQLITE_SUBSET`).
+//!
 //! | table | row | written by |
 //! | --- | --- | --- |
 //! | `_norn_meta` | store format, engine storage-version stamp, the model's DDL hash, and the property-column layout | open |
@@ -20,6 +21,7 @@
 //! | `_norn_definition_admission_receipt` | canonical full checker receipts when available | definition install/readmission |
 //! | `_norn_definition_active` | the current retained definition version | definition install |
 //! | `_norn_definition_layout` | the editor-only layout snapshot and its independent revision for each retained definition version | definition install |
+//!
 //! Everything one commit writes is written in one SQLite transaction: the
 //! consumed delivery, facts, events, receipt, outbox and timer changes are
 //! atomic ("commit … in the same transaction as

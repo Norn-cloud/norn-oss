@@ -1,0 +1,72 @@
+{
+  "artifactId": "core.LedgerEffect.interface",
+  "dependencies": [
+    {
+      "artifactId": "core.value_types.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.2.0"
+    }
+  ],
+  "irVersion": "0.1",
+  "kind": "entity",
+  "lifecycle": "active",
+  "name": "Ledger effect",
+  "namespace": "core",
+  "payload": {
+    "entityVersion": "2.0",
+    "interface": {
+      "description": "The value view of an economic event: one signed amount on one account. A positive amount is a debit and a negative one a credit; the side is presentation only and is never stored. The effects posted together balance (core.law.value_conservation).",
+      "invariants": [
+        {
+          "expression": "self.amount != 0",
+          "id": "non_zero_amount",
+          "message": "A ledger effect amount must be non-zero."
+        }
+      ],
+      "links": [
+        {
+          "cardinality": {
+            "from": "many",
+            "required": true,
+            "to": "one"
+          },
+          "description": "The economic event this effect values.",
+          "id": "event",
+          "target": "core.EconomicEvent"
+        }
+      ],
+      "name": "core.LedgerEffect",
+      "properties": [
+        {
+          "id": "account_code",
+          "type": {
+            "kind": "ref",
+            "name": "core.code"
+          }
+        },
+        {
+          "id": "amount",
+          "type": {
+            "kind": "ref",
+            "name": "core.money_amount"
+          }
+        },
+        {
+          "id": "currency",
+          "type": {
+            "kind": "ref",
+            "name": "core.code"
+          }
+        }
+      ],
+      "role": "happening"
+    }
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/rea/artifacts/core.LedgerEffect.interface.json"
+  },
+  "scope": {},
+  "version": "0.2.0"
+}

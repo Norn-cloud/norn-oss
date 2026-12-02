@@ -258,6 +258,7 @@ impl super::NativeEngine {
     /// dropped, the store reopens from the same file), so the harness needs
     /// no fsync. Disk durability under power loss is out of scope here; it
     /// belongs to the nightly differential on real runtimes (D step 5).
+    ///
     /// # Errors
     /// SQLite open or configuration errors.
     pub fn open_unsynced(

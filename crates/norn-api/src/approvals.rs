@@ -1,11 +1,12 @@
 //! APPROVAL-1: a call of an approval-gated action parks as a decision.
+//!
 //! While an active `approval` definition gates an action, the shared action
 //! dispatch prepares the call without committing it
 //! ([`norn_kernel::prepare_action_intent`]). Only calls that reach commit park
 //! as one `norn.decision@1` command. Approved calls execute under
 //! the requester's own authority, pinned to the action digest
-//! and definitions version, and recover
-//! only on the requester's own retry.
+//! (APPROVAL-REVISION-1) and definitions version (APPROVAL-PIN-1), and recover
+//! only on the requester's own retry (APPROVAL-RECOVERY-1).
 
 use std::collections::BTreeMap;
 
@@ -296,6 +297,7 @@ fn request(gate: &Gate) -> Value {
 /// key, requester and definitions pin, so the same call parks once, and an
 /// approval approves exactly the call it was asked about under the action
 /// it was asked about (APPROVAL-REVISION-1).
+///
 /// APPROVAL-PIN-1: a pinned call's id also hashes its pin, under its own
 /// domain tag, so the requester's retry under another catalog (unpinned, or
 /// pinned to another version) is another call that parks for a fresh
@@ -481,6 +483,7 @@ pub(crate) fn is_requester(principal: Option<&RunStarter>, requester: &RunStarte
 /// `decision_id` was granted for, which the call's commit must match. A call
 /// parked before intents were bound names none: its approval covers no
 /// commit, and that is recorded as final (call again for a fresh approval).
+///
 /// # Errors
 /// `approval.definition_changed`; a host failure.
 pub(crate) fn approved_intent<E: SqlEngine>(
@@ -569,7 +572,7 @@ pub(crate) fn hold<E: SqlEngine>(
     cell: &mut ActionCell<E>,
     gate: &Gate,
     parked_call: &ParkedCall,
-    now: LogicalTime,
+    (now, settle): (LogicalTime, bool),
 ) -> Result<Held, Refusal> {
     let id = command_id(gate, parked_call)?;
     let decision_id = crate::decisions::decision_id(&id, 1)?;
@@ -606,7 +609,9 @@ pub(crate) fn hold<E: SqlEngine>(
         ));
     };
     if now.as_millis() >= decision.expires_at_ms {
-        crate::decisions::expire(cell, &decision, now)?;
+        if settle {
+            crate::decisions::expire(cell, &decision, now)?;
+        }
         return Err(expired());
     }
     Ok(Held::Pending(PendingAction {
@@ -934,6 +939,7 @@ pub(crate) fn refuse<E: SqlEngine>(
 /// (the object the kernel's `norn.ActionCall` record names) is compared; a
 /// target with no proposed values or without the property, or values the
 /// comparison cannot order, hold the call (fail closed).
+///
 /// how values compare comes from the target property's declared
 /// type (`semantics` of the target's object type and the property): a
 /// number compares as an exact decimal, text and other literals compare as

@@ -1,0 +1,56 @@
+{
+  "artifactId": "core.DualityExchange.participation_agents.law",
+  "dependencies": [
+    {
+      "artifactId": "core.DualityExchange.interface",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "core.Agent.interface",
+      "kind": "entity",
+      "required": true,
+      "version": "0.2.0"
+    }
+  ],
+  "irVersion": "0.1",
+  "kind": "law",
+  "lifecycle": "active",
+  "name": "An REA exchange requires both an inside and outside agent",
+  "namespace": "core",
+  "payload": {
+    "id": "core.DualityExchange.participation_agents",
+    "lawVersion": "0.1",
+    "modality": {
+      "kind": "always"
+    },
+    "owner": "core",
+    "provenance": {
+      "source": "authoring_sdk",
+      "sourcePath": "registry/packs/rea/rea.ts"
+    },
+    "rationale": "REA participation (#1237): every exchange links both an inside agent and an outside counterparty with non-empty identities.",
+    "response": {
+      "expression": "self.inside_agent.display_name != self.outside_agent.display_name",
+      "kind": "predicate"
+    },
+    "scope": {
+      "objectTypes": [
+        "core.DualityExchange"
+      ],
+      "root": {
+        "id": "core.DualityExchange",
+        "kind": "entity"
+      }
+    },
+    "severity": "error",
+    "subject": "core.DualityExchange"
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/rea/artifacts/core.DualityExchange.participation_agents.law.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

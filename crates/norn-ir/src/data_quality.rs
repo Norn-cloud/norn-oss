@@ -370,6 +370,7 @@ impl DataQualityFinding {
 
     /// LAW-LINK-1: pin the link targets the failing law read, and recompute
     /// the finding identity (another target version is another finding).
+    ///
     /// # Errors
     ///
     /// Returns [`CanonicalJsonError`] if the canonical identity cannot be

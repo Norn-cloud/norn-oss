@@ -244,6 +244,7 @@ const fn grain_of(grain: TimeGrain) -> Grain {
 /// QUERY-ENGINE-1: the plan as the engine's typed question. Anything outside
 /// the lowered profile refuses with `core.compute.unsupported_engine`; it is
 /// never approximated.
+///
 /// # Errors
 /// Unsupported semantics, or a window that is not a pair of timestamps.
 pub fn lower(plan: &QuestionPlan) -> Result<Lowered, CellError> {

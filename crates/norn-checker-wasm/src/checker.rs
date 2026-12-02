@@ -511,6 +511,7 @@ pub fn evaluate_law_json(law_json: &str, subject_json: &str) -> String {
 /// decimals (96-bit, scale <= 28) parsed from their token text, so the same
 /// input gives byte-identical output natively and on `wasm32`; JavaScript
 /// callers pass the raw JSON text, never a parsed `number`.
+///
 /// # Errors
 ///
 /// [`AbiError::InvalidInput`] for text that is not JSON or holds a number
@@ -552,6 +553,7 @@ fn digest_text(digest: Result<Digest, CanonicalJsonError>) -> Value {
 /// Admit a Function contract: a manifest, and optionally
 /// the invocation command dispatched under it and the receipt returned for
 /// that command (`norn_checker::function`), with every canonical identity.
+///
 /// Returns `{"format", "admitted", "manifest", "invocation", "receipt",
 /// "diagnostics"}`. `manifest` is `{"digest", "executionProfile"}`,
 /// `invocation` `{"digest", "inputIdentity", "dependencyToken",
@@ -681,6 +683,7 @@ struct BindingInput {
 
 /// Admit an agent definition payload (decision,
 /// `norn_checker::agent::check_agent`).
+///
 /// `agent_json` is the payload's JSON text, read with exact numbers.
 /// `context_json` is host-supplied only: `{"models", "bindings", "laws",
 /// "limits"?}` — the model allowlist, the org's tool bindings as

@@ -1,5 +1,6 @@
 //! Function contract admission (compute
 //! boundary §2).
+//!
 //! The three records are defined in [`norn_ir::function`]; this module admits
 //! them. Every finding is located by an RFC 6901 pointer into the record.
 //!
@@ -24,6 +25,7 @@
 //!   outputs, its summary fits the §1 envelope, a completed outcome stayed
 //!   within the manifest's bounds, and a cache hit is a success of a
 //!   cacheable profile under the command's own action key.
+//!
 //! Admission checks the contract only; whether a result may drive a commit
 //! is result reconciliation in `norn-kernel`.
 

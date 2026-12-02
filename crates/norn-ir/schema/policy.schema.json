@@ -99,7 +99,7 @@
       ]
     },
     "AccessIr": {
-      "description": "Restricted `AccessIR` v1 (/§7, retained by\n2026-09-25): the typed access predicate that `norn-authz` compiles to Cedar.\n\nThe grammar is closed. A rule is a conjunction (`allOf`) of typed\nconditions under a **mandatory structural `scope` conjunct**; there is no\nexpression node, so an arbitrary ZEN Expression (or Cedar text) cannot be\ncarried here. Expressions may only compute typed context values outside\nCedar; a rule compares such a value through [`AccessCondition::Context`].\n\nThe [`PolicyRoot::Access`] form of a `policy` artifact.",
+      "description": "Restricted `AccessIR` v1 is the typed access predicate that\n`norn-authz` compiles to Cedar.\n\nThe grammar is closed. A rule is a conjunction (`allOf`) of typed\nconditions under a **mandatory structural `scope` conjunct**; there is no\nexpression node, so an arbitrary ZEN Expression (or Cedar text) cannot be\ncarried here. Expressions may only compute typed context values outside\nCedar; a rule compares such a value through [`AccessCondition::Context`].\n\nThe [`PolicyRoot::Access`] form of a `policy` artifact.",
       "type": "object",
       "properties": {
         "accessVersion": {

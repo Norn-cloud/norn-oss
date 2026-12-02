@@ -39,10 +39,11 @@ function compilePackDir(dir: string): { readonly artifacts: any[]; readonly exam
 
 function loadCoreBase(): any[] {
   const core = join(REPO, "registry/core/artifacts")
+  const rea = join(REPO, "registry/packs/rea/artifacts")
   const physics = ["Agent", "AgentRole", "Resource", "Commitment", "Hold", "EconomicEvent", "LedgerEffect", "Claim"]
   return [
+    ...physics.map((name) => JSON.parse(readFileSync(join(rea, `core.${name}.interface.json`), "utf8"))),
     ...[
-      ...physics.map((name) => `core.${name}.interface.json`),
       "core.value_types.entity.json",
       "std.value_types.entity.json",
       "core.units.json",

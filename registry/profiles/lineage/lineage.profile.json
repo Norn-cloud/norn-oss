@@ -1,0 +1,322 @@
+{
+  "irVersion": "0.1",
+  "artifactId": "lineage.profile",
+  "kind": "business_pack",
+  "namespace": "data",
+  "name": "Lineage L2 profile pin",
+  "version": "0.1.0",
+  "lifecycle": "active",
+  "scope": {},
+  "dependencies": [
+    {
+      "artifactId": "data.Activity.interface",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "data.CatalogDataset.entity",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "data.Dataset.interface",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "data.DatasetSnapshot.interface",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "data.Derivation.distinct_snapshots.law",
+      "kind": "law",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "data.Derivation.input_known_before_activity_end.law",
+      "kind": "law",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "data.Derivation.monotonic_knowledge_time.law",
+      "kind": "law",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "data.Derivation.output_known_after_activity_start.law",
+      "kind": "law",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "data.DerivationLink.entity",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "data.Observation.interface",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "data.PipelineRun.entity",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "data.QualityCase.entity",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "data.QualityFinding.interface",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "data.QualityFinding.non_empty_offending_path.law",
+      "kind": "law",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "data.SnapshotRecord.entity",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "data.Steward.entity",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "data.TelemetryEvent.entity",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "data.catalog_dataset.register.action",
+      "kind": "action",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "data.pipeline_run.record.action",
+      "kind": "action",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "data.quality_case.acknowledge.action",
+      "kind": "action",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "data.quality_case.open.action",
+      "kind": "action",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "data.quality_case.quarantine.action",
+      "kind": "action",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "data.quality_case.resolve.action",
+      "kind": "action",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "data.snapshot_record.record.action",
+      "kind": "action",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "data.telemetry_event.record.action",
+      "kind": "action",
+      "version": "0.1.0",
+      "required": false
+    }
+  ],
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/core/src/constitution.rs"
+  },
+  "payload": {
+    "packId": "norn.profile.lineage",
+    "packVersion": "0.1.0",
+    "packKind": "composition",
+    "artifacts": [
+      {
+        "artifactId": "data.Derivation.interface",
+        "kind": "entity",
+        "version": "0.1.0"
+      }
+    ],
+    "extensions": {
+      "norn.profile/1.0.0": {
+        "members": [
+          {
+            "artifactId": "data.Activity.interface",
+            "version": "0.1.0",
+            "digest": "956d4f751c1e017a6792c81a1e98cb5ab14bf9dfa24aa0af044418a0605bb2b6"
+          },
+          {
+            "artifactId": "data.CatalogDataset.entity",
+            "version": "0.1.0",
+            "digest": "d2726919dc2612f7b9f1418961e0bb1b36e202c040ee3e683af8f11a5f8fa5b7"
+          },
+          {
+            "artifactId": "data.Dataset.interface",
+            "version": "0.1.0",
+            "digest": "f3ac59650904c7fae2180a3e10548d713c763d75dbdfdc175870d2cf8affee95"
+          },
+          {
+            "artifactId": "data.DatasetSnapshot.interface",
+            "version": "0.1.0",
+            "digest": "5bd087d65a92fb6020a126fe4155c11327c1adde727143ab5555709a1f09889a"
+          },
+          {
+            "artifactId": "data.Derivation.distinct_snapshots.law",
+            "version": "0.1.0",
+            "digest": "dd5f4f7258c7e550bc766de1699df0c6cc49aaff5151d01b12378036b3abe400"
+          },
+          {
+            "artifactId": "data.Derivation.input_known_before_activity_end.law",
+            "version": "0.1.0",
+            "digest": "a8e5898484124e524ef379a77e1a087f6e78b0616f7bc39de4604b52ac93cf66"
+          },
+          {
+            "artifactId": "data.Derivation.interface",
+            "version": "0.1.0",
+            "digest": "938ea678970aa9f0118ef62132380865f47b31724a34d13c602cdaec10d36d3c"
+          },
+          {
+            "artifactId": "data.Derivation.monotonic_knowledge_time.law",
+            "version": "0.1.0",
+            "digest": "8a855e47382a41afcf2f72edcfad625340bcf4d53856c8314f14af285fcdeff7"
+          },
+          {
+            "artifactId": "data.Derivation.output_known_after_activity_start.law",
+            "version": "0.1.0",
+            "digest": "ad7e41b0e6732288d8666bb302ac99d5b078b6e2262a3e6f35a766b1ff21d56e"
+          },
+          {
+            "artifactId": "data.DerivationLink.entity",
+            "version": "0.1.0",
+            "digest": "9917b60fb69dda32ebd60573836f785ea1f340caca91166dca540c065e470ba5"
+          },
+          {
+            "artifactId": "data.Observation.interface",
+            "version": "0.1.0",
+            "digest": "78356f68c6919e5de0df37430a5953f302c0e533f9de13eda94f536e89ae46d2"
+          },
+          {
+            "artifactId": "data.PipelineRun.entity",
+            "version": "0.1.0",
+            "digest": "bb6037ec38149b949760153740da8f4037d87f4f57350c3e452ab964efa2b834"
+          },
+          {
+            "artifactId": "data.QualityCase.entity",
+            "version": "0.1.0",
+            "digest": "547affc61210614bf71eaac7b480d85fbb6af3fc9c937186699f717b83af86c4"
+          },
+          {
+            "artifactId": "data.QualityFinding.interface",
+            "version": "0.1.0",
+            "digest": "c4c831f19c6b2e43ee90521382e9fde6742f5a0d47aaecdeed4c030dd90c9440"
+          },
+          {
+            "artifactId": "data.QualityFinding.non_empty_offending_path.law",
+            "version": "0.1.0",
+            "digest": "e936a4ebe3363e8efdca12b3adc9353181d35fff9de4c5989a8e8a5b5e5d46a7"
+          },
+          {
+            "artifactId": "data.SnapshotRecord.entity",
+            "version": "0.1.0",
+            "digest": "de2d5ab6995d96c0f09381da6b0467fd1e2666f5c42850d070a63d59ae1f0a59"
+          },
+          {
+            "artifactId": "data.Steward.entity",
+            "version": "0.1.0",
+            "digest": "5d955d622c786dd65a10602597443ccab55d93a0553e51b96a1a40452c9b75c4"
+          },
+          {
+            "artifactId": "data.TelemetryEvent.entity",
+            "version": "0.1.0",
+            "digest": "3207e01bb922a91c41424aa0e3129ea056a409a317d9cdaece750b14e4a630e2"
+          },
+          {
+            "artifactId": "data.catalog_dataset.register.action",
+            "version": "0.1.0",
+            "digest": "dda62bed2424f4dbb680547456112af24872fd64f75334f3b5bb2b84920fc121"
+          },
+          {
+            "artifactId": "data.pipeline_run.record.action",
+            "version": "0.1.0",
+            "digest": "b25391f9b0a66dfe25a35dadd42bd30aa3ad788aa0526e38b8747cef1f915ecb"
+          },
+          {
+            "artifactId": "data.quality_case.acknowledge.action",
+            "version": "0.1.0",
+            "digest": "a71f16272a8935a2f7e72a7a0f016c7cf1a7c22740c0fad3fb6ab0f392258560"
+          },
+          {
+            "artifactId": "data.quality_case.open.action",
+            "version": "0.1.0",
+            "digest": "a6c73139ef2880983cc6bc98a1a16c35b7551ebf211e8076834e34167c807095"
+          },
+          {
+            "artifactId": "data.quality_case.quarantine.action",
+            "version": "0.1.0",
+            "digest": "70de972c15ca9357b12ad54de122c777210c89254a78f6df8990ebcd6122cf0d"
+          },
+          {
+            "artifactId": "data.quality_case.resolve.action",
+            "version": "0.1.0",
+            "digest": "48f43df18ad24e60ff5b3165d382586fa12b08eb0ce2c735d6d478c78d7a0881"
+          },
+          {
+            "artifactId": "data.snapshot_record.record.action",
+            "version": "0.1.0",
+            "digest": "b9615c0a8e1baf4ef6b87d75f0427b673e6a12546de3eec7e7bb55222c146b1c"
+          },
+          {
+            "artifactId": "data.telemetry_event.record.action",
+            "version": "0.1.0",
+            "digest": "a0420e104eb7d385c48e9c25392a02bca81c873e88bf3858fc9178bff340f586"
+          }
+        ],
+        "laws": [
+          "data.Derivation.distinct_snapshots",
+          "data.Derivation.input_known_before_activity_end",
+          "data.Derivation.monotonic_knowledge_time",
+          "data.Derivation.output_known_after_activity_start",
+          "data.QualityFinding.non_empty_offending_path"
+        ],
+        "digest": "5a008cfb2166f96198e00eda29886037680b73b749276f9c07e1c61280571f85"
+      }
+    }
+  }
+}

@@ -1,6 +1,7 @@
 //! Links ("links with cardinality
 //! declared on both ends, inverses, and optional link properties", 2026-09-25
 //! §2 "`Relation` (with `Role`s; link properties as today)").
+//!
 //! A [`Link`] is a directional relation declared on its source object type
 //! (Gel/LinkML style): a [`LinkId`] that names the forward role (`customer`
 //! on `commerce.SalesOrder`), a target object type or interface, a

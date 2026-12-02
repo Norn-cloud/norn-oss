@@ -59,7 +59,7 @@ fn ignore_needs_an_issue_link() {
     let source = r##"
         #[test] #[ignore] fn a() { assert!(f()); }
         #[test] #[ignore = "slow"] fn b() { assert!(f()); }
-        #[test] #[ignore = "needs a cell"] fn c() { assert!(f()); }
+        #[test] #[ignore = "#77: needs a cell"] fn c() { assert!(f()); }
         #[test] #[ignore = "https://github.com/example/repo/issues/1418"] fn d() { assert!(f()); }
         #[test] #[cfg_attr(miri, ignore)] fn e() { assert!(f()); }
         #[test] #[cfg_attr(miri, ignore = "see #77")] fn g() { assert!(f()); }

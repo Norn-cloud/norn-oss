@@ -444,37 +444,21 @@ fn a_law_refusing_a_fact_is_reported() {
 }
 
 fn core_commitment_base() -> Vec<Value> {
-    let mut base: Vec<Value> = [
+    [
         include_str!("../../../../registry/privacy/artifacts/privacy.markings.entity.json"),
         include_str!("../../../../registry/core/artifacts/core.value_types.entity.json"),
         include_str!("../../../../registry/core/artifacts/std.value_types.entity.json"),
-        include_str!("../../../../registry/core/artifacts/core.Agent.interface.json"),
-        include_str!("../../../../registry/core/artifacts/core.Resource.interface.json"),
-        include_str!("../../../../registry/core/artifacts/core.EconomicEvent.interface.json"),
-        include_str!("../../../../registry/core/artifacts/core.Commitment.interface.json"),
-        include_str!("../../../../registry/core/artifacts/core.Hold.interface.json"),
-        include_str!("../../../../registry/core/artifacts/core.LedgerEffect.interface.json"),
-        include_str!("../../../../registry/core/artifacts/core.Claim.interface.json"),
+        include_str!("../../../../registry/packs/rea/artifacts/core.Agent.interface.json"),
+        include_str!("../../../../registry/packs/rea/artifacts/core.Resource.interface.json"),
+        include_str!("../../../../registry/packs/rea/artifacts/core.EconomicEvent.interface.json"),
+        include_str!("../../../../registry/packs/rea/artifacts/core.Commitment.interface.json"),
+        include_str!("../../../../registry/packs/rea/artifacts/core.Hold.interface.json"),
+        include_str!("../../../../registry/packs/rea/artifacts/core.LedgerEffect.interface.json"),
+        include_str!("../../../../registry/packs/rea/artifacts/core.Claim.interface.json"),
     ]
     .into_iter()
     .map(|raw| serde_json::from_str(raw).expect("core artifact"))
-    .collect();
-    base.push(json!({
-        "irVersion": "0.1", "kind": "entity",
-        "artifactId": "test.CoreMarkings.entity", "version": "0.1.0",
-        "namespace": "test", "name": "CoreMarkings", "lifecycle": "active",
-        "scope": {}, "dependencies": [],
-        "provenance": { "source": "system", "sourcePath": "tests/core_commitment_life" },
-        "payload": {
-            "entityVersion": "2.0",
-            "markings": [
-                { "id": "pii.financial", "label": "Financial PII", "category": "pii.financial", "severity": "high", "mask": { "kind": "refuse" } },
-                { "id": "confidential.finance", "label": "Confidential finance", "category": "confidential.finance", "severity": "high", "mask": { "kind": "refuse" } },
-                { "id": "pii.health", "label": "Health PII", "category": "pii.health", "severity": "critical", "mask": { "kind": "refuse" } }
-            ]
-        }
-    }));
-    base
+    .collect()
 }
 
 fn core_commitment_source(base: &[Value], extra_invariants: &Value) -> DefinitionSource {

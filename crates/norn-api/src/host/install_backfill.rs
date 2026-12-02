@@ -17,11 +17,13 @@ impl<E: SqlEngine> DevHost<E> {
     /// Install a checker-admitted definition set together with an ordered
     /// sequence of governed backfill actions in one atomic cell transaction
     /// (`HOST-INSTALL-LIVE-1`).
+    ///
     /// Holds the exclusive definition write epoch, checks `DEFS-REOPEN-1` and
     /// `authorizer.admits_model`, validates every backfill call's explicit
     /// scope against this cell and authorizes `Operation::CallAction` before
     /// executing the batch through `SqliteCell::install_definitions_with_backfill`
     /// under [`KernelAuthorizer`]. Notifies `model_changed` only after commit.
+    ///
     /// # Errors
     ///
     /// Scope or authorization refusal, `defs.stale` (409),

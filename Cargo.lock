@@ -3823,7 +3823,6 @@ dependencies = [
  "norn-canonical",
  "norn-datalog",
  "norn-expr",
- "norn-graph",
  "norn-ir",
  "proptest",
  "quote",
@@ -3864,6 +3863,7 @@ dependencies = [
  "norn-ir",
  "rustix",
  "serde_json",
+ "similar",
  "sse-stream",
  "subtle",
  "tokio",
@@ -3875,7 +3875,6 @@ name = "norn-datalog"
 version = "0.1.0"
 dependencies = [
  "norn-canonical",
- "norn-graph",
  "norn-ir",
  "proptest",
  "serde",
@@ -3904,6 +3903,7 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
+ "strum 0.27.2",
  "zen-expression",
 ]
 
@@ -3922,14 +3922,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "norn-graph"
-version = "0.1.0"
-dependencies = [
- "proptest",
- "rust_decimal",
-]
-
-[[package]]
 name = "norn-ir"
 version = "0.1.0"
 dependencies = [
@@ -3941,6 +3933,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "strum 0.27.2",
 ]
 
 [[package]]
@@ -4489,9 +4482,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pkg-config"

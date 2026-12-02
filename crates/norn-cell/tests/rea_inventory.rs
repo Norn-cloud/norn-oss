@@ -90,20 +90,22 @@ impl Fixture {
             "the declared A5 allocation helper is retained"
         );
         documents.extend(helpers);
-        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../registry/core/artifacts");
-        for name in [
-            "core.Agent.interface",
-            "core.Resource.interface",
-            "core.Commitment.interface",
-            "core.Hold.interface",
-            "core.EconomicEvent.interface",
-            "core.LedgerEffect.interface",
-            "core.Claim.interface",
-            "core.Process.interface",
-            "core.Exchange.interface",
-            "core.value_types.entity",
-            "std.value_types.entity",
-            "core.units",
+        let core_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../registry/core/artifacts");
+        let rea_dir =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../registry/packs/rea/artifacts");
+        for (directory, name) in [
+            (&rea_dir, "core.Agent.interface"),
+            (&rea_dir, "core.Resource.interface"),
+            (&rea_dir, "core.Commitment.interface"),
+            (&rea_dir, "core.Hold.interface"),
+            (&rea_dir, "core.EconomicEvent.interface"),
+            (&rea_dir, "core.LedgerEffect.interface"),
+            (&rea_dir, "core.Claim.interface"),
+            (&rea_dir, "core.Process.interface"),
+            (&rea_dir, "core.Exchange.interface"),
+            (&core_dir, "core.value_types.entity"),
+            (&core_dir, "std.value_types.entity"),
+            (&core_dir, "core.units"),
         ] {
             documents.push(
                 serde_json::from_str(

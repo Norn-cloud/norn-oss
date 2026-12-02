@@ -1,5 +1,6 @@
 #![cfg(feature = "native")]
 //! CREATE-WRITER-1 / ACTOR-STAMP-1 / ACTOR-INDEPENDENT-1.
+//!
 //! Through the production SQLite host: a governed create stamps its creator
 //! from the verified principal, a writer computes the new record's remaining
 //! fields and a second object in the same receipt, and only a different,
@@ -860,6 +861,10 @@ fn create_writer_fires_an_unguarded_secondary_transition_atomically() {
     assert_eq!(text(&receipt, "status"), Some("matched"));
 }
 
+/// ACTOR-INDEPENDENT-1 at commit (ruling): the guard covers the
+/// effective transition. A writer firing the guarded approval on another
+/// invoice refuses, and a sibling action that omits `independentOf` is held
+/// to the guard bound from the admitted actions.
 #[test]
 fn guarded_transition_holds_for_writers_and_sibling_actions() {
     let directory = tempfile::tempdir().unwrap();

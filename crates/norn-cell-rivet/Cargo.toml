@@ -33,6 +33,7 @@ norn-cell = { path = "../norn-cell", default-features = false }
 norn-cell-do = { path = "../norn-cell-do", default-features = false }
 # RivetKit's Rust SDK with SQLite in this process (one round trip per commit).
 rivetkit = { version = "=3.1.1", default-features = false, features = ["sqlite-local"] }
+rivetkit-core = { version = "=3.1.1", default-features = false }
 # The protocol types of the actor's persisted SQLite pages, read back by the
 # conformance page digest only (the version RivetKit itself pins).
 rivet-envoy-protocol = { version = "=3.1.1", optional = true }

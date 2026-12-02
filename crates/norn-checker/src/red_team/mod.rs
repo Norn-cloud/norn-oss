@@ -1,7 +1,9 @@
 //! Terminating `norn-datalog` red-team analysis + unconstrained-write report (`RED-TEAM-1`).
+//!
 //! Runs purely on admitted IR (zero IO, guaranteed termination via stratified
 //! function-free Datalog over the finite artifact domain) and surfaces four
 //! high-signal structural security/modeling checks:
+//!
 //! 1. **Scope Confinement** (`scope_confinement`): a role that uses a set-scope
 //!    attribute (`in principalAttribute(Attr)`) on at least one rule, yet holds
 //!    another rule grant without checking `Attr` (or an explicit `eq` self-scope)

@@ -1,7 +1,7 @@
 {
   "status": 200,
   "body": {
-    "bundleDigest": "ef621b9d59166c56435dbb35fb67d2a5bd13f84685d17487a6595f6c1be4a37d",
+    "bundleDigest": "6792ba178ca3ed4f3935de5643649e1eb99d3ee911d469dad5baad33bb49b37a",
     "sourceRecordRef": {
       "system": "synthetic-scans",
       "record": "Scanned Document/synthetic-scans/demo/SCAN-INV-1041"

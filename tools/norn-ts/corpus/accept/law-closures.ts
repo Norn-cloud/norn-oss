@@ -1,3 +1,6 @@
+// Law closures compiled from typed source.
+// Covers captured constants and helper expressions.
+
 import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
 

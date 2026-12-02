@@ -461,6 +461,36 @@ impl<'c, 'a, V: CommitView + ?Sized> Projection<'c, 'a, V> {
         self.edges.get(canonical).map_or(&[], Vec::as_slice)
     }
 
+    /// A complete bounded neighborhood for identity-path checking. Hosts must
+    /// refuse incomplete enumeration before materializing unbounded identities.
+    pub(super) fn bounded_incident(
+        &self,
+        object: &FactKey,
+    ) -> Result<BTreeSet<LinkKey>, CommitError<V::Error>> {
+        let object = self.model.canonical(object);
+        let links = self
+            .view
+            .bounded_links_of(
+                &object,
+                super::pre::MAX_LINK_READ_TARGETS,
+                super::pre::MAX_LINK_READ_BYTES,
+            )
+            .map_err(CommitError::Host)?
+            .ok_or_else(|| CommitError::TraversalLimitExceeded {
+                key: object.clone(),
+                reason: "PATH-EQ-1 incident link proof is incomplete within the read budget".into(),
+            })?;
+        let mut links: BTreeSet<_> = links.iter().map(|k| self.model.canonical_link(k)).collect();
+        for (key, add) in self.changes(&object) {
+            if *add {
+                links.insert(key.clone());
+            } else {
+                links.remove(key);
+            }
+        }
+        Ok(links)
+    }
+
     /// The proposed links with `object` at either end: its snapshot
     /// adjacency with this commit's link writes applied in order.
     pub(super) fn incident(

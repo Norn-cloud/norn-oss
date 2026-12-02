@@ -381,7 +381,7 @@
       ]
     },
     "ExecutableBoundary": {
-      "description": "Where customization code runs.\n\n`effectful_ts` and `wasm` are retired and do not decode: there is no\nserver-side custom TypeScript runtime (), and inline\ncustom execution is rejected in v1 ( compute boundary\n§1/§2). Custom code is a pool Function invoked through `perform`\n. The checker reports them as\n`customization.validation.retired_boundary`.",
+      "description": "Where customization code runs.\n\n`effectful_ts` and `wasm` are retired and do not decode: there is no\nserver-side custom TypeScript runtime, and inline custom execution is\nrejected in v1. Custom code is a pool Function invoked through `perform`.\nThe checker reports retired boundaries as\n`customization.validation.retired_boundary`.",
       "type": "string",
       "enum": [
         "trusted_rust",

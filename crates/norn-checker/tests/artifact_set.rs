@@ -8,6 +8,7 @@
 
 //! The artifact-set resolver and the T3 entry point that
 //! runs the per-kind set checks over the resolved set.
+//!
 //! The cases are data: `fixtures/ir/artifact-set/*.case.json` each name an
 //! installed base, an optional tenant layer, and candidate artifacts (a
 //! fixture path under `fixtures/`, optionally with top-level envelope members

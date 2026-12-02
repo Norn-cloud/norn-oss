@@ -1,4 +1,5 @@
 //! The CLI's commands and flags as a frozen, additive-only contract.
+//!
 //! `cli.contract.json` is generated from the clap definition and checked here;
 //! `scripts/ci/contract_diff.py` fails a change that removes or narrows
 //! anything in it. `NORN_BLESS=1` rewrites it; review the diff.

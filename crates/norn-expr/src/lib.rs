@@ -11,7 +11,7 @@
 //!
 //! Ring 0 — pure, portable semantic core (see `AGENTS.md`). This crate is the
 //! only Norn crate that depends on `zen-expression`, pinned to the
-//! ZEN fork, which carries only engine-internal patches
+//! `the ZEN fork` fork, which carries only engine-internal patches
 //! (`crates/norn-skeleton-guard/zen-pin.json`). Its public API is
 //! Norn-owned: [`Expression`], [`Value`], [`Number`], [`EvaluationBudget`],
 //! [`Evaluation`], [`EvaluationAttempt`], [`UnaryTest`], [`ExprError`], the type environment
@@ -19,26 +19,29 @@
 //! ([`check_expression`], [`check_unary`], [`InferredType`], [`Diagnostic`]). No `zen-*` type crosses this boundary,
 //! so an engine change never ripples into the kernel (SKELETON.md; the
 //! `public-api-boundary` CI job checks this with `cargo public-api`).
+//!
 //! - [`Expression`] compiles and evaluates standard expressions under an
-//!  explicit operation budget; [`EvaluationAttempt`] preserves
+//!   explicit operation budget; [`EvaluationAttempt`] preserves
 //!   consumed units when evaluation returns an error.
 //! - [`ZenTypeEnv::from_artifact_set`] derives the closed, versioned,
 //!   content-addressed type environment of an `EntityIR` v2 artifact set, with
-//!  the closed [`actor`] operand.
+//!   the closed [`actor`] operand.
 //! - [`check_expression`] type-checks an expression against it under the
 //!   `norn-zen/7` profile: the `norn-expr/4` structural grammar with explicit
 //!   temporal constructors, same-kind ordering, checked temporal arithmetic,
 //!   proper-interval and pinned-IANA DST builtins, and bounded string normalization
 //!   ([`check`]). [`check_unary`] checks
 //!   a decision-table [`UnaryTest`] against its column's subject type the same
-//!  way.
+//!   way.
 //! - [`temporal`] exposes pure validation for `EntityIR` dates and strict
 //!   RFC 3339 timestamps plus canonical UTC timestamp formatting. Entity
 //!   temporal properties remain JSON strings; checked expression temporals
 //!   are opaque ZEN values internally and project to canonical JSON strings.
+//!
 //! - Every admitted expression is structurally bounded and has a static
 //!   [`CostEstimate`] within the limit profile's decide fuel budget, and
-//!  evaluation is always metered.
+//!   evaluation is always metered.
+//!
 //! The versioned Norn profile is published in this crate's `README.md`.
 //! Compilation alone does not imply admission: the checker proves the profile
 //! grammar, types, and static cost against the declared environment.
@@ -48,12 +51,12 @@
 //!
 //! let expr = Expression::compile("price * quantity")?;
 //! let context = Value::object([
-//!  ("price", Value::Number("12.50".parse?)),
+//!     ("price", Value::Number("12.50".parse()?)),
 //!     ("quantity", Value::Number(Number::from(3))),
 //! ]);
 //! let evaluation = expr.evaluate(&context, EvaluationBudget::new(100))?;
-//! assert_eq!(evaluation.value, &Value::Number("37.5".parse?));
-//! # Ok::<, norn_expr::ExprError>
+//! assert_eq!(evaluation.value(), &Value::Number("37.5".parse()?));
+//! # Ok::<(), norn_expr::ExprError>(())
 //! ```
 
 #![forbid(unsafe_code)]

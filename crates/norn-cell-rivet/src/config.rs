@@ -97,7 +97,7 @@ pub struct HostConfig {
     /// `NORN_OLAP_URL`: the tenant analytics engine.
     pub olap_url: Option<String>,
     /// `NORN_OLAP_SIGNING_KEY`: the key the cell mints its per-call engine
-    /// credentials with. Not a connection variable, so no
+    /// credentials with (OLAP-CRED-1). Not a connection variable, so no
     /// connector ever sees it.
     pub olap_signing_key: Option<String>,
     /// `NORN_OLAP_ENGINE`: the analytics engine the deployment runs

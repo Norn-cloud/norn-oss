@@ -1,6 +1,7 @@
 //! Core 08 (E3): `FORK-MERGE-1` action-command replay promotion from a
 //! decision fork `D_i` into `main`, and `FORK-LIFE-1` closed-fork enforcement.
-//! Every write goes through real `supply-lab` admitted definitions, real
+//!
+//! Every write goes through the public cloud pack’s admitted definitions, real
 //! `norn_kernel::commit_action`, and a real `ActionAuthorizer` — never copying
 //! fork rows, pages, or receipts into `main`.
 
@@ -49,34 +50,12 @@ fn load_envelopes(dir: &Path) -> Result<Vec<ArtifactEnvelope>, String> {
         .collect()
 }
 
-fn load_supply_envelopes() -> Result<Vec<ArtifactEnvelope>, String> {
-    let core = repo_root().join("registry/core/artifacts");
-    let mut all = Vec::new();
-    for name in [
-        "core.value_types.entity.json",
-        "std.value_types.entity.json",
-        "core.units.json",
-        "core.time.json",
-    ] {
-        let text =
-            fs::read_to_string(core.join(name)).map_err(|error| format!("{name}: {error}"))?;
-        let env: ArtifactEnvelope =
-            serde_json::from_str(&text).map_err(|error| format!("{name}: {error}"))?;
-        all.push(env);
-    }
-    for pack in ["tracking", "ml", "supply-lab"] {
-        all.extend(load_envelopes(
-            &repo_root()
-                .join("registry/packs")
-                .join(pack)
-                .join("artifacts"),
-        )?);
-    }
-    Ok(all)
+fn load_cloud_envelopes() -> Result<Vec<ArtifactEnvelope>, String> {
+    load_envelopes(&repo_root().join("registry/packs/cloud/artifacts"))
 }
 
-fn load_supply_definitions() -> Result<AdmittedDefinitions, String> {
-    let all = load_supply_envelopes()?;
+fn load_cloud_definitions() -> Result<AdmittedDefinitions, String> {
+    let all = load_cloud_envelopes()?;
     AdmittedDefinitions::from_envelopes(&all).map_err(|error| format!("definitions: {error}"))
 }
 
@@ -145,57 +124,18 @@ fn open_seeded_main(definitions: &AdmittedDefinitions) -> Result<Cell, String> {
         .map_err(|error| format!("cell new: {error}"))?;
     cell.advance_to(LogicalTime::from_millis(BASE_CLOCK_MS));
 
-    let seeds = [
-        (
-            "supply.warehouse.register",
-            "eng:dina",
-            "seed-wh-a",
-            json!({
-                "warehouse_id": "WH-A",
-                "name": "Warehouse WH-A",
-                "region": "delta",
-                "latitude": "30.044420",
-                "longitude": "31.235700"
-            }),
-        ),
-        (
-            "supply.sku.register",
-            "eng:dina",
-            "seed-sku-water",
-            json!({
-                "sku_id": "SKU-WATER",
-                "category": "dry_goods",
-                "unit_of_measure": "each",
-                "shelf_life_days": 365
-            }),
-        ),
-        (
-            "supply.po.create",
-            "planner:amal",
-            "seed-po-base",
-            json!({
-                "po_id": "PO-BASE-1",
-                "supplier_id": "SUP-NILE",
-                "promised_at": "2026-11-15T00:00:00Z",
-                "currency": "EGP"
-            }),
-        ),
-    ];
-
-    for (idx, (action_id, actor, key, input)) in seeds.into_iter().enumerate() {
-        let step = u64::try_from(idx.saturating_add(1)).unwrap_or(1);
-        let tick = BASE_CLOCK_MS.saturating_add(step.saturating_mul(1_000));
-        cell.advance_to(LogicalTime::from_millis(tick));
-        commit_main_action(
-            &mut cell,
-            definitions,
-            action_id,
-            actor,
-            key,
-            input,
-            &AllowAll,
-        )?;
-    }
+    cell.advance_to(LogicalTime::from_millis(
+        BASE_CLOCK_MS.saturating_add(1_000),
+    ));
+    commit_main_action(
+        &mut cell,
+        definitions,
+        "cloud.org.create",
+        "planner:amal",
+        "seed-org-base",
+        org_input("org-base"),
+        &AllowAll,
+    )?;
     Ok(cell)
 }
 
@@ -249,17 +189,22 @@ fn fork_cell(parent: &Cell, world: &str) -> Result<Cell, String> {
     Ok(fork)
 }
 
-fn po_create_call(po_id: &str, actor: &str, key: &str) -> Result<ForkActionCall, String> {
+fn org_input(org_id: &str) -> Value {
+    json!({
+        "org_id": org_id,
+        "org_slug": org_id,
+        "display_name": org_id,
+        "plan": "free",
+        "max_cells": 1
+    })
+}
+
+fn org_create_call(org_id: &str, actor: &str, key: &str) -> Result<ForkActionCall, String> {
     Ok(ForkActionCall {
-        action_id: "supply.po.create".to_owned(),
+        action_id: "cloud.org.create".to_owned(),
         scope: scope_map(),
         actor: actor.to_owned(),
-        input: json_obj(json!({
-            "po_id": po_id,
-            "supplier_id": "SUP-NILE",
-            "promised_at": "2026-11-20T00:00:00Z",
-            "currency": "EGP"
-        }))?,
+        input: json_obj(org_input(org_id))?,
         idempotency_key: key.to_owned(),
         object_type: None,
         trace: None,
@@ -267,23 +212,12 @@ fn po_create_call(po_id: &str, actor: &str, key: &str) -> Result<ForkActionCall,
     })
 }
 
-fn line_add_call(line_id: &str, po_id: &str, key: &str) -> Result<ForkActionCall, String> {
+fn org_suspend_call(org_id: &str, key: &str) -> Result<ForkActionCall, String> {
     Ok(ForkActionCall {
-        action_id: "supply.line.add".to_owned(),
+        action_id: "cloud.org.suspend".to_owned(),
         scope: scope_map(),
         actor: "planner:amal".to_owned(),
-        input: json_obj(json!({
-            "line_id": line_id,
-            "po_id": po_id,
-            "sku_id": "SKU-WATER",
-            "promised_at": "2026-11-20T00:00:00Z",
-            "ordered_qty": "250",
-            "received_qty": "0",
-            "fill_rate": "0",
-            "unit": "each",
-            "unit_price": "2.5",
-            "currency": "EGP"
-        }))?,
+        input: json_obj(json!({ "org_id": org_id }))?,
         idempotency_key: key.to_owned(),
         object_type: None,
         trace: None,
@@ -302,17 +236,18 @@ fn fork_receipt_hash(cell: &Cell, commit_seq: u64) -> Result<String, String> {
 }
 
 #[test]
-fn promote_supply_po_create_replays_into_main_and_closes_decision_fork() -> Result<(), String> {
-    let definitions = load_supply_definitions()?;
+fn promote_cloud_org_create_replays_into_main_and_closes_decision_fork() -> Result<(), String> {
+    let definitions = load_cloud_definitions()?;
     let mut main = open_seeded_main(&definitions)?;
     let mut decision_fork = fork_cell(&main, "D_1")?;
 
     decision_fork.advance_to(LogicalTime::from_millis(
         BASE_CLOCK_MS.saturating_add(10_000),
     ));
-    let po_cmd = po_create_call("PO-PROMOTE-1", "planner:amal", "fork-po-promote-1")?;
-    let fork_outcome = execute_action_in_fork(&mut decision_fork, &definitions, &po_cmd, &AllowAll)
-        .map_err(|error| format!("fork execute: {error}"))?;
+    let org_cmd = org_create_call("org-promote", "planner:amal", "fork-org-promote-1")?;
+    let fork_outcome =
+        execute_action_in_fork(&mut decision_fork, &definitions, &org_cmd, &AllowAll)
+            .map_err(|error| format!("fork execute: {error}"))?;
     let ActionOutcome::Committed { receipt, .. } = fork_outcome else {
         return Err("expected fresh fork commit".to_owned());
     };
@@ -322,7 +257,7 @@ fn promote_supply_po_create_replays_into_main_and_closes_decision_fork() -> Resu
     assert!(
         main.store()
             .read()
-            .object(MAIN_WORLD, "supply.PurchaseOrder", "PO-PROMOTE-1")
+            .object(MAIN_WORLD, "cloud.Organization", "org-promote")
             .map_err(|error| format!("main read: {error}"))?
             .is_none()
     );
@@ -332,7 +267,7 @@ fn promote_supply_po_create_replays_into_main_and_closes_decision_fork() -> Resu
         &mut decision_fork,
         &definitions,
         &AllowAll,
-        std::slice::from_ref(&po_cmd),
+        std::slice::from_ref(&org_cmd),
     )
     .map_err(|error| format!("promote D_1: {error}"))?;
     assert_eq!(report.source_world, "D_1");
@@ -340,22 +275,22 @@ fn promote_supply_po_create_replays_into_main_and_closes_decision_fork() -> Resu
         .promoted
         .first()
         .ok_or_else(|| "expected promoted command".to_owned())?;
-    assert_eq!(promoted.action_id, "supply.po.create");
+    assert_eq!(promoted.action_id, "cloud.org.create");
     assert_eq!(promoted.fork_commit_seq, fork_commit_seq);
     assert_eq!(
         promoted.target,
-        FactKey::new("supply.PurchaseOrder", "PO-PROMOTE-1")
+        FactKey::new("cloud.Organization", "org-promote")
     );
     assert_eq!(promoted.target_version, 1);
     assert_ne!(promoted.main_receipt_hash, fork_hash);
 
-    let main_po = main
+    let main_org = main
         .store()
         .read()
-        .object(MAIN_WORLD, "supply.PurchaseOrder", "PO-PROMOTE-1")
+        .object(MAIN_WORLD, "cloud.Organization", "org-promote")
         .map_err(|error| format!("main read promoted: {error}"))?
-        .ok_or_else(|| "PO-PROMOTE-1 missing on main".to_owned())?;
-    assert_eq!(main_po.version, 1);
+        .ok_or_else(|| "org-promote missing on main".to_owned())?;
+    assert_eq!(main_org.version, 1);
 
     assert_eq!(
         decision_fork
@@ -367,10 +302,10 @@ fn promote_supply_po_create_replays_into_main_and_closes_decision_fork() -> Resu
         decision_fork
             .store()
             .read()
-            .object(MAIN_WORLD, "supply.PurchaseOrder", "PO-PROMOTE-1"),
+            .object(MAIN_WORLD, "cloud.Organization", "org-promote"),
         Err(CellError::ForkClosed { ref world, ref state }) if world == "D_1" && state == "promoted"
     ));
-    let second_cmd = po_create_call("PO-AFTER-PROMOTE", "planner:amal", "fork-po-after")?;
+    let second_cmd = org_create_call("org-after-promote", "planner:amal", "fork-org-after")?;
     assert!(matches!(
         execute_action_in_fork(&mut decision_fork, &definitions, &second_cmd, &AllowAll)
             .err()
@@ -385,7 +320,7 @@ fn promote_supply_po_create_replays_into_main_and_closes_decision_fork() -> Resu
             &mut decision_fork,
             &definitions,
             &AllowAll,
-            std::slice::from_ref(&po_cmd),
+            std::slice::from_ref(&org_cmd),
         ),
         Err(CellError::ForkClosed { ref world, ref state }) if world == "D_1" && state == "promoted"
     ));
@@ -394,21 +329,21 @@ fn promote_supply_po_create_replays_into_main_and_closes_decision_fork() -> Resu
 
 #[test]
 fn nested_exploratory_subfork_refuses_promotion_and_never_enters_main() -> Result<(), String> {
-    let definitions = load_supply_definitions()?;
+    let definitions = load_cloud_definitions()?;
     let mut main = open_seeded_main(&definitions)?;
     let mut decision_fork = fork_cell(&main, "D_NESTED")?;
     decision_fork.advance_to(LogicalTime::from_millis(
         BASE_CLOCK_MS.saturating_add(10_000),
     ));
-    let po_cmd = po_create_call("PO-D-NESTED", "planner:amal", "d-nested-po")?;
-    execute_action_in_fork(&mut decision_fork, &definitions, &po_cmd, &AllowAll)
+    let org_cmd = org_create_call("org-d-nested", "planner:amal", "d-nested-org")?;
+    execute_action_in_fork(&mut decision_fork, &definitions, &org_cmd, &AllowAll)
         .map_err(|error| format!("d_nested execute: {error}"))?;
 
     let mut sub_fork = fork_cell(&decision_fork, "S_1")?;
     sub_fork.advance_to(LogicalTime::from_millis(
         BASE_CLOCK_MS.saturating_add(11_000),
     ));
-    let sub_cmd = po_create_call("PO-EXPLORATORY-S1", "planner:amal", "subfork-po-1")?;
+    let sub_cmd = org_create_call("org-exploratory-s1", "planner:amal", "subfork-org-1")?;
     execute_action_in_fork(&mut sub_fork, &definitions, &sub_cmd, &AllowAll)
         .map_err(|error| format!("sub_fork execute: {error}"))?;
 
@@ -432,7 +367,7 @@ fn nested_exploratory_subfork_refuses_promotion_and_never_enters_main() -> Resul
     assert!(
         main.store()
             .read()
-            .object(MAIN_WORLD, "supply.PurchaseOrder", "PO-EXPLORATORY-S1")
+            .object(MAIN_WORLD, "cloud.Organization", "org-exploratory-s1")
             .map_err(|error| format!("main read s1: {error}"))?
             .is_none()
     );
@@ -441,21 +376,21 @@ fn nested_exploratory_subfork_refuses_promotion_and_never_enters_main() -> Resul
 
 #[test]
 fn promote_refuses_when_read_version_moved_and_material_outcome_changed() -> Result<(), String> {
-    let definitions = load_supply_definitions()?;
+    let definitions = load_cloud_definitions()?;
     let mut main = open_seeded_main(&definitions)?;
     let mut decision_fork = fork_cell(&main, "D_2")?;
 
     decision_fork.advance_to(LogicalTime::from_millis(
         BASE_CLOCK_MS.saturating_add(10_000),
     ));
-    let cmd1 = po_create_call("PO-BATCH-1", "planner:amal", "d2-cmd-1")?;
+    let cmd1 = org_create_call("org-batch", "planner:amal", "d2-cmd-1")?;
     execute_action_in_fork(&mut decision_fork, &definitions, &cmd1, &AllowAll)
         .map_err(|error| format!("d2 cmd1: {error}"))?;
 
     decision_fork.advance_to(LogicalTime::from_millis(
         BASE_CLOCK_MS.saturating_add(11_000),
     ));
-    let cmd2 = line_add_call("PO-BASE-1/1", "PO-BASE-1", "d2-cmd-2")?;
+    let cmd2 = org_suspend_call("org-base", "d2-cmd-2")?;
     execute_action_in_fork(&mut decision_fork, &definitions, &cmd2, &AllowAll)
         .map_err(|error| format!("d2 cmd2: {error}"))?;
 
@@ -465,10 +400,10 @@ fn promote_refuses_when_read_version_moved_and_material_outcome_changed() -> Res
     commit_main_action(
         &mut main,
         &definitions,
-        "supply.po.submit",
+        "cloud.org.close",
         "ops:omar",
-        "main-submit-po-base",
-        json!({ "po_id": "PO-BASE-1" }),
+        "main-close-org-base",
+        json!({ "org_id": "org-base" }),
         &AllowAll,
     )?;
 
@@ -500,9 +435,9 @@ fn promote_refuses_when_read_version_moved_and_material_outcome_changed() -> Res
                     idempotency_key,
                     moved_reads,
                     ..
-                } if action_id == "supply.line.add"
+                } if action_id == "cloud.org.suspend"
                     && idempotency_key == "d2-cmd-2"
-                    && moved_reads.iter().any(|entry| entry.contains("PO-BASE-1"))
+                    && moved_reads.iter().any(|entry| entry.contains("org-base"))
             )
     ));
     assert_eq!(
@@ -529,14 +464,14 @@ fn promote_refuses_when_read_version_moved_and_material_outcome_changed() -> Res
 
 #[test]
 fn promote_succeeds_after_unrelated_main_commits_when_outcome_matches() -> Result<(), String> {
-    let definitions = load_supply_definitions()?;
+    let definitions = load_cloud_definitions()?;
     let mut main = open_seeded_main(&definitions)?;
     let mut decision_fork = fork_cell(&main, "D_3")?;
 
     decision_fork.advance_to(LogicalTime::from_millis(
         BASE_CLOCK_MS.saturating_add(10_000),
     ));
-    let cmd = po_create_call("PO-CONCURRENT-OK", "planner:amal", "d3-po-1")?;
+    let cmd = org_create_call("org-concurrent-ok", "planner:amal", "d3-org-1")?;
     execute_action_in_fork(&mut decision_fork, &definitions, &cmd, &AllowAll)
         .map_err(|error| format!("d3 cmd: {error}"))?;
 
@@ -546,15 +481,10 @@ fn promote_succeeds_after_unrelated_main_commits_when_outcome_matches() -> Resul
     commit_main_action(
         &mut main,
         &definitions,
-        "supply.po.create",
+        "cloud.org.create",
         "planner:amal",
-        "main-unrelated-po",
-        json!({
-            "po_id": "PO-MAIN-OTHER",
-            "supplier_id": "SUP-NILE",
-            "promised_at": "2026-11-22T00:00:00Z",
-            "currency": "EGP"
-        }),
+        "main-unrelated-org",
+        org_input("org-main-other"),
         &AllowAll,
     )?;
 
@@ -573,7 +503,7 @@ fn promote_succeeds_after_unrelated_main_commits_when_outcome_matches() -> Resul
     assert!(
         main.store()
             .read()
-            .object(MAIN_WORLD, "supply.PurchaseOrder", "PO-CONCURRENT-OK")
+            .object(MAIN_WORLD, "cloud.Organization", "org-concurrent-ok")
             .map_err(|error| format!("read promoted: {error}"))?
             .is_some()
     );
@@ -588,14 +518,14 @@ fn promote_succeeds_after_unrelated_main_commits_when_outcome_matches() -> Resul
 
 #[test]
 fn promote_refuses_revoked_principal_fail_closed_with_zero_main_writes() -> Result<(), String> {
-    let definitions = load_supply_definitions()?;
+    let definitions = load_cloud_definitions()?;
     let mut main = open_seeded_main(&definitions)?;
     let mut decision_fork = fork_cell(&main, "D_4")?;
 
     decision_fork.advance_to(LogicalTime::from_millis(
         BASE_CLOCK_MS.saturating_add(10_000),
     ));
-    let cmd = po_create_call("PO-REVOKED-1", "planner:amal", "d4-revoked-1")?;
+    let cmd = org_create_call("org-revoked", "planner:amal", "d4-revoked-1")?;
     execute_action_in_fork(&mut decision_fork, &definitions, &cmd, &AllowAll)
         .map_err(|error| format!("d4 cmd: {error}"))?;
 
@@ -673,7 +603,7 @@ fn canonical_envelopes_json(envelopes: &[ArtifactEnvelope]) -> Result<String, St
     String::from_utf8(bytes).map_err(|error| format!("utf8: {error}"))
 }
 
-fn open_installed_supply_main(
+fn open_installed_cloud_main(
     envelopes: &[ArtifactEnvelope],
     defs: &AdmittedDefinitions,
 ) -> Result<Cell, String> {
@@ -706,13 +636,13 @@ fn open_installed_supply_main(
 
 #[test]
 fn promote_refuses_tampered_authorization_scope() -> Result<(), String> {
-    let definitions = load_supply_definitions()?;
+    let definitions = load_cloud_definitions()?;
     let mut main = open_seeded_main(&definitions)?;
     let mut decision_fork = fork_cell(&main, "D_SCOPE")?;
     decision_fork.advance_to(LogicalTime::from_millis(
         BASE_CLOCK_MS.saturating_add(2_000),
     ));
-    let cmd = po_create_call("PO-SCOPE-1", "planner:amal", "scope-cmd-1")?;
+    let cmd = org_create_call("org-scope", "planner:amal", "scope-cmd-1")?;
     execute_action_in_fork(&mut decision_fork, &definitions, &cmd, &AllowAll)
         .map_err(|error| format!("fork execute: {error}"))?;
 
@@ -741,36 +671,36 @@ fn promote_refuses_tampered_authorization_scope() -> Result<(), String> {
 
 #[test]
 fn promote_refuses_stale_installed_definitions_and_retired_actions() -> Result<(), String> {
-    let all = load_supply_envelopes()?;
+    let all = load_cloud_envelopes()?;
     let full_defs =
         AdmittedDefinitions::from_envelopes(&all).map_err(|error| format!("full defs: {error}"))?;
-    let without_po_create: Vec<ArtifactEnvelope> = all
+    let without_org_create: Vec<ArtifactEnvelope> = all
         .iter()
-        .filter(|env| env.artifact_id != "supply.po.create.action")
+        .filter(|env| env.artifact_id != "cloud.org.create.action")
         .cloned()
         .collect();
-    let retired_defs = AdmittedDefinitions::from_envelopes(&without_po_create)
+    let retired_defs = AdmittedDefinitions::from_envelopes(&without_org_create)
         .map_err(|error| format!("retired defs: {error}"))?;
 
-    let mut main = open_installed_supply_main(&all, &full_defs)?;
+    let mut main = open_installed_cloud_main(&all, &full_defs)?;
     let mut decision_fork = fork_cell(&main, "D_STALE_DEF")?;
     decision_fork.advance_to(LogicalTime::from_millis(
         BASE_CLOCK_MS.saturating_add(2_000),
     ));
-    let cmd = po_create_call("PO-DEF-1", "planner:amal", "def-cmd-1")?;
+    let cmd = org_create_call("org-def", "planner:amal", "def-cmd-1")?;
     execute_action_in_fork(&mut decision_fork, &full_defs, &cmd, &AllowAll)
         .map_err(|error| format!("fork execute: {error}"))?;
 
     main.install_definitions(
         retired_defs.model().clone(),
         InstalledDefinitionInput {
-            canonical_set: canonical_envelopes_json(&without_po_create)?,
+            canonical_set: canonical_envelopes_json(&without_org_create)?,
             registry: Vec::new(),
             receipt_sha256: "b".repeat(64),
             admission_receipt: None,
             readmission: None,
             installed_at: BASE_CLOCK_MS.saturating_add(3_000),
-            diff: json!({"added": [], "removed": ["supply.po.create.action"], "changed": [], "narrowing": []}),
+            diff: json!({"added": [], "removed": ["cloud.org.create.action"], "changed": [], "narrowing": []}),
             layout: None,
         },
         Some(1),
@@ -809,7 +739,7 @@ fn promote_refuses_stale_installed_definitions_and_retired_actions() -> Result<(
             if matches!(
                 reason.as_ref(),
                 ForkMergeRefusalReason::ActionNotAdmitted { action_id }
-                    if action_id == "supply.po.create"
+                    if action_id == "cloud.org.create"
             )
     ));
     Ok(())
@@ -817,7 +747,7 @@ fn promote_refuses_stale_installed_definitions_and_retired_actions() -> Result<(
 
 #[test]
 fn promote_refuses_empty_or_non_action_fork_history() -> Result<(), String> {
-    let definitions = load_supply_definitions()?;
+    let definitions = load_cloud_definitions()?;
     let mut main = open_seeded_main(&definitions)?;
     let mut empty_fork = fork_cell(&main, "D_EMPTY")?;
 
@@ -845,7 +775,7 @@ fn promote_refuses_empty_or_non_action_fork_history() -> Result<(), String> {
             predicate_reads: Vec::new(),
         })
         .map_err(|error| format!("raw fork commit: {error}"))?;
-    let forged = po_create_call("PO-RAW-1", "planner:amal", "forged-key")?;
+    let forged = org_create_call("org-raw", "planner:amal", "forged-key")?;
     let raw_err =
         promote_decision_fork(&mut main, &mut raw_fork, &definitions, &AllowAll, &[forged])
             .expect_err("raw non-action fork commit must refuse promotion");
@@ -862,7 +792,7 @@ fn promote_refuses_empty_or_non_action_fork_history() -> Result<(), String> {
 
 #[test]
 fn discarded_fork_refuses_read_commit_fork_and_scenario_open() -> Result<(), String> {
-    let definitions = load_supply_definitions()?;
+    let definitions = load_cloud_definitions()?;
     let mut main = open_seeded_main(&definitions)?;
 
     assert!(matches!(
@@ -899,7 +829,7 @@ fn discarded_fork_refuses_read_commit_fork_and_scenario_open() -> Result<(), Str
         discarded
             .store()
             .read()
-            .object(MAIN_WORLD, "supply.PurchaseOrder", "PO-BASE-1"),
+            .object(MAIN_WORLD, "cloud.Organization", "org-base"),
         Err(CellError::ForkClosed { ref world, ref state })
             if world == "D_DISCARD" && state == "discarded"
     ));
@@ -908,7 +838,7 @@ fn discarded_fork_refuses_read_commit_fork_and_scenario_open() -> Result<(), Str
         Err(CellError::ForkClosed { ref world, ref state })
             if world == "D_DISCARD" && state == "discarded"
     ));
-    let cmd = po_create_call("PO-CLOSED", "planner:amal", "closed-key")?;
+    let cmd = org_create_call("org-closed", "planner:amal", "closed-key")?;
     assert!(matches!(
         execute_action_in_fork(&mut discarded, &definitions, &cmd, &AllowAll)
             .err()
@@ -943,7 +873,7 @@ fn discarded_fork_refuses_read_commit_fork_and_scenario_open() -> Result<(), Str
 
 #[test]
 fn expired_fork_refuses_read_and_simulate() -> Result<(), String> {
-    let definitions = load_supply_definitions()?;
+    let definitions = load_cloud_definitions()?;
     let main = open_seeded_main(&definitions)?;
     let mut expired = fork_cell(&main, "D_EXPIRE")?;
     expired
@@ -959,7 +889,7 @@ fn expired_fork_refuses_read_and_simulate() -> Result<(), String> {
         expired
             .store()
             .read()
-            .object(MAIN_WORLD, "supply.PurchaseOrder", "PO-BASE-1"),
+            .object(MAIN_WORLD, "cloud.Organization", "org-base"),
         Err(CellError::ForkClosed { ref world, ref state })
             if world == "D_EXPIRE" && state == "expired"
     ));

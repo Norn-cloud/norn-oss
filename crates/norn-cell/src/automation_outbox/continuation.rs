@@ -1,5 +1,6 @@
 //! Lossless continuation storage and read inspection for
 //! `AUTOMATION-OUTBOX-1` (`Core 04`).
+//!
 //! When a commit's trigger matching exceeds the inline candidate bound
 //! ([`super::MAX_CANDIDATES_PER_COMMIT`]) or per-commit rule-scan budget
 //! ([`super::MAX_RULE_SCANS_PER_COMMIT`]), the commit still succeeds without
@@ -7,6 +8,7 @@
 //! [`AutomationOutboxContinuation`] row in
 //! `_norn_automation_outbox_continuation` inside the same `SQLite`
 //! transaction.
+//!
 //! ## U2 drain obligation
 //! Resume under the recorded matcher version and cursor. Reconstruct the match
 //! from receipt writes, retained action calls, and historical versions at
@@ -32,6 +34,7 @@ const AUTOMATION_OUTBOX_CONTINUATION: &str = "_norn_automation_outbox_continuati
 
 /// Version of the automation matching semantics used to create a continuation.
 /// First persisted in storage version 7. Bump only when matching semantics change.
+///
 /// - `1`: targets and action calls in raw byte order; every preimage captured.
 /// - `2`: targets in `(nfc(root_type), nfc(object_id), root_type,
 ///   object_id)` order and action calls in `(nfc(call_key), call_key)` order,

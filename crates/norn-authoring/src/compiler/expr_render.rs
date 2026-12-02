@@ -358,6 +358,7 @@ fn render_call(
         | CallFn::Date
         | CallFn::Timestamp
         | CallFn::Sum
+        | CallFn::Round
         | CallFn::Floor
         | CallFn::DaysBetween
         | CallFn::AddDays

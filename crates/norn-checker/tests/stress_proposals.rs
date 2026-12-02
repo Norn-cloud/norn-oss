@@ -43,7 +43,7 @@ fn invalid_agent_proposals_have_specific_readable_refusals() {
     )
     .expect("generated definitions");
     let base: Vec<ArtifactEnvelope> = [
-        include_str!("../../../registry/core/artifacts/core.Process.interface.json"),
+        include_str!("../../../registry/packs/rea/artifacts/core.Process.interface.json"),
         include_str!("../../../registry/core/artifacts/core.units.json"),
     ]
     .iter()

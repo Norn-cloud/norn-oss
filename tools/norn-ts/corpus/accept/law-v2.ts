@@ -1,3 +1,6 @@
+// Law authoring corpus for the second law format.
+// Covers quantified and scoped law expressions.
+
 import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
 

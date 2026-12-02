@@ -1,8 +1,10 @@
-//! "No dead ends": option to complete over a modal transition graph.
+//! "No dead ends" (LIFE-SOUND-1): option to complete over a modal transition graph.
+//!
 //! One core for both kinds of machine Norn checks: backend lifecycles
 //! (`lifecycle_soundness`, `obligations/lifecycle/soundness`) and UI page statecharts
-//! . Each caller lowers its machine to a [`Net`], calls [`analyse`], and maps
+//! (UI-MACHINE-1). Each caller lowers its machine to a [`Net`], calls [`analyse`], and maps
 //! the per-state [`StateVerdict`] to its own codes and pointers.
+//!
 //! Workflow-net soundness's option to complete is the CTL property `AG EF ending`, which no
 //! LTL tool (TLC, Apalache, Quint) can state, so it is computed here as two fixpoints, written
 //! in the notation of the `// rule:` comments so they can move to `norn-datalog` unchanged:

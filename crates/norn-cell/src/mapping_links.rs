@@ -442,6 +442,7 @@ impl<S: SqlEngine> StoreReader<'_, S> {
     /// dispute, so an undisputed object's findings cost no journal read. The
     /// target is a subject: hosts disclose the finding only to a caller who
     /// may see both endpoints, as for the link itself.
+    ///
     /// # Errors
     /// The same evidence/pin/budget errors as `observed_link_claims`.
     pub(crate) fn held_link_findings(

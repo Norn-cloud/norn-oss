@@ -157,7 +157,7 @@ export const RunMapping = Norn.mapping({
   id: "norn.connect.mapping",
   title: "Sync reports to connections and runs",
   version: "0.1.0",
-  source: {schemaId: "norn.connect.source", version: "0.1.0", sha256: "3dba3f7839bedd02f62ece31aec12c6b6c3ab406a3f94ab75ddb2e110a96301b"},
+  source: RunSource,
   sourceContract: {kind: "generic"},
   interfaces: [Synced],
   maps: [

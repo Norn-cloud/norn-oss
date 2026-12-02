@@ -1,15 +1,17 @@
 //! RuleIR v2 decision graph: the GoRules JSON Decision Model (JDM) under the
-//! Norn profile.
+//! Norn profile ().
+//!
 //! These are the wire types only. They mirror the JDM model of the pinned
-//! ZEN fork tag (`core/types/src/decision/mod.rs`: `DecisionNode`,
+//! `the ZEN fork` tag (`core/types/src/decision/mod.rs`: `DecisionNode`,
 //! `DecisionNodeKind`, `DecisionEdge`, and the per-node content structs) so a
 //! graph authored in `jdm-editor` decodes here and reaches `zen-engine`
 //! unchanged, but they are closed: every struct denies unknown members, so a
 //! graph that `zen-engine` would silently accept with an extra member is a
 //! decode diagnostic in `norn-checker` instead.
+//!
 //! The Norn profile admits `inputNode`, `outputNode`, `expressionNode`,
 //! `decisionTableNode`, `switchNode`, and `decisionNode` (sub-decision).
-//! `functionNode` and `customNode` (
+//! `functionNode` () and `customNode`
 //! compute boundary; decided v1: no inline custom node) are still
 //! *decodable* — [`JdmNode::FunctionNode`] and [`JdmNode::CustomNode`] — so the
 //! checker rejects them with a stable diagnostic at the node's path instead of
@@ -279,6 +281,7 @@ pub struct JdmSchemaContent {
 }
 
 /// JDM hit policy shared by decision tables and switch nodes.
+///
 /// DMN policies other than `first`, `collect` and `unique` translate or are
 /// rejected at DMN ingress; they have no JDM representation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

@@ -299,6 +299,7 @@ pub fn prepare_action_input<'a, X>(
 /// artifact version and exact raw input that the kernel will commit.
 /// ACTION-ACTOR-1: `actor.subjectId` is this authenticated host principal;
 /// caller identity fields refuse and a preparation cannot move to another actor.
+///
 /// # Errors
 ///
 /// Refuses missing required input, invalid derived values or final input,
@@ -323,6 +324,7 @@ pub fn prepare_action_input_for_call<'a, X>(
 /// ACTION-CLOCK-1: prepares one action call's pre-slice input with both the
 /// authenticated principal (`actor.subjectId`) and the server commit clock
 /// (`clock.nowMillis`, `clock.nowIso`).
+///
 /// # Errors
 ///
 /// Refuses missing required input, spoofed actor/clock fields, invalid derived

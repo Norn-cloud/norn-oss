@@ -1,4 +1,5 @@
 //! Typed world identity and the outbox lifecycle (Ring 0).
+//!
 //! - [`outbox`](crate::world::outbox): the outbox command lifecycle as one total, pure
 //!   transition function ([`step`](crate::world::outbox::step)), the [`Queue`](crate::world::outbox::Queue) a command
 //!   waits in, and the generation-free [`OperationKey`](crate::world::outbox::OperationKey).

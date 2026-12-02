@@ -344,6 +344,7 @@ impl CellStore<NativeEngine> {
     /// [`Self::restore_from`]. `source` is opened read-only; `staging` (an
     /// empty directory the operator owns) receives the prefix's export
     /// objects.
+    ///
     /// A prefix shorter than the cell's head drops commits, so it is restored
     /// only when `through` names exactly the diagnosed `proven_through`: the
     /// operator acknowledges the cut they read from [`Self::diagnose_history`].
@@ -493,7 +494,7 @@ fn trim_incomplete_atomic_prefix(records: &[ExportRecord], mut proven_through: u
 
 /// Every verified export journal record, in commit order. The provable
 /// journal ends before commit `k` when its row is lost, and also when it is a
-/// residue its context, receipt or ledger rows no longer
+/// residue (EXPORT-RESIDUE-1) its context, receipt or ledger rows no longer
 /// rebuild to its stored hash: the head and the ledger diagnosis still name
 /// `k`. Any other journal row that does not verify still refuses.
 fn journal(engine: &NativeEngine) -> Result<Vec<ExportRecord>, CellError> {

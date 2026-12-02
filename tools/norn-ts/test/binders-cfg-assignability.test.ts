@@ -119,3 +119,28 @@ test("decimal assignment retains scale and units, including through nullable fie
     expect(assignable(other, S.nullable(amount))).toContain("exact decimal")
   }
 })
+
+test("explicit null guards narrow the right operand and each branch, as in the ZEN checker", () => {
+  const scope: X.Scope = new Map([["input", { zen: "input", schema: S.record({ amount: S.nullable(S.integer) }) }]])
+  const amount = X.ref("input", "amount")
+  const isSet = X.ne(amount, X.lit(null))
+  const isUnset = X.eq(amount, X.lit(null))
+  const positive = X.gt(amount, X.lit(0))
+  for (const guarded of [
+    X.and(isSet, positive),
+    X.or(isUnset, positive),
+    X.conditional(isSet, positive, X.lit(false)),
+    X.and(X.not(isUnset), positive),
+  ]) {
+    expect(X.typeOf(guarded, scope).type).toBe("boolean")
+  }
+  for (const unguarded of [
+    positive,
+    X.or(isSet, positive),
+    X.and(isUnset, positive),
+    X.conditional(isSet, X.lit(false), positive),
+    X.or(X.and(isSet, positive), positive),
+  ]) {
+    expect(() => X.typeOf(unguarded, scope)).toThrow()
+  }
+})

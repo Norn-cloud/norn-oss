@@ -1,10 +1,12 @@
 //! Source connections and uploads on the Durable Object host.
+//!
 //! The cell owns both: [`norn_api::sources`] pulls connected systems,
 //! [`norn_api::uploads`] signs storage URLs and loads uploaded files. This
 //! module routes their requests and plans the host's outbound fetches; the
 //! Worker only performs a request the cell planned and hands the response
 //! back (a continuation), so no data or credential decision is made in
 //! JavaScript.
+//!
 //! Routes (all `POST`, scoped by `orgId` and `environmentId` like every other):
 //! - `/v1/sources/{id}:sync`: sync now; 202 `{"run": …}`.
 //! - `/v1/uploads:begin`: `{fileName, contentType, size, prefix?}` → a signed
@@ -21,6 +23,7 @@
 //!   ([`crate::recorded`], at most 100 rows and 8 page commits) through the
 //!   admitted mappings, in OBS-PAGE-1 pages → counts of the rows' outcomes;
 //!   a larger slice is refused 413 `observations.too_large`.
+//!
 //! CONNECT-AUTH-1: every route is decided by the cell's policy as
 //! `Operation::SyncSource` before anything else; a denied caller, or a scope
 //! with no cell, gets exactly what [`server::outside`] answers the request,
@@ -200,11 +203,11 @@ fn owns(key: &str, scope_key: &str) -> bool {
         && !key.contains("..")
 }
 
-/// The operator-only namespace of shared fixtures: no
+/// The operator-only namespace of shared fixtures (UPLOAD-SCOPE-1): no
 /// tenant has ever been able to sign a write under it.
 const FIXTURES: &str = "fixtures/";
 
-/// Whether `key` is one of the operator's shared fixtures:
+/// Whether `key` is one of the operator's shared fixtures (UPLOAD-SCOPE-1):
 /// readable from every scope, writable from none. A legacy bare
 /// `synthetic/` key is not one: any tenant could write there.
 fn fixture(key: &str) -> bool {
@@ -327,8 +330,9 @@ struct Begin {
 
 impl Connect {
     /// The connections in `config` (`NORN_SOURCES`) that `scope` owns
-    /// and the server variables `vars` (a JSON object of the
+    /// (SOURCE-SCOPE-1) and the server variables `vars` (a JSON object of the
     /// `NORN_SECRET_*`, `NORN_S3_*` and `NORN_SOURCE_ALLOWED_HOSTS` values).
+    ///
     /// # Errors
     /// Malformed configuration, or a deployment secret under a connection
     /// secret's name (`NORN_SECRET_S3_*`, `NORN_SECRET_OLAP_*`, `NORN_SECRET_DUCKDB_*`).
@@ -358,7 +362,7 @@ impl Connect {
 
     /// The upload `id` names, when its object lies under a prefix the cell
     /// serving `scope_key` writes: as remembered, or, after a restart, rebuilt
-    /// from the id itself once its seal checks.
+    /// from the id itself once its seal checks (UPLOAD-ID-1).
     fn resolve(&self, id: &str, scope_key: &str) -> Option<Upload> {
         let upload = if let Some(upload) = self.uploads.get(id) {
             upload.clone()
@@ -392,7 +396,7 @@ impl Connect {
     /// Whether `id` is an upload id this host issued (sealed, UPLOAD-ID-1),
     /// readable from the cell serving `scope_key`, for the object at exactly
     /// `uri`: what a loader checks a kept record against before it signs
-    /// anything (S5), since a record names a URI but only the seal is the
+    /// anything, since a record names a URI but only the seal is the
     /// host's.
     #[must_use]
     pub fn issued_upload(&self, id: &str, scope_key: &str, uri: &str) -> bool {
@@ -401,7 +405,7 @@ impl Connect {
     }
 
     /// The upload `id` names in the cell `host` serves: [`Self::resolve`], its
-    /// completion read back from the cell's kept record
+    /// completion read back from the cell's kept record (UPLOAD-RECORD-1)
     /// when this instance never saw it complete (a restarted host).
     fn resolve_kept<E: SqlEngine>(
         &self,
@@ -468,6 +472,7 @@ impl Connect {
 
     /// TIMER-ALARM-1: read the schedule back from the cell's durable sync
     /// records once per host instance (see [`norn_api::sources::Sources::restore_schedule`]).
+    ///
     /// # Errors
     /// The cell could not be read.
     pub fn restore_schedule<E: SqlEngine>(&mut self, host: &DevHost<E>) -> Result<(), String> {
@@ -481,7 +486,7 @@ impl Connect {
     }
 
     /// Advance a running sync; the JSON the host reads: `{"request": …}` or `{"done": …}`.
-    /// `rows`: the most rows this and later steps map; the
+    /// `rows`: the most rows this and later steps map (SYNC-YIELD-2); the
     /// answer says how many this step mapped (`mapped`), for the host's pacing.
     pub fn step<E: SqlEngine>(
         &mut self,
@@ -962,7 +967,7 @@ impl Connect {
 
 /// `POST /v1/observations:load` on a host with no source connections (the
 /// dev host): decided by the cell's policy as `Operation::SyncSource` first,
-/// exactly as [`Connect::route`] decides it, then loaded as
+/// exactly as [`Connect::route`] decides it (CONNECT-AUTH-1), then loaded as
 /// on a hosted cell. `None` for any other path.
 pub fn observations<E: SqlEngine>(
     host: &DevHost<E>,
@@ -989,7 +994,7 @@ pub fn observations<E: SqlEngine>(
     })
 }
 
-/// What one load may carry: its rows, and, on a host that
+/// What one load may carry (INGEST-BATCH-1): its rows, and, on a host that
 /// runs a load inside one bounded call, a work budget charged for every row
 /// captured and every commit the cell actually attempts. A load that reaches
 /// the budget stops at a page boundary and answers `next`, the row the
@@ -998,7 +1003,7 @@ struct LoadBound {
     /// The most rows one load carries.
     rows: usize,
     /// The work one load may take; `None` when the host releases the cell
-    /// between commits and serves reads in between, so a
+    /// between commits and serves reads in between (INGEST-YIELD-1), so a
     /// load's length never holds a read.
     budget: Option<norn_api::host::WorkBudget>,
 }
@@ -1024,9 +1029,9 @@ const DEV_LOAD: LoadBound = LoadBound {
 
 /// `POST /v1/observations:load`: rows of a recorded export, captured and
 /// mapped through the cell's admitted mappings exactly as a source sync's
-/// rows are. No caller supplies facts: a row the mapping
+/// rows are (OBS-PAGE-1). No caller supplies facts: a row the mapping
 /// refuses stays in the inbox as quarantined evidence, with its reasons,
-/// and the answer explains each one: the record, its
+/// and the answer explains each one (MAP-EXPLAIN-1): the record, its
 /// dataset, the code, the mapping rule and, for a nonconforming field, the
 /// field, its value and the declared type.
 fn load_observations<E: SqlEngine>(host: &DevHost<E>, body: &str, bound: &LoadBound) -> Response {
@@ -1306,7 +1311,7 @@ mod tests {
         serde_json::from_str(&response.body).expect("a JSON answer")
     }
 
-    /// UPLOAD-SCOPE-1 (S4): every key a tenant begins is under its own
+    /// UPLOAD-SCOPE-1: every key a tenant begins is under its own
     /// `uploads/<scope>/`, a `synthetic/` prefix included, so no tenant
     /// signs a `PUT` outside its scope or over a shared fixture, and no
     /// tenant gets a signed read of another's object by id or by URI.

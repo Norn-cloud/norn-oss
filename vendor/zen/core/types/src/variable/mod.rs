@@ -246,6 +246,7 @@ impl Variable {
     }
 
     /// Inserts `variable` at the dotted `key`, writing through `self` in place.
+    ///
     /// Norn: copy-on-write along the written path. An intermediate object that is
     /// also reachable from elsewhere (an input record assigned to another key, a value a
     /// trace captured) is replaced by a one-level copy before it is written, so a dotted

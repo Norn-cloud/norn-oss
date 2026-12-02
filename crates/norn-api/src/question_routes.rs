@@ -1,7 +1,7 @@
 //! HOST-READ-1 / QUERY-ENGINE-1: admitted questions through the shared read authority.
 mod fork;
-pub use fork::get_fork_answer;
 use fork::{CheckedSnapshot, refuse_labeled_paths_on, verify_checked_snapshot};
+pub use fork::{get_fork_answer, get_world_answer, get_world_fork_answer};
 
 use crate::{
     authz::{
@@ -102,6 +102,9 @@ pub trait QuestionRuntime<E: SqlEngine>: Send + Sync {
     /// `suppressed`. Declared server policy, not a request parameter; the
     /// default policy is 3. Values below 1 are read as 1.
     fn min_disclosed_bucket(&self) -> usize;
+    /// The cell's secret for keyed lineage handles, at least 32 bytes,
+    /// held by the host (Durable Object storage or a Worker secret), never
+    /// derived from cell data. A shorter key refuses every answer and trace.
     fn handle_key(&self) -> &[u8];
     /// map `capability` over the whole collection `object_type`
     /// (resource ID and type are the type) without reading cell data. A
@@ -482,9 +485,10 @@ pub(crate) fn disclosed_receipt<E: SqlEngine>(
     }))
 }
 
-/// whether `actor` holds Values over the whole world: a
-/// collection-level grant on every object type of the cell, decided by the
-/// host policy without reading cell data. Raw ledger and receipt hashes chain
+/// whether `actor` holds Values over the whole world: an
+/// unconditional grant on every object type of the cell, its collection and
+/// every row at once, decided by the host policy without reading
+/// cell data. Raw ledger and receipt hashes chain
 /// every event's values, so only such a reader sees them. An unmappable or
 /// mismatched mapping is no grant.
 pub(crate) fn world_values<E: SqlEngine>(
@@ -504,12 +508,16 @@ pub(crate) fn world_values<E: SqlEngine>(
             runtime
                 .collection_access(host.scope(), actor, Values, name)
                 .is_ok_and(|access| {
+                    let mut every = access.clone();
+                    norn_cell::compute::ALL_MEMBERS.clone_into(&mut every.resource_mut().id);
                     access.principal().subject_id == actor
                         && access.resource().object_type == name
                         && access.resource().id == name
-                        && host.read_permitted(&ReadRequest {
-                            capability: Values,
-                            access: &access,
+                        && [&access, &every].into_iter().all(|request| {
+                            host.read_unconditional(&ReadRequest {
+                                capability: Values,
+                                access: request,
+                            })
                         })
                 })
         })
@@ -664,6 +672,8 @@ pub(crate) fn allowed<E: SqlEngine>(
     }))
 }
 
+pub type WorldQuestions<'r, E> = Box<dyn AdHocQuestions<E> + 'r>;
+
 /// F2b: a cell that also answers ad-hoc questions over its declared metrics.
 /// A question submitted here has no resource of its own: it is authorized as
 /// the union of every catalog metric and object type it reads, all of which
@@ -671,6 +681,9 @@ pub(crate) fn allowed<E: SqlEngine>(
 /// never describe an ungranted resource. A question naming an undeclared
 /// metric reads, for this purpose, every declared metric.
 pub trait AdHocQuestions<E: SqlEngine>: QuestionRuntime<E> {
+    fn in_world(&self, _host: &DevHost<E>) -> Result<Option<WorldQuestions<'_, E>>, Refusal> {
+        Ok(None)
+    }
     /// Whether this runtime answers questions. A runtime that only keys
     /// receipt handles (a tenant cell with no published questions) answers
     /// none: a definition that names a question is then refused as
@@ -1067,7 +1080,7 @@ pub struct NornMetricList {
     pub metrics: Vec<NornMetricSummary>,
 }
 
-/// F2b: list the metrics an ad-hoc question may name. A metric is listed
+/// List the metrics an ad-hoc question may name. A metric is listed
 /// only when the caller may read its concept's population, so
 /// the list never names a concept the caller cannot read.
 /// # Errors
@@ -1206,6 +1219,7 @@ fn metrics_schema() -> utoipa::openapi::schema::Array {
 }
 
 /// `GET /v1/questions:catalog`: the metrics, object types and engine bounds
+/// an ad-hoc question is built from, for this caller (only what the
 /// caller may read the population of).
 /// # Errors
 /// No actor or a scope that is not this cell's (one opaque 403), or a host

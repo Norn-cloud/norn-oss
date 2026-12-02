@@ -1,4 +1,5 @@
 //! Declarative BI contracts (slice 1). No query or evaluation runtime.
+//!
 //! Paths are relative to each measure's object type. Units are inferred from
 //! effective property types; money binds the separate ontology currency property.
 

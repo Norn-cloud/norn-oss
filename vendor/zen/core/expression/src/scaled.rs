@@ -7,6 +7,7 @@ pub enum Rounding {
     TowardZero,
     HalfEven,
     HalfAwayFromZero,
+    Floor,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -217,7 +218,7 @@ fn exact_binary(op: ArithmeticOp, a: Decimal, b: Decimal) -> Result<Decimal, Sca
         ArithmeticOp::Add => coefficient(scale, a)?.checked_add(coefficient(scale, b)?),
         ArithmeticOp::Subtract => coefficient(scale, a)?.checked_sub(coefficient(scale, b)?),
         ArithmeticOp::Divide | ArithmeticOp::Other => {
-            return Err(ScaledRefusal::UnsupportedExactOperation)
+            return Err(ScaledRefusal::UnsupportedExactOperation);
         }
     }
     .ok_or(ScaledRefusal::ExactCoefficientOverflow)?;
@@ -341,6 +342,7 @@ fn rounded_quotient(
     let round = match rounding {
         Rounding::Refuse => return Err(QuotientRefusal::Inexact),
         Rounding::TowardZero => false,
+        Rounding::Floor => (numerator < 0) != (denominator < 0),
         Rounding::HalfEven | Rounding::HalfAwayFromZero => {
             let magnitude = remainder.unsigned_abs();
             let complement = denominator.unsigned_abs() - magnitude;

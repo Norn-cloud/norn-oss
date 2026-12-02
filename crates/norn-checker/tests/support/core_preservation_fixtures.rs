@@ -51,34 +51,52 @@ pub(crate) fn load_pack_values(pack: &str) -> Vec<Value> {
 
 pub(crate) fn core_base_values() -> Vec<Value> {
     let core = repo_root().join("registry/core/artifacts");
+    let rea = repo_root().join("registry/packs/rea/artifacts");
     let mut values: Vec<Value> = [
-        "core.Agent.interface.json",
-        "core.AgentRole.interface.json",
-        "core.Resource.interface.json",
-        "core.Commitment.interface.json",
-        "core.Hold.interface.json",
-        "core.EconomicEvent.interface.json",
-        "core.LedgerEffect.interface.json",
-        "core.Claim.interface.json",
-        "core.HoldableResource.interface.json",
-        "core.ValuedEvent.interface.json",
-        "core.ValuedLedgerEffect.interface.json",
-        "core.ReversibleEvent.interface.json",
-        "core.TimeInterval.interface.json",
-        "core.EconomicEvent.reversal_matches_original.law.json",
-        "core.Hold.measure_matches_resource.law.json",
-        "core.HoldableResource.open_holds_within_quantity.law.json",
-        "core.ReversibleEvent.no_reversal_of_reversal.law.json",
-        "core.ReversibleEvent.reversal_flag_requires_link.law.json",
-        "core.ValuedEvent.effects_balance.law.json",
-        "core.ValuedLedgerEffect.currency_matches_event.law.json",
-        "core.value_types.entity.json",
-        "std.value_types.entity.json",
-        "core.units.json",
-        "core.time.json",
+        (&rea, "core.Agent.interface.json"),
+        (&rea, "core.AgentRole.interface.json"),
+        (&rea, "core.Resource.interface.json"),
+        (&rea, "core.Commitment.interface.json"),
+        (&rea, "core.Hold.interface.json"),
+        (&rea, "core.EconomicEvent.interface.json"),
+        (&rea, "core.LedgerEffect.interface.json"),
+        (&rea, "core.Claim.interface.json"),
+        (&rea, "core.HoldableResource.interface.json"),
+        (&rea, "core.ValuedEvent.interface.json"),
+        (&rea, "core.ValuedLedgerEffect.interface.json"),
+        (&rea, "core.ReversibleEvent.interface.json"),
+        (
+            &rea,
+            "core.EconomicEvent.reversal_matches_original.law.json",
+        ),
+        (&rea, "core.Hold.measure_matches_resource.law.json"),
+        (
+            &rea,
+            "core.HoldableResource.open_holds_within_quantity.law.json",
+        ),
+        (
+            &rea,
+            "core.ReversibleEvent.no_reversal_of_reversal.law.json",
+        ),
+        (
+            &rea,
+            "core.ReversibleEvent.reversal_flag_requires_link.law.json",
+        ),
+        (&rea, "core.ValuedEvent.effects_balance.law.json"),
+        (
+            &rea,
+            "core.ValuedLedgerEffect.currency_matches_event.law.json",
+        ),
+        (&rea, "rea.profile.json"),
+        (&core, "core.TimeInterval.interface.json"),
+        (&core, "core.value_types.entity.json"),
+        (&core, "std.value_types.entity.json"),
+        (&core, "core.units.json"),
+        (&core, "core.time.json"),
+        (&core, "core.profile.json"),
     ]
     .iter()
-    .map(|name| read_json(&core.join(name)))
+    .map(|(dir, name)| read_json(&dir.join(name)))
     .collect();
     values.push(read_json(
         &repo_root().join("registry/privacy/artifacts/privacy.markings.entity.json"),
@@ -97,13 +115,6 @@ pub(crate) fn core_base_values() -> Vec<Value> {
         "payload": {
             "entityVersion": "2.0",
             "markings": [
-                {
-                    "id": "pii.financial",
-                    "label": "Financial PII",
-                    "severity": "high",
-                    "category": "pii.financial",
-                    "mask": { "kind": "redacted" }
-                },
                 {
                     "id": "pii.personal",
                     "label": "Personal PII",
@@ -346,7 +357,7 @@ pub(crate) fn sync_links_rule(
 #[allow(clippy::indexing_slicing, reason = "test fixture JSON mutation")]
 pub(crate) fn custom_widened_hold_interface() -> Value {
     let mut custom_iface =
-        read_json(&repo_root().join("registry/core/artifacts/core.Hold.interface.json"));
+        read_json(&repo_root().join("registry/packs/rea/artifacts/core.Hold.interface.json"));
     custom_iface["artifactId"] = json!("acme.CustomHold.interface");
     custom_iface["namespace"] = json!("acme");
     custom_iface["name"] = json!("CustomHold");
@@ -464,4 +475,69 @@ pub(crate) fn pack_with_place_sync_rule(
     });
     pack.push(rule);
     pack
+}
+
+/// PROFILE-PIN-1: a profile pin over `members` exporting `laws`, so a test can
+/// install its own protected profile (protection is never by name).
+#[allow(
+    clippy::expect_used,
+    reason = "test fixture members must decode and digest"
+)]
+pub(crate) fn profile_pin(profile_id: &str, members: &[Value], laws: &[&str]) -> Value {
+    use norn_checker::core_preservation::profile::{
+        PROFILE_SLOT, PinnedMember, member_digest, profile_digest,
+    };
+    let envelopes = decode_envelopes(members.to_vec());
+    let pinned: Vec<PinnedMember> = envelopes
+        .iter()
+        .map(|artifact| PinnedMember {
+            artifact_id: artifact.artifact_id.clone(),
+            version: artifact.version.clone(),
+            digest: member_digest(artifact).expect("member digest"),
+        })
+        .collect();
+    let laws: Vec<String> = laws.iter().map(|law| (*law).to_owned()).collect();
+    let digest = profile_digest(profile_id, "0.1.0", &pinned, &laws).expect("pin digest");
+    let members: Vec<Value> = pinned
+        .iter()
+        .map(|member| {
+            json!({
+                "artifactId": member.artifact_id,
+                "version": member.version,
+                "digest": member.digest,
+            })
+        })
+        .collect();
+    // Every member is installed with the test profile, so each is required.
+    let artifacts: Vec<Value> = envelopes
+        .iter()
+        .map(|artifact| {
+            json!({
+                "artifactId": artifact.artifact_id,
+                "kind": serde_json::to_value(artifact.kind()).expect("kind"),
+                "version": artifact.version,
+            })
+        })
+        .collect();
+    json!({
+        "irVersion": "0.1",
+        "artifactId": format!("{profile_id}.profile"),
+        "kind": "business_pack",
+        "namespace": profile_id.split('.').next().expect("namespace"),
+        "name": "Test profile pin",
+        "version": "0.1.0",
+        "lifecycle": "active",
+        "scope": {},
+        "dependencies": [],
+        "provenance": { "source": "system" },
+        "payload": {
+            "packId": profile_id,
+            "packVersion": "0.1.0",
+            "packKind": "composition",
+            "artifacts": artifacts,
+            "extensions": {
+                PROFILE_SLOT: { "members": members, "laws": laws, "digest": digest }
+            }
+        }
+    })
 }

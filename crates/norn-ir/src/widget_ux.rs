@@ -1,4 +1,5 @@
 //! Versioned, typed authoring contract carried by `WidgetRoot.ux`.
+//!
 //! The UX contract is an authoring and projection description. It names exact
 //! entity and action artifacts, query bounds, fields, conditions, and action
 //! placements; it never grants permissions or carries executable callbacks.
@@ -242,6 +243,7 @@ pub struct WidgetPage {
 }
 
 /// A page's place in the UI ontology.
+///
 /// A view is a semantic, typed UI concept, never a visual one. Its four
 /// contracts are the page's typed data bindings (data), its `machine`
 /// (interaction), the `behaviors` on its nodes (accessibility), and the
@@ -320,6 +322,7 @@ pub enum WidgetViewSubject {
 pub struct WidgetBehavior(pub String);
 
 /// A page's interaction statechart.
+///
 /// Client state is the typed `fields` record, changed only by the `assign`
 /// of a transition that a declared event fires. Effects are closed: call a
 /// declared action binding, read a declared data binding, call a declared

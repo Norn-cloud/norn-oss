@@ -1,0 +1,87 @@
+{
+  "artifactId": "core.DualityExchange.interface",
+  "dependencies": [
+    {
+      "artifactId": "core.Exchange.interface",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "core.EconomicEvent.interface",
+      "kind": "entity",
+      "required": true,
+      "version": "0.2.0"
+    },
+    {
+      "artifactId": "core.Agent.interface",
+      "kind": "entity",
+      "required": true,
+      "version": "0.2.0"
+    }
+  ],
+  "irVersion": "0.1",
+  "kind": "entity",
+  "lifecycle": "active",
+  "name": "Duality-governed economic exchange",
+  "namespace": "core",
+  "payload": {
+    "entityVersion": "2.0",
+    "interface": {
+      "description": "An REA exchange (#1237) pairing reciprocal give and take transfer events between an inside agent and an outside agent (duality + participation).",
+      "extends": [
+        "core.Exchange"
+      ],
+      "links": [
+        {
+          "cardinality": {
+            "from": "many",
+            "required": true,
+            "to": "one"
+          },
+          "description": "The decrement transfer event given in the exchange.",
+          "id": "give_event",
+          "target": "core.EconomicEvent"
+        },
+        {
+          "cardinality": {
+            "from": "many",
+            "required": true,
+            "to": "one"
+          },
+          "description": "The reciprocal increment transfer event received in the exchange.",
+          "id": "take_event",
+          "target": "core.EconomicEvent"
+        },
+        {
+          "cardinality": {
+            "from": "many",
+            "required": true,
+            "to": "one"
+          },
+          "description": "The inside economic agent participating in the exchange.",
+          "id": "inside_agent",
+          "target": "core.Agent"
+        },
+        {
+          "cardinality": {
+            "from": "many",
+            "required": true,
+            "to": "one"
+          },
+          "description": "The outside counterparty economic agent participating in the exchange.",
+          "id": "outside_agent",
+          "target": "core.Agent"
+        }
+      ],
+      "name": "core.DualityExchange",
+      "role": "happening"
+    }
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/rea/artifacts/core.DualityExchange.interface.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

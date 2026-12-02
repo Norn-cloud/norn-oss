@@ -3,6 +3,9 @@
 use norn_ir::deontic::{DeonticModality, DeonticRule, RuleSourceSpan};
 use norn_ir::{LawIR, LawModality, LawResponse, LawRoot};
 
+mod subject;
+use subject::{admission_subject, normative_schema, separate_laws};
+
 /// Why a declaration cannot be represented faithfully as an ordinary law.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LawLoweringRefusal {
@@ -189,6 +192,7 @@ impl TimingShapeError {
 /// respond under `law.timing = within {millis}`, returning the window in
 /// milliseconds; every other requirement timing is the untimed always/never
 /// fragment whose grade matches its wrapper.
+///
 /// # Errors
 /// Any other temporal pairing, a contradicting grade, or a zero,
 /// non-canonical, over-cap or overflowing duration.
@@ -226,6 +230,7 @@ pub fn within_shape(
 
 /// LAW-WORDING-LOCALE-1 for one requirement: every locale is complete,
 /// including the optional terms its root (`pack`) and timing (`within`) render.
+///
 /// # Errors
 /// The wording's own refusal, or `law.wording.incomplete_locale`.
 pub fn check_wording(
@@ -251,6 +256,7 @@ pub fn check_wording(
 /// Checked rendering: the admitted timing shape and LAW-WORDING-LOCALE-1 over
 /// every locale, then norn-ir's render-only projection. Refusal codes for
 /// pre-existing cases are unchanged.
+///
 /// # Errors
 /// The first timing, wording or rendering refusal.
 pub fn render_requirement(
@@ -317,6 +323,7 @@ impl RequirementRefusal {
 /// refuses timed laws until a cell activation monitor is bound.
 /// Exceptions/preferences remain declarations for `norm_precedence` grounding;
 /// they are never erased or converted into unconditional executable laws.
+///
 /// # Errors
 /// Refuses unbounded progress, unsupported deadlines, inconsistent grades and
 /// non-Boolean predicates.
@@ -350,12 +357,14 @@ impl DefeasibleWithinRefusal {
     }
 }
 
+/// LAW-WITHIN-1 with the LIFE-SOUND-9 relaxation (ruling on, "Reading A gated by a
 /// proof"): a `within` obligation whose only extra is an exception tree (no condition, scope
 /// filter or defeat edge) is admitted when [`crate::lifecycle_soundness::cancellation_gate`]
 /// proves that in every live state where an applying exception could cancel the activation,
 /// the subject's `lifecycle` still reaches a declared good or compensated ending. Otherwise it
 /// is refused with the failing states and the smallest blocking set. Every other requirement is
 /// exactly [`check_requirement`]; without this proof a defeasible `within` stays refused.
+///
 /// # Errors
 /// [`DefeasibleWithinRefusal`].
 pub fn check_defeasible_requirement(
@@ -777,7 +786,7 @@ fn admission_order(
     let mut rules = Vec::new();
     let mut layers = Vec::new();
     let mut protected = BTreeSet::new();
-    let mut schema = None;
+    let mut subject = None;
     for (artifact, inherited) in base
         .iter()
         .map(|a| (a, true))
@@ -831,11 +840,11 @@ fn admission_order(
             if rule.law.scope.object_types != [rule.law.subject.clone()] {
                 return Err("normative scope must name exactly its grounded subject".into());
             }
-            let derived = admission_schema(&rule.law.subject, artifacts, base, artifact)?;
-            if schema.as_ref().is_some_and(|prior| prior != &derived) {
+            let object = admission_subject(&rule.law.subject, artifacts, base, artifact)?;
+            if subject.as_ref().is_some_and(|prior| prior != &object) {
                 return Err("different subject domains are unsupported".into());
             }
-            schema = Some(derived);
+            subject = Some(object);
             if inherited {
                 protected.insert(rules.len());
             }
@@ -850,15 +859,10 @@ fn admission_order(
     if rules.is_empty() {
         return Ok(None);
     }
-    if artifacts
-        .iter()
-        .chain(base)
-        .any(|a| a.kind() == norn_ir::ArtifactKind::Law)
-    {
-        return Err("mixed ordinary LawIR and normative declarations require unsupported joint grounding; no inherited law is ignored".into());
-    }
-    let lowered = lower_declared_order(&rules, &schema.ok_or("missing closed subject domain")?)
-        .map_err(|e| format!("{e:?}"))?;
+    let subject = subject.ok_or("missing closed subject domain")?;
+    separate_laws(&subject, artifacts, base)?;
+    let schema = normative_schema(&subject, &rules)?;
+    let lowered = lower_declared_order(&rules, &schema).map_err(|e| format!("{e:?}"))?;
     diagnose_candidate_order(
         &lowered.norms,
         &lowered.origins,
@@ -870,77 +874,6 @@ fn admission_order(
     )
     .map(Some)
     .map_err(|e| format!("{e:?}"))
-}
-
-fn normative_schema(object: &norn_ir::ObjectTypeDef) -> Result<norn_expr::schema::Schema, String> {
-    use norn_expr::schema::Schema;
-    use std::collections::{BTreeMap, BTreeSet};
-    if object.extends.is_some()
-        || !object.implements.is_empty()
-        || !object.links.is_empty()
-        || !object.invariants.is_empty()
-        || !object.lifecycles.is_empty()
-    {
-        return Err(
-            "normative subject requires unsupported inherited/relational constraints".into(),
-        );
-    }
-    let mut properties = BTreeMap::new();
-    for property in &object.properties {
-        // Enumerating an unconstrained superset is safe for refusal but cannot
-        // establish fulfilment. This fragment accepts plain Boolean properties.
-        if property.computed.is_some()
-            || property.constraints != norn_ir::PropertyConstraints::default()
-        {
-            return Err("normative property constraints are unsupported".into());
-        }
-        let norn_ir::PropertyType::Boolean {} = property.property_type else {
-            return Err("normative subject domain is not a closed Boolean domain".into());
-        };
-        properties.insert(property.id.0.clone(), Schema::Boolean);
-    }
-    let required = properties.keys().cloned().collect();
-    let subject = Schema::Object {
-        properties,
-        required,
-    };
-    Ok(Schema::Object {
-        properties: BTreeMap::from([("self".into(), subject)]),
-        required: BTreeSet::from(["self".into()]),
-    })
-}
-
-fn admission_schema(
-    subject: &str,
-    artifacts: &[norn_ir::ArtifactEnvelope],
-    base: &[norn_ir::ArtifactEnvelope],
-    owner: &norn_ir::ArtifactEnvelope,
-) -> Result<norn_expr::schema::Schema, String> {
-    for artifact in artifacts.iter().chain(base) {
-        let crate::entity_artifacts::Decoded::Root(root) =
-            crate::entity_artifacts::decode_v2(artifact)
-        else {
-            continue;
-        };
-        let norn_ir::EntityRoot::V2(root) = *root else {
-            continue;
-        };
-        if root.object_type.name.0 != subject {
-            continue;
-        }
-        if crate::scope_conflict(&owner.scope, &artifact.scope).is_some()
-            || (artifact.artifact_id != owner.artifact_id
-                && !owner.dependencies.iter().any(|d| {
-                    d.artifact_id == artifact.artifact_id
-                        && d.version.as_deref() == Some(artifact.version.as_str())
-                        && d.required
-                }))
-        {
-            return Err("normative subject requires a visible, exact pinned dependency".into());
-        }
-        return normative_schema(&root.object_type);
-    }
-    Err("normative subject is not installed or admitted".into())
 }
 
 fn valid_norm_identity(rule: &DeonticRule) -> bool {

@@ -8,6 +8,7 @@
 )]
 
 //! The native `CellHost` test driver over rusqlite.
+//!
 //! - The host-agnostic `CellHost` laws (`norn_testkit::cell_host`)
 //!   hold for [`SqliteCell`] over an in-memory store.
 //! - Under injected crashes and I/O errors ([`FaultEngine`], law 6), commits
@@ -4232,6 +4233,9 @@ fn r2_iface_fixture() -> (
     (model, cell, slice)
 }
 
+/// Distinct subtypes implementing a shared target interface sharing
+/// a raw target key can never collide, bypass CAS, leak values, or delete each
+/// other's physical edge.
 #[test]
 fn r2_blocker1_interface_target_subtypes_unify_cas_and_physical_link_identity() {
     let (model, mut cell, slice) = r2_iface_fixture();
@@ -4540,7 +4544,7 @@ fn r2_ifc_link_output(op: &str, src: &str, dst: &str) -> norn_ir::DecisionOutput
     .expect("link output")
 }
 
-/// Blocker 2a: IFC — a decision reading a classified fact cannot emit a dynamic
+/// A: IFC — a decision reading a classified fact cannot emit a dynamic
 /// link (Add or Remove) between unmarked endpoints, even when creating endpoints.
 #[test]
 fn r2_blocker2a_classified_decision_cannot_emit_dynamic_link_between_unmarked_endpoints() {
@@ -4640,53 +4644,31 @@ fn r2_blocker2a_classified_decision_cannot_emit_dynamic_link_between_unmarked_en
     ));
 }
 
-/// Blocker 2b: IFC — `commit_action` with `synchronousRule` reading a classified
-/// fact in its slice cannot emit dynamic links between unmarked endpoints.
-#[test]
-fn r2_blocker2b_classified_action_cannot_emit_dynamic_link_between_unmarked_endpoints() {
-    let (model, mut cell) = r2_ifc_fixture();
-    let catalog = model.type_catalog();
-    let public_slice = norn_kernel::load_slice(
-        &cell,
-        [
-            FactKey::new("ifc.Public", "P1"),
-            FactKey::new("ifc.Public", "P2"),
-        ],
-    )
-    .expect("public");
-    let add_link: norn_ir::DecisionOutput = serde_json::from_value(json!({
-        "facts": [],
-        "links": [{"op": "add", "sourceType": "ifc.Public", "sourceKey": "P1", "link": "linked", "targetType": "ifc.Public", "targetKey": "P2"}],
-        "commands": [], "timers": []
-    }))
-    .expect("add");
-    norn_kernel::commit_decision(
-        &mut cell,
-        &catalog,
-        &public_slice,
-        &r2_turn("t1"),
-        &add_link,
-    )
-    .expect("seed link");
-
-    let sync_rule = r2_ifc_leak_rule();
-    let action: norn_ir::ActionRoot = serde_json::from_value(json!({
-        "actionId": "ifc.leak_action",
+/// The `ifc.Public` `fire_transition` action under the leaking synchronous
+/// rule, reading `slice` and, when given, the `aggregate` precondition.
+fn ifc_leak_action(
+    action_id: &str,
+    slice: &serde_json::Value,
+    aggregate: Option<&serde_json::Value>,
+) -> norn_ir::ActionRoot {
+    let mut action = json!({
+        "actionId": action_id,
         "scopeRequired": ["orgId", "environmentId"],
         "idempotent": true,
         "ledgered": true,
         "inputSchema": {
             "type": "object",
             "additionalProperties": false,
-            "properties": {"id": {"type": "string"}, "p1": {"type": "string"}, "p2": {"type": "string"}, "sec": {"type": "string"}},
+            "properties": {
+                "id": {"type": "string"},
+                "p1": {"type": "string"},
+                "p2": {"type": "string"},
+                "sec": {"type": "string"}
+            },
             "required": ["id", "p1", "p2", "sec"]
         },
         "outputSchema": {"type": "object", "additionalProperties": false, "properties": {}},
-        "slice": [
-            {"name": "secret", "objectType": "ifc.Secret", "key": {"property": {"from": "input", "property": "sec"}}},
-            {"name": "target", "objectType": "ifc.Public", "key": {"property": {"from": "input", "property": "p1"}}},
-            {"name": "other", "objectType": "ifc.Public", "key": {"property": {"from": "input", "property": "p2"}}}
-        ],
+        "slice": slice,
         "synchronousRule": {"artifactId": "ifc.leak_rule.rule", "version": "1.0.0"},
         "writes": [{"entityKind": "ifc.Public", "change": "modified"}],
         "effectProgram": {
@@ -4698,47 +4680,118 @@ fn r2_blocker2b_classified_action_cannot_emit_dynamic_link_between_unmarked_endp
             "lifecycle": "status",
             "transition": "finish"
         }
-    }))
-    .expect("action");
-    let action_catalog = model
-        .type_catalog()
-        .with_action_rules(std::slice::from_ref(&sync_rule));
-    let request = norn_kernel::ActionCall {
-        action: &action,
-        action_artifact_id: "ifc.leak_action.action",
-        action_version: "1.0.0",
-        scope: std::collections::BTreeMap::from([
-            ("orgId".to_owned(), "org_demo".to_owned()),
-            ("environmentId".to_owned(), "dev".to_owned()),
-        ]),
-        actor: "operator".to_owned(),
-        approved_intent: None,
-        input: serde_json::from_value(json!({"id": "P1", "p1": "P1", "p2": "P2", "sec": "SEC1"}))
-            .expect("input"),
-        idempotency_key: "ifc-act-1".to_owned(),
-        object_type: None,
-        turn: r2_turn("t4"),
-        trace: None,
-    };
-    let refusal = norn_kernel::commit_action(&mut cell, &action_catalog, &request, &R2AllowAll)
-        .expect_err("action reading Secret must not remove link between unmarked endpoints");
-    assert!(
-        matches!(
-            refusal,
-            norn_kernel::ActionRefusal::Decision(norn_kernel::DecisionRefusal::Host(
-                CellError::MarkingDeclassificationInvalid(_)
-            ))
-        ),
-        "expected MarkingDeclassificationInvalid, got {refusal:?}"
-    );
-    let edge = LinkKey::new(
-        FactKey::new("ifc.Public", "P1"),
-        "linked",
-        FactKey::new("ifc.Public", "P2"),
-    );
-    assert!(cell.load_link(&edge).expect("edge preserved").exists());
+    });
+    if let Some(aggregate) = aggregate {
+        action["aggregates"] = json!([aggregate]);
+        action["preconditions"] = json!(["aggregates.secret_count >= 1"]);
+    }
+    serde_json::from_value(action).expect("action")
 }
 
+/// Blocker 2b and R3 Blocker 2: IFC — `commit_action` with `synchronousRule`
+/// cannot emit dynamic links between unmarked endpoints once it reads a
+/// classified fact, whether through a point slice entry (2b) or only through a
+/// fresh aggregate precondition with NO slice entry for the secret (R3 2).
+#[test]
+fn classified_action_slice_or_aggregate_reads_cannot_emit_dynamic_link() {
+    let target = json!({"name": "target", "objectType": "ifc.Public", "key": {"property": {"from": "input", "property": "p1"}}});
+    let other = json!({"name": "other", "objectType": "ifc.Public", "key": {"property": {"from": "input", "property": "p2"}}});
+    let secret_entry = json!({"name": "secret", "objectType": "ifc.Secret", "key": {"property": {"from": "input", "property": "sec"}}});
+    let secret_count = json!({
+        "name": "secret_count",
+        "objectType": "ifc.Secret",
+        "filter": {"id": "sec"},
+        "aggregate": {"kind": "count"},
+        "maxItems": 10
+    });
+    for (label, action_id, slice, aggregate, idempotency_key, turn) in [
+        (
+            "r2 blocker 2b: classified slice entry",
+            "ifc.leak_action",
+            json!([secret_entry, target.clone(), other.clone()]),
+            None,
+            "ifc-act-1",
+            "t4",
+        ),
+        (
+            "r3 blocker 2: classified aggregate precondition",
+            "ifc.agg_leak_action",
+            json!([target, other]),
+            Some(secret_count),
+            "ifc-agg-act-1",
+            "t2",
+        ),
+    ] {
+        let (model, mut cell) = r2_ifc_fixture();
+        let catalog = model.type_catalog();
+        let public_slice = norn_kernel::load_slice(
+            &cell,
+            [
+                FactKey::new("ifc.Public", "P1"),
+                FactKey::new("ifc.Public", "P2"),
+            ],
+        )
+        .expect("public");
+        norn_kernel::commit_decision(
+            &mut cell,
+            &catalog,
+            &public_slice,
+            &r2_turn("t1"),
+            &r2_ifc_link_output("add", "P1", "P2"),
+        )
+        .expect("seed link");
+
+        let sync_rule = r2_ifc_leak_rule();
+        let action = ifc_leak_action(action_id, &slice, aggregate.as_ref());
+        let action_artifact_id = format!("{action_id}.action");
+        let action_catalog = model
+            .type_catalog()
+            .with_action_rules(std::slice::from_ref(&sync_rule));
+        let request = norn_kernel::ActionCall {
+            action: &action,
+            action_artifact_id: &action_artifact_id,
+            action_version: "1.0.0",
+            scope: std::collections::BTreeMap::from([
+                ("orgId".to_owned(), "org_demo".to_owned()),
+                ("environmentId".to_owned(), "dev".to_owned()),
+            ]),
+            actor: "operator".to_owned(),
+            approved_intent: None,
+            input: serde_json::from_value(
+                json!({"id": "P1", "p1": "P1", "p2": "P2", "sec": "SEC1"}),
+            )
+            .expect("input"),
+            idempotency_key: idempotency_key.to_owned(),
+            object_type: None,
+            turn: r2_turn(turn),
+            trace: None,
+        };
+        let refusal = norn_kernel::commit_action(&mut cell, &action_catalog, &request, &R2AllowAll)
+            .expect_err("a classified read must refuse the dynamic link");
+        assert!(
+            matches!(
+                refusal,
+                norn_kernel::ActionRefusal::Decision(norn_kernel::DecisionRefusal::Host(
+                    CellError::MarkingDeclassificationInvalid(_)
+                ))
+            ),
+            "{label}: expected MarkingDeclassificationInvalid, got {refusal:?}"
+        );
+        let edge = LinkKey::new(
+            FactKey::new("ifc.Public", "P1"),
+            "linked",
+            FactKey::new("ifc.Public", "P2"),
+        );
+        assert!(
+            cell.load_link(&edge).expect("edge preserved").exists(),
+            "{label}: edge preserved"
+        );
+    }
+}
+
+/// `StoreReader::link` / `SqliteCell::load_link` executes a direct
+/// SQL point lookup (`WHERE _world = ?1 AND _source = ?2 AND _target = ?3`)
+/// without scanning unrelated targets.
 #[test]
 fn r2_blocker4_load_link_uses_point_sql_lookup_without_scanning_unrelated_targets() {
     use std::cell::RefCell;
@@ -4849,6 +4902,9 @@ fn r2_blocker4_load_link_uses_point_sql_lookup_without_scanning_unrelated_target
     );
 }
 
+/// Nullable properties are represented identically by SQL predicate
+/// reads and point reads so reading the same row through BOTH paths in one
+/// action reconciles cleanly without `StalePreconditionRead`.
 #[test]
 fn r2_blocker5_nullable_row_reconciles_across_predicate_and_point_slice_reads() {
     let mut definitions: Vec<norn_ir::ObjectTypeDef> = serde_json::from_value(json!([{
@@ -4983,6 +5039,9 @@ fn r3_blocker1_iface_model() -> (Model, String) {
     (model, table_name)
 }
 
+/// A legacy physical link row lacking `_norn_link_version`
+/// metadata on an interface-target link is isolated across unrelated target
+/// hierarchies and fails closed when multiple implementing roots share the key.
 #[test]
 fn r3_blocker1_legacy_link_row_without_version_metadata_is_isolated_across_interface_targets() {
     let (model, table_name) = r3_blocker1_iface_model();
@@ -5050,109 +5109,6 @@ fn r3_blocker1_legacy_link_row_without_version_metadata_is_isolated_across_inter
             Err(CommitError::EffectiveValues { .. })
         ));
     }
-}
-
-#[test]
-fn r3_blocker2_classified_aggregate_precondition_cannot_emit_dynamic_link() {
-    let (model, mut cell) = r2_ifc_fixture();
-    let catalog = model.type_catalog();
-    let public_slice = norn_kernel::load_slice(
-        &cell,
-        [
-            FactKey::new("ifc.Public", "P1"),
-            FactKey::new("ifc.Public", "P2"),
-        ],
-    )
-    .expect("public");
-    norn_kernel::commit_decision(
-        &mut cell,
-        &catalog,
-        &public_slice,
-        &r2_turn("t1"),
-        &r2_ifc_link_output("add", "P1", "P2"),
-    )
-    .expect("seed link");
-
-    let sync_rule = r2_ifc_leak_rule();
-    let action: norn_ir::ActionRoot = serde_json::from_value(json!({
-        "actionId": "ifc.agg_leak_action",
-        "scopeRequired": ["orgId", "environmentId"],
-        "idempotent": true,
-        "ledgered": true,
-        "inputSchema": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-                "id": {"type": "string"},
-                "p1": {"type": "string"},
-                "p2": {"type": "string"},
-                "sec": {"type": "string"}
-            },
-            "required": ["id", "p1", "p2", "sec"]
-        },
-        "outputSchema": {"type": "object", "additionalProperties": false, "properties": {}},
-        "slice": [
-            {"name": "target", "objectType": "ifc.Public", "key": {"property": {"from": "input", "property": "p1"}}},
-            {"name": "other", "objectType": "ifc.Public", "key": {"property": {"from": "input", "property": "p2"}}}
-        ],
-        "aggregates": [{
-            "name": "secret_count",
-            "objectType": "ifc.Secret",
-            "filter": {"id": "sec"},
-            "aggregate": {"kind": "count"},
-            "maxItems": 10
-        }],
-        "preconditions": ["aggregates.secret_count >= 1"],
-        "synchronousRule": {"artifactId": "ifc.leak_rule.rule", "version": "1.0.0"},
-        "writes": [{"entityKind": "ifc.Public", "change": "modified"}],
-        "effectProgram": {
-            "kind": "fire_transition",
-            "objectIdField": "id",
-            "objectKind": "ifc.Public",
-            "entityArtifactId": "ifc.Public.entity",
-            "entityArtifactVersion": "1.0.0",
-            "lifecycle": "status",
-            "transition": "finish"
-        }
-    }))
-    .expect("action");
-    let action_catalog = model
-        .type_catalog()
-        .with_action_rules(std::slice::from_ref(&sync_rule));
-    let request = norn_kernel::ActionCall {
-        action: &action,
-        action_artifact_id: "ifc.agg_leak_action.action",
-        action_version: "1.0.0",
-        scope: std::collections::BTreeMap::from([
-            ("orgId".to_owned(), "org_demo".to_owned()),
-            ("environmentId".to_owned(), "dev".to_owned()),
-        ]),
-        actor: "operator".to_owned(),
-        approved_intent: None,
-        input: serde_json::from_value(json!({"id": "P1", "p1": "P1", "p2": "P2", "sec": "SEC1"}))
-            .expect("input"),
-        idempotency_key: "ifc-agg-act-1".to_owned(),
-        object_type: None,
-        turn: r2_turn("t2"),
-        trace: None,
-    };
-    let refusal = norn_kernel::commit_action(&mut cell, &action_catalog, &request, &R2AllowAll)
-        .expect_err("classified aggregate precondition must refuse dynamic link");
-    assert!(
-        matches!(
-            refusal,
-            norn_kernel::ActionRefusal::Decision(norn_kernel::DecisionRefusal::Host(
-                CellError::MarkingDeclassificationInvalid(_)
-            ))
-        ),
-        "expected MarkingDeclassificationInvalid, got {refusal:?}"
-    );
-    let edge = LinkKey::new(
-        FactKey::new("ifc.Public", "P1"),
-        "linked",
-        FactKey::new("ifc.Public", "P2"),
-    );
-    assert!(cell.load_link(&edge).expect("edge preserved").exists());
 }
 
 struct R3HideRow3;
@@ -5225,6 +5181,9 @@ fn r3_blocker4_sqlite_actions() -> [norn_ir::ActionRoot; 2] {
     ]
 }
 
+/// With `maxItems = 1` and `[readable_1, readable_2, hidden_3]`,
+/// both `SliceKey::Predicate` and fresh `ActionAggregate` conceal via
+/// `ActionRefusal::TargetNotFound` rather than leaking cardinality via bound errors.
 #[test]
 fn r3_blocker4_sqlite_hidden_row_past_max_items_plus_one_conceals_as_target_not_found() {
     let mut defs: Vec<norn_ir::ObjectTypeDef> = serde_json::from_value(json!([{
@@ -5319,6 +5278,9 @@ impl SqlEngine for R3SpyEngine {
     }
 }
 
+/// Incoming `from: one` cardinality checks use bounded SQL
+/// (`WHERE "_world" = ?1 AND "_target" = ?2 ORDER BY "_source" LIMIT ?3`)
+/// without loading full endpoint adjacency.
 #[test]
 fn r3_blocker5_from_one_cardinality_uses_bounded_sql_proof() {
     let defs: Vec<norn_ir::ObjectTypeDef> = serde_json::from_value(json!([
@@ -5386,6 +5348,9 @@ fn r3_blocker5_from_one_cardinality_uses_bounded_sql_proof() {
     );
 }
 
+/// An ordinary embedded decision passing a pending `mapping-bundle:`
+/// observation ID in `DecisionTurn.consumes` with classified point or predicate
+/// reads MUST still fail closed in `check_link_read_markings`.
 #[test]
 fn r4_blocker1_decision_spoofing_mapping_bundle_observation_still_refuses_classified_link() {
     let (model, mut cell) = r2_ifc_fixture();
@@ -5476,6 +5441,9 @@ fn r4_blocker1_decision_spoofing_mapping_bundle_observation_still_refuses_classi
     assert!(!cell.load_link(&edge).expect("no link written").exists());
 }
 
+/// Reusing a tombstoned physical link slot in the same physical
+/// table for a different target root is refused so the prior target root can
+/// never re-issue version 1 and let a stale CAS pass.
 #[test]
 fn r4_blocker2_tombstoned_physical_slot_rejects_cross_root_reuse_and_prevents_version_replay() {
     let (_model, mut cell, _slice) = r2_iface_fixture();
@@ -5537,6 +5505,9 @@ fn r4_blocker2_tombstoned_physical_slot_rejects_cross_root_reuse_and_prevents_ve
     assert_eq!(receipt_readd.linked[0].version, FactVersion(3));
 }
 
+/// R4/R5 Blocker 3: SQLite `EXPLAIN QUERY PLAN` proves `verify_link_endpoint_tables`
+/// and incoming `has_link_source` seek directly via `INDEXED BY` on BOTH non-unique
+/// (`from: many`) and unique (`from: one`) link tables without full-world scans.
 #[test]
 fn r4_blocker3_explain_query_plan_seeks_directly_without_world_scan() {
     let defs: Vec<norn_ir::ObjectTypeDef> = serde_json::from_value(json!([

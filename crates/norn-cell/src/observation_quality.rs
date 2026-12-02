@@ -130,6 +130,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
     }
 
     /// OBS-EVIDENCE-1: quarantine is any open integrity finding under its retained model.
+    ///
     /// # Errors
     /// Missing/corrupt historical definitions or unsupported recovery evaluation.
     pub fn observation_is_quarantined(
@@ -319,6 +320,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
 
     /// OBS-EVIDENCE-1: filter one bounded raw page for authoritative aggregates.
     /// The raw cursor advances even when every candidate is quarantined.
+    ///
     /// # Errors
     /// Raw read failure or incomplete governing-law evaluation.
     pub fn authoritative_page(

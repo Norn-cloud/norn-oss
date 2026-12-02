@@ -455,6 +455,7 @@ impl<'arena, 'bytecode_ref> CompilerInner<'arena, 'bytecode_ref> {
                     Some(Node::String("toward_zero")) => Some(Rounding::TowardZero),
                     Some(Node::String("half_even")) => Some(Rounding::HalfEven),
                     Some(Node::String("half_away_from_zero")) => Some(Rounding::HalfAwayFromZero),
+                    Some(Node::String("floor")) => Some(Rounding::Floor),
                     _ => return Err(invalid()),
                 };
                 if rounding.is_some() && scale > 18 {

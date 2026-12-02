@@ -41,11 +41,11 @@ pub struct NumericContribution {
     /// Stable versioned fact identity; never a catalog-enrichment edge.
     pub fact: FactRef,
     /// Sum operand, or numerator then denominator; no ratio attribution is invented.
-    /// `None` when any member of the bucket is restricted:
+    /// `None` when any member of the bucket is restricted (DATA-VALUES-1):
     /// amounts are row values, and one withheld amount would follow from the totals.
     pub amounts: Option<Vec<Option<Decimal>>>,
     /// Emitting receipt identity; a reference, not an independently verifiable proof.
-    /// `None` when any member of the bucket is restricted: the
+    /// `None` when any member of the bucket is restricted (DATA-VALUES-1): the
     /// receipt hash commits to the commit's values, so it would confirm a guess.
     /// The host shows other readers without whole-world Values the keyed
     /// receipt handle in its place.
@@ -106,6 +106,7 @@ impl<E: SqlEngine> CellStore<E> {
     }
 
     /// [`Self::trace_question`] for a caller that holds a handle to the
+    /// result pin rather than the pin itself (a keyed public handle,
     /// [`keyed_lineage_handle`]): `matches` decides whether the recomputed
     /// internal pin is the one the handle names.
     /// # Errors

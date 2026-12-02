@@ -65,8 +65,9 @@ fn zen_tzdb(bundle: &TzdbBundle) -> Arc<dyn TzdbLookup> {
 }
 
 /// A compiled ZEN standard expression, ready to evaluate repeatedly.
+///
 /// Compilation checks syntax only; it does not type-check the expression
-/// against an environment (/3) or enforce the Norn profile.
+/// against an environment (/3) or enforce the Norn profile
 #[derive(Clone)]
 pub struct Expression {
     source: String,
@@ -137,7 +138,7 @@ impl Expression {
     /// independent expressions without refunding the work before a runtime
     /// error.
     ///
-    /// `units_used` reports charged work, capped at `budget.units`. A charge
+    /// `units_used` reports charged work, capped at `budget.units()`. A charge
     /// that exceeds the remaining budget can exhaust evaluation before all
     /// remaining units are spent.
     #[must_use]
@@ -213,6 +214,7 @@ impl Expression {
     /// VAL-EXACT-1: the compile [`Self::evaluate_admitted_metered`] runs before
     /// evaluating, as an admission check. An expression this accepts compiles
     /// at every evaluation; one it refuses would refuse every evaluation.
+    ///
     /// # Errors
     /// The exact profile's findings, when the expression needs that profile.
     pub fn check_admitted(
@@ -224,6 +226,7 @@ impl Expression {
     }
 
     /// VAL-EXACT-1: [`Self::check_admitted`] against an explicit versioned [`TzdbBundle`].
+    ///
     /// # Errors
     /// The exact profile's findings, when the expression needs that profile.
     pub fn check_admitted_in(
@@ -712,10 +715,11 @@ impl fmt::Debug for UnaryTest {
 }
 
 /// How an admitted expression runs in one environment for one expected type.
+///
 /// Only [`Expression::prepare_admitted`] makes one, so its choice of evaluator
 /// cannot be forged, and it remembers the source it was prepared from:
 /// [`Expression::evaluate_prepared`] refuses one prepared from a different
-/// expression.
+/// expression (VAL-EXACT-1).
 #[derive(Clone, Debug)]
 pub struct PreparedAdmission {
     source: String,

@@ -1,6 +1,6 @@
 import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
-import { Agent, AgentRole } from "../../core/src/rea.ts"
+import { Agent, AgentRole } from "../rea/rea.ts"
 
 export const OrgUnit = Norn.type({
   name: "org.OrgUnit",
@@ -79,7 +79,7 @@ export const Membership = Norn.type({
   properties: Schema.Struct({
     id: Schema.String,
     role: Norn.ref<Schema.String>("core.code"),
-    // `core.AgentRole` (`registry/core/src/rea.ts`) declares `valid_from` and
+    // `core.AgentRole` (`registry/packs/rea/rea.ts`) declares `valid_from` and
     // `valid_to` with `iso8601.date`, and `entity_model.rs::type_narrows`
     // requires implementing properties to preserve the interface's ref chain.
     // Both `iso8601.date` and `core.time.date` resolve to identical `{ kind: "date" }`.

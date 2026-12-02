@@ -1,5 +1,6 @@
-//! A committed cell at an older storage version:
+//! A committed cell at an older storage version (ENGINE-UPGRADE-1):
 //! the scenario that writes it, and a lossless JSON image of its SQLite file.
+//!
 //! Only APIs that every storage version has are used here, so the recorder
 //! (`tests/engine_fixture_record.rs`) builds against the release whose
 //! storage version it records; on a release before the test door

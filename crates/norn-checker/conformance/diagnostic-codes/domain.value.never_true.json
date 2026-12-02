@@ -1,0 +1,7 @@
+{
+  "code": "domain.value.never_true",
+  "message": "an expression holds for no value: {detail}",
+  "severity": "warning",
+  "since": "0.2.0",
+  "tier": "T3"
+}

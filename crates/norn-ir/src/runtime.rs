@@ -1,4 +1,5 @@
 //! Exact runtime values.
+//!
 //! Definition IR keeps [`crate::JsonValue`] (an `f64` number) and its
 //! historical hashes, which stay stable. Values that flow through a running cell (fact
 //! values, decision outputs, command and timer records, the store, the ABI,
@@ -209,6 +210,7 @@ impl Decimal {
     /// the JSON decimal grammar `-?(0|[1-9][0-9]*)(.[0-9]+)?` exactly (no
     /// exponent, `+`, leading zero or whitespace), then [`Self::parse`]'s
     /// precision bound (96-bit mantissa, at most 28 fractional digits).
+    ///
     /// # Errors
     ///
     /// [`RuntimeValueError::InvalidJson`] for text outside the grammar;

@@ -239,8 +239,7 @@ export interface paths {
          *     dispatch only under the requester's current authority ([`AsStarter`]:
          *     the host runs it only when it can establish that authority, which a
          *     decider's request never does). Otherwise the answer's `call` is
-         *     `not_executed` and the requester's own authenticated retry runs it
-         *     (APPROVAL-RECOVERY-1).
+         *     `not_executed` and the requester's own authenticated retry runs it.
          *
          *     # Errors
          *     In this order: 404 `decision.not_found` (also for a caller who may not
@@ -698,7 +697,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * D102: every row of `object_type` the caller may read, with the named
+         * Every row of `object_type` the caller may read, with the named
          *     properties plus `id` and `version`, from the tenant's engine, exact at the
          *     cell's verified head (or a dataset's current load). The caller needs
          *     Population and Values on the type; quarantined rows are left out, as on a
@@ -890,8 +889,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * F2b: list the metrics an ad-hoc question may name. A metric is listed
-         *     only when the caller may read its concept's population (HOST-READ-1), so
+         * List the metrics an ad-hoc question may name. A metric is listed
+         *     only when the caller may read its concept's population, so
          *     the list never names a concept the caller cannot read.
          *     # Errors
          *     No actor, or a host failure.
@@ -973,6 +972,193 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/scenarios": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the open scenarios of this cell the caller may read. */
+        get: operations["list_scenarios"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/scenarios/{scenarioId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One scenario the caller may read. */
+        get: operations["get_scenario"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/scenarios/{scenarioId}/actions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The action catalog inside a scenario. */
+        get: operations["scenario_action_catalog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/scenarios/{scenarioId}/actions/{actionId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Call a governed action inside a scenario through the live action path: the same authorization, laws, admission and refusals. */
+        post: operations["scenario_action"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/scenarios/{scenarioId}/objects/{type}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Query a concept's objects inside a scenario. */
+        get: operations["scenario_objects"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/scenarios/{scenarioId}/objects/{type}/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One object inside a scenario. */
+        get: operations["scenario_object"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/scenarios/{scenarioId}/questions/{question}/answer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A named question's answer inside a scenario. */
+        get: operations["scenario_answer"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/scenarios/{scenarioId}:diff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Diff a scenario against live or another scenario. */
+        get: operations["diff_scenario"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/scenarios/{scenarioId}:discard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Discard a scenario the caller owns. Live is untouched. */
+        post: operations["discard_scenario"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/scenarios/{scenarioId}:propose": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Propose a scenario's calls to live as pending decisions. Nothing is applied on live without a person's decision. */
+        post: operations["propose_scenario"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/scenarios:fork": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Fork the live cell at its verified head as a named scenario owned by the caller. Nothing is written to live. */
+        post: operations["fork_scenario"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/transforms/{transform}/plan": {
         parameters: {
             query?: never;
@@ -1027,7 +1213,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * One row's lineage: the input rows it derives from (VIEW-LINEAGE-1).
+         * One row's lineage: the input rows it derives from.
          * @description # Errors
          *     As [`get_transform_rows`], and a row this reader does not see now (404
          *     `transform.row_not_found`).
@@ -1230,7 +1416,7 @@ export interface components {
                 [key: string]: unknown;
             } | null;
         };
-        /** @description A SQL transform to compile against the installed definitions (VIEW-SQL-1). */
+        /** @description A SQL transform to compile against the installed definitions. */
         CompileTransformRequest: {
             /** @description The transform id to give the artifact (`shop.revenue_by_region`). */
             id: string;
@@ -1312,7 +1498,7 @@ export interface components {
             state: components["schemas"]["DecidedCallState"];
         };
         /**
-         * @description Where an approved action call stands (APPROVAL-RECOVERY-1).
+         * @description Where an approved action call stands.
          * @enum {string}
          */
         DecidedCallState: "committed" | "refused" | "not_executed";
@@ -1691,6 +1877,18 @@ export interface components {
             /** @description The flow's authored version. */
             version: string;
         };
+        /** @description `POST /v1/scenarios:fork`: fork the live cell as a named scenario. */
+        ForkScenarioRequest: {
+            /**
+             * Format: int64
+             * @description The live commit count the caller observed. The fork is taken at the live head, and refuses `scenario.stale_base` when the head moved past it.
+             */
+            atCommit?: number;
+            /** @description A name for people: 1 to 120 printable characters. */
+            name: string;
+            /** @description Who may read the scenario; `private` when absent. */
+            visibility?: components["schemas"]["ScenarioVisibility"];
+        };
         /** @description `POST /v1/definitions:install`. */
         InstallDefinitionRequest: {
             /**
@@ -2021,6 +2219,16 @@ export interface components {
             /** @description The object type it names. */
             objectKind: string;
         };
+        /** @description The interval an action moves: each end's input field and the record property it writes. */
+        NornActionInterval: {
+            end: components["schemas"]["NornActionIntervalBound"];
+            start: components["schemas"]["NornActionIntervalBound"];
+        };
+        /** @description One end of an interval an action moves. */
+        NornActionIntervalBound: {
+            input: string;
+            property: string;
+        };
         /**
          * @description Qualified name of an object type: dotted lower-case namespace segments and
          *     a PascalCase type name (`retail.Sku`, `hr.Employee`), the form v1
@@ -2039,13 +2247,14 @@ export interface components {
             /**
              * @description Input fields that name an existing record (a link the action creates
              *     to it), so a form offers a picker of that type's records
-             *     (ACTION-CATALOG-LINKS-1). Omitted when none.
+             *     . Omitted when none.
              */
             inputLinks?: components["schemas"]["NornActionInputLink"][];
             /** @description The input a caller supplies: the admitted input schema, in the action's closed input dialect, without the fields the server derives from the verified actor (ACTION-ACTOR-1), which a caller never supplies. */
             inputSchema: {
                 [key: string]: unknown;
             };
+            interval?: components["schemas"]["NornActionInterval"] | null;
             /** @description The input field that names the target object. */
             objectIdField: string;
             /** @description The object type its effect targets. */
@@ -2596,7 +2805,7 @@ export interface components {
              * @description That commit's sequence number.
              */
             commitSeq: number;
-            /** @description The `upload` connection the load is reported under (SYNC-REPORT-1). */
+            /** @description The `upload` connection the load is reported under. */
             connectionId: string;
             /** @description The landed data file: every admitted row, columnar. */
             data: components["schemas"]["NornDatasetFile"];
@@ -2987,8 +3196,8 @@ export interface components {
          */
         NornGuaranteesGuaranteesFormat: "norn/guarantees@1";
         /**
-         * @description A reference to a unit of measure in a standard unit vocabulary (ruling
-         *     2026-09-25 §27). The code is not interpreted here; resolving it against the
+         * @description A reference to a unit of measure in a standard unit vocabulary.
+         *     The code is not interpreted here; resolving it against the
          *     vocabulary is registry work.
          */
         NornGuaranteesUnitRef: {
@@ -3309,8 +3518,8 @@ export interface components {
             entitlement: components["schemas"]["NornIrEntitlementMatchKind"];
         };
         /**
-         * @description Restricted `AccessIR` v1 (/§7, retained by
-         *     2026-09-25): the typed access predicate that `norn-authz` compiles to Cedar.
+         * @description Restricted `AccessIR` v1 is the typed access predicate that
+         *     `norn-authz` compiles to Cedar.
          *
          *     The grammar is closed. A rule is a conjunction (`allOf`) of typed
          *     conditions under a **mandatory structural `scope` conjunct**; there is no
@@ -3475,7 +3684,7 @@ export interface components {
         NornIrActionCreateLink: {
             /** @description Link declared on the source object type. */
             link: string;
-            /** @description Optional source written by the same synchronous proposal (TXN-ATOMIC-1). */
+            /** @description Optional source written by the same synchronous proposal. */
             source?: components["schemas"]["NornIrActionLinkSource"];
             /** @description Required input field naming a captured or proposed target. */
             targetIdField: string;
@@ -3513,7 +3722,7 @@ export interface components {
          *     (`objectIdField`), pinned by Entity artifact identity. `lifecycle` is
          *     the lifecycle property and `transition` the transition id it declares;
          *     the lifecycle owns the source states, the target state, and the
-         *     guards, so the effect writes that one property and nothing else
+         *     guards, so the effect writes that one property and nothing else.
          */
         NornIrActionEffectProgramOneOf1: {
             /** @description Bind a host-authenticated Function result before firing the transition. */
@@ -3578,6 +3787,14 @@ export interface components {
              */
             inputRequired?: boolean;
         };
+        NornIrActionInterval: {
+            end: components["schemas"]["NornIrActionIntervalBound"];
+            start: components["schemas"]["NornIrActionIntervalBound"];
+        };
+        NornIrActionIntervalBound: {
+            input: string;
+            property: components["schemas"]["NornIrPropertyId"];
+        };
         /** @description A declared input-key source for a link within one action proposal. */
         NornIrActionLinkSource: {
             /** @description Required string input field containing its identity. */
@@ -3599,6 +3816,7 @@ export interface components {
             idempotent: boolean;
             independentOf?: components["schemas"]["NornIrPropertyId"][];
             inputSchema: components["schemas"]["NornIrActionPayloadPropertyInputSchema"];
+            interval?: components["schemas"]["NornIrActionInterval"];
             ledgerCategory?: string;
             ledgered: boolean;
             outputSchema: components["schemas"]["NornIrActionPayloadPropertyOutputSchema"];
@@ -3849,7 +4067,7 @@ export interface components {
             sourceRef: string;
         };
         /**
-         * @description ViewIR v1 (VIEW-TYPE-1): a closed relational plan over the declared
+         * @description ViewIR v1: a closed relational plan over the declared
          *     inputs. Every node is typed by the checker against the effective
          *     catalog; nothing in it is executed raw.
          */
@@ -4894,7 +5112,7 @@ export interface components {
             /**
              * Format: uint64
              * @description Deterministic fuel per decision, in Norn ZEN metering units.
-             *     Provisional and uncalibrated until ``.
+             *     Provisional and uncalibrated.
              */
             fuel_units: number;
         };
@@ -5520,10 +5738,9 @@ export interface components {
          * @description Where customization code runs.
          *
          *     `effectful_ts` and `wasm` are retired and do not decode: there is no
-         *     server-side custom TypeScript runtime (), and inline
-         *     custom execution is rejected in v1 ( compute boundary
-         *     §1/§2). Custom code is a pool Function invoked through `perform`
-         *     . The checker reports them as
+         *     server-side custom TypeScript runtime, and inline custom execution is
+         *     rejected in v1. Custom code is a pool Function invoked through `perform`.
+         *     The checker reports retired boundaries as
          *     `customization.validation.retired_boundary`.
          * @enum {string}
          */
@@ -6948,7 +7165,7 @@ export interface components {
             /** @description The state; listed once. */
             state: string;
         };
-        /** @description An external event kind a lifecycle receives (LIFE-SOUND-6). */
+        /** @description An external event kind a lifecycle receives. */
         NornIrLifecycleEvent: {
             /** @description The event id, same grammar as a transition id; unique per lifecycle. */
             id: string;
@@ -6995,7 +7212,7 @@ export interface components {
             transition?: string;
         };
         /**
-         * @description How a lifecycle run ended (LIFE-SOUND-1).
+         * @description How a lifecycle run ended.
          * @enum {string}
          */
         NornIrLifecycleOutcome: "completed" | "compensated" | "cancelled" | "breached_visible" | "resting";
@@ -7501,7 +7718,7 @@ export interface components {
             member: components["schemas"]["NornIrMember"];
             version: string;
         };
-        /** @description Working-memory targets (§1 row 4). Allocation metering is ``. */
+        /** @description Working-memory targets (§1 row 4). Allocation metering. */
         NornIrMemoryLimits: {
             /**
              * Format: uint64
@@ -7562,7 +7779,7 @@ export interface components {
         };
         /** @description Currency binding; the amount itself remains an ontology decimal property. */
         NornIrMetricCurrency: {
-            /** @description Converts the amounts to one target currency. Without it, amounts whose currency is not a single code aggregate per currency (METRIC-UNIT-PARTITION-1). */
+            /** @description Converts the amounts to one target currency. Without it, amounts whose currency is not a single code aggregate per currency. */
             conversion?: components["schemas"]["NornIrCurrencyConversion"];
             /** @description ISO 4217 registry property or a closed currency-code enum. */
             property: components["schemas"]["NornIrDimensionPath"];
@@ -8754,7 +8971,7 @@ export interface components {
              * @description VAL-ROUND: explicit store/rescale mode; omission means exact/refuse.
              * @enum {string}
              */
-            rounding?: "refuse" | "toward_zero" | "half_even" | "half_away_from_zero";
+            rounding?: "refuse" | "toward_zero" | "half_even" | "half_away_from_zero" | "floor";
             /**
              * Format: uint64
              * @description Fraction digits every value is held at (`2` for cents). At most 28,
@@ -8910,7 +9127,7 @@ export interface components {
             path: components["schemas"]["NornIrDimensionPath"];
         };
         /**
-         * @description Bounds on an analytical question (). A question returns a
+         * @description Bounds on an analytical question. A question returns a
          *     handful of aggregate rows but scans many source records, so the records it
          *     scans are bounded apart from [`SliceLimits::max_records`], which bounds the
          *     records a read returns. Over the bound a question is refused
@@ -9418,8 +9635,8 @@ export interface components {
             [key: string]: components["schemas"]["NornIrLocalizedRequirement"];
         };
         /**
-         * @description Source text of one ZEN Expression (the IR's single expression language,
-         *     ): a decision-table cell, switch condition, expression
+         * @description Source text of one ZEN Expression (the IR's single expression language):
+         *     a decision-table cell, switch condition, expression
          *     assignment, or action precondition.
          *
          *     Stored verbatim; parsing and type checking belong to `norn-expr` and
@@ -9427,8 +9644,7 @@ export interface components {
          */
         NornIrRequirementZenExpression: string;
         /**
-         * @description Why a source term has no correspondence (lead
-         *     for `non_conforming`).
+         * @description Why a source term has no correspondence.
          * @enum {string}
          */
         NornIrResidualReason: "system_specific" | "canon_gap" | "non_conforming";
@@ -9452,7 +9668,7 @@ export interface components {
             value: components["schemas"]["NornIrResourceOperand"];
         };
         /**
-         * @description A versioned resource-limit profile ().
+         * @description A versioned resource-limit profile.
          *
          *     All values are v1 qualification targets pending measurement.
          */
@@ -9566,7 +9782,7 @@ export interface components {
          * @description FOLD-ARITHMETIC / VAL-ROUND: a rounding site declares its mode explicitly.
          * @enum {string}
          */
-        NornIrRounding: "refuse" | "toward_zero" | "half_even" | "half_away_from_zero";
+        NornIrRounding: "refuse" | "toward_zero" | "half_even" | "half_away_from_zero" | "floor";
         NornIrRuleByteRange: {
             /** Format: uint32 */
             end: number;
@@ -9945,7 +10161,7 @@ export interface components {
         NornIrShapeValueType: "string" | "boolean" | "integer" | "decimal" | "date_time" | "iri" | "term_ref" | "external_identifier" | "category_ref";
         /**
          * @description One entry of a `decide` rule's declared read slice: one object, or (a
-         *     [`SliceKey::Link`] key) the bounded list of objects a link reaches
+         *     [`SliceKey::Link`] key) the bounded list of objects a link reaches.
          */
         NornIrSliceDeclaration: {
             /** @description How its key (or keys) are found. */
@@ -10452,7 +10668,7 @@ export interface components {
          */
         NornIrTransitionId: string;
         /**
-         * @description Whether a transition records a fact or asks for a change (LIFE-SOUND-5).
+         * @description Whether a transition records a fact or asks for a change.
          * @enum {string}
          */
         NornIrTransitionMode: "request" | "fact";
@@ -10464,7 +10680,7 @@ export interface components {
             guards: components["schemas"]["NornIrZenExpression"][];
             to: string;
         };
-        /** @description What fires a transition (LIFE-SOUND-3). Omitted: an action fires it. */
+        /** @description What fires a transition. Omitted: an action fires it. */
         NornIrTransitionTrigger: components["schemas"]["NornIrTransitionTriggerOneOf0"] | components["schemas"]["NornIrTransitionTriggerOneOf1"];
         /**
          * @description The cell clock: the transition fires once the object has been in a
@@ -10510,7 +10726,7 @@ export interface components {
             /**
              * Format: uint64
              * @description Deterministic fuel per turn, in Norn ZEN metering units, shared by every
-             *     decision in the turn. Provisional and uncalibrated until ``.
+             *     decision in the turn. Provisional and uncalibrated.
              */
             fuel_units: number;
         };
@@ -10547,8 +10763,8 @@ export interface components {
             role: "thing" | "happening";
         };
         /**
-         * @description A reference to a unit of measure in a standard unit vocabulary (ruling
-         *     2026-09-25 §27). The code is not interpreted here; resolving it against the
+         * @description A reference to a unit of measure in a standard unit vocabulary.
+         *     The code is not interpreted here; resolving it against the
          *     vocabulary is registry work.
          */
         NornIrUnitRef: {
@@ -10621,7 +10837,7 @@ export interface components {
          * @enum {string}
          */
         NornIrViewMaintenance: "recompute_on_read" | "incremental" | "materialized";
-        /** @description One closed relational operator (VIEW-TYPE-1). No arbitrary function node. */
+        /** @description One closed relational operator. No arbitrary function node. */
         NornIrViewNode: components["schemas"]["NornIrViewNodeOneOf0"] | components["schemas"]["NornIrViewNodeOneOf1"] | components["schemas"]["NornIrViewNodeOneOf2"] | components["schemas"]["NornIrViewNodeOneOf3"] | components["schemas"]["NornIrViewNodeOneOf4"] | components["schemas"]["NornIrViewNodeOneOf5"] | components["schemas"]["NornIrViewNodeOneOf6"] | components["schemas"]["NornIrViewNodeOneOf7"];
         /** @description Every readable row of one declared input; its grain is the object id. */
         NornIrViewNodeOneOf0: {
@@ -10648,7 +10864,7 @@ export interface components {
             /** @enum {string} */
             op: "project";
         };
-        /** @description A join along a declared link or a declared key equivalence (VIEW-JOIN-1). */
+        /** @description A join along a declared link or a declared key equivalence. */
         NornIrViewNodeOneOf3: {
             /**
              * @description Inner or left.
@@ -10666,7 +10882,7 @@ export interface components {
             /** @description The right node: rows of one object type, at its identity grain. */
             right: string;
         };
-        /** @description Grouped measures under the metric layer's additivity laws (VIEW-AGG-1). */
+        /** @description Grouped measures under the metric layer's additivity laws. */
         NornIrViewNodeOneOf4: {
             /** @description Group keys; empty means one row over the whole input. */
             groupBy: components["schemas"]["NornIrGroupKey"][];
@@ -10677,7 +10893,7 @@ export interface components {
             /** @enum {string} */
             op: "aggregate";
         };
-        /** @description Ranking, offsets and running totals over a total order (VIEW-ORDER-1). */
+        /** @description Ranking, offsets and running totals over a total order. */
         NornIrViewNodeOneOf5: {
             /** @description Non-empty window columns. */
             columns: components["schemas"]["NornIrWindowColumn"][];
@@ -10690,7 +10906,7 @@ export interface components {
             /** @description Partition columns. */
             partitionBy: string[];
         };
-        /** @description Same-shaped inputs, tagged by branch (VIEW-UNION-1). */
+        /** @description Same-shaped inputs, tagged by branch. */
         NornIrViewNodeOneOf6: {
             /** @description The output column holding each row's input node id. */
             branch: string;
@@ -10699,7 +10915,7 @@ export interface components {
             /** @enum {string} */
             op: "union";
         };
-        /** @description One row per key, chosen by a total order (VIEW-ORDER-1). */
+        /** @description One row per key, chosen by a total order. */
         NornIrViewNodeOneOf7: {
             /** @description The node deduplicated. */
             input: string;
@@ -10842,7 +11058,7 @@ export interface components {
          */
         NornIrWidgetCallOutcome: "accepted" | "refused" | "pending_approval" | "answer_moved" | "network_failure" | "not_served" | "stale" | "subscription_refused" | "timeout" | "cancelled";
         /**
-         * @description One catalog component (UI-CATALOG-1): custom UI in any framework, joined
+         * @description One catalog component: custom UI in any framework, joined
          *     to Norn only through these typed contracts. A renderer is an
          *     implementation of the catalog.
          */
@@ -10923,7 +11139,7 @@ export interface components {
         };
         /**
          * @description A control whose only effect is to raise the page machine's `user`
-         *     events that name this node (UI-MACHINE-1). A `choice` or `text`
+         *     events that name this node. A `choice` or `text`
          *     control sends its value as the event payload member `value`.
          */
         NornIrWidgetComponentOneOf10: {
@@ -11005,7 +11221,7 @@ export interface components {
             kind: "navigation";
         };
         /**
-         * @description An instance of a catalog component (UI-CATALOG-1): its props bound by
+         * @description An instance of a catalog component: its props bound by
          *     ZEN expressions over the page machine's `input.fields`, its declared
          *     events raised as the page machine's `user` events that name this node.
          *     The entry `ui-sdk:<component>` is that UI SDK primitive at the version
@@ -11053,7 +11269,7 @@ export interface components {
             type: "text" | "integer" | "number" | "boolean" | "date" | "timestamp" | "duration" | "json";
         };
         /**
-         * @description One read of the object a page's context names (UI-CONTEXT-READ-1): its type and its key are
+         * @description One read of the object a page's context names: its type and its key are
          *     two required text parameters of one page, so the page serves every object type the cell
          *     serves. The cell decides the read; the checker has no entity to check its values against, so
          *     nothing but a catalog island draws it, and the island draws them as the cell projected them.
@@ -11382,7 +11598,7 @@ export interface components {
             transitionId: string;
         };
         /**
-         * @description A page's interaction statechart (UI-MACHINE-1).
+         * @description A page's interaction statechart.
          *
          *     Client state is the typed `fields` record, changed only by the `assign`
          *     of a transition that a declared event fires. Effects are closed: call a
@@ -11398,7 +11614,7 @@ export interface components {
             /** @description State the page opens in; it must have the `idle` role. */
             initialStateId: string;
             /**
-             * @description The backend lifecycle the page acts on (UI-LIFECYCLE-1). With it the checker
+             * @description The backend lifecycle the page acts on. With it the checker
              *     composes the page with that lifecycle: a page never shows an ending the object has not
              *     reached, and never sits in a state its assumptions about the object rule out.
              */
@@ -11668,7 +11884,7 @@ export interface components {
         };
         /** @description One node in the page component tree. */
         NornIrWidgetNode: {
-            /** @description Accessibility behaviours this node requires (UI-VIEW-1). */
+            /** @description Accessibility behaviours this node requires. */
             behaviors?: components["schemas"]["NornIrWidgetBehavior"][];
             /** @description Child components in presentation order. */
             children: components["schemas"]["NornIrWidgetNode"][];
@@ -11736,7 +11952,7 @@ export interface components {
             /** @description Typed values supplied by routes or the host when opening this page. */
             contextParams: components["schemas"]["NornIrWidgetContextParam"][];
             /**
-             * @description Declared interaction statechart of this page (UI-MACHINE-1). The
+             * @description Declared interaction statechart of this page. The
              *     renderer executes only this machine; the checker proves it has no
              *     absorbing non-terminal state and that every pending state handles
              *     every server outcome.
@@ -11749,7 +11965,7 @@ export interface components {
             /** @description Root of the page component tree. */
             root: components["schemas"]["NornIrWidgetNode"];
             /**
-             * @description What this page is in the UI ontology (UI-VIEW-1): a semantic view
+             * @description What this page is in the UI ontology: a semantic view
              *     kind bound to the domain concept it presents. Renderer-neutral.
              */
             view?: components["schemas"]["NornIrWidgetView"];
@@ -11920,7 +12136,7 @@ export interface components {
          */
         NornIrWidgetText: components["schemas"]["NornIrWidgetMessageText"] | components["schemas"]["NornIrLocaleText"];
         /**
-         * @description Where a catalog component stands on the trust ladder (UI-CATALOG-1).
+         * @description Where a catalog component stands on the trust ladder.
          * @enum {string}
          */
         NornIrWidgetTrust: "native" | "contract_checked" | "opaque_island";
@@ -11933,12 +12149,12 @@ export interface components {
             /** @description Optional application shell that composes pages and navigation. */
             app?: components["schemas"]["NornIrWidgetApp"];
             /**
-             * @description Catalog components this contract declares (UI-CATALOG-1): custom UI written in any
+             * @description Catalog components this contract declares: custom UI written in any
              *     framework, each with a typed props contract, declared events and its machine.
              */
             catalog?: components["schemas"]["NornIrWidgetCatalogEntry"][];
             /**
-             * @description Reads of one object whose type and key a page's context supplies (UI-CONTEXT-READ-1): a
+             * @description Reads of one object whose type and key a page's context supplies: a
              *     page that presents any object type, such as Studio's record page. A page machine reads
              *     one as it reads a data binding; no property, field, form, filter or list names one, since
              *     no entity is bound to check them against, so only catalog islands draw it.
@@ -12011,7 +12227,7 @@ export interface components {
             property: components["schemas"]["NornIrPropertyRef"];
         };
         /**
-         * @description A page's place in the UI ontology (UI-VIEW-1).
+         * @description A page's place in the UI ontology.
          *
          *     A view is a semantic, typed UI concept, never a visual one. Its four
          *     contracts are the page's typed data bindings (data), its `machine`
@@ -12166,8 +12382,8 @@ export interface components {
             inputs: components["schemas"]["NornIrWidgetExpressionInputs"];
         };
         /**
-         * @description Source text of one ZEN Expression (the IR's single expression language,
-         *     ): a decision-table cell, switch condition, expression
+         * @description Source text of one ZEN Expression (the IR's single expression language):
+         *     a decision-table cell, switch condition, expression
          *     assignment, or action precondition.
          *
          *     Stored verbatim; parsing and type checking belong to `norn-expr` and
@@ -12353,7 +12569,7 @@ export interface components {
             numerator: string | null;
             /** @description The concept it aggregates, for a simple metric. */
             objectType: string | null;
-            /** @description To-one links to the object holding [`Self::time_property`] (METRIC-GRAIN-LINK-1); empty when local. */
+            /** @description To-one links to the object holding [`Self::time_property`]; empty when local. */
             timeLinks: string[];
             /** @description The time property its buckets use, for a simple metric. */
             timeProperty: string | null;
@@ -12448,7 +12664,7 @@ export interface components {
              */
             withheldRows: number;
         };
-        /** @description An object's quality findings (OBS-EVIDENCE-1), open and resolved. */
+        /** @description An object's quality findings, open and resolved. */
         NornObjectFindings: {
             /**
              * @description The evidence objects linked to it that the caller may read (types
@@ -12683,6 +12899,19 @@ export interface components {
             /** @description Quantiles by nearest rank (numeric and temporal properties). */
             quantiles: components["schemas"]["NornQuantile"][];
         };
+        /** @description One scenario call re-issued on live. */
+        NornProposedCall: {
+            /** @description The action called. */
+            action: string;
+            /** @description The live decision it waits on, when pending. */
+            decision?: components["schemas"]["PendingDecision"];
+            /** @description The call's idempotency key inside the scenario. */
+            idempotencyKey: string;
+            /** @description What live did with it. */
+            outcome: components["schemas"]["ProposedOutcome"];
+            /** @description Live's refusal, when refused. */
+            refusal?: components["schemas"]["Refusal"];
+        };
         /** @description One quantile. */
         NornQuantile: {
             /**
@@ -12721,7 +12950,7 @@ export interface components {
             scanLimit: number;
         };
         /**
-         * @description One object as a grid query shows it (HOST-READ-3). A row the caller
+         * @description One object as a grid query shows it. A row the caller
          *     may count but not read is listed with `withheld: true` and nothing
          *     value-derived: no values and no version.
          */
@@ -12867,7 +13096,7 @@ export interface components {
             bucket: unknown;
             /**
              * Format: int64
-             * @description D102: contributing members, present when `members` is not listed
+             * @description Contributing members, present when `members` is not listed
              *     because the population exceeds the question's bound (the analytics
              *     engine answered); the trace pages them.
              */
@@ -13052,6 +13281,90 @@ export interface components {
              */
             rows: number;
         };
+        /** @description One scenario: a copy-on-write fork of the live cell where governed actions run under the live rules and never reach live. */
+        NornScenario: {
+            /** @description The live head it was forked at. */
+            base: components["schemas"]["NornScenarioBase"];
+            /**
+             * Format: int64
+             * @description How many action calls it holds: every call that committed or parked inside it.
+             */
+            calls: number;
+            /**
+             * Format: int64
+             * @description When it was forked (Unix milliseconds).
+             */
+            createdAtMs: number;
+            /** @description The scenario id, also its world id. */
+            id: string;
+            /** @description Its name. */
+            name: string;
+            /** @description The principal who forked it; only they change it. */
+            owner: string;
+            /** @description Whether it is open. */
+            state: components["schemas"]["ScenarioState"];
+            /** @description Who may read it. */
+            visibility: components["schemas"]["ScenarioVisibility"];
+        };
+        /** @description The live ledger head a scenario was forked at. */
+        NornScenarioBase: {
+            /**
+             * Format: int64
+             * @description Live commits when it was forked.
+             */
+            commits: number;
+            /** @description The live ledger head hash then: raw for a reader of every unmarked value of the cell, else its keyed handle; null when the host keys no handles. */
+            hash: string | null;
+        };
+        /** @description A scenario against live or another scenario: the records that differ and the asked metrics' deltas, under the caller's read rights on each side. */
+        NornScenarioDiff: {
+            /** @description `live`, or the baseline scenario's id. */
+            against: string;
+            /** @description One entry per asked question. */
+            metrics: components["schemas"]["NornScenarioMetric"][];
+            /** @description Records that differ, by type then id. */
+            records: components["schemas"]["NornScenarioRecordChange"][];
+            /** @description The scenario. */
+            scenario: string;
+            /** @description Whether more commits or records differ than one diff reports. */
+            truncated: boolean;
+        };
+        /** @description The scenarios of this cell the caller may read, oldest first. */
+        NornScenarioList: {
+            /** @description The scenarios. */
+            items: components["schemas"]["NornScenario"][];
+        };
+        /** @description One admitted question compared across the baseline and the scenario. */
+        NornScenarioMetric: {
+            /** @description Exact per-bucket deltas with both worlds' frontier pins, from the two disclosed answers. */
+            comparison?: {
+                [key: string]: unknown;
+            } | null;
+            /** @description The question. */
+            question: string;
+            /** @description Why the question could not be compared: the refusal either answer gave. */
+            refusal?: components["schemas"]["Refusal"];
+        };
+        /** @description A scenario's calls re-issued on live as pending decisions, in the order they committed in the scenario. */
+        NornScenarioProposal: {
+            /** @description One item per call. */
+            items: components["schemas"]["NornProposedCall"][];
+            /** @description The scenario proposed. */
+            scenario: string;
+        };
+        /** @description One record that differs, each side exactly as `GET /v1/objects/{type}/{id}` answers the caller there. */
+        NornScenarioRecordChange: {
+            /** @description The record in the baseline, when the caller reads it there. */
+            baseline?: components["schemas"]["NornQueriedRecord"];
+            /** @description The record in the scenario, when the caller reads it there. */
+            candidate?: components["schemas"]["NornQueriedRecord"];
+            /** @description How it differs. */
+            change: components["schemas"]["ScenarioChange"];
+            /** @description The record's id. */
+            objectId: string;
+            /** @description The record's type. */
+            objectType: string;
+        };
         /**
          * @description A sort direction.
          * @enum {string}
@@ -13115,17 +13428,14 @@ export interface components {
             /** @description The value the law expects, at the property's declared scale. */
             value: string;
         };
-        /** @description One typed column of a transform's row (VIEW-TYPE-1). */
+        /** @description One typed column of a transform's row. */
         NornTransformColumn: {
             /**
              * @description The aggregation contract: `undeclared`, `additive`, `semi_additive`,
              *     `non_additive` or `ratio`.
              */
             additivity: string;
-            /**
-             * @description The column of the same row holding this quantity's currency
-             *     (VIEW-AGG-1): null when it has none or the row does not carry it.
-             */
+            /** @description The column of the same row holding this quantity's currency, or null when the row does not carry a currency. */
             currencyFrom: string | null;
             /** @description The object type whose ids the column holds, if any. */
             identity: string | null;
@@ -13146,7 +13456,7 @@ export interface components {
             type: string;
             /**
              * @description The columns of the same row whose values together are this
-             *     quantity's unit (METRIC-UNIT-PARTITION-1), in declaration order;
+             *     quantity's unit, in declaration order;
              *     empty when it has none or the row does not carry them.
              */
             unitFrom: string[];
@@ -13181,7 +13491,7 @@ export interface components {
                 [key: string]: unknown;
             };
         };
-        /** @description One input row a transform row derives from (VIEW-LINEAGE-1). */
+        /** @description One input row a transform row derives from. */
         NornTransformMember: {
             /** @description The object id. */
             id: string;
@@ -13423,6 +13733,11 @@ export interface components {
             /** @description The submitted artifact's version. */
             toVersion: string;
         };
+        /**
+         * @description What proposing one scenario call on live came to.
+         * @enum {string}
+         */
+        ProposedOutcome: "pending" | "replayed" | "refused";
         /**
          * @description Whether the call provisioned the cell or found it provisioned.
          * @enum {string}
@@ -13761,6 +14076,21 @@ export interface components {
          * @enum {string}
          */
         RunStepStatus: "running" | "waiting" | "done" | "failed";
+        /**
+         * @description How a record differs between the baseline and the scenario, as the caller may read each.
+         * @enum {string}
+         */
+        ScenarioChange: "added" | "removed" | "changed";
+        /**
+         * @description Whether a scenario is still open.
+         * @enum {string}
+         */
+        ScenarioState: "open" | "discarded";
+        /**
+         * @description Who may read a scenario: its owner only, or every member of the cell. Only its owner changes it.
+         * @enum {string}
+         */
+        ScenarioVisibility: "private" | "cell";
         /** @description A recorded sign-off: every field set by the host. */
         SignoffDocument: {
             /** @description Lower-case hex SHA-256 of the host-recomputed restatement. */
@@ -13863,7 +14193,7 @@ export interface operations {
                 objectKind?: string;
                 /**
                  * @description With `objectKind`: only actions that can act on this object in its
-                 *     current lifecycle state (ACTION-CATALOG-STATE-1).
+                 *     current lifecycle state.
                  */
                 objectId?: string;
             };
@@ -15658,6 +15988,8 @@ export interface operations {
                 orgId: string;
                 /** @description Environment (required). */
                 environmentId: string;
+                validAt?: string;
+                validTime?: string;
             };
             header?: never;
             path: {
@@ -16868,6 +17200,818 @@ export interface operations {
             };
             /** @description The request was refused: host failure. */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+        };
+    };
+    list_scenarios: {
+        parameters: {
+            query: {
+                /** @description Organization (required). */
+                orgId: string;
+                /** @description Environment (required). */
+                environmentId: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The open scenarios the caller may read: their own, and those shared with the cell. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NornScenarioList"];
+                };
+            };
+            /** @description The request was refused: scope or authority denied. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: host failure. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+        };
+    };
+    get_scenario: {
+        parameters: {
+            query: {
+                /** @description Organization (required). */
+                orgId: string;
+                /** @description Environment (required). */
+                environmentId: string;
+            };
+            header?: never;
+            path: {
+                /** @description The scenario id. */
+                scenarioId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The scenario. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NornScenario"];
+                };
+            };
+            /** @description The request was refused: scope or authority denied. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused (`scenario.not_found`): absent, discarded or not visible. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: host failure. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+        };
+    };
+    scenario_action_catalog: {
+        parameters: {
+            query: {
+                /** @description Organization, matched against physical scope. */
+                orgId: string;
+                /** @description Environment, matched against physical scope. */
+                environmentId: string;
+                /** @description Only actions whose effect targets this object type. */
+                objectKind?: string;
+                /**
+                 * @description With `objectKind`: only actions that can act on this object in its
+                 *     current lifecycle state.
+                 */
+                objectId?: string;
+            };
+            header?: never;
+            path: {
+                /** @description The scenario id. */
+                scenarioId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The actions the caller may call now inside the scenario. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NornActionCatalog"];
+                };
+            };
+            /** @description The request was refused as invalid. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: scope or authority denied. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused (`scenario.not_found`). */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: host failure. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+        };
+    };
+    scenario_action: {
+        parameters: {
+            query: {
+                /** @description Organization, matched against physical scope. */
+                orgId: string;
+                /** @description Environment, matched against physical scope. */
+                environmentId: string;
+                /**
+                 * @description The definitions version the caller read the action from. A different
+                 *     active version refuses `defs.stale` (409); absent calls the active one.
+                 */
+                version?: number;
+            };
+            header?: never;
+            path: {
+                /** @description The scenario id. */
+                scenarioId: string;
+                /** @description The admitted action identity. */
+                actionId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ActionRequest"];
+            };
+        };
+        responses: {
+            /** @description The call committed in the scenario, or replayed. Live is untouched. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionReceipt"];
+                };
+            };
+            /** @description An approval gates the action: the call waits on a decision inside the scenario. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PendingAction"];
+                };
+            };
+            /** @description The request was refused as invalid. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: scope or authority denied as on live, or (`scenario.owner_only`) the caller does not own the scenario. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused (`scenario.not_found`). */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: a stale pin or a conflicting retry. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: a law or precondition does not hold, exactly as live refuses it. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: a declared limit or (`scenario.call_limit`) the scenario's call bound. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: host failure. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+        };
+    };
+    scenario_objects: {
+        parameters: {
+            query: {
+                /** @description Organization (required). */
+                orgId: string;
+                /** @description Environment (required). */
+                environmentId: string;
+                /** @description Page size, 1 to 200; 50 when absent. */
+                limit?: number;
+                /**
+                 * @description Up to three sort keys, `property:asc` or `property:desc`, comma separated.
+                 *     A property sorts only when it has a comparable type; missing and
+                 *     withheld values sort last in both directions.
+                 * @example name:asc
+                 */
+                sort?: string;
+                /**
+                 * @description A JSON document `{"all":[clause, ...]}` of at most eight clauses, each
+                 *     `{"property", "op", "value"}`. Operators by property type: text `eq`,
+                 *     `ne`, `in`, `contains`, `prefix`; integer and decimal `eq`, `ne`, `in`,
+                 *     `lt`, `lte`, `gt`, `gte`, `between`; date, timestamp and duration the
+                 *     same without `in`; boolean `eq`; enum `eq`, `ne`, `in`; `empty` and
+                 *     `present` on any comparable type. `in` takes at most 50 values. A
+                 *     withheld row matches no clause.
+                 * @example {"all":[{"property":"name","op":"prefix","value":"A"}]}
+                 */
+                filter?: string;
+                /**
+                 * @description An opaque cursor from a previous page's `next`, valid only for the same
+                 *     type, query, scope and caller, and only until the cell next commits.
+                 */
+                after?: string;
+            };
+            header?: never;
+            path: {
+                /** @description The scenario id. */
+                scenarioId: string;
+                /** @description The object type (concept) name; percent-escapes are decoded. */
+                type: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of the concept's objects inside the scenario, under the caller's live read rules. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NornObjectQueryPage"];
+                };
+            };
+            /** @description The request was refused as invalid. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: scope or authority denied. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: the scenario or the type is absent. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused (`object.snapshot_moved`, retryable). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused (`object.scan_bound_exceeded`). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: host failure. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+        };
+    };
+    scenario_object: {
+        parameters: {
+            query: {
+                /** @description Organization (required). */
+                orgId: string;
+                /** @description Environment (required). */
+                environmentId: string;
+            };
+            header?: never;
+            path: {
+                /** @description The scenario id. */
+                scenarioId: string;
+                /** @description The object type (concept) name; percent-escapes are decoded. */
+                type: string;
+                /** @description The object identity; percent-escapes are decoded. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The object inside the scenario, as a grid shows it under the caller's live read rules. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NornQueriedRecord"];
+                };
+            };
+            /** @description The request was refused as invalid. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: scope or authority denied. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: the scenario or the object is absent, or the object is not readable; these are not told apart. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused (`object.snapshot_moved`, retryable). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: host failure. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+        };
+    };
+    scenario_answer: {
+        parameters: {
+            query: {
+                /** @description Organization (required). */
+                orgId: string;
+                /** @description Environment (required). */
+                environmentId: string;
+            };
+            header?: never;
+            path: {
+                /** @description The scenario id. */
+                scenarioId: string;
+                question: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The simulated answer inside the scenario. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description The request was refused as invalid. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: scope or authority denied. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: the scenario or the question is absent. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: over a resource bound. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused by a typed compute refusal. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: host failure. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+        };
+    };
+    diff_scenario: {
+        parameters: {
+            query: {
+                /** @description Organization (required). */
+                orgId: string;
+                /** @description Environment (required). */
+                environmentId: string;
+                /** @description `live` (the default) or another scenario's id. */
+                against?: string;
+                /** @description Admitted questions to compare, at most 8; repeat the parameter for each. */
+                question?: string[];
+            };
+            header?: never;
+            path: {
+                /** @description The scenario id. */
+                scenarioId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The records that differ and each question's deltas, under the caller's read rights on each side. A record is compared only where the caller reads it in both worlds, or reads it in one and it is absent from the other; a record the caller may not read on a side is left out. A question compares only buckets disclosed in both answers. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NornScenarioDiff"];
+                };
+            };
+            /** @description The request was refused as invalid. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: scope or authority denied. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused (`scenario.not_found`): a scenario is absent, discarded or not visible. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: host failure. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+        };
+    };
+    discard_scenario: {
+        parameters: {
+            query: {
+                /** @description Organization (required). */
+                orgId: string;
+                /** @description Environment (required). */
+                environmentId: string;
+            };
+            header?: never;
+            path: {
+                /** @description The scenario id. */
+                scenarioId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The scenario, discarded. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NornScenario"];
+                };
+            };
+            /** @description The request was refused: scope or authority denied, or (`scenario.owner_only`) the caller does not own it. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused (`scenario.not_found`): absent, discarded or not visible. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: host failure. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+        };
+    };
+    propose_scenario: {
+        parameters: {
+            query: {
+                /** @description Organization (required). */
+                orgId: string;
+                /** @description Environment (required). */
+                environmentId: string;
+            };
+            header?: never;
+            path: {
+                /** @description The scenario id. */
+                scenarioId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Each committed scenario call, re-issued on live as the caller through the live action path: pending on the live decision an active approval parks it as, replayed, or refused. A call no approval holds is refused `scenario.approval_required` and nothing commits on live. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NornScenarioProposal"];
+                };
+            };
+            /** @description The request was refused: scope or authority denied, or (`scenario.owner_only`) the caller does not own it. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused (`scenario.not_found`): absent, discarded or not visible. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: host failure. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+        };
+    };
+    fork_scenario: {
+        parameters: {
+            query: {
+                /** @description Organization (required). */
+                orgId: string;
+                /** @description Environment (required). */
+                environmentId: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ForkScenarioRequest"];
+            };
+        };
+        responses: {
+            /** @description The scenario, forked from the live head. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NornScenario"];
+                };
+            };
+            /** @description The request was refused as invalid. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: scope or authority denied. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused (`scenario.stale_base`, retryable): the live head moved past `atCommit`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused (`scenario.limit` or `scenario.fork_budget`): the host holds the most open scenarios, or scenario bytes, it may. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: host failure. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused (`scenario.forks_unavailable`): this host's engine does not fork. */
+            501: {
                 headers: {
                     [name: string]: unknown;
                 };

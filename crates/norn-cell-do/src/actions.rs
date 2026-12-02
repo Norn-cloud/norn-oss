@@ -1,10 +1,12 @@
 //! HOST-ACTION-2: governed action calls decided by the scope's own
 //! policy, through the kernel PDP.
+//!
 //! The policy is data in the cell's active definitions: the `policy`
 //! artifacts (the `AccessIR` form) that the cell's actions name in their
 //! `access` ref. [`ActionPolicy::compile`] lowers them to Cedar against the
 //! schema projected from the cell's model and actions. Nothing here names a
 //! pack, tenant or action.
+//!
 //! - An action is callable only when its `access` ref names a policy in the
 //!   set that is in the `AccessIR` form. An action without one is uncallable.
 //! - Each referenced policy grants only the actions that name it: a rule's
@@ -54,7 +56,7 @@ pub struct ActionPolicy {
     callable: BTreeSet<String>,
     key: ScopeKey,
     /// The projected scalar attributes of each resource type
-    /// the target values the PDP sees.
+    /// (ACTION-RESOURCE-1): the target values the PDP sees.
     resource_attributes: BTreeMap<String, BTreeMap<String, CedarAttribute>>,
     /// Whether the rules read the principal's `id`.
     principal_id: bool,
@@ -205,7 +207,8 @@ fn narrowed(
     Ok(rules)
 }
 
-/// The tenant's rules compiled against the projected schema.
+/// The tenant's rules compiled against the projected schema
+/// (ACTION-RESOURCE-1).
 struct Compiled {
     base: Pdp,
     resource_attributes: BTreeMap<String, BTreeMap<String, CedarAttribute>>,
@@ -501,12 +504,14 @@ impl ActionPolicy {
     /// PDP that the verified principal `caller` holds an explicit grant to
     /// invoke `action_id` on every concrete type in `matched_types` (the
     /// watched `objectType` and every subtype extending it).
+    ///
     /// Returns the sorted, deduplicated, non-empty Cedar policy rule ids whose
     /// `Allow` decisions authorized the grant, or `None` on any deny, empty
     /// determining policy set, uncallable action, empty roles, empty
     /// `matched_types`, or unsupported actor kind. Never falls back to
     /// inspecting role conjuncts of conditional rules: rules requiring record
     /// or context attributes fail closed here.
+    ///
     /// U2 dispatch obligation: dispatch still must require the current active
     /// automation revision and reauthorize `caller`'s live grant against the
     /// live target row under the dispatch hold.
@@ -573,7 +578,7 @@ impl ActionPolicy {
 
     /// The PDP deciding `subject`'s calls: the base rules and the call
     /// capability for exactly the callable actions, compiled on its first
-    /// call under this revision.
+    /// call under this revision (ADMIT-CACHE-1).
     fn caller_pdp(
         &self,
         subject: &str,

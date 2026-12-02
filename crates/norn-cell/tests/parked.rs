@@ -581,6 +581,9 @@ fn reissue(cell: &mut Cell, command: Command<JsonObject>) -> Result<(), CommitEr
     .map(|_| ())
 }
 
+/// The queue is stored once, at enqueue, and survives reopen. A
+/// newer generation cannot move a command to another queue, and an equal or
+/// older generation never re-executes or rewrites the stored payload.
 #[test]
 fn the_queue_is_stored_at_enqueue_and_a_reissue_never_moves_or_rewrites_it() {
     let dir = tempfile::tempdir().unwrap();
@@ -644,6 +647,9 @@ fn the_queue_is_stored_at_enqueue_and_a_reissue_never_moves_or_rewrites_it() {
     assert_eq!(version, Some("1"));
 }
 
+/// An empty queue and a head a restore fenced are different
+/// answers; a reconciled claim takes only its own target, and only at a
+/// generation above the fence.
 #[test]
 fn a_fenced_head_is_not_an_empty_queue_and_only_its_reconciled_generation_is_claimed() {
     let mut empty = fresh();

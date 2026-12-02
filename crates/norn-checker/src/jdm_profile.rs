@@ -1,21 +1,25 @@
 //! The Norn profile of `RuleIR` v2 decision graphs.
+//!
 //! A `RuleIR` v2 rule is a `GoRules` JDM graph ([`norn_ir::JdmGraph`]) evaluated
 //! literally by `zen-engine` under the Norn profile (as
+//! narrowed by the 2026-09-27 compute-boundary ruling and ). This module is
 //! the profile validator: everything a graph must satisfy before
 //! `norn-decisions` may load it. Each finding has its own stable
 //! code ([`codes`]); `fixtures/rule-ir-v2/invalid/` holds one canonical
 //! rejection fixture per T2 code, and `fixtures/ir/artifact-set/` the T3
 //! cases.
+//!
 //! # T2: one graph (`validate_jdm_graph`, run by [`crate::typed_roots::validate_rule_ir_v2_payload`])
+//!
 //! 1. **Admission**, on each node's raw `type` so a rejected node is reported
 //!    as such even when its content would not decode: `functionNode`
 //!    ([`codes::JDM_FUNCTION_NODE_REJECTED`]; JavaScript is forbidden in the
 //!    deterministic core), `customNode` including its `zen-tmpl` template
 //!    fields, which are never decoded ([`codes::JDM_CUSTOM_NODE_REJECTED`];
-//!  v1), any other `type` ([`codes::JDM_UNKNOWN_NODE_TYPE`]), and a
+//!    V1), any other `type` ([`codes::JDM_UNKNOWN_NODE_TYPE`]), and a
 //!    decision-table or switch `hitPolicy` other than `first` and `collect`
 //!    ([`codes::JDM_HIT_POLICY_REJECTED`]; other DMN policies translate or are
-//!  rejected at DMN ingress).
+//!    rejected at DMN ingress).
 //! 2. **Decode** into the closed wire types; a member that does not decode is
 //!    `rule.validation.invalid_payload` at its path.
 //! 3. **Imports**: `zen-engine` imports name policy documents (dictionaries of
@@ -37,7 +41,7 @@
 //!    last statement (anything after it is dead); `isDefault` agrees with the
 //!    empty condition ([`codes::JDM_SWITCH_DEFAULT`]). A default only
 //!    guarantees that a branch is selected; totality and output-schema
-//!  conformance come from typing and output validation.
+//!    conformance come from typing and output validation.
 //!    Every statement has an outgoing edge ([`codes::JDM_SWITCH_UNCONNECTED_BRANCH`]).
 //! 6. **Cells.** Every decision-table cell is keyed by a declared column id
 //!    ([`codes::JDM_UNKNOWN_COLUMN`]). Every expression site compiles as ZEN
@@ -78,6 +82,7 @@
 //! rules is a dependency cycle, which the resolver already rejects.
 //!
 //! # Expression typing
+//!
 //! Expression sites are syntax-checked here; type-checking them against the
 //! declared slice with `norn_expr::check_expression` is and
 //! . `zen-engine` evaluates every node's expressions with the
@@ -106,7 +111,8 @@ use crate::{Diagnostic, DiagnosticCode, Span};
 
 /// Stable diagnostic codes of the Norn profile.
 pub mod codes {
-    /// A JDM `functionNode`: arbitrary JavaScript is outside the Norn profile.
+    /// A JDM `functionNode`: arbitrary JavaScript is outside the Norn profile
+    /// ().
     pub const JDM_FUNCTION_NODE_REJECTED: &str = "rule.validation.jdm_function_node_rejected";
     /// A JDM `customNode` (and its template fields): inline custom nodes are
     /// rejected ( compute boundary; decided v1).
@@ -176,7 +182,7 @@ pub const MAX_SUB_DECISION_CLOSURE: usize = 16;
 const RULE_CODE: &str = "rule.validation.invalid_payload";
 const GRAPH: &str = "payload.graph";
 
-/// The single Norn-profile admission predicate (
+/// The single Norn-profile admission predicate.
 /// decided v1): every JDM node type except `functionNode` and `customNode`.
 #[must_use]
 pub const fn is_norn_profile_admitted(node_type: JdmNodeType) -> bool {
@@ -332,6 +338,7 @@ fn screen_nodes(raw_nodes: &[JsonValue], sink: &mut Sink<'_>) -> BTreeSet<usize>
 }
 
 /// TABLE-UNIQUE-1: every `unique` decision table is proved disjoint over its input, or refused.
+///
 /// The proof is the exhaustive finite analysis of [`crate::table_analysis::analyze_table`] over
 /// the rule's closed `inputSchema`, so it applies to a table whose only incoming edge comes from
 /// the input node. An overlap is refused with its witness input and matching rows. A table whose

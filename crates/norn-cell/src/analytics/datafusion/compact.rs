@@ -2,6 +2,7 @@
 //! sync; once more than [`COMPACT_AFTER`] are published, they are replaced
 //! by one segment of resolved versions: every version they hold, each with
 //! the commit interval the segments give it, tombstones dropped.
+//!
 //! The replacement is a streaming k-way merge, never the table's history in
 //! memory: every segment is in identity order ([`mirror::identity_order`]),
 //! each is read a bounded batch at a time, and one identity's rows across

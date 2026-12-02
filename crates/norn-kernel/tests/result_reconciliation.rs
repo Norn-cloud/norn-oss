@@ -9,6 +9,7 @@
 
 //! Result reconciliation: the
 //! fixtures over the records in `fixtures/function`.
+//!
 //! Every case asserts the decision and that no refused result advances the
 //! transition: unrelated-commit tolerance, a relevant-state change, a phantom
 //! insert and delete under a predicate token, a collection epoch, revoked

@@ -826,6 +826,7 @@ impl ObservedLinkClaim {
     /// OBS-LINK-CONTRIBUTION-1: one source row/role contributes through a mapping.
     /// A new occurrence or mapping version replaces that contribution, preserving
     /// every earlier claim as evidence.
+    ///
     /// # Errors
     /// The contribution cannot be canonically encoded.
     pub fn contribution_id(&self) -> Result<String, crate::canonical::CanonicalJsonError> {

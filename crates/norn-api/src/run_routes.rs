@@ -1,7 +1,9 @@
 //! RUN-ROUTES-1: start, read and list runs of installed flows.
+//!
 //! A run is the object of its flow's generated Run type, keyed by its run id;
 //! its state is that type's lifecycle (the flow's state machine). The cell's
 //! run ledger (RUN-LEDGER-1) indexes runs for reads and is never authority.
+//!
 //! `POST /v1/runs` starts a run of an installed flow: the flow's `decide` rule
 //! evaluates its start turn, and the cell commits the run object, the first
 //! steps' commands and the ledger row in one commit. `GET /v1/runs/{id}`
@@ -11,6 +13,7 @@
 //! a run holds no grants of its own. Every run read passes the ordinary
 //! `values` read gate on the run's object type, and a run the caller may not
 //! read is indistinguishable from an absent one.
+//!
 //! A run document carries its step timeline, rebuilt from the run object's
 //! committed versions: each lifecycle state that waits on a step opens that
 //! step, the next state closes it, and a terminal state ends the run. A step
@@ -441,6 +444,7 @@ fn find_artifact<'a>(artifacts: &'a [Value], id: &str, kind: &str) -> Option<&'a
 /// cell can no longer produce (the starting set holds no rule at the pinned
 /// version) is refused, so a timer of the run stays due rather than running
 /// under a rule the run never started with.
+///
 /// # Errors
 /// `run.flow_not_found` for a retired flow; a host failure when the pin is
 /// unavailable.

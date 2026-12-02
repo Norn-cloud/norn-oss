@@ -26,7 +26,7 @@ pub(super) struct Segment {
     pub sha256: String,
 }
 
-/// One mirrored link edge: its state after its last change.
+/// One mirrored link edge (METRIC-GRAIN-LINK-1): its state after its last change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Edge {
     /// The source object.

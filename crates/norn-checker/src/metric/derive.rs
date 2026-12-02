@@ -136,6 +136,7 @@ impl MetricSpace {
 /// METRIC-DERIVE-1: derive sums and conservation ratios from the admitted
 /// ontology `view`'s consumer sees, at an explicitly selected law scope. Units never grant additivity.
 /// Conditional, advisory and state-limited laws do not refine a population.
+///
 /// # Errors
 /// Returns ordinary law diagnostics if the law set is not admitted, or an
 /// existing complexity diagnostic if candidate construction exceeds its bound.

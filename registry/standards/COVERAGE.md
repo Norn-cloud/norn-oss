@@ -67,7 +67,7 @@ then planned work first, then id.
 
 | # | Entry | Domain | SAP parity | Mapping | Issue | Norn targets |
 | ---: | --- | --- | --- | --- | --- | --- |
-| 1 | `apache-ofbiz` | canon-systems | P0 | planned | — | canon.Party, canon.PartyRole, canon.Item, canon.Catalog, canon.Holding, canon.OrderLine, canon.Delivery, canon.Posting, canon.Settlement, core.Order, core.Hold, core.Claim, core.Process, core.Conversion, core.LedgerEffect, LawIR, *Invoice*, *Account*, *FiscalPeriod*, *PriceRule*, *Return* |
+| 1 | `apache-ofbiz` | canon-systems | P0 | planned | — | canon.Party, canon.PartyRole, canon.Item, canon.Catalog, canon.Holding, canon.OrderLine, canon.Delivery, canon.Posting, canon.Settlement, core.Commitment, core.Hold, core.Claim, core.Process, core.Conversion, core.LedgerEffect, LawIR, *Invoice*, *Account*, *FiscalPeriod*, *PriceRule*, *Return* |
 | 2 | `berlin-group-openfinance-ais` | payments | P0 | none | — | canon.Settlement, canon.SettlementObservation, core.EconomicEvent, *BankAccount*, *PaymentInstruction* |
 | 3 | `brazil-nfe` | einvoicing-tax | P0 | none | — | core.Claim, canon.Party, canon.Item, canon.OrderLine, *Invoice*, *TaxRule*, *TaxCategory* |
 | 4 | `cpa-2-2` | products-units | P0 | none | — | canon.Item, canon.Catalog, *ProductClassification* |
@@ -99,9 +99,9 @@ then planned work first, then id.
 | `core.Resource` | 17 |
 | `std.value_types` | 14 |
 | `canon.Catalog` | 12 |
+| `core.Commitment` | 11 |
 | `core.LedgerEffect` | 11 |
 | `canon.PartyRole` | 10 |
-| `core.Commitment` | 10 |
 | `core.Conversion` | 10 |
 | `norn.ObservedLinkClaim` | 10 |
 | `core.Entitlement` | 9 |
@@ -110,7 +110,6 @@ then planned work first, then id.
 | `core.value_types` | 3 |
 | `core.Hold` | 2 |
 | `core.Exchange` | 1 |
-| `core.Order` | 1 |
 
 | Proposed concept (not yet in the registry) | Entries |
 | --- | ---: |

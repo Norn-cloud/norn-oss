@@ -1,5 +1,6 @@
 //! `norn dev --load <snapshot>`: recorded source rows through the cell's own
 //! mapping path (the recorded half).
+//!
 //! Each row of a recorded snapshot becomes one raw observation, delivered in
 //! pages of consecutive rows of one dataset (OBS-PAGE-1). The cell captures
 //! each row as mapping evidence (`inject_mapping_page`), recomputes the
@@ -7,6 +8,7 @@
 //! their retained source bundles (`process_mapping_page`, OBS-EVIDENCE-1). Nothing
 //! here writes an object or a lineage record itself, so `/lineage` of a
 //! loaded object resolves to the exact source row and mapping pin.
+//!
 //! `--load` runs in the host process when the cell is opened or first
 //! provisioned, before anything is served; a refused snapshot or a
 //! quarantined row ends the session (DEV-LOAD-REFUSED-1). While serving, the
@@ -14,6 +16,7 @@
 //! by the cell's policy as on a hosted cell. Loading is idempotent: a row
 //! already captured is not captured again, and evidence already consumed is
 //! not mapped again.
+//!
 //! A snapshot is a recorded export ([`crate::recorded`]): its snapshot rows,
 //! then its incremental changes (RECORDED-INCREMENTAL-1).
 
@@ -185,7 +188,7 @@ fn frame(file: &str, recorded: &Recorded) -> Result<std::collections::VecDeque<P
 type Page = (String, Vec<Observed<RuntimeValue>>);
 
 /// Capture one page; `None` when the cell captured nothing because the page
-/// would capture a dispute after a record it commits:
+/// would capture a dispute after a record it commits (OBS-LINK-DISPUTE-1):
 /// its records go back to the front of `pages`, one page each, so each is
 /// captured and committed in order, as one by one.
 fn capture_page(
@@ -272,12 +275,21 @@ mod tests {
             .collect()
     }
 
+    fn core_or_rea(id: &str) -> PathBuf {
+        let core = repo().join(format!("registry/core/artifacts/{id}.json"));
+        if core.exists() {
+            core
+        } else {
+            repo().join(format!("registry/packs/rea/artifacts/{id}.json"))
+        }
+    }
+
     /// Every artifact the template copies into a project.
     fn artifacts() -> Vec<Value> {
         let template = template();
         let mut paths: Vec<PathBuf> = names(&template["core"])
             .iter()
-            .map(|id| repo().join(format!("registry/core/artifacts/{id}.json")))
+            .map(|id| core_or_rea(id))
             .collect();
         for pack in names(&template["packs"]) {
             let dir = repo().join(format!("registry/packs/{pack}/artifacts"));
@@ -309,7 +321,7 @@ mod tests {
         let mut ids: Vec<String> = reserved
             .iter()
             .map(|name| {
-                let path = repo().join(format!("registry/core/artifacts/{name}.json"));
+                let path = core_or_rea(name);
                 let artifact: Value =
                     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
                 artifact["artifactId"].as_str().unwrap().to_owned()
@@ -326,8 +338,12 @@ mod tests {
 
     #[test]
     fn the_synthetic_exports_load_whole_snapshot_and_incremental() {
-        let admitted = crate::dev::admit::admit(&artifacts(), 1_000, false)
-            .unwrap_or_else(|refused| panic!("{:#?}", refused.diagnostics));
+        let admitted = crate::dev::admit::admit(
+            &artifacts(),
+            1_000,
+            norn_api::action_admission::Serving::ACTIONS,
+        )
+        .unwrap_or_else(|refused| panic!("{:#?}", refused.diagnostics));
         let scope = "local/dev";
         let directory = tempfile::tempdir().unwrap();
         let engine = NativeEngine::open(

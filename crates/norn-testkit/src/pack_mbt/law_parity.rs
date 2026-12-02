@@ -1,4 +1,5 @@
 //! `LAW-EXAMPLE-1` → real cell runtime parity driver.
+//!
 //! Replays every [`LawExampleCase`] through both `norn-checker`
 //! (`evaluate_runtime`) and a real [`PackHost::commit`], asserting exact
 //! agreement on law pin `(artifact_id, law_id)`, subject key, and

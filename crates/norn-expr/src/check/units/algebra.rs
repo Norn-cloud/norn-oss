@@ -184,3 +184,52 @@ pub(crate) fn destination<U: Clone + Eq, C: Clone + Eq>(
         || matches!((found, expected), (Operand::Dimensionless, Operand::Legacy))
         || join(found, expected).is_some()
 }
+
+/// VAL-RATE, exhaustive over identity domains derived from types (`EnumIter`).
+///
+/// `admit` observes unit and currency identities only through `Clone` and
+/// `Eq`, so two identities per kind realise every equal/unequal outcome it can
+/// branch on; every rate, quantity and rate pair over them is checked.
+#[cfg(test)]
+mod tests {
+    use super::{Operand, Operation, admit};
+    use strum::IntoEnumIterator;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, strum::EnumIter)]
+    enum Unit {
+        Kilogram,
+        Litre,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, strum::EnumIter)]
+    enum Currency {
+        Egp,
+        Usd,
+    }
+
+    fn identities() -> impl Iterator<Item = (Currency, Unit)> {
+        Currency::iter().flat_map(|currency| Unit::iter().map(move |unit| (currency, unit)))
+    }
+
+    #[test]
+    fn val_rate_only_matching_identities_cancel() {
+        for (currency, unit) in identities() {
+            let rate: Operand<Unit, Currency> = Operand::Rate(currency, unit);
+            for other_unit in Unit::iter() {
+                let quantity = Operand::Quantity(other_unit);
+                let money = (unit == other_unit).then_some((Operand::Money(currency), None));
+                assert_eq!(admit(Operation::Multiply, &rate, &quantity), money);
+                assert_eq!(admit(Operation::Multiply, &quantity, &rate), money);
+            }
+            for (other_currency, other_unit) in identities() {
+                let other = Operand::Rate(other_currency, other_unit);
+                let same = currency == other_currency && unit == other_unit;
+                for op in [Operation::Add, Operation::Subtract, Operation::Compare] {
+                    assert_eq!(admit(op, &rate, &other).is_some(), same, "{op:?}");
+                }
+                assert!(admit(Operation::Multiply, &rate, &other).is_none());
+            }
+            assert!(admit(Operation::Divide, &Operand::Dimensionless, &rate).is_none());
+        }
+    }
+}

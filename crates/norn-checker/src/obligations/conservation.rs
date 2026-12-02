@@ -1,4 +1,5 @@
 //! CONS-LINEAR-1: exact coefficient checking, conditional on a trusted lowering.
+//!
 //! This module accepts a mathematical transition system, not declarations. Its
 //! success is not application evidence: the source-bound adapter must establish
 //! complete writer coverage, the declared functional and faithful affine deltas.
@@ -41,6 +42,7 @@ pub struct Coordinate {
 }
 
 /// The storage identity of a coordinate such as `Account.balance[from]`.
+///
 /// Rows are identified the way the kernel identifies them: the root type of
 /// the object's hierarchy plus the key (`CommitModel::canonical`). Labels,
 /// scope bindings (book, currency) and units never separate storage, so two

@@ -22,6 +22,8 @@ mod action_compensation;
 mod action_effect_program;
 #[path = "action_firing.rs"]
 mod action_firing;
+#[path = "action_interval.rs"]
+mod action_interval;
 #[path = "action_slice_set.rs"]
 mod action_slice_set;
 #[path = "analytics_and_units.rs"]
@@ -114,6 +116,8 @@ mod norm_precedence;
 mod object_types;
 #[path = "obligations.rs"]
 mod obligations;
+#[path = "ontology_corpus.rs"]
+mod ontology_corpus;
 #[path = "ontology_link.rs"]
 mod ontology_link;
 #[path = "ontology_lint.rs"]

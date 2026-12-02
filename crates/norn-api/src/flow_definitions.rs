@@ -475,7 +475,7 @@ pub fn recheck(flow: &Flow, bindings: &BTreeMap<String, u64>) -> Result<(), Refu
 /// a person and the run waits for their server-issued receipt.
 pub const DECISION_FUNCTION: &str = "norn.decision";
 
-/// The built-in function a read-only question step is lowered to.
+/// The built-in function a read-only question step is lowered to (QUESTION-STEP-1).
 pub const QUESTION_FUNCTION: &str = "norn.question";
 
 /// The plain-words restatement of a flow payload, from its IR: what
@@ -483,6 +483,7 @@ pub const QUESTION_FUNCTION: &str = "norn.question";
 /// label (or id), with the tool and exact version it calls, or the person
 /// it asks. A signer signs these words before the flow can change what the
 /// system does. Deterministic: the same payload always restates the same.
+///
 /// # Errors
 /// The payload is not a flow or its commands are not verifiable.
 pub fn restate(canonical: &str) -> Result<String, String> {

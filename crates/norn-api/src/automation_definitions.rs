@@ -1,8 +1,10 @@
 //! The `automation` retained-definition kind (`AUTOMATION-1`).
+//!
 //! An automation is a declarative When / If / Then definition admitted by
 //! `norn-checker` ([`norn_checker::automation::check_automation`]) and
 //! validated against `norn-kernel`'s closed action input validator
 //! ([`norn_kernel::validate_automation_static_input`]).
+//!
 //! At admission and install, the host verifies the installing author's grant
 //! through the scoped Cedar PDP across the watched `objectType` and every
 //! subtype extending it, and binds an attenuated, revocable delegation citing
@@ -131,6 +133,7 @@ pub fn automation_approved_key(decision_id: &str) -> Result<String, Refusal> {
 /// Deterministic revocable delegation id binding one automation revision to its
 /// installing author's attenuated grant and permitting parent Cedar policy ids
 /// (Core 05 `AUTH-ATTENUATE-1`).
+///
 /// # Errors
 /// Canonical JSON encoding failure.
 pub fn delegation_id(
@@ -291,6 +294,7 @@ fn exact_static_input(payload: &RuntimeValue) -> Option<&RuntimeValue> {
 }
 
 /// Deterministic plain-words restatement signed by the installing author.
+///
 /// # Errors
 /// Returns a reason string if `canonical` is not a well-formed automation payload.
 pub fn restate(canonical: &str) -> Result<String, String> {

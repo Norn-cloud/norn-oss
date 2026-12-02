@@ -1,5 +1,6 @@
 //! Core 08 (E1): admitted `QuestionIR` evaluation under a fork's
 //! `World` pin and exact host-side world comparison composition.
+//!
 //! - [`CellStore::evaluate_question_in_fork`] runs the real exact question
 //!   evaluator over a forked store, enforces the same read PDP visibility and
 //!   quarantine/exclusion rules, stamps `simulated: true`, rebinds
@@ -121,6 +122,7 @@ pub struct WorldCompareResult {
 }
 
 /// Domain-separated query pin for a forked world (`FORK-PIN-1`).
+///
 /// # Errors
 /// Canonical JSON encoding errors.
 pub fn fork_query_pin(base_query_pin: &str, pin: &ForkPin) -> Result<String, CellError> {
@@ -128,6 +130,7 @@ pub fn fork_query_pin(base_query_pin: &str, pin: &ForkPin) -> Result<String, Cel
 }
 
 /// Content-addressed result pin for a forked world (`FORK-PIN-1`).
+///
 /// # Errors
 /// Canonical JSON encoding errors.
 pub fn fork_result_pin(
@@ -160,12 +163,14 @@ impl<E: SqlEngine> CellStore<E> {
     /// Core 08 (`WORLD-ISOLATE-1`, `FORK-PIN-1`, `FORK-EVIDENCE-1`): evaluate
     /// an admitted [`QuestionPlan`] inside a forked store under its durable
     /// [`ForkPin`].
+    ///
     /// Enforces the exact same scope check, read PDP `visible` predicate,
     /// quarantine exclusions, and exact arithmetic as [`Self::evaluate_question`],
     /// then stamps `simulated: true`, binds `context.world` to the fork's world
     /// id, and domain-separates `query_pin` and `lineage_ref` with the fork pin
     /// so fork caches, subscriptions, and lineage refs never collide with `main`
     /// or sibling/nested forks.
+    ///
     /// # Errors
     /// `core.world.simulation_forbidden` when called on a non-fork (`main`)
     /// store; `core.world.fork_invalid_world` if `context.world` names an

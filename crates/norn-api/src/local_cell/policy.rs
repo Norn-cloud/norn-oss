@@ -1,7 +1,7 @@
 //! Fail-closed scope, role, object-read, and disclosure policy for [`super::LocalCell`].
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, RwLock};
 
 use norn_cell::engine::NativeEngine;
@@ -35,6 +35,9 @@ pub struct LocalActor {
     pub user_id: String,
     /// Explicit roles conferred on this caller (empty roles fail closed).
     pub roles: Vec<String>,
+    /// A concrete ontology identity established by the trusted local transport.
+    /// It is never inferred from an untyped subject id or role name.
+    pub represents: Option<norn_ir::entitlement::ObjectRef>,
 }
 
 impl LocalActor {
@@ -44,6 +47,7 @@ impl LocalActor {
         Self {
             user_id: user_id.into(),
             roles,
+            represents: None,
         }
     }
 
@@ -53,11 +57,22 @@ impl LocalActor {
         Self {
             user_id: user_id.into(),
             roles: vec!["owner".to_owned()],
+            represents: None,
         }
+    }
+
+    /// Bind an ontology identity established by the local authentication boundary.
+    #[must_use]
+    pub fn representing(mut self, resource: norn_ir::entitlement::ObjectRef) -> Self {
+        self.represents = Some(resource);
+        self
     }
 
     pub(super) fn is_valid(&self) -> bool {
         !self.user_id.trim().is_empty()
+            && self.represents.as_ref().is_none_or(|resource| {
+                !resource.object_type.as_str().trim().is_empty() && !resource.key.trim().is_empty()
+            })
             && !self.roles.is_empty()
             && self.roles.iter().all(|role| !role.trim().is_empty())
     }
@@ -73,8 +88,20 @@ impl LocalActor {
     }
 }
 
+/// The shared policy cache of one [`super::LocalCell`]. Each operation reads
+/// one immutable snapshot from it and keeps that snapshot for its duration.
+pub(super) type PolicySlot = Arc<RwLock<Arc<PolicySnapshot>>>;
+
+/// The authority one operation runs under: the snapshot it captured
+/// atomically with its definitions version, keyed to the cell it came from.
+struct BoundAuthority {
+    slot: PolicySlot,
+    snapshot: Arc<PolicySnapshot>,
+}
+
 thread_local! {
     static ACTIVE_ACTOR: RefCell<Option<LocalActor>> = const { RefCell::new(None) };
+    static ACTIVE_AUTHORITY: RefCell<Option<BoundAuthority>> = const { RefCell::new(None) };
 }
 
 struct ActorGuard(Option<LocalActor>);
@@ -88,11 +115,39 @@ impl Drop for ActorGuard {
     }
 }
 
+struct AuthorityGuard(Option<BoundAuthority>);
+
+impl Drop for AuthorityGuard {
+    fn drop(&mut self) {
+        let previous = self.0.take();
+        ACTIVE_AUTHORITY.with(|slot| {
+            let _replaced = slot.replace(previous);
+        });
+    }
+}
+
 pub(super) fn with_actor<T>(actor: Option<&LocalActor>, run: impl FnOnce() -> T) -> T {
     let next = actor.filter(|candidate| candidate.is_valid()).cloned();
     let previous = ACTIVE_ACTOR.with(|slot| slot.replace(next));
     let _guard = ActorGuard(previous);
     run()
+}
+
+/// [`with_actor`], with every policy decision of `run` for the cell owning
+/// `slot` made by `snapshot`, never by a cache another request refreshed.
+pub(super) fn with_authority<T>(
+    actor: Option<&LocalActor>,
+    slot: &PolicySlot,
+    snapshot: &Arc<PolicySnapshot>,
+    run: impl FnOnce() -> T,
+) -> T {
+    let bound = BoundAuthority {
+        slot: Arc::clone(slot),
+        snapshot: Arc::clone(snapshot),
+    };
+    let previous = ACTIVE_AUTHORITY.with(|active| active.replace(Some(bound)));
+    let _guard = AuthorityGuard(previous);
+    with_actor(actor, run)
 }
 
 pub(super) fn current_actor() -> Option<LocalActor> {
@@ -101,10 +156,28 @@ pub(super) fn current_actor() -> Option<LocalActor> {
 
 pub(super) struct LocalPolicy {
     pub(super) scope: CellScope,
-    pub(super) policies: Arc<RwLock<PolicySnapshot>>,
+    pub(super) policies: PolicySlot,
 }
 
 impl LocalPolicy {
+    /// The snapshot bound for this cell's current operation, else the cell's
+    /// cached snapshot. A poisoned cache fails closed.
+    fn snapshot(&self) -> Arc<PolicySnapshot> {
+        let bound = ACTIVE_AUTHORITY.with(|active| {
+            active
+                .borrow()
+                .as_ref()
+                .filter(|bound| Arc::ptr_eq(&bound.slot, &self.policies))
+                .map(|bound| Arc::clone(&bound.snapshot))
+        });
+        bound.unwrap_or_else(|| {
+            self.policies.read().map_or_else(
+                |_poisoned| Arc::new(PolicySnapshot::fail_closed()),
+                |cached| Arc::clone(&cached),
+            )
+        })
+    }
+
     fn active_matching(expected_actor: Option<&str>) -> Option<LocalActor> {
         let active = current_actor()?;
         let expected = expected_actor?;
@@ -117,13 +190,7 @@ impl LocalPolicy {
         action_id: &str,
         stage: &EvalStage<'_>,
     ) -> Result<(), String> {
-        let Ok(snapshot) = self.policies.read() else {
-            return Err(format!(
-                "{}: local policy lock poisoned",
-                codes::AUTHZ_DENIED
-            ));
-        };
-        snapshot.authorize_action(actor, action_id, stage)
+        self.snapshot().authorize_action(actor, action_id, stage)
     }
 }
 
@@ -168,7 +235,26 @@ impl Authorizer for LocalPolicy {
         else {
             return Err(read_denied());
         };
+        let resource = request.access.resource();
+        if resource.scope.org != self.scope.org_id
+            || resource.scope.environment.as_deref() != Some(self.scope.environment_id.as_str())
+            || resource.scope.tenant.is_some()
+            || resource.scope.workspace.is_some()
+            || resource.scope.business_unit.is_some()
+        {
+            return Err(read_denied());
+        }
+        let declared = self.snapshot().authorize_read(
+            &actor,
+            &resource.object_type,
+            &EvalStage::ReadCollection {
+                scope: &self.scope,
+                target_type: &resource.object_type,
+                defer_relations: true,
+            },
+        )?;
         let allowed = match request.capability {
+            ReadCapability::Population | ReadCapability::Values if declared => true,
             ReadCapability::Population => actor.has_any(&STANDARD_ROLES),
             ReadCapability::Values => actor.has_any(&["member", "admin", "owner"]),
             ReadCapability::Sources => actor.has_any(&["admin", "owner"]),
@@ -199,12 +285,25 @@ impl Authorizer for LocalPolicy {
         if kernel_scope_matches_cell(&self.scope, request.scope).is_err() {
             return Err(ActionDenial::Invisible);
         }
-        let pre_storage = EvalStage::PreStorage { scope: &self.scope };
-        if actor.has_any(&["member", "admin", "owner"])
-            || self
-                .authorize_action(&actor, &request.action.action_id, &pre_storage)
-                .is_ok()
-        {
+        let declared = self
+            .snapshot()
+            .authorize_read(
+                &actor,
+                request.target.object_type.as_str(),
+                &EvalStage::Kernel {
+                    cell_scope: &self.scope,
+                    request_scope: request.scope,
+                    target_type: request.target.object_type.as_str(),
+                    target_values: request.target_values,
+                },
+            )
+            .map_err(|_denied| ActionDenial::Invisible)?;
+        if declared {
+            return Ok(());
+        }
+        // A perform grant never implies disclosure. Undeclared types use
+        // the same local Values role table as ordinary object reads.
+        if actor.has_any(&["member", "admin", "owner"]) {
             Ok(())
         } else {
             Err(ActionDenial::Invisible)
@@ -221,16 +320,56 @@ impl Authorizer for LocalPolicy {
         if kernel_scope_matches_cell(&self.scope, request.scope).is_err() {
             return Err(ActionDenial::Invisible);
         }
-        let pre_storage = EvalStage::PreStorage { scope: &self.scope };
-        if actor.has_any(&["member", "admin", "owner"])
-            || self
-                .authorize_action(&actor, &request.action.action_id, &pre_storage)
-                .is_ok()
+        let snapshot = self.snapshot();
+        // Aggregates, link lists and predicate lists read many rows: they need
+        // full read of every type they can return, decided without touching
+        // rows, so a hidden row can never change their outcome or refusal.
+        let multi_row = request
+            .action
+            .aggregates
+            .iter()
+            .any(|aggregate| aggregate.object_type == *request.object_type)
+            || request
+                .action
+                .slice
+                .iter()
+                .any(|entry| entry.is_list() && entry.object_type == *request.object_type);
+        if multi_row
+            && !snapshot.authorize_full_read(&actor, request.object_type.as_str(), &self.scope)
         {
+            return Err(ActionDenial::Invisible);
+        }
+        let declared = snapshot
+            .authorize_read(
+                &actor,
+                request.object_type.as_str(),
+                &EvalStage::ReadCollection {
+                    scope: &self.scope,
+                    target_type: request.object_type.as_str(),
+                    defer_relations: false,
+                },
+            )
+            .map_err(|_denied| ActionDenial::Invisible)?;
+        if declared {
+            return Ok(());
+        }
+        // A perform grant never implies disclosure. Undeclared types use
+        // the same local Values role table as ordinary object reads.
+        if actor.has_any(&["member", "admin", "owner"]) {
             Ok(())
         } else {
             Err(ActionDenial::Invisible)
         }
+    }
+
+    fn authority_version(&self) -> Option<u64> {
+        ACTIVE_AUTHORITY.with(|active| {
+            active
+                .borrow()
+                .as_ref()
+                .filter(|bound| Arc::ptr_eq(&bound.slot, &self.policies))
+                .map(|bound| bound.snapshot.version().unwrap_or(0))
+        })
     }
 
     fn verified_principal(&self, actor: &str) -> Option<norn_cell::flow_run::RunStarter> {
@@ -292,9 +431,17 @@ fn build_read_access(
     )
 }
 
-pub(super) struct LocalObjectAccess;
+pub(super) struct LocalObjectAccess<'a> {
+    pub(super) snapshot: Arc<PolicySnapshot>,
+    pub(super) host: &'a crate::host::DevHost<NativeEngine>,
+    pub(super) version: (u64, Option<(u64, u64)>),
+}
 
-impl ObjectAccess for LocalObjectAccess {
+impl ObjectAccess for LocalObjectAccess<'_> {
+    fn read_version(&self) -> Option<(u64, Option<(u64, u64)>)> {
+        Some(self.version)
+    }
+
     fn access(
         &self,
         scope: &CellScope,
@@ -303,6 +450,49 @@ impl ObjectAccess for LocalObjectAccess {
         object_type: &str,
         row: Option<&ObjectRecord>,
     ) -> Result<norn_kernel::authz::AccessRequest, Refusal> {
+        let active = LocalPolicy::active_matching(Some(actor)).ok_or_else(read_denied)?;
+        let mut relations = BTreeSet::new();
+        {
+            let cell = self.host.cell()?;
+            let reader = cell.store().read();
+            if crate::object_routes::version_of(&reader)? != self.version {
+                return Err(crate::object_routes::snapshot_moved());
+            }
+            if let (Some(row), Some(represents)) = (row, active.represents.as_ref()) {
+                for role in self.snapshot.relation_roles(object_type) {
+                    // Reuse the kernel host's typed point lookup: it checks
+                    // canonical target identity, link liveness and disputes.
+                    let key = norn_kernel::LinkKey::new(
+                        norn_kernel::FactKey::new(&row.object_type, &row.id),
+                        &role,
+                        norn_kernel::FactKey::new(represents.object_type.as_str(), &represents.key),
+                    );
+                    if norn_kernel::CellHost::load_link(&*cell, &key)
+                        .is_ok_and(|link| link.exists())
+                    {
+                        relations.insert(role);
+                    }
+                }
+            }
+            if crate::object_routes::version_of(&reader)? != self.version {
+                return Err(crate::object_routes::snapshot_moved());
+            }
+        }
+        let values = row.map(|record| &record.values);
+        let stage = row.map_or(
+            EvalStage::ReadCollection {
+                scope,
+                target_type: object_type,
+                defer_relations: true,
+            },
+            |_| EvalStage::Read {
+                scope,
+                target_type: object_type,
+                target_values: values,
+                relations: Some(&relations),
+            },
+        );
+        self.snapshot.authorize_read(&active, object_type, &stage)?;
         Ok(build_read_access(
             scope,
             actor,

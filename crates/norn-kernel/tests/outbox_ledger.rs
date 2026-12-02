@@ -97,6 +97,16 @@ const fn consumed(operation: OperationKey, generation: u64, commit_seq: u64) -> 
     }
 }
 
+type Applied = Result<ApplyStatus, OutboxLedgerRefusal>;
+
+/// Applies each record in order, asserting its exact outcome.
+#[track_caller]
+fn assert_applies(ledger: &mut OperationLedger, cases: &[(OutboxRecord, Applied)]) {
+    for (record, expected) in cases {
+        assert_eq!(&ledger.apply(record), expected, "{record:?}");
+    }
+}
+
 #[test]
 fn old_result_never_settles_new_generation_and_attaches_to_original_via_dispatch_proof() {
     let op = op_key("pay/1");
@@ -173,107 +183,47 @@ fn old_result_never_settles_new_generation_and_attaches_to_original_via_dispatch
 
 #[test]
 fn same_generation_payload_divergence_fails_closed_and_identical_replay_is_idempotent() {
+    use OutboxLedgerRefusal::{PayloadDiverged, QueueChanged};
+    use ProviderDedupContract::{None as NoDedup, OperationKeyIdempotent as Idem};
+    use Queue::{Fifo, Parked};
     let op = op_key("order/42");
-    let mut ledger = OperationLedger::start(&req(
-        op,
-        1,
-        Queue::Fifo,
-        0x01,
-        ProviderDedupContract::None,
-        1,
-    ))
-    .unwrap();
+    let mut ledger = OperationLedger::start(&req(op, 1, Fifo, 0x01, NoDedup, 1)).unwrap();
     assert_eq!(
-        ledger.apply(&req(
-            op,
-            1,
-            Queue::Fifo,
-            0x01,
-            ProviderDedupContract::None,
-            2
-        )),
+        ledger.apply(&req(op, 1, Fifo, 0x01, NoDedup, 2)),
         Ok(ApplyStatus::IdempotentDuplicate)
     );
 
     let before = ledger.clone();
-    assert_eq!(
-        ledger.apply(&req(
-            op,
-            1,
-            Queue::Fifo,
-            0x02,
-            ProviderDedupContract::None,
-            3
-        )),
-        Err(OutboxLedgerRefusal::PayloadDiverged)
-    );
-    assert_eq!(
-        ledger.apply(&req(
-            op,
-            1,
-            Queue::Fifo,
-            0x01,
-            ProviderDedupContract::OperationKeyIdempotent,
-            4,
-        )),
-        Err(OutboxLedgerRefusal::PayloadDiverged)
-    );
-    assert_eq!(
-        ledger.apply(&req(
-            op,
-            1,
-            Queue::Parked,
-            0x01,
-            ProviderDedupContract::None,
-            5
-        )),
-        Err(OutboxLedgerRefusal::QueueChanged)
-    );
-    assert_eq!(
-        ledger.apply(&req(
-            op,
-            2,
-            Queue::Parked,
-            0x01,
-            ProviderDedupContract::None,
-            6
-        )),
-        Err(OutboxLedgerRefusal::QueueChanged)
+    assert_applies(
+        &mut ledger,
+        &[
+            (req(op, 1, Fifo, 0x02, NoDedup, 3), Err(PayloadDiverged)),
+            (req(op, 1, Fifo, 0x01, Idem, 4), Err(PayloadDiverged)),
+            (req(op, 1, Parked, 0x01, NoDedup, 5), Err(QueueChanged)),
+            (req(op, 2, Parked, 0x01, NoDedup, 6), Err(QueueChanged)),
+        ],
     );
     assert_eq!(ledger, before);
 }
 
 #[test]
 fn ambiguous_dispatch_without_dedup_contract_requires_durable_reconciliation() {
+    use ProviderDedupContract::{None as NoDedup, OperationKeyIdempotent as Idem};
+    use Queue::Fifo;
     let op = op_key("wire/7");
-    let mut ledger = OperationLedger::replay(&[
-        req(op, 1, Queue::Fifo, 0xaa, ProviderDedupContract::None, 1),
-        dispatched(op, 1, 2),
-    ])
-    .unwrap();
+    let mut ledger =
+        OperationLedger::replay(&[req(op, 1, Fifo, 0xaa, NoDedup, 1), dispatched(op, 1, 2)])
+            .unwrap();
     let before = ledger.clone();
 
-    assert_eq!(
-        ledger.apply(&req(
-            op,
-            2,
-            Queue::Fifo,
-            0xaa,
-            ProviderDedupContract::None,
-            3
-        )),
-        Err(OutboxLedgerRefusal::AmbiguousDispatchRequiresReconciliation { generation: 1 })
-    );
-    assert_eq!(
-        ledger.apply(&req(
-            op,
-            2,
-            Queue::Fifo,
-            0xaa,
-            ProviderDedupContract::OperationKeyIdempotent,
-            3,
-        )),
-        Err(OutboxLedgerRefusal::AmbiguousDispatchRequiresReconciliation { generation: 1 })
+    let ambiguous: Applied =
+        Err(OutboxLedgerRefusal::AmbiguousDispatchRequiresReconciliation { generation: 1 });
+    assert_applies(
+        &mut ledger,
+        &[
+            (req(op, 2, Fifo, 0xaa, NoDedup, 3), ambiguous),
+            (req(op, 2, Fifo, 0xaa, Idem, 3), ambiguous),
+        ],
     );
     assert_eq!(ledger, before);
 
@@ -289,25 +239,13 @@ fn ambiguous_dispatch_without_dedup_contract_requires_durable_reconciliation() {
         ledger.head_projection().state,
         OutboxState::OutcomeUnknown { generation: 1 }
     );
-    assert_eq!(
-        ledger.apply(&reconciled(
-            op,
-            1,
-            ReconciliationDecision::AuthorizeReissue { next_generation: 2 },
-            5,
-        )),
-        Ok(ApplyStatus::Applied)
-    );
-    assert_eq!(
-        ledger.apply(&req(
-            op,
-            2,
-            Queue::Fifo,
-            0xbb,
-            ProviderDedupContract::None,
-            6
-        )),
-        Ok(ApplyStatus::Applied)
+    let reissue = ReconciliationDecision::AuthorizeReissue { next_generation: 2 };
+    assert_applies(
+        &mut ledger,
+        &[
+            (reconciled(op, 1, reissue, 5), Ok(ApplyStatus::Applied)),
+            (req(op, 2, Fifo, 0xbb, NoDedup, 6), Ok(ApplyStatus::Applied)),
+        ],
     );
     assert_eq!(ledger.active_generation(), 2);
 }
@@ -369,15 +307,9 @@ fn restore_fence_blocks_idempotent_reissue_and_pre_restore_consumption_until_rec
         generation: 1,
         claim_commit_seq: 2,
     };
+    let idem = ProviderDedupContract::OperationKeyIdempotent;
     let mut ledger = OperationLedger::replay(&[
-        req(
-            op,
-            1,
-            Queue::Fifo,
-            0xaa,
-            ProviderDedupContract::OperationKeyIdempotent,
-            1,
-        ),
+        req(op, 1, Queue::Fifo, 0xaa, idem, 1),
         dispatched(op, 1, 2),
         dispatch_outcome(op, 1, proof, true, 0xfe, 3),
         OutboxRecord {
@@ -393,48 +325,26 @@ fn restore_fence_blocks_idempotent_reissue_and_pre_restore_consumption_until_rec
         OutboxState::ReconciliationRequired { fenced_at: 1 }
     );
     assert_eq!(ledger.head_projection().outcome, None);
-    assert_eq!(
-        ledger.apply(&dispatched(op, 1, 5)),
-        Err(OutboxLedgerRefusal::Fenced { fenced_at: 1 })
-    );
-    assert_eq!(
-        ledger.apply(&consumed(op, 1, 5)),
-        Err(OutboxLedgerRefusal::Fenced { fenced_at: 1 })
-    );
-    assert_eq!(
-        ledger.apply(&req(
-            op,
-            2,
-            Queue::Fifo,
-            0xaa,
-            ProviderDedupContract::OperationKeyIdempotent,
-            5,
-        )),
-        Err(OutboxLedgerRefusal::Fenced { fenced_at: 1 })
-    );
-    assert_eq!(
-        ledger.apply(&reconciled(
-            op,
-            1,
-            ReconciliationDecision::ConfirmedOutcome {
-                ok: false,
-                outcome_digest: digest(0x00),
-            },
-            6,
-        )),
-        Err(OutboxLedgerRefusal::OutcomeDiverged)
-    );
-    assert_eq!(
-        ledger.apply(&reconciled(
-            op,
-            1,
-            ReconciliationDecision::ConfirmedOutcome {
-                ok: true,
-                outcome_digest: digest(0xfe),
-            },
-            6,
-        )),
-        Ok(ApplyStatus::Applied)
+    let fenced: Applied = Err(OutboxLedgerRefusal::Fenced { fenced_at: 1 });
+    let confirmed = |ok, byte| ReconciliationDecision::ConfirmedOutcome {
+        ok,
+        outcome_digest: digest(byte),
+    };
+    assert_applies(
+        &mut ledger,
+        &[
+            (dispatched(op, 1, 5), fenced),
+            (consumed(op, 1, 5), fenced),
+            (req(op, 2, Queue::Fifo, 0xaa, idem, 5), fenced),
+            (
+                reconciled(op, 1, confirmed(false, 0x00), 6),
+                Err(OutboxLedgerRefusal::OutcomeDiverged),
+            ),
+            (
+                reconciled(op, 1, confirmed(true, 0xfe), 6),
+                Ok(ApplyStatus::Applied),
+            ),
+        ],
     );
     assert_eq!(
         ledger.active().outcome.unwrap().source,
@@ -654,18 +564,14 @@ fn assert_step_invariants(
 #[test]
 fn restore_fence_invalidates_pre_restore_confirmation_and_reissue_authorization() {
     let op = op_key("restore-invalidation/1");
+    let confirmed_ok = ReconciliationDecision::ConfirmedOutcome {
+        ok: true,
+        outcome_digest: digest(0x11),
+    };
     let mut confirmed = OperationLedger::replay(&[
         req(op, 1, Queue::Fifo, 0xaa, ProviderDedupContract::None, 1),
         dispatched(op, 1, 2),
-        reconciled(
-            op,
-            1,
-            ReconciliationDecision::ConfirmedOutcome {
-                ok: true,
-                outcome_digest: digest(0x11),
-            },
-            3,
-        ),
+        reconciled(op, 1, confirmed_ok, 3),
         OutboxRecord {
             operation: op,
             generation: 1,
@@ -679,52 +585,26 @@ fn restore_fence_invalidates_pre_restore_confirmation_and_reissue_authorization(
         confirmed.head_projection().state,
         OutboxState::ReconciliationRequired { fenced_at: 1 }
     );
-    assert_eq!(
-        confirmed.apply(&consumed(op, 1, 5)),
-        Err(OutboxLedgerRefusal::Fenced { fenced_at: 1 })
-    );
-    assert_eq!(
-        confirmed.apply(&reconciled(
-            op,
-            1,
-            ReconciliationDecision::ConfirmedOutcome {
-                ok: true,
-                outcome_digest: digest(0x11),
-            },
-            3,
-        )),
-        Err(OutboxLedgerRefusal::Fenced { fenced_at: 1 })
-    );
-    assert_eq!(
-        confirmed.apply(&reconciled(
-            op,
-            1,
-            ReconciliationDecision::ConfirmedOutcome {
-                ok: true,
-                outcome_digest: digest(0x11),
-            },
-            6,
-        )),
-        Ok(ApplyStatus::Applied)
-    );
-    assert_eq!(
-        confirmed.apply(&consumed(op, 1, 7)),
-        Ok(ApplyStatus::Applied)
+    let fenced: Applied = Err(OutboxLedgerRefusal::Fenced { fenced_at: 1 });
+    assert_applies(
+        &mut confirmed,
+        &[
+            (consumed(op, 1, 5), fenced),
+            (reconciled(op, 1, confirmed_ok, 3), fenced),
+            (reconciled(op, 1, confirmed_ok, 6), Ok(ApplyStatus::Applied)),
+            (consumed(op, 1, 7), Ok(ApplyStatus::Applied)),
+        ],
     );
 }
 
 #[test]
 fn restore_fence_invalidates_and_rejects_pre_restore_reissue_authorization() {
     let op = op_key("restore-invalidation-auth/1");
+    let reissue = ReconciliationDecision::AuthorizeReissue { next_generation: 3 };
     let mut auth = OperationLedger::replay(&[
         req(op, 1, Queue::Fifo, 0xaa, ProviderDedupContract::None, 1),
         dispatched(op, 1, 2),
-        reconciled(
-            op,
-            1,
-            ReconciliationDecision::AuthorizeReissue { next_generation: 3 },
-            3,
-        ),
+        reconciled(op, 1, reissue, 3),
         OutboxRecord {
             operation: op,
             generation: 1,
@@ -733,25 +613,16 @@ fn restore_fence_invalidates_and_rejects_pre_restore_reissue_authorization() {
     ])
     .unwrap();
     assert_eq!(auth.authorized_reissue(), None);
-    assert_eq!(
-        auth.apply(&reconciled(
-            op,
-            1,
-            ReconciliationDecision::AuthorizeReissue { next_generation: 3 },
-            3,
-        )),
-        Err(OutboxLedgerRefusal::Fenced { fenced_at: 1 })
-    );
-    assert_eq!(
-        auth.apply(&req(
-            op,
-            3,
-            Queue::Fifo,
-            0xaa,
-            ProviderDedupContract::None,
-            5
-        )),
-        Err(OutboxLedgerRefusal::Fenced { fenced_at: 1 })
+    let fenced: Applied = Err(OutboxLedgerRefusal::Fenced { fenced_at: 1 });
+    assert_applies(
+        &mut auth,
+        &[
+            (reconciled(op, 1, reissue, 3), fenced),
+            (
+                req(op, 3, Queue::Fifo, 0xaa, ProviderDedupContract::None, 5),
+                fenced,
+            ),
+        ],
     );
 }
 
@@ -803,10 +674,13 @@ fn reissue_authorization_is_invalidated_when_head_advances_to_another_generation
 
 #[test]
 fn same_generation_divergence_fails_closed_even_after_supersession_or_consumption() {
+    use OutboxLedgerRefusal::{PayloadDiverged, Terminal};
+    use ProviderDedupContract::None as NoDedup;
+    use Queue::Fifo;
     let op = op_key("diverge-history/1");
     let mut ledger = OperationLedger::replay(&[
-        req(op, 1, Queue::Fifo, 0x10, ProviderDedupContract::None, 1),
-        req(op, 2, Queue::Fifo, 0x20, ProviderDedupContract::None, 2),
+        req(op, 1, Fifo, 0x10, NoDedup, 1),
+        req(op, 2, Fifo, 0x20, NoDedup, 2),
         dispatched(op, 2, 3),
         dispatch_outcome(
             op,
@@ -824,63 +698,19 @@ fn same_generation_divergence_fails_closed_even_after_supersession_or_consumptio
     ])
     .unwrap();
     let before = ledger.clone();
-    // Superseded gen 1: identical replay is idempotent, divergent payload fails closed.
-    assert_eq!(
-        ledger.apply(&req(
-            op,
-            1,
-            Queue::Fifo,
-            0x10,
-            ProviderDedupContract::None,
-            6
-        )),
-        Ok(ApplyStatus::IdempotentDuplicate)
-    );
-    assert_eq!(
-        ledger.apply(&req(
-            op,
-            1,
-            Queue::Fifo,
-            0x11,
-            ProviderDedupContract::None,
-            6
-        )),
-        Err(OutboxLedgerRefusal::PayloadDiverged)
-    );
-    // Consumed gen 2: identical replay is idempotent, divergent payload fails closed.
-    assert_eq!(
-        ledger.apply(&req(
-            op,
-            2,
-            Queue::Fifo,
-            0x20,
-            ProviderDedupContract::None,
-            7
-        )),
-        Ok(ApplyStatus::IdempotentDuplicate)
-    );
-    assert_eq!(
-        ledger.apply(&req(
-            op,
-            2,
-            Queue::Fifo,
-            0x21,
-            ProviderDedupContract::None,
-            7
-        )),
-        Err(OutboxLedgerRefusal::PayloadDiverged)
-    );
-    // A brand-new generation after terminal Consumed still refuses Terminal.
-    assert_eq!(
-        ledger.apply(&req(
-            op,
-            3,
-            Queue::Fifo,
-            0x30,
-            ProviderDedupContract::None,
-            8
-        )),
-        Err(OutboxLedgerRefusal::Terminal)
+    let duplicate: Applied = Ok(ApplyStatus::IdempotentDuplicate);
+    assert_applies(
+        &mut ledger,
+        &[
+            // Superseded gen 1: identical replay is idempotent, divergent payload fails closed.
+            (req(op, 1, Fifo, 0x10, NoDedup, 6), duplicate),
+            (req(op, 1, Fifo, 0x11, NoDedup, 6), Err(PayloadDiverged)),
+            // Consumed gen 2: identical replay is idempotent, divergent payload fails closed.
+            (req(op, 2, Fifo, 0x20, NoDedup, 7), duplicate),
+            (req(op, 2, Fifo, 0x21, NoDedup, 7), Err(PayloadDiverged)),
+            // A brand-new generation after terminal Consumed still refuses Terminal.
+            (req(op, 3, Fifo, 0x30, NoDedup, 8), Err(Terminal)),
+        ],
     );
     assert_eq!(ledger, before);
 }

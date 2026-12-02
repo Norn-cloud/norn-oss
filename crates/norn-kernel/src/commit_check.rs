@@ -338,6 +338,21 @@ pub trait CommitView {
         Ok(None)
     }
 
+    /// Complete incident links, bounded before allocation by the host. PATH-EQ-1
+    /// refuses when the host cannot establish completeness within these limits.
+    ///
+    /// # Errors
+    /// Returns a host read failure.
+    fn bounded_links_of(
+        &self,
+        key: &FactKey,
+        max_records: usize,
+        max_bytes: usize,
+    ) -> Result<Option<Vec<LinkKey>>, Self::Error> {
+        let _ = (key, max_records, max_bytes);
+        Ok(None)
+    }
+
     /// Every live link with the canonical object at either end, in any order
     /// and naming (the check canonicalizes them).
     ///
@@ -349,6 +364,7 @@ pub trait CommitView {
     /// LAW-LINK-1: the current values of a live object, for a governing law
     /// that reads a link to it. `None` when the object is absent or this host
     /// cannot prove its values; such a law then refuses rather than guess.
+    ///
     /// # Errors
     ///
     /// The host's read failure.
@@ -371,6 +387,7 @@ pub trait CommitView {
 /// state from the host's view, so every host refuses the same commits with
 /// the same refusal. Objects and links are compared by canonical identity.
 /// Order:
+///
 /// 1. **shape** — no object twice across `reads` then `writes`
 ///    ([`CommitError::DuplicateKey`]), no link twice
 ///    ([`CommitError::DuplicateLink`]), and every link a declared link of
@@ -383,7 +400,7 @@ pub trait CommitView {
 ///    the current version ([`CommitError::Conflict`]); an object is put only
 ///    as its live concrete type ([`CommitError::TypeMismatch`]); every link
 ///    write matches the current link version ([`CommitError::LinkConflict`]);
-///  first-write and update lifecycles stay legal;
+///    first-write and update lifecycles stay legal (GRAPH-STATE-1);
 ///    all written versions have a representable successor ([`CommitError::Overflow`]);
 /// 4. **endpoints** — no link dangles once the commit applies
 ///    ([`CommitError::DanglingLink`]): both endpoints of every added link
@@ -823,7 +840,7 @@ fn typed_properties<'c>(
         .collect()
 }
 
-/// MANIFEST-LAWS-1 (S2): the units the invariant budget is charged for a
+/// MANIFEST-LAWS-1: the units the invariant budget is charged for a
 /// row of `object_type` before its first invariant: one per typed property
 /// the runtime domain check reads. The dataset path adds it once per row
 /// to its fuel bound.
@@ -1163,6 +1180,7 @@ fn check_read_findings<V: CommitView + ?Sized>(
 /// Outgoing links share the source's authority, not their target's authority.
 /// Authored incoming edges remain authored; pending target resolution carries
 /// the original source's sealed scope and exact relation intent.
+///
 /// OBS-LINK-CONVERGE-1: only opaque claim edges share canonical relation authority.
 /// Authored writes retain their namespace and claim-metadata protections.
 #[allow(

@@ -1,5 +1,6 @@
 //! The checker diagnostic model: a stable [`DiagnosticCode`], a
 //! [`DiagnosticSeverity`], a message, and a [`Span`] locating the finding.
+//!
 //! The validators moved from `norn-ir` in still emit the legacy
 //! [`norn_ir::Diagnostic`] wire type (dotted `path`), because that type is
 //! embedded in IR payloads and engine errors. [`Diagnostic::from_legacy`] maps
@@ -105,6 +106,7 @@ impl Span {
     /// Convert a legacy dotted diagnostic path (`payload.resources[0].id`)
     /// into a JSON-pointer span (`/payload/resources/0/id`) without the
     /// document it points into.
+    ///
     /// **Limitation:** legacy paths do not escape `.` inside object keys, and
     /// the legacy [`norn_ir::Diagnostic`] carries no segment list, so without
     /// the document every `.` is read as a separator and a key such as

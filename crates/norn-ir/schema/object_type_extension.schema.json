@@ -717,7 +717,8 @@
         "refuse",
         "toward_zero",
         "half_even",
-        "half_away_from_zero"
+        "half_away_from_zero",
+        "floor"
       ]
     },
     "TextFormat": {
@@ -756,7 +757,7 @@
       ]
     },
     "UnitRef": {
-      "description": "A reference to a unit of measure in a standard unit vocabulary (ruling\n2026-09-25 §27). The code is not interpreted here; resolving it against the\nvocabulary is registry work.",
+      "description": "A reference to a unit of measure in a standard unit vocabulary.\nThe code is not interpreted here; resolving it against the\nvocabulary is registry work.",
       "type": "object",
       "properties": {
         "code": {
@@ -796,7 +797,7 @@
       "minimum": 0
     },
     "ZenExpression": {
-      "description": "Source text of one ZEN Expression (the IR's single expression language,\n): a decision-table cell, switch condition, expression\nassignment, or action precondition.\n\nStored verbatim; parsing and type checking belong to `norn-expr` and\n`norn-checker`.",
+      "description": "Source text of one ZEN Expression (the IR's single expression language):\na decision-table cell, switch condition, expression\nassignment, or action precondition.\n\nStored verbatim; parsing and type checking belong to `norn-expr` and\n`norn-checker`.",
       "type": "string"
     }
   }

@@ -1,4 +1,5 @@
 //! Links and invariants of an `EntityIR` v2 model.
+//!
 //! - **One member name space.** A type's properties, its links, and the
 //!   inverse roles of links that target it (directly, through a supertype,
 //!   or through an interface it implements) share one name space, so a role
@@ -18,7 +19,7 @@
 //!   satisfiable: no property requirement shares the id, and no two targets
 //!   are object types unrelated by inheritance.
 //! - **Namespaces.** Link ids, inverse roles, and invariant ids follow the
-//!  member rule of `ns__name` when a tenant type or an extension
+//!   member rule of `ns__name` when a tenant type or an extension
 //!   adds them, never containing `__` otherwise. An inverse role is a member
 //!   of its target, so a link declared without a namespace may not name one
 //!   on a target another layer owns (`foreign_inverse`).

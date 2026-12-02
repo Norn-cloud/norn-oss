@@ -80,6 +80,7 @@ pub(super) fn creator_stamp(
 /// downstream (an approval gate, a dry run) ever sees it. A `set` of a
 /// protected, lifecycle or undeclared property stays a separate change,
 /// which preparation refuses as it refuses any such write.
+///
 /// # Errors
 ///
 /// [`DecisionRefusal::InvalidOutput`] for a writer value its property refuses.

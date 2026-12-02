@@ -1,5 +1,6 @@
 //! T2 policy admission: parse and strictly validate compiled policies against
 //! the composed schema.
+//!
 //! Only policies compiled from `AccessIR` are admitted: admission is
 //! crate-private, so hand-written Cedar cannot bypass the mandatory scope
 //! conjunct.
@@ -30,6 +31,7 @@ pub(crate) struct CompiledPolicy {
 
 /// A policy set that parsed and passed strict Cedar validation against an
 /// [`AuthzSchema`] with no errors and no warnings.
+///
 /// This is the input the kernel PDP evaluates; the schema it
 /// was validated against travels with it so request validation uses the same
 /// schema. Policies keep compile order.

@@ -161,7 +161,7 @@ pub(crate) fn setup(
     artifacts: &[ArtifactEnvelope],
 ) -> (Cell, Vec<ObjectTypeDef>, [InterfaceDef; 1]) {
     let interface: ArtifactEnvelope = serde_json::from_str(include_str!(
-        "../../../registry/core/artifacts/core.Process.interface.json"
+        "../../../registry/packs/rea/artifacts/core.Process.interface.json"
     ))
     .expect("core Process");
     let payload = serde_json::to_value(interface.payload.to_json_value()).expect("payload");
@@ -325,7 +325,7 @@ fn complete_contract_keeps_workflow_unknowns_and_generates_receipt_goals() {
         include_str!("../../../fixtures/stress/purchase.json"),
         &format!(
             "[{},{}]",
-            include_str!("../../../registry/core/artifacts/core.Process.interface.json"),
+            include_str!("../../../registry/packs/rea/artifacts/core.Process.interface.json"),
             include_str!("../../../registry/core/artifacts/core.units.json")
         ),
     )

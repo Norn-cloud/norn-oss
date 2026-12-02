@@ -1,4 +1,5 @@
 //! Pure `MetricIR`/`QuestionIR` validation.
+//!
 //! Checks use the admitted effective ontology, including inherited and inverse
 //! roles. A successful check is a definition check, never evaluation evidence.
 
@@ -37,7 +38,8 @@ pub mod codes {
     /// Metric currency must match the amount type's authoritative currency source.
     pub const CURRENCY_SOURCE_MISMATCH: &str = "metric.validation.currency_source_mismatch";
     /// Currency and rate inputs require total paths. A time path may be
-    /// partial: rows it does not reach are skipped and counted.
+    /// partial: rows it does not reach are skipped and counted
+    /// (METRIC-GRAIN-LINK-1).
     pub const PARTIAL_PATH: &str = "metric.validation.partial_path";
     /// Overlapping fan-out buckets cannot be rolled up as scalars.
     pub const FAN_OUT_ROLLUP: &str = "question.validation.fan_out_rollup";
@@ -426,7 +428,7 @@ fn is_numeric(property: &EffectiveProperty) -> bool {
 }
 
 /// The registry value type of an ISO 4217 code: a scalar code, so a currency
-/// source can be grouped by and fixed.
+/// source can be grouped by and fixed (METRIC-UNIT-PARTITION-1).
 fn is_iso_currency(property: &EffectiveProperty) -> bool {
     matches!(&property.kind, EffectiveKind::Registry(name) if name.as_str() == "iso4217.currency_code")
 }

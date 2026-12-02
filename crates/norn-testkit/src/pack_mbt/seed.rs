@@ -1,5 +1,6 @@
 //! ACTOR-STAMP-1 seeding: an object whose type has protected
 //! properties is created only through its governed create action.
+//!
 //! A protected property (FA-PROTECT-1) holds only the kernel's stamp of the
 //! verified principal on a governed `create_only` create, so a direct write of
 //! one is refused, as it must be. The generic MBT, Cedar matrix and DST create

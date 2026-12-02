@@ -8,7 +8,10 @@ import { checker, CHECKER_PKG_ENV } from "./checker.ts"
 
 const file = join(TOOL_ROOT, "fixtures/stock/stock.source.ts")
 const options = { scope: { orgId: "org_demo", environmentId: "dev" }, sourcePath: "tools/norn-ts/fixtures/stock/stock.source.ts" }
-const core = readArtifacts(join(resolve(TOOL_ROOT, "../.."), "registry/core/artifacts"))
+const core = [
+  ...readArtifacts(join(resolve(TOOL_ROOT, "../.."), "registry/core/artifacts")),
+  ...readArtifacts(join(resolve(TOOL_ROOT, "../.."), "registry/packs/rea/artifacts")),
+]
   .map(({ artifact }) => artifact)
   .filter(artifact => /^core\.(Agent|AgentRole|Resource|Commitment|Hold|EconomicEvent|LedgerEffect|Claim)\.interface$/.test(artifactId(artifact))
     || ["core.value_types.entity", "std.value_types.entity"].includes(artifactId(artifact)))

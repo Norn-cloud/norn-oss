@@ -28,7 +28,7 @@
     "date": { "type": "string", "pattern": "^[0-9]{4}(-[0-9]{2}(-[0-9]{2})?)?$" },
     "url": { "type": "string", "pattern": "^https?://[^\\s]+$" },
     "text": { "type": "string", "minLength": 1 },
-    "issue": { "type": "string", "pattern": "^Norn-cloud/norn#[0-9]+$" },
+    "issue": { "type": "string", "pattern": "^[A-Za-z0-9-]+/[A-Za-z0-9._-]+#[0-9]+$" },
     "entry": {
       "type": "object",
       "additionalProperties": false,

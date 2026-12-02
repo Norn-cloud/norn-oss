@@ -33,9 +33,13 @@ if (!checker && process.env.CI) throw new Error(`${CHECKER_PKG_ENV} is required 
 test.skipIf(!checker)("stock and jewelry definitions pass real checker admission", () => {
   if (!checker) throw new Error("Checker required")
   const core = join(TOOL_ROOT, "../../registry/core/artifacts")
+  const rea = join(TOOL_ROOT, "../../registry/packs/rea/artifacts")
   const physics = ["Agent", "AgentRole", "Resource", "Commitment", "Hold", "EconomicEvent", "LedgerEffect", "Claim"]
-  const base = [...physics.map(name => `core.${name}.interface.json`), "core.value_types.entity.json", "std.value_types.entity.json", "core.units.json"]
-    .map(name => JSON.parse(readFileSync(join(core, name), "utf8")))
+  const base = [
+    ...physics.map(name => JSON.parse(readFileSync(join(rea, `core.${name}.interface.json`), "utf8"))),
+    ...["core.value_types.entity.json", "std.value_types.entity.json", "core.units.json"]
+      .map(name => JSON.parse(readFileSync(join(core, name), "utf8"))),
+  ]
   const result = checker.checkArtifactSet(compile(), { base })
   expect(result.diagnostics.diagnostics).toEqual([])
   expect(result.admitted).toBe(true)

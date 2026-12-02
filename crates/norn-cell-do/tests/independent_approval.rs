@@ -1,6 +1,6 @@
 //! AUTH-INDEPENDENT-PERSON through the DO dispatch: an approval needs
-//! two accountable people, runs only the commit it
-//! was granted for, and the requester's authority is
+//! two accountable people (APPROVAL-INDEPENDENT-1), runs only the commit it
+//! was granted for (APPROVAL-INTENT-1), and the requester's authority is
 //! decided again when its retry commits.
 
 use std::error::Error;

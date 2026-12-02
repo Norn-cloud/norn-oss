@@ -1,5 +1,6 @@
 //! Provenance presence over every candidate artifact's
 //! envelope `provenance`.
+//!
 //! - [`codes::UNTRACEABLE_PROVENANCE`] (error): the origin cannot be traced.
 //!   An `import` or `migration` artifact names no `sourcePath` (which source
 //!   it came from), or an `agent` artifact names no `actorId` (which agent

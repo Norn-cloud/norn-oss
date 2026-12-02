@@ -1,4 +1,5 @@
 //! Typed ActionIR root and its MCP tool shape.
+//!
 //! Canonical ActionIR is an MCP-compatible tool (name, title, description,
 //! closed input/output schemas) plus Norn fields: scope, typed boolean
 //! preconditions, the whitelisted effect program, idempotency, ledger
@@ -114,6 +115,13 @@ pub struct ActionRoot {
     )]
     #[schemars(with = "ActionUiEffects")]
     pub ui_effects: Option<ActionUiEffects>,
+    #[serde(
+        default,
+        deserialize_with = "present_non_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "ActionInterval")]
+    pub interval: Option<ActionInterval>,
     /// Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.
     #[serde(
         default,
@@ -320,6 +328,20 @@ pub struct ActionUiEffects {
     /// Declared result codes that callers must handle.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub result_codes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ActionInterval {
+    pub start: ActionIntervalBound,
+    pub end: ActionIntervalBound,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ActionIntervalBound {
+    pub input: String,
+    pub property: crate::PropertyId,
 }
 
 fn is_false(value: &bool) -> bool {

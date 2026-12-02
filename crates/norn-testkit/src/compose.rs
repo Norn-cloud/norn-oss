@@ -1,4 +1,5 @@
 //! Decider composition for the monoid law.
+//!
 //! Deciders form a monoid under [`Product`]: two independent deciders run
 //! side by side over the product of their states, with inputs, events,
 //! commands, and rejections tagged [`Either`] side. [`Neutral`] (no inputs,

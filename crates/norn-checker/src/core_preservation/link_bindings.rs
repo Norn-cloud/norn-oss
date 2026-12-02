@@ -20,7 +20,8 @@ use norn_ir::{
     InterfaceDef, InterfaceName, JdmNode, JsonValue, UpsertWriteMode,
 };
 
-use super::{codes, decode_action, finding, interface_lineage, is_core_name};
+use super::profile::Protection;
+use super::{codes, decode_action, finding, interface_lineage};
 use crate::entity_scopes::ScopedViews;
 use crate::{Diagnostic, DiagnosticWitness, EffectiveObjectType};
 
@@ -30,6 +31,7 @@ use crate::{Diagnostic, DiagnosticWitness, EffectiveObjectType};
 pub(super) fn check_required_core_link_bindings(
     artifacts: &[ArtifactEnvelope],
     interfaces: &BTreeMap<InterfaceName, InterfaceDef>,
+    protected: &Protection,
     views: &mut ScopedViews<'_>,
     findings: &mut Vec<Diagnostic>,
 ) {
@@ -50,7 +52,7 @@ pub(super) fn check_required_core_link_bindings(
         let Some(Ok(effective)) = view.catalog().object_type_named(object_kind) else {
             continue;
         };
-        let required_core_links = required_core_interface_links(effective, interfaces);
+        let required_core_links = required_core_interface_links(effective, interfaces, protected);
         if required_core_links.is_empty() {
             continue;
         }
@@ -127,14 +129,15 @@ pub(super) fn bound_create_links(
 fn required_core_interface_links(
     effective: &EffectiveObjectType,
     interfaces: &BTreeMap<InterfaceName, InterfaceDef>,
+    protected: &Protection,
 ) -> BTreeMap<String, (String, String)> {
     let mut required = BTreeMap::new();
     for iface_name in &effective.interfaces {
-        if !is_core_name(iface_name.as_str()) {
+        if !protected.name(iface_name.as_str()) {
             continue;
         }
         for def in interface_lineage(iface_name, interfaces) {
-            if !is_core_name(def.name.as_str()) {
+            if !protected.name(def.name.as_str()) {
                 continue;
             }
             for link in &def.links {

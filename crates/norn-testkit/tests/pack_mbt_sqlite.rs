@@ -1,9 +1,10 @@
 //! Real-`SqliteCell` validation of the generic IR-driven MBT, Domain Model
 //! Coverage Observer, `LAW-EXAMPLE-1` Runtime Parity, Static Structural Gap
 //! Detector, and Seeded Multi-Entity DST.
+//!
 //! Exercises real `origin/main` registry packs (`ml`, `tracking`, `canon`,
 //! `time`, `org`) plus an Order-to-Cash `SoD` & immutable-terminal pack against
-//! file-backed [`ObservedSqliteCell`] with clean reopen and `verify_ledger`.
+//! file-backed [`ObservedSqliteCell`] with clean reopen and `verify_ledger()`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -165,7 +166,7 @@ fn build_mbt_receipt(
 }
 
 /// File-backed [`ObservedSqliteCell`] implementing [`PackHost`] with real
-/// SQLite clean reopen and `verify_ledger` integrity verification.
+/// SQLite clean reopen and `verify_ledger()` integrity verification.
 struct SqlitePackHost {
     _dir: TempDir,
     db_path: PathBuf,
@@ -664,15 +665,11 @@ fn load_registry_pack(
     let mut envelopes = Vec::new();
     let mut seen_ids = BTreeSet::new();
     if include_core {
-        for env in load_envelopes_from_dir(&root.join("registry/core/artifacts"))? {
-            if matches!(
-                env.artifact_id.as_str(),
-                "location.Region.entity" | "location.Space.entity" | "commerce.SalesOrder.entity"
-            ) {
-                continue;
-            }
-            if seen_ids.insert(env.artifact_id.clone()) {
-                envelopes.push(env);
+        for dir in ["registry/core/artifacts", "registry/packs/rea/artifacts"] {
+            for env in load_envelopes_from_dir(&root.join(dir))? {
+                if seen_ids.insert(env.artifact_id.clone()) {
+                    envelopes.push(env);
+                }
             }
         }
     }
@@ -686,30 +683,6 @@ fn load_registry_pack(
         }
     }
     AdmittedPack::from_envelopes(name, &envelopes)
-}
-
-/// `supply-lab` with `tracking` and `ml`, and the registry value types its
-/// `Norn.ref("core.quantity")` properties resolve against.
-fn load_supply_lab_pack() -> Result<AdmittedPack, String> {
-    let root = repo_root();
-    let mut envelopes = Vec::new();
-    for name in [
-        "core.value_types.entity.json",
-        "std.value_types.entity.json",
-    ] {
-        let path = root.join("registry/core/artifacts").join(name);
-        let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        envelopes.push(
-            serde_json::from_str::<ArtifactEnvelope>(&text)
-                .map_err(|e| format!("{}: {e}", path.display()))?,
-        );
-    }
-    for dir in ["tracking", "ml", "supply-lab"] {
-        envelopes.extend(load_envelopes_from_dir(
-            &root.join("registry/packs").join(dir).join("artifacts"),
-        )?);
-    }
-    AdmittedPack::from_envelopes("supply-lab", &envelopes)
 }
 
 fn runtime_obj(pairs: &[(&str, RuntimeValue)]) -> RuntimeObject {
@@ -973,61 +946,6 @@ fn real_canon_pack_runs_static_gap_and_mbt_cleanly() -> Result<(), String> {
     Ok(())
 }
 
-/// SUPPLY-LAB axis 8: the static gap detector, the generic MBT (lifecycles,
-/// immutable refusals, the full Cedar role matrix) and the seeded DST on the
-/// admitted `supply-lab` pack (with `ml` and `tracking`) against a real
-/// file-backed cell. Types with a protected creator (`supply.PurchaseOrder`,
-/// `ml.ModelVersion`) are seeded through their stamping create action
-/// and mapped evidence types are written by their admitted
-/// mappings, so they raise no `OrphanField`. Every phase must pass.
-#[test]
-fn real_supply_lab_pack_passes_sqlite_mbt_dst_and_static_gaps() -> Result<(), String> {
-    let pack = load_supply_lab_pack()?;
-    let gaps = analyze_static_gaps(&pack);
-    let missing_sod = |id: &str| {
-        gaps.questions().iter().any(|gap| {
-            matches!(gap, StructuralGap::HighImpactActionMissingSod { action_id, .. } if action_id == id)
-        })
-    };
-    for action in [
-        "supply.po.submit",
-        "ml.modelversion.promote",
-        "ml.modelversion.retire",
-    ] {
-        assert!(
-            !missing_sod(action),
-            "{action} declares independentOf:\n{gaps}"
-        );
-    }
-    assert!(
-        gaps.defects().is_empty(),
-        "supply-lab structural defects:\n{gaps}"
-    );
-    assert!(
-        pack.mapping_writes
-            .get("supply.WmsCount")
-            .is_some_and(|fields| fields.contains("on_hand_qty")),
-        "the WMS mapping writes its evidence type"
-    );
-    let recorder = Arc::new(DomainCoverageRecorder::new());
-    let mbt = run_pack_mbt(&pack, |_| {
-        SqlitePackHost::open(&pack, Arc::clone(&recorder))
-    })?;
-    mbt.coverage.check_transitions_covered()?;
-    mbt.coverage.check_immutable_refusals_covered()?;
-    mbt.coverage.check_cedar_covered()?;
-    let config = PackDstConfig {
-        cases: 12,
-        max_steps: 18,
-        ..PackDstConfig::default()
-    };
-    let dst = run_pack_dst(&pack, config, |_| {
-        SqlitePackHost::open(&pack, Arc::clone(&recorder))
-    })?;
-    assert_eq!(dst.cases_run, 12);
-    Ok(())
-}
-
 /// The structural defects each first-party registry pack is known to carry,
 /// rendered as the report prints them: anything else fails. `canon` declares
 /// action-less entities on purpose (its invariants still reference fields).
@@ -1060,8 +978,7 @@ const KNOWN_PACK_DEFECTS: &[(&str, &str)] = &[
 ];
 
 /// RC-4: the static gap detector over every first-party pack in
-/// `registry/packs/` (each pack's own artifacts, with `ml` and `tracking` for
-/// `supply-lab`): zero structural defects beyond the pinned known ones.
+/// `registry/packs/`: zero structural defects beyond the pinned known ones.
 #[test]
 fn every_registry_pack_has_no_unexpected_structural_defects() -> Result<(), String> {
     let root = repo_root().join("registry/packs");
@@ -1072,16 +989,11 @@ fn every_registry_pack_has_no_unexpected_structural_defects() -> Result<(), Stri
         .filter_map(|entry| entry.file_name().into_string().ok())
         .collect();
     dirs.sort();
-    assert!(dirs.iter().any(|dir| dir == "supply-lab"), "{dirs:?}");
+    assert!(!dirs.is_empty(), "the public registry must contain packs");
     let mut unexpected = Vec::new();
     let mut seen = BTreeSet::new();
     for dir in &dirs {
-        let with: Vec<&str> = if dir == "supply-lab" {
-            vec!["tracking", "ml", "supply-lab"]
-        } else {
-            vec![dir.as_str()]
-        };
-        let pack = load_registry_pack(dir, &with, false)?;
+        let pack = load_registry_pack(dir, &[dir.as_str()], false)?;
         let gaps = analyze_static_gaps(&pack);
         for defect in gaps.defects() {
             let rendered = format!("{defect:?}");

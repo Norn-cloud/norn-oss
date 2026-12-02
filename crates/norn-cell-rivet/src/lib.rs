@@ -1,4 +1,5 @@
 //! `norn-cell-rivet`: one tenant cell per Rivet actor.
+//!
 //! Ring 1 host perimeter, the third host behind the `SqlEngine` + `CellHost`
 //! seam next to the native host and the Durable Object host
 //! (`norn-cell-do`). The cell's `SQLite` is the actor's own, on Rivet's VFS in
@@ -25,6 +26,7 @@ pub mod conformance;
 pub mod core;
 pub mod egress;
 pub mod engine;
+mod fork;
 pub mod gate;
 mod jwks;
 pub mod live;

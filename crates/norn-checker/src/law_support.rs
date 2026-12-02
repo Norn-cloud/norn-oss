@@ -99,6 +99,7 @@ pub struct LawSupport {
 
 /// Whether `law`'s declared scope (`root` and `object_types`) is supported by
 /// single-entity / interface runtime dispatch (`LAW-INTERFACE-1`, prior to B2).
+///
 /// # Errors
 /// Returns a static explanation when `law`'s root or `object_types` requires
 /// multi-type or app/pack effective-scope resolution.
@@ -150,13 +151,13 @@ pub fn runtime_semantics_support(law: &LawIR) -> Result<(), &'static str> {
     }
 }
 
-/// Boolean shorthand for `runtime_scope_support(law).is_ok`.
+/// Boolean shorthand for `runtime_scope_support(law).is_ok()`.
 #[must_use]
 pub fn runtime_scope_supported(law: &LawIR) -> bool {
     runtime_scope_support(law).is_ok()
 }
 
-/// Boolean shorthand for `runtime_semantics_support(law).is_ok`.
+/// Boolean shorthand for `runtime_semantics_support(law).is_ok()`.
 #[must_use]
 pub fn runtime_semantics_supported(law: &LawIR) -> bool {
     runtime_semantics_support(law).is_ok()

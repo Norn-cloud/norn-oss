@@ -21,15 +21,14 @@ use utoipa::ToSchema;
 use crate::authz::{Operation, ReadCapability};
 use crate::host::DevHost;
 use crate::object_routes::{ObjectAccess, uniform_gate, uniform_sources_gate};
-use crate::question_routes::{AdHocQuestions, QuestionRuntime, QuestionSnapshot, exact_or_refuse};
+use crate::question_routes::{
+    AdHocQuestions, QuestionRuntime, QuestionSnapshot, WorldQuestions, exact_or_refuse,
+};
 use crate::refusal::Refusal;
 use crate::scope::{CellScope, ScopeQuery};
 
-/// Committed versions sent per sync batch.
 const SYNC_BATCH: usize = 5_000;
-/// Engine steps one answer may take before it refuses.
 pub const MAX_STEPS: u32 = norn_cell::analytics::MAX_ENGINE_STEPS;
-/// Lifetime of the presigned URLs a load reads and lands through, in seconds.
 const LOAD_URL_SECONDS: u64 = 900;
 
 /// One engine operation, as the host sends it: `POST /v1/<op>` with `body`.
@@ -218,8 +217,6 @@ pub struct EngineQuestions<'a, E: SqlEngine> {
 }
 
 impl<'a, E: SqlEngine> EngineQuestions<'a, E> {
-    /// Answer `inner`'s questions on the engine `transport` reaches, for the
-    /// cell bound to `scope`.
     #[must_use]
     pub fn new(
         inner: &'a dyn AdHocQuestions<E>,
@@ -295,6 +292,15 @@ impl<E: SqlEngine> QuestionRuntime<E> for EngineQuestions<'_, E> {
         self.inner
             .collection_access(scope, actor, capability, object_type)
     }
+    /// The engine answers when both the root grain whole-type probe
+    /// (`RowVisibilityRole::GrainProbe`) and, for linked-time questions, the
+    /// policy-backed unconditional linked-target probe
+    /// (`RowVisibilityRole::LinkedTargetProbe`) admit sidecar evaluation.
+    /// When either probe cannot admit the sidecar (for example, per-Run
+    /// inherited sources split across Runs, or row-conditional linked targets),
+    /// evaluation falls back to exact concrete-row evaluation on the cell
+    /// store, or returns `core.compute.unsupported_engine` where exact cell
+    /// evaluation is unsupported (loaded datasets).
     fn evaluate(
         &self,
         store: &CellStore<E>,
@@ -372,6 +378,9 @@ impl<E: SqlEngine> QuestionRuntime<E> for EngineQuestions<'_, E> {
 }
 
 impl<E: SqlEngine> AdHocQuestions<E> for EngineQuestions<'_, E> {
+    fn in_world(&self, host: &DevHost<E>) -> Result<Option<WorldQuestions<'_, E>>, Refusal> {
+        self.inner.in_world(host)
+    }
     fn definitions(&self) -> &[MetricDefinition] {
         self.inner.definitions()
     }
@@ -385,7 +394,7 @@ impl<E: SqlEngine> AdHocQuestions<E> for EngineQuestions<'_, E> {
         self.inner.max_buckets()
     }
     /// The wrapped runtime admits: a derived question keeps its default unit
-    /// and currency grouping on the engine.
+    /// and currency grouping on the engine (METRIC-UNIT-PARTITION-1).
     fn admit(
         &self,
         question: &QuestionIR,
@@ -422,11 +431,13 @@ pub struct ExportQuery {
     pub format: Option<String>,
 }
 
+/// Every row of `object_type` the caller may read, with the named
 /// properties plus `id` and `version`, from the tenant's engine, exact at the
 /// cell's verified head (or a dataset's current load). The caller needs
 /// Population and Values on the type; quarantined rows are left out, as on a
 /// page. The host streams the engine's file; the snapshot it is exact at is
 /// the `Norn-Snapshot` header (`c<commit>` or `l<load>`).
+///
 /// # Errors
 /// A denied gate (one opaque 403), an unknown type (404), an unknown,
 /// repeated or reserved column or an unknown format (400), or an
@@ -559,8 +570,8 @@ pub trait Uploads {
     fn record(&self, id: &str) -> Option<UploadRecord>;
     /// Whether `id` is an upload identity this host issued, readable from the
     /// cell scope `scope_key`, sealed to the object at exactly `uri`
-    /// . A kept `source.Upload` record names a URI; only this
-    /// answer makes it one the cell may sign (S5).
+    /// (UPLOAD-ID-1). A kept `source.Upload` record names a URI; only this
+    /// answer makes it one the cell may sign.
     fn issued(&self, id: &str, scope_key: &str, uri: &str) -> bool;
     /// A GET URL for exactly `uri`, valid for `seconds` from `now_ms`.
     fn presigned_get(&self, uri: &str, seconds: u64, now_ms: u64) -> Option<String>;
@@ -655,12 +666,14 @@ impl From<&ManifestFile> for NornDatasetFile {
 /// manifest commits; each row traces to `(uri, sha256, row)`. The load is
 /// reported as a run of the type's `upload` connection, as the cell's own
 /// observations (SYNC-REPORT-1).
+///
 /// MANIFEST-03: a load is decided exactly as an observation load of the
 /// same rows: `SyncSource("upload")` and the destination connection's own
 /// grant (`SyncSource("upload.<type>")`), an admitted mapping onto the type
 /// that the load binds its columns by, and the markings a write of those
 /// rows would carry. A mapping or marking bulk ingest cannot enforce is
 /// refused, never loaded unchecked.
+///
 /// # Errors
 /// A denied caller (one opaque 403), an unknown upload or type (404), a
 /// changed file (`bulk.digest_mismatch`, 422), a mapping or marking bulk
@@ -1218,6 +1231,7 @@ fn dataset_refusal(error: CellError) -> Refusal {
 /// The pin a dataset manifest names for its mapping: `<artifact id>@<sha256>`
 /// of the mapping's Norn1 canonical bytes, so the key order or number
 /// spelling of the stored artifact never changes it.
+///
 /// # Errors
 /// The mapping has no Norn1 canonical form (for example a non-finite number).
 pub fn dataset_mapping_pin(
@@ -1244,7 +1258,7 @@ struct Landing {
 }
 
 /// Landing steps one load may take: the landing, its residue settles, then
-/// storing its files. MANIFEST-LAWS-1 (S1): the bound every host shares
+/// storing its files. MANIFEST-LAWS-1: the bound every host shares
 /// (the engine refuses a landing whose residue takes more pages).
 const MAX_LAND_STEPS: u32 = norn_cell::analytics::MAX_ENGINE_STEPS;
 /// Residue rows one landing answer carries at most.
@@ -1253,6 +1267,7 @@ const RESIDUE_PAGE: u32 = norn_cell::analytics::RESIDUE_PAGE_ROWS;
 /// MANIFEST-LAND-1: type `record` by `object_type` on the engine, land it
 /// as the data and held-set Parquet files under an attempt the engine
 /// mints, and store them at their content-addressed objects.
+///
 /// MANIFEST-01: the landing's identity is the digest of its whole request
 /// without the attempt: the file, the table, the binding and the pins it is
 /// typed and checked by. An answer continues this landing only if it names
@@ -1564,6 +1579,7 @@ pub struct NornDatasetLineage {
 /// upload and the data file, each by content hash and row offset, with what
 /// held it back. Held-back rows are traced too. Requires Population, Values
 /// and Sources on the type; no value is disclosed.
+///
 /// # Errors
 /// A denied gate (one opaque 403), no dataset or no such row (404), or an
 /// unreachable engine.
@@ -1650,6 +1666,7 @@ pub fn dataset_lineage<E: SqlEngine>(
 }
 
 /// MANIFEST-CURRENT-1: the current dataset manifest of `object_type`, if it is one.
+///
 /// # Errors
 /// A store failure.
 pub fn current_manifest<E: SqlEngine>(
@@ -1708,6 +1725,7 @@ pub fn serves_records<E: SqlEngine>(host: &DevHost<E>, object_type: &str) -> Res
 /// matches none), absent values sort last either way, then identity. The
 /// dataset is immutable per load, so a cursor is an offset bound to the load,
 /// the query, the scope and the caller, and a sort or filter reads every row.
+///
 /// # Errors
 /// A denied gate (one opaque 403), an invalid query or cursor (400), a
 /// comparison the engine cannot evaluate (422), a reload since the cursor
@@ -1970,6 +1988,7 @@ fn queried(
 
 /// HOST-READ-3 over a loaded dataset: one row by identity, as
 /// `GET /v1/objects/{type}/{id}` shows it, from the tenant's engine.
+///
 /// # Errors
 /// A denied gate (one opaque 403), an absent row (404, as an absent object),
 /// or an unreachable engine.
@@ -1982,7 +2001,8 @@ pub fn record_object<E: SqlEngine>(
     transport: &dyn Transport,
 ) -> Result<crate::privacy::DisclosedQueriedObject, Refusal> {
     use norn_cell::analytics::{PageRequest, PageResponse};
-    let values = uniform_gate(host, scope, actor, object_type, access)?;
+    let (_epoch, reader) =
+        crate::object_routes::collection(host, scope, actor, object_type, access)?;
     let guard = host.cell()?;
     let store = guard.store();
     let ((), source, _snapshot, _start_version) = decided_source(host, store, object_type, |r| {
@@ -2018,6 +2038,28 @@ pub fn record_object<E: SqlEngine>(
         .into_iter()
         .next()
         .ok_or_else(crate::object_routes::not_found)?;
+    let record = ObjectRecord {
+        object_type: object_type.to_owned(),
+        id: row.id.clone(),
+        scope: host.scope().key(),
+        version: row.version,
+        values: row
+            .values
+            .iter()
+            .filter_map(|(name, value)| {
+                Some((
+                    name.clone(),
+                    norn_cell::analytics::runtime_value(value).ok()?,
+                ))
+            })
+            .collect(),
+    };
+    let permits =
+        |capability| crate::object_routes::permitted(host, access, &reader, &record, capability);
+    if !permits(crate::authz::ReadCapability::Population) {
+        return Err(crate::object_routes::not_found());
+    }
+    let values = permits(crate::authz::ReadCapability::Values);
     let marks = dataset_marks(host, store, object_type)?;
     queried(object_type, &host.scope().key(), row, values, &marks)
 }
@@ -2169,6 +2211,7 @@ fn profile_exchange<E: SqlEngine>(
 }
 
 /// HOST-READ-5 on the engine: authorized column profile.
+///
 /// # Errors
 /// Denied (403), marked column (403), unknown type (404), stale (409), or engine error.
 pub fn profile_objects<E: SqlEngine>(
@@ -4348,7 +4391,7 @@ mod tests {
         }
 
         /// Conditional `Population`: allows `demo.Item` collection/`ALL_MEMBERS`
-        /// via `read`, denies subtype `demo.DerivedItem` or `tier == "secret"`,
+        /// via `read()`, denies subtype `demo.DerivedItem` or `tier == "secret"`,
         /// and is NOT unconditional on the descendant or attribute.
         struct SubtypeConditionalPopAuthz {
             deny_derived_type: bool,

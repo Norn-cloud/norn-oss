@@ -1,0 +1,311 @@
+{
+  "corpus": "ontology-v2",
+  "verdicts": {
+    "pass/analytics/compute_and_analytics": [],
+    "pass/binding/compute_units_over_core": [],
+    "pass/data/over_core": [],
+    "pass/normative/downstream_yields_to_core": [],
+    "pass/pack/analytics": [],
+    "pass/pack/canon": [],
+    "pass/pack/compute-units": [],
+    "pass/pack/data": [],
+    "pass/pack/erpnext": [],
+    "pass/pack/live": [],
+    "pass/pack/locale-ar": [],
+    "pass/pack/ml": [],
+    "pass/pack/odoo": [],
+    "pass/pack/org": [],
+    "pass/pack/place": [],
+    "pass/pack/rea": [],
+    "pass/pack/shopify": [],
+    "pass/pack/sources": [],
+    "pass/pack/time": [],
+    "pass/pack/tracking": [],
+    "pass/writer/refusing_input_precondition": [],
+    "refuse/binding/create_links_omit_required": [
+      "error|core.laws.missing_required_link_binding|compute.quota_hold.place.action|link:compute.QuotaHold>core.Hold#resource"
+    ],
+    "refuse/binding/create_links_wrong_source_field": [
+      "error|artifact_set.action.create_link|compute.quota_hold.place.action|",
+      "error|core.laws.missing_required_link_binding|compute.quota_hold.place.action|link:compute.QuotaHold>core.Hold#resource"
+    ],
+    "refuse/binding/generic_sync_rule": [
+      "error|artifact_set.action.undeclared_effect_write|compute.quota_hold.place.action|",
+      "error|core.laws.missing_required_link_binding|compute.quota_hold.place.action|link:compute.QuotaHold>core.Hold#resource",
+      "error|rule.validation.invalid_decision_contract|compute.generic_links.rule|",
+      "error|rule.validation.invalid_decision_contract|compute.generic_links.rule|"
+    ],
+    "refuse/data/installed_law_replaced": [
+      "error|law.model.weakens_inherited|data.DerivationLink.input_known_before_activity_end.law|weakens:data.Derivation.input_known_before_activity_end>data.Derivation.input_known_before_activity_end"
+    ],
+    "refuse/data/quality_case_trap": [
+      "error|action.validation.input_enum_unbound|data.quality_case.open.action|",
+      "error|action.validation.input_enum_unbound|data.quality_case.open.action|",
+      "error|artifact_set.action.create_link|data.quality_case.open.action|",
+      "error|artifact_set.lifecycle.unresolved_lifecycles|data.quality_case.acknowledge.action|",
+      "error|artifact_set.lifecycle.unresolved_lifecycles|data.quality_case.open.action|",
+      "error|artifact_set.lifecycle.unresolved_lifecycles|data.quality_case.quarantine.action|",
+      "error|artifact_set.lifecycle.unresolved_lifecycles|data.quality_case.resolve.action|",
+      "error|law.model.closure_refused|data.Derivation.distinct_snapshots.law|",
+      "error|law.model.closure_refused|data.Derivation.input_known_before_activity_end.law|",
+      "error|law.model.closure_refused|data.Derivation.monotonic_knowledge_time.law|",
+      "error|law.model.closure_refused|data.Derivation.output_known_after_activity_start.law|",
+      "error|law.model.closure_refused|data.QualityFinding.non_empty_offending_path.law|",
+      "error|law.model.unknown_binding|data.Derivation.distinct_snapshots.law|",
+      "error|law.model.unknown_binding|data.Derivation.input_known_before_activity_end.law|",
+      "error|law.model.unknown_binding|data.Derivation.monotonic_knowledge_time.law|",
+      "error|law.model.unknown_binding|data.Derivation.output_known_after_activity_start.law|",
+      "error|law.model.unknown_binding|data.QualityFinding.non_empty_offending_path.law|",
+      "error|lifecycle.soundness.trap|data.QualityCase.entity|"
+    ],
+    "refuse/data/second_hop_law_read": [
+      "error|law.model.unknown_binding|data.Derivation.distinct_snapshots.law|"
+    ],
+    "refuse/data/supersedes_acyclic_weakened": [
+      "error|law.model.closure_refused|data.Derivation.distinct_snapshots.law|",
+      "error|law.model.closure_refused|data.Derivation.input_known_before_activity_end.law|",
+      "error|law.model.closure_refused|data.Derivation.monotonic_knowledge_time.law|",
+      "error|law.model.closure_refused|data.Derivation.output_known_after_activity_start.law|",
+      "error|law.model.closure_refused|data.QualityFinding.non_empty_offending_path.law|",
+      "error|law.model.unknown_binding|data.Derivation.distinct_snapshots.law|",
+      "error|law.model.unknown_binding|data.Derivation.input_known_before_activity_end.law|",
+      "error|law.model.unknown_binding|data.Derivation.monotonic_knowledge_time.law|",
+      "error|law.model.unknown_binding|data.Derivation.output_known_after_activity_start.law|",
+      "error|law.model.unknown_binding|data.QualityFinding.non_empty_offending_path.law|",
+      "error|object_type.validation.link_override_changes_acyclic|data.CyclicSnapshotRecord.entity|"
+    ],
+    "refuse/defeat/contradicts_core_modality": [
+      "error|core.laws.constitutional_defeat|acme.contradict_reversal.law|weakens:acme.contradict_reversal>core.ReversibleEvent.reversal_flag_requires_link"
+    ],
+    "refuse/defeat/exception_overrides_core_law": [
+      "error|core.laws.constitutional_defeat|acme.relax_hold.law|weakens:acme.relax_hold>core.Hold.measure_matches_resource",
+      "error|law.exception.dangling_override|acme.relax_hold.law|"
+    ],
+    "refuse/defeat/shadow_core_law_id": [
+      "error|core.laws.constitutional_defeat|acme.shadow_hold.law|weakens:core.Hold.measure_matches_resource>core.Hold.measure_matches_resource",
+      "error|core.laws.constitutional_defeat|acme.shadow_hold.law|weakens:core.Hold.measure_matches_resource>core.Hold.measure_matches_resource",
+      "error|law.model.weakens_inherited|acme.shadow_hold.law|weakens:core.Hold.measure_matches_resource>core.Hold.measure_matches_resource"
+    ],
+    "refuse/disjoint/commitment_and_claim": [
+      "error|core.graph.role_conflict|test.PromiseAndClaim.interface|link:test.PromiseAndClaim>inherited_role_contract#role",
+      "error|interface.validation.disjoint_violation|test.PromiseAndClaim.interface|"
+    ],
+    "refuse/lifecycle/blocked_exit": [
+      "error|core.laws.preservation_violated|compute.QuotaHold.entity|violates:compute.QuotaHold>core.Hold.stay_open",
+      "error|core.laws.preservation_violated|compute.QuotaHold.entity|violates:compute.QuotaHold>core.Hold.stay_open",
+      "error|core.laws.preservation_violated|compute.QuotaHold.entity|violates:compute.QuotaHold>core.Hold.stay_open",
+      "error|core.laws.preservation_violated|compute.quota_hold.consume.action|violates:compute.QuotaHold>core.Hold.stay_open",
+      "error|core.laws.preservation_violated|compute.quota_hold.expire.action|violates:compute.QuotaHold>core.Hold.stay_open",
+      "error|core.laws.preservation_violated|compute.quota_hold.release.action|violates:compute.QuotaHold>core.Hold.stay_open",
+      "error|core.laws.unresolved_scope|core.Hold.stay_open.law|"
+    ],
+    "refuse/link/dangling_core_target": [
+      "error|action.validation.input_enum_unbound|compute.quota_hold.place.action|",
+      "error|artifact_set.action.create_link|compute.quota_hold.place.action|",
+      "error|artifact_set.lifecycle.unresolved_lifecycles|compute.quota_hold.consume.action|",
+      "error|artifact_set.lifecycle.unresolved_lifecycles|compute.quota_hold.expire.action|",
+      "error|artifact_set.lifecycle.unresolved_lifecycles|compute.quota_hold.place.action|",
+      "error|artifact_set.lifecycle.unresolved_lifecycles|compute.quota_hold.release.action|",
+      "error|core.laws.enrollment_gap|compute.UsageEvent.entity|weakens:compute.UsageEvent>core.EconomicEvent.reversal_matches_original",
+      "error|law.model.closure_refused|compute.TokenPool.available_non_negative_in_tokens.law|",
+      "error|law.model.closure_refused|compute.UsageEvent.metered_in_compute_unit.law|",
+      "error|law.model.closure_refused|compute.UsageEvent.token_usage_billed_exact.law|",
+      "error|law.model.closure_refused|core.EconomicEvent.reversal_matches_original.law|",
+      "error|law.model.closure_refused|core.Hold.measure_matches_resource.law|",
+      "error|law.model.closure_refused|core.HoldableResource.open_holds_within_quantity.law|",
+      "error|law.model.closure_refused|core.ReversibleEvent.no_reversal_of_reversal.law|",
+      "error|law.model.closure_refused|core.ReversibleEvent.reversal_flag_requires_link.law|",
+      "error|law.model.closure_refused|core.ValuedEvent.effects_balance.law|",
+      "error|law.model.closure_refused|core.ValuedLedgerEffect.currency_matches_event.law|",
+      "error|law.model.closure_refused|units.compute.UnitDefinition.exact_compute_count_factor.law|",
+      "error|law.model.closure_refused|units.compute.UnitDefinition.exact_compute_time_factor.law|",
+      "error|law.model.closure_refused|units.compute.UnitDefinition.exact_information_factor.law|",
+      "error|law.model.closure_refused|units.compute.UnitDefinition.exact_time_factor.law|",
+      "error|law.model.closure_refused|units.physical.UnitDefinition.exact_rational_factor.law|",
+      "error|law.model.unknown_binding|compute.TokenPool.available_non_negative_in_tokens.law|",
+      "error|law.model.unknown_binding|compute.UsageEvent.metered_in_compute_unit.law|",
+      "error|law.model.unknown_binding|compute.UsageEvent.token_usage_billed_exact.law|",
+      "error|law.model.unknown_binding|core.EconomicEvent.reversal_matches_original.law|",
+      "error|law.model.unknown_binding|core.Hold.measure_matches_resource.law|",
+      "error|law.model.unknown_binding|core.HoldableResource.open_holds_within_quantity.law|",
+      "error|law.model.unknown_binding|core.ReversibleEvent.no_reversal_of_reversal.law|",
+      "error|law.model.unknown_binding|core.ReversibleEvent.reversal_flag_requires_link.law|",
+      "error|law.model.unknown_binding|core.ValuedEvent.effects_balance.law|",
+      "error|law.model.unknown_binding|core.ValuedLedgerEffect.currency_matches_event.law|",
+      "error|law.model.unknown_binding|units.compute.UnitDefinition.exact_compute_count_factor.law|",
+      "error|law.model.unknown_binding|units.compute.UnitDefinition.exact_compute_time_factor.law|",
+      "error|law.model.unknown_binding|units.compute.UnitDefinition.exact_information_factor.law|",
+      "error|law.model.unknown_binding|units.compute.UnitDefinition.exact_time_factor.law|",
+      "error|law.model.unknown_binding|units.physical.UnitDefinition.exact_rational_factor.law|",
+      "error|object_type.validation.unknown_link_target|compute.QuotaHold.entity|link:compute.QuotaHold>core.NonExistentConcept#phantom_core_ref"
+    ],
+    "refuse/link/incompatible_target": [
+      "error|action.validation.input_enum_unbound|compute.quota_hold.place.action|",
+      "error|artifact_set.action.create_link|compute.quota_hold.place.action|",
+      "error|artifact_set.lifecycle.unresolved_lifecycles|compute.quota_hold.consume.action|",
+      "error|artifact_set.lifecycle.unresolved_lifecycles|compute.quota_hold.expire.action|",
+      "error|artifact_set.lifecycle.unresolved_lifecycles|compute.quota_hold.place.action|",
+      "error|artifact_set.lifecycle.unresolved_lifecycles|compute.quota_hold.release.action|",
+      "error|core.laws.enrollment_gap|compute.UsageEvent.entity|weakens:compute.UsageEvent>core.EconomicEvent.reversal_matches_original",
+      "error|law.model.closure_refused|compute.TokenPool.available_non_negative_in_tokens.law|",
+      "error|law.model.closure_refused|compute.UsageEvent.metered_in_compute_unit.law|",
+      "error|law.model.closure_refused|compute.UsageEvent.token_usage_billed_exact.law|",
+      "error|law.model.closure_refused|core.EconomicEvent.reversal_matches_original.law|",
+      "error|law.model.closure_refused|core.Hold.measure_matches_resource.law|",
+      "error|law.model.closure_refused|core.HoldableResource.open_holds_within_quantity.law|",
+      "error|law.model.closure_refused|core.ReversibleEvent.no_reversal_of_reversal.law|",
+      "error|law.model.closure_refused|core.ReversibleEvent.reversal_flag_requires_link.law|",
+      "error|law.model.closure_refused|core.ValuedEvent.effects_balance.law|",
+      "error|law.model.closure_refused|core.ValuedLedgerEffect.currency_matches_event.law|",
+      "error|law.model.closure_refused|units.compute.UnitDefinition.exact_compute_count_factor.law|",
+      "error|law.model.closure_refused|units.compute.UnitDefinition.exact_compute_time_factor.law|",
+      "error|law.model.closure_refused|units.compute.UnitDefinition.exact_information_factor.law|",
+      "error|law.model.closure_refused|units.compute.UnitDefinition.exact_time_factor.law|",
+      "error|law.model.closure_refused|units.physical.UnitDefinition.exact_rational_factor.law|",
+      "error|law.model.unknown_binding|compute.TokenPool.available_non_negative_in_tokens.law|",
+      "error|law.model.unknown_binding|compute.UsageEvent.metered_in_compute_unit.law|",
+      "error|law.model.unknown_binding|compute.UsageEvent.token_usage_billed_exact.law|",
+      "error|law.model.unknown_binding|core.EconomicEvent.reversal_matches_original.law|",
+      "error|law.model.unknown_binding|core.Hold.measure_matches_resource.law|",
+      "error|law.model.unknown_binding|core.HoldableResource.open_holds_within_quantity.law|",
+      "error|law.model.unknown_binding|core.ReversibleEvent.no_reversal_of_reversal.law|",
+      "error|law.model.unknown_binding|core.ReversibleEvent.reversal_flag_requires_link.law|",
+      "error|law.model.unknown_binding|core.ValuedEvent.effects_balance.law|",
+      "error|law.model.unknown_binding|core.ValuedLedgerEffect.currency_matches_event.law|",
+      "error|law.model.unknown_binding|units.compute.UnitDefinition.exact_compute_count_factor.law|",
+      "error|law.model.unknown_binding|units.compute.UnitDefinition.exact_compute_time_factor.law|",
+      "error|law.model.unknown_binding|units.compute.UnitDefinition.exact_information_factor.law|",
+      "error|law.model.unknown_binding|units.compute.UnitDefinition.exact_time_factor.law|",
+      "error|law.model.unknown_binding|units.physical.UnitDefinition.exact_rational_factor.law|",
+      "error|object_type.validation.interface_link_target_mismatch|compute.QuotaHold.entity|link:compute.QuotaHold>core.Hold#resource"
+    ],
+    "refuse/link/missing_required": [
+      "error|action.validation.input_enum_unbound|compute.quota_hold.place.action|",
+      "error|artifact_set.action.create_link|compute.quota_hold.place.action|",
+      "error|artifact_set.lifecycle.unresolved_lifecycles|compute.quota_hold.consume.action|",
+      "error|artifact_set.lifecycle.unresolved_lifecycles|compute.quota_hold.expire.action|",
+      "error|artifact_set.lifecycle.unresolved_lifecycles|compute.quota_hold.place.action|",
+      "error|artifact_set.lifecycle.unresolved_lifecycles|compute.quota_hold.release.action|",
+      "error|core.laws.enrollment_gap|compute.UsageEvent.entity|weakens:compute.UsageEvent>core.EconomicEvent.reversal_matches_original",
+      "error|law.model.closure_refused|compute.TokenPool.available_non_negative_in_tokens.law|",
+      "error|law.model.closure_refused|compute.UsageEvent.metered_in_compute_unit.law|",
+      "error|law.model.closure_refused|compute.UsageEvent.token_usage_billed_exact.law|",
+      "error|law.model.closure_refused|core.EconomicEvent.reversal_matches_original.law|",
+      "error|law.model.closure_refused|core.Hold.measure_matches_resource.law|",
+      "error|law.model.closure_refused|core.HoldableResource.open_holds_within_quantity.law|",
+      "error|law.model.closure_refused|core.ReversibleEvent.no_reversal_of_reversal.law|",
+      "error|law.model.closure_refused|core.ReversibleEvent.reversal_flag_requires_link.law|",
+      "error|law.model.closure_refused|core.ValuedEvent.effects_balance.law|",
+      "error|law.model.closure_refused|core.ValuedLedgerEffect.currency_matches_event.law|",
+      "error|law.model.closure_refused|units.compute.UnitDefinition.exact_compute_count_factor.law|",
+      "error|law.model.closure_refused|units.compute.UnitDefinition.exact_compute_time_factor.law|",
+      "error|law.model.closure_refused|units.compute.UnitDefinition.exact_information_factor.law|",
+      "error|law.model.closure_refused|units.compute.UnitDefinition.exact_time_factor.law|",
+      "error|law.model.closure_refused|units.physical.UnitDefinition.exact_rational_factor.law|",
+      "error|law.model.unknown_binding|compute.TokenPool.available_non_negative_in_tokens.law|",
+      "error|law.model.unknown_binding|compute.UsageEvent.metered_in_compute_unit.law|",
+      "error|law.model.unknown_binding|compute.UsageEvent.token_usage_billed_exact.law|",
+      "error|law.model.unknown_binding|core.EconomicEvent.reversal_matches_original.law|",
+      "error|law.model.unknown_binding|core.Hold.measure_matches_resource.law|",
+      "error|law.model.unknown_binding|core.HoldableResource.open_holds_within_quantity.law|",
+      "error|law.model.unknown_binding|core.ReversibleEvent.no_reversal_of_reversal.law|",
+      "error|law.model.unknown_binding|core.ReversibleEvent.reversal_flag_requires_link.law|",
+      "error|law.model.unknown_binding|core.ValuedEvent.effects_balance.law|",
+      "error|law.model.unknown_binding|core.ValuedLedgerEffect.currency_matches_event.law|",
+      "error|law.model.unknown_binding|units.compute.UnitDefinition.exact_compute_count_factor.law|",
+      "error|law.model.unknown_binding|units.compute.UnitDefinition.exact_compute_time_factor.law|",
+      "error|law.model.unknown_binding|units.compute.UnitDefinition.exact_information_factor.law|",
+      "error|law.model.unknown_binding|units.compute.UnitDefinition.exact_time_factor.law|",
+      "error|law.model.unknown_binding|units.physical.UnitDefinition.exact_rational_factor.law|",
+      "error|object_type.validation.missing_interface_link|compute.QuotaHold.entity|link:compute.QuotaHold>core.Hold#resource"
+    ],
+    "refuse/link/transitive_interface_widening": [
+      "error|interface.validation.invalid_inheritance|acme.CustomHold.interface|link:acme.CustomHold>core.Hold#resource"
+    ],
+    "refuse/link/widened_cardinality": [
+      "error|action.validation.input_enum_unbound|compute.quota_hold.place.action|",
+      "error|artifact_set.action.create_link|compute.quota_hold.place.action|",
+      "error|artifact_set.lifecycle.unresolved_lifecycles|compute.quota_hold.consume.action|",
+      "error|artifact_set.lifecycle.unresolved_lifecycles|compute.quota_hold.expire.action|",
+      "error|artifact_set.lifecycle.unresolved_lifecycles|compute.quota_hold.place.action|",
+      "error|artifact_set.lifecycle.unresolved_lifecycles|compute.quota_hold.release.action|",
+      "error|core.laws.enrollment_gap|compute.UsageEvent.entity|weakens:compute.UsageEvent>core.EconomicEvent.reversal_matches_original",
+      "error|law.model.closure_refused|compute.TokenPool.available_non_negative_in_tokens.law|",
+      "error|law.model.closure_refused|compute.UsageEvent.metered_in_compute_unit.law|",
+      "error|law.model.closure_refused|compute.UsageEvent.token_usage_billed_exact.law|",
+      "error|law.model.closure_refused|core.EconomicEvent.reversal_matches_original.law|",
+      "error|law.model.closure_refused|core.Hold.measure_matches_resource.law|",
+      "error|law.model.closure_refused|core.HoldableResource.open_holds_within_quantity.law|",
+      "error|law.model.closure_refused|core.ReversibleEvent.no_reversal_of_reversal.law|",
+      "error|law.model.closure_refused|core.ReversibleEvent.reversal_flag_requires_link.law|",
+      "error|law.model.closure_refused|core.ValuedEvent.effects_balance.law|",
+      "error|law.model.closure_refused|core.ValuedLedgerEffect.currency_matches_event.law|",
+      "error|law.model.closure_refused|units.compute.UnitDefinition.exact_compute_count_factor.law|",
+      "error|law.model.closure_refused|units.compute.UnitDefinition.exact_compute_time_factor.law|",
+      "error|law.model.closure_refused|units.compute.UnitDefinition.exact_information_factor.law|",
+      "error|law.model.closure_refused|units.compute.UnitDefinition.exact_time_factor.law|",
+      "error|law.model.closure_refused|units.physical.UnitDefinition.exact_rational_factor.law|",
+      "error|law.model.unknown_binding|compute.TokenPool.available_non_negative_in_tokens.law|",
+      "error|law.model.unknown_binding|compute.UsageEvent.metered_in_compute_unit.law|",
+      "error|law.model.unknown_binding|compute.UsageEvent.token_usage_billed_exact.law|",
+      "error|law.model.unknown_binding|core.EconomicEvent.reversal_matches_original.law|",
+      "error|law.model.unknown_binding|core.Hold.measure_matches_resource.law|",
+      "error|law.model.unknown_binding|core.HoldableResource.open_holds_within_quantity.law|",
+      "error|law.model.unknown_binding|core.ReversibleEvent.no_reversal_of_reversal.law|",
+      "error|law.model.unknown_binding|core.ReversibleEvent.reversal_flag_requires_link.law|",
+      "error|law.model.unknown_binding|core.ValuedEvent.effects_balance.law|",
+      "error|law.model.unknown_binding|core.ValuedLedgerEffect.currency_matches_event.law|",
+      "error|law.model.unknown_binding|units.compute.UnitDefinition.exact_compute_count_factor.law|",
+      "error|law.model.unknown_binding|units.compute.UnitDefinition.exact_compute_time_factor.law|",
+      "error|law.model.unknown_binding|units.compute.UnitDefinition.exact_information_factor.law|",
+      "error|law.model.unknown_binding|units.compute.UnitDefinition.exact_time_factor.law|",
+      "error|law.model.unknown_binding|units.physical.UnitDefinition.exact_rational_factor.law|",
+      "error|object_type.validation.interface_link_widens_cardinality|compute.QuotaHold.entity|link:compute.QuotaHold>core.Hold#resource"
+    ],
+    "refuse/normative/core_defeated_by_downstream": [
+      "error|core.laws.constitutional_defeat|core.SalesOrder.entity|weakens:acme.sales_override>core.sales_guard"
+    ],
+    "refuse/units/rate_dimension_mismatch": [
+      "error|action.validation.command_environment_underivable|compute.usage.price.action|",
+      "error|action.validation.invalid_payload|compute.usage.price.action|"
+    ],
+    "refuse/units/unknown_unit_code": [
+      "error|action.validation.command_environment_underivable|compute.usage.price.action|",
+      "error|action.validation.invalid_payload|compute.usage.price.action|",
+      "error|core.values.unit_mismatch|compute.usage.price.action|"
+    ],
+    "refuse/units/unpinned_catalog": [
+      "error|core.values.unit_mismatch|compute.usage.price.action|",
+      "error|core.values.unit_mismatch|compute.usage.price.action|"
+    ],
+    "refuse/writer/derive_zero_quantity": [
+      "error|core.laws.preservation_violated|compute.capacity_commitment.create.action|violates:compute.CapacityCommitment>core.Commitment.positive_quantity"
+    ],
+    "refuse/writer/set_fields_zero_quantity": [
+      "error|core.laws.preservation_violated|compute.quota_hold.release.action|violates:compute.QuotaHold>core.Hold.positive_quantity"
+    ],
+    "refuse/writer/sync_rule_zero_literal": [
+      "error|core.laws.preservation_violated|compute.zero_hold.rule|violates:compute.QuotaHold>core.Hold.positive_quantity",
+      "error|rule.validation.invalid_decision_contract|compute.zero_hold.rule|"
+    ],
+    "registry/core": [],
+    "scoped/binding/guaranteed_sync_rule_binds_resource": [
+      "error|artifact_set.action.undeclared_effect_write|compute.quota_hold.place.action|",
+      "error|rule.validation.invalid_decision_contract|compute.bind_resource.rule|"
+    ],
+    "unknown/lifecycle/unevaluated_exit": [
+      "error|core.laws.preservation_unknown|compute.QuotaHold.entity|",
+      "error|core.laws.preservation_unknown|compute.quota_hold.consume.action|",
+      "error|core.laws.preservation_unknown|compute.quota_hold.expire.action|",
+      "error|core.laws.preservation_unknown|compute.quota_hold.release.action|",
+      "error|core.laws.unresolved_scope|core.Hold.unevaluated_exit.law|"
+    ],
+    "unknown/writer/unchecked_external_precondition": [
+      "error|core.laws.preservation_unknown|compute.capacity_commitment.create.action|"
+    ],
+    "unknown/writer/unevaluated_core_law": [
+      "error|core.laws.preservation_unknown|compute.capacity_commitment.create.action|",
+      "error|core.laws.unresolved_scope|core.Commitment.eval_unknown.law|"
+    ]
+  }
+}

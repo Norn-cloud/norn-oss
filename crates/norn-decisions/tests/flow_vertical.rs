@@ -18,6 +18,7 @@
 )]
 
 //! The vertical flow fixture's golden event trace.
+//!
 //! `tools/norn-ts/fixtures/vertical/route-message.ir.json` is the flow
 //! `crm.route_message` compiled from TypeScript (`Effect.gen` source and data
 //! builder agree byte for byte, `bun test vertical-fixture`): it performs the

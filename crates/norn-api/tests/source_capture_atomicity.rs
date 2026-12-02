@@ -1,4 +1,5 @@
 //! SOURCE-CAPTURE-1 pinned regressions:
+//!
 //! 1. Pull capture failure immediately before `_norn_source_cursor` persistence
 //!    rolls back both inbox capture and cursor advancement atomically; retry
 //!    succeeds with zero lost rows.
@@ -52,7 +53,7 @@ mod tests {
 
     const RECORDED_AT: &str = "2026-11-12T12:00:00Z";
     const T0: u64 = 1_794_484_800_000;
-    const SANDBOX_HOSTS: &str = "erpnext-rest,odoo-rest,cursor-mock";
+    const SANDBOX_HOSTS: &str = "erpnext.example,odoo.example,cursor-mock";
 
     /// Fault-injecting SQLite engine wrapper:
     /// - `fail_cursor_write`: fails `_norn_source_cursor` writes inside
@@ -1640,7 +1641,7 @@ mod tests {
     }
 
     /// Regression 14: when the sources report pack is installed, a real store
-    /// error during end-of-run `report` fails the run instead of returning `ok`.
+    /// error during end-of-run `report()` fails the run instead of returning `ok`.
     #[test]
     fn report_write_fault_with_report_pack_installed_fails_finish() {
         let (host, _fail_cursor, fail_ledger) = open_faultable_host(&rest_artifacts(&[]), None);

@@ -1,4 +1,5 @@
 //! `ViewIR` v1 typed transforms (VIEW-TYPE-1 … VIEW-ORDER-1, Core 03).
+//!
 //! A `derived` artifact whose `calc` is `relational` is a closed operator
 //! plan over declared inputs. Admission types every node against the
 //! effective catalog and the ZEN type environment of the same artifact pool:
@@ -33,7 +34,7 @@ mod labels;
 use labels::{declared_labels, passthrough};
 
 /// Stable codes of `ViewIR` v1 admission. The metric layer's additivity codes
-/// are reused verbatim where the law is the same.
+/// are reused verbatim where the law is the same (VIEW-AGG-1).
 pub mod codes {
     /// A reference, name, cycle or declaration the plan grammar does not admit.
     pub const INVALID_PLAN: &str = "derived.validation.invalid_plan";
@@ -60,7 +61,7 @@ pub mod codes {
 use crate::metric::codes as metric_codes;
 
 /// The column type vocabulary, and the bounded row-expression tree another
-/// engine lowers; re-exported so engines need no other edge.
+/// engine lowers (VIEW-ENGINE-1); re-exported so engines need no other edge.
 pub use norn_expr::{RowArithmetic, RowComparison, RowExpr, Type};
 
 /// The ZEN root every transform expression reads its row from: `input.<column>`.
@@ -88,14 +89,14 @@ impl Origin {
     }
 }
 
-/// One typed column of a node's row.
+/// One typed column of a node's row (VIEW-TYPE-1).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Column {
     /// The column name, read as `input.<name>`.
     pub name: String,
     /// The value type; [`Type::Optional`] when the value may be null.
     pub ty: Type,
-    /// The aggregation contract.
+    /// The aggregation contract (METRIC-ADDITIVITY-1).
     pub additivity: PropertyAdditivity,
     /// The object type whose ids this column holds.
     pub identity: Option<String>,
@@ -108,9 +109,9 @@ pub struct Column {
     /// The stored property holding this money value's per-row currency.
     pub currency: Option<Origin>,
     /// The stored properties whose values together are this quantity's
-    /// unit.
+    /// unit (METRIC-UNIT-PARTITION-1).
     pub units: Vec<Origin>,
-    /// Effective markings of every origin.
+    /// Effective markings of every origin (VIEW-MARK-1).
     pub markings: BTreeSet<String>,
     /// What readers call the column, when the definition names it: declared
     /// where the column is defined, kept wherever it passes through unchanged.
@@ -159,7 +160,7 @@ impl Column {
     }
 }
 
-/// A node's closed row schema and row identity.
+/// A node's closed row schema and row identity (VIEW-GRAIN-1).
 #[derive(Debug, Clone, PartialEq)]
 pub struct NodeSchema {
     /// Columns, in output order.
@@ -212,7 +213,7 @@ pub struct TypedExpression {
 
 impl TypedExpression {
     /// The expression as the bounded row tree another engine can lower, or
-    /// `None` when it uses anything outside that subset.
+    /// `None` when it uses anything outside that subset (VIEW-ENGINE-1).
     #[must_use]
     pub fn row_tree(&self) -> Option<RowExpr> {
         norn_expr::row_expression(self.expression.source(), ROW_ROOT)
@@ -343,7 +344,7 @@ pub struct AdmittedNode {
     pub schema: NodeSchema,
 }
 
-/// A checked `ViewIR` v1 plan. Construction is through [`admit`];
+/// A checked `ViewIR` v1 plan (VIEW-TYPE-1). Construction is through [`admit`];
 /// it is not execution evidence or a read grant.
 #[derive(Debug, Clone)]
 pub struct TransformPlan {
@@ -1253,7 +1254,7 @@ impl Builder<'_, '_> {
     }
 
     /// The right side of a join must be the rows of one object type at its
-    /// identity grain: its single grain column is an exact id.
+    /// identity grain (VIEW-JOIN-1): its single grain column is an exact id.
     fn rooted(&mut self, schema: &NodeSchema, at: &str) -> Option<(String, String, String)> {
         let rooted =
             match schema.grain.as_slice() {

@@ -4,6 +4,7 @@
 //! `catalog/ui-sdk.json`. The version is pinned once, in that file's header; a page names a
 //! primitive by component (`ui-sdk:dialog`), so a bump regenerates the catalog and never rewrites
 //! a page. A bump lane fixes whatever the regenerated catalog refuses.
+//!
 //! The catalog is the vocabulary, never authority: it says which options, callbacks, dismissal
 //! reasons, parts and foundation behaviours a primitive has, and which page-level steps an agent
 //! can take on it. What a person or an agent may do stays the server's.
@@ -347,7 +348,7 @@ fn call_kind(call: &norn_ir::WidgetMachineCall) -> &'static str {
     }
 }
 
-/// The renderer capability catalog a contract requires: every view kind, component
+/// The renderer capability catalog a contract requires (UI-VIEW-1): every view kind, component
 /// kind, UI SDK primitive, behaviour, effect, event source and outcome its pages use, as
 /// `<family>:<name>` strings, and the agent capabilities every renderer needs (L6). A renderer
 /// that lacks one cannot draw the contract and must refuse it.

@@ -208,6 +208,7 @@ pub fn diagnose<O: Oracle>(
 
 /// Declaration removal can erase a priority path, so norm precedence's oracle
 /// is not monotone. Enumerate subsets rather than pruning by monotone hitting sets.
+///
 /// Norm precedence's explainer (U3): it runs only after the proved
 /// decision core has refused the whole set, and grants no admission authority.
 pub(crate) fn diagnose_subsets(

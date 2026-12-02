@@ -1,0 +1,46 @@
+{
+  "irVersion": "0.1",
+  "artifactId": "core.Change.interface",
+  "kind": "entity",
+  "namespace": "core",
+  "name": "Change",
+  "version": "0.1.0",
+  "lifecycle": "active",
+  "scope": {},
+  "dependencies": [],
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/core/src/constitution.rs"
+  },
+  "payload": {
+    "interface": {
+      "name": "core.Change",
+      "description": "L1 constitution: one committed effect on an object or link: its key, the version it expected and its mutation. Generated from norn_kernel::FactWrite and norn_kernel::LinkWrite; read-only. C1: never also an Observation.",
+      "role": "happening",
+      "properties": [
+        {
+          "id": "key",
+          "type": {
+            "kind": "json-ext"
+          }
+        },
+        {
+          "id": "expected",
+          "type": {
+            "kind": "integer"
+          }
+        },
+        {
+          "id": "mutation",
+          "type": {
+            "kind": "json-ext"
+          }
+        }
+      ],
+      "disjointWith": [
+        "core.Observation"
+      ]
+    },
+    "entityVersion": "2.0"
+  }
+}

@@ -1,8 +1,10 @@
 //! `norn-decisions`: the `zen-engine` JDM evaluator behind a Norn-owned,
-//! synchronous `decide(slice, event) -> { facts, commands, timers }` API.
+//! synchronous `decide(slice, event) -> { facts, commands, timers }` API
+//! ().
+//!
 //! Ring 0 — pure, portable semantic core (see `AGENTS.md`). This crate is the
 //! only Norn crate that depends on `zen-engine`, the vendored engine
-//! (`vendor/zen`, imported from the Norn ZEN fork at [`ENGINE_TAG`]) whose only
+//! (`vendor/zen`, imported from `the ZEN fork` at [`ENGINE_TAG`]) whose only
 //! behaviour is the Norn profile: no JavaScript, HTTP, JSON Schema, or OS
 //! randomness, the `regex-lite` backend, strict errors, ordered maps and the
 //! operation meter. No `zen-*` type crosses this boundary; the kernel
@@ -18,6 +20,7 @@
 //!   budget, and validates the output against the declared output schema
 //!   (fact-change, command, and timer item records, including the string
 //!   enums that declare write sets and lifecycle transitions).
+//!
 //! Inside the evaluator, values are `norn_expr::Value`: numbers are exact
 //! decimals and never pass through `f64` or serde ([`value_from_canonical`]
 //! and [`value_to_canonical`] bridge the canonical JSON wire;
@@ -35,23 +38,23 @@
 //!
 //! ```
 //! # use std::collections::BTreeMap;
-//! # fn main -> Result<, Box<dyn std::error::Error>> {
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! use norn_decisions::{AdmittedDecision, DecisionBinding, evaluate};
 //! use norn_expr::{EvaluationBudget, Value};
 //!
 //! # let fixture: serde_json::Value =
 //! #     serde_json::from_str(include_str!("../tests/zen_corpus/expression_node.json"))?;
-//! # let rule: norn_ir::RuleRoot = serde_json::from_value(fixture["rule"].clone)?;
+//! # let rule: norn_ir::RuleRoot = serde_json::from_value(fixture["rule"].clone())?;
 //! let binding = DecisionBinding {
-//!  profile_id: "norn-zen/6".to_owned,
-//!  environment_hash: "sha256:…".to_owned,
+//!     profile_id: "norn-zen/6".to_owned(),
+//!     environment_hash: "sha256:…".to_owned(),
 //! };
-//! let decision = AdmittedDecision::admit(&rule, &BTreeMap::new, binding)?;
+//! let decision = AdmittedDecision::admit(&rule, &BTreeMap::new(), binding)?;
 //! let slice = decision.validate_slice(Value::object([("amount", Value::from(7))]))?;
 //! let event = decision.type_event(Value::object([("kind", Value::from("submitted"))]))?;
-//! let output = evaluate(&decision, &slice, &event, EvaluationBudget::default)?;
-//! assert_eq!(output.output.commands.len, 1);
-//! # Ok
+//! let output = evaluate(&decision, &slice, &event, EvaluationBudget::default())?;
+//! assert_eq!(output.output.commands.len(), 1);
+//! # Ok(())
 //! # }
 //! ```
 

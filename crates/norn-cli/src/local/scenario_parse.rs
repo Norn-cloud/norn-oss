@@ -6,13 +6,13 @@
 
 use std::path::{Path, PathBuf};
 
-use norn_api::local_cell::LocalActor;
+use norn_api::local_cell::{FixtureDispatch, FixtureFault, LocalActor};
 use norn_ir::{RuntimeObject, RuntimeValue};
 
 use super::pack::{PackInput, read_runtime_json_file};
 use super::scenario::{
     ActionStep, ApplyStep, AssertQuarantineStep, DefsStep, GetObjectStep, ListObjectsStep,
-    PlanStep, Scenario, ScenarioStep, StepScope, TestArgs,
+    PlanStep, RetainReceiptStep, Scenario, ScenarioStep, StepScope, TestArgs,
 };
 use super::scenario_assert::StepExpect;
 
@@ -27,9 +27,11 @@ const VALID_STEP_OPS: &[&str] = &[
     "action",
     "get_object",
     "list_objects",
+    "retain_function_receipt",
     "observation",
     "assert_quarantine",
 ];
+const DEFAULT_RECEIPT_DEADLINE_MS: u64 = 3_600_000;
 
 /// Load and strictly validate one scenario JSON file.
 pub(super) fn load_scenario(path: &Path, args: &TestArgs) -> Result<Scenario, String> {
@@ -61,6 +63,7 @@ pub(super) fn parse_scenario(
             "clockMs",
             "pack",
             "basePacks",
+            "functionAuthorities",
             "steps",
         ],
         "scenario",
@@ -102,6 +105,8 @@ pub(super) fn parse_scenario(
             base_packs.push(resolve_rel(base_dir, text));
         }
     }
+    let function_authorities =
+        opt_string_vec(obj, "functionAuthorities", "scenario")?.unwrap_or_default();
     let steps_val = obj
         .get("steps")
         .and_then(RuntimeValue::as_array)
@@ -127,6 +132,7 @@ pub(super) fn parse_scenario(
         clock_ms,
         pack,
         base_packs,
+        function_authorities,
         steps,
         boundary_root: None,
     })
@@ -246,6 +252,7 @@ fn parse_step(val: &RuntimeValue, base_dir: &Path, ctx: &str) -> Result<Scenario
         "action" => parse_action_step(obj, ctx),
         "get_object" => parse_get_object_step(obj, ctx),
         "list_objects" => parse_list_objects_step(obj, ctx),
+        "retain_function_receipt" => parse_retain_step(obj, ctx),
         other => {
             let suggestion = suggest_step_op(other)
                 .map_or_else(String::new, |cand| format!(" (did you mean `{cand}`?)"));
@@ -356,9 +363,20 @@ fn parse_action_step(obj: &RuntimeObject, ctx: &str) -> Result<ScenarioStep, Str
         "env",
         "version",
         "input",
+        "receiptInputs",
         "expect",
     ];
     reject_unknown_keys(obj, &allowed, ctx)?;
+    let receipt_inputs = opt_object(obj, "receiptInputs", ctx)?
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(field, name)| match name.as_str() {
+            Some(name) => Ok((field, name.to_owned())),
+            None => Err(format!(
+                "{ctx}: `receiptInputs.{field}` must name a receipt bound by `as` in an earlier retain_function_receipt step"
+            )),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let input = obj.get("input").cloned().ok_or_else(|| {
         format!("{ctx}: `input` is required (use {{}} for no input). {SCENARIO_HINT}")
     })?;
@@ -380,8 +398,85 @@ fn parse_action_step(obj: &RuntimeObject, ctx: &str) -> Result<ScenarioStep, Str
         scope: parse_step_scope(obj, ctx)?,
         version: opt_u64(obj, "version", ctx)?,
         input,
+        receipt_inputs,
         expect: parse_expect(obj, &expect_keys, ctx)?,
     })))
+}
+
+fn parse_retain_step(obj: &RuntimeObject, ctx: &str) -> Result<ScenarioStep, String> {
+    let allowed = [
+        "op",
+        "as",
+        "commandId",
+        "runId",
+        "authority",
+        "manifest",
+        "inputs",
+        "pins",
+        "deadlineMs",
+        "result",
+        "fault",
+        "expect",
+    ];
+    reject_unknown_keys(obj, &allowed, ctx)?;
+    let command_id = req_string(obj, "commandId", ctx)?;
+    let fault = opt_string(obj, "fault", ctx)?
+        .map(|name| {
+            FixtureFault::parse(&name).ok_or_else(|| {
+                format!(
+                    "{ctx}: unknown `fault` `{name}`. Valid faults: {}",
+                    FixtureFault::NAMES.join(", ")
+                )
+            })
+        })
+        .transpose()?;
+    let result = opt_object(obj, "result", ctx)?.ok_or_else(|| {
+        format!(
+            "{ctx}: `result` is required: the summary the fixture executor reports. {SCENARIO_HINT}"
+        )
+    })?;
+    Ok(ScenarioStep::RetainFunctionReceipt(Box::new(
+        RetainReceiptStep {
+            bind: opt_string(obj, "as", ctx)?,
+            dispatch: FixtureDispatch {
+                run_id: opt_string(obj, "runId", ctx)?.unwrap_or_else(|| command_id.clone()),
+                command_id,
+                authority: req_string(obj, "authority", ctx)?,
+                manifest: req_string(obj, "manifest", ctx)?,
+                inputs: opt_object(obj, "inputs", ctx)?.unwrap_or_default(),
+                pins: parse_pins(obj, ctx)?,
+                deadline_ms: opt_u64(obj, "deadlineMs", ctx)?
+                    .unwrap_or(DEFAULT_RECEIPT_DEADLINE_MS),
+                result,
+                fault,
+            },
+            expect: parse_expect(obj, &["ok", "refusalCode", "diagnosticCode"], ctx)?,
+        },
+    )))
+}
+
+fn parse_pins(obj: &RuntimeObject, ctx: &str) -> Result<Vec<(String, String)>, String> {
+    let Some(val) = obj.get("pins") else {
+        return Ok(Vec::new());
+    };
+    let items = val
+        .as_array()
+        .ok_or_else(|| format!("{ctx}: `pins` must be an array of `type`/`id` objects"))?;
+    items
+        .iter()
+        .enumerate()
+        .map(|(idx, item)| {
+            let pin_ctx = format!("{ctx}.pins[{idx}]");
+            let pin = item
+                .as_object()
+                .ok_or_else(|| format!("{pin_ctx}: must be a JSON object"))?;
+            reject_unknown_keys(pin, &["type", "id"], &pin_ctx)?;
+            Ok((
+                req_string(pin, "type", &pin_ctx)?,
+                req_string(pin, "id", &pin_ctx)?,
+            ))
+        })
+        .collect()
 }
 
 fn parse_get_object_step(obj: &RuntimeObject, ctx: &str) -> Result<ScenarioStep, String> {
@@ -476,7 +571,7 @@ fn parse_opt_actor(obj: &RuntimeObject, ctx: &str) -> Result<Option<LocalActor>,
     let actor_obj = val
         .as_object()
         .ok_or_else(|| format!("{ctx}: `actor` must be a JSON object"))?;
-    reject_unknown_keys(actor_obj, &["userId", "roles"], &actor_ctx)?;
+    reject_unknown_keys(actor_obj, &["userId", "roles", "represents"], &actor_ctx)?;
     let user_id = req_string(actor_obj, "userId", &actor_ctx)?;
     let roles_val = actor_obj
         .get("roles")
@@ -493,7 +588,20 @@ fn parse_opt_actor(obj: &RuntimeObject, ctx: &str) -> Result<Option<LocalActor>,
             .ok_or_else(|| format!("{actor_ctx}.roles[{idx}]: role must be a string"))?;
         roles.push(role.to_owned());
     }
-    Ok(Some(LocalActor::new(user_id, roles)))
+    let actor = LocalActor::new(user_id, roles);
+    let actor = if let Some(represents) = actor_obj.get("represents") {
+        let resource: norn_ir::entitlement::ObjectRef = norn_ir::runtime::decode(represents)
+            .map_err(|error| format!("{actor_ctx}.represents: {error}"))?;
+        if resource.object_type.as_str().trim().is_empty() || resource.key.trim().is_empty() {
+            return Err(format!(
+                "{actor_ctx}.represents: objectType and key must be non-blank strings"
+            ));
+        }
+        actor.representing(resource)
+    } else {
+        actor
+    };
+    Ok(Some(actor))
 }
 
 fn parse_expect(obj: &RuntimeObject, allowed: &[&str], ctx: &str) -> Result<StepExpect, String> {
@@ -597,6 +705,7 @@ fn suggest_step_op(unknown: &str) -> Option<&'static str> {
         "list" | "query" | "query_objects" => Some("list_objects"),
         "clock" | "sleep" | "tick" => Some("advance_clock"),
         "definitions" => Some("defs"),
+        "retain" | "receipt" | "retain_receipt" => Some("retain_function_receipt"),
         _ => None,
     };
     aliased.or_else(|| super::suggest::closest(unknown, VALID_STEP_OPS))

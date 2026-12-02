@@ -36,9 +36,12 @@ function compileFoundation() {
 
 function loadBase(): any[] {
   const core = join(REPO, "registry/core/artifacts")
-  const names = [
+  const rea = join(REPO, "registry/packs/rea/artifacts")
+  const reaNames = [
     "core.Agent.interface.json",
     "core.AgentRole.interface.json",
+  ]
+  const coreNames = [
     "core.TimeInterval.interface.json",
     "identity.BusinessUnit.entity.json",
     "identity.Directory.interface.json",
@@ -48,7 +51,10 @@ function loadBase(): any[] {
     "core.units.json",
     "core.time.json",
   ]
-  return names.map((name) => JSON.parse(readFileSync(join(core, name), "utf8")))
+  return [
+    ...reaNames.map((name) => JSON.parse(readFileSync(join(rea, name), "utf8"))),
+    ...coreNames.map((name) => JSON.parse(readFileSync(join(core, name), "utf8"))),
+  ]
 }
 
 /**

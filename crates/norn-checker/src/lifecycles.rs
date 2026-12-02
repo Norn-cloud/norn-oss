@@ -1,6 +1,7 @@
-//! Declared lifecycles: the codes,
+//! Declared lifecycles (): the codes,
 //! the effective state machine of a lifecycle property, and the rule-write
 //! conformance hook.
+//!
 //! The model-level checks (the lifecycle property, state names, structure,
 //! and narrowing along inheritance) run inside
 //! [`crate::check_entity_model`]; see `entity_model/lifecycles.rs` and
@@ -69,7 +70,7 @@ pub mod codes {
     pub const DEFAULT_NOT_INITIAL: &str = "lifecycle.validation.default_not_initial";
     /// A transition guard is blank.
     pub const EMPTY_GUARD: &str = "lifecycle.validation.empty_guard";
-    /// A transition guard does not parse as a ZEN Expression (
+    /// A transition guard does not parse as a ZEN Expression
     /// syntax only, typing is ).
     pub const INVALID_GUARD: &str = "lifecycle.validation.invalid_guard";
     /// A subtype's redeclared transition drops (or replaces) an inherited
@@ -96,9 +97,9 @@ pub struct Machine<'a> {
     /// Declared transitions of this machine.
     pub transitions: Vec<Edge<'a>>,
     pub(crate) path_properties: Vec<&'a norn_ir::LifecyclePathProperty>,
-    /// Declared endings and their outcomes, in declaration order.
+    /// Declared endings and their outcomes (LIFE-SOUND-1), in declaration order.
     pub(crate) endings: Vec<(&'a str, LifecycleOutcome)>,
-    /// External event kinds, each with its ignore entries (states, reason).
+    /// External event kinds, each with its ignore entries (states, reason) (LIFE-SOUND-6).
     pub(crate) events: Vec<MachineEvent<'a>>,
 }
 
@@ -119,11 +120,11 @@ pub struct Edge<'a> {
     /// Every guard that applies (their conjunction), inherited ones first.
     pub(crate) guards: Vec<&'a str>,
     pub(crate) guard_refusal_code: Option<&'a str>,
-    /// A timer or external event that fires it.
+    /// A timer or external event that fires it (LIFE-SOUND-3).
     pub(crate) trigger: Option<&'a TransitionTrigger>,
-    /// Declared fact or request.
+    /// Declared fact or request (LIFE-SOUND-5).
     pub(crate) mode: Option<TransitionMode>,
-    /// The transition compensating the effect this one dispatches.
+    /// The transition compensating the effect this one dispatches (LIFE-SOUND-8).
     pub(crate) compensated_by: Option<&'a TransitionId>,
 }
 
@@ -394,6 +395,14 @@ pub struct LifecycleWrite<'a> {
     pub at: Span,
 }
 
+/// Check statically known writes of a lifecycle property against its
+/// (effective) lifecycle: a creating write must write an initial state, and
+/// any other write must leave the state unchanged or follow a declared
+/// transition. Every other write is `lifecycle.validation.undeclared_write`.
+///
+/// This is the hook of the ruling's "the checker verifies that every rule
+/// that writes that property only emits declared transitions";
+/// [`crate::lifecycle_writes::check_lifecycle_write_set`] calls it.
 #[must_use]
 pub fn check_lifecycle_writes(
     lifecycle: &Lifecycle,
@@ -422,6 +431,7 @@ pub fn check_lifecycle_writes(
 
 /// Check one firing of the declared transition `transition` of `lifecycle`
 /// on an object whose lifecycle property holds `current`.
+///
 /// The firing is allowed exactly when `current` is one of the transition's
 /// source states. A transition id the lifecycle does not declare is
 /// [`crate::lifecycle_writes::codes::UNKNOWN_TRANSITION`]; any other firing

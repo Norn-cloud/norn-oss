@@ -389,6 +389,8 @@
       "clippy::needless_pass_by_value": "deny"
     },
     "crates/norn-datalog/src/lib.rs": {
+      "clippy::disallowed_types": "deny",
+      "clippy::float_arithmetic": "deny",
       "unsafe_code": "forbid"
     },
     "crates/norn-decisions/src/lib.rs": {
@@ -486,13 +488,6 @@
       "clippy::large_types_passed_by_value": "deny",
       "clippy::match_wildcard_for_single_variants": "deny",
       "clippy::needless_pass_by_value": "deny"
-    },
-    "crates/norn-graph/src/lib.rs": {
-      "clippy::disallowed_types": "deny",
-      "clippy::float_arithmetic": "deny",
-      "clippy::integer_division": "deny",
-      "clippy::modulo_arithmetic": "deny",
-      "unsafe_code": "forbid"
     },
     "crates/norn-ir/src/lib.rs": {
       "clippy::float_arithmetic": "deny",

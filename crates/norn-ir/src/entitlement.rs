@@ -1,4 +1,5 @@
 //! Canonical Norn entitlement data.
+//!
 //! Entitlements are serializable permission facts. They do not contain
 //! executable predicates: the closed condition variants describe the small
 //! relationship checks understood by the authorization kernel.

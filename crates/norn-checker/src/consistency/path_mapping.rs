@@ -1,4 +1,5 @@
 //! PATH-MAP-1: preservation admission for declared path mappings.
+//!
 //! A [`PathMapping`] `F: target -> source` lowers, with both catalogs' path
 //! equations, to an [`Exchange`]. Preservation is first attempted by chase
 //! certificates (`preservation.rs`): the production check is proved
@@ -357,7 +358,7 @@ pub(crate) fn admit_with_work(
     }
 }
 
-/// The composite `first; then` of `first: target -> middle` and
+/// The composite `first ; then` of `first: target -> middle` and
 /// `then: middle -> source`, substituting `then`'s images into `first`'s
 /// paths. Non-functional components refuse rather than composing.
 ///

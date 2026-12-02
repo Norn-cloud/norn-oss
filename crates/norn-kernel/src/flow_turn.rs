@@ -1,4 +1,5 @@
 //! RUN-ROUTES-1 / FLOW-TURN-1: the start and result turns of a flow run.
+//!
 //! A flow lowers to a Run entity and one `decide` rule (`lowerFlow`). A run
 //! starts when that rule decides `{kind: "start", runId}` over an absent run
 //! (`slice.run` is null): its output creates the run object in the flow's
@@ -7,6 +8,7 @@
 //! output}}` over the run's current values. This module only evaluates those
 //! turns; the host commits the output (the start through its run-start verb,
 //! which records the run in the same commit).
+//!
 //! Last hop of a `Norn.flow`. Each turn is one ordinary JDM evaluation of the
 //! flow's `decide` rule through `norn_decisions` (the `zen-engine` evaluator
 //! every decision uses); flows have no interpreter of their own. Previous
@@ -150,6 +152,7 @@ pub fn result(
 /// scheduled (`{kind: "timer", runId, step, attempt, timerId, afterMillis}`),
 /// delivered back unchanged; `run` is the run object's current values. A late
 /// timer the rule no longer waits on yields an empty output.
+///
 /// # Errors
 /// [`FlowTurnError`]; nothing is committed either way.
 pub fn timer(

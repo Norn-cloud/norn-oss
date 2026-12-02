@@ -1,5 +1,6 @@
 //! VIEW-DEF-1: retained `view` definitions — declarative saved views over one
 //! declared object type.
+//!
 //! A saved view is a pure projection over an admitted pack with zero business
 //! authority: it names a title, optional description and workspace `space` to
 //! pin into, an `objectType`, a `filter` and `sort` checked by the grid's own
