@@ -6,6 +6,7 @@
 )]
 
 //! `MappingIR` checks through the artifact-set checker.
+//!
 //! The set is a test slice of Norn Core (`tests/fixtures/mapping/model/`),
 //! the Frappe `SourceSchemaIR` fixture as a `source_schema` artifact, and
 //! the `ERPNext` mapping payload fixture

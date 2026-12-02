@@ -1,5 +1,6 @@
 //! HOST-TREE-1: the source-tree digest a host Function's
 //! `implementation.digest` pins (FUNCTION-HOST-1, Core 07).
+//!
 //! The tree is a set of regular files, each named by a relative `/`-separated
 //! UTF-8 path. Every file contributes its path, its byte length and the
 //! SHA-256 of its exact bytes (no line-ending or encoding normalization). The
@@ -76,6 +77,7 @@ pub fn is_valid_path(path: &str) -> bool {
 }
 
 /// The HOST-TREE-1 digest of `files` (path, exact bytes), in any order.
+///
 /// # Errors
 /// An empty tree, an invalid or duplicate path, or a canonicalization failure.
 pub fn source_tree_digest<'a>(

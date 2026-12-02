@@ -20,6 +20,7 @@ static NEXT: AtomicU64 = AtomicU64::new(0);
 /// (`inc-<32 lowercase hex>`). It carries no per-isolate counter or clock
 /// value, so two callers sharing an isolate cannot correlate each other's
 /// error rate.
+///
 /// # Errors
 /// Returns an error if the platform's cryptographic random source fails.
 pub fn try_id() -> Result<String, String> {

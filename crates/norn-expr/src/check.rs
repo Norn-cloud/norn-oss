@@ -1,7 +1,8 @@
 //! The static type check of one ZEN standard expression against a closed
 //! [`ZenTypeEnv`], and of one unary test against a typed
 //! subject, under the `norn-expr/4` structural grammar,
-//! published as `norn-zen/7`, and its structural and cost bounds.
+//! published as `norn-zen/7`, and its structural and cost bounds
+//!
 //! The checker admits a small positive grammar with explicit typed runtime
 //! errors for invalid dynamic temporal text and non-integer temporal amounts.
 //! Everything outside the grammar is rejected with
@@ -39,10 +40,12 @@
 //! checking. Temporal arithmetic accepts integer-valued numbers at runtime,
 //! rejects fractional literals during checking, and fails with a typed
 //! evaluation error for fractional dynamic values or range overflow.
+//!
 //! `tokens` recognizes maximal ASCII `[A-Za-z0-9]+` runs; non-ASCII scalars
 //! are boundaries after Norn's NFC input normalization. `take` counts Unicode
 //! scalar values. `join` refuses output above 16 KiB. The bounded string
 //! builtins are unconditional in the vendored engine.
+//!
 //! Not in `norn-zen/7`: user-defined functions and recursion (zen has
 //! neither beyond assignments, which are rejected), string templates, slices, indexing other than the
 //! in-bounds literal form, dynamic reads, ambient date/time operations (`d()`, date
@@ -53,6 +56,7 @@
 //! test, and every other builtin.
 //! Widening the profile further belongs to, each addition
 //! proven total.
+//!
 //! # Bounds
 //!
 //! "Non-recursive" is not "bounded" (zen adoption review F3), so an admitted

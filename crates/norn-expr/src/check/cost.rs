@@ -2,6 +2,7 @@
 //! `norn-zen/7` language profile: a proved
 //! upper bound on the units the metered evaluator charges for one evaluation
 //! of an admitted expression on a **conforming slice**.
+//!
 //! # Metering model (zen fork `metering`, NORN.md "Metering cost model")
 //!
 //! Every executed opcode costs 1 unit. On top of that the VM charges, before

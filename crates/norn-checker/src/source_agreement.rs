@@ -1,5 +1,6 @@
 //! SOURCE-AGREE-1: two sources report different values of a measure's
 //! partition source (its unit, currency or basis) for one subject.
+//!
 //! The rule is pure. The cell reads a subject's verified versions and their
 //! provenance; [`changes`] names the consecutive versions whose partition
 //! values differ, the cell keeps the pairs two different source systems

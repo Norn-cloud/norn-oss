@@ -1,6 +1,7 @@
 //! ENGINE-UPGRADE-1: the engine version a cell's data was written
 //! with, the ordered migrations that bring an older cell up to this engine,
 //! and the refusals for a cell this engine cannot serve.
+//!
 //! A cell records its **storage version** in the `_norn_meta` row
 //! [`STAMP_KEY`]. The storage version is the compatibility contract between
 //! a cell and an engine: every change to what an engine writes that an
@@ -9,6 +10,7 @@
 //! interchangeable for a cell, so a host may roll back between them; across
 //! a bump it may not. The release channel is described in
 //! `docs/platform/engine-upgrades.md`.
+//!
 //! [`STORE_FORMAT`](crate::system::STORE_FORMAT) stays the format family:
 //! ledger events name it, so it never changes for an upgradable cell.
 //! Storage version 1 is every `norn.cell.store/8` cell written before the
@@ -361,6 +363,8 @@ fn migrate_to<E: SqlEngine>(engine: &E, to: u32) -> Result<(), CellError> {
     }
 }
 
+/// D03: add `_norn_outbox.queue` and classify every stored command
+/// once, through the same classifier enqueue uses.
 fn migrate_v10_outbox_queue<E: SqlEngine>(engine: &E) -> Result<(), CellError> {
     let has_column = engine
         .query_optional(

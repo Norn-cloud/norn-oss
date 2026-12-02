@@ -1,5 +1,6 @@
 //! Decider laws for the real action transition:
 //! `norn_kernel::action::VersionedAction` and `decide_authorized`.
+//!
 //! Unlike `psm_action_transition.rs` (model refinement from the empty
 //! slice), these properties start from **arbitrary authority slices** —
 //! owner-version maps including `u64::MAX - 1` / `u64::MAX`, recorded and

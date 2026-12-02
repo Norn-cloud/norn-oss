@@ -6,6 +6,7 @@
 )]
 
 //! `EntityIR` v1 → v2 lowering goldens.
+//!
 //! Every valid v1 `entity` and `relation` fixture under `fixtures/ir/` has a
 //! golden lowering in `fixtures/ir/entity-v2/lowered/<fixture file name>`:
 //! the lowered `EntityRootV2` for an entity, and `{ source, link }` for a

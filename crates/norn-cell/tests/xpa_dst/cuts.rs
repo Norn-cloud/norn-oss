@@ -567,6 +567,7 @@ pub struct TwoBookFixture {
 
 /// Seed two isolated single-book cells (`LE-EGP`, `LE-USD`) including a real
 /// bilateral inter-entity transfer (`IE-OK-1`) plus unrelated same-amount commits.
+///
 /// # Errors
 /// Returns an error if any governed setup commit or single-book refusal fails.
 pub fn seed_two_book_cells() -> Result<TwoBookFixture, String> {

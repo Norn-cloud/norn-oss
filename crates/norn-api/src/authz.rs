@@ -13,11 +13,11 @@ pub enum Operation {
     CallAction(String),
     /// Admit, install or retire a retained (non-kernel) definition.
     WriteDefinitions,
-    /// Start a run of the named installed flow. A run holds no
+    /// Start a run of the named installed flow (RUN-ROUTES-1). A run holds no
     /// grants of its own: this decides only who may start one.
     StartRun(String),
     /// Create the cell for the request's scope from a submitted definition
-    /// set. Decided before the cell exists, so never by
+    /// set (HOST-PROVISION-1). Decided before the cell exists, so never by
     /// the cell's own policy.
     ProvisionCell,
     /// Start a sync of the named source connection, or sign, complete, load
@@ -25,11 +25,11 @@ pub enum Operation {
     /// like a definitions write.
     SyncSource(String),
     /// Set, read the status of, connect (OAuth) or revoke the named
-    /// connection's credentials. Decided by the host's policy
+    /// connection's credentials (CONN-AUTHZ-1). Decided by the host's policy
     /// before any body is read; credentials are never returned to anyone.
     ManageConnection(String),
     /// Revoke at the provider the grant the named connection holds
-    /// . The grant can back sibling connections, so this is
+    /// (GRANT-REVOKE-1). The grant can back sibling connections, so this is
     /// cell-wide authority: a policy grants it only to a principal who
     /// manages every connection of the cell (its owners and admins), never
     /// for holding [`Operation::ManageConnection`] on the one connection.
@@ -166,6 +166,7 @@ pub trait Authorizer: Send + Sync {
     /// PRINCIPAL-INPUT-1: the declared principal inputs of a pinned
     /// decision, resolved from this request's verified principal and the
     /// PDP. Never read from anything the request carries.
+    ///
     /// # Errors
     /// The default resolves nothing: the call refuses
     /// `decision.principal_input_unavailable`.
@@ -201,6 +202,7 @@ pub trait Authorizer: Send + Sync {
     /// DEFS-REOPEN-1: whether this policy can serve a cell whose model has
     /// `object_types`, checked before an install writes it. A model the
     /// policy cannot serve would leave the cell unopenable after a restart.
+    ///
     /// # Errors
     /// The policy does not compile for the candidate model.
     fn admits_model(&self, _object_types: &[norn_ir::ObjectTypeDef]) -> Result<(), Refusal> {
@@ -225,6 +227,7 @@ pub trait Authorizer: Send + Sync {
     /// `request.matched_types`, permitting them to bind an attenuated,
     /// revocable automation delegation for it. Defaults to deny; never borrowed
     /// from a later triggering actor and never satisfied by a non-PDP fallback.
+    ///
     /// # Errors
     /// Denies unless the host policy explicitly verifies the author's grant
     /// through the PDP and returns non-empty parent grant identities.
@@ -238,9 +241,11 @@ pub trait Authorizer: Send + Sync {
     /// RECEIPT-CONSUME-1 (step 8): recheck whether a Function
     /// command's authority may still apply a retained receipt or consume its
     /// pending `norn.function/v1` delivery at `request.now`.
+    ///
     /// Defaults to deny: production hosts fail closed until a per-function
     /// service-authority / Ed25519 executor key policy explicitly admits the
     /// command's authority.
+    ///
     /// # Errors
     /// Denies with `authz.denied` unless the trusted host policy explicitly
     /// authorizes `request`.
@@ -322,6 +327,7 @@ fn enforce_result_scope_and_identity(
 
 /// Production [`norn_kernel::result_reconciliation::ResultAuthorizer`]
 /// installed on every [`crate::host::DevHost`] cell (`RECEIPT-CONSUME-1`).
+///
 /// Enforces tenant-scope confinement (`request.tenant == scope_key`) and
 /// non-empty authority/command identity before delegating to the host's
 /// [`Authorizer::result`], which fails closed by default. Follow-up per-function
@@ -455,6 +461,7 @@ impl<E: norn_cell::engine::SqlEngine> crate::host::DevHost<E> {
     /// RECEIPT-CONSUME-1: replace the underlying cell's Function
     /// command-authority recheck in place, always wrapped with tenant-scope and
     /// non-blank authority/command identity enforcement.
+    ///
     /// # Errors
     /// `host.error` if the cell lock is poisoned or the cell is unavailable.
     pub fn set_result_authorizer(

@@ -1,4 +1,5 @@
 //! `EntityIR` v1 → v2 lowering.
+//!
 //! `EntityIR` v1 (`objectKind` plus a `fields` map, [`EntityRootV1`]) stays a
 //! valid wire form during the migration to `EntityIR` v2, and its bytes and
 //! hashes never change: lowering is a **read-side view**, not
@@ -36,6 +37,7 @@
 //! the JSON Schema `{ "type": "number" }`, exactly the values v1 admits. A v2
 //! artifact authored from it declares an exact `decimal` with a chosen scale.
 //! `object` and `array` lower the same way, because they are not scalars.
+//!
 //! **Names are kept verbatim.** A v1 field name is the key of stored object
 //! payloads, so the property id is the field name even where it does not
 //! follow the v2 member id grammar (`skuId`). The lowered root is a consumer
@@ -43,6 +45,7 @@
 //! authored from a v1 one chooses conforming ids, which is a data migration.
 //!
 //! # Relations
+//!
 //! A v1 `relation` artifact stays v1. [`lower_relation_v1`] maps it onto the
 //! v2 [`Link`] it describes, declared on its `from` type: the link id is the
 //! relation artifact's envelope `name` (v1 has no role name), the target is

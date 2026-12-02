@@ -2,6 +2,7 @@
 //! resource status, single inheritance, interfaces, domain and extension
 //! namespaces, and the tenant layer, on top of the per-type checks of
 //! ([`crate::object_types`]).
+//!
 //! A model is checked against an installed, read-only **base layer** (the
 //! registry packages the layer builds on, already checked on their own) and,
 //! for a tenant layer, the tenant's [`ExtensionNamespace`]. The rules:
@@ -33,6 +34,7 @@
 //!   and a layer does not extend a type it defines itself.
 //!   A tenant layer declares no interfaces, and its object types are
 //!   subtypes named in the tenant namespace (`acme.LoyaltySku`).
+//!
 //! - **Declared lifecycles** are checked in
 //!   `lifecycles.rs`: the lifecycle property is a stored, non-nullable local
 //!   enum, the machine is well formed, and subtypes only narrow it.
@@ -137,6 +139,7 @@ impl Roots {
 
 /// Check an entity model against its context. Returns every finding; an
 /// empty result means the model is valid.
+///
 /// Per-type findings (property ids, inline types, keys, defaults, computed
 /// properties) use the `object_type.validation.*` and
 /// `property_type.validation.*` codes of /1b; interface definitions
@@ -149,6 +152,7 @@ pub fn check_entity_model(model: &EntityModel<'_>, context: &EntityContext<'_>) 
 /// Check one object type on its own: the per-definition (T2) subset of
 /// [`check_entity_model`], for per-artifact validation of an `EntityIR` v2
 /// entity artifact.
+///
 /// Runs the model check over this one type with no catalog, registry, base
 /// layer, or tenant, and keeps only findings that cannot depend on another
 /// definition: names, ids, duplicate members, keys, defaults, constraints,
@@ -317,6 +321,7 @@ fn budget_exhausted_diagnostic(dimension: &str, limit: usize, span: crate::Span)
 /// The effective view of every registered local object type of `model`
 /// (instance semantics), by its position in `model.object_types`.
 /// A duplicate definition of a name is not registered and has no entry.
+///
 /// This builds the same effective property tables the model check checks
 /// (inherited, overridden, interface-constrained, and extension members), so
 /// instance validation never re-derives inheritance. It does not check the

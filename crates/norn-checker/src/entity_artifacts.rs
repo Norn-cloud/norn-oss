@@ -1,5 +1,6 @@
 //! The `EntityIR` v2 artifact-set check: the whole-model
 //! check [`crate::check_entity_model`] over a set of `entity` artifacts.
+//!
 //! An `entity` artifact in the `EntityIR` v2 form carries exactly one
 //! definition (see [`norn_ir::EntityRoot`]): an object type (`objectType`), an
 //! interface (`interface`), an extension of another layer's object type
@@ -21,6 +22,7 @@
 //! `scope.tenantId`: every artifact of a tenant layer is scoped to exactly
 //! that layer's tenant id, and no artifact of a registry layer is tenant
 //! scoped. A disagreement is [`codes::LAYER_SCOPE_MISMATCH`].
+//!
 //! # Findings
 //!
 //! Every finding carries the owning artifact's id and a JSON pointer into
@@ -36,14 +38,16 @@
 //! other kinds are not part of the v2 model and are skipped; consumers read v1
 //! through [`crate::entity_lowering`], and making lowered v1
 //! types resolvable here is.
+//!
 //! **Recommended API:** [`check_entity_artifacts`] runs the per-artifact
 //! check ([`crate::check_artifact`]) of every artifact in the layer plus the
 //! set check, and removes findings identical in `(code, artifactId,
 //! pointer)`, so each finding is reported once.
+//!
 //! This is the entity-model slice of artifact-set checking. Resolving the set
 //! itself — dependency and version closure, duplicate artifact identities,
-//! kind compatibility of references — is [`crate::artifact_set`]
-//! ; [`crate::check_artifact_set`] resolves a set and then runs
+//! kind compatibility of references — is [`crate::artifact_set`];
+//! [`crate::check_artifact_set`] resolves a set and then runs
 //! [`check_entity_artifacts`] over it.
 
 use std::collections::{BTreeMap, BTreeSet};

@@ -1,6 +1,7 @@
 //! SQLite state-machine conformance and negative mutant replay
 //! for `verification/pull-cursor-atomicity-v1/models/pull-cursor-atomicity.qnt`
 //! over the real `SOURCE-CAPTURE-1` implementation (`CellStore` + `DevHost`).
+//!
 //! Evidence label: bounded state-machine conformance and SQLite mutant replay
 //! over real SQLite transactions (not a mechanized Rust-to-Quint refinement proof).
 

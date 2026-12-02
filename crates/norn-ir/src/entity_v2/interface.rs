@@ -1,11 +1,13 @@
 //! Interfaces (2026-09-25 §27).
+//!
 //! An [`InterfaceDef`] is a named contract of required properties that
 //! several object types implement (`party.Party`, `commerce.Item`): the unit
 //! Norn Core maps source systems to ("map interfaces, not systems"). An
 //! implementing type declares, or inherits, a property with each required id
 //! whose type narrows the requirement's; the requirement's constraints then
 //! apply to that property too. Likewise each required link id names a link
-//! of the type whose target and cardinality narrow the requirement's.
+//! of the type whose target and cardinality narrow the requirement's
+//!
 //! Interfaces may extend other interfaces. Every rule
 //! (names, conformance, conflicting requirements) is a `norn-checker`
 //! diagnostic, not a decode error.

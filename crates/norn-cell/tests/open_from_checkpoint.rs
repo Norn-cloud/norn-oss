@@ -3,6 +3,7 @@
 //! checkpoint that no longer anchors the ledger, a replaced receipt it
 //! covers, or any change after it refuses the open, and an old row changed
 //! in place is refused when it is read and by a verification from genesis.
+//!
 //! Live state is never exempted: a changed balance, hold or
 //! timer, or a changed cell identity binding, refuses an open from a
 //! checkpoint at the head; a checkpoint never advances over a record it has

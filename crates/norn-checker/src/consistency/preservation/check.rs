@@ -1,9 +1,10 @@
-//! The trusted chase-certificate check for path-mapping preservation (
+//! The trusted chase-certificate check for path-mapping preservation.
 //! U7b): the proved core of `preservation`. It mirrors `check` in
 //! `verification/semantics-v1/NornSem/Exchange.lean` loop by loop, uses only
 //! `core` and `Vec`, and indexes with `get`, so Charon/Aeneas extract this file
 //! standalone and `Checker/Preservation/Proof.lean` proves that acceptance
 //! implies the Lean check's, hence preservation.
+//!
 //! Every helper refuses (`None` or `false`) rather than panics when an index
 //! is missing or arithmetic overflows; a refusal only withholds `certified`.
 #![allow(

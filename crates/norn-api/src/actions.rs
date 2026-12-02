@@ -1,3 +1,14 @@
+//! HOST-ACTION-1: one governed action service shared by every transport.
+//!
+//! A transport hands over the raw request body, the explicit query scope, the
+//! action identity from its path and the actor its trusted principal seam
+//! verified; nothing else. The service bounds and decodes the body exactly,
+//! authorizes the call through the host's server policy, admits the scope
+//! against the physical cell, resolves the action from the verified retained
+//! definitions and dispatches to the kernel's `commit_action`, which decides
+//! current- and proposed-state authorization, laws, preconditions and
+//! idempotency. The receipt it returns follows D53: the raw receipt hash only
+//! for a reader with whole-world Values, otherwise its keyed handle.
 use crate::{
     authz::{AccessRequest, KernelAuthorizer, Operation, RefusalDetailRequest},
     host::DevHost,
@@ -391,8 +402,8 @@ pub(crate) struct ActionCall<'a> {
 /// hold as the dispatch, before anything writes, the call must park as
 /// exactly that command under the gate and the action as defined now, else
 /// it is refused `approval.definition_changed` and nothing is written
-/// . A refusal that decides an approved call is
-/// recorded as final. S5a: a call under a step's
+/// (APPROVAL-REVISION-1). A refusal that decides an approved call is
+/// recorded as final (APPROVAL-RECOVERY-1). S5a: a call under a step's
 /// call key runs only for the trusted dispatch of the step attempt that
 /// makes it, and answers only with a record that attempt's own dispatch
 /// committed.
@@ -797,7 +808,7 @@ fn refuse_clock_approval<E: SqlEngine>(
 /// The call `kernel_call` parks as, past its gate: its requester's verified
 /// principal, which must name the accountable person an approval needs to be
 /// independent of, and `intent_digest`, the digest of the commit it
-/// would make, which its approval is granted for.
+/// would make, which its approval is granted for (APPROVAL-INTENT-1).
 fn parked_call<E: SqlEngine>(
     host: &DevHost<E>,
     cell: &crate::host::ActionCell<E>,
@@ -942,7 +953,7 @@ pub(crate) fn record_commit_seq<E: SqlEngine>(
         .commit_seq)
 }
 
-/// The target `record`'s call wrote and its version as committed.
+/// The target `record`'s call wrote and its version as committed (APPROVAL-RECOVERY-1).
 /// # Errors
 /// A host failure.
 pub(crate) fn recorded_target<E: SqlEngine>(

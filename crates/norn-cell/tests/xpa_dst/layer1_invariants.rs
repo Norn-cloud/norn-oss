@@ -1,4 +1,5 @@
 //! Layer 1 — Structural & Formal Invariants for Whole-Business xP&A:
+//!
 //! 1. **Exact decimal & unit-partition algebra (`METRIC-UNIT-PARTITION-1`):**
 //!    checker refusals (`mixed_currency`, `mixed_unit`), checked 6-decimal `i128`
 //!    arithmetic verified against an independent integer oracle, ratio-of-sums vs
@@ -8,6 +9,7 @@
 //!    (`period_week` <-> `period_end`), snapshot evidence cutoffs, and bitemporal
 //!    restatement preservation (`ASOF-KNOWLEDGE-1` + `CellError::TemporalLeakage`)
 //!    without freezing future recounts.
+//!
 //! Single-book & multi-entity `OperatingGroup` ladder checks live in
 //! [`super::layer1_operating_group`].
 
@@ -33,6 +35,7 @@ use super::prng::{
 /// Layer 1A: Verify `METRIC-UNIT-PARTITION-1`, checked exact decimal algebra
 /// against an independent integer oracle, and real governed KPI ratio-of-sums
 /// evaluation inside a live cell.
+///
 /// # Errors
 /// Returns an error if any structural invariant or refusal fails.
 pub fn verify_decimal_and_unit_partition_laws() -> Result<(), String> {
@@ -415,6 +418,7 @@ fn assert_cell_kpi_matches_oracle(
 /// Layer 1B: Verify temporal & grain laws (ISO-week Monday binding, snapshot
 /// evidence cutoffs, future-cost refusal, and `ASOF-KNOWLEDGE-1` bitemporal
 /// restatement preservation without freezing future recounts).
+///
 /// # Errors
 /// Returns an error if any temporal or bitemporal invariant fails.
 pub fn verify_temporal_grain_and_bitemporal_laws() -> Result<(), String> {

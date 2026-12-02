@@ -1,8 +1,10 @@
 //! Whole-Business xP&A DST, Stress-Test & Benchmark Harness (Layers 1–5).
+//!
 //! Folded into `crates/norn-cell/tests/suites.rs` under `xpa_dst_harness::`.
 //! Override the deterministic seed batch with `XPA_DST_SEED=<u64|0xHEX>` and
 //! optionally `XPA_DST_PROFILE=multi_entity_16w|annual_52w` to replay any
 //! failing simulation with the exact same workload.
+//!
 //! Honest evidence classes:
 //! - Layer 1: `structural` + `runtime-enforced` (`METRIC-UNIT-PARTITION-1`,
 //!   `ASOF-KNOWLEDGE-1`, `READ-LOCAL-1` single-book & combined views) + `sampled`

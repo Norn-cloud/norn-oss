@@ -1,4 +1,5 @@
 //! Artifact-set semantics for the typed Widget UX contract.
+//!
 //! UX references are pinned to exact envelope dependencies. Expressions get
 //! only the records named by their `WidgetExpressionInputs`; this checker
 //! never gives a widget expression ambient actor or model-link access.

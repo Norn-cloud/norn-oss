@@ -1,5 +1,6 @@
 //! `SourceSchemaIR` checks: a discovery adapter's output
 //! is well-formed before it becomes evidence.
+//!
 //! [`decode_source_schema`] decodes a document from its wire JSON (a decode
 //! failure is [`codes::INVALID_DOCUMENT`]) and runs [`check_source_schema`],
 //! which reports every finding located by an RFC 6901 pointer into the

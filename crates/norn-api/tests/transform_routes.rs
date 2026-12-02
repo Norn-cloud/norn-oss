@@ -29,7 +29,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 const TRANSFORM: &str = "shop.revenue_by_region";
-/// The same plan, materialized with a manual refresh.
+/// The same plan, materialized with a manual refresh (VIEW-MAT-1).
 const STORED: &str = "shop.revenue_stored";
 const CLOCK: u64 = 1_792_972_800_000;
 const NOW: LogicalTime = LogicalTime::from_millis(CLOCK);

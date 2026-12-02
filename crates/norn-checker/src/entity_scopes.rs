@@ -1,4 +1,5 @@
 //! Consumer-scoped entity resolution and cross-scope entity reference checks.
+//!
 //! Every `EntityIR` v2 definition (object type, supertype, interface,
 //! extension, shared property type catalog) carries its enclosing
 //! [`ArtifactEnvelope::scope`]. A consumer in scope `S` may observe only

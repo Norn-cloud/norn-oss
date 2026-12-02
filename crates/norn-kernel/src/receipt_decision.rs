@@ -1,6 +1,7 @@
 //! K7/K5 receipt binding decisions, the pure core of
-//! `receipt_binding::bind_receipt` and
-//! of the commit pins an action re-checks.
+//! `receipt_binding::bind_receipt` (RECEIPT-AUTH-BIND-1, RECEIPT-CONSUME-1) and
+//! of the commit pins an action re-checks (RUN-BIND-1).
+//!
 //! This file compiles standalone (core only): Charon extracts it with
 //! `--start-from` and `verification/kernel-proof-v1/Binding` proves it. Store
 //! resolution, receipt digests (`content_digest`, `result_identity`) and

@@ -1,4 +1,5 @@
 //! RESTATE-HISTORY-1 / OUTPUT-ATOMIC: private rebuild, governed atomic selection.
+//!
 //! The native restatement lifecycle owns approval/activation. This host adapter
 //! only stages candidates; it cannot approve them. One receipt-bound fact holds
 //! every output, so an activation never exposes a partially rebuilt generation.

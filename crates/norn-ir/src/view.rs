@@ -1,9 +1,11 @@
 //! Typed ViewIR v0 root: the payload of a `derived` artifact.
+//!
 //! The rulings' "View" primitive is carried on the wire by the existing
 //! `derived` kind; the kind string is unchanged (folding View into Widget is
 //! ). A derived view is pure, deterministic, and recompute-on-read over
 //! Source-bearing entity/relation facts and other derived views; no IO, no
 //! nondeterminism, no side effects.
+//!
 //! The shape mirrors today's validator exactly; nested objects keep unchecked
 //! members in `additional` (see [`crate::members`]).
 
@@ -154,7 +156,7 @@ pub struct RelationalPlan {
     pub output: String,
 }
 
-/// One closed relational operator. No arbitrary function node.
+/// One closed relational operator (VIEW-TYPE-1). No arbitrary function node.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum ViewNode {
@@ -164,15 +166,15 @@ pub enum ViewNode {
     Filter(FilterNode),
     /// Exactly the listed columns, each a typed ZEN expression over the row.
     Project(ProjectNode),
-    /// A join along a declared link or a declared key equivalence.
+    /// A join along a declared link or a declared key equivalence (VIEW-JOIN-1).
     Join(JoinNode),
-    /// Grouped measures under the metric layer's additivity laws.
+    /// Grouped measures under the metric layer's additivity laws (VIEW-AGG-1).
     Aggregate(AggregateNode),
-    /// Ranking, offsets and running totals over a total order.
+    /// Ranking, offsets and running totals over a total order (VIEW-ORDER-1).
     Window(WindowNode),
-    /// Same-shaped inputs, tagged by branch.
+    /// Same-shaped inputs, tagged by branch (VIEW-UNION-1).
     Union(UnionNode),
-    /// One row per key, chosen by a total order.
+    /// One row per key, chosen by a total order (VIEW-ORDER-1).
     Dedupe(DedupeNode),
 }
 

@@ -99,6 +99,7 @@ pub struct LawSupport {
 
 /// Whether `law`'s declared scope (`root` and `object_types`) is supported by
 /// single-entity / interface runtime dispatch (`LAW-INTERFACE-1`, prior to B2).
+///
 /// # Errors
 /// Returns a static explanation when `law`'s root or `object_types` requires
 /// multi-type or app/pack effective-scope resolution.

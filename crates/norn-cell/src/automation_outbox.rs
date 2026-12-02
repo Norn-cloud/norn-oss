@@ -1,5 +1,6 @@
 //! AUTOMATION-OUTBOX-1 (Core 04): transactional automation trigger outbox,
 //! lossless overflow continuation, and indexed trigger projection.
+//!
 //! Matching automation trigger candidates are recorded inside the same `SQLite`
 //! transaction as the triggering write (direct action calls, bound flow calls,
 //! approved proposals, or raw fact writes). Active, enabled, authority-bound
@@ -15,6 +16,7 @@
 //! `_norn_automation_outbox_continuation` in the same transaction when
 //! matching crosses the inline bound. A business write is never refused or
 //! rolled back because of hidden automation rules.
+//!
 //! ## Replay-stable order (matcher version 2)
 //! Written targets are matched in `(nfc(root_type), nfc(object_id), root_type,
 //! object_id)` order and committed action calls in `(nfc(call_key), call_key)`
@@ -34,6 +36,7 @@
 //! [`CellError::AutomationMatcherUnreplayable`]. Target ids that collide under
 //! NFC within one commit cannot restore at all: the exported batch is NFC
 //! (`ExportRecord::batch`), so the restored store would hold fewer objects.
+//!
 //! ## Snapshot semantics (filtered per rule against `rule.object_type`)
 //! - **Created / sibling replacement** (`event:created`): `before_values = None`,
 //!   `after_values = Some(after)`. Replacing subtype A with sibling B in one
@@ -48,6 +51,7 @@
 //!   records in the same transaction: deleted target -> `Some(before)` / `None`;
 //!   unchanged target -> `Some(before)` / `Some(after)` (`before == after`);
 //!   absent receipt-only target -> `None` / `None`.
+//!
 //! ## Retirement & U2 obligations (`Core 04` / `Core 05 AUTH-ATTENUATE-1`)
 //! - **Retirement & live authority:** retiring an automation deletes its
 //!   trigger-index row and marks its pending outbox candidates void

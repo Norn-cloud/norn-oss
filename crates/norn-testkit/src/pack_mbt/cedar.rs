@@ -1,4 +1,5 @@
 //! Full Cedar authorization and Separation-of-Duties (`SoD`) matrix driver.
+//!
 //! Compiles an [`AdmittedPack`]'s `AccessIR` policies through `norn-authz` and
 //! drives real `commit_action` calls against a [`PackHost`] with attributes
 //! derived directly from the committed fixture (`ActionAuthzRequest::target_values`):

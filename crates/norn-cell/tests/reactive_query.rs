@@ -1283,7 +1283,7 @@ fn dependency_capture_refuses_entry_and_byte_overflow_without_truncation() {
     assert_eq!(dependencies.entries, []);
 }
 
-/// QUERY-FANOUT: the exact
+/// QUERY-FANOUT (COMPUTE-DETERMINISTIC-1, QUERY-GRAIN-1, QUERY-FRESH-1): the exact
 /// cell engine evaluates the admitted holding-grain question over the authorized
 /// snapshot only: one holding worth 80 with two tags returns 80, complete and exact,
 /// and its contribution identity is stable across unrelated and unauthorized commits.

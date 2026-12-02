@@ -15,7 +15,7 @@ pub fn prepare_action_model(model: &norn_cell::Model) -> Result<norn_cell::Model
 }
 
 /// What a cell's stored model serves, which the model of every later
-/// revision keeps.
+/// revision keeps (DEFS-REOPEN-1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Serving {
     /// The kernel's action receipt and owned-row types.
@@ -54,7 +54,7 @@ impl Serving {
 impl<E: norn_cell::engine::SqlEngine> crate::host::DevHost<E> {
     /// What this host's open cell serves. A host that installs a revision
     /// builds its candidate model from this, so the column a cell already
-    /// records is kept.
+    /// records is kept (DEFS-REOPEN-1).
     /// # Errors
     /// The cell is fenced or its lock is poisoned.
     pub fn serving(&self) -> Result<Serving, Refusal> {
@@ -63,7 +63,7 @@ impl<E: norn_cell::engine::SqlEngine> crate::host::DevHost<E> {
 }
 
 /// [`prepare_action_model`] for the definitions `artifacts`. When a decide
-/// rule of the set declares principal inputs the
+/// rule of the set declares principal inputs (PRINCIPAL-INPUT-1) the
 /// call record also keeps `principalInputs`. A set that declares none is
 /// served exactly the model [`prepare_action_model`] gives it, so its ledger
 /// does not change.
@@ -320,6 +320,7 @@ fn helper_closure(
 /// the interfaces and property types those declarations draw on, and the
 /// governing laws of each written type. An action whose writes are not
 /// statically known (a synchronous writer) binds every object type.
+///
 /// # Errors
 /// A host failure: a retained action without a digest, an unreadable law.
 pub(crate) fn effective_digest(

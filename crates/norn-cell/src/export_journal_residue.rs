@@ -1,5 +1,6 @@
 //! EXPORT-RESIDUE-1 (Part 2, storage version 9): the compact local
 //! encoding of a steady-state main-world export record.
+//!
 //! An export record repeats what the same transaction already stores: its
 //! receipt is the `_norn_receipt` row, its entries are the commit's
 //! `_norn_ledger` span, and its store format, model hashes, DDL and bindings
@@ -7,6 +8,7 @@
 //! the rest (`commitSeq`, `previous`, `batch`, `storageVersion`) and names
 //! that context by its content address in `_norn_export_context`, so a cell's
 //! whole steady-state history typically shares one context row.
+//!
 //! The portable record does not change: `_norn_export_journal.hash` is still
 //! the Norn1 hash of the complete record, and every reader rebuilds the
 //! record and checks it against that hash. Every other record (another world,

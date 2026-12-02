@@ -195,7 +195,7 @@ where
     (model, input)
 }
 
-/// A request body for one melt. Exact decimals travel as their text.
+/// A request body for one melt. Exact decimals travel as their text (VAL-EXACT-1).
 #[must_use]
 pub(crate) fn melt_body(id: &str, input: &str, output: &str, key: &str) -> String {
     format!(

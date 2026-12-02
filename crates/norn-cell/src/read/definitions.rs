@@ -216,6 +216,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
     /// ADMIT-CACHE-1: the active definitions' identity, its version
     /// and admission receipt digest, without loading its payload: what a host
     /// keys the work it does once per definitions version by.
+    ///
     /// # Errors
     /// SQL errors or a dangling active-version pointer.
     pub fn active_definitions_identity(&self) -> Result<Option<(u64, String)>, CellError> {
@@ -437,6 +438,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
     /// `historical` is true, any current, past or deleted version of a
     /// referenced property that holds a label or lacks immutable classification
     /// evidence is refused.
+    ///
     /// Pass `has_marking_catalog = true` when the caller already knows the
     /// active definition catalog declares markings; when `false`, the guard
     /// still resolves the retained definition catalog, model property markings,

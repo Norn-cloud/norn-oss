@@ -1,4 +1,5 @@
 //! Layer 3 — Differential Parity (Exact Cell Evaluator vs `DuckDB` / `DataFusion` OLAP).
+//!
 //! Feature-gated (`#[cfg(feature = "duckdb")]` and `#[cfg(feature = "datafusion")]`)
 //! differential parity suites evaluating ALL 13 declared retail questions in
 //! `registry/packs/supply-lab/questions/retail.questions.json` (with nonempty
@@ -6,6 +7,7 @@
 //! vacuously), the full pack-authored `retail.coverage.json` combined-view spec
 //! (`evaluate_combined_management_view_from_spec`), and ALL 9 declared retail
 //! transforms (`VIEW-ENGINE-1`) across identical pinned cuts.
+//!
 //! Asserts complete envelope equality normalizing ONLY `engine` (verifying
 //! `query_pin`, `revision`, `definition_pin`, `authority_pin`, `read_token`,
 //! `context`, `lineage_ref`, `row.members`, bucket totals/values, and transform
@@ -154,6 +156,7 @@ pub fn assert_combined_view_parity(
 
 /// Assert `VIEW-ENGINE-1` complete `TransformResult` envelope equality between
 /// Exact Cell and OLAP, normalizing ONLY `engine`.
+///
 /// # Errors
 /// Returns an error if the engine label is wrong or any transform field differs.
 pub fn assert_transform_parity(

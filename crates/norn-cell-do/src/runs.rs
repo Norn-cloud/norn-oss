@@ -6,6 +6,7 @@
 //! operation `StartRun`, decided by the cell's policy; every run read is the
 //! caller's ordinary Values read of the run's object type, mapped by
 //! [`collection_access`]. A caller with no verified principal reads nothing.
+//!
 //! ACTION-STEP-1: a run's `norn.action@1` steps act under the verified
 //! principal who started the run, for the whole run. The dispatch records
 //! that principal from the resolver's caller slot when a run starts, and after
@@ -13,6 +14,7 @@
 //! made the slot's caller for each one call, restored on every path. A
 //! resolver without a caller slot records no starter, and its runs' action
 //! steps are denied.
+//!
 //! APPROVAL-1, APPROVAL-RECOVERY-1: an approved call (a fresh decide, its
 //! replay, or the drive of a step waiting on it) runs only under the
 //! requester's current authority, which is established only by the
@@ -184,7 +186,7 @@ fn decisions_route(path: &str) -> Option<DecisionsRoute<'_>> {
         .map(DecisionsRoute::Decide)
 }
 
-/// `GET /v1/decisions:requested`: the caller's own
+/// `GET /v1/decisions:requested` (APPROVAL-REQUESTED-1): the caller's own
 /// approval-gated calls.
 fn requested<E: SqlEngine>(
     host: &DevHost<E>,
@@ -363,7 +365,7 @@ impl<E: SqlEngine> Steps<'_, E> {
         Some(call())
     }
 
-    /// Run one approved call as its requester: only
+    /// Run one approved call as its requester (APPROVAL-RECOVERY-1): only
     /// when the request's own verified caller is that requester (the same
     /// subject, actor kind and role table), as that caller is verified now,
     /// so a role revoked since the call parked is revoked for it. `None`
@@ -648,6 +650,7 @@ pub(crate) fn with_question_runtime<E: SqlEngine, R>(
 /// Run the cell's due work on the alarm/timer wake path with parked
 /// `norn.question@1` step dispatch under each run's recorded starter
 /// (`QUESTION-STEP-1`).
+///
 /// # Errors
 /// A host failure reading the cell or recording a failure; an item that fails
 /// stays due and is retried after its backoff.

@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use norn_ir::ObjectTypeName;
 use norn_ir::entitlement::Entitlement;
 
-/// The closed set of actor kinds.
+/// The closed set of actor kinds ().
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ActorKind {
     /// A human user.
@@ -265,6 +265,9 @@ pub struct ResourceInput {
     pub attributes: BTreeMap<String, AttrValue>,
 }
 
+/// The delegation slot of the AND rule. Until Biscuit lands (ruling
+/// 2026-08-27 §7, sequenced last) only a direct principal passes; any
+/// presented token denies.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Delegation {
     /// The principal acts directly (no delegated token).

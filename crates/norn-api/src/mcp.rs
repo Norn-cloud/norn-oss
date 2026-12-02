@@ -125,6 +125,7 @@ fn protocol_error(id: RuntimeValue, code: i32, refusal: Refusal) -> Result<Strin
 impl Session {
     /// Bind generated tool IR to the server's scope, actor and definition revision.
     /// MCP-CATALOG-1: cursor reuse requires this entire binding and catalog to agree.
+    ///
     /// # Errors
     /// Duplicate/empty names, absent descriptions, or non-object input schemas.
     pub fn new(mut tools: Vec<McpTool>, binding: &str) -> Result<Self, Refusal> {
@@ -352,6 +353,7 @@ impl Session {
     }
     /// Read the same bounded catalog snapshot used by MCP discovery.
     /// MCP-CATALOG-1: human services and MCP share tool IR, digests and cursors.
+    ///
     /// # Errors
     /// Invalid page bounds, malformed cursors, or a changed authority/revision binding.
     pub fn catalog(

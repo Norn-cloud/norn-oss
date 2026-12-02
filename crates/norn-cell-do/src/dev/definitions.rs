@@ -1,4 +1,5 @@
 //! Retained definitions from the project's sources (DEV-DEFINITIONS-1).
+//!
 //! An approval (`Norn.approval`, or a `{ kind, id, payload }` JSON document
 //! in a source directory) is not an artifact of the definition set: the cell
 //! retains it beside the set. On a hosted cell a pack's approvals ride its
@@ -8,6 +9,7 @@
 //! (DEV-ONE-AUTHORITY-1: still no network route installs): the same
 //! admission, the same restatement, the same sign-off check. The developer
 //! signs by saving the source; the recorded sign-off names them.
+//!
 //! - DEV-DEFINITIONS-ATOMIC-1 (S1 of ): the set, every changed
 //!   approval, every retirement and the action policy are committed in one
 //!   step under the serving write lock: one store transaction, one
@@ -20,6 +22,7 @@
 //!   so a renamed approval takes over its action with no ungated window.
 //! - A declaration that is not `{ kind, id, payload }`, or an id declared
 //!   twice, refuses before the cell is asked anything.
+//!
 //! DEV-READ-DEFINITIONS-1: a question or dashboard (`{ kind, id, payload }`
 //! JSON in a source directory) changes what the cell answers, never what it
 //! does, so it does not ride the set: once a revision is serving, the dev host
@@ -52,7 +55,7 @@ use super::policy::{self, DevActions};
 pub(crate) const SOURCE_KINDS: [&str; 3] = ["approval", "question", "dashboard"];
 
 /// The source kinds installed after the set, not with it
-/// in install order.
+/// (DEV-READ-DEFINITIONS-1), in install order.
 pub(crate) const READ_KINDS: [&str; 2] = ["question", "dashboard"];
 
 /// The approval revisions to commit with a set, and the events that report

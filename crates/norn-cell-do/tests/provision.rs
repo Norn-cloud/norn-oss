@@ -1,3 +1,21 @@
+//! HOST-PROVISION-1: tenant provisioning on the network host, through the
+//! same [`Tenant`] the Durable Object binding drives.
+//!
+//! - Only the declared provisioner (an owner of the scope's organization)
+//!   creates a cell; everyone else gets the one opaque denial and nothing is
+//!   written.
+//! - A submission carries no reserved-namespace artifact and names the host's
+//!   trusted base; the host supplies the base itself.
+//! - Provisioning is atomic under storage faults, replays an identical retry
+//!   (also after a restart) and refuses a different one.
+//! - A scope with no cell is indistinguishable from a provisioned one to a
+//!   caller nobody verified; a verified member is told `cell.not_provisioned`.
+//! - Two scopes are isolated: one's owner is nobody at the other.
+//!
+//! These are refusal-path and isolation pins on a new authority (D79: each
+//! names one decision of the server's permission system, which no existing
+//! property covers); the storage-fault law is a sweep over every statement
+//! of the provisioning transaction.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

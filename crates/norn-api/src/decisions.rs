@@ -5,13 +5,14 @@
 //! The parked command is the open decision: its request (question, options,
 //! risk, decider roles, expiry) is the step's input. Its id is opaque and
 //! bound to the command's generation.
+//!
 //! `GET /v1/decisions?state=pending` lists the open decisions the caller may
 //! decide, soonest deadline first. `POST /v1/decisions/{id}:decide` records
 //! the caller's choice: the cell checks the decider (the host operation
 //! [`crate::authz::Operation::Decide`] over the request's declared roles and law), the
 //! deadline, the choice and the note, then records the result and commits the
 //! run's result turn with the decision's resolution in one commit
-//! . A decider adds a condition; never authority: the run's
+//! (DECISION-LEDGER-1). A decider adds a condition; never authority: the run's
 //! later steps keep acting under the run starter's authority. A caller who may
 //! not decide sees exactly what a caller asking for an absent decision sees.
 //!
@@ -335,13 +336,13 @@ pub struct Decided {
     /// id with no state.
     pub run: DecidedRun,
     /// For an approved action call (APPROVAL-1), where it stands after this
-    /// call: on a replay its recorded outcome, or, while
+    /// call (APPROVAL-RECOVERY-1): on a replay its recorded outcome, or, while
     /// it is approved and not yet executed, what running it now answered.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub call: Option<DecidedCall>,
 }
 
-/// Where an approved action call stands.
+/// Where an approved action call stands (APPROVAL-RECOVERY-1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DecidedCallState {
@@ -407,7 +408,7 @@ pub struct DecisionResolution {
     /// The chosen option, only for a reader who may read the run.
     pub choice: Option<String>,
     /// For an approval of a parked action call, where the call stands
-    /// read only: nothing runs. Present for the
+    /// (APPROVAL-RECOVERY-1), read only: nothing runs. Present for the
     /// approver and for a reader of the run.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub call: Option<DecidedCall>,
@@ -1018,7 +1019,7 @@ pub struct RequestedCall {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub trace: Option<crate::actions::TraceContext>,
-    /// Once it is approved, where the call stands.
+    /// Once it is approved, where the call stands (APPROVAL-RECOVERY-1).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub state: Option<DecidedCall>,
 }
@@ -1211,11 +1212,13 @@ fn requested_call<E: SqlEngine>(
 /// the calls pending a decider before their deadline and those approved and
 /// not yet run. With `id`: that decision in any state, or no item when it is
 /// not the caller's direct call (the cell does not say which).
+///
 /// The caller is the host's verified principal, compared as the dispatch
 /// compares it (subject, actor kind and role table): the same subject under
 /// another kind or role table is someone else, and reads nothing. Its calls
 /// are found by that identity before any parked payload is loaded, so
 /// another requester's id costs what an id that exists nowhere costs.
+///
 /// # Errors
 /// Missing or foreign scope; a missing caller (one opaque 403); an invalid
 /// id; a host failure.
@@ -1316,7 +1319,9 @@ fn by(row: &DecisionRow, actor: &str) -> Option<String> {
 /// dispatch only under the requester's current authority ([`AsStarter`]:
 /// the host runs it only when it can establish that authority, which a
 /// decider's request never does). Otherwise the answer's `call` is
-/// `not_executed` and the requester's own authenticated retry runs it.
+/// `not_executed` and the requester's own authenticated retry runs it
+/// (APPROVAL-RECOVERY-1).
+///
 /// # Errors
 /// In this order: 404 `decision.not_found` (also for a caller who may not
 /// decide it), 409 `decision.resolved`, 410 `decision.expired`, 403
@@ -1409,10 +1414,11 @@ fn decide_held<E: SqlEngine>(
 /// shared action dispatch under the requester's current authority when the
 /// host can establish it (`as_requester`; else nothing runs), and the
 /// dispatch lets only exactly the approved call past
-/// its gate, recording a refusal that
+/// its gate (APPROVAL-REVISION-1, APPROVAL-PIN-1), recording a refusal that
 /// decides it. A committed or refused call is answered as recorded and
 /// nothing runs. `None` when the decision approved no call (an approval
 /// recorded before approved calls were is backfilled when the cell opens).
+///
 /// # Errors
 /// A host failure reading the call.
 fn run_approved<E: SqlEngine>(

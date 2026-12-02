@@ -1,4 +1,5 @@
 //! VIEW-MAT-1: a materialized transform's stored result in its cell.
+//!
 //! One result per transform is kept, computed over every input row, with the
 //! plan pin and a digest of the whole input snapshot it read. It is served
 //! only to a reader who may read every input row: hidden rows can change
@@ -105,9 +106,11 @@ fn input_digest(snapshot: &Snapshot) -> Result<String, CellError> {
 impl<E: SqlEngine> CellStore<E> {
     /// VIEW-MAT-1: read a transform, serving its stored result when the
     /// reader may read every input row and its refresh policy allows.
+    ///
     /// An `on_read` transform whose stored result is missing, of another
     /// plan, or changed and older than its `maxAgeMs` is refreshed by such a
     /// reader's read. A transform that is not materialized is evaluated live.
+    ///
     /// # Errors
     /// As [`CellStore::evaluate_transform`]; a stored result that does not
     /// verify is ledger corruption.
@@ -138,6 +141,7 @@ impl<E: SqlEngine> CellStore<E> {
     /// `classify` inside that transaction before persisting any refreshed
     /// result. The `bool` argument to `classify` is `true` when serving a
     /// stale stored result.
+    ///
     /// # Errors
     /// [`crate::GuardedError::Guard`] when `pre_scan` or `classify` refuses
     /// (aborting the transaction before scanning or persisting); otherwise
@@ -244,6 +248,7 @@ impl<E: SqlEngine> CellStore<E> {
     /// VIEW-MAT-1: recompute and store a materialized transform's result.
     /// `None` when the reader may not read every input row: such a reader
     /// never changes what is stored.
+    ///
     /// # Errors
     /// As [`CellStore::evaluate_transform`]; refuses a plan that is not
     /// materialized.
@@ -267,6 +272,7 @@ impl<E: SqlEngine> CellStore<E> {
     /// VIEW-MAT-1: like [`Self::refresh_transform`], running `guard` inside
     /// the same SQLite transaction that reads the snapshot and persists the
     /// refreshed materialization.
+    ///
     /// # Errors
     /// [`crate::GuardedError::Guard`] when `guard` refuses (aborting the
     /// transaction before any write); otherwise [`crate::GuardedError::Store`]

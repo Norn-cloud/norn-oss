@@ -1,14 +1,17 @@
 //! TENANT-ISOLATION-1 (the audit found no cross-tenant suite): a
 //! principal of tenant A addressing tenant B gets exactly what a scope with no
 //! cell answers, and no data, on every route the cell serves.
+//!
 //! The suite is table-driven over the host's own route list: [`probes`]
 //! matches [`Route`] exhaustively, so a route added without a row does not
 //! compile, and every row must name its route ([`Route::of`]). MCP tools are
 //! rows too, checked against the catalog the cell lists to its owner.
+//!
 //! Every request goes through [`Tenant::serve`], the dispatch the Durable
 //! Object binding calls (source and upload routes, then the engine routes,
 //! then the cell), with the analytics engine (olapd) enabled. Each
 //! answer is compared with the same request at a vacant cell of B's scope:
+//!
 //! - the same status and the same bytes;
 //! - the same work: the storage statements the request ran (an outsider's
 //!   request reads nothing at B, as nothing exists to read at a vacant

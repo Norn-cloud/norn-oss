@@ -1,15 +1,17 @@
-//! Declared lifecycles of object types (
+//! Declared lifecycles of object types.
 //! §2: "A type with a status property declares its allowed transitions as a
 //! list on the type. The checker verifies that every rule that writes that
 //! property only emits declared transitions. This one list renders the
 //! lifecycle diagram, replaces the process graph as the thing a business user
 //! looks at, and is the single owner of the state machine.").
+//!
 //! A [`Lifecycle`] is the business state machine of one `enum` property of an
 //! object type (its *lifecycle property*, such as `status`). It is unrelated
 //! to the definition's [`super::status::ResourceStatus`], which is the
 //! maturity of the *definition*, not a state of its objects.
 //!
 //! Rules that shape the wire:
+//!
 //! - **The states are the property's enum values.** A lifecycle does not
 //!   restate them: every value the property admits is a state, in the enum's
 //!   presentation order, so the enum and the state machine cannot disagree.
@@ -19,7 +21,7 @@
 //!   over a different property.
 //! - **A transition is named and may leave several states.** `cancel` from
 //!   `draft` and `submitted` is one transition: its [`TransitionId`] is the
-//!   name actions, classifier label spaces, and
+//!   name actions, classifier label spaces (), and
 //!   transition contracts (§25) refer to. The lifecycle does not
 //!   name the action that fires it: the action refers to the transition, so
 //!   the lifecycle stays the single owner of the machine.
@@ -121,7 +123,7 @@ pub struct Lifecycle {
     pub events: Vec<LifecycleEvent>,
 }
 
-/// How a lifecycle run ended.
+/// How a lifecycle run ended (LIFE-SOUND-1).
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
@@ -157,7 +159,7 @@ pub struct LifecycleEnding {
     pub outcome: LifecycleOutcome,
 }
 
-/// An external event kind a lifecycle receives.
+/// An external event kind a lifecycle receives (LIFE-SOUND-6).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LifecycleEvent {
@@ -179,7 +181,7 @@ pub struct LifecycleIgnore {
     pub reason: String,
 }
 
-/// What fires a transition. Omitted: an action fires it.
+/// What fires a transition (LIFE-SOUND-3). Omitted: an action fires it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TransitionTrigger {
@@ -196,7 +198,7 @@ pub enum TransitionTrigger {
     },
 }
 
-/// Whether a transition records a fact or asks for a change.
+/// Whether a transition records a fact or asks for a change (LIFE-SOUND-5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TransitionMode {
@@ -271,6 +273,7 @@ impl Lifecycle {
     /// firing once the object is in the target state is refused too. Guards
     /// are not evaluated here (they read the object; the kernel evaluates
     /// them at commit). Pass the effective lifecycle of the object's own type.
+    ///
     /// # Errors
     ///
     /// The [`FiringRefusal`].
@@ -469,6 +472,7 @@ pub fn effective_lifecycles<'a>(
 /// Like [`effective_lifecycles`], also inheriting lifecycles declared on
 /// implemented interfaces (directly, through supertype `implements`, and
 /// transitively through interface `extends`, `INTERFACE-LIFECYCLE-1`).
+///
 /// When multiple inherited interfaces or a supertype and an implemented
 /// interface govern the same property, their machines combine by
 /// non-weakening meet (intersection of initial states and transitions, union

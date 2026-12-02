@@ -1,4 +1,5 @@
 //! INSTALL-SEAM-1: one admitted definition set, projected once for a cell.
+//!
 //! A host that installs an admitted set needs three things built from the
 //! same artifacts: the cell [`Model`] (the set's object types, interfaces and
 //! shared property types, the kernel's own record types and the retained

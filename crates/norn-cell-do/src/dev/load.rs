@@ -1,5 +1,6 @@
 //! `norn dev --load <snapshot>`: recorded source rows through the cell's own
 //! mapping path (the recorded half).
+//!
 //! Each row of a recorded snapshot becomes one raw observation, delivered in
 //! pages of consecutive rows of one dataset (OBS-PAGE-1). The cell captures
 //! each row as mapping evidence (`inject_mapping_page`), recomputes the
@@ -7,6 +8,7 @@
 //! their retained source bundles (`process_mapping_page`, OBS-EVIDENCE-1). Nothing
 //! here writes an object or a lineage record itself, so `/lineage` of a
 //! loaded object resolves to the exact source row and mapping pin.
+//!
 //! `--load` runs in the host process when the cell is opened or first
 //! provisioned, before anything is served; a refused snapshot or a
 //! quarantined row ends the session (DEV-LOAD-REFUSED-1). While serving, the
@@ -14,6 +16,7 @@
 //! by the cell's policy as on a hosted cell. Loading is idempotent: a row
 //! already captured is not captured again, and evidence already consumed is
 //! not mapped again.
+//!
 //! A snapshot is a recorded export ([`crate::recorded`]): its snapshot rows,
 //! then its incremental changes (RECORDED-INCREMENTAL-1).
 
@@ -185,7 +188,7 @@ fn frame(file: &str, recorded: &Recorded) -> Result<std::collections::VecDeque<P
 type Page = (String, Vec<Observed<RuntimeValue>>);
 
 /// Capture one page; `None` when the cell captured nothing because the page
-/// would capture a dispute after a record it commits:
+/// would capture a dispute after a record it commits (OBS-LINK-DISPUTE-1):
 /// its records go back to the front of `pages`, one page each, so each is
 /// captured and committed in order, as one by one.
 fn capture_page(

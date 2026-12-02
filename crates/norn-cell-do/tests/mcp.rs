@@ -1,6 +1,6 @@
 //! `POST /v1/mcp` over the analytics cell: the catalog an assistant sees, and
 //! each tool call answered exactly as the route it loops back into answers
-//! the same caller.
+//! the same caller (MCP-CATALOG-1).
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

@@ -1,5 +1,6 @@
 //! ASOF-KNOWLEDGE-1: cutoff-bound `AsOfReader` and fail-closed linked `ASOF`
 //! regressions.
+//!
 //! Pins:
 //! 1. Historical finding recovery for a `LAW-LINK-1` governing law fails closed
 //!    with `core.compute.unsupported_engine` at `K1` instead of consulting live

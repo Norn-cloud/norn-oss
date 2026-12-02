@@ -3194,7 +3194,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
 
     /// Append the batch's events to the ledger. Returns the first sequence,
     /// the new ledger head and the entries as written, so the export journal
-    /// records them without reading them back. Each
+    /// records them without reading them back (INGEST-JOURNAL-MEMORY-1). Each
     /// entry's event is the one a ledger reader decodes: its
     /// stored canonical text, parsed, with any payload stored apart resolved.
     pub(crate) fn append_events(

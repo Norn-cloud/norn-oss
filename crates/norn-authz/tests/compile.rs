@@ -1,4 +1,4 @@
-//! `AccessIR` → Cedar compile goldens and T2 admission codes (.
+//! `AccessIR` → Cedar compile goldens and T2 admission codes.
 
 #![allow(
     clippy::expect_used,

@@ -142,7 +142,8 @@ pub(crate) struct VerifiedHistory {
 
 impl<E: SqlEngine> CellStore<E> {
     /// S12: retry any pending fence persistence and fail closed
-    /// on either a local or durable fence (sibling handle), or a closed fork.
+    /// on either a local or durable fence (sibling handle), or a closed fork
+    /// (FORK-LIFE-1).
     pub(crate) fn check_writable(&self) -> Result<(), CellError> {
         self.persist_pending_fence();
         self.scrub.borrow().refuse_fenced()?;
@@ -196,7 +197,7 @@ impl<E: SqlEngine> CellStore<E> {
     }
 
     /// Served reader carrying the history gate, live fence tracking (S12),
-    /// and live fork-state gate.
+    /// and live fork-state gate (FORK-LIFE-1).
     pub(crate) fn served_reader(&self) -> StoreReader<'_, E> {
         self.verifier()
             .with_history_gate(self.served_gate())
@@ -233,7 +234,7 @@ impl<E: SqlEngine> CellStore<E> {
         Ok(())
     }
 
-    /// Admit the file's history: from its open
+    /// Admit the file's history (OPEN-CHECKPOINT-1): from its open
     /// checkpoint when it has one, else from genesis. Refuses immediately if
     /// the cell carries a durable scrub fence (S12).
     pub(crate) fn verify_history(

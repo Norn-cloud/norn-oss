@@ -27,6 +27,7 @@
 //!
 //! Sub-decisions are resolved through a [`loader::DecisionLoader`]: [`loader::MemoryLoader`]
 //! (a key-value store) or [`loader::NoopLoader`] (the default, which loads nothing).
+//!
 //! Norn: this is the vendored, stripped engine. Function (JavaScript) and custom
 //! nodes, the HTTP module, policies, workspace analysis, node-level JSON Schema
 //! validation, filesystem/closure/zip loaders and the language bindings were removed.

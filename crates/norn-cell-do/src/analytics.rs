@@ -271,6 +271,11 @@ impl DemoQuestions {
         self
     }
 
+    /// D53: key this cell's lineage handles with the host's secret (the
+    /// `NORN_LINEAGE_KEY` Worker secret, one per stage). The cell's own scope
+    /// is mixed in, so two cells under one secret never share a handle.
+    /// A secret shorter than [`MIN_LINEAGE_KEY_BYTES`] leaves the runtime
+    /// keyless, so every answer and trace refuses.
     #[must_use]
     pub fn with_handle_key(mut self, secret: &[u8]) -> Self {
         self.handle_key = if secret.len() < MIN_LINEAGE_KEY_BYTES {

@@ -3,6 +3,7 @@
 //! effective catalog, and it lowers to the closed operator plan the checker
 //! then types like any other transform. Anything without a typed operator
 //! refuses `derived.validation.sql_unsupported` and is never passed through.
+//!
 //! The dialect: `SELECT … FROM type [AS a] [[LEFT|INNER] JOIN type [AS b] ON …]
 //! [WHERE …] [GROUP BY …]`, joined by `UNION ALL`. A join's `ON` names a
 //! declared link (`a.customer = b.id`) or a declared key of the joined type
@@ -13,6 +14,7 @@
 //! `COALESCE` and `CASE WHEN … THEN … ELSE … END`. Rows have no SQL order: a
 //! transform's rows are ordered by their grain, so `ORDER BY` and `LIMIT`
 //! outside a window refuse.
+//!
 //! Nothing is guessed. A construct whose SQL meaning the plan would not keep
 //! refuses rather than lowering to something close: division (SQL truncates
 //! integers), a comparison with a `NULL` literal (never true in SQL), a
@@ -1473,6 +1475,7 @@ pub struct SqlMeta<'m> {
 /// VIEW-SQL-1: the `derived` artifact a SQL query declares, pinned to the
 /// entity artifacts of `pool` that declare its types, and admitted against
 /// `pool` like any authored transform.
+///
 /// # Errors
 /// `derived.validation.sql_unsupported` for the dialect, then every
 /// admission finding of the lowered plan.

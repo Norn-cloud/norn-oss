@@ -1,4 +1,5 @@
-//! The [`CellHost`] driver over the normalized SQLite store.
+//! The [`CellHost`] driver over the normalized SQLite store
+//!
 //! [`SqliteCell`] implements the kernel's four-verb trait over one
 //! [`CellStore`]:
 //!
@@ -195,12 +196,14 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
         }
     }
 
-    /// The store, for in-crate captures the cell makes itself.
+    /// The store, for in-crate captures the cell makes itself
+    /// (MAP-REPROCESS-1).
     pub(crate) const fn store_mut(&mut self) -> &mut CellStore<S> {
         &mut self.store
     }
 
     /// FORK-LIFE-1: durable lifecycle state of this cell's fork (`None` on `main`).
+    ///
     /// # Errors
     /// Store read or fork-state decoding errors.
     pub fn fork_state(&self) -> Result<Option<crate::fork::ForkState>, CellError> {
@@ -208,6 +211,7 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
     }
 
     /// FORK-LIFE-1: close an open fork as `discarded`.
+    ///
     /// # Errors
     /// As [`CellStore::discard_fork`].
     pub fn discard_fork(&mut self) -> Result<(), CellError> {
@@ -215,6 +219,7 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
     }
 
     /// FORK-LIFE-1: close an open fork as `expired`.
+    ///
     /// # Errors
     /// As [`CellStore::expire_fork`].
     pub fn expire_fork(&mut self) -> Result<(), CellError> {
@@ -234,7 +239,8 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
     }
 
     /// Capture a page of raw source records read from one dataset
-    /// see [`CellStore::inject_mapping_page`].
+    /// (OBS-PAGE-1); see [`CellStore::inject_mapping_page`].
+    ///
     /// # Errors
     /// Framing refusals, invalid pins, or the durable inbox failure.
     pub fn inject_mapping_page(
@@ -390,6 +396,7 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
     /// MANIFEST-COMMIT-1: commit `manifest` as the current dataset of its
     /// type in the main world, at this host's clock and bound scope, and
     /// return its identity and receipt (MANIFEST-04 binds `request`).
+    ///
     /// # Errors
     /// As [`CellStore::commit_dataset_manifest`].
     pub fn commit_dataset_manifest(
@@ -448,6 +455,7 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
     /// due quantity timer the host selected) through the ordinary atomic
     /// commit path, consuming that timer incarnation with the release. One
     /// reservation that cannot expire never blocks another's expiry.
+    ///
     /// # Errors
     /// Corrupt timer/reservation correspondence or normal commit refusals;
     /// nothing is committed.
@@ -1458,6 +1466,7 @@ where
     /// head command's simulated result, with no claim and no dispatch, and
     /// return it for a commit to consume. A head that already has a result
     /// returns `None` and writes nothing; [`CellHost::perform`] redelivers it.
+    ///
     /// # Errors
     ///
     /// `core.world.simulation_forbidden` outside a fork; store or decode
@@ -1548,10 +1557,11 @@ where
 
     /// Commit a kernel-prepared turn that creates a flow's run object, and
     /// record the run in the run ledger in the same transaction
-    /// . The commit must create `start.run_id` as a
+    /// (RUN-LEDGER-1). The commit must create `start.run_id` as a
     /// `start.object_type` object; otherwise the store refuses
     /// `run.start_invalid` and nothing commits. A run id already started in
     /// this world refuses `run.exists`.
+    ///
     /// # Errors
     /// A [`CommitError`]; nothing was applied.
     pub fn commit_run_start(
@@ -1571,10 +1581,11 @@ where
 
     /// Commit a kernel-prepared turn that consumes a parked decision's
     /// recorded result, and record the decision's resolution in the decision
-    /// ledger in the same transaction. The commit must
+    /// ledger in the same transaction (DECISION-LEDGER-1). The commit must
     /// consume exactly `resolved`'s command and generation, and the decision
     /// must be open; otherwise the store refuses (`decision.*`) and nothing
     /// commits.
+    ///
     /// # Errors
     /// A [`CommitError`]; nothing was applied.
     pub fn commit_decision_resolution(
@@ -1637,6 +1648,7 @@ where
     /// alone, so the ledger records it and export replay rebuilds it. The
     /// decision must have approved a call with no refusal recorded yet;
     /// otherwise the store refuses (`approval.*`) and nothing commits.
+    ///
     /// # Errors
     /// A [`CommitError`]; nothing was applied.
     pub fn commit_approval_refusal(

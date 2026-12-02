@@ -28,7 +28,7 @@ pub struct DevHost<E: SqlEngine> {
     /// it maps one page of source rows under the observation profile.
     pub(crate) cell: Mutex<Option<ActionCell<E>>>,
     /// Requests waiting for [`Self::cell`]; a load yields to them between
-    /// its commits.
+    /// its commits (INGEST-YIELD-1).
     waiting: std::sync::atomic::AtomicUsize,
     /// INGEST-YIELD-1: a read holds this shared for its whole request, and a
     /// load holds it exclusively for each commit, so a multi-step read sees
@@ -49,6 +49,7 @@ pub struct DevHost<E: SqlEngine> {
     /// only by a verification this process ran ([`RetainedActions::load`]);
     /// any other identity or revision misses and verifies again, and an
     /// install clears it.
+    ///
     /// [`RetainedActions::load`]: crate::action_admission::RetainedActions::load
     retained: Mutex<Option<CachedRetained>>,
 }
@@ -113,7 +114,7 @@ pub fn serves_actions(model: &Model) -> Serving {
     Serving::of(model)
 }
 
-/// The model a restarted host rebuilds for `canonical_set`:
+/// The model a restarted host rebuilds for `canonical_set` (HOST-REOPEN-1):
 /// the serving model for a cell that serves actions, else the bare model.
 /// # Errors
 /// `host.error` when the set cannot be read or projected.
@@ -156,7 +157,7 @@ pub fn check_reopens(
     Ok(())
 }
 
-/// A load's work budget, in milliseconds of this host's
+/// A load's work budget (INGEST-BATCH-1), in milliseconds of this host's
 /// measured cost: a captured row, and a commit the cell attempts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkBudget {
@@ -261,6 +262,7 @@ impl<E: SqlEngine> DevHost<E> {
     /// The marking catalog of the active definitions `reader` sees, with the
     /// kernel's own markings, reused under the same definitions identity and
     /// foreign-write revision as [`Self::retained`] (S2).
+    ///
     /// Empty only when nothing needs projecting: the definitions declare no
     /// marking and no object version, current or past, holds a label (one
     /// bounded probe of each partial index). A cell that declares none but
@@ -268,6 +270,7 @@ impl<E: SqlEngine> DevHost<E> {
     /// earlier versions) gets the kernel's markings, so every read projects
     /// and a label the catalog does not resolve withholds its field instead
     /// of refusing the read (S2, S3).
+    ///
     /// # Errors
     /// A store failure.
     pub(crate) fn marking_catalog(
@@ -311,6 +314,7 @@ impl<E: SqlEngine> DevHost<E> {
     /// revision in this process; a call under the same identity and revision
     /// reuses that verification, and a refused verification is never kept,
     /// so the next call verifies again.
+    ///
     /// The revision is the engine's count of commits by any other connection
     /// or process (`PRAGMA data_version` on native SQLite; constant on an
     /// engine that is its database's only writer), read before anything it
@@ -472,12 +476,13 @@ impl<E: SqlEngine> DevHost<E> {
     /// captured by `inject_mapping_page` and committed by
     /// `process_mapping_page`. A page over the cell's byte bound is delivered
     /// as two halves, and a page the cell refuses because it would capture a
-    /// dispute after a record it commits as one page per
+    /// dispute after a record it commits (OBS-LINK-DISPUTE-1) as one page per
     /// record; each smaller page is captured and committed before the next
     /// is captured. The trusted host's sync calls this; no caller
     /// supplies facts, and a refused row stays in the inbox as quarantined
     /// evidence with its reasons. Rows already captured are captured once.
     /// Returns one outcome per row, in row order.
+    ///
     /// INGEST-YIELD-1: the cell is locked one commit at a time (a page's
     /// capture, each run's commit, each per-record fallback commit), never for
     /// a whole page or batch, and each commit waits for reads in flight, so a
@@ -495,7 +500,7 @@ impl<E: SqlEngine> DevHost<E> {
         self.ingest_within(rows, None).map(|report| report.outcomes)
     }
 
-    /// [`Self::ingest`] within a work `budget`: every row
+    /// [`Self::ingest`] within a work `budget` (INGEST-BATCH-1): every row
     /// captured and every commit the cell actually attempts (a page run, a
     /// per-record fallback, a page's own consumption) is charged. When the
     /// next commit would pass the budget the load stops, after at least one
@@ -656,7 +661,7 @@ impl<E: SqlEngine> DevHost<E> {
     /// captured and committed before the next is captured: two halves of a
     /// page over the cell's byte bound, or one page per record of a page
     /// that would capture a dispute after a record it commits
-    /// which is the one-by-one path itself.
+    /// (OBS-LINK-DISPUTE-1), which is the one-by-one path itself.
     fn capture_page<'a>(
         &self,
         input: &'a norn_cell::mapping_bundle::MappingInput,
@@ -720,7 +725,7 @@ impl<E: SqlEngine> DevHost<E> {
     }
 
     /// One step of a load under the observation profile, holding the cell
-    /// for exactly that step: requests already waiting for
+    /// for exactly that step (INGEST-YIELD-1): requests already waiting for
     /// the cell go first (for at most [`YIELD_BOUND`]), and the step waits
     /// for reads in flight.
     fn observing<T>(
@@ -759,7 +764,7 @@ impl<E: SqlEngine> DevHost<E> {
         Ok(result)
     }
 
-    /// Pin a read to one snapshot until the guard drops: a
+    /// Pin a read to one snapshot until the guard drops (INGEST-YIELD-1): a
     /// read takes the cell more than once (a page assembled in batches, its
     /// markings, its findings), and no load commit lands between those steps,
     /// so the read never refuses `object.snapshot_moved` because of a load.
@@ -775,7 +780,7 @@ impl<E: SqlEngine> DevHost<E> {
         Reading { _pinned: pinned }
     }
 
-    /// Yield the cell to requests already waiting for it,
+    /// Yield the cell to requests already waiting for it (INGEST-YIELD-1),
     /// for at most [`YIELD_BOUND`], so a load never starves them and they
     /// never stall it.
     fn let_waiting_requests_in(&self) {
@@ -909,7 +914,7 @@ impl<E: SqlEngine> DevHost<E> {
     }
 
     /// The engine table schema of every object type the model holds, as a
-    /// dataset load of it is typed by. A schema is the
+    /// dataset load of it is typed by (MANIFEST-LAND-1). A schema is the
     /// model's, not data: no row is read, and every read is still authorized.
     /// # Errors
     /// Poisoned synchronization or a type the engine cannot lower refuses.
@@ -1089,6 +1094,7 @@ type Page<'a> = (
 /// OBS-PAGE-1 framing: rows with the same mapping input, in batch order,
 /// split at [`PAGE_ROWS`] and before a source record the page already
 /// carries.
+///
 /// INGEST-GROUP-1: when the caller has proven the batch's inputs
 /// `independent` (no canonical root both write, no link from one into the
 /// other's writes or to a target both name), a batch that interleaves them is
@@ -1155,7 +1161,7 @@ fn member_position(records: &[String], cursor: &mut usize, id: &str) -> Option<u
 }
 
 /// Whether no source record identity appears under two mapping inputs of
-/// the batch, so grouping by input keeps every record's
+/// the batch (INGEST-GROUP-1), so grouping by input keeps every record's
 /// rows in batch order.
 fn groupable(
     rows: &[(

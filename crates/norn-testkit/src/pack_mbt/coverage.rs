@@ -1,4 +1,5 @@
 //! Domain Model Coverage Observer (José Valim style).
+//!
 //! Computes the exact expected coverage surface directly from an
 //! [`AdmittedPack`] — every declared `(object_type, lifecycle, from -> to)`
 //! transition, every `immutable` state and `immutable: true` entity refusal,

@@ -1,5 +1,6 @@
 //! The `ActionIR` set check (declared write set ): what
 //! an action may write, checked over a resolved artifact set.
+//!
 //! [`check_action_set`] runs inside [`crate::check_artifact_set`] after
 //! resolution against the effective model of candidate and base entity types
 //! ([`crate::entity_object_type`], [`crate::EffectiveCatalog`]).
@@ -25,6 +26,7 @@
 //!   effect program is the action's complete, closed effect whitelist, so a
 //!   declared write it cannot perform only widens the load set and the MCP
 //!   `destructiveHint`.
+//!
 //! An upsert may create or modify, so its targets are `(objectKind, created)`
 //! and `(objectKind, modified)`; a transition only modifies, so its target is
 //! `(objectKind, modified)` ([`norn_ir::ActionEffectProgram::changes`]). An
@@ -32,10 +34,14 @@
 //! write set is its only declaration and is checked for existence, scope,
 //! and writability only.
 //!
-//! file" holds by construction over this model:
+//! The ruling's "the whole declared set routes to the single scoped authority
+//! file" () holds by construction over this model:
 //! every target is visible from the action's scope and has generic mutation
 //! authority, so a write set cannot span scopes or authority owners.
+//!
 //! # Lifecycles
+//!
+//! A lifecycle property changes only through a declared transition (ruling
 //! 2026-09-25 §2; [`crate::lifecycle_writes`]):
 //!
 //! - an input schema property that is a lifecycle property of the effective
@@ -145,7 +151,9 @@ pub mod codes {
     pub const COMPENSATION_CYCLE: &str = "artifact_set.action.compensation_cycle";
     /// ACTION-COMPENSATION-1: compensating action violates ledgering, uniqueness, lifecycle, or scope rules.
     pub const INVALID_COMPENSATION: &str = "artifact_set.action.invalid_compensation";
+    /// D66: a string-enum input writes no enum property.
     pub const INPUT_ENUM_UNBOUND: &str = "action.validation.input_enum_unbound";
+    /// D66: a string-enum input admits a value its target property does not declare.
     pub const INPUT_ENUM_NOT_SUBSET: &str = "action.validation.input_enum_not_subset";
 }
 
@@ -265,6 +273,7 @@ pub(crate) fn check_action_set_in<'a>(
 /// Check one call of `action` on an existing object: the
 /// object's effective type is `object_type` (its own type, so a subtype's
 /// narrowed lifecycle applies) and its stored property values are `values`.
+///
 /// Only a `fire_transition` effect is checked; every other action has no
 /// findings here. The object must be of the effect's object kind or a
 /// subtype ([`codes::EFFECT_KIND_MISMATCH`]), the effect's lifecycle must be
@@ -1554,6 +1563,11 @@ impl Defined<'_> {
         findings
     }
 
+    /// D66: a string input may declare an `enum` only when the action writes
+    /// it to an enum property declaring every one of its values. An upsert
+    /// writes each top-level input field to the property of the same name;
+    /// no other effect writes an input field to a property, so an enum input
+    /// of any other effect, or one nested in an object, binds to none.
     fn input_enum_findings(
         &self,
         action: &ArtifactEnvelope,

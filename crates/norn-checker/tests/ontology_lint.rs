@@ -5,9 +5,10 @@
     reason = "integration-test crate"
 )]
 
-//! Ontology lint: every registered rule
+//! Ontology lint (): every registered rule
 //! has a positive fixture that emits its code with the registered severity
 //! and a negative fixture that does not.
+//!
 //! Fixtures live in `fixtures/ir/lint/<rule id>/{positive,negative}.json`.
 //! Each is `{ "artifacts": [envelope], "base": [envelope], "coverage":
 //! [coverage] }` (`base` and `coverage` optional); coverage uses the JSON

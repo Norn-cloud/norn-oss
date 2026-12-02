@@ -295,6 +295,15 @@ impl<E: SqlEngine> QuestionRuntime<E> for EngineQuestions<'_, E> {
         self.inner
             .collection_access(scope, actor, capability, object_type)
     }
+    /// D102: the engine answers when both the root grain whole-type probe
+    /// (`RowVisibilityRole::GrainProbe`) and, for linked-time questions, the
+    /// policy-backed unconditional linked-target probe
+    /// (`RowVisibilityRole::LinkedTargetProbe`) admit sidecar evaluation.
+    /// When either probe cannot admit the sidecar (for example, per-Run
+    /// inherited sources split across Runs, or row-conditional linked targets),
+    /// evaluation falls back to exact concrete-row evaluation on the cell
+    /// store, or returns `core.compute.unsupported_engine` where exact cell
+    /// evaluation is unsupported (loaded datasets).
     fn evaluate(
         &self,
         store: &CellStore<E>,
@@ -385,7 +394,7 @@ impl<E: SqlEngine> AdHocQuestions<E> for EngineQuestions<'_, E> {
         self.inner.max_buckets()
     }
     /// The wrapped runtime admits: a derived question keeps its default unit
-    /// and currency grouping on the engine.
+    /// and currency grouping on the engine (METRIC-UNIT-PARTITION-1).
     fn admit(
         &self,
         question: &QuestionIR,
@@ -422,11 +431,13 @@ pub struct ExportQuery {
     pub format: Option<String>,
 }
 
+/// D102: every row of `object_type` the caller may read, with the named
 /// properties plus `id` and `version`, from the tenant's engine, exact at the
 /// cell's verified head (or a dataset's current load). The caller needs
 /// Population and Values on the type; quarantined rows are left out, as on a
 /// page. The host streams the engine's file; the snapshot it is exact at is
 /// the `Norn-Snapshot` header (`c<commit>` or `l<load>`).
+///
 /// # Errors
 /// A denied gate (one opaque 403), an unknown type (404), an unknown,
 /// repeated or reserved column or an unknown format (400), or an
@@ -559,7 +570,7 @@ pub trait Uploads {
     fn record(&self, id: &str) -> Option<UploadRecord>;
     /// Whether `id` is an upload identity this host issued, readable from the
     /// cell scope `scope_key`, sealed to the object at exactly `uri`
-    /// . A kept `source.Upload` record names a URI; only this
+    /// (UPLOAD-ID-1). A kept `source.Upload` record names a URI; only this
     /// answer makes it one the cell may sign (S5).
     fn issued(&self, id: &str, scope_key: &str, uri: &str) -> bool;
     /// A GET URL for exactly `uri`, valid for `seconds` from `now_ms`.
@@ -575,7 +586,7 @@ pub trait Uploads {
 pub struct NornDatasetLoad {
     /// The dataset's object type.
     pub object_type: String,
-    /// The `upload` connection the load is reported under.
+    /// The `upload` connection the load is reported under (SYNC-REPORT-1).
     pub connection_id: String,
     /// The landing identity; answers over the dataset name it.
     pub load: String,
@@ -655,12 +666,14 @@ impl From<&ManifestFile> for NornDatasetFile {
 /// manifest commits; each row traces to `(uri, sha256, row)`. The load is
 /// reported as a run of the type's `upload` connection, as the cell's own
 /// observations (SYNC-REPORT-1).
+///
 /// MANIFEST-03: a load is decided exactly as an observation load of the
 /// same rows: `SyncSource("upload")` and the destination connection's own
 /// grant (`SyncSource("upload.<type>")`), an admitted mapping onto the type
 /// that the load binds its columns by, and the markings a write of those
 /// rows would carry. A mapping or marking bulk ingest cannot enforce is
 /// refused, never loaded unchecked.
+///
 /// # Errors
 /// A denied caller (one opaque 403), an unknown upload or type (404), a
 /// changed file (`bulk.digest_mismatch`, 422), a mapping or marking bulk
@@ -1218,6 +1231,7 @@ fn dataset_refusal(error: CellError) -> Refusal {
 /// The pin a dataset manifest names for its mapping: `<artifact id>@<sha256>`
 /// of the mapping's Norn1 canonical bytes, so the key order or number
 /// spelling of the stored artifact never changes it.
+///
 /// # Errors
 /// The mapping has no Norn1 canonical form (for example a non-finite number).
 pub fn dataset_mapping_pin(
@@ -1253,6 +1267,7 @@ const RESIDUE_PAGE: u32 = norn_cell::analytics::RESIDUE_PAGE_ROWS;
 /// MANIFEST-LAND-1: type `record` by `object_type` on the engine, land it
 /// as the data and held-set Parquet files under an attempt the engine
 /// mints, and store them at their content-addressed objects.
+///
 /// MANIFEST-01: the landing's identity is the digest of its whole request
 /// without the attempt: the file, the table, the binding and the pins it is
 /// typed and checked by. An answer continues this landing only if it names
@@ -1564,6 +1579,7 @@ pub struct NornDatasetLineage {
 /// upload and the data file, each by content hash and row offset, with what
 /// held it back. Held-back rows are traced too. Requires Population, Values
 /// and Sources on the type; no value is disclosed.
+///
 /// # Errors
 /// A denied gate (one opaque 403), no dataset or no such row (404), or an
 /// unreachable engine.
@@ -1650,6 +1666,7 @@ pub fn dataset_lineage<E: SqlEngine>(
 }
 
 /// MANIFEST-CURRENT-1: the current dataset manifest of `object_type`, if it is one.
+///
 /// # Errors
 /// A store failure.
 pub fn current_manifest<E: SqlEngine>(
@@ -1708,6 +1725,7 @@ pub fn serves_records<E: SqlEngine>(host: &DevHost<E>, object_type: &str) -> Res
 /// matches none), absent values sort last either way, then identity. The
 /// dataset is immutable per load, so a cursor is an offset bound to the load,
 /// the query, the scope and the caller, and a sort or filter reads every row.
+///
 /// # Errors
 /// A denied gate (one opaque 403), an invalid query or cursor (400), a
 /// comparison the engine cannot evaluate (422), a reload since the cursor
@@ -1970,6 +1988,7 @@ fn queried(
 
 /// HOST-READ-3 over a loaded dataset: one row by identity, as
 /// `GET /v1/objects/{type}/{id}` shows it, from the tenant's engine.
+///
 /// # Errors
 /// A denied gate (one opaque 403), an absent row (404, as an absent object),
 /// or an unreachable engine.
@@ -2169,6 +2188,7 @@ fn profile_exchange<E: SqlEngine>(
 }
 
 /// HOST-READ-5 on the engine: authorized column profile.
+///
 /// # Errors
 /// Denied (403), marked column (403), unknown type (404), stale (409), or engine error.
 pub fn profile_objects<E: SqlEngine>(

@@ -1,4 +1,5 @@
 //! SOURCE-CAPTURE-1 pinned regressions:
+//!
 //! 1. Pull capture failure immediately before `_norn_source_cursor` persistence
 //!    rolls back both inbox capture and cursor advancement atomically; retry
 //!    succeeds with zero lost rows.

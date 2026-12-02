@@ -6,6 +6,7 @@
 //! only when the file says so, and present text, empty or blank, is kept. An
 //! instant is imported with every nanosecond and its instant or not at all
 //! (LAW-03): a nanosecond field a reader would narrow or zone refuses.
+//!
 //! B1: nothing here holds a whole file. Rows reach the caller [`CHUNK_ROWS`]
 //! (or [`Caps::flush`] bytes) at a time; a CSV is split incrementally
 //! ([`super::csv`]), never past a record's bound; a Parquet file decodes only

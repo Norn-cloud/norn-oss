@@ -7,6 +7,7 @@
 )]
 
 //! The checker ABI natively.
+//!
 //! Runs every case of `tests/parity/cases.json` through the ABI and checks it
 //! against the checker called directly. With `NORN_CHECKER_WASM_PARITY_OUT`
 //! set, each case's output is also written to `<dir>/<name>.out`; the CI job

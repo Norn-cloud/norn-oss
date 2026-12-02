@@ -1,4 +1,5 @@
 //! Agent definition admission (decision).
+//!
 //! An agent is a definition of `kind: "agent"` in the generic definitions
 //! envelope. It is not an IR artifact kind: [`check_agent`] is a pure check
 //! of the payload JSON text against an [`AgentContext`] (the model allowlist,

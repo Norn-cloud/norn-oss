@@ -1,4 +1,5 @@
 //! Test-harness 4-tier `OperatingGroup` reporting projection model (`sampled`).
+//!
 //! Projects independent legal-entity cell cuts (`READ-LOCAL-1`) through four
 //! explicit, fail-closed reporting tiers:
 //! 1. `side_by_side` (native currencies, read-only, non-consolidated)
@@ -10,6 +11,7 @@
 //!    against leg replay/reuse via a `BTreeSet` of seen leg keys)
 //! 4. `statutory_consolidated` (auditor close approval bound to the canonical
 //!    `Norn1` elimination journal pin over authenticated cuts and transfer legs)
+//!
 //! Every entity revenue total is re-verified directly against the owning cell's
 //! ledger at `cut_revision` via `evaluate_question_known_at` — mutated rows,
 //! forged pins, or mismatched cuts are refused fail-closed.

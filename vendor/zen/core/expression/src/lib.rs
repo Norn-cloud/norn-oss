@@ -49,6 +49,7 @@
 //! ```
 //!
 //! # Norn profile
+//!
 //! There are no feature flags: the Norn semantics are the only behaviour —
 //! `regex-lite` regular expressions, insertion-ordered maps, strict pure temporal
 //! values without the legacy ambient-clock API, a deterministic operation meter, and

@@ -1,4 +1,5 @@
-//! Typed ports for gateway tools.
+//! Typed ports for gateway tools ().
+//!
 //! A tool gateway describes each tool's input and output with JSON Schema.
 //! [`ports_from_schema`] lowers the subset of JSON Schema that has one Norn
 //! meaning into a [`PortType`] and refuses everything else by path, so a tool

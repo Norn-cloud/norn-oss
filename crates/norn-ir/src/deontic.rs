@@ -266,6 +266,7 @@ impl TextDirection {
 
 impl RequirementWording {
     /// LAW-WORDING-LOCALE-1 also applies to programmatically constructed values.
+    ///
     /// # Errors
     /// Refuses malformed/duplicate tags and incomplete or blank translations.
     pub fn validate(&self) -> Result<(), &'static str> {

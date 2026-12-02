@@ -1630,7 +1630,7 @@ fn a_historical_answer_withholds_its_quarantine_finding_ids_from_a_reader_withou
 /// Every registry pack, derived as a cell would: no listed metric names an
 /// internal encoding (a semantic model's `norn_path_…` field or an encoded
 /// object name). A linked time is its definition's path: the property and the
-/// links to it.
+/// links to it (METRIC-GRAIN-LINK-1).
 #[test]
 fn no_listed_metric_names_an_internal_encoding_in_any_pack() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");

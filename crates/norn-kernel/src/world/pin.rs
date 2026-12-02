@@ -1,4 +1,5 @@
 //! P5: typed world identity and the pin every snapshot read carries.
+//!
 //! A `&str` world accepts `"main"` from a fork; [`WorldId`] does not. A fork
 //! is bound to the ledger entry it left its parent at ([`LedgerAnchor`]), so
 //! two forks that share a name but not a base are different worlds. The wire

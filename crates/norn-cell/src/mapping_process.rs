@@ -141,7 +141,7 @@ impl QuarantineReason {
     }
 
     /// A commit the cell refused, as an allowlisted code and fixed words
-    /// never the refusal's own text.
+    /// (SEC-QUARANTINE-1): never the refusal's own text.
     #[must_use]
     pub fn refused(error: &CellError) -> Self {
         let code = refusal_code(error);
@@ -398,7 +398,8 @@ impl<S: SqlEngine> SqliteCell<ObservationEvent, RuntimeObject, RuntimeObject, S>
         Ok(true)
     }
 
-    /// row under the current derivation, for a row an older
+    /// MAP-REPROCESS-1: explicitly re-derive one quarantined `mapping-bundle:`
+    /// row under the current derivation (MAP-DERIVATION-1), for a row an older
     /// derivation refused that the current one accepts (decimal text before
     /// MAP-DECIMAL-TEXT-1). The original stays retained evidence, verified
     /// under its own derivation; the re-derived bundle has an address of its
@@ -406,6 +407,7 @@ impl<S: SqlEngine> SqliteCell<ObservationEvent, RuntimeObject, RuntimeObject, S>
     /// original. Capture and replay never do this: only a trusted host acting
     /// on an operator's decision calls it. A row the current derivation still
     /// refuses is left as it is, with its current reasons.
+    ///
     /// # Errors
     /// A row that is not a pending, quarantined bundle of an older derivation
     /// under the active definitions; store failures.

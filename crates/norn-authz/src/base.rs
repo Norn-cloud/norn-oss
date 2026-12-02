@@ -1,6 +1,8 @@
 //! The Norn base schema and loading of the projected schema.
+//!
 //! The authorization schema is two Cedar schema fragments composed by
 //! `cedar-policy`:
+//!
 //! - the **base fragment** ([`NORN_BASE_SCHEMA`]), owned here: the structural
 //!   `Norn::Scope` record and `Norn::Role`;
 //! - the **projected fragment**, emitted by `norn-projections` from

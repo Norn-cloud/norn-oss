@@ -1,6 +1,7 @@
 //! Pure seal-time validation for conserved-quantity ledger packs, moved
 //! verbatim from `norn-ir`. The wire types stay in
 //! `norn_ir::quantity_ledger`.
+//!
 //! This module is intentionally independent of CALA, Turso, CEL, and the
 //! runtime engine. The closed authoring-expression module lowers a deliberately
 //! small affine language into [`LinearAmountIr`]. The seal checker then

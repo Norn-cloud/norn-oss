@@ -1,4 +1,5 @@
 //! `CellHost` contract tests.
+//!
 //! - `cell_host_laws_hold_for_memory_cell`: the host-agnostic `CellHost` laws
 //!   (`norn_testkit::cell_host`) against the in-memory reference host.
 //! - Three mutant hosts prove the laws can fail: one leaks the enqueues of a

@@ -1,9 +1,11 @@
 //! Generic IR-driven Model-Based Testing (MBT), Domain Model Coverage, and
 //! Static Structural Gap Detection over any admitted Norn pack.
+//!
 //! This module takes any pack's admitted IR (`ObjectTypeDef`, `InterfaceDef`,
 //! `PropertyTypeDef`, `ActionRoot`, `LawIR`, `AccessIr`, and optional
 //! `LAW-EXAMPLE-1` examples) and executes four complementary verification
 //! layers with honest evidence labels:
+//!
 //! 1. **Static Structural Gap Detection** ([`static_gaps`], `structural` /
 //!    `exhaustive-finite`): dead-end non-terminal states, unreachable states,
 //!    orphan fields, immutable financial/ledger types missing a compensating or
@@ -20,8 +22,9 @@
 //!    writes), full Cedar & `SoD` matrix (`PermissionDenied` + zero ledger
 //!    events), and `LAW-EXAMPLE-1` runtime parity against a real [`PackHost`].
 //! 4. **Seeded Multi-Entity Stateful DST** ([`dst`], `sampled`): seeded,
-//!    shrinkable `proptest` operation sequences with virtual clock steps,
-//!    random crash/reopen recovery, and `verify_ledger` integrity checks.
+//!    shrinkable `proptest` operation sequences with virtual clock steps
+//!    (``), random crash/reopen recovery, and `verify_ledger` integrity
+//!    checks (generalizing ``).
 
 pub(crate) mod cedar;
 pub mod coverage;
@@ -49,7 +52,7 @@ use norn_kernel::{
     World, commit_decision, load_slice, transition_guards,
 };
 
-/// Honest evidence classification for verification outputs (`AGENTS.md`).
+/// Honest evidence classification for verification outputs (`AGENTS.md`, ``).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum EvidenceLevel {
     /// Derived purely from static IR structure without executing runtime paths.
@@ -255,7 +258,8 @@ impl AdmittedPack {
 
     /// Returns a [`TypeCatalog`] wired with this pack's object types,
     /// interfaces, property types, retained governing laws and transition
-    /// guards, so no caller forgets to bind them.
+    /// guards (ACTOR-INDEPENDENT-1), so no caller forgets to bind them.
+    ///
     /// Pass `action_call_type` if the caller also registers `norn.ActionCall`
     /// for governed `commit_action` execution.
     #[must_use]
@@ -307,7 +311,7 @@ pub trait PackHost: CellHost<Event = FactEvent, Command = JsonObject, Input = Js
     /// denial).
     fn ledger_len(&self) -> usize;
 
-    /// Current logical clock of the cell (virtual time).
+    /// Current logical clock of the cell (`` virtual time).
     fn logical_now(&self) -> LogicalTime;
 
     /// Advances the cell's virtual clock by `delta_millis`.

@@ -1,6 +1,7 @@
 //! Declared feed semantics (`FeedMode`, `VersionKind`, parsed `SourceVersion`),
 //! tri-state field patches (`FieldPatch`), and the pure observation reducer
 //! (`FEED-MODE-1` / ).
+//!
 //! All types and reduction functions in this module are pure, deterministic,
 //! and IO-free (no floats, no ambient clocks, no hash maps), making the core
 //! `FieldPatch` / `LinkPatchOp` reducer directly suitable for formal extraction.
@@ -569,6 +570,7 @@ fn days_in_month(year: i64, month: u32) -> u32 {
 
 /// Tri-state field update emitted by mapping evaluation and consumed by the
 /// pure observation reducer (`FEED-MODE-1`).
+///
 /// Forms an associative monoid under [`compose_field_patch`] with identity
 /// [`FieldPatch::Absent`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

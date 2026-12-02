@@ -528,6 +528,7 @@ impl<'a, E: SqlEngine> StoreReader<'a, E> {
     /// independent of its unchanged property values. Missing snapshot markers
     /// return `None` and must fail closed; under sparse markings, a
     /// verified snapshot with no stored occurrence row represents the empty set.
+    ///
     /// # Errors
     /// Unknown type, malformed marking JSON, or a SQL-engine error.
     pub fn fact_occurrence_markings(
@@ -664,6 +665,7 @@ impl<'a, E: SqlEngine> StoreReader<'a, E> {
     /// deleted or relabelled. One seek of the partial nonempty version index
     /// per concrete type, which `INDEXED BY` holds to: a plan that could not
     /// use it fails, never scans.
+    ///
     /// # Errors
     /// Unknown type or a SQL-engine error.
     pub fn property_history_marked(
@@ -725,6 +727,7 @@ impl<'a, E: SqlEngine> StoreReader<'a, E> {
     /// current label leaves the labels of the versions before it, so both
     /// tables count. One probe of each partial nonempty index, which
     /// `INDEXED BY` holds to: a plan that could not use it fails, never scans.
+    ///
     /// # Errors
     /// SQL errors.
     pub fn stores_markings(&self) -> Result<bool, CellError> {
@@ -823,6 +826,7 @@ impl<'a, E: SqlEngine> StoreReader<'a, E> {
     /// marking row for `property` (fail closed when historical classification
     /// evidence is missing or the indexed root range exceeds the history
     /// completeness scan bound, c).
+    ///
     /// # Errors
     /// Unknown type or a SQL-engine error.
     pub fn property_history_unclassified(

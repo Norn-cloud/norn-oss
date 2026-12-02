@@ -1,4 +1,5 @@
 //! Deterministic IR-driven value, object, and required-link graph synthesizer.
+//!
 //! Synthesizes well-typed [`JsonObject`] values directly from effective
 //! [`ObjectTypeDef`], `InterfaceDef`, and shared [`PropertyTypeDef`]
 //! contracts, respecting property types, defaults, enum sets, exact decimal

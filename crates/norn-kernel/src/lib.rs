@@ -1,4 +1,47 @@
 //! `norn-kernel`: sans-IO decider + `CellHost` trait/effects.
+//!
+//! Ring 0 — pure, portable semantic core (see `AGENTS.md`). This crate is
+//! synchronous, performs no IO, and reads no clock or entropy source: time and
+//! randomness enter only as [`Observations`] supplied by the host for one turn.
+//!
+//! This slice provides the Decider form required by ruling
+//! 2026-09-25 §2/§3/§5:
+//!
+//! - [`Decider`]: `initial_state` / `decide` / `evolve`. `decide` is total and
+//!   pure; it returns a [`Decision`] (ledger events plus closed [`Effect`]s) or
+//!   a typed rejection. Materialized state is `fold(evolve)` over events.
+//! - [`Effect`]: the closed, serializable effect ADT — `perform` a [`Command`],
+//!   `schedule` a [`Timer`], or cancel one. No closures, no trait objects.
+//! - [`step`]: one tick-shaped turn — `decide`, envelope checks, world checks,
+//!   then `evolve` over the new events — with all-or-nothing semantics.
+//!
+//! The action transition lives in [`action`]: scope fail-closed
+//! command admission, the authorization stage (the verdict is supplied by the
+//! host), and [`action::VersionedAction`], the owner-version CAS +
+//! idempotency decider. `norn-engine` is its shell.
+//!
+//! Resource limits live in [`limits`]: the versioned
+//! [`ResourceLimitProfile`] (shipped default `norn.limits/1`), whose per-
+//! decision counts [`step`] and the decision commit path enforce, plus pure
+//! slice and envelope-byte checks. Hosts can share a configurable
+//! [`TurnEnvelopeMeter`] across commits for aggregate event/command/timer
+//! limits; profile calibration, fuel metering, and the full aggregate turn
+//! budget remain.
+//!
+//! The host-facing four-verb [`CellHost`] trait lives in
+//! [`cell_host`]: `commit` (facts, ledger events, command and timer enqueue,
+//! and delivery consumption in one transaction), `perform`, `observe`, and
+//! `clock`, plus `serialize_by` and `publish`. It replaces the 2026-09-09
+//! `DurableContext`. [`check_commit`] is the shared, pure admission check
+//! every host runs before applying a commit.
+//!
+//! The decision-result commit path lives in [`decision_commit`]:
+//! [`prepare_decision`] resolves a `norn_ir::DecisionOutput` (fact changes,
+//! command records, timer records) against the slice the decision read —
+//! verifying lifecycle `from` states and evaluating effective guards with
+//! `norn-expr` — into one [`CellCommit`], and [`commit_decision`] commits it
+//! through a [`CellHost`] or returns a typed [`DecisionRefusal`] with nothing
+//! committed.
 
 #![forbid(unsafe_code)]
 #![deny(

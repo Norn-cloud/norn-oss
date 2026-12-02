@@ -1,13 +1,16 @@
 //! Connector credentials on the native host: the vault, the
 //! OAuth authorization-code + PKCE flow, single-flight refresh, and the one
 //! egress client every connector call goes through.
+//!
 //! Native only: the egress client resolves and connects itself, which a
 //! Workers Durable Object cannot (its `fetch` is the runtime's). The hosted
 //! wiring follows on the same types.
+//!
 //! - [`vault`]: per-cell envelope encryption under a host KEK.
 //! - [`egress`]: pinned-address, redirect-safe outbound HTTP.
 //! - [`providers`]: OAuth metadata generated from `OpenConnector` v1.9.4.
 //! - [`service`]: credentials, status, OAuth, refresh, audit.
+//!
 //! Routes ([`Routes`]; scoped by `orgId` and `environmentId` like every
 //! other):
 //! - `GET /v1/connections/{id}/credentials`: [`service::Status`] only.
@@ -24,6 +27,7 @@
 //!   (OAUTH-HANDOFF-1).
 //! - `POST /v1/connections/{id}/oauth:complete`: `{state, completionKey}`,
 //!   by the principal who started, with its own credential → status.
+//!
 //! CONN-AUTHZ-1: every route but the callback is decided as
 //! `Operation::ManageConnection(id)` by the cell's policy before the vault
 //! is opened or a body is read; a denied caller gets exactly what a scope
@@ -84,9 +88,11 @@ pub const REDIRECT_URL_VAR: &str = "NORN_OAUTH_REDIRECT_URL";
 pub const CALLBACK_PATH: &str = "/v1/connections/oauth:callback";
 /// Every OAuth client variable starts with this.
 pub const OAUTH_VAR_PREFIX: &str = "NORN_OAUTH_";
-/// Most authorizations reserved (and codes parked) at once.
+/// Most authorizations reserved (and codes parked) at once
+/// (OAUTH-HANDOFF-1).
 pub const MAX_PARKED: usize = 256;
-/// Most authorizations one principal has reserved at once.
+/// Most authorizations one principal has reserved at once
+/// (OAUTH-HANDOFF-1).
 pub const MAX_PER_PRINCIPAL: usize = 8;
 
 /// The variable naming `provider`'s OAuth client id or secret (`suffix`).
@@ -99,14 +105,14 @@ pub fn client_var(provider: &str, suffix: &str) -> String {
 }
 
 /// Whether `name` is a vault or OAuth client variable, which a host never
-/// passes to a child process.
+/// passes to a child process (CONN-SECRET-ENV-1).
 #[must_use]
 pub fn secret_var(name: &str) -> bool {
     name.starts_with(vault::VAR_PREFIX) || name.starts_with(OAUTH_VAR_PREFIX)
 }
 
 /// Host variables as read at startup, every value wiped when dropped
-/// the KEKs and client secrets among them never outlive
+/// (CONN-SECRET-ENV-1): the KEKs and client secrets among them never outlive
 /// [`Config::from_env`] in this copy.
 pub struct SecretVars(pub BTreeMap<String, String>);
 
@@ -136,7 +142,9 @@ pub struct Config {
 }
 
 impl Config {
-    /// [`Self::from_vars`] over this process's `NORN_*` environment.
+    /// [`Self::from_vars`] over this process's `NORN_*` environment
+    /// (CONN-SECRET-ENV-1).
+    ///
     /// # Errors
     /// As [`Self::from_vars`].
     pub fn from_env(allow_dev_key: bool) -> Result<Option<Self>, String> {
@@ -153,7 +161,8 @@ impl Config {
     /// the development KEK (`norn dev` only).
     ///
     /// # Errors
-    /// A malformed variable, named; a configured egress proxy.
+    /// A malformed variable, named; a configured egress proxy
+    /// (EGRESS-PROXY-1).
     pub fn from_vars(
         vars: &BTreeMap<String, String>,
         allow_dev_key: bool,
@@ -355,7 +364,8 @@ fn code_shaped(code: &str) -> bool {
     (1..=2048).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_graphic())
 }
 
-/// One authorization an authorized `oauth:start` reserved.
+/// One authorization an authorized `oauth:start` reserved
+/// (OAUTH-HANDOFF-1).
 struct Reservation {
     actor: String,
     connection: String,
@@ -364,7 +374,7 @@ struct Reservation {
     code: Option<Secret>,
 }
 
-/// Who may claim a reservation.
+/// Who may claim a reservation (OAUTH-SESSION-1).
 pub struct Binding<'a> {
     /// The calling principal.
     pub actor: &'a str,
@@ -386,7 +396,7 @@ pub enum Claim {
 }
 
 /// Authorizations reserved by `oauth:start` and the provider codes parked
-/// for them by the callback. Host memory only; never the
+/// for them by the callback (OAUTH-HANDOFF-1). Host memory only; never the
 /// vault.
 #[derive(Default)]
 pub struct Handoffs {
@@ -401,7 +411,7 @@ struct Parked {
 }
 
 /// One start admitted by [`Handoffs::admit`] before anything is persisted
-/// it holds a slot until [`Admission::reserve`] fills it
+/// (OAUTH-HANDOFF-1): it holds a slot until [`Admission::reserve`] fills it
 /// or it is dropped.
 pub struct Admission<'a> {
     handoffs: &'a Handoffs,
@@ -533,7 +543,7 @@ impl Handoffs {
         true
     }
 
-    /// Claim the code parked for `state` by `binding`:
+    /// Claim the code parked for `state` by `binding` (OAUTH-SESSION-1):
     /// the reservation is checked first and removed only when its code is
     /// handed out.
     pub fn claim(&self, state: &str, binding: &Binding<'_>, now_ms: u64) -> Claim {
@@ -562,9 +572,9 @@ impl Handoffs {
 
 type Opener<E> = Box<dyn Fn(&str) -> Result<Connections<E>, String> + Send + Sync>;
 
-/// A native host's connection routes: authorization first,
+/// A native host's connection routes: authorization first (CONN-AUTHZ-1),
 /// the vault opened on the first authorized request, the callback handoff
-/// in memory.
+/// in memory (OAUTH-HANDOFF-1).
 pub struct Routes<E: SqlEngine> {
     serving: Result<bool, String>,
     open: Opener<E>,
@@ -619,7 +629,7 @@ impl<E: SqlEngine> Routes<E> {
         }
     }
 
-    /// The reserved authorizations.
+    /// The reserved authorizations (OAUTH-HANDOFF-1).
     pub const fn handoffs(&self) -> &Handoffs {
         &self.handoffs
     }
@@ -761,8 +771,8 @@ impl<E: SqlEngine> Routes<E> {
         Ok(self.opened.get_or_init(|| connections))
     }
 
-    /// `oauth:start`, its state reserved for the caller
-    /// with the completion key it answers.
+    /// `oauth:start`, its state reserved for the caller (OAUTH-HANDOFF-1)
+    /// with the completion key it answers (OAUTH-SESSION-1).
     fn start(
         &self,
         connections: &Connections<E>,
@@ -804,7 +814,7 @@ impl<E: SqlEngine> Routes<E> {
     }
 
     /// `oauth:complete`: the binding is checked before the parked code is
-    /// taken; pending until the provider redirected.
+    /// taken (OAUTH-SESSION-1); pending until the provider redirected.
     fn complete(
         &self,
         connections: &Connections<E>,

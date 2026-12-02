@@ -1,9 +1,11 @@
 //! Lifecycle soundness, structural layer (LIFE-SOUND-1..8, Core 05).
+//!
 //! "No dead ends": every run of a lifecycle reaches a good or compensated ending. The local
 //! check `lifecycle.validation.dead_end_state` only finds a state with no exit; a cycle with no
 //! way out (a trap) passes it. This pass lowers the effective machine to a
 //! `soundness::Net` and checks option to complete over the whole graph, with timers
 //! and external events as edges so they are visible to it:
+//!
 //! - an unguarded transition, timer or event is a **must** edge; a guarded one is **may**, so
 //!   a state whose only way to an ending crosses a guard is Unknown (`completion_unknown`),
 //!   never a pass. Guards and laws are decided over finite rows by
@@ -61,7 +63,7 @@ pub mod codes {
     /// A governing law refuses a fact transition (graph layer).
     pub const FACT_REFUSED: &str = "lifecycle.soundness.fact_refused";
     /// A defeasible `within` deadline could be cancelled by its exception in a state from
-    /// which no declared good or compensated ending is reachable.
+    /// which no declared good or compensated ending is reachable (LIFE-SOUND-9).
     pub const CANCELLATION_DEAD_END: &str = "lifecycle.soundness.cancellation_dead_end";
 }
 
@@ -638,6 +640,7 @@ fn check_compensation(machine: &Machine<'_>, out: &mut Vec<Finding>) {
     }
 }
 
+/// Why a defeasible `within` deadline is refused (LIFE-SOUND-9; ruling on ).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CancellationRefusal {
     /// The trigger is not a transition of the lifecycle.
@@ -698,6 +701,7 @@ fn good_outcome(outcome: Option<LifecycleOutcome>) -> bool {
 /// ending (`completed`, `compensated`, `resting`) is reachable along unguarded edges. An
 /// unclassified terminal is not a declared ending. The relaxation is gated by this proof, never
 /// a default.
+///
 /// # Errors
 /// [`CancellationRefusal`]: an unknown trigger, or the failing states with the smallest
 /// blocking set.
@@ -1189,7 +1193,7 @@ mod tests {
     }
 
     /// With no ending only the completion findings are moot: a timer cycle and an
-    /// unhandled event are still reported.
+    /// unhandled event are still reported (LIFE-SOUND-6, LIFE-SOUND-7).
     #[test]
     fn a_chart_without_endings_still_checks_timers_and_events() {
         let states = ["a", "b"];

@@ -1,6 +1,7 @@
 //! One scope's cell on this host: vacant until it is provisioned, then
 //! served. Portable Rust; the Durable Object binding is thin glue over it and
 //! the native tests drive the same code.
+//!
 //! - A **vacant** scope holds no store and writes nothing. A verified member
 //!   of its organization is told `cell.not_provisioned` (404); anyone else
 //!   gets exactly what a provisioned cell answers a caller nobody verified
@@ -284,6 +285,7 @@ pub enum Served {
 }
 
 /// TENANT-ISOLATION-1 (S1, S2): a scope's membership gate, without its cell.
+///
 /// Who a request reaches the cell as is decided from the scope, the host's
 /// grant table, the request's token and the receipt handles every cell of
 /// the host is served with, and nothing else: no storage is opened or read.
@@ -480,6 +482,7 @@ pub struct Tenant<E: SqlEngine> {
     /// PRIVACY-1: the stage's lineage key, which the cell's pseudonym key
     /// is derived from with its scope; none without one.
     pseudonym_secret: Option<Vec<u8>>,
+    /// D102: the link to the tenant analytics engine, once the host has one.
     engine: Option<crate::olap::Exchange>,
     /// Studio's connector checks, decided by the PDP.
     connectors: crate::policy::ConnectorPolicy,
@@ -557,6 +560,7 @@ impl<E: SqlEngine> Tenant<E> {
     /// when it publishes no questions of its own: the disclosure authority a
     /// decision and an action call answer with. Without it such a cell
     /// decides nothing and serves no action.
+    ///
     /// # Errors
     /// A key shorter than [`MIN_HANDLE_KEY_BYTES`]: the cell refuses to serve
     /// weakly keyed handles.
@@ -699,6 +703,10 @@ impl<E: SqlEngine> Tenant<E> {
         self.base.sha256()
     }
 
+    /// D102: answer questions, loads and exports on the tenant analytics
+    /// engine the host reaches; without it the cell has no analytics.
+    /// OLAP-CRED-1: `issuer` is the host's signing key; every call carries a
+    /// credential it mints for this cell's own tenant.
     pub fn enable_analytics(&mut self, issuer: norn_api::olap_credential::Issuer, engine: Engine) {
         let tenant = norn_cell::analytics::TenantId::of_scope(&self.scope.key());
         let capabilities = norn_cell::analytics::EngineCapabilities::of(engine);
@@ -722,6 +730,11 @@ impl<E: SqlEngine> Tenant<E> {
             .and_then(|engine| engine.take_pending(now_ms))
     }
 
+    /// D102: a load or an export on a served cell with an engine, reading
+    /// `uploads` for loads; `None` for any other request, and for a caller
+    /// who is not a verified member, whom [`Self::handle`] answers as a scope
+    /// with no cell (TENANT-ISOLATION-1): the engine routes never parse,
+    /// read or ask the engine for an outsider.
     pub fn handle_analytics(
         &self,
         principals: &dyn PrincipalResolver,
@@ -761,7 +774,7 @@ impl<E: SqlEngine> Tenant<E> {
 
     /// Serve one request as the deployed host does, in its order: the
     /// membership gate (decided once, TENANT-ISOLATION-1), the cell's source
-    /// and upload routes (`connect`), then the engine routes (
+    /// and upload routes (`connect`), then the engine routes.
     /// reading `connect`'s uploads), then the cell's other routes. The
     /// Durable Object binding calls exactly this, so the native tests drive
     /// the deployed dispatch.
@@ -1142,9 +1155,11 @@ fn handles(key: Option<&[u8]>) -> Result<Option<ReceiptHandles>, SeedError> {
 
 /// HOST-REOPEN-1: the cell `engine` holds, at its active definitions with
 /// the model rebuilt from the retained set; vacant when it holds none.
+///
 /// The inner `Err` is a stored cell this host cannot open (its definitions do
 /// not read, or its layout is not the one they rebuild): the caller serves it
 /// as a refusal state.
+///
 /// # Errors
 /// The engine's definitions cannot be read, or the store is bound to
 /// another scope: never served, and never told apart from a vacant scope.

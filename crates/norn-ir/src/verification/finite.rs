@@ -1,4 +1,5 @@
 //! PROOF-TRANSITION-1: a closed one-create relation, independent of solver syntax.
+//!
 //! The initial store is empty. A single creation chooses finite inputs, checks
 //! guards, then writes every scalar field at once. Occupied stores only stutter.
 //! Expressions use Norn's common Boolean/additive grammar with scaled integral

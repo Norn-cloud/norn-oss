@@ -91,7 +91,7 @@ pub(crate) enum Command {
     Mcp,
     /// Discover and invoke a remote server's live MCP catalog.
     Remote(remote::RemoteArgs),
-    /// Plan and apply a pack on a running hosted cell.
+    /// Plan and apply a pack on a running hosted cell (HOST-INSTALL-1).
     Cell(cell::CellArgs),
     /// Read a configured source and print sealed raw observations.
     Source(source::SourceArgs),

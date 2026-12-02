@@ -1,4 +1,5 @@
 //! Links and invariants of an `EntityIR` v2 model.
+//!
 //! - **One member name space.** A type's properties, its links, and the
 //!   inverse roles of links that target it (directly, through a supertype,
 //!   or through an interface it implements) share one name space, so a role

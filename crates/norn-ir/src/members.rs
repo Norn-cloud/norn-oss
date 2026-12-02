@@ -1,6 +1,8 @@
 //! Member types shared by several typed payload roots.
+//!
 //! The typed roots mirror the shape today's `norn-checker` validators accept,
 //! exactly. Two consequences recur across roots and live here:
+//!
 //! - **Omitted vs `null`.** A member the validator treats as "optional, but
 //!   must be a string/object/boolean when present" rejects an explicit `null`;
 //!   `present_non_null` decodes such a member (omitted → `None`, `null` →

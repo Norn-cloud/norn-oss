@@ -1,4 +1,5 @@
 //! The runtime refusal taxonomy.
+//!
 //! Every kernel refusal has:
 //! - a stable `code` (an API contract; the existing `code()` strings, never
 //!   renamed);

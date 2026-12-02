@@ -20,7 +20,9 @@
 //!    semantics) ∧ the Biscuit slot ([`Delegation`]; any token denies until
 //!    Biscuit lands) ∧ the admitted [`ValidatedPolicySet`]. Any error
 //!    denies. The kernel calls it through `norn_kernel::authz`.
+//!
 //! # Where the PDP runs
+//!
 //! In the kernel, on every call: the gateway may pre-check, but the kernel
 //! repeats authorization (retained by 2026-09-25 §16).
 //! The kernel is a `wasm32-unknown-unknown`, synchronous ring-0 crate, so this

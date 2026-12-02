@@ -11,7 +11,7 @@
 //!
 //! Ring 0 — pure, portable semantic core (see `AGENTS.md`). This crate is the
 //! only Norn crate that depends on `zen-expression`, pinned to the
-//! ZEN fork, which carries only engine-internal patches
+//! `the ZEN fork` fork, which carries only engine-internal patches
 //! (`crates/norn-skeleton-guard/zen-pin.json`). Its public API is
 //! Norn-owned: [`Expression`], [`Value`], [`Number`], [`EvaluationBudget`],
 //! [`Evaluation`], [`EvaluationAttempt`], [`UnaryTest`], [`ExprError`], the type environment
@@ -19,6 +19,7 @@
 //! ([`check_expression`], [`check_unary`], [`InferredType`], [`Diagnostic`]). No `zen-*` type crosses this boundary,
 //! so an engine change never ripples into the kernel (SKELETON.md; the
 //! `public-api-boundary` CI job checks this with `cargo public-api`).
+//!
 //! - [`Expression`] compiles and evaluates standard expressions under an
 //!   explicit operation budget; [`EvaluationAttempt`] preserves
 //!   consumed units when evaluation returns an error.
@@ -36,9 +37,11 @@
 //!   RFC 3339 timestamps plus canonical UTC timestamp formatting. Entity
 //!   temporal properties remain JSON strings; checked expression temporals
 //!   are opaque ZEN values internally and project to canonical JSON strings.
+//!
 //! - Every admitted expression is structurally bounded and has a static
 //!   [`CostEstimate`] within the limit profile's decide fuel budget, and
-//!  evaluation is always metered.
+//!   evaluation is always metered.
+//!
 //! The versioned Norn profile is published in this crate's `README.md`.
 //! Compilation alone does not imply admission: the checker proves the profile
 //! grammar, types, and static cost against the declared environment.

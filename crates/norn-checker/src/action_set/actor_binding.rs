@@ -1,9 +1,11 @@
 //! Ring 0 for trusted actor provenance.
+//!
 //! ACTOR-STAMP-1: a protected property is never written from caller input,
 //! by a writer, or by an owned-row derivation. The only admitted write is a
 //! create-only stamp: an input field whose sole derivation is the verified
 //! principal ([`norn_ir::ACTOR_SUBJECT_STAMP`], `inputRequired: false`), so a
 //! caller never supplies it and no update overwrites the recorded principal.
+//!
 //! ACTOR-INDEPENDENT-1: each `independentOf` property is a protected text
 //! actor property, with no default and no lifecycle, of the existing target a
 //! `fire_transition` reads. A guard covers the effective transition: every
@@ -659,6 +661,15 @@ fn guard_of<'a>(artifact: Option<&'a ArtifactEnvelope>, root: &'a ActionRoot) ->
     }
 }
 
+/// ACTOR-INDEPENDENT-1 over the whole effective action set (ruling on
+/// ): a guarded effective transition is guarded for every caller. Every
+/// action that fires a guarded transition of a related type declares each
+/// guarded property, and no synchronous writer may fire a guarded
+/// transition. Candidate and installed actions are checked against every
+/// guard in both directions, so the admission order cannot route around it:
+/// a conflict is reported on the candidate side (the unguarded candidate, or
+/// the candidate guard that an installed action or writer would bypass).
+/// Each firing action resolves type names through its own scoped view
 pub(super) fn transition_guard_findings(
     actions: &[(&ArtifactEnvelope, ActionRoot)],
     artifacts: &[ArtifactEnvelope],
@@ -1123,6 +1134,9 @@ mod tests {
             .collect()
     }
 
+    /// ACTOR-INDEPENDENT-1 (ruling): a guarded transition is guarded for
+    /// every action. A sibling firing it without the guard refuses; the
+    /// unguarded receipt match a create writer fires admits.
     #[test]
     fn sibling_action_firing_a_guarded_transition_must_declare_the_guard() {
         let artifacts = artifacts();
@@ -1205,6 +1219,8 @@ mod tests {
         );
     }
 
+    /// ACTOR-INDEPENDENT-1 (ruling): no writer may fire a guarded
+    /// transition, even on a secondary object.
     #[test]
     fn writer_firing_a_guarded_transition_refuses() {
         let widened = mutated(|documents| {

@@ -1,5 +1,6 @@
 //! SAVED VIEWS: end-to-end integration tests over real provisioned
 //! tenant cells (`Tenant<NativeEngine>`) on two unrelated domains:
+//!
 //! 1. **Application Funnel (`funnel.Application`)**: issue 's scenario
 //!    ("Applications needing help" view, server-admitted Space/description/
 //!    filter/sort/columns, CAS version conflict and confirmed-revision

@@ -1,4 +1,5 @@
 //! Model-free Decider laws over a driven turn sequence.
+//!
 //! The [`DeciderMachine`](crate::DeciderMachine) checks a decider against a
 //! reference model. The laws here need no model: they relate `step`,
 //! `decide`, `evolve`, and fresh decider instances to each other, so they

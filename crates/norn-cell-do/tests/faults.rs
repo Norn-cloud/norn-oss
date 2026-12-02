@@ -1,4 +1,5 @@
 //! D step 1b(b): the Durable Object request layer under storage faults.
+//!
 //! A seeded simulator drives `server::handle_all` over the analytics cell,
 //! on the Durable Object transaction glue run natively (`DoEngine` over the
 //! `transactionSync` emulator) behind a fault-injecting engine, with a file
@@ -23,6 +24,7 @@
 //! A host crash kills the engine, so the simulated DO is evicted (reopened)
 //! right after a fired crash, as the platform restarts it. A host that cannot
 //! reopen (provisioning or ledger verification refuses) violates recovery.
+//!
 //! Stores live on `/dev/shm` when it is writable and are opened without fsync
 //! (`NativeEngine::open_unsynced`): crashes are injected (a transaction that
 //! never commits, a dropped connection, a reopen from the same file), so disk

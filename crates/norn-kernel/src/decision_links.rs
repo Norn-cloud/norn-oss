@@ -1,4 +1,5 @@
 //! Checked link mutations emitted on [`norn_ir::DecisionOutput::links`].
+//!
 //! Validates every emitted [`LinkChange`] against the cell's [`TypeCatalog`],
 //! live or same-commit created endpoints, envelope bounds, authorization, and
 //! canonical uniqueness, then loads current link versions from [`CellHost`] so

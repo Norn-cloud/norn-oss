@@ -1,4 +1,5 @@
-//! Ingress limits at the kernel boundary.
+//! Ingress limits at the kernel boundary ().
+//!
 //! The limit values are one versioned [`ResourceLimitProfile`] (defined and
 //! content-hashed in `norn-ir`; the shipped default is `norn.limits/1`). This
 //! module holds the pure, cheap checks the kernel can apply today:
@@ -11,10 +12,11 @@
 //! - the declared input slice — [`SliceMeter`], which a slice reader charges
 //!   per record **while reading**, so an oversized slice is refused before it
 //!   is assembled and before any `decide` runs.
+//!
 //! A host can enforce caller-configured aggregate event/command/timer counts
 //! with [`crate::TurnEnvelopeMeter`]. The limit profile does not define those
 //! aggregate counts yet. Fuel calibration, whole-host turn budgeting, and
-//! allocation metering. Every number in the
+//! allocation metering remain ``. Every number in the
 //! shipped profile is a v1 qualification target pending measurement.
 
 use std::fmt;

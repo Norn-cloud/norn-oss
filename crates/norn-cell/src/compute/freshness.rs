@@ -1,5 +1,6 @@
 //! QUERY-FRESH-1 (B6): model-derived required external sources and live or
 //! historical connector freshness snapshots.
+//!
 //! A question over a native-only type has an empty [`RequiredSources`] set and
 //! keeps native-only `Exact` behavior. When one or more installed `Mapping`
 //! artifacts target the question's grain (or its subtypes/supertypes or linked

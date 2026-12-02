@@ -1,4 +1,5 @@
 //! OBS-PAGE-1: a page of source records is one delivery, never one record.
+//!
 //! Capture derives each record's bundle exactly as one-by-one capture does
 //! (its own inbox row, conflict and identity checks), then records the page
 //! as one or more page rows: consecutive runs of the page's mapped records,
@@ -284,6 +285,7 @@ impl<E: SqlEngine> CellStore<E> {
     /// inside this single transaction, or an empty terminal page when `raws`
     /// is empty), record pending processing state in `_norn_source_pending`,
     /// and advance `_norn_source_cursor` atomically in one SQLite transaction.
+    ///
     /// # Errors
     /// [`CellError::SourceLeaseFenced`], [`CellError::SourceCursorConflict`],
     /// framing refusals, invalid pins, or store failures (rolling back inbox
@@ -385,6 +387,7 @@ impl<E: SqlEngine> CellStore<E> {
     /// fallback, and record it in `_norn_source_pending` inside one SQLite
     /// transaction so a crash before promotion never strands the row and a
     /// lease takeover cannot interleave with capture.
+    ///
     /// # Errors
     /// [`CellError::SourceLeaseFenced`], [`CellError::SourceCursorConflict`],
     /// framing refusals, or store errors.
@@ -449,6 +452,7 @@ impl<E: SqlEngine> CellStore<E> {
     /// SOURCE-CAPTURE-1: capture a sync report page while verifying inside the
     /// same SQLite transaction that both the durable lease and active connector
     /// mapping revision pin match `fence`.
+    ///
     /// # Errors
     /// [`CellError::SourceLeaseFenced`], framing refusals, or store errors.
     pub fn capture_source_report_checked(
@@ -550,7 +554,8 @@ impl<S: SqlEngine> SqliteCell<ObservationEvent, RuntimeObject, RuntimeObject, S>
     /// outcome, in page order; `None` when the page was already consumed.
     /// [`Self::try_mapping_page`] and [`Self::finish_mapping_page`] are the
     /// same steps, one commit each, for a host that releases the cell between
-    /// commits.
+    /// commits (INGEST-YIELD-1).
+    ///
     /// # Errors
     /// Store failures only; refusals are outcomes.
     pub fn process_mapping_page(

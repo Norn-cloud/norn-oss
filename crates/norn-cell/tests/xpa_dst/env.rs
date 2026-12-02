@@ -1,5 +1,6 @@
 //! Shared real-cell test harness environment over `registry/packs/supply-lab/`
 //! for Whole-Business xP&A DST, fault injection, OLAP parity, and forks.
+//!
 //! Every write goes through `norn_kernel::commit_action` with real admitted
 //! definitions (omitting server-derived fields per `ORIGIN-DATAFLOW-1`), and
 //! every feed row flows through real 5-argument `capture_source_page` with
@@ -811,6 +812,7 @@ impl EntityCell {
 
     /// Ingest one raw source row through the real 5-argument `capture_source_page`
     /// durable cursor + mapping pipeline (`QUERY-FRESH-1`, B6 `(mapping_id, dataset)` keys).
+    ///
     /// # Errors
     /// Returns an error if lease acquisition, capture, or processing fails.
     pub fn ingest_feed(&mut self, row: &FeedRow<'_>) -> Result<(String, bool), String> {

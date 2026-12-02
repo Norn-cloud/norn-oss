@@ -1,21 +1,24 @@
 //! The versioned resource-limit profile (/§4).
+//!
 //! A [`ResourceLimitProfile`] is declarative data: the synchronous budget a
 //! cell turn is admitted under. It is versioned, content-addressed with
 //! `norn-canonical` (Norn1 canonical JSON, domain-tagged SHA-256), and its
 //! [`LimitProfileRef`] (id + version + hash) is recorded in receipts so a
 //! receipt names the exact limits it was admitted under.
+//!
 //! **Every number here is a v1 qualification target pending measurement**
 //! ("Tense"), not a benchmark result. Calibrating the
-//! fuel budgets and the per-turn aggregate caps; any
+//! fuel budgets and the per-turn aggregate caps is ``; any
 //! change to a value is a new profile version with a new hash, never an edit of
 //! `norn.limits/1`.
+//!
 //! This module only defines and hashes the data. Enforcement lives in
 //! `norn-kernel` (envelope counts in `step`, slice/byte ingress checks) and, for
-//! CPU/fuel/memory metering, in the evaluator.
+//! CPU/fuel/memory metering, in ``.
 //!
 //! Units: durations are integer microseconds, sizes are bytes (`u64`), counts
 //! are `u32`, and fuel is the Norn ZEN metering unit (`zen_expression::meter`
-//! cost units of the pinned ZEN fork, NORN.md "Metering cost
+//! cost units of the pinned `the ZEN fork` fork, NORN.md "Metering cost
 //! model": one per executed VM opcode, graph node visit, and decision-table
 //! row, plus data-proportional builtin charges).
 
@@ -43,7 +46,8 @@ pub const NORN_LIMITS_V1_SHA256: &str =
 pub const LIMIT_PROFILE_HASH_PROFILE: HashProfile = HashProfile::Norn1;
 
 /// Host storage limit: maximum physical `SQLite` columns per projected object
-/// or link table.
+/// or link table ().
+///
 /// Projected tables keep their system columns and earliest stored properties
 /// as physical columns within this budget and spill any remaining stored
 /// properties into `_overflow`. Both `norn-projections::sqlite_ddl` (table
@@ -55,7 +59,8 @@ pub const MAX_SQLITE_COLUMNS_PER_TABLE: usize = 100;
 const KIB: u64 = 1024;
 const MIB: u64 = 1024 * 1024;
 
-/// A versioned resource-limit profile.
+/// A versioned resource-limit profile ().
+///
 /// All values are v1 qualification targets pending measurement.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -84,7 +89,7 @@ pub struct ResourceLimitProfile {
     pub question: Option<QuestionLimits>,
 }
 
-/// Bounds on an analytical question. A question returns a
+/// Bounds on an analytical question (). A question returns a
 /// handful of aggregate rows but scans many source records, so the records it
 /// scans are bounded apart from [`SliceLimits::max_records`], which bounds the
 /// records a read returns. Over the bound a question is refused
@@ -100,6 +105,14 @@ pub struct QuestionLimits {
 }
 
 impl QuestionLimits {
+    /// The bound a profile without question limits applies. Measured on the
+    /// exact native engine (release build, one evaluation of a keyed sum, a
+    /// 4-vCPU sandbox): 10,000 rows in ~0.6 s and +6.5 MB, 100,000 in 6-8 s
+    /// and +170 MB, 1,000,000 in 55-82 s and +1.9 GB, linear at ~70 µs and
+    /// ~1.7 KB held per row (each row's contribution and member lineage are
+    /// kept until the answer is built). The bound is the ruling's floor,
+    /// 100,000 rows; past it an analytical engine answers or the question
+    /// narrows.
     pub const DEFAULT: Self = Self {
         max_scanned_records: QUESTION_MAX_SCANNED_RECORDS,
         max_scanned_bytes: QUESTION_MAX_SCANNED_BYTES,
@@ -125,7 +138,7 @@ pub struct DecideBudget {
     /// microseconds.
     pub fuel_envelope_micros: u64,
     /// Deterministic fuel per decision, in Norn ZEN metering units.
-    /// Provisional and uncalibrated.
+    /// Provisional and uncalibrated until ``.
     pub fuel_units: u64,
 }
 
@@ -137,7 +150,7 @@ pub struct TurnBudget {
     /// Target p99 active CPU per turn, in microseconds.
     pub cpu_p99_micros: u64,
     /// Deterministic fuel per turn, in Norn ZEN metering units, shared by every
-    /// decision in the turn. Provisional and uncalibrated.
+    /// decision in the turn. Provisional and uncalibrated until ``.
     pub fuel_units: u64,
 }
 
@@ -157,7 +170,7 @@ pub struct SliceLimits {
     pub qualification_ceiling_bytes: u64,
 }
 
-/// Working-memory targets (§1 row 4). Allocation metering.
+/// Working-memory targets (§1 row 4). Allocation metering is ``.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MemoryLimits {

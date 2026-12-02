@@ -1,6 +1,8 @@
 //! Typed Entity and Relation roots.
+//!
 //! An `entity` artifact payload has two forms, selected by the presence of
 //! `entityVersion`:
+//!
 //! - **EntityIR v1** (no `entityVersion`): [`EntityRootV1`], the map-backed
 //!   form every existing fixture and stored artifact uses (`objectKind` and a
 //!   `fields` map of eight JSON-typed field kinds). Its wire bytes and hashes

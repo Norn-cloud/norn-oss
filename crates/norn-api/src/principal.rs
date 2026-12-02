@@ -1,4 +1,5 @@
 //! HOST-PRINCIPAL: the trusted transport's identity seam.
+//!
 //! The Studio Worker signs, per request, a short-lived `EdDSA` JWT for the
 //! session or API key it has verified. The host checks it against the
 //! issuer's published JWKS (signature, `iss`, `aud`, `exp`, `nbf`) and maps

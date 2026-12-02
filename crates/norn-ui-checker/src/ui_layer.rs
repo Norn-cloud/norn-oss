@@ -1,4 +1,5 @@
 //! Interaction laws over UI SDK layers, notification surfaces and the authority split.
+//!
 //! A page places a UI SDK primitive as a `catalog` node naming `ui-sdk:<component>`; its props are
 //! the primitive's options as ZEN over the page machine's fields, and `heldIn` names the machine
 //! states it is open in. The laws read the pinned catalog ([`crate::ui_sdk`]) and the page machine:

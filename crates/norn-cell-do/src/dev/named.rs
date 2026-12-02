@@ -8,7 +8,7 @@ use serde::Deserialize;
 
 use super::{Failure, ManifestDev, policy};
 
-/// One named local principal.
+/// One named local principal (DEV-PRINCIPALS-1).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ManifestPrincipal {

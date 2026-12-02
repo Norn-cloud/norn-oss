@@ -1,4 +1,5 @@
-//! Typed `BusinessPack` root: the payload of a `business_pack` artifact.
+//! Typed `BusinessPack` root: the payload of a `business_pack` artifact
+//!
 //! Today's validator accepts two forms, selected by `packKind`:
 //!
 //! - [`CompositionPackRoot`]: an exact-version set of artifacts that ship
@@ -569,6 +570,7 @@ pub struct TermCorrespondence {
     )]
     #[schemars(with = "String")]
     pub transform_ref: Option<String>,
+    /// The ruling that settled a divergence this correspondence resolves.
     #[serde(
         default,
         deserialize_with = "present_non_null",

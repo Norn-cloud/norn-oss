@@ -15,7 +15,7 @@ use crate::store::Receipt;
 use crate::system::{GENESIS_HASH, LEDGER, RECEIPT};
 
 /// Where a ledger verification from a checkpoint takes the quantity
-/// boundary in force at that checkpoint.
+/// boundary in force at that checkpoint (OPEN-CHECKPOINT-1).
 #[derive(Debug, Clone, Copy)]
 enum BoundaryAtCheckpoint {
     /// From the reader's cache, else by reading the receipts.
@@ -135,6 +135,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
     /// At most `limit` ledger entries with `seq > after`, in order: one page,
     /// read with a bounded query, so a caller never loads the whole
     /// backlog to take a batch.
+    ///
     /// # Errors
     ///
     /// SQL engine or decode errors.
@@ -662,6 +663,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
     /// proof the store refuses ([`CellError::HistoricalValueUnproven`] or
     /// [`CellError::LedgerCorrupt`]), with its refusal; `None` when every entry
     /// is proven. Read-only: an operator's diagnosis of a cell its open refuses.
+    ///
     /// # Errors
     /// SQL engine or decode errors, which are never read as a refusal.
     #[cfg(feature = "native")]
@@ -752,6 +754,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
     /// the bounded cursor log that reactive subscriptions publish and resume
     /// from. Each receipt's lookup columns are checked against its
     /// hashed body, as in [`Self::receipts`].
+    ///
     /// # Errors
     ///
     /// SQL engine or decode errors; [`CellError::LedgerCorrupt`] when a
@@ -923,6 +926,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
     /// earlier verification of this file returned: reads and checks
     /// only the events and receipts after it, so a caller that keeps the
     /// last verified head pays for new commits, not for the whole ledger.
+    ///
     /// The prefix through the checkpoint is not re-verified. What is checked
     /// is that the checkpoint still anchors the file: the event at its
     /// sequence number still has its hash, and its last receipt still ends
@@ -946,7 +950,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
     }
 
     /// [`Self::verify_ledger_with_boundary`] from an open checkpoint that
-    /// names the quantity boundary in force at it, so no
+    /// names the quantity boundary in force at it (OPEN-CHECKPOINT-1), so no
     /// receipt before it is read to find the boundary. The boundary is still
     /// checked against the cell's recorded pointer and against every
     /// quantity event after the checkpoint.

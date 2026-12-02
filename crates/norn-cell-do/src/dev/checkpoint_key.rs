@@ -52,7 +52,7 @@ pub(super) fn write_atomic_private(path: &Path, text: &str) -> std::io::Result<(
 }
 
 /// Read a bounded regular file under `.norn` without following symlinks or
-/// blocking on a FIFO.
+/// blocking on a FIFO (DEV-CONFINED-1).
 pub(super) fn read_private(path: &Path, limit: u64) -> std::io::Result<String> {
     let mut options = OpenOptions::new();
     options.read(true);

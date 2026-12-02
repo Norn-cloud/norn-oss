@@ -86,7 +86,7 @@ impl Reply {
     }
 }
 
-/// What an alarm run did.
+/// What an alarm run did (TIMER-ALARM-1).
 #[derive(Debug, Clone, Default)]
 pub struct Due {
     /// It committed something: live subscriptions are answered again.
@@ -196,8 +196,10 @@ impl CellCore {
         })
     }
 
+    /// D102: answer questions on the tenant analytics engine. OLAP-CRED-1:
     /// `signing_key` is the host's key (`NORN_OLAP_SIGNING_KEY`); every
     /// engine call carries a credential minted for this cell's tenant.
+    ///
     /// # Errors
     /// A missing or malformed signing key; the cell then has no analytics.
     pub fn enable_analytics(&mut self, olap: &crate::config::Olap) -> Result<(), String> {
@@ -218,7 +220,9 @@ impl CellCore {
     }
 
     /// Configure the cell's source connections and the variables they read:
-    /// only the connections of the cell's own scope and the secrets they bind.
+    /// only the connections of the cell's own scope and the secrets they bind
+    /// (SOURCE-SCOPE-1).
+    ///
     /// # Errors
     /// Malformed configuration; the cell then serves without connections.
     pub fn configure_connect(&mut self, config: &str, vars: &str) -> Result<(), String> {
@@ -365,6 +369,7 @@ impl CellCore {
     }
 
     /// TIMER-ALARM-1: when the alarm should next fire (Unix milliseconds).
+    ///
     /// # Errors
     /// A host failure reading the cell.
     pub fn next_due(&mut self, now_ms: u64) -> Result<Option<u64>, String> {
@@ -382,6 +387,7 @@ impl CellCore {
     }
 
     /// TIMER-ALARM-1: run the work due at `now_ms`.
+    ///
     /// # Errors
     /// A host failure reading the cell.
     pub fn run_due(&mut self, now_ms: u64) -> Result<Due, String> {

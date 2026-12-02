@@ -1,5 +1,5 @@
-//! The `source_schema` and `mapping` artifact-set check
-//! : run by [`crate::check_artifact_set`] over the candidates and
+//! The `source_schema` and `mapping` artifact-set check:
+//! run by [`crate::check_artifact_set`] over the candidates and
 //! the installed base. See the [`super`] module docs.
 
 use std::collections::BTreeSet;
@@ -714,6 +714,7 @@ fn interpretation_endpoints(
 /// Compile the candidate `mapping` artifact `mapping` against the set: its
 /// bound source schema and the [`MappingModel`] of every `entity` artifact
 /// of `artifacts` and `base`.
+///
 /// # Errors
 ///
 /// The model, source-binding, and mapping findings (as

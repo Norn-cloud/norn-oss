@@ -1,7 +1,7 @@
 //! AUTH-INDEPENDENT-PERSON through the dev host's own dispatch: an
 //! approval-gated create parks, the reviewer approves it, and the call its
 //! requester is served to retry is the exact text the approval was granted
-//! for.
+//! for (APPROVAL-INTENT-1).
 
 use std::error::Error;
 

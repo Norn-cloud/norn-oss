@@ -243,6 +243,7 @@ pub(crate) fn materialize_historical_values(
 impl<'c, E: SqlEngine> StoreReader<'c, E> {
     /// OBS-EVIDENCE-1: resolve governing laws from the exact retained definition version.
     /// Never falls back to current definitions or accepts caller-provided laws.
+    ///
     /// # Errors
     /// Missing/corrupt retained version, mismatched snapshot, or scope unsupported until B2.
     pub fn governing_laws_at(
@@ -564,6 +565,7 @@ impl<'c, E: SqlEngine> StoreReader<'c, E> {
     /// ASOF-KNOWLEDGE-1: recorded time comes from the receipt, never an event's
     /// claimed effective timestamp. No partial evidence is returned on exhaustion.
     /// Authorization and selecting the eligible incarnation belong to the host.
+    ///
     /// # Errors
     /// Missing/corrupt snapshot or receipt, identity mismatch, or engine failure.
     pub fn fact_version_evidence_with_budget(
@@ -615,6 +617,7 @@ impl<'c, E: SqlEngine> StoreReader<'c, E> {
     /// ASOF-KNOWLEDGE-1: choose the newest authenticated incarnation known by
     /// the inclusive cutoff. Effective-time interpretation and authorization
     /// remain with the declared question and exporting host.
+    ///
     /// # Errors
     /// Corrupt/missing version proof, invalid identity or storage failure.
     pub fn fact_evidence_known_at_with_budget(
@@ -871,6 +874,7 @@ impl<'c, E: SqlEngine> StoreReader<'c, E> {
     /// METRIC-SNAPSHOT-ASOF-1: every stored version of one object, oldest
     /// first, each read through its proof; tombstones are left out. `None`
     /// when the budget or the 4096-version bound runs out.
+    ///
     /// # Errors
     /// Missing/corrupt proof or engine failure.
     pub(crate) fn object_versions_with_budget(
@@ -921,6 +925,7 @@ impl<'c, E: SqlEngine> StoreReader<'c, E> {
     /// Enforces ASOF-KNOWLEDGE-1 for pinned historical inputs.
     /// This checks knowledge availability, not effective-time selection or
     /// latest-version membership. Authorization remains the host's responsibility.
+    ///
     /// # Errors
     /// [`CellError::TemporalLeakage`] for later knowledge; missing/corrupt proof
     /// or engine failure. Budget exhaustion returns no historical values.

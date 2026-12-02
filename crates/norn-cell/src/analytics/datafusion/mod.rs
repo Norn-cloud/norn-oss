@@ -249,6 +249,7 @@ impl Engine {
 
     /// ANALYTICS-FRONTIER-1: the mirror's frontier for a world; a changed
     /// model, schema or link set resets the mirror first.
+    ///
     /// # Errors
     /// An engine failure.
     pub fn frontier(&self, request: &FrontierRequest) -> Outcome<FrontierResponse> {
@@ -268,6 +269,7 @@ impl Engine {
     }
 
     /// QUERY-ENGINE-1: evaluate a lowered question exactly.
+    ///
     /// # Errors
     /// The Core 03 refusals the exact engine would give, a frontier the
     /// mirror has not reached, or a stale source.
@@ -289,6 +291,7 @@ impl Engine {
     }
 
     /// BULK-LOAD-1: load `file` (already downloaded) as the dataset's only load.
+    ///
     /// # Errors
     /// `bulk.digest_mismatch`, an unreadable file, or an engine failure.
     pub fn load(&self, request: &LoadRequest, file: &Path) -> Outcome<LoadResponse> {
@@ -298,6 +301,7 @@ impl Engine {
     }
 
     /// MANIFEST-LAND-1 / MANIFEST-LAWS-1: land `request` in a fresh attempt.
+    ///
     /// # Errors
     /// As the `DuckDB` engine's landing.
     pub fn land(
@@ -309,6 +313,7 @@ impl Engine {
     }
 
     /// MANIFEST-LAWS-1: settle a page of an attempt's residue rows.
+    ///
     /// # Errors
     /// A stale, busy or unknown attempt, or an invalid finding.
     pub fn settle(&self, request: &SettleRequest) -> Outcome<LandResponse> {
@@ -316,6 +321,7 @@ impl Engine {
     }
 
     /// MANIFEST-CACHE-1: keep an attempt's written files as its cache identity.
+    ///
     /// # Errors
     /// A stale, busy or unknown attempt, a digest mismatch, or a refused send.
     pub fn store(
@@ -339,6 +345,7 @@ impl Engine {
     }
 
     /// MANIFEST-LINEAGE-1: what the landing holds for one source row.
+    ///
     /// # Errors
     /// A cold dataset, a stale load, or an engine failure.
     pub fn lineage(&self, request: &LineageRequest) -> Outcome<LineageResponse> {

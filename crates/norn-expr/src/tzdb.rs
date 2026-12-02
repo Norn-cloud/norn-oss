@@ -1,4 +1,5 @@
-//! Versioned offline IANA timezone database bundles.
+//! Versioned offline IANA timezone database bundles (``).
+//!
 //! Each bundle is a deterministic, self-contained binary image (`NTZDB01\0`)
 //! carrying an embedded IANA release identifier, a strictly sorted case-sensitive
 //! zone index sharing deduplicated `TZif` byte ranges across aliases, and the raw

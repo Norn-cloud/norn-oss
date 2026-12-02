@@ -1,5 +1,6 @@
 //! Transactional trigger projection (`_norn_retained_automation_trigger`) and
 //! bounded keyset-paged rule queries for `AUTOMATION-OUTBOX-1`.
+//!
 //! Active, enabled, authority-bound write and action triggers are maintained
 //! inside `SqlEngine::definition_writes` on install, revision, and retire.
 //! Commit-time lookups use indexed `LIMIT 1` probes and keyset-paged `LIMIT`

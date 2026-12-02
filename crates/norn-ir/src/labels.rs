@@ -1,4 +1,6 @@
-//! Localized labels: presentation metadata kept outside every identity digest.
+//! Localized labels: presentation metadata kept outside every identity digest
+//! (LABEL-LOCALE-1).
+//!
 //! A `labels` artifact maps canonical definition ids (an object type, a
 //! property, an enum value, an action, a rule, a law or a page) to
 //! human-readable labels and descriptions per BCP 47 locale tag. Labels live in

@@ -6,6 +6,7 @@
 )]
 
 //! The diagnostic code registry is complete and exact.
+//!
 //! Codes are emitted as string literals at the emission sites (or in the
 //! constants those sites use), so the check scans the crate's non-test
 //! source for every dotted lower-case literal. Each one must be either a

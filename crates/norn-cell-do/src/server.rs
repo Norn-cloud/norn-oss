@@ -52,7 +52,7 @@ use crate::policy::{CallerSlot, CellObjectAccess, DEMO_GRANTS, READ_POLICY_ID, c
 use crate::principal::{PrincipalResolver, RequestScope};
 
 /// One finite HTTP response: a status and a JSON body. Its `Debug` shows
-/// the status and the body's length only: a body can
+/// the status and the body's length only (RESPONSE-DEBUG-1): a body can
 /// carry a secret meant for its one caller (`oauth:start`'s completion key).
 #[derive(Clone, PartialEq, Eq)]
 pub struct Response {
@@ -79,7 +79,7 @@ pub const MAX_QUERY_BYTES: usize = 2048;
 pub const MAX_OBJECT_QUERY_BYTES: usize = 8192;
 
 /// One finite HTTP request as the transport delivers it. Its `Debug` shows
-/// only the method and path: a query (an OAuth callback's
+/// only the method and path (REQUEST-DEBUG-1): a query (an OAuth callback's
 /// code), the `Authorization` header and a body (credentials) never print.
 #[derive(Clone, Copy)]
 pub struct Request<'a> {
@@ -146,11 +146,11 @@ routes! {
     /// `GET /v1/actions`.
     ActionCatalog => ("GET", "/v1/actions"),
     /// `POST /v1/cell:provision`, dispatched by the tenant before any cell
-    /// route.
+    /// route (HOST-PROVISION-1).
     Provision => ("POST", "/v1/cell:provision"),
-    /// `POST /v1/cell/definitions:plan`.
+    /// `POST /v1/cell/definitions:plan` (HOST-INSTALL-1).
     DefinitionsPlan => ("POST", "/v1/cell/definitions:plan"),
-    /// `POST /v1/cell/definitions:apply`.
+    /// `POST /v1/cell/definitions:apply` (HOST-INSTALL-1).
     DefinitionsApply => ("POST", "/v1/cell/definitions:apply"),
     /// `POST /v1/actions/{actionId}`.
     Action => ("POST", "/v1/actions/{actionId}"),
@@ -182,9 +182,9 @@ routes! {
     ObjectFindings => ("GET", "/v1/objects/{type}/{id}/findings"),
     /// `GET /v1/objects/{type}/{id}/history`.
     ObjectHistory => ("GET", "/v1/objects/{type}/{id}/history"),
-    /// `POST /v1/guard:prompt`.
+    /// `POST /v1/guard:prompt` (PRIVACY-GUARD-1).
     GuardPrompt => ("POST", "/v1/guard:prompt"),
-    /// `POST /v1/guard/{id}:restore`.
+    /// `POST /v1/guard/{id}:restore` (PRIVACY-GUARD-1).
     GuardRestore => ("POST", "/v1/guard/{id}:restore"),
     /// `POST /v1/objects/{type}/{id}/reveal` (PRIVACY-2).
     ObjectReveal => ("POST", "/v1/objects/{type}/{id}/reveal"),
@@ -217,15 +217,15 @@ routes! {
     Mcp => ("POST", "/v1/mcp"),
     /// `GET /v1/questions:metrics`.
     QuestionsMetrics => ("GET", "/v1/questions:metrics"),
-    /// `POST /v1/runs`.
+    /// `POST /v1/runs` (RUN-ROUTES-1).
     RunStart => ("POST", "/v1/runs"),
-    /// `GET /v1/runs/{id}`.
+    /// `GET /v1/runs/{id}` (RUN-ROUTES-1).
     Run => ("GET", "/v1/runs/{id}"),
     /// `GET /v1/questions:catalog`.
     QuestionsCatalog => ("GET", "/v1/questions:catalog"),
     /// `GET /v1/decisions` (DECISIONS-1).
     Decisions => ("GET", "/v1/decisions"),
-    /// `GET /v1/decisions:requested`.
+    /// `GET /v1/decisions:requested` (APPROVAL-REQUESTED-1).
     DecisionsRequested => ("GET", "/v1/decisions:requested"),
     /// `POST /v1/decisions/{id}:decide` (DECISIONS-1).
     Decide => ("POST", "/v1/decisions/{id}:decide"),
@@ -242,7 +242,7 @@ routes! {
     /// analytics engine and an object store.
     DatasetLoad => ("POST", "/v1/datasets:load"),
     /// `GET /v1/datasets/{type}/rows/{row}:lineage`, served by [`analytics`]
-    /// on a host with an analytics engine.
+    /// on a host with an analytics engine (MANIFEST-LINEAGE-1).
     DatasetLineage => ("GET", "/v1/datasets/{type}/rows/{row}:lineage"),
     /// `POST /v1/transforms:compile`.
     TransformsCompile => ("POST", "/v1/transforms:compile"),
@@ -449,7 +449,7 @@ fn transform_refresh_path(path: &str) -> Option<&str> {
         .filter(|id| !id.is_empty() && !id.contains('/'))
 }
 
-/// `POST /v1/transforms/{transform}:refresh`, scoped by the
+/// `POST /v1/transforms/{transform}:refresh` (VIEW-MAT-1), scoped by the
 /// query string; the body is ignored.
 fn refresh<E: SqlEngine>(
     host: &DevHost<E>,
@@ -484,7 +484,7 @@ fn refresh<E: SqlEngine>(
 }
 
 /// `GET /v1/transforms/{transform}/rows`, `/rows/{row}/lineage` and `/plan`,
-/// scoped by the query string.
+/// scoped by the query string (VIEW-READ-1).
 fn transforms<E: SqlEngine>(
     host: &DevHost<E>,
     actor: Option<&str>,
@@ -1712,6 +1712,10 @@ fn without_engine(route: Route, method: &str) -> Refusal {
     }
 }
 
+/// D102: the routes of a host whose analytics run on the tenant's engine
+/// (`GET /v1/objects/{type}:export`, `POST /v1/datasets:load`), or `None`
+/// for any other request. `uploads` is the cell's completed uploads, when the
+/// host has an object store.
 pub fn analytics<E: SqlEngine>(
     host: &DevHost<E>,
     principals: &dyn PrincipalResolver,

@@ -1,4 +1,6 @@
-//! The normalized SQLite-format cell store over a host-provided [`SqlEngine`].
+//! The normalized SQLite-format cell store over a host-provided [`SqlEngine`]
+//! ().
+//!
 //! Objects and links live in the tables the DDL projection derives from the
 //! object model ([`Model`]); events, receipts, the command outbox, timers,
 //! the observation inbox, `perform` runs, and version high-water marks live in the
@@ -425,7 +427,7 @@ pub struct StoreOptions {
 
 /// The native page cache a file-backed store keeps when
 /// [`StoreOptions::cache_pages`] is `None`: 16 MiB, so one import page's
-/// transaction fits without spilling.
+/// transaction fits without spilling (INGEST-CACHE-1).
 pub const DEFAULT_CACHE_KIB: u32 = 16 * 1024;
 
 /// One retained, checker-admitted definition set installed in the cell.
@@ -1162,6 +1164,7 @@ fn validate_readmission(
 /// A whole-object write: the `CellHost` commit's fact write, after the
 /// kernel's compare-and-swap check (the new version is the current one plus
 /// one; versions never repeat for an id within its type hierarchy).
+///
 /// Externally tagged (`{"put": {...}}`): an internally tagged decoder would
 /// buffer the exact values through `f64`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2205,6 +2208,7 @@ impl<E: SqlEngine> CellStore<E> {
     /// provisioning transaction; a retry reopens the bound identity without
     /// calling it. Callers that expect one identity check it with
     /// [`Self::require_cell_id`].
+    ///
     /// # Errors
     /// As [`Self::provision_definitions`], plus an identity source failure,
     /// which rolls the provisioning back.
@@ -2221,6 +2225,7 @@ impl<E: SqlEngine> CellStore<E> {
     /// [`Self::provision_definitions`], with every `riding` retained revision
     /// (a pack's approvals) appended in the provisioning transaction: the
     /// first set is never live without them.
+    ///
     /// # Errors
     /// As [`Self::provision_definitions`], plus a riding revision that is not
     /// the first of its id; any of them provisions nothing.
@@ -2555,6 +2560,7 @@ impl<E: SqlEngine> CellStore<E> {
 
     /// Open with an injectable identity source, called only for a fresh store.
     /// CELL-ID-1: existing identities and legacy unqualified histories are retained.
+    ///
     /// # Errors
     /// Store admission or identity source failure.
     pub fn from_engine_with_identity_source(
@@ -2569,7 +2575,7 @@ impl<E: SqlEngine> CellStore<E> {
     /// every check that can refuse the file has passed: the format and
     /// storage version, the ledger, receipts and definition history, the
     /// fork pin and, when `expected` is given, the cell identity. A refused
-    /// open rolls everything back.
+    /// open rolls everything back (ENGINE-UPGRADE-1).
     pub(crate) fn open_admitted(
         conn: E,
         model: Model,
@@ -2810,6 +2816,7 @@ impl<E: SqlEngine> CellStore<E> {
     /// each call extends the remembered head over the new suffix with
     /// [`StoreReader::verify_ledger_from`], so a reader that reports the head
     /// on every page does not re-read the whole ledger.
+    ///
     /// When the remembered head no longer anchors the file (for example a
     /// transaction that was observed and then rolled back), the whole ledger
     /// is verified again, so a stale cache can cost time but never pass a
@@ -3661,7 +3668,8 @@ impl<E: SqlEngine> CellStore<E> {
     /// without altering the active head, and returns `false`.
     ///
     /// # Errors
-    /// `core.world.perform_forbidden` in a fork; SQL engine
+    ///
+    /// `core.world.perform_forbidden` in a fork (WORLD-ISOLATE-1); SQL engine
     /// errors otherwise.
     pub fn record_performed(
         &mut self,

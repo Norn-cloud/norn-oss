@@ -418,6 +418,7 @@ impl<'de> Deserialize<'de> for JsonValue {
 }
 
 /// A `serde` deserializer over an owned [`JsonValue`].
+///
 /// Decoding typed data straight from IR JSON (instead of
 /// `serde_json::to_value` + `serde_json::from_value`) keeps every number's
 /// exact `f64` and never reaches `serde_json`'s number representation, so the
@@ -552,6 +553,7 @@ impl norn_canonical::JsonTree for JsonValue {
 /// Source text of one ZEN Expression (the IR's single expression language,
 /// ): a decision-table cell, switch condition, expression
 /// assignment, or action precondition.
+///
 /// Stored verbatim; parsing and type checking belong to `norn-expr` and
 /// `norn-checker`.
 #[derive(
@@ -598,7 +600,7 @@ pub enum ActionEffectProgram {
     /// (`objectIdField`), pinned by Entity artifact identity. `lifecycle` is
     /// the lifecycle property and `transition` the transition id it declares;
     /// the lifecycle owns the source states, the target state, and the
-    /// guards, so the effect writes that one property and nothing else.
+    /// guards, so the effect writes that one property and nothing else
     FireTransition {
         object_id_field: String,
         object_kind: String,
@@ -833,6 +835,7 @@ impl JsonValue {
 /// A declared payload field, retaining the distinction between a missing key
 /// and an explicitly supplied JSON `null` while legacy diagnostics remain
 /// JSON-path based.
+///
 /// The value is stored as the raw wire JSON so decoding stays lenient (a
 /// malformed member becomes a `norn-checker` diagnostic, not a decode error).
 /// `T` is the member's typed contract: it is used only for the derived JSON

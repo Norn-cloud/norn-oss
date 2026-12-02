@@ -7,6 +7,7 @@
 )]
 
 //! Typed Entity (`EntityIR` v1 or v2) and Relation (v1) roots.
+//!
 //! Every entity and relation fixture decodes through the lenient envelope root
 //! *and* through the strict typed root, and both re-encode to the same
 //! canonical JSON: the v1 wire is unchanged, and v2 is a new, separately

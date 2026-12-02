@@ -1,6 +1,7 @@
 //! HOST-READ-7: `GET /v1/objects/{type}:facets`, the exact count of each value
 //! of a concept's categorical properties over the caller's authorized
 //! snapshot, narrowed by the same filter a grid query takes.
+//!
 //! The rows counted are the rows a grid query with that filter would list: the
 //! collection gate first, then each row on its own. A row whose values
 //! are withheld is never counted, and quarantined rows are left out, as on a
@@ -185,6 +186,7 @@ impl<'a> FacetCounts<'a> {
 
 /// HOST-READ-7: the exact value counts of `object_type`'s categorical
 /// properties over the caller's authorized snapshot, narrowed by a filter.
+///
 /// # Errors
 /// A denied gate (the opaque 403), an undeclared type (404), an invalid filter
 /// or a property that is not a declared text, choice or yes/no property (400

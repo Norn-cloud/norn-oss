@@ -1,5 +1,6 @@
 //! AUTH-INDEPENDENT-PERSON: accountable-person identity and the exact
 //! prepared intent an approval binds to.
+//!
 //! An approval is recorded by the host's decision ledger under authenticated
 //! principals; the kernel's part is the commit boundary. A call made under an
 //! approval carries the digest the approval was granted for, and the kernel

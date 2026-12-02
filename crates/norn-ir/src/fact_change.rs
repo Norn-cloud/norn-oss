@@ -1,3 +1,31 @@
+//! The canonical fact change: the item of a decide graph's
+//! `facts` output list
+//! `decide(slice, event) -> { facts: [FactChange], commands, timers }`).
+//!
+//! A [`FactChange`] is one closed record discriminated by `op`:
+//!
+//! | `op` | members | meaning |
+//! | --- | --- | --- |
+//! | `create` | `objectType`, `key`, `values` | create the object with these property values |
+//! | `set` | `objectType`, `key`, `property`, `value` | set one stored property |
+//! | `delete` | `objectType`, `key` | delete the object |
+//! | `transition` | `objectType`, `key`, `lifecycle`, `transition` | fire a declared transition of the lifecycle of property `lifecycle` |
+//!
+//! A decide graph may also emit **`patch`** records: `objectType`,
+//! `key`, and `patch`, a closed record of stored property values. A patch is
+//! not a canonical [`FactChange`]: the evaluator (`norn-decisions`) lowers
+//! it to one `set` per property, in property-id order, so the kernel, the
+//! hosts, and the ledger keep the four canonical ops. Unlike `set`, whose one `value`
+//! member has one schema type for every property a decision sets, a patch
+//! carries each property at its own type.
+//!
+//! **A lifecycle property changes only through `transition`** (ruling
+//! 2026-09-25 §2: the declared transition list "is the single owner of the
+//! state machine"). A decision names the transition by its id, which the
+//! lifecycle owns; `set` of a lifecycle property is rejected by the checker,
+//! and `create` may only write an initial state. The kernel resolves the
+//! transition against the object's current state and guards at commit.
+//!
 //! The decide graph's `outputSchema` declares its `facts` item schema as one
 //! closed record over [`FACT_CHANGE_MEMBERS`] (the closed schema subset has
 //! no unions). Which ops, object types, properties, and transitions the

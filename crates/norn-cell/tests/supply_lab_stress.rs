@@ -708,7 +708,7 @@ fn seeded() -> Result<Stress, String> {
 /// The reference seeding, as the calls a dev cell replays: `norn init
 /// --template supply-lab` copies this file into the project and `norn seed`
 /// sends each call as its actor, a named local principal holding the role the
-/// pack's access policy names. Generated from `seeded`,
+/// pack's access policy names (DEV-PRINCIPALS-1). Generated from `seeded`,
 /// never written by hand; `NORN_PACKS_UPDATE=1` regenerates it.
 #[test]
 fn seed_calls_are_the_reference_seeding() -> Result<(), String> {

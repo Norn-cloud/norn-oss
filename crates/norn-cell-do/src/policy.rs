@@ -1,4 +1,5 @@
 //! HOST-READ-1 server policy for the demo cells, decided by the kernel PDP.
+//!
 //! Data reads (Population, Values, Sources) are decided by the kernel's Cedar
 //! PDP under its AND rule. The policy is an `AccessIR` read rule per object
 //! type, compiled against the Cedar schema projected from the cell's own
@@ -158,7 +159,7 @@ pub const DEMO_GRANTS: GrantTable = GrantTable {
     provisioners: &["owner"],
 };
 
-/// Declared roles that may start a run of an installed flow.
+/// Declared roles that may start a run of an installed flow (RUN-ROUTES-1).
 /// A run holds no grants: its steps act under the starter's own authority, so
 /// this decides only who may start one. A change is a new version.
 #[derive(Debug)]
@@ -190,7 +191,7 @@ impl RunStarters {
 }
 
 /// Declared roles whose callers see the full refusal detail of a governed
-/// action they call: the law, its subject and its
+/// action they call (DIAG-DISCLOSE-1): the law, its subject and its
 /// values, which Studio's refusal card reads ("72 vs 70", "Use 72"). Any
 /// other caller gets the redacted refusal. A change is a new version.
 #[derive(Debug)]
@@ -457,6 +458,7 @@ impl ConnectorPolicy {
 /// model. They are recompiled when an install changes the model
 /// ([`Authorizer::model_changed`]), so a type added after the cell opened (a
 /// flow's Run type) is decided like every other; until then it is denied.
+///
 /// Each read decision asks for the PDP of its caller's grant. Building one
 /// clones the compiled rules and compiles the grant (it parses the
 /// capability schema), a few milliseconds; a list or the catalog's counts
@@ -714,7 +716,7 @@ impl ReadPolicy {
         authz::authorize(&pdp, &request).is_ok()
     }
 
-    /// Trusted disclosure request for `request`; `None` denies.
+    /// Trusted disclosure request for `request` (DIAG-DISCLOSE-1); `None` denies.
     fn disclosure_request(
         &self,
         request: &RefusalDetailRequest<'_>,

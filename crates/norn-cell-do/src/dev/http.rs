@@ -1,6 +1,7 @@
 //! A bounded HTTP/1.1 transport for the dev host over the same dispatch the
 //! Durable Object host uses (`norn_cell_do::server`). It carries method, path,
 //! query, the `Authorization` header and a bounded body, nothing else.
+//!
 //! DEV-KEEPALIVE-1: a connection stays open for the client's next
 //! request until the client closes it, asks `connection: close` or idles past
 //! [`IDLE`]. Bun's `fetch` reuses a pooled connection even after a
@@ -36,7 +37,7 @@ const MAX_THREADS: usize = MAX_CONNECTIONS * 2;
 /// Body read chunk size: keeps incremental allocation small and re-arms the
 /// request deadline on every syscall.
 const BODY_CHUNK: usize = 8 * 1024;
-/// Requests the dev host answers at once.
+/// Requests the dev host answers at once (DEV-CONCURRENT-1).
 const WORKERS: usize = 4;
 
 /// The serving state shared with the session: `None` until the first
@@ -46,7 +47,7 @@ pub(crate) type Serving = Arc<RwLock<Option<DevHost<NativeEngine>>>>;
 /// The project's connections: configured from the `NORN_*`
 /// environment of `norn dev` (the development KEK is admitted), opened over
 /// the project's cell file on the first authorized connection request
-/// so an unprovisioned cell file stays fresh.
+/// (CONN-AUTHZ-1), so an unprovisioned cell file stays fresh.
 pub(crate) type DevConnections = crate::connections::Routes<NativeEngine>;
 
 /// The dev host's connection routes over the cell file at `cell_path`.
@@ -552,7 +553,7 @@ mod tests {
     }
 
     /// Installs the approval in process, as norn dev installs from the
-    /// project's sources: no network route installs.
+    /// project's sources: no network route installs (DEV-ONE-AUTHORITY-1).
     fn gate(dev: &Dev) {
         let mut body = approval(&["admin"]);
         let (status, admitted) = call(

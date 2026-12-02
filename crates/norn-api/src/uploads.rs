@@ -5,6 +5,7 @@
 //! schema, an object type and a mapping for it as the next governed
 //! definitions version and loads every row through its own mapping path,
 //! with lineage to the object and the row.
+//!
 //! UPLOAD-SIGN-1: storage credentials are server configuration; only this
 //! module reads them, and they leave the cell only inside a SigV4 signature.
 //! UPLOAD-DIGEST-1: the digest is computed by the cell from the bytes it
@@ -45,6 +46,7 @@ pub struct S3Config {
     pub endpoint: String,
     /// The bucket.
     pub bucket: String,
+    /// The `SigV4` region (`auto` for R2).
     pub region: String,
     access_key_id: String,
     secret_access_key: String,
@@ -589,11 +591,11 @@ pub struct LoadRequest {
     pub columns: Vec<ColumnChoice>,
     /// Column ids whose values together name one row (a declared unique key,
     /// beside the row id); each is an included, never-empty text or integer
-    /// column, and no two rows share the tuple. Empty: no key.
+    /// column, and no two rows share the tuple (UPLOAD-KEY-1). Empty: no key.
     #[serde(default)]
     pub key: Vec<String>,
     /// The SHA-256 `:complete` returned, as an expectation: the load is
-    /// refused when it differs from the digest the cell kept.
+    /// refused when it differs from the digest the cell kept (UPLOAD-DIGEST-1).
     #[serde(default)]
     pub sha256: Option<String>,
 }
@@ -611,7 +613,7 @@ pub struct ColumnChoice {
     #[serde(default = "yes")]
     pub include: bool,
     /// `true` declares an integer or decimal column additive, so the cell may
-    /// sum it; a measure is never part of the key.
+    /// sum it (UPLOAD-MEASURE-1); a measure is never part of the key.
     #[serde(default)]
     pub measure: bool,
 }

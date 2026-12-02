@@ -1,4 +1,5 @@
 //! DECISION-LEDGER-1: the cell's ledger of resolved decisions.
+//!
 //! A decision is a parked `norn.decision@1` perform of a flow run (PARKED-1):
 //! while the parked command waits, the decision is open. The commit that
 //! consumes the command's recorded result carries one [`DECISION_RESOLVED`]
@@ -8,11 +9,13 @@
 //! decision resolves at most once: a second resolution of the same decision,
 //! or one whose commit does not consume exactly that command's result,
 //! refuses and nothing commits.
+//!
 //! The ledger is derived only from committed batches, so export replay
 //! rebuilds it exactly, on every engine that runs the store's SQL. It answers
 //! "who decided, when, and what" after the parked command is consumed; it is
 //! an index for reads, never authority, and every read goes through the
 //! caller's gates.
+//!
 //! APPROVAL-RECOVERY-1: the commit that approves a parked action call also
 //! records the call in `_norn_approved_call`, and a refusal the call gets is
 //! recorded by its own commit carrying one [`APPROVAL_REFUSED`] event. Both
@@ -24,6 +27,7 @@
 //! read the same way on every path: [`StoreReader::approval_consumed_at`]
 //! answers it from these ledger-derived rows alone, so an opened file and
 //! its restored export attribute every commit alike.
+//!
 //! S5a: the commit a flow step's own dispatch makes for its call carries
 //! one [`STEP_CALL_OWNED`] event naming that step attempt (its run, its
 //! parked command and generation), recorded in `_norn_step_call` at that
@@ -119,7 +123,7 @@ pub(crate) const DDL: [&str; 6] = [
 /// stays.
 pub(crate) const BACKFILL_APPROVED_CALLS: &str = r#"INSERT OR IGNORE INTO "_norn_approved_call" ("world","decision_id","command_id","run_id","resolved_at_ms") SELECT "world","decision_id","command_id","run_id","resolved_at_ms" FROM "_norn_decision" WHERE "resolution"='decided' AND "choice"='approve' AND substr("command_id",1,14)='norn.approval/'"#;
 
-/// How a decision was resolved.
+/// How a decision was resolved (DECISION-TERMINAL-1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Resolution {
@@ -722,6 +726,7 @@ fn decode(row: &SqlRow) -> Result<DecisionRow, CellError> {
 impl<E: SqlEngine> StoreReader<'_, E> {
     /// APPROVAL-RECOVERY-1: the approved call of `decision_id`, if it
     /// approved one.
+    ///
     /// # Errors
     /// SQL engine or decode errors.
     pub fn approved_call(
@@ -741,6 +746,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
 
     /// APPROVAL-RECOVERY-1: the approved calls of `run_id`'s steps, in the
     /// ledger order of their approving commits (S5c).
+    ///
     /// # Errors
     /// SQL engine or decode errors.
     pub fn approved_calls_of_run(
@@ -764,6 +770,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
     /// refusal decided yet, in the ledger order of their approving commits,
     /// at most `limit` of them: the calls that wait for their requester's
     /// retry.
+    ///
     /// # Errors
     /// SQL engine or decode errors.
     pub fn unconsumed_approved_calls(

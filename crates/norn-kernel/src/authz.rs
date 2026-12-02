@@ -1,4 +1,5 @@
 //! Authorization inside the kernel.
+//!
 //! The kernel repeats authorization on every call; a gateway pre-check is a
 //! convenience, never the trust boundary (2026-09-25
 //! §16). A shell adapts the [`Pdp`] to action calls with

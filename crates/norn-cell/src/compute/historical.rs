@@ -171,7 +171,8 @@ pub(super) fn historical_connection_record<E: SqlEngine>(
 /// `model` by `frontier`. The mirror keeps no deletions, so another engine's
 /// answer at a cutoff reads these through [`historical_record`], which refuses
 /// where the version known at the cutoff is one of them, as the exact engine
-/// refuses it.
+/// refuses it (ASOF-KNOWLEDGE-1).
+///
 /// # Errors
 /// More such subjects than the question budget allows, or a store error.
 pub(super) fn foreign_model_deletions<E: SqlEngine>(

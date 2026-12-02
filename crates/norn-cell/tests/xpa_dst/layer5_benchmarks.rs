@@ -53,7 +53,7 @@ pub enum BenchScale {
     /// synthetic stream; `10 stores x 50 SKUs x 52 weeks = 26,000` governed cell/OLAP
     /// facts by default; `XPA_BENCH_FACTS` is bounded by `norn.limits/1`'s `100,000`
     /// single-question scan limit, refusing above it fail-closed; 1M+ partitioned/OLAP
-    /// sweeps and external scorecards remain open).
+    /// sweeps & external scorecards remain open under ``).
     Full,
 }
 
@@ -296,7 +296,7 @@ impl FpaBenchConfig {
     /// Maximum single-question governed cell scan bound enforced by `norn.limits/1`
     /// (`100,000` records). Overrides above this refuse fail-closed rather than
     /// silently exceeding the profile limit; 1M+ partitioned/OLAP sweeps remain
-    /// a separate run in a disposable sandbox.
+    /// tracked under `` in a disposable sandbox.
     #[must_use]
     pub fn max_single_question_facts() -> usize {
         usize::try_from(

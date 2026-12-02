@@ -1,4 +1,5 @@
 //! Generic IR-driven Model-Based Testing (MBT) driver.
+//!
 //! Executes four phases over any [`AdmittedPack`] and [`PackHost`] factory:
 //! 1. **Lifecycle walk** (`exhaustive-finite` / `bounded`): reachable states,
 //!    valid transitions, and `GuardFalse` refusals with zero ledger writes.
@@ -88,8 +89,10 @@ struct GuardCheckSpec<'a> {
 /// open fresh isolated cells per verification phase.
 ///
 /// # Errors
+///
 /// Returns a detailed error if any lifecycle walk, guard refusal, immutability
-/// invariant, Cedar/`SoD` action check, ledger-zero-write check, `verify_ledger`,
+/// invariant, Cedar/`SoD` action check, ledger-zero-write check, `verify_ledger()`,
+/// or `LAW-EXAMPLE-1` parity assertion fails.
 pub fn run_pack_mbt<H, F>(pack: &AdmittedPack, mut make_host: F) -> Result<PackMbtReport, String>
 where
     H: PackHost,

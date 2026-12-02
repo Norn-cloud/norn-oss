@@ -164,6 +164,7 @@ impl<E: SqlEngine> CellStore<E> {
     /// ANALYTICS-FRONTIER-1: the versions committed after `after`, in commit
     /// order, up to about `limit` rows in whole commits (a larger commit is
     /// sent whole), through the verified head when nothing more remains.
+    ///
     /// # Errors
     /// A value commitment that does not verify, or a store error.
     pub fn analytics_delta(

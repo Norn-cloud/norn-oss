@@ -1,3 +1,29 @@
+//! The four-verb [`CellHost`] trait ().
+//!
+//! The impure perimeter of a tenant cell is exactly four verbs, exposed to the
+//! kernel as this one trait and implemented once per host (the native
+//! `norn-cell` test driver, the TypeScript Durable Objects shim). It
+//! replaces the 2026-09-09 `DurableContext`: there is no `run_step`,
+//! `await_signal`, or child spawn, and no workflow API of any kind.
+//!
+//! 1. **commit** ([`CellHost::commit`]) — apply fact and link writes, append ledger
+//!    events, and enqueue the resulting commands and timers **in one
+//!    transaction**, while consuming the delivery that triggered the turn.
+//!    There is no dual write inside the cell.
+//! 2. **perform** ([`CellHost::perform`]) — execute the oldest pending
+//!    command against the outside world, idempotently, and hand its result back
+//!    as a kernel input.
+//! 3. **observe** ([`CellHost::observe`]) — hand the next external observation
+//!    (connector, CDC, webhook) back as a kernel input, with its provenance.
+//! 4. **clock** ([`CellHost::clock`]) — hand the next due timer back as a
+//!    kernel input.
+//!
+//! Plus the two hooks the ruling names beside them: [`CellHost::serialize_by`]
+//! (per-entity ordering on hosts with concurrent writers, §7) and
+//! [`CellHost::publish`] (reactive-query push after a commit, §10), and the
+//! read side [`CellHost::load`], which is not an effect: it reads the cell's
+//! own committed state, which is a function of the commit order.
+//!
 //! # Delivery and exactly-once consumption
 //!
 //! `perform`, `observe`, and `clock` *peek*: each returns the next pending
@@ -277,6 +303,7 @@ pub struct FactWrite {
 
 /// Identity of one link between two objects: its source, the link id
 /// declared on the source's type, and its target.
+///
 /// Links are versioned like objects: every committed change to a link bumps
 /// its version, and a removed link keeps its version, so a compare-and-swap
 /// on a link can never be fooled by remove-then-add.
@@ -918,6 +945,7 @@ pub use crate::commit_check::{CommitModel, CommitView, check_commit, check_commi
 /// → Committed`. Each stage is reachable only from the previous one, so a host
 /// that stores a [`Checked`] commit has run the shared admission check on that
 /// exact commit, under the admission its authority selected.
+///
 /// The stages borrow the commit: hosts build their storage batch from the same
 /// value they check.
 #[derive(Debug)]
@@ -1073,7 +1101,7 @@ impl Committed {
     }
 }
 
-/// How a host orders commits that touch an object.
+/// How a host orders commits that touch an object ().
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum SerializationLane {
@@ -1162,10 +1190,11 @@ pub trait CellHost {
     }
 
     /// Resolve and authenticate an unconsumed receipt within this cell's scope,
-    /// world and pinned Function manifest. `Ok(None)` means
+    /// world and pinned Function manifest (RECEIPT-EFFECT-1). `Ok(None)` means
     /// unsupported and the action refuses; a binding alone neither commits nor
     /// consumes the receipt—the accepting commit consumes `Acceptance::consumed`
     /// in the same transaction, and the host's pending check refuses reuse.
+    ///
     /// # Errors
     /// A typed binding refusal or [`crate::receipt_binding::ReceiptBindingError::Store`].
     fn resolve_accepted_receipt(

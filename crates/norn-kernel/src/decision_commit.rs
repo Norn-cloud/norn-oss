@@ -1,4 +1,5 @@
 //! The decision-result commit path (§5).
+//!
 //! A `decide` graph returns a [`DecisionOutput`]: canonical
 //! [`FactChange`]s, command records, and timer records. This module turns it
 //! into **one** [`CellCommit`] — fact writes, ledger [`FactEvent`]s, command
@@ -103,9 +104,9 @@ pub struct TypeCatalog<'a> {
 
 /// Work a catalog derives from its object, interface, extension and
 /// property-type definitions alone, done once instead of once per checked
-/// row or per commit: the effective model,
+/// row or per commit (ADMIT-CACHE-1): the effective model,
 /// compiled expressions, expression environments, prepared invariants and
-/// the law plan of each law set bound over them.
+/// (ADMIT-CACHE-2) the law plan of each law set bound over them.
 /// Builder methods that change those definitions start a new one;
 /// [`TypeCatalog::with_definition_work`] shares one across catalogs built
 /// over the same definitions (a cell model keeps one per definitions
@@ -467,8 +468,10 @@ impl<'a> TypeCatalog<'a> {
     /// its declared default or `null`. Computed properties are omitted.
     /// VAL-DECIMAL-SCALE-1: Decimal and Record domains, including defaults,
     /// are checked before a link can commit. Valid timestamps normalize to UTC.
+    ///
     /// An unknown source type or link returns `submitted` unchanged; callers
     /// that admit link facts must fail closed when the shared shape is absent.
+    ///
     /// # Errors
     ///
     /// Returns [`EffectiveValuesError::Runtime`] when a submitted typed value
@@ -830,6 +833,7 @@ impl<'a> TypeCatalog<'a> {
     /// MANIFEST-LAWS-1: every invariant that applies to `object_type`, with
     /// its owner, in the order the per-row evaluator checks them. A bulk
     /// path reads this to evaluate the same declarations, or to refuse.
+    ///
     /// # Errors
     /// Returns the name of an interface referenced by the object's lineage
     /// that is absent from this catalog.
@@ -2942,6 +2946,7 @@ where
 /// The whole commit [`commit_decision`] would submit, for a host that commits
 /// a decision through a host-specific verb (RUN-LEDGER-1's run start). The
 /// host commit still runs every commit check; nothing is committed here.
+///
 /// # Errors
 /// The [`DecisionRefusal`] of preparation.
 pub fn decision_cell_commit<E, C, T, X>(

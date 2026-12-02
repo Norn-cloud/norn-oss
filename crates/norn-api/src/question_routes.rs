@@ -102,6 +102,9 @@ pub trait QuestionRuntime<E: SqlEngine>: Send + Sync {
     /// `suppressed`. Declared server policy, not a request parameter; the
     /// default policy is 3. Values below 1 are read as 1.
     fn min_disclosed_bucket(&self) -> usize;
+    /// D53: the cell's secret for keyed lineage handles, at least 32 bytes,
+    /// held by the host (Durable Object storage or a Worker secret), never
+    /// derived from cell data. A shorter key refuses every answer and trace.
     fn handle_key(&self) -> &[u8];
     /// map `capability` over the whole collection `object_type`
     /// (resource ID and type are the type) without reading cell data. A
@@ -1001,7 +1004,7 @@ pub struct NornMetricSummary {
     /// The time property its buckets use, for a simple metric.
     #[schema(required = true, nullable = true)]
     pub time_property: Option<String>,
-    /// To-one links to the object holding [`Self::time_property`]; empty when local.
+    /// To-one links to the object holding [`Self::time_property`] (METRIC-GRAIN-LINK-1); empty when local.
     pub time_links: Vec<String>,
     /// The numerator metric, for a ratio.
     #[schema(required = true, nullable = true)]
@@ -1068,7 +1071,7 @@ pub struct NornMetricList {
 }
 
 /// F2b: list the metrics an ad-hoc question may name. A metric is listed
-/// only when the caller may read its concept's population, so
+/// only when the caller may read its concept's population (HOST-READ-1), so
 /// the list never names a concept the caller cannot read.
 /// # Errors
 /// No actor, or a host failure.
@@ -1206,6 +1209,7 @@ fn metrics_schema() -> utoipa::openapi::schema::Array {
 }
 
 /// `GET /v1/questions:catalog`: the metrics, object types and engine bounds
+/// an ad-hoc question is built from, for this caller (D67: only what the
 /// caller may read the population of).
 /// # Errors
 /// No actor or a scope that is not this cell's (one opaque 403), or a host

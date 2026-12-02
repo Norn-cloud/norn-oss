@@ -73,7 +73,8 @@ impl AdmittedDecision {
         Self::admit_in(root, sub_decisions, binding, TzdbBundle::default_bundle())
     }
 
-    /// [`Self::admit`] against an explicit versioned [`TzdbBundle`].
+    /// [`Self::admit`] against an explicit versioned [`TzdbBundle`] (``).
+    ///
     /// # Errors
     ///
     /// An [`AdmissionError`] when any admission check fails.
@@ -88,6 +89,7 @@ impl AdmittedDecision {
 
     /// [`Self::admit`], with the rule's `defaults` member as exact runtime
     /// values parsed from the artifact's source text.
+    ///
     /// # Errors
     ///
     /// As [`Self::admit`]; [`AdmissionError::InvalidDefault`] when a numeric
@@ -208,7 +210,8 @@ pub fn evaluate(
     evaluate_in(decision, slice, event, budget, TzdbBundle::default_bundle())
 }
 
-/// [`evaluate`] against an explicit versioned [`TzdbBundle`].
+/// [`evaluate`] against an explicit versioned [`TzdbBundle`] (``).
+///
 /// The bundle digest must match the bundle the decision was admitted under.
 ///
 /// # Errors
@@ -243,7 +246,8 @@ pub fn evaluate_explained(
     evaluate_explained_in(decision, slice, event, budget, TzdbBundle::default_bundle())
 }
 
-/// [`evaluate_explained`] against an explicit versioned [`TzdbBundle`].
+/// [`evaluate_explained`] against an explicit versioned [`TzdbBundle`] (``).
+///
 /// # Errors
 ///
 /// As [`evaluate_in`].
@@ -283,7 +287,8 @@ pub fn evaluate_explained_with_fact_check(
 }
 
 /// [`evaluate_explained_with_fact_check`] against an explicit versioned
-/// [`TzdbBundle`].
+/// [`TzdbBundle`] (``).
+///
 /// # Errors
 ///
 /// As [`evaluate_explained_with_fact_check`], or [`DecisionError::TzdbMismatch`].
@@ -672,6 +677,7 @@ const PATCH_MEMBERS: [&str; 4] = ["op", "objectType", "key", "patch"];
 /// a `patch` record lowers to one [`FactChange::Set`] per property
 /// of its `patch` record, in property-id order; any other record decodes as
 /// one [`FactChange`].
+///
 /// # Errors
 ///
 /// The record is not a fact change: an unknown op, a member its op does not

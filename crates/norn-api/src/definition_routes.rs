@@ -533,6 +533,9 @@ pub fn authorize<E: SqlEngine>(
     Ok(())
 }
 
+/// A write's id: valid, and not a new id in a reserved namespace. An id that
+/// already names a retained definition keeps its revisions (D84: existing
+/// definitions stay readable, retirable and revisable).
 fn check_new_id<E: SqlEngine>(host: &DevHost<E>, id: &str) -> Result<(), Refusal> {
     check_id(id)?;
     if crate::kernel_set::is_reserved(id) {

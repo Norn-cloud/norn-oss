@@ -1,8 +1,10 @@
 //! Single-currency clearing benchmark.
+//!
 //! One USD clearing book, one cell, one fixed quantity template
 //! (`usd_clearing_debit`), and one pinned ISO 20022 `pacs.008.001.10` payment
 //! subset profile authored in `fixtures/packs/single-currency-clearing/clearing.ts`
 //! and compiled into `fixtures/packs/single-currency-clearing/artifacts/`.
+//!
 //! Covers:
 //! - Static admission & analyzers (`structural`): Ring-0 admission with REA
 //!   core base (`core.Hold`, `core.LedgerEffect`, `core.EconomicEvent`),
@@ -25,6 +27,7 @@
 //!   balance version, both hold-expiry vs capture race orderings (with the
 //!   screening receipt kept live), and orderly disk reopen + idempotent retry —
 //!   asserting exact refusal variants and byte-for-byte unchanged DB state.
+//!
 //! Honest evidence boundary: maker-checker control, Cedar role/scope enforcement,
 //! payment-to-debit binding, REA hold/entry recording, and receipt-backed
 //! reservation capture integrity over a pinned `pacs.008.001.10` subset; makes

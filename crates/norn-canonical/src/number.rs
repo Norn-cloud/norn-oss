@@ -1,4 +1,5 @@
 //! Representation-independent JSON number semantics.
+//!
 //! `serde_json` stores a [`serde_json::Number`] differently depending on a
 //! Cargo feature that any crate in the build graph can switch on:
 //!
@@ -17,10 +18,12 @@
 //! binary value comes from `serde_json`'s own primitive `f64` parser, which
 //! is compiled identically in both profiles, so it reproduces the historical
 //! default-profile value bit for bit (Legacy0 identities stay verifiable).
+//!
 //! Known residual: under `arbitrary_precision` `serde_json` reserves the
 //! object key `$serde_json::private::Number`, so a literal object with only
 //! that key decodes as a number. No Norn payload uses that key; exact-decimal
 //! ingress removes the dependence altogether.
+//!
 //! This is a tolerance layer for the existing binary `f64`/`u64`/`i64` wire
 //! types. The exact-decimal direction ( section 2,
 //! ) is served by the Norn1 profile's exact decimal strings, which never
@@ -50,6 +53,7 @@ pub enum JsonNumberKind {
 /// verbatim; the default profile parses both as `-0.0`. Only collapsing all
 /// of them to `0` gives one answer under both profiles, and it matches Norn1,
 /// which already canonicalizes negative zero to `0`.
+///
 /// Compatibility note: this changes Legacy0 bytes for negative-zero inputs
 /// (`-0.0` used to render as `-0.0`). No tracked fixture contains one, but an
 /// external, pre-existing Legacy0 artifact with a negative zero would no

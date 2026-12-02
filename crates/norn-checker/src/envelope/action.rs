@@ -382,6 +382,8 @@ fn display_text(text: Option<&str>, max: usize, multiline: bool) -> bool {
     })
 }
 
+/// D66: an input node's optional `title` and `description` are display-only
+/// strings; they never change what the action admits.
 pub(super) fn validate_input_labels(
     schema: &BTreeMap<String, JsonValue>,
     path: &str,
@@ -427,6 +429,9 @@ fn input_property<'s>(
 
 static EMPTY_SCHEMA: BTreeMap<String, JsonValue> = BTreeMap::new();
 
+/// D66: `x-norn.groups: [{id, title, fields: [pointer]}]` on the input root.
+/// Ids are unique, titles bounded, every pointer names an input property, and
+/// no field is in two groups.
 pub(super) fn validate_input_groups(
     schema: &BTreeMap<String, JsonValue>,
     path: &str,

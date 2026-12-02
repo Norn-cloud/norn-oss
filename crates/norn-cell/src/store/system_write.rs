@@ -33,9 +33,10 @@
 //! use norn_cell::{CellStore, CommitBatch};
 //! fn bypass(store: &mut CellStore) {
 //!     let _ = store.commit_guarded_unchecked(
-//!  &CommitBatch::default,
-//!  |_reader| Ok::<,>,
-//!  &mut |_| Ok,.
+//!         &CommitBatch::default(),
+//!         |_reader| Ok::<(), ()>(()),
+//!         &mut |_| Ok(()),
+//!     );
 //! }
 //! ```
 //!
@@ -55,8 +56,9 @@
 //!         &CommitBatch::default(),
 //!         None,
 //!         None,
-//!  |_reader| Err::<(norn_kernel::CommitSeal,, Option<>),>,
-//!  &mut |_| Ok,.
+//!         |_reader| Err::<(norn_kernel::CommitSeal, (), Option<()>), ()>(()),
+//!         &mut |_| Ok(()),
+//!     );
 //! }
 //! ```
 
@@ -158,7 +160,7 @@ pub(crate) enum SystemWrite {
         /// The rows.
         writes: Vec<FactWriteRow>,
     },
-    /// A dataset manifest's ledger event.
+    /// A dataset manifest's ledger event (MANIFEST-COMMIT-1).
     DatasetManifest {
         /// The request's retry key.
         idempotency_key: Option<String>,

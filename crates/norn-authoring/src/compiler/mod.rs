@@ -414,6 +414,7 @@ pub fn compile_flow_vfs(
 /// Runs [`ProfileChecker::check_program`] first, lowers each accepted module, and
 /// binds same-project `Norn.sourceSchema` `Norn1` hashes onto pending `Norn.mapping`
 /// artifacts (`MAPPING-SOURCE-REF-1`).
+///
 /// # Errors
 ///
 /// Returns [`AuthoringError`] if any requested file is missing or invalid in `program`.

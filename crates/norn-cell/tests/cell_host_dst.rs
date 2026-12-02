@@ -1,6 +1,7 @@
 //! Seeded Deterministic Simulation Testing (DST) harness over Norn's four-verb
 //! `CellHost` (`commit`, `perform`, `observe`, `clock`) and `SqlEngine` boundary
 //! (Part of, Related: ).
+//!
 //! Evidence class: `sampled` and `runtime-enforced` seeded deterministic
 //! simulation. Override the default seed batch with `NORN_DST_SEED=<u64>` to
 //! replay any failure deterministically.

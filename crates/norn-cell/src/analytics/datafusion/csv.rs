@@ -3,6 +3,7 @@
 //! byte is looked at once (a quoted field spanning thousands of lines is
 //! still linear), nothing is read past the bound a record or cell may reach,
 //! and the deadline is checked at every buffer the reader fills.
+//!
 //! Fields split at commas; a field that starts with a quote is quoted (a
 //! doubled quote is one quote, newlines are part of it, and anything but a
 //! comma or the line's end after its closing quote refuses); a quote inside

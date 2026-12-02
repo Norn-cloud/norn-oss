@@ -1,4 +1,5 @@
 //! GRAPH-ROLE-1: roles are declared or inherited; they are never inferred.
+//!
 //! This file has no dependencies so it compiles unchanged in every
 //! configuration of this crate. The wire encoding lives in the sibling
 //! `concept_role_wire` module.
@@ -51,6 +52,7 @@ pub enum RoleConflict {
 impl ConceptRole {
     /// GRAPH-ROLE-1: meet every parent contract before accepting a declaration.
     /// With no declaration or parent, the documented default is `Thing`.
+    ///
     /// # Errors
     /// Refuses conflicting parents or a declaration that contradicts them.
     pub fn resolve(declared: Option<Self>, inherited: &[Self]) -> Result<Self, RoleConflict> {

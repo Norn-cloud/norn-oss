@@ -1,4 +1,5 @@
 //! Declared lifecycles of an `EntityIR` v2 model.
+//!
 //! - **The property.** A lifecycle names a stored, non-nullable property of
 //!   the type (declared, inherited, or added by an extension) that resolves
 //!   to a local `enum`; its values are the states. At most one lifecycle per

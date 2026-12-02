@@ -1,4 +1,5 @@
 //! QUERY-ENGINE-1: receipt-driven maintenance at the exact cell frontier.
+//!
 //! A member's contributions are a function of its own record: its current
 //! row, every stored version of it for a snapshot sum (METRIC-SNAPSHOT-ASOF-1),
 //! or its row at its one linked object's time (METRIC-GRAIN-LINK-1). A changed

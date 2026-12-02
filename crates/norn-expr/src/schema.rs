@@ -8,6 +8,7 @@
 //! types and `null`, preserving the same closed schema for the non-null value.
 //! The evaluator re-parses it (fail closed) and checks values against it here, on
 //! [`Value`]'s exact decimals.
+//!
 //! Shared by decision output validation and effective JSON property contracts.
 //! Action inputs have a separate, equally closed profile: they additionally
 //! permit nullable primitive leaves and one exact six-type JSON leaf for
@@ -304,6 +305,7 @@ impl Schema {
 
     /// VAL-EXACT-1: decode action wire decimals without a floating-point intermediate.
     /// Other fields retain their values; the closed schema checks them afterward.
+    ///
     /// # Errors
     /// Refuses non-string decimals, invalid literals and excess scale.
     pub fn decode_action_input(
@@ -474,6 +476,7 @@ pub fn contains_exact_annotation(value: &JsonValue) -> bool {
 }
 
 /// VAL-EXACT-1: decode only the existing strict Decimal representation.
+///
 /// # Errors
 /// Refuses annotations on other schema kinds, unknown fields or invalid Decimal sites.
 pub fn decimal_refinement(
@@ -758,6 +761,7 @@ fn catalog_input_records(
 
 /// VAL-EXACT-1: one action environment for admission and runtime binding.
 /// `completed` identifies the ordered derivation prefix already materialized.
+///
 /// # Errors
 /// Refuses invalid closed schemas or unresolved catalog/slice records.
 pub fn action_environment(
@@ -770,6 +774,7 @@ pub fn action_environment(
 
 /// ACTION-ACTOR-1: the environment of one derivation, with the same `actor`
 /// binding checker admission uses. Values come only from the authenticated call.
+///
 /// # Errors
 /// Returns the reason the action input or a completed derivation cannot be typed.
 pub fn action_derivation_environment(
@@ -862,6 +867,7 @@ pub fn trusted_server_derived_fields(action: &norn_ir::ActionRoot) -> BTreeSet<S
 
 /// ACTION-SLICE-DERIVE-1: post-slice derivation environment combining `input`,
 /// `actor`, `clock`, resolved `slice` records, and `aggregates`.
+///
 /// # Errors
 /// Returns the reason the action input, slice, or a completed derivation cannot be typed.
 pub fn action_slice_derivation_environment(

@@ -23,6 +23,10 @@ pub struct PendingCommand {
     pub command: OutboxCommand,
     /// The recorded `perform` result, once performed.
     pub result: Option<Value>,
+    /// D03: the queue it waits in, stored when it was first enqueued.
+    /// Read from the row only: it is not part of the wire form, so a journal
+    /// preimage decoded as a `PendingCommand` (which never carries it) reads
+    /// as the FIFO queue and must not be used to select a queue.
     #[serde(skip, default = "fifo")]
     pub queue: Queue,
 }
@@ -42,6 +46,9 @@ pub struct ParkedPage {
     pub next_after: Option<u64>,
 }
 
+/// PARKED-1, D03: the queue a kernel command (as enqueued) waits
+/// in. Enqueue stores it with the row; every later read uses the stored
+/// queue, never this classification of the mutable payload.
 #[must_use]
 pub fn classify(command: &Value) -> Queue {
     if command.get("payload").is_some_and(norn_builtins::parks) {
@@ -138,6 +145,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
     /// PARKED-1, DECISION-SCAN-1: at most `limit` (at least 1) parked
     /// commands enqueued after position `after`, read with a SQL `LIMIT`, so a
     /// bounded reader pages through a backlog without loading it whole.
+    ///
     /// # Errors
     ///
     /// SQL engine or decode errors.
@@ -163,6 +171,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
     /// DECISION-SCAN-1: whether a parked command is enqueued after
     /// position `after`: one probe of `_norn_outbox/queue`, reading no
     /// command or result.
+    ///
     /// # Errors
     ///
     /// SQL engine errors.
@@ -229,6 +238,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
     /// The outbox command `command_id`, consumed or not: what a parked
     /// command carried after the commit that consumed its result
     /// (APPROVAL-RECOVERY-1 reads an approved call from it).
+    ///
     /// # Errors
     ///
     /// SQL engine or decode errors.
@@ -328,7 +338,9 @@ impl<E: SqlEngine> StoreReader<'_, E> {
     }
 
     /// The outbox entry `command_id`, consumed or not, with the commit that
-    /// enqueued it: a parked call's decision read back after it resolved.
+    /// enqueued it: a parked call's decision read back after it resolved
+    /// (APPROVAL-RECOVERY-1).
+    ///
     /// # Errors
     ///
     /// SQL engine or decode errors.
@@ -347,8 +359,10 @@ impl<E: SqlEngine> StoreReader<'_, E> {
     /// nothing more than an id that exists nowhere. With `waiting`, only the
     /// calls that still wait: undecided (no result recorded), or approved
     /// and neither run nor refused, in `world`.
+    ///
     /// SQL narrows on the stored command, as [`Self::parked_commands`] does;
     /// the caller re-checks every row it loads.
+    ///
     /// # Errors
     ///
     /// SQL engine or decode errors.
@@ -529,6 +543,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
     /// ordinary and quantity timers, through the same covering index. A host
     /// re-arms its alarm with it once the work due at `after` was run, so a
     /// timer it could not deliver never re-arms the alarm in a tight loop.
+    ///
     /// # Errors
     /// SQL engine or decode errors.
     pub fn next_timer_due_after(&self, after: u64) -> Result<Option<u64>, CellError> {
@@ -563,6 +578,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
     /// first (ties by id), through the same partial index as
     /// [`Self::due_timer`]: a host delivers each on its own, so one it cannot
     /// deliver never hides the ones behind it.
+    ///
     /// # Errors
     /// SQL engine or decode errors.
     pub fn due_timers(&self, now: u64, limit: usize) -> Result<Vec<PendingTimer>, CellError> {

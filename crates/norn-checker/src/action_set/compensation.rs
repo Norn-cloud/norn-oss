@@ -1,4 +1,5 @@
 //! ACTION-COMPENSATION-1 (D4): Ring-0 checks on `ActionRoot.compensation`.
+//!
 //! An action declaring `compensation: { actionId }` names the compensating
 //! action that reverses or offsets its effect. Before admission:
 //! - the target `actionId` must resolve uniquely in the candidate set or

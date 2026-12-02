@@ -152,6 +152,7 @@ impl SnapshotProvenance {
     /// its tenant, source (world, table, frontier and scope, or dataset load),
     /// the cell's current model and, for the mirror, the table schema; and
     /// it is the engine the deployment selected, when one is pinned.
+    ///
     /// # Errors
     /// `core.compute.stale_input` on any difference or a non-exact read.
     pub fn verify(
@@ -244,6 +245,8 @@ pub fn dispatch_members(
     engine.query_members(request)
 }
 
+/// D136: the typed operations the tenant analytics sidecar serves. No
+/// operation carries SQL, a table path or a column expression.
 pub trait AnalyticalEngine: Send + Sync {
     /// What this engine answers exactly.
     fn capabilities(&self) -> EngineCapabilities;
@@ -271,6 +274,7 @@ pub trait AnalyticalEngine: Send + Sync {
     fn query_members(&self, request: &MembersRequest) -> EngineOutcome<MembersResponse>;
     /// MANIFEST-LAND-1: land a dataset upload in an attempt the engine mints;
     /// `fetch` downloads the source into the attempt's file.
+    ///
     /// # Errors
     /// A `bulk.*` refusal, or an engine refusal.
     fn land_dataset(
@@ -279,11 +283,13 @@ pub trait AnalyticalEngine: Send + Sync {
         fetch: &mut dyn FnMut(std::fs::File) -> EngineOutcome<()>,
     ) -> EngineOutcome<LandResponse>;
     /// MANIFEST-LAWS-1: settle a page of an attempt's residue rows.
+    ///
     /// # Errors
     /// A stale, busy or unknown attempt, or an engine refusal.
     fn settle_dataset(&self, request: &SettleRequest) -> EngineOutcome<LandResponse>;
     /// MANIFEST-LAND-1: store an attempt's landed files through `send`; a
     /// replay answers the recorded bytes.
+    ///
     /// # Errors
     /// A stale, busy or unknown attempt, a digest mismatch, or a refused send.
     fn store_dataset(

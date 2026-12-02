@@ -1,4 +1,5 @@
 //! / (L-provenance): scanned documents through the real mapping path.
+//!
 //! The admitted `fixtures/packs/scans` pack (with the core
 //! `norn.SourceEvidence` interface) is installed in a cell; the extracted rows
 //! of `fixtures/documents/scans.snapshot.json` are captured as raw observations
@@ -264,7 +265,7 @@ fn loaded() -> CellStore<NativeEngine> {
 
 /// Install the pack, then capture and map every extracted row in pages of
 /// consecutive rows of one dataset, as `norn dev --load` and hosted bulk loads
-/// deliver them.
+/// deliver them (OBS-PAGE-1).
 fn loaded_by_pages() -> CellStore<NativeEngine> {
     let mut store = admitted_store(&documents());
     let mut pages: Vec<(String, Vec<Observed<RuntimeValue>>)> = Vec::new();

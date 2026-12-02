@@ -225,6 +225,7 @@ impl<T> ReceiptBinding<T> {
     /// RUN-BIND-1: the receipt binds exactly the action's commit: it executed
     /// `declared_manifest`, under `target_run`, at the generation its result
     /// record and command state carry.
+    ///
     /// # Errors
     /// [`ReceiptRefusal::BindingMismatch`] for another manifest, then
     /// [`ReceiptRefusal::RunMismatch`] for another run or generation.
@@ -259,6 +260,7 @@ impl<T> ReceiptBinding<T> {
 /// RECEIPT-AUTH-BIND-1 includes the full receipt digest, successful reconciliation,
 /// command/generation/attempt and deterministic result identity. Ordinary action
 /// JSON never supplies receipt evidence. Consumption still belongs to the commit.
+///
 /// # Errors
 /// Unknown/replayed evidence, mismatched acceptance/digests, failure outcomes,
 /// wrong result type, canonicalization or host storage failure.

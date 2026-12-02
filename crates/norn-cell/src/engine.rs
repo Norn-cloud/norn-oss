@@ -81,7 +81,7 @@ pub const MAX_PARAMETERS: usize = 100;
 pub const MAX_STATEMENT_BYTES: usize = 100_000;
 
 /// How a sequence of reads on one engine knows it saw a single snapshot
-/// . Every engine declares one; there is no default, so a
+/// (HOST-READ-2). Every engine declares one; there is no default, so a
 /// wrapper cannot inherit a guarantee it does not provide.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReadIsolation {
@@ -241,8 +241,9 @@ pub trait SqlEngine {
     /// The second component alone counts commits by every other connection or
     /// process (native SQLite's `PRAGMA data_version`), and is constant on an
     /// engine whose connection is its database's only writer: equal values
-    /// mean nothing but this connection wrote in between.
+    /// mean nothing but this connection wrote in between (ADMIT-CACHE-1).
     /// This is a host optimization, not an extension of admitted SQL.
+    ///
     /// # Errors
     /// Backend revision-read failures refuse cached access.
     fn read_cache_revision(&self) -> Result<Option<(u64, u64)>, CellError> {
@@ -253,8 +254,10 @@ pub trait SqlEngine {
     /// native SQLite, constant `Some(0)` on exclusive single-connection
     /// engines such as Durable Objects and Rivet), readable both inside and
     /// outside a transaction (OPEN-CHECKPOINT-1 S10).
+    ///
     /// Equal values across two transactions prove no other connection wrote
     /// to the database file in between.
+    ///
     /// # Errors
     /// Backend revision-read failures.
     fn external_data_version(&self) -> Result<Option<u64>, CellError> {
@@ -266,7 +269,8 @@ pub trait SqlEngine {
 
     /// A store has accepted this engine's database. A host applies here the
     /// persistent settings it deferred at open, so that a refused open
-    /// leaves the file exactly as found.
+    /// leaves the file exactly as found (ENGINE-UPGRADE-1).
+    ///
     /// # Errors
     /// Backend errors applying the deferred settings.
     fn admitted(&self) -> Result<(), CellError> {
@@ -289,6 +293,7 @@ pub trait SqlEngine {
     /// action carries it (S1). An engine whose connection is its
     /// database's only writer guards nothing and runs `f`; a wrapping engine
     /// forwards to the engine it wraps.
+    ///
     /// # Errors
     /// `f`'s own, or a nested call.
     fn definition_writes<T>(
@@ -479,10 +484,12 @@ pub struct NativeEngine {
 #[cfg(feature = "native")]
 impl NativeEngine {
     /// Open a file with the existing native journal and cache options.
+    ///
     /// ENGINE-UPGRADE-1: the journal mode is stored in the
     /// file, so it is set only once a store accepts the file
     /// ([`SqlEngine::admitted`]): a cell refused for its storage version,
     /// ledger or any other check keeps the mode it was found in.
+    ///
     /// # Errors
     /// SQLite open or configuration errors, or the storage-version refusals
     /// of [`crate::engine_release::admission`].
@@ -514,6 +521,7 @@ impl NativeEngine {
     /// the main file is never written and a missing one is not created, the
     /// journal mode is left as stored, and a hot journal is refused rather
     /// than rolled back. A WAL file may still get `-wal`/`-shm` sidecars.
+    ///
     /// # Errors
     /// SQLite open or configuration errors.
     pub fn open_read_only(path: &std::path::Path) -> Result<Self, CellError> {
@@ -657,7 +665,7 @@ impl NativeEngine {
     }
 }
 
-/// The copying reference fork: SQLite's online backup copies
+/// The copying reference fork (FORK-PIN-1): SQLite's online backup copies
 /// every committed page into a new in-memory database with the same
 /// configuration. It is the oracle a copy-on-write engine must match.
 #[cfg(feature = "native")]

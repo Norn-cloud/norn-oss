@@ -1,4 +1,5 @@
 //! ASOF-KNOWLEDGE-1: cutoff-bound reader for historical question evaluation.
+//!
 //! [`AsOfReader`] is constructed only from an authenticated [`KnowledgeCutoff`]
 //! and a seeded [`crate::history::HistoryRead`] under the caller's single store
 //! transaction. It intentionally does not implement `Deref<Target = StoreReader>`

@@ -1,4 +1,4 @@
-//! End-to-end acceptance tests for issue
+//! End-to-end acceptance tests for
 //! - Generic bounded `SliceKey::Predicate` fenced reads (`TXN-PHANTOM`)
 //! - Checked `DecisionOutput.links: Vec<LinkChange>` for atomic multi-object
 //!   `synchronousRule` writers (lifting the static 16-link cap)

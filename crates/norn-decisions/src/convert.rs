@@ -1,5 +1,6 @@
 //! The only place Norn values meet zen `Variable`s, plus the exact-number
 //! bridges to canonical JSON.
+//!
 //! Numbers never pass through `f64` or serde here: a decimal travels as its
 //! canonical text into the engine's decimal (`str::parse`) and back
 //! (`normalize().to_string()`). At the current fork pin, serializing an engine
@@ -268,6 +269,7 @@ pub fn value_to_canonical(value: &Value) -> CanonicalJson {
 /// Converts a decision output value to an exact runtime value for the
 /// canonical [`norn_ir::DecisionOutput`]: every decimal is carried
 /// exactly; nothing is narrowed to `f64`.
+///
 /// # Errors
 ///
 /// [`DecisionError::InvalidNumber`] if a number is outside the runtime decimal

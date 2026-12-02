@@ -483,6 +483,7 @@ impl Model {
 
     /// OBS-EVIDENCE-1: retain laws from the admitted artifact set, never an observation payload.
     /// Install admission checks this exact set against the canonical definition version.
+    ///
     /// # Errors
     /// Malformed/duplicate laws or an invalid entity projection.
     pub fn with_governing_laws(self, artifacts: &[ArtifactEnvelope]) -> Result<Self, CellError> {
@@ -531,6 +532,7 @@ impl Model {
     }
 
     /// LAW-COMPLETE-1 / LAW-SUPPORTED-1: CP2 resolves exact direct entity laws only.
+    ///
     /// # Errors
     /// Unknown type, malformed law, or applicable inherited/effective scope unsupported until B2.
     pub fn governing_laws(&self, object_type: &str) -> Result<Vec<ArtifactEnvelope>, CellError> {
@@ -556,6 +558,7 @@ impl Model {
 
     /// MANIFEST-LAWS-1: every invariant that applies to `object_type`, with
     /// its owner, as the per-row evaluator checks them.
+    ///
     /// # Errors
     /// Unknown type, or an interface its lineage names is missing.
     pub fn effective_invariants(
@@ -717,6 +720,7 @@ impl Model {
     /// The declared markings of each property of `object_type`, from the
     /// property, its type and the object type (MANIFEST-MARK-1 reads them for
     /// a dataset's columns).
+    ///
     /// # Errors
     /// An unknown type.
     pub fn effective_property_markings(

@@ -1,4 +1,5 @@
 //! Structural bounds of `norn-expr/4`.
+//!
 //! Checked before any recursive walk: [`lexical`] on the source text before
 //! it is parsed, and [`structure`] on the AST with an explicit stack. Once
 //! both pass, the AST is at most [`StructuralLimits::max_depth`] deep, so the
@@ -170,6 +171,7 @@ fn bounded_string_call(
 ///   AST level is opened by one of these, so their total is an upper bound on
 ///   zen's recursion depth, whatever the construct (`a[0][0]...`, `a.a...`,
 ///   `- - x`, `f(f(...))`). A decimal point between digits is not counted.
+///
 /// The count is **stateless**: it scans the raw source with no string,
 /// template, or escape tracking, so it cannot disagree with zen's lexer about
 /// what is code. Characters inside literals are over-counted, which is

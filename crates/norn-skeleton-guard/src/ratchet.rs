@@ -52,7 +52,7 @@ pub const RULES: &[(&str, &str)] = &[
         IGNORE_WITHOUT_ISSUE,
         "an `#[ignore]` whose reason does not link an issue (`#1234` or `.../issues/1234`). Fix: \
          make the test pass and drop the `#[ignore]`, or give it the tracking issue: \
-         `#[ignore = \"why it is ignored\"]`.",
+         `#[ignore = \"#1234: why it is ignored\"]`.",
     ),
     (
         TEST_SLEEP,

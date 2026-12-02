@@ -4,7 +4,7 @@
 //! parks nothing, the requester never decides their own call, and an
 //! approved call commits on the requester's own retry, under the
 //! requester's current authority: the decider's request never runs it
-//! . A flow step's call parks exactly like a direct
+//! (APPROVAL-RECOVERY-1). A flow step's call parks exactly like a direct
 //! one, and so does an MCP tool call (APPROVAL-MCP-PARKS).
 #![allow(
     clippy::unwrap_used,

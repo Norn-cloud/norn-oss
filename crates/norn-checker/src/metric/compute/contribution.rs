@@ -19,6 +19,7 @@ pub struct Contribution {
 }
 
 /// COMPUTE-DETERMINISTIC-1: project one typed row without IO or arithmetic rounding.
+///
 /// # Errors
 /// Refuses unsupported/missing properties and values outside the numeric profile.
 pub fn project(
@@ -69,6 +70,7 @@ pub fn matches_grain_predicates(
 /// METRIC-GRAIN-LINK-1: project one row whose time is a property of the
 /// object its to-one time link reaches. `linked` holds that object's current
 /// values, or `None` when the link is absent.
+///
 /// # Errors
 /// Refuses a plan without a linked time, and what [`project`] refuses.
 pub fn project_linked(
@@ -300,6 +302,7 @@ pub type Period = (Option<String>, Instant);
 /// read that version, so the bucket key is the period label and those values,
 /// in the question's order, as [`project`] keys them. A null measured value
 /// is skipped and counted. Each contribution carries its version.
+///
 /// # Errors
 /// Refuses a plan that is not one snapshot sum, values outside the profile,
 /// or more than 1024 periods.

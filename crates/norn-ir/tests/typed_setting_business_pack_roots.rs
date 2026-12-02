@@ -7,6 +7,7 @@
 )]
 
 //! Typed Setting and `BusinessPack` (composition and ontology) roots.
+//!
 //! Every fixture of these kinds decodes through the lenient envelope root *and*
 //! through the strict typed root, and both re-encode to the same canonical
 //! JSON. The two new envelope fixtures pin their Norn1 canonical hashes.

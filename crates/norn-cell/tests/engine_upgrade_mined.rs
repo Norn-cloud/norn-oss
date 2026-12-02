@@ -1,4 +1,5 @@
 //! Mined invariants of the cell storage-upgrade path (#45 pilot).
+//!
 //! Each property is one claim read off the upgrade module's example tests
 //! and source (`engine_release.rs`, `engine_upgrade.rs`), falsified over
 //! generated inputs: storage versions and engine windows, stamps a release

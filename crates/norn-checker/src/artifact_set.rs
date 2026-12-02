@@ -2,10 +2,13 @@
 //! candidate set of artifacts, checked against its installed base, into a
 //! **resolved set** — every reference pinned to exactly one artifact — or
 //! reports why it cannot.
+//!
 //! # Identity and closure
+//!
 //! An artifact's identity is its `(artifactId, version)` pair. A resolved set
 //! holds at most one version of each artifact id, and no candidate redefines
 //! an artifact id of the installed base: base artifacts (registry packages,
+//! already-installed layers) are read-only (2026-09-25 ruling §27).
 //!
 //! References are the envelope's `dependencies` and, for a composition
 //! `business_pack`, its `payload.artifacts` members. Versions are **exact**:
@@ -34,7 +37,9 @@
 //! artifact's kind ([`codes::KIND_MISMATCH`]), and the referring kind must be
 //! allowed to reference that kind at all ([`may_reference`],
 //! [`codes::KIND_INCOMPATIBLE`]). Each row follows from what the kind
+//! *is* in the 2026-09-25 ruling (§3 decisions, §4 emergent flows, §5 the four
 //! verbs):
+//!
 //! | from | may reference | why |
 //! | --- | --- | --- |
 //! | `entity` | `entity` | The data model: supertypes, interfaces, link targets, and property type catalogs are all `entity` artifacts. It references nothing behavioural. |
@@ -50,6 +55,7 @@
 //! | `business_pack` | every kind | A pack composes any artifact, including other packs. |
 //! | `source_schema` | nothing | Discovery evidence: what a source declares and what Norn measured. |
 //! | `mapping` | `entity`, `source_schema`, `business_pack` | Source mappings bind a schema by hash and name entity targets; law interpretations pin their source and target ontology packs. |
+//!
 //! # Cycles
 //!
 //! Candidates must form a dependency DAG, so the resolved set has an
@@ -59,6 +65,8 @@
 //! entity model and are reported by the per-kind set check below.
 //!
 //! # Scope compatibility
+//!
+//! Scope fails closed (2026-08-27 ruling: org and tenant scope are explicit at
 //! every boundary). An artifact sees another when every scope dimension the
 //! referenced artifact sets (`orgId`, `tenantId`, `workspaceId`,
 //! `environmentId`, `businessUnitId`) is set to the same value on the

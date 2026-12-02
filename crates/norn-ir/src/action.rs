@@ -1,4 +1,5 @@
 //! Typed ActionIR root and its MCP tool shape.
+//!
 //! Canonical ActionIR is an MCP-compatible tool (name, title, description,
 //! closed input/output schemas) plus Norn fields: scope, typed boolean
 //! preconditions, the whitelisted effect program, idempotency, ledger
@@ -555,7 +556,7 @@ pub struct ActionQuantityParameter {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ActionCreateLink {
-    /// Optional source written by the same synchronous proposal.
+    /// Optional source written by the same synchronous proposal (TXN-ATOMIC-1).
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

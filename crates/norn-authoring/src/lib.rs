@@ -1,5 +1,7 @@
 //! Native Rust TypeScript authoring compiler and formatter embedding `tsrs`.
+//!
 //! Slice 1 establishes the foundational Ring-1 authoring surface:
+//!
 //! - [`Profile`]: embedded, structurally validated `norn-effect` profile tables
 //!   and ambient `@norn/authoring` type declarations.
 //! - [`BoundedVfs`] and [`VfsLimits`]: a symlink-free, read-only, quota-bounded

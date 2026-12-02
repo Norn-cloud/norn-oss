@@ -1096,7 +1096,7 @@ fn deliver_rows(single: &mut Cell, by_page: &mut Cell, batch: &[(Value, String)]
 
 /// Deliver one page as a host does (`DevHost::ingest`): captured and
 /// committed whole, or, when the cell refuses a page that would capture a
-/// dispute after a record it commits, one record per
+/// dispute after a record it commits (OBS-LINK-DISPUTE-1), one record per
 /// page, each captured and committed in order.
 fn deliver_page(cell: &mut Cell, raws: &[Observed<RuntimeValue>], input: &MappingInput) {
     match cell.inject_mapping_page(raws, input) {
@@ -2143,7 +2143,7 @@ fn decimal_text_holding(path: &Path) -> (Cell, Value, String) {
 }
 
 /// S1: main already captured exact decimal text in unversioned
-/// bundles. Such a bundle, as main's code retained
+/// bundles (MAPPING-DECIMAL-TEXT-1). Such a bundle, as main's code retained
 /// it, still rechecks and lands: unversioned evidence verifies under either
 /// historical derivation.
 #[test]

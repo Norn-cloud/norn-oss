@@ -2,6 +2,7 @@
 //! properties (as extended by
 //! 2026-09-25 §2), with single inheritance, implemented interfaces, and
 //! resource status.
+//!
 //! An [`ObjectTypeDef`] declares [`Property`]s and its `identity`: zero or
 //! more [`KeySpec`]s, each an ordered list of property ids (one id for a
 //! single key, several for a composite key) with an optional declared
@@ -9,10 +10,12 @@
 //! entity-resolution policy, resolved by ). A property may declare a
 //! literal [`DefaultValue`] or be `computed` from a ZEN Expression, which makes
 //! it read-only.
+//!
 //! Rules that shape the wire:
+//!
 //! - **Keys are the object's own business identity.** The identity of a record
 //!   in an external system (`ERPNext.Employee/EMP182`) is provenance carried
-//!   per source system on ingested facts, not a
+//!   per source system on ingested facts (), not a
 //!   key property: several source identities may resolve to one object, and
 //!   flattening them into one key is forbidden.
 //! - **Key order is significant.** A key value is the ordered tuple of its
@@ -25,6 +28,7 @@
 //! - **Omitted vs `null`** follows optional members may be omitted, and
 //!   an explicit `null` is rejected, including `"default": null` (an absent
 //!   default already means "no value").
+//!
 //! - **The name's namespace is the domain namespace.** `retail.Sku` is in the
 //!   `retail` domain; there is no separate `domain` member to disagree with
 //!   it. A tenant's types are named in its extension namespace
@@ -235,6 +239,7 @@ pub struct OwnedChildCollection {
 }
 
 /// ORIGIN-DATAFLOW-1: declared write-origin provenance of a stored property.
+///
 /// Every non-`Caller` origin restricts which action mechanisms may write the
 /// property at admission time (and `immutableAfterCreate` is additionally
 /// enforced on every non-observation commit in `norn-kernel`), eliminating

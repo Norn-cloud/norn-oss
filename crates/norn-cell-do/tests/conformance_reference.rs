@@ -1,4 +1,5 @@
 //! The host conformance suite's native reference.
+//!
 //! This test owns the request script that `apps/norn-cell-rivet/conformance`
 //! replays on every cell host (the native Rivet host, or any deployed cell
 //! host by URL): a sequence of governed definition installs, refusals,

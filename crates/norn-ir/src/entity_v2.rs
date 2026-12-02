@@ -1,4 +1,5 @@
 //! EntityIR v2 vocabulary (extended by 2026-09-25 §2).
+//!
 //! An `entity` artifact carries one EntityIR v2 definition: an
 //! [`object::ObjectTypeDef`] ([`crate::EntityRootV2`]), an
 //! [`interface::InterfaceDef`], an [`extension::ObjectTypeExtension`], or a
@@ -6,12 +7,13 @@
 //! ([`crate::EntityRootV1`]) keeps its wire bytes and hashes, and
 //! lowers it into these types. Validation of these types lives in
 //! `norn-checker`.
+//!
 //! - [`property`]: shared property types.
 //! - [`object`]: object types, properties, identity (single/composite keys
-//!  and identity rules), defaults, and computed properties
-//!  ; single inheritance and implemented interfaces (.
+//!   and identity rules), defaults, and computed properties;
+//!   single inheritance and implemented interfaces.
 //! - [`interface`], [`status`], [`extension`]: interfaces, resource status,
-//!  and tenant/package extensions under an extension namespace (.
+//!   and tenant/package extensions under an extension namespace.
 //! - [`link`], [`invariant`]: links with both-end cardinality, inverse roles,
 //!   and link properties; required links on interfaces; extension links; and
 //!   declared invariants.

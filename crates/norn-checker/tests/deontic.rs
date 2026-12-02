@@ -1806,6 +1806,10 @@ fn installed_flat_legacy_exceptions_admit_through_the_base_decode() {
     assert!(codes(partial).0);
 }
 
+/// LIFE-SOUND-9 (ruling on ): a defeasible `within` stays refused by LAW-WITHIN-1, and is
+/// admitted only when every live state where its exception could cancel the deadline still
+/// reaches a declared good or compensated ending; otherwise it is refused with the failing
+/// states and the smallest blocking set.
 #[test]
 fn a_defeasible_within_is_admitted_only_with_a_cancellation_proof() {
     use norn_checker::deontic::{

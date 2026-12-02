@@ -77,6 +77,7 @@ pub type DecisionOf<D> =
     Decision<<D as Decider>::Event, <D as Decider>::Command, <D as Decider>::Input>;
 
 /// A pure, synchronous decider (§5).
+///
 /// Implementations must be deterministic functions of their arguments: no IO,
 /// no clock, no entropy other than [`Observations`], no interior mutability
 /// that changes results. `decide` must not return effects on rejection (it

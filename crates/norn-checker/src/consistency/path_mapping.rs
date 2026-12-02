@@ -1,4 +1,5 @@
 //! PATH-MAP-1: preservation admission for declared path mappings.
+//!
 //! A [`PathMapping`] `F: target -> source` lowers, with both catalogs' path
 //! equations, to an [`Exchange`]. Preservation is first attempted by chase
 //! certificates (`preservation.rs`): the production check is proved

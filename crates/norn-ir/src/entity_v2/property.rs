@@ -1,11 +1,14 @@
 //! Shared property types: the value vocabulary of EntityIR
 //! v2 (: "value types with units, formats, enums, and
 //! constraints").
+//!
 //! A [`PropertyType`] is one of twelve kinds. A [`PropertyTypeDef`] gives a type
 //! and its [`PropertyConstraints`] a [`PropertyTypeName`], so object types
 //! (..d) reuse it by name through the `ref` kind instead of
 //! restating it.
+//!
 //! Rules that shape the wire:
+//!
 //! - **Exact numbers only.** There is no binary floating-point kind. A
 //!   `decimal` declares its `scale`, and every numeric bound is an exact
 //!   [`DecimalLiteral`] string, never a JSON number, so bounds never pass
@@ -16,7 +19,7 @@
 //!   date with no zone.
 //! - **Standards are referenced, not re-implemented.** Units are UCUM or QUDT
 //!   codes ([`UnitRef`]); ISO 4217 currencies, ISO 3166 countries, GS1
-//!   identifiers, and the other Norn Core value types
+//!   identifiers, and the other Norn Core value types ()
 //!   are registry property types a `ref` names.
 //! - **Object references are links, not properties.** `ref` names a property
 //!   type; a reference to another object is a link, as in Gel and
@@ -437,6 +440,9 @@ pub enum TimezonePolicy {
     Offset,
 }
 
+/// A reference to a unit of measure in a standard unit vocabulary (ruling
+/// 2026-09-25 §27). The code is not interpreted here; resolving it against the
+/// vocabulary is registry work.
 #[derive(
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]

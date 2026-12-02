@@ -70,6 +70,7 @@ impl ArtifactValidation for ArtifactEnvelope {
     }
 }
 /// Validate one artifact envelope and its kind payload.
+///
 /// Moved verbatim from `norn_ir::ArtifactEnvelope::validate`; the
 /// diagnostics (codes, messages, paths) are unchanged for Ring-0 kinds.
 /// `ArtifactPayload::Widget` fails closed here because widget validation lives

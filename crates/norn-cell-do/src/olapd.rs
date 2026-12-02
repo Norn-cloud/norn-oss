@@ -7,6 +7,7 @@
 //! credential names; there is no shared token. The daemon holds public keys
 //! only, read from its keyring file on every call, so a key is added or
 //! rotated out without a restart.
+//!
 //! OLAP-04: authorization comes first and is complete before the daemon
 //! routes or parses anything. the credential carries the digest of
 //! the body it was minted for, signed, so it is verified against the
@@ -31,6 +32,7 @@
 //! response time can tell such a credential from garbage. Key ids are not
 //! secret, and nothing about any tenant (whether it exists, what it holds)
 //! changes the time of a refusal.
+//!
 //! every connection's reads and writes run against absolute
 //! deadlines (`transport`), so how long one peer holds a connection is
 //! bounded. The head must arrive within `HEAD_DEADLINE` and within
@@ -45,6 +47,7 @@
 //! [`ENGINE_QUEUE`]; a full stage, a full queue or too many held body bytes
 //! is answered `503` at once. So idle, trickling or forged connections,
 //! however many, never hold an engine worker.
+//!
 //! The cell still authorizes every request before it sends it and checks
 //! every answer. The daemon holds no storage credentials; a load reads a
 //! presigned URL the cell minted for that one object. OLAP-02: each tenant
@@ -105,6 +108,8 @@ pub struct Config {
     pub keys_file: PathBuf,
     /// Engine settings: `NORN_OLAP_DATA`, `NORN_OLAP_MEMORY_LIMIT`, `NORN_OLAP_THREADS`.
     pub settings: Settings,
+    /// D136: the one engine this daemon runs, `NORN_OLAP_ENGINE` (`duckdb`,
+    /// the default, or `datafusion` in a build with it).
     pub engine: AnalyticalEngineId,
 }
 
@@ -270,6 +275,7 @@ pub fn serve(listener: &TcpListener, config: Config, clock: Arc<dyn Clock>) -> s
     serve_with(listener, config, clock, Arc::new(NoSeam))
 }
 
+/// D136: the one engine `selected` at startup, over `settings`.
 fn open_engine(
     selected: AnalyticalEngineId,
     settings: Settings,

@@ -1,4 +1,5 @@
 //! Adversarial and direct-observer tests for `pack_mbt` and `ObservedSqliteCell`.
+//!
 //! Covers every negative and edge-case invariant:
 //! - Multi-object commits, creations (not counted as transitions), and self-loop
 //!   transitions (`from == to`) on [`ObservedSqliteCell`].
@@ -8,7 +9,7 @@
 //! - Real SQLite `LAW-EXAMPLE-1` runtime parity failure (checker vs cell model
 //!   disagreement).
 //! - Fault-injected DST catching dropped mutations with a minimized trace.
-//! - Virtual-time due timer delivery across clean reopen.
+//! - Virtual-time due timer delivery across clean reopen (``).
 //! - Static gap edge cases: dangling compensation, name-only reversal question,
 //!   and dual-rule `SoD` bypass.
 

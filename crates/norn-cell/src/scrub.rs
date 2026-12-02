@@ -1,4 +1,5 @@
 //! OPEN-CHECKPOINT-1: bounded post-open history scrub (`CellStore::scrub_step`).
+//!
 //! 1. **Receipts**: verifies receipt bodies, lookup columns (S4), loaded digests, RFC 6962
 //!    root, and quantity receipt digest; once done, idempotency misses are proven again.
 //! 2. **History**: verifies ledger chain, export cell identity, definition installs (S9), and
@@ -6,6 +7,7 @@
 //!    changes (S10).
 //! 3. **Seed**: verifies tail anchor, durable fence, and pins inside its transaction before
 //!    recording the MAC'd checkpoint.
+//!
 //! Until step 2 ends, history reads and forks refuse with retryable `cell.verifying` (S7/S8/S13).
 //! Any defect fences the cell durably (`cell.fenced`, S12) and retries persistence until durable.
 
@@ -303,7 +305,7 @@ enum StepProgress {
 }
 
 impl<E: SqlEngine> CellStore<E> {
-    /// Where the history scrub stands.
+    /// Where the history scrub stands (OPEN-CHECKPOINT-1).
     #[must_use]
     pub fn scrub_status(&self) -> ScrubStatus {
         self.sync_durable_fence();

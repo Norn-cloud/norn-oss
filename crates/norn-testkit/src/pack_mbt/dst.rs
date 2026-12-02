@@ -1,4 +1,5 @@
 //! Seeded multi-entity stateful DST over any admitted pack.
+//!
 //! Generates seeded, shrinkable operation sequences (`Create`, `Transition`,
 //! `MutateNonLifecycle`, `AdvanceClock`, `CleanReopen`) via `proptest`, drives
 //! a real [`PackHost`], predicts guard/immutability/law outcomes, checks full
@@ -86,7 +87,7 @@ pub enum PackDstStep {
         /// Deterministic mutation nonce.
         nonce: u64,
     },
-    /// Advance the cell's virtual clock by `delta_millis`.
+    /// Advance the cell's virtual clock by `delta_millis` (``).
     AdvanceClock {
         /// Milliseconds to advance.
         delta_millis: u64,

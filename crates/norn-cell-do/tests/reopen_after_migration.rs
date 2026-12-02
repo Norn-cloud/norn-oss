@@ -5,6 +5,7 @@
 //! admitted step must leave a cell that opens: before the fix the reopen was
 //! refused with `cell.unopenable` ("event payload has no unique committed
 //! value proof").
+//!
 //! The pack is a synthetic application-funnel shape: a lifecycle with two
 //! initial states whose state the mapping chooses, nullable and decimal
 //! members, and defaults. The rows are generated here; no real data.

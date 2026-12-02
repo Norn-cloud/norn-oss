@@ -225,7 +225,7 @@ fn item_label(host: &DevHost<NativeEngine>, principals: &FixturePrincipals) -> V
     find(&object, "label").cloned().unwrap_or(Value::Null)
 }
 
-/// S2: rows A, B, A' of two inputs (two partitions of one
+/// S2 (INGEST-GROUP-1): rows A, B, A' of two inputs (two partitions of one
 /// dataset) with distinct source ids write the same canonical property. The
 /// load ends with A's second value, exactly as delivering them one by one
 /// does; grouping by input would have applied A, A', B and left B.
@@ -260,7 +260,7 @@ fn overlapping_inputs_end_as_one_by_one_delivery() {
     assert_eq!(item_label(&batched, &principals), json!("A2"));
 }
 
-/// S3: a hosted load of 100 distinct source ids the cell
+/// S3 (INGEST-BATCH-1): a hosted load of 100 distinct source ids the cell
 /// splits into 100 commits (every row keys the same item) is charged for
 /// those commits: it stops within the budget and answers where to resume,
 /// and the resumed loads land the rest with no row lost or reported twice.
@@ -665,7 +665,7 @@ fn a_read_during_a_load_answers_before_the_load_ends() {
     );
 }
 
-/// S4: a read pins one snapshot for its whole request. A load
+/// S4 (INGEST-YIELD-1): a read pins one snapshot for its whole request. A load
 /// started while a read is in flight commits nothing until the read ends,
 /// however long that is (before, a load yielded to a read for at most 250 ms
 /// and then committed under it, moving its snapshot).

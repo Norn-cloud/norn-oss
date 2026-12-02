@@ -2,8 +2,9 @@
 //! port of the Durable Object class in `apps/norn-cell-do/worker.mjs` (`Cell`)
 //! and its wake (`wake.mjs`); the decisions are the cell's, in
 //! [`crate::core`], run on the actor's cell thread.
+//!
 //! - Nothing is written in `create` or `on_start`: `RivetKit` holds a new
-//!   actor's startup writes in memory until startup completes (
+//!   actor's startup writes in memory until startup completes.
 //!   section 1), so the cell opens on the first request and provisioning is
 //!   acknowledged only from a request.
 //! - The cell's identity is the rows in its own database (`Tenant::open`
@@ -309,6 +310,7 @@ impl Actor for CellActor {
 
     /// Every start re-arms the alarm's trigger from its row: a trigger lost
     /// with a crash comes back with the restart.
+    ///
     /// A cell this engine refuses fails the start, before anything is
     /// written: `RivetKit` drains the overdue schedule rows right after a
     /// start that succeeds, deleting each before its handler could refuse
@@ -699,6 +701,7 @@ impl CellActor {
     /// in the actor's database (none yet, current, or upgradable within
     /// [`RIVET_ENGINE`](crate::config::RIVET_ENGINE)). A refusal is logged and
     /// answers `false`.
+    ///
     /// # Errors
     /// The cell thread stopped, or the storage could not be read.
     async fn storage_admitted(&self) -> Result<bool> {
@@ -1005,6 +1008,8 @@ impl CellActor {
         Ok(Settled::Reply(reply))
     }
 
+    /// D102: one engine call the cell asked for; a `stream` call (an export
+    /// the cell authorized) answers the caller with the engine's file.
     async fn engine_call(&self, call: &Value) -> EngineAnswer {
         let unreachable = || {
             EngineAnswer::Answer(503, json!({"code": "analytics.unavailable", "detail": "the analytics engine is unreachable"}).to_string())
@@ -1203,6 +1208,7 @@ enum EngineAnswer {
 /// stamp below the retained `RivetKit` channel's floor is refused like one
 /// below the engine's own (`core.engine.upgrade_unsupported`); a newer or
 /// unreadable stamp as everywhere else.
+///
 /// # Errors
 /// As [`engine_release::admit`].
 fn admit(stored: &engine_release::StoredVersion) -> Result<engine_release::Admission, CellError> {

@@ -1,6 +1,7 @@
 //! Ad-hoc questions over the metrics a cell's active definitions revision
-//! derives, for any host that serves [`crate::server`]: the
+//! derives (METRIC-DERIVE-1), for any host that serves [`crate::server`]: the
 //! dev host and a hosted cell alike.
+//!
 //! The metrics are derived from the active revision's admitted artifacts
 //! (sums of properties declared additive, declared ratios and conserved
 //! ratios, each at a time grain), never declared by a request, and derived
@@ -41,6 +42,7 @@ struct Derived {
 
 /// The dev host's question authority across revisions: the per-session
 /// lineage handle key, and the metric space of the last revision asked about.
+///
 /// METRIC-DERIVE-1: the metrics are derived from the active revision's
 /// admitted artifacts (sums of properties declared additive, declared ratios
 /// and conserved ratios, each at a time grain), never declared by a request.
@@ -322,7 +324,7 @@ impl<E: SqlEngine> QuestionRuntime<E> for DerivedRuntime<'_> {
     /// the active revision as the mapping pin, the cell's persisted clock
     /// advanced by the trusted request clock (`request_now_ms`), and real
     /// connector cursors/watermarks/heartbeats for every external source
-    /// feeding the question's types.
+    /// feeding the question's types (QUERY-FRESH-1).
     fn snapshot(
         &self,
         store: &CellStore<E>,

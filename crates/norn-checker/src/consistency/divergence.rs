@@ -1,6 +1,7 @@
 //! Divergence witnesses: two mapped records that are provably the same
 //! object and give one property two values (norn#79, claim
 //! schema).
+//!
 //! Identity is established, never assumed. Each mapped record's object is a
 //! labelled null per `(type, object key)`, so two records with the same key
 //! are one object; a declared canon key equates two objects whose key values

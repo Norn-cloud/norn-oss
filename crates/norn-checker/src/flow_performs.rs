@@ -105,6 +105,7 @@ fn write_path(field: &str) -> &str {
 }
 
 /// `lowerFlow`'s table shape, and the id of its one `commands` column.
+///
 /// The engine writes every output column to its normalised
 /// path, so a second column whose field normalises to `commands` (padded,
 /// appended `commands[]`, or nested `commands.x`) would overwrite the checked

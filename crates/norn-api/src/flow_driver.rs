@@ -1,4 +1,5 @@
 //! FLOW-DRIVER-1, ACTION-STEP-1, and QUESTION-STEP-1: a perform step's result moves its run.
+//!
 //! A run's turns dispatch perform commands into the cell's outbox. A parked
 //! one waits until the cell resolves it: a person decides a `norn.decision@1`
 //! step (DECISIONS-1), the cell executes a `norn.action@1` step itself, and
@@ -7,6 +8,7 @@
 //! that delivery, so the run advances exactly once per result. This is host
 //! code: the decide route and the host call it after their own
 //! authorization, never a client directly.
+//!
 //! APPROVAL-RECOVERY-1: an action step whose approved call already has an
 //! outcome (it committed, or its refusal is recorded) takes that outcome
 //! without the action being called again, and a result
@@ -457,7 +459,8 @@ pub(crate) struct RecordedStep {
 /// step's result is recorded and not yet consumed. The approval is the one
 /// bound to the step's exact call ([`step_approval`]). A refusal of a call
 /// whose action or gate changed since it parked is not the step's outcome:
-/// the step's next drive asks for a new approval.
+/// the step's next drive asks for a new approval (APPROVAL-REVISION-1).
+///
 /// # Errors
 /// A host failure.
 pub(crate) fn recorded_steps<E: SqlEngine>(
@@ -499,7 +502,7 @@ enum StepApproval {
     /// The approved call has its outcome: the step's result.
     Outcome(StepOutcome),
     /// Approved, not yet executed: only the requester's own authenticated
-    /// request runs it.
+    /// request runs it (APPROVAL-RECOVERY-1).
     Waiting,
     /// Its action or gate changed since it parked: the step asks anew.
     Superseded,
@@ -654,6 +657,7 @@ fn failure(tag: &str, code: Option<&str>) -> StepOutcome {
 /// its code. The run holds no authority of its own, and no one who decided an
 /// earlier step lends it any. Called by the host after a commit that may have
 /// dispatched steps (a start, a decision), never by a client.
+///
 /// APPROVAL-RECOVERY-1: a step result recorded but not yet consumed, or an
 /// approved call's outcome, is delivered first, the same way the wake
 /// delivers it (`deliver_recorded`). An approved call not yet executed
@@ -664,6 +668,7 @@ fn failure(tag: &str, code: Option<&str>) -> StepOutcome {
 /// reconciled with the step's approval and recorded under one cell hold
 /// (`settle`): an approved call that has its outcome by then (another
 /// request committed it) gives the step that outcome, never this try's.
+///
 /// # Errors
 /// A host failure; the step stays pending and the next drive retries it, and
 /// the action call's idempotency key makes that retry replay.

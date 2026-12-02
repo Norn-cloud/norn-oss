@@ -215,7 +215,7 @@ fn resolve_mirrored_member<E: SqlEngine>(
 /// solely on whole-type unconditional `GrainProbe` clearance (and withhold
 /// inline Values whenever `Values` is conditional) rather than authorizing
 /// synthetic empty-attribute records. Then count disputed members
-/// with the exact engine's own function.
+/// (SOURCE-AGREE-1) with the exact engine's own function.
 pub(super) fn finish_answer<E: SqlEngine>(
     store: &CellStore<E>,
     plan: &QuestionPlan,

@@ -7,6 +7,7 @@
 //! identity's next batch. The batch publishes with its frontier in one
 //! catalog commit, after its segments are installed, so a refused or
 //! crashed sync exposes nothing new.
+//!
 //! Segments are compacted ([`super::compact`]): once a table has more than a
 //! few, they are replaced by one segment of resolved versions (each with its
 //! interval written down), so a read decodes the versions it needs, pruned

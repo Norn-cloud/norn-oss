@@ -143,7 +143,7 @@ impl RowDisclosureState {
 }
 
 /// Population decides grain membership; a concrete grain member without
-/// `Values` is recorded in `state.withheld`, while a synthetic
+/// `Values` is recorded in `state.withheld` (DATA-VALUES-1), while a synthetic
 /// `RowVisibilityRole::GrainProbe` without `Values` sets `state.probe_withheld`
 /// separately so `:all` never enters the concrete withheld-ID set. A linked
 /// time target (`RowVisibilityRole::LinkedTarget`) requires BOTH `Population`
@@ -574,7 +574,7 @@ fn record_bad_source(bad: &mut BTreeSet<String>, source: &str, partition: Option
     bad.insert(entry);
 }
 
-/// Evaluate the `RequiredSources` freshness guard strictly against the
+/// Evaluate the `` `RequiredSources` freshness guard strictly against the
 /// SAME authenticated snapshot (`result` and `required`) used for the answer
 /// evaluation. Any incomplete, missing, quarantined, or lagging required source
 /// returns typed `(StaleSource, emitted_sources)` even if `result.freshness`

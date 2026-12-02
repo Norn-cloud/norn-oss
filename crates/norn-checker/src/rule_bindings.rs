@@ -1,4 +1,5 @@
 //! A `decide` rule's trigger and slice declarations.
+//!
 //! `RuleRoot.triggers` names the committed ledger events a host runs the
 //! decision on; `RuleRoot.slice` names the objects it loads, in order, into
 //! the `slice` input record. The checker verifies them in two tiers:
@@ -15,6 +16,7 @@
 //!   [`codes::UNKNOWN_BINDING`]): every trigger and slice object type is an
 //!   object type of the set or the base, and a `transitioned` trigger names a
 //!   transition a lifecycle of that type declares.
+//!
 //! Typing every expression site against the declared slice (and its read
 //! depth) is the rest of.
 

@@ -22,7 +22,7 @@ use zen_engine::model::{
 use crate::schema::Schema;
 use crate::{AdmissionError, DecisionError, TypedEvent, ValidatedSlice};
 
-/// The ZEN fork tag the vendored engine (`vendor/zen`) was imported
+/// The `the ZEN fork` tag the vendored engine (`vendor/zen`) was imported
 /// from: part of every decision's engine identity. Equal to `fork.tag` in
 /// `crates/norn-skeleton-guard/zen-pin.json` (tested).
 pub const ENGINE_TAG: &str = "norn-v2.0.1-12";
@@ -80,7 +80,8 @@ pub struct AdmittedDecision {
 
 impl AdmittedDecision {
     /// [`Self::admit_with_defaults`] against an explicit versioned
-    /// [`TzdbBundle`](norn_expr::temporal::TzdbBundle).
+    /// [`TzdbBundle`](norn_expr::temporal::TzdbBundle) (``).
+    ///
     /// # Errors
     ///
     /// As [`Self::admit_with_defaults`].

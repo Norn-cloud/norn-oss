@@ -1,4 +1,5 @@
 //! FEED-MODE-1 end-to-end regressions:
+//!
 //! 1. Pull `FeedMode::Patch` preserves absent JSON keys while keeping explicit
 //!    `null`, stamps `"feed_mode": "patch"` on sealed observations, and leaves
 //!    `FeedMode::FullSnapshot` wire envelopes byte-identical.

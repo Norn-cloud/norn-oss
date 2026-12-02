@@ -1,5 +1,6 @@
 //! Core 08 (E3,, `FORK-MERGE-1` & `FORK-LIFE-1`): action-command replay
 //! promotion from a direct decision fork `D_i` into `main`.
+//!
 //! Facts merge by replay, never by copying fork rows, pages, or receipts into
 //! `main`:
 //! - [`execute_action_in_fork`] attaches a canonical `fork.command_scope`
@@ -400,6 +401,7 @@ fn merge_refused(reason: ForkMergeRefusalReason) -> CellError {
 /// kernel [`commit_action`] path (`WORLD-FORK`, `FORK-LIFE-1`), atomically
 /// attaching a receipt-bound `fork.command_scope` event in the same commit
 /// transaction for `FORK-MERGE-1` authentication.
+///
 /// # Errors
 /// `core.world.simulation_forbidden` on `main`; `core.world.fork_closed` on a
 /// closed or promoting fork; `core.world.merge_refused` if `definitions`
@@ -461,12 +463,14 @@ pub fn execute_action_in_fork<S: SqlEngine>(
 /// fork `D_i` into `main` by replaying every admitted action command against
 /// `main`'s current state under `main`'s current definitions, laws, and
 /// authority.
+///
 /// The full sequence is staged first on an ephemeral fork of `main`'s verified
 /// head (verifying `World::Main` admission and any `approved_intent` read-only
 /// via [`norn_kernel::prepare_action_intent`], and advancing staging state under its own
 /// [`norn_kernel::World::Fork`] identity). Before touching `main`, `D_i` is durably reserved
 /// at its authenticated head, and every `main` commit verifies the staged head
 /// and active definitions version inside SQLite's write transaction.
+///
 /// # Errors
 /// `core.world.fork_closed` if `fork` is already closed or promoting;
 /// `core.world.merge_refused` with a typed [`ForkMergeRefusalReason`] if

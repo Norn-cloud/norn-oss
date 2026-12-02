@@ -1,8 +1,10 @@
 //! HOST-PROVISION-1: the host-neutral tenant provisioning contract,
 //! `POST /v1/cell:provision`.
+//!
 //! One service for every network host. A host supplies its own storage
 //! engine, its compiled-in [`TrustedBase`](crate::provision::TrustedBase) and its server policy; this module
 //! decides nothing about who the caller is.
+//!
 //! - **Authority** is the host's [`Authorizer`](crate::authz::Authorizer) deciding
 //!   [`Operation::ProvisionCell`](crate::authz::Operation::ProvisionCell) for the verified actor on the physical
 //!   scope ([`authorize`](crate::provision::authorize)). A cell that does not exist yet has no definitions,

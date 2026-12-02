@@ -1,5 +1,6 @@
 //! The `approval` retained-definition kind (APPROVAL-1): an organization's
 //! record that calling one admitted action waits for a person's decision.
+//!
 //! Payload `{action, decider: {roles, law?}, question, risk, expiresInMs?,
 //! when?}`.
 //! While an approval for an action is active, every call of that action, by
@@ -9,6 +10,7 @@
 //! the caller's own authority, decided again at that commit. Installing or
 //! revising one changes who may complete an action, so it is installed only by
 //! signing the server's words for it, as a flow is.
+//!
 //! APPROVAL-WHEN-1: `when` (`{property, op, value}`) narrows the approval to
 //! the calls whose written record satisfies it: the server compares the
 //! record the call would commit (its proposed values) with `value`, and only
@@ -245,6 +247,7 @@ fn when_words(when: &Value) -> Option<String> {
 }
 
 /// The plain-words restatement a signer signs. Deterministic.
+///
 /// # Errors
 /// The payload is not an approval.
 pub fn restate(canonical: &str) -> Result<String, String> {

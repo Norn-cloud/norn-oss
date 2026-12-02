@@ -19,6 +19,7 @@
 )]
 
 //! The DMN TCK applicable subset (CI job `dmn-tck`).
+//!
 //! `tests/dmn_tck/cases/` holds the compliance-level-2 decision-table models
 //! of the DMN TCK at the commit pinned in `tests/dmn_tck/manifest.json`,
 //! translated by `tests/dmn_tck/translate.py` into RuleIR v2 decide rules with

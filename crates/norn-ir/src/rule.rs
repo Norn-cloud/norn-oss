@@ -2,13 +2,17 @@
 //!
 //! [`RuleRoot`] is the strict, typed contract of a `rule` artifact payload. It
 //! covers both executable generations:
+//!
 //! - **RuleIR v1** (`ruleVersion` [`RULE_IR_V1_VERSION`]): the closed decision
 //!   table ([`RuleDecisionV1`]) that `norn-engine`'s closed evaluator
-//!   (`RuleCondition`) still runs until replaces it.
+//!   (`RuleCondition`) still runs until a later change replaces it.
 //! - **RuleIR v2** (`ruleVersion` [`RULE_IR_V2_VERSION`]): a GoRules JDM graph
+//!   ([`JdmGraph`]) under the Norn profile, with ZEN Expression cells (ruling
 //!   2026-09-25 §3), and the [`RuleContractV2`] it implements. Evaluation
-//!  lands with `norn-decisions`.
+//!   lands with `norn-decisions`.
+//!
 //! # The decision contract
+//!
 //! A [`RuleContractV2::Decide`] graph is the decision function
 //! `decide(slice, event) -> { facts, commands, timers }`: its `inputSchema` is
 //! a closed record of exactly [`DECIDE_INPUT_MEMBERS`] (the declared input
@@ -43,10 +47,10 @@ pub const RULE_IR_V1_VERSION: &str = "0.1";
 pub const RULE_IR_V2_VERSION: &str = "2.0";
 
 /// Members of a decide graph's `inputSchema`: the declared input slice and the
-/// triggering event.
+/// triggering event ().
 pub const DECIDE_INPUT_MEMBERS: [&str; 2] = ["slice", "event"];
 /// Members of a decide graph's `outputSchema`: the fact changes, commands, and
-/// timers the decision emits.
+/// timers the decision emits ().
 pub const DECIDE_OUTPUT_MEMBERS: [&str; 3] = ["facts", "commands", "timers"];
 /// Optional members a decide graph's `outputSchema` may additionally declare.
 pub const DECIDE_OPTIONAL_OUTPUT_MEMBERS: [&str; 1] = ["links"];
@@ -92,8 +96,8 @@ pub struct RuleRoot {
     /// Omitted when empty (a decision no host triggers).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub triggers: Vec<RuleTrigger>,
-    /// RuleIR v2 `decide`: the declared read slice, loaded in order
-    /// . Each entry is one object, named like the member of the
+    /// RuleIR v2 `decide`: the declared read slice, loaded in order.
+    /// Each entry is one object, named like the member of the
     /// `slice` input record it fills. Omitted when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub slice: Vec<SliceDeclaration>,
@@ -103,7 +107,7 @@ pub struct RuleRoot {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub source_commands: Vec<RuleSourceCommand>,
     /// RuleIR v2 `decide`: the acting principal's attributes this decision
-    /// reads. The host resolves each from the
+    /// reads (PRINCIPAL-INPUT-1). The host resolves each from the
     /// verified principal and the PDP and supplies it as the typed member
     /// `principal.<name>` of the decide input; nothing else about the
     /// principal is visible to the graph. Omitted when empty.
@@ -513,7 +517,7 @@ impl RuleTrigger {
 }
 
 /// One entry of a `decide` rule's declared read slice: one object, or (a
-/// [`SliceKey::Link`] key) the bounded list of objects a link reaches.
+/// [`SliceKey::Link`] key) the bounded list of objects a link reaches
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SliceDeclaration {

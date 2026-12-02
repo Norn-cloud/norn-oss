@@ -1,5 +1,6 @@
 //! One cell's connections: credentials in the vault, status beside them, the
 //! OAuth authorization-code flow, refresh and the audit trail.
+//!
 //! CONN-WRITE-ONLY-1: credentials go in ([`Connections::set`],
 //! [`Connections::complete`]) and are used by connector calls
 //! ([`Connections::access_token`]); nothing returns them. [`Status`] carries
@@ -133,14 +134,14 @@ pub struct Status {
 }
 
 /// Why a connection call refused. No variant carries secret material or a
-/// provider's text.
+/// provider's text (CONN-ERROR-1).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConnError {
     /// 400: the request is malformed (the message says how; local text).
     Invalid(String),
     /// 404: no such connection or provider.
     NotFound,
-    /// 400: the provider is withheld; its reason.
+    /// 400: the provider is withheld (PROVIDER-WITHHELD-1); its reason.
     Unsupported(String),
     /// 409: the connection must be connected again.
     ReconnectNeeded,
@@ -243,7 +244,7 @@ impl Drop for SetCredentials {
     }
 }
 
-/// What `oauth:start` answers.
+/// What `oauth:start` answers (OAUTH-STATE-1, OAUTH-SESSION-1).
 pub struct Started {
     /// The provider authorization URL the person opens.
     pub authorize_url: String,
@@ -263,7 +264,7 @@ impl fmt::Debug for Started {
     }
 }
 
-/// What the vault seals for a connection.
+/// What the vault seals for a connection (CONN-SEALED-BINDING-1).
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Tokens {
@@ -445,7 +446,8 @@ type Client = BasicClient<
     oauth2::EndpointSet,
 >;
 
-/// RFC 6749 section 5.2's error codes; anything else is `provider_error`.
+/// RFC 6749 section 5.2's error codes; anything else is `provider_error`
+/// (CONN-ERROR-1).
 const fn oauth_code(kind: &BasicErrorResponseType) -> &'static str {
     match kind {
         BasicErrorResponseType::InvalidClient => "invalid_client",
@@ -471,7 +473,7 @@ fn oauth_error(
     }
 }
 
-/// An egress failure's fixed code.
+/// An egress failure's fixed code (CONN-ERROR-1).
 const fn egress_code(error: &EgressError) -> &'static str {
     match error {
         EgressError::Forbidden(_) => "egress_forbidden",
@@ -482,7 +484,7 @@ const fn egress_code(error: &EgressError) -> &'static str {
     }
 }
 
-/// A failure's fixed code for status and audit.
+/// A failure's fixed code for status and audit (CONN-ERROR-1).
 #[must_use]
 pub const fn failure_code(error: &ConnError) -> &'static str {
     match error {
@@ -554,7 +556,8 @@ impl<E: SqlEngine> Connections<E> {
     }
 
     /// Rewrap the cell's data keys under the current KEK id
-    /// the number rewrapped.
+    /// (VAULT-ROTATE-1); the number rewrapped.
+    ///
     /// # Errors
     /// A data key under an id the keyring no longer lists, or storage.
     pub fn rewrap(&self) -> Result<usize, ConnError> {
@@ -725,7 +728,7 @@ impl<E: SqlEngine> Connections<E> {
         Ok(record)
     }
 
-    /// The provider `id`, refused when withheld.
+    /// The provider `id`, refused when withheld (PROVIDER-WITHHELD-1).
     fn provider(&self, id: &str) -> Result<&Provider, ConnError> {
         let provider = self.providers.get(id).ok_or(ConnError::NotFound)?;
         match &provider.withheld {
@@ -734,8 +737,9 @@ impl<E: SqlEngine> Connections<E> {
         }
     }
 
-    /// `PUT`: store credentials for `id` as a new
+    /// `PUT`: store credentials for `id` (CONN-WRITE-ONLY-1) as a new
     /// generation.
+    ///
     /// # Errors
     /// An unknown or withheld provider, malformed input, or vault failures.
     pub fn set(
@@ -870,8 +874,9 @@ impl<E: SqlEngine> Connections<E> {
 
     /// `POST …/oauth:start`: the provider authorization URL a person opens,
     /// with a state bound to `actor`, `id`, this cell and the connection's
-    /// current generation, and the completion key only the
-    /// caller receives.
+    /// current generation (OAUTH-STATE-1), and the completion key only the
+    /// caller receives (OAUTH-SESSION-1).
+    ///
     /// # Errors
     /// An unknown or withheld provider, an unoffered scope, no client or
     /// redirect URL configured, or vault failures.
@@ -957,6 +962,7 @@ impl<E: SqlEngine> Connections<E> {
     /// OAUTH-HANDOFF-1: delete the pending authorizations whose host
     /// reservation went (`hashes`, the state digests evicted for a newer
     /// one) and every one expired at `now_ms`, row and sealed verifier.
+    ///
     /// # Errors
     /// Storage failures.
     pub fn forget_pending(&self, hashes: &[String], now_ms: u64) -> Result<(), ConnError> {
@@ -1050,11 +1056,13 @@ impl<E: SqlEngine> Connections<E> {
     }
 
     /// Complete the authorization `state` for `id` with the provider's
-    /// `code`: consumed once, in a transaction that checks
-    /// the sealed actor, connection, completion `key`,
+    /// `code` (OAUTH-STATE-1): consumed once, in a transaction that checks
+    /// the sealed actor, connection, completion `key` (OAUTH-SESSION-1),
     /// expiry and generation; then the code is
-    /// exchanged with its PKCE verifier, and the tokens are
-    /// stored only if the generation is still the one the start saw.
+    /// exchanged with its PKCE verifier (OAUTH-DIRECT-1), and the tokens are
+    /// stored only if the generation is still the one the start saw
+    /// (CONN-GENERATION-1).
+    ///
     /// # Errors
     /// [`ConnError::BadState`], [`ConnError::Conflict`] when the connection
     /// was replaced or disconnected meanwhile, or the provider's refusal.
@@ -1144,12 +1152,13 @@ impl<E: SqlEngine> Connections<E> {
         Ok(status_of(id, stored))
     }
 
-    /// `DELETE`: disconnect. In one transaction: the next
+    /// `DELETE`: disconnect (CONN-GENERATION-1). In one transaction: the next
     /// generation, the credential and every pending authorization of `id`
-    /// deleted, audited. Only when `revoke_grant` and the
+    /// deleted, audited. Only when `revoke_grant` (GRANT-REVOKE-1) and the
     /// provider has an RFC 7009 endpoint is the old grant then revoked there
     /// with the sealed tokens (best effort, audited); nothing that call does
     /// touches a newer credential.
+    ///
     /// # Errors
     /// Storage failures.
     pub fn revoke(
@@ -1212,7 +1221,7 @@ impl<E: SqlEngine> Connections<E> {
     }
 
     /// RFC 7009 with the sealed refresh token (else the access token), sent
-    /// directly; a fixed outcome code.
+    /// directly (OAUTH-DIRECT-1); a fixed outcome code.
     fn revoke_at_provider(&self, provider: &Provider, tokens: &Tokens) -> &'static str {
         let Ok(registered) = self.registered(provider) else {
             return "no_client";
@@ -1278,7 +1287,8 @@ impl<E: SqlEngine> Connections<E> {
 
     /// The access token for a connector call by `actor` (a connection or
     /// flow principal), refreshed first when it is about to expire
-    /// . Records the use.
+    /// (REFRESH-ONE-1). Records the use.
+    ///
     /// # Errors
     /// No such connection, [`ConnError::ReconnectNeeded`], or a refresh
     /// failure.
@@ -1305,7 +1315,7 @@ impl<E: SqlEngine> Connections<E> {
     }
 
     /// The record and sealed tokens of `id`, the sealed provider and
-    /// parameters checked against the row.
+    /// parameters checked against the row (CONN-SEALED-BINDING-1).
     fn read(&self, id: &str) -> Result<(Record, Tokens), ConnError> {
         self.with_vault(|vault| {
             let record = Self::record(vault, id)?.ok_or(ConnError::NotFound)?;
@@ -1450,7 +1460,7 @@ impl<E: SqlEngine> Connections<E> {
     }
 
     /// Mark the credential this refresh read `reconnect_needed`, only if it
-    /// is still current.
+    /// is still current (CONN-GENERATION-1).
     fn mark_reconnect(
         &self,
         actor: &str,

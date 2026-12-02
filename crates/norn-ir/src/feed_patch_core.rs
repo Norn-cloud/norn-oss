@@ -1,5 +1,6 @@
 //! Standalone pure observation reducer and instant-ordering core (`FEED-MODE-1`,
 //! / Issue ).
+//!
 //! This file compiles standalone (`core` only, zero external crate dependencies,
 //! zero trait bounds on the reducer functions) so Charon/Aeneas can extract it
 //! directly with `--start-from` without pulling `serde`, `schemars`,

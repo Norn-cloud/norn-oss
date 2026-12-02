@@ -27,8 +27,10 @@ pub struct FlowStepIdentity<'a> {
 
 impl FlowStepIdentity<'_> {
     /// FLOW-KEY-1: exact redelivery retains its key; distinct attempts are separate.
+    ///
     /// Hashes the canonical, structurally framed tuple, avoiding delimiter aliases.
     /// This key is for a durable attempt, not a provider business-operation key.
+    ///
     /// # Errors
     /// Returns a canonical encoding error rather than falling back to a weaker key.
     pub fn attempt_key(&self, attempt: u64) -> Result<IdempotencyKey, CanonicalJsonError> {
@@ -40,8 +42,10 @@ impl FlowStepIdentity<'_> {
     }
 
     /// EFFECT-IDENTITY-1: provider retries retain the same business operation key.
+    ///
     /// A provider must explicitly support deduplication/lookup for this key;
     /// otherwise uncertain outcomes require reconciliation, never blind retry.
+    ///
     /// # Errors
     /// Returns a canonical encoding error.
     pub fn operation_key(&self) -> Result<IdempotencyKey, CanonicalJsonError> {

@@ -1,14 +1,17 @@
 //! HOST-READ-3: the object grid query grammar (v1) and its evaluation.
+//!
 //! The grammar is parsed and validated against the type's effective
 //! properties, every violation reported at once with a pointer into the
 //! request. Filtering and sorting run over the rows the caller may see,
 //! never over values it may not:
+//!
 //! - a withheld row matches no filter clause, not even `empty`, `present` or
 //!   `ne`; a missing value matches only `empty`;
 //! - missing and withheld values sort last in both directions, as one tail
 //!   group in id order;
 //! - nothing value-derived reaches a withheld row's record, the cursor or the
 //!   counts.
+//!
 //! The cursor carries no value: a digest of the type and normalized query,
 //! digests of the scope and the caller, the snapshot, and the resume position
 //! (a plain listing's last row id, or a digest of it under a sort or filter),
@@ -880,6 +883,7 @@ fn duration_nanos(text: &str) -> Option<i128> {
 /// One row as the query sees it: `None` when its values are withheld.
 pub(crate) type RowValues<'a> = Option<&'a BTreeMap<String, RuntimeValue>>;
 
+/// Whether a row matches every clause (D67: a withheld row matches none).
 pub(crate) fn matches(filter: &[Clause], values: RowValues<'_>) -> bool {
     filter.iter().all(|clause| {
         let Some(values) = values else { return false };

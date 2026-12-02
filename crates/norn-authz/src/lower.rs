@@ -1,12 +1,14 @@
 //! `AccessIR` → Cedar policy compiler.
+//!
 //! Every [`AccessRule`] lowers to exactly one Cedar `permit`:
 //!
 //! ```text
 //! @id("<ruleId>")
-//! permit (
+//! permit.
 //!   principal is Norn::Actor,
 //!   action in [Norn::Action::"<actionId>", ...],
-//!  resource is <a::b::Type>.
+//!   resource is <a::b::Type>
+//! )
 //! when {
 //!   principal.scope == context.scope &&
 //!   resource.scope == context.scope &&

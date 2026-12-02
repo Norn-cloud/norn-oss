@@ -7,7 +7,8 @@
     reason = "VIEW-ROWS-1 native conformance"
 )]
 
-//! A `ViewIR` v1 transform evaluated over one authorized cell snapshot.
+//! A `ViewIR` v1 transform evaluated over one authorized cell snapshot
+//! (VIEW-ROWS-1, VIEW-LINEAGE-1, VIEW-ENGINE-1).
 
 use norn_cell::test_door::TestCommit as _;
 use std::collections::{BTreeMap, BTreeSet};

@@ -1,4 +1,5 @@
 //! `MappingIR` compilation and application.
+//!
 //! [`super::compile_mapping_artifact`] lowers an admitted mapping to ordinary runtime
 //! primitives (AGENTS.md: connectors compile to actions, object patches,
 //! and ledger events):
@@ -15,6 +16,7 @@
 //!   the source fields the rule reads) or declares a gap for, and the source
 //!   fields it ignores. The ontology lint consumes it; the artifact-set
 //!   check refuses a mapping that leaves a required member uncovered.
+//!
 //! Integer properties travel as JSON numbers; decimals as exact decimal
 //! strings (OPEN-DECISIONS, the encoding of decimal defaults); text,
 //! dates, timestamps, durations, and enums as strings.
@@ -1732,11 +1734,12 @@ impl CompiledMapping {
             .map_err(|refusals| refusals.iter().map(RowRefusal::diagnostic).collect())
     }
 
-    /// [`Self::apply`], with each refusal explained: the
+    /// [`Self::apply`], with each refusal explained (MAP-EXPLAIN-1): the
     /// mapping rule (map) that refused the row and, when a source field does
     /// not conform to its declared type, that field, its value and the
     /// declared type, so a quarantined row says what to fix without parsing
     /// a message.
+    ///
     /// # Errors
     /// As [`Self::apply`], one [`RowRefusal`] per refused map and row.
     pub fn apply_explained(
@@ -1749,7 +1752,8 @@ impl CompiledMapping {
 
     /// [`Self::apply_explained`] under an exact runtime [`Derivation`]:
     /// retained evidence is verified under the derivation it was captured
-    /// with, never re-derived implicitly under a newer one.
+    /// with, never re-derived implicitly under a newer one (MAP-DERIVATION-1).
+    ///
     /// # Errors
     /// As [`Self::apply_explained`].
     pub fn apply_derived(
@@ -2190,6 +2194,7 @@ impl CompiledMapping {
     /// the key rules must evaluate. A guarded map requires a complete source
     /// record (every declared input field present and conforming) because a
     /// partial delete cannot safely select a conditional branch.
+    ///
     /// # Errors
     ///
     /// A map whose subject or source-record rule does not yield a non-empty
@@ -3098,7 +3103,7 @@ impl Derivation {
     }
 }
 
-/// One map's refusal of one source row: the stable code, the
+/// One map's refusal of one source row (MAP-EXPLAIN-1): the stable code, the
 /// mapping rule that refused it, the document it came from and, when a
 /// source field does not conform to its declared type, which field, what it
 /// held and what was declared.

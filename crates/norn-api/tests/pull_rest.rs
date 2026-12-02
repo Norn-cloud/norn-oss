@@ -1,6 +1,7 @@
 //! recorded responses of an `ERPNext` site and an Odoo database, pulled
 //! by the generic engine from each fixture pack's `norn.pull/1` profile, land as
 //! canonical objects through the cell's own mapping path (`DevHost::ingest`).
+//!
 //! The responses are each API's first pages, recorded from the real APIs over
 //! synthetic rows (fixtures/connectors/rest); a request for a later page gets an
 //! empty page.

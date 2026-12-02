@@ -1,5 +1,6 @@
 //! DIRTY-DATA-WEDGE: adversarial multi-source data-plane stress tests on a real
 //! file-backed `SqliteCell`.
+//!
 //! Exercises realistic dirty-data failures across `ERPNext`, Shopify, Odoo and
 //! CRM/Billing multi-source feeds:
 //! 1. Dirty nulls, partial updates and mapping-gap provenance (`SOURCE-AGREE-1`).

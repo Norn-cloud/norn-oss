@@ -1,4 +1,5 @@
 //! Admission checks for bounded predicate-keyed action slices (`SliceKey::Predicate`).
+//!
 //! Predicate slices share the exact indexed-scalar property rule with bounded
 //! action aggregates (`crate::predicate_property`), ensuring hosts can fence
 //! and verify every matching object without a type scan or silent truncation.

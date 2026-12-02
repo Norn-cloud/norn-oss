@@ -16,6 +16,7 @@
 )]
 
 //! The decision-result commit path.
+//!
 //! A `DecisionOutput` (fact changes, command records, timer records) becomes
 //! one `CellCommit` through `prepare_decision` and commits through the
 //! in-memory reference `CellHost`. Every refusal — stale `from` state, false

@@ -20,6 +20,7 @@
 
 //! The structural bounds and the static cost bound of
 //! `norn-expr/4`, and the always-metered evaluation budget.
+//!
 //! Over-bound source, depth, node, literal, closure-nesting, and
 //! nested-iteration fixtures are rejected with stable codes; the estimate is
 //! exact for straight-line literal expressions (so the per-opcode model

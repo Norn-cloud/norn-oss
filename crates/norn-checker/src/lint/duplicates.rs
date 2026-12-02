@@ -1,6 +1,7 @@
 //! Exact-duplicate definitions, an error: two object types, two
 //! interfaces, or two shared property types under different names with the
 //! same structure.
+//!
 //! The structure of a definition is its whole serialized form with the
 //! naming and documentation members removed: the definition's own `name`
 //! and `status`, and every `description` at any depth outside literal JSON

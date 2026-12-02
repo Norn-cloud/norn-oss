@@ -1,4 +1,5 @@
 //! What a tool binding does at its provider (piece 6 of ).
+//!
 //! A binding is a **query** (it reads; retrying or replaying it is harmless) or
 //! a **command** (it changes something at the provider). A command runs as a
 //! Core 07 outbound intent, so an ambiguous outcome may be retried only under

@@ -529,7 +529,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         self.derived_mapping_bundle(raw, input, version, Derivation::CURRENT, None)
     }
 
-    /// The bundle `raw` derives under an exact `derivation`.
+    /// The bundle `raw` derives under an exact `derivation` (MAP-DERIVATION-1).
     /// Its address is the capture address every derivation shares, so a replay
     /// of a captured event finds the row it already has; only an explicit
     /// reprocessing (`reprocesses`) gets an address of its own.
@@ -546,7 +546,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
     }
 
     /// [`Self::derived_mapping_bundle`] under an already proven `plan`,
-    /// remembered as derived under it.
+    /// remembered as derived under it (INGEST-DERIVE-ONCE-1).
     fn derive_under(
         &self,
         plan: Arc<MappingPlan>,
@@ -684,6 +684,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
     /// INGEST-GROUP-1: what records of `input` can write and link to under
     /// the active definitions, as identity roots (a subtype and its root
     /// share keys).
+    ///
     /// # Errors
     /// No active definitions, a mapping that does not compile, or a type the
     /// model cannot root (an interface link target): the caller then keeps

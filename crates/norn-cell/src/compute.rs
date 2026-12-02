@@ -154,7 +154,7 @@ pub struct Member {
     pub version: u64,
     /// Operand contributions; a null operand means its predicate excluded this
     /// identity. `None` (wire `null`) when the reader may not see every member
-    /// of the bucket's values: amounts are row values, and
+    /// of the bucket's values (DATA-VALUES-1): amounts are row values, and
     /// one withheld member among visible ones would follow from the totals.
     pub amounts: Option<Vec<Option<Decimal>>>,
     /// The reader holds no Values grant on this member.
@@ -171,6 +171,8 @@ impl Member {
         }
     }
 }
+/// D102: the identity a host's row gate is asked for when it decides every
+/// row of a type alike; a bucket whose members are not listed is gated by it.
 pub const ALL_MEMBERS: &str = ":all";
 impl QueryRow {
     /// DATA-VALUES-1: mark `restricted` members, withhold amounts, and
@@ -225,6 +227,8 @@ pub struct QueryRow {
     /// and when the bucket is `suppressed`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub null_counts: Vec<u64>,
+    /// D102: contributing members, when `members` is not inlined because the
+    /// population exceeds the plan's bound (the analytics engine answered).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub member_count: Option<u64>,
     /// MEMBERSHIP-DIGEST-1 over the members in identity order, present with
@@ -290,7 +294,7 @@ type Bucket = (
 );
 
 /// Each root identity's versioned contributions: one for an ordinary sum, one
-/// per bucket for a snapshot sum.
+/// per bucket for a snapshot sum (METRIC-SNAPSHOT-ASOF-1).
 pub(crate) type Contributions = BTreeMap<String, Vec<(u64, Contribution)>>;
 /// ASOF-KNOWLEDGE-1: an `AsOf` plan admits only a cutoff recorded exactly at its declared
 /// instant; sub-millisecond declarations never match a millisecond clock.
@@ -298,7 +302,7 @@ fn asof_matches(plan: &QuestionPlan, millis: u64) -> bool {
     plan.as_of_instant()
         .is_some_and(|instant| millis_coordinates(millis) == Some(instant))
 }
-/// A question scans under its own bound, not the bound
+/// A question scans under its own bound (), not the bound
 /// on records a slice returns.
 pub(crate) fn question_budget() -> Result<DecodeBudget, CellError> {
     let profile = ResourceLimitProfile::norn_limits_v1();
@@ -476,6 +480,7 @@ impl<E: SqlEngine> CellStore<E> {
 
     /// ASOF-KNOWLEDGE-1 for another engine: the head and receipt a
     /// knowledge cutoff is pinned to, read at its own clock `now`.
+    ///
     /// # Errors
     /// A clock that is not the cutoff's, or an unproven frontier.
     pub(crate) fn knowledge_frame(
@@ -791,8 +796,8 @@ fn collect_live_members<E: SqlEngine>(
 }
 
 /// One live root identity's contributions: its current row's, one per bucket
-/// from every stored version for a snapshot sum, or
-/// its row's at its linked object's time; `true` when
+/// from every stored version for a snapshot sum (METRIC-SNAPSHOT-ASOF-1), or
+/// its row's at its linked object's time (METRIC-GRAIN-LINK-1); `true` when
 /// the row would count but its optional time link is absent.
 pub(crate) fn subject_contributions<E: SqlEngine>(
     reader: &crate::read::StoreReader<'_, E>,

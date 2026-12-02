@@ -1,4 +1,5 @@
 //! GEO-1 (Core 07): the deterministic geo functions.
+//!
 //! The golden values are independent of this crate. Distances were computed
 //! with Python's `math` haversine on H3's authalic radius. Cell indexes came
 //! from the H3 C library (v4, through the `h3` Python package), and the first

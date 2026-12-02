@@ -1,6 +1,7 @@
 //! HOST-INSTALL-1: a running tenant cell takes a pack through
 //! `POST /v1/cell/definitions:plan` and `:apply`, on the same [`Tenant`] the
 //! Durable Object binding drives.
+//!
 //! End to end on a provisioned cell, with the batches fixture pack: a broken
 //! pack is refused with the checker's diagnostic and changes nothing;
 //! a member may not apply; the owner's plan names the new type; an admin's
@@ -8,6 +9,7 @@
 //! mass is refused and a correct one accepted; a restart reopens the cell at
 //! the applied revision; and a law change the stored batches break is held back
 //! with findings naming them.
+//!
 //! These pin decisions of the server's permission and admission system that
 //! no existing property covers.
 #![allow(

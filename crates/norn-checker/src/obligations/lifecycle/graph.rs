@@ -19,7 +19,7 @@ pub struct Edge {
     pub transition: String,
 }
 /// A guard-enabled declared transition whose post-state governing laws refuse
-/// the exit exists in the chart but not in the lawful relation.
+/// (LIFE-SOUND-4): the exit exists in the chart but not in the lawful relation.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Blocked {
     /// Index of the pre-state row.

@@ -1,4 +1,5 @@
 //! `RivetEngine`: [`SqlEngine`] over one Rivet actor's embedded `SQLite`.
+//!
 //! The seam is synchronous and Rivet's `SQLite` is async, so the engine lives on
 //! the actor's cell thread ([`crate::thread`]) and blocks on each statement
 //! from there. With `RivetKit`'s `sqlite-local` feature `SQLite` runs in this

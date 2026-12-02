@@ -1,15 +1,18 @@
-//! Checks for the typed payload roots (.
+//! Checks for the typed payload roots
 //! The envelope payload roots in `norn-ir` decode leniently, so a malformed
 //! member is reported here as a path-based diagnostic rather than failing the
 //! artifact decode. Members added by the typed roots are decoded into their
 //! `norn-ir` types ([`norn_ir::ActionRoot`] members, [`norn_ir::JdmGraph`]);
 //! the members that predate them keep their existing JSON-walking checks in
 //! [`crate::envelope`] unchanged.
+//!
 //! # `RuleIR` v2 / Norn profile hook
+//!
 //! [`validate_rule_ir_v2_payload`] is the entry point for JDM decision graphs:
 //! it checks the typed root members and runs the Norn-profile validator
 //! ([`crate::jdm_profile`]) over the graph and the decision
 //! contract.
+//!
 //! # Typed-root agreement
 //!
 //! `check_typed_root` decodes a payload that its kind validator accepted
@@ -22,7 +25,9 @@
 //! reports any disagreement at the member or array element that fails. The
 //! typed roots mirror the validators' accepted shape, so this never fires for
 //! an accepted payload unless the two drift apart.
+//!
 //! # `EntityIR` v2 entity payloads
+//!
 //! An entity payload with `entityVersion` is the v2 form: exactly one
 //! definition — an [`norn_ir::ObjectTypeDef`] under `objectType`, an
 //! [`norn_ir::InterfaceDef`] under `interface`, an
@@ -35,7 +40,9 @@
 //! `relation` has no v2 form (a v2 relation is a link on its source type), so
 //! a relation payload with `entityVersion` is
 //! [`codes::RELATION_V2_IS_LINK`].
+//!
 //! # Formerly generic members
+//!
 //! Every payload-root member now has a real type. The members that were any
 //! JSON until are checked by their kind validators under the kind's
 //! existing `*.validation.invalid_payload` code: entity `overlaySources`
@@ -2318,6 +2325,7 @@ macro_rules! decode_object {
 /// ([`crate::check_object_type_local`], [`crate::check_interface_local`],
 /// [`crate::check_object_type_extension_local`],
 /// [`crate::check_property_type_catalog_local`]).
+///
 /// This is the per-artifact (T2) check. Semantics that resolve against other
 /// definitions — supertypes, interfaces, link targets and inverse roles,
 /// shared property types, extension targets — are the artifact-set check

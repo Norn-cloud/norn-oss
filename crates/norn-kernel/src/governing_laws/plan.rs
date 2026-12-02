@@ -4,6 +4,7 @@
 //! once per definitions and law set instead of once per catalog; a cell
 //! builds a catalog per commit over one model's definition work, so its
 //! commits share one plan.
+//!
 //! A plan is keyed by the content of the law artifacts it was derived from,
 //! never by their addresses, and lives in the [`crate::DefinitionWork`] of
 //! the definitions it was derived over. Every entry is a pure function of
@@ -206,6 +207,7 @@ impl TypeCatalog<'_> {
 
     /// LAW-COMPLETE-1: the laws that govern `subject`, in retained order,
     /// derived once per plan for a declared type.
+    ///
     /// # Errors
     /// As [`TypeCatalog::governing_laws`].
     pub(crate) fn subject_laws(&self, subject: &ObjectTypeName) -> Derived<Arc<[SubjectLaw]>> {
@@ -229,6 +231,7 @@ impl TypeCatalog<'_> {
 
     /// LAW-LINK-1 / LAW-LINK-MANY-1: [`super::link_law_index`], derived once
     /// per plan.
+    ///
     /// # Errors
     /// As [`super::law_link_reads`].
     pub(crate) fn shared_link_law_index(&self) -> Derived<Arc<LinkLawIndex>> {
