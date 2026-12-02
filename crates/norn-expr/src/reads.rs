@@ -183,6 +183,18 @@ fn element_paths(node: &Node<'_>, alias: Option<&str>, output: &mut BTreeSet<Vec
         output.insert(chain_members(node));
         return;
     }
+    let members = chain_members(node);
+    if !members.is_empty() {
+        suffixed(
+            base,
+            &members,
+            &|n| {
+                matches!(n, Node::Identifier(name) if alias == Some(*name))
+                    || (alias.is_none() && matches!(n, Node::Pointer))
+            },
+            output,
+        );
+    }
     match base {
         Node::Null
         | Node::Bool(_)
@@ -338,12 +350,68 @@ fn root_chain<'n, 'a>(
 ) -> Option<&'n Node<'a>> {
     let base = chain_base(node);
     let Node::Identifier(name) = base else {
+        let members = chain_members(node);
+        if !members.is_empty() {
+            suffixed(
+                base,
+                &members,
+                &|n| matches!(n, Node::Identifier(name) if *name == root),
+                output,
+            );
+        }
         return Some(base);
     };
     if *name == root {
         output.insert(chain_members(node));
     }
     None
+}
+
+fn suffixed(
+    base: &Node<'_>,
+    suffix: &[String],
+    is_root: &dyn Fn(&Node<'_>) -> bool,
+    output: &mut BTreeSet<Vec<String>>,
+) {
+    match base {
+        Node::Conditional {
+            on_true, on_false, ..
+        } => {
+            for branch in [on_true, on_false] {
+                let start = chain_base(branch);
+                let mut members = chain_members(branch);
+                members.extend(suffix.iter().cloned());
+                if is_root(start) {
+                    output.insert(members);
+                } else {
+                    suffixed(start, &members, is_root, output);
+                }
+            }
+        }
+        Node::Null
+        | Node::Bool(_)
+        | Node::Number(_)
+        | Node::String(_)
+        | Node::Identifier(_)
+        | Node::Pointer
+        | Node::Member { .. }
+        | Node::Slice { .. } => {}
+        Node::Parenthesized(_)
+        | Node::TemplateString(_)
+        | Node::Array(_)
+        | Node::Object(_)
+        | Node::Assignments { .. }
+        | Node::Closure { .. }
+        | Node::Root
+        | Node::Interval { .. }
+        | Node::Unary { .. }
+        | Node::Binary { .. }
+        | Node::FunctionCall { .. }
+        | Node::MethodCall { .. }
+        | Node::Error { .. } => {
+            output.insert(Vec::new());
+        }
+    }
 }
 
 pub(crate) fn literal_path(node: &Node<'_>) -> Option<Vec<String>> {
@@ -936,6 +1004,17 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(paths("(slice.invoice).status"), ["invoice.status"]);
+        assert_eq!(
+            paths("len((slice.use_primary ? slice.primary : slice.backup).invoices) == 0"),
+            [
+                "backup",
+                "backup.invoices",
+                "primary",
+                "primary.invoices",
+                "use_primary"
+            ]
+        );
+        assert_eq!(paths("(slice.a ?? slice.b).invoice"), ["", "a", "b"]);
         assert_eq!(paths("(slice['invoice'])['status']"), ["invoice.status"]);
         assert_eq!(paths("slice.invoice[input.key].status"), ["invoice"]);
         assert_eq!(paths("slice[input.key].invoice.status"), [""]);
