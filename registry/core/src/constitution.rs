@@ -317,7 +317,8 @@ fn observation() -> Value {
             | ObservationEvent::ObservedTransition { .. }
             | ObservationEvent::DataQualityFinding { .. }
             | ObservationEvent::ObservedDeleted { .. }
-            | ObservationEvent::ObservedRecreated { .. } => {}
+            | ObservationEvent::ObservedRecreated { .. }
+            | ObservationEvent::DisputeResolved { .. } => {}
         }
         let ObservationId(_) = id;
     }

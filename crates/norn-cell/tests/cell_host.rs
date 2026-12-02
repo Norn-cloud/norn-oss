@@ -3077,8 +3077,8 @@ fn put_entry(cell: &mut OrderCell, id: &str, values: serde_json::Value) {
     let key = FactKey::new("books.Entry", id);
     let expected = cell.load(&key).expect("loads").version;
     cell.commit(w_commit(vec![fw_put(
-        None,
-        None,
+        key,
+        expected,
         serde_json::from_value(values).expect("values"),
     )]))
     .expect("entry written");
@@ -3622,7 +3622,7 @@ fn put(cell: &mut LawNative, write: ForkPut) -> String {
         Vec::new()
     };
     let outcome = cell.commit(CellCommit {
-        writes: vec![fw_put(None, None, law_values(write.value))],
+        writes: vec![fw_put(key, expected, law_values(write.value))],
         events: vec![write.value],
         effects,
         ..CellCommit::empty()
@@ -3996,7 +3996,7 @@ fn r2_put_fact<S: SqlEngine>(
     let mut commit = CellCommit::empty();
     commit.writes.push(fw_put(
         fact_key,
-        None,
+        expected,
         serde_json::from_value(values).expect("values"),
     ));
     cell.commit(commit).expect("seed fact");
