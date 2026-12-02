@@ -797,6 +797,7 @@ pub(crate) fn run_question(
     path: &Path,
     out: Option<&Path>,
     tool_root: Option<&Path>,
+    allow_empty: bool,
 ) -> Result<String, AuthoringFailure> {
     let mut budget = InvocationBudget::new();
     let (parent_dir, file_name, content) = open_single_ts_file_pinned(path, &mut budget)?;
@@ -820,6 +821,7 @@ pub(crate) fn run_question(
         vpath,
         mounted.effect_dist_prefix,
         CompilerLimits::default(),
+        allow_empty,
     )
     .map_err(|err| AuthoringFailure::Io(err.to_string()))?;
     match outcome {

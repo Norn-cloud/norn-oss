@@ -381,8 +381,8 @@ export function compileFile(file: string, options: FlowCompileOptionsInput): Flo
 }
 
 /** Compile standalone `Norn.question` declarations via native `norn question`. */
-export function compileQuestions(file: string): QuestionsCompileResult {
-  const run = runNorn(["question", resolve(file), "--tool-root", TOOL_ROOT])
+export function compileQuestions(file: string, options: { readonly allowEmpty?: boolean } = {}): QuestionsCompileResult {
+  const run = runNorn(["question", resolve(file), "--tool-root", TOOL_ROOT, ...(options.allowEmpty ? ["--allow-empty"] : [])])
   if (run.exitCode === 0) {
     return { ok: true, questions: JSON.parse(run.stdout) as ReadonlyArray<Json> }
   }

@@ -164,6 +164,9 @@ pub(crate) struct QuestionArgs {
     /// Optional path to `tools/norn-ts` containing pinned `node_modules/effect`.
     #[arg(long)]
     pub(crate) tool_root: Option<PathBuf>,
+    /// Print `[]` for a module that declares no `Norn.question` instead of failing.
+    #[arg(long)]
+    pub(crate) allow_empty: bool,
 }
 
 /// Arguments for `norn dashboard`.
@@ -671,7 +674,12 @@ pub(crate) fn execute_profile(args: &ProfileArgs) -> CommandOutput {
 
 /// Executes `norn question`.
 pub(crate) fn execute_question(args: &QuestionArgs) -> CommandOutput {
-    match ts::run_question(&args.path, args.out.as_deref(), args.tool_root.as_deref()) {
+    match ts::run_question(
+        &args.path,
+        args.out.as_deref(),
+        args.tool_root.as_deref(),
+        args.allow_empty,
+    ) {
         Ok(output) => CommandOutput::ok(output),
         Err(failure) => failure.into_output(),
     }

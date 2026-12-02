@@ -95,6 +95,45 @@ pub(crate) fn bind_source_schemas(artifacts: &[Value]) -> Vec<Value> {
         .collect()
 }
 
+fn trusted_copy(artifact_id: &str) -> Option<&'static Vec<u8>> {
+    static BASE: std::sync::OnceLock<BTreeMap<String, Vec<u8>>> = std::sync::OnceLock::new();
+    BASE.get_or_init(|| {
+        crate::base::SOURCES
+            .iter()
+            .filter_map(|source| {
+                let value = RuntimeValue::from_json_text(source).ok()?;
+                let id = serde_json::from_str::<Value>(source)
+                    .ok()?
+                    .get("artifactId")?
+                    .as_str()?
+                    .to_owned();
+                Some((id, value.canonical_json().ok()?))
+            })
+            .collect()
+    })
+    .get(artifact_id)
+}
+
+fn matches_trusted_base(envelope: &ArtifactEnvelope, value: &RuntimeValue) -> Result<(), Refused> {
+    let Some(expected) = trusted_copy(&envelope.artifact_id) else {
+        return Err(Refused::one(
+            "norn.dev.untrusted_base",
+            format!("{} is not in the host's trusted base", envelope.artifact_id),
+        ));
+    };
+    if value.canonical_json().ok().as_deref() == Some(expected.as_slice()) {
+        Ok(())
+    } else {
+        Err(Refused::one(
+            "norn.dev.untrusted_base",
+            format!(
+                "{} differs from the host's trusted base copy",
+                envelope.artifact_id
+            ),
+        ))
+    }
+}
+
 /// Admit `artifacts` with the shared checker. Any `core.` or `std.` artifact is
 /// the retained trusted base, as the cell host treats it.
 ///
@@ -134,6 +173,7 @@ pub(crate) fn admit(
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for (envelope, value) in envelopes.iter().zip(values.iter()) {
         if trusted(envelope) {
+            matches_trusted_base(envelope, value)?;
             base.push(envelope.clone());
             base_values.push(value.clone());
         } else {
@@ -344,3 +384,73 @@ pub(crate) fn source_mapped(diagnostics: Vec<Value>, source_map: &[Value]) -> Ve
 #[cfg(test)]
 #[path = "principal_inputs_tests.rs"]
 pub(in crate::dev) mod principal_inputs_tests;
+
+#[cfg(test)]
+mod trusted_base_tests {
+    use serde_json::Value;
+
+    use super::admit;
+
+    fn units() -> Value {
+        serde_json::from_str(include_str!(
+            "../../../../registry/core/artifacts/core.units.json"
+        ))
+        .expect("core.units")
+    }
+
+    #[test]
+    fn the_worker_trusted_base_list_is_the_host_trusted_base() {
+        let listed: Value =
+            serde_json::from_str(include_str!("../../../../registry/core/trusted-base.json"))
+                .expect("trusted-base.json");
+        let mut host: Vec<String> = crate::base::SOURCES
+            .iter()
+            .map(|source| {
+                serde_json::from_str::<Value>(source).expect("base source")["artifactId"]
+                    .as_str()
+                    .expect("artifactId")
+                    .to_owned()
+            })
+            .collect();
+        host.sort();
+        let listed: Vec<String> = listed["artifactIds"]
+            .as_array()
+            .expect("artifactIds")
+            .iter()
+            .map(|id| id.as_str().expect("id").to_owned())
+            .collect();
+        assert_eq!(
+            listed, host,
+            "regenerate registry/core/trusted-base.json from base::SOURCES"
+        );
+    }
+
+    #[test]
+    fn a_project_copy_of_a_base_artifact_must_match_the_trusted_base() {
+        let mut shadowed = units();
+        shadowed["name"] = Value::from("Shadowed units");
+        let refused = admit(&[shadowed], 1_000, false)
+            .map(|_admitted| ())
+            .map_err(|refused| refused.diagnostics)
+            .expect_err("a differing core.units is refused");
+        assert_eq!(refused[0]["code"], "norn.dev.untrusted_base", "{refused:?}");
+        let mut invented = units();
+        invented["artifactId"] = Value::from("core.project_units");
+        let refused = admit(&[invented], 1_000, false)
+            .map(|_admitted| ())
+            .map_err(|refused| refused.diagnostics)
+            .expect_err("a core artifact the host does not carry is refused");
+        assert_eq!(refused[0]["code"], "norn.dev.untrusted_base", "{refused:?}");
+        let same = admit(&[units()], 1_000, false).map_err(|refused| refused.diagnostics);
+        assert!(
+            same.as_ref().map_or_else(
+                |diagnostics| diagnostics
+                    .iter()
+                    .all(|d| d["code"] != "norn.dev.untrusted_base"),
+                |_admitted| true
+            ),
+            "{:?}",
+            same.err()
+        );
+    }
+}

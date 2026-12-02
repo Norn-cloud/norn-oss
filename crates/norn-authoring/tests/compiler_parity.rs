@@ -581,6 +581,7 @@ fn golden_questions_and_dashboards_parity_matches_ts_compiler()
         &program,
         question_vpath,
         CompilerLimits::default(),
+        false,
     )?;
     let QuestionsCompileOutcome::Ok { questions } = question_outcome else {
         return Err("scrap-yield.ts failed to compile questions".into());

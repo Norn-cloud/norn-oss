@@ -563,6 +563,7 @@ pub fn compile_questions_program(
     program: &AuthoringProgram,
     file: &str,
     limits: CompilerLimits,
+    allow_empty: bool,
 ) -> Result<QuestionsCompileOutcome, AuthoringError> {
     let started = CompilerInstant::now();
     let limits = limits.clamped();
@@ -594,7 +595,7 @@ pub fn compile_questions_program(
         tool_root: "/",
         forbid_unsafe_zen: false,
     });
-    match compiler.compile_questions(&mut checker, &mut expansion, sf) {
+    match compiler.compile_questions(&mut checker, &mut expansion, sf, allow_empty) {
         Ok(questions) => Ok(QuestionsCompileOutcome::Ok { questions }),
         Err(err) => Ok(QuestionsCompileOutcome::Err {
             diagnostics: vec![err.into_diagnostic()],
@@ -614,12 +615,13 @@ pub fn compile_questions_vfs(
     file: &str,
     effect_dist_prefix: Option<&str>,
     limits: CompilerLimits,
+    allow_empty: bool,
 ) -> Result<QuestionsCompileOutcome, AuthoringError> {
     let mut program = AuthoringProgram::new(vfs, &[file], profile_checker.profile().clone())?;
     if let Some(prefix) = effect_dist_prefix {
         program = program.with_effect_dist_prefix(prefix);
     }
-    compile_questions_program(profile_checker, &program, file, limits)
+    compile_questions_program(profile_checker, &program, file, limits, allow_empty)
 }
 
 /// Compiles standalone `Norn.dashboard` definitions in `file`.

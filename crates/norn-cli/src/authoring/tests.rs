@@ -284,6 +284,7 @@ fn ts_question_dashboard_and_profile_refusal() -> TestResult {
         path: question_file.clone(),
         out: None,
         tool_root: None,
+        allow_empty: false,
     });
     assert_eq!(
         question_stdout.exit_code, 0,
@@ -307,6 +308,7 @@ fn ts_question_dashboard_and_profile_refusal() -> TestResult {
         path: question_file,
         out: Some(question_out_path.clone()),
         tool_root: None,
+        allow_empty: false,
     });
     assert_eq!(question_written.exit_code, 0);
     assert_eq!(question_written.stdout, "");
