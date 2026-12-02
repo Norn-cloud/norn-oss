@@ -3672,10 +3672,7 @@ fn commit_second_erpnext_connection_at(db_path: &std::path::Path) {
 /// while a flow run is parked refuses the `norn.question@1` step with
 /// `question_step.definition_changed`.
 #[test]
-#[allow(
-    clippy::expect_used,
-    reason = "second connection drift test"
-)]
+#[allow(clippy::expect_used, reason = "second connection drift test")]
 fn second_connection_to_same_connector_drifts_in_flight_question_step() {
     const CASE: &str = "second connection to the same connector";
     let dir = tempfile::tempdir().expect("tempdir");
