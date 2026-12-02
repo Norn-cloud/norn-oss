@@ -269,6 +269,7 @@ fn occurrence() -> Value {
         seq => Some(integer()),
         written => Some(json_ext()),
         linked => Some(json_ext()),
+        attribution => SKIP,
     });
     interface(
         "core.Occurrence",

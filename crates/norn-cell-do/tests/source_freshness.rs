@@ -48,7 +48,7 @@ mod tests {
     const ADMIN: Option<&str> = Some("Bearer fixture:admin@demo");
     const MEMBER: Option<&str> = Some("Bearer fixture:member@demo");
     const T0: u64 = 1_794_484_800_000;
-    const SANDBOX_HOSTS: &str = "erpnext-rest,odoo-rest";
+    const SANDBOX_HOSTS: &str = "erpnext.example,odoo.example";
     const ORDER_DATASET: &str = "Sales Order Item";
 
     const TEST_FIXTURES: &[(&str, &[&str])] = &[

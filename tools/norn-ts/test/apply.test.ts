@@ -414,7 +414,7 @@ test("plan, apply and check name each source question and dashboard they leave o
   const { loadPack } = await import("../src/apply.ts")
   const { HOSTED_READS_REASON } = await import("../src/worker.ts")
   const { TOOL_ROOT } = await import("../src/profile.ts")
-  const { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = await import("node:fs")
+  const { mkdtempSync, readFileSync, rmSync, writeFileSync } = await import("node:fs")
   const { tmpdir } = await import("node:os")
   const { join } = await import("node:path")
   const CLI = join(TOOL_ROOT, "src/cli.ts")
@@ -425,23 +425,26 @@ test("plan, apply and check name each source question and dashboard they leave o
     expect(init.exitCode).toBe(0)
     const fixtures = join(TOOL_ROOT, "fixtures")
     const src = join(dir, "src")
-    mkdirSync(join(src, "support"))
-    copyFileSync(join(fixtures, "flows/sequence.source.ts"), join(src, "sequence.ts"))
-    copyFileSync(join(fixtures, "flows/support/billing.source.ts"), join(src, "support/billing.source.ts"))
-
     const [dashboard] = JSON.parse(readFileSync(join(fixtures, "dashboards/refinery.dashboard.json"), "utf8"))
     const question = dashboard.tiles[0].question
     const documents = [
       { kind: "question", id: question.name, payload: question },
       { kind: "dashboard", id: "demo.refinery", payload: dashboard },
     ]
-    for (const document of documents) writeFileSync(join(src, `${document.id}.json`), JSON.stringify(document))
+    const approval = {
+      kind: "approval",
+      id: "lab.product_review",
+      payload: { action: "lab.product.add", decider: { roles: ["admin"] }, question: "Approve this product?", risk: "low" },
+    }
+    for (const document of [...documents, approval]) {
+      writeFileSync(join(src, `${document.id}.json`), JSON.stringify(document))
+    }
     const key = (d: { kind: string; id: string }) => `${d.kind} ${d.id}`
     const { pack: loaded, omitted } = loadPack(dir, { orgId: "org_hosted", environmentId: "prod" })
     if (!loaded.ok) throw new Error(JSON.stringify(loaded.failures))
     expect(omitted.map(key).sort()).toEqual(documents.map(key).sort())
     expect(new Set(omitted.map((d) => d.reason))).toEqual(new Set([HOSTED_READS_REASON]))
-    expect(loaded.retained.map((d) => d.id)).toEqual(["billing.sequence"])
+    expect(loaded.retained).toEqual([approval])
     const product = loaded.artifacts.find((a) => (a as { artifactId: string }).artifactId === "lab.Product.entity")
     expect((product as { scope: unknown }).scope).toEqual({ orgId: "org_hosted", environmentId: "prod" })
 

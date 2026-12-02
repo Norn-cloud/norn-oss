@@ -53,7 +53,7 @@ mod tests {
 
     const RECORDED_AT: &str = "2026-11-12T12:00:00Z";
     const T0: u64 = 1_794_484_800_000;
-    const SANDBOX_HOSTS: &str = "erpnext-rest,odoo-rest,cursor-mock";
+    const SANDBOX_HOSTS: &str = "erpnext.example,odoo.example,cursor-mock";
 
     /// Fault-injecting SQLite engine wrapper:
     /// - `fail_cursor_write`: fails `_norn_source_cursor` writes inside

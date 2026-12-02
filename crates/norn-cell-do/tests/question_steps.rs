@@ -102,7 +102,7 @@ const TEST_FIXTURES: &[(&str, &[&str])] = &[
 
 const T0: u64 = 1_794_484_800_000;
 const T0_SECS: u64 = T0 / 1_000;
-const SANDBOX_HOSTS: &str = "erpnext-rest";
+const SANDBOX_HOSTS: &str = "erpnext.example";
 const QUESTION_ID: &str = "freshness.order_line_qty";
 const RUN_A_QUESTION_ID: &str = "freshness.run_a_weight";
 const GUARD_FLOW_ID: &str = "ops.question_guard";
