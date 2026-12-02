@@ -91,8 +91,8 @@
     "`effect/Schema#optionalKey`",
     "`effect/Schema#NullOr`",
     "`effect/Schema#brand`",
-    "`effect/unstable/ai/Tool#make`",
-    "`effect/unstable/ai/Toolkit#make`",
+    "`effect/ai/Tool#make`",
+    "`effect/ai/Toolkit#make`",
     "`effect/Effect#runPromise`",
     "`effect/Effect#runPromiseExit`",
     "`effect/Effect#runSync`",
@@ -182,7 +182,7 @@
     "`effect/ConfigProvider`",
     "`effect/Terminal`",
     "`effect/Stdio`",
-    "`effect/unstable/workflow/`",
+    "`effect/workflow/`",
     "`NORN-FLOW-UNSUPPORTED-CALL`",
     "`NORN-FLOW-SYMBOL`",
     "`NORN-FLOW-TYPED-FAILURE-CATCH`",
@@ -246,6 +246,6 @@
     "`reject/bare-return.ts`",
     "`reject/map-block-undefined.ts`",
     "`reject/non-finite-negative.ts`",
-    "sha512-UUyi9QiOW4nySFIBM3KnYbNMd9EZliOdKfBcyLD0mPMPheO2fkuXS5y0opjWc9oqzlJxPQICEGm8gGw3kh9j/w=="
+    "sha512-F5lnrhVrAME4UWzeguo4Wi7PEKzWB9hLWa23FU1ZN5j3mY0EgJkLw0Oi+7Xu06IS+ek6Lyhop1lT3mN0+f6yvQ=="
   ]
 }
