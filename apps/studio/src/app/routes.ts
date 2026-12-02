@@ -40,6 +40,7 @@ export const AppRoute = Route.union(
     View: Route.make("/views/:id", { params: id }),
     ViewEdit: Route.make("/views/:id/edit", { params: id }),
     Workflows: Route.make("/workflows"),
+    Lake: Route.make("/lake"),
     Lab: Route.make("/lab"),
     ModelGraph: Route.make("/model"),
     SemanticMap: Route.make("/map"),

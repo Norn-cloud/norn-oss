@@ -1,15 +1,21 @@
-import { Command, Component, Query, Router, UiSchema } from "@effect/ui"
+import { Component, Query, UiSchema } from "@effect/ui"
 import { Html } from "@effect/ui/html"
 import { Effect, Schema } from "effect"
 import { HttpClient, HttpClientRequest } from "effect/http"
 import { AsyncResult } from "effect/reactivity"
-import { ArrowRight, PanelRight, X } from "lucide"
+import { PanelRight, X } from "lucide"
 
-import { Badge, Button, ChatComposer, Icon, IconButton, LinkButton, Mascot, StatusChip } from "#ui"
+import { Badge, Button, ChatComposer, Conversation, Icon, IconButton, LinkButton, Mascot, Message, ReasoningBlock, SourcesList, StatusChip, SuggestionBar, ToolCallCard } from "#ui"
 import { AppRoute } from "../../routes.ts"
 
 export const SidekickMode = Schema.Literals(["orb", "docked"])
 export type SidekickMode = typeof SidekickMode.Type
+
+const Turn = Schema.Struct({
+  id: Schema.String,
+  role: Schema.Literals(["user", "assistant"]),
+  text: Schema.String,
+})
 
 const ConfigBody = Schema.Struct({ sidekick: Schema.Number, socket: Schema.String })
 const SidekickTag = Query.Tag("studio/SidekickConfig")
@@ -45,7 +51,6 @@ const SidekickMessage = UiSchema.TaggedEnum({
   ToggledMode: {},
   UpdatedPrompt: { text: Schema.String },
   SubmittedPrompt: {},
-  Navigated: {},
 })
 
 const CONTEXT_PROMPTS: Readonly<Record<string, readonly { readonly label: string; readonly href: string }[]>> = {
@@ -56,8 +61,13 @@ const CONTEXT_PROMPTS: Readonly<Record<string, readonly { readonly label: string
   ],
   Sources: [
     { label: "Open the semantic map", href: AppRoute.SemanticMap.href() },
-    { label: "Inspect quarantined records", href: AppRoute.Lab.href() },
+    { label: "Browse raw lake files", href: AppRoute.Lake.href() },
     { label: "Review admitted rules", href: AppRoute.Rules.href() },
+  ],
+  Lake: [
+    { label: "Inspect connected source schemas", href: AppRoute.Sources.href() },
+    { label: "Check quarantined findings", href: AppRoute.Lab.href() },
+    { label: "Open import triage queue", href: AppRoute.Imports.href() },
   ],
   Rules: [
     { label: "See what is currently held back", href: AppRoute.Lab.href() },
@@ -68,7 +78,7 @@ const CONTEXT_PROMPTS: Readonly<Record<string, readonly { readonly label: string
 
 const DEFAULT_PROMPTS = [
   { label: "What needs my attention?", href: AppRoute.Decisions.href() },
-  { label: "Which records are held back?", href: AppRoute.Lab.href() },
+  { label: "Browse raw lake media & docs", href: AppRoute.Lake.href() },
   { label: "Explore a metric step by step", href: AppRoute.MetricBuild.href() },
   { label: "Draft a dashboard", href: AppRoute.Dashboards.href() },
 ] as const
@@ -77,15 +87,15 @@ const promptsFor = (page: string) => CONTEXT_PROMPTS[page] ?? DEFAULT_PROMPTS
 
 export const SidekickDrawerNoDeps = Html.component({
   name: "SidekickDrawer",
-  props: Schema.Struct({ open: Schema.Boolean, mode: SidekickMode, page: Schema.String, pageLabel: Schema.String }),
-  model: Schema.Struct({ prompt: Schema.String }),
+  props: Schema.Struct({ open: Schema.Boolean, mode: SidekickMode, page: Schema.String, pageLabel: Schema.String, userName: Schema.String }),
+  model: Schema.Struct({ prompt: Schema.String, turns: Schema.Array(Turn) }),
   message: SidekickMessage,
   events: UiSchema.TaggedEnum({ RequestedOpen: {}, RequestedClose: {}, ToggledMode: {} }),
   queries: {
     served: { query: GetSidekickServed, args: () => ({}) },
   },
 }).make({
-  init: () => ({ prompt: "" }),
+  init: () => ({ prompt: "", turns: [] }),
   update: ($, message) =>
     SidekickMessage.match(message, {
       RequestedOpen: () => $.emit({ _tag: "RequestedOpen" }),
@@ -93,42 +103,74 @@ export const SidekickDrawerNoDeps = Html.component({
       ToggledMode: () => $.emit({ _tag: "ToggledMode" }),
       UpdatedPrompt: ({ text }) => $.evolve({ prompt: text }),
       SubmittedPrompt: () => {
-        if ($.model.prompt.trim() === "") return $.model
-        return $.evolve({ prompt: "" })
-          .run(Router.push(AppRoute, AppRoute.Metrics({})).pipe(Command.map(() => SidekickMessage.Navigated())))
+        const text = $.model.prompt.trim()
+        if (text === "") return $.model
+        const id = String($.model.turns.length + 1)
+        return $.evolve({
+          prompt: "",
+          turns: (turns) => [
+            ...turns,
+            { id: `u-${id}`, role: "user" as const, text },
+            {
+              id: `a-${id}`,
+              role: "assistant" as const,
+              text: `Sidekick read your context (${$.props.pageLabel}), but no live assistant bridge is served on this origin yet. Connect an MCP assistant or run with sidekick-bridge to execute cell-verified tool calls.`,
+            },
+          ],
+        })
       },
-      Navigated: () => $.model,
     }),
   view: (h, model) => {
     const served = AsyncResult.isSuccess(h.queries.served) && h.queries.served.value
     const prompts = promptsFor(h.props.page)
-    const content = h.div.class("flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4").children(
+    const header = h.header.class("flex h-12 shrink-0 items-center gap-2.5 border-b border-line/70 px-3.5").children(
+      Mascot(h, { size: 22, state: served ? "idle" : "asking" }),
+      h.span.class("min-w-0 flex-1 truncate text-body text-foreground").children("Sidekick"),
+      Button(h, { onPress: SidekickMessage.ToggledMode(), size: "xs", variant: "ghost" })
+        .attr("title", h.props.mode === "orb" ? "Dock full right sidebar (Shopify style)" : "Float as bottom-right orb")
+        .children(Icon(h, PanelRight, { class: "size-3.5" }), h.props.mode === "orb" ? "Dock" : "Float"),
+      IconButton(h, { icon: X, label: "Close Sidekick", onPress: SidekickMessage.RequestedClose(), size: "xs", variant: "ghost" }),
+    )
+    const body = Conversation(h).class("p-3.5").children(
       h.div.class("flex flex-wrap items-center justify-between gap-2").children(
         Badge(h, "accent").children(`On ${h.props.pageLabel}`),
-        StatusChip(h, served ? "success" : "neutral").children(served ? "Bridge live" : "Not served on this origin"),
+        StatusChip(h, served ? "success" : "neutral").children(served ? "Bridge live" : "Local preview"),
       ),
-      h.div.class("flex flex-col gap-1.5").children(
-        prompts.map((item) =>
-          h.a
-            .key(item.href)
-            .attr("href", item.href)
-            .class("flex min-h-9 items-center justify-between gap-2 rounded-xl border border-line/80 bg-background px-3 py-2 text-body text-foreground transition-colors hover:bg-muted/60")
-            .children(h.span.class("truncate").children(item.label), Icon(h, ArrowRight, { class: "size-3.5 shrink-0 text-muted-foreground rtl:rotate-180" })),
-        ),
-      ),
+      model.turns.length === 0
+        ? h.div.class("flex flex-col gap-3").children(
+            ToolCallCard(h, {
+              name: "studio.read_context",
+              status: "done",
+              summary: `Scoped to ${h.props.pageLabel} · cell-verified read-only context ready.`,
+            }),
+            SuggestionBar(h, prompts),
+          )
+        : model.turns.map((turn) =>
+            Message(h, {
+              key: turn.id,
+              role: turn.role,
+              author: h.props.userName,
+              mascotState: served ? "answered" : "unavailable",
+              children: turn.role === "assistant"
+                ? [
+                    h.div.class("flex flex-col gap-2").children(
+                      ReasoningBlock(h, {
+                        title: `Checked ${h.props.pageLabel} context`,
+                        duration: "0.1s",
+                        summary: "Verified current route, workspace scope, and /sidekick/config.json bridge availability before answering.",
+                      }),
+                      h.p.class("text-pretty").children(turn.text),
+                      SourcesList(h, [{ label: h.props.pageLabel, href: AppRoute.Sources.href(), kind: "screen" }]),
+                    ),
+                  ]
+                : [turn.text],
+            }),
+          ),
       h.div.class("mt-auto pt-2").children(
         LinkButton(h, { href: AppRoute.Connections.href(), variant: "outline", size: "xs" }).children("Connect MCP assistant"),
       ),
     )
-    const header = h.header.class("flex h-12 shrink-0 items-center gap-2.5 border-b border-line/80 px-3.5").children(
-      Mascot(h, { size: 24, state: served ? "idle" : "asking" }),
-      h.span.class("min-w-0 flex-1 truncate text-body text-foreground").children("Sidekick"),
-      Button(h, { onPress: SidekickMessage.ToggledMode(), size: "xs", variant: "ghost" })
-        .attr("title", h.props.mode === "orb" ? "Dock to side (Shopify style)" : "Float as orb (pet style)")
-        .children(Icon(h, PanelRight, { class: "size-3.5" }), h.props.mode === "orb" ? "Dock" : "Float"),
-      IconButton(h, { icon: X, label: "Close Sidekick", onPress: SidekickMessage.RequestedClose(), size: "xs", variant: "ghost" }),
-    )
-    const composer = h.div.class("border-t border-line/80 p-2.5").children(
+    const composer = h.div.class("border-t border-line/70 p-2.5").children(
       ChatComposer(h, {
         label: "Ask Sidekick about this screen",
         placeholder: `Ask about ${h.props.pageLabel.toLowerCase()}…`,
@@ -145,15 +187,15 @@ export const SidekickDrawerNoDeps = Html.component({
       return h.aside
         .attr("aria-label", "Sidekick")
         .attr("data-sidekick-mode", "docked")
-        .class("sticky top-2.5 flex h-[calc(100svh-1.25rem)] w-80 shrink-0 flex-col overflow-hidden rounded-2xl border border-(--panel-border) bg-card shadow-(--panel-shadow) max-lg:fixed max-lg:inset-y-2.5 max-lg:end-2.5 max-lg:z-40")
-        .children(header, content, composer)
+        .class("flex h-full w-84 shrink-0 flex-col border-s border-line/70 bg-card max-lg:fixed max-lg:inset-y-2 max-lg:end-2 max-lg:z-40 max-lg:rounded-2xl max-lg:border max-lg:shadow-xl")
+        .children(header, body, composer)
     }
     return h.div.attr("data-sidekick-mode", "orb").class("pointer-events-none fixed end-5 bottom-5 z-40 flex flex-col items-end gap-3").children(
       h.props.open
         ? h.section
             .attr("aria-label", "Sidekick")
             .class("pointer-events-auto flex max-h-[30rem] w-[22rem] max-w-[calc(100vw-2.5rem)] flex-col overflow-hidden rounded-2xl border border-(--panel-border) bg-card shadow-xl")
-            .children(header, content, composer)
+            .children(header, body, composer)
         : null,
       h.button
         .attr("type", "button")

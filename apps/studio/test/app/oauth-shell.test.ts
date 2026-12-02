@@ -41,9 +41,9 @@ test("oauth sign-in and consent reject expired queries and show workspace contex
 
 test("sidekick drawer reports bridge status honestly in both orb and docked modes", () =>
   Effect.gen(function* () {
-    const orb = yield* HtmlScene.make(SidekickDrawerNoDeps, { open: true, mode: "orb", page: "Metrics", pageLabel: "Metrics" })
-    orb.loaded("served", false).expect(Locator.text("Not served on this origin")).toExist().expect(Locator.text("On Metrics")).toExist()
-    const docked = yield* HtmlScene.make(SidekickDrawerNoDeps, { open: true, mode: "docked", page: "Sources", pageLabel: "Sources" })
+    const orb = yield* HtmlScene.make(SidekickDrawerNoDeps, { open: true, mode: "orb", page: "Metrics", pageLabel: "Metrics", userName: "Ada" })
+    orb.loaded("served", false).expect(Locator.text("Local preview")).toExist().expect(Locator.text("On Metrics")).toExist()
+    const docked = yield* HtmlScene.make(SidekickDrawerNoDeps, { open: true, mode: "docked", page: "Sources", pageLabel: "Sources", userName: "Ada" })
     docked.loaded("served", true).expect(Locator.text("Bridge live")).toExist().expect(Locator.text("On Sources")).toExist()
   }).pipe(Effect.scoped, Effect.runSync))
 
@@ -52,7 +52,7 @@ test("shell switches skin, direction and sidekick mode cleanly", () =>
     const s = yield* Story.make(Shell, { page: "Home", account })
     expect(s.model.skin).toBe("luma")
     expect(s.model.dir).toBe("ltr")
-    expect(s.model.sidekickMode).toBe("orb")
+    expect(s.model.sidekickMode).toBe("docked")
     s.send(ShellMessage.PickedSkin({ skin: "polar" }))
     expect(s.model.skin).toBe("polar")
     s.send(ShellMessage.ClickedDirection())
@@ -60,10 +60,13 @@ test("shell switches skin, direction and sidekick mode cleanly", () =>
     s.send(ShellMessage.RequestedOpenSidekick())
     expect(s.model.sidekick).toBe(true)
     s.send(ShellMessage.ToggledSidekickMode())
-    expect(s.model.sidekickMode).toBe("docked")
+    expect(s.model.sidekickMode).toBe("orb")
     expect(s.model.subnavOpen).toBe(true)
     s.send(ShellMessage.ToggledSubnav())
     expect(s.model.subnavOpen).toBe(false)
+    expect(s.model.navMode).toBe("sidebar")
+    s.send(ShellMessage.ToggledNavMode())
+    expect(s.model.navMode).toBe("pills")
   }).pipe(Effect.scoped, Effect.runSync))
 
   test("sends on plain Enter and keeps Shift+Enter or IME composition as text", async () => {

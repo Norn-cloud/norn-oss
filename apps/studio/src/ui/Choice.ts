@@ -4,6 +4,7 @@ import { Check, ChevronDown, ChevronsUpDown } from "lucide"
 
 import { buttonClass } from "./Button.ts"
 import { Icon, type IconData } from "./Icon.ts"
+import { SeedAvatar } from "./Identity.ts"
 
 export interface Item {
   readonly value: string
@@ -20,6 +21,7 @@ export interface MenuOptions<M> {
   readonly key?: string
   readonly label: string
   readonly icon?: IconData
+  readonly avatarSeed?: string
   readonly compact?: boolean
   readonly open: boolean
   readonly items: readonly Item[]
@@ -53,12 +55,20 @@ export const Menu = <M>(h: Html.H<M>, options: MenuOptions<M>) =>
                   .attr("aria-label", options.label)
                   .attr("title", options.label)
                   .class(
-                    options.icon === undefined
-                      ? "inline-flex size-9 shrink-0 items-center justify-center rounded-full bg-tone-violet/14 text-meta text-tone-violet ring-1 ring-tone-violet/25 outline-none transition-colors hover:bg-tone-violet/20 focus-visible:outline-2 focus-visible:outline-ring"
-                      : "inline-flex size-9 shrink-0 items-center justify-center rounded-xl text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring",
+                    options.avatarSeed !== undefined
+                      ? "inline-flex size-8 shrink-0 items-center justify-center rounded-full outline-none transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-ring"
+                      : options.icon === undefined
+                        ? "inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-tone-violet/14 text-meta text-tone-violet ring-1 ring-tone-violet/25 outline-none transition-colors hover:bg-tone-violet/20 focus-visible:outline-2 focus-visible:outline-ring"
+                        : "inline-flex size-8 shrink-0 items-center justify-center rounded-xl text-muted-foreground outline-none transition-colors hover:bg-foreground/6 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring",
                   ),
               })
-              .children(options.icon === undefined ? options.label : Icon(h, options.icon, { class: "size-4" }))
+              .children(
+                options.avatarSeed !== undefined
+                  ? SeedAvatar(h, options.avatarSeed, { size: 28 })
+                  : options.icon === undefined
+                    ? options.label
+                    : Icon(h, options.icon, { class: "size-4" }),
+              )
           : menu.trigger({ element: h.button.class(buttonClass("outline", "sm")) }).children(options.label, Icon(h, ChevronDown, { class: "size-3.5 text-muted-foreground" })),
         menu.positioner(h.div.class(POSITIONER)).children(
           menu.popup(h.div.class(POPUP)).children(options.items.map((item) => menu.item({ element: h.div.key(item.value).class(ITEM), value: item.value }).children(item.label))),

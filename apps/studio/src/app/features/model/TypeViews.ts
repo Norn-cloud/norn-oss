@@ -2,7 +2,7 @@ import type { Html } from "@effect/ui/html"
 import { Database, Scale, Shapes, ShieldCheck } from "lucide"
 
 import type { MarkingCatalog } from "#domain/Markings"
-import { Badge, EmptyState, Icon, Panel, Stat, StatStrip, StatusChip, type IconData } from "#ui"
+import { Badge, BrandIcon, EmptyState, Icon, Panel, Stat, StatStrip, StatusChip, type IconData } from "#ui"
 import { cellOwned, conceptTitle, lawHeadline, type Catalog, type Concept, type Source } from "../../../lib/catalog.ts"
 import { AppRoute } from "../../routes.ts"
 import { MarkingChips } from "../markings/MarkingChips.ts"
@@ -17,9 +17,7 @@ const Disc = <M>(h: Html.H<M>, icon: IconData) =>
   h.span.attr("aria-hidden", "true").class("flex size-8 shrink-0 items-center justify-center rounded-(--radius-row) bg-card text-muted-foreground ring-1 ring-line").children(Icon(h, icon))
 
 const Initials = <M>(h: Html.H<M>, name: string) =>
-  h.span.attr("aria-hidden", "true").class("flex size-8 shrink-0 items-center justify-center rounded-xl bg-tone-blue/12 text-meta text-tone-blue ring-1 ring-tone-blue/20").children(
-    name.split(/\s+/).map((part) => part.charAt(0).toUpperCase()).join("").slice(0, 2),
-  )
+  BrandIcon(h, name, { size: 32, class: "rounded-xl shadow-xs" })
 
 export const Systems = <M>(h: Html.H<M>, catalog: Catalog) => {
   const types = catalog.concepts.filter(({ definition }) => definition === "object type")
@@ -95,7 +93,18 @@ export const TypesTable = <M>(h: Html.H<M>, label: string, concepts: readonly Co
             h.td.attr("lang", concept.summaryLang).class(TD, "max-w-md whitespace-normal text-muted-foreground").children(h.span.class("line-clamp-2").children(concept.summary ?? "")),
             h.td.class(TD, "text-end text-muted-foreground").children(String(concept.fields.length)),
             h.td.class(TD, "text-end text-muted-foreground").children(String(concept.relationships.length)),
-            h.td.class(TD, "text-muted-foreground").children([...new Set(concept.feeds.map(({ system }) => system))].join(", ") || "—"),
+            h.td.class(TD, "text-muted-foreground").children(
+              (() => {
+                const fed = [...new Set(concept.feeds.map(({ system }) => system))]
+                return fed.length === 0
+                  ? "—"
+                  : h.span.class("inline-flex flex-wrap items-center gap-2").children(
+                      fed.map((system) =>
+                        h.span.key(system).class("inline-flex items-center gap-1.5").children(BrandIcon(h, system, { size: 15 }), system),
+                      ),
+                    )
+              })(),
+            ),
           ),
         ),
       ),

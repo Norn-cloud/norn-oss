@@ -1,4 +1,4 @@
-import { Activity, Blend, Blocks, BookMarked, ChartBar, ChartLine, ChartPie, Columns2, Database, FileDiff, Fingerprint, GitCompareArrows, GraduationCap, House, Inbox, LayoutDashboard, Map, Network, Plug, Rows3, Settings, ShieldCheck, Table2, Workflow } from "lucide"
+import { Activity, Blend, Blocks, Bookmark, BookMarked, ChartBar, ChartLine, ChartPie, Columns2, Database, FileDiff, Fingerprint, FolderOpen, GitCompareArrows, GraduationCap, House, Inbox, LayoutDashboard, Map, Network, Plug, Rows3, Settings, ShieldCheck, Table2, Workflow } from "lucide"
 
 import type { IconData } from "#ui"
 import type { PageTag } from "../routes.ts"
@@ -31,7 +31,9 @@ export const APPLETS: readonly Applet[] = [DATA, ANALYSIS, OPERATIONS, LEARNING,
 export const DESTINATIONS: readonly Destination[] = [
   { page: "Home", href: "/", label: "Home", icon: House, owns: ["Home"] },
   { page: "Decisions", href: "/decisions", label: "Inbox", icon: Inbox, owns: ["Decisions"] },
+  { page: "Views", href: "/views", label: "Views", icon: Bookmark, applet: DATA, owns: ["Views", "ViewNew", "View", "ViewEdit"] },
   { page: "Records", href: "/objects", label: "Records", icon: Rows3, applet: DATA, owns: ["ObjectTypes", "Records"] },
+  { page: "Lake", href: "/lake", label: "Lake", icon: FolderOpen, applet: DATA, owns: ["Lake"] },
   { page: "Metrics", href: "/metrics", label: "Metrics", icon: ChartLine, applet: ANALYSIS, owns: ["Metrics", "MetricNew", "MetricBuild", "Metric"] },
   { page: "Dashboards", href: "/dashboards", label: "Dashboards", icon: LayoutDashboard, applet: ANALYSIS, owns: ["Dashboards", "DashboardNew", "Dashboard", "DashboardEdit"] },
   { page: "Workflows", href: "/workflows", label: "Workflows", icon: Workflow, applet: OPERATIONS, owns: ["Workflows", "Run"] },

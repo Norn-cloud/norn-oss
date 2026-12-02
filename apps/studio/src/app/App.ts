@@ -13,6 +13,7 @@ import { DashboardEditPage } from "./pages/dashboards/edit/DashboardEditPage.ts"
 import { DashboardNewPage } from "./pages/dashboards/new/DashboardNewPage.ts"
 import { DecisionsPage } from "./pages/decisions/DecisionsPage.ts"
 import { HomePage } from "./pages/HomePage.ts"
+import { LakePage } from "./pages/data/LakePage.ts"
 import { ImportsPage } from "./pages/imports/ImportsPage.ts"
 import { DataLabPage } from "./pages/lab/DataLabPage.ts"
 import { CasesPage } from "./pages/learning/CasesPage.ts"
@@ -86,6 +87,7 @@ const pageFor = <M>(h: Html.H<M>, route: AppRoute, scope: Scope | null) =>
     View: ({ params }) => ViewDetailPage(h, { key: AppRoute.printPath(route), props: { scope, id: params.id } }),
     ViewEdit: ({ params }) => ViewEditorPage(h, { key: AppRoute.printPath(route), props: { scope, id: params.id } }),
     Workflows: () => WorkflowsPage(h, { key: AppRoute.printPath(route), props: { scope } }),
+    Lake: () => LakePage(h, { key: AppRoute.printPath(route), props: { scope } }),
     Lab: () => DataLabPage(h, { key: AppRoute.printPath(route), props: { scope } }),
     ModelGraph: () => SourcesPage(h, { key: "/model", props: { scope, view: "graph" } }),
     SemanticMap: () => SemanticMapPage(h, { key: AppRoute.printPath(route), props: { scope } }),
