@@ -16,4 +16,25 @@ mod tests {
             prop_assert_eq!(receipt_digest_matches(Some(&expected), &actual), expected == actual);
         }
     }
+
+    /// SNAPSHOT-RECEIPT-1, exhaustive over every valid UTF-8 string of type
+    /// `[u8; 2]` (18,304 strings) and every ordered pair of them.
+    #[test]
+    fn only_the_exact_bound_digest_accepts_for_every_two_byte_string() {
+        let strings: Vec<String> = (0..=u16::MAX)
+            .filter_map(|n| String::from_utf8(n.to_be_bytes().to_vec()).ok())
+            .collect();
+        // 128 x 128 ASCII pairs plus 30 x 64 two-byte scalars (C2..=DF, 80..=BF).
+        assert_eq!(strings.len(), 18_304);
+        for expected in &strings {
+            assert!(!receipt_digest_matches(None, expected));
+            assert!(receipt_digest_matches(Some(expected.as_str()), expected));
+            for actual in &strings {
+                assert_eq!(
+                    receipt_digest_matches(Some(expected.as_str()), actual),
+                    expected == actual
+                );
+            }
+        }
+    }
 }

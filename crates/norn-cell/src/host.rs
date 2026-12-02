@@ -1907,6 +1907,7 @@ where
                     } else {
                         linked
                     },
+                    attribution: None,
                 })
             }
             Err(GuardedError::Guard(refusal)) => Err(refusal),

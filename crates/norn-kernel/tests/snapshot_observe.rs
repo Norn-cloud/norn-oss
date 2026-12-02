@@ -597,6 +597,7 @@ fn assert_cancel_observation_events(events: &[ObservationEvent], provenance: &In
         ObservationEvent::ObservedFact {
             event: norn_kernel::FactEvent::Set { property, .. },
             provenance: observed,
+            ..
         } if property.as_str() == "amount" && observed == provenance
     )));
     assert!(events.iter().any(|event| matches!(
@@ -626,6 +627,7 @@ fn assert_cancel_observation_events(events: &[ObservationEvent], provenance: &In
                         ..
                     },
                 provenance: observed,
+                ..
             } if observed == provenance => Some((
                 before_version,
                 after_version,
@@ -1311,6 +1313,7 @@ fn empty_authority_cannot_request_an_unbounded_snapshot_envelope() {
             values: JsonObject::new(),
         },
         provenance: provenance("snapshot.fake"),
+        time_roles: None,
     };
     commit.events = vec![event; 33];
     assert!(

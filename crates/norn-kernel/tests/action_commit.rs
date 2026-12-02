@@ -3270,6 +3270,7 @@ impl CellHost for ConcurrentHost {
             seq,
             written,
             linked,
+            attribution: None,
         })
     }
 

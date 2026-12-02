@@ -957,6 +957,7 @@ fn an_observed_transition_is_no_evidence_for_an_unsealed_update() {
         to: "submitted".into(),
         synthesized: ObservationSynthesis::SnapshotCatchUp,
         provenance: source_provenance(),
+        time_roles: None,
     };
     let (_, moved) = refusal(
         cell.commit(put(

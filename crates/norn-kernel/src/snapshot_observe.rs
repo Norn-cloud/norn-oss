@@ -18,6 +18,7 @@ use crate::cell_host::{
 };
 use crate::commit::{CommitLinks, Projection, linked_subjects};
 use crate::commit_check::{InvariantEvaluationError, InvariantFailure, evaluate_invariants};
+use crate::constitution::ObservationTimeRoles;
 use crate::decision_commit::{
     DecisionRefusal, DecisionTurn, FactEvent, FactSlice, TypeCatalog, modified_event,
     prepare_observed_properties,
@@ -27,6 +28,7 @@ use crate::limits::EnvelopeLimits;
 use norn_expr::TurnFuel;
 
 mod event_wire;
+use event_wire::observed_deleted;
 mod read_findings;
 use read_findings::AuthorizedObservedReadFinding;
 
@@ -53,6 +55,9 @@ pub enum ObservationEvent {
         event: FactEvent,
         /// The source snapshot.
         provenance: InstanceProvenance,
+        /// C2: phenomenon, result and knowledge times; omitted when absent.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        time_roles: Option<ObservationTimeRoles>,
     },
     /// One step of the unique shortest declared path, with guards skipped.
     ObservedTransition {
@@ -70,6 +75,9 @@ pub enum ObservationEvent {
         synthesized: ObservationSynthesis,
         /// The same provenance and observed time on every synthesized step.
         provenance: InstanceProvenance,
+        /// C2: phenomenon, result and knowledge times; omitted when absent.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        time_roles: Option<ObservationTimeRoles>,
     },
     /// One source observation violated a declared constraint or built-in rule.
     /// The source snapshot is retained as lineage; external state is committed.
@@ -89,6 +97,9 @@ pub enum ObservationEvent {
         tombstoned: bool,
         /// The source delete.
         provenance: InstanceProvenance,
+        /// C2: phenomenon, result and knowledge times; omitted when absent.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        time_roles: Option<ObservationTimeRoles>,
     },
     /// A tombstoned object was observed again under the same key: the
     /// tombstone is lifted.
@@ -97,6 +108,9 @@ pub enum ObservationEvent {
         key: FactKey,
         /// The source record that recreated it.
         provenance: InstanceProvenance,
+        /// C2: phenomenon, result and knowledge times; omitted when absent.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        time_roles: Option<ObservationTimeRoles>,
     },
 }
 
@@ -1981,6 +1995,7 @@ pub fn prepare_observed_snapshot(
         .map(|event| ObservationEvent::ObservedFact {
             event,
             provenance: provenance.clone(),
+            time_roles: None,
         })
         .collect();
     for snapshot in lifecycles {
@@ -2005,6 +2020,7 @@ pub fn prepare_observed_snapshot(
             events.push(ObservationEvent::ObservedFact {
                 event,
                 provenance: provenance.clone(),
+                time_roles: None,
             });
         }
     }
@@ -2180,6 +2196,7 @@ fn lift_tombstone(
         events.push(ObservationEvent::ObservedRecreated {
             key: key.clone(),
             provenance: provenance.clone(),
+            time_roles: None,
         });
     }
 }
@@ -2258,11 +2275,7 @@ pub fn prepare_observed_delete(
         // in every onDelete state (cancelled by a command, say): its
         // provenance is kept and `deleted` rules fire. The host's inbox
         // ingests each delete event once.
-        events.push(ObservationEvent::ObservedDeleted {
-            key: key.clone(),
-            tombstoned: false,
-            provenance: provenance.clone(),
-        });
+        events.push(observed_deleted(key, false, provenance));
         if moved {
             vec![FactWrite {
                 key: key.clone(),
@@ -2274,11 +2287,7 @@ pub fn prepare_observed_delete(
         }
     } else {
         events.clear();
-        events.push(ObservationEvent::ObservedDeleted {
-            key: key.clone(),
-            tombstoned: true,
-            provenance: provenance.clone(),
-        });
+        events.push(observed_deleted(key, true, provenance));
         vec![FactWrite {
             key: tombstone,
             expected: buried.version,
@@ -2366,6 +2375,7 @@ fn append_observed_modification(
         events.push(ObservationEvent::ObservedFact {
             event,
             provenance: provenance.clone(),
+            time_roles: None,
         });
     }
     Ok(())
@@ -2411,6 +2421,7 @@ fn reach_on_delete(
                 to: transition.to.clone(),
                 synthesized: ObservationSynthesis::SnapshotCatchUp,
                 provenance: snapshot.provenance.clone(),
+                time_roles: None,
             });
         }
         current.insert(
@@ -2524,6 +2535,7 @@ fn reconcile(
                     to: transition.to.clone(),
                     synthesized: ObservationSynthesis::SnapshotCatchUp,
                     provenance: snapshot.provenance.clone(),
+                    time_roles: None,
                 });
             }
         }

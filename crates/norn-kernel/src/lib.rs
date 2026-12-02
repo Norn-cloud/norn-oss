@@ -18,6 +18,7 @@ mod commit;
 mod commit_check;
 mod commit_order;
 mod commit_versions;
+pub mod constitution;
 mod creator_stamp;
 mod decider;
 pub mod decision_commit;

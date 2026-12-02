@@ -13,6 +13,7 @@ use serde::Deserialize;
 
 use super::{ObservationEvent, ObservationSynthesis};
 use crate::cell_host::FactKey;
+use crate::constitution::ObservationTimeRoles;
 use crate::decision_commit::FactEvent;
 
 #[derive(Clone, Copy)]
@@ -46,7 +47,7 @@ impl ObservationEventOp {
 
     const fn members(self) -> &'static [&'static str] {
         match self {
-            Self::ObservedFact => &["event", "provenance"],
+            Self::ObservedFact => &["event", "provenance", "timeRoles"],
             Self::ObservedTransition => &[
                 "key",
                 "property",
@@ -55,10 +56,11 @@ impl ObservationEventOp {
                 "to",
                 "synthesized",
                 "provenance",
+                "timeRoles",
             ],
             Self::DataQualityFinding => &["fact"],
-            Self::ObservedDeleted => &["key", "tombstoned", "provenance"],
-            Self::ObservedRecreated => &["key", "provenance"],
+            Self::ObservedDeleted => &["key", "tombstoned", "provenance", "timeRoles"],
+            Self::ObservedRecreated => &["key", "provenance", "timeRoles"],
         }
     }
 }
@@ -87,6 +89,8 @@ struct ObservationEventWire {
     fact: Option<DataQualityFinding>,
     #[serde(default, deserialize_with = "present_field")]
     tombstoned: Option<bool>,
+    #[serde(default, deserialize_with = "present_field")]
+    time_roles: Option<ObservationTimeRoles>,
 }
 
 fn present_field<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
@@ -116,6 +120,7 @@ impl ObservationEventWire {
             ("synthesized", self.synthesized.is_some()),
             ("fact", self.fact.is_some()),
             ("tombstoned", self.tombstoned.is_some()),
+            ("timeRoles", self.time_roles.is_some()),
         ];
         if let Some((name, _)) = present
             .into_iter()
@@ -148,6 +153,7 @@ impl<'de> Deserialize<'de> for ObservationEvent {
             ObservationEventOp::ObservedFact => Self::ObservedFact {
                 event: required_field::<_, D::Error>(wire.event, "event")?,
                 provenance: required_field::<_, D::Error>(wire.provenance, "provenance")?,
+                time_roles: wire.time_roles,
             },
             ObservationEventOp::ObservedTransition => Self::ObservedTransition {
                 key: required_field::<_, D::Error>(wire.key, "key")?,
@@ -157,6 +163,7 @@ impl<'de> Deserialize<'de> for ObservationEvent {
                 to: required_field::<_, D::Error>(wire.to, "to")?,
                 synthesized: required_field::<_, D::Error>(wire.synthesized, "synthesized")?,
                 provenance: required_field::<_, D::Error>(wire.provenance, "provenance")?,
+                time_roles: wire.time_roles,
             },
             ObservationEventOp::DataQualityFinding => Self::DataQualityFinding {
                 fact: required_field::<_, D::Error>(wire.fact, "fact")?,
@@ -165,11 +172,27 @@ impl<'de> Deserialize<'de> for ObservationEvent {
                 key: required_field::<_, D::Error>(wire.key, "key")?,
                 tombstoned: required_field::<_, D::Error>(wire.tombstoned, "tombstoned")?,
                 provenance: required_field::<_, D::Error>(wire.provenance, "provenance")?,
+                time_roles: wire.time_roles,
             },
             ObservationEventOp::ObservedRecreated => Self::ObservedRecreated {
                 key: required_field::<_, D::Error>(wire.key, "key")?,
                 provenance: required_field::<_, D::Error>(wire.provenance, "provenance")?,
+                time_roles: wire.time_roles,
             },
         })
+    }
+}
+
+/// The source delete of `key`, with no stated time roles (C2).
+pub(super) fn observed_deleted(
+    key: &FactKey,
+    tombstoned: bool,
+    provenance: &InstanceProvenance,
+) -> ObservationEvent {
+    ObservationEvent::ObservedDeleted {
+        key: key.clone(),
+        tombstoned,
+        provenance: provenance.clone(),
+        time_roles: None,
     }
 }

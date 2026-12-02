@@ -1242,6 +1242,7 @@ fn wrapped_observed_fact_evidence_is_validated_for_an_unsealed_write() {
         vec![ObservationEvent::ObservedFact {
             event: created(&key, json!({ "status": "published", "pages": 1 })),
             provenance,
+            time_roles: None,
         }],
     );
     let (_, wrapped) = refusal(
@@ -1291,6 +1292,7 @@ fn an_observed_transition_cannot_describe_an_unsealed_first_write() {
             to: "submitted".into(),
             synthesized: ObservationSynthesis::SnapshotCatchUp,
             provenance: source_provenance(),
+            time_roles: None,
         },
         "an observed transition names an unsealed first write",
     );
@@ -1303,6 +1305,7 @@ fn an_observed_deletion_cannot_describe_an_unsealed_first_write() {
             key: document(),
             tombstoned: true,
             provenance: source_provenance(),
+            time_roles: None,
         },
         "an observed deletion names an unsealed first write",
     );

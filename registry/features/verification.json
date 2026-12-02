@@ -26,7 +26,6 @@
         "gate:bi-additivity-lean",
         "gate:checker-certificates-correspondence",
         "gate:data-lineage-lean",
-        "gate:owl-time-allen-lean",
         "gate:owl-time-allen-verus",
         "gate:semantics-v1-lean"
       ],
@@ -42,7 +41,6 @@
         "bi-additivity-lean",
         "checker-certificates-correspondence",
         "data-lineage-lean",
-        "owl-time-allen-lean",
         "owl-time-allen-verus",
         "semantics-v1-lean"
       ],

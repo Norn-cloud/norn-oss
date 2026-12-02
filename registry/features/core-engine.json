@@ -27,10 +27,10 @@
         "gate:hosted-timers-quint",
         "gate:hosted-timers-quint-typecheck",
         "gate:hosted-timers-variants",
+        "gate:kernel-inline-verus",
         "gate:kernel-v2-commit-admission",
         "gate:kernel-v2-commit-admission-typecheck",
         "gate:kernel-v2-commit-conformance",
-        "gate:kernel-version-kani",
         "gate:transition-closed-custom-effect-quint",
         "gate:transition-closed-custom-effect-quint-typecheck",
         "gate:transition-domain-authority-quint",
@@ -52,10 +52,10 @@
         "hosted-timers-quint",
         "hosted-timers-quint-typecheck",
         "hosted-timers-variants",
+        "kernel-inline-verus",
         "kernel-v2-commit-admission",
         "kernel-v2-commit-admission-typecheck",
         "kernel-v2-commit-conformance",
-        "kernel-version-kani",
         "transition-closed-custom-effect-quint",
         "transition-closed-custom-effect-quint-typecheck",
         "transition-domain-authority-quint",
@@ -65,7 +65,7 @@
         "drive": "Inspect the bounded Quint/Apalache and Kani gate definitions in `verification/coverage-v1/promoted-gates.json` (run them in CI or a disposable sandbox, never local `cargo`/`rustc`); separately against a local `norn dev` cell, (1) drive a parked approval-gated action (`POST /v1/actions/{actionId}?orgId=<orgId>&environmentId=<environmentId>` with `idempotencyKey` in the JSON body) -> self-approval refusal -> reviewer `POST /v1/decisions/{id}:decide` returning `call: {committed: false, state: \"not_executed\"}` -> requester retry of the exact call to execute the approved action, and (2) exercise hosted timer/outbox scheduling and delivery independently.",
         "observableEndState": "Requester self-approval and stale-revision decisions fail closed with state unchanged; for a parked action, reviewer approval records only the decision and returns `not_executed` until the requester retries the exact call under their own authority (`APPROVAL-RECOVERY-1`), distinct from flow decisions and timer delivery; separately, scheduled hosted timers/outbox work wake and deliver without duplicate execution.",
         "gotchas": [
-          "`hosted-timers-quint`, `hosted-timers-progress-quint`, and `approval-fencing-quint` are bounded Quint/Apalache model checks (5-step / 10-step bounds) and `kernel-version-kani` is a bounded Kani harness — evidence is `bounded`, never `checked-proof`.",
+          "`hosted-timers-quint`, `hosted-timers-progress-quint`, and `approval-fencing-quint` are bounded Quint/Apalache model checks (5-step / 10-step bounds) — evidence is `bounded`, never `checked-proof`; `kernel-inline-verus` is the checked Verus proof of the version successor and committed-deletion predicates.",
           "Keep parked-action approval distinct from flow decisions and timer delivery: reviewer approval of a parked action returns `not_executed` and never executes the action or fires timers until the requester retries the exact call; test with a distinct `--as reviewer` principal."
         ]
       }

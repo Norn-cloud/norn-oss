@@ -232,6 +232,7 @@ fn cell_host_commit_is_one_transaction_for_facts_events_and_enqueue() {
                 version: FactVersion(1),
             }],
             linked: vec![],
+            attribution: None,
         }
     );
     let entry = &cell.ledger()[0];

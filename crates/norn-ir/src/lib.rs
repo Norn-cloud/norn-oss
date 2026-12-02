@@ -68,6 +68,8 @@ pub mod flow_source_map;
 pub mod function;
 pub mod i18n;
 pub mod identifier_limits;
+pub mod interval;
+pub use interval::{ImproperInterval, Interval, IntervalOrdering};
 pub mod jdm;
 pub mod layout;
 pub mod limit_profile;
