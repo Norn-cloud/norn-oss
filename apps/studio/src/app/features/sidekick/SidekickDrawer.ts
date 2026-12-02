@@ -3,9 +3,9 @@ import { Html } from "@effect/ui/html"
 import { Effect, Schema } from "effect"
 import { HttpClient, HttpClientRequest } from "effect/http"
 import { AsyncResult } from "effect/reactivity"
-import { ArrowRight, PanelRight, Send, X } from "lucide"
+import { ArrowRight, PanelRight, X } from "lucide"
 
-import { Badge, Button, Icon, IconButton, LinkButton, Mascot, StatusChip } from "#ui"
+import { Badge, Button, ChatComposer, Icon, IconButton, LinkButton, Mascot, StatusChip } from "#ui"
 import { AppRoute } from "../../routes.ts"
 
 export const SidekickMode = Schema.Literals(["orb", "docked"])
@@ -128,17 +128,17 @@ export const SidekickDrawerNoDeps = Html.component({
         .children(Icon(h, PanelRight, { class: "size-3.5" }), h.props.mode === "orb" ? "Dock" : "Float"),
       IconButton(h, { icon: X, label: "Close Sidekick", onPress: SidekickMessage.RequestedClose(), size: "xs", variant: "ghost" }),
     )
-    const composer = h.form.class("flex items-center gap-2 border-t border-line/80 p-3").on("submit", SidekickMessage.SubmittedPrompt()).children(
-      h.input
-        .attr("type", "search")
-        .attr("aria-label", "Ask Sidekick about this screen")
-        .attr("placeholder", `Ask about ${h.props.pageLabel.toLowerCase()}…`)
-        .class("h-9 min-w-0 flex-1 rounded-full border border-input bg-background px-3.5 text-body text-foreground outline-none focus-visible:outline-2 focus-visible:outline-ring")
-        .value(model.prompt)
-        .on("input", ({ value }) => SidekickMessage.UpdatedPrompt({ text: value })),
-      Button(h, { onPress: SidekickMessage.SubmittedPrompt(), variant: "primary", size: "sm", submit: true, disabled: model.prompt.trim() === "" })
-        .attr("aria-label", "Send")
-        .children(Icon(h, Send, { class: "size-3.5" })),
+    const composer = h.div.class("border-t border-line/80 p-2.5").children(
+      ChatComposer(h, {
+        label: "Ask Sidekick about this screen",
+        placeholder: `Ask about ${h.props.pageLabel.toLowerCase()}…`,
+        value: model.prompt,
+        rows: 2,
+        submitLabel: "Send",
+        footer: [h.span.class("truncate text-meta text-muted-foreground").children("Enter to send · Shift+Enter newline")],
+        onInput: (text) => SidekickMessage.UpdatedPrompt({ text }),
+        onSubmit: SidekickMessage.SubmittedPrompt(),
+      }),
     )
     if (h.props.mode === "docked") {
       if (!h.props.open) return h.div.attr("data-sidekick-closed", "docked")

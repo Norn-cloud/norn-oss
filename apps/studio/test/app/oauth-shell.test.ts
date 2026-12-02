@@ -61,4 +61,15 @@ test("shell switches skin, direction and sidekick mode cleanly", () =>
     expect(s.model.sidekick).toBe(true)
     s.send(ShellMessage.ToggledSidekickMode())
     expect(s.model.sidekickMode).toBe("docked")
+    expect(s.model.subnavOpen).toBe(true)
+    s.send(ShellMessage.ToggledSubnav())
+    expect(s.model.subnavOpen).toBe(false)
   }).pipe(Effect.scoped, Effect.runSync))
+
+  test("sends on plain Enter and keeps Shift+Enter or IME composition as text", async () => {
+    const { sendsOnEnter } = await import("#ui")
+    expect(sendsOnEnter({ key: "Enter", shift: false, composing: false })).toBe(true)
+    expect(sendsOnEnter({ key: "Enter", shift: true, composing: false })).toBe(false)
+    expect(sendsOnEnter({ key: "Enter", shift: false, composing: true })).toBe(false)
+    expect(sendsOnEnter({ key: "a", shift: false, composing: false })).toBe(false)
+  })

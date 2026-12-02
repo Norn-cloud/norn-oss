@@ -2,7 +2,7 @@ import { Command, UiSchema } from "@effect/ui"
 import { Html, HtmlHead, HtmlSubscription } from "@effect/ui/html"
 import { Effect, Schema } from "effect"
 import { HttpClient, HttpClientRequest } from "effect/http"
-import { Languages, Menu as MenuIcon, Moon, Palette, PanelRight, Sun } from "lucide"
+import { Languages, Menu as MenuIcon, Moon, Palette, PanelLeftClose, PanelLeftOpen, PanelRight, Sun } from "lucide"
 
 import { Account } from "#domain/Account"
 import { SessionTag } from "#queries/Session"
@@ -29,6 +29,7 @@ export const ShellMessage = UiSchema.TaggedEnum({
   RequestedOpenSidekick: {},
   RequestedCloseSidekick: {},
   ToggledSidekickMode: {},
+  ToggledSubnav: {},
   PickedSkin: { skin: Skin },
   PickedAccountAction: { value: Schema.String },
   ClickedScheme: {},
@@ -77,8 +78,8 @@ export class SwitchLocalAccount extends Command.Service<SwitchLocalAccount>()("s
   }))
 }
 
-const RAIL_LINK = "flex size-10 items-center justify-center rounded-xl text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring aria-[current=page]:bg-foreground aria-[current=page]:text-background aria-[current=page]:shadow-control"
-const SUB_PILL = "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 text-meta text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring aria-[current=page]:bg-foreground aria-[current=page]:text-background"
+const RAIL_LINK = "flex size-9 items-center justify-center rounded-xl text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring aria-[current=page]:bg-foreground aria-[current=page]:text-background aria-[current=page]:shadow-control"
+const SUB_LINK = "flex h-8 min-w-0 items-center gap-2 rounded-lg px-2.5 text-meta text-muted-foreground outline-none transition-colors hover:bg-muted/80 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring aria-[current=page]:bg-muted aria-[current=page]:text-foreground"
 const MENU_LINK = "flex h-9 min-w-0 items-center gap-2.5 rounded-xl px-3 text-body text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring aria-[current=page]:bg-foreground aria-[current=page]:text-background max-sm:min-h-[44px]"
 
 const isCurrent = (destination: Destination, page: string): boolean => owns(destination, page)
@@ -122,6 +123,25 @@ const NavList = <M>(h: Html.H<M>, page: string, destinations: readonly Destinati
   )
 }
 
+const SubNavList = <M>(h: Html.H<M>, page: string, destinations: readonly Destination[]) => {
+  const groups = [...new Set(destinations.map((destination) => destination.group ?? ""))]
+  return groups.map((group) =>
+    h.div.key(group === "" ? "main" : group).class("flex flex-col gap-0.5").children(
+      group === "" ? null : h.p.class("px-2.5 pt-3 pb-1 text-meta text-subtle-foreground first:pt-1").children(group),
+      destinations
+        .filter((destination) => (destination.group ?? "") === group)
+        .map((destination) =>
+          h.a
+            .key(destination.page)
+            .attr("href", destination.href)
+            .attr("aria-current", isCurrent(destination, page) ? "page" : "false")
+            .class(SUB_LINK)
+            .children(Icon(h, destination.icon, { class: "size-3.5 shrink-0" }), h.span.class("truncate").children(destination.label)),
+        ),
+    ),
+  )
+}
+
 const darkOf = (model: { readonly dark: boolean | null; readonly systemDark: boolean }): boolean => model.dark ?? model.systemDark
 
 const SKIN_ITEMS = [
@@ -140,6 +160,7 @@ export const Shell = Html.component({
     skinMenu: Schema.Boolean,
     sidekick: Schema.Boolean,
     sidekickMode: SidekickMode,
+    subnavOpen: Schema.Boolean,
     skin: Skin,
     dir: Direction,
     dark: Schema.NullOr(Schema.Boolean),
@@ -150,7 +171,7 @@ export const Shell = Html.component({
   slots: ["page"],
   restore: (model) => ({ ...model, nav: false, account: false, skinMenu: false, sidekick: false, accountError: null }),
 }).make({
-  init: () => ({ nav: false, account: false, skinMenu: false, sidekick: false, sidekickMode: "orb", skin: "luma", dir: "ltr", dark: null, systemDark: false, accountError: null }),
+  init: () => ({ nav: false, account: false, skinMenu: false, sidekick: false, sidekickMode: "orb", subnavOpen: true, skin: "luma", dir: "ltr", dark: null, systemDark: false, accountError: null }),
   update: ($, message) =>
     ShellMessage.match(message, {
       RequestedOpenNav: () => $.evolve({ nav: true }),
@@ -162,6 +183,7 @@ export const Shell = Html.component({
       RequestedOpenSidekick: () => $.evolve({ sidekick: true }),
       RequestedCloseSidekick: () => $.evolve({ sidekick: false }),
       ToggledSidekickMode: () => $.evolve({ sidekickMode: (mode) => (mode === "orb" ? "docked" : "orb"), sidekick: true }),
+      ToggledSubnav: () => $.evolve({ subnavOpen: (open) => !open }),
       PickedSkin: ({ skin }) => $.evolve({ skin, skinMenu: false }),
       PickedAccountAction: ({ value }) => {
         const next = $.evolve({ account: false, accountError: null })
@@ -203,12 +225,12 @@ export const Shell = Html.component({
         : null,
       h.nav
         .attr("aria-label", "Applets")
-        .class("sticky top-2.5 hidden h-[calc(100svh-1.25rem)] w-14 shrink-0 flex-col items-center gap-1 rounded-2xl border border-(--panel-border) bg-card py-2.5 shadow-(--panel-shadow) md:flex")
+        .class("sticky top-2.5 hidden h-[calc(100svh-1.25rem)] w-13 shrink-0 flex-col items-center gap-1 rounded-2xl border border-(--panel-border) bg-card py-2.5 shadow-(--panel-shadow) md:flex")
         .children(
           h.a
             .attr("href", AppRoute.Home.href())
             .attr("aria-label", "Norn Studio home")
-            .class("mb-2 flex size-10 items-center justify-center rounded-xl bg-(--mascot-body) text-meta text-white shadow-control")
+            .class("mb-2 flex size-9 items-center justify-center rounded-xl bg-(--mascot-body) text-meta text-white shadow-control")
             .children("N"),
           global.map((destination) => RailLink(h, { href: destination.href, label: destination.label, icon: destination.icon, current: isCurrent(destination, page) })),
           h.div.class("my-1.5 h-px w-6 bg-line"),
@@ -256,32 +278,37 @@ export const Shell = Html.component({
             }),
           ),
         ),
-      h.div.class("flex min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-(--panel-border) bg-canvas shadow-(--panel-shadow) max-md:min-h-svh max-md:rounded-none max-md:border-0").children(
-        showSubnav
-          ? h.header.class("flex min-h-11 shrink-0 items-center gap-2 overflow-x-auto border-b border-line/70 bg-card px-4 py-1.5").children(
-              h.span.class("md:hidden").children(IconButton(h, { icon: MenuIcon, label: "Open navigation", onPress: ShellMessage.RequestedOpenNav(), size: "sm", variant: "ghost" })),
-              h.span.class("shrink-0 text-meta text-muted-foreground").children(applet?.label ?? "Studio"),
-              h.span.attr("aria-hidden", "true").class("text-subtle-foreground").children("/"),
-              h.nav.attr("aria-label", applet?.label ?? "Section").class("flex items-center gap-1").children(
-                submenu.map((destination) =>
-                  h.a
-                    .key(destination.page)
-                    .attr("href", destination.href)
-                    .attr("aria-current", isCurrent(destination, page) ? "page" : "false")
-                    .class(SUB_PILL)
-                    .children(Icon(h, destination.icon, { class: "size-3.5" }), destination.label),
-                ),
+      showSubnav && model.subnavOpen
+        ? h.aside
+            .attr("aria-label", applet?.label ?? "Section")
+            .attr("data-subnav", "open")
+            .class("sticky top-2.5 hidden h-[calc(100svh-1.25rem)] w-44 shrink-0 flex-col rounded-2xl border border-(--panel-border) bg-card p-2 shadow-(--panel-shadow) md:flex")
+            .children(
+              h.div.class("flex h-8 shrink-0 items-center justify-between gap-1 px-2").children(
+                h.span.class("truncate text-meta text-muted-foreground").children(applet?.label ?? "Studio"),
+                IconButton(h, { icon: PanelLeftClose, label: "Collapse sidebar", onPress: ShellMessage.ToggledSubnav(), size: "xs", variant: "ghost" }),
               ),
-              model.sidekickMode === "docked" && !model.sidekick
-                ? h.div.class("ms-auto").children(
-                    Button(h, { onPress: ShellMessage.RequestedOpenSidekick(), size: "xs", variant: "outline" }).children(Icon(h, PanelRight, { class: "size-3.5" }), "Sidekick"),
+              h.nav.attr("aria-label", applet?.label ?? "Section").class("flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto pt-1").children(SubNavList(h, page, submenu)),
+            )
+        : null,
+      h.div.class("flex min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-(--panel-border) bg-canvas shadow-(--panel-shadow) max-md:min-h-svh max-md:rounded-none max-md:border-0").children(
+        h.div.class("flex items-center gap-2 border-b border-line/70 px-3 py-2 md:hidden").children(
+          IconButton(h, { icon: MenuIcon, label: "Open navigation", onPress: ShellMessage.RequestedOpenNav(), size: "sm", variant: "ghost" }),
+          h.span.class("text-body text-foreground").children(here?.label ?? "Studio"),
+        ),
+        (showSubnav && !model.subnavOpen) || (model.sidekickMode === "docked" && !model.sidekick)
+          ? h.div.class("hidden items-center justify-between gap-2 px-5 pt-3 sm:px-7 md:flex").children(
+              showSubnav && !model.subnavOpen
+                ? Button(h, { onPress: ShellMessage.ToggledSubnav(), size: "xs", variant: "ghost" }).children(
+                    Icon(h, PanelLeftOpen, { class: "size-3.5" }),
+                    applet?.label ?? "Menu",
                   )
+                : h.span,
+              model.sidekickMode === "docked" && !model.sidekick
+                ? Button(h, { onPress: ShellMessage.RequestedOpenSidekick(), size: "xs", variant: "outline" }).children(Icon(h, PanelRight, { class: "size-3.5" }), "Sidekick")
                 : null,
             )
-          : h.div.class("flex items-center gap-2 border-b border-line/70 px-3 py-2 md:hidden").children(
-              IconButton(h, { icon: MenuIcon, label: "Open navigation", onPress: ShellMessage.RequestedOpenNav(), size: "sm", variant: "ghost" }),
-              h.span.class("text-body text-foreground").children(here?.label ?? "Studio"),
-            ),
+          : null,
         h.main.attr("id", "main").class("min-w-0 flex-1 overflow-y-auto px-5 py-5 sm:px-7").children(h.slots.page),
       ),
       SidekickDrawer(h, {

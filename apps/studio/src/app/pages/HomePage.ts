@@ -14,7 +14,7 @@ import { isEmptyWorkspace, type Workspace } from "#domain/Workspace"
 import { GetInbox, RetryInbox } from "#queries/Inbox"
 import { EvaluateKeyNumber, GetMetrics } from "#queries/Metrics"
 import { GetWorkspace, RetryWorkspace } from "#queries/Workspace"
-import { Button, EmptyState, Icon, IconBadge, LinkButton, Mascot, PageHeader, Panel, ReadView, Skeleton, StatStrip, type IconData, type IconTone } from "#ui"
+import { ChatComposer, EmptyState, Icon, IconBadge, LinkButton, Mascot, PageHeader, Panel, ReadView, Skeleton, StatStrip, type IconData, type IconTone } from "#ui"
 import { heldRuleTitle } from "../../lib/guarantees.ts"
 import { conceptTitle } from "../../lib/catalog.ts"
 import { AppNavigation } from "../navigation.ts"
@@ -214,16 +214,17 @@ export const HomePageNoDeps = Html.component({
           ? "Your workspace is ready. Follow these steps to bring data in and build your first dashboard."
           : "What needs you, and the numbers that matter. Every item opens where you act on it.",
       }),
-      h.form.attr("aria-label", "Ask Norn").on("submit", HomeMessage.SubmittedAsk()).class("flex min-h-12 items-center gap-2 rounded-2xl border border-(--panel-border) bg-card px-3 py-1.5 shadow-(--panel-shadow)").children(
-        Mascot(h, { size: 24, state: "idle" }),
-        h.input
-          .attr("aria-label", "Ask or tell Norn anything")
-          .attr("placeholder", "Ask or tell Norn anything")
-          .class("min-w-0 flex-1 bg-transparent px-2 text-body outline-none placeholder:text-muted-foreground")
-          .value(model.ask)
-          .on("input", ({ value }) => HomeMessage.UpdatedAsk({ text: value })),
-        Button(h, { onPress: HomeMessage.SubmittedAsk(), variant: "primary", size: "sm", submit: true }).children("Ask"),
-      ),
+      ChatComposer(h, {
+        label: "Ask Norn",
+        placeholder: "Ask or tell Norn anything",
+        value: model.ask,
+        rows: 1,
+        submitLabel: "Ask",
+        submitText: "Ask",
+        lead: [Mascot(h, { size: 22, state: "idle" })],
+        onInput: (text) => HomeMessage.UpdatedAsk({ text }),
+        onSubmit: HomeMessage.SubmittedAsk(),
+      }),
       ReadView(h, workspace, {
         label: "Connecting to workspace",
         onRetry: HomeMessage.ClickedRetryWorkspace(),
