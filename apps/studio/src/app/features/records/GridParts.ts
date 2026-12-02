@@ -54,7 +54,7 @@ export const RecordsTable = (h: Html.H<GridMessage>, options: TableOptions) => {
   const template = `minmax(14rem,1.4fr) ${columns.map((field) => (alignRight(field) ? "minmax(10.5rem,1fr)" : "minmax(11rem,1fr)")).join(" ")}`
   const width = `calc(14rem + ${columns.map((field) => (alignRight(field) ? "10.5rem" : "11rem")).join(" + ") || "0rem"})`
   const ids = records.map(({ id }) => id)
-  return h.div.attr("data-slot", "records-table-frame").class("relative overflow-hidden rounded-(--radius-panel) border border-(--table-border) bg-card shadow-(--panel-shadow)").children(
+  return h.div.attr("data-slot", "records-table-frame").class("relative overflow-hidden rounded-2xl border border-(--table-border) bg-card shadow-(--panel-shadow)").children(
     h.div
       .attr("role", "grid")
       .attr("tabindex", "0")
@@ -64,9 +64,9 @@ export const RecordsTable = (h: Html.H<GridMessage>, options: TableOptions) => {
       .attr("aria-busy", busy ? "true" : "false")
       .attr("aria-activedescendant", records.length > 0 ? `records-row-${active}` : "")
       .on("keydown", ({ key }) => (["ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End", "Enter", " "].includes(key) ? GridMessage.PressedGridKey({ key, ids }) : undefined), { preventDefault: true })
-      .class("max-h-[60vh] overflow-auto text-body outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset", busy && "opacity-70")
+      .class("max-h-[60vh] overflow-x-auto overflow-y-auto text-body outline-none focus-visible:outline-2 focus-visible:outline-ring", busy && "opacity-70")
       .children(
-        h.div.style({ minWidth: width }).children(
+        h.div.class("pe-3").style({ minWidth: width }).children(
           h.div.attr("role", "row").attr("aria-rowindex", "1").class("sticky top-0 z-20 grid border-b border-(--table-border) bg-surface-subtle text-meta text-muted-foreground").style({ gridTemplateColumns: template }).children(
             h.div.attr("role", "columnheader").class(STICKY, "flex items-center gap-1.5 bg-surface-subtle px-3 py-2").children("Record"),
             columns.map((field) => {

@@ -2,7 +2,7 @@ import { UiSchema } from "@effect/ui"
 import { Html } from "@effect/ui/html"
 import { Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
-import { ChartLine, Clock, Cpu, Database, GitCommitHorizontal, Rows3, Split } from "lucide"
+import { Calendar, ChartLine, Clock, Cpu, Database, Filter, GitCommitHorizontal, Rows3, Split } from "lucide"
 
 import { Scope } from "#domain/Account"
 import {
@@ -30,8 +30,8 @@ import {
 } from "#domain/Answer"
 import { plural, stamp } from "#domain/Format"
 import { RefreshAnswers, TraceQuestion, GetCellQuestionCatalog, type CellQuestionCatalog } from "#queries/Questions"
-import { Button, Chart, Drawer, EmptyState, Icon, Menu, Meter, Panel, Skeleton } from "#ui"
-import { systemName } from "../../../lib/catalog.ts"
+import { Badge, Button, Chart, Drawer, EmptyState, Icon, Menu, Meter, Panel, Skeleton } from "#ui"
+import { conceptTitle, systemName } from "../../../lib/catalog.ts"
 import { AppRoute } from "../../routes.ts"
 import { ContributionList, ContributionTable, Exact, MemberTable, OriginChips, RefusedNote } from "./AnswerParts.ts"
 import { DrillAnswer } from "./DrillAnswer.ts"
@@ -52,11 +52,15 @@ export const AnswerViewProps = Schema.Struct({
 })
 export type AnswerViewProps = typeof AnswerViewProps.Type
 
+export const WindowRange = Schema.Literals(["all", "8", "4", "1"])
+export type WindowRange = typeof WindowRange.Type
+
 export const AnswerViewMessage = UiSchema.TaggedEnum({
   ClickedBucket: { key: Schema.String },
   RequestedCloseRecords: {},
   ClickedEvery: {},
   ClickedSources: {},
+  PickedWindow: { range: WindowRange },
   RequestedOpenDrillMenu: { key: Schema.String },
   RequestedCloseDrillMenu: {},
   PickedDrillChoice: { key: Schema.String, value: Schema.String },
@@ -115,7 +119,7 @@ const TraceBody = <M>(h: Html.H<M>, options: { readonly read: AsyncResult.AsyncR
 export const AnswerView = Html.component({
   name: "AnswerView",
   props: AnswerViewProps,
-  model: Schema.Struct({ open: Schema.NullOr(Schema.String), every: Schema.Boolean, sources: Schema.Boolean, drillMenu: Schema.NullOr(Schema.String), drill: Schema.NullOr(Drill) }),
+  model: Schema.Struct({ open: Schema.NullOr(Schema.String), every: Schema.Boolean, sources: Schema.Boolean, window: WindowRange, drillMenu: Schema.NullOr(Schema.String), drill: Schema.NullOr(Drill) }),
   message: AnswerViewMessage,
   queries: {
     trace: { query: TraceQuestion, args: ({ props, model }) => traceArgs(props, model.open) },
@@ -123,13 +127,14 @@ export const AnswerView = Html.component({
     catalog: { query: GetCellQuestionCatalog, args: ({ props, model }) => (model.drillMenu !== null && props.origin === "live" && props.scope !== null ? props.scope : undefined) },
   },
 }).make({
-  init: ($) => ({ open: $.props.openBucket, every: false, sources: false, drillMenu: null, drill: null }),
+  init: ($) => ({ open: $.props.openBucket, every: false, sources: false, window: "all", drillMenu: null, drill: null }),
   update: ($, message) =>
     AnswerViewMessage.match(message, {
       ClickedBucket: ({ key }) => $.evolve({ open: key }),
       RequestedCloseRecords: () => $.evolve({ open: null }),
       ClickedEvery: () => $.evolve({ every: (every) => !every }),
       ClickedSources: () => $.evolve({ sources: true }),
+      PickedWindow: ({ range }) => $.evolve({ window: range }),
       RequestedOpenDrillMenu: ({ key }) => $.evolve({ drillMenu: key }),
       RequestedCloseDrillMenu: () => $.evolve({ drillMenu: null }),
       PickedDrillChoice: ({ key, value }) => {
@@ -145,7 +150,11 @@ export const AnswerView = Html.component({
     }),
   view: (h, model) => {
     const props = h.props
-    const { named, rows, lead, grain } = analysisOf(props)
+    const { named, rows: allRows, lead, grain } = analysisOf(props)
+    const rows =
+      grain === undefined || model.window === "all"
+        ? allRows
+        : allRows.slice(-Number(model.window))
     const answer = props.answer
     const live = props.origin === "live"
     const frame = chartFrame(rows)
@@ -159,7 +168,7 @@ export const AnswerView = Html.component({
     const ratio = rows.some(({ totals }) => totals.length > 1)
     const engine = engineWords(answer)
     const sources = watermarkWords(answer, systemName)
-    const opened = rows.find(({ key }) => key === model.open)
+    const opened = allRows.find(({ key }) => key === model.open)
     const catalog = h.queries.catalog
     const drillItems = (bucket: Bucket) => [
       { value: "records", label: `See the ${plural(bucket.members.length, "record")}` },
@@ -170,17 +179,55 @@ export const AnswerView = Html.component({
           : [{ value: "reading", label: AsyncResult.isFailure(catalog) ? "The cell names nothing to break this out by" : "Reading what the cell can break this out by…", disabled: true }]),
     ]
     const leadBucket = lead.bucket
+    const period = questionPeriod(props.question)
+    const filterClauses = props.question.filter ?? []
+    const objectSet = props.question.objectSet
     return h.section.attr("data-answer", props.question.name).class("flex min-w-0 flex-col gap-5").children(
-      h.div.class("flex flex-col gap-2 px-1").children(
+      h.div.class("flex flex-wrap items-center gap-2 px-1").children(
         props.heading === "none"
           ? null
           : props.heading === "h1"
-            ? h.h1.class("text-title tracking-[-0.025em]").children(named)
+            ? h.h1.class("text-title font-medium tracking-[-0.025em]").children(named)
             : props.heading === "h3"
-              ? h.h3.class("text-heading").children(named)
-              : h.h2.class("text-heading").children(props.link ? h.a.attr("href", AppRoute.Metric.href({ params: { name: props.question.name } })).class("underline-offset-4 hover:underline").children(named) : named),
-        h.p.class("text-body text-muted-foreground").children(`${questionScope(props.question)} · ${questionPeriod(props.question)}`),
-        OriginChips(h, { origin: props.origin, freshness: answer.freshness }),
+              ? h.h3.class("text-heading font-medium").children(named)
+              : h.h2.class("text-heading font-medium").children(props.link ? h.a.attr("href", AppRoute.Metric.href({ params: { name: props.question.name } })).class("underline-offset-4 hover:underline").children(named) : named),
+        h.div.class("flex flex-wrap items-center gap-1.5").children(
+          objectSet === null
+            ? null
+            : h.a
+                .attr("href", AppRoute.Records.href({ params: { type: objectSet } }))
+                .attr("title", questionScope(props.question))
+                .class("inline-flex h-7 items-center gap-1.5 rounded-full bg-tone-blue/12 px-2.5 text-meta text-tone-blue ring-1 ring-tone-blue/25 ring-inset transition-colors hover:bg-tone-blue/18")
+                .children(Icon(h, Rows3, { class: "size-3" }), conceptTitle(objectSet)),
+          ...filterClauses.map((clause, index) =>
+            Badge(h, "accent")
+              .key(`filter:${index}`)
+              .children(Icon(h, Filter, { class: "size-3" }), `${clause.path.property.replaceAll("_", " ")} ${clause.operator === "eq" ? "=" : clause.operator} ${String(clause.value ?? "")}`),
+          ),
+          grain !== undefined && allRows.length > 1
+            ? h.label.class("inline-flex h-7 items-center gap-1.5 rounded-full border border-input bg-card px-2.5 text-meta text-foreground shadow-control").children(
+                Icon(h, Calendar, { class: "size-3 text-muted-foreground" }),
+                h.span.class("sr-only").children("Date range"),
+                h.select
+                  .attr("aria-label", "Date range")
+                  .class("bg-transparent text-meta text-foreground outline-none")
+                  .value(model.window)
+                  .on("change", ({ value }) => {
+                    const decoded = Schema.decodeUnknownOption(WindowRange)(value)
+                    return AnswerViewMessage.PickedWindow({ range: decoded._tag === "Some" ? decoded.value : "all" })
+                  })
+                  .children(
+                    h.option.attr("value", "all").children(`${period === "" ? `All ${allRows.length}` : period} (${allRows.length})`),
+                    allRows.length > 8 ? h.option.attr("value", "8").children(`Last 8 ${grain}s`) : null,
+                    allRows.length > 4 ? h.option.attr("value", "4").children(`Last 4 ${grain}s`) : null,
+                    h.option.attr("value", "1").children(`Latest ${grain}`),
+                  ),
+              )
+            : period === ""
+              ? null
+              : Badge(h, "neutral").children(Icon(h, Calendar, { class: "size-3" }), period),
+          OriginChips(h, { origin: props.origin, freshness: answer.freshness }),
+        ),
         props.refusal === null ? null : RefusedNote(h, props.refusal),
       ),
       h.div.attr("data-answer-lead", "").class("relative overflow-hidden rounded-(--radius-panel) border border-(--panel-border) bg-card p-5 shadow-(--panel-shadow) sm:p-7").children(

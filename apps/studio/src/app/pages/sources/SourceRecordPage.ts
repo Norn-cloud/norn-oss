@@ -261,12 +261,13 @@ const RulesKept = <M>(h: Html.H<M>, concept: Concept) => {
   return Panel(h, {
     title: "Rules it keeps",
     icon: Scale,
+    iconTone: "green",
     action: [h.a.attr("href", AppRoute.Rules.href()).class(LINK).children("All rules")],
     children: [
-      h.div.class("px-3.5 py-2").children(
+      h.div.class("px-4 py-3").children(
         items.length === 0
           ? Note(h, `No rule is declared over ${concept.title.toLowerCase()} records.`)
-          : h.ul.class("space-y-2").children(items.map((item) => h.li.key(item.key).class("flex gap-2 text-body leading-snug text-pretty").children(Icon(h, ShieldCheck, { class: "mt-0.5 size-3.5 text-success" }), item.text))),
+          : h.ul.class("space-y-2").children(items.map((item) => h.li.key(item.key).class("flex gap-2 text-body leading-snug text-pretty").children(Icon(h, ShieldCheck, { class: "mt-0.5 size-3.5 text-tone-green" }), item.text))),
       ),
     ],
   })

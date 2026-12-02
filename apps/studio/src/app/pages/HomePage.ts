@@ -14,7 +14,7 @@ import { isEmptyWorkspace, type Workspace } from "#domain/Workspace"
 import { GetInbox, RetryInbox } from "#queries/Inbox"
 import { EvaluateKeyNumber, GetMetrics } from "#queries/Metrics"
 import { GetWorkspace, RetryWorkspace } from "#queries/Workspace"
-import { Button, EmptyState, Icon, LinkButton, PageHeader, Panel, ReadView, Skeleton, StatStrip, type IconData } from "#ui"
+import { Button, EmptyState, Icon, IconBadge, LinkButton, Mascot, PageHeader, Panel, ReadView, Skeleton, StatStrip, type IconData, type IconTone } from "#ui"
 import { heldRuleTitle } from "../../lib/guarantees.ts"
 import { conceptTitle } from "../../lib/catalog.ts"
 import { AppNavigation } from "../navigation.ts"
@@ -30,29 +30,34 @@ export const HomeMessage = UiSchema.TaggedEnum({
 const liveScope = (workspace: AsyncResult.AsyncResult<Workspace, unknown>): Scope | undefined =>
   AsyncResult.isSuccess(workspace) && workspace.value._tag === "Live" && !isEmptyWorkspace(workspace.value.artifacts) ? workspace.value.scope : undefined
 
-const CHECKLIST = [
-  { title: "Add a source", description: "Connect a system or upload data to bring records into this workspace.", href: AppRoute.Sources.href(), icon: Database },
-  { title: "Model it", description: "Define your object types, relationships, and transforms.", href: AppRoute.Transforms.href(), icon: Blend },
-  { title: "Rules", description: "Add laws, guarantees, and markings to govern every change.", href: AppRoute.Rules.href(), icon: ShieldCheck },
-  { title: "Dashboard", description: "Ask questions and pin live numbers from admitted metrics.", href: AppRoute.Dashboards.href(), icon: LayoutDashboard },
-] as const
+const CHECKLIST: readonly { readonly title: string; readonly description: string; readonly href: string; readonly icon: IconData; readonly tone: IconTone }[] = [
+  { title: "Add a source", description: "Connect a system or upload data to bring records into this workspace.", href: AppRoute.Sources.href(), icon: Database, tone: "blue" },
+  { title: "Model it", description: "Define your object types, relationships, and transforms.", href: AppRoute.Transforms.href(), icon: Blend, tone: "violet" },
+  { title: "Rules", description: "Add laws, guarantees, and markings to govern every change.", href: AppRoute.Rules.href(), icon: ShieldCheck, tone: "green" },
+  { title: "Dashboard", description: "Ask questions and pin live numbers from admitted metrics.", href: AppRoute.Dashboards.href(), icon: LayoutDashboard, tone: "amber" },
+]
 
-const ROW_LINK = "group flex min-h-12 items-center gap-3 rounded-(--radius-row) px-3 py-2 text-body outline-none hover:bg-well-hover focus-visible:outline-2 focus-visible:outline-ring"
+const RECORDED_SURFACES: readonly { readonly title: string; readonly sub: string; readonly href: string; readonly icon: IconData; readonly tone: IconTone }[] = [
+  { title: "Sources & model", sub: "11 object types · 2 systems", href: AppRoute.Sources.href(), icon: Database, tone: "blue" },
+  { title: "Metrics", sub: "Exact answers & charts", href: AppRoute.Metrics.href(), icon: Sigma, tone: "violet" },
+  { title: "Rules & proofs", sub: "Model-checked invariants", href: AppRoute.Rules.href(), icon: ShieldCheck, tone: "green" },
+  { title: "Semantic map", sub: "Graph of islands & links", href: AppRoute.SemanticMap.href(), icon: Blend, tone: "amber" },
+]
 
-const Disc = <M>(h: Html.H<M>, icon: IconData) =>
-  h.span.attr("aria-hidden", "true").class("flex size-8 shrink-0 items-center justify-center rounded-(--radius-row) bg-card text-muted-foreground ring-1 ring-line").children(Icon(h, icon))
+const ROW_LINK = "group flex min-h-12 items-center gap-3 rounded-xl px-3 py-2 text-body outline-none hover:bg-muted/60 focus-visible:outline-2 focus-visible:outline-ring"
 
 const Checklist = <M>(h: Html.H<M>) =>
   Panel(h, {
     title: "Get started",
     icon: ListChecks,
+    iconTone: "violet",
     action: ["4 steps"],
     children: [
       h.ol.class("flex flex-col p-1.5").children(
         CHECKLIST.map((step) =>
           h.li.key(step.href).children(
             h.a.attr("href", step.href).class(ROW_LINK).children(
-              Disc(h, step.icon),
+              IconBadge(h, step.icon, step.tone, "md"),
               h.span.class("min-w-0 flex-1").children(h.span.class("block text-foreground").children(step.title), h.span.class("block text-meta text-muted-foreground").children(step.description)),
               Icon(h, ArrowRight, { class: "size-4 text-subtle-foreground transition-transform group-hover:translate-x-0.5 rtl:rotate-180" }),
             ),
@@ -61,6 +66,26 @@ const Checklist = <M>(h: Html.H<M>) =>
       ),
     ],
   })
+
+const RecordedOverview = <M>(h: Html.H<M>) =>
+  h.div.class("grid gap-3 sm:grid-cols-2 lg:grid-cols-4").children(
+    RECORDED_SURFACES.map((surface) =>
+      h.a
+        .key(surface.href)
+        .attr("href", surface.href)
+        .class("group flex flex-col justify-between gap-4 rounded-2xl border border-(--panel-border) bg-card p-4 shadow-(--panel-shadow) transition-colors hover:border-input")
+        .children(
+          h.div.class("flex items-center justify-between").children(
+            IconBadge(h, surface.icon, surface.tone, "md"),
+            Icon(h, ArrowRight, { class: "size-4 text-subtle-foreground transition-transform group-hover:translate-x-0.5 rtl:rotate-180" }),
+          ),
+          h.div.class("flex flex-col gap-0.5").children(
+            h.span.class("text-body text-foreground").children(surface.title),
+            h.span.class("text-meta text-muted-foreground").children(surface.sub),
+          ),
+        ),
+    ),
+  )
 
 const GroupHead = <M>(h: Html.H<M>, options: { readonly icon: IconData; readonly title: string; readonly count: string; readonly href?: string }) =>
   h.div.class("flex items-center gap-3 px-4 pt-3 pb-1.5").children(
@@ -189,7 +214,8 @@ export const HomePageNoDeps = Html.component({
           ? "Your workspace is ready. Follow these steps to bring data in and build your first dashboard."
           : "What needs you, and the numbers that matter. Every item opens where you act on it.",
       }),
-      h.form.attr("aria-label", "Ask Norn").on("submit", HomeMessage.SubmittedAsk()).class("flex min-h-12 items-center gap-2 rounded-(--radius-search) border border-(--panel-border) bg-card px-2 shadow-(--panel-shadow)").children(
+      h.form.attr("aria-label", "Ask Norn").on("submit", HomeMessage.SubmittedAsk()).class("flex min-h-12 items-center gap-2 rounded-2xl border border-(--panel-border) bg-card px-3 py-1.5 shadow-(--panel-shadow)").children(
+        Mascot(h, { size: 24, state: "idle" }),
         h.input
           .attr("aria-label", "Ask or tell Norn anything")
           .attr("placeholder", "Ask or tell Norn anything")
@@ -253,7 +279,7 @@ export const HomePageNoDeps = Html.component({
                     }),
                   ),
                 )]
-              : [],
+              : [RecordedOverview(h)],
       }),
     )
   },

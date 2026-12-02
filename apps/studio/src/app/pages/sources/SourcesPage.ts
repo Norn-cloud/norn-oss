@@ -61,10 +61,9 @@ const TheModel = <M>(h: Html.H<M>, model: Model, search: string, onSearch: (text
     GROUPS.filter(({ has }) => query !== "" || concepts.some(has)).map(({ label, has }) => {
       const shown = concepts.filter((concept) => has(concept) && matchesSearch(concept, query))
       return h.div.key(label).attr("data-group", label).class("flex flex-col gap-2").children(
-        h.h3.class("text-meta text-muted-foreground").children(label, " ", h.span.class("tabular-nums").children(String(shown.length))),
         shown.length > 0
-          ? Panel(h, { title: label, children: [TypesTable(h, label, shown)] })
-          : h.div.class("rounded-(--radius-well) border border-line").children(EmptyState(h, { icon: Search, title: `Nothing here matches “${query}”.` })),
+          ? Panel(h, { title: label, icon: Database, iconTone: "blue", action: [Badge(h, "info").children(String(shown.length))], children: [TypesTable(h, label, shown)] })
+          : h.div.class("rounded-2xl border border-line bg-card").children(EmptyState(h, { icon: Search, title: `Nothing here matches “${query}”.` })),
       )
     }),
   )
@@ -98,7 +97,7 @@ export const SourcesPageNoDeps = Html.component({
         class: "flex flex-col gap-8",
         success: (loaded: Model) => {
           const catalog = catalogOfModel(loaded)
-          const meta = loaded._tag === "Recorded" ? [Badge(h).attr("title", RECORDED_HINT).children("Recorded")] : []
+          const meta = loaded._tag === "Recorded" ? [Badge(h, "info").attr("title", RECORDED_HINT).children("Recorded")] : []
           if (h.props.view === "graph") return [
             PageHeader(h, { title: "Model graph", meta }),
             ModelGraph(h, { catalog }),
@@ -109,24 +108,36 @@ export const SourcesPageNoDeps = Html.component({
               PageHeader(h, { title: "Records", meta }),
               concepts.length === 0
                 ? EmptyState(h, { icon: Database, title: "No object types installed" })
-                : Panel(h, { title: "Object types", children: [h.ul.class("divide-y divide-line").children(concepts.map((concept) =>
-                    h.li.key(concept.name).children(h.a.attr("href", AppRoute.Records.href({ params: { type: concept.name } })).attr("lang", concept.titleLang)
-                      .class("block rounded-md px-3 py-3 text-body hover:bg-well focus-visible:outline-2 focus-visible:outline-ring").children(concept.title)),
-                  ))] }),
+                : Panel(h, {
+                    title: "Object types",
+                    icon: Database,
+                    iconTone: "blue",
+                    children: [
+                      h.ul.class("divide-y divide-line").children(
+                        concepts.map((concept) =>
+                          h.li.key(concept.name).children(
+                            h.a
+                              .attr("href", AppRoute.Records.href({ params: { type: concept.name } }))
+                              .attr("lang", concept.titleLang)
+                              .class("block rounded-md px-3 py-3 text-body hover:bg-well focus-visible:outline-2 focus-visible:outline-ring")
+                              .children(concept.title),
+                          ),
+                        ),
+                      ),
+                    ],
+                  }),
             ]
           }
           return [
-            h.div.class("flex flex-wrap items-start gap-3").children(
-              h.div.class("min-w-0 flex-1").children(
-                PageHeader(h, {
-                  title: "Sources",
-                  description: "The systems that feed this workspace, and the one model every system's records are mapped into.",
-                  meta,
-                }),
-              ),
-              LinkButton(h, { href: AppRoute.Connections.href(), variant: "primary", size: "sm" }).children(Icon(h, Plus, { class: "size-3.5" }), "Connect a source"),
-            ),
-            Systems(h, catalogOfModel(loaded)),
+            PageHeader(h, {
+              title: "Sources",
+              description: "The systems that feed this workspace, and the one model every system's records are mapped into.",
+              meta: [
+                ...meta,
+                LinkButton(h, { href: AppRoute.Connections.href(), variant: "primary", size: "sm" }).children(Icon(h, Plus, { class: "size-3.5" }), "Connect a source"),
+              ],
+            }),
+            Systems(h, catalog),
             loaded._tag === "Live" ? SourceConnections(h, { props: { scope: loaded.scope } }) : null,
             TheModel(h, loaded, state.search, (text) => SourcesMessage.UpdatedSearch({ text })),
           ]

@@ -39,21 +39,26 @@ test("oauth sign-in and consent reject expired queries and show workspace contex
       .expect(Locator.text("It will act as ada@example.com in Demo.")).toExist()
   }).pipe(Effect.scoped, Effect.runSync))
 
-test("sidekick drawer reports bridge status honestly", () =>
+test("sidekick drawer reports bridge status honestly in both orb and docked modes", () =>
   Effect.gen(function* () {
-    const s = yield* HtmlScene.make(SidekickDrawerNoDeps, { open: true })
-    s.loaded("served", false).expect(Locator.text("Not served on this origin")).toExist()
+    const orb = yield* HtmlScene.make(SidekickDrawerNoDeps, { open: true, mode: "orb", page: "Metrics", pageLabel: "Metrics" })
+    orb.loaded("served", false).expect(Locator.text("Not served on this origin")).toExist().expect(Locator.text("On Metrics")).toExist()
+    const docked = yield* HtmlScene.make(SidekickDrawerNoDeps, { open: true, mode: "docked", page: "Sources", pageLabel: "Sources" })
+    docked.loaded("served", true).expect(Locator.text("Bridge live")).toExist().expect(Locator.text("On Sources")).toExist()
   }).pipe(Effect.scoped, Effect.runSync))
 
-test("shell switches skin, direction and sidekick state cleanly", () =>
+test("shell switches skin, direction and sidekick mode cleanly", () =>
   Effect.gen(function* () {
     const s = yield* Story.make(Shell, { page: "Home", account })
     expect(s.model.skin).toBe("luma")
     expect(s.model.dir).toBe("ltr")
+    expect(s.model.sidekickMode).toBe("orb")
     s.send(ShellMessage.PickedSkin({ skin: "polar" }))
     expect(s.model.skin).toBe("polar")
     s.send(ShellMessage.ClickedDirection())
     expect(s.model.dir).toBe("rtl")
     s.send(ShellMessage.RequestedOpenSidekick())
     expect(s.model.sidekick).toBe(true)
+    s.send(ShellMessage.ToggledSidekickMode())
+    expect(s.model.sidekickMode).toBe("docked")
   }).pipe(Effect.scoped, Effect.runSync))

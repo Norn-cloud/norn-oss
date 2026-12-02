@@ -200,6 +200,7 @@ const Hero = <M>(h: Html.H<M>, declared: GuaranteesDocument, broken: GuaranteesD
     Panel(h, {
       title: GUARANTEE_TITLES["original"] ?? "As declared",
       icon: ShieldCheck,
+      iconTone: "green",
       children: [
         h.div.class("flex flex-col gap-5 px-5 py-5").children(
           h.div.class("flex items-baseline gap-3").children(
@@ -222,6 +223,7 @@ const Hero = <M>(h: Html.H<M>, declared: GuaranteesDocument, broken: GuaranteesD
       : Panel(h, {
           title: "A deliberately broken copy is caught",
           icon: CircleX,
+          iconTone: "rose",
           children: [
             h.div.class("flex flex-col gap-4 px-5 py-5").children(
               h.p.class("text-body text-pretty").children("With the loss rule removed, the model checker finds a case that breaks the rule:"),

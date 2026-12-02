@@ -3,7 +3,7 @@ import { Combobox as KitCombobox, Menu as KitMenu, Select as KitSelect } from "@
 import { Check, ChevronDown, ChevronsUpDown } from "lucide"
 
 import { buttonClass } from "./Button.ts"
-import { Icon } from "./Icon.ts"
+import { Icon, type IconData } from "./Icon.ts"
 
 export interface Item {
   readonly value: string
@@ -11,7 +11,7 @@ export interface Item {
   readonly disabled?: boolean
 }
 
-const POSITIONER = "z-50 outline-none"
+const POSITIONER = "z-50 m-0 border-0 bg-transparent p-0 outline-none"
 const POPUP = "min-w-[12rem] max-h-[min(24rem,var(--available-height,24rem))] overflow-auto rounded-(--radius-popup) border border-(--panel-border) bg-popover p-1.5 text-popover-foreground shadow-popup data-starting-style:opacity-0 data-ending-style:opacity-0 transition-opacity duration-100"
 const ITEM = "flex min-h-8 cursor-default items-center gap-2 rounded-(--radius-row) px-2.5 text-body outline-none select-none data-highlighted:bg-accent data-disabled:opacity-45 max-sm:min-h-[44px]"
 const FIELD = "inline-flex h-9 w-full min-w-0 items-center gap-2 rounded-(--radius-search) border border-input bg-background px-3 text-body text-foreground shadow-control outline-none focus-visible:outline-2 focus-visible:outline-ring data-disabled:opacity-45 max-sm:min-h-[44px]"
@@ -19,6 +19,8 @@ const FIELD = "inline-flex h-9 w-full min-w-0 items-center gap-2 rounded-(--radi
 export interface MenuOptions<M> {
   readonly key?: string
   readonly label: string
+  readonly icon?: IconData
+  readonly compact?: boolean
   readonly open: boolean
   readonly items: readonly Item[]
   readonly onRequestOpen: M
@@ -29,7 +31,11 @@ export interface MenuOptions<M> {
 export const Menu = <M>(h: Html.H<M>, options: MenuOptions<M>) =>
   KitMenu(h, {
     ...(options.key === undefined ? {} : { key: options.key }),
-    props: { open: options.open, items: options.items.map(({ value, label, disabled }) => ({ value, label, disabled: disabled === true })) },
+    props: {
+      open: options.open,
+      items: options.items.map(({ value, label, disabled }) => ({ value, label, disabled: disabled === true })),
+      ...(options.compact === true ? { side: "inline-end" as const, align: "end" as const, sideOffset: 10 } : { sideOffset: 6 }),
+    },
     onEmit: {
       RequestedOpen: () => options.onRequestOpen,
       RequestedClose: () => options.onRequestClose,
@@ -40,7 +46,20 @@ export const Menu = <M>(h: Html.H<M>, options: MenuOptions<M>) =>
     },
     view: (menu) =>
       h.div.class("contents").children(
-        menu.trigger({ element: h.button.class(buttonClass("outline", "sm")) }).children(options.label, Icon(h, ChevronDown, { class: "size-3.5 text-muted-foreground" })),
+        options.compact === true
+          ? menu
+              .trigger({
+                element: h.button
+                  .attr("aria-label", options.label)
+                  .attr("title", options.label)
+                  .class(
+                    options.icon === undefined
+                      ? "inline-flex size-9 shrink-0 items-center justify-center rounded-full bg-tone-violet/14 text-meta text-tone-violet ring-1 ring-tone-violet/25 outline-none transition-colors hover:bg-tone-violet/20 focus-visible:outline-2 focus-visible:outline-ring"
+                      : "inline-flex size-9 shrink-0 items-center justify-center rounded-xl text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring",
+                  ),
+              })
+              .children(options.icon === undefined ? options.label : Icon(h, options.icon, { class: "size-4" }))
+          : menu.trigger({ element: h.button.class(buttonClass("outline", "sm")) }).children(options.label, Icon(h, ChevronDown, { class: "size-3.5 text-muted-foreground" })),
         menu.positioner(h.div.class(POSITIONER)).children(
           menu.popup(h.div.class(POPUP)).children(options.items.map((item) => menu.item({ element: h.div.key(item.value).class(ITEM), value: item.value }).children(item.label))),
         ),

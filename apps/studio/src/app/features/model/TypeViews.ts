@@ -17,8 +17,8 @@ const Disc = <M>(h: Html.H<M>, icon: IconData) =>
   h.span.attr("aria-hidden", "true").class("flex size-8 shrink-0 items-center justify-center rounded-(--radius-row) bg-card text-muted-foreground ring-1 ring-line").children(Icon(h, icon))
 
 const Initials = <M>(h: Html.H<M>, name: string) =>
-  h.span.attr("aria-hidden", "true").class("flex size-8 shrink-0 items-center justify-center rounded-(--radius-row) bg-card text-meta text-foreground ring-1 ring-line").children(
-    name.split(/\s+/).map((part) => part.charAt(0)).join("").slice(0, 2),
+  h.span.attr("aria-hidden", "true").class("flex size-8 shrink-0 items-center justify-center rounded-xl bg-tone-blue/12 text-meta text-tone-blue ring-1 ring-tone-blue/20").children(
+    name.split(/\s+/).map((part) => part.charAt(0).toUpperCase()).join("").slice(0, 2),
   )
 
 export const Systems = <M>(h: Html.H<M>, catalog: Catalog) => {
@@ -28,13 +28,14 @@ export const Systems = <M>(h: Html.H<M>, catalog: Catalog) => {
   const own = catalog.systems.filter(cellOwned)
   return h.div.class("flex flex-col gap-3").children(
     StatStrip(h).children(
-      Stat(h, { icon: Database, label: "Connected systems", value: String(outside.length), sub: outside.map(({ name }) => name).join(" · ") || "none mapped yet" }),
-      Stat(h, { icon: Shapes, label: "Object types", value: String(types.length), sub: `built on ${catalog.concepts.length - types.length} shared interfaces` }),
-      Stat(h, { icon: Scale, label: "Links between them", value: String(links), sub: "declared once, read the same from every system" }),
+      Stat(h, { icon: Database, iconTone: "blue", label: "Connected systems", value: String(outside.length), sub: outside.map(({ name }) => name).join(" · ") || "none mapped yet" }),
+      Stat(h, { icon: Shapes, iconTone: "violet", label: "Object types", value: String(types.length), sub: `built on ${catalog.concepts.length - types.length} shared interfaces` }),
+      Stat(h, { icon: Scale, iconTone: "green", label: "Links between them", value: String(links), sub: "declared once, read the same from every system" }),
     ),
     Panel(h, {
       title: "Connected systems",
       icon: Database,
+      iconTone: "blue",
       children: [
         outside.length === 0
           ? EmptyState(h, { icon: Database, title: "No mapped system", description: "No admitted mapping feeds this cell from a source system yet." })

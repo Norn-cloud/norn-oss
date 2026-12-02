@@ -2,7 +2,8 @@ import { UiSchema } from "@effect/ui"
 import { Html } from "@effect/ui/html"
 import { Schema } from "effect"
 
-import { Icon, type IconData } from "./Icon.ts"
+import { IconBadge, type IconTone } from "./Badge.ts"
+import type { IconData } from "./Icon.ts"
 
 export const ChartTone = Schema.Literals(["trend", "positive", "warning", "danger", "neutral"])
 export type ChartTone = typeof ChartTone.Type
@@ -229,13 +230,16 @@ export const Chart = Html.component({
                 ),
         ),
       ),
-      h.div.attr("aria-hidden", "true").class("relative ms-14 h-4").children(
+      h.div.attr("aria-hidden", "true").class("relative ms-14 h-5").children(
         props.points.flatMap((point, index) =>
           index % every === 0 || index === props.points.length - 1
             ? [
                 h.span
                   .key(String(index))
-                  .class("absolute -translate-x-1/2 text-meta whitespace-nowrap text-muted-foreground")
+                  .class(
+                    "absolute text-meta whitespace-nowrap text-muted-foreground",
+                    index === 0 ? "translate-x-0" : index === props.points.length - 1 ? "-translate-x-full" : "-translate-x-1/2",
+                  )
                   .style({ left: `${xOf(props, index)}%` })
                   .children(shortLabel(point.label)),
               ]
@@ -361,15 +365,23 @@ export interface KpiTileOptions {
   readonly trend?: readonly (number | null)[]
 }
 
+const KPI_ICON_TONE: Readonly<Record<KpiTone, IconTone>> = {
+  neutral: "blue",
+  trend: "violet",
+  positive: "green",
+  warning: "amber",
+  danger: "rose",
+}
+
 export const KpiTile = <M>(h: Html.H<M>, options: KpiTileOptions) => {
   const tone = options.tone ?? "neutral"
-  return h.section.attr("data-kpi", options.label).class("relative flex h-full min-w-0 flex-col overflow-hidden rounded-(--radius-panel) border border-(--panel-border) bg-card p-(--panel-inset) shadow-(--panel-shadow)").children(
+  return h.section.attr("data-kpi", options.label).class("relative flex h-full min-w-0 flex-col justify-between gap-3 overflow-hidden rounded-2xl border border-(--panel-border) bg-card p-4 shadow-(--panel-shadow)").children(
     h.span.attr("aria-hidden", "true").class("absolute inset-y-3 start-0 w-0.5 rounded-full", KPI_RAIL[tone]),
-    h.h3.class("flex h-9 min-w-0 items-center gap-2 px-3.5 text-body text-foreground").children(
-      options.icon === undefined ? null : Icon(h, options.icon, { class: "size-4 text-muted-foreground" }),
-      h.span.class("truncate").children(options.label),
+    h.div.class("flex min-w-0 items-center gap-2.5").children(
+      options.icon === undefined ? null : IconBadge(h, options.icon, KPI_ICON_TONE[tone], "md"),
+      h.h3.class("min-w-0 flex-1 truncate text-meta text-muted-foreground").children(options.label),
     ),
-    h.div.class("flex flex-1 flex-col justify-between gap-1.5 rounded-(--radius-well) border border-(--well-border) bg-(--well) px-4 pt-3.5 pb-3").children(
+    h.div.class("flex flex-col gap-1").children(
       h.div.class("flex items-end justify-between gap-3").children(
         h.p.class("text-figure tabular-nums [overflow-wrap:anywhere]", KPI_TEXT[tone]).children(options.value, options.unit === undefined ? null : h.span.class("ms-1 text-body tracking-normal text-muted-foreground").children(options.unit)),
         options.trend === undefined || options.trend.filter((value) => value !== null).length < 2 ? null : Sparkline(h, { values: options.trend, tone: tone === "neutral" ? "trend" : tone, label: `${options.label} trend`, class: "mb-1 h-8 w-20 shrink-0" }),
