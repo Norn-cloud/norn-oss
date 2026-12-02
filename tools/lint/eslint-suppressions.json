@@ -75,18 +75,6 @@
     },
     "regexp/no-dupe-characters-character-class": {
       "count": 2
-    },
-    "regexp/no-unused-capturing-group": {
-      "count": 2
-    },
-    "regexp/prefer-d": {
-      "count": 2
-    },
-    "regexp/prefer-w": {
-      "count": 2
-    },
-    "regexp/use-ignore-case": {
-      "count": 2
     }
   },
   "tools/norn-ts/src/builder/mapping.ts": {

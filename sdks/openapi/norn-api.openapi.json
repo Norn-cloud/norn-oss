@@ -5686,7 +5686,7 @@
           {
             "name": "objectId",
             "in": "query",
-            "description": "With `objectKind`: only actions that can act on this object in its\ncurrent lifecycle state (ACTION-CATALOG-STATE-1).",
+            "description": "With `objectKind`: only actions that can act on this object in its\ncurrent lifecycle state.",
             "required": false,
             "schema": {
               "type": "string"

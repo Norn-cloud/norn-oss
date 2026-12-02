@@ -438,7 +438,7 @@ fn range(node: &Node, fields: &Table<'_>) -> Option<(i128, i128)> {
                 .and_then(|unit| ENGINE_LIMIT.checked_mul(unit))
                 .unwrap_or(i128::MAX);
             Some((
-                field.min.unwrap_or(reach.saturating_neg()),
+                field.min.unwrap_or_else(|| reach.saturating_neg()),
                 field.max.unwrap_or(reach),
             ))
         }

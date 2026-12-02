@@ -709,7 +709,7 @@ fn check_untyped_normative_rules(
             .and_then(|law| law.get("id"))
             .and_then(JsonValue::as_string)
             .or_else(|| obj.get("id").and_then(JsonValue::as_string))
-            .unwrap_or(artifact.artifact_id.as_str());
+            .unwrap_or_else(|| artifact.artifact_id.as_str());
         let pointer = format!("/payload/extensions/norn.normative~11.0.0/{index}");
         let mut reported_non_core_defeat = false;
 

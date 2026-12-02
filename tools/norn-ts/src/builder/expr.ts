@@ -177,7 +177,7 @@ export class ExprError extends Error {
   }
 }
 
-const IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/
+const IDENT = /^[a-z_]\w*$/i
 
 /** A ZEN string literal; v1 admits no escape sequences (their ZEN semantics are not qualified yet). */
 export function zenString(value: string): string {
@@ -219,7 +219,7 @@ function resolve(binding: Binding | undefined, name: string, path: ReadonlyArray
   let optional = false
   let zenPath = "zen" in binding ? binding.zen : ""
   for (const segment of path) {
-    const arrayIndex = schema.type === "array" && /^(0|[1-9][0-9]*)$/.test(segment) && Number.isSafeInteger(Number(segment))
+    const arrayIndex = schema.type === "array" && /^(?:0|[1-9]\d*)$/.test(segment) && Number.isSafeInteger(Number(segment))
     if (arrayIndex && "zen" in binding) {
       throw new ExprError("NORN-FLOW-SLICE", "runtime array indexes are outside the admitted expression profile")
     }
@@ -240,7 +240,7 @@ function resolve(binding: Binding | undefined, name: string, path: ReadonlyArray
       const field = expr.fields.find(([key]) => key === segment)
       if (!field) throw new ExprError("NORN-FLOW-SLICE", `\`${[name, ...path].join(".")}\` reads ${segment}, which is not set`)
       expr = field[1]
-    } else if (expr._tag === "List" && /^(0|[1-9][0-9]*)$/.test(segment)) {
+    } else if (expr._tag === "List" && /^(?:0|[1-9]\d*)$/.test(segment)) {
       const item = expr.items[Number(segment)]
       if (!item) throw new ExprError("NORN-FLOW-SLICE", `list index ${segment} is not set`)
       expr = item
@@ -277,7 +277,7 @@ function freshAlias(scope: Scope, binders: Binders, element: ValueSchema): strin
       used.add(name)
       reserveSchema(binding.schema)
       if ("inline" in binding) reserveScope(binding.scope)
-      else for (const id of binding.zen.match(/[A-Za-z_][A-Za-z0-9_]*/g) ?? []) used.add(id)
+      else for (const id of binding.zen.match(/[a-z_]\w*/gi) ?? []) used.add(id)
     }
   }
   reserveScope(scope)
@@ -307,7 +307,7 @@ function nullGuards(expr: Expr, holds: boolean, out: Array<{ readonly name: stri
   }
 }
 
-const LITERAL_READ_PATH = /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$/
+const LITERAL_READ_PATH = /^[a-z_]\w*(?:\.[a-z_]\w*)*$/i
 
 /** `schema` with the read at `path` present and non-null (a member read through `null` is `null`). */
 function narrowSchema(schema: ValueSchema, path: ReadonlyArray<string>): ValueSchema {

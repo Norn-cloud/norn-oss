@@ -17317,7 +17317,7 @@ export interface operations {
                 objectKind?: string;
                 /**
                  * @description With `objectKind`: only actions that can act on this object in its
-                 *     current lifecycle state (ACTION-CATALOG-STATE-1).
+                 *     current lifecycle state.
                  */
                 objectId?: string;
             };
