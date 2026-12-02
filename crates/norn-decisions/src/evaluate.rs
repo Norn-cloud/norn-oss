@@ -73,7 +73,7 @@ impl AdmittedDecision {
         Self::admit_in(root, sub_decisions, binding, TzdbBundle::default_bundle())
     }
 
-    /// [`Self::admit`] against an explicit versioned [`TzdbBundle`] (``).
+    /// [`Self::admit`] against an explicit versioned [`TzdbBundle`].
     ///
     /// # Errors
     ///
@@ -210,7 +210,7 @@ pub fn evaluate(
     evaluate_in(decision, slice, event, budget, TzdbBundle::default_bundle())
 }
 
-/// [`evaluate`] against an explicit versioned [`TzdbBundle`] (``).
+/// [`evaluate`] against an explicit versioned [`TzdbBundle`].
 ///
 /// The bundle digest must match the bundle the decision was admitted under.
 ///
@@ -246,7 +246,7 @@ pub fn evaluate_explained(
     evaluate_explained_in(decision, slice, event, budget, TzdbBundle::default_bundle())
 }
 
-/// [`evaluate_explained`] against an explicit versioned [`TzdbBundle`] (``).
+/// [`evaluate_explained`] against an explicit versioned [`TzdbBundle`].
 ///
 /// # Errors
 ///
@@ -287,7 +287,7 @@ pub fn evaluate_explained_with_fact_check(
 }
 
 /// [`evaluate_explained_with_fact_check`] against an explicit versioned
-/// [`TzdbBundle`] (``).
+/// [`TzdbBundle`].
 ///
 /// # Errors
 ///

@@ -2,7 +2,7 @@
 //!
 //! The per-decision limits are the versioned profile values in
 //! [`EnvelopeLimits`]. Aggregate count limits are host supplied until the
-//! qualification work in `` publishes calibrated values.
+//! qualification work in publishes calibrated values.
 
 use crate::decider::EnvelopeKind;
 use crate::decider::decider_fold::{Counts, EnvelopeCap, exceeded_cap, exceeded_turn_cap};

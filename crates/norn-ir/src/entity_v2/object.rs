@@ -1,6 +1,6 @@
 //! Object types, their properties, identity, defaults, and computed
 //! properties (as extended by
-//! 2026-09-25 §2), with single inheritance, implemented interfaces, and
+//! with single inheritance, implemented interfaces, and
 //! resource status.
 //!
 //! An [`ObjectTypeDef`] declares [`Property`]s and its `identity`: zero or

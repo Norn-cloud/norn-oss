@@ -190,7 +190,7 @@ pub struct ApprovalPolicyRoot {
 }
 
 /// Restricted `AccessIR` v1 (/§7, retained by
-/// 2026-09-25): the typed access predicate that `norn-authz` compiles to Cedar.
+/// the typed access predicate that `norn-authz` compiles to Cedar.
 ///
 /// The grammar is closed. A rule is a conjunction (`allOf`) of typed
 /// conditions under a **mandatory structural `scope` conjunct**; there is no

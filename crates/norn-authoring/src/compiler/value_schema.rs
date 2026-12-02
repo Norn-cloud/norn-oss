@@ -13,7 +13,7 @@ pub(crate) use super::value_schema_ops::{
     BudgetExceeded, ExpansionBudget, ExpansionLimits, assignable, merge_schemas,
 };
 
-/// Display-only labels admitted on `ActionIR` input schemas (``).
+/// Display-only labels admitted on `ActionIR` input schemas.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SchemaLabels {
     /// Optional human-readable field title.

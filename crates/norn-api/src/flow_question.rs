@@ -1,7 +1,7 @@
 //! QUESTION-STEP-1: read-only evaluation of parked `norn.question@1` flow steps
 //! through [`crate::question_routes::QuestionRuntime`] under the run starter's authority, with
 //! `STEP-PIN-1` dependency-closure pinning, `PRIVACY-1`/`PRIVACY-3`/`PRIVACY-4`
-//! disclosure guards, and `` `RequiredSources` freshness enforcement.
+//! disclosure guards, and `RequiredSources` freshness enforcement.
 //!
 //! A `norn.question@1` step never mutates business state: it reads a bounded
 //! snapshot through the shared read authority, refuses unauthorized readers or

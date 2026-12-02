@@ -265,8 +265,8 @@ pub struct ResourceInput {
     pub attributes: BTreeMap<String, AttrValue>,
 }
 
-/// The delegation slot of the AND rule. Until Biscuit lands 
-/// 2026-08-27 §7, sequenced last) only a direct principal passes; any
+/// The delegation slot of the AND rule. Until Biscuit lands
+/// only a direct principal passes; any
 /// presented token denies.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Delegation {

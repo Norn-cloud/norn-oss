@@ -41,8 +41,8 @@
 //!
 //! # Lifecycles
 //!
-//! A lifecycle property changes only through a declared transition 
-//! 2026-09-25 §2; [`crate::lifecycle_writes`]):
+//! A lifecycle property changes only through a declared transition
+//!
 //!
 //! - an input schema property that is a lifecycle property of the effective
 //!   target type is [`crate::lifecycle_writes::codes::DIRECT_WRITE`], for

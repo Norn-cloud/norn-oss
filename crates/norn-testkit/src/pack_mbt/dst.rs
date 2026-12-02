@@ -87,7 +87,7 @@ pub enum PackDstStep {
         /// Deterministic mutation nonce.
         nonce: u64,
     },
-    /// Advance the cell's virtual clock by `delta_millis` (``).
+    /// Advance the cell's virtual clock by `delta_millis`.
     AdvanceClock {
         /// Milliseconds to advance.
         delta_millis: u64,

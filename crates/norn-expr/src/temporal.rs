@@ -194,7 +194,7 @@ pub fn resolve_local_timestamp(
 
 /// Resolves an offset-free local wall-clock timestamp in an explicit
 /// [`TzdbBundle`] under an explicit DST policy, returning its canonical UTC
-/// RFC 3339 timestamp (`TIME-PIN-1`, `TIME-DST`, ``).
+/// RFC 3339 timestamp (`TIME-PIN-1`, `TIME-DST`).
 ///
 /// Nonexistent spring-forward wall times are always refused with
 /// [`TemporalError::NonexistentLocalTime`]. Ambiguous fall-back wall times are
@@ -301,7 +301,7 @@ pub fn naming_series_date_at(
 }
 
 /// Converts a supplied Unix epoch-millisecond commit instant to a local date
-/// using an explicit versioned [`TzdbBundle`] (``).
+/// using an explicit versioned [`TzdbBundle`].
 ///
 /// This function reads no clock or global timezone state.
 ///

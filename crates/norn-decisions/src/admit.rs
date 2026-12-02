@@ -80,7 +80,7 @@ pub struct AdmittedDecision {
 
 impl AdmittedDecision {
     /// [`Self::admit_with_defaults`] against an explicit versioned
-    /// [`TzdbBundle`](norn_expr::temporal::TzdbBundle) (``).
+    /// [`TzdbBundle`](norn_expr::temporal::TzdbBundle).
     ///
     /// # Errors
     ///

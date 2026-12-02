@@ -23,8 +23,8 @@
 //!    events), and `LAW-EXAMPLE-1` runtime parity against a real [`PackHost`].
 //! 4. **Seeded Multi-Entity Stateful DST** ([`dst`], `sampled`): seeded,
 //!    shrinkable `proptest` operation sequences with virtual clock steps
-//!    (``), random crash/reopen recovery, and `verify_ledger` integrity
-//!    checks (generalizing ``).
+//!    , random crash/reopen recovery, and `verify_ledger` integrity
+//!    checks (generalizing).
 
 pub(crate) mod cedar;
 pub mod coverage;
@@ -52,7 +52,7 @@ use norn_kernel::{
     World, commit_decision, load_slice, transition_guards,
 };
 
-/// Honest evidence classification for verification outputs (`AGENTS.md`, ``).
+/// Honest evidence classification for verification outputs (`AGENTS.md`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum EvidenceLevel {
     /// Derived purely from static IR structure without executing runtime paths.
@@ -311,7 +311,7 @@ pub trait PackHost: CellHost<Event = FactEvent, Command = JsonObject, Input = Js
     /// denial).
     fn ledger_len(&self) -> usize;
 
-    /// Current logical clock of the cell (`` virtual time).
+    /// Current logical clock of the cell (virtual time).
     fn logical_now(&self) -> LogicalTime;
 
     /// Advances the cell's virtual clock by `delta_millis`.

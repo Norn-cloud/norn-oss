@@ -1,6 +1,6 @@
 //! QUESTION-STEP-1 end-to-end integration tests through the DO fetch dispatch:
 //! generic read-only `norn.question@1` perform steps in flows with
-//! `RequiredSources` (``) freshness enforcement, `PRIVACY-1`/`PRIVACY-3`/
+//! `RequiredSources` freshness enforcement, `PRIVACY-1`/`PRIVACY-3`/
 //! `PRIVACY-4` disclosure/markings refusal, `STEP-PIN-1` pin verification and
 //! run-start drift detection, and no authority escalation from prior deciders.
 
@@ -1216,7 +1216,7 @@ fn fresh_question_step_answers_routes_and_completes() {
     assert_eq!(cell.caller.current(), None);
 }
 
-/// Negative 1 (`` `RequiredSources`): unsynced/incomplete and aged/stale
+/// Negative 1 (`RequiredSources`): unsynced/incomplete and aged/stale
 /// required sources both settle as typed `StaleSource`, allowing the flow's
 /// decide table to withhold downstream actions with zero business mutations.
 #[test]
