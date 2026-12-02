@@ -2,21 +2,36 @@ import { Command, UiSchema } from "@effect/ui"
 import { Html, HtmlHead, HtmlSubscription } from "@effect/ui/html"
 import { Effect, Schema } from "effect"
 import { HttpClient, HttpClientRequest } from "effect/http"
-import { Menu as MenuIcon, Moon, Sun } from "lucide"
+import { Languages, Menu as MenuIcon, MessageSquare, Moon, Palette, Sun } from "lucide"
 
 import { Account } from "#domain/Account"
 import { SessionTag } from "#queries/Session"
 import { Button, Drawer, Icon, IconButton, Menu } from "#ui"
+import { SidekickDrawer } from "../features/sidekick/SidekickDrawer.ts"
 import { AppRoute } from "../routes.ts"
 import { APPLETS, DESTINATIONS, appletOf, destinationOf, owns, type Applet, type Destination } from "./nav.ts"
+
+export const Skin = Schema.Literals(["luma", "polar", "open", "glass"])
+export type Skin = typeof Skin.Type
+
+export const Direction = Schema.Literals(["ltr", "rtl"])
+export type Direction = typeof Direction.Type
+
+const COMPACT_PAGES: ReadonlySet<string> = new Set(["Transforms", "Transform", "Canvas", "Workflows", "MetricBuild", "SemanticMap"])
 
 export const ShellMessage = UiSchema.TaggedEnum({
   RequestedOpenNav: {},
   RequestedCloseNav: {},
   RequestedOpenAccount: {},
   RequestedCloseAccount: {},
+  RequestedOpenSkin: {},
+  RequestedCloseSkin: {},
+  RequestedOpenSidekick: {},
+  RequestedCloseSidekick: {},
+  PickedSkin: { skin: Skin },
   PickedAccountAction: { value: Schema.String },
   ClickedScheme: {},
+  ClickedDirection: {},
   ChangedSystemScheme: { dark: Schema.Boolean },
   SucceededSignOut: {},
   SwitchFailed: {},
@@ -99,21 +114,43 @@ const NavList = <M>(h: Html.H<M>, page: string, destinations: readonly Destinati
 
 const darkOf = (model: { readonly dark: boolean | null; readonly systemDark: boolean }): boolean => model.dark ?? model.systemDark
 
+const SKIN_ITEMS = [
+  { value: "luma", label: "Luma" },
+  { value: "polar", label: "Polar" },
+  { value: "open", label: "Open" },
+  { value: "glass", label: "Glass" },
+] as const
+
 export const Shell = Html.component({
   name: "Shell",
   props: Schema.Struct({ page: Schema.String, account: Account }),
-  model: Schema.Struct({ nav: Schema.Boolean, account: Schema.Boolean, dark: Schema.NullOr(Schema.Boolean), systemDark: Schema.Boolean, accountError: Schema.NullOr(Schema.String) }),
+  model: Schema.Struct({
+    nav: Schema.Boolean,
+    account: Schema.Boolean,
+    skinMenu: Schema.Boolean,
+    sidekick: Schema.Boolean,
+    skin: Skin,
+    dir: Direction,
+    dark: Schema.NullOr(Schema.Boolean),
+    systemDark: Schema.Boolean,
+    accountError: Schema.NullOr(Schema.String),
+  }),
   message: ShellMessage,
   slots: ["page"],
-  restore: (model) => ({ ...model, nav: false, account: false, accountError: null }),
+  restore: (model) => ({ ...model, nav: false, account: false, skinMenu: false, sidekick: false, accountError: null }),
 }).make({
-  init: () => ({ nav: false, account: false, dark: null, systemDark: false, accountError: null }),
+  init: () => ({ nav: false, account: false, skinMenu: false, sidekick: false, skin: "luma", dir: "ltr", dark: null, systemDark: false, accountError: null }),
   update: ($, message) =>
     ShellMessage.match(message, {
       RequestedOpenNav: () => $.evolve({ nav: true }),
       RequestedCloseNav: () => $.evolve({ nav: false }),
       RequestedOpenAccount: () => $.evolve({ account: true }),
       RequestedCloseAccount: () => $.evolve({ account: false }),
+      RequestedOpenSkin: () => $.evolve({ skinMenu: true }),
+      RequestedCloseSkin: () => $.evolve({ skinMenu: false }),
+      RequestedOpenSidekick: () => $.evolve({ sidekick: true }),
+      RequestedCloseSidekick: () => $.evolve({ sidekick: false }),
+      PickedSkin: ({ skin }) => $.evolve({ skin, skinMenu: false }),
       PickedAccountAction: ({ value }) => {
         const next = $.evolve({ account: false, accountError: null })
         const local = $.props.account.local
@@ -121,6 +158,7 @@ export const Shell = Html.component({
         return local.current === value ? next : next.run(SwitchLocalAccount.make({ as: value }))
       },
       ClickedScheme: () => $.evolve({ dark: !darkOf($.model) }),
+      ClickedDirection: () => $.evolve({ dir: (dir) => (dir === "ltr" ? "rtl" : "ltr") }),
       ChangedSystemScheme: ({ dark }) => $.evolve({ systemDark: dark }),
       SwitchFailed: () => $.evolve({ accountError: "Could not switch accounts. Reload and try again." }),
       SucceededSignOut: () => $.model,
@@ -128,7 +166,14 @@ export const Shell = Html.component({
       ClickedDismissSignOutFailure: () => $.evolve({ accountError: null }),
     }),
   subscriptions: () => [HtmlSubscription.onMediaQuery("(prefers-color-scheme: dark)", (dark) => ShellMessage.ChangedSystemScheme({ dark }))],
-  head: ({ model }) => (darkOf(model) ? [HtmlHead.htmlClass("dark")] : []),
+  head: ({ props, model }) => [
+    ...(darkOf(model) ? [HtmlHead.htmlClass("dark")] : []),
+    HtmlHead.htmlData("data-skin", model.skin),
+    HtmlHead.htmlData("data-shell", "sidebar"),
+    HtmlHead.htmlData("data-density", COMPACT_PAGES.has(props.page) ? "compact" : "comfortable"),
+    HtmlHead.dir(model.dir),
+    HtmlHead.lang(model.dir === "rtl" ? "ar" : "en"),
+  ],
   view: (h, model) => {
     const page = h.props.page
     const dark = darkOf(model)
@@ -167,6 +212,20 @@ export const Shell = Html.component({
               applet === undefined ? null : h.span.attr("aria-hidden", "true").class("text-subtle-foreground max-sm:hidden").children("/"),
               h.span.class("truncate text-foreground").children(here?.label ?? "Studio"),
             ),
+            Button(h, { onPress: ShellMessage.RequestedOpenSidekick(), variant: "outline", size: "sm" }).children(Icon(h, MessageSquare, { class: "size-3.5" }), h.span.class("max-sm:hidden").children("Sidekick")),
+            Menu(h, {
+              key: "skin",
+              label: model.skin,
+              open: model.skinMenu,
+              items: SKIN_ITEMS,
+              onRequestOpen: ShellMessage.RequestedOpenSkin(),
+              onRequestClose: ShellMessage.RequestedCloseSkin(),
+              onPick: (value) => {
+                const decoded = Schema.decodeUnknownOption(Skin)(value)
+                return ShellMessage.PickedSkin({ skin: decoded._tag === "Some" ? decoded.value : "luma" })
+              },
+            }),
+            IconButton(h, { icon: Languages, label: model.dir === "ltr" ? "Switch to Arabic RTL" : "Switch to English LTR", onPress: ShellMessage.ClickedDirection(), size: "sm" }),
             IconButton(h, { icon: dark ? Sun : Moon, label: dark ? "Use light appearance" : "Use dark appearance", onPress: ShellMessage.ClickedScheme(), size: "sm" }),
             Menu(h, {
               key: "account",
@@ -183,21 +242,35 @@ export const Shell = Html.component({
           h.main.attr("id", "main").class("min-w-0 flex-1 overflow-y-auto px-4 py-6 sm:px-8").children(h.slots.page),
         ),
       ),
+      SidekickDrawer(h, {
+        key: "sidekick",
+        props: { open: model.sidekick },
+        onEmit: {
+          RequestedOpen: () => ShellMessage.RequestedOpenSidekick(),
+          RequestedClose: () => ShellMessage.RequestedCloseSidekick(),
+        },
+      }),
       Drawer(h, {
         key: "nav",
         open: model.nav,
         title: "Navigation",
         onRequestOpen: ShellMessage.RequestedOpenNav(),
         onRequestClose: ShellMessage.RequestedCloseNav(),
-        children: [h.nav.attr("aria-label", "Studio").class("flex flex-col gap-3").children(
-          NavList(h, page, global),
-          APPLETS.map((candidate) =>
-            h.div.key(candidate.id).class("flex flex-col gap-0.5").children(
-              h.p.class("px-3 pt-2 text-meta text-subtle-foreground").children(candidate.label),
-              NavList(h, page, DESTINATIONS.filter((destination) => destination.applet?.id === candidate.id)),
+        children: [
+          h.nav.attr("aria-label", "Studio").class("flex flex-col gap-3").children(
+            NavList(h, page, global),
+            APPLETS.map((candidate) =>
+              h.div.key(candidate.id).class("flex flex-col gap-0.5").children(
+                h.p.class("px-3 pt-2 text-meta text-subtle-foreground").children(candidate.label),
+                NavList(h, page, DESTINATIONS.filter((destination) => destination.applet?.id === candidate.id)),
+              ),
             ),
           ),
-        )],
+          h.div.class("mt-4 flex items-center gap-2 border-t border-line pt-3 text-meta text-muted-foreground").children(
+            Icon(h, Palette, { class: "size-3.5" }),
+            `Skin: ${model.skin} · ${model.dir.toUpperCase()}`,
+          ),
+        ],
       }),
     )
   },

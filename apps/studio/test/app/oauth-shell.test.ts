@@ -1,0 +1,59 @@
+import { expect, test } from "bun:test"
+import { HtmlScene } from "@effect/ui/html/testing"
+import { Locator, Story } from "@effect/ui/testing"
+import { Effect } from "effect"
+
+import { SidekickDrawerNoDeps } from "../../src/app/features/sidekick/SidekickDrawer.ts"
+import { OAuthConsentPageNoDeps, OAuthSignInPageNoDeps, nextUrl, signedQuery } from "../../src/app/pages/oauth/OAuthPage.ts"
+import { Shell, ShellMessage } from "../../src/app/shell/Shell.ts"
+
+const account = {
+  user: { id: "u_1", name: "Ada", email: "ada@example.com" },
+  organization: { id: "org_a", name: "Demo", role: "admin" },
+  environmentId: "env_a",
+}
+
+test("oauth helpers keep only signed parameters and safe redirect targets", () => {
+  expect(signedQuery("?client_id=c1&ba_param=client_id&sig=abc&extra=drop")).toBe("client_id=c1&ba_param=client_id&sig=abc")
+  expect(signedQuery("?client_id=c1")).toBeUndefined()
+  expect(nextUrl({ url: "https://claude.ai/callback?code=1" }, "https://studio.example")).toBe("https://claude.ai/callback?code=1")
+  expect(nextUrl({ url: "javascript:alert(1)" }, "https://studio.example")).toBeNull()
+})
+
+test("oauth sign-in and consent reject expired queries and show workspace context when valid", () =>
+  Effect.gen(function* () {
+    const expired = yield* HtmlScene.make(OAuthSignInPageNoDeps, { search: "" })
+    expired.expect(Locator.text("Link expired")).toExist()
+    const consent = yield* HtmlScene.make(OAuthConsentPageNoDeps, { search: "?client_id=claude&ba_param=client_id&sig=ok&redirect_uri=https://claude.ai/cb" })
+    consent
+      .loaded("context", {
+        requesterName: "Claude",
+        requesterSite: "claude.ai",
+        userEmail: "ada@example.com",
+        organizationId: "org_a",
+        organizationName: "Demo",
+        approvalToken: "tok_1",
+        error: null,
+      })
+      .expect(Locator.text("Allow Claude to use Norn?")).toExist()
+      .expect(Locator.text("It will act as ada@example.com in Demo.")).toExist()
+  }).pipe(Effect.scoped, Effect.runSync))
+
+test("sidekick drawer reports bridge status honestly", () =>
+  Effect.gen(function* () {
+    const s = yield* HtmlScene.make(SidekickDrawerNoDeps, { open: true })
+    s.loaded("served", false).expect(Locator.text("Not served on this origin")).toExist()
+  }).pipe(Effect.scoped, Effect.runSync))
+
+test("shell switches skin, direction and sidekick state cleanly", () =>
+  Effect.gen(function* () {
+    const s = yield* Story.make(Shell, { page: "Home", account })
+    expect(s.model.skin).toBe("luma")
+    expect(s.model.dir).toBe("ltr")
+    s.send(ShellMessage.PickedSkin({ skin: "polar" }))
+    expect(s.model.skin).toBe("polar")
+    s.send(ShellMessage.ClickedDirection())
+    expect(s.model.dir).toBe("rtl")
+    s.send(ShellMessage.RequestedOpenSidekick())
+    expect(s.model.sidekick).toBe(true)
+  }).pipe(Effect.scoped, Effect.runSync))

@@ -7,36 +7,41 @@ import { scopeOf, type Scope } from "#domain/Account"
 import { GetSession, RetrySession } from "#queries/Session"
 import { Button, ReadWaiting, Toaster } from "#ui"
 import { CanvasPage } from "./pages/canvas/CanvasPage.ts"
-import { CasesPage } from "./pages/learning/CasesPage.ts"
 import { ConnectionsPage } from "./pages/connections/ConnectionsPage.ts"
+import { DashboardsPage } from "./pages/dashboards/DashboardsPage.ts"
+import { DashboardEditPage } from "./pages/dashboards/edit/DashboardEditPage.ts"
+import { DashboardNewPage } from "./pages/dashboards/new/DashboardNewPage.ts"
 import { DecisionsPage } from "./pages/decisions/DecisionsPage.ts"
+import { HomePage } from "./pages/HomePage.ts"
+import { ImportsPage } from "./pages/imports/ImportsPage.ts"
+import { DataLabPage } from "./pages/lab/DataLabPage.ts"
+import { CasesPage } from "./pages/learning/CasesPage.ts"
 import { EpisodePage } from "./pages/learning/EpisodePage.ts"
 import { EpisodesPage } from "./pages/learning/EpisodesPage.ts"
-import { ImportsPage } from "./pages/imports/ImportsPage.ts"
-import { MarkingsPage } from "./pages/markings/MarkingsPage.ts"
-import { MetricBuildPage } from "./pages/metrics/MetricBuildPage.ts"
-import { MetricNewPage } from "./pages/metrics/new/MetricNewPage.ts"
-import { MetricPage } from "./pages/metrics/MetricPage.ts"
-import { MetricsPage } from "./pages/metrics/MetricsPage.ts"
 import { MisfitPage } from "./pages/learning/MisfitPage.ts"
 import { ProposalPage } from "./pages/learning/ProposalPage.ts"
 import { ProposalsPage } from "./pages/learning/ProposalsPage.ts"
-import { RecordsPage } from "./pages/objects/RecordsPage.ts"
-import { RunPage } from "./pages/runs/RunPage.ts"
 import { SemanticMapPage } from "./pages/map/SemanticMapPage.ts"
+import { MarkingsPage } from "./pages/markings/MarkingsPage.ts"
+import { MetricBuildPage } from "./pages/metrics/MetricBuildPage.ts"
+import { MetricPage } from "./pages/metrics/MetricPage.ts"
+import { MetricNewPage } from "./pages/metrics/new/MetricNewPage.ts"
+import { MetricsPage } from "./pages/metrics/MetricsPage.ts"
+import { NotFoundPage } from "./pages/NotFoundPage.ts"
+import { OAuthConsentPage, OAuthSignInPage } from "./pages/oauth/OAuthPage.ts"
+import { RecordsPage } from "./pages/objects/RecordsPage.ts"
+import { RulesPage } from "./pages/rules/RulesPage.ts"
+import { RunPage } from "./pages/runs/RunPage.ts"
+import { SignInPage } from "./pages/SignInPage.ts"
 import { SourceConceptPage } from "./pages/sources/SourceConceptPage.ts"
 import { SourceRecordPage } from "./pages/sources/SourceRecordPage.ts"
 import { SourcesPage } from "./pages/sources/SourcesPage.ts"
 import { TransformPage } from "./pages/transforms/TransformPage.ts"
 import { TransformsPage } from "./pages/transforms/TransformsPage.ts"
+import { ViewDetailPage } from "./pages/views/ViewDetailPage.ts"
+import { ViewEditorPage } from "./pages/views/ViewEditorPage.ts"
+import { ViewsPage } from "./pages/views/ViewsPage.ts"
 import { WorkflowsPage } from "./pages/workflows/WorkflowsPage.ts"
-import { DashboardsPage } from "./pages/dashboards/DashboardsPage.ts"
-import { DashboardEditPage } from "./pages/dashboards/edit/DashboardEditPage.ts"
-import { DashboardNewPage } from "./pages/dashboards/new/DashboardNewPage.ts"
-import { HomePage } from "./pages/HomePage.ts"
-import { Rebuilding } from "./pages/Rebuilding.ts"
-import { RulesPage } from "./pages/rules/RulesPage.ts"
-import { SignInPage } from "./pages/SignInPage.ts"
 import { AppRoute } from "./routes.ts"
 import { Shell, ShellLayers } from "./shell/Shell.ts"
 
@@ -74,20 +79,22 @@ const pageFor = <M>(h: Html.H<M>, route: AppRoute, scope: Scope | null) =>
     Metric: (metric) => MetricPage(h, { key: AppRoute.printPath(route), props: { scope, name: metric.params.name } }),
     Dashboards: () => DashboardsPage(h, { key: AppRoute.printPath(route), props: { scope } }),
     DashboardNew: () => DashboardNewPage(h, { key: AppRoute.printPath(route), props: { scope, id: null } }),
-    Dashboard: (route) => DashboardEditPage(h, { key: AppRoute.printPath(route), props: { scope, id: route.params.id, readOnly: true } }),
-    DashboardEdit: (route) => DashboardEditPage(h, { key: AppRoute.printPath(route), props: { scope, id: route.params.id } }),
-    Views: () => Rebuilding(h, "Views"),
-    ViewNew: () => Rebuilding(h, "New view"),
-    View: () => Rebuilding(h, "This view"),
-    ViewEdit: () => Rebuilding(h, "View editor"),
+    Dashboard: (dashboard) => DashboardEditPage(h, { key: AppRoute.printPath(route), props: { scope, id: dashboard.params.id, readOnly: true } }),
+    DashboardEdit: (dashboard) => DashboardEditPage(h, { key: AppRoute.printPath(route), props: { scope, id: dashboard.params.id } }),
+    Views: () => ViewsPage(h, { key: AppRoute.printPath(route), props: { scope } }),
+    ViewNew: () => ViewEditorPage(h, { key: AppRoute.printPath(route), props: { scope, id: null } }),
+    View: ({ params }) => ViewDetailPage(h, { key: AppRoute.printPath(route), props: { scope, id: params.id } }),
+    ViewEdit: ({ params }) => ViewEditorPage(h, { key: AppRoute.printPath(route), props: { scope, id: params.id } }),
     Workflows: () => WorkflowsPage(h, { key: AppRoute.printPath(route), props: { scope } }),
-    Lab: () => Rebuilding(h, "Data lab"),
+    Lab: () => DataLabPage(h, { key: AppRoute.printPath(route), props: { scope } }),
     ModelGraph: () => SourcesPage(h, { key: "/model", props: { scope, view: "graph" } }),
     SemanticMap: () => SemanticMapPage(h, { key: AppRoute.printPath(route), props: { scope } }),
     Canvas: () => CanvasPage(h, { key: AppRoute.printPath(route), props: { scope } }),
     Markings: () => MarkingsPage(h, { key: AppRoute.printPath(route), props: { scope } }),
     Connections: () => ConnectionsPage(h, { key: AppRoute.printPath(route), props: { scope } }),
-    NotFound: () => Rebuilding(h, "This address"),
+    OAuthSignIn: () => OAuthSignInPage(h, { key: "oauth-sign-in", props: { search: typeof window === "undefined" ? "" : window.location.search } }),
+    OAuthConsent: () => OAuthConsentPage(h, { key: "oauth-consent", props: { search: typeof window === "undefined" ? "" : window.location.search } }),
+    NotFound: () => NotFoundPage(h, { key: AppRoute.printPath(route), props: {} }),
   })
 
 export const AppNoDeps = Html.component({
@@ -107,22 +114,26 @@ export const AppNoDeps = Html.component({
   head: () => [Head.titleTemplate((title) => `${title} · Norn Studio`), HtmlHead.lang("en")],
   view: (h, model) =>
     Toaster(h, [
-      AsyncResult.match(h.queries.session, {
-        onInitial: () => h.main.class("mx-auto flex min-h-svh max-w-xl flex-col justify-center p-8").children(ReadWaiting(h, "Opening Studio", "lines")),
-        onFailure: () =>
-          h.main.class("flex min-h-svh flex-col items-center justify-center gap-3 p-8 text-muted-foreground").children(
-            h.p.children("Studio could not reach its server."),
-            Button(h, { onPress: AppMessage.ClickedRetrySession() }).children("Try again"),
-          ),
-        onSuccess: ({ value: session }) =>
-          session._tag === "SignedOut"
-            ? SignInPage(h, {})
-            : Shell(h, {
-                key: session.account.user.id,
-                props: { page: model.route._tag, account: session.account },
-                slots: { page: [pageFor(h, model.route, scopeOf(session.account))] },
-              }),
-      }),
+      model.route._tag === "OAuthSignIn"
+        ? OAuthSignInPage(h, { key: "oauth-sign-in", props: { search: typeof window === "undefined" ? "" : window.location.search } })
+        : model.route._tag === "OAuthConsent"
+          ? OAuthConsentPage(h, { key: "oauth-consent", props: { search: typeof window === "undefined" ? "" : window.location.search } })
+          : AsyncResult.match(h.queries.session, {
+              onInitial: () => h.main.class("mx-auto flex min-h-svh max-w-xl flex-col justify-center p-8").children(ReadWaiting(h, "Opening Studio", "lines")),
+              onFailure: () =>
+                h.main.class("flex min-h-svh flex-col items-center justify-center gap-3 p-8 text-muted-foreground").children(
+                  h.p.children("Studio could not reach its server."),
+                  Button(h, { onPress: AppMessage.ClickedRetrySession() }).children("Try again"),
+                ),
+              onSuccess: ({ value: session }) =>
+                session._tag === "SignedOut"
+                  ? SignInPage(h, {})
+                  : Shell(h, {
+                      key: session.account.user.id,
+                      props: { page: model.route._tag, account: session.account },
+                      slots: { page: [pageFor(h, model.route, scopeOf(session.account))] },
+                    }),
+            }),
     ]),
 })
 

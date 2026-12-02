@@ -47,6 +47,8 @@ export const AppRoute = Route.union(
     Rules: Route.make("/rules", { search: { view: Schema.optional(RulesView) } }),
     Markings: Route.make("/markings"),
     Connections: Route.make("/connections"),
+    OAuthSignIn: Route.make("/oauth/sign-in"),
+    OAuthConsent: Route.make("/oauth/consent"),
     NotFound: Route.make("/*"),
   },
   Route.redirect("/questions", () => ({ _tag: "Metrics", params: {}, search: {} })),
