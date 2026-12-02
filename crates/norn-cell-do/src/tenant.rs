@@ -173,7 +173,12 @@ impl<E: SqlEngine> Serving<E> {
         let actions = policy.action_slot();
         let reveal = policy.reveal_slot();
         let role_reads = policy.role_reads();
-        let object_types = collections(store.model().object_types());
+        let object_types = collections(
+            store
+                .model()
+                .object_types()
+                .map(|object_type| object_type.name.as_str()),
+        );
         let host = DevHost::from_store(store, scope.clone(), |command| command.payload.clone())
             .map_err(|refusal| SeedError(refusal.code))?
             .with_authorizer(policy);
@@ -231,9 +236,11 @@ impl<E: SqlEngine> Serving<E> {
             // here.
             // Not marked compiled on failure: the next request tries again,
             // so `/v1/access` never keeps the previous version's collections.
-            let served = norn_api::action_admission::prepare_action_model_for(&model, &artifacts)
+            let live = self
+                .host
+                .object_type_names()
                 .map_err(|refusal| refusal.explanation)?;
-            self.object_types = collections(served.object_types());
+            self.object_types = collections(live.iter().map(String::as_str));
             let reveal = RevealPolicy::compile(&model, &artifacts, self.host.scope())
                 .map_err(|error| error.0)?;
             if let Ok(mut slot) = self.reveal.write() {
@@ -1190,14 +1197,13 @@ fn reopen<E: SqlEngine>(
 
 /// The cell's own collections, for `GET /v1/access`: every model type but the
 /// kernel's call records, which only definition writers read.
-fn collections<'a>(
-    object_types: impl IntoIterator<Item = &'a norn_ir::ObjectTypeDef>,
-) -> Vec<String> {
-    object_types
+fn collections<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    names
         .into_iter()
-        .map(|object_type| object_type.name.as_str())
         .filter(|name| {
-            *name != norn_kernel::ACTION_CALL_TYPE && *name != norn_kernel::OWNED_ROWS_TYPE
+            *name != norn_kernel::ACTION_CALL_TYPE
+                && *name != norn_kernel::OWNED_ROWS_TYPE
+                && *name != norn_cell::function_receipt::FUNCTION_COMMAND_TYPE
         })
         .map(str::to_owned)
         .collect()

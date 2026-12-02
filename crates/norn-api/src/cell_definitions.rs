@@ -389,13 +389,14 @@ fn candidate<E: SqlEngine>(
         &added,
         &changed,
     ));
-    let unchanged = admitted.canonical_set == active.canonical_set;
-    let (model, new_object_types, next_version, checked_objects) = {
+    let (model, unchanged, new_object_types, next_version, checked_objects) = {
         let cell = host.cell()?;
         let store = cell.store();
         let serving = serves_actions(store.model());
         let model = reopen_model(&admitted.canonical_set, serving)
             .map_err(|refusal| unservable(refusal.explanation))?;
+        let unchanged = admitted.canonical_set == active.canonical_set
+            && !crate::action_admission::gains_function_commands(serving, &model);
         let (next_version, checked) = if unchanged {
             (active.version, 0)
         } else {
@@ -420,7 +421,7 @@ fn candidate<E: SqlEngine>(
             .filter(|name| !served.contains(name))
             .map(str::to_owned)
             .collect();
-        (model, new_object_types, next_version, checked)
+        (model, unchanged, new_object_types, next_version, checked)
     };
     Ok((
         Candidate {

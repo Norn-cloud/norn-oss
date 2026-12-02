@@ -7,7 +7,7 @@
 use http::StatusCode;
 use norn_cell::engine::SqlEngine;
 use norn_cell::flow_run::ActionStepPin;
-use norn_ir::{ActionRoot, ArtifactEnvelope, RuntimeValue};
+use norn_ir::{ActionRoot, ArtifactEnvelope};
 use norn_kernel::cell_host::CellHost;
 use norn_kernel::{ACTION_CALL_TYPE, ActionCallRecord, FactKey};
 
@@ -294,25 +294,14 @@ fn load_retained_version<E: SqlEngine>(
     cell: &ActionCell<E>,
     version: u64,
 ) -> Result<(RetainedActions, norn_cell::Model), Refusal> {
-    let set = cell
-        .store()
-        .read()
+    let reader = cell.store().read();
+    let set = reader
         .installed_definitions(Some(version))
         .map_err(Refusal::host)?
         .ok_or_else(pin_unavailable)?;
     let actions = RetainedActions::load(&set, host.scope()).map_err(|_error| pin_unavailable())?;
-    let RuntimeValue::Array(sources) =
-        RuntimeValue::from_json_text(&set.canonical_set).map_err(|_error| pin_unavailable())?
-    else {
-        return Err(pin_unavailable());
-    };
-    let artifacts = sources
-        .iter()
-        .map(norn_ir::runtime::decode)
-        .collect::<Result<Vec<ArtifactEnvelope>, _>>()
-        .map_err(|_error| pin_unavailable())?;
-    let model = crate::kernel_set::serving_model_installed(&artifacts, &set.model_hash)
-        .map_err(|_error| pin_unavailable())?;
+    let model =
+        crate::kernel_set::recorded_model(&reader, &set).map_err(|_error| pin_unavailable())?;
     Ok((actions, model))
 }
 

@@ -120,8 +120,7 @@ pub fn serves_actions(model: &Model) -> Serving {
 pub fn reopen_model(canonical_set: &str, serving: Serving) -> Result<Model, Refusal> {
     let artifacts = crate::kernel_set::retained_artifacts(canonical_set).map_err(Refusal::host)?;
     if serving.actions {
-        crate::kernel_set::serving_model_keeping(&artifacts, serving.principal_inputs)
-            .map_err(Refusal::host)
+        crate::kernel_set::serving_model_keeping(&artifacts, serving).map_err(Refusal::host)
     } else {
         crate::kernel_set::kernel_model(&artifacts)
             .map_err(|refusal| Refusal::host(format!("{refusal:?}")))

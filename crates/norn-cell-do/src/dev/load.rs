@@ -326,8 +326,12 @@ mod tests {
 
     #[test]
     fn the_synthetic_exports_load_whole_snapshot_and_incremental() {
-        let admitted = crate::dev::admit::admit(&artifacts(), 1_000, false)
-            .unwrap_or_else(|refused| panic!("{:#?}", refused.diagnostics));
+        let admitted = crate::dev::admit::admit(
+            &artifacts(),
+            1_000,
+            norn_api::action_admission::Serving::ACTIONS,
+        )
+        .unwrap_or_else(|refused| panic!("{:#?}", refused.diagnostics));
         let scope = "local/dev";
         let directory = tempfile::tempdir().unwrap();
         let engine = NativeEngine::open(

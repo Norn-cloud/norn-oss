@@ -525,9 +525,13 @@ pub(super) mod tests {
     /// The test host, plus `extra` generated sales over the first week of
     /// November in four regions, committed 1,000 at a time.
     fn host_with(dir: &std::path::Path, extra: usize) -> DevHost<NativeEngine> {
-        let admitted = super::super::admit::admit(&artifacts(true), 1_000, false)
-            .ok()
-            .expect("admitted");
+        let admitted = super::super::admit::admit(
+            &artifacts(true),
+            1_000,
+            norn_api::action_admission::Serving::ACTIONS,
+        )
+        .ok()
+        .expect("admitted");
         let engine = NativeEngine::open(&dir.join("cell.sqlite"), StoreOptions::default()).unwrap();
         let mut store = CellStore::provision_definitions(
             engine,
@@ -922,9 +926,13 @@ pub(super) mod tests {
         let metrics = DevMetrics::new([7_u8; 32], scope());
         let amount = metric(&metrics, &host, "amount", false);
         let active = host.active_definitions().ok().flatten().expect("active");
-        let admitted = super::super::admit::admit(&artifacts(false), 3_000, false)
-            .ok()
-            .expect("admitted");
+        let admitted = super::super::admit::admit(
+            &artifacts(false),
+            3_000,
+            norn_api::action_admission::Serving::ACTIONS,
+        )
+        .ok()
+        .expect("admitted");
         host.install_definitions(admitted.model, admitted.input, Some(active.version))
             .expect("installed");
         let questions = metrics.questions(&host).expect("runtime");

@@ -4,6 +4,7 @@
 //! Only what this checker admits reaches [`norn_api::host::DevHost`].
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_api::action_admission::Serving;
 use norn_cell::{InstalledDefinitionInput, Model};
 use norn_checker::{EntityArtifactSetContext, ReceiptSources};
 use norn_ir::{ArtifactEnvelope, ArtifactKind, EntityRoot, ResourceLimitProfile, RuntimeValue};
@@ -104,7 +105,7 @@ pub(crate) fn bind_source_schemas(artifacts: &[Value]) -> Vec<Value> {
 pub(crate) fn admit(
     artifacts: &[Value],
     installed_at: u64,
-    keeps: bool,
+    keeps: Serving,
 ) -> Result<Admitted, Refused> {
     let artifacts = bind_source_schemas(artifacts);
     let envelopes: Vec<ArtifactEnvelope> = artifacts
@@ -216,14 +217,13 @@ fn checked_definitions(envelopes: &[ArtifactEnvelope]) -> Result<Model, Refused>
 }
 
 /// Whether the cell `serving` holds already records the call record's
-/// `principalInputs` column. Every later revision keeps it.
-pub(crate) fn keeps(serving: &super::http::Serving) -> bool {
-    serving.read().is_ok_and(|guard| {
-        guard
-            .as_ref()
-            .and_then(|host| host.serving().ok())
-            .is_some_and(|served| served.principal_inputs)
-    })
+/// `principalInputs` column. Every later revision keeps it (PRINCIPAL-INPUT-1).
+pub(crate) fn keeps(serving: &super::http::Serving) -> Serving {
+    serving
+        .read()
+        .ok()
+        .and_then(|guard| guard.as_ref().and_then(|host| host.serving().ok()))
+        .unwrap_or(Serving::ACTIONS)
 }
 
 /// HOST-REOPEN-1: the model a restarted dev host reopens `active` under: the
@@ -232,16 +232,12 @@ pub(crate) fn keeps(serving: &super::http::Serving) -> bool {
 pub(crate) fn installed_model(active: &norn_cell::InstalledDefinitionSet) -> Result<Model, String> {
     let artifacts = retained_envelopes(&active.canonical_set)?;
     let definitions = definitions_model(&artifacts)?;
-    let model = serving(&definitions, &artifacts, false)?;
-    if model.model_hash() == active.model_hash {
-        return Ok(model);
-    }
-    let kept = serving(&definitions, &artifacts, true)?;
-    Ok(if kept.model_hash() == active.model_hash {
-        kept
-    } else {
-        model
-    })
+    norn_api::action_admission::prepare_action_model_installed(
+        &definitions,
+        &artifacts,
+        &active.model_hash,
+    )
+    .map_err(|refusal| refusal.message)
 }
 
 /// `definitions` with the kernel's action receipt and owned-row types, and
@@ -250,7 +246,7 @@ pub(crate) fn installed_model(active: &norn_cell::InstalledDefinitionSet) -> Res
 fn serving(
     definitions: &Model,
     artifacts: &[ArtifactEnvelope],
-    keeps: bool,
+    keeps: Serving,
 ) -> Result<Model, String> {
     norn_api::action_admission::prepare_action_model_keeping(definitions, artifacts, keeps)
         .map_err(|refusal| refusal.message)

@@ -441,7 +441,13 @@ pub(crate) fn commit<E: SqlEngine>(
         phase: "definitions",
         diagnostics,
     })?;
-    if active.canonical_set == admitted.input.canonical_set && prepared.riding.is_empty() {
+    let keeps_model = host.serving().is_ok_and(|stored| {
+        !norn_api::action_admission::gains_function_commands(stored, &admitted.model)
+    });
+    if active.canonical_set == admitted.input.canonical_set
+        && prepared.riding.is_empty()
+        && keeps_model
+    {
         return Ok(Committed::Unchanged);
     }
     let installed = host
@@ -749,6 +755,56 @@ mod tests {
             commit_of(&host, false, &gate, 6_000).expect("same"),
             Committed::Unchanged
         ));
+    }
+
+    fn identical_save(host: &DevHost<NativeEngine>) -> Committed {
+        let active = host.active_definitions().unwrap().unwrap();
+        let artifacts = norn_api::kernel_set::retained_artifacts(&active.canonical_set).unwrap();
+        let model =
+            norn_api::kernel_set::serving_model_keeping(&artifacts, host.serving().unwrap())
+                .unwrap();
+        let input = norn_cell::InstalledDefinitionInput {
+            canonical_set: active.canonical_set.clone(),
+            registry: Vec::new(),
+            receipt_sha256: active.receipt_sha256.clone(),
+            admission_receipt: active.admission_receipt.clone(),
+            readmission: None,
+            diff: json!({}),
+            installed_at: active.installed_at + 1,
+            layout: None,
+        };
+        commit(
+            host,
+            ACTOR,
+            dev_kinds(),
+            &[],
+            Admitted { model, input },
+            &active,
+            &dev_actions(),
+            active.installed_at + 1,
+        )
+        .expect("saved")
+    }
+
+    #[test]
+    fn a_legacy_receipt_cell_gains_function_commands_on_its_first_identical_save() {
+        let documents: Vec<Value> = serde_json::from_str(include_str!(
+            "../../../norn-api/tests/function_receipt_set.json"
+        ))
+        .unwrap();
+        let store = crate::dev::http::action_cell::admitted_store(
+            &documents,
+            norn_api::action_admission::prepare_action_model,
+        );
+        let scope = CellScope {
+            org_id: "org_demo".into(),
+            environment_id: "dev".into(),
+        };
+        let host = DevHost::from_store(store, scope, |command| command.payload.clone()).unwrap();
+        assert!(!host.serving().unwrap().function_commands);
+        assert!(matches!(identical_save(&host), Committed::Installed(..)));
+        assert!(host.serving().unwrap().function_commands);
+        assert!(matches!(identical_save(&host), Committed::Unchanged));
     }
 }
 

@@ -1,0 +1,121 @@
+{
+  "crates/norn-api/tests/function_receipt_set.json": {
+    "model": "e3f5783e56248b9d977e6e7b2a1413176425abbc04974def159013a40d8a4e28",
+    "ddl": "9dee5e16eb24f9b9c55912994dd544fc4081c47165427b9f215b744cd3508fac"
+  },
+  "registry/core/artifacts": {
+    "error": "model: ddl projection: property `location.Region.latitude` refs `wgs84.latitude`, which is not in the input"
+  },
+  "registry/packs/analytics/artifacts": {
+    "error": "model: ddl projection: property `analytics.Analyst.display_name` refs `core.display_name`, which is not in the input"
+  },
+  "registry/packs/canon/artifacts": {
+    "error": "model: ddl projection: property `canon.Delivery.occurred_at` refs `iso8601.timestamp`, which is not in the input"
+  },
+  "registry/packs/cloud/artifacts": {
+    "model": "34cef2aac34674aaf45aef4947f12d9de9cb735ba242b3688539e8211e030ed5",
+    "ddl": "7edf04a46f4ddf71010249a971dd1292456f6fcc2ae15620d642f71b08dfc41d"
+  },
+  "registry/packs/compute-units/artifacts": {
+    "error": "model: ddl projection: property `compute.Agent.display_name` refs `core.display_name`, which is not in the input"
+  },
+  "registry/packs/data/artifacts": {
+    "error": "model: ddl projection: property `data.PipelineRun.starts_at` refs `core.time.instant`, which is not in the input"
+  },
+  "registry/packs/erpnext/artifacts": {
+    "model": "028ab80216dc8b6c053aaca5c2007ee870b873d58f83d29169a81e55261765b2",
+    "ddl": "f61683f51956829cbfa2298f06096f1d31e9c1b46006a783d9f30b3563856711"
+  },
+  "registry/packs/live/artifacts": {
+    "model": "028ab80216dc8b6c053aaca5c2007ee870b873d58f83d29169a81e55261765b2",
+    "ddl": "f61683f51956829cbfa2298f06096f1d31e9c1b46006a783d9f30b3563856711"
+  },
+  "registry/packs/locale-ar/artifacts": {
+    "model": "028ab80216dc8b6c053aaca5c2007ee870b873d58f83d29169a81e55261765b2",
+    "ddl": "f61683f51956829cbfa2298f06096f1d31e9c1b46006a783d9f30b3563856711"
+  },
+  "registry/packs/ml/artifacts": {
+    "model": "653a013f6147d322b15729ba47b8b89a031573cb480629e5d9c5fbeeddac4d1a",
+    "ddl": "924f90f5756553e331e3a9c4da4f7813b973c876f7351d1125b70f51be50c6f9"
+  },
+  "registry/packs/odoo/artifacts": {
+    "model": "028ab80216dc8b6c053aaca5c2007ee870b873d58f83d29169a81e55261765b2",
+    "ddl": "f61683f51956829cbfa2298f06096f1d31e9c1b46006a783d9f30b3563856711"
+  },
+  "registry/packs/org/artifacts": {
+    "error": "model: ddl projection: property `org.Membership.role` refs `core.code`, which is not in the input"
+  },
+  "registry/packs/shopify/artifacts": {
+    "model": "028ab80216dc8b6c053aaca5c2007ee870b873d58f83d29169a81e55261765b2",
+    "ddl": "f61683f51956829cbfa2298f06096f1d31e9c1b46006a783d9f30b3563856711"
+  },
+  "registry/packs/sources/artifacts": {
+    "error": "model: ddl projection: property `source.Connection.last_sync_started_at` refs `iso8601.timestamp`, which is not in the input"
+  },
+  "registry/packs/time/artifacts": {
+    "error": "model: ddl projection: property `time.Calendar.code` refs `core.code`, which is not in the input"
+  },
+  "registry/packs/tracking/artifacts": {
+    "model": "bcd7cb37f79323844c29fa402af3428a5c8a089c5b8a49ebecb97f2821422382",
+    "ddl": "bf6880ed9f738dc587e6a7f7b84e316269e4fe9008e5e5238b83446f449193f7"
+  },
+  "tools/norn-ts/fixtures/definitions/crm.ir.json": {
+    "model": "a0c58d272199bcb9ab6cfb047ff93d6c36a5995fd6df6da8aa7f6de20699923c",
+    "ddl": "0ac508edf9786e3724fd7951c0be57a7b834b1f426302f812a9608507349367d"
+  },
+  "tools/norn-ts/fixtures/definitions/jewelry-pricing.ir.json": {
+    "model": "65cd993cf13fb3c952976e6c31e98b8a63bcf1e64bfbb5271e085b2e8741e0cc",
+    "ddl": "848d6010b16ccc72b95ec5b226ae758d675f02926e5c1934f43ee59157d3c6cb"
+  },
+  "tools/norn-ts/fixtures/flows/ask.ir.json": {
+    "model": "8b02bc9f969c86b95b6d310e85366fc65b96f174b1e4c0cc41b320008aba3572",
+    "ddl": "2df7f751ad4ae15372556879ad5ed99d0a413c94e206da359eb6bb746a2acf35"
+  },
+  "tools/norn-ts/fixtures/flows/decide-then-question.ir.json": {
+    "model": "f4381be988d274b13722bdd52bf71ac4a3bc64c03cb652e8ea08de3ddd6ba2e7",
+    "ddl": "e092decd9628e4388722b613bb7d0b2b4f8c9d451d17dda8a0ef69f61e1d2de7"
+  },
+  "tools/norn-ts/fixtures/flows/melt.ir.json": {
+    "model": "389f0055a11e8cc7e1249ee794628d58bcdedac44369a1bc3e4d919b2ce8a1fe",
+    "ddl": "1c27ced3e591fc82e1ef1cb17b2aba264d8ae0f7a4b4ebe764e750b0d6f0d9ef"
+  },
+  "tools/norn-ts/fixtures/flows/question-guard.ir.json": {
+    "model": "77df1efbd678aa3a24461798223378ca43181ee50e1feceab51489a0610da62a",
+    "ddl": "7bfe9ac88c38cf9b81d734253f8b04f2dc2785370f7331f56d1dd198e8d29e9a"
+  },
+  "tools/norn-ts/fixtures/flows/retry-timer.ir.json": {
+    "model": "25fcd5252e6f941ebc2983a9758c3ff7a788f858e7d94d943549f79bb9a744e6",
+    "ddl": "5695be9e92522918138a0d354a332f52b0decf59b76396960593b22f9ce1c897"
+  },
+  "tools/norn-ts/fixtures/flows/route.ir.json": {
+    "model": "5b89f90757051e58d3fda521ab9beacb9e12875c7d8d999971cc143a0318ebce",
+    "ddl": "048a4ed2dc6b7fa0862d4da5f0baee9c1f0b76c6c927392b304e2e52f8740f4c"
+  },
+  "tools/norn-ts/fixtures/flows/sequence.ir.json": {
+    "model": "c3ae951607485458afe96554f67c1907db0e23b857758dce168d151bdb3f9f6f",
+    "ddl": "7f9cd2e5380e659c7d0090c8b9d5e7320f2520dbd49001f9a0d9365b44074277"
+  },
+  "tools/norn-ts/fixtures/flows/terminal-fact.ir.json": {
+    "model": "42671b54d55cf47e447b415aae40e087301cc6567db81062c40a227b12659b4c",
+    "ddl": "b91ab19cfa5463d92f4af875c1ec23340a0e03bb20f1358f82ffea7eab2d8af3"
+  },
+  "tools/norn-ts/fixtures/flows/timer-question-guard.ir.json": {
+    "model": "3ce80eae4c6b38db66e8f7401d4ab6e59f0c6ec11b4ea98e2f44b16e4bb95c9c",
+    "ddl": "07e48016c1f60fb9e89a353f44652271b16c8bd3e6e44c0fc8f879986f85257b"
+  },
+  "tools/norn-ts/fixtures/flows/typed-failure.ir.json": {
+    "model": "88d213dc5b64412ae9f1a7b8ea3113c1f8964c6e9eaf3fea10a34447b71c99b2",
+    "ddl": "e14525a868f0838305f0e03b9732a40a8695defc89d873bf8959735ef49fd6b3"
+  },
+  "tools/norn-ts/fixtures/schema/invoice.ir.json": {
+    "error": "model: ddl projection: property `billing.Invoice.currency` refs `iso4217.currency_code`, which is not in the input"
+  },
+  "tools/norn-ts/fixtures/schema/precision.ir.json": {
+    "model": "9dc52ecbe01be588be11030b51a6438c20a65046f6a21c76a154a7fa399d604f",
+    "ddl": "39e8372cdc7df4153363c81b3803e536fd3bd3dab06b063badf1c20f853b9fd6"
+  },
+  "tools/norn-ts/fixtures/vertical/route-message.ir.json": {
+    "model": "13af968c301d191eb56791b394b74fe192e255870c98d5117aed999f6a6bbe56",
+    "ddl": "fa26799c5209b77685312e7b024ce6fd0b45af5a7a2cdbaccacdab73fb87acf3"
+  }
+}
