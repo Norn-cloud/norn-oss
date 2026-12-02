@@ -2105,9 +2105,8 @@ fn retain_as_before_decimal_text(
     .expect("legacy row");
 }
 
-/// The retained main-era definition set that
-/// `fixtures/mapping-bundle-main-decimal-text.json` identifies by
-/// `definitionsDigest` (`9f89a042c3858669edc4a065634afe2bb11f300273bd300c954789f436f0de63`).
+/// The retained main-era definitions, with public registry descriptions.
+/// The fixture's definitions digest commits to this exact set.
 fn main_decimal_text_definitions() -> Vec<ArtifactEnvelope> {
     serde_json::from_str(include_str!(
         "fixtures/mapping-bundle-main-definitions.json"
@@ -2117,8 +2116,7 @@ fn main_decimal_text_definitions() -> Vec<ArtifactEnvelope> {
 
 /// The cell, holding row and inbox id of one `ERPNext` holding whose quantity
 /// is exact decimal text, retained against the historical main-era definition
-/// set so the verbatim `fixtures/mapping-bundle-main-decimal-text.json` bundle
-/// replays against the exact definitions it originally pinned.
+/// set so the historical bundle replays against its pinned definitions.
 fn decimal_text_holding(path: &Path) -> (Cell, Value, String) {
     let mut cell = setup_with(path, |artifacts| {
         *artifacts = main_decimal_text_definitions();

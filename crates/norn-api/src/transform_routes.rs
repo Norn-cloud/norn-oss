@@ -64,7 +64,7 @@ pub struct NornColumnOrigin {
     pub property: String,
 }
 
-/// One typed column of a transform's row (VIEW-TYPE-1).
+/// One typed column of a transform's row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct NornTransformColumn {
@@ -85,12 +85,11 @@ pub struct NornTransformColumn {
     pub origins: Vec<NornColumnOrigin>,
     /// Effective markings of the origins.
     pub markings: Vec<String>,
-    /// The column of the same row holding this quantity's currency
-    /// (VIEW-AGG-1): null when it has none or the row does not carry it.
+    /// The column of the same row holding this quantity's currency, or null when the row does not carry a currency.
     #[schema(required = true, nullable = true)]
     pub currency_from: Option<String>,
     /// The columns of the same row whose values together are this
-    /// quantity's unit (METRIC-UNIT-PARTITION-1), in declaration order;
+    /// quantity's unit, in declaration order;
     /// empty when it has none or the row does not carry them.
     pub unit_from: Vec<String>,
     /// What readers call the column, as its definition labels it; null when
@@ -151,7 +150,7 @@ pub struct NornTransformPage {
     pub next_after: Option<String>,
 }
 
-/// One input row a transform row derives from (VIEW-LINEAGE-1).
+/// One input row a transform row derives from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct NornTransformMember {
@@ -639,7 +638,7 @@ pub fn get_transform_rows<E: SqlEngine>(
     ))
 }
 
-/// One row's lineage: the input rows it derives from (VIEW-LINEAGE-1).
+/// One row's lineage: the input rows it derives from.
 ///
 /// # Errors
 /// As [`get_transform_rows`], and a row this reader does not see now (404
@@ -769,7 +768,7 @@ fn plan_document(plan: &TransformPlan) -> NornTransformPlan {
     }
 }
 
-/// A SQL transform to compile against the installed definitions (VIEW-SQL-1).
+/// A SQL transform to compile against the installed definitions.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CompileTransformRequest {

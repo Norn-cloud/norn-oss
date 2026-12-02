@@ -481,7 +481,7 @@
       ]
     },
     "WidgetCatalogEntry": {
-      "description": "One catalog component (UI-CATALOG-1): custom UI in any framework, joined\nto Norn only through these typed contracts. A renderer is an\nimplementation of the catalog.",
+      "description": "One catalog component: custom UI in any framework, joined\nto Norn only through these typed contracts. A renderer is an\nimplementation of the catalog.",
       "type": "object",
       "properties": {
         "behaviors": {
@@ -816,7 +816,7 @@
           ]
         },
         {
-          "description": "An instance of a catalog component (UI-CATALOG-1): its props bound by\nZEN expressions over the page machine's `input.fields`, its declared\nevents raised as the page machine's `user` events that name this node.\nThe entry `ui-sdk:<component>` is that UI SDK primitive at the version\nthe checker's catalog pins: props are its options, events its callbacks.",
+          "description": "An instance of a catalog component: its props bound by\nZEN expressions over the page machine's `input.fields`, its declared\nevents raised as the page machine's `user` events that name this node.\nThe entry `ui-sdk:<component>` is that UI SDK primitive at the version\nthe checker's catalog pins: props are its options, events its callbacks.",
           "type": "object",
           "properties": {
             "entry": {
@@ -847,7 +847,7 @@
           ]
         },
         {
-          "description": "A control whose only effect is to raise the page machine's `user`\nevents that name this node (UI-MACHINE-1). A `choice` or `text`\ncontrol sends its value as the event payload member `value`.",
+          "description": "A control whose only effect is to raise the page machine's `user`\nevents that name this node. A `choice` or `text`\ncontrol sends its value as the event payload member `value`.",
           "type": "object",
           "properties": {
             "input": {
@@ -951,7 +951,7 @@
       ]
     },
     "WidgetContextRead": {
-      "description": "One read of the object a page's context names (UI-CONTEXT-READ-1): its type and its key are\ntwo required text parameters of one page, so the page serves every object type the cell\nserves. The cell decides the read; the checker has no entity to check its values against, so\nnothing but a catalog island draws it, and the island draws them as the cell projected them.",
+      "description": "One read of the object a page's context names: its type and its key are\ntwo required text parameters of one page, so the page serves every object type the cell\nserves. The cell decides the read; the checker has no entity to check its values against, so\nnothing but a catalog island draws it, and the island draws them as the cell projected them.",
       "type": "object",
       "properties": {
         "bindingId": {
@@ -1888,7 +1888,7 @@
       ]
     },
     "WidgetMachine": {
-      "description": "A page's interaction statechart (UI-MACHINE-1).\n\nClient state is the typed `fields` record, changed only by the `assign`\nof a transition that a declared event fires. Effects are closed: call a\ndeclared action binding, read a declared data binding, call a declared\nhost operation, cancel the awaited call, or navigate. The machine grants\nno authority: the server decides every call and read it names.",
+      "description": "A page's interaction statechart.\n\nClient state is the typed `fields` record, changed only by the `assign`\nof a transition that a declared event fires. Effects are closed: call a\ndeclared action binding, read a declared data binding, call a declared\nhost operation, cancel the awaited call, or navigate. The machine grants\nno authority: the server decides every call and read it names.",
       "type": "object",
       "properties": {
         "events": {
@@ -1910,7 +1910,7 @@
           "type": "string"
         },
         "lifecycle": {
-          "description": "The backend lifecycle the page acts on (UI-LIFECYCLE-1). With it the checker\ncomposes the page with that lifecycle: a page never shows an ending the object has not\nreached, and never sits in a state its assumptions about the object rule out.",
+          "description": "The backend lifecycle the page acts on. With it the checker\ncomposes the page with that lifecycle: a page never shows an ending the object has not\nreached, and never sits in a state its assumptions about the object rule out.",
           "anyOf": [
             {
               "$ref": "#/$defs/WidgetMachineLifecycle"
@@ -2512,7 +2512,7 @@
       "type": "object",
       "properties": {
         "behaviors": {
-          "description": "Accessibility behaviours this node requires (UI-VIEW-1).",
+          "description": "Accessibility behaviours this node requires.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/WidgetBehavior"
@@ -2721,7 +2721,7 @@
           }
         },
         "machine": {
-          "description": "Declared interaction statechart of this page (UI-MACHINE-1). The\nrenderer executes only this machine; the checker proves it has no\nabsorbing non-terminal state and that every pending state handles\nevery server outcome.",
+          "description": "Declared interaction statechart of this page. The\nrenderer executes only this machine; the checker proves it has no\nabsorbing non-terminal state and that every pending state handles\nevery server outcome.",
           "$ref": "#/$defs/WidgetMachine"
         },
         "name": {
@@ -2737,7 +2737,7 @@
           "$ref": "#/$defs/WidgetNode"
         },
         "view": {
-          "description": "What this page is in the UI ontology (UI-VIEW-1): a semantic view\nkind bound to the domain concept it presents. Renderer-neutral.",
+          "description": "What this page is in the UI ontology: a semantic view\nkind bound to the domain concept it presents. Renderer-neutral.",
           "$ref": "#/$defs/WidgetView"
         }
       },
@@ -3137,7 +3137,7 @@
       ]
     },
     "WidgetTrust": {
-      "description": "Where a catalog component stands on the trust ladder (UI-CATALOG-1).",
+      "description": "Where a catalog component stands on the trust ladder.",
       "oneOf": [
         {
           "description": "Drawn by a Norn renderer from the ontology.",
@@ -3179,14 +3179,14 @@
           "$ref": "#/$defs/WidgetApp"
         },
         "catalog": {
-          "description": "Catalog components this contract declares (UI-CATALOG-1): custom UI written in any\nframework, each with a typed props contract, declared events and its machine.",
+          "description": "Catalog components this contract declares: custom UI written in any\nframework, each with a typed props contract, declared events and its machine.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/WidgetCatalogEntry"
           }
         },
         "contextReads": {
-          "description": "Reads of one object whose type and key a page's context supplies (UI-CONTEXT-READ-1): a\npage that presents any object type, such as Studio's record page. A page machine reads\none as it reads a data binding; no property, field, form, filter or list names one, since\nno entity is bound to check them against, so only catalog islands draw it.",
+          "description": "Reads of one object whose type and key a page's context supplies: a\npage that presents any object type, such as Studio's record page. A page machine reads\none as it reads a data binding; no property, field, form, filter or list names one, since\nno entity is bound to check them against, so only catalog islands draw it.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/WidgetContextRead"
@@ -3378,7 +3378,7 @@
       ]
     },
     "WidgetView": {
-      "description": "A page's place in the UI ontology (UI-VIEW-1).\n\nA view is a semantic, typed UI concept, never a visual one. Its four\ncontracts are the page's typed data bindings (data), its `machine`\n(interaction), the `behaviors` on its nodes (accessibility), and the\ncapability catalog `norn-ui-checker` derives from the contract\n(what a renderer must implement to draw it). Renderers are compile\ntargets of this contract; swapping one never touches the page.",
+      "description": "A page's place in the UI ontology.\n\nA view is a semantic, typed UI concept, never a visual one. Its four\ncontracts are the page's typed data bindings (data), its `machine`\n(interaction), the `behaviors` on its nodes (accessibility), and the\ncapability catalog `norn-ui-checker` derives from the contract\n(what a renderer must implement to draw it). Renderers are compile\ntargets of this contract; swapping one never touches the page.",
       "type": "object",
       "properties": {
         "kind": {
@@ -3623,7 +3623,7 @@
       ]
     },
     "ZenExpression": {
-      "description": "Source text of one ZEN Expression (the IR's single expression language,\n): a decision-table cell, switch condition, expression\nassignment, or action precondition.\n\nStored verbatim; parsing and type checking belong to `norn-expr` and\n`norn-checker`.",
+      "description": "Source text of one ZEN Expression (the IR's single expression language):\na decision-table cell, switch condition, expression\nassignment, or action precondition.\n\nStored verbatim; parsing and type checking belong to `norn-expr` and\n`norn-checker`.",
       "type": "string"
     }
   }

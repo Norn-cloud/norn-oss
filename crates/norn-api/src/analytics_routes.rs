@@ -586,7 +586,7 @@ pub trait Uploads {
 pub struct NornDatasetLoad {
     /// The dataset's object type.
     pub object_type: String,
-    /// The `upload` connection the load is reported under (SYNC-REPORT-1).
+    /// The `upload` connection the load is reported under.
     pub connection_id: String,
     /// The landing identity; answers over the dataset name it.
     pub load: String,

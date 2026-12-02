@@ -1004,7 +1004,7 @@ pub struct NornMetricSummary {
     /// The time property its buckets use, for a simple metric.
     #[schema(required = true, nullable = true)]
     pub time_property: Option<String>,
-    /// To-one links to the object holding [`Self::time_property`] (METRIC-GRAIN-LINK-1); empty when local.
+    /// To-one links to the object holding [`Self::time_property`]; empty when local.
     pub time_links: Vec<String>,
     /// The numerator metric, for a ratio.
     #[schema(required = true, nullable = true)]
@@ -1070,8 +1070,8 @@ pub struct NornMetricList {
     pub metrics: Vec<NornMetricSummary>,
 }
 
-/// F2b: list the metrics an ad-hoc question may name. A metric is listed
-/// only when the caller may read its concept's population (HOST-READ-1), so
+/// List the metrics an ad-hoc question may name. A metric is listed
+/// only when the caller may read its concept's population, so
 /// the list never names a concept the caller cannot read.
 /// # Errors
 /// No actor, or a host failure.

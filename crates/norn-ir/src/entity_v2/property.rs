@@ -440,8 +440,8 @@ pub enum TimezonePolicy {
     Offset,
 }
 
-/// A reference to a unit of measure in a standard unit vocabulary
-/// . The code is not interpreted here; resolving it against the
+/// A reference to a unit of measure in a standard unit vocabulary.
+/// The code is not interpreted here; resolving it against the
 /// vocabulary is registry work.
 #[derive(
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,

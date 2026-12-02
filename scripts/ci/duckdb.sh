@@ -9,4 +9,4 @@ export NORN_UPSTREAM_FIXTURE_DIR="${NORN_UPSTREAM_FIXTURE_DIR:-${RUNNER_TEMP:-${
 ensure_nextest
 "${nextest[@]}" run --locked --ignore-default-filter --no-fail-fast \
   -p norn-cell --features duckdb --lib --test suites \
-  -E '(binary_id(norn-cell) & (test(/^suites::analytics_engine::/) | test(/^suites::duckdb_transform::/) | test(/^analytics::engine::tests::/))) | (binary_id(norn-cell::suites) & (test(/^dataset_laws::/) | test(=xpa_dst_harness::layer3_exact_vs_duckdb_olap_differential_parity)))'
+  -E '(binary_id(norn-cell) & (test(/^suites::analytics_engine::/) | test(/^suites::duckdb_transform::/) | test(/^analytics::engine::tests::/))) | (binary_id(norn-cell::suites) & test(/^dataset_laws::/))'

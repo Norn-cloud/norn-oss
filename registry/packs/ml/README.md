@@ -46,11 +46,6 @@ pack holds what happens to a trained model:
 - **ml.access**: members register, accept authenticated evaluation receipts,
   request promotion and record prediction batches; admins and owners retire.
 
-`crates/norn-cell/tests/supply_lab_stress.rs` (Axis 6) exercises the full
-durable SQLite cell lifecycle end to end: closed registration, host receipt
-retention (`SqliteCell::retain_function_receipt`), `ml.modelversion.accept_evaluation`,
-replay/wrong-run/wrong-manifest refusals, separation of duties
-(`ACTOR-INDEPENDENT-1`), `ml.promotion_policy`, and forecast recording.
 `sdks/python/models/run-demo.sh` (`e2e_promotion.py` and `e2e_apply.py`)
 requires host-retained evaluation receipts (`NORN_EVALUATION_RECEIPT_1` and
 `NORN_EVALUATION_RECEIPT_10`; wiring supervisor receipt intake into

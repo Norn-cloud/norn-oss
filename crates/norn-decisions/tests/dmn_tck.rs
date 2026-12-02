@@ -123,7 +123,7 @@ fn manifest_is_pinned_and_matches_the_translated_cases() {
         assert_ne!(reason.len(), 0);
         assert_eq!(
             manifest["excluded"]["compliance-level-2"][model],
-            format!("#{issue}: {reason} (guarded by a no-hit witness)")
+            format!("{reason} (guarded by a no-hit witness)")
         );
         let witness_name = entry["witness"].as_str().unwrap();
         assert_eq!(witness_name, format!("{model}.json"));

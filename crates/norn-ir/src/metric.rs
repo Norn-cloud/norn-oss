@@ -447,7 +447,7 @@ pub enum SafeAggregation {
 pub struct MetricCurrency {
     /// ISO 4217 registry property or a closed currency-code enum.
     pub property: DimensionPath,
-    /// Converts the amounts to one target currency. Without it, amounts whose currency is not a single code aggregate per currency (METRIC-UNIT-PARTITION-1).
+    /// Converts the amounts to one target currency. Without it, amounts whose currency is not a single code aggregate per currency.
     #[serde(
         default,
         deserialize_with = "present_non_null",

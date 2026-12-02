@@ -59,7 +59,7 @@ pub const MAX_SQLITE_COLUMNS_PER_TABLE: usize = 100;
 const KIB: u64 = 1024;
 const MIB: u64 = 1024 * 1024;
 
-/// A versioned resource-limit profile ().
+/// A versioned resource-limit profile.
 ///
 /// All values are v1 qualification targets pending measurement.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -89,7 +89,7 @@ pub struct ResourceLimitProfile {
     pub question: Option<QuestionLimits>,
 }
 
-/// Bounds on an analytical question (). A question returns a
+/// Bounds on an analytical question. A question returns a
 /// handful of aggregate rows but scans many source records, so the records it
 /// scans are bounded apart from [`SliceLimits::max_records`], which bounds the
 /// records a read returns. Over the bound a question is refused

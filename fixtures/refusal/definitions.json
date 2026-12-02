@@ -115,12 +115,12 @@
           },
           {
             "artifactId": "norn.connect.mapping",
-            "sha256": "a7c0f65dbdfe39310d510b0678beef0af96ae55ac90801e7b375020692c3f1bb",
+            "sha256": "abe19a774e81befe8a14e5a6ec007aed38e8100e238fc8d75bb4f55a8176ba1d",
             "version": "0.1.0"
           },
           {
             "artifactId": "norn.connect.source",
-            "sha256": "3dba3f7839bedd02f62ece31aec12c6b6c3ab406a3f94ab75ddb2e110a96301b",
+            "sha256": "4b00eeeb4fb7d4ba10509721861a07fad745c526d23ef042d985a851793e3ba3",
             "version": "0.1.0"
           },
           {
@@ -311,7 +311,7 @@
             "version": "0.2.0"
           }
         ],
-        "sha256": "508edb205eea11d6ef736ae6c8b611e8f08630f25a8d2bb30cd7c26df96bb00b"
+        "sha256": "4976bfac0f93258072632e8674b055d3381d999dc81e0c461ac7b71adfc456c0"
       },
       "checker": {
         "name": "norn-checker",
@@ -336,7 +336,7 @@
         "version": 3
       }
     },
-    "receiptSha256": "d873f526fdf63ffe00a63a3a43adf7bbe1ac2cacf0be3b583951d6b77bb64029",
+    "receiptSha256": "4cd752c61462a87cfda2c3ad6555976b36c5b5cc6e67f169bbb9b75406b896de",
     "diagnostics": null,
     "registry": [],
     "baseArtifactIds": [
@@ -9896,7 +9896,7 @@
           ],
           "source": {
             "schemaId": "norn.connect.source",
-            "sha256": "3dba3f7839bedd02f62ece31aec12c6b6c3ab406a3f94ab75ddb2e110a96301b",
+            "sha256": "4b00eeeb4fb7d4ba10509721861a07fad745c526d23ef042d985a851793e3ba3",
             "version": "0.1.0"
           }
         },

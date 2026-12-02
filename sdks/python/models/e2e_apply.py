@@ -45,7 +45,7 @@ for customer_id, tenure, spend, plan in customers:
 # Register candidate versions without caller-supplied evaluation fields.
 # Promoting churn@10 requires an authenticated evaluation receipt retained by the
 # host cell (`NORN_EVALUATION_RECEIPT_10` when running against a cell with retained
-# `ml.forecast.evaluate` receipts; see `crates/norn-cell/tests/supply_lab_stress.rs`).
+# `ml.forecast.evaluate` receipts).
 base = {"model_id": MODEL, "training_run": "train-1", "evaluation_run": "eval-1",
         "artifact_uri": "s3://models/churn/train-1/model.pkl", "artifact_sha256": "cd" * 32, "artifact_size": 2048,
         "input_type": "sales.Customer", "input_revision": "c41", "pinned_dataset_revision": "c42"}

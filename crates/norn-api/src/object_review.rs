@@ -76,7 +76,7 @@ pub struct NornEvidenceRef {
     pub id: String,
 }
 
-/// An object's quality findings (OBS-EVIDENCE-1), open and resolved.
+/// An object's quality findings, open and resolved.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct NornObjectFindings {

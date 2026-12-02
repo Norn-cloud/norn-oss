@@ -156,7 +156,7 @@ pub struct RelationalPlan {
     pub output: String,
 }
 
-/// One closed relational operator (VIEW-TYPE-1). No arbitrary function node.
+/// One closed relational operator. No arbitrary function node.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum ViewNode {
@@ -166,15 +166,15 @@ pub enum ViewNode {
     Filter(FilterNode),
     /// Exactly the listed columns, each a typed ZEN expression over the row.
     Project(ProjectNode),
-    /// A join along a declared link or a declared key equivalence (VIEW-JOIN-1).
+    /// A join along a declared link or a declared key equivalence.
     Join(JoinNode),
-    /// Grouped measures under the metric layer's additivity laws (VIEW-AGG-1).
+    /// Grouped measures under the metric layer's additivity laws.
     Aggregate(AggregateNode),
-    /// Ranking, offsets and running totals over a total order (VIEW-ORDER-1).
+    /// Ranking, offsets and running totals over a total order.
     Window(WindowNode),
-    /// Same-shaped inputs, tagged by branch (VIEW-UNION-1).
+    /// Same-shaped inputs, tagged by branch.
     Union(UnionNode),
-    /// One row per key, chosen by a total order (VIEW-ORDER-1).
+    /// One row per key, chosen by a total order.
     Dedupe(DedupeNode),
 }
 

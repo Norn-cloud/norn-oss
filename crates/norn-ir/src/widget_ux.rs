@@ -61,11 +61,11 @@ pub struct WidgetUx {
     pub navigation_items: Vec<WidgetNavigationItem>,
     /// Bounded changes to semantic ids of composed baseline components.
     pub overrides: Vec<WidgetOverride>,
-    /// Catalog components this contract declares (UI-CATALOG-1): custom UI written in any
+    /// Catalog components this contract declares: custom UI written in any
     /// framework, each with a typed props contract, declared events and its machine.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub catalog: Vec<WidgetCatalogEntry>,
-    /// Reads of one object whose type and key a page's context supplies (UI-CONTEXT-READ-1): a
+    /// Reads of one object whose type and key a page's context supplies: a
     /// page that presents any object type, such as Studio's record page. A page machine reads
     /// one as it reads a data binding; no property, field, form, filter or list names one, since
     /// no entity is bound to check them against, so only catalog islands draw it.
@@ -220,7 +220,7 @@ pub struct WidgetPage {
     pub context_params: Vec<WidgetContextParam>,
     /// Root of the page component tree.
     pub root: WidgetNode,
-    /// What this page is in the UI ontology (UI-VIEW-1): a semantic view
+    /// What this page is in the UI ontology: a semantic view
     /// kind bound to the domain concept it presents. Renderer-neutral.
     #[serde(
         default,
@@ -229,7 +229,7 @@ pub struct WidgetPage {
     )]
     #[schemars(with = "WidgetView")]
     pub view: Option<WidgetView>,
-    /// Declared interaction statechart of this page (UI-MACHINE-1). The
+    /// Declared interaction statechart of this page. The
     /// renderer executes only this machine; the checker proves it has no
     /// absorbing non-terminal state and that every pending state handles
     /// every server outcome.
@@ -242,7 +242,7 @@ pub struct WidgetPage {
     pub machine: Option<WidgetMachine>,
 }
 
-/// A page's place in the UI ontology (UI-VIEW-1).
+/// A page's place in the UI ontology.
 ///
 /// A view is a semantic, typed UI concept, never a visual one. Its four
 /// contracts are the page's typed data bindings (data), its `machine`
@@ -321,7 +321,7 @@ pub enum WidgetViewSubject {
 #[serde(transparent)]
 pub struct WidgetBehavior(pub String);
 
-/// A page's interaction statechart (UI-MACHINE-1).
+/// A page's interaction statechart.
 ///
 /// Client state is the typed `fields` record, changed only by the `assign`
 /// of a transition that a declared event fires. Effects are closed: call a
@@ -343,7 +343,7 @@ pub struct WidgetMachine {
     pub states: Vec<WidgetMachineState>,
     /// Declared transitions.
     pub transitions: Vec<WidgetMachineTransition>,
-    /// The backend lifecycle the page acts on (UI-LIFECYCLE-1). With it the checker
+    /// The backend lifecycle the page acts on. With it the checker
     /// composes the page with that lifecycle: a page never shows an ending the object has not
     /// reached, and never sits in a state its assumptions about the object rule out.
     #[serde(
@@ -718,7 +718,7 @@ pub struct WidgetNode {
     /// Effects handled by this component for actions in its subtree.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub handlers: Vec<WidgetEffectHandler>,
-    /// Accessibility behaviours this node requires (UI-VIEW-1).
+    /// Accessibility behaviours this node requires.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub behaviors: Vec<WidgetBehavior>,
     /// Child components in presentation order.
@@ -742,7 +742,7 @@ pub struct WidgetCatalogRef {
     pub entry_id: String,
 }
 
-/// Where a catalog component stands on the trust ladder (UI-CATALOG-1).
+/// Where a catalog component stands on the trust ladder.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
@@ -784,7 +784,7 @@ pub struct WidgetCatalogEvent {
     pub payload: Vec<WidgetMachineField>,
 }
 
-/// One catalog component (UI-CATALOG-1): custom UI in any framework, joined
+/// One catalog component: custom UI in any framework, joined
 /// to Norn only through these typed contracts. A renderer is an
 /// implementation of the catalog.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -940,7 +940,7 @@ pub enum WidgetComponent {
     Action { placement_id: String },
     /// A navigation item.
     Navigation { item_id: String },
-    /// An instance of a catalog component (UI-CATALOG-1): its props bound by
+    /// An instance of a catalog component: its props bound by
     /// ZEN expressions over the page machine's `input.fields`, its declared
     /// events raised as the page machine's `user` events that name this node.
     /// The entry `ui-sdk:<component>` is that UI SDK primitive at the version
@@ -955,7 +955,7 @@ pub enum WidgetComponent {
         held_in: Vec<String>,
     },
     /// A control whose only effect is to raise the page machine's `user`
-    /// events that name this node (UI-MACHINE-1). A `choice` or `text`
+    /// events that name this node. A `choice` or `text`
     /// control sends its value as the event payload member `value`.
     Control {
         label: WidgetText,
@@ -1074,7 +1074,7 @@ pub enum WidgetSelectionMode {
     Multiple,
 }
 
-/// One read of the object a page's context names (UI-CONTEXT-READ-1): its type and its key are
+/// One read of the object a page's context names: its type and its key are
 /// two required text parameters of one page, so the page serves every object type the cell
 /// serves. The cell decides the read; the checker has no entity to check its values against, so
 /// nothing but a catalog island draws it, and the island draws them as the cell projected them.

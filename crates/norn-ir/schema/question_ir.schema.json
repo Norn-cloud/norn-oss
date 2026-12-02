@@ -424,7 +424,7 @@
       "type": "object",
       "properties": {
         "conversion": {
-          "description": "Converts the amounts to one target currency. Without it, amounts whose currency is not a single code aggregate per currency (METRIC-UNIT-PARTITION-1).",
+          "description": "Converts the amounts to one target currency. Without it, amounts whose currency is not a single code aggregate per currency.",
           "$ref": "#/$defs/CurrencyConversion"
         },
         "property": {

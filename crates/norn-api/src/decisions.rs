@@ -336,13 +336,13 @@ pub struct Decided {
     /// id with no state.
     pub run: DecidedRun,
     /// For an approved action call (APPROVAL-1), where it stands after this
-    /// call (APPROVAL-RECOVERY-1): on a replay its recorded outcome, or, while
+    /// call: on a replay its recorded outcome, or, while
     /// it is approved and not yet executed, what running it now answered.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub call: Option<DecidedCall>,
 }
 
-/// Where an approved action call stands (APPROVAL-RECOVERY-1).
+/// Where an approved action call stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DecidedCallState {
@@ -407,8 +407,7 @@ pub struct DecisionResolution {
     pub at_ms: u64,
     /// The chosen option, only for a reader who may read the run.
     pub choice: Option<String>,
-    /// For an approval of a parked action call, where the call stands
-    /// (APPROVAL-RECOVERY-1), read only: nothing runs. Present for the
+    /// For an approval of a parked action call, its read-only state. Present for the
     /// approver and for a reader of the run.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub call: Option<DecidedCall>,
@@ -1019,7 +1018,7 @@ pub struct RequestedCall {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub trace: Option<crate::actions::TraceContext>,
-    /// Once it is approved, where the call stands (APPROVAL-RECOVERY-1).
+    /// Once it is approved, where the call stands.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub state: Option<DecidedCall>,
 }
@@ -1319,8 +1318,7 @@ fn by(row: &DecisionRow, actor: &str) -> Option<String> {
 /// dispatch only under the requester's current authority ([`AsStarter`]:
 /// the host runs it only when it can establish that authority, which a
 /// decider's request never does). Otherwise the answer's `call` is
-/// `not_executed` and the requester's own authenticated retry runs it
-/// (APPROVAL-RECOVERY-1).
+/// `not_executed` and the requester's own authenticated retry runs it.
 ///
 /// # Errors
 /// In this order: 404 `decision.not_found` (also for a caller who may not

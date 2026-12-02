@@ -224,6 +224,7 @@ fn grading_never_touches_the_check_receipt() {
 #[test]
 fn registry_rules_grade_from_real_evidence_only() {
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut checked = BTreeSet::new();
     let mut listing = Vec::new();
     for (dir, pool, ids) in corpus() {
         if !dir.starts_with("registry") {
@@ -238,6 +239,9 @@ fn registry_rules_grade_from_real_evidence_only() {
         {
             let slot = counts.entry(entry.grade.as_str()).or_default();
             *slot = slot.saturating_add(1);
+            if entry.grade == Grade::Checked {
+                checked.insert(entry.artifact_id.clone());
+            }
             if entry.grade != Grade::Unknown {
                 listing.push(format!(
                     "{} {} {}",
@@ -253,14 +257,20 @@ fn registry_rules_grade_from_real_evidence_only() {
         counts.get("checked").copied().unwrap_or_default(),
         counts.get("unknown").copied().unwrap_or_default(),
     ];
-    // Without attached evidence nothing is Proved. On 2026-11-29 the registry graded
-    // 0 Proved, 4 Checked and 135 Unknown; new packs may only add to it.
+    // The public registry supplies checked evidence for these rules. Without
+    // attached proof evidence none of its rules are Proved.
     assert_eq!(
         found[0], 0,
         "proved, checked, unknown {found:?}: {listing:#?}"
     );
-    assert!(
-        found[1] >= 4,
-        "proved, checked, unknown {found:?}: {listing:#?}"
-    );
+    for expected in [
+        "bi.CertifiedMetric.freshness_sla_positive.law",
+        "bi.MetricSlice.denominator_non_zero.law",
+        "cloud.Organization.entity",
+    ] {
+        assert!(
+            checked.contains(expected),
+            "{expected} must be checked; proved, checked, unknown {found:?}: {listing:#?}"
+        );
+    }
 }

@@ -189,8 +189,8 @@ pub struct ApprovalPolicyRoot {
     pub extensions: Option<JsonObject>,
 }
 
-/// Restricted `AccessIR` v1 (/§7, retained by
-/// the typed access predicate that `norn-authz` compiles to Cedar.
+/// Restricted `AccessIR` v1 is the typed access predicate that
+/// `norn-authz` compiles to Cedar.
 ///
 /// The grammar is closed. A rule is a conjunction (`allOf`) of typed
 /// conditions under a **mandatory structural `scope` conjunct**; there is no

@@ -148,7 +148,7 @@ export interface paths {
          *     upload and the data file, each by content hash and row offset, with what
          *     held it back. Held-back rows are traced too. Requires Population, Values
          *     and Sources on the type; no value is disclosed.
-         *     # Errors
+         * @description # Errors
          *     A denied gate (one opaque 403), no dataset or no such row (404), or an
          *     unreachable engine.
          */
@@ -179,12 +179,13 @@ export interface paths {
          *     manifest commits; each row traces to `(uri, sha256, row)`. The load is
          *     reported as a run of the type's `upload` connection, as the cell's own
          *     observations (SYNC-REPORT-1).
-         *     MANIFEST-03: a load is decided exactly as an observation load of the
+         * @description MANIFEST-03: a load is decided exactly as an observation load of the
          *     same rows: `SyncSource("upload")` and the destination connection's own
          *     grant (`SyncSource("upload.<type>")`), an admitted mapping onto the type
          *     that the load binds its columns by, and the markings a write of those
          *     rows would carry. A mapping or marking bulk ingest cannot enforce is
          *     refused, never loaded unchecked.
+         *
          *     # Errors
          *     A denied caller (one opaque 403), an unknown upload or type (404), a
          *     changed file (`bulk.digest_mismatch`, 422), a mapping or marking bulk
@@ -239,6 +240,7 @@ export interface paths {
          *     the host runs it only when it can establish that authority, which a
          *     decider's request never does). Otherwise the answer's `call` is
          *     `not_executed` and the requester's own authenticated retry runs it.
+         *
          *     # Errors
          *     In this order: 404 `decision.not_found` (also for a caller who may not
          *     decide it), 409 `decision.resolved`, 410 `decision.expired`, 403
@@ -270,11 +272,12 @@ export interface paths {
          *     the calls pending a decider before their deadline and those approved and
          *     not yet run. With `id`: that decision in any state, or no item when it is
          *     not the caller's direct call (the cell does not say which).
-         *     The caller is the host's verified principal, compared as the dispatch
+         * @description The caller is the host's verified principal, compared as the dispatch
          *     compares it (subject, actor kind and role table): the same subject under
          *     another kind or role table is someone else, and reads nothing. Its calls
          *     are found by that identity before any parked payload is loaded, so
          *     another requester's id costs what an id that exists nowhere costs.
+         *
          *     # Errors
          *     Missing or foreign scope; a missing caller (one opaque 403); an invalid
          *     id; a host failure.
@@ -434,7 +437,7 @@ export interface paths {
         put?: never;
         /**
          * PRIVACY-GUARD-1: restore a text that uses a guard's tokens for `actor`.
-         *     # Errors
+         * @description # Errors
          *     An invalid body (400), an unknown guard (404), a denied gate (403) or a
          *     host failure.
          */
@@ -456,7 +459,7 @@ export interface paths {
         put?: never;
         /**
          * PRIVACY-GUARD-1: tokenize a prompt for a model call (see the module docs).
-         *     # Errors
+         * @description # Errors
          *     An invalid body (400), a denied or unreadable context record (404), or a
          *     host failure. Nothing is sent anywhere: the caller sends `safePrompt`.
          */
@@ -523,7 +526,7 @@ export interface paths {
         };
         /**
          * HOST-READ-3: one page of a grid query over a concept's objects.
-         *     # Errors
+         * @description # Errors
          *     A denied gate (the opaque 403), an undeclared type (404), an invalid query
          *     (400 with every violation), a cursor that does not continue it (400
          *     `query.cursor_invalid`), a commit since the cursor (409
@@ -551,7 +554,7 @@ export interface paths {
          *     Population alone; absent, invisible and quarantined objects refuse alike.
          *     Row authorization runs outside the cell lock; the row and its quarantine
          *     are read under one snapshot.
-         *     # Errors
+         * @description # Errors
          *     As [`get_object`], and a commit between the row read and the closing
          *     snapshot check, withheld or not (409 `object.snapshot_moved`, `retryable`).
          */
@@ -573,7 +576,7 @@ export interface paths {
         };
         /**
          * HOST-READ-6: an object's quality findings, including while it is quarantined.
-         *     # Errors
+         * @description # Errors
          *     A denied gate (the opaque 403); an absent, withheld or source-withheld
          *     object (one 404); a commit between the reads (409 `object.snapshot_moved`);
          *     or a host failure.
@@ -596,7 +599,7 @@ export interface paths {
         };
         /**
          * HOST-READ-6: an object's proven versions, newest first, with what wrote each.
-         *     # Errors
+         * @description # Errors
          *     A denied gate (the opaque 403); an absent or withheld object (one 404;
          *     Sources is not needed, and gates only each version's lineage); a commit
          *     between the reads (409 `object.snapshot_moved`); or a host failure.
@@ -619,7 +622,7 @@ export interface paths {
         };
         /**
          * HOST-READ-4: where an object's current version came from.
-         *     # Errors
+         * @description # Errors
          *     A denied gate (the opaque 403); an absent, quarantined, withheld or
          *     source-withheld object, or one without a retained source bundle (one 404);
          *     a commit between the row and provenance reads (409 `object.snapshot_moved`);
@@ -643,7 +646,7 @@ export interface paths {
         };
         /**
          * HOST-READ-4: one page of the links touching an object.
-         *     # Errors
+         * @description # Errors
          *     A denied gate (the opaque 403); an absent, invisible or quarantined object
          *     (404); an invalid query (400 with every violation); a cursor that does not
          *     continue it (400 `query.cursor_invalid`); a commit since the cursor (409
@@ -694,12 +697,13 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * properties plus `id` and `version`, from the tenant's engine, exact at the
+         * Every row of `object_type` the caller may read, with the named
+         *     properties plus `id` and `version`, from the tenant's engine, exact at the
          *     cell's verified head (or a dataset's current load). The caller needs
          *     Population and Values on the type; quarantined rows are left out, as on a
          *     page. The host streams the engine's file; the snapshot it is exact at is
          *     the `Norn-Snapshot` header (`c<commit>` or `l<load>`).
-         *     # Errors
+         * @description # Errors
          *     A denied gate (one opaque 403), an unknown type (404), an unknown,
          *     repeated or reserved column or an unknown format (400), or an
          *     unreachable engine.
@@ -723,7 +727,7 @@ export interface paths {
         /**
          * HOST-READ-7: the exact value counts of `object_type`'s categorical
          *     properties over the caller's authorized snapshot, narrowed by a filter.
-         *     # Errors
+         * @description # Errors
          *     A denied gate (the opaque 403), an undeclared type (404), an invalid filter
          *     or a property that is not a declared text, choice or yes/no property (400
          *     `query.invalid`, every violation at its pointer), a commit while the
@@ -747,7 +751,7 @@ export interface paths {
         };
         /**
          * HOST-READ-5: profile the caller's authorized snapshot of `object_type`.
-         *     # Errors
+         * @description # Errors
          *     A denied gate (the opaque 403), an undeclared type (404), an engine that
          *     cannot prove one snapshot (503), a commit while the snapshot was read
          *     (409 `object.snapshot_moved`, `retryable`), or a host failure.
@@ -771,7 +775,7 @@ export interface paths {
         /**
          * HOST-READ-6: the ids of a type's quarantined objects the caller may review,
          *     so a grid's quarantine count can lead to them.
-         *     # Errors
+         * @description # Errors
          *     A denied gate (the opaque 403), an undeclared type (404), a commit while
          *     the rows were read (409 `object.snapshot_moved`), or a host failure.
          */
@@ -835,6 +839,7 @@ export interface paths {
         };
         /**
          * `GET /v1/questions:catalog`: the metrics, object types and engine bounds
+         *     an ad-hoc question is built from, for this caller (only what the
          *     caller may read the population of).
          *     # Errors
          *     No actor or a scope that is not this cell's (one opaque 403), or a host
@@ -884,7 +889,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * F2b: list the metrics an ad-hoc question may name. A metric is listed
+         * List the metrics an ad-hoc question may name. A metric is listed
          *     only when the caller may read its concept's population, so
          *     the list never names a concept the caller cannot read.
          *     # Errors
@@ -1022,7 +1027,7 @@ export interface paths {
         };
         /**
          * One row's lineage: the input rows it derives from.
-         *     # Errors
+         * @description # Errors
          *     As [`get_transform_rows`], and a row this reader does not see now (404
          *     `transform.row_not_found`).
          */
@@ -1048,7 +1053,7 @@ export interface paths {
          * VIEW-MAT-1: recompute and store a materialized transform's result. Only
          *     a reader who may read every input row refreshes; the stored result is
          *     then served to such readers until the inputs change.
-         *     # Errors
+         * @description # Errors
          *     A denied gate, or a reader who may not read every input row (the same
          *     opaque 403), an undeclared transform (404), a transform that is not
          *     materialized (400), a bound (413), a stale or failed evaluation (422) or
@@ -1074,7 +1079,7 @@ export interface paths {
          * VIEW-SQL-1: lower a SQL query to a transform and admit it as installing
          *     it would: the installed set re-admitted whole with it added, on the base
          *     the installed receipt records. Nothing is installed and no SQL runs.
-         *     # Errors
+         * @description # Errors
          *     A denied definitions read (the opaque 403), no installed definitions
          *     (404 `defs.version_not_found`) or a host failure. A query the dialect or
          *     the checker refuses is a 200 with `admitted: false` and its diagnostics.
@@ -2430,6 +2435,7 @@ export interface components {
             severity: components["schemas"]["NornIrDiagnosticSeverity"];
             span: components["schemas"]["NornCheckerDiagnosticSpan"] | null;
             tier: components["schemas"]["NornCheckerTier"] | null;
+            /** @description A run that shows the finding, when the check found one; absent otherwise (additive). */
             witness?: components["schemas"]["NornCheckerWitness"];
         };
         /** @description A JSON pointer and optional source-text range for a checker finding. */
@@ -2979,6 +2985,11 @@ export interface components {
          * @enum {string}
          */
         NornGuaranteesGuaranteesFormat: "norn/guarantees@1";
+        /**
+         * @description A reference to a unit of measure in a standard unit vocabulary.
+         *     The code is not interpreted here; resolving it against the
+         *     vocabulary is registry work.
+         */
         NornGuaranteesUnitRef: {
             /** @description The unit's code in `system` (UCUM `kg`, `m/s`; QUDT `unit:KiloGM`). */
             code: string;
@@ -3297,13 +3308,15 @@ export interface components {
             entitlement: components["schemas"]["NornIrEntitlementMatchKind"];
         };
         /**
-         * @description Restricted `AccessIR` v1 (/§7, retained by
-         *     2026-09-25): the typed access predicate that `norn-authz` compiles to Cedar.
+         * @description Restricted `AccessIR` v1 is the typed access predicate that
+         *     `norn-authz` compiles to Cedar.
+         *
          *     The grammar is closed. A rule is a conjunction (`allOf`) of typed
          *     conditions under a **mandatory structural `scope` conjunct**; there is no
          *     expression node, so an arbitrary ZEN Expression (or Cedar text) cannot be
          *     carried here. Expressions may only compute typed context values outside
          *     Cedar; a rule compares such a value through [`AccessCondition::Context`].
+         *
          *     The [`PolicyRoot::Access`] form of a `policy` artifact.
          */
         NornIrAccessIr: {
@@ -5503,11 +5516,11 @@ export interface components {
         };
         /**
          * @description Where customization code runs.
+         *
          *     `effectful_ts` and `wasm` are retired and do not decode: there is no
-         *     server-side custom TypeScript runtime, and inline
-         *     custom execution is rejected in v1 ( compute boundary
-         *     §1/§2). Custom code is a pool Function invoked through `perform`
-         *     . The checker reports them as
+         *     server-side custom TypeScript runtime, and inline custom execution is
+         *     rejected in v1. Custom code is a pool Function invoked through `perform`.
+         *     The checker reports retired boundaries as
          *     `customization.validation.retired_boundary`.
          * @enum {string}
          */
@@ -6156,6 +6169,7 @@ export interface components {
         };
         /**
          * @description JDM hit policy shared by decision tables and switch nodes.
+         *
          *     DMN policies other than `first`, `collect` and `unique` translate or are
          *     rejected at DMN ingress; they have no JDM representation.
          */
@@ -7754,6 +7768,7 @@ export interface components {
         /**
          * @description Where a model's predictions are written: one object per scored
          *     input object, of a typed object type.
+         *
          *     Admission (`norn-checker`, over a set): the type resolves in the candidate
          *     set or the installed base; it has a text property `subject` (the scored
          *     input object's id) and a text property `model_version` (the
@@ -8603,6 +8618,7 @@ export interface components {
         };
         /**
          * @description ORIGIN-DATAFLOW-1: declared write-origin provenance of a stored property.
+         *
          *     Every non-`Caller` origin restricts which action mechanisms may write the
          *     property at admission time (and `immutableAfterCreate` is additionally
          *     enforced on every non-observation commit in `norn-kernel`), eliminating
@@ -9399,16 +9415,16 @@ export interface components {
             [key: string]: components["schemas"]["NornIrLocalizedRequirement"];
         };
         /**
-         * @description Source text of one ZEN Expression (the IR's single expression language,
-         *     ): a decision-table cell, switch condition, expression
+         * @description Source text of one ZEN Expression (the IR's single expression language):
+         *     a decision-table cell, switch condition, expression
          *     assignment, or action precondition.
+         *
          *     Stored verbatim; parsing and type checking belong to `norn-expr` and
          *     `norn-checker`.
          */
         NornIrRequirementZenExpression: string;
         /**
-         * @description Why a source term has no correspondence (lead
-         *      for `non_conforming`).
+         * @description Why a source term has no correspondence.
          * @enum {string}
          */
         NornIrResidualReason: "system_specific" | "canon_gap" | "non_conforming";
@@ -9433,6 +9449,7 @@ export interface components {
         };
         /**
          * @description A versioned resource-limit profile.
+         *
          *     All values are v1 qualification targets pending measurement.
          */
         NornIrResourceLimitProfile: {
@@ -10350,6 +10367,7 @@ export interface components {
             /** @description UTC RFC 3339. */
             reviewedAt: string;
             reviewedBy: string;
+            /** @description The ruling that settled a divergence this correspondence resolves. */
             rulingRef?: string;
             /** @description Active terms of `toPack`: exactly one, or one or more for `derived`. */
             toTermIds: string[];
@@ -10524,6 +10542,11 @@ export interface components {
              */
             role: "thing" | "happening";
         };
+        /**
+         * @description A reference to a unit of measure in a standard unit vocabulary.
+         *     The code is not interpreted here; resolving it against the
+         *     vocabulary is registry work.
+         */
         NornIrUnitRef: {
             /** @description The unit's code in `system` (UCUM `kg`, `m/s`; QUDT `unit:KiloGM`). */
             code: string;
@@ -11356,6 +11379,7 @@ export interface components {
         };
         /**
          * @description A page's interaction statechart.
+         *
          *     Client state is the typed `fields` record, changed only by the `assign`
          *     of a transition that a declared event fires. Effects are closed: call a
          *     declared action binding, read a declared data binding, call a declared
@@ -11884,6 +11908,7 @@ export interface components {
         NornIrWidgetStateRole: "idle" | "pending" | "error" | "terminal";
         /**
          * @description User-facing text in a Widget UX contract: a source message, or locale-keyed text.
+         *
          *     A message is shaped as GT shapes one: its source text, an optional context that tells
          *     two uses of one text apart, and a stable id, [`message_id`] of both. A host draws it through its
          *     translations, keyed by the id, and falls back to the source text. The checker refuses an id
@@ -11983,6 +12008,7 @@ export interface components {
         };
         /**
          * @description A page's place in the UI ontology.
+         *
          *     A view is a semantic, typed UI concept, never a visual one. Its four
          *     contracts are the page's typed data bindings (data), its `machine`
          *     (interaction), the `behaviors` on its nodes (accessibility), and the
@@ -12136,9 +12162,10 @@ export interface components {
             inputs: components["schemas"]["NornIrWidgetExpressionInputs"];
         };
         /**
-         * @description Source text of one ZEN Expression (the IR's single expression language,
-         *     ): a decision-table cell, switch condition, expression
+         * @description Source text of one ZEN Expression (the IR's single expression language):
+         *     a decision-table cell, switch condition, expression
          *     assignment, or action precondition.
+         *
          *     Stored verbatim; parsing and type checking belong to `norn-expr` and
          *     `norn-checker`.
          */
@@ -12834,7 +12861,12 @@ export interface components {
         NornQueryRow: {
             /** @description Grouping value: null without a group-by, the value for one, and for several an array of their values in the question's order (a null member is its own group). */
             bucket: unknown;
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description Contributing members, present when `members` is not listed
+             *     because the population exceeds the question's bound (the analytics
+             *     engine answered); the trace pages them.
+             */
             memberCount?: number | null;
             /** @description Exact aggregate membership: contributing object identity → its contribution. */
             members: {
@@ -13086,10 +13118,7 @@ export interface components {
              *     `non_additive` or `ratio`.
              */
             additivity: string;
-            /**
-             * @description The column of the same row holding this quantity's currency
-             *     null when it has none or the row does not carry it.
-             */
+            /** @description The column of the same row holding this quantity's currency, or null when the row does not carry a currency. */
             currencyFrom: string | null;
             /** @description The object type whose ids the column holds, if any. */
             identity: string | null;

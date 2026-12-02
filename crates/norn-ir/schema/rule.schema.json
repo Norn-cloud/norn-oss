@@ -483,7 +483,7 @@
           ]
         },
         {
-          "description": "DMN `unique`, decision tables only (TABLE-UNIQUE-1): admission\nproves no two rows match one input, so evaluation selects at most one\nrow and row order never decides. A table the checker cannot prove\ndisjoint is refused, never admitted on trust.",
+          "description": "DMN `unique`, decision tables only: admission\nproves no two rows match one input, so evaluation selects at most one\nrow and row order never decides. A table the checker cannot prove\ndisjoint is refused, never admitted on trust.",
           "type": "string",
           "const": "unique"
         }
@@ -1958,7 +1958,7 @@
       "pattern": "^[a-z][a-z0-9_]*$"
     },
     "ZenExpression": {
-      "description": "Source text of one ZEN Expression (the IR's single expression language,\n): a decision-table cell, switch condition, expression\nassignment, or action precondition.\n\nStored verbatim; parsing and type checking belong to `norn-expr` and\n`norn-checker`.",
+      "description": "Source text of one ZEN Expression (the IR's single expression language):\na decision-table cell, switch condition, expression\nassignment, or action precondition.\n\nStored verbatim; parsing and type checking belong to `norn-expr` and\n`norn-checker`.",
       "type": "string"
     }
   }

@@ -123,7 +123,7 @@ pub struct Lifecycle {
     pub events: Vec<LifecycleEvent>,
 }
 
-/// How a lifecycle run ended (LIFE-SOUND-1).
+/// How a lifecycle run ended.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
@@ -159,7 +159,7 @@ pub struct LifecycleEnding {
     pub outcome: LifecycleOutcome,
 }
 
-/// An external event kind a lifecycle receives (LIFE-SOUND-6).
+/// An external event kind a lifecycle receives.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LifecycleEvent {
@@ -181,7 +181,7 @@ pub struct LifecycleIgnore {
     pub reason: String,
 }
 
-/// What fires a transition (LIFE-SOUND-3). Omitted: an action fires it.
+/// What fires a transition. Omitted: an action fires it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TransitionTrigger {
@@ -198,7 +198,7 @@ pub enum TransitionTrigger {
     },
 }
 
-/// Whether a transition records a fact or asks for a change (LIFE-SOUND-5).
+/// Whether a transition records a fact or asks for a change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TransitionMode {

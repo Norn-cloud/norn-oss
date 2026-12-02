@@ -389,7 +389,7 @@
       ]
     },
     "QuestionLimits": {
-      "description": "Bounds on an analytical question (). A question returns a\nhandful of aggregate rows but scans many source records, so the records it\nscans are bounded apart from [`SliceLimits::max_records`], which bounds the\nrecords a read returns. Over the bound a question is refused\n(`core.compute.bound_exceeded`), never truncated.",
+      "description": "Bounds on an analytical question. A question returns a\nhandful of aggregate rows but scans many source records, so the records it\nscans are bounded apart from [`SliceLimits::max_records`], which bounds the\nrecords a read returns. Over the bound a question is refused\n(`core.compute.bound_exceeded`), never truncated.",
       "type": "object",
       "properties": {
         "max_scanned_bytes": {
@@ -412,7 +412,7 @@
       ]
     },
     "ResourceLimitProfile": {
-      "description": "A versioned resource-limit profile ().\n\nAll values are v1 qualification targets pending measurement.",
+      "description": "A versioned resource-limit profile.\n\nAll values are v1 qualification targets pending measurement.",
       "type": "object",
       "properties": {
         "decide": {
@@ -534,7 +534,7 @@
       ]
     },
     "ZenExpression": {
-      "description": "Source text of one ZEN Expression (the IR's single expression language,\n): a decision-table cell, switch condition, expression\nassignment, or action precondition.\n\nStored verbatim; parsing and type checking belong to `norn-expr` and\n`norn-checker`.",
+      "description": "Source text of one ZEN Expression (the IR's single expression language):\na decision-table cell, switch condition, expression\nassignment, or action precondition.\n\nStored verbatim; parsing and type checking belong to `norn-expr` and\n`norn-checker`.",
       "type": "string"
     }
   }

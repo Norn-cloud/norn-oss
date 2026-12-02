@@ -94,7 +94,7 @@ pub struct ActionCatalogQuery {
     #[param(nullable = false)]
     pub object_kind: Option<String>,
     /// With `objectKind`: only actions that can act on this object in its
-    /// current lifecycle state (ACTION-CATALOG-STATE-1).
+    /// current lifecycle state.
     #[param(nullable = false)]
     #[serde(default)]
     pub object_id: Option<String>,
@@ -149,7 +149,7 @@ pub struct NornActionSummary {
     pub ui_effects: NornActionUiEffects,
     /// Input fields that name an existing record (a link the action creates
     /// to it), so a form offers a picker of that type's records
-    /// (ACTION-CATALOG-LINKS-1). Omitted when none.
+    /// . Omitted when none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub input_links: Vec<NornActionInputLink>,
     /// For a `fire_transition` action: the lifecycle state its transition

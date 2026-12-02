@@ -1,11 +1,4 @@
-//! Deterministic `SplitMix64` PRNG, ISO-week UTC calendar helpers, exact scaled
-//! decimal utilities, replayable `(seed, profile)` selection, and nearest-rank
-//! latency percentile aggregators for the xP&A DST and benchmark harness.
-//!
-//! Pure Rust with zero external RNG or GPL/AGPL dependencies. Override the
-//! default deterministic seed batch with `XPA_DST_SEED=<u64|0xHEX>` and
-//! optionally `XPA_DST_PROFILE=multi_entity_16w|annual_52w` to replay any
-//! failing scenario with the exact same workload.
+//! Deterministic test seeds, exact scaled decimal helpers, and latency percentiles.
 
 use std::time::Duration;
 
@@ -38,24 +31,6 @@ impl SimProfile {
         match self {
             Self::MultiEntity16w => "multi_entity_16w",
             Self::Annual52w => "annual_52w",
-        }
-    }
-
-    /// Number of independent legal-entity cells simulated in this profile.
-    #[must_use]
-    pub const fn entity_count(self) -> usize {
-        match self {
-            Self::MultiEntity16w => 4,
-            Self::Annual52w => 3,
-        }
-    }
-
-    /// Number of ISO weeks simulated in this profile.
-    #[must_use]
-    pub const fn weeks(self) -> u32 {
-        match self {
-            Self::MultiEntity16w => 16,
-            Self::Annual52w => 52,
         }
     }
 
@@ -103,61 +78,10 @@ pub fn format_replay_err(seed: u64, profile: Option<SimProfile>, detail: &str) -
     }
 }
 
-/// Canonical anchor Monday: `2026-07-06` (`W1` of the retail truth window).
-pub const BASE_MONDAY_YEAR: i16 = 2026;
-pub const BASE_MONDAY_MONTH: i8 = 7;
-pub const BASE_MONDAY_DAY: i8 = 6;
-/// Unix epoch milliseconds for `2026-07-06T00:00:00Z`.
-pub const BASE_MONDAY_MS: u64 = 1_783_296_000_000;
-/// Milliseconds in one UTC day (`86_400_000`).
-pub const DAY_MS: u64 = 86_400_000;
-/// Milliseconds in one UTC week (`7 * 86_400_000`).
-pub const WEEK_MS: u64 = DAY_MS.saturating_mul(7);
-/// Half of `FACTOR` (`500_000`), used for exact half-away-from-zero decimal rounding.
-pub const HALF_FACTOR: i128 = 500_000;
-/// One cent in 6-decimal scaled units (`10_000`).
-pub const CENT_SCALE: i128 = 10_000;
-
 /// Scale a whole integer quantity into 6-decimal `i128` units (`units * FACTOR`).
 #[must_use]
 pub const fn scaled(units: i128) -> i128 {
     units.saturating_mul(FACTOR)
-}
-
-/// Checked remainder helper (`a % b`, returning `0` when `b == 0`).
-#[must_use]
-pub const fn rem_usize(value: usize, divisor: usize) -> usize {
-    match value.checked_rem(divisor) {
-        Some(rem) => rem,
-        None => 0,
-    }
-}
-
-/// Checked integer division helper (`a / b`, returning `0` when `b == 0`).
-#[must_use]
-pub const fn div_usize(value: usize, divisor: usize) -> usize {
-    match value.checked_div(divisor) {
-        Some(q) => q,
-        None => 0,
-    }
-}
-
-/// Checked remainder helper for `u32` (`a % b`, returning `0` when `b == 0`).
-#[must_use]
-pub const fn rem_u32(value: u32, divisor: u32) -> u32 {
-    match value.checked_rem(divisor) {
-        Some(rem) => rem,
-        None => 0,
-    }
-}
-
-/// Checked integer division helper for `u64` (`a / b`, returning `0` when `b == 0`).
-#[must_use]
-pub const fn div_u64(value: u64, divisor: u64) -> u64 {
-    match value.checked_div(divisor) {
-        Some(q) => q,
-        None => 0,
-    }
 }
 
 /// Checked remainder helper for `u64` (`a % b`, returning `0` when `b == 0`).
@@ -191,14 +115,6 @@ impl SplitMix64 {
         Self { state: seed }
     }
 
-    /// Derive a domain-separated child generator from this seed and a tag.
-    #[must_use]
-    pub fn fork(self, domain_tag: u64) -> Self {
-        let mut child = Self::new(self.state ^ domain_tag.wrapping_mul(0x9E37_79B9_7F4A_7C15));
-        let mixed = child.next_u64();
-        Self::new(mixed)
-    }
-
     /// Next deterministic 64-bit pseudorandom word.
     pub const fn next_u64(&mut self) -> u64 {
         self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -230,39 +146,6 @@ impl SplitMix64 {
         let span = high.saturating_sub(low).saturating_add(1);
         low.saturating_add(self.next_below(span))
     }
-
-    /// Uniform `usize` in `[0, len)` (returns `0` when `len == 0`).
-    pub fn index(&mut self, len: usize) -> usize {
-        let Ok(upper) = u64::try_from(len) else {
-            return 0;
-        };
-        usize::try_from(self.next_below(upper)).unwrap_or(0)
-    }
-
-    /// Bernoulli trial with probability `num / den`.
-    pub fn chance(&mut self, num: u64, den: u64) -> bool {
-        den > 0 && self.next_below(den) < num
-    }
-
-    /// Deterministic Fisher-Yates shuffle in place.
-    pub fn shuffle<T>(&mut self, items: &mut [T]) {
-        let mut idx = items.len();
-        while idx > 1 {
-            idx = idx.saturating_sub(1);
-            let swap = self.index(idx.saturating_add(1));
-            items.swap(idx, swap);
-        }
-    }
-
-    /// Derive a deterministic 32-byte entropy seed for `norn_kernel::Entropy`.
-    pub fn next_entropy_bytes(&mut self) -> [u8; 32] {
-        let mut out = [0_u8; 32];
-        let (chunks, _) = out.as_chunks_mut::<8>();
-        for chunk in chunks {
-            *chunk = self.next_u64().to_le_bytes();
-        }
-        out
-    }
 }
 
 fn parse_seed_str(raw: &str) -> Result<u64, String> {
@@ -288,79 +171,6 @@ pub fn active_seeds() -> Result<Vec<u64>, String> {
         Ok(raw) => Ok(vec![parse_seed_str(&raw)?]),
         Err(_) => Ok(DEFAULT_SEEDS.to_vec()),
     }
-}
-
-/// Resolve the active Layer 2 `(seed, profile)` schedule:
-/// - When `XPA_DST_SEED` is set, preserves that seed's bound default profile
-///   unless `XPA_DST_PROFILE` overrides it explicitly.
-/// - When `XPA_DST_SEED` is unset, returns [`DEFAULT_SIM_RUNS`] (with optional
-///   `XPA_DST_PROFILE` override).
-///
-/// # Errors
-/// Returns an error string if `XPA_DST_SEED` or `XPA_DST_PROFILE` is invalid.
-pub fn active_sim_runs() -> Result<Vec<(u64, SimProfile)>, String> {
-    let env_profile = match std::env::var("XPA_DST_PROFILE") {
-        Ok(raw) => Some(SimProfile::parse(&raw)?),
-        Err(_) => None,
-    };
-    match std::env::var("XPA_DST_SEED") {
-        Ok(raw) => {
-            let seed = parse_seed_str(&raw)?;
-            let profile = env_profile.unwrap_or_else(|| default_profile_for_seed(seed));
-            Ok(vec![(seed, profile)])
-        }
-        Err(_) => Ok(DEFAULT_SIM_RUNS
-            .iter()
-            .map(|(seed, default_profile)| (*seed, env_profile.unwrap_or(*default_profile)))
-            .collect()),
-    }
-}
-
-/// Return the canonical UTC ISO-8601 date (`YYYY-MM-DD`) for `week_index`
-/// weeks after `2026-07-06` (Monday), plus `day_offset` days (`0..=6`).
-///
-/// # Errors
-/// Returns an error if the date offset overflows `jiff::civil::Date`.
-pub fn utc_date_iso(week_index: u32, day_offset: u32) -> Result<String, String> {
-    let base = jiff::civil::date(BASE_MONDAY_YEAR, BASE_MONDAY_MONTH, BASE_MONDAY_DAY);
-    let total_days = i64::from(week_index)
-        .checked_mul(7)
-        .and_then(|w| w.checked_add(i64::from(day_offset)))
-        .ok_or_else(|| format!("date offset overflow: week={week_index}, day={day_offset}"))?;
-    let date = base
-        .checked_add(jiff::Span::new().days(total_days))
-        .map_err(|e| format!("date add {total_days}d: {e}"))?;
-    Ok(date.to_string())
-}
-
-/// Canonical ISO-week Monday (`YYYY-MM-DD`) for `week_index` (`0` = `2026-07-06`).
-///
-/// # Errors
-/// Returns an error if `week_index` overflows date arithmetic.
-pub fn week_monday_iso(week_index: u32) -> Result<String, String> {
-    utc_date_iso(week_index, 0)
-}
-
-/// Canonical UTC timestamp (`YYYY-MM-DDTHH:00:00Z`) inside `week_index`.
-///
-/// # Errors
-/// Returns an error if date arithmetic fails.
-pub fn week_timestamp_utc(week_index: u32, day_offset: u32, hour: u8) -> Result<String, String> {
-    let date = utc_date_iso(week_index, day_offset)?;
-    let clamped_hour = hour.min(23);
-    Ok(format!("{date}T{clamped_hour:02}:00:00Z"))
-}
-
-/// Milliseconds since Unix epoch for `(week_index, day_offset, hour)`.
-#[must_use]
-pub fn week_epoch_ms(week_index: u32, day_offset: u32, hour: u8) -> u64 {
-    let week_off = u64::from(week_index).saturating_mul(WEEK_MS);
-    let day_off = u64::from(day_offset).saturating_mul(DAY_MS);
-    let hour_off = u64::from(hour.min(23)).saturating_mul(3_600_000);
-    BASE_MONDAY_MS
-        .saturating_add(week_off)
-        .saturating_add(day_off)
-        .saturating_add(hour_off)
 }
 
 /// Convert a [`Decimal`] (scale <= 6) into a checked 6-decimal scaled `i128`.

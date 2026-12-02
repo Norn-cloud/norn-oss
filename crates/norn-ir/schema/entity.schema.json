@@ -885,7 +885,7 @@
       ]
     },
     "LifecycleEvent": {
-      "description": "An external event kind a lifecycle receives (LIFE-SOUND-6).",
+      "description": "An external event kind a lifecycle receives.",
       "type": "object",
       "properties": {
         "id": {
@@ -928,7 +928,7 @@
       ]
     },
     "LifecycleOutcome": {
-      "description": "How a lifecycle run ended (LIFE-SOUND-1).",
+      "description": "How a lifecycle run ended.",
       "oneOf": [
         {
           "description": "The run did what it was for.",
@@ -2311,7 +2311,7 @@
       "pattern": "^[a-z][a-z0-9_]*$"
     },
     "TransitionMode": {
-      "description": "Whether a transition records a fact or asks for a change (LIFE-SOUND-5).",
+      "description": "Whether a transition records a fact or asks for a change.",
       "oneOf": [
         {
           "description": "A request: laws and guards may refuse it. The default.",
@@ -2326,7 +2326,7 @@
       ]
     },
     "TransitionTrigger": {
-      "description": "What fires a transition (LIFE-SOUND-3). Omitted: an action fires it.",
+      "description": "What fires a transition. Omitted: an action fires it.",
       "oneOf": [
         {
           "description": "The cell clock: the transition fires once the object has been in a\nsource state for `millis`. A deadline; always a fact.",
@@ -2409,7 +2409,7 @@
       "minimum": 0
     },
     "ZenExpression": {
-      "description": "Source text of one ZEN Expression (the IR's single expression language,\n): a decision-table cell, switch condition, expression\nassignment, or action precondition.\n\nStored verbatim; parsing and type checking belong to `norn-expr` and\n`norn-checker`.",
+      "description": "Source text of one ZEN Expression (the IR's single expression language):\na decision-table cell, switch condition, expression\nassignment, or action precondition.\n\nStored verbatim; parsing and type checking belong to `norn-expr` and\n`norn-checker`.",
       "type": "string"
     }
   }

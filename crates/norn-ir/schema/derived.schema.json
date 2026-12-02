@@ -533,7 +533,7 @@
       ]
     },
     "ViewNode": {
-      "description": "One closed relational operator (VIEW-TYPE-1). No arbitrary function node.",
+      "description": "One closed relational operator. No arbitrary function node.",
       "oneOf": [
         {
           "description": "Every readable row of one declared input; its grain is the object id.",
@@ -606,7 +606,7 @@
           ]
         },
         {
-          "description": "A join along a declared link or a declared key equivalence (VIEW-JOIN-1).",
+          "description": "A join along a declared link or a declared key equivalence.",
           "type": "object",
           "properties": {
             "kind": {
@@ -645,7 +645,7 @@
           ]
         },
         {
-          "description": "Grouped measures under the metric layer's additivity laws (VIEW-AGG-1).",
+          "description": "Grouped measures under the metric layer's additivity laws.",
           "type": "object",
           "properties": {
             "groupBy": {
@@ -680,7 +680,7 @@
           ]
         },
         {
-          "description": "Ranking, offsets and running totals over a total order (VIEW-ORDER-1).",
+          "description": "Ranking, offsets and running totals over a total order.",
           "type": "object",
           "properties": {
             "columns": {
@@ -723,7 +723,7 @@
           ]
         },
         {
-          "description": "Same-shaped inputs, tagged by branch (VIEW-UNION-1).",
+          "description": "Same-shaped inputs, tagged by branch.",
           "type": "object",
           "properties": {
             "branch": {
@@ -750,7 +750,7 @@
           ]
         },
         {
-          "description": "One row per key, chosen by a total order (VIEW-ORDER-1).",
+          "description": "One row per key, chosen by a total order.",
           "type": "object",
           "properties": {
             "input": {

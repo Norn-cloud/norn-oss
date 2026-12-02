@@ -550,8 +550,8 @@ impl norn_canonical::JsonTree for JsonValue {
     }
 }
 
-/// Source text of one ZEN Expression (the IR's single expression language,
-/// ): a decision-table cell, switch condition, expression
+/// Source text of one ZEN Expression (the IR's single expression language):
+/// a decision-table cell, switch condition, expression
 /// assignment, or action precondition.
 ///
 /// Stored verbatim; parsing and type checking belong to `norn-expr` and
@@ -600,7 +600,7 @@ pub enum ActionEffectProgram {
     /// (`objectIdField`), pinned by Entity artifact identity. `lifecycle` is
     /// the lifecycle property and `transition` the transition id it declares;
     /// the lifecycle owns the source states, the target state, and the
-    /// guards, so the effect writes that one property and nothing else
+    /// guards, so the effect writes that one property and nothing else.
     FireTransition {
         object_id_field: String,
         object_kind: String,

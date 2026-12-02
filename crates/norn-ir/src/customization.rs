@@ -218,10 +218,9 @@ pub struct CustomizationExecutable {
 /// Where customization code runs.
 ///
 /// `effectful_ts` and `wasm` are retired and do not decode: there is no
-/// server-side custom TypeScript runtime (), and inline
-/// custom execution is rejected in v1 ( compute boundary
-/// §1/§2). Custom code is a pool Function invoked through `perform`
-/// . The checker reports them as
+/// server-side custom TypeScript runtime, and inline custom execution is
+/// rejected in v1. Custom code is a pool Function invoked through `perform`.
+/// The checker reports retired boundaries as
 /// `customization.validation.retired_boundary`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]

@@ -289,7 +289,7 @@ pub struct JdmSchemaContent {
 pub enum JdmHitPolicy {
     First,
     Collect,
-    /// DMN `unique`, decision tables only (TABLE-UNIQUE-1): admission
+    /// DMN `unique`, decision tables only: admission
     /// proves no two rows match one input, so evaluation selects at most one
     /// row and row order never decides. A table the checker cannot prove
     /// disjoint is refused, never admitted on trust.

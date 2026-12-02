@@ -776,7 +776,7 @@
       ]
     },
     "ResidualReason": {
-      "description": "Why a source term has no correspondence (lead\nfor `non_conforming`).",
+      "description": "Why a source term has no correspondence.",
       "oneOf": [
         {
           "description": "Detail specific to the source system; the canon drops it.",

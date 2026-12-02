@@ -517,7 +517,7 @@ impl RuleTrigger {
 }
 
 /// One entry of a `decide` rule's declared read slice: one object, or (a
-/// [`SliceKey::Link`] key) the bounded list of objects a link reaches
+/// [`SliceKey::Link`] key) the bounded list of objects a link reaches.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SliceDeclaration {

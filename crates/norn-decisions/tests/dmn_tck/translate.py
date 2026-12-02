@@ -347,7 +347,7 @@ def main():
             (out / "witnesses" / witness_name).write_text(json.dumps(witness, indent=2) + "\n")
             entry.update({"issue": witness["issue"], "reason": witness["reason"], "witness": witness_name})
             known_gaps.append(entry)
-            excluded[model_dir.name] = f"#{witness['issue']}: {witness['reason']} (guarded by a no-hit witness)"
+            excluded[model_dir.name] = f"{witness['reason']} (guarded by a no-hit witness)"
         else:
             included.append(entry)
     level3 = sorted(p.name for p in (tck / "TestCases" / "compliance-level-3").iterdir() if p.is_dir())

@@ -608,9 +608,8 @@ mod tests {
         assert!(record(&host, "ops.reconvert").is_none());
     }
 
-    /// + S1 of a rename retires the old approval and
-    /// installs the new one in the set's one commit: both revisions name the
-    /// same definitions version and commit, so no call is served between.
+    /// A rename retires the old approval and installs the new one in a single
+    /// commit. Both revisions name the same definitions version and commit.
     #[test]
     fn a_rename_retires_and_replaces_in_one_commit() {
         let host = cell();

@@ -19,7 +19,7 @@ jobs:
       contents: read # Read the signature list on the cla-signatures branch.
       pull-requests: read # List the commit authors of the pull request.
     steps:
-      - name: Every commit author has signed the CLA
+      - name: Check collaborator permission or CLA signatures
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
@@ -33,6 +33,16 @@ jobs:
           if [ "$EVENT" = merge_group ]; then
             echo "Each queued pull request passed this check on its own head."
             exit 0
+          fi
+          # GitHub is the authority for repository collaborator permissions.
+          # If the lookup fails, require the same signatures as for an outside contributor.
+          if permission=$(gh api "repos/$REPOSITORY/collaborators/$OPENER/permission" --jq .permission); then
+            case "$permission" in
+              admin|maintain|write)
+                echo "A collaborator with write access opened this pull request."
+                exit 0
+                ;;
+            esac
           fi
           signatures=$(gh api "repos/$REPOSITORY/contents/signatures/cla-v1.json?ref=cla-signatures" --jq .content | base64 -d)
           authors=$(gh api --paginate "repos/$REPOSITORY/pulls/$NUMBER/commits" --jq '.[] | .author.login // "?"')

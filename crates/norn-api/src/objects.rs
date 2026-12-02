@@ -89,7 +89,7 @@ impl NornObjectPage {
     }
 }
 
-/// One object as a grid query shows it (HOST-READ-3). A row the caller
+/// One object as a grid query shows it. A row the caller
 /// may count but not read is listed with `withheld: true` and nothing
 /// value-derived: no values and no version.
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
