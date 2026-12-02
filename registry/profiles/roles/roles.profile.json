@@ -60,7 +60,7 @@
           {
             "artifactId": "norn.ontology-pack.workforce",
             "version": "0.2.0",
-            "digest": "97097b15f0729df629cbabd7febc4edc64272146c250d2c41238666c49aa0f71"
+            "digest": "ca2ff87afe2eb2e148239aa0b3b7fc30d54e8d1862ed07ecc1926e8878f90ba8"
           },
           {
             "artifactId": "org.Membership.entity",
@@ -92,7 +92,7 @@
           "org.Membership.valid_date_range",
           "org.OrgUnit.kind_is_organization"
         ],
-        "digest": "166ece694aa166a76e4853b51d55af34ef3a0026c08848ebf4812bb0e7359c82"
+        "digest": "797a23bf00c647375567ca6e97bc3691bf8c00ff930dc675b2d4a8c10edda895"
       }
     }
   }

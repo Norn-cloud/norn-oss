@@ -403,16 +403,12 @@ mod tests {
         );
         assert!(p.rescale("1.005".parse().unwrap()).is_err());
         assert!(p.rescale(Decimal::MAX).is_err());
-        assert!(
-            ScaledArithmetic { scale: 18, ..p }
-                .rescale(Decimal::MAX)
-                .is_err()
-        );
-        assert!(
-            ScaledArithmetic { scale: 19, ..p }
-                .rescale(Decimal::ZERO)
-                .is_err()
-        );
+        assert!(ScaledArithmetic { scale: 18, ..p }
+            .rescale(Decimal::MAX)
+            .is_err());
+        assert!(ScaledArithmetic { scale: 19, ..p }
+            .rescale(Decimal::ZERO)
+            .is_err());
         assert_eq!(
             ScaledArithmetic { scale: 18, ..p }
                 .rescale(Decimal::ZERO)
@@ -443,14 +439,12 @@ mod tests {
             rounding: Rounding::HalfEven,
         };
         assert_eq!(site.rescale(exact).unwrap().to_string(), "12.50");
-        assert!(
-            ScaledArithmetic {
-                rounding: Rounding::Refuse,
-                ..site
-            }
-            .binary("Multiply", "1.25".parse().unwrap(), "0.1".parse().unwrap())
-            .is_err()
-        );
+        assert!(ScaledArithmetic {
+            rounding: Rounding::Refuse,
+            ..site
+        }
+        .binary("Multiply", "1.25".parse().unwrap(), "0.1".parse().unwrap())
+        .is_err());
     }
 
     #[test]
@@ -480,7 +474,7 @@ mod tests {
     }
     #[test]
     fn vm_policy_shares_fuel_and_refuses_implicit_numeric_fallbacks() {
-        use crate::{Variable, compile_expression, meter::Meter, vm::VM};
+        use crate::{compile_expression, meter::Meter, vm::VM, Variable};
         let meter = Meter::new(1000);
         let mut vm = VM::new();
         vm.set_meter(Some(meter.with_arithmetic(ScaledArithmetic {
@@ -506,7 +500,7 @@ mod tests {
 
     #[test]
     fn profiled_identity_negation_and_nested_outputs_require_exact_inputs() {
-        use crate::{Variable, compile_expression, meter::Meter, vm::VM};
+        use crate::{compile_expression, meter::Meter, vm::VM, Variable};
         let mut vm = VM::new();
         vm.set_meter(Some(Meter::new(1000).with_arithmetic(ScaledArithmetic {
             scale: 2,
@@ -548,23 +542,19 @@ mod tests {
             scale: 18,
             rounding: Rounding::Refuse,
         };
-        assert!(
-            profile
-                .binary(
-                    "Add",
-                    Decimal::ZERO,
-                    "0.000000000000000001".parse().unwrap()
-                )
-                .is_ok()
-        );
-        assert!(
-            ScaledArithmetic {
-                scale: 19,
-                ..profile
-            }
-            .coefficient(Decimal::ZERO)
-            .is_err()
-        );
+        assert!(profile
+            .binary(
+                "Add",
+                Decimal::ZERO,
+                "0.000000000000000001".parse().unwrap()
+            )
+            .is_ok());
+        assert!(ScaledArithmetic {
+            scale: 19,
+            ..profile
+        }
+        .coefficient(Decimal::ZERO)
+        .is_err());
     }
     #[test]
     fn derived_exact_operations_preserve_intermediates_and_refuse_overflow() {

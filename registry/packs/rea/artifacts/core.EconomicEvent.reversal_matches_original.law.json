@@ -44,7 +44,7 @@
   },
   "provenance": {
     "source": "system",
-    "sourcePath": "registry/packs/rea/artifacts/core.EconomicEvent.reversal_matches_original.law.json"
+    "sourcePath": "registry/core/artifacts/core.EconomicEvent.reversal_matches_original.law.json"
   },
   "scope": {},
   "version": "0.2.0"

@@ -17,7 +17,7 @@
     {
       "artifactId": "location.Region.entity",
       "kind": "entity",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "required": false
     },
     {
@@ -29,7 +29,7 @@
     {
       "artifactId": "location.Space.entity",
       "kind": "entity",
-      "version": "0.3.0",
+      "version": "0.4.0",
       "required": false
     },
     {
@@ -81,8 +81,8 @@
           },
           {
             "artifactId": "location.Region.entity",
-            "version": "0.1.0",
-            "digest": "fc2be42a783e9e39a15db362f0c4bb08deeab0d6a5734a24334d4e6e87de5baa"
+            "version": "0.2.0",
+            "digest": "2ff7003beecd63685390b5553c457b8cc6e6c78366bfd18cc7d7e8ba945bffe4"
           },
           {
             "artifactId": "location.Site.entity",
@@ -91,13 +91,13 @@
           },
           {
             "artifactId": "location.Space.entity",
-            "version": "0.3.0",
-            "digest": "d9c6644016e068b0987537b3d121ed34b1e0772f7f99a9177c09f4107d994f9d"
+            "version": "0.4.0",
+            "digest": "7078b907cb796ff464c9d394e79c11ebc5a9c5137b13b5fdf1d44fed02e8c614"
           },
           {
             "artifactId": "location.region.register.action",
             "version": "0.1.0",
-            "digest": "662ecd63845989e75c946bed928039374707d9569755177b9b4c66047f353522"
+            "digest": "69d38d87f9d74197ace9128c01db8138d14cbf0e3c0bcba637098c1f8e653193"
           },
           {
             "artifactId": "location.site.register.action",
@@ -107,13 +107,13 @@
           {
             "artifactId": "location.space.register.action",
             "version": "0.1.0",
-            "digest": "cfca37594c35ea698402448c1b77aa92aae58d726a1e32254445b270418e77d2"
+            "digest": "3f3f1e89daa4baef79cabdf37fdd7f0d954d344adb2fd81b28175f00af6b8738"
           }
         ],
         "laws": [
           "location.GeoLocated.wgs84_bounds"
         ],
-        "digest": "6a959eab63130f6777440848d2c7173ffe2de6f959029be131eb09fdb2e11dbb"
+        "digest": "f4f6be1259f5db0d7ffc679f0fa7e3b21aa8cd86eb24206d654bbdd7e0319d21"
       }
     }
   }

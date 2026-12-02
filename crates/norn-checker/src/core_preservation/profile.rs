@@ -144,7 +144,7 @@ pub fn pin_envelope(spec: &PinSpec<'_>, members: &[ArtifactEnvelope]) -> Option<
     let mut anchors = Vec::new();
     let mut dependencies = Vec::new();
     for member in &pinned {
-        let kind = kinds.get(member.artifact_id.as_str())?.clone();
+        let kind = kinds.get(member.artifact_id.as_str())?;
         if member.artifact_id == spec.anchor {
             anchors.push(json!({
                 "artifactId": member.artifact_id,
@@ -360,7 +360,7 @@ pub(crate) fn protection(
                 ),
             ));
         }
-        protection.laws.extend(pin.laws.iter().cloned());
+        protection.laws.extend(pin.laws);
         for member in &pin.members {
             protection.members.insert(member.artifact_id.clone());
             for artifact in installed

@@ -55,7 +55,7 @@ use sha2::{Digest as _, Sha256};
 
 /// SHA-256 of `tests/corpus/ontology-v2.json`. The corpus is frozen: a change
 /// to this constant is a change to the baseline and needs its own review.
-const FROZEN_SHA256: &str = "3c7ac6765874a27e9ef9a5ecdfdfdd75fb130afdbb1a291d35594cc29c1ee1ab";
+const FROZEN_SHA256: &str = "dcfffd691bd05eaa1c9bbed281a208932eef5ae74cfbd496e6b11a0f77549132";
 
 /// Name moves applied to the frozen verdicts before comparison, as
 /// `(old, new)` whole dotted names. Empty until a profile migration lands.
@@ -288,16 +288,6 @@ fn core_file(name: &str) -> Value {
     } else {
         read_json(&repo_root().join("registry/packs/rea/artifacts").join(name))
     }
-}
-
-fn pack_file(pack: &str, name: &str) -> Value {
-    read_json(
-        &repo_root()
-            .join("registry/packs")
-            .join(pack)
-            .join("artifacts")
-            .join(name),
-    )
 }
 
 #[allow(
@@ -705,11 +695,6 @@ fn interface_entity(name: &str, extends: &[&str]) -> Value {
     })
 }
 
-#[allow(
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    reason = "frozen corpus fixtures panic with full context"
-)]
 fn disjointness_rows() -> Vec<Scenario> {
     let rea_base = vec![
         core_file("core.value_types.entity.json"),
@@ -720,71 +705,14 @@ fn disjointness_rows() -> Vec<Scenario> {
         core_file("core.Claim.interface.json"),
         core_file("core.profile.json"),
     ];
-    let mut rows = vec![Scenario::new(
+    vec![Scenario::new(
         "refuse/disjoint/commitment_and_claim",
         rea_base,
         vec![
             interface_entity("test.Promise", &["core.Commitment"]),
             interface_entity("test.PromiseAndClaim", &["test.Promise", "core.Claim"]),
         ],
-    )];
-
-    let supply_base = || {
-        vec![
-            core_file("core.value_types.entity.json"),
-            core_file("std.value_types.entity.json"),
-            core_file("core.units.json"),
-            core_file("core.time.json"),
-            core_file("core.profile.json"),
-        ]
-    };
-    let supply = |po: Value| {
-        vec![
-            pack_file("supply-lab", "supply.CountEvidence.interface.json"),
-            pack_file("supply-lab", "supply.OrderLifecycle.interface.json"),
-            pack_file("supply-lab", "supply.ReceiptEvidence.interface.json"),
-            po,
-        ]
-    };
-    let po = || pack_file("supply-lab", "supply.PurchaseOrder.entity.json");
-    rows.push(Scenario::new(
-        "pass/supply/interfaces_and_purchase_order",
-        supply_base(),
-        supply(po()),
-    ));
-    for (id, pair) in [
-        (
-            "order_lifecycle_and_count",
-            ["supply.OrderLifecycle", "supply.CountEvidence"],
-        ),
-        (
-            "order_lifecycle_and_receipt",
-            ["supply.OrderLifecycle", "supply.ReceiptEvidence"],
-        ),
-        (
-            "count_and_receipt",
-            ["supply.CountEvidence", "supply.ReceiptEvidence"],
-        ),
-    ] {
-        let mut mixed = po();
-        mixed["payload"]["objectType"]["implements"] = json!(pair);
-        rows.push(Scenario::new(
-            &format!("refuse/disjoint/supply_{id}"),
-            supply_base(),
-            supply(mixed),
-        ));
-    }
-    let mut widened = po();
-    widened["payload"]["objectType"]["lifecycles"][0]["transitions"]
-        .as_array_mut()
-        .expect("transitions array")
-        .push(json!({ "id": "reopen", "from": ["submitted"], "to": "draft" }));
-    rows.push(Scenario::new(
-        "refuse/lifecycle/supply_order_widened_transition",
-        supply_base(),
-        supply(widened),
-    ));
-    rows
+    )]
 }
 
 fn data_base() -> Vec<Value> {

@@ -324,9 +324,8 @@ fn evaluate_map(
     let mut unknown: Option<String> = None;
     for assignment in assignments {
         let input = Value::object([("input", Value::Object(assignment.clone()))]);
-        let guard = match guard_on(state, map.when.is_some(), &input, work) {
-            Ok(guard) => guard,
-            Err(_budget) => return MapVerdict::Unknown("its work budget ran out".to_owned()),
+        let Ok(guard) = guard_on(state, map.when.is_some(), &input, work) else {
+            return MapVerdict::Unknown("its work budget ran out".to_owned());
         };
         if matches!(guard, Guard::Skips) {
             continue;
@@ -418,6 +417,11 @@ fn map_violation(
     input: BTreeMap<String, String>,
 ) -> Diagnostic {
     let writer = format!("map:{}", map.id);
+    let trace = vec![format!(
+        "mapping {} -> {writer} on {}",
+        artifact.artifact_id,
+        target.name.as_str()
+    )];
     let detail = format!(
         "mapping {:?} map {:?} writes a record of {:?} violating protected law {:?}",
         artifact.artifact_id,
@@ -433,16 +437,12 @@ fn map_violation(
         Some(DiagnosticWitness::core_law_violation(
             Vec::new(),
             artifact.artifact_id.as_str(),
-            writer.clone(),
+            writer,
             target.name.as_str(),
             rule.id.as_str(),
             state,
             input,
-            vec![format!(
-                "mapping {} -> {writer} on {}",
-                artifact.artifact_id,
-                target.name.as_str()
-            )],
+            trace,
             detail,
         )),
     )

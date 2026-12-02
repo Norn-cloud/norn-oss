@@ -124,14 +124,12 @@ fn scaled_intermediate_and_decimal_range_overflow_refuse() {
         2 => (0, "Add", Decimal::MAX, Decimal::ONE),
         _ => (0, "Subtract", Decimal::MIN, Decimal::ONE),
     };
-    assert!(
-        ScaledArithmetic {
-            scale,
-            rounding: mode()
-        }
-        .binary(op, a, b)
-        .is_err()
-    );
+    assert!(ScaledArithmetic {
+        scale,
+        rounding: mode()
+    }
+    .binary(op, a, b)
+    .is_err());
 }
 
 /// FOLD-RESCALE: bounded coefficients/scales cover all four explicit modes.
@@ -180,14 +178,12 @@ fn explicit_rescale_obeys_exact_and_nearest_laws() {
 fn rescale_invalid_scales_and_full_width_boundaries_refuse() {
     let target: u32 = kani::any();
     kani::assume(target > 18);
-    assert!(
-        ScaledArithmetic {
-            scale: target,
-            rounding: mode()
-        }
-        .rescale(Decimal::ZERO)
-        .is_err()
-    );
+    assert!(ScaledArithmetic {
+        scale: target,
+        rounding: mode()
+    }
+    .rescale(Decimal::ZERO)
+    .is_err());
     let profile = ScaledArithmetic {
         scale: 18,
         rounding: mode(),
@@ -236,11 +232,9 @@ fn exact_division_signed_halves_and_refusals() {
     assert_eq!(result.mantissa(), i128::from(a / 2));
     assert_eq!(result.scale(), 0);
     assert!(site.divide(Decimal::ONE, Decimal::ZERO).is_err());
-    assert!(
-        ScaledArithmetic { scale: 19, ..site }
-            .divide(Decimal::ZERO, Decimal::ONE)
-            .is_err()
-    );
+    assert!(ScaledArithmetic { scale: 19, ..site }
+        .divide(Decimal::ZERO, Decimal::ONE)
+        .is_err());
 }
 
 /// VAL-ROUND: all u32 scales, finite mode choices and inherited/explicit precedence.

@@ -35,7 +35,7 @@ use norn_ir::{ObjectTypeDef, ResourceLimitProfile, TimezonePolicy};
 
 /// The Norn1 hash of `PROFILE.md`, pinned with the profile id: editing the
 /// profile without bumping `CHECKER_PROFILE` (and re-pinning) fails here.
-const PROFILE_MD_HASH: &str = "4e4457f67932ce02b381e0f0662612a1c4ba65598e840d2c1c109a1f2ae0246e";
+const PROFILE_MD_HASH: &str = "9f4b621c84626919c7b5389ace01710801c9082d16bbb6f382061337f65be04a";
 
 fn probe_env() -> ZenTypeEnv {
     let model = Model::retail();

@@ -196,7 +196,7 @@
   },
   "provenance": {
     "source": "system",
-    "sourcePath": "registry/packs/rea/artifacts/core.Commitment.interface.json"
+    "sourcePath": "registry/core/artifacts/core.Commitment.interface.json"
   },
   "scope": {},
   "version": "0.2.0"

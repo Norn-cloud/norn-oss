@@ -602,20 +602,21 @@ fn report_lifecycle_exits(
     let verdict = soundness::analyse(&net);
     let mut reported = BTreeSet::new();
     let mut outcomes = Vec::new();
+    let mut sink = (findings, &mut outcomes);
     report_blocked_exits(
         ctx,
         &net,
         &verdict,
         &graph.blocked_exits,
         &mut reported,
-        &mut (&mut *findings, &mut outcomes),
+        &mut sink,
     );
     report_unknown_exits(
         ctx,
         &verdict,
         &graph.unknown_exits,
         &mut reported,
-        &mut (&mut *findings, &mut outcomes),
+        &mut sink,
     );
     outcomes
 }

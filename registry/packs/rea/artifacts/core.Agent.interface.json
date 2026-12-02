@@ -49,7 +49,7 @@
   },
   "provenance": {
     "source": "system",
-    "sourcePath": "registry/packs/rea/artifacts/core.Agent.interface.json"
+    "sourcePath": "registry/core/artifacts/core.Agent.interface.json"
   },
   "scope": {},
   "version": "0.2.0"

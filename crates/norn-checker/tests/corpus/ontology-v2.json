@@ -9,10 +9,7 @@
     "pass/pack/canon": [],
     "pass/pack/compute-units": [],
     "pass/pack/data": [],
-    "pass/pack/demo-commerce": [],
-    "pass/pack/demo-erpnext": [],
     "pass/pack/erpnext": [],
-    "pass/pack/frappe-hrms": [],
     "pass/pack/live": [],
     "pass/pack/locale-ar": [],
     "pass/pack/ml": [],
@@ -22,10 +19,8 @@
     "pass/pack/rea": [],
     "pass/pack/shopify": [],
     "pass/pack/sources": [],
-    "pass/pack/supply-lab": [],
     "pass/pack/time": [],
     "pass/pack/tracking": [],
-    "pass/supply/interfaces_and_purchase_order": [],
     "pass/writer/refusing_input_precondition": [],
     "refuse/binding/create_links_omit_required": [
       "error|core.laws.missing_required_link_binding|compute.quota_hold.place.action|link:compute.QuotaHold>core.Hold#resource"
@@ -95,19 +90,6 @@
       "error|core.graph.role_conflict|test.PromiseAndClaim.interface|link:test.PromiseAndClaim>inherited_role_contract#role",
       "error|interface.validation.disjoint_violation|test.PromiseAndClaim.interface|"
     ],
-    "refuse/disjoint/supply_count_and_receipt": [
-      "error|interface.validation.disjoint_violation|supply.PurchaseOrder.entity|",
-      "error|object_type.validation.missing_interface_property|supply.PurchaseOrder.entity|",
-      "error|object_type.validation.missing_interface_property|supply.PurchaseOrder.entity|"
-    ],
-    "refuse/disjoint/supply_order_lifecycle_and_count": [
-      "error|interface.validation.disjoint_violation|supply.PurchaseOrder.entity|",
-      "error|object_type.validation.missing_interface_property|supply.PurchaseOrder.entity|"
-    ],
-    "refuse/disjoint/supply_order_lifecycle_and_receipt": [
-      "error|interface.validation.disjoint_violation|supply.PurchaseOrder.entity|",
-      "error|object_type.validation.missing_interface_property|supply.PurchaseOrder.entity|"
-    ],
     "refuse/lifecycle/blocked_exit": [
       "error|core.laws.preservation_violated|compute.QuotaHold.entity|violates:compute.QuotaHold>core.Hold.stay_open",
       "error|core.laws.preservation_violated|compute.QuotaHold.entity|violates:compute.QuotaHold>core.Hold.stay_open",
@@ -116,9 +98,6 @@
       "error|core.laws.preservation_violated|compute.quota_hold.expire.action|violates:compute.QuotaHold>core.Hold.stay_open",
       "error|core.laws.preservation_violated|compute.quota_hold.release.action|violates:compute.QuotaHold>core.Hold.stay_open",
       "error|core.laws.unresolved_scope|core.Hold.stay_open.law|"
-    ],
-    "refuse/lifecycle/supply_order_widened_transition": [
-      "error|lifecycle.validation.widens_transition|supply.PurchaseOrder.entity|"
     ],
     "refuse/link/dangling_core_target": [
       "error|action.validation.input_enum_unbound|compute.quota_hold.place.action|",
