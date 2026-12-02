@@ -214,7 +214,7 @@ pub fn condition_null_guards(condition: &Expression) -> Vec<Vec<String>> {
 
 /// A currency equality constraint proved by a guarding boolean condition.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum CurrencyGuard {
+pub(crate) enum CurrencyGuard {
     /// `path == "EGP"` (where `"EGP"` is a 3-letter uppercase ISO-4217 code).
     EqualsCode { path: Vec<String>, code: String },
     /// `left == right` (two distinct instance paths).
