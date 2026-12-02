@@ -285,16 +285,17 @@ impl HostConfig {
     pub fn from_env() -> Self {
         let (profile, profile_invalid) = match var("NORN_HOST_PROFILE") {
             None => (HostProfile::Standard, false),
-            Some(raw) => match HostProfile::parse(&raw) {
-                Some(profile) => (profile, false),
-                None => {
+            Some(raw) => {
+                if let Some(profile) = HostProfile::parse(&raw) {
+                    (profile, false)
+                } else {
                     tracing::error!(
                         value = %raw,
                         "NORN_HOST_PROFILE is not recognized; host will fail closed"
                     );
                     (HostProfile::Standard, true)
                 }
-            },
+            }
         };
         let stage = var("NORN_STAGE");
         let connect_vars = std::env::vars()
@@ -504,7 +505,7 @@ pub(crate) mod tests {
             role_table: STUDIO_ROLES.version,
             accountable_person: None,
         };
-        assert!(grants.capabilities(&out.roles).is_empty());
+        assert_eq!(grants.capabilities(&out.roles), [] as [ReadCapability; 0]);
         assert!(!grants.writes_definitions(&out.roles) && !grants.provisions(&out.roles));
         assert!(CLOUD_TYPES.iter().all(|t| !reads.permits_request(
             &out,
@@ -558,7 +559,10 @@ pub(crate) mod tests {
             let caps = grants.capabilities(&c.roles);
             if role == "cloud.reconciler" {
                 assert_eq!(caps, [ReadCapability::Population, ReadCapability::Values]);
-                assert!(DEMO_GRANTS.capabilities(&c.roles).is_empty());
+                assert_eq!(
+                    DEMO_GRANTS.capabilities(&c.roles),
+                    [] as [ReadCapability; 0]
+                );
             }
             let src = caps.contains(&ReadCapability::Sources);
             assert_eq!(
