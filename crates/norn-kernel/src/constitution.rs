@@ -1,4 +1,4 @@
-//! L1 constitution contracts (owner decision 2026-11-29).
+//! L1 constitution contracts.
 //!
 //! The kernel value types behind three constitution laws:
 //!
