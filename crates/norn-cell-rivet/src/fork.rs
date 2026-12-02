@@ -234,13 +234,15 @@ pub(crate) async fn adopt(cell: &CellThread, input: Option<Vec<u8>>) -> Result<(
 
 #[cfg(test)]
 mod tests {
-    use super::{actor_id_of, delete_call, fork_call, pin_of};
     use base64::Engine as _;
     use norn_cell::{ForkPin, LedgerHead};
     use serde_json::json;
 
-    fn pin() -> ForkPin {
-        ForkPin {
+    use super::{actor_id_of, delete_call, fork_call, pin_of};
+
+    #[test]
+    fn engine_calls_name_the_namespace_carry_the_pin_and_hide_the_token() {
+        let pin = ForkPin {
             world: "scn-1".to_owned(),
             parent: "main".to_owned(),
             base: LedgerHead {
@@ -249,41 +251,31 @@ mod tests {
                 commits: 2,
             },
             main_horizon: 2,
-        }
-    }
-
-    #[test]
-    fn engine_calls_name_the_namespace_carry_the_pin_and_hide_the_token() {
-        let endpoint = "https://default:secret@engine.internal:6420";
-        let call = fork_call(endpoint, "actor-1", &pin()).ok();
-        assert!(call.is_some());
-        let Some(call) = call else {
-            return;
         };
+        let ep = "https://default:secret@engine.internal:6420";
+        let call = fork_call(ep, "actor-1", &pin).expect("fork_call");
         assert_eq!(
             call.url,
             "https://engine.internal:6420/actors/actor-1/fork?namespace=default"
         );
-        assert_eq!(call.token, "secret");
-        assert!(!call.url.contains("secret"));
+        assert!(call.token == "secret" && !call.url.contains("secret"));
         let input = call
             .body
             .as_ref()
-            .and_then(|body| body.get("input"))
-            .and_then(serde_json::Value::as_str)
+            .and_then(|b| b["input"].as_str())
             .unwrap_or_default();
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(input)
             .unwrap_or_default();
-        assert_eq!(pin_of(&bytes).ok(), Some(pin()));
+        assert_eq!(pin_of(&bytes).ok(), Some(pin.clone()));
         assert_eq!(
-            delete_call(endpoint, "child-1").ok().map(|call| call.url),
+            delete_call(ep, "child-1").ok().map(|c| c.url),
             Some("https://engine.internal:6420/actors/child-1?namespace=default".to_owned())
         );
-        assert!(fork_call("https://engine:6420", "a", &pin()).is_err());
+        assert!(fork_call("https://engine:6420", "a", &pin).is_err());
         assert_eq!(
-            actor_id_of(&json!({ "actor": { "actor_id": "child-1" } })),
-            Some("child-1".to_owned())
+            actor_id_of(&json!({"actor":{"actor_id":"child-1"}})).as_deref(),
+            Some("child-1")
         );
         assert_eq!(actor_id_of(&json!({})), None);
     }

@@ -144,8 +144,7 @@ mod tests {
     use std::task::{Context, Waker};
 
     use axum::response::IntoResponse as _;
-    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-    use ed25519_dalek::{Signer as _, SigningKey};
+    use ed25519_dalek::SigningKey;
     use http::StatusCode;
     use norn_api::scope::CellScope;
     use norn_cell_do::principal::IssuerKeys;
@@ -153,6 +152,7 @@ mod tests {
     use tokio::sync::Notify;
 
     use super::*;
+    use crate::config::tests::{make_jwks, sign_jwt};
     use crate::egress::outbound_client;
 
     const ISSUER: &str = "https://studio.test";
@@ -162,106 +162,81 @@ mod tests {
         now_ms() / 1000
     }
 
-    fn jwks_doc(signer: &SigningKey, kid: &str) -> String {
-        json!({
-            "keys": [{
-                "kty": "OKP",
-                "crv": "Ed25519",
-                "alg": "EdDSA",
-                "kid": kid,
-                "x": URL_SAFE_NO_PAD.encode(signer.verifying_key().as_bytes())
-            }]
-        })
-        .to_string()
+    fn signed_token(signer: &SigningKey, kid: &str, org: &str) -> String {
+        let iat = now_secs().saturating_sub(10);
+        let claims = json!({"iss":ISSUER,"aud":"norn-host","sub":"u1","iat":iat,
+            "exp":iat.saturating_add(290),
+            "norn":{"kind":"user","org":org,"role":"owner","amr":"password"}});
+        sign_jwt(signer, kid, &claims)
     }
 
-    fn signed_token(signer: &SigningKey, kid: &str, org: &str) -> String {
-        let issued = now_secs().saturating_sub(10);
-        let claims = json!({
-            "iss": ISSUER,
-            "aud": "norn-host",
-            "sub": "u1",
-            "iat": issued,
-            "exp": issued.saturating_add(290),
-            "norn": { "kind": "user", "org": org, "role": "owner", "amr": "password" }
+    async fn spawn_jwks(app: axum::Router) -> Result<(String, tokio::task::JoinHandle<()>)> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}/jwks", listener.local_addr()?);
+        let server = tokio::spawn(async move {
+            let _result = axum::serve(listener, app).await;
         });
-        let head = URL_SAFE_NO_PAD.encode(json!({ "alg": "EdDSA", "kid": kid }).to_string());
-        let body = URL_SAFE_NO_PAD.encode(claims.to_string());
-        let signature = signer.sign(format!("{head}.{body}").as_bytes());
-        format!(
-            "{head}.{body}.{}",
-            URL_SAFE_NO_PAD.encode(signature.to_bytes())
-        )
+        Ok((url, server))
+    }
+
+    async fn mock_static(
+        status: StatusCode,
+        body: String,
+    ) -> Result<(String, Arc<AtomicUsize>, tokio::task::JoinHandle<()>)> {
+        let fetches = Arc::new(AtomicUsize::new(0));
+        let (counted, body) = (Arc::clone(&fetches), Arc::new(body));
+        let app = axum::Router::new().fallback(move || {
+            let (counted, body) = (Arc::clone(&counted), Arc::clone(&body));
+            async move {
+                counted.fetch_add(1, Ordering::SeqCst);
+                (status, (*body).clone()).into_response()
+            }
+        });
+        let (url, server) = spawn_jwks(app).await?;
+        Ok((url, fetches, server))
     }
 
     #[tokio::test]
     async fn fetch_jwks_recovers_after_backward_clock_step() -> Result<()> {
         let _serial = TEST_LOCK.lock().await;
         let signer = SigningKey::from_bytes(&[7; 32]);
-        let document = jwks_doc(&signer, "k1");
-
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let addr = listener.local_addr()?;
-        let fetches = Arc::new(AtomicUsize::new(0));
-        let counted = Arc::clone(&fetches);
-        let body = document.clone();
-        let app = axum::Router::new().fallback(move || {
-            let counted = Arc::clone(&counted);
-            let body = body.clone();
-            async move {
-                counted.fetch_add(1, Ordering::SeqCst);
-                (StatusCode::OK, body).into_response()
-            }
-        });
-        let server = tokio::spawn(async move {
-            let _result = axum::serve(listener, app).await;
-        });
-
-        let url = format!("http://{addr}/jwks");
+        let doc = make_jwks(&signer, "k1");
+        let (url, fetches, server) = mock_static(StatusCode::OK, doc.clone()).await?;
         let future_ms = now_ms().saturating_add(600_000);
         {
             let _seed_lock = JWKS_FETCH_LOCK.lock().await;
-            let future_seq = JWKS_FETCH_SEQ
+            let seq = JWKS_FETCH_SEQ
                 .fetch_add(1, Ordering::AcqRel)
                 .saturating_add(1);
             let seeded = Jwks {
                 url: url.clone(),
-                text: document.clone(),
+                text: doc.clone(),
                 at: future_ms,
             };
-            *LAST_JWKS
-                .lock()
-                .map_err(|_poisoned| anyhow!("the JWKS cache is poisoned"))? = Some(seeded.clone());
-            *LAST_ATTEMPT
-                .lock()
-                .map_err(|_poisoned| anyhow!("the JWKS attempt cache is poisoned"))? =
-                Some(LastAttempt {
-                    url: url.clone(),
-                    seq: future_seq,
-                    outcome: Ok(seeded),
-                });
+            *LAST_JWKS.lock().map_err(|_p| anyhow!("poisoned"))? = Some(seeded.clone());
+            *LAST_ATTEMPT.lock().map_err(|_p| anyhow!("poisoned"))? = Some(LastAttempt {
+                url: url.clone(),
+                seq,
+                outcome: Ok(seeded),
+            });
         }
-
-        let keys = IssuerKeys::new(ISSUER, &document, future_ms / 1000)
-            .map_err(|refused| anyhow!(refused.message))?;
+        let keys =
+            IssuerKeys::new(ISSUER, &doc, future_ms / 1000).map_err(|r| anyhow!(r.message))?;
         let token = signed_token(&signer, "k1", "org-1");
         let scope = CellScope {
             org_id: "org-1".to_owned(),
             environment_id: "prod".to_owned(),
         };
-        assert!(keys.principal_with(&token, &scope, now_secs).is_none());
-        assert!(keys.refresh_due_with(now_secs));
-
-        let http = outbound_client()?;
-        let refreshed = fetch_jwks(&http, url, false).await?;
-        assert_eq!(fetches.load(Ordering::SeqCst), 1);
-        assert!(refreshed.at < future_ms);
-
+        assert!(
+            keys.principal_with(&token, &scope, now_secs).is_none()
+                && keys.refresh_due_with(now_secs)
+        );
+        let refreshed = fetch_jwks(&outbound_client()?, url, false).await?;
+        assert!(fetches.load(Ordering::SeqCst) == 1 && refreshed.at < future_ms);
         keys.replace_jwks_at(&refreshed.text, refreshed.at / 1000, now_secs)
-            .map_err(|refused| anyhow!(refused.message))?;
+            .map_err(|r| anyhow!(r.message))?;
         assert!(keys.principal_with(&token, &scope, now_secs).is_some());
         assert!(keys.principal_with(&token, &scope, now_secs).is_some());
-
         server.abort();
         Ok(())
     }
@@ -269,60 +244,42 @@ mod tests {
     #[tokio::test]
     async fn fetch_jwks_does_not_reuse_pre_arrival_inflight_fetch() -> Result<()> {
         let _serial = TEST_LOCK.lock().await;
-        let old_doc = jwks_doc(&SigningKey::from_bytes(&[1; 32]), "old");
-        let new_doc = jwks_doc(&SigningKey::from_bytes(&[2; 32]), "new");
-
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let addr = listener.local_addr()?;
-        let fetches = Arc::new(AtomicUsize::new(0));
-        let first_started = Arc::new(Notify::new());
-        let release_first = Arc::new(Notify::new());
-
-        let counted = Arc::clone(&fetches);
-        let started = Arc::clone(&first_started);
-        let release = Arc::clone(&release_first);
-        let first_body = old_doc.clone();
-        let second_body = new_doc.clone();
+        let old_doc = make_jwks(&SigningKey::from_bytes(&[1; 32]), "old");
+        let new_doc = make_jwks(&SigningKey::from_bytes(&[2; 32]), "new");
+        let st = Arc::new((
+            AtomicUsize::new(0),
+            Notify::new(),
+            Notify::new(),
+            old_doc.clone(),
+            new_doc.clone(),
+        ));
+        let s = Arc::clone(&st);
         let app = axum::Router::new().fallback(move || {
-            let counted = Arc::clone(&counted);
-            let started = Arc::clone(&started);
-            let release = Arc::clone(&release);
-            let first_body = first_body.clone();
-            let second_body = second_body.clone();
+            let s = Arc::clone(&s);
             async move {
-                let n = counted.fetch_add(1, Ordering::SeqCst);
-                if n == 0 {
-                    started.notify_one();
-                    release.notified().await;
-                    (StatusCode::OK, first_body).into_response()
+                if s.0.fetch_add(1, Ordering::SeqCst) == 0 {
+                    s.1.notify_one();
+                    s.2.notified().await;
+                    (StatusCode::OK, s.3.clone()).into_response()
                 } else {
-                    (StatusCode::OK, second_body).into_response()
+                    (StatusCode::OK, s.4.clone()).into_response()
                 }
             }
         });
-        let server = tokio::spawn(async move {
-            let _result = axum::serve(listener, app).await;
-        });
-
-        let url = format!("http://{addr}/jwks");
+        let (url, server) = spawn_jwks(app).await?;
         let http = outbound_client()?;
-        let first_http = http.clone();
-        let first_url = url.clone();
-        let first = tokio::spawn(async move { fetch_jwks(&first_http, first_url, false).await });
-        first_started.notified().await;
-
+        let (h1, u1) = (http.clone(), url.clone());
+        let first = tokio::spawn(async move { fetch_jwks(&h1, u1, false).await });
+        st.1.notified().await;
         let mut second = std::pin::pin!(fetch_jwks(&http, url, false));
         let mut cx = Context::from_waker(Waker::noop());
         assert!(second.as_mut().poll(&mut cx).is_pending());
-        release_first.notify_one();
-
-        let (first_joined, second_res) = tokio::join!(first, second);
-        let first_res = first_joined??;
-        let second_res = second_res?;
-        assert_eq!(first_res.text, old_doc);
-        assert_eq!(second_res.text, new_doc);
-        assert_eq!(fetches.load(Ordering::SeqCst), 2);
-
+        st.2.notify_one();
+        let (r1, r2) = tokio::join!(first, second);
+        assert_eq!(
+            (r1??.text, r2?.text, st.0.load(Ordering::SeqCst)),
+            (old_doc, new_doc, 2)
+        );
         server.abort();
         Ok(())
     }
@@ -330,22 +287,8 @@ mod tests {
     #[tokio::test]
     async fn fetch_jwks_coalesces_concurrent_failed_refreshes() -> Result<()> {
         let _serial = TEST_LOCK.lock().await;
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let addr = listener.local_addr()?;
-        let fetches = Arc::new(AtomicUsize::new(0));
-        let counted = Arc::clone(&fetches);
-        let app = axum::Router::new().fallback(move || {
-            let counted = Arc::clone(&counted);
-            async move {
-                counted.fetch_add(1, Ordering::SeqCst);
-                (StatusCode::INTERNAL_SERVER_ERROR, String::new()).into_response()
-            }
-        });
-        let server = tokio::spawn(async move {
-            let _result = axum::serve(listener, app).await;
-        });
-
-        let url = format!("http://{addr}/jwks");
+        let (url, fetches, server) =
+            mock_static(StatusCode::INTERNAL_SERVER_ERROR, String::new()).await?;
         let http = outbound_client()?;
         let hold = JWKS_FETCH_LOCK.lock().await;
         let mut f1 = std::pin::pin!(fetch_jwks(&http, url.clone(), false));
@@ -353,20 +296,15 @@ mod tests {
         let mut f3 = std::pin::pin!(fetch_jwks(&http, url.clone(), false));
         let mut f4 = std::pin::pin!(fetch_jwks(&http, url.clone(), false));
         let mut cx = Context::from_waker(Waker::noop());
-        assert!(f1.as_mut().poll(&mut cx).is_pending());
-        assert!(f2.as_mut().poll(&mut cx).is_pending());
-        assert!(f3.as_mut().poll(&mut cx).is_pending());
-        assert!(f4.as_mut().poll(&mut cx).is_pending());
+        for f in [f1.as_mut(), f2.as_mut(), f3.as_mut(), f4.as_mut()] {
+            assert!(f.poll(&mut cx).is_pending());
+        }
         drop(hold);
-
         let (r1, r2, r3, r4) = tokio::join!(f1, f2, f3, f4);
         assert!(r1.is_err() && r2.is_err() && r3.is_err() && r4.is_err());
         assert_eq!(fetches.load(Ordering::SeqCst), 1);
-
-        // A later sequential arrival still retries the issuer.
         assert!(fetch_jwks(&http, url, false).await.is_err());
         assert_eq!(fetches.load(Ordering::SeqCst), 2);
-
         server.abort();
         Ok(())
     }

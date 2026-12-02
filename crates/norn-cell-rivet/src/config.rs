@@ -403,432 +403,247 @@ pub fn check_engine_transport(endpoint: &str, plaintext: Option<&str>) -> Result
 }
 
 #[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
+pub(crate) mod tests {
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
     use ed25519_dalek::{Signer as _, SigningKey};
-    use norn_api::authz::{AccessRequest, Authorizer as _, Operation, ReadCapability};
-    use norn_api::principal::STUDIO_ROLES;
-    use norn_api::scope::CellScope;
-    use norn_cell::engine_release::STORAGE_VERSION;
-    use norn_cell_do::policy::{Caller, CallerSlot, DEMO_GRANTS, Provisioners, collection_access};
+    use norn_api::authz::{AccessRequest, Authorizer as _, Operation};
+    use norn_cell_do::policy::{Caller, CallerSlot, Provisioners, collection_access};
     use norn_cell_do::principal::{IssuerKeys, PrincipalResolver as _, TokenPrincipals};
     use serde_json::json;
 
-    use super::{
-        CELL_ZERO_GRANTS, CELL_ZERO_ORG, CELL_ZERO_ROLES, HostProfile, PLAINTEXT_SINGLE_HOST,
-        RIVETKIT_CHANNEL, RIVETKIT_VERSION, check_engine_transport,
-    };
+    use super::*;
 
-    const TEST_ISSUER: &str = "https://cloud.test";
-    const TEST_NOW: u64 = 1_770_000_000;
+    const ISSUER: &str = "https://cloud.test";
+    const NOW: u64 = 1_770_000_000;
+    const CLOUD_TYPES: [&str; 3] = ["cloud.Organization", "cloud.CellInstance", "cloud.ApiKey"];
 
-    fn test_signing_key() -> SigningKey {
-        SigningKey::from_bytes(&[7; 32])
+    pub(crate) fn make_jwks(s: &SigningKey, kid: &str) -> String {
+        let x = URL_SAFE_NO_PAD.encode(s.verifying_key().as_bytes());
+        json!({"keys":[{"kty":"OKP","crv":"Ed25519","alg":"EdDSA","kid":kid,"x":x}]}).to_string()
     }
 
-    fn test_jwks(signer: &SigningKey) -> String {
-        json!({
-            "keys": [{
-                "kty": "OKP",
-                "crv": "Ed25519",
-                "alg": "EdDSA",
-                "kid": "k1",
-                "x": URL_SAFE_NO_PAD.encode(signer.verifying_key().as_bytes())
-            }]
-        })
-        .to_string()
-    }
-
-    fn sign_token(
-        signer: &SigningKey,
-        sub: &str,
-        kind: &str,
-        org: &str,
-        role: &str,
-        amr: &str,
-    ) -> String {
-        let claims = json!({
-            "iss": TEST_ISSUER,
-            "aud": "norn-host",
-            "sub": sub,
-            "iat": TEST_NOW.saturating_sub(10),
-            "exp": TEST_NOW.saturating_add(280),
-            "norn": {
-                "kind": kind,
-                "org": org,
-                "role": role,
-                "amr": amr
-            }
-        });
-        let head = URL_SAFE_NO_PAD.encode(json!({ "alg": "EdDSA", "kid": "k1" }).to_string());
+    pub(crate) fn sign_jwt(s: &SigningKey, kid: &str, claims: &serde_json::Value) -> String {
+        let head = URL_SAFE_NO_PAD.encode(json!({"alg":"EdDSA","kid":kid}).to_string());
         let body = URL_SAFE_NO_PAD.encode(claims.to_string());
-        let signature = signer.sign(format!("{head}.{body}").as_bytes());
-        format!(
-            "{head}.{body}.{}",
-            URL_SAFE_NO_PAD.encode(signature.to_bytes())
-        )
+        let sig = URL_SAFE_NO_PAD.encode(s.sign(format!("{head}.{body}").as_bytes()).to_bytes());
+        format!("{head}.{body}.{sig}")
+    }
+
+    fn jwt(s: &SigningKey, sub: &str, kind: &str, org: &str, role: &str, amr: &str) -> String {
+        let claims = json!({"iss":ISSUER,"aud":"norn-host","sub":sub,"iat":NOW.saturating_sub(10),
+            "exp":NOW.saturating_add(280),"norn":{"kind":kind,"org":org,"role":role,"amr":amr}});
+        sign_jwt(s, "k1", &claims)
     }
 
     #[test]
     fn host_profile_parsing_and_scope_admission() {
-        assert_eq!(HostProfile::parse("standard"), Some(HostProfile::Standard));
-        assert_eq!(HostProfile::parse("cell_zero"), Some(HostProfile::CellZero));
-        assert_eq!(
-            HostProfile::parse(" cell-zero "),
-            Some(HostProfile::CellZero)
-        );
-        assert_eq!(HostProfile::parse(""), None);
-        assert_eq!(HostProfile::parse("cloud"), None);
-        assert_eq!(HostProfile::parse("CELL_ZERO"), None);
-
-        let cell_zero_scope = CellScope {
-            org_id: CELL_ZERO_ORG.to_owned(),
-            environment_id: "prod".to_owned(),
-        };
-        let demo_scope = CellScope {
-            org_id: "org_demo".to_owned(),
-            environment_id: "dev".to_owned(),
-        };
-        let tenant_scope = CellScope {
-            org_id: "org_tenant".to_owned(),
-            environment_id: "prod".to_owned(),
-        };
-        assert!(HostProfile::CellZero.admits_scope(&cell_zero_scope));
-        assert!(!HostProfile::CellZero.admits_scope(&demo_scope));
-        assert!(!HostProfile::CellZero.admits_scope(&tenant_scope));
-        assert!(HostProfile::Standard.admits_scope(&cell_zero_scope));
-        assert!(HostProfile::Standard.admits_scope(&demo_scope));
-        assert!(HostProfile::Standard.admits_scope(&tenant_scope));
-
-        assert_eq!(
-            HostProfile::CellZero.role_table().version,
-            CELL_ZERO_ROLES.version
-        );
-        assert_eq!(
-            HostProfile::CellZero.grant_table().version,
-            CELL_ZERO_GRANTS.version
-        );
-        assert_eq!(
-            HostProfile::Standard.role_table().version,
-            STUDIO_ROLES.version
-        );
-        assert_eq!(
-            HostProfile::Standard.grant_table().version,
-            DEMO_GRANTS.version
-        );
-    }
-
-    const CLOUD_TYPES: [&str; 3] = ["cloud.Organization", "cloud.CellInstance", "cloud.ApiKey"];
-
-    fn cell_zero_scope() -> CellScope {
-        CellScope {
-            org_id: CELL_ZERO_ORG.to_owned(),
-            environment_id: "prod".to_owned(),
-        }
-    }
-
-    fn cloud_pack_reads() -> norn_cell_do::reads::DeclaredReads {
-        let cloud_set = format!(
-            "[{},{},{},{}]",
-            include_str!("../../../registry/packs/cloud/artifacts/cloud.Organization.entity.json"),
-            include_str!("../../../registry/packs/cloud/artifacts/cloud.CellInstance.entity.json"),
-            include_str!("../../../registry/packs/cloud/artifacts/cloud.ApiKey.entity.json"),
-            include_str!("../../../registry/packs/cloud/artifacts/cloud.access.policy.json"),
-        );
-        norn_cell_do::reads::compile_set(&cloud_set)
-            .expect("cloud pack declared norn.read rules must compile")
-    }
-
-    fn cell_zero_harness() -> (SigningKey, CellScope, Arc<CallerSlot>, TokenPrincipals) {
-        let signer = test_signing_key();
-        let jwks = test_jwks(&signer);
-        let scope = cell_zero_scope();
-        let slot = Arc::new(CallerSlot::default());
-        let principals = TokenPrincipals::with_roles(
-            TEST_ISSUER,
-            &jwks,
-            HostProfile::CellZero.role_table(),
-            scope.clone(),
-            Arc::clone(&slot),
-            TEST_NOW,
-        )
-        .expect("cell zero token principals");
-        (signer, scope, slot, principals)
-    }
-
-    #[test]
-    fn cell_zero_authorizes_cloud_reconciler_and_cloud_roles_over_cloud_pack_reads() {
-        let (signer, scope, slot, principals) = cell_zero_harness();
-        let grants = HostProfile::CellZero.grant_table();
-        let provisioners = Provisioners::new(grants, Arc::clone(&slot));
-        let declared_reads = cloud_pack_reads();
-        for object_type in CLOUD_TYPES {
-            assert!(declared_reads.governs(object_type));
-        }
-
-        // Verified cloud.reconciler service principal: authorized under CellZero grants
-        // and the cloud pack's declared norn.read rules, NOT under DEMO_GRANTS.
-        let reconciler_auth = format!(
-            "Bearer {}",
-            sign_token(
-                &signer,
-                "reconciler-1",
-                "service",
-                CELL_ZERO_ORG,
-                "cloud.reconciler",
-                "api_key",
-            )
-        );
-        let subject = principals
-            .resolve(Some(&reconciler_auth), TEST_NOW)
-            .expect("verified cloud.reconciler must resolve");
-        assert_eq!(subject, "service:reconciler-1");
-        let caller = slot.current().expect("reconciler caller recorded");
-        assert_eq!(caller.roles, vec!["cloud.reconciler".to_owned()]);
-        assert_eq!(caller.actor_kind, "service");
-        assert_eq!(caller.role_table, CELL_ZERO_ROLES.version);
-        assert_eq!(
-            grants.capabilities(&caller.roles),
-            vec![ReadCapability::Population, ReadCapability::Values]
-        );
-        assert!(DEMO_GRANTS.capabilities(&caller.roles).is_empty());
-        for object_type in CLOUD_TYPES {
-            for capability in [ReadCapability::Population, ReadCapability::Values] {
-                let access = collection_access(&scope, &caller.subject_id, capability, object_type);
-                assert!(declared_reads.permits_request(&caller, &access));
-            }
-        }
-        assert!(
-            provisioners
-                .authorize(&AccessRequest {
-                    scope: &scope,
-                    actor: Some(&subject),
-                    operation: Operation::ProvisionCell,
-                })
-                .is_err()
-        );
-        principals.end_request();
-
-        // Remaining declared cloud roles: viewer, operator (service), admin (human user).
-        for (sub, kind, role, amr, expect_admin) in [
-            ("viewer-1", "user", "cloud.viewer", "password", false),
-            ("operator-1", "service", "cloud.operator", "api_key", false),
-            ("admin-1", "user", "cloud.admin", "password", true),
+        let (st, cz) = (HostProfile::Standard, HostProfile::CellZero);
+        for (raw, want) in [
+            ("standard", Some(st)),
+            ("cell_zero", Some(cz)),
+            (" cell-zero ", Some(cz)),
+            ("", None),
+            ("cloud", None),
+            ("CELL_ZERO", None),
         ] {
-            let auth = format!(
-                "Bearer {}",
-                sign_token(&signer, sub, kind, CELL_ZERO_ORG, role, amr)
-            );
-            let resolved = principals
-                .resolve(Some(&auth), TEST_NOW)
-                .unwrap_or_else(|| panic!("{role} must resolve"));
-            let caller = slot.current().expect("cloud caller recorded");
-            assert_eq!(caller.roles, vec![role.to_owned()]);
-            assert_eq!(grants.writes_definitions(&caller.roles), expect_admin);
-            assert_eq!(grants.provisions(&caller.roles), expect_admin);
-            assert_eq!(
-                grants
-                    .capabilities(&caller.roles)
-                    .contains(&ReadCapability::Sources),
-                expect_admin
-            );
-            for object_type in CLOUD_TYPES {
-                let access = collection_access(
-                    &scope,
-                    &caller.subject_id,
-                    ReadCapability::Values,
-                    object_type,
-                );
-                assert!(declared_reads.permits_request(&caller, &access));
-            }
-            let provision = provisioners.authorize(&AccessRequest {
-                scope: &scope,
-                actor: Some(&resolved),
-                operation: Operation::ProvisionCell,
-            });
-            assert_eq!(provision.is_ok(), expect_admin);
-            principals.end_request();
+            assert_eq!(HostProfile::parse(raw), want, "{raw}");
         }
+        for (org, env, ok) in [
+            (CELL_ZERO_ORG, "prod", true),
+            ("org_demo", "dev", false),
+            ("org_tenant", "prod", false),
+        ] {
+            let s = CellScope {
+                org_id: org.to_owned(),
+                environment_id: env.to_owned(),
+            };
+            assert!(cz.admits_scope(&s) == ok && st.admits_scope(&s));
+        }
+        assert_eq!(
+            (cz.role_table().version, cz.grant_table().version),
+            (CELL_ZERO_ROLES.version, CELL_ZERO_GRANTS.version)
+        );
+        assert_eq!(
+            (st.role_table().version, st.grant_table().version),
+            (STUDIO_ROLES.version, DEMO_GRANTS.version)
+        );
     }
 
-    #[test]
-    fn cell_zero_rejects_unauthenticated_non_cloud_and_foreign_principals() {
-        let (signer, scope, slot, principals) = cell_zero_harness();
+    fn assert_cell_zero_refusals(
+        s: &SigningKey,
+        sc: &CellScope,
+        slot: &CallerSlot,
+        p: &TokenPrincipals,
+        prov: &Provisioners,
+        reads: &norn_cell_do::reads::DeclaredReads,
+    ) {
         let grants = HostProfile::CellZero.grant_table();
-        let provisioners = Provisioners::new(grants, Arc::clone(&slot));
-        let declared_reads = cloud_pack_reads();
-
-        // Unauthenticated caller fails closed.
-        assert!(principals.resolve(None, TEST_NOW).is_none());
-        assert!(slot.current().is_none());
-        assert!(
-            provisioners
-                .authorize(&AccessRequest {
-                    scope: &scope,
-                    actor: None,
-                    operation: Operation::ProvisionCell,
-                })
-                .is_err()
-        );
-
-        // Non-cloud Studio principals, service cloud.admin, and foreign-org tokens fail closed.
-        for (label, kind, org, role, amr) in [
-            ("studio owner", "user", CELL_ZERO_ORG, "owner", "password"),
-            ("studio admin", "user", CELL_ZERO_ORG, "admin", "password"),
-            ("studio member", "user", CELL_ZERO_ORG, "member", "password"),
-            ("studio viewer", "user", CELL_ZERO_ORG, "viewer", "password"),
-            (
-                "service cloud.admin",
-                "service",
-                CELL_ZERO_ORG,
-                "cloud.admin",
-                "api_key",
-            ),
-            (
-                "foreign org reconciler",
-                "service",
-                "org_other",
-                "cloud.reconciler",
-                "api_key",
-            ),
+        assert!(p.resolve(None, NOW).is_none() && slot.current().is_none());
+        let anon = AccessRequest {
+            scope: sc,
+            actor: None,
+            operation: Operation::ProvisionCell,
+        };
+        assert!(prov.authorize(&anon).is_err());
+        for (kind, org, role, amr) in [
+            ("user", CELL_ZERO_ORG, "owner", "password"),
+            ("user", CELL_ZERO_ORG, "admin", "password"),
+            ("user", CELL_ZERO_ORG, "member", "password"),
+            ("user", CELL_ZERO_ORG, "viewer", "password"),
+            ("service", CELL_ZERO_ORG, "cloud.admin", "api_key"),
+            ("service", "org_other", "cloud.reconciler", "api_key"),
         ] {
-            let auth = format!("Bearer {}", sign_token(&signer, "u1", kind, org, role, amr));
-            assert!(
-                principals.resolve(Some(&auth), TEST_NOW).is_none(),
-                "{label} must be refused by CellZero"
-            );
-            assert!(slot.current().is_none());
-            principals.end_request();
+            let auth = format!("Bearer {}", jwt(s, "u1", kind, org, role, amr));
+            assert!(p.resolve(Some(&auth), NOW).is_none() && slot.current().is_none());
+            p.end_request();
         }
-
-        // Even if a non-cloud caller reached the grant table or declared read PDP, both fail closed.
-        let studio_owner = Caller {
+        let out = Caller {
             subject_id: "user:outsider".to_owned(),
             roles: vec!["owner".to_owned()],
             actor_kind: "user",
             role_table: STUDIO_ROLES.version,
             accountable_person: None,
         };
-        assert!(grants.capabilities(&studio_owner.roles).is_empty());
-        assert!(!grants.writes_definitions(&studio_owner.roles));
-        assert!(!grants.provisions(&studio_owner.roles));
-        for object_type in CLOUD_TYPES {
-            let access = collection_access(
-                &scope,
-                &studio_owner.subject_id,
-                ReadCapability::Population,
-                object_type,
-            );
-            assert!(!declared_reads.permits_request(&studio_owner, &access));
-        }
+        assert!(grants.capabilities(&out.roles).is_empty());
+        assert!(!grants.writes_definitions(&out.roles) && !grants.provisions(&out.roles));
+        assert!(CLOUD_TYPES.iter().all(|t| !reads.permits_request(
+            &out,
+            &collection_access(sc, &out.subject_id, ReadCapability::Population, t)
+        )));
     }
 
     #[test]
-    fn cell_zero_issuer_keys_retain_cloud_roles_across_jwks_refresh() {
-        let signer = test_signing_key();
-        let jwks = test_jwks(&signer);
-        let scope = cell_zero_scope();
-        let reconciler_jwt = sign_token(
-            &signer,
+    fn cell_zero_authz_rejects_foreign_and_retains_roles_across_jwks_refresh() {
+        let s = SigningKey::from_bytes(&[7; 32]);
+        let doc = make_jwks(&s, "k1");
+        let sc = CellScope {
+            org_id: CELL_ZERO_ORG.to_owned(),
+            environment_id: "prod".to_owned(),
+        };
+        let slot = Arc::new(CallerSlot::default());
+        let rt = HostProfile::CellZero.role_table();
+        let p = TokenPrincipals::with_roles(ISSUER, &doc, rt, sc.clone(), Arc::clone(&slot), NOW)
+            .expect("principals");
+        let set = format!(
+            "[{},{},{},{}]",
+            include_str!("../../../registry/packs/cloud/artifacts/cloud.Organization.entity.json"),
+            include_str!("../../../registry/packs/cloud/artifacts/cloud.CellInstance.entity.json"),
+            include_str!("../../../registry/packs/cloud/artifacts/cloud.ApiKey.entity.json"),
+            include_str!("../../../registry/packs/cloud/artifacts/cloud.access.policy.json"),
+        );
+        let reads = norn_cell_do::reads::compile_set(&set).expect("cloud reads");
+        let grants = HostProfile::CellZero.grant_table();
+        let prov = Provisioners::new(grants, Arc::clone(&slot));
+        assert!(CLOUD_TYPES.iter().all(|t| reads.governs(t)));
+        for (sub, kind, role, amr, admin) in [
+            (
+                "reconciler-1",
+                "service",
+                "cloud.reconciler",
+                "api_key",
+                false,
+            ),
+            ("viewer-1", "user", "cloud.viewer", "password", false),
+            ("operator-1", "service", "cloud.operator", "api_key", false),
+            ("admin-1", "user", "cloud.admin", "password", true),
+        ] {
+            let auth = format!("Bearer {}", jwt(&s, sub, kind, CELL_ZERO_ORG, role, amr));
+            let sub_id = p.resolve(Some(&auth), NOW).expect(role);
+            let c = slot.current().expect("caller");
+            assert_eq!(
+                (&sub_id, c.actor_kind, c.role_table),
+                (&format!("{kind}:{sub}"), kind, CELL_ZERO_ROLES.version)
+            );
+            assert_eq!(c.roles, [role]);
+            let caps = grants.capabilities(&c.roles);
+            if role == "cloud.reconciler" {
+                assert_eq!(caps, [ReadCapability::Population, ReadCapability::Values]);
+                assert!(DEMO_GRANTS.capabilities(&c.roles).is_empty());
+            }
+            let src = caps.contains(&ReadCapability::Sources);
+            assert_eq!(
+                (
+                    grants.writes_definitions(&c.roles),
+                    grants.provisions(&c.roles),
+                    src
+                ),
+                (admin, admin, admin)
+            );
+            for t in CLOUD_TYPES {
+                for cap in [ReadCapability::Population, ReadCapability::Values] {
+                    assert!(
+                        reads.permits_request(&c, &collection_access(&sc, &c.subject_id, cap, t))
+                    );
+                }
+            }
+            let req = AccessRequest {
+                scope: &sc,
+                actor: Some(&sub_id),
+                operation: Operation::ProvisionCell,
+            };
+            assert_eq!(prov.authorize(&req).is_ok(), admin);
+            p.end_request();
+        }
+        assert_cell_zero_refusals(&s, &sc, &slot, &p, &prov, &reads);
+        let rec = jwt(
+            &s,
             "reconciler-1",
             "service",
             CELL_ZERO_ORG,
             "cloud.reconciler",
             "api_key",
         );
-        let studio_jwt = sign_token(&signer, "u1", "user", CELL_ZERO_ORG, "owner", "password");
-        let keys = IssuerKeys::with_roles(
-            TEST_ISSUER,
-            &jwks,
-            HostProfile::CellZero.role_table(),
-            TEST_NOW,
-        )
-        .expect("cell zero issuer keys");
-        assert!(keys.principal(&reconciler_jwt, &scope, TEST_NOW).is_some());
-        assert!(keys.principal(&studio_jwt, &scope, TEST_NOW).is_none());
-        let later = TEST_NOW.saturating_add(60);
-        keys.replace_jwks(&jwks, later).expect("jwks refresh");
-        assert!(keys.principal(&reconciler_jwt, &scope, later).is_some());
-        assert!(keys.principal(&studio_jwt, &scope, later).is_none());
+        let stu = jwt(&s, "u1", "user", CELL_ZERO_ORG, "owner", "password");
+        let keys = IssuerKeys::with_roles(ISSUER, &doc, rt, NOW).expect("issuer keys");
+        for t in [NOW, NOW.saturating_add(60)] {
+            if t != NOW {
+                keys.replace_jwks(&doc, t).expect("jwks refresh");
+            }
+            assert!(
+                keys.principal(&rec, &sc, t).is_some() && keys.principal(&stu, &sc, t).is_none()
+            );
+        }
     }
 
     #[test]
     fn engine_transport_refuses_cleartext_tokens_off_the_machine() {
-        let ok =
-            |endpoint: &str, flag: Option<&str>| check_engine_transport(endpoint, flag).is_ok();
-        assert!(ok("https://default:t@10.0.0.2:6420", None));
-        assert!(!ok("wss://default:t@lb.rivet.internal:6420", None));
-        assert!(ok("http://default:t@127.0.0.1:6420", None));
-        assert!(ok("http://default:t@[::1]:6420", None));
-        assert!(ok("http://default:t@localhost:6420", None));
-        assert!(ok("http://default:t@lb:6420", Some(PLAINTEXT_SINGLE_HOST)));
-        assert!(!ok("http://default:t@10.0.0.2:6420", None));
-        assert!(!ok("http://default:t@lb:6420", None));
-        assert!(!ok("http://default:t@10.0.0.2:6420", Some("1")));
-        assert!(!ok("ftp://default:t@10.0.0.2", None));
-        assert!(!ok("not a url", None));
+        let flag = Some(PLAINTEXT_SINGLE_HOST);
+        for (ep, f, ok) in [
+            ("https://default:t@10.0.0.2:6420", None, true),
+            ("wss://default:t@lb.rivet.internal:6420", None, false),
+            ("http://default:t@127.0.0.1:6420", None, true),
+            ("http://default:t@[::1]:6420", None, true),
+            ("http://default:t@localhost:6420", None, true),
+            ("http://default:t@lb:6420", flag, true),
+            ("http://default:t@10.0.0.2:6420", None, false),
+            ("http://default:t@lb:6420", None, false),
+            ("http://default:t@10.0.0.2:6420", Some("1"), false),
+            ("ftp://default:t@10.0.0.2", None, false),
+            ("not a url", None, false),
+        ] {
+            assert_eq!(check_engine_transport(ep, f).is_ok(), ok, "{ep}");
+        }
         let refused = check_engine_transport("http://default:secret-token@10.0.0.2:6420", None);
-        assert!(refused.is_err_and(|message| !message.contains("secret-token")));
+        assert!(refused.is_err_and(|m| !m.contains("secret-token")));
     }
 
-    /// The version `Cargo.lock` locks `name` at.
-    fn locked(name: &str) -> String {
-        let lock = include_str!("../Cargo.lock");
-        let entry = format!("name = \"{name}\"\n");
-        let (_, rest) = lock
-            .split_once(&entry)
-            .unwrap_or_else(|| panic!("{name} is not in Cargo.lock"));
-        rest.strip_prefix("version = \"")
-            .and_then(|v| v.split('"').next())
-            .unwrap_or_else(|| panic!("{name} has no version in Cargo.lock"))
-            .to_owned()
-    }
-
-    /// A `RivetKit` change in `Cargo.lock` fails here until
-    /// `RIVETKIT_VERSION` and `RIVETKIT_CHANNEL` name it, and the channel
-    /// admits a new entry only at a storage version above the last one's:
-    /// the `RivetKit` bump forces a storage version bump.
     #[test]
     fn rivetkit_pin_matches_the_lock_and_the_storage_version() {
+        let lock = include_str!("../Cargo.lock");
         for name in ["rivetkit", "rivetkit-core"] {
-            assert_eq!(
-                locked(name),
-                RIVETKIT_VERSION,
-                "{name} changed in Cargo.lock: bump STORAGE_VERSION, append a RIVETKIT_CHANNEL entry at it, and update RIVETKIT_VERSION (docs/platform/engine-upgrades.md)"
-            );
+            let ver = lock
+                .split_once(&format!("name = \"{name}\"\n"))
+                .and_then(|(_, r)| r.strip_prefix("version = \""))
+                .and_then(|v| v.split('"').next())
+                .expect("missing in Cargo.lock");
+            assert_eq!(ver, RIVETKIT_VERSION, "{name}");
         }
-        let manifest = include_str!("../Cargo.toml");
-        assert!(
-            manifest.contains(&format!("rivetkit = {{ version = \"={RIVETKIT_VERSION}\"")),
-            "Cargo.toml must pin rivetkit at ={RIVETKIT_VERSION}"
-        );
-        let last = RIVETKIT_CHANNEL
-            .last()
-            .expect("the channel lists this release");
-        assert_eq!(
-            last.rivetkit, RIVETKIT_VERSION,
-            "the last channel entry is this release"
-        );
-        assert!(
-            last.from_storage <= STORAGE_VERSION,
-            "the channel names storage version {} that this engine does not write ({STORAGE_VERSION})",
-            last.from_storage
-        );
-        for pair in RIVETKIT_CHANNEL.windows(2) {
-            assert!(
-                pair[0].from_storage < pair[1].from_storage,
-                "RivetKit {} starts at storage version {}, not above {}'s {}: a RivetKit change needs a storage version bump",
-                pair[1].rivetkit,
-                pair[1].from_storage,
-                pair[0].rivetkit,
-                pair[0].from_storage
-            );
-            assert_ne!(
-                pair[0].rivetkit, pair[1].rivetkit,
-                "a RivetKit release is listed once"
-            );
+        let pin = format!("rivetkit = {{ version = \"={RIVETKIT_VERSION}\"");
+        assert!(include_str!("../Cargo.toml").contains(&pin));
+        let last = RIVETKIT_CHANNEL.last().expect("channel lists this release");
+        assert!(last.rivetkit == RIVETKIT_VERSION && last.from_storage <= STORAGE_VERSION);
+        for p in RIVETKIT_CHANNEL.windows(2) {
+            assert!(p[0].from_storage < p[1].from_storage && p[0].rivetkit != p[1].rivetkit);
         }
     }
 }
