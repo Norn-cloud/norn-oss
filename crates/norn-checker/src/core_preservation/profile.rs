@@ -441,14 +441,12 @@ fn declared_law_ids(artifact: &ArtifactEnvelope) -> BTreeSet<String> {
 fn malformed_pin(artifact: &ArtifactEnvelope) -> bool {
     matches!(artifact.payload, ArtifactPayload::BusinessPack(_))
         && parse_pin(artifact).is_none()
-        && serde_json::to_value(artifact.payload.to_json_value())
-            .ok()
-            .is_some_and(|payload| {
-                payload
-                    .get("extensions")
-                    .and_then(|extensions| extensions.get(PROFILE_SLOT))
-                    .is_some()
-            })
+        && serde_json::to_value(artifact.payload.to_json_value()).is_ok_and(|payload| {
+            payload
+                .get("extensions")
+                .and_then(|extensions| extensions.get(PROFILE_SLOT))
+                .is_some()
+        })
 }
 
 /// What verified pins protect, for a caller that reports rather than

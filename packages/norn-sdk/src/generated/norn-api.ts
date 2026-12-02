@@ -4067,8 +4067,9 @@ export interface components {
             sourceRef: string;
         };
         /**
-         * @description ViewIR v1: a DAG of closed, typed operators. `output` names the node whose
-         *     rows the view returns. Node ids are local to the view.
+         * @description ViewIR v1: a closed relational plan over the declared
+         *     inputs. Every node is typed by the checker against the effective
+         *     catalog; nothing in it is executed raw.
          */
         NornIrCalcExprOneOf2: {
             /** @enum {string} */

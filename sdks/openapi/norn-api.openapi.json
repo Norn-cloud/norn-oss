@@ -13918,7 +13918,7 @@
       },
       "NornIrCalcExprOneOf2": {
         "type": "object",
-        "description": "ViewIR v1: a DAG of closed, typed operators. `output` names the node whose\nrows the view returns. Node ids are local to the view.",
+        "description": "ViewIR v1: a closed relational plan over the declared\ninputs. Every node is typed by the checker against the effective\ncatalog; nothing in it is executed raw.",
         "required": [
           "kind",
           "nodes",
