@@ -9,19 +9,32 @@ import { SeedAvatar } from "./Identity.ts"
 export interface Item {
   readonly value: string
   readonly label: string
+  readonly description?: string
+  readonly avatarSeed?: string
+  readonly icon?: IconData
+  readonly selected?: boolean
+  readonly separatorBefore?: boolean
   readonly disabled?: boolean
 }
 
 const POSITIONER = "z-50 m-0 border-0 bg-transparent p-0 outline-none"
-const POPUP = "min-w-[12rem] max-h-[min(24rem,var(--available-height,24rem))] overflow-auto rounded-(--radius-popup) border border-(--panel-border) bg-popover p-1.5 text-popover-foreground shadow-popup data-starting-style:opacity-0 data-ending-style:opacity-0 transition-opacity duration-100"
-const ITEM = "flex min-h-8 cursor-default items-center gap-2 rounded-(--radius-row) px-2.5 text-body outline-none select-none data-highlighted:bg-accent data-disabled:opacity-45 max-sm:min-h-[44px]"
+const POPUP = "min-w-[15rem] max-h-[min(34rem,var(--available-height,34rem))] overflow-auto rounded-2xl border border-line/80 bg-popover p-1.5 text-popover-foreground shadow-[0_6px_28px_-6px_rgb(0_0_0/0.14),0_1px_3px_rgb(0_0_0/0.06)] dark:shadow-[0_10px_34px_-6px_rgb(0_0_0/0.6)] data-starting-style:opacity-0 data-ending-style:opacity-0 transition-opacity duration-100"
+const ITEM = "flex min-h-9 cursor-default items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-body outline-none select-none data-highlighted:bg-muted data-disabled:opacity-45 max-sm:min-h-[44px]"
 const FIELD = "inline-flex h-9 w-full min-w-0 items-center gap-2 rounded-(--radius-search) border border-input bg-background px-3 text-body text-foreground shadow-control outline-none focus-visible:outline-2 focus-visible:outline-ring data-disabled:opacity-45 max-sm:min-h-[44px]"
+
+export interface MenuHeader {
+  readonly title: string
+  readonly subtitle?: string
+  readonly avatarSeed?: string
+  readonly sectionLabel?: string
+}
 
 export interface MenuOptions<M> {
   readonly key?: string
   readonly label: string
   readonly icon?: IconData
   readonly avatarSeed?: string
+  readonly header?: MenuHeader
   readonly compact?: boolean
   readonly open: boolean
   readonly items: readonly Item[]
@@ -71,7 +84,36 @@ export const Menu = <M>(h: Html.H<M>, options: MenuOptions<M>) =>
               )
           : menu.trigger({ element: h.button.class(buttonClass("outline", "sm")) }).children(options.label, Icon(h, ChevronDown, { class: "size-3.5 text-muted-foreground" })),
         menu.positioner(h.div.class(POSITIONER)).children(
-          menu.popup(h.div.class(POPUP)).children(options.items.map((item) => menu.item({ element: h.div.key(item.value).class(ITEM), value: item.value }).children(item.label))),
+          menu.popup(h.div.class(POPUP)).children(
+            options.header === undefined
+              ? null
+              : h.div.class("mb-1 border-b border-line/70 px-2.5 pt-2 pb-2.5").children(
+                  h.div.class("flex items-center gap-2.5").children(
+                    options.header.avatarSeed === undefined ? null : SeedAvatar(h, options.header.avatarSeed, { size: 30 }),
+                    h.div.class("min-w-0 flex-1").children(
+                      h.div.class("truncate text-body text-foreground").children(options.header.title),
+                      options.header.subtitle === undefined ? null : h.div.class("truncate text-meta text-muted-foreground").children(options.header.subtitle),
+                    ),
+                  ),
+                  options.header.sectionLabel === undefined ? null : h.div.class("pt-2.5 text-meta text-subtle-foreground").children(options.header.sectionLabel),
+                ),
+            options.items.map((item) =>
+              h.div.key(item.value).class(item.separatorBefore === true ? "mt-1 border-t border-line/70 pt-1" : "").children(
+                menu.item({ element: h.div.key(item.value).class(ITEM), value: item.value }).children(
+                  item.avatarSeed !== undefined
+                    ? SeedAvatar(h, item.avatarSeed, { size: 24 })
+                    : item.icon !== undefined
+                      ? Icon(h, item.icon, { class: "size-4 shrink-0 text-muted-foreground" })
+                      : null,
+                  h.span.class("min-w-0 flex-1").children(
+                    h.span.class("block truncate text-body text-foreground").children(item.label),
+                    item.description === undefined ? null : h.span.class("block truncate text-meta text-muted-foreground").children(item.description),
+                  ),
+                  item.selected === true ? Icon(h, Check, { class: "size-4 shrink-0 text-tone-blue" }) : null,
+                ),
+              ),
+            ),
+          ),
         ),
       ),
   })

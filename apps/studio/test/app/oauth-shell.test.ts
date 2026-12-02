@@ -67,6 +67,9 @@ test("shell switches skin, direction and sidekick mode cleanly", () =>
     expect(s.model.navMode).toBe("sidebar")
     s.send(ShellMessage.ToggledNavMode())
     expect(s.model.navMode).toBe("pills")
+    expect(s.model.persona).toBe("builder")
+    s.send(ShellMessage.PickedAccountAction({ value: "persona:cfo" }))
+    expect(s.model.persona).toBe("cfo")
   }).pipe(Effect.scoped, Effect.runSync))
 
   test("sends on plain Enter and keeps Shift+Enter or IME composition as text", async () => {

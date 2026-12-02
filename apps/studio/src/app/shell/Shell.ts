@@ -2,14 +2,15 @@ import { Command, UiSchema } from "@effect/ui"
 import { Html, HtmlHead, HtmlSubscription } from "@effect/ui/html"
 import { Effect, Schema } from "effect"
 import { HttpClient, HttpClientRequest } from "effect/http"
-import { Columns2, Languages, Menu as MenuIcon, Moon, Palette, PanelLeftClose, PanelLeftOpen, Sun } from "lucide"
+import { Columns2, Languages, LogOut, Menu as MenuIcon, Moon, Palette, PanelLeftClose, PanelLeftOpen, Sun } from "lucide"
 
 import { Account } from "#domain/Account"
 import { SessionTag } from "#queries/Session"
-import { Button, Drawer, Icon, IconButton, Mascot, Menu } from "#ui"
+import { Badge, Button, Drawer, Icon, IconButton, Mascot, Menu } from "#ui"
 import { SidekickDrawer, SidekickMode } from "../features/sidekick/SidekickDrawer.ts"
 import { AppRoute } from "../routes.ts"
-import { APPLETS, DESTINATIONS, appletOf, destinationOf, owns, type Applet, type Destination } from "./nav.ts"
+import { APPLETS, DESTINATIONS, appletOf, destinationOf, owns, type Destination } from "./nav.ts"
+import { PERSONAS, Persona, personaOf, visibleForPersona } from "./personas.ts"
 
 export const Skin = Schema.Literals(["luma", "polar", "open", "glass"])
 export type Skin = typeof Skin.Type
@@ -35,6 +36,7 @@ export const ShellMessage = UiSchema.TaggedEnum({
   ToggledSubnav: {},
   ToggledNavMode: {},
   PickedSkin: { skin: Skin },
+  PickedPersona: { persona: Persona },
   PickedAccountAction: { value: Schema.String },
   ClickedScheme: {},
   ClickedDirection: {},
@@ -88,8 +90,6 @@ const SUB_PILL = "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full px-
 const MENU_LINK = "flex h-9 min-w-0 items-center gap-2.5 rounded-xl px-3 text-body text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring aria-[current=page]:bg-foreground aria-[current=page]:text-background max-sm:min-h-[44px]"
 
 const isCurrent = (destination: Destination, page: string): boolean => owns(destination, page)
-
-const firstOf = (applet: Applet): Destination | undefined => DESTINATIONS.find((destination) => destination.applet?.id === applet.id)
 
 const RailLink = <M>(h: Html.H<M>, options: { readonly href: string; readonly label: string; readonly icon: Parameters<typeof Icon>[1]; readonly current: boolean }) =>
   h.a
@@ -162,6 +162,7 @@ export const Shell = Html.component({
     sidekickMode: SidekickMode,
     subnavOpen: Schema.Boolean,
     navMode: NavMode,
+    persona: Persona,
     skin: Skin,
     dir: Direction,
     dark: Schema.NullOr(Schema.Boolean),
@@ -172,7 +173,7 @@ export const Shell = Html.component({
   slots: ["page"],
   restore: (model) => ({ ...model, nav: false, account: false, skinMenu: false, sidekick: false, accountError: null }),
 }).make({
-  init: () => ({ nav: false, account: false, skinMenu: false, sidekick: false, sidekickMode: "docked", subnavOpen: true, navMode: "sidebar", skin: "luma", dir: "ltr", dark: null, systemDark: false, accountError: null }),
+  init: () => ({ nav: false, account: false, skinMenu: false, sidekick: false, sidekickMode: "docked", subnavOpen: true, navMode: "sidebar", persona: "builder", skin: "luma", dir: "ltr", dark: null, systemDark: false, accountError: null }),
   update: ($, message) =>
     ShellMessage.match(message, {
       RequestedOpenNav: () => $.evolve({ nav: true }),
@@ -187,7 +188,12 @@ export const Shell = Html.component({
       ToggledSubnav: () => $.evolve({ subnavOpen: (open) => !open }),
       ToggledNavMode: () => $.evolve({ navMode: (mode) => (mode === "sidebar" ? "pills" : "sidebar") }),
       PickedSkin: ({ skin }) => $.evolve({ skin, skinMenu: false }),
+      PickedPersona: ({ persona }) => $.evolve({ persona, account: false }),
       PickedAccountAction: ({ value }) => {
+        if (value.startsWith("persona:")) {
+          const decoded = Schema.decodeUnknownOption(Persona)(value.slice("persona:".length))
+          return $.evolve({ account: false, persona: decoded._tag === "Some" ? decoded.value : $.model.persona })
+        }
         const next = $.evolve({ account: false, accountError: null })
         const local = $.props.account.local
         if (local === undefined) return next.run(SignOut.make())
@@ -215,11 +221,32 @@ export const Shell = Html.component({
     const dark = darkOf(model)
     const applet = appletOf(page)
     const here = destinationOf(page)
-    const global = DESTINATIONS.filter((destination) => destination.applet === undefined)
-    const submenu = applet === undefined ? [] : DESTINATIONS.filter((destination) => destination.applet?.id === applet.id)
+    const activePersona = personaOf(model.persona)
+    const allowed = DESTINATIONS.filter((destination) => visibleForPersona(model.persona, destination))
+    const global = allowed.filter((destination) => destination.applet === undefined)
+    const submenu = applet === undefined ? [] : allowed.filter((destination) => destination.applet?.id === applet.id)
     const showSubnav = submenu.length > 1
     const showSidePane = showSubnav && model.navMode === "sidebar" && model.subnavOpen
     const showPillBar = showSubnav && model.navMode === "pills"
+    const personaItems = PERSONAS.map((item) => ({
+      value: `persona:${item.id}`,
+      label: item.label,
+      description: item.workspace,
+      avatarSeed: item.avatarSeed,
+      selected: item.id === model.persona,
+    }))
+    const accountItems = h.props.account.local === undefined
+      ? [...personaItems, { value: "sign-out", label: "Sign out", icon: LogOut, separatorBefore: true }]
+      : [
+          ...h.props.account.local.accounts.map((account) => ({
+            value: account.as,
+            label: account.label,
+            description: "Local dev principal",
+            avatarSeed: account.label,
+            selected: account.as === h.props.account.local?.current,
+          })),
+          ...personaItems.map((item, index) => (index === 0 ? { ...item, separatorBefore: true } : item)),
+        ]
     return h.div.class("flex h-svh overflow-hidden bg-sidebar p-2 ps-0 text-foreground max-md:p-0").children(
       model.accountError !== null
         ? h.div.attr("role", "alert").class("fixed inset-x-0 top-0 z-50 flex items-center justify-center gap-3 bg-destructive px-4 py-2 text-body text-destructive-foreground").children(
@@ -239,7 +266,7 @@ export const Shell = Html.component({
           global.map((destination) => RailLink(h, { href: destination.href, label: destination.label, icon: destination.icon, current: isCurrent(destination, page) })),
           h.div.class("my-1.5 h-px w-5 bg-line"),
           APPLETS.flatMap((candidate) => {
-            const first = firstOf(candidate)
+            const first = allowed.find((destination) => destination.applet?.id === candidate.id)
             return first === undefined ? [] : [RailLink(h, { href: first.href, label: candidate.label, icon: candidate.icon, current: applet?.id === candidate.id })]
           }),
           h.div.class("mt-auto flex flex-col items-center gap-1.5 pt-2").children(
@@ -260,7 +287,7 @@ export const Shell = Html.component({
               icon: Palette,
               compact: true,
               open: model.skinMenu,
-              items: SKIN_ITEMS,
+              items: SKIN_ITEMS.map((item) => ({ ...item, selected: item.value === model.skin })),
               onRequestOpen: ShellMessage.RequestedOpenSkin(),
               onRequestClose: ShellMessage.RequestedCloseSkin(),
               onPick: (value) => {
@@ -270,13 +297,17 @@ export const Shell = Html.component({
             }),
             Menu(h, {
               key: "account",
-              label: h.props.account.user.name,
-              avatarSeed: h.props.account.user.name,
+              label: `${activePersona.label} (${h.props.account.user.name})`,
+              avatarSeed: model.persona === "builder" ? h.props.account.user.name : activePersona.avatarSeed,
+              header: {
+                title: h.props.account.user.name,
+                subtitle: h.props.account.user.email,
+                avatarSeed: h.props.account.user.name,
+                sectionLabel: "Switch workspace view",
+              },
               compact: true,
               open: model.account,
-              items: h.props.account.local === undefined
-                ? [{ value: "sign-out", label: `Sign out (${h.props.account.user.name})` }]
-                : h.props.account.local.accounts.map((account) => ({ value: account.as, label: account.as === h.props.account.local?.current ? `${account.label} (current)` : account.label })),
+              items: accountItems,
               onRequestOpen: ShellMessage.RequestedOpenAccount(),
               onRequestClose: ShellMessage.RequestedCloseAccount(),
               onPick: (value) => ShellMessage.PickedAccountAction({ value }),
@@ -298,6 +329,11 @@ export const Shell = Html.component({
                   ),
                 ),
                 h.nav.attr("aria-label", applet?.label ?? "Section").class("flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto pt-1").children(SubNavList(h, page, submenu)),
+                model.persona === "builder"
+                  ? null
+                  : h.div.class("mt-auto border-t border-line/60 pt-2.5 px-1").children(
+                      Badge(h, "accent").class("w-full justify-center").children(activePersona.workspace),
+                    ),
               )
           : null,
         h.div.class("flex min-w-0 flex-1 flex-col overflow-hidden").children(
