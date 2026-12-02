@@ -173,15 +173,7 @@ fn key_admits(key: &str, scope: &CellScope, conformance: bool) -> bool {
 /// Whether `ctx`'s actor must refuse `scope` (its key names another).
 #[must_use]
 pub fn scope_refused(ctx: &Ctx<CellActor>, scope: &CellScope, conformance: bool) -> bool {
-    !key_admits(&key_of(ctx), scope, conformance)
-}
-
-/// The one key segment of `ctx`'s actor.
-fn key_of<A: Actor>(ctx: &Ctx<A>) -> String {
-    match ctx.key().as_slice() {
-        [rivetkit::ActorKeySegment::String(key)] => key.clone(),
-        _ => String::new(),
-    }
+    !key_admits(&crate::fork::admitting_key(ctx), scope, conformance)
 }
 
 /// A JSON reply.
@@ -313,6 +305,14 @@ impl Actor for CellActor {
     /// written: `RivetKit` drains the overdue schedule rows right after a
     /// start that succeeds, deleting each before its handler could refuse
     /// it (ENGINE-UPGRADE-1, the module docs).
+    async fn on_fork(
+        self: Arc<Self>,
+        _ctx: Ctx<Self>,
+        fork: rivetkit_core::ActorForkStart,
+    ) -> Result<()> {
+        crate::fork::adopt(&self.cell, fork.input).await
+    }
+
     async fn on_start(self: Arc<Self>, ctx: Ctx<Self>) -> Result<()> {
         let admitted = self.storage_admitted().await;
         #[cfg(feature = "conformance")]
@@ -617,7 +617,8 @@ impl CellActor {
             state.failure = None;
         }
         state.bootstrapped = false;
-        match self.cold_open(scope).await {
+        let worlds = crate::fork::worlds(ctx, scope);
+        match self.cold_open(scope, worlds).await {
             Ok(serving) => {
                 if serving {
                     drop(state);
@@ -636,7 +637,11 @@ impl CellActor {
     }
 
     /// Construct the cell on its thread; whether it serves a provisioned cell.
-    async fn cold_open(&self, scope: &CellScope) -> Result<bool> {
+    async fn cold_open(
+        &self,
+        scope: &CellScope,
+        worlds: Option<Arc<crate::fork::RivetWorlds>>,
+    ) -> Result<bool> {
         let fixtures = norn_cell_do::fixtures_enabled();
         if fixtures
             && !self
@@ -667,6 +672,9 @@ impl CellActor {
         self.cell
             .call(move |slot| -> Result<bool, String> {
                 let mut core = CellCore::open(slot.engine(), args)?;
+                if let Some(worlds) = worlds {
+                    core.enable_forks(worlds);
+                }
                 if let Err(error) = core.configure_connect(&sources, &vars) {
                     tracing::error!(error = %error, "source connections not configured");
                 }

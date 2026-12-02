@@ -49,14 +49,10 @@ use crate::reveal::RevealPolicy;
 use crate::seed::SeedError;
 use crate::server::{self, Request, Response};
 
-/// Opens this scope's storage engine: once when the host starts, and again
-/// for a provisioning attempt (a refused attempt consumes its engine).
 pub type OpenEngine<E> = Box<dyn Fn() -> Result<E, String>>;
 
-/// `POST /v1/access:decide`: Studio's connector permission checks.
 pub const ACCESS_DECIDE_PATH: &str = "/v1/access:decide";
 
-/// The retained-definition kinds every cell of this host admits.
 #[must_use]
 pub fn host_kinds(table: &'static GrantTable) -> DefinitionKinds {
     DefinitionKinds::default()
@@ -67,8 +63,6 @@ pub fn host_kinds(table: &'static GrantTable) -> DefinitionKinds {
         .with_builtins(norn_cell::builtin_registered)
 }
 
-/// The receipt-disclosure authority of a cell that publishes no questions:
-/// the handle key that keys its receipt coordinates, and nothing else.
 struct ReceiptHandles {
     key: Vec<u8>,
     catalog: EffectiveCatalog,
@@ -105,8 +99,6 @@ impl<E: SqlEngine> QuestionRuntime<E> for ReceiptHandles {
 }
 
 impl<E: SqlEngine> AdHocQuestions<E> for ReceiptHandles {
-    /// Receipt handles answer no question: a definition naming one is
-    /// refused as unavailable, never as an authorization failure.
     fn publishes_questions(&self) -> bool {
         false
     }
@@ -134,19 +126,15 @@ impl<E: SqlEngine> AdHocQuestions<E> for ReceiptHandles {
     }
 }
 
-/// The smallest lineage key a cell's receipt handles are keyed with, in bytes.
 pub const MIN_HANDLE_KEY_BYTES: usize = 32;
 
 /// One opened cell and what its requests are served with.
 struct Serving<E: SqlEngine> {
     host: DevHost<E>,
-    /// The cell's admitted questions, when it publishes any.
     questions: Option<DemoQuestions>,
-    /// The cell's collections, for `GET /v1/access`.
     object_types: Vec<String>,
     /// The read PDP, asked about one role at a time (`GET /v1/access?objectType=`).
     role_reads: crate::policy::RoleReads,
-    /// Where the cell's action policy is installed.
     actions: ActionSlot,
     /// Where the cell's reveal policy is installed (PRIVACY-2).
     reveal: RevealSlot,
@@ -483,6 +471,7 @@ pub struct Tenant<E: SqlEngine> {
     engine: Option<crate::olap::Exchange>,
     /// Studio's connector checks, decided by the PDP.
     connectors: crate::policy::ConnectorPolicy,
+    remote: Option<Arc<dyn norn_api::scenarios::RemoteWorlds>>,
 }
 
 impl<E: SqlEngine> Tenant<E> {
@@ -520,6 +509,7 @@ impl<E: SqlEngine> Tenant<E> {
             pseudonym_secret: handle_key.map(<[u8]>::to_vec),
             engine: None,
             connectors,
+            remote: None,
         })
     }
 
@@ -550,6 +540,7 @@ impl<E: SqlEngine> Tenant<E> {
             pseudonym_secret: None,
             engine: None,
             connectors,
+            remote: None,
         })
     }
 
@@ -573,7 +564,10 @@ impl<E: SqlEngine> Tenant<E> {
         Arc::clone(&self.caller)
     }
 
-    /// The scope this cell serves.
+    pub fn set_remote_worlds(&mut self, remote: Arc<dyn norn_api::scenarios::RemoteWorlds>) {
+        self.remote = Some(remote);
+    }
+
     #[must_use]
     pub const fn scope(&self) -> &CellScope {
         &self.scope
@@ -840,6 +834,11 @@ impl<E: SqlEngine> Tenant<E> {
                 serving
                     .host
                     .set_pseudonym_secret(self.pseudonym_secret.as_deref());
+            }
+            if let Some(remote) = &self.remote
+                && !serving.host.has_remote_worlds()
+            {
+                serving.host.set_remote_worlds(Arc::clone(remote));
             }
         }
         match &self.state {

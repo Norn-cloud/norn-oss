@@ -60,6 +60,10 @@ pub(super) fn reopen(
         .map_err(|refusal| Failure::setup("norn.cell.scope_mismatch", refusal.message))?
         .with_authorizer(
             LocalDeveloper::for_actor(actor, Arc::clone(actions)).with_named(Arc::clone(named)),
+        )
+        .with_forker(
+            norn_api::scenarios::Forker::copying(),
+            norn_api::scenarios::MAX_FORK_BYTES,
         );
     Ok((Some(host), loaded))
 }

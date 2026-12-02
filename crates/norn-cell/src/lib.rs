@@ -130,7 +130,7 @@ pub use definition_scope::{
 };
 pub use error::CellError;
 
-pub use fork::{ForkEngine, ForkPin, ForkState, StoreImage};
+pub use fork::{ForkEngine, ForkPin, ForkState, StoreImage, adopt_fork};
 pub use fork_evidence::{
     ComparisonBaseline, ForkCommitEvidence, SimulatedDecisionCardEvidence,
     verify_fork_commit_evidence, verify_main_export_record, verify_main_receipt,

@@ -272,6 +272,47 @@
       }
     },
     {
+      "id": "api-scenarios",
+      "title": "Scenario forks: what-if worlds under the live rules",
+      "domain": "api-and-hosts",
+      "specContracts": [
+        "docs/spec/core/07-world-boundary.md"
+      ],
+      "status": "implemented",
+      "evidenceTier": "runtime-enforced",
+      "surfaces": [
+        "http:GET /v1/scenarios",
+        "http:GET /v1/scenarios/{scenarioId}",
+        "http:GET /v1/scenarios/{scenarioId}/actions",
+        "http:GET /v1/scenarios/{scenarioId}/objects/{type}",
+        "http:GET /v1/scenarios/{scenarioId}/objects/{type}/{id}",
+        "http:GET /v1/scenarios/{scenarioId}/questions/{question}/answer",
+        "http:GET /v1/scenarios/{scenarioId}:diff",
+        "http:POST /v1/scenarios/{scenarioId}/actions/{actionId}",
+        "http:POST /v1/scenarios/{scenarioId}:discard",
+        "http:POST /v1/scenarios/{scenarioId}:propose",
+        "http:POST /v1/scenarios:fork"
+      ],
+      "sourcePaths": [
+        "crates/norn-api/src/scenarios.rs",
+        "crates/norn-api/src/scenarios/diff.rs",
+        "crates/norn-api/src/scenarios/paths.rs",
+        "crates/norn-cell-do/src/scenarios.rs",
+        "crates/norn-cell/src/fork.rs",
+        "packages/norn-sdk/src/scenarios.ts",
+        "sdks/openapi/norn-api.openapi.json"
+      ],
+      "invariants": [],
+      "probe": {
+        "drive": "On `norn dev`, fork with `POST /v1/scenarios:fork?orgId=<orgId>&environmentId=<environmentId>` (`{\"name\":\"what-if\"}`), call an action through `POST /v1/scenarios/{id}/actions/{actionId}`, read the record through `GET /v1/scenarios/{id}/objects/{type}/{objectId}` and on live through `GET /v1/objects/{type}/{objectId}`, then `GET /v1/scenarios/{id}:diff`, `POST /v1/scenarios/{id}:propose` and `POST /v1/scenarios/{id}:discard`.",
+        "observableEndState": "The scenario holds the committed record and live does not; the diff lists it as `added`; a call refused on live is refused identically inside the scenario; propose parks each call as a pending live decision when an approval gates its action and refuses `scenario.approval_required` otherwise, committing nothing on live; after discard the scenario answers `404 scenario.not_found`.",
+        "gotchas": [
+          "Only a host given a forker serves scenarios; the Rivet and Durable Object tenants answer `501 scenario.forks_unavailable` until the Rivet copy-on-write forker lands.",
+          "Scenarios live in host memory: a restart or a definitions reload on `norn dev` drops them."
+        ]
+      }
+    },
+    {
       "id": "api-transforms-and-datasets",
       "title": "Declarative transforms, dataset loads, and row lineage API",
       "domain": "api-and-hosts",

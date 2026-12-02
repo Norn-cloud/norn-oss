@@ -4981,3 +4981,88 @@ fn serving_questions_named_runtime_applies_scoped_connector_bindings() {
         "replacing configured connector ID on serving_questions must drift STEP-PIN-1: {drift_obj}"
     );
 }
+
+#[test]
+#[allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    reason = "integration test fixture and assertions"
+)]
+fn a_scenario_answers_retained_questions_and_diffs_their_metrics() {
+    let mut cell = QuestionCell::open(false, false);
+    cell.install_order_line_question(60_000, None);
+    cell.host = cell.host.with_forker(
+        norn_api::scenarios::Forker::copying(),
+        norn_api::scenarios::MAX_FORK_BYTES,
+    );
+    let (status, scenario) = cell.call(
+        "POST",
+        "/v1/scenarios:fork",
+        ADMIN,
+        &json!({ "name": "questions" }).to_string(),
+    );
+    assert_eq!(status, 200, "{scenario}");
+    let id = scenario["id"].as_str().unwrap();
+    let (status, answer) = cell.call(
+        "GET",
+        &format!("/v1/scenarios/{id}/questions/{QUESTION_ID}/answer"),
+        ADMIN,
+        "",
+    );
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["simulated"], json!(true), "{answer}");
+    let (status, live) = cell.call(
+        "GET",
+        &format!("/v1/questions/{QUESTION_ID}/answer"),
+        ADMIN,
+        "",
+    );
+    assert_eq!(status, 200, "{live}");
+    let (status, diff) = cell.call_at(
+        "GET",
+        &format!("/v1/scenarios/{id}:diff"),
+        &format!("{SCOPE}&question={QUESTION_ID}"),
+        ADMIN,
+        "",
+        T0_SECS.saturating_add(5),
+    );
+    assert_eq!(status, 200, "{diff}");
+    assert!(diff["metrics"][0]["comparison"].is_object(), "{diff}");
+}
+
+#[test]
+#[allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    reason = "integration test fixture and assertions"
+)]
+fn a_retired_question_is_not_served_in_a_scenario() {
+    let mut cell = QuestionCell::open(false, false);
+    cell.install_order_line_question(60_000, None);
+    let (status, retired) = cell.call(
+        "POST",
+        &format!("/v1/definitions/{QUESTION_ID}:retire"),
+        ADMIN,
+        &json!({ "expectedVersion": 1 }).to_string(),
+    );
+    assert_eq!(status, 200, "{retired}");
+    cell.host = cell.host.with_forker(
+        norn_api::scenarios::Forker::copying(),
+        norn_api::scenarios::MAX_FORK_BYTES,
+    );
+    let (status, scenario) = cell.call(
+        "POST",
+        "/v1/scenarios:fork",
+        ADMIN,
+        &json!({ "name": "retired" }).to_string(),
+    );
+    assert_eq!(status, 200, "{scenario}");
+    let id = scenario["id"].as_str().unwrap();
+    let (status, answer) = cell.call(
+        "GET",
+        &format!("/v1/scenarios/{id}/questions/{QUESTION_ID}/answer"),
+        ADMIN,
+        "",
+    );
+    assert!(matches!(status, 403 | 404), "{status} {answer}");
+}

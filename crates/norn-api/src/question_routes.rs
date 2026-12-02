@@ -1,7 +1,7 @@
 //! HOST-READ-1 / QUERY-ENGINE-1: admitted questions through the shared read authority.
 mod fork;
-pub use fork::get_fork_answer;
 use fork::{CheckedSnapshot, refuse_labeled_paths_on, verify_checked_snapshot};
+pub use fork::{get_fork_answer, get_world_answer, get_world_fork_answer};
 
 use crate::{
     authz::{
@@ -670,7 +670,12 @@ pub(crate) fn allowed<E: SqlEngine>(
 /// must be granted, decided before admission so that a refusal's diagnostics
 /// never describe an ungranted resource. A question naming an undeclared
 /// metric reads, for this purpose, every declared metric.
+pub type WorldQuestions<'r, E> = Box<dyn AdHocQuestions<E> + 'r>;
+
 pub trait AdHocQuestions<E: SqlEngine>: QuestionRuntime<E> {
+    fn in_world(&self, _host: &DevHost<E>) -> Result<Option<WorldQuestions<'_, E>>, Refusal> {
+        Ok(None)
+    }
     /// Whether this runtime answers questions. A runtime that only keys
     /// receipt handles (a tenant cell with no published questions) answers
     /// none: a definition that names a question is then refused as

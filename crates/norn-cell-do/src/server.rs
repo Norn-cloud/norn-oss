@@ -37,7 +37,8 @@ use norn_api::object_routes::{get_object_query, get_queried_object};
 use norn_api::privacy::serialize_disclosed;
 use norn_api::question_routes::{
     AdHocQuestions, AdHocTraceRequest, EvaluateRequest, QuestionRuntime, TraceQuery,
-    evaluate_question, get_answer, get_numeric_trace, list_metrics, question_catalog, trace_ad_hoc,
+    evaluate_question, get_numeric_trace, get_world_answer, get_world_fork_answer, list_metrics,
+    question_catalog, trace_ad_hoc,
 };
 use norn_api::refusal::Refusal;
 use norn_api::routes::{DefinitionsQuery, get_defs_counted};
@@ -141,115 +142,69 @@ macro_rules! routes {
 }
 
 routes! {
-    /// `GET /v1/access`, dispatched by the published host's entry point.
     Access => ("GET", "/v1/access"),
-    /// `GET /v1/actions`.
     ActionCatalog => ("GET", "/v1/actions"),
-    /// `POST /v1/cell:provision`, dispatched by the tenant before any cell
-    /// route.
     Provision => ("POST", "/v1/cell:provision"),
-    /// `POST /v1/cell/definitions:plan`.
     DefinitionsPlan => ("POST", "/v1/cell/definitions:plan"),
-    /// `POST /v1/cell/definitions:apply`.
     DefinitionsApply => ("POST", "/v1/cell/definitions:apply"),
-    /// `POST /v1/actions/{actionId}`.
     Action => ("POST", "/v1/actions/{actionId}"),
-    /// `GET /v1/definitions`.
     DefinitionsCatalog => ("GET", "/v1/definitions"),
-    /// `POST /v1/definitions:admit`.
     DefinitionsAdmit => ("POST", "/v1/definitions:admit"),
-    /// `POST /v1/definitions:install`.
     DefinitionsInstall => ("POST", "/v1/definitions:install"),
-    /// `GET /v1/definitions:list`.
     DefinitionsList => ("GET", "/v1/definitions:list"),
-    /// `GET /v1/definitions/{id}`.
     Definition => ("GET", "/v1/definitions/{id}"),
-    /// `POST /v1/definitions/{id}:retire`.
     DefinitionRetire => ("POST", "/v1/definitions/{id}:retire"),
-    /// `GET /v1/objects/{type}`.
     Objects => ("GET", "/v1/objects/{type}"),
-    /// `GET /v1/objects/{type}:profile`.
     ObjectProfile => ("GET", "/v1/objects/{type}:profile"),
-    /// `GET /v1/objects/{type}:facets`.
     ObjectFacets => ("GET", "/v1/objects/{type}:facets"),
-    /// `GET /v1/objects/{type}/{id}`.
     Object => ("GET", "/v1/objects/{type}/{id}"),
-    /// `GET /v1/objects/{type}/{id}/links`.
     ObjectLinks => ("GET", "/v1/objects/{type}/{id}/links"),
-    /// `GET /v1/objects/{type}/{id}/lineage`.
     ObjectLineage => ("GET", "/v1/objects/{type}/{id}/lineage"),
-    /// `GET /v1/objects/{type}/{id}/findings`.
     ObjectFindings => ("GET", "/v1/objects/{type}/{id}/findings"),
-    /// `GET /v1/objects/{type}/{id}/history`.
     ObjectHistory => ("GET", "/v1/objects/{type}/{id}/history"),
-    /// `POST /v1/guard:prompt`.
     GuardPrompt => ("POST", "/v1/guard:prompt"),
-    /// `POST /v1/guard/{id}:restore`.
     GuardRestore => ("POST", "/v1/guard/{id}:restore"),
-    /// `POST /v1/objects/{type}/{id}/reveal` (PRIVACY-2).
     ObjectReveal => ("POST", "/v1/objects/{type}/{id}/reveal"),
-    /// `GET /v1/objects/{type}:quarantined`.
     ObjectsQuarantined => ("GET", "/v1/objects/{type}:quarantined"),
-    /// `GET /v1/questions/{question}/answer`.
     QuestionAnswer => ("GET", "/v1/questions/{question}/answer"),
-    /// `GET /v1/questions/{question}/trace`.
     QuestionTrace => ("GET", "/v1/questions/{question}/trace"),
-    /// `POST /v1/questions:evaluate`.
     QuestionsEvaluate => ("POST", "/v1/questions:evaluate"),
-    /// `POST /v1/questions:trace`.
     QuestionsTrace => ("POST", "/v1/questions:trace"),
-    /// `POST /v1/sources/{id}:sync`, dispatched by the published host's entry
-    /// point (`connect`), which runs the sync's fetch loop.
     SourceSync => ("POST", "/v1/sources/{id}:sync"),
-    /// `POST /v1/uploads:begin`, dispatched by the entry point (`connect`).
     UploadBegin => ("POST", "/v1/uploads:begin"),
-    /// `POST /v1/uploads:read`, dispatched by the entry point (`connect`).
     UploadRead => ("POST", "/v1/uploads:read"),
-    /// `POST /v1/uploads/{id}:complete`, dispatched by the entry point (`connect`).
     UploadComplete => ("POST", "/v1/uploads/{id}:complete"),
-    /// `POST /v1/uploads/{id}:load`, dispatched by the entry point (`connect`).
     UploadLoad => ("POST", "/v1/uploads/{id}:load"),
-    /// `POST /v1/uploads/{id}:define`, dispatched by the entry point (`connect`).
     UploadDefine => ("POST", "/v1/uploads/{id}:define"),
-    /// `POST /v1/observations:load`, dispatched by the entry point (`connect`).
     ObservationsLoad => ("POST", "/v1/observations:load"),
-    /// `POST /v1/mcp`: MCP, whose tools call these same routes ([`crate::mcp`]).
     Mcp => ("POST", "/v1/mcp"),
-    /// `GET /v1/questions:metrics`.
     QuestionsMetrics => ("GET", "/v1/questions:metrics"),
-    /// `POST /v1/runs`.
     RunStart => ("POST", "/v1/runs"),
-    /// `GET /v1/runs/{id}`.
     Run => ("GET", "/v1/runs/{id}"),
-    /// `GET /v1/questions:catalog`.
     QuestionsCatalog => ("GET", "/v1/questions:catalog"),
-    /// `GET /v1/decisions` (DECISIONS-1).
     Decisions => ("GET", "/v1/decisions"),
-    /// `GET /v1/decisions:requested`.
     DecisionsRequested => ("GET", "/v1/decisions:requested"),
-    /// `POST /v1/decisions/{id}:decide` (DECISIONS-1).
     Decide => ("POST", "/v1/decisions/{id}:decide"),
-    /// `GET /v1/transforms/{transform}/rows`.
     TransformRows => ("GET", "/v1/transforms/{transform}/rows"),
-    /// `GET /v1/transforms/{transform}/rows/{row}/lineage`.
     TransformRowLineage => ("GET", "/v1/transforms/{transform}/rows/{row}/lineage"),
-    /// `GET /v1/transforms/{transform}/plan`.
     TransformPlan => ("GET", "/v1/transforms/{transform}/plan"),
-    /// `GET /v1/objects/{type}:export`, served by [`analytics`] on a host
-    /// with an analytics engine.
     ObjectExport => ("GET", "/v1/objects/{type}:export"),
-    /// `POST /v1/datasets:load`, served by [`analytics`] on a host with an
-    /// analytics engine and an object store.
     DatasetLoad => ("POST", "/v1/datasets:load"),
-    /// `GET /v1/datasets/{type}/rows/{row}:lineage`, served by [`analytics`]
-    /// on a host with an analytics engine.
     DatasetLineage => ("GET", "/v1/datasets/{type}/rows/{row}:lineage"),
-    /// `POST /v1/transforms:compile`.
     TransformsCompile => ("POST", "/v1/transforms:compile"),
-    /// `POST /v1/transforms/{transform}:refresh`.
     TransformRefresh => ("POST", "/v1/transforms/{transform}:refresh"),
-    /// `GET /v1/inbox` (INBOX-1).
     Inbox => ("GET", "/v1/inbox"),
+    ScenarioFork => ("POST", "/v1/scenarios:fork"),
+    Scenarios => ("GET", "/v1/scenarios"),
+    Scenario => ("GET", "/v1/scenarios/{scenarioId}"),
+    ScenarioDiff => ("GET", "/v1/scenarios/{scenarioId}:diff"),
+    ScenarioPropose => ("POST", "/v1/scenarios/{scenarioId}:propose"),
+    ScenarioDiscard => ("POST", "/v1/scenarios/{scenarioId}:discard"),
+    ScenarioActionCatalog => ("GET", "/v1/scenarios/{scenarioId}/actions"),
+    ScenarioAction => ("POST", "/v1/scenarios/{scenarioId}/actions/{actionId}"),
+    ScenarioObjects => ("GET", "/v1/scenarios/{scenarioId}/objects/{type}"),
+    ScenarioObject => ("GET", "/v1/scenarios/{scenarioId}/objects/{type}/{id}"),
+    ScenarioAnswer => ("GET", "/v1/scenarios/{scenarioId}/questions/{question}/answer"),
 }
 
 impl Route {
@@ -301,6 +256,9 @@ impl Route {
             "/v1/guard:prompt" => return Some(Self::GuardPrompt),
             "/v1/inbox" => return Some(Self::Inbox),
             _ => {}
+        }
+        if let Some(route) = crate::scenarios::route_of(path) {
+            return Some(route);
         }
         if path
             .strip_prefix("/v1/decisions/")
@@ -599,7 +557,9 @@ pub fn handle_all<E: SqlEngine>(
     if request.path == crate::mcp::MCP_PATH {
         return crate::mcp::serve(host, principals, questions, kinds, request);
     }
-    // The verified principal lives exactly as long as this request.
+    if let Some(response) = crate::scenarios::serve(host, principals, questions, kinds, request) {
+        return response;
+    }
     let _request = RequestScope::new(principals);
     let _reading = (request.method == "GET").then(|| host.reading());
     let actor = principals.resolve(request.authorization, request.now);
@@ -722,6 +682,8 @@ fn route<E: SqlEngine>(
         )
     }) {
         Err(without_engine(route, method))
+    } else if let Some(route) = crate::scenarios::route_of(path) {
+        crate::scenarios::outside(route, method)
     } else if route_of == Some(Route::Provision) {
         provisioned(host, actor, request)
     } else if let Some(route) =
@@ -783,9 +745,14 @@ fn route<E: SqlEngine>(
                         org_id: fields.get("orgId").cloned(),
                         environment_id: fields.get("environmentId").cloned(),
                     };
-                    get_answer(cell(host)?, &scope, actor, name, named(runtime))
-                })
-                .and_then(|document| serialize_disclosed(&document)),
+                    let host = cell(host)?;
+                    if host.is_scenario() {
+                        return serialize_disclosed(&get_world_fork_answer(
+                            host, &scope, actor, name, runtime,
+                        )?);
+                    }
+                    serialize_disclosed(&get_world_answer(host, &scope, actor, name, runtime)?)
+                }),
             (Some((name, _)), Some(runtime)) => trace_query(query)
                 .and_then(|query| {
                     get_numeric_trace(cell(host)?, &query, actor, name, named(runtime))

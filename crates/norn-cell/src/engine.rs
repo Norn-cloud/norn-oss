@@ -16,11 +16,6 @@
 
 use crate::CellError;
 
-/// The read revision of an engine whose connection is its database's only
-/// writer ([`ReadIsolation::ExclusiveSynchronous`]): a count of every
-/// statement that is not provably read-only, so equal counts outside a
-/// transaction mean unchanged contents. The engine's own `query`, `execute`
-/// and `execute_batch` note each statement; no caller bumps it.
 #[derive(Debug, Default)]
 pub struct WriteRevision(std::cell::Cell<u64>);
 
@@ -57,8 +52,6 @@ const WRITE_KEYWORDS: &[&str] = &[
     "VACUUM", "REINDEX",
 ];
 
-/// One `SELECT` statement: no second statement after a `;`, and no keyword
-/// that writes. Conservative: anything unsure is not read-only.
 fn read_only(sql: &str) -> bool {
     let text = sql.trim().trim_end_matches(';').trim_end();
     text.get(..6)
@@ -162,10 +155,6 @@ where
     }
 }
 
-/// Validate the common statement and binding limits before crossing the seam.
-///
-/// # Errors
-/// Refuses oversized SQL, excess parameters and inexact integers.
 pub fn validate_bindings(sql: &str, params: &[SqlValue]) -> Result<(), CellError> {
     if sql.len() > MAX_STATEMENT_BYTES {
         return Err(CellError::OutOfRange("SQL statement bytes"));
@@ -179,10 +168,6 @@ pub fn validate_bindings(sql: &str, params: &[SqlValue]) -> Result<(), CellError
     Ok(())
 }
 
-/// Check that an integer is exactly representable across the host boundary.
-///
-/// # Errors
-/// An integer outside ±2^53 is refused.
 pub fn validate_value(value: &SqlValue) -> Result<(), CellError> {
     if let SqlValue::Integer(integer) = value
         && !(-MAX_SAFE_INTEGER..=MAX_SAFE_INTEGER).contains(integer)
@@ -657,11 +642,34 @@ impl NativeEngine {
     }
 }
 
-/// The copying reference fork: SQLite's online backup copies
-/// every committed page into a new in-memory database with the same
-/// configuration. It is the oracle a copy-on-write engine must match.
 #[cfg(feature = "native")]
 impl crate::fork::ForkEngine for NativeEngine {
+    fn fork_bytes(&self) -> Result<u64, CellError> {
+        let pages: i64 = self
+            .conn
+            .query_row("PRAGMA page_count", [], |row| row.get(0))?;
+        let size: i64 = self
+            .conn
+            .query_row("PRAGMA page_size", [], |row| row.get(0))?;
+        Ok(u64::try_from(pages.saturating_mul(size)).unwrap_or(u64::MAX))
+    }
+
+    fn cap_bytes(&self, bytes: u64) -> Result<(), CellError> {
+        let size: i64 = self
+            .conn
+            .query_row("PRAGMA page_size", [], |row| row.get(0))?;
+        let pages = i64::try_from(bytes)
+            .unwrap_or(i64::MAX)
+            .checked_div(size.max(1))
+            .unwrap_or(1);
+        let _capped: i64 = self.conn.query_row(
+            &format!("PRAGMA max_page_count = {}", pages.max(1)),
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(())
+    }
+
     fn fork_engine(&self) -> Result<Self, CellError> {
         if !self.conn.is_autocommit() {
             return Err(CellError::Engine(
@@ -678,7 +686,6 @@ impl crate::fork::ForkEngine for NativeEngine {
             }
         }
         conn.execute_batch("PRAGMA foreign_keys = ON")?;
-        // A fork keeps the host's key: its checkpoint is the base's.
         Ok(Self::configured(conn)?.with_checkpoint_key(self.checkpoint_key))
     }
 }
@@ -702,8 +709,6 @@ impl NativeEngine {
     }
 }
 
-/// Whether `table` is one of the retained definition tables, named in any
-/// ASCII case, as SQLite resolves it.
 #[cfg(feature = "native")]
 fn retained_table(table: &str) -> bool {
     ["_norn_definition_", "_norn_retained_"]
@@ -715,10 +720,6 @@ fn retained_table(table: &str) -> bool {
         })
 }
 
-/// Ends a [`SqlEngine::definition_writes`] scope, also on unwinding: the
-/// retained definitions are refused again, and every statement prepared
-/// inside the scope (authorized while they were writable) leaves the cache,
-/// so none is reused outside it.
 #[cfg(feature = "native")]
 struct DefinitionWrites<'a> {
     engine: &'a NativeEngine,
@@ -1176,5 +1177,32 @@ mod definition_writes {
         ));
         assert!(!super::read_only("—SELECT 1"));
         assert!(!super::read_only("a——"));
+    }
+}
+
+#[cfg(all(test, feature = "native"))]
+mod fork_cap {
+    use super::NativeEngine;
+    use crate::fork::ForkEngine as _;
+
+    #[test]
+    #[allow(clippy::expect_used, reason = "test")]
+    fn a_capped_fork_refuses_to_grow_past_its_reservation() {
+        let engine = NativeEngine::open_in_memory().expect("engine");
+        let size: i64 = engine
+            .conn
+            .query_row("PRAGMA page_size", [], |row| row.get(0))
+            .expect("page size");
+        let four = u64::try_from(size).expect("page size").saturating_mul(4);
+        engine.cap_bytes(four).expect("cap");
+        let pages: i64 = engine
+            .conn
+            .query_row("PRAGMA max_page_count", [], |row| row.get(0))
+            .expect("max pages");
+        assert_eq!(pages, 4);
+        let grown = engine
+            .conn
+            .execute_batch("CREATE TABLE t (x BLOB); INSERT INTO t VALUES (zeroblob(1000000));");
+        assert!(grown.is_err());
     }
 }

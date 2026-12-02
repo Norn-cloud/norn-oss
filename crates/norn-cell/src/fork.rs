@@ -96,6 +96,10 @@ pub trait ForkEngine: SqlEngine + Sized {
     /// Refuses inside an open transaction, so uncommitted state is never
     /// forked; backend errors otherwise.
     fn fork_engine(&self) -> Result<Self, CellError>;
+
+    fn fork_bytes(&self) -> Result<u64, CellError>;
+
+    fn cap_bytes(&self, bytes: u64) -> Result<(), CellError>;
 }
 
 /// FORK-PIN-1: what a fork is pinned to.
@@ -314,21 +318,29 @@ pub(crate) fn write_pin<E: SqlEngine>(conn: &E, pin: &ForkPin) -> Result<(), Cel
 }
 
 impl<E: ForkEngine> CellStore<E> {
-    /// FORK-PIN-1: fork this store as world `world`, pinned at `base`.
-    /// `base` must be this store's verified head, so a caller forks exactly
-    /// the state it observed. The fork is a separate store over
-    /// [`ForkEngine::fork_engine`]: it shares this store's model, inherits its
-    /// identity and bindings, and records [`ForkPin`] in its own metadata.
-    /// The fork's verification state is inherited, not recomputed, because
-    /// the engine guarantees equal contents. Nothing is written to this
-    /// store.
-    /// # Errors
-    ///
-    /// `core.world.fork_invalid_world` for `main`, an empty id or this store's
-    /// own world; `core.world.fork_stale_base` when `base` is not the verified
-    /// head; a storage-version refusal when the copy is not at this engine's
-    /// storage version; ledger verification or engine errors otherwise.
+    pub fn fork_bytes(&self) -> Result<u64, CellError> {
+        self.conn.fork_bytes()
+    }
+
+    pub fn cap_fork_bytes(&self, bytes: u64) -> Result<(), CellError> {
+        self.conn.cap_bytes(bytes)
+    }
+
     pub fn fork(&self, world: &str, base: &LedgerHead) -> Result<Self, CellError> {
+        let pin = self.fork_pin_for(world, base)?;
+        let engine = self.conn.fork_engine()?;
+        if let Err(error) = adopt_fork(&engine, &pin) {
+            if let CellError::ForkClosed { state, .. } = &error {
+                self.fork_state.set(ForkState::from_meta(state).ok());
+            }
+            return Err(error);
+        }
+        Ok(self.forked(engine, pin))
+    }
+}
+
+impl<E: SqlEngine> CellStore<E> {
+    pub fn fork_pin_for(&self, world: &str, base: &LedgerHead) -> Result<ForkPin, CellError> {
         self.persist_pending_fence();
         self.scrub.borrow().refuse_fenced()?;
         crate::open_checkpoint::check_fence(&self.conn)?;
@@ -338,7 +350,6 @@ impl<E: ForkEngine> CellStore<E> {
             .fork_pin()
             .map_or(MAIN_WORLD, |pin| pin.world.as_str())
             .to_owned();
-        let inherited_horizon = self.fork_pin().map(|pin| pin.main_horizon);
         if world.is_empty() || world == MAIN_WORLD || world == parent {
             return Err(CellError::ForkInvalidWorld);
         }
@@ -349,38 +360,51 @@ impl<E: ForkEngine> CellStore<E> {
                 head: head.commits,
             });
         }
-        let engine = self.conn.fork_engine()?;
-        crate::engine_release::require_current(&engine)?;
-        // S12: refuse copying a cell fenced durably by another handle.
-        crate::open_checkpoint::check_fence(&engine)?;
-        if let Some(source_pin) = self.fork_pin() {
-            let copied_state = read_state(&engine)?;
-            if !copied_state.is_open() {
-                self.fork_state.set(Some(copied_state));
-                return Err(CellError::ForkClosed {
-                    world: source_pin.world.clone(),
-                    state: copied_state.as_str().to_owned(),
-                });
-            }
-        }
-        // Another handle may commit between the head check and the copy: the
-        // copy itself must hold exactly `base`, or the fork refuses.
-        let copied = copied_head(&engine, self.model())?;
-        if copied != (head.commits, head.hash.clone()) {
-            return Err(CellError::ForkStaleBase {
-                expected: base.commits,
-                head: copied.0,
-            });
-        }
-        let pin = ForkPin {
+        Ok(ForkPin {
             world: world.to_owned(),
             parent,
-            main_horizon: inherited_horizon.unwrap_or(head.commits),
+            main_horizon: self.fork_pin().map_or(head.commits, |pin| pin.main_horizon),
             base: head,
-        };
-        engine.transaction(|| write_pin(&engine, &pin))?;
-        Ok(self.forked(engine, pin))
+        })
     }
+}
+
+pub fn adopt_fork<E: SqlEngine>(engine: &E, pin: &ForkPin) -> Result<(), CellError> {
+    if pin.world.is_empty()
+        || pin.world == MAIN_WORLD
+        || pin.world == pin.parent
+        || pin.main_horizon > pin.base.commits
+    {
+        return Err(CellError::ForkInvalidWorld);
+    }
+    crate::engine_release::require_current(engine)?;
+    crate::open_checkpoint::check_fence(engine)?;
+    let source = read_pin_unvalidated_state(engine)?;
+    if source
+        .as_ref()
+        .map_or(MAIN_WORLD, |source| source.world.as_str())
+        != pin.parent
+    {
+        return Err(CellError::ForkInvalidWorld);
+    }
+    if source.is_some() {
+        let state = read_state(engine)?;
+        if !state.is_open() {
+            return Err(CellError::ForkClosed {
+                world: pin.parent.clone(),
+                state: state.as_str().to_owned(),
+            });
+        }
+    }
+    let model = crate::Model::from_definitions(&[], &[])?;
+    let copied = copied_head(engine, &model)?;
+    if copied != (pin.base.commits, pin.base.hash.clone()) {
+        return Err(CellError::ForkStaleBase {
+            expected: pin.base.commits,
+            head: copied.0,
+        });
+    }
+    engine.transaction(|| write_pin(engine, pin))
 }
 
 /// The newest commit of `engine` and its ledger head hash: one indexed read
@@ -700,6 +724,14 @@ mod tests {
     }
 
     impl ForkEngine for Racing {
+        fn fork_bytes(&self) -> Result<u64, CellError> {
+            self.native.fork_bytes()
+        }
+
+        fn cap_bytes(&self, bytes: u64) -> Result<(), CellError> {
+            self.native.cap_bytes(bytes)
+        }
+
         fn fork_engine(&self) -> Result<Self, CellError> {
             let mut other =
                 CellStore::open(&self.path, self.model.clone(), StoreOptions::default())?;
@@ -799,6 +831,36 @@ mod tests {
     /// binding, refuses its own commits before any binding check, still
     /// refuses a record bound to another cell, and its exportable prefix
     /// rebuilds a main store (no pin) under the parent's identity.
+    #[test]
+    fn an_adopted_platform_copy_matches_the_copying_fork() -> Result<(), CellError> {
+        let model = Model::new(&SqliteDdlInput {
+            object_types: &[],
+            property_types: &[],
+        })?;
+        let empty = || CommitBatch {
+            world: MAIN_WORLD.to_owned(),
+            scope: "s".to_owned(),
+            ..CommitBatch::default()
+        };
+        let mut main = CellStore::open_in_memory(model.clone())?;
+        main.commit(&empty())?;
+        let base = main.verified_head()?;
+        let oracle = main.fork("what-if", &base)?;
+        let pin = main.fork_pin_for("what-if", &base)?;
+        let copy = main.conn.fork_engine()?;
+        super::adopt_fork(&copy, &pin)?;
+        let adopted = CellStore::from_engine(copy, model)?;
+        assert_eq!(adopted.fork_pin(), Some(&pin));
+        assert_eq!(adopted.image()?, oracle.image()?);
+        main.commit(&empty())?;
+        let moved = main.conn.fork_engine()?;
+        assert!(matches!(
+            super::adopt_fork(&moved, &pin),
+            Err(CellError::ForkStaleBase { .. })
+        ));
+        Ok(())
+    }
+
     #[test]
     fn a_fork_exports_under_its_parents_cell_binding() -> Result<(), CellError> {
         let model = Model::new(&SqliteDdlInput {

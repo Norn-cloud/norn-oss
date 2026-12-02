@@ -800,6 +800,7 @@ fn dispatch_step<E: SqlEngine>(
                         action_id: &action.action,
                         request: &request,
                         now,
+                        propose: false,
                     },
                     disclosure,
                     None,

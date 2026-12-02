@@ -1467,6 +1467,7 @@ fn run_approved<E: SqlEngine>(
                 action_id: &held.call.action,
                 request: &request,
                 now,
+                propose: false,
             },
             disclosure,
             Some(&command),

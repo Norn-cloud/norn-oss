@@ -52,6 +52,7 @@ pub mod recorded;
 pub mod reveal;
 mod runs;
 pub use runs::run_due_with_runtime;
+mod scenarios;
 pub mod seed;
 pub mod server;
 pub mod tenant;

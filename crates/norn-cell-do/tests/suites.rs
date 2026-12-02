@@ -128,6 +128,8 @@ mod refusal_detail;
 mod reopen_after_migration;
 #[path = "runs.rs"]
 mod runs;
+#[path = "scenarios.rs"]
+mod scenarios;
 #[path = "server.rs"]
 mod server;
 #[path = "source_freshness.rs"]

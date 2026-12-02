@@ -24,33 +24,14 @@ pub struct DevHost<E: SqlEngine> {
     pub(crate) scope: CellScope,
     pub(crate) authorizer: Arc<dyn Authorizer>,
     definitions: RwLock<()>,
-    /// Always `Some` outside [`DevHost::ingest`], which holds the lock while
-    /// it maps one page of source rows under the observation profile.
     pub(crate) cell: Mutex<Option<ActionCell<E>>>,
-    /// Requests waiting for [`Self::cell`]; a load yields to them between
-    /// its commits.
     waiting: std::sync::atomic::AtomicUsize,
-    /// INGEST-YIELD-1: a read holds this shared for its whole request, and a
-    /// load holds it exclusively for each commit, so a multi-step read sees
-    /// one snapshot and a load commits only between reads. Writers are
-    /// preferred: a read arriving while a commit waits queues behind that one
-    /// commit, so neither starves.
     reads: RwLock<()>,
-    /// PRIVACY-1: the key this cell's pseudonyms are computed under; without
-    /// one a pseudonym projection redacts.
     pseudonyms: Option<crate::privacy::PseudonymKey>,
-    /// The marking catalog of the active definitions, keyed as
-    /// [`Self::retained`] is: by definitions identity and foreign-write
-    /// revision (S2).
     markings: Mutex<Option<CachedCatalog>>,
-    /// ADMIT-CACHE-1: the active definitions' verified retained
-    /// actions, keyed by their version and admission receipt digest and by
-    /// the store's foreign-write revision when they were verified. Filled
-    /// only by a verification this process ran ([`RetainedActions::load`]);
-    /// any other identity or revision misses and verifies again, and an
-    /// install clears it.
-    /// [`RetainedActions::load`]: crate::action_admission::RetainedActions::load
     retained: Mutex<Option<CachedRetained>>,
+    pub(crate) scenarios: crate::scenarios::Registry<E>,
+    scenario: bool,
 }
 
 /// One verified retained set ([`DevHost::retained`]): the identity it was
@@ -211,6 +192,7 @@ impl<E: SqlEngine> DevHost<E> {
         responder: impl FnMut(&Command<RuntimeObject>) -> RuntimeObject + Send + 'static,
     ) -> Result<Self, Refusal> {
         scope.admit(Some(&scope.org_id), Some(&scope.environment_id))?;
+        let scenario = store.fork_pin().is_some();
         let authorizer: Arc<dyn Authorizer> = Arc::new(DenyAll);
         let mut cell = ActionCell::new(store, scope.key(), responder).map_err(Refusal::host)?;
         bind_result_authz(&mut cell, &scope, &authorizer);
@@ -224,6 +206,32 @@ impl<E: SqlEngine> DevHost<E> {
             pseudonyms: None,
             markings: Mutex::new(None),
             retained: Mutex::new(None),
+            scenarios: crate::scenarios::Registry::new(),
+            scenario,
+        })
+    }
+
+    #[must_use]
+    pub const fn is_scenario(&self) -> bool {
+        self.scenario
+    }
+
+    pub(crate) fn scenario_host(&self, store: CellStore<E>) -> Result<Self, Refusal> {
+        let mut cell = ActionCell::new(store, self.scope.key(), |command| command.payload.clone())
+            .map_err(Refusal::host)?;
+        bind_result_authz(&mut cell, &self.scope, &self.authorizer);
+        Ok(Self {
+            scope: self.scope.clone(),
+            authorizer: Arc::clone(&self.authorizer),
+            definitions: RwLock::new(()),
+            cell: Mutex::new(Some(cell)),
+            waiting: std::sync::atomic::AtomicUsize::new(0),
+            reads: RwLock::new(()),
+            pseudonyms: self.pseudonyms.clone(),
+            markings: Mutex::new(None),
+            retained: Mutex::new(None),
+            scenarios: crate::scenarios::Registry::new(),
+            scenario: true,
         })
     }
     /// Supply the trusted server policy before sharing this host.
