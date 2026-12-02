@@ -276,100 +276,88 @@ fn reparenting_between_series_owners_changes_the_effective_contract() {
 }
 
 #[test]
-fn integrity_classification_changes_are_directional_narrowings() {
-    let quality = object_type_artifact(
-        "commerce.entity.item",
-        json!({
-            "name": "commerce.Item",
-            "invariants": [invariant("nonnegative", "self.amount >= 0", Some("quality"))]
-        }),
-    );
-    let integrity = object_type_artifact(
-        "commerce.entity.item",
-        json!({
-            "name": "commerce.Item",
-            "invariants": [invariant("nonnegative", "self.amount >= 0", Some("integrity"))]
-        }),
-    );
-
-    let narrowed = diff_definition_sets(
-        std::slice::from_ref(&quality),
-        std::slice::from_ref(&integrity),
-    );
-    assert!(narrowed.narrowing.iter().any(|item| {
-        item.kind == "integrity_invariant_narrowed"
-            && item.artifact_id == "commerce.entity.item"
-            && item.object_type.as_deref() == Some("commerce.Item")
-            && item.ids == vec!["nonnegative".to_owned()]
-    }));
-
-    let widened = diff_definition_sets(
-        std::slice::from_ref(&integrity),
-        std::slice::from_ref(&quality),
-    );
-    assert!(
-        !widened
-            .narrowing
-            .iter()
-            .any(|item| item.kind == "integrity_invariant_narrowed")
-    );
-
-    let unchanged = diff_definition_sets(
-        std::slice::from_ref(&quality),
-        std::slice::from_ref(&quality),
-    );
-    assert!(
-        !unchanged
-            .narrowing
-            .iter()
-            .any(|item| item.kind == "integrity_invariant_narrowed")
-    );
-}
-
-#[test]
-fn adding_integrity_or_changing_its_expression_is_narrowing_but_quality_is_not() {
-    let without_invariant =
-        object_type_artifact("commerce.entity.item", json!({"name": "commerce.Item"}));
-    let omitted_class = object_type_artifact(
-        "commerce.entity.item",
-        json!({
-            "name": "commerce.Item",
-            "invariants": [invariant("required", "self.amount > 0", None)]
-        }),
-    );
-    let quality = object_type_artifact(
-        "commerce.entity.item",
-        json!({
-            "name": "commerce.Item",
-            "invariants": [invariant("expectation", "self.amount > 0", Some("quality"))]
-        }),
-    );
-    let added = diff_definition_sets(
-        std::slice::from_ref(&without_invariant),
-        std::slice::from_ref(&omitted_class),
-    );
-    assert!(added.narrowing.iter().any(|item| {
-        item.kind == "integrity_invariant_narrowed" && item.ids == vec!["required".to_owned()]
-    }));
-    let quality_added = diff_definition_sets(&[without_invariant], &[quality]);
-    assert!(
-        !quality_added
-            .narrowing
-            .iter()
-            .any(|item| item.kind == "integrity_invariant_narrowed")
-    );
-
-    let changed_expression = object_type_artifact(
-        "commerce.entity.item",
-        json!({
-            "name": "commerce.Item",
-            "invariants": [invariant("required", "self.amount >= 0", None)]
-        }),
-    );
-    let expression_diff = diff_definition_sets(&[omitted_class], &[changed_expression]);
-    assert!(expression_diff.narrowing.iter().any(|item| {
-        item.kind == "integrity_invariant_narrowed" && item.ids == vec!["required".to_owned()]
-    }));
+fn integrity_invariant_narrowing_is_directional_and_ignores_quality() {
+    // `None` omits the `invariants` field entirely.
+    let entity = |invariants: Option<Value>| {
+        let mut object_type = json!({"name": "commerce.Item"});
+        if let Some(invariants) = invariants {
+            object_type["invariants"] = invariants;
+        }
+        object_type_artifact("commerce.entity.item", object_type)
+    };
+    let quality = json!([invariant(
+        "nonnegative",
+        "self.amount >= 0",
+        Some("quality")
+    )]);
+    let integrity = json!([invariant(
+        "nonnegative",
+        "self.amount >= 0",
+        Some("integrity")
+    )]);
+    let omitted_class = json!([invariant("required", "self.amount > 0", None)]);
+    for (label, previous, candidate, narrowed) in [
+        (
+            "quality -> integrity",
+            Some(quality.clone()),
+            Some(integrity.clone()),
+            Some("nonnegative"),
+        ),
+        (
+            "integrity -> quality",
+            Some(integrity),
+            Some(quality.clone()),
+            None,
+        ),
+        (
+            "quality unchanged",
+            Some(quality.clone()),
+            Some(quality),
+            None,
+        ),
+        (
+            "unclassified integrity added",
+            None,
+            Some(omitted_class.clone()),
+            Some("required"),
+        ),
+        (
+            "quality added",
+            None,
+            Some(json!([invariant(
+                "expectation",
+                "self.amount > 0",
+                Some("quality")
+            )])),
+            None,
+        ),
+        (
+            "integrity expression changed",
+            Some(omitted_class),
+            Some(json!([invariant("required", "self.amount >= 0", None)])),
+            Some("required"),
+        ),
+    ] {
+        let diff = diff_definition_sets(&[entity(previous)], &[entity(candidate)]);
+        match narrowed {
+            Some(id) => assert!(
+                diff.narrowing.iter().any(|item| {
+                    item.kind == "integrity_invariant_narrowed"
+                        && item.artifact_id == "commerce.entity.item"
+                        && item.object_type.as_deref() == Some("commerce.Item")
+                        && item.ids == vec![id.to_owned()]
+                }),
+                "{label}: {diff:?}"
+            ),
+            None => assert!(
+                !diff
+                    .narrowing
+                    .iter()
+                    .any(|item| item.kind == "integrity_invariant_narrowed"),
+                "{label}: {diff:?}"
+            ),
+        }
+    }
 }
 
 #[test]

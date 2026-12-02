@@ -1,0 +1,56 @@
+{
+  "artifactId": "core.BalancedConversion.inputs_and_outputs.law",
+  "dependencies": [
+    {
+      "artifactId": "core.BalancedConversion.interface",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "core.EconomicEvent.interface",
+      "kind": "entity",
+      "required": true,
+      "version": "0.2.0"
+    }
+  ],
+  "irVersion": "0.1",
+  "kind": "law",
+  "lifecycle": "active",
+  "name": "An REA conversion couples consumed inputs with produced outputs",
+  "namespace": "core",
+  "payload": {
+    "id": "core.BalancedConversion.inputs_and_outputs",
+    "lawVersion": "0.1",
+    "modality": {
+      "kind": "always"
+    },
+    "owner": "core",
+    "provenance": {
+      "source": "authoring_sdk",
+      "sourcePath": "registry/packs/rea/rea.ts"
+    },
+    "rationale": "REA conversion coupling (#1237, #90): a conversion must pair at least one consume event with at least one produce event.",
+    "response": {
+      "expression": "self.input_event.action == 'consume' and self.output_event.action == 'produce'",
+      "kind": "predicate"
+    },
+    "scope": {
+      "objectTypes": [
+        "core.BalancedConversion"
+      ],
+      "root": {
+        "id": "core.BalancedConversion",
+        "kind": "entity"
+      }
+    },
+    "severity": "error",
+    "subject": "core.BalancedConversion"
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/rea/artifacts/core.BalancedConversion.inputs_and_outputs.law.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

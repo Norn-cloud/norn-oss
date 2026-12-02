@@ -3287,6 +3287,22 @@
             }
           },
           {
+            "name": "validAt",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "validTime",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "type",
             "in": "path",
             "description": "The object type (concept) name; percent-escapes are decoded.",
@@ -5481,6 +5497,1252 @@
         ]
       }
     },
+    "/v1/scenarios": {
+      "get": {
+        "tags": [
+          "crate::scenarios"
+        ],
+        "summary": "List the open scenarios of this cell the caller may read.",
+        "operationId": "list_scenarios",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The open scenarios the caller may read: their own, and those shared with the cell.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NornScenarioList"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request was refused: scope or authority denied.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The request was refused: host failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      }
+    },
+    "/v1/scenarios/{scenarioId}": {
+      "get": {
+        "tags": [
+          "crate::scenarios"
+        ],
+        "summary": "One scenario the caller may read.",
+        "operationId": "get_scenario",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "scenarioId",
+            "in": "path",
+            "description": "The scenario id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The scenario.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NornScenario"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request was refused: scope or authority denied.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The request was refused (`scenario.not_found`): absent, discarded or not visible.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The request was refused: host failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      }
+    },
+    "/v1/scenarios/{scenarioId}/actions": {
+      "get": {
+        "tags": [
+          "crate::scenarios"
+        ],
+        "summary": "The action catalog inside a scenario.",
+        "operationId": "scenario_action_catalog",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization, matched against physical scope.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment, matched against physical scope.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "objectKind",
+            "in": "query",
+            "description": "Only actions whose effect targets this object type.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "objectId",
+            "in": "query",
+            "description": "With `objectKind`: only actions that can act on this object in its\ncurrent lifecycle state (ACTION-CATALOG-STATE-1).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "scenarioId",
+            "in": "path",
+            "description": "The scenario id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The actions the caller may call now inside the scenario.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NornActionCatalog"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request was refused as invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request was refused: scope or authority denied.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The request was refused (`scenario.not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The request was refused: host failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      }
+    },
+    "/v1/scenarios/{scenarioId}/actions/{actionId}": {
+      "post": {
+        "tags": [
+          "crate::scenarios"
+        ],
+        "summary": "Call a governed action inside a scenario through the live action path: the same authorization, laws, admission and refusals.",
+        "operationId": "scenario_action",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization, matched against physical scope.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment, matched against physical scope.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "version",
+            "in": "query",
+            "description": "The definitions version the caller read the action from. A different\nactive version refuses `defs.stale` (409); absent calls the active one.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "scenarioId",
+            "in": "path",
+            "description": "The scenario id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "actionId",
+            "in": "path",
+            "description": "The admitted action identity.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ActionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The call committed in the scenario, or replayed. Live is untouched.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionReceipt"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "An approval gates the action: the call waits on a decision inside the scenario.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PendingAction"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request was refused as invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request was refused: scope or authority denied as on live, or (`scenario.owner_only`) the caller does not own the scenario.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The request was refused (`scenario.not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The request was refused: a stale pin or a conflicting retry.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request was refused: a law or precondition does not hold, exactly as live refuses it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "The request was refused: a declared limit or (`scenario.call_limit`) the scenario's call bound.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The request was refused: host failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      }
+    },
+    "/v1/scenarios/{scenarioId}/objects/{type}": {
+      "get": {
+        "tags": [
+          "crate::scenarios"
+        ],
+        "summary": "Query a concept's objects inside a scenario.",
+        "operationId": "scenario_objects",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Page size, 1 to 200; 50 when absent.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "maximum": 200,
+              "minimum": 1
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "description": "Up to three sort keys, `property:asc` or `property:desc`, comma separated.\nA property sorts only when it has a comparable type; missing and\nwithheld values sort last in both directions.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "name:asc"
+          },
+          {
+            "name": "filter",
+            "in": "query",
+            "description": "A JSON document `{\"all\":[clause, ...]}` of at most eight clauses, each\n`{\"property\", \"op\", \"value\"}`. Operators by property type: text `eq`,\n`ne`, `in`, `contains`, `prefix`; integer and decimal `eq`, `ne`, `in`,\n`lt`, `lte`, `gt`, `gte`, `between`; date, timestamp and duration the\nsame without `in`; boolean `eq`; enum `eq`, `ne`, `in`; `empty` and\n`present` on any comparable type. `in` takes at most 50 values. A\nwithheld row matches no clause.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "{\"all\":[{\"property\":\"name\",\"op\":\"prefix\",\"value\":\"A\"}]}"
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "An opaque cursor from a previous page's `next`, valid only for the same\ntype, query, scope and caller, and only until the cell next commits.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "scenarioId",
+            "in": "path",
+            "description": "The scenario id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "type",
+            "in": "path",
+            "description": "The object type (concept) name; percent-escapes are decoded.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of the concept's objects inside the scenario, under the caller's live read rules.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NornObjectQueryPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request was refused as invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request was refused: scope or authority denied.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The request was refused: the scenario or the type is absent.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The request was refused (`object.snapshot_moved`, retryable).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request was refused (`object.scan_bound_exceeded`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The request was refused: host failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      }
+    },
+    "/v1/scenarios/{scenarioId}/objects/{type}/{id}": {
+      "get": {
+        "tags": [
+          "crate::scenarios"
+        ],
+        "summary": "One object inside a scenario.",
+        "operationId": "scenario_object",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "scenarioId",
+            "in": "path",
+            "description": "The scenario id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "type",
+            "in": "path",
+            "description": "The object type (concept) name; percent-escapes are decoded.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The object identity; percent-escapes are decoded.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The object inside the scenario, as a grid shows it under the caller's live read rules.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NornQueriedRecord"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request was refused as invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request was refused: scope or authority denied.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The request was refused: the scenario or the object is absent, or the object is not readable; these are not told apart.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The request was refused (`object.snapshot_moved`, retryable).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The request was refused: host failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      }
+    },
+    "/v1/scenarios/{scenarioId}/questions/{question}/answer": {
+      "get": {
+        "tags": [
+          "crate::scenarios"
+        ],
+        "summary": "A named question's answer inside a scenario.",
+        "operationId": "scenario_answer",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "scenarioId",
+            "in": "path",
+            "description": "The scenario id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "question",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The simulated answer inside the scenario.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": {},
+                  "propertyNames": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request was refused as invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request was refused: scope or authority denied.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The request was refused: the scenario or the question is absent.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request was refused: over a resource bound.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request was refused by a typed compute refusal.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The request was refused: host failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      }
+    },
+    "/v1/scenarios/{scenarioId}:diff": {
+      "get": {
+        "tags": [
+          "crate::scenarios"
+        ],
+        "summary": "Diff a scenario against live or another scenario.",
+        "operationId": "diff_scenario",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "scenarioId",
+            "in": "path",
+            "description": "The scenario id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "against",
+            "in": "query",
+            "description": "`live` (the default) or another scenario's id.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "question",
+            "in": "query",
+            "description": "Admitted questions to compare, at most 8; repeat the parameter for each.",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The records that differ and each question's deltas, under the caller's read rights on each side. A record is compared only where the caller reads it in both worlds, or reads it in one and it is absent from the other; a record the caller may not read on a side is left out. A question compares only buckets disclosed in both answers.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NornScenarioDiff"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request was refused as invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request was refused: scope or authority denied.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The request was refused (`scenario.not_found`): a scenario is absent, discarded or not visible.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The request was refused: host failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      }
+    },
+    "/v1/scenarios/{scenarioId}:discard": {
+      "post": {
+        "tags": [
+          "crate::scenarios"
+        ],
+        "summary": "Discard a scenario the caller owns. Live is untouched.",
+        "operationId": "discard_scenario",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "scenarioId",
+            "in": "path",
+            "description": "The scenario id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The scenario, discarded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NornScenario"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request was refused: scope or authority denied, or (`scenario.owner_only`) the caller does not own it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The request was refused (`scenario.not_found`): absent, discarded or not visible.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The request was refused: host failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      }
+    },
+    "/v1/scenarios/{scenarioId}:propose": {
+      "post": {
+        "tags": [
+          "crate::scenarios"
+        ],
+        "summary": "Propose a scenario's calls to live as pending decisions. Nothing is applied on live without a person's decision.",
+        "operationId": "propose_scenario",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "scenarioId",
+            "in": "path",
+            "description": "The scenario id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Each committed scenario call, re-issued on live as the caller through the live action path: pending on the live decision an active approval parks it as, replayed, or refused. A call no approval holds is refused `scenario.approval_required` and nothing commits on live.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NornScenarioProposal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request was refused: scope or authority denied, or (`scenario.owner_only`) the caller does not own it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The request was refused (`scenario.not_found`): absent, discarded or not visible.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The request was refused: host failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      }
+    },
+    "/v1/scenarios:fork": {
+      "post": {
+        "tags": [
+          "crate::scenarios"
+        ],
+        "summary": "Fork the live cell at its verified head as a named scenario owned by the caller. Nothing is written to live.",
+        "operationId": "fork_scenario",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ForkScenarioRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The scenario, forked from the live head.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NornScenario"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request was refused as invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request was refused: scope or authority denied.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The request was refused (`scenario.stale_base`, retryable): the live head moved past `atCommit`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "The request was refused (`scenario.limit` or `scenario.fork_budget`): the host holds the most open scenarios, or scenario bytes, it may.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The request was refused: host failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "The request was refused (`scenario.forks_unavailable`): this host's engine does not fork.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      }
+    },
     "/v1/transforms/{transform}/plan": {
       "get": {
         "tags": [
@@ -7390,6 +8652,30 @@
           }
         }
       },
+      "ForkScenarioRequest": {
+        "type": "object",
+        "description": "`POST /v1/scenarios:fork`: fork the live cell as a named scenario.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "atCommit": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The live commit count the caller observed. The fork is taken at the live head, and refuses `scenario.stale_base` when the head moved past it.",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string",
+            "description": "A name for people: 1 to 120 printable characters."
+          },
+          "visibility": {
+            "$ref": "#/components/schemas/ScenarioVisibility",
+            "description": "Who may read the scenario; `private` when absent."
+          }
+        },
+        "additionalProperties": false
+      },
       "InstallDefinitionRequest": {
         "type": "object",
         "description": "`POST /v1/definitions:install`.",
@@ -8051,6 +9337,38 @@
           }
         }
       },
+      "NornActionInterval": {
+        "type": "object",
+        "description": "The interval an action moves: each end's input field and the record property it writes.",
+        "required": [
+          "start",
+          "end"
+        ],
+        "properties": {
+          "end": {
+            "$ref": "#/components/schemas/NornActionIntervalBound"
+          },
+          "start": {
+            "$ref": "#/components/schemas/NornActionIntervalBound"
+          }
+        }
+      },
+      "NornActionIntervalBound": {
+        "type": "object",
+        "description": "One end of an interval an action moves.",
+        "required": [
+          "input",
+          "property"
+        ],
+        "properties": {
+          "input": {
+            "type": "string"
+          },
+          "property": {
+            "type": "string"
+          }
+        }
+      },
       "NornActionObjectTypeName": {
         "type": "string",
         "description": "Qualified name of an object type: dotted lower-case namespace segments and\na PascalCase type name (`retail.Sku`, `hr.Employee`), the form v1\n`objectKind` already uses. The namespace segments are the type's domain\nnamespace ([`Self::domain`]).",
@@ -8095,6 +9413,16 @@
             "type": "object",
             "description": "The input a caller supplies: the admitted input schema, in the action's closed input dialect, without the fields the server derives from the verified actor (ACTION-ACTOR-1), which a caller never supplies.",
             "additionalProperties": true
+          },
+          "interval": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NornActionInterval"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "objectIdField": {
             "type": "string",
@@ -11729,6 +13057,38 @@
         },
         "additionalProperties": false
       },
+      "NornIrActionInterval": {
+        "type": "object",
+        "required": [
+          "start",
+          "end"
+        ],
+        "properties": {
+          "end": {
+            "$ref": "#/components/schemas/NornIrActionIntervalBound"
+          },
+          "start": {
+            "$ref": "#/components/schemas/NornIrActionIntervalBound"
+          }
+        },
+        "additionalProperties": false
+      },
+      "NornIrActionIntervalBound": {
+        "type": "object",
+        "required": [
+          "input",
+          "property"
+        ],
+        "properties": {
+          "input": {
+            "type": "string"
+          },
+          "property": {
+            "$ref": "#/components/schemas/NornIrPropertyId"
+          }
+        },
+        "additionalProperties": false
+      },
       "NornIrActionLinkSource": {
         "type": "object",
         "description": "A declared input-key source for a link within one action proposal.",
@@ -11812,6 +13172,9 @@
           },
           "inputSchema": {
             "$ref": "#/components/schemas/NornIrActionPayloadPropertyInputSchema"
+          },
+          "interval": {
+            "$ref": "#/components/schemas/NornIrActionInterval"
           },
           "ledgerCategory": {
             "type": "string"
@@ -25071,7 +26434,8 @@
               "refuse",
               "toward_zero",
               "half_even",
-              "half_away_from_zero"
+              "half_away_from_zero",
+              "floor"
             ]
           },
           "scale": {
@@ -27406,7 +28770,8 @@
           "refuse",
           "toward_zero",
           "half_even",
-          "half_away_from_zero"
+          "half_away_from_zero",
+          "floor"
         ]
       },
       "NornIrRuleByteRange": {
@@ -35610,6 +36975,37 @@
           }
         }
       },
+      "NornProposedCall": {
+        "type": "object",
+        "description": "One scenario call re-issued on live.",
+        "required": [
+          "action",
+          "idempotencyKey",
+          "outcome"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "The action called."
+          },
+          "decision": {
+            "$ref": "#/components/schemas/PendingDecision",
+            "description": "The live decision it waits on, when pending."
+          },
+          "idempotencyKey": {
+            "type": "string",
+            "description": "The call's idempotency key inside the scenario."
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/ProposedOutcome",
+            "description": "What live did with it."
+          },
+          "refusal": {
+            "$ref": "#/components/schemas/Refusal",
+            "description": "Live's refusal, when refused."
+          }
+        }
+      },
       "NornQuantile": {
         "type": "object",
         "description": "One quantile.",
@@ -36369,6 +37765,216 @@
             "format": "int64",
             "description": "Rows that fail it.",
             "minimum": 0
+          }
+        }
+      },
+      "NornScenario": {
+        "type": "object",
+        "description": "One scenario: a copy-on-write fork of the live cell where governed actions run under the live rules and never reach live.",
+        "required": [
+          "id",
+          "name",
+          "owner",
+          "visibility",
+          "state",
+          "base",
+          "createdAtMs",
+          "calls"
+        ],
+        "properties": {
+          "base": {
+            "$ref": "#/components/schemas/NornScenarioBase",
+            "description": "The live head it was forked at."
+          },
+          "calls": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many action calls it holds: every call that committed or parked inside it.",
+            "minimum": 0
+          },
+          "createdAtMs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it was forked (Unix milliseconds).",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string",
+            "description": "The scenario id, also its world id."
+          },
+          "name": {
+            "type": "string",
+            "description": "Its name."
+          },
+          "owner": {
+            "type": "string",
+            "description": "The principal who forked it; only they change it."
+          },
+          "state": {
+            "$ref": "#/components/schemas/ScenarioState",
+            "description": "Whether it is open."
+          },
+          "visibility": {
+            "$ref": "#/components/schemas/ScenarioVisibility",
+            "description": "Who may read it."
+          }
+        }
+      },
+      "NornScenarioBase": {
+        "type": "object",
+        "description": "The live ledger head a scenario was forked at.",
+        "required": [
+          "commits",
+          "hash"
+        ],
+        "properties": {
+          "commits": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Live commits when it was forked.",
+            "minimum": 0
+          },
+          "hash": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The live ledger head hash then: raw for a reader of every unmarked value of the cell, else its keyed handle; null when the host keys no handles."
+          }
+        }
+      },
+      "NornScenarioDiff": {
+        "type": "object",
+        "description": "A scenario against live or another scenario: the records that differ and the asked metrics' deltas, under the caller's read rights on each side.",
+        "required": [
+          "scenario",
+          "against",
+          "records",
+          "truncated",
+          "metrics"
+        ],
+        "properties": {
+          "against": {
+            "type": "string",
+            "description": "`live`, or the baseline scenario's id."
+          },
+          "metrics": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NornScenarioMetric"
+            },
+            "description": "One entry per asked question."
+          },
+          "records": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NornScenarioRecordChange"
+            },
+            "description": "Records that differ, by type then id."
+          },
+          "scenario": {
+            "type": "string",
+            "description": "The scenario."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "Whether more commits or records differ than one diff reports."
+          }
+        }
+      },
+      "NornScenarioList": {
+        "type": "object",
+        "description": "The scenarios of this cell the caller may read, oldest first.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NornScenario"
+            },
+            "description": "The scenarios."
+          }
+        }
+      },
+      "NornScenarioMetric": {
+        "type": "object",
+        "description": "One admitted question compared across the baseline and the scenario.",
+        "required": [
+          "question"
+        ],
+        "properties": {
+          "comparison": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Exact per-bucket deltas with both worlds' frontier pins, from the two disclosed answers.",
+            "additionalProperties": {},
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "question": {
+            "type": "string",
+            "description": "The question."
+          },
+          "refusal": {
+            "$ref": "#/components/schemas/Refusal",
+            "description": "Why the question could not be compared: the refusal either answer gave."
+          }
+        }
+      },
+      "NornScenarioProposal": {
+        "type": "object",
+        "description": "A scenario's calls re-issued on live as pending decisions, in the order they committed in the scenario.",
+        "required": [
+          "scenario",
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NornProposedCall"
+            },
+            "description": "One item per call."
+          },
+          "scenario": {
+            "type": "string",
+            "description": "The scenario proposed."
+          }
+        }
+      },
+      "NornScenarioRecordChange": {
+        "type": "object",
+        "description": "One record that differs, each side exactly as `GET /v1/objects/{type}/{id}` answers the caller there.",
+        "required": [
+          "objectType",
+          "objectId",
+          "change"
+        ],
+        "properties": {
+          "baseline": {
+            "$ref": "#/components/schemas/NornQueriedRecord",
+            "description": "The record in the baseline, when the caller reads it there."
+          },
+          "candidate": {
+            "$ref": "#/components/schemas/NornQueriedRecord",
+            "description": "The record in the scenario, when the caller reads it there."
+          },
+          "change": {
+            "$ref": "#/components/schemas/ScenarioChange",
+            "description": "How it differs."
+          },
+          "objectId": {
+            "type": "string",
+            "description": "The record's id."
+          },
+          "objectType": {
+            "type": "string",
+            "description": "The record's type."
           }
         }
       },
@@ -37286,6 +38892,15 @@
           }
         }
       },
+      "ProposedOutcome": {
+        "type": "string",
+        "description": "What proposing one scenario call on live came to.",
+        "enum": [
+          "pending",
+          "replayed",
+          "refused"
+        ]
+      },
       "ProvisionOutcome": {
         "type": "string",
         "description": "Whether the call provisioned the cell or found it provisioned.",
@@ -38017,6 +39632,31 @@
           "waiting",
           "done",
           "failed"
+        ]
+      },
+      "ScenarioChange": {
+        "type": "string",
+        "description": "How a record differs between the baseline and the scenario, as the caller may read each.",
+        "enum": [
+          "added",
+          "removed",
+          "changed"
+        ]
+      },
+      "ScenarioState": {
+        "type": "string",
+        "description": "Whether a scenario is still open.",
+        "enum": [
+          "open",
+          "discarded"
+        ]
+      },
+      "ScenarioVisibility": {
+        "type": "string",
+        "description": "Who may read a scenario: its owner only, or every member of the cell. Only its owner changes it.",
+        "enum": [
+          "private",
+          "cell"
         ]
       },
       "SignoffDocument": {

@@ -1329,26 +1329,17 @@ fn a_transform_cannot_filter_or_order_by_a_marked_column() {
         let set = envelopes(set);
         admit(set.last().expect("view"), &set, &BTreeSet::new())
     };
-    let assert_marked = |err: Vec<norn_checker::Diagnostic>| {
-        assert!(
-            err.iter()
-                .any(|d| d.code.as_str() == "question.validation.marked_field"),
-            "{err:?}"
-        );
-    };
-
-    assert_marked(
-        check_view(
+    for (label, nodes, output) in [
+        (
+            "filter on marked column",
             json!({
                 "s": {"op": "scan", "input": "customer"},
                 "f": {"op": "filter", "input": "s", "predicate": "input.email == 'a@b.c'"}
             }),
             "f",
-        )
-        .expect_err("filter on marked column must refuse"),
-    );
-    assert_marked(
-        check_view(
+        ),
+        (
+            "order by marked column",
             json!({
                 "s": {"op": "scan", "input": "customer"},
                 "w": {
@@ -1361,11 +1352,9 @@ fn a_transform_cannot_filter_or_order_by_a_marked_column() {
                 }
             }),
             "w",
-        )
-        .expect_err("order by marked column must refuse"),
-    );
-    assert_marked(
-        check_view(
+        ),
+        (
+            "partition by marked column",
             json!({
                 "s": {"op": "scan", "input": "customer"},
                 "w": {
@@ -1375,11 +1364,9 @@ fn a_transform_cannot_filter_or_order_by_a_marked_column() {
                 }
             }),
             "w",
-        )
-        .expect_err("partition by marked column must refuse"),
-    );
-    assert_marked(
-        check_view(
+        ),
+        (
+            "dedupe by marked key",
             json!({
                 "s": {"op": "scan", "input": "customer"},
                 "d": {
@@ -1389,9 +1376,23 @@ fn a_transform_cannot_filter_or_order_by_a_marked_column() {
                 }
             }),
             "d",
-        )
-        .expect_err("dedupe by marked key must refuse"),
-    );
+        ),
+        (
+            "whole-row closure predicate over marked schema",
+            json!({
+                "s": {"op": "scan", "input": "customer"},
+                "f": {"op": "filter", "input": "s", "predicate": "some([input] as row, row.email == 'a@b.c')"}
+            }),
+            "f",
+        ),
+    ] {
+        let err = check_view(nodes, output).expect_err(label);
+        assert!(
+            err.iter()
+                .any(|d| d.code.as_str() == "question.validation.marked_field"),
+            "{label}: {err:?}"
+        );
+    }
 
     let projected = check_view(
         json!({
@@ -1414,30 +1415,6 @@ fn a_transform_cannot_filter_or_order_by_a_marked_column() {
             .expect("email")
             .markings
             .contains("pii.email")
-    );
-}
-
-#[test]
-fn whole_row_closure_filter_over_marked_schema_is_refused() {
-    let mut marked_set = marked_customer_pool();
-    marked_set.push(view(
-        json!({
-            "s": {"op": "scan", "input": "customer"},
-            "f": {"op": "filter", "input": "s", "predicate": "some([input] as row, row.email == 'a@b.c')"}
-        }),
-        "f",
-    ));
-    let marked_set = envelopes(marked_set);
-    let err = admit(
-        marked_set.last().expect("view"),
-        &marked_set,
-        &BTreeSet::new(),
-    )
-    .expect_err("whole-row closure predicate over marked schema must refuse");
-    assert!(
-        err.iter()
-            .any(|d| d.code.as_str() == "question.validation.marked_field"),
-        "{err:?}"
     );
 }
 

@@ -572,7 +572,7 @@ pub(crate) fn hold<E: SqlEngine>(
     cell: &mut ActionCell<E>,
     gate: &Gate,
     parked_call: &ParkedCall,
-    now: LogicalTime,
+    (now, settle): (LogicalTime, bool),
 ) -> Result<Held, Refusal> {
     let id = command_id(gate, parked_call)?;
     let decision_id = crate::decisions::decision_id(&id, 1)?;
@@ -609,7 +609,9 @@ pub(crate) fn hold<E: SqlEngine>(
         ));
     };
     if now.as_millis() >= decision.expires_at_ms {
-        crate::decisions::expire(cell, &decision, now)?;
+        if settle {
+            crate::decisions::expire(cell, &decision, now)?;
+        }
         return Err(expired());
     }
     Ok(Held::Pending(PendingAction {

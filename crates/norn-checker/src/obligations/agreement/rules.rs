@@ -2,6 +2,8 @@
 //! preconditions, each with the expressions it evaluates and the typed fields they read.
 
 use super::{Field, Mismatch, Model, Report, Solver, check, check_with, model};
+use crate::Diagnostic;
+use crate::core_preservation::profile::{Protection, verified_protection};
 use crate::law_honesty::{LawEnforcementStatus, classify_law};
 use crate::{EffectiveCatalog, EffectiveKind, EffectiveObjectType};
 use norn_ir::{
@@ -48,7 +50,8 @@ pub struct Rule {
     pub artifact_id: String,
     /// The rule inside the artifact: a law id, `property.transition`, or `preconditions`.
     pub member: String,
-    /// A protected (`core.`) rule refuses rather than reads Unknown on disagreement.
+    /// A protected rule (declared by a member of a verified profile pin, or a law the pin
+    /// exports) refuses rather than reads Unknown on disagreement.
     pub protected: bool,
     /// Whether every commit evaluates it.
     pub enforced: bool,
@@ -117,6 +120,7 @@ fn invariants(payloads: &[(&ArtifactEnvelope, Value)]) -> BTreeMap<(String, Stri
 
 struct Pool<'a> {
     catalog: EffectiveCatalog,
+    protection: Protection,
     invariants: BTreeMap<(String, String), String>,
     rules: Vec<Rule>,
     artifact: &'a str,
@@ -158,7 +162,7 @@ impl Pool<'_> {
             kind,
             artifact_id: self.artifact.to_owned(),
             member: law.id.clone(),
-            protected: crate::core_preservation::is_core_name(self.artifact),
+            protected: self.protection.member(self.artifact) || self.protection.law(&law.id),
             enforced: classify_law(self.artifact, law).enforcement
                 == LawEnforcementStatus::Enforced,
             expressions,
@@ -171,7 +175,7 @@ impl Pool<'_> {
             kind: RuleKind::Law,
             artifact_id: self.artifact.to_owned(),
             member: member.to_owned(),
-            protected: crate::core_preservation::is_core_name(self.artifact),
+            protected: self.protection.member(self.artifact),
             enforced: false,
             expressions: Vec::new(),
             fields: Err(format!("law payload failed to decode: {error}")),
@@ -196,7 +200,7 @@ impl Pool<'_> {
                     kind: RuleKind::Guard,
                     artifact_id: self.artifact.to_owned(),
                     member: format!("{property}.{}", text(transition.get("id"))),
-                    protected: crate::core_preservation::is_core_name(self.artifact),
+                    protected: self.protection.member(self.artifact),
                     enforced: true,
                     expressions: guards,
                     fields: typed(&self.catalog, name),
@@ -233,7 +237,7 @@ impl Pool<'_> {
                 kind: RuleKind::Precondition,
                 artifact_id: self.artifact.to_owned(),
                 member: "preconditions".into(),
-                protected: crate::core_preservation::is_core_name(self.artifact),
+                protected: self.protection.member(self.artifact),
                 enforced: true,
                 expressions: preconditions,
                 fields: Ok(BTreeMap::new()),
@@ -246,6 +250,19 @@ impl Pool<'_> {
 /// effective catalog of the whole set.
 #[must_use]
 pub fn rules(artifacts: &[ArtifactEnvelope], registry: &BTreeSet<PropertyTypeName>) -> Vec<Rule> {
+    rules_with_pin_findings(artifacts, registry).0
+}
+
+/// [`rules`], with the findings of every profile pin that failed
+/// verification. A rule is protected only by a verified pin member, or by a
+/// law a verified member declares.
+#[must_use]
+pub fn rules_with_pin_findings(
+    artifacts: &[ArtifactEnvelope],
+    registry: &BTreeSet<PropertyTypeName>,
+) -> (Vec<Rule>, Vec<Diagnostic>) {
+    let mut pin_findings = Vec::new();
+    let protection = verified_protection(artifacts, &mut pin_findings);
     let payloads: Vec<(&ArtifactEnvelope, Value)> = artifacts
         .iter()
         .map(|artifact| {
@@ -255,6 +272,7 @@ pub fn rules(artifacts: &[ArtifactEnvelope], registry: &BTreeSet<PropertyTypeNam
         .collect();
     let mut pool = Pool {
         catalog: EffectiveCatalog::from_artifacts_with_registry(artifacts, registry),
+        protection,
         invariants: invariants(&payloads),
         rules: Vec::new(),
         artifact: "",
@@ -276,14 +294,14 @@ pub fn rules(artifacts: &[ArtifactEnvelope], registry: &BTreeSet<PropertyTypeNam
                 kind: RuleKind::Decision,
                 artifact_id: artifact.artifact_id.clone(),
                 member: artifact.name.clone(),
-                protected: crate::core_preservation::is_core_name(&artifact.artifact_id),
+                protected: pool.protection.member(&artifact.artifact_id),
                 enforced: true,
                 expressions: Vec::new(),
                 fields: Err("a decision table has no symbolic model".into()),
             });
         }
     }
-    pool.rules
+    (pool.rules, pin_findings)
 }
 
 /// Whether one rule's models agree with the evaluator.

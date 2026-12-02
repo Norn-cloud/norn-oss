@@ -55,6 +55,9 @@ use norn_kernel::{
 };
 use serde_json::Value;
 
+#[path = "../../norn-cell/tests/support/governed.rs"]
+mod governed;
+
 const DOCUMENT: &str = "docs.ScannedDocument";
 const EVIDENCE: &str = "docs.FieldEvidence";
 const CORRECT: &str = "docs.scanned_document.correct";
@@ -495,10 +498,151 @@ impl crate::object_routes::ObjectAccess for CorrectedOnly {
     }
 }
 
+/// [`CorrectedOnly`] reversed: a document is read only before a steward
+/// corrects it, so its imported version is readable and its current one not.
+struct UncorrectedOnly;
+impl crate::object_routes::ObjectAccess for UncorrectedOnly {
+    fn access(
+        &self,
+        scope: &CellScope,
+        actor: &str,
+        capability: ReadCapability,
+        object_type: &str,
+        row: Option<&ObjectRecord>,
+    ) -> Result<norn_kernel::authz::AccessRequest, Refusal> {
+        if let Some(row) = row
+            && row.object_type == DOCUMENT
+            && matches!(
+                row.values.get("corrected_by"),
+                Some(RuntimeValue::String(_))
+            )
+        {
+            return Err(read_denied());
+        }
+        Access.access(scope, actor, capability, object_type, row)
+    }
+}
+
 fn scope_query() -> crate::scope::ScopeQuery {
     crate::scope::ScopeQuery {
         org_id: Some("org_demo".into()),
         environment_id: Some("dev".into()),
+    }
+}
+
+/// One refused `/lineage/{version}` request: its case, the requested
+/// (type, id, version) and the read mapping it is asked under.
+type LineageCase<'a> = (
+    &'a str,
+    (&'a str, &'a str, u64),
+    &'a dyn crate::object_routes::ObjectAccess,
+);
+
+/// `/lineage/{version}` resolves the requested snapshot
+/// itself. The live row plays no part: a deleted document keeps its imported
+/// version's lineage, and an absent, out-of-type, tombstoned or denied
+/// version is the one 404, never a host failure.
+#[test]
+fn lineage_at_resolves_the_requested_snapshot() {
+    use governed::GovernedCommit as _;
+    let mut store = loaded();
+    let imported = store
+        .read()
+        .version(MAIN_WORLD, DOCUMENT, "SCAN-RPT-1117")
+        .expect("version");
+    // The document goes, with every record that requires a link to it (its
+    // field evidence and lines) and every link at either end of them.
+    let reader = store.read();
+    let touching = reader
+        .links_touching(MAIN_WORLD, DOCUMENT, "SCAN-RPT-1117")
+        .expect("links");
+    let mut doomed = vec![(DOCUMENT.to_owned(), "SCAN-RPT-1117".to_owned())];
+    for link in &touching {
+        if link.target == "SCAN-RPT-1117" && link.source != "SCAN-RPT-1117" {
+            let concrete = reader
+                .object(MAIN_WORLD, &link.source_type, &link.source)
+                .expect("source")
+                .map_or_else(|| link.source_type.clone(), |row| row.object_type);
+            doomed.push((concrete, link.source.clone()));
+        }
+    }
+    let mut links = Vec::new();
+    for (object_type, id) in &doomed {
+        for link in reader
+            .links_touching(MAIN_WORLD, object_type, id)
+            .expect("links")
+        {
+            let change = norn_cell::LinkChange::Remove {
+                object_type: link.source_type,
+                link: link.link,
+                source: link.source,
+                target: link.target,
+                target_type: Some(link.target_type),
+            };
+            if !links.contains(&change) {
+                links.push(change);
+            }
+        }
+    }
+    let writes = doomed
+        .into_iter()
+        .map(|(object_type, key)| norn_cell::FactWriteRow::Delete { object_type, key })
+        .collect();
+    store
+        .commit(&norn_cell::CommitBatch {
+            links,
+            writes,
+            world: MAIN_WORLD.into(),
+            scope: CellScope {
+                org_id: "org_demo".into(),
+                environment_id: "dev".into(),
+            }
+            .key(),
+            logical_time: 1_800_000_000_000,
+            ..norn_cell::CommitBatch::default()
+        })
+        .expect("delete the document");
+    let host = host(store);
+    let at = |(object_type, id, version): (&str, &str, u64),
+              access: &dyn crate::object_routes::ObjectAccess| {
+        crate::object_review::get_object_lineage_at(
+            &host,
+            &scope_query(),
+            Some(STEWARD),
+            (object_type, id, version),
+            access,
+        )
+    };
+    // Deleted, yet its imported version is readable: its lineage is served.
+    at((DOCUMENT, "SCAN-RPT-1117", imported), &Access).expect("deleted but readable");
+    let absent = at((DOCUMENT, "SCAN-NONE", 1), &Access).expect_err("absent");
+    assert_eq!(absent.status, 404, "{absent:?}");
+    let cases: [LineageCase<'_>; 5] = [
+        (
+            "tombstone",
+            (DOCUMENT, "SCAN-RPT-1117", imported.saturating_add(1)),
+            &Access,
+        ),
+        ("version 0", (DOCUMENT, "SCAN-RPT-1117", 0), &Access),
+        (
+            "beyond",
+            (DOCUMENT, "SCAN-RPT-1117", imported.saturating_add(9)),
+            &Access,
+        ),
+        (
+            "out of type",
+            (EVIDENCE, "SCAN-RPT-1117", imported),
+            &Access,
+        ),
+        ("denied", (DOCUMENT, "SCAN-RPT-1117", imported), &NoSources),
+    ];
+    for (case, request, access) in cases {
+        let refusal = at(request, access).expect_err(case);
+        assert_eq!(
+            serde_json::to_string(&refusal).unwrap(),
+            serde_json::to_string(&absent).unwrap(),
+            "{case}"
+        );
     }
 }
 
@@ -908,6 +1052,97 @@ fn corrected_with_history(host: &DevHost<NativeEngine>, slipped: u64) {
         &Access,
     )
     .expect("the imported version keeps its lineage");
+    valid_time_reads(host, newest.version);
+}
+
+struct NoDocuments;
+impl crate::object_routes::ObjectAccess for NoDocuments {
+    fn access(
+        &self,
+        scope: &CellScope,
+        actor: &str,
+        capability: ReadCapability,
+        object_type: &str,
+        row: Option<&ObjectRecord>,
+    ) -> Result<norn_kernel::authz::AccessRequest, Refusal> {
+        if row.is_some_and(|row| row.object_type == DOCUMENT) {
+            return Err(read_denied());
+        }
+        Access.access(scope, actor, capability, object_type, row)
+    }
+}
+
+fn valid_time_reads(host: &DevHost<NativeEngine>, newest: u64) {
+    let issued = {
+        let cell = host.cell().expect("cell");
+        let reader = cell.store().read();
+        let row = reader
+            .object(MAIN_WORLD, DOCUMENT, "SCAN-RPT-1117")
+            .expect("read")
+            .expect("document");
+        text(&row, "issued_on")
+    };
+    let day_before = issued
+        .parse::<jiff::civil::Date>()
+        .expect("issue date")
+        .yesterday()
+        .expect("a day before")
+        .to_string();
+    let read =
+        |id: &str, at: &str, property: &str, access: &dyn crate::object_routes::ObjectAccess| {
+            crate::object_review::get_object_valid_at(
+                host,
+                &scope_query(),
+                Some(STEWARD),
+                (DOCUMENT, id),
+                &crate::object_review::ValidTimeQuery {
+                    valid_at: Some(at.to_owned()),
+                    valid_time: Some(property.to_owned()),
+                },
+                access,
+            )
+        };
+    let as_of =
+        read("SCAN-RPT-1117", &issued, "issued_on", &Access).expect("valid on its issue date");
+    let versions: Vec<u64> = as_of
+        .versions
+        .iter()
+        .map(|version| version.version)
+        .collect();
+    assert_eq!(versions, [newest], "{as_of:#?}");
+    let corrected = read("SCAN-RPT-1117", &issued, "issued_on", &CorrectedOnly)
+        .expect("the corrected version is readable under the row rule");
+    assert_eq!(corrected.versions.len(), 1);
+    let absent = serde_json::to_value(
+        read("SCAN-RPT-9999", &issued, "issued_on", &Access).expect_err("no such document"),
+    )
+    .expect("refusal");
+    for refused in [
+        read("SCAN-RPT-1117", &day_before, "issued_on", &Access),
+        read("SCAN-RPT-1117", &issued, "issued_on", &NoDocuments),
+    ] {
+        let refusal =
+            serde_json::to_value(refused.expect_err("refused like absence")).expect("refusal");
+        assert_eq!(refusal, absent);
+    }
+    for invalid in [
+        read("SCAN-RPT-1117", &issued, "total", &Access),
+        read("SCAN-RPT-1117", "yesterday", "issued_on", &Access),
+    ] {
+        assert_eq!(invalid.expect_err("invalid").status, 400);
+    }
+    let lone = crate::object_review::get_object_valid_at(
+        host,
+        &scope_query(),
+        Some(STEWARD),
+        (DOCUMENT, "SCAN-RPT-1117"),
+        &crate::object_review::ValidTimeQuery {
+            valid_at: Some(issued),
+            valid_time: None,
+        },
+        &Access,
+    );
+    assert_eq!(lone.expect_err("validAt needs validTime").status, 400);
 }
 
 /// A caller whose row-level grant opened only with the correction
@@ -956,6 +1191,23 @@ fn granted_later(
         })),
         "{later:#?}"
     );
+    let lineage = crate::object_review::get_object_lineage_at(
+        host,
+        &scope_query(),
+        Some(STEWARD),
+        (DOCUMENT, "SCAN-RPT-1117", slipped),
+        &CorrectedOnly,
+    )
+    .expect_err("an earlier version's lineage stays withheld");
+    assert_eq!(lineage.status, 404, "{lineage:?}");
+    crate::object_review::get_object_lineage_at(
+        host,
+        &scope_query(),
+        Some(STEWARD),
+        (DOCUMENT, "SCAN-RPT-1117", slipped),
+        &UncorrectedOnly,
+    )
+    .expect("the imported version's own grants decide its lineage");
 }
 
 /// A caller with Population and Values but no Sources (a member) reads the

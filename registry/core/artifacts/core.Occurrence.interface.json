@@ -1,0 +1,43 @@
+{
+  "irVersion": "0.1",
+  "artifactId": "core.Occurrence.interface",
+  "kind": "entity",
+  "namespace": "core",
+  "name": "Occurrence",
+  "version": "0.1.0",
+  "lifecycle": "active",
+  "scope": {},
+  "dependencies": [],
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/core/src/constitution.rs"
+  },
+  "payload": {
+    "interface": {
+      "name": "core.Occurrence",
+      "description": "L1 constitution: a committed command, as its commit receipt records it (ledger position, written object versions, written link versions). Generated from norn_kernel::CommitReceipt; read-only.",
+      "role": "happening",
+      "properties": [
+        {
+          "id": "seq",
+          "type": {
+            "kind": "integer"
+          }
+        },
+        {
+          "id": "written",
+          "type": {
+            "kind": "json-ext"
+          }
+        },
+        {
+          "id": "linked",
+          "type": {
+            "kind": "json-ext"
+          }
+        }
+      ]
+    },
+    "entityVersion": "2.0"
+  }
+}

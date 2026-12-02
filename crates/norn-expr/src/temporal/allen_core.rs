@@ -428,6 +428,42 @@ verus! {
                 && spec_classify_int(0, 3, 4, 5) == Some(AllenRelation::Before),
     {}
 
+    /// Ordering keys: `timestamp_ordering_key` (`temporal.rs`) returns
+    /// `(seconds, nanos)` with `0 <= nanos < 10^9`, flooring the second before
+    /// 1970. Under that range, comparing keys lexicographically (the tuple
+    /// `Ord` the interval wrappers use) is comparing the instants counted in
+    /// nanoseconds, so every relation proved above applies to intervals of keys.
+    proof fn key_lt_iff_instant_lt(seconds: int, nanos: int, other_seconds: int, other_nanos: int)
+        requires
+            0 <= nanos < 1_000_000_000,
+            0 <= other_nanos < 1_000_000_000,
+        ensures
+            (seconds < other_seconds || (seconds == other_seconds && nanos < other_nanos))
+                <==> seconds * 1_000_000_000 + nanos < other_seconds * 1_000_000_000 + other_nanos,
+    {
+        if seconds < other_seconds {
+            assert(seconds * 1_000_000_000 + 1_000_000_000 <= other_seconds * 1_000_000_000);
+        } else if other_seconds < seconds {
+            assert(other_seconds * 1_000_000_000 + 1_000_000_000 <= seconds * 1_000_000_000);
+        }
+    }
+
+    /// Two ordering keys in range are equal exactly when they name the same instant.
+    proof fn key_eq_iff_instant_eq(seconds: int, nanos: int, other_seconds: int, other_nanos: int)
+        requires
+            0 <= nanos < 1_000_000_000,
+            0 <= other_nanos < 1_000_000_000,
+        ensures
+            (seconds == other_seconds && nanos == other_nanos)
+                <==> seconds * 1_000_000_000 + nanos == other_seconds * 1_000_000_000 + other_nanos,
+    {
+        if seconds < other_seconds {
+            assert(seconds * 1_000_000_000 + 1_000_000_000 <= other_seconds * 1_000_000_000);
+        } else if other_seconds < seconds {
+            assert(other_seconds * 1_000_000_000 + 1_000_000_000 <= seconds * 1_000_000_000);
+        }
+    }
+
     /// Concrete non-vacuity witness: invokes every named lemma without any
     /// precondition, so Verus refuses any lemma whose `requires` is unsatisfiable.
     proof fn lemma_preconditions_non_vacuous()
@@ -435,6 +471,8 @@ verus! {
             spec_classify_int(0, 1, 2, 3) == Some(AllenRelation::Before),
             spec_classify_int(1, 1, 0, 2).is_none(),
     {
+        key_lt_iff_instant_lt(-1, 900_000_000, 0, 0);
+        key_eq_iff_instant_eq(-1, 999_999_999, -1, 999_999_999);
         exactly_one_relation_holds(AllenRelation::Before, 0, 1, 2, 3);
         pairwise_disjoint(AllenRelation::Before, AllenRelation::Before, 0, 1, 2, 3);
         converse_holds_iff(AllenRelation::Meets, 0, 1, 1, 2);

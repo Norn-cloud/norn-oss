@@ -567,6 +567,12 @@ impl<E: SqlEngine> norn_api::question_routes::QuestionRuntime<E> for ScopedQuest
 }
 
 impl<E: SqlEngine> AdHocQuestions<E> for ScopedQuestions<'_, E> {
+    fn in_world(
+        &self,
+        host: &DevHost<E>,
+    ) -> Result<Option<norn_api::question_routes::WorldQuestions<'_, E>>, Refusal> {
+        self.inner.in_world(host)
+    }
     fn definitions(&self) -> &[norn_ir::MetricDefinition] {
         self.inner.definitions()
     }

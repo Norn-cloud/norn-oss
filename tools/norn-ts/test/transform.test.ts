@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { compileDefinitions } from "../src/native-compiler.ts"
 import { TOOL_ROOT } from "../src/profile.ts"
@@ -50,7 +51,7 @@ test("the checker types the plan: a sum of an undeclared measure refuses", () =>
 }, 30_000)
 
 test("inputs must be object types and ids must be dotted lower-case", () => {
-  const dir = mkdtempSync(join(ROOT, "bad-"))
+  const dir = mkdtempSync(join(tmpdir(), "norn-transform-bad-"))
   try {
     const source = (id: string) => `import { Schema } from "effect"
 import { Norn } from "@norn/authoring"

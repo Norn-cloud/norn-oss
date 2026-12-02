@@ -23,6 +23,11 @@ pub(crate) fn scenario_json_schema() -> String {
                 "items": { "type": "string" },
                 "description": "Base pack paths (relative to scenario file) installed before the app pack."
             },
+            "functionAuthorities": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "Service authorities whose Function results this test cell accepts (test mode only)."
+            },
             "steps": {
                 "type": "array",
                 "items": { "oneOf": step_variants_schema() }
@@ -35,7 +40,15 @@ pub(crate) fn scenario_json_schema() -> String {
                 "required": ["userId", "roles"],
                 "properties": {
                     "userId": { "type": "string" },
-                    "roles": { "type": "array", "items": { "type": "string" } }
+                    "roles": { "type": "array", "items": { "type": "string" } },
+                    "represents": {
+                        "type": "object", "additionalProperties": false,
+                        "required": ["objectType", "key"],
+                        "properties": {
+                            "objectType": { "type": "string", "minLength": 1, "pattern": "\\S" },
+                            "key": { "type": "string", "minLength": 1, "pattern": "\\S" }
+                        }
+                    }
                 }
             },
             "pack": {
@@ -164,6 +177,14 @@ fn runtime_step_schemas() -> Vec<Value> {
                     "input",
                     json!({ "description": "Action input JSON value." }),
                 ),
+                (
+                    "receiptInputs",
+                    json!({
+                        "type": "object",
+                        "additionalProperties": { "type": "string" },
+                        "description": "Input field to the digest of a receipt bound by `as` in an earlier retain_function_receipt step."
+                    }),
+                ),
             ],
             &["op", "actionId", "idempotencyKey", "input"],
             &[
@@ -202,7 +223,60 @@ fn runtime_step_schemas() -> Vec<Value> {
                 ("minCount", json!({ "type": "integer", "minimum": 0 })),
             ],
         ),
+        retain_step_schema(),
     ]
+}
+
+fn retain_step_schema() -> Value {
+    let mut step = step_schema(
+        "retain_function_receipt",
+        &[
+            (
+                "as",
+                json!({ "type": "string", "description": "Bind the retained receipt digest for later `receiptInputs`." }),
+            ),
+            ("commandId", json!({ "type": "string" })),
+            ("runId", json!({ "type": "string" })),
+            (
+                "authority",
+                json!({ "type": "string", "description": "Service authority the Function command runs under." }),
+            ),
+            (
+                "manifest",
+                json!({ "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }),
+            ),
+            ("inputs", json!({ "type": "object" })),
+            (
+                "pins",
+                json!({
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["type", "id"],
+                        "properties": { "type": { "type": "string" }, "id": { "type": "string" } }
+                    }
+                }),
+            ),
+            ("deadlineMs", json!({ "type": "integer", "minimum": 0 })),
+            (
+                "result",
+                json!({ "type": "object", "description": "Summary the test-mode fixture executor reports and signs." }),
+            ),
+            (
+                "fault",
+                json!({ "enum": ["tampered", "forged", "inputsDiffer", "otherDispatch"] }),
+            ),
+        ],
+        &["op", "commandId", "authority", "manifest", "result"],
+        &[],
+    );
+    if let Some(props) = step.get_mut("properties").and_then(Value::as_object_mut) {
+        props.remove("actor");
+        props.remove("org");
+        props.remove("env");
+    }
+    step
 }
 
 fn step_schema(

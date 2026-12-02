@@ -209,7 +209,7 @@
       },
       {
         "path": "vendor/zen/core/expression/src/compiler/compiler.rs",
-        "sha256": "7e8f4c90792e7ee1c2055542563f0316ae298489717c5bf663942839000426bc",
+        "sha256": "8345ac1f779e0ae2280de82b21a108ec05fd3b8bdd10553d5536e8b318991c42",
         "imported_sha256": "77135f925933e297702ff6b1270a88df8c8686279153bc9acb78800f55c6a48c"
       },
       {
@@ -329,7 +329,7 @@
       },
       {
         "path": "vendor/zen/core/expression/src/scaled.rs",
-        "sha256": "8bbf8b73015598fb7dbd93ad7d6644095fe5d9b7dc1e435459eaa48cf063763a",
+        "sha256": "0db1f10dfd5178054b4ea777d942a4231da11f749308254a981702d20bf80c62",
         "imported_sha256": "7c8c4087c636a2fbfad74d6af462d51bfbe4ca5c443634306d8da996a0659cf8"
       },
       {

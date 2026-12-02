@@ -1277,47 +1277,37 @@ fn blocker4_rejects_unknown_and_forged_computed_keys_in_link_values() -> TestRes
         consumes: None,
     };
 
-    // 1. Unknown key on link with properties.
-    let unknown_on_annotated: norn_ir::DecisionOutput = serde_json::from_value(json!({
-        "facts": [],
-        "links": [{
-            "op": "add", "sourceType": "doc.Node", "sourceKey": "N1",
-            "link": "annotated", "targetType": "doc.Node", "targetKey": "N2",
-            "values": {"role": "owner", "sneaky": "injected"}
-        }],
-        "commands": [], "timers": []
-    }))?;
-    let refusal = commit_decision(&mut cell, &catalog, &slice, &turn, &unknown_on_annotated)
-        .expect_err("unknown key must refuse");
-    assert_eq!(refusal.code(), "decision.invalid_output");
-
-    // 2. Forged computed key on link with properties.
-    let computed_forged: norn_ir::DecisionOutput = serde_json::from_value(json!({
-        "facts": [],
-        "links": [{
-            "op": "add", "sourceType": "doc.Node", "sourceKey": "N1",
-            "link": "annotated", "targetType": "doc.Node", "targetKey": "N2",
-            "values": {"role": "owner", "computed_tag": "forged"}
-        }],
-        "commands": [], "timers": []
-    }))?;
-    let refusal = commit_decision(&mut cell, &catalog, &slice, &turn, &computed_forged)
-        .expect_err("forged computed key must refuse");
-    assert_eq!(refusal.code(), "decision.invalid_output");
-
-    // 3. Unknown key on link with zero properties.
-    let unknown_on_bare: norn_ir::DecisionOutput = serde_json::from_value(json!({
-        "facts": [],
-        "links": [{
-            "op": "add", "sourceType": "doc.Node", "sourceKey": "N1",
-            "link": "bare", "targetType": "doc.Node", "targetKey": "N2",
-            "values": {"unexpected": 1}
-        }],
-        "commands": [], "timers": []
-    }))?;
-    let refusal = commit_decision(&mut cell, &catalog, &slice, &turn, &unknown_on_bare)
-        .expect_err("unknown key on bare link must refuse");
-    assert_eq!(refusal.code(), "decision.invalid_output");
+    for (label, link, values) in [
+        (
+            "unknown key on a link with properties",
+            "annotated",
+            json!({"role": "owner", "sneaky": "injected"}),
+        ),
+        (
+            "forged computed key on a link with properties",
+            "annotated",
+            json!({"role": "owner", "computed_tag": "forged"}),
+        ),
+        (
+            "unknown key on a link with zero properties",
+            "bare",
+            json!({"unexpected": 1}),
+        ),
+    ] {
+        let output: norn_ir::DecisionOutput = serde_json::from_value(json!({
+            "facts": [],
+            "links": [{
+                "op": "add", "sourceType": "doc.Node", "sourceKey": "N1",
+                "link": link, "targetType": "doc.Node", "targetKey": "N2",
+                "values": values
+            }],
+            "commands": [], "timers": []
+        }))?;
+        let Err(refusal) = commit_decision(&mut cell, &catalog, &slice, &turn, &output) else {
+            return Err(format!("{label}: must refuse").into());
+        };
+        assert_eq!(refusal.code(), "decision.invalid_output", "{label}");
+    }
     Ok(())
 }
 
@@ -1506,73 +1496,60 @@ fn blocker7_remove_validates_capture_subtypes_and_concrete_protected_and_owned_l
         consumes: None,
     };
 
-    // 1. Uncaptured `LinkChange::Remove` (B2 is NOT in slice) must refuse BEFORE host.load_link.
     let mut spy = SpyLoadLinkCell {
         cell: RefCell::new(base_cell),
         load_link_calls: RefCell::new(0),
     };
-    let uncaptured_remove: norn_ir::DecisionOutput = serde_json::from_value(json!({
-        "facts": [],
-        "links": [{
-            "op": "remove", "sourceType": "hier.Base", "sourceKey": "B1",
-            "link": "peer", "targetType": "hier.Base", "targetKey": "B2"
-        }],
-        "commands": [], "timers": []
-    }))?;
-    let refusal = commit_decision(&mut spy, &catalog, &slice, &turn, &uncaptured_remove)
-        .expect_err("uncaptured Remove must refuse");
-    assert_eq!(refusal.code(), "decision.invalid_output");
-    assert_eq!(
-        *spy.load_link_calls.borrow(),
-        0,
-        "host.load_link must not be called for uncaptured Remove"
-    );
-
-    // 2. Subtype mismatch on `LinkChange::Remove`: slice has `hier.Base/B1`, Remove claims `hier.Sub/B1`.
-    let subtype_mismatch_remove: norn_ir::DecisionOutput = serde_json::from_value(json!({
-        "facts": [],
-        "links": [{
-            "op": "remove", "sourceType": "hier.Sub", "sourceKey": "B1",
-            "link": "peer", "targetType": "hier.Base", "targetKey": "B1"
-        }],
-        "commands": [], "timers": []
-    }))?;
-    let refusal = commit_decision(&mut spy, &catalog, &slice, &turn, &subtype_mismatch_remove)
-        .expect_err("subtype mismatch on Remove must refuse");
-    assert_eq!(refusal.code(), "decision.invalid_output");
-    assert_eq!(*spy.load_link_calls.borrow(), 0);
-
-    // 3. Protected concrete subtype: link declares `hier.Base` target, but concrete slice
-    //    object `O1` is `hier.OwnedSub` (an owned child type) -> refused for both Add and Remove.
-    for op in ["add", "remove"] {
-        let protected_concrete: norn_ir::DecisionOutput = serde_json::from_value(json!({
-            "facts": [],
-            "links": [{
-                "op": op, "sourceType": "hier.Parent", "sourceKey": "P1",
-                "link": "related", "targetType": "hier.Base", "targetKey": "O1"
-            }],
-            "commands": [], "timers": []
+    // Every case refuses as invalid output BEFORE host.load_link.
+    for (label, change) in [
+        // B2 is NOT in the slice.
+        (
+            "uncaptured remove",
+            json!({ "op": "remove", "sourceType": "hier.Base", "sourceKey": "B1",
+                "link": "peer", "targetType": "hier.Base", "targetKey": "B2" }),
+        ),
+        // The slice has `hier.Base/B1`; the Remove claims `hier.Sub/B1`.
+        (
+            "subtype mismatch on remove",
+            json!({ "op": "remove", "sourceType": "hier.Sub", "sourceKey": "B1",
+                "link": "peer", "targetType": "hier.Base", "targetKey": "B1" }),
+        ),
+        // The link declares a `hier.Base` target, but the concrete slice object `O1`
+        // is `hier.OwnedSub` (an owned child type): refused for both Add and Remove.
+        (
+            "protected concrete subtype add",
+            json!({ "op": "add", "sourceType": "hier.Parent", "sourceKey": "P1",
+                "link": "related", "targetType": "hier.Base", "targetKey": "O1" }),
+        ),
+        (
+            "protected concrete subtype remove",
+            json!({ "op": "remove", "sourceType": "hier.Parent", "sourceKey": "P1",
+                "link": "related", "targetType": "hier.Base", "targetKey": "O1" }),
+        ),
+        // The owned-collection owning link (`children` on `hier.Parent`).
+        (
+            "owned-collection link add",
+            json!({ "op": "add", "sourceType": "hier.Parent", "sourceKey": "P1",
+                "link": "children", "targetType": "hier.OwnedSub", "targetKey": "O1" }),
+        ),
+        (
+            "owned-collection link remove",
+            json!({ "op": "remove", "sourceType": "hier.Parent", "sourceKey": "P1",
+                "link": "children", "targetType": "hier.OwnedSub", "targetKey": "O1" }),
+        ),
+    ] {
+        let output: norn_ir::DecisionOutput = serde_json::from_value(json!({
+            "facts": [], "links": [change], "commands": [], "timers": []
         }))?;
-        let refusal = commit_decision(&mut spy, &catalog, &slice, &turn, &protected_concrete)
-            .expect_err("protected concrete owned-child subtype must refuse");
-        assert_eq!(refusal.code(), "decision.invalid_output");
-        assert_eq!(*spy.load_link_calls.borrow(), 0);
-    }
-
-    // 4. Owned-collection owning link (`children` on `hier.Parent`) refused for both Add and Remove.
-    for op in ["add", "remove"] {
-        let owned_link: norn_ir::DecisionOutput = serde_json::from_value(json!({
-            "facts": [],
-            "links": [{
-                "op": op, "sourceType": "hier.Parent", "sourceKey": "P1",
-                "link": "children", "targetType": "hier.OwnedSub", "targetKey": "O1"
-            }],
-            "commands": [], "timers": []
-        }))?;
-        let refusal = commit_decision(&mut spy, &catalog, &slice, &turn, &owned_link)
-            .expect_err("owned-collection owning link must refuse");
-        assert_eq!(refusal.code(), "decision.invalid_output");
-        assert_eq!(*spy.load_link_calls.borrow(), 0);
+        let Err(refusal) = commit_decision(&mut spy, &catalog, &slice, &turn, &output) else {
+            return Err(format!("{label}: must refuse").into());
+        };
+        assert_eq!(refusal.code(), "decision.invalid_output", "{label}");
+        assert_eq!(
+            *spy.load_link_calls.borrow(),
+            0,
+            "{label}: host.load_link must not be called"
+        );
     }
     Ok(())
 }

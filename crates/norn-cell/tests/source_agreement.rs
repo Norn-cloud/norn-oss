@@ -40,6 +40,7 @@ fn fixture_artifacts() -> Vec<ArtifactEnvelope> {
     let mut artifacts: Vec<ArtifactEnvelope> = Vec::new();
     for dir in [
         "core",
+        "packs/rea",
         "packs/canon",
         "packs/erpnext",
         "packs/shopify",

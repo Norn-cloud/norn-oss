@@ -1,0 +1,7 @@
+{
+  "code": "domain.lifecycle.no_lawful_initial",
+  "message": "no declared initial lifecycle state satisfies the governing laws and invariants: {detail}",
+  "severity": "warning",
+  "since": "0.2.0",
+  "tier": "T3"
+}

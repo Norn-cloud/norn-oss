@@ -983,7 +983,8 @@
         "refuse",
         "toward_zero",
         "half_even",
-        "half_away_from_zero"
+        "half_away_from_zero",
+        "floor"
       ]
     },
     "TextFormat": {

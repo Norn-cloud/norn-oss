@@ -18,6 +18,7 @@ def viaRemainder (mode : Mode) (n d : ℤ) : Option ℤ :=
     match mode with
     | .refuse => none
     | .towardZero => some (n.tdiv d)
+    | .floor => some (if decide (n < 0) = decide (d < 0) then n.tdiv d else n.tdiv d - 1)
     | .halfEven =>
         if d.natAbs - (n.tmod d).natAbs < (n.tmod d).natAbs ∨
             ((n.tmod d).natAbs = d.natAbs - (n.tmod d).natAbs ∧ (n.tdiv d).tmod 2 ≠ 0) then
@@ -51,6 +52,7 @@ theorem roundRat_frac (mode : Mode) (t : ℤ) (e : ℚ) (h1 : -1 < e) (h2 : e < 
       match mode with
       | .refuse => none
       | .towardZero => some t
+      | .floor => some (if 0 < e then t else t - 1)
       | .halfEven =>
           if 1 / 2 < |e| ∨ (|e| = 1 / 2 ∧ ¬ Even t) then
             some (t + if 0 < e then 1 else -1)
@@ -80,6 +82,7 @@ theorem roundRat_frac (mode : Mode) (t : ℤ) (e : ℚ) (h1 : -1 < e) (h2 : e < 
     | towardZero =>
         simp only [roundRat]
         rw [if_neg (not_le.mpr hlt), hceil]
+    | floor => simp [roundRat, hfloor, not_lt.mpr hneg.le]
     | halfEven =>
         simp only [roundRat, hfloor, habs]
         have hfrac : (t : ℚ) + e - ((t - 1 : ℤ) : ℚ) = e + 1 := by push_cast; ring
@@ -127,6 +130,7 @@ theorem roundRat_frac (mode : Mode) (t : ℤ) (e : ℚ) (h1 : -1 < e) (h2 : e < 
     | towardZero =>
         simp only [roundRat]
         rw [if_pos hge, hfloor]
+    | floor => simp [roundRat, hfloor, hpos]
     | halfEven =>
         simp only [roundRat, hfloor, habs]
         have hfrac : (t : ℚ) + e - (t : ℚ) = e := by ring
@@ -154,6 +158,7 @@ theorem roundRat_frac (mode : Mode) (t : ℤ) (e : ℚ) (h1 : -1 < e) (h2 : e < 
 theorem roundRat_int (mode : Mode) (t : ℤ) : roundRat mode (t : ℚ) = some t := by
   cases mode with
   | refuse => simp [roundRat]
+  | floor => simp [roundRat]
   | towardZero =>
       simp only [roundRat]
       split_ifs <;> simp
@@ -270,6 +275,12 @@ theorem roundRat_eq_viaRemainder (mode : Mode) (n d : ℤ) (hd : d ≠ 0) :
   cases mode with
   | refuse => rfl
   | towardZero => rfl
+  | floor =>
+      change some (if 0 < e then t else t - 1) =
+        some (if decide (n < 0) = decide (d < 0) then t else t - 1)
+      by_cases hp : 0 < e
+      · rw [if_pos hp, if_pos (hdir.mp hp)]
+      · rw [if_neg hp, if_neg (fun h => hp (hdir.mpr h))]
   | halfEven =>
       have hiff : (1 / 2 < |e| ∨ (|e| = 1 / 2 ∧ ¬ Even t)) ↔
           (d.natAbs - r.natAbs < r.natAbs ∨

@@ -1,0 +1,61 @@
+{
+  "artifactId": "core.BalancedConversion.interface",
+  "dependencies": [
+    {
+      "artifactId": "core.Conversion.interface",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "core.EconomicEvent.interface",
+      "kind": "entity",
+      "required": true,
+      "version": "0.2.0"
+    }
+  ],
+  "irVersion": "0.1",
+  "kind": "entity",
+  "lifecycle": "active",
+  "name": "Input/output coupled economic conversion",
+  "namespace": "core",
+  "payload": {
+    "entityVersion": "2.0",
+    "interface": {
+      "description": "An REA conversion (#1237, #90) coupling a consumed input economic event with a produced output economic event.",
+      "extends": [
+        "core.Conversion"
+      ],
+      "links": [
+        {
+          "cardinality": {
+            "from": "many",
+            "required": true,
+            "to": "one"
+          },
+          "description": "Consumed economic event entering this conversion.",
+          "id": "input_event",
+          "target": "core.EconomicEvent"
+        },
+        {
+          "cardinality": {
+            "from": "many",
+            "required": true,
+            "to": "one"
+          },
+          "description": "Produced economic event leaving this conversion.",
+          "id": "output_event",
+          "target": "core.EconomicEvent"
+        }
+      ],
+      "name": "core.BalancedConversion",
+      "role": "happening"
+    }
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/rea/artifacts/core.BalancedConversion.interface.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

@@ -1,4 +1,5 @@
 //! PROOF-LIFECYCLE-1: append source-bound conditional chart goals; never solver evidence.
+pub mod derived;
 /// Exact frozen input snapshots for transition consumers; no solver authority.
 pub mod finite;
 /// Complete law-filtered transition relations, without solver authority.

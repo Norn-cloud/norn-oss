@@ -1,0 +1,56 @@
+{
+  "artifactId": "core.DualityExchange.duality_transfers.law",
+  "dependencies": [
+    {
+      "artifactId": "core.DualityExchange.interface",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "core.EconomicEvent.interface",
+      "kind": "entity",
+      "required": true,
+      "version": "0.2.0"
+    }
+  ],
+  "irVersion": "0.1",
+  "kind": "law",
+  "lifecycle": "active",
+  "name": "An REA exchange pairs two transfer events, never consume/produce events",
+  "namespace": "core",
+  "payload": {
+    "id": "core.DualityExchange.duality_transfers",
+    "lawVersion": "0.1",
+    "modality": {
+      "kind": "always"
+    },
+    "owner": "core",
+    "provenance": {
+      "source": "authoring_sdk",
+      "sourcePath": "registry/packs/rea/rea.ts"
+    },
+    "rationale": "REA duality (#1237): an exchange pairs a reciprocal give transfer and take transfer, never consume or produce conversion events.",
+    "response": {
+      "expression": "(self.give_event.action == 'transfer_ownership' or self.give_event.action == 'transfer_custody') and (self.take_event.action == 'transfer_ownership' or self.take_event.action == 'transfer_custody')",
+      "kind": "predicate"
+    },
+    "scope": {
+      "objectTypes": [
+        "core.DualityExchange"
+      ],
+      "root": {
+        "id": "core.DualityExchange",
+        "kind": "entity"
+      }
+    },
+    "severity": "error",
+    "subject": "core.DualityExchange"
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/rea/artifacts/core.DualityExchange.duality_transfers.law.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

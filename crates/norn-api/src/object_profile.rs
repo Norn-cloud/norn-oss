@@ -431,6 +431,22 @@ pub fn get_object_profile<E: SqlEngine>(
     object_type: &str,
     access: &dyn ObjectAccess,
 ) -> Result<NornObjectProfile, Refusal> {
+    get_object_profile_within(host, scope, actor, object_type, access, MAX_QUERY_SCAN)
+}
+
+/// The profile under the same visible-row bound as a normal request.
+/// This test seam changes no production limit.
+/// # Errors
+/// As [`get_object_profile`].
+#[doc(hidden)]
+pub fn get_object_profile_within<E: SqlEngine>(
+    host: &DevHost<E>,
+    scope: &ScopeQuery,
+    actor: Option<&str>,
+    object_type: &str,
+    access: &dyn ObjectAccess,
+    max_scan: usize,
+) -> Result<NornObjectProfile, Refusal> {
     let (_epoch, actor) = collection(host, scope, actor, object_type, access)?;
     let properties =
         crate::object_routes::effective_properties(host, object_type)?.ok_or_else(not_found)?;
@@ -439,7 +455,7 @@ pub fn get_object_profile<E: SqlEngine>(
         access,
         &actor,
         object_type,
-        (None, usize::MAX, MAX_QUERY_SCAN),
+        (None, usize::MAX, max_scan),
     )?;
     let readable: Vec<_> = scan
         .listed
@@ -453,7 +469,7 @@ pub fn get_object_profile<E: SqlEngine>(
         withheld_rows: count(withheld),
         quarantined_rows: scan.quarantined,
         approximate: !scan.exhausted,
-        scan_limit: count(MAX_QUERY_SCAN),
+        scan_limit: count(max_scan),
         engine: "cell".into(),
         properties: properties
             .iter()

@@ -38,7 +38,7 @@ fn envelopes(candidate: &Json) -> Result<Vec<ArtifactEnvelope>, String> {
     } else {
         (
             "core.Agent.interface",
-            "core/artifacts/core.Agent.interface.json",
+            "packs/rea/artifacts/core.Agent.interface.json",
         )
     };
     let entity_id = format!("{entity_name}.entity");

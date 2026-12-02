@@ -67,24 +67,29 @@ impl CommitView for View {
     }
 }
 
-#[test]
-fn mixed_owner_immediate_read_closure_refuses_without_effects() {
-    let types = law_object_types();
-    let catalog = TypeCatalog::new(&types);
-    let model = CommitModel::new(&catalog);
-    let mut cell: MemoryCell<LawEvent, LawCommand, LawInput> =
-        MemoryCell::new(law_responder).with_types(types.clone());
-    let before = (
+fn view(ownership: AtomicOwnership, hidden: bool) -> View {
+    View {
+        ownership,
+        hidden,
+        pending_calls: std::cell::Cell::default(),
+    }
+}
+
+type LawCell = MemoryCell<LawEvent, LawCommand, LawInput>;
+
+/// Everything a commit could change: the written fact, ledger, outbox, timers.
+fn visible(cell: &LawCell) -> (norn_kernel::FactState, usize, usize, usize) {
+    (
         cell.load(&law_key(1)).expect("fact"),
         cell.ledger().len(),
         cell.outbox().len(),
         cell.timers().len(),
-    );
-    let proposal = CellCommit {
-        reads: vec![FactExpectation {
-            key: FactKey::new(law_key(1).object_type.as_str(), "foreign"),
-            expected: FactVersion::ABSENT,
-        }],
+    )
+}
+
+/// A turn that writes `law_key(1)`, emits an event, and enqueues a command and a timer.
+fn effectful_commit() -> CellCommit<LawEvent, LawCommand, LawInput> {
+    CellCommit {
         writes: vec![norn_kernel::FactWrite {
             key: law_key(1),
             expected: FactVersion::ABSENT,
@@ -102,39 +107,31 @@ fn mixed_owner_immediate_read_closure_refuses_without_effects() {
             }),
         ],
         ..CellCommit::empty()
+    }
+}
+
+#[test]
+fn mixed_owner_immediate_read_closure_refuses_without_effects() {
+    let types = law_object_types();
+    let catalog = TypeCatalog::new(&types);
+    let model = CommitModel::new(&catalog);
+    let mut cell = LawCell::new(law_responder).with_types(types.clone());
+    let before = visible(&cell);
+    let proposal = CellCommit {
+        reads: vec![FactExpectation {
+            key: FactKey::new(law_key(1).object_type.as_str(), "foreign"),
+            expected: FactVersion::ABSENT,
+        }],
+        ..effectful_commit()
     };
-    let result = check_commit(
-        &proposal,
-        &model,
-        &View {
-            ownership: AtomicOwnership::Foreign,
-            hidden: false,
-            pending_calls: std::cell::Cell::default(),
-        },
-    );
+    let result = check_commit(&proposal, &model, &view(AtomicOwnership::Foreign, false));
     assert!(matches!(result, Err(CommitError::AtomicBoundary { .. })));
     if result.is_ok() {
         cell.commit(proposal.clone()).expect("admitted commit");
     }
-    assert_eq!(
-        (
-            cell.load(&law_key(1)).expect("fact"),
-            cell.ledger().len(),
-            cell.outbox().len(),
-            cell.timers().len(),
-        ),
-        before
-    );
-    check_commit(
-        &proposal,
-        &model,
-        &View {
-            ownership: AtomicOwnership::Local,
-            hidden: false,
-            pending_calls: std::cell::Cell::default(),
-        },
-    )
-    .expect("co-located closure");
+    assert_eq!(visible(&cell), before);
+    check_commit(&proposal, &model, &view(AtomicOwnership::Local, false))
+        .expect("co-located closure");
     cell.commit(proposal).expect("local commit");
     assert!(
         cell.load(&law_key(1))
@@ -162,11 +159,7 @@ fn unknown_inherited_dependency_is_not_supported() {
         check_commit(
             &proposal,
             &CommitModel::new(&catalog),
-            &View {
-                ownership: AtomicOwnership::Unknown,
-                hidden: false,
-                pending_calls: std::cell::Cell::default(),
-            }
+            &view(AtomicOwnership::Unknown, false)
         ),
         Err(CommitError::AtomicBoundary { .. })
     ));
@@ -174,11 +167,7 @@ fn unknown_inherited_dependency_is_not_supported() {
         check_commit(
             &proposal,
             &CommitModel::new(&catalog),
-            &View {
-                ownership: AtomicOwnership::Local,
-                hidden: false,
-                pending_calls: std::cell::Cell::default(),
-            }
+            &view(AtomicOwnership::Local, false)
         )
         .is_ok()
     );
@@ -209,11 +198,7 @@ fn discovered_graph_dependency_cannot_escape_the_profile() {
         check_commit(
             &proposal,
             &CommitModel::new(&catalog),
-            &View {
-                ownership: AtomicOwnership::Foreign,
-                hidden: true,
-                pending_calls: std::cell::Cell::default(),
-            }
+            &view(AtomicOwnership::Foreign, true)
         ),
         Err(CommitError::AtomicBoundary { .. })
     ));
@@ -248,45 +233,19 @@ fn foreign_and_unknown_delivery_consumption_refuses_before_pending_or_effects() 
         },
     ];
     for consumed in deliveries {
-        let proposal: CellCommit<LawEvent, LawCommand, LawInput> = CellCommit {
+        let proposal = CellCommit {
             consumes: Some(consumed.clone()),
-            writes: vec![norn_kernel::FactWrite {
-                key: law_key(1),
-                expected: FactVersion::ABSENT,
-                mutation: norn_kernel::FactMutation::Put {
-                    values: norn_testkit::cell_host::law_values(1),
-                },
-            }],
-            events: vec![1],
-            effects: vec![
-                norn_kernel::Effect::Perform(law_command(1, 0, 1)),
-                norn_kernel::Effect::Schedule(norn_kernel::Timer {
-                    id: norn_testkit::cell_host::law_timer_id(1),
-                    due: norn_kernel::LogicalTime::from_millis(1),
-                    payload: LawInput::Timer(1),
-                }),
-            ],
-            ..CellCommit::empty()
+            ..effectful_commit()
         };
         for ownership in [AtomicOwnership::Foreign, AtomicOwnership::Unknown] {
-            let view = View {
-                ownership,
-                hidden: false,
-                pending_calls: std::cell::Cell::default(),
-            };
-            let mut cell: MemoryCell<LawEvent, LawCommand, LawInput> =
-                MemoryCell::new(law_responder).with_types(types.clone());
-            let before = (
-                cell.load(&law_key(1)).expect("fact"),
-                cell.ledger().len(),
-                cell.outbox().len(),
-                cell.timers().len(),
-            );
-            let result = check_commit(&proposal, &model, &view);
+            let boundary = view(ownership, false);
+            let mut cell = LawCell::new(law_responder).with_types(types.clone());
+            let before = visible(&cell);
+            let result = check_commit(&proposal, &model, &boundary);
             assert!(
                 matches!(&result, Err(CommitError::AtomicDeliveryBoundary { consumed: found }) if *found == consumed)
             );
-            assert_eq!(view.pending_calls.get(), 0);
+            assert_eq!(boundary.pending_calls.get(), 0);
             assert_eq!(
                 result.as_ref().expect_err("foreign delivery").code(),
                 "core.txn.atomic_boundary"
@@ -294,21 +253,9 @@ fn foreign_and_unknown_delivery_consumption_refuses_before_pending_or_effects() 
             if result.is_ok() {
                 cell.commit(proposal.clone()).expect("admitted commit");
             }
-            assert_eq!(
-                (
-                    cell.load(&law_key(1)).expect("fact"),
-                    cell.ledger().len(),
-                    cell.outbox().len(),
-                    cell.timers().len()
-                ),
-                before
-            );
+            assert_eq!(visible(&cell), before);
         }
-        let local = View {
-            ownership: AtomicOwnership::Local,
-            hidden: false,
-            pending_calls: std::cell::Cell::default(),
-        };
+        let local = view(AtomicOwnership::Local, false);
         check_commit(&proposal, &model, &local).expect("co-located delivery");
         assert_eq!(local.pending_calls.get(), 1);
     }
@@ -336,11 +283,7 @@ fn shape_refusal_returns_before_probing_atomic_ownership() {
     let result = check_commit(
         &duplicate_proposal,
         &model,
-        &View {
-            ownership: AtomicOwnership::Foreign,
-            hidden: false,
-            pending_calls: std::cell::Cell::default(),
-        },
+        &view(AtomicOwnership::Foreign, false),
     );
     assert!(
         matches!(result, Err(CommitError::DuplicateKey { .. })),

@@ -3,10 +3,11 @@
 //! Never drops or ignores any `AccessRule` constraint: enforces `resource_type`,
 //! mandatory and optional `scope` dimensions, `role` predicates, and literal
 //! `resource` property predicates against kernel target values, while failing
-//! closed on every predicate kind that `LocalCell` cannot verify (`rel`,
-//! `context`, `marking`, `entitlement`, and `principalAttribute` operands).
+//! closed on predicates without a trusted witness. Resource-side ontology
+//! relations use typed principal identities and committed links; unsupported
+//! relation hosts, context, markings and entitlement witnesses deny.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::access::{
     AccessCondition, AccessLiteral, AccessRule, PolicyRoot, ResourceCompareOp, ResourceOperand,
@@ -14,6 +15,7 @@ use norn_ir::access::{
 };
 use norn_ir::{ActionRoot, ArtifactKind, RuntimeObject, RuntimeValue};
 
+use crate::authz::read_denied;
 use crate::kernel_set;
 use crate::refusal::{Refusal, codes};
 use crate::scope::CellScope;
@@ -25,6 +27,19 @@ pub(super) enum EvalStage<'a> {
     PreStorage {
         scope: &'a CellScope,
     },
+    ReadCollection {
+        scope: &'a CellScope,
+        target_type: &'a str,
+        /// Direct reads have a committed per-row relation resolver. Action
+        /// reads currently have none, so must refuse before loading a slice.
+        defer_relations: bool,
+    },
+    Read {
+        scope: &'a CellScope,
+        target_type: &'a str,
+        target_values: Option<&'a RuntimeObject>,
+        relations: Option<&'a BTreeSet<String>>,
+    },
     Kernel {
         cell_scope: &'a CellScope,
         request_scope: &'a BTreeMap<String, String>,
@@ -33,28 +48,71 @@ pub(super) enum EvalStage<'a> {
     },
 }
 
-/// Admitted `AccessIR` permit rules retained for governed actions in the active revision.
+/// Admitted `AccessIR` permit rules for governed actions and entity reads.
 #[derive(Debug, Default)]
 pub(super) struct PolicySnapshot {
-    /// When `true`, policy refresh failed after a revision change and all actions fail closed.
+    /// When `true`, policy refresh failed and actions and reads fail closed.
     fail_closed: bool,
     /// For each action that declares an `access` policy, every `AccessRule` in
     /// the referenced `AccessIR` policy matching that action id. An empty `Vec`
     /// means the referenced policy was missing, non-`AccessIR`, or had no
     /// matching rule (fail closed).
     governed: BTreeMap<String, Vec<AccessRule>>,
+    reads: BTreeMap<String, Vec<AccessRule>>,
+    /// The committed definitions identity these rules were compiled from.
+    /// A snapshot and its version travel together: authority is never
+    /// paired with a version read from a different cut.
+    pub(super) identity: Option<(u64, String)>,
+    relation_roles: BTreeMap<String, BTreeSet<String>>,
+    /// Every admitted object type and the names it is (itself, transitive
+    /// supertypes and interfaces). A row is governed by the declared read
+    /// policy of every name in its concrete type's lineage.
+    ancestry: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl PolicySnapshot {
+    pub(super) fn needs_refresh(&self, identity: Option<&(u64, String)>) -> bool {
+        self.fail_closed || self.identity.as_ref() != identity
+    }
+
+    /// The committed definitions version whose rules this snapshot holds.
+    pub(super) fn version(&self) -> Option<u64> {
+        if self.fail_closed {
+            return None;
+        }
+        self.identity.as_ref().map(|(version, _digest)| *version)
+    }
+
     pub(super) fn fail_closed() -> Self {
         Self {
             fail_closed: true,
             governed: BTreeMap::new(),
+            reads: BTreeMap::new(),
+            identity: None,
+            relation_roles: BTreeMap::new(),
+            ancestry: BTreeMap::new(),
         }
     }
 
     pub(super) fn from_canonical_set(canonical_set: &str) -> Result<Self, Refusal> {
         let artifacts = kernel_set::retained_artifacts(canonical_set).map_err(Refusal::host)?;
+        let model = kernel_set::serving_model(&artifacts).map_err(Refusal::host)?;
+        let actions = artifacts
+            .iter()
+            .filter(|artifact| artifact.kind() == ArtifactKind::Action)
+            .map(|artifact| {
+                serde_json::to_value(artifact.payload.to_json_value())
+                    .and_then(serde_json::from_value::<ActionRoot>)
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(Refusal::host)?;
+        let projection = norn_kernel::authz::cedar_projection::project_cedar_schema_with_catalog(
+            &model.object_types().cloned().collect::<Vec<_>>(),
+            &model.interfaces().cloned().collect::<Vec<_>>(),
+            model.property_types(),
+            &actions,
+        );
+        let ancestry = type_ancestry(&model);
         let mut policies: BTreeMap<&str, Vec<AccessRule>> = BTreeMap::new();
         for artifact in &artifacts {
             if artifact.kind() != ArtifactKind::Policy {
@@ -63,7 +121,22 @@ impl PolicySnapshot {
             let decoded = serde_json::to_value(artifact.payload.to_json_value())
                 .and_then(serde_json::from_value::<PolicyRoot>);
             if let Ok(PolicyRoot::Access(access)) = decoded {
-                policies.insert(artifact.artifact_id.as_str(), access.rules);
+                let mut rules =
+                    norn_kernel::authz::expand_generic_access_rules(&access, &projection)
+                        .map_err(Refusal::host)?;
+                rules.extend(access.rules);
+                policies.insert(artifact.artifact_id.as_str(), rules);
+            }
+        }
+        let mut reads: BTreeMap<String, Vec<AccessRule>> = BTreeMap::new();
+        for rules in policies.values() {
+            for rule in rules {
+                if rule.actions.iter().any(|id| id == "norn.read") {
+                    reads
+                        .entry(rule.resource_type.0.clone())
+                        .or_default()
+                        .push(rule.clone());
+                }
             }
         }
         let mut governed = BTreeMap::new();
@@ -89,10 +162,146 @@ impl PolicySnapshot {
             );
             governed.insert(action.action_id, rules);
         }
+        let relation_roles = reads
+            .iter()
+            .map(|(kind, rules)| {
+                let roles = rules
+                    .iter()
+                    .flat_map(|rule| &rule.all_of)
+                    .filter_map(|condition| {
+                        if let AccessCondition::Rel(rel) = condition
+                            && rel.from == norn_ir::access::RelEndpoint::Resource
+                        {
+                            Some(rel.role.as_str().to_owned())
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                (kind.clone(), roles)
+            })
+            .collect();
         Ok(Self {
             fail_closed: false,
             governed,
+            reads,
+            identity: None,
+            relation_roles,
+            ancestry,
         })
+    }
+
+    /// The declared read-policy types governing `object_type`: every name in
+    /// its lineage (itself, supertypes, interfaces) that declares `norn.read`.
+    fn governing(&self, object_type: &str) -> Vec<&str> {
+        self.ancestry.get(object_type).map_or_else(
+            || {
+                self.reads
+                    .get_key_value(object_type)
+                    .map(|(name, _rules)| name.as_str())
+                    .into_iter()
+                    .collect()
+            },
+            |lineage| {
+                lineage
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|name| self.reads.contains_key(*name))
+                    .collect()
+            },
+        )
+    }
+
+    /// `object_type` and every admitted type that is a subtype or
+    /// implementation of it: every concrete type a read of it can return.
+    fn readable_as<'a>(&'a self, object_type: &'a str) -> BTreeSet<&'a str> {
+        self.ancestry
+            .iter()
+            .filter(|(_concrete, lineage)| lineage.contains(object_type))
+            .map(|(concrete, _lineage)| concrete.as_str())
+            .chain(std::iter::once(object_type))
+            .collect()
+    }
+
+    /// A declared read policy replaces the standard-role default. Every
+    /// declared policy along the concrete type's lineage (supertypes and
+    /// interfaces included) must allow the read, so a subtype row is never
+    /// disclosed past a base type's policy. Row checks evaluate resource
+    /// predicates; collection checks defer only those predicates.
+    pub(super) fn authorize_read(
+        &self,
+        actor: &LocalActor,
+        object_type: &str,
+        stage: &EvalStage<'_>,
+    ) -> Result<bool, Refusal> {
+        if self.fail_closed || !actor.is_valid() {
+            return Err(read_denied());
+        }
+        let governing = self.governing(object_type);
+        if governing.is_empty() {
+            return Ok(false);
+        }
+        for governed in governing {
+            let allowed = self.reads.get(governed).is_some_and(|rules| {
+                rules
+                    .iter()
+                    .any(|rule| eval_rule_as(rule, actor, stage, Some(governed)).is_ok())
+            });
+            if !allowed {
+                return Err(read_denied());
+            }
+        }
+        Ok(true)
+    }
+
+    /// Whether `actor` may read every row any read of `object_type` can
+    /// return, decided from policy and roles alone, never from stored rows.
+    /// Multi-row action reads (aggregates, link and predicate slices) require
+    /// it: a row-conditional grant would let a hidden row change the result
+    /// or the refusal, an existence oracle. Undeclared types use the local
+    /// Values role table.
+    pub(super) fn authorize_full_read(
+        &self,
+        actor: &LocalActor,
+        object_type: &str,
+        scope: &CellScope,
+    ) -> bool {
+        if self.fail_closed || !actor.is_valid() {
+            return false;
+        }
+        self.readable_as(object_type).into_iter().all(|concrete| {
+            let governing = self.governing(concrete);
+            if governing.is_empty() {
+                return actor.has_any(&["member", "admin", "owner"]);
+            }
+            let stage = EvalStage::ReadCollection {
+                scope,
+                target_type: concrete,
+                defer_relations: false,
+            };
+            governing.into_iter().all(|governed| {
+                self.reads.get(governed).is_some_and(|rules| {
+                    rules.iter().any(|rule| {
+                        rule.all_of.iter().all(|condition| {
+                            !matches!(
+                                condition,
+                                AccessCondition::Resource(_) | AccessCondition::Rel(_)
+                            )
+                        }) && eval_rule_as(rule, actor, &stage, Some(governed)).is_ok()
+                    })
+                })
+            })
+        })
+    }
+
+    /// Relation roles named by any declared read policy governing `object_type`.
+    pub(super) fn relation_roles(&self, object_type: &str) -> BTreeSet<String> {
+        self.governing(object_type)
+            .into_iter()
+            .filter_map(|governed| self.relation_roles.get(governed))
+            .flatten()
+            .cloned()
+            .collect()
     }
 
     pub(super) fn authorize_action(
@@ -143,6 +352,28 @@ impl PolicySnapshot {
     }
 }
 
+/// Every admitted object type and the names it is: itself, its transitive
+/// supertypes and its interfaces.
+fn type_ancestry(model: &norn_cell::Model) -> BTreeMap<String, BTreeSet<String>> {
+    let names: Vec<&str> = model
+        .object_types()
+        .map(|def| def.name.as_str())
+        .chain(model.interfaces().map(|def| def.name.as_str()))
+        .collect();
+    model
+        .object_types()
+        .map(|def| {
+            let concrete = def.name.as_str();
+            let lineage = names
+                .iter()
+                .filter(|name| **name == concrete || model.is_a(concrete, name))
+                .map(|name| (*name).to_owned())
+                .collect();
+            (concrete.to_owned(), lineage)
+        })
+        .collect()
+}
+
 fn require_local_cell_dimensions(dimensions: &[ScopeDimension]) -> Result<(), &'static str> {
     for &dim in dimensions {
         match dim {
@@ -165,12 +396,10 @@ pub(super) fn kernel_scope_matches_cell(
     cell_scope: &CellScope,
     request_scope: &BTreeMap<String, String>,
 ) -> Result<(), &'static str> {
-    if request_scope.keys().any(|key| {
-        !matches!(
-            key.as_str(),
-            "orgId" | "tenantId" | "workspaceId" | "environmentId" | "businessUnitId"
-        )
-    }) {
+    if request_scope
+        .keys()
+        .any(|key| !matches!(key.as_str(), "orgId" | "environmentId"))
+    {
         return Err("unsupported scope dimension in action request");
     }
     if cell_scope.org_id.trim().is_empty() || cell_scope.environment_id.trim().is_empty() {
@@ -195,7 +424,9 @@ fn scope_satisfies(
         return Err("policy rule missing mandatory org scope dimension");
     }
     match stage {
-        EvalStage::PreStorage { scope } => {
+        EvalStage::PreStorage { scope }
+        | EvalStage::ReadCollection { scope, .. }
+        | EvalStage::Read { scope, .. } => {
             if scope.org_id.trim().is_empty() || scope.environment_id.trim().is_empty() {
                 return Err("request scope is incomplete");
             }
@@ -296,8 +527,9 @@ fn eval_condition(
                     return Err("`in` resource operator requires principalAttribute set");
                 }
                 match stage {
-                    EvalStage::PreStorage { .. } => Ok(()),
-                    EvalStage::Kernel { target_values, .. } => {
+                    EvalStage::PreStorage { .. } | EvalStage::ReadCollection { .. } => Ok(()),
+                    EvalStage::Kernel { target_values, .. }
+                    | EvalStage::Read { target_values, .. } => {
                         let Some(values) = target_values else {
                             return Err("resource predicate requires target values");
                         };
@@ -309,7 +541,30 @@ fn eval_condition(
                 }
             }
         },
-        AccessCondition::Rel(_) => Err("relation predicate cannot be verified in local cell"),
+        AccessCondition::Rel(rel) => {
+            if rel.from != norn_ir::access::RelEndpoint::Resource || actor.represents.is_none() {
+                return Err("relation predicate has no trusted represented resource");
+            }
+            match stage {
+                EvalStage::ReadCollection {
+                    defer_relations: true,
+                    ..
+                } => Ok(()),
+                EvalStage::Read {
+                    relations: Some(roles),
+                    ..
+                } if roles.contains(rel.role.as_str()) => Ok(()),
+                EvalStage::PreStorage { .. }
+                | EvalStage::Read { .. }
+                | EvalStage::ReadCollection {
+                    defer_relations: false,
+                    ..
+                }
+                | EvalStage::Kernel { .. } => {
+                    Err("relation predicate cannot be verified in this read snapshot")
+                }
+            }
+        }
         AccessCondition::Context(_) => Err("context predicate cannot be verified in local cell"),
         AccessCondition::Marking(_) => Err("marking predicate cannot be verified in local cell"),
         AccessCondition::Entitlement(_) => {
@@ -323,10 +578,25 @@ fn eval_rule(
     actor: &LocalActor,
     stage: &EvalStage<'_>,
 ) -> Result<(), &'static str> {
+    let target = match stage {
+        EvalStage::Kernel { target_type, .. }
+        | EvalStage::Read { target_type, .. }
+        | EvalStage::ReadCollection { target_type, .. } => Some(*target_type),
+        EvalStage::PreStorage { .. } => None,
+    };
+    eval_rule_as(rule, actor, stage, target)
+}
+
+/// [`eval_rule`] for a rule governing `governed`: the target's own type or,
+/// for a read, a supertype or interface in the target's lineage.
+fn eval_rule_as(
+    rule: &AccessRule,
+    actor: &LocalActor,
+    stage: &EvalStage<'_>,
+    governed: Option<&str>,
+) -> Result<(), &'static str> {
     scope_satisfies(&rule.scope.dimensions, stage)?;
-    if let EvalStage::Kernel { target_type, .. } = stage
-        && rule.resource_type.as_str() != *target_type
-    {
+    if governed.is_some_and(|governed| rule.resource_type.as_str() != governed) {
         return Err("policy rule resourceType does not match target");
     }
     for cond in &rule.all_of {

@@ -31,7 +31,6 @@ ascent = { workspace = true }
 norn-canonical = { path = "../norn-canonical" }
 norn-datalog = { path = "../norn-datalog" }
 norn-expr = { path = "../norn-expr" }
-norn-graph = { path = "../norn-graph" }
 norn-ir = { path = "../norn-ir" }
 regex-lite = "0.1.9"
 serde_json = "1.0.150"

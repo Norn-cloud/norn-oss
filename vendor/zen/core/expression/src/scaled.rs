@@ -7,6 +7,7 @@ pub enum Rounding {
     TowardZero,
     HalfEven,
     HalfAwayFromZero,
+    Floor,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -341,6 +342,7 @@ fn rounded_quotient(
     let round = match rounding {
         Rounding::Refuse => return Err(QuotientRefusal::Inexact),
         Rounding::TowardZero => false,
+        Rounding::Floor => (numerator < 0) != (denominator < 0),
         Rounding::HalfEven | Rounding::HalfAwayFromZero => {
             let magnitude = remainder.unsigned_abs();
             let complement = denominator.unsigned_abs() - magnitude;

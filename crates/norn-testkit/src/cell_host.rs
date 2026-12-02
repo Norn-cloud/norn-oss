@@ -663,6 +663,7 @@ impl<E: 'static, C, I: Clone + norn_kernel::serde::Serialize> MemoryCell<E, C, I
             seq,
             written,
             linked,
+            attribution: None,
         })
     }
 }
@@ -1966,6 +1967,7 @@ impl CellModel {
             seq: LedgerSeq(seq),
             written,
             linked,
+            attribution: None,
         })
     }
 

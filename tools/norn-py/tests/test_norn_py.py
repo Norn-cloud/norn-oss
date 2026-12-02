@@ -115,8 +115,8 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 NORN_PY_ROOT = Path(__file__).resolve().parents[1]
 NORN_TS_ROOT = REPO_ROOT / "tools" / "norn-ts"
 HR_PILOT = NORN_PY_ROOT / "examples" / "hr_pilot.py"
-CORE_AGENT_GOLDEN = REPO_ROOT / "registry" / "core" / "artifacts" / "core.Agent.interface.json"
-CORE_CLAIM_GOLDEN = REPO_ROOT / "registry" / "core" / "artifacts" / "core.Claim.interface.json"
+CORE_AGENT_GOLDEN = REPO_ROOT / "registry" / "packs" / "rea" / "artifacts" / "core.Agent.interface.json"
+CORE_CLAIM_GOLDEN = REPO_ROOT / "registry" / "packs" / "rea" / "artifacts" / "core.Claim.interface.json"
 CORE_TIME_INTERVAL_GOLDEN = REPO_ROOT / "registry" / "core" / "artifacts" / "core.TimeInterval.interface.json"
 
 
@@ -919,8 +919,8 @@ class Agent(
             res_agent = verify_deterministic_elaboration(
                 agent_py,
                 scope={},
-                source_path="registry/core/src/rea.ts",
-                registry_package_path="registry/core",
+                source_path="registry/packs/rea/rea.ts",
+                registry_package_path="registry/packs/rea",
             )
             expected_agent = CORE_AGENT_GOLDEN.read_text(encoding="utf-8")
             self.assertEqual(canonical_json(res_agent.artifacts[0]), expected_agent)
@@ -1057,8 +1057,8 @@ class Claim(
             res_claim = verify_deterministic_elaboration(
                 claim_py,
                 scope={},
-                source_path="registry/core/src/rea.ts",
-                registry_package_path="registry/core",
+                source_path="registry/packs/rea/rea.ts",
+                registry_package_path="registry/packs/rea",
             )
             expected_claim = CORE_CLAIM_GOLDEN.read_text(encoding="utf-8")
             self.assertEqual(canonical_json(res_claim.artifacts[0]), expected_claim)

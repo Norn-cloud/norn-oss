@@ -21,15 +21,14 @@ use utoipa::ToSchema;
 use crate::authz::{Operation, ReadCapability};
 use crate::host::DevHost;
 use crate::object_routes::{ObjectAccess, uniform_gate, uniform_sources_gate};
-use crate::question_routes::{AdHocQuestions, QuestionRuntime, QuestionSnapshot, exact_or_refuse};
+use crate::question_routes::{
+    AdHocQuestions, QuestionRuntime, QuestionSnapshot, WorldQuestions, exact_or_refuse,
+};
 use crate::refusal::Refusal;
 use crate::scope::{CellScope, ScopeQuery};
 
-/// Committed versions sent per sync batch.
 const SYNC_BATCH: usize = 5_000;
-/// Engine steps one answer may take before it refuses.
 pub const MAX_STEPS: u32 = norn_cell::analytics::MAX_ENGINE_STEPS;
-/// Lifetime of the presigned URLs a load reads and lands through, in seconds.
 const LOAD_URL_SECONDS: u64 = 900;
 
 /// One engine operation, as the host sends it: `POST /v1/<op>` with `body`.
@@ -218,8 +217,6 @@ pub struct EngineQuestions<'a, E: SqlEngine> {
 }
 
 impl<'a, E: SqlEngine> EngineQuestions<'a, E> {
-    /// Answer `inner`'s questions on the engine `transport` reaches, for the
-    /// cell bound to `scope`.
     #[must_use]
     pub fn new(
         inner: &'a dyn AdHocQuestions<E>,
@@ -381,6 +378,9 @@ impl<E: SqlEngine> QuestionRuntime<E> for EngineQuestions<'_, E> {
 }
 
 impl<E: SqlEngine> AdHocQuestions<E> for EngineQuestions<'_, E> {
+    fn in_world(&self, host: &DevHost<E>) -> Result<Option<WorldQuestions<'_, E>>, Refusal> {
+        self.inner.in_world(host)
+    }
     fn definitions(&self) -> &[MetricDefinition] {
         self.inner.definitions()
     }
@@ -2001,7 +2001,8 @@ pub fn record_object<E: SqlEngine>(
     transport: &dyn Transport,
 ) -> Result<crate::privacy::DisclosedQueriedObject, Refusal> {
     use norn_cell::analytics::{PageRequest, PageResponse};
-    let values = uniform_gate(host, scope, actor, object_type, access)?;
+    let (_epoch, reader) =
+        crate::object_routes::collection(host, scope, actor, object_type, access)?;
     let guard = host.cell()?;
     let store = guard.store();
     let ((), source, _snapshot, _start_version) = decided_source(host, store, object_type, |r| {
@@ -2037,6 +2038,28 @@ pub fn record_object<E: SqlEngine>(
         .into_iter()
         .next()
         .ok_or_else(crate::object_routes::not_found)?;
+    let record = ObjectRecord {
+        object_type: object_type.to_owned(),
+        id: row.id.clone(),
+        scope: host.scope().key(),
+        version: row.version,
+        values: row
+            .values
+            .iter()
+            .filter_map(|(name, value)| {
+                Some((
+                    name.clone(),
+                    norn_cell::analytics::runtime_value(value).ok()?,
+                ))
+            })
+            .collect(),
+    };
+    let permits =
+        |capability| crate::object_routes::permitted(host, access, &reader, &record, capability);
+    if !permits(crate::authz::ReadCapability::Population) {
+        return Err(crate::object_routes::not_found());
+    }
+    let values = permits(crate::authz::ReadCapability::Values);
     let marks = dataset_marks(host, store, object_type)?;
     queried(object_type, &host.scope().key(), row, values, &marks)
 }

@@ -1012,6 +1012,7 @@ mod derive_once_recheck {
         let mut artifacts: Vec<ArtifactEnvelope> = Vec::new();
         for dir in [
             "core",
+            "packs/rea",
             "packs/canon",
             "packs/erpnext",
             "packs/shopify",

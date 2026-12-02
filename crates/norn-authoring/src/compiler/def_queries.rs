@@ -38,9 +38,10 @@ impl DefinitionCompiler<'_> {
         checker: &mut Checker,
         expansion: &mut ExpansionBudget,
         source: P<SourceFile>,
+        allow_empty: bool,
     ) -> Result<Vec<Value>, CompileError> {
         let map = self.question_bindings(checker, expansion, source)?;
-        if map.is_empty() {
+        if map.is_empty() && !allow_empty {
             return Err(CompileError::new(
                 "NORN-FLOW-RESULT",
                 "the module declares no Norn.question",
@@ -58,6 +59,7 @@ impl DefinitionCompiler<'_> {
     ) -> Result<Vec<(String, Value)>, CompileError> {
         let mut questions: Vec<(String, Value)> = Vec::new();
         let mut names: HashSet<String> = HashSet::new();
+        let mut accepted: HashSet<P<Node>> = HashSet::new();
         for &stmt in source.as_node().statements() {
             if stmt.kind() == Kind::ExportAssignment {
                 let call = Self::unwrap(stmt.as_export_assignment().expression());
@@ -93,9 +95,37 @@ impl DefinitionCompiler<'_> {
                 let q = self.compile_one_question(checker, expansion, call, &mut names)?;
                 let binding_name = decl.as_variable_declaration().name().text().to_owned();
                 questions.push((binding_name, q));
+                accepted.insert(call);
             }
         }
+        self.refuse_unbound_questions(checker, source.as_node(), &accepted)?;
         Ok(questions)
+    }
+
+    fn refuse_unbound_questions(
+        &mut self,
+        checker: &mut Checker,
+        root: P<Node>,
+        accepted: &HashSet<P<Node>>,
+    ) -> Result<(), CompileError> {
+        let mut pending = vec![root];
+        while let Some(node) = pending.pop() {
+            if node.kind() == Kind::CallExpression
+                && !accepted.contains(&node)
+                && self.call_id(checker, node).as_deref() == Some(QUESTION)
+            {
+                return Err(CompileError::new(
+                    "NORN-FLOW-RESULT",
+                    "questions require named const bindings",
+                    node,
+                ));
+            }
+            node.for_each_child(&mut |child| {
+                pending.push(child);
+                false
+            });
+        }
+        Ok(())
     }
 
     fn compile_one_question(

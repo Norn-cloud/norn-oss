@@ -4,12 +4,12 @@
   "fixtures/law-ir/laws.json#/2/payload": "sha256:0dd50e216754cc7281cd20e1b42878f78ed1f169569daf7f0bf91f54f93cd840",
   "fixtures/law-ir/laws.json#/3/payload": "sha256:02e2c8677811fe09d23f3878d20ec578242782ea144a4f90d4fcc9291f3fb91f",
   "fixtures/law-ir/laws.json#/4/payload": "sha256:e1dc4cd80f3af42b51ad0ad74e8d37721838705c33e6ba0fd3b59ef8879a5977",
-  "registry/core/artifacts/core.EconomicEvent.reversal_matches_original.law.json#/payload": "sha256:a31e10315d7800a57b1a4d8e0cd58a87203dfb8e40ebba778050a231e62c2a52",
-  "registry/core/artifacts/core.Hold.measure_matches_resource.law.json#/payload": "sha256:3aba3b944366c0d72ff89df74b6e7e90ef002240122ab12e1dc8fbdc773d3f32",
-  "registry/core/artifacts/core.HoldableResource.open_holds_within_quantity.law.json#/payload": "sha256:8ace84e2eaa7ab29702c912f35550f28822d5bb3177508ebd21da2e8974b80d8",
-  "registry/core/artifacts/core.ReversibleEvent.no_reversal_of_reversal.law.json#/payload": "sha256:d5c32ee05ab44f2ee6b9bf52df3c01f616a1a8105dc7e19e8155ef1e38b8d20d",
-  "registry/core/artifacts/core.ReversibleEvent.reversal_flag_requires_link.law.json#/payload": "sha256:efe775b331f6ed7e649c2fd68289dfaf2bb8cada087612921e349c55d097571f",
-  "registry/core/artifacts/core.ValuedEvent.effects_balance.law.json#/payload": "sha256:469fbc36b72ad5a20e62e5b1b207a07dc84ee8de36af9232b8880bac40256afd",
-  "registry/core/artifacts/core.ValuedLedgerEffect.currency_matches_event.law.json#/payload": "sha256:2f543c511f048226bec64f8b23dbbe09b567ff772728af38e9bcc8b826fb74d3",
-  "registry/core/artifacts/core.analytics.restatement_policy.law.json#/payload": "sha256:6411cda959ac4fb05c1e95494508beb4a7a2a749cc5518396a04fd2db6410430"
+  "registry/core/artifacts/core.analytics.restatement_policy.law.json#/payload": "sha256:6411cda959ac4fb05c1e95494508beb4a7a2a749cc5518396a04fd2db6410430",
+  "registry/packs/rea/artifacts/core.EconomicEvent.reversal_matches_original.law.json#/payload": "sha256:a31e10315d7800a57b1a4d8e0cd58a87203dfb8e40ebba778050a231e62c2a52",
+  "registry/packs/rea/artifacts/core.Hold.measure_matches_resource.law.json#/payload": "sha256:3aba3b944366c0d72ff89df74b6e7e90ef002240122ab12e1dc8fbdc773d3f32",
+  "registry/packs/rea/artifacts/core.HoldableResource.open_holds_within_quantity.law.json#/payload": "sha256:8ace84e2eaa7ab29702c912f35550f28822d5bb3177508ebd21da2e8974b80d8",
+  "registry/packs/rea/artifacts/core.ReversibleEvent.no_reversal_of_reversal.law.json#/payload": "sha256:d5c32ee05ab44f2ee6b9bf52df3c01f616a1a8105dc7e19e8155ef1e38b8d20d",
+  "registry/packs/rea/artifacts/core.ReversibleEvent.reversal_flag_requires_link.law.json#/payload": "sha256:efe775b331f6ed7e649c2fd68289dfaf2bb8cada087612921e349c55d097571f",
+  "registry/packs/rea/artifacts/core.ValuedEvent.effects_balance.law.json#/payload": "sha256:469fbc36b72ad5a20e62e5b1b207a07dc84ee8de36af9232b8880bac40256afd",
+  "registry/packs/rea/artifacts/core.ValuedLedgerEffect.currency_matches_event.law.json#/payload": "sha256:2f543c511f048226bec64f8b23dbbe09b567ff772728af38e9bcc8b826fb74d3"
 }

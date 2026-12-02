@@ -598,66 +598,112 @@ fn entity_model_refuses_cross_scope_interfaces_extensions_and_refs_across_all_di
     Ok(())
 }
 
+/// A `retail.Sku` subtype whose invariant reads the `acme` extension property.
+fn invariant_subtype(
+    id: &str,
+    scope: &Value,
+) -> Result<ArtifactEnvelope, Box<dyn std::error::Error>> {
+    envelope(
+        id,
+        "entity",
+        scope,
+        &json!([]),
+        &json!({
+            "entityVersion": "2.0",
+            "objectType": {
+                "name": id,
+                "extends": "retail.Sku",
+                "properties": [],
+                "invariants": [{
+                    "id": "reads_ext",
+                    "expression": "self.acme__secret_amount >= 0",
+                    "message": "secret amount must be non-negative"
+                }]
+            }
+        }),
+    )
+}
+
+type Build = fn(&str, &Value) -> Result<ArtifactEnvelope, Box<dyn std::error::Error>>;
+type Check = fn(&[ArtifactEnvelope], &[ArtifactEnvelope]) -> Vec<Diagnostic>;
+/// Label, own scope, sibling scope, `[global, sibling, own]` ids, builder, check.
+type ScopeCase<'a> = (&'a str, &'a Value, &'a Value, [&'a str; 3], Build, Check);
+
+/// Invariants, decide rules (lifecycle writes and rule bindings) and decision
+/// links that reach the `acme` extension: global and sibling-scoped consumers
+/// are refused, same-scope ones admitted, with the extension a candidate or
+/// installed.
 #[test]
-fn entity_invariant_cannot_read_out_of_scope_extension_property() -> TestResult {
+fn invariants_rules_and_decision_links_cannot_target_out_of_scope_extensions() -> TestResult {
     let global = json!({});
     let org_alpha = json!({ "orgId": "org_alpha" });
     let org_beta = json!({ "orgId": "org_beta" });
+    let tenant_a = json!({ "tenantId": "tenant_a" });
+    let tenant_b = json!({ "tenantId": "tenant_b" });
+    let cases: [ScopeCase<'_>; 3] = [
+        (
+            "subtype invariant",
+            &org_alpha,
+            &org_beta,
+            ["retail.GlobalSub", "retail.BetaSub", "retail.AlphaSub"],
+            invariant_subtype,
+            check_entities,
+        ),
+        (
+            "decide rule",
+            &tenant_a,
+            &tenant_b,
+            ["retail.rule_global", "retail.rule_b", "retail.rule_a"],
+            decide_rule,
+            check_set,
+        ),
+        (
+            "decision link over extension",
+            &tenant_a,
+            &tenant_b,
+            [
+                "retail.link_global",
+                "retail.link_beta",
+                "retail.link_alpha",
+            ],
+            decide_link_rule,
+            check_set,
+        ),
+    ];
     let sku = base_sku(&global)?;
     let partner = partner_entity(&global)?;
-    let ext_alpha = sku_extension("acme.SkuExt.entity", &org_alpha)?;
-
-    let subtype_with_inv = |id: &str, scope: &Value| {
-        envelope(
-            id,
-            "entity",
-            scope,
-            &json!([]),
-            &json!({
-                "entityVersion": "2.0",
-                "objectType": {
-                    "name": id,
-                    "extends": "retail.Sku",
-                    "properties": [],
-                    "invariants": [{
-                        "id": "reads_ext",
-                        "expression": "self.acme__secret_amount >= 0",
-                        "message": "secret amount must be non-negative"
-                    }]
-                }
-            }),
-        )
-    };
-
-    for in_base in [false, true] {
-        let base = if in_base {
-            vec![sku.clone(), partner.clone(), ext_alpha.clone()]
-        } else {
-            vec![sku.clone(), partner.clone()]
-        };
-        let run = |sub: ArtifactEnvelope| {
-            let cands = if in_base {
-                vec![sub]
+    for (label, own, sibling, [global_id, sibling_id, own_id], build, check) in cases {
+        let ext = sku_extension("acme.SkuExt.entity", own)?;
+        for in_base in [false, true] {
+            let base = if in_base {
+                vec![sku.clone(), partner.clone(), ext.clone()]
             } else {
-                vec![ext_alpha.clone(), sub]
+                vec![sku.clone(), partner.clone()]
             };
-            check_entities(&cands, &base)
-        };
-        assert_refused(
-            &run(subtype_with_inv("retail.GlobalSub", &global)?),
-            "retail.GlobalSub",
-            &format!("in_base={in_base} global subtype invariant"),
-        );
-        assert_refused(
-            &run(subtype_with_inv("retail.BetaSub", &org_beta)?),
-            "retail.BetaSub",
-            &format!("in_base={in_base} sibling subtype invariant"),
-        );
-        assert_admitted(
-            &run(subtype_with_inv("retail.AlphaSub", &org_alpha)?),
-            "retail.AlphaSub",
-            &format!("in_base={in_base} same-scope subtype invariant"),
-        );
+            let run = |candidate: ArtifactEnvelope| {
+                let cands = if in_base {
+                    vec![candidate]
+                } else {
+                    vec![ext.clone(), candidate]
+                };
+                check(&cands, &base)
+            };
+            assert_refused(
+                &run(build(global_id, &global)?),
+                global_id,
+                &format!("in_base={in_base} global {label}"),
+            );
+            assert_refused(
+                &run(build(sibling_id, sibling)?),
+                sibling_id,
+                &format!("in_base={in_base} sibling {label}"),
+            );
+            assert_admitted(
+                &run(build(own_id, own)?),
+                own_id,
+                &format!("in_base={in_base} same-scope {label}"),
+            );
+        }
     }
     Ok(())
 }
@@ -722,53 +768,10 @@ fn actions_cannot_read_aggregate_link_or_write_out_of_scope_extensions_across_al
     Ok(())
 }
 
-#[test]
-fn lifecycle_writes_and_rule_bindings_cannot_target_out_of_scope_extensions() -> TestResult {
-    let global = json!({});
-    let tenant_a = json!({ "tenantId": "tenant_a" });
-    let tenant_b = json!({ "tenantId": "tenant_b" });
-    let sku = base_sku(&global)?;
-    let partner = partner_entity(&global)?;
-    let ext_a = sku_extension("acme.SkuExt.entity", &tenant_a)?;
-
-    for in_base in [false, true] {
-        let base = if in_base {
-            vec![sku.clone(), partner.clone(), ext_a.clone()]
-        } else {
-            vec![sku.clone(), partner.clone()]
-        };
-        let run = |rule: ArtifactEnvelope| {
-            let cands = if in_base {
-                vec![rule]
-            } else {
-                vec![ext_a.clone(), rule]
-            };
-            check_set(&cands, &base)
-        };
-
-        assert_refused(
-            &run(decide_rule("retail.rule_global", &global)?),
-            "retail.rule_global",
-            &format!("in_base={in_base} global decide rule"),
-        );
-        assert_refused(
-            &run(decide_rule("retail.rule_b", &tenant_b)?),
-            "retail.rule_b",
-            &format!("in_base={in_base} sibling decide rule"),
-        );
-        assert_admitted(
-            &run(decide_rule("retail.rule_a", &tenant_a)?),
-            "retail.rule_a",
-            &format!("in_base={in_base} same-scope decide rule"),
-        );
-    }
-    Ok(())
-}
-
+/// A decide rule whose output adds the `acme__secret_partner` extension link.
 fn decide_link_rule(
     id: &str,
     scope: &Value,
-    link_name: &str,
 ) -> Result<ArtifactEnvelope, Box<dyn std::error::Error>> {
     let mut output_schema = decide_output_schema();
     if let Some(props) = output_schema
@@ -785,7 +788,7 @@ fn decide_link_rule(
                         "op": { "type": "string", "enum": ["add"] },
                         "sourceType": { "type": "string", "enum": ["retail.Sku"] },
                         "sourceKey": { "type": "string" },
-                        "link": { "type": "string", "enum": [link_name] },
+                        "link": { "type": "string", "enum": ["acme__secret_partner"] },
                         "targetType": { "type": "string", "enum": ["retail.Partner"] },
                         "targetKey": { "type": "string" }
                     },
@@ -849,60 +852,6 @@ fn decide_link_rule(
             }
         }),
     )
-}
-
-#[test]
-fn decision_links_cannot_target_out_of_scope_extensions_or_types() -> TestResult {
-    let global = json!({});
-    let tenant_a = json!({ "tenantId": "tenant_a" });
-    let tenant_b = json!({ "tenantId": "tenant_b" });
-    let sku = base_sku(&global)?;
-    let partner = partner_entity(&global)?;
-    let ext_a = sku_extension("acme.SkuExt.entity", &tenant_a)?;
-
-    for in_base in [false, true] {
-        let base = if in_base {
-            vec![sku.clone(), partner.clone(), ext_a.clone()]
-        } else {
-            vec![sku.clone(), partner.clone()]
-        };
-        let run = |rule: ArtifactEnvelope| {
-            let cands = if in_base {
-                vec![rule]
-            } else {
-                vec![ext_a.clone(), rule]
-            };
-            check_set(&cands, &base)
-        };
-        assert_refused(
-            &run(decide_link_rule(
-                "retail.link_global",
-                &global,
-                "acme__secret_partner",
-            )?),
-            "retail.link_global",
-            &format!("in_base={in_base} global decision link over narrower extension"),
-        );
-        assert_refused(
-            &run(decide_link_rule(
-                "retail.link_beta",
-                &tenant_b,
-                "acme__secret_partner",
-            )?),
-            "retail.link_beta",
-            &format!("in_base={in_base} sibling decision link over extension"),
-        );
-        assert_admitted(
-            &run(decide_link_rule(
-                "retail.link_alpha",
-                &tenant_a,
-                "acme__secret_partner",
-            )?),
-            "retail.link_alpha",
-            &format!("in_base={in_base} same-scope decision link over extension"),
-        );
-    }
-    Ok(())
 }
 
 #[test]

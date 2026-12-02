@@ -18,6 +18,9 @@ pub(crate) use plan::{LawMemo, LawWork};
 /// A retained governing law cannot be evaluated completely.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum LawEvaluationError {
+    /// PATH-EQ-1: declared functional paths disagree or cannot resolve identity.
+    #[error("core.graph.invalid_link: declared path equation was refused")]
+    PathEquation,
     /// Inherited or effective-instance laws require B2 resolution.
     #[error("core.laws.unsupported_semantics: law {0} scope unsupported until B2")]
     UnsupportedUntilB2(String),
@@ -51,6 +54,7 @@ impl LawEvaluationError {
             Self::UnsupportedUntilB2(_) | Self::Unsupported(_) | Self::BudgetExceeded => {
                 "core.laws.unsupported_semantics"
             }
+            Self::PathEquation => "core.graph.invalid_link",
             Self::Invalid(_) => "core.laws.unresolved_scope",
             Self::Violated(_) => "core.laws.violated",
             Self::LinkFanOutExceeded { .. } => "core.compute.bound_exceeded",

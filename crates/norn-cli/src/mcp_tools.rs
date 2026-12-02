@@ -688,7 +688,9 @@ pub(crate) fn call_tool(
         | Command::Openapi
         | Command::SourceDigest { .. }
         | Command::Version { .. }
-        | Command::Dev(_) => Err(Refusal::invalid("backend unavailable")),
+        | Command::Dev(_)
+        | Command::Perform(_)
+        | Command::Pack(_) => Err(Refusal::invalid("backend unavailable")),
     }
 }
 

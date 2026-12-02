@@ -449,3 +449,12 @@ fn earliest(left: Option<u64>, right: Option<u64>) -> Option<u64> {
         (None, right) => right,
     }
 }
+
+impl CellCore {
+    pub(crate) fn enable_forks(
+        &mut self,
+        worlds: std::sync::Arc<dyn norn_api::scenarios::RemoteWorlds>,
+    ) {
+        self.tenant.set_remote_worlds(worlds);
+    }
+}

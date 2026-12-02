@@ -10,9 +10,9 @@ use crate::{CheckArgs, run_check_args};
 
 use super::zero_ci::ZERO_CI_DIAGNOSTIC_CODE;
 use super::{
-    CheckSourceRequest, CompileArgs, DashboardArgs, FmtArgs, ProfileArgs, QuestionArgs,
-    execute_check_source, execute_compile, execute_dashboard, execute_fmt, execute_profile,
-    execute_question,
+    CheckSourceRequest, CommandOutput, CompileArgs, DashboardArgs, FmtArgs, ProfileArgs,
+    QuestionArgs, execute_check_source, execute_compile, execute_dashboard, execute_fmt,
+    execute_profile, execute_question,
 };
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -284,6 +284,7 @@ fn ts_question_dashboard_and_profile_refusal() -> TestResult {
         path: question_file.clone(),
         out: None,
         tool_root: None,
+        allow_empty: false,
     });
     assert_eq!(
         question_stdout.exit_code, 0,
@@ -307,6 +308,7 @@ fn ts_question_dashboard_and_profile_refusal() -> TestResult {
         path: question_file,
         out: Some(question_out_path.clone()),
         tool_root: None,
+        allow_empty: false,
     });
     assert_eq!(question_written.exit_code, 0);
     assert_eq!(question_written.stdout, "");
@@ -959,5 +961,154 @@ fn version_subcommand_emits_text_and_checker_abi_json() -> TestResult {
             .and_then(Value::as_str)
             .is_some()
     );
+    Ok(())
+}
+
+const LEAVE_TS: &str = r#"import { Schema } from "effect"
+import { Norn } from "@norn/authoring"
+
+export const Request = Norn.type({
+  name: "leave.Request",
+  title: "Leave request",
+  version: "1.0.0",
+  properties: Schema.Struct({ id: Schema.String, days: Schema.Int }),
+  identity: [{ name: "primary", properties: ["id"] }],
+})
+
+export const MaxDays = Norn.law("max_days", {
+  on: Request,
+  must: request => request.days <= 30,
+  because: "A leave request covers at most 30 days",
+})
+
+const Input = Schema.Struct({ id: Schema.String, days: Schema.Int })
+
+export const Submit = Norn.action({
+  id: "leave.submit",
+  title: "Submit a leave request",
+  version: "1.0.0",
+  scopeRequired: ["orgId", "environmentId"],
+  input: Input,
+  output: Schema.Struct({ id: Schema.String }),
+  idempotent: true,
+  ledgered: true,
+  effect: { kind: "upsert_input_object", type: Request, objectIdField: "id", writeMode: { kind: "create_only" } },
+  writes: [{ type: Request, change: "created" }],
+})
+"#;
+
+fn leave_pack_ts(imports: &str, artifacts: &str) -> String {
+    format!(
+        "import {{ Norn }} from \"@norn/authoring\"\nimport {{ {imports} }} from \"./leave\"\n\nexport const LeavePack = Norn.pack({{\n  id: \"leave.pack\",\n  title: \"Leave\",\n  version: \"1.0.0\",\n  artifacts: [{artifacts}],\n}})\n"
+    )
+}
+
+fn compile_args(path: &Path) -> CompileArgs {
+    CompileArgs {
+        path: path.to_path_buf(),
+        org: Some("org_demo".to_owned()),
+        env: Some("dev".to_owned()),
+        forbid_unsafe_zen: false,
+        out: None,
+        tool_root: Some(tools_norn_ts_root()),
+        pack_json: false,
+        registry: None,
+        root: None,
+        source_path: None,
+        modules: None,
+        allow_empty: false,
+        max_expansion_work: None,
+    }
+}
+
+fn check_dir(dir: &Path) -> CommandOutput {
+    let ts_root = tools_norn_ts_root();
+    execute_check_source(&CheckSourceRequest {
+        source: dir,
+        context: None,
+        base: &[],
+        org: Some("org_demo"),
+        env: Some("dev"),
+        forbid_unsafe_zen: false,
+        tool_root: Some(&ts_root),
+        boundary_root: None,
+    })
+}
+
+#[test]
+fn ts_pack_compiles_to_a_composition_pack_and_check_resolves_its_pins() -> TestResult {
+    let scratch = TempWorkspace::new("composition-pack")?;
+    scratch.write("leave.ts", LEAVE_TS)?;
+    scratch.write(
+        "pack.ts",
+        &leave_pack_ts("MaxDays, Request, Submit", "Request, Submit, MaxDays"),
+    )?;
+
+    let compiled = execute_compile(&compile_args(scratch.path()));
+    assert_eq!(compiled.exit_code, 0, "{compiled:?}");
+    let parsed: Value = serde_json::from_str(&compiled.stdout)?;
+    let pack = parsed
+        .as_array()
+        .and_then(|items| {
+            items
+                .iter()
+                .find(|item| item.get("artifactId").and_then(Value::as_str) == Some("leave.pack"))
+        })
+        .ok_or("compile output has no leave.pack artifact")?;
+    assert_eq!(pack.get("kind"), Some(&json!("business_pack")));
+    assert_eq!(
+        pack.pointer("/payload/artifacts"),
+        Some(&json!([
+            { "artifactId": "leave.Request.entity", "kind": "entity", "version": "1.0.0" },
+            { "artifactId": "leave.submit.action", "kind": "action", "version": "1.0.0" },
+            { "artifactId": "leave.Request.max_days.law", "kind": "law", "version": "1.0.0" },
+        ]))
+    );
+    assert_eq!(
+        pack.pointer("/payload/packKind"),
+        Some(&json!("composition"))
+    );
+
+    let admitted = check_dir(scratch.path());
+    assert_eq!(admitted.exit_code, 0, "{admitted:?}");
+    let report: Value = serde_json::from_str(&admitted.stdout)?;
+    assert_eq!(report.get("admitted").and_then(Value::as_bool), Some(true));
+
+    for (imports, artifacts, code) in [
+        (
+            "Request, Submit",
+            r#"Request, Submit, { artifactId: "leave.Request.max_days.law", version: "2.0.0", kind: "law" }"#,
+            "artifact_set.resolution.version_mismatch",
+        ),
+        (
+            "Request",
+            r#"Request, { artifactId: "leave.Request.min_days.law", version: "1.0.0", kind: "law" }"#,
+            "artifact_set.resolution.missing_dependency",
+        ),
+        (
+            "Submit",
+            r#"Submit, { artifactId: "leave.Request.entity", version: "1.0.0", kind: "law" }"#,
+            "artifact_set.resolution.kind_mismatch",
+        ),
+    ] {
+        scratch.write("pack.ts", &leave_pack_ts(imports, artifacts))?;
+        let refused = check_dir(scratch.path());
+        assert_ne!(refused.exit_code, 0, "{artifacts}: {refused:?}");
+        assert!(
+            refused.stdout.contains(code) || refused.stderr.contains(code),
+            "{artifacts}: expected {code}, got {refused:?}"
+        );
+    }
+
+    scratch.write(
+        "pack.ts",
+        &leave_pack_ts(
+            "Request",
+            r#"Request, { artifactId: "leave.pack", version: "1.0.0", kind: "business_pack" }"#,
+        ),
+    )?;
+    let cyclic = execute_compile(&compile_args(scratch.path()));
+    assert_eq!(cyclic.exit_code, 1, "{cyclic:?}");
+    assert!(cyclic.stdout.contains("NORN-PACK-CYCLE"), "{cyclic:?}");
     Ok(())
 }

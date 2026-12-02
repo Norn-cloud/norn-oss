@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use fixtures::{
     boolean_entity_envelope, check_over_core, core_predicate_law, custom_widened_hold_interface,
     decode_envelopes, deontic_rule_json, errors_of, find_mut, load_pack_values,
-    pack_with_place_sync_rule, read_json, repo_root, zero_hold_literal_rule,
+    pack_with_place_sync_rule, profile_pin, read_json, repo_root, zero_hold_literal_rule,
 };
 use norn_checker::core_preservation::codes as core_codes;
 use norn_checker::interfaces::codes as interface_codes;
@@ -70,7 +70,13 @@ fn assert_core_link_witness(
 
 fn check_single_boolean_entity(entity_id: &str, subject: &str, rules: &Value) -> Vec<Diagnostic> {
     let registry = BTreeSet::<PropertyTypeName>::new();
-    let entity = decode_envelopes(vec![boolean_entity_envelope(entity_id, subject, rules)]);
+    let entity = boolean_entity_envelope(entity_id, subject, rules);
+    let pin = profile_pin(
+        "acme.core",
+        std::slice::from_ref(&entity),
+        &["core.sales_guard"],
+    );
+    let entity = decode_envelopes(vec![entity, pin]);
     check_artifact_set(
         &entity,
         &EntityArtifactSetContext {
@@ -202,7 +208,8 @@ fn transitive_interface_link_widening_emits_core_link_witness() {
 fn constitutional_core_law_defeat_and_shadowing_are_refused_with_witness() {
     // 1. Downstream non-core artifact attempting to shadow a `core.*` law id.
     let mut shadow = read_json(
-        &repo_root().join("registry/core/artifacts/core.Hold.measure_matches_resource.law.json"),
+        &repo_root()
+            .join("registry/packs/rea/artifacts/core.Hold.measure_matches_resource.law.json"),
     );
     shadow["artifactId"] = json!("acme.shadow_hold.law");
     shadow["namespace"] = json!("acme");
@@ -227,7 +234,8 @@ fn constitutional_core_law_defeat_and_shadowing_are_refused_with_witness() {
 
     // 2. Downstream law declaring an exception overriding a `core.*` law id.
     let mut except_core = read_json(
-        &repo_root().join("registry/core/artifacts/core.Hold.measure_matches_resource.law.json"),
+        &repo_root()
+            .join("registry/packs/rea/artifacts/core.Hold.measure_matches_resource.law.json"),
     );
     except_core["artifactId"] = json!("acme.relax_hold.law");
     except_core["namespace"] = json!("acme");
@@ -254,10 +262,9 @@ fn constitutional_core_law_defeat_and_shadowing_are_refused_with_witness() {
     );
 
     // 3. Downstream law contradicting core modality (`never` vs `always` on same predicate).
-    let mut contradict =
-        read_json(&repo_root().join(
-            "registry/core/artifacts/core.ReversibleEvent.reversal_flag_requires_link.law.json",
-        ));
+    let mut contradict = read_json(&repo_root().join(
+        "registry/packs/rea/artifacts/core.ReversibleEvent.reversal_flag_requires_link.law.json",
+    ));
     contradict["artifactId"] = json!("acme.contradict_reversal.law");
     contradict["namespace"] = json!("acme");
     contradict["payload"]["id"] = json!("acme.contradict_reversal");
@@ -758,5 +765,65 @@ fn diagnostic_witness_json_keeps_step_only_format_and_adds_counterexample_additi
     assert_eq!(
         cx_json["witness"]["counterexample"]["stateAssignment"]["quantity"],
         "0"
+    );
+}
+
+/// The trusted base a host installed before profile pins existed: every
+/// shipped `core.` artifact (the L1 core and the REA definitions that then
+/// lived in `registry/core`), and no `*.profile` pin.
+#[allow(
+    clippy::expect_used,
+    reason = "test fixture reads committed registry artifacts"
+)]
+fn original_unpinned_base() -> Vec<Value> {
+    let mut values = Vec::new();
+    for dir in ["registry/core/artifacts", "registry/packs/rea/artifacts"] {
+        let mut paths: Vec<std::path::PathBuf> = std::fs::read_dir(repo_root().join(dir))
+            .expect("registry artifacts")
+            .map(|entry| entry.expect("artifact entry").path())
+            .filter(|path| {
+                path.extension().is_some_and(|ext| ext == "json")
+                    && path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| !name.ends_with(".profile.json"))
+            })
+            .collect();
+        paths.sort();
+        values.extend(paths.iter().map(|path| read_json(path)));
+    }
+    values
+}
+
+/// Receipt-versioned admission: a set installed over the original, unpinned
+/// trusted base keeps the rule it was admitted under, so a writer deriving a
+/// zero `core.Commitment` quantity is still refused as a violation.
+#[test]
+fn an_unpinned_base_keeps_core_law_protection() {
+    let mut pack = load_pack_values("compute-units");
+    let create = find_mut(&mut pack, "compute.capacity_commitment.create.action");
+    create["payload"]["derive"] = json!([
+        { "field": "quantity", "expression": "0", "inputRequired": false }
+    ]);
+    let registry = BTreeSet::<PropertyTypeName>::new();
+    let base = decode_envelopes(original_unpinned_base());
+    let findings = check_artifact_set(
+        &decode_envelopes(pack),
+        &EntityArtifactSetContext {
+            registry: &registry,
+            base: &base,
+            tenant: None,
+        },
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|d| d.code == core_codes::PRESERVATION_VIOLATED
+                && matches!(
+                    d.witness.as_ref().and_then(|w| w.counterexample.as_deref()),
+                    Some(CounterexampleWitness::CoreLawViolation { core_law_id, .. })
+                        if core_law_id == "core.Commitment.positive_quantity"
+                )),
+        "a zero commitment quantity over the unpinned base must be refused: {findings:#?}"
     );
 }

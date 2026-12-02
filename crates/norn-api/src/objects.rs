@@ -9,7 +9,7 @@
 use norn_cell::read::{LinkEdgeRecord, LinkReadPage};
 use norn_cell::{AuthoritativePage, ObjectRecord};
 use norn_ir::RuntimeValue;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use utoipa::ToSchema;
 use utoipa::openapi::schema::{AdditionalProperties, Object, ObjectBuilder, Ref, SchemaType};
@@ -92,7 +92,7 @@ impl NornObjectPage {
 /// One object as a grid query shows it. A row the caller
 /// may count but not read is listed with `withheld: true` and nothing
 /// value-derived: no values and no version.
-#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct NornQueriedRecord {
     /// The concrete object type.

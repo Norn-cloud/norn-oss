@@ -46,6 +46,10 @@ mod obligations;
 #[cfg(feature = "checker")]
 pub use obligations::{OBLIGATIONS_SUMMARY_FORMAT, analyze_obligations_json};
 #[cfg(feature = "checker")]
+mod profile;
+#[cfg(feature = "checker")]
+pub use profile::profile_pin_json;
+#[cfg(feature = "checker")]
 mod ui;
 #[cfg(feature = "checker")]
 pub use ui::renderer_capabilities_json;

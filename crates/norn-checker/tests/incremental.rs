@@ -31,10 +31,10 @@ fn base_catalogs() -> Vec<ArtifactEnvelope> {
 fn fixture() -> Vec<ArtifactEnvelope> {
     let mut pool = vec![units::pack().expect("units")];
     for text in [
-        include_str!("../../../registry/core/artifacts/core.Commitment.interface.json"),
-        include_str!("../../../registry/core/artifacts/core.Resource.interface.json"),
-        include_str!("../../../registry/core/artifacts/core.EconomicEvent.interface.json"),
-        include_str!("../../../registry/core/artifacts/core.Agent.interface.json"),
+        include_str!("../../../registry/packs/rea/artifacts/core.Commitment.interface.json"),
+        include_str!("../../../registry/packs/rea/artifacts/core.Resource.interface.json"),
+        include_str!("../../../registry/packs/rea/artifacts/core.EconomicEvent.interface.json"),
+        include_str!("../../../registry/packs/rea/artifacts/core.Agent.interface.json"),
     ] {
         pool.push(serde_json::from_str(text).expect("REA interface"));
     }

@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use clap::Parser as _;
+
 use norn_api::local_cell::LocalActor;
 use norn_api::scope::ScopeQuery;
 use norn_ir::RuntimeValue;
@@ -80,6 +82,67 @@ fn repo_root() -> PathBuf {
 
 fn crm_source_path() -> PathBuf {
     repo_root().join("tools/norn-ts/fixtures/definitions/crm.source.ts")
+}
+
+/// Keep the CRM read rule intact. These fixtures materialize its account
+/// relation, and bind read actors to that exact ontology identity.
+fn linked_crm_source(scratch: &TempWorkspace) -> Result<PathBuf, Box<dyn Error>> {
+    let source = std::fs::read_to_string(crm_source_path())?;
+    let upsert = r#"  writes: [
+    { type: Contact, change: "created" },
+    { type: Contact, change: "modified" },
+  ],
+  effect: { kind: "upsert_input_object", type: Contact, objectIdField: "contact_id" },"#;
+    if source.matches(upsert).count() != 1 {
+        return Err("CRM fixture upsert changed".into());
+    }
+    // createLinks admits only a create_only upsert whose link target is read
+    // by a required slice entry keyed by the same input field.
+    let source = source.replace(
+        upsert,
+        r#"  writes: [{ type: Contact, change: "created" }],
+  slice: [{ name: "account", type: Account, key: { property: { from: "input", property: "contact_id" } } }],
+  createLinks: [{ link: "account", targetType: Account, targetIdField: "contact_id" }],
+  effect: { kind: "upsert_input_object", type: Contact, objectIdField: "contact_id", writeMode: { kind: "create_only" } },"#,
+    );
+    scratch.write("crm-linked.ts", &(source + r#"
+export const SeedLocalAccount = Norn.action({
+  id: "localtest.account.seed", title: "Synthetic account for the CRM relation", version: "0.1.0",
+  scopeRequired: ["orgId", "environmentId"], idempotent: true, ledgered: true,
+  input: Schema.Struct({ account_id: Schema.String }), output: Schema.Struct({ account_id: Schema.String }),
+  writes: [{ type: Account, change: "created" }],
+  effect: { kind: "upsert_input_object", type: Account, objectIdField: "account_id", writeMode: { kind: "create_only" } },
+})
+"#))
+}
+
+fn represented_crm_actor(id: &str) -> LocalActor {
+    LocalActor::new("m1", vec!["member".to_owned(), "Staff".to_owned()]).representing(
+        norn_ir::entitlement::ObjectRef {
+            object_type: norn_ir::ObjectTypeName("crm.Account".to_owned()),
+            key: id.to_owned(),
+        },
+    )
+}
+
+fn seed_crm_account(cell: &norn_api::local_cell::LocalCell, id: &str) -> TestResult {
+    let query = norn_api::actions::ActionQuery {
+        org_id: Some("org_demo".to_owned()),
+        environment_id: Some("dev".to_owned()),
+        version: None,
+    };
+    let actor = LocalActor::new("m1", vec!["member".to_owned()]);
+    cell.call_action(
+        &query,
+        Some(&actor),
+        "localtest.account.seed",
+        &json!({
+            "input": { "account_id": id }, "idempotencyKey": format!("seed-{id}")
+        })
+        .to_string(),
+    )
+    .map_err(|refusal| format_refusal(&refusal))?;
+    Ok(())
 }
 
 fn crm_ir_path() -> PathBuf {
@@ -213,6 +276,11 @@ fn crm_authz_and_action_steps() -> Vec<Value> {
             "expect": { "ok": false, "refusalCode": "authz.denied" }
         }),
         json!({
+            "op": "action", "actionId": "localtest.account.seed", "idempotencyKey": "seed-c1",
+            "actor": { "userId": "m1", "roles": ["member"] },
+            "input": { "account_id": "c-1" }, "expect": { "ok": true, "assertReceipt": true }
+        }),
+        json!({
             "op": "action",
             "actionId": "crm.contact.upsert",
             "idempotencyKey": "create-c1",
@@ -268,7 +336,8 @@ fn crm_lifecycle_and_read_steps() -> Vec<Value> {
             "op": "get_object",
             "type": "crm.Contact",
             "id": "c-1",
-            "actor": { "userId": "m1", "roles": ["member"] },
+            "actor": { "userId": "m1", "roles": ["member", "Staff"],
+                "represents": { "objectType": "crm.Account", "key": "c-1" } },
             "expect": {
                 "ok": true,
                 "withheld": false,
@@ -281,12 +350,13 @@ fn crm_lifecycle_and_read_steps() -> Vec<Value> {
             "type": "crm.Contact",
             "id": "c-1",
             "actor": { "userId": "v1", "roles": ["viewer"] },
-            "expect": { "ok": true, "withheld": true }
+            "expect": { "ok": false, "refusalCode": "authz.denied" }
         }),
         json!({
             "op": "list_objects",
             "type": "crm.Contact",
-            "actor": { "userId": "m1", "roles": ["member"] },
+            "actor": { "userId": "m1", "roles": ["member", "Staff"],
+                "represents": { "objectType": "crm.Account", "key": "c-1" } },
             "expect": { "ok": true, "count": 1 }
         }),
     ]
@@ -357,7 +427,7 @@ fn norn_test_runs_crm_ts_pack_actions_clock_authz_reads_and_plan_apply() -> Test
         "org": "org_demo",
         "env": "dev",
         "clockMs": 1_767_225_600_000_u64,
-        "pack": { "source": crm_source_path().to_string_lossy() },
+        "pack": { "source": linked_crm_source(&scratch)?.to_string_lossy() },
         "steps": steps
     });
     let scenario_path = scratch.write("crm.scenario.json", &scenario_doc.to_string())?;
@@ -382,9 +452,9 @@ fn norn_test_runs_crm_ts_pack_actions_clock_authz_reads_and_plan_apply() -> Test
 }
 
 #[test]
-fn norn_test_runs_python_pack_with_reserved_core_units_base() -> TestResult {
+fn norn_test_runs_example_scenarios() -> TestResult {
     let scratch = TempWorkspace::new("py-hr")?;
-    let scenario_path = scratch.write(
+    let hr_path = scratch.write(
         "hr.scenario.json",
         &json!({
             "name": "hr-pilot-python",
@@ -398,22 +468,43 @@ fn norn_test_runs_python_pack_with_reserved_core_units_base() -> TestResult {
         })
         .to_string(),
     )?;
-    let output = execute_test(&TestArgs {
-        scenarios: vec![scenario_path],
-        schema: false,
-        source: Some(repo_root().join("tools/norn-py/examples/hr_pilot.py")),
-        artifacts: None,
-        base: vec![repo_root().join("registry/core/artifacts/core.units.json")],
-        org: Some("org_demo".to_owned()),
-        env: Some("dev".to_owned()),
-        json: false,
-    });
-    assert_eq!(
-        output.exit_code, 0,
-        "hr_pilot scenario failed: stdout={} stderr={}",
-        output.stdout, output.stderr
-    );
-    assert!(output.stdout.contains("PASS hr-pilot-python"));
+    let rows = [
+        (
+            "hr-pilot-python",
+            hr_path,
+            Some(repo_root().join("tools/norn-py/examples/hr_pilot.py")),
+            vec![repo_root().join("registry/core/artifacts/core.units.json")],
+        ),
+        (
+            "shift roster: solver receipt retained, refused when forged, published once",
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("examples/shift-roster/roster.scenario.json"),
+            None,
+            Vec::new(),
+        ),
+    ];
+    for (name, scenario, source, base) in rows {
+        let output = execute_test(&TestArgs {
+            scenarios: vec![scenario],
+            schema: false,
+            source,
+            artifacts: None,
+            base,
+            org: Some("org_demo".to_owned()),
+            env: Some("dev".to_owned()),
+            json: false,
+        });
+        assert_eq!(
+            output.exit_code, 0,
+            "{name} failed: stdout={} stderr={}",
+            output.stdout, output.stderr
+        );
+        assert!(
+            output.stdout.contains(&format!("PASS {name}")),
+            "{}",
+            output.stdout
+        );
+    }
     Ok(())
 }
 
@@ -549,6 +640,18 @@ fn norn_dev_requires_session_token_and_rejects_ambiguous_headers() -> TestResult
             ("x-norn-actor", "u2"),
             ("x-norn-roles", "viewer"),
         ],
+        vec![
+            ("x-norn-dev-token", auth.token()),
+            ("x-norn-represents-type", "crm.Account"),
+            ("x-norn-represents-type", "crm.Account"),
+            ("x-norn-represents-key", "a"),
+        ],
+        vec![
+            ("x-norn-dev-token", auth.token()),
+            ("x-norn-represents-type", "crm.Account"),
+            ("x-norn-represents-key", "a"),
+            ("x-norn-represents-key", "b"),
+        ],
     ] {
         let resp = dispatch_http_request(
             &cell,
@@ -568,7 +671,8 @@ fn norn_dev_requires_session_token_and_rejects_ambiguous_headers() -> TestResult
 
 #[test]
 fn norn_dev_http_dispatch_routes_and_literal_plus_path_decoding() -> TestResult {
-    let pack = PackInput::Source(crm_source_path());
+    let scratch = TempWorkspace::new("linked-crm-http")?;
+    let pack = PackInput::Source(linked_crm_source(&scratch)?);
     let cell =
         boot_local_cell("org_demo", "dev", None, None, &[], Some(&pack)).map_err(boot_err)?;
     let auth = test_auth();
@@ -576,7 +680,9 @@ fn norn_dev_http_dispatch_routes_and_literal_plus_path_decoding() -> TestResult 
     let member_headers = [
         ("x-norn-dev-token", tok),
         ("x-norn-actor", "m1"),
-        ("x-norn-roles", "member"),
+        ("x-norn-roles", "member,Staff"),
+        ("x-norn-represents-type", "crm.Account"),
+        ("x-norn-represents-key", "dev+1"),
     ];
     let q = "orgId=org_demo&environmentId=dev";
 
@@ -599,6 +705,7 @@ fn norn_dev_http_dispatch_routes_and_literal_plus_path_decoding() -> TestResult 
         403
     );
 
+    seed_crm_account(&cell, "dev+1")?;
     let call_body = json!({
         "input": { "contact_id": "dev+1", "email": "dev@example.com" },
         "idempotencyKey": "dev-k1"
@@ -636,6 +743,30 @@ fn norn_dev_http_dispatch_routes_and_literal_plus_path_decoding() -> TestResult 
             .and_then(Value::as_str),
         Some("dev+1")
     );
+    // A role alone confers no relation. An unreadable row and an absent row
+    // have the exact same response, with no field payload.
+    let unrelated = [
+        ("x-norn-dev-token", tok),
+        ("x-norn-actor", "other-staff"),
+        ("x-norn-roles", "member,Staff"),
+        ("x-norn-represents-type", "crm.Account"),
+        ("x-norn-represents-key", "unrelated-account"),
+    ];
+    let denied = dispatch_http_request(
+        &cell,
+        &auth,
+        &make_http_request("GET", "/v1/objects/crm.Contact/dev+1", q, &unrelated, ""),
+    );
+    let absent = dispatch_http_request(
+        &cell,
+        &auth,
+        &make_http_request("GET", "/v1/objects/crm.Contact/absent", q, &unrelated, ""),
+    );
+    assert_eq!(denied.status, 404);
+    assert_eq!(absent.status, denied.status);
+    assert_eq!(absent.body, denied.body);
+    let denied_json: Value = serde_json::from_str(&denied.body)?;
+    assert!(denied_json.get("values").is_none());
     assert_eq!(percent_decode_path("a+b%20c")?, "a+b c");
     assert_eq!(percent_decode_query("a+b%20c")?, "a b c");
     assert!(percent_decode_path("bad%ZZ").is_err());
@@ -797,8 +928,8 @@ fn load_packs_preserves_layers_refuses_duplicate_base_and_shares_budget() -> Tes
 fn local_cell_sqlite_db_persists_state_across_reopen() -> TestResult {
     let scratch = TempWorkspace::new("sqlite-persist")?;
     let db_path = scratch.path().join("cell.sqlite");
-    let pack = PackInput::Source(crm_source_path());
-    let member = LocalActor::new("m1", vec!["member".to_owned()]);
+    let pack = PackInput::Source(linked_crm_source(&scratch)?);
+    let member = represented_crm_actor("persist-1");
     let scope_query = ScopeQuery {
         org_id: Some("org_demo".to_owned()),
         environment_id: Some("dev".to_owned()),
@@ -806,6 +937,7 @@ fn local_cell_sqlite_db_persists_state_across_reopen() -> TestResult {
     {
         let cell = boot_local_cell("org_demo", "dev", None, Some(&db_path), &[], Some(&pack))
             .map_err(boot_err)?;
+        seed_crm_account(&cell, "persist-1")?;
         let query = norn_api::actions::ActionQuery {
             org_id: Some("org_demo".to_owned()),
             environment_id: Some("dev".to_owned()),
@@ -833,5 +965,51 @@ fn local_cell_sqlite_db_persists_state_across_reopen() -> TestResult {
         parsed.pointer("/values/email").and_then(Value::as_str),
         Some("p@example.com")
     );
+    Ok(())
+}
+
+#[test]
+fn perform_persists_a_roster_week_across_reopen() -> TestResult {
+    let scratch = TempWorkspace::new("perform-persist")?;
+    let db_path = scratch.path().join("cell.sqlite");
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/shift-roster/roster.ts");
+    let command_line = [
+        "norn",
+        "perform",
+        "roster.week.open",
+        "--source",
+        &source.to_string_lossy(),
+        "--db",
+        &db_path.to_string_lossy(),
+        "--org",
+        "org_demo",
+        "--env",
+        "dev",
+        "--actor",
+        "planner-1",
+        "--role",
+        "member",
+        "--idempotency-key",
+        "open-w49",
+        "--input",
+        r#"{"week_id":"w49"}"#,
+    ];
+    let crate::Command::Perform(args) = crate::Cli::try_parse_from(command_line)?.command else {
+        return Err("`norn perform` must parse as perform".into());
+    };
+    let performed = super::execute_perform(&args);
+    assert_eq!(performed.exit_code, 0, "{performed:?}");
+    let pack = PackInput::Source(source);
+    let reopened = boot_local_cell("org_demo", "dev", None, Some(&db_path), &[], Some(&pack))
+        .map_err(boot_err)?;
+    let actor = LocalActor::new("planner-1", vec!["member".to_owned()]);
+    let scope = ScopeQuery {
+        org_id: Some("org_demo".to_owned()),
+        environment_id: Some("dev".to_owned()),
+    };
+    let week = reopened
+        .get_object(&scope, Some(&actor), "roster.Week", "w49")
+        .map_err(|refusal| format_refusal(&refusal))?;
+    assert!(!week.withheld);
     Ok(())
 }

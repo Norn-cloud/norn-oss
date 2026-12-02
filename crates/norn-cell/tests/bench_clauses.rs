@@ -170,7 +170,7 @@ fn artifacts(case: &Value, remove: Option<&str>) -> Vec<ArtifactEnvelope> {
 
 fn base() -> Vec<ArtifactEnvelope> {
     [
-        include_str!("../../../registry/core/artifacts/core.Process.interface.json"),
+        include_str!("../../../registry/packs/rea/artifacts/core.Process.interface.json"),
         include_str!("../../../registry/core/artifacts/core.units.json"),
     ]
     .into_iter()

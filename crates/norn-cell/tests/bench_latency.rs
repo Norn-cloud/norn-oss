@@ -96,7 +96,7 @@ fn governed_commit_and_law_check_latency_by_history_size() {
         .collect();
     definitions.push(audit_type());
     let interface: ArtifactEnvelope = serde_json::from_str(include_str!(
-        "../../../registry/core/artifacts/core.Process.interface.json"
+        "../../../registry/packs/rea/artifacts/core.Process.interface.json"
     ))
     .expect("core Process");
     let payload = serde_json::to_value(interface.payload.to_json_value()).expect("payload");

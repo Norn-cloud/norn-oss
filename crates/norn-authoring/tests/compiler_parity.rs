@@ -478,6 +478,7 @@ fn golden_definitions_and_schema_parity_matches_ts_compiler()
     let def_cases = [
         (&defs_dir, "fixtures/definitions", "crm", false),
         (&defs_dir, "fixtures/definitions", "jewelry-pricing", true),
+        (&defs_dir, "fixtures/definitions", "pack", false),
         (&schema_dir, "fixtures/schema", "invoice", false),
         (&schema_dir, "fixtures/schema", "precision", false),
     ];
@@ -581,6 +582,7 @@ fn golden_questions_and_dashboards_parity_matches_ts_compiler()
         &program,
         question_vpath,
         CompilerLimits::default(),
+        false,
     )?;
     let QuestionsCompileOutcome::Ok { questions } = question_outcome else {
         return Err("scrap-yield.ts failed to compile questions".into());

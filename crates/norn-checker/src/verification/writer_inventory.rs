@@ -11,7 +11,7 @@ use crate::EffectiveCatalog;
 pub(super) fn writer_inventory(
     pool: &[ArtifactEnvelope],
     registry: &BTreeSet<PropertyTypeName>,
-) -> Result<BTreeSet<LawWriter>, norn_graph::Error<String>> {
+) -> Result<BTreeSet<LawWriter>, norn_datalog::graph::Error<String>> {
     let mut writers: BTreeSet<_> = pool
         .iter()
         .filter(|a| {
@@ -36,14 +36,18 @@ pub(super) fn writer_inventory(
                     // Catalog-only entity artifacts define no object. Malformed or
                     // unavailable object definitions must not disappear here.
                     if !matches!(crate::entity_object_type(payload), Ok(None)) {
-                        return Err(norn_graph::Error::UnknownNode(artifact.artifact_id.clone()));
+                        return Err(norn_datalog::graph::Error::UnknownNode(
+                            artifact.artifact_id.clone(),
+                        ));
                     }
                 }
                 continue;
             }
             Some(Ok(object_type)) => object_type,
             Some(Err(_unresolved)) => {
-                return Err(norn_graph::Error::UnknownNode(artifact.artifact_id.clone()));
+                return Err(norn_datalog::graph::Error::UnknownNode(
+                    artifact.artifact_id.clone(),
+                ));
             }
         };
         for lifecycle in &object_type.lifecycles {

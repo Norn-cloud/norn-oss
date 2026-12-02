@@ -198,6 +198,7 @@ fn run_install_and_backfill_tx<S: SqlEngine>(
 ) -> Result<(InstalledDefinitionSet, Vec<Receipt>), CellError> {
     cell.store.refuse_fork_write()?;
     let actual_version = active_definition_version(&cell.store.conn)?;
+    crate::read::refuse_stale_model(&cell.store.conn, &cell.store.model, actual_version)?;
     check_fork_precondition(cell, actual_version)?;
     let cell_scope =
         crate::definition_scope::effective_cell_scope(&cell.store.conn, Some(cell.scope.as_str()))?;
@@ -261,6 +262,12 @@ fn run_install_and_backfill_tx<S: SqlEngine>(
         backfill,
         authorizer,
         atomic_through,
+    )?;
+    crate::migration::path_equations::validate_candidate_path_equations(
+        &cell.store.conn,
+        &cell.store.model,
+        candidate_model,
+        true,
     )?;
     let checked = crate::migration::validate_candidate_laws(
         &cell.store.conn,

@@ -1,0 +1,7 @@
+{
+  "code": "domain.lifecycle.dead_state",
+  "message": "a lifecycle state is on the chart but no lawful run reaches it: {detail}",
+  "severity": "warning",
+  "since": "0.2.0",
+  "tier": "T3"
+}

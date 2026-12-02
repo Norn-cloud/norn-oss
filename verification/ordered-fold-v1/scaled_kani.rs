@@ -3,11 +3,12 @@ use super::{Rounding, ScaledArithmetic};
 use rust_decimal::Decimal;
 
 fn mode() -> Rounding {
-    match kani::any::<u8>() % 4 {
+    match kani::any::<u8>() % 5 {
         0 => Rounding::Refuse,
         1 => Rounding::TowardZero,
         2 => Rounding::HalfEven,
-        _ => Rounding::HalfAwayFromZero,
+        3 => Rounding::HalfAwayFromZero,
+        _ => Rounding::Floor,
     }
 }
 
@@ -24,6 +25,10 @@ fn rounding_obeys_nearest_and_tie_laws() {
     let actual = result.unwrap();
     match rounding {
         Rounding::Refuse | Rounding::TowardZero => assert_eq!(actual, n / d),
+        Rounding::Floor => {
+            let (n, d) = if d < 0 { (-n, -d) } else { (n, d) };
+            assert!(actual * d <= n && n < (actual + 1) * d);
+        }
         Rounding::HalfEven | Rounding::HalfAwayFromZero => {
             let error = (n - actual * d).abs();
             assert!(2 * error <= d.abs());
@@ -80,7 +85,7 @@ fn scale_validation_and_coefficients_are_exact() {
 fn bounded_binary_operations_match_integer_reference() {
     let a = i128::from(kani::any::<i8>());
     let b = i128::from(kani::any::<i8>());
-    let op = kani::any::<u8>() % 4;
+    let op = kani::any::<u8>() % 5;
     let name = match op {
         0 => "Add",
         1 => "Subtract",
@@ -113,18 +118,20 @@ fn bounded_binary_operations_match_integer_reference() {
 #[kani::unwind(40)]
 fn scaled_intermediate_and_decimal_range_overflow_refuse() {
     let huge = Decimal::from_i128_with_scale(100_000_000_000_000_000_000, 0);
-    let (scale, op, a, b) = match kani::any::<u8>() % 4 {
+    let (scale, op, a, b) = match kani::any::<u8>() % 5 {
         0 => (0, "Multiply", huge, huge),
         1 => (18, "Divide", huge, Decimal::ONE),
         2 => (0, "Add", Decimal::MAX, Decimal::ONE),
         _ => (0, "Subtract", Decimal::MIN, Decimal::ONE),
     };
-    assert!(ScaledArithmetic {
-        scale,
-        rounding: mode()
-    }
-    .binary(op, a, b)
-    .is_err());
+    assert!(
+        ScaledArithmetic {
+            scale,
+            rounding: mode()
+        }
+        .binary(op, a, b)
+        .is_err()
+    );
 }
 
 /// FOLD-RESCALE: bounded coefficients/scales cover all four explicit modes.
@@ -151,6 +158,9 @@ fn explicit_rescale_obeys_exact_and_nearest_laws() {
     let actual = profile.coefficient(result.unwrap()).unwrap();
     match rounding {
         Rounding::Refuse | Rounding::TowardZero => assert_eq!(actual, q),
+        Rounding::Floor => {
+            assert!(actual * denominator <= numerator && numerator < (actual + 1) * denominator)
+        }
         Rounding::HalfEven | Rounding::HalfAwayFromZero => {
             let error = (numerator - actual * denominator).abs();
             assert!(2 * error <= denominator);
@@ -170,12 +180,14 @@ fn explicit_rescale_obeys_exact_and_nearest_laws() {
 fn rescale_invalid_scales_and_full_width_boundaries_refuse() {
     let target: u32 = kani::any();
     kani::assume(target > 18);
-    assert!(ScaledArithmetic {
-        scale: target,
-        rounding: mode()
-    }
-    .rescale(Decimal::ZERO)
-    .is_err());
+    assert!(
+        ScaledArithmetic {
+            scale: target,
+            rounding: mode()
+        }
+        .rescale(Decimal::ZERO)
+        .is_err()
+    );
     let profile = ScaledArithmetic {
         scale: 18,
         rounding: mode(),
@@ -224,21 +236,24 @@ fn exact_division_signed_halves_and_refusals() {
     assert_eq!(result.mantissa(), i128::from(a / 2));
     assert_eq!(result.scale(), 0);
     assert!(site.divide(Decimal::ONE, Decimal::ZERO).is_err());
-    assert!(ScaledArithmetic { scale: 19, ..site }
-        .divide(Decimal::ZERO, Decimal::ONE)
-        .is_err());
+    assert!(
+        ScaledArithmetic { scale: 19, ..site }
+            .divide(Decimal::ZERO, Decimal::ONE)
+            .is_err()
+    );
 }
 
 /// VAL-ROUND: all u32 scales, finite mode choices and inherited/explicit precedence.
 #[kani::proof]
 fn explicit_round_site_requires_a_mode_and_bounds_scale() {
     fn mode(choice: u8) -> Option<super::Rounding> {
-        match choice % 5 {
+        match choice % 6 {
             0 => None,
             1 => Some(super::Rounding::Refuse),
             2 => Some(super::Rounding::TowardZero),
             3 => Some(super::Rounding::HalfEven),
-            _ => Some(super::Rounding::HalfAwayFromZero),
+            4 => Some(super::Rounding::HalfAwayFromZero),
+            _ => Some(super::Rounding::Floor),
         }
     }
     let scale: u32 = kani::any();

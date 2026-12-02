@@ -177,3 +177,56 @@ fn fork_answer_plan<E: SqlEngine>(
     )?;
     disclosed.map_err(Refusal::from_compute)?
 }
+
+fn admit_world_question<'h, 'a, 'r, E: SqlEngine>(
+    host: &'h DevHost<E>,
+    scope: &ScopeQuery,
+    actor: Option<&'a str>,
+    question: &str,
+    runtime: &'r dyn super::AdHocQuestions<E>,
+) -> Result<super::AdmittedQuestion<'h, 'a, 'r>, Refusal> {
+    let named: &'r dyn QuestionRuntime<E> = runtime;
+    let retained = {
+        let _epoch = host.definition_read()?;
+        let cell = host.cell()?;
+        cell.store()
+            .read()
+            .retained_definition(question, None)
+            .map_err(Refusal::host)?
+            .filter(|record| {
+                record.definition.kind == "question"
+                    && record.definition.lifecycle == norn_cell::retained::RetainedLifecycle::Active
+            })
+    };
+    let Some(record) = retained.filter(|_record| runtime.publishes_questions()) else {
+        return admit_named_question(host, scope, actor, question, named);
+    };
+    let actor = actor.ok_or_else(read_denied)?;
+    let ir: norn_ir::QuestionIR =
+        serde_json::from_str(&record.definition.payload).map_err(Refusal::host)?;
+    let (plan, key) = super::admit_ad_hoc(host, scope, actor, &ir, runtime)?;
+    let epoch = super::collection_epoch(host, scope, runtime, actor, &ir)?;
+    Ok((epoch, actor, key, plan))
+}
+
+pub fn get_world_answer<E: SqlEngine>(
+    host: &DevHost<E>,
+    scope: &ScopeQuery,
+    actor: Option<&str>,
+    question: &str,
+    runtime: &dyn super::AdHocQuestions<E>,
+) -> Result<crate::privacy::DisclosedAnswer, Refusal> {
+    let (_epoch, actor, key, plan) = admit_world_question(host, scope, actor, question, runtime)?;
+    super::answer_plan(host, runtime, actor, question, &plan, key)
+}
+
+pub fn get_world_fork_answer<E: SqlEngine>(
+    host: &DevHost<E>,
+    scope: &ScopeQuery,
+    actor: Option<&str>,
+    question: &str,
+    runtime: &dyn super::AdHocQuestions<E>,
+) -> Result<DisclosedForkAnswer, Refusal> {
+    let (_epoch, actor, key, plan) = admit_world_question(host, scope, actor, question, runtime)?;
+    fork_answer_plan(host, runtime, actor, question, &plan, key)
+}

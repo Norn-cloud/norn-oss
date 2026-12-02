@@ -30,7 +30,7 @@ and `ruff_python_formatter` (`0.0.23`, MIT) alongside `norn-canonical`.
   `Link`/`link(...)`, `KeySpec`, `lifecycle`/`transition` guards, `@invariant`,
   `@law`, `fn_ref`, `PackManifest`/`compose_packs`, and `DeploymentSpec`) with
   byte-for-byte golden parity against `tools/norn-py/examples/hr_pilot.py`,
-  `registry/core/artifacts/core.Agent.interface.json`, and
+  `registry/packs/rea/artifacts/core.Agent.interface.json`, and
   `registry/core/artifacts/core.TimeInterval.interface.json`.
 
 ## `ty_python_semantic@0.0.23` status

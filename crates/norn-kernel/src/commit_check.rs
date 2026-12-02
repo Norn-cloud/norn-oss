@@ -338,6 +338,21 @@ pub trait CommitView {
         Ok(None)
     }
 
+    /// Complete incident links, bounded before allocation by the host. PATH-EQ-1
+    /// refuses when the host cannot establish completeness within these limits.
+    ///
+    /// # Errors
+    /// Returns a host read failure.
+    fn bounded_links_of(
+        &self,
+        key: &FactKey,
+        max_records: usize,
+        max_bytes: usize,
+    ) -> Result<Option<Vec<LinkKey>>, Self::Error> {
+        let _ = (key, max_records, max_bytes);
+        Ok(None)
+    }
+
     /// Every live link with the canonical object at either end, in any order
     /// and naming (the check canonicalizes them).
     ///

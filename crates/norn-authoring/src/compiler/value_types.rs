@@ -20,6 +20,8 @@ pub enum Rounding {
     HalfEven,
     /// Round half away from zero.
     HalfAwayFromZero,
+    /// Round toward negative infinity.
+    Floor,
 }
 
 impl Rounding {
@@ -31,6 +33,7 @@ impl Rounding {
             "toward_zero" => Some(Self::TowardZero),
             "half_even" => Some(Self::HalfEven),
             "half_away_from_zero" => Some(Self::HalfAwayFromZero),
+            "floor" => Some(Self::Floor),
             _ => None,
         }
     }
@@ -43,6 +46,7 @@ impl Rounding {
             Self::TowardZero => "toward_zero",
             Self::HalfEven => "half_even",
             Self::HalfAwayFromZero => "half_away_from_zero",
+            Self::Floor => "floor",
         }
     }
 }

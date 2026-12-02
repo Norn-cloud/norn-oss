@@ -26,47 +26,30 @@ const APPROVAL_ID: &str = "ops.melt_approval";
 /// Install the approval gating the melt action, deciders `admin`, signed by
 /// the operator.
 fn gate<E: SqlEngine>(cell: &Cell<E>, expires_in_ms: Option<u64>) {
-    gate_asking(cell, expires_in_ms, "Convert this melt?", None);
+    gate_asking(cell, expires_in_ms, "Convert this melt?", None, &["admin"]);
 }
 
-/// [`gate`], asking `question`, replacing revision `replaces` when given:
-/// installing it again with another question is a new definitions version.
+/// [`gate`], asking `question` of `deciders`, replacing revision `replaces`
+/// when given: installing it again with another question or other deciders
+/// is a new definitions version.
 fn gate_asking<E: SqlEngine>(
     cell: &Cell<E>,
     expires_in_ms: Option<u64>,
     question: &str,
     replaces: Option<u64>,
+    deciders: &[&str],
 ) {
     let mut payload = json!({
         "action": MELT_ACTION,
-        "decider": { "roles": ["admin"] },
+        "decider": { "roles": deciders },
         "question": question,
         "risk": "high",
     });
     if let Some(ms) = expires_in_ms {
         payload["expiresInMs"] = json!(ms);
     }
-    let mut body = json!({ "kind": "approval", "id": APPROVAL_ID, "payload": payload });
-    let (status, admitted) = call(
-        cell,
-        "POST",
-        "/v1/definitions:admit",
-        OPERATOR,
-        &body.to_string(),
-    );
-    assert_eq!(status, 200, "{admitted}");
-    body["signoff"] = json!({ "restatementSha256": admitted["restatementSha256"] });
-    if let Some(revision) = replaces {
-        body["expectedVersion"] = json!(revision);
-    }
-    let (status, installed) = call(
-        cell,
-        "POST",
-        "/v1/definitions:install",
-        OPERATOR,
-        &body.to_string(),
-    );
-    assert_eq!(status, 200, "{installed}");
+    let body = json!({ "kind": "approval", "id": APPROVAL_ID, "payload": payload });
+    step_cell::admit_and_install(cell, body, replaces);
 }
 
 fn melt7(key: &str) -> String {
@@ -336,7 +319,7 @@ fn an_approval_keeps_the_callers_definitions_pin() {
     let (status, parked) = convert_pinned(&cell, pinned, &melt7("operator-pin"));
     assert_eq!(status, 202, "{parked}");
     let id = parked["decision"]["id"].as_str().unwrap().to_owned();
-    gate_asking(&cell, None, "Convert this melt now?", Some(1));
+    gate_asking(&cell, None, "Convert this melt now?", Some(1), &["admin"]);
     assert_ne!(definitions_version(&cell), pinned, "the catalog changed");
     let (status, decided) = decide(&cell, APPROVER, &id, "approve");
     assert_eq!(status, 200, "{decided}");
@@ -668,27 +651,13 @@ fn an_approval_never_executes_under_a_changed_gate() {
     assert_eq!(status, 202, "{parked}");
     let id = parked["decision"]["id"].as_str().unwrap().to_owned();
 
-    let mut revised = json!({ "kind": "approval", "id": APPROVAL_ID,
-        "payload": { "action": MELT_ACTION, "decider": { "roles": ["admin", "member"] },
-                     "question": "Convert this melt?", "risk": "high" } });
-    let (status, admitted) = call(
+    gate_asking(
         &cell,
-        "POST",
-        "/v1/definitions:admit",
-        OPERATOR,
-        &revised.to_string(),
+        None,
+        "Convert this melt?",
+        Some(1),
+        &["admin", "member"],
     );
-    assert_eq!(status, 200, "{admitted}");
-    revised["signoff"] = json!({ "restatementSha256": admitted["restatementSha256"] });
-    revised["expectedVersion"] = json!(1);
-    let (status, installed) = call(
-        &cell,
-        "POST",
-        "/v1/definitions:install",
-        OPERATOR,
-        &revised.to_string(),
-    );
-    assert_eq!(status, 200, "{installed}");
 
     let (status, decided) = decide(&cell, APPROVER, &id, "approve");
     assert_eq!(status, 200, "{decided}");
@@ -710,27 +679,13 @@ fn a_stale_approval_never_drives_its_flow_step() {
     gate(&cell, None);
     let approval = start_gated_run(&cell, "melt-run-stale");
     // Revise the approval gate while keeping the run's pinned action unchanged.
-    let mut revised = json!({ "kind": "approval", "id": APPROVAL_ID,
-        "payload": { "action": MELT_ACTION, "decider": { "roles": ["admin", "member"] },
-                     "question": "Convert this melt?", "risk": "high" } });
-    let (status, admitted) = call(
+    gate_asking(
         &cell,
-        "POST",
-        "/v1/definitions:admit",
-        OPERATOR,
-        &revised.to_string(),
+        None,
+        "Convert this melt?",
+        Some(1),
+        &["admin", "member"],
     );
-    assert_eq!(status, 200, "{admitted}");
-    revised["signoff"] = json!({ "restatementSha256": admitted["restatementSha256"] });
-    revised["expectedVersion"] = json!(1);
-    let (status, installed) = call(
-        &cell,
-        "POST",
-        "/v1/definitions:install",
-        OPERATOR,
-        &revised.to_string(),
-    );
-    assert_eq!(status, 200, "{installed}");
 
     let (status, decided) = decide(&cell, APPROVER, &approval, "approve");
     assert_eq!(status, 200, "{decided}");

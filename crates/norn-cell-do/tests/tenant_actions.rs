@@ -800,6 +800,36 @@ fn every_role_reads_its_access_on_a_tenant_cell() {
     }
 }
 
+#[test]
+fn access_lists_the_live_collections_and_never_the_function_command_record() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut artifacts: Vec<Value> = serde_json::from_str(include_str!(
+        "../../norn-api/tests/function_receipt_set.json"
+    ))
+    .unwrap();
+    for artifact in &mut artifacts {
+        artifact["scope"] = json!({ "orgId": "org_a", "environmentId": "prod" });
+    }
+    let mut cell = provisioned(&directory.path().join("a.sqlite"), &artifacts);
+    let mut asked = |object_type: &str| {
+        cell.tenant
+            .handle(
+                &cell.tokens,
+                &Request {
+                    method: "GET",
+                    path: "/v1/access",
+                    query: &format!("{QUERY}&objectType={object_type}"),
+                    authorization: Some(&user("admin")),
+                    now: NOW,
+                    body: "",
+                },
+            )
+            .status
+    };
+    assert_eq!(asked("demo.Week"), 200);
+    assert_eq!(asked("norn.FunctionCommand"), 403);
+}
+
 /// A flow install adds its run type to a live tenant cell, and the read
 /// rules and `/v1/access` follow at once, with no restart.
 #[test]

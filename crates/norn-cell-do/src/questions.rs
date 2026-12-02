@@ -422,7 +422,9 @@ impl<E: SqlEngine> QuestionRuntime<E> for DerivedRuntime<'_> {
                     .into(),
                 id: row.map_or(question, |row| row.id.as_str()).into(),
                 scope: key,
-                attributes: BTreeMap::new(),
+                attributes: row.map_or_else(crate::reads::collection_attributes, |row| {
+                    crate::reads::row_attributes(&row.values)
+                }),
             },
             BTreeMap::new(),
             Binding::Unbound(UnboundProfile::HostedRead),
@@ -462,6 +464,16 @@ impl<E: SqlEngine> QuestionRuntime<E> for DerivedRuntime<'_> {
 }
 
 impl<E: SqlEngine> AdHocQuestions<E> for DerivedRuntime<'_> {
+    fn in_world(
+        &self,
+        host: &DevHost<E>,
+    ) -> Result<Option<norn_api::question_routes::WorldQuestions<'_, E>>, Refusal> {
+        let world = self
+            .metrics
+            .questions_at(host, self.request_now_ms.unwrap_or(0))?
+            .with_configured(Some(self.effective_configured_bindings()));
+        Ok(Some(Box::new(world)))
+    }
     fn definitions(&self) -> &[MetricDefinition] {
         &self.derived.definitions
     }

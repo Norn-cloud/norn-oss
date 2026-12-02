@@ -316,26 +316,51 @@ fn reopen_after(sql: &str) -> Result<CellStore, CellError> {
     CellStore::open(&path, model(), StoreOptions::default())
 }
 
+/// Every out-of-band edit of the ledger or receipt table is refused on reopen:
+/// an orphan event at sequence zero and a forged event at their own sequence,
+/// a cleared idempotency key (which would let the same turn commit twice) and
+/// a renumbered receipt (which would skew every later commit number) as a
+/// corrupt ledger, and a receipt numbered below zero or below the exact
+/// integer range at all.
 #[test]
-fn an_orphan_event_at_sequence_zero_is_refused_on_reopen() {
-    let reopened = reopen_after(
-        "INSERT INTO \"_norn_ledger\" (\"seq\", \"commit_seq\", \"world\", \"event\", \"prev_hash\", \"hash\") VALUES (0, 1, 'main', '{\"type\":\"orphan\"}', 'unused', 'unused')",
-    );
-    assert!(
-        matches!(reopened, Err(CellError::LedgerCorrupt { seq: 0, .. })),
-        "{reopened:?}"
-    );
-}
-
-#[test]
-fn a_tampered_ledger_is_refused_on_reopen() {
-    let reopened = reopen_after(
-        "UPDATE \"_norn_ledger\" SET \"event\" = '{\"type\":\"forged\"}' WHERE \"seq\" = 2",
-    );
-    assert!(
-        matches!(reopened, Err(CellError::LedgerCorrupt { seq: 2, .. })),
-        "{reopened:?}"
-    );
+fn out_of_band_ledger_and_receipt_edits_are_refused_on_reopen() {
+    type Refused = fn(&Result<CellStore, CellError>) -> bool;
+    let cases: [(&str, &str, Refused); 6] = [
+        (
+            "orphan event at sequence zero",
+            "INSERT INTO \"_norn_ledger\" (\"seq\", \"commit_seq\", \"world\", \"event\", \"prev_hash\", \"hash\") VALUES (0, 1, 'main', '{\"type\":\"orphan\"}', 'unused', 'unused')",
+            |reopened| matches!(reopened, Err(CellError::LedgerCorrupt { seq: 0, .. })),
+        ),
+        (
+            "tampered ledger event",
+            "UPDATE \"_norn_ledger\" SET \"event\" = '{\"type\":\"forged\"}' WHERE \"seq\" = 2",
+            |reopened| matches!(reopened, Err(CellError::LedgerCorrupt { seq: 2, .. })),
+        ),
+        (
+            "cleared idempotency key",
+            "UPDATE \"_norn_receipt\" SET \"idempotency_key\" = NULL WHERE \"commit_seq\" = 1",
+            |reopened| matches!(reopened, Err(CellError::LedgerCorrupt { .. })),
+        ),
+        (
+            "renumbered receipt",
+            "UPDATE \"_norn_receipt\" SET \"commit_seq\" = 99 WHERE \"commit_seq\" = 2",
+            |reopened| matches!(reopened, Err(CellError::LedgerCorrupt { .. })),
+        ),
+        (
+            "negatively numbered receipt",
+            "INSERT INTO \"_norn_receipt\" SELECT -1, \"world\", NULL, \"request_hash\", \"receipt\", \"receipt_hash\" FROM \"_norn_receipt\" WHERE \"commit_seq\" = 1",
+            Result::is_err,
+        ),
+        (
+            "receipt below the exact integer range",
+            "INSERT INTO \"_norn_receipt\" SELECT -9007199254740993, \"world\", NULL, \"request_hash\", \"receipt\", \"receipt_hash\" FROM \"_norn_receipt\" WHERE \"commit_seq\" = 1",
+            Result::is_err,
+        ),
+    ];
+    for (label, sql, refused) in cases {
+        let reopened = reopen_after(sql);
+        assert!(refused(&reopened), "{label}: {reopened:?}");
+    }
 }
 
 #[test]
@@ -441,41 +466,6 @@ fn the_ledger_verifies_incrementally_from_a_checkpoint() {
         matches!(refused, Err(CellError::LedgerCorrupt { .. })),
         "{refused:?}"
     );
-}
-
-#[test]
-fn receipt_lookup_columns_must_match_the_hashed_receipt() {
-    // A cleared idempotency key would let the same turn commit twice.
-    let reopened = reopen_after(
-        "UPDATE \"_norn_receipt\" SET \"idempotency_key\" = NULL WHERE \"commit_seq\" = 1",
-    );
-    assert!(
-        matches!(reopened, Err(CellError::LedgerCorrupt { .. })),
-        "{reopened:?}"
-    );
-    // A renumbered receipt would skew every later commit number.
-    let reopened =
-        reopen_after("UPDATE \"_norn_receipt\" SET \"commit_seq\" = 99 WHERE \"commit_seq\" = 2");
-    assert!(
-        matches!(reopened, Err(CellError::LedgerCorrupt { .. })),
-        "{reopened:?}"
-    );
-}
-
-#[test]
-fn a_negatively_numbered_receipt_is_refused_on_reopen() {
-    let reopened = reopen_after(
-        "INSERT INTO \"_norn_receipt\" SELECT -1, \"world\", NULL, \"request_hash\", \"receipt\", \"receipt_hash\" FROM \"_norn_receipt\" WHERE \"commit_seq\" = 1",
-    );
-    assert!(reopened.is_err(), "{reopened:?}");
-}
-
-#[test]
-fn a_receipt_below_the_exact_integer_range_is_refused_on_reopen() {
-    let reopened = reopen_after(
-        "INSERT INTO \"_norn_receipt\" SELECT -9007199254740993, \"world\", NULL, \"request_hash\", \"receipt\", \"receipt_hash\" FROM \"_norn_receipt\" WHERE \"commit_seq\" = 1",
-    );
-    assert!(reopened.is_err(), "{reopened:?}");
 }
 
 #[test]

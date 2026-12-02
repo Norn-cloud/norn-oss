@@ -1,0 +1,338 @@
+{
+  "irVersion": "0.1",
+  "artifactId": "rea.profile",
+  "kind": "business_pack",
+  "namespace": "rea",
+  "name": "REA L2 profile pin",
+  "version": "0.1.0",
+  "lifecycle": "active",
+  "scope": {},
+  "dependencies": [
+    {
+      "artifactId": "core.Agent.interface",
+      "kind": "entity",
+      "version": "0.2.0",
+      "required": false
+    },
+    {
+      "artifactId": "core.AgentRole.interface",
+      "kind": "entity",
+      "version": "0.2.0",
+      "required": false
+    },
+    {
+      "artifactId": "core.BalancedConversion.inputs_and_outputs.law",
+      "kind": "law",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "core.BalancedConversion.interface",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "core.Claim.interface",
+      "kind": "entity",
+      "version": "0.2.0",
+      "required": false
+    },
+    {
+      "artifactId": "core.Commitment.interface",
+      "kind": "entity",
+      "version": "0.2.0",
+      "required": false
+    },
+    {
+      "artifactId": "core.Conversion.interface",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "core.DualityExchange.duality_transfers.law",
+      "kind": "law",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "core.DualityExchange.interface",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "core.DualityExchange.participation_agents.law",
+      "kind": "law",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "core.EconomicEvent.reversal_matches_original.law",
+      "kind": "law",
+      "version": "0.2.0",
+      "required": false
+    },
+    {
+      "artifactId": "core.Exchange.interface",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "core.Hold.interface",
+      "kind": "entity",
+      "version": "0.2.0",
+      "required": false
+    },
+    {
+      "artifactId": "core.Hold.measure_matches_resource.law",
+      "kind": "law",
+      "version": "0.2.0",
+      "required": false
+    },
+    {
+      "artifactId": "core.HoldableResource.interface",
+      "kind": "entity",
+      "version": "0.2.0",
+      "required": false
+    },
+    {
+      "artifactId": "core.HoldableResource.open_holds_within_quantity.law",
+      "kind": "law",
+      "version": "0.2.0",
+      "required": false
+    },
+    {
+      "artifactId": "core.LedgerEffect.interface",
+      "kind": "entity",
+      "version": "0.2.0",
+      "required": false
+    },
+    {
+      "artifactId": "core.Process.interface",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "core.Resource.interface",
+      "kind": "entity",
+      "version": "0.2.0",
+      "required": false
+    },
+    {
+      "artifactId": "core.ReversibleEvent.interface",
+      "kind": "entity",
+      "version": "0.2.0",
+      "required": false
+    },
+    {
+      "artifactId": "core.ReversibleEvent.no_reversal_of_reversal.law",
+      "kind": "law",
+      "version": "0.2.0",
+      "required": false
+    },
+    {
+      "artifactId": "core.ReversibleEvent.reversal_flag_requires_link.law",
+      "kind": "law",
+      "version": "0.2.0",
+      "required": false
+    },
+    {
+      "artifactId": "core.ValuedEvent.effects_balance.law",
+      "kind": "law",
+      "version": "0.2.0",
+      "required": false
+    },
+    {
+      "artifactId": "core.ValuedEvent.interface",
+      "kind": "entity",
+      "version": "0.2.0",
+      "required": false
+    },
+    {
+      "artifactId": "core.ValuedLedgerEffect.currency_matches_event.law",
+      "kind": "law",
+      "version": "0.2.0",
+      "required": false
+    },
+    {
+      "artifactId": "core.ValuedLedgerEffect.interface",
+      "kind": "entity",
+      "version": "0.2.0",
+      "required": false
+    }
+  ],
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/core/src/constitution.rs"
+  },
+  "payload": {
+    "packId": "norn.profile.rea",
+    "packVersion": "0.1.0",
+    "packKind": "composition",
+    "artifacts": [
+      {
+        "artifactId": "core.EconomicEvent.interface",
+        "kind": "entity",
+        "version": "0.2.0"
+      }
+    ],
+    "extensions": {
+      "norn.profile/1.0.0": {
+        "members": [
+          {
+            "artifactId": "core.Agent.interface",
+            "version": "0.2.0",
+            "digest": "b4725fab92b17e590e8314a714f032e0ffa8214a73300093f06a0918f8f9ac94"
+          },
+          {
+            "artifactId": "core.AgentRole.interface",
+            "version": "0.2.0",
+            "digest": "f65ed8222fb2d5092b9c50948c653d8a046b1aea8a1d3975ec1f5e4fee25f593"
+          },
+          {
+            "artifactId": "core.BalancedConversion.inputs_and_outputs.law",
+            "version": "0.1.0",
+            "digest": "95e9f8da4110bd4f944638183c4ccb4c99dfd80c5197e1207398aa05ab229065"
+          },
+          {
+            "artifactId": "core.BalancedConversion.interface",
+            "version": "0.1.0",
+            "digest": "7939d9e83f714ca6b468a8dc8d50d99ff39c4c96814b9f664e1d1ee6f940c815"
+          },
+          {
+            "artifactId": "core.Claim.interface",
+            "version": "0.2.0",
+            "digest": "8124f89cebb285d53d079586b3a001196792677d676a6da3db6bdb7fed47ccdf"
+          },
+          {
+            "artifactId": "core.Commitment.interface",
+            "version": "0.2.0",
+            "digest": "deb2fe1804977324b7b175222ee7356ba4d0b96d3448cdf85d2ef586695bf54f"
+          },
+          {
+            "artifactId": "core.Conversion.interface",
+            "version": "0.1.0",
+            "digest": "8fa9a0c30b99422b62ff9480c51063e5d6d35981a9ab363a1850f80c8c32ad48"
+          },
+          {
+            "artifactId": "core.DualityExchange.duality_transfers.law",
+            "version": "0.1.0",
+            "digest": "1ae306388c6fb20ac5321ed2c26864e439e11083003f1ee97cbea548ec0dae67"
+          },
+          {
+            "artifactId": "core.DualityExchange.interface",
+            "version": "0.1.0",
+            "digest": "ede6688d68cbb64c8830d68bd9ccf248f082b3515e027103477e252b740e08ba"
+          },
+          {
+            "artifactId": "core.DualityExchange.participation_agents.law",
+            "version": "0.1.0",
+            "digest": "bc428b599f7341a52e4ad8ead0437c9b2437cb8bc4b58ba6209360b55c116969"
+          },
+          {
+            "artifactId": "core.EconomicEvent.interface",
+            "version": "0.2.0",
+            "digest": "d7f731febb6166f24918f30d5cdb12d0bb3b728c916083c363bad8ae06784313"
+          },
+          {
+            "artifactId": "core.EconomicEvent.reversal_matches_original.law",
+            "version": "0.2.0",
+            "digest": "dffb943549c6a8f3592b79616ab0897e7f85362266fd6bd00933612667d2db90"
+          },
+          {
+            "artifactId": "core.Exchange.interface",
+            "version": "0.1.0",
+            "digest": "071e07a692eff33aa2a33acdb55fdf9fa78428aae271902f748c3f1d03b0b7c5"
+          },
+          {
+            "artifactId": "core.Hold.interface",
+            "version": "0.2.0",
+            "digest": "2adbd813289ca270e6ab8ad17b1f70d55e3aefb7c650db083b5d1b4d2bb78906"
+          },
+          {
+            "artifactId": "core.Hold.measure_matches_resource.law",
+            "version": "0.2.0",
+            "digest": "463979c7c349fadac85ad07d8145e3abacaf4c7e6b9f5738be18c3ffc9657fa7"
+          },
+          {
+            "artifactId": "core.HoldableResource.interface",
+            "version": "0.2.0",
+            "digest": "ce3a65601efe1b32c7bd5a07e59c6bac510069ab0f2270d502f997a5485d4da6"
+          },
+          {
+            "artifactId": "core.HoldableResource.open_holds_within_quantity.law",
+            "version": "0.2.0",
+            "digest": "bdb8c8c5c4bed40ff35cd670eecd7f943d9280cd6c34b16243b59533daaef2d8"
+          },
+          {
+            "artifactId": "core.LedgerEffect.interface",
+            "version": "0.2.0",
+            "digest": "6d1d2903d9906cb6a59a6f7c8e264ed812c73f59eb3af36cf2b8d0f3cc1da2ea"
+          },
+          {
+            "artifactId": "core.Process.interface",
+            "version": "0.1.0",
+            "digest": "1dc29e5718e92bb75ec87dcf6e44415c354bc37348e508869502e248dceb15da"
+          },
+          {
+            "artifactId": "core.Resource.interface",
+            "version": "0.2.0",
+            "digest": "c35854d4110ae15d733da1f840e4c31c4202b5798a292f10580df31ae6324d1c"
+          },
+          {
+            "artifactId": "core.ReversibleEvent.interface",
+            "version": "0.2.0",
+            "digest": "1893ee9160b77191e000f9a1ac2e6faace5d89e2bb9b453ea239eae93e2f55fa"
+          },
+          {
+            "artifactId": "core.ReversibleEvent.no_reversal_of_reversal.law",
+            "version": "0.2.0",
+            "digest": "0a8351769a3db9da45e97d84cbd20e516e8f133dadb34df0a4f7538600620f93"
+          },
+          {
+            "artifactId": "core.ReversibleEvent.reversal_flag_requires_link.law",
+            "version": "0.2.0",
+            "digest": "df34787d274b7f2362d2af068c07d175a5186ed9a9e1cd974a0e5427239df3a4"
+          },
+          {
+            "artifactId": "core.ValuedEvent.effects_balance.law",
+            "version": "0.2.0",
+            "digest": "6ff51b2b7b79ed3fbb3cbd548641da5dc835c4b900d49f1ac03781378a7bf9dc"
+          },
+          {
+            "artifactId": "core.ValuedEvent.interface",
+            "version": "0.2.0",
+            "digest": "6af3a5384f36e5cb64e59dc6003bca4e9a1ab1bfd031516c5d1eda270768a25c"
+          },
+          {
+            "artifactId": "core.ValuedLedgerEffect.currency_matches_event.law",
+            "version": "0.2.0",
+            "digest": "ed1822e003d0e21e28fcaad7dfa23c6e2cd5a34fa5452ab1210e385ffaa1b792"
+          },
+          {
+            "artifactId": "core.ValuedLedgerEffect.interface",
+            "version": "0.2.0",
+            "digest": "db38c02c76aee1f9dd0dba7d6e14f700d6aba50b47bb71f78032bf8719b35f79"
+          }
+        ],
+        "laws": [
+          "core.BalancedConversion.inputs_and_outputs",
+          "core.DualityExchange.duality_transfers",
+          "core.DualityExchange.participation_agents",
+          "core.EconomicEvent.reversal_matches_original",
+          "core.Hold.measure_matches_resource",
+          "core.HoldableResource.open_holds_within_quantity",
+          "core.ReversibleEvent.no_reversal_of_reversal",
+          "core.ReversibleEvent.reversal_flag_requires_link",
+          "core.ValuedEvent.effects_balance",
+          "core.ValuedLedgerEffect.currency_matches_event"
+        ],
+        "digest": "707c3453ffd891905e002bb655c9b0034228d450a52e619b546941269ebb4bf3"
+      }
+    }
+  }
+}

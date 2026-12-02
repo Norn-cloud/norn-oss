@@ -137,7 +137,7 @@ pub struct ActionQuery {
 }
 
 /// Whether this call committed now or replayed an earlier identical call.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ActionCallOutcome {
     /// The call committed now.
@@ -303,6 +303,7 @@ pub fn call_action<E: SqlEngine>(
             action_id,
             request,
             now,
+            propose: false,
         },
         disclosure,
         None,
@@ -395,6 +396,7 @@ pub(crate) struct ActionCall<'a> {
     pub(crate) action_id: &'a str,
     pub(crate) request: &'a ActionRequest,
     pub(crate) now: LogicalTime,
+    pub(crate) propose: bool,
 }
 
 /// [`call_action`], for an approved call when `approved` (the approved
@@ -422,6 +424,7 @@ pub(crate) fn call_action_bound<E: SqlEngine>(
         action_id,
         request,
         now,
+        propose,
     } = *invocation;
     let actor = actor
         .filter(|actor| !actor.trim().is_empty())
@@ -450,7 +453,11 @@ pub(crate) fn call_action_bound<E: SqlEngine>(
         active_pin,
     )?
     .ok_or_else(action_denied)?;
-    if query.version.is_some_and(|pin| pin != installed_version) {
+    let authority_moved = host
+        .authorizer
+        .authority_version()
+        .is_some_and(|authority| authority != installed_version);
+    if authority_moved || query.version.is_some_and(|pin| pin != installed_version) {
         return Err(stale_pin(&mut cell, approved, principal, attempt)?);
     }
     let model = cell.store().model().clone();
@@ -476,9 +483,10 @@ pub(crate) fn call_action_bound<E: SqlEngine>(
         now,
         trace,
     );
-    let outcome = match through_gate(
+    let outcome = fenced_gate_and_commit(
         host,
         &mut cell,
+        installed_version,
         &catalog,
         &kernel_call,
         &Admitted {
@@ -487,23 +495,46 @@ pub(crate) fn call_action_bound<E: SqlEngine>(
             principal,
             attempt,
             definitions_version: query.version,
+            propose,
         },
-    )? {
-        Gated::Pending(pending) => return Ok(ActionAnswer::Pending(pending)),
-        Gated::Replayed(outcome) => *outcome,
-        Gated::Commit(approval) => commit_call(
-            host,
-            &mut cell,
-            &catalog,
-            &kernel_call,
-            approval.as_deref(),
-            attempt,
-        )?,
+    )?;
+    let outcome = match outcome {
+        Ok(outcome) => outcome,
+        Err(pending) => return Ok(ActionAnswer::Pending(pending)),
     };
     crate::step_pin::require_owned(cell.store(), action_id, &request.idempotency_key, attempt)?;
     let store = cell.store();
     let raw_hash = world_values(host, disclosure, store, actor);
     caller_receipt(store, action_id, request, outcome, raw_hash, key).map(ActionAnswer::Receipt)
+}
+
+/// The gate and the commit of one call, fenced at the definitions `version`
+/// that supplied its authority: every commit in it, retries included,
+/// rechecks that version inside its write transaction.
+fn fenced_gate_and_commit<E: SqlEngine>(
+    host: &DevHost<E>,
+    cell: &mut crate::host::ActionCell<E>,
+    version: u64,
+    catalog: &TypeCatalog<'_>,
+    kernel_call: &norn_kernel::ActionCall<'_>,
+    admitted: &Admitted<'_>,
+) -> Result<Result<ActionOutcome, crate::approvals::PendingAction>, Refusal> {
+    cell.with_definitions_version(version, |cell| {
+        match through_gate(host, cell, catalog, kernel_call, admitted)? {
+            Gated::Pending(pending) => Ok(Err(pending)),
+            Gated::Replayed(outcome) => Ok(Ok(*outcome)),
+            Gated::Commit(approval) => commit_call(
+                host,
+                cell,
+                catalog,
+                kernel_call,
+                approval.as_deref(),
+                admitted.attempt,
+            )
+            .map(Ok),
+        }
+    })
+    .map_err(Refusal::host)?
 }
 
 fn authorize_action_call<'a, E: SqlEngine>(
@@ -669,6 +700,7 @@ struct Admitted<'a> {
     principal: Option<&'a norn_cell::flow_run::RunStarter>,
     attempt: Option<&'a crate::approvals::StepAttempt>,
     definitions_version: Option<u64>,
+    propose: bool,
 }
 
 /// What an approval gate (APPROVAL-1) does with a call.
@@ -704,11 +736,10 @@ fn through_gate<E: SqlEngine>(
         principal,
         attempt,
         definitions_version,
+        propose,
     } = *admitted;
     let action_id = kernel_call.action.action_id.as_str();
     let gate = crate::approvals::gate(cell, action_id)?;
-    // The parked command this exact call is under the gate and the action as
-    // defined now.
     let command = gate
         .as_ref()
         .map(|gate| {
@@ -744,6 +775,9 @@ fn through_gate<E: SqlEngine>(
     let key = &kernel_call.idempotency_key;
     fence_step_key(cell, key, attempt, approval.as_deref())?;
     let Some(gate) = gate else {
+        if propose {
+            return Err(crate::scenarios::approval_required());
+        }
         return Ok(Gated::Commit(None));
     };
     let prepared = norn_kernel::prepare_action_intent(
@@ -759,20 +793,28 @@ fn through_gate<E: SqlEngine>(
                 crate::approvals::semantics_in(cell.store().model(), object_type, property)
             }) =>
         {
+            if propose {
+                return Err(crate::scenarios::approval_required());
+            }
             Ok(Gated::Commit(approval))
         }
         Ok(Prepared::Commit(intent)) => {
             refuse_clock_approval(host, cell, kernel_call, action_id, approval.as_deref())?;
             if approval.is_some() {
+                if propose {
+                    return Err(crate::scenarios::approval_required());
+                }
                 return Ok(Gated::Commit(approval));
             }
             let parked = parked_call(host, cell, kernel_call, admitted, intent.digest)?;
-            Ok(
-                match crate::approvals::hold(cell, &gate, &parked, kernel_call.turn.now)? {
-                    crate::approvals::Held::Pending(pending) => Gated::Pending(pending),
-                    crate::approvals::Held::Approved => Gated::Commit(None),
-                },
-            )
+            let timing = (kernel_call.turn.now, !propose);
+            match crate::approvals::hold(cell, &gate, &parked, timing)? {
+                crate::approvals::Held::Pending(pending) => Ok(Gated::Pending(pending)),
+                crate::approvals::Held::Approved if propose => {
+                    Err(crate::scenarios::approval_required())
+                }
+                crate::approvals::Held::Approved => Ok(Gated::Commit(None)),
+            }
         }
         Err(error) => {
             let refusal = kernel_refusal(host, &kernel_call.actor, action_id, &error);

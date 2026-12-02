@@ -19,6 +19,7 @@ pub use norn_authz::{
     PrincipalInputUnavailable, admit_principal_catalog, holds_role_keys,
     principal_attribute_catalog, resolve_principal_inputs, scope_dimensions,
 };
+pub use norn_authz::{cedar_projection, expand_generic_access_rules};
 
 /// A denied authorization.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]

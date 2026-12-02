@@ -18,6 +18,8 @@ export interface PackOptions {
   readonly modules?: ReadonlyArray<string>
   /** Optional logical provenance `sourcePath` overrides keyed by resolved module path (for validated in-project symlinks). */
   readonly moduleSourcePaths?: ReadonlyMap<string, string>
+  /** Optional registry package path overrides keyed by resolved module path (modules that keep a retained home). */
+  readonly moduleRegistryPaths?: ReadonlyMap<string, string>
   /** Envelope scope of every compiled artifact (`orgId`, `environmentId`, …). */
   readonly scope: Readonly<Record<string, string>>
   /** Registry package path enables active/system envelopes and is used as the checker's read-only base. */
@@ -185,7 +187,7 @@ export function compilePack(dir: string, options: PackOptions): PackResult {
       path: file,
       scope: registryPackagePath ? {} : options.scope,
       sourcePath: options.moduleSourcePaths?.get(file) ?? posix(relative(root, file)),
-      ...(registryPackagePath ? { registryPackagePath } : {}),
+      ...(registryPackagePath ? { registryPackagePath: options.moduleRegistryPaths?.get(file) ?? registryPackagePath } : {}),
     }))
     const compiled = runNativeCompilePackJson({
       target: commonDir(modules),

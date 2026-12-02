@@ -8,11 +8,14 @@
 //! (`GET /v1/objects/{type}/{id}/findings`) for the step's actor under the same
 //! read policy, and returns only counts and the quarantine flag.
 
+use std::collections::BTreeSet;
 use std::ops::Deref;
+use std::sync::RwLock;
 
 use norn_cell::MAIN_WORLD;
 
-use super::policy::{LocalObjectAccess, with_actor};
+use super::function_fixture::{Answers, Fixture, FixtureAuthorities, FixtureDispatch};
+use super::policy::{LocalObjectAccess, with_authority};
 use super::{LocalActor, LocalCell, LocalCellPacks};
 use crate::clock::Clock as _;
 use crate::object_review::get_object_findings;
@@ -46,6 +49,8 @@ pub struct LocalObservationQuality {
 /// An in-memory [`LocalCell`] that also carries the scenario-harness seam.
 pub struct ScenarioCell {
     cell: LocalCell,
+    answers: Answers,
+    function_grants: RwLock<BTreeSet<String>>,
 }
 
 impl Deref for ScenarioCell {
@@ -66,9 +71,40 @@ impl ScenarioCell {
         clock_ms: u64,
         packs: &LocalCellPacks<'_>,
     ) -> Result<Self, Refusal> {
+        let answers = Answers::default();
+        let responder = answers.clone();
         Ok(Self {
-            cell: LocalCell::open_in_memory(scope, clock_ms, packs)?,
+            cell: LocalCell::open_in_memory_answering(scope, clock_ms, packs, move |command| {
+                responder.respond(command)
+            })?,
+            answers,
+            function_grants: RwLock::new(BTreeSet::new()),
         })
+    }
+
+    pub fn grant_function_authorities(&self, authorities: &[String]) -> Result<(), Refusal> {
+        let granted: BTreeSet<String> = authorities.iter().cloned().collect();
+        let mut slot = self.function_grants.write().map_err(Refusal::host)?;
+        self.cell
+            .host
+            .set_result_authorizer(Box::new(FixtureAuthorities(granted.clone())))?;
+        *slot = granted;
+        Ok(())
+    }
+
+    pub fn retain_fixture_receipt(&self, dispatch: &FixtureDispatch) -> Result<String, Refusal> {
+        let cell = &self.cell;
+        let _epoch = cell.definitions_epoch.read().map_err(Refusal::host)?;
+        let grants = self.function_grants.read().map_err(Refusal::host)?.clone();
+        let mut guard = cell.host.cell()?;
+        Fixture {
+            cell: &mut guard,
+            tenant: &cell.host.scope().key(),
+            now: cell.clock.now(),
+            grants,
+            answers: &self.answers,
+        }
+        .retain(dispatch)
     }
 
     /// Capture a trusted local source fixture through the real Core 07 boundary.
@@ -111,15 +147,20 @@ impl ScenarioCell {
     ) -> Result<LocalObservationQuality, Refusal> {
         let cell = &self.cell;
         let _epoch = cell.definitions_epoch.read().map_err(Refusal::host)?;
+        let (version, snapshot) = cell.prepare_read()?;
         let actor_id = actor.map(|caller| caller.user_id.as_str());
-        let reviewed = with_actor(actor, || {
+        let reviewed = with_authority(actor, &cell.policies, &snapshot, || {
             get_object_findings(
                 &cell.host,
                 scope,
                 actor_id,
                 object_type,
                 id,
-                &LocalObjectAccess,
+                &LocalObjectAccess {
+                    snapshot: std::sync::Arc::clone(&snapshot),
+                    host: &cell.host,
+                    version,
+                },
             )
         })?;
         if !self.observed_source_subject(object_type, id)? {

@@ -1,0 +1,154 @@
+{
+  "artifactId": "location.Region.entity",
+  "dependencies": [
+    {
+      "artifactId": "core.value_types.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.2.0"
+    },
+    {
+      "artifactId": "identity.BusinessUnit.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.3.0"
+    },
+    {
+      "artifactId": "party.Brand.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    }
+  ],
+  "irVersion": "0.1",
+  "kind": "entity",
+  "lifecycle": "active",
+  "name": "Region",
+  "namespace": "location",
+  "payload": {
+    "entityVersion": "2.0",
+    "objectType": {
+      "description": "A named, optionally geolocated business or geographic region. Regions nest acyclically through `parent`.",
+      "identity": [
+        {
+          "name": "primary",
+          "properties": [
+            "region_code"
+          ]
+        }
+      ],
+      "implements": [
+        "location.GeoLocated"
+      ],
+      "links": [
+        {
+          "acyclic": true,
+          "cardinality": {
+            "from": "many",
+            "to": "one"
+          },
+          "id": "parent",
+          "target": "location.Region"
+        },
+        {
+          "cardinality": {
+            "from": "many",
+            "to": "one"
+          },
+          "id": "business_unit",
+          "target": "identity.BusinessUnit"
+        },
+        {
+          "cardinality": {
+            "from": "many",
+            "to": "one"
+          },
+          "id": "brand",
+          "target": "party.Brand"
+        }
+      ],
+      "name": "location.Region",
+      "properties": [
+        {
+          "id": "region_code",
+          "type": {
+            "kind": "ref",
+            "name": "core.code"
+          }
+        },
+        {
+          "id": "display_name",
+          "type": {
+            "kind": "ref",
+            "name": "core.display_name"
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "latitude",
+          "type": {
+            "kind": "decimal",
+            "scale": 6
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "longitude",
+          "type": {
+            "kind": "decimal",
+            "scale": 6
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "altitude_m",
+          "type": {
+            "kind": "decimal",
+            "scale": 3
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "accuracy_m",
+          "type": {
+            "kind": "decimal",
+            "scale": 3
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "shape",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "h3_cell",
+          "type": {
+            "kind": "text"
+          }
+        }
+      ],
+      "role": "thing"
+    }
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/place/artifacts/location.Region.entity.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

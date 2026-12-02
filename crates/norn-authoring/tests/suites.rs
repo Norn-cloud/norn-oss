@@ -10,6 +10,8 @@
 
 #[path = "compiler_parity.rs"]
 mod compiler_parity;
+#[path = "composition_pack.rs"]
+mod composition_pack;
 #[path = "corpus_parity.rs"]
 mod corpus_parity;
 #[path = "fmt_parity.rs"]

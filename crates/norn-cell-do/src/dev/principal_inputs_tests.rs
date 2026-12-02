@@ -187,11 +187,11 @@ fn a_dev_cell_keeps_principal_inputs_through_a_rollback_and_a_restart() {
 
     // The first save provisions the cell; nothing declares a principal input.
     let base = saved(&session, &serving, &path, &pack(false));
-    assert!(!keeps(&serving));
+    assert!(!keeps(&serving).principal_inputs);
 
     // A save that declares principal inputs: the column joins the cell.
     assert_eq!(saved(&session, &serving, &path, &pack(true)), base + 1);
-    assert!(keeps(&serving));
+    assert!(keeps(&serving).principal_inputs);
 
     // A call stores a value in it: a document is recorded, then approved by
     // the decision that reads `principal.isAdmin`.
@@ -227,7 +227,7 @@ fn a_dev_cell_keeps_principal_inputs_through_a_rollback_and_a_restart() {
     // The rollback: the set declares none again. The live cell keeps the
     // column, so the save installs and the stored value stays where it was.
     assert_eq!(saved(&session, &serving, &path, &pack(false)), base + 2);
-    assert!(keeps(&serving));
+    assert!(keeps(&serving).principal_inputs);
     assert_eq!(
         recorded_inputs(
             serving.read().expect("serving").as_ref().expect("host"),
@@ -280,13 +280,24 @@ fn dev_admission_refuses_a_catalog_its_access_rules_contradict() {
         pack.push(approve_action("0.1.0", None));
         pack
     };
-    let refused = admit(&with_catalog("long"), 1_000, false)
-        .map(|_admitted| ())
-        .map_err(|refused| refused.diagnostics)
-        .expect_err("refused");
+    let refused = admit(
+        &with_catalog("long"),
+        1_000,
+        norn_api::action_admission::Serving::ACTIONS,
+    )
+    .map(|_admitted| ())
+    .map_err(|refused| refused.diagnostics)
+    .expect_err("refused");
     assert_eq!(
         refused[0]["code"], "artifact_set.policy.principal_catalog_conflict",
         "{refused:?}"
     );
-    assert!(admit(&with_catalog("string"), 1_000, false).is_ok());
+    assert!(
+        admit(
+            &with_catalog("string"),
+            1_000,
+            norn_api::action_admission::Serving::ACTIONS
+        )
+        .is_ok()
+    );
 }

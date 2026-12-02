@@ -1,0 +1,96 @@
+{
+  "artifactId": "location.region.register.action",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "action",
+  "lifecycle": "active",
+  "name": "Register a geographic region",
+  "namespace": "location",
+  "payload": {
+    "actionId": "location.region.register",
+    "effectProgram": {
+      "entityArtifactId": "location.Region.entity",
+      "entityArtifactVersion": "0.1.0",
+      "kind": "upsert_input_object",
+      "objectIdField": "region_code",
+      "objectKind": "location.Region",
+      "writeMode": {
+        "kind": "create_only"
+      }
+    },
+    "idempotent": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "accuracy_m": {
+          "nornType": {
+            "kind": "decimal",
+            "scale": 3
+          },
+          "type": "number"
+        },
+        "display_name": {
+          "type": "string"
+        },
+        "latitude": {
+          "nornType": {
+            "kind": "decimal",
+            "scale": 6
+          },
+          "type": "number"
+        },
+        "longitude": {
+          "nornType": {
+            "kind": "decimal",
+            "scale": 6
+          },
+          "type": "number"
+        },
+        "region_code": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "region_code",
+        "display_name",
+        "latitude",
+        "longitude",
+        "accuracy_m"
+      ],
+      "type": "object"
+    },
+    "ledgered": true,
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "region_code": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "region_code"
+      ],
+      "type": "object"
+    },
+    "preconditions": [
+      "((((latitude >= -90) and (latitude <= 90)) and (longitude >= -180)) and (longitude <= 180)) and (accuracy_m >= 0)"
+    ],
+    "scopeRequired": [
+      "orgId",
+      "environmentId"
+    ],
+    "title": "Register a geographic region",
+    "writes": [
+      {
+        "change": "created",
+        "entityKind": "location.Region"
+      }
+    ]
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/place/artifacts/location.region.register.action.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

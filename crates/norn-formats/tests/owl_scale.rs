@@ -263,6 +263,7 @@ fn owl_scale_admission() {
             ];
             let dirs = [
                 "registry/core/artifacts",
+                "registry/packs/rea/artifacts",
                 "registry/packs/canon/artifacts",
                 "registry/packs/erpnext/artifacts",
                 "registry/packs/shopify/artifacts",

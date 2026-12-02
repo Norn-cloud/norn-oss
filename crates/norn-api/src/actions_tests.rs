@@ -59,6 +59,10 @@ impl Authorizer for Policy {
             Err(read_denied())
         }
     }
+    /// The auditor reads every row whatever its values.
+    fn read_unconditional(&self, request: &ReadRequest<'_>) -> bool {
+        self.read(request).is_ok()
+    }
     fn action(&self, request: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
         if Self::acts(request.actor) {
             Ok(())

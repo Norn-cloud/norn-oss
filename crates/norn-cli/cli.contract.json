@@ -937,6 +937,308 @@
       "args": {},
       "subcommands": {}
     },
+    "pack": {
+      "args": {
+        "project": {
+          "long": "project",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": false,
+          "required": false,
+          "default": [
+            "."
+          ],
+          "values": []
+        }
+      },
+      "subcommands": {
+        "add": {
+          "args": {
+            "from": {
+              "long": "from",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": true,
+              "multiple": false,
+              "required": false,
+              "default": [
+                "Norn-cloud/norn-packs"
+              ],
+              "values": []
+            },
+            "pack": {
+              "long": null,
+              "short": null,
+              "aliases": [],
+              "positional": true,
+              "takes_value": true,
+              "multiple": false,
+              "required": true,
+              "default": [],
+              "values": []
+            },
+            "reference": {
+              "long": "ref",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": true,
+              "multiple": false,
+              "required": false,
+              "default": [
+                "main"
+              ],
+              "values": []
+            },
+            "to": {
+              "long": "to",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": true,
+              "multiple": false,
+              "required": false,
+              "default": [],
+              "values": []
+            }
+          },
+          "subcommands": {}
+        },
+        "diff": {
+          "args": {
+            "pack": {
+              "long": null,
+              "short": null,
+              "aliases": [],
+              "positional": true,
+              "takes_value": true,
+              "multiple": false,
+              "required": true,
+              "default": [],
+              "values": []
+            },
+            "reference": {
+              "long": "ref",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": true,
+              "multiple": false,
+              "required": false,
+              "default": [],
+              "values": []
+            }
+          },
+          "subcommands": {}
+        },
+        "update": {
+          "args": {
+            "pack": {
+              "long": null,
+              "short": null,
+              "aliases": [],
+              "positional": true,
+              "takes_value": true,
+              "multiple": false,
+              "required": true,
+              "default": [],
+              "values": []
+            },
+            "reference": {
+              "long": "ref",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": true,
+              "multiple": false,
+              "required": false,
+              "default": [],
+              "values": []
+            },
+            "resolved": {
+              "long": "resolved",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": true,
+              "multiple": true,
+              "required": false,
+              "default": [],
+              "values": []
+            },
+            "resume": {
+              "long": "continue",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": false,
+              "multiple": false,
+              "required": false,
+              "default": [],
+              "values": [
+                "true",
+                "false"
+              ]
+            },
+            "write": {
+              "long": "write",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": false,
+              "multiple": false,
+              "required": false,
+              "default": [],
+              "values": [
+                "true",
+                "false"
+              ]
+            }
+          },
+          "subcommands": {}
+        }
+      }
+    },
+    "perform": {
+      "args": {
+        "action": {
+          "long": null,
+          "short": null,
+          "aliases": [],
+          "positional": true,
+          "takes_value": true,
+          "multiple": false,
+          "required": true,
+          "default": [],
+          "values": []
+        },
+        "actor": {
+          "long": "actor",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": false,
+          "required": true,
+          "default": [],
+          "values": []
+        },
+        "artifacts": {
+          "long": "artifacts",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": false,
+          "required": false,
+          "default": [],
+          "values": []
+        },
+        "base": {
+          "long": "base",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": true,
+          "required": false,
+          "default": [],
+          "values": []
+        },
+        "clock_ms": {
+          "long": "clock-ms",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": false,
+          "required": false,
+          "default": [],
+          "values": []
+        },
+        "db": {
+          "long": "db",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": false,
+          "required": false,
+          "default": [],
+          "values": []
+        },
+        "env": {
+          "long": "env",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": false,
+          "required": true,
+          "default": [],
+          "values": []
+        },
+        "idempotency_key": {
+          "long": "idempotency-key",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": false,
+          "required": true,
+          "default": [],
+          "values": []
+        },
+        "input": {
+          "long": "input",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": false,
+          "required": true,
+          "default": [],
+          "values": []
+        },
+        "org": {
+          "long": "org",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": false,
+          "required": true,
+          "default": [],
+          "values": []
+        },
+        "roles": {
+          "long": "role",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": true,
+          "required": true,
+          "default": [],
+          "values": []
+        },
+        "source": {
+          "long": "source",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": false,
+          "required": false,
+          "default": [],
+          "values": []
+        }
+      },
+      "subcommands": {}
+    },
     "profile": {
       "args": {
         "path": {
@@ -966,6 +1268,20 @@
     },
     "question": {
       "args": {
+        "allow_empty": {
+          "long": "allow-empty",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": false,
+          "multiple": false,
+          "required": false,
+          "default": [],
+          "values": [
+            "true",
+            "false"
+          ]
+        },
         "out": {
           "long": "out",
           "short": null,

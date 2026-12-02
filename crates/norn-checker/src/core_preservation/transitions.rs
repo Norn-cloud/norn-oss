@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_expr::Value;
 use norn_ir::{ActionRoot, ArtifactEnvelope, JsonValue, PropertyId};
 
+use super::closure::{Decided, Outcome};
 use super::eval::{
     EvalStop, PreconditionVerdict, WORK_BUDGET, apply_derivations, budget_unknown_finding,
     derive_input_dependencies, evaluate_core_rule, expand_assignments, expr_value_to_string,
@@ -74,6 +75,7 @@ pub(super) fn check_fire_transition_action(
     set_fields: &BTreeMap<PropertyId, String>,
     rules: &[GoverningCoreRule],
     findings: &mut Vec<Diagnostic>,
+    decided: &mut Decided,
 ) {
     let Some(lc) = effective.lifecycle(lifecycle_prop) else {
         return;
@@ -127,8 +129,15 @@ pub(super) fn check_fire_transition_action(
         ) else {
             continue;
         };
+        let before = findings.len();
         let Some(assignments) = expand_assignments(&ordered_fields, &finite_domains) else {
             findings.push(budget_unknown_finding(artifact, &root.action_id, &rule.id));
+            decided.record(
+                artifact.artifact_id.as_str(),
+                "action",
+                &rule.id,
+                Outcome::Undecided,
+            );
             continue;
         };
         evaluate_transition_assignments(
@@ -144,6 +153,12 @@ pub(super) fn check_fire_transition_action(
             &assignments,
             &mut work,
             findings,
+        );
+        decided.record(
+            artifact.artifact_id.as_str(),
+            "action",
+            &rule.id,
+            Outcome::of(findings.get(before..).unwrap_or_default()),
         );
     }
 }

@@ -9,6 +9,8 @@
 //! - [`analytics`]: the scrap-yield cell and its admitted question runtime.
 //! - [`policy`]: HOST-READ-1 data-read decisions by the kernel PDP over an
 //!   `AccessIR` policy compiled against the cell model's Cedar projection.
+//! - [`reads`]: the active definitions' declared `norn.read` rules, decided
+//!   for every hosted and dev read of a type they govern.
 //! - [`questions`]: ad-hoc questions over the metrics the active revision
 //!   derives, for the dev host and a hosted cell alike.
 //! - [`seed`]: the public three-systems demo cell, provisioned idempotently.
@@ -34,6 +36,7 @@ pub mod caller;
 pub mod connect;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod connections;
+mod connector_policy;
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
 pub mod dev;
 #[cfg(all(
@@ -50,10 +53,12 @@ pub mod policy;
 pub mod principal;
 pub mod principal_inputs;
 pub mod questions;
+pub mod reads;
 pub mod recorded;
 pub mod reveal;
 mod runs;
 pub use runs::run_due_with_runtime;
+mod scenarios;
 pub mod seed;
 pub mod server;
 pub mod tenant;

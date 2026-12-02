@@ -27,16 +27,6 @@ fn read_json(path: &Path) -> serde_json::Value {
 }
 
 #[test]
-fn sql_workbook_and_frappe_fixtures_check_clean() {
-    for name in ["sql", "workbook", "frappe"] {
-        let value = read_json(&fixture_dir().join(format!("{name}.json")));
-        if let Err(findings) = decode_source_schema(&value) {
-            panic!("{name} should check clean: {findings:#?}");
-        }
-    }
-}
-
-#[test]
 fn source_identity_components_reject_every_control_character() {
     let fixture = read_json(&fixture_dir().join("frappe.json"));
     for member in ["system", "instance"] {

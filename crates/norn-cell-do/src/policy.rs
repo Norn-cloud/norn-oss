@@ -248,211 +248,9 @@ impl RefusalDisclosers {
     }
 }
 
-/// Declared connector grants over `studio-roles/1`: who may see a
-/// workspace's connectors, who may bind a tool, and who may run a binding of
-/// each `runRole`. Studio asks through `POST /v1/access:decide` and holds no
-/// role logic; a change is a new version.
-#[derive(Debug)]
-pub struct ConnectorGrants {
-    /// Identity of this table.
-    pub version: &'static str,
-    /// Roles that may see the workspace's connectors and bindings.
-    pub read: &'static [&'static str],
-    /// Roles that may add, edit and remove tool bindings.
-    pub bind: &'static [&'static str],
-    /// For each binding `runRole`, the roles that may run it.
-    pub run: &'static [(&'static str, &'static [&'static str])],
-}
-
-/// The demo cells' connector grants: every member reads, admins and owners
-/// bind, and a binding runs for its `runRole` and the roles above it.
-pub const CONNECTOR_GRANTS: ConnectorGrants = ConnectorGrants {
-    version: "norn-cell-do-connector-grants/1",
-    read: &["viewer", "member", "admin", "owner"],
-    bind: &["admin", "owner"],
-    run: &[
-        ("member", &["member", "admin", "owner"]),
-        ("admin", &["admin", "owner"]),
-    ],
+pub use crate::connector_policy::{
+    CONNECTOR_GRANTS, ConnectorGrants, ConnectorPolicy, TOOL_BINDING_RESOURCE, WORKSPACE_RESOURCE,
 };
-
-/// The host's Cedar fragment for connector checks: Studio's workspace and
-/// tool-binding resources and the three connector actions, alongside the
-/// projected `Norn` base (actor, scope, roles).
-const CONNECTOR_SCHEMA: &str = "namespace studio {\n  entity Workspace = {\n    scope: Norn::Scope\n  };\n  entity ToolBinding = {\n    scope: Norn::Scope\n  };\n}\nnamespace Norn {\n  action \"connector.read\" appliesTo {\n    principal: [Actor],\n    resource: [studio::Workspace],\n    context: {\n      scope: Scope\n    }\n  };\n  action \"connector.bind\" appliesTo {\n    principal: [Actor],\n    resource: [studio::Workspace],\n    context: {\n      scope: Scope\n    }\n  };\n  action \"connector.run\" appliesTo {\n    principal: [Actor],\n    resource: [studio::ToolBinding],\n    context: {\n      scope: Scope,\n      runRole: String\n    }\n  };\n}\n";
-
-/// The `AccessIR` resource type of a workspace's connector checks.
-pub const WORKSPACE_RESOURCE: &str = "studio.Workspace";
-/// The `AccessIR` resource type of a tool binding's run check.
-pub const TOOL_BINDING_RESOURCE: &str = "studio.ToolBinding";
-
-impl ConnectorGrants {
-    /// This table as an `AccessIR` policy: one rule per action (and per
-    /// binding `runRole`), each a role condition in the cell's org and
-    /// environment; a run rule also requires the binding's `runRole`.
-    #[must_use]
-    pub fn access_policy(&self) -> AccessIr {
-        let granted_to = |granted: &[&str]| {
-            AccessCondition::Role(RoleCondition {
-                any_of: granted.iter().map(|role| (*role).to_owned()).collect(),
-            })
-        };
-        let scope = || AccessScope {
-            dimensions: vec![ScopeDimension::Org, ScopeDimension::Environment],
-        };
-        let mut rules = vec![
-            AccessRule {
-                rule_id: "connector_read".into(),
-                actions: vec!["connector.read".into()],
-                resource_type: ObjectTypeName(WORKSPACE_RESOURCE.to_owned()),
-                scope: scope(),
-                all_of: vec![granted_to(self.read)],
-            },
-            AccessRule {
-                rule_id: "connector_bind".into(),
-                actions: vec!["connector.bind".into()],
-                resource_type: ObjectTypeName(WORKSPACE_RESOURCE.to_owned()),
-                scope: scope(),
-                all_of: vec![granted_to(self.bind)],
-            },
-        ];
-        for (run_role, granted) in self.run {
-            rules.push(AccessRule {
-                rule_id: format!("run_{run_role}"),
-                actions: vec!["connector.run".into()],
-                resource_type: ObjectTypeName(TOOL_BINDING_RESOURCE.to_owned()),
-                scope: scope(),
-                all_of: vec![
-                    granted_to(granted),
-                    AccessCondition::Context(norn_ir::access::ContextCondition {
-                        name: "runRole".into(),
-                        op: norn_ir::access::CompareOp::Eq,
-                        value: norn_ir::access::AccessLiteral::String((*run_role).to_owned()),
-                    }),
-                ],
-            });
-        }
-        AccessIr::with_rules(self.version, rules)
-    }
-
-    /// The compiled policy for the cell of `scope`, with no grant.
-    ///
-    /// # Errors
-    /// The schema or the policy does not compile.
-    pub fn compile(&'static self, scope: &CellScope) -> Result<ConnectorPolicy, SeedError> {
-        let projection = norn_projections::project_cedar_schema(&[], &[], &[]);
-        let schema = AuthzSchema::from_projected_cedarschema_fragments(&[
-            &projection.schema,
-            CONNECTOR_SCHEMA,
-        ])
-        .map_err(|e| SeedError(format!("connector schema: {e}")))?;
-        let compiled = authz::compile(&schema, &self.access_policy())
-            .map_err(|e| SeedError(format!("connector policy: {e}")))?;
-        Ok(ConnectorPolicy {
-            base: Pdp::new(compiled, &[])
-                .map_err(|e| SeedError(format!("connector policy: {e}")))?,
-            key: scope_key(scope),
-            grants: self,
-        })
-    }
-}
-
-/// [`CONNECTOR_GRANTS`] compiled for one cell: Studio's connector checks
-/// (`POST /v1/access:decide`), each decided by the kernel PDP for the
-/// request's verified principal and its own declared roles.
-pub struct ConnectorPolicy {
-    base: Pdp,
-    key: ScopeKey,
-    grants: &'static ConnectorGrants,
-}
-
-impl std::fmt::Debug for ConnectorPolicy {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ConnectorPolicy")
-            .field("version", &self.grants.version)
-            .finish_non_exhaustive()
-    }
-}
-
-impl ConnectorPolicy {
-    /// The rule that permits `caller` to take `action` on the resource
-    /// `(kind, id)`, or `None` (deny). Fails closed before the PDP for an
-    /// action or resource type the policy does not declare, a workspace other
-    /// than this cell's organization, and a run whose binding names no
-    /// declared `runRole` (`run_role`, read by the host from the binding's
-    /// own definition). Otherwise the PDP decides, with only `action` as the
-    /// capability and only the caller's own roles.
-    #[must_use]
-    pub fn decide(
-        &self,
-        caller: &Caller,
-        action: &str,
-        (kind, id): (&str, &str),
-        run_role: Option<&str>,
-    ) -> Option<String> {
-        let (rule, context) = match (action, kind) {
-            ("connector.read" | "connector.bind", WORKSPACE_RESOURCE) if id == self.key.org => (
-                if action == "connector.read" {
-                    "connector_read".to_owned()
-                } else {
-                    "connector_bind".to_owned()
-                },
-                std::collections::BTreeMap::new(),
-            ),
-            ("connector.run", TOOL_BINDING_RESOURCE) => {
-                let run_role = run_role
-                    .filter(|role| self.grants.run.iter().any(|(declared, _)| declared == role))?;
-                (
-                    format!("run_{run_role}"),
-                    std::collections::BTreeMap::from([(
-                        "runRole".to_owned(),
-                        AttrValue::String(run_role.to_owned()),
-                    )]),
-                )
-            }
-            _ => return None,
-        };
-        let actor_kind = match caller.actor_kind {
-            "user" => ActorKind::User,
-            "service" => ActorKind::Service,
-            _ => return None,
-        };
-        let pdp = Pdp::new(
-            self.base.policy_set().clone(),
-            &[CapabilityGrant {
-                subject_id: caller.subject_id.clone(),
-                actor_kind,
-                agent_session_id: None,
-                scope: Some(self.key.clone()),
-                capabilities: vec![action.to_owned()],
-                binding: None,
-            }],
-        )
-        .ok()?;
-        let principal = VerifiedPrincipal::new(
-            caller.subject_id.clone(),
-            actor_kind,
-            None,
-            caller.roles.clone(),
-            std::collections::BTreeMap::new(),
-        );
-        let request = authz::AccessRequest::new(
-            &principal,
-            Some(self.key.clone()),
-            action,
-            action,
-            ResourceInput {
-                object_type: kind.to_owned(),
-                id: id.to_owned(),
-                scope: self.key.clone(),
-                attributes: std::collections::BTreeMap::new(),
-            },
-            context,
-            Binding::Unbound(UnboundProfile::HostedAction),
-        );
-        matches!(pdp.decide(&request), norn_kernel::authz::PdpDecision::Allow).then_some(rule)
-    }
-}
 
 /// The compiled read rules with no grant, one per object type of the cell's
 /// model. They are recompiled when an install changes the model
@@ -603,6 +401,10 @@ pub type RevealSlot = Arc<RwLock<Option<Arc<crate::reveal::RevealPolicy>>>>;
 pub struct ReadPolicy {
     /// The compiled rules with no grant; each request adds its caller's.
     base: Arc<ReadRules>,
+    /// the declared `norn.read` rules of the active definitions,
+    /// installed by the host ([`crate::reads::refresh`]); they decide the
+    /// `AccessIR` conjunct of every type they govern.
+    reads: crate::reads::ReadsSlot,
     key: ScopeKey,
     table: &'static GrantTable,
     caller: Arc<CallerSlot>,
@@ -636,6 +438,7 @@ impl ReadPolicy {
     ) -> Result<Self, SeedError> {
         Ok(Self {
             base: Arc::new(ReadRules::new(ReadRules::compile(object_types)?)),
+            reads: crate::reads::ReadsSlot::default(),
             key: scope_key(scope),
             table,
             caller: Arc::default(),
@@ -659,6 +462,48 @@ impl ReadPolicy {
         Arc::clone(&self.reveal)
     }
 
+    /// The slot the active definitions' declared read rules are installed
+    /// into; until the host installs some, no type is governed.
+    #[must_use]
+    pub fn reads_slot(&self) -> crate::reads::ReadsSlot {
+        Arc::clone(&self.reads)
+    }
+
+    /// The request's verified principal, when it is `subject`.
+    fn verified(&self, subject: &str) -> Option<Caller> {
+        self.caller
+            .current()
+            .filter(|caller| caller.subject_id == subject)
+    }
+
+    /// whether the declared read rules let the request's verified
+    /// principal read what `access` asks (a collection or one row). Denied
+    /// when the rules failed to compile, or when the type is governed and
+    /// the principal is not the request's.
+    fn declared_permits(&self, access: &authz::AccessRequest) -> bool {
+        let Some(reads) = crate::reads::current(&self.reads) else {
+            return false;
+        };
+        if !reads.governs(&access.resource().object_type) {
+            return true;
+        }
+        self.verified(&access.principal().subject_id)
+            .is_some_and(|caller| reads.permits_request(&caller, access))
+    }
+
+    /// whether the declared read rules let the request's verified
+    /// principal read every row of the type `access` names at once.
+    fn declared_unconditional(&self, access: &authz::AccessRequest) -> bool {
+        let Some(reads) = crate::reads::current(&self.reads) else {
+            return false;
+        };
+        if !reads.governs(&access.resource().object_type) {
+            return true;
+        }
+        self.verified(&access.principal().subject_id)
+            .is_some_and(|caller| reads.unconditional(&caller, access))
+    }
+
     /// The read PDP as `GET /v1/access?objectType=` asks it about one
     /// declared role at a time ([`RoleReads`]); it follows the rules'
     /// recompiles, so a type added later is decided like every other.
@@ -666,6 +511,7 @@ impl ReadPolicy {
     pub fn role_reads(&self) -> RoleReads {
         RoleReads {
             base: Arc::clone(&self.base),
+            reads: Arc::clone(&self.reads),
             key: self.key.clone(),
             table: self.table,
         }
@@ -702,18 +548,45 @@ impl ReadPolicy {
     }
 
     /// An object read inside an action: the caller's Values grant on the
-    /// object's type and id, decided by the read PDP.
-    fn action_reads(&self, actor: &str, object_type: &str, id: &str) -> bool {
-        let Some(pdp) = self
+    /// object's type and id, decided by the read PDP. The granted request,
+    /// for the declared read rules to decide next; `None` denies.
+    fn action_grant(
+        &self,
+        actor: &str,
+        object_type: &str,
+        id: &str,
+    ) -> Option<authz::AccessRequest> {
+        let pdp = self
             .pdp_for(actor)
-            .filter(|_| self.reads_type(actor, object_type))
-        else {
-            return false;
-        };
+            .filter(|_| self.reads_type(actor, object_type))?;
         let mut request =
             collection_access_key(&self.key, actor, ReadCapability::Values, object_type);
         id.clone_into(&mut request.resource_mut().id);
-        authz::authorize(&pdp, &request).is_ok()
+        authz::authorize(&pdp, &request).is_ok().then_some(request)
+    }
+
+    /// An object read inside an action: its grant, and the declared read
+    /// rules over the object's committed `values`; an absent
+    /// object's missing values satisfy no row condition.
+    fn action_reads_row(
+        &self,
+        actor: &str,
+        (object_type, id): (&str, &str),
+        values: Option<&norn_kernel::cell_host::JsonObject>,
+    ) -> bool {
+        let Some(mut request) = self.action_grant(actor, object_type, id) else {
+            return false;
+        };
+        request.resource_mut().attributes = values.map_or_else(
+            || {
+                std::collections::BTreeMap::from([(
+                    crate::reads::ROW_MARKER.to_owned(),
+                    AttrValue::Bool(true),
+                )])
+            },
+            crate::reads::row_attributes,
+        );
+        self.declared_permits(&request)
     }
 
     /// Trusted disclosure request for `request` (DIAG-DISCLOSE-1); `None` denies.
@@ -910,10 +783,10 @@ impl Authorizer for ReadPolicy {
     }
 
     fn action_read(&self, request: &ActionReadAuthzRequest<'_>) -> Result<(), ActionDenial> {
-        if self.action_reads(
+        if self.action_reads_row(
             request.actor,
-            request.target.object_type.as_str(),
-            &request.target.key,
+            (request.target.object_type.as_str(), &request.target.key),
+            request.target_values,
         ) {
             Ok(())
         } else {
@@ -926,7 +799,10 @@ impl Authorizer for ReadPolicy {
         request: &ActionReadTypeAuthzRequest<'_>,
     ) -> Result<(), ActionDenial> {
         let object_type = request.object_type.as_str();
-        if self.action_reads(request.actor, object_type, object_type) {
+        if self
+            .action_grant(request.actor, object_type, object_type)
+            .is_some_and(|granted| self.declared_unconditional(&granted))
+        {
             Ok(())
         } else {
             Err(ActionDenial::Invisible)
@@ -1021,10 +897,13 @@ impl Authorizer for ReadPolicy {
                 &request.access.principal().subject_id,
                 &request.access.resource().object_type,
             );
+        let mut granted = request.access.clone();
+        granted.resource_mut().attributes.clear();
         let allowed = asked
             && self
                 .pdp_for(&request.access.principal().subject_id)
-                .is_some_and(|pdp| authz::authorize(&pdp, request.access).is_ok());
+                .is_some_and(|pdp| authz::authorize(&pdp, &granted).is_ok())
+            && self.declared_permits(request.access);
         if allowed {
             Ok(())
         } else {
@@ -1033,7 +912,7 @@ impl Authorizer for ReadPolicy {
     }
 
     fn read_unconditional(&self, request: &ReadRequest<'_>) -> bool {
-        self.read(request).is_ok()
+        self.read(request).is_ok() && self.declared_unconditional(request.access)
     }
 }
 
@@ -1063,6 +942,7 @@ pub fn role_subject(role: &str) -> String {
 /// caller holding only that role would be decided; nothing here grants.
 pub struct RoleReads {
     base: Arc<ReadRules>,
+    reads: crate::reads::ReadsSlot,
     key: ScopeKey,
     table: &'static GrantTable,
 }
@@ -1090,9 +970,30 @@ impl RoleReads {
 
     /// Whether `role` alone may read `capability` of `object_type`: the PDP's
     /// decision, as for any caller holding only that role. The kernel's own
-    /// call records are read by definition writers only, as for a caller.
+    /// call records are read by definition writers only, as for a caller. A
+    /// type the declared read rules govern is permitted only when
+    /// they let the role read every row whatever its values.
     #[must_use]
     pub fn permits(&self, role: &str, capability: ReadCapability, object_type: &str) -> bool {
+        self.granted(role, capability, object_type)
+            && crate::reads::current(&self.reads).is_some_and(|reads| {
+                let subject = role_subject(role);
+                let caller = Caller {
+                    subject_id: subject.clone(),
+                    roles: vec![role.to_owned()],
+                    actor_kind: "user",
+                    role_table: self.table.version,
+                    accountable_person: None,
+                };
+                reads.unconditional(
+                    &caller,
+                    &collection_access_key(&self.key, &subject, capability, object_type),
+                )
+            })
+    }
+
+    /// The grant table's and the host rules' answer for `role` alone.
+    fn granted(&self, role: &str, capability: ReadCapability, object_type: &str) -> bool {
         let roles = [role.to_owned()];
         let kernel_record = object_type == norn_kernel::ACTION_CALL_TYPE
             || object_type == norn_kernel::OWNED_ROWS_TYPE;
@@ -1135,6 +1036,7 @@ impl norn_api::object_routes::ObjectAccess for CellObjectAccess {
             let resource = request.resource_mut();
             row.object_type.clone_into(&mut resource.object_type);
             row.id.clone_into(&mut resource.id);
+            resource.attributes = crate::reads::row_attributes(&row.values);
         }
         Ok(request)
     }

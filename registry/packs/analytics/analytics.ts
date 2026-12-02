@@ -1,6 +1,6 @@
 import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
-import { Agent } from "../../core/src/rea.ts"
+import { Agent } from "../rea/rea.ts"
 
 // ------------------------------------------------------------------ BI metrics
 

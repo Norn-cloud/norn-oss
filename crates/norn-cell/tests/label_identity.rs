@@ -53,14 +53,20 @@ fn definitions() -> &'static [ArtifactEnvelope] {
             "party.Brand.entity",
             "party.Organization.entity",
         ];
-        let mut paths: Vec<PathBuf> = ["core", "packs/canon", "packs/erpnext", "packs/shopify"]
-            .into_iter()
-            .flat_map(|dir| {
-                std::fs::read_dir(root().join(format!("registry/{dir}/artifacts")))
-                    .expect("artifact directory")
-                    .map(|entry| entry.expect("entry").path())
-            })
-            .collect();
+        let mut paths: Vec<PathBuf> = [
+            "core",
+            "packs/rea",
+            "packs/canon",
+            "packs/erpnext",
+            "packs/shopify",
+        ]
+        .into_iter()
+        .flat_map(|dir| {
+            std::fs::read_dir(root().join(format!("registry/{dir}/artifacts")))
+                .expect("artifact directory")
+                .map(|entry| entry.expect("entry").path())
+        })
+        .collect();
         paths.sort();
         paths
             .into_iter()

@@ -61,6 +61,7 @@ mod commit;
 mod commit_check;
 mod commit_order;
 mod commit_versions;
+pub mod constitution;
 mod creator_stamp;
 mod decider;
 pub mod decision_commit;
@@ -97,6 +98,7 @@ pub mod timer_schedule;
 mod version_check;
 // Hosts and the dependency-bounded reference harness share the input codec
 // contract used to bind exact observation continuation payloads.
+pub use commit::check_live_path_equation;
 pub use commit_check::{
     CommitAudit, CommitLawAudit, InvariantEvaluationError, InvariantFailure,
     check_commit_identifiers, check_commit_observed, check_commit_owned_rows,

@@ -75,7 +75,7 @@ fn core_time_is_the_exact_generated_admitted_catalog() {
 }
 
 #[test]
-fn core_time_declares_all_seven_value_types_and_validates_scalars() {
+fn core_time_declares_all_seven_value_types_and_validates_scalars_and_intervals() {
     let names: BTreeSet<String> = catalog().into_iter().map(|def| def.name.0).collect();
     let expected: BTreeSet<String> = [
         "core.time.instant",
@@ -91,101 +91,64 @@ fn core_time_declares_all_seven_value_types_and_validates_scalars() {
     .collect();
     assert_eq!(names, expected);
 
-    let instant = property("instant");
-    assert!(
-        instant
-            .check_runtime_value(&RuntimeValue::from("2025-03-09T14:00:00Z"))
-            .is_ok()
-    );
-    assert!(
-        instant
-            .check_runtime_value(&RuntimeValue::from("2025-03-09"))
-            .is_err()
-    );
-
-    let date = property("date");
-    assert!(
-        date.check_runtime_value(&RuntimeValue::from("2025-03-09"))
-            .is_ok()
-    );
-    assert!(
-        date.check_runtime_value(&RuntimeValue::from("2025-03-09T00:00:00Z"))
-            .is_err()
-    );
-
-    let tz = property("iana_timezone");
-    for valid in [
-        "UTC",
-        "America/New_York",
-        "Europe/London",
-        "America/Argentina/Buenos_Aires",
-        "Etc/GMT+5",
+    for (name, value, admitted) in [
+        ("instant", "2025-03-09T14:00:00Z", true),
+        ("instant", "2025-03-09", false),
+        ("date", "2025-03-09", true),
+        ("date", "2025-03-09T00:00:00Z", false),
+        ("iana_timezone", "UTC", true),
+        ("iana_timezone", "America/New_York", true),
+        ("iana_timezone", "Europe/London", true),
+        ("iana_timezone", "America/Argentina/Buenos_Aires", true),
+        ("iana_timezone", "Etc/GMT+5", true),
+        ("iana_timezone", "", false),
+        ("iana_timezone", "America/New York", false),
+        ("iana_timezone", "/UTC", false),
+        ("iana_timezone", "UTC/", false),
+        ("dst_policy", "shift", false),
+        ("dst_policy", "compatible", false),
+        ("dst_policy", "REJECT", false),
+        ("dst_policy", "", false),
     ] {
-        assert!(
-            tz.check_runtime_value(&RuntimeValue::from(valid)).is_ok(),
-            "valid IANA zone {valid} rejected"
+        assert_eq!(
+            property(name)
+                .check_runtime_value(&RuntimeValue::from(value))
+                .is_ok(),
+            admitted,
+            "core.time.{name} {value:?}"
         );
     }
-    for invalid in ["", "America/New York", "/UTC", "UTC/"] {
-        assert!(
-            tz.check_runtime_value(&RuntimeValue::from(invalid))
-                .is_err(),
-            "invalid IANA zone {invalid} accepted"
-        );
-    }
-
     let policy = property("dst_policy");
     for valid in time::DST_POLICIES {
         assert!(
             policy
                 .check_runtime_value(&RuntimeValue::from(valid))
-                .is_ok()
+                .is_ok(),
+            "core.time.dst_policy {valid:?}"
         );
     }
-    for invalid in ["shift", "compatible", "REJECT", ""] {
-        assert!(
-            policy
-                .check_runtime_value(&RuntimeValue::from(invalid))
-                .is_err()
+
+    for (name, starts_at, ends_at, admitted) in [
+        (
+            "proper_interval",
+            "2025-03-09T14:00:00Z",
+            "2025-03-09T22:00:00Z",
+            true,
+        ),
+        ("proper_interval", "2025-03-09", "2025-03-10", false),
+        ("date_interval", "2025-03-09", "2025-03-10", true),
+        (
+            "date_interval",
+            "2025-03-09T00:00:00Z",
+            "2025-03-10T00:00:00Z",
+            false,
+        ),
+    ] {
+        let record = norn_ir::runtime_object! { "starts_at" => starts_at, "ends_at" => ends_at };
+        assert_eq!(
+            property(name).check_runtime_value(&record).is_ok(),
+            admitted,
+            "core.time.{name} {starts_at:?}..{ends_at:?}"
         );
     }
-}
-
-#[test]
-fn core_time_validates_proper_interval_and_date_interval_records() {
-    let interval = property("proper_interval");
-    assert!(
-        interval
-            .check_runtime_value(&norn_ir::runtime_object! {
-                "starts_at" => "2025-03-09T14:00:00Z",
-                "ends_at" => "2025-03-09T22:00:00Z"
-            })
-            .is_ok()
-    );
-    assert!(
-        interval
-            .check_runtime_value(&norn_ir::runtime_object! {
-                "starts_at" => "2025-03-09",
-                "ends_at" => "2025-03-10"
-            })
-            .is_err()
-    );
-
-    let date_interval = property("date_interval");
-    assert!(
-        date_interval
-            .check_runtime_value(&norn_ir::runtime_object! {
-                "starts_at" => "2025-03-09",
-                "ends_at" => "2025-03-10"
-            })
-            .is_ok()
-    );
-    assert!(
-        date_interval
-            .check_runtime_value(&norn_ir::runtime_object! {
-                "starts_at" => "2025-03-09T00:00:00Z",
-                "ends_at" => "2025-03-10T00:00:00Z"
-            })
-            .is_err()
-    );
 }

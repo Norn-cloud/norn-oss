@@ -1190,10 +1190,32 @@ fn invoice_totals_aggregate_per_their_authoritative_currency() {
     assert_eq!(findings, [], "{findings:?}");
 }
 
+/// An undeclared amount refuses every numeric aggregate (`assert_code` also
+/// requires `FixDefinition` remediation on that refusal), and ratio, price and
+/// balance classes cannot be laundered through the additive sum.
 #[test]
-fn property_additivity_refuses_every_undeclared_numeric_aggregate() {
+fn property_additivity_refuses_undeclared_and_laundered_aggregates() {
     let (metric, question) = sales();
-    for aggregate in ["sum", "average", "min", "max", "count", "count_distinct"] {
+    let undeclared = ["sum", "average", "min", "max", "count", "count_distinct"]
+        .map(|aggregate| (None::<Value>, aggregate, codes::UNDECLARED_ADDITIVITY));
+    let classes = [
+        (
+            Some(json!({"kind":"ratio", "numerator":"weight", "denominator":"volume"})),
+            "sum",
+            codes::RATIO_AGGREGATION,
+        ),
+        (
+            Some(json!({"kind":"non_additive"})),
+            "sum",
+            codes::INVALID_ADDITIVITY,
+        ),
+        (
+            Some(json!({"kind":"semi_additive"})),
+            "sum",
+            codes::SEMI_ADDITIVE_TIME,
+        ),
+    ];
+    for (class, aggregate, expected) in undeclared.into_iter().chain(classes) {
         let mut ontology: Value = serde_json::from_str(ONTOLOGY).expect("ontology");
         let properties = ontology[0]["payload"]["objectType"]["properties"]
             .as_array_mut()
@@ -1202,10 +1224,16 @@ fn property_additivity_refuses_every_undeclared_numeric_aggregate() {
             .iter_mut()
             .find(|p| p["id"] == "net_amount")
             .expect("amount");
-        amount["type"]
-            .as_object_mut()
-            .expect("type")
-            .remove("additivity");
+        let label = format!("{class:?} {aggregate}");
+        match class {
+            Some(class) => amount["type"]["additivity"] = class,
+            None => {
+                amount["type"]
+                    .as_object_mut()
+                    .expect("type")
+                    .remove("additivity");
+            }
+        }
         let mut measure = metric.clone();
         measure["type_params"]["metric_aggregation_params"]["agg"] = json!(aggregate);
         let findings = check_metrics_and_questions(
@@ -1213,45 +1241,11 @@ fn property_additivity_refuses_every_undeclared_numeric_aggregate() {
             &[decode(&question)],
             &catalog(&ontology.to_string()),
         );
-        assert_code(&findings, codes::UNDECLARED_ADDITIVITY);
-        let refusal = findings
-            .iter()
-            .find(|d| d.code == codes::UNDECLARED_ADDITIVITY)
-            .expect("refusal");
-        assert_eq!(
-            refusal.remediation,
-            Some(norn_checker::DiagnosticRemediation::FixDefinition)
+        assert!(
+            findings.iter().any(|d| d.code == expected),
+            "{label}: missing {expected}: {findings:?}"
         );
-    }
-}
-
-#[test]
-fn ratios_prices_and_balances_cannot_be_laundered_through_additive_metrics() {
-    let (metric, question) = sales();
-    for (class, expected) in [
-        (
-            json!({"kind":"ratio", "numerator":"weight", "denominator":"volume"}),
-            codes::RATIO_AGGREGATION,
-        ),
-        (json!({"kind":"non_additive"}), codes::INVALID_ADDITIVITY),
-        (json!({"kind":"semi_additive"}), codes::SEMI_ADDITIVE_TIME),
-    ] {
-        let mut ontology: Value = serde_json::from_str(ONTOLOGY).expect("ontology");
-        let properties = ontology[0]["payload"]["objectType"]["properties"]
-            .as_array_mut()
-            .expect("properties");
-        properties
-            .iter_mut()
-            .find(|p| p["id"] == "net_amount")
-            .expect("amount")["type"]["additivity"] = class;
-        assert_code(
-            &check_metrics_and_questions(
-                &[decode(&metric)],
-                &[decode(&question)],
-                &catalog(&ontology.to_string()),
-            ),
-            expected,
-        );
+        assert_code(&findings, expected);
     }
 }
 
@@ -1514,35 +1508,30 @@ fn a_question_cannot_aggregate_or_window_a_marked_field() {
         catalog_of(&artifacts)
     };
 
-    let measure_findings = check_metrics_and_questions(
-        std::slice::from_ref(&metric),
-        &[decode::<QuestionIR>(&base)],
-        &mark_prop("erpnext.SalesInvoiceItem", "net_amount"),
-    );
-    assert_code(&measure_findings, codes::MARKED_FIELD);
-    assert!(
-        measure_findings
-            .iter()
-            .any(|d| d.code == codes::MARKED_FIELD
-                && d.span
-                    .as_ref()
-                    .is_some_and(|s| s.pointer == "/questions/0/aggregate")),
-        "{measure_findings:?}"
-    );
-
-    let time_findings = check_metrics_and_questions(
-        std::slice::from_ref(&metric),
-        &[decode::<QuestionIR>(&base)],
-        &mark_prop("erpnext.SalesInvoice", "posting_date"),
-    );
-    assert_code(&time_findings, codes::MARKED_FIELD);
-    assert!(
-        time_findings.iter().any(|d| d.code == codes::MARKED_FIELD
-            && d.span
-                .as_ref()
-                .is_some_and(|s| s.pointer == "/questions/0/window")),
-        "{time_findings:?}"
-    );
+    for (object_name, prop_id, pointer) in [
+        (
+            "erpnext.SalesInvoiceItem",
+            "net_amount",
+            "/questions/0/aggregate",
+        ),
+        (
+            "erpnext.SalesInvoice",
+            "posting_date",
+            "/questions/0/window",
+        ),
+    ] {
+        let findings = check_metrics_and_questions(
+            std::slice::from_ref(&metric),
+            &[decode::<QuestionIR>(&base)],
+            &mark_prop(object_name, prop_id),
+        );
+        assert_code(&findings, codes::MARKED_FIELD);
+        assert!(
+            findings.iter().any(|d| d.code == codes::MARKED_FIELD
+                && d.span.as_ref().is_some_and(|s| s.pointer == pointer)),
+            "{object_name}.{prop_id}: {findings:?}"
+        );
+    }
 }
 
 /// A path across a link is evaluated only as a linked time grouping. Grouping

@@ -676,40 +676,29 @@ fn action_transitions_are_checked_against_the_effective_machine() {
             action,
         ])
     };
+    let unknown = vec![(
+        codes::UNKNOWN_TRANSITION.to_owned(),
+        "/payload/effectProgram/transition".to_owned(),
+    )];
     // `reject` is declared by the purchase order and dropped by the rush
-    // subtype, which narrows its status lifecycle.
-    assert_eq!(
-        set(transition_action(
-            "commerce.PurchaseOrder",
-            "commerce.PurchaseOrder.entity",
-            "status",
-            "reject"
-        )),
-        Vec::new()
-    );
-    assert_eq!(
-        set(transition_action(
-            "commerce.RushPurchaseOrder",
-            "commerce.RushPurchaseOrder.entity",
-            "status",
-            "reject"
-        )),
-        vec![(
-            codes::UNKNOWN_TRANSITION.to_owned(),
-            "/payload/effectProgram/transition".to_owned()
-        )]
-    );
-    // `pay` is inherited unchanged: the subtype does not redeclare the
-    // payment lifecycle.
-    assert_eq!(
-        set(transition_action(
-            "commerce.RushPurchaseOrder",
-            "commerce.RushPurchaseOrder.entity",
-            "payment_status",
-            "pay"
-        )),
-        Vec::new()
-    );
+    // subtype, which narrows its status lifecycle; `pay` is inherited
+    // unchanged: the subtype does not redeclare the payment lifecycle.
+    for (object, lifecycle, transition, expected) in [
+        ("PurchaseOrder", "status", "reject", Vec::new()),
+        ("RushPurchaseOrder", "status", "reject", unknown),
+        ("RushPurchaseOrder", "payment_status", "pay", Vec::new()),
+    ] {
+        assert_eq!(
+            set(transition_action(
+                &format!("commerce.{object}"),
+                &format!("commerce.{object}.entity"),
+                lifecycle,
+                transition
+            )),
+            expected,
+            "{object} {transition}"
+        );
+    }
 }
 
 #[test]

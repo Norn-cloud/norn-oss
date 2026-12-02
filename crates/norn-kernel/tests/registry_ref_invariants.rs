@@ -34,13 +34,13 @@ fn core_property_types() -> TestResult<Vec<PropertyTypeDef>> {
 
 fn core_interfaces() -> TestResult<Vec<InterfaceDef>> {
     [
-        include_str!("../../../registry/core/artifacts/core.Agent.interface.json"),
-        include_str!("../../../registry/core/artifacts/core.Resource.interface.json"),
-        include_str!("../../../registry/core/artifacts/core.Commitment.interface.json"),
-        include_str!("../../../registry/core/artifacts/core.Hold.interface.json"),
-        include_str!("../../../registry/core/artifacts/core.EconomicEvent.interface.json"),
-        include_str!("../../../registry/core/artifacts/core.LedgerEffect.interface.json"),
-        include_str!("../../../registry/core/artifacts/core.Claim.interface.json"),
+        include_str!("../../../registry/packs/rea/artifacts/core.Agent.interface.json"),
+        include_str!("../../../registry/packs/rea/artifacts/core.Resource.interface.json"),
+        include_str!("../../../registry/packs/rea/artifacts/core.Commitment.interface.json"),
+        include_str!("../../../registry/packs/rea/artifacts/core.Hold.interface.json"),
+        include_str!("../../../registry/packs/rea/artifacts/core.EconomicEvent.interface.json"),
+        include_str!("../../../registry/packs/rea/artifacts/core.LedgerEffect.interface.json"),
+        include_str!("../../../registry/packs/rea/artifacts/core.Claim.interface.json"),
     ]
     .into_iter()
     .map(|raw| {
@@ -143,113 +143,77 @@ fn put(cell: &mut Cell, object_type: &str, key: &str, values: Value) -> Result<(
     .map_err(|err| err.code().to_owned())
 }
 
-#[test]
-fn core_rea_invariants_admit_valid_records_at_commit() -> TestResult {
-    let mut cell = rea_cell()?;
+/// A `(object type, key, values)` record put by the core REA invariant test.
+type ReaCase = (&'static str, &'static str, Value);
 
-    // Valid records: depleted resource (0), monetary resource, positive commitment/hold/event,
-    // signed credit & debit ledger effects, positive claim.
-    let valid_cases = [
+/// Records every core REA invariant admits.
+fn rea_admitted() -> Vec<ReaCase> {
+    vec![
+        // Depleted resource (0), monetary resource, positive commitment/hold/event,
+        // signed credit & debit ledger effects, positive claim.
         (
             "test.Holding",
             "h-zero",
-            json!({
-                "resource_code": "GOLD-1",
-                "quantity": 0,
-                "unit": "g",
-                "currency": null,
-                "valuation_method": null
-            }),
+            json!({"resource_code":"GOLD-1","quantity":0,"unit":"g","currency":null,"valuation_method":null}),
         ),
         (
             "test.Holding",
             "h-cash",
-            json!({
-                "resource_code": "CASH-USD",
-                "quantity": 100.5,
-                "unit": null,
-                "currency": "USD",
-                "valuation_method": null
-            }),
+            json!({"resource_code":"CASH-USD","quantity":100.5,"unit":null,"currency":"USD","valuation_method":null}),
         ),
         (
             "test.OrderLine",
             "ol-1",
-            json!({
-                "status": "promised",
-                "due_at": "2026-12-01T00:00:00Z",
-                "quantity": 5,
-                "unit": "g",
-                "currency": null
-            }),
+            json!({"status":"promised","due_at":"2026-12-01T00:00:00Z","quantity":5,"unit":"g","currency":null}),
         ),
         (
             "test.Reservation",
             "res-1",
-            json!({
-                "status": "open",
-                "quantity": 2,
-                "unit": "g",
-                "currency": null,
-                "expires_at": null
-            }),
+            json!({"status":"open","quantity":2,"unit":"g","currency":null,"expires_at":null}),
         ),
         (
             "test.Delivery",
             "del-1",
-            json!({
-                "action": "transfer_ownership",
-                "occurred_at": "2026-11-23T12:00:00Z",
-                "quantity": 1,
-                "unit": "g",
-                "currency": null
-            }),
+            json!({"action":"transfer_ownership","occurred_at":"2026-11-23T12:00:00Z","quantity":1,"unit":"g","currency":null}),
         ),
         (
             "test.Posting",
             "post-cr",
-            json!({
-                "account_code": "4000",
-                "amount": -900,
-                "currency": "USD"
-            }),
+            json!({"account_code":"4000","amount":-900,"currency":"USD"}),
         ),
         (
             "test.Posting",
             "post-dr",
-            json!({
-                "account_code": "1100",
-                "amount": 900,
-                "currency": "USD"
-            }),
+            json!({"account_code":"1100","amount":900,"currency":"USD"}),
         ),
         (
             "test.Receivable",
             "inv-1",
-            json!({
-                "amount": 250.25,
-                "currency": "USD",
-                "due_date": "2026-12-31"
-            }),
+            json!({"amount":250.25,"currency":"USD","due_date":"2026-12-31"}),
         ),
-    ];
-
-    for (object_type, key, values) in valid_cases {
-        assert_eq!(
-            put(&mut cell, object_type, key, values),
-            Ok(()),
-            "{object_type}/{key} should admit"
-        );
-    }
-    Ok(())
+        // Omitting one nullable measure key while supplying the other satisfies
+        // single_measure; omitting both violates it.
+        (
+            "test.Holding",
+            "h-unit-only",
+            json!({"resource_code":"GOLD-UNIT-ONLY","quantity":5,"unit":"g"}),
+        ),
+        (
+            "test.Holding",
+            "h-currency-only",
+            json!({"resource_code":"CASH-CURRENCY-ONLY","quantity":100,"currency":"USD"}),
+        ),
+    ]
 }
 
-#[test]
-fn core_rea_invariants_refuse_violations_at_commit() -> TestResult {
-    let mut cell = rea_cell()?;
-
-    // Violations must refuse with commit.invariant_violation and leave no fact committed.
-    let bad_cases = [
+/// Records some core REA invariant refuses.
+fn rea_refused() -> Vec<ReaCase> {
+    vec![
+        (
+            "test.Holding",
+            "h-omitted-both",
+            json!({"resource_code":"GOLD-OMITTED-BOTH","quantity":5}),
+        ),
         (
             "test.Holding",
             "bad-neg",
@@ -295,91 +259,49 @@ fn core_rea_invariants_refuse_violations_at_commit() -> TestResult {
             "bad-neg",
             json!({"amount":-5,"currency":"USD","due_date":"2026-12-31"}),
         ),
-    ];
-
-    for (object_type, key, values) in bad_cases {
-        let Err(err) = put(&mut cell, object_type, key, values) else {
-            return Err(format!("{object_type}/{key} must refuse").into());
-        };
-        assert_eq!(
-            err, "commit.invariant_violation",
-            "{object_type}/{key} expected commit.invariant_violation"
-        );
-        assert!(
-            !cell
-                .load(&FactKey::new(object_type, key))
-                .map_err(|load_err| format!("load {object_type}/{key}: {load_err:?}"))?
-                .exists(),
-            "{object_type}/{key} must not persist after refusal"
-        );
-    }
-    Ok(())
+    ]
 }
 
+/// Valid records admit; violations refuse with `commit.invariant_violation`
+/// and leave no fact committed.
 #[test]
-fn core_rea_single_measure_handles_omitted_nullable_keys() -> TestResult {
+fn core_rea_invariants_admit_or_refuse_records_at_commit() -> TestResult {
     let mut cell = rea_cell()?;
-
-    // Omitting nullable `currency` while supplying `unit` satisfies single_measure.
-    assert_eq!(
-        put(
-            &mut cell,
-            "test.Holding",
-            "h-unit-only",
-            json!({
-                "resource_code": "GOLD-UNIT-ONLY",
-                "quantity": 5,
-                "unit": "g"
-            }),
-        ),
-        Ok(())
-    );
-
-    // Omitting nullable `unit` while supplying `currency` satisfies single_measure.
-    assert_eq!(
-        put(
-            &mut cell,
-            "test.Holding",
-            "h-currency-only",
-            json!({
-                "resource_code": "CASH-CURRENCY-ONLY",
-                "quantity": 100,
-                "currency": "USD"
-            }),
-        ),
-        Ok(())
-    );
-
-    // Omitting both nullable `unit` and `currency` violates single_measure.
-    let Err(err) = put(
-        &mut cell,
-        "test.Holding",
-        "h-omitted-both",
-        json!({
-            "resource_code": "GOLD-OMITTED-BOTH",
-            "quantity": 5
-        }),
-    ) else {
-        return Err("omitting both unit and currency must refuse".into());
-    };
-    assert_eq!(err, "commit.invariant_violation");
-    assert!(
-        !cell
-            .load(&FactKey::new("test.Holding", "h-omitted-both"))
-            .map_err(|load_err| format!("load h-omitted-both: {load_err:?}"))?
-            .exists(),
-        "refused omitted-measure holding must not persist"
-    );
+    let admitted = rea_admitted().into_iter().map(|case| (case, true));
+    let refused = rea_refused().into_iter().map(|case| (case, false));
+    for ((object_type, key, values), admits) in admitted.chain(refused) {
+        let result = put(&mut cell, object_type, key, values);
+        if admits {
+            assert_eq!(result, Ok(()), "{object_type}/{key} should admit");
+        } else {
+            let Err(err) = result else {
+                return Err(format!("{object_type}/{key} must refuse").into());
+            };
+            assert_eq!(
+                err, "commit.invariant_violation",
+                "{object_type}/{key} expected commit.invariant_violation"
+            );
+            assert!(
+                !cell
+                    .load(&FactKey::new(object_type, key))
+                    .map_err(|load_err| format!("load {object_type}/{key}: {load_err:?}"))?
+                    .exists(),
+                "{object_type}/{key} must not persist after refusal"
+            );
+        }
+    }
     Ok(())
 }
 
 fn core_physics_interfaces() -> TestResult<Vec<InterfaceDef>> {
     let mut interfaces = core_interfaces()?;
     for raw in [
-        include_str!("../../../registry/core/artifacts/core.HoldableResource.interface.json"),
-        include_str!("../../../registry/core/artifacts/core.ValuedEvent.interface.json"),
-        include_str!("../../../registry/core/artifacts/core.ValuedLedgerEffect.interface.json"),
-        include_str!("../../../registry/core/artifacts/core.ReversibleEvent.interface.json"),
+        include_str!("../../../registry/packs/rea/artifacts/core.HoldableResource.interface.json"),
+        include_str!("../../../registry/packs/rea/artifacts/core.ValuedEvent.interface.json"),
+        include_str!(
+            "../../../registry/packs/rea/artifacts/core.ValuedLedgerEffect.interface.json"
+        ),
+        include_str!("../../../registry/packs/rea/artifacts/core.ReversibleEvent.interface.json"),
     ] {
         let artifact: Value = serde_json::from_str(raw)?;
         let interface = artifact
@@ -395,25 +317,25 @@ fn core_physics_interfaces() -> TestResult<Vec<InterfaceDef>> {
 fn core_physics_laws() -> TestResult<Vec<ArtifactEnvelope>> {
     [
         include_str!(
-            "../../../registry/core/artifacts/core.Hold.measure_matches_resource.law.json"
+            "../../../registry/packs/rea/artifacts/core.Hold.measure_matches_resource.law.json"
         ),
         include_str!(
-            "../../../registry/core/artifacts/core.EconomicEvent.reversal_matches_original.law.json"
+            "../../../registry/packs/rea/artifacts/core.EconomicEvent.reversal_matches_original.law.json"
         ),
         include_str!(
-            "../../../registry/core/artifacts/core.ReversibleEvent.no_reversal_of_reversal.law.json"
+            "../../../registry/packs/rea/artifacts/core.ReversibleEvent.no_reversal_of_reversal.law.json"
         ),
         include_str!(
-            "../../../registry/core/artifacts/core.ReversibleEvent.reversal_flag_requires_link.law.json"
+            "../../../registry/packs/rea/artifacts/core.ReversibleEvent.reversal_flag_requires_link.law.json"
         ),
         include_str!(
-            "../../../registry/core/artifacts/core.HoldableResource.open_holds_within_quantity.law.json"
+            "../../../registry/packs/rea/artifacts/core.HoldableResource.open_holds_within_quantity.law.json"
         ),
         include_str!(
-            "../../../registry/core/artifacts/core.ValuedEvent.effects_balance.law.json"
+            "../../../registry/packs/rea/artifacts/core.ValuedEvent.effects_balance.law.json"
         ),
         include_str!(
-            "../../../registry/core/artifacts/core.ValuedLedgerEffect.currency_matches_event.law.json"
+            "../../../registry/packs/rea/artifacts/core.ValuedLedgerEffect.currency_matches_event.law.json"
         ),
     ]
     .into_iter()
@@ -574,37 +496,30 @@ fn core_physics_hold_escrow_measure_and_lifecycle_enforce_at_commit() -> TestRes
     })
     .map_err(|err| format!("first 60-unit hold must admit: {err:?}"))?;
 
-    // A hold with mismatched unit against its resource is refused by core.Hold.measure_matches_resource.
-    let unit_refusal = cell.commit(CellCommit {
-        writes: vec![put_write(
-            "test.EscrowHold",
-            "hold-bad-unit",
-            FactVersion::ABSENT,
-            json!({"status":"open","quantity":10,"unit":"kg","currency":null,"expires_at":null}),
-        )?],
-        links: vec![add_link(&bad_unit, "resource", &res)],
-        ..CellCommit::empty()
-    });
-    assert_eq!(
-        violated_law_id(&unit_refusal),
-        Some("core.Hold.measure_matches_resource")
-    );
-
-    // Second 60-unit open hold exceeds 100 balance (60 + 60 > 100) and is refused.
-    let escrow_refusal = cell.commit(CellCommit {
-        writes: vec![put_write(
-            "test.EscrowHold",
-            "hold-2",
-            FactVersion::ABSENT,
-            json!({"status":"open","quantity":60,"unit":"g","currency":null,"expires_at":null}),
-        )?],
-        links: vec![add_link(&hold2, "resource", &res)],
-        ..CellCommit::empty()
-    });
-    assert_eq!(
-        violated_law_id(&escrow_refusal),
-        Some("core.HoldableResource.open_holds_within_quantity")
-    );
+    // A hold with mismatched unit against its resource is refused by
+    // core.Hold.measure_matches_resource; a second 60-unit open hold exceeds the
+    // 100 balance (60 + 60 > 100) and is refused.
+    for (hold, quantity, unit, law) in [
+        (&bad_unit, 10, "kg", "core.Hold.measure_matches_resource"),
+        (
+            &hold2,
+            60,
+            "g",
+            "core.HoldableResource.open_holds_within_quantity",
+        ),
+    ] {
+        let refusal = cell.commit(CellCommit {
+            writes: vec![put_write(
+                "test.EscrowHold",
+                &hold.key,
+                FactVersion::ABSENT,
+                json!({"status":"open","quantity":quantity,"unit":unit,"currency":null,"expires_at":null}),
+            )?],
+            links: vec![add_link(hold, "resource", &res)],
+            ..CellCommit::empty()
+        });
+        assert_eq!(violated_law_id(&refusal), Some(law), "{}", hold.key);
+    }
 
     // Releasing hold-1 frees its 60 units so hold-2 admits; reopening hold-1 is refused by core.Hold lifecycle.
     let h1_ver = cell.load(&hold1).map_err(|e| format!("{e:?}"))?.version;
@@ -662,83 +577,51 @@ fn core_physics_valued_event_balance_and_currency_enforce_at_commit() -> TestRes
     })
     .map_err(|e| format!("seed resource: {e:?}"))?;
 
-    // Unbalanced postings (+100 / -90) are refused by core.ValuedEvent.effects_balance.
-    let ev_unbal = FactKey::new("test.ValuedDelivery", "ev-unbal");
-    let dr_u = FactKey::new("test.ValuedPosting", "p-dr-u");
-    let cr_u = FactKey::new("test.ValuedPosting", "p-cr-u");
-    let unbal = cell.commit(CellCommit {
-        writes: vec![
-            put_write(
-                "test.ValuedDelivery",
-                "ev-unbal",
-                FactVersion::ABSENT,
-                json!({"action":"transfer_ownership","occurred_at":"2026-11-27T12:00:00Z","quantity":10,"unit":"g","currency":null,"valuation_currency":"USD","is_reversal":false}),
-            )?,
-            put_write("test.ValuedPosting", "p-dr-u", FactVersion::ABSENT, json!({"account_code":"1100","amount":100,"currency":"USD"}))?,
-            put_write("test.ValuedPosting", "p-cr-u", FactVersion::ABSENT, json!({"account_code":"4000","amount":-90,"currency":"USD"}))?,
-        ],
-        links: vec![
-            add_link(&ev_unbal, "resource", &res),
-            add_link(&dr_u, "event", &ev_unbal),
-            add_link(&cr_u, "event", &ev_unbal),
-        ],
-        ..CellCommit::empty()
-    });
-    assert_eq!(
-        violated_law_id(&unbal),
-        Some("core.ValuedEvent.effects_balance")
-    );
-
-    // Mixed currency (+100 EGP / -100 USD) is refused by core.ValuedLedgerEffect.currency_matches_event.
-    let ev_mix = FactKey::new("test.ValuedDelivery", "ev-mix");
-    let dr_m = FactKey::new("test.ValuedPosting", "p-dr-m");
-    let cr_m = FactKey::new("test.ValuedPosting", "p-cr-m");
-    let mix = cell.commit(CellCommit {
-        writes: vec![
-            put_write(
-                "test.ValuedDelivery",
-                "ev-mix",
-                FactVersion::ABSENT,
-                json!({"action":"transfer_ownership","occurred_at":"2026-11-27T12:00:00Z","quantity":10,"unit":"g","currency":null,"valuation_currency":"USD","is_reversal":false}),
-            )?,
-            put_write("test.ValuedPosting", "p-dr-m", FactVersion::ABSENT, json!({"account_code":"1100","amount":100,"currency":"EGP"}))?,
-            put_write("test.ValuedPosting", "p-cr-m", FactVersion::ABSENT, json!({"account_code":"4000","amount":-100,"currency":"USD"}))?,
-        ],
-        links: vec![
-            add_link(&ev_mix, "resource", &res),
-            add_link(&dr_m, "event", &ev_mix),
-            add_link(&cr_m, "event", &ev_mix),
-        ],
-        ..CellCommit::empty()
-    });
-    assert_eq!(
-        violated_law_id(&mix),
-        Some("core.ValuedLedgerEffect.currency_matches_event")
-    );
-
-    // Balanced same-currency (+100 USD / -100 USD) admits cleanly.
-    let ev_ok = FactKey::new("test.ValuedDelivery", "ev-ok");
-    let dr_ok = FactKey::new("test.ValuedPosting", "p-dr-ok");
-    let cr_ok = FactKey::new("test.ValuedPosting", "p-cr-ok");
-    cell.commit(CellCommit {
-        writes: vec![
-            put_write(
-                "test.ValuedDelivery",
-                "ev-ok",
-                FactVersion::ABSENT,
-                json!({"action":"transfer_ownership","occurred_at":"2026-11-27T12:00:00Z","quantity":10,"unit":"g","currency":null,"valuation_currency":"USD","is_reversal":false}),
-            )?,
-            put_write("test.ValuedPosting", "p-dr-ok", FactVersion::ABSENT, json!({"account_code":"1100","amount":100,"currency":"USD"}))?,
-            put_write("test.ValuedPosting", "p-cr-ok", FactVersion::ABSENT, json!({"account_code":"4000","amount":-100,"currency":"USD"}))?,
-        ],
-        links: vec![
-            add_link(&ev_ok, "resource", &res),
-            add_link(&dr_ok, "event", &ev_ok),
-            add_link(&cr_ok, "event", &ev_ok),
-        ],
-        ..CellCommit::empty()
-    })
-    .map_err(|e| format!("balanced same-currency posting must admit: {e:?}"))?;
+    // Unbalanced postings (+100 / -90) are refused by core.ValuedEvent.effects_balance;
+    // mixed currency (+100 EGP / -100 USD) by core.ValuedLedgerEffect.currency_matches_event;
+    // balanced same-currency (+100 USD / -100 USD) admits cleanly.
+    for (suffix, dr_currency, cr_amount, violated) in [
+        (
+            "unbal",
+            "USD",
+            -90,
+            Some("core.ValuedEvent.effects_balance"),
+        ),
+        (
+            "mix",
+            "EGP",
+            -100,
+            Some("core.ValuedLedgerEffect.currency_matches_event"),
+        ),
+        ("ok", "USD", -100, None),
+    ] {
+        let ev = FactKey::new("test.ValuedDelivery", format!("ev-{suffix}"));
+        let dr = FactKey::new("test.ValuedPosting", format!("p-dr-{suffix}"));
+        let cr = FactKey::new("test.ValuedPosting", format!("p-cr-{suffix}"));
+        let result = cell.commit(CellCommit {
+            writes: vec![
+                put_write(
+                    "test.ValuedDelivery",
+                    ev.key.as_str(),
+                    FactVersion::ABSENT,
+                    json!({"action":"transfer_ownership","occurred_at":"2026-11-27T12:00:00Z","quantity":10,"unit":"g","currency":null,"valuation_currency":"USD","is_reversal":false}),
+                )?,
+                put_write("test.ValuedPosting", dr.key.as_str(), FactVersion::ABSENT, json!({"account_code":"1100","amount":100,"currency":dr_currency}))?,
+                put_write("test.ValuedPosting", cr.key.as_str(), FactVersion::ABSENT, json!({"account_code":"4000","amount":cr_amount,"currency":"USD"}))?,
+            ],
+            links: vec![
+                add_link(&ev, "resource", &res),
+                add_link(&dr, "event", &ev),
+                add_link(&cr, "event", &ev),
+            ],
+            ..CellCommit::empty()
+        });
+        if let Some(law) = violated {
+            assert_eq!(violated_law_id(&result), Some(law), "{suffix}");
+        } else {
+            result.map_err(|e| format!("{suffix}: balanced posting must admit: {e:?}"))?;
+        }
+    }
     Ok(())
 }
 
@@ -767,78 +650,54 @@ fn core_physics_reversal_measure_and_commitment_lifecycle_enforce_at_commit() ->
     })
     .map_err(|e| format!("seed original event: {e:?}"))?;
 
-    // Reversal flag without reverses link is refused.
-    let unlinked_rev = FactKey::new("test.ValuedDelivery", "ev-unlinked-rev");
-    let flag_refusal = cell.commit(CellCommit {
-        writes: vec![put_write(
-            "test.ValuedDelivery",
-            "ev-unlinked-rev",
-            FactVersion::ABSENT,
-            json!({"action":"transfer_ownership","occurred_at":"2026-11-27T12:01:00Z","quantity":10,"unit":"g","currency":null,"valuation_currency":"USD","is_reversal":true}),
-        )?],
-        links: vec![add_link(&unlinked_rev, "resource", &res)],
-        ..CellCommit::empty()
-    });
-    assert_eq!(
-        violated_law_id(&flag_refusal),
-        Some("core.ReversibleEvent.reversal_flag_requires_link")
-    );
-
-    // Reversal with mismatched quantity is refused.
-    let wrong_qty = FactKey::new("test.ValuedDelivery", "ev-wrong-qty");
-    let qty_refusal = cell.commit(CellCommit {
-        writes: vec![put_write(
-            "test.ValuedDelivery",
-            "ev-wrong-qty",
-            FactVersion::ABSENT,
-            json!({"action":"transfer_ownership","occurred_at":"2026-11-27T12:02:00Z","quantity":7,"unit":"g","currency":null,"valuation_currency":"USD","is_reversal":true}),
-        )?],
-        links: vec![
-            add_link(&wrong_qty, "resource", &res),
-            add_link(&wrong_qty, "reverses", &orig),
-        ],
-        ..CellCommit::empty()
-    });
-    assert_eq!(
-        violated_law_id(&qty_refusal),
-        Some("core.EconomicEvent.reversal_matches_original")
-    );
-
-    // Exact reversal admits; reversing that reversal is refused.
+    // A reversal flag without a reverses link is refused; a reversal with a
+    // mismatched quantity is refused; an exact reversal admits; reversing that
+    // reversal is refused.
     let rev = FactKey::new("test.ValuedDelivery", "ev-rev");
-    cell.commit(CellCommit {
-        writes: vec![put_write(
-            "test.ValuedDelivery",
-            "ev-rev",
-            FactVersion::ABSENT,
-            json!({"action":"transfer_ownership","occurred_at":"2026-11-27T12:03:00Z","quantity":10,"unit":"g","currency":null,"valuation_currency":"USD","is_reversal":true}),
-        )?],
-        links: vec![
-            add_link(&rev, "resource", &res),
-            add_link(&rev, "reverses", &orig),
-        ],
-        ..CellCommit::empty()
-    })
-    .map_err(|e| format!("valid reversal must admit: {e:?}"))?;
-
-    let rev_of_rev = FactKey::new("test.ValuedDelivery", "ev-rev-rev");
-    let double_rev = cell.commit(CellCommit {
-        writes: vec![put_write(
-            "test.ValuedDelivery",
+    for (key, minute, quantity, reverses, violated) in [
+        (
+            "ev-unlinked-rev",
+            1,
+            10,
+            None,
+            Some("core.ReversibleEvent.reversal_flag_requires_link"),
+        ),
+        (
+            "ev-wrong-qty",
+            2,
+            7,
+            Some(&orig),
+            Some("core.EconomicEvent.reversal_matches_original"),
+        ),
+        ("ev-rev", 3, 10, Some(&orig), None),
+        (
             "ev-rev-rev",
-            FactVersion::ABSENT,
-            json!({"action":"transfer_ownership","occurred_at":"2026-11-27T12:04:00Z","quantity":10,"unit":"g","currency":null,"valuation_currency":"USD","is_reversal":true}),
-        )?],
-        links: vec![
-            add_link(&rev_of_rev, "resource", &res),
-            add_link(&rev_of_rev, "reverses", &rev),
-        ],
-        ..CellCommit::empty()
-    });
-    assert_eq!(
-        violated_law_id(&double_rev),
-        Some("core.ReversibleEvent.no_reversal_of_reversal")
-    );
+            4,
+            10,
+            Some(&rev),
+            Some("core.ReversibleEvent.no_reversal_of_reversal"),
+        ),
+    ] {
+        let event = FactKey::new("test.ValuedDelivery", key);
+        let occurred_at = format!("2026-11-27T12:0{minute}:00Z");
+        let mut links = vec![add_link(&event, "resource", &res)];
+        links.extend(reverses.map(|original| add_link(&event, "reverses", original)));
+        let result = cell.commit(CellCommit {
+            writes: vec![put_write(
+                "test.ValuedDelivery",
+                key,
+                FactVersion::ABSENT,
+                json!({"action":"transfer_ownership","occurred_at":occurred_at,"quantity":quantity,"unit":"g","currency":null,"valuation_currency":"USD","is_reversal":true}),
+            )?],
+            links,
+            ..CellCommit::empty()
+        });
+        if let Some(law) = violated {
+            assert_eq!(violated_law_id(&result), Some(law), "{key}");
+        } else {
+            result.map_err(|e| format!("{key}: valid reversal must admit: {e:?}"))?;
+        }
+    }
     Ok(())
 }
 
@@ -856,44 +715,30 @@ fn core_physics_commitment_lifecycle_enforces_at_commit() -> TestResult {
         ..CellCommit::empty()
     })
     .map_err(|e| format!("requested commitment must admit: {e:?}"))?;
-    let v1 = cell.load(&ol).map_err(|e| format!("{e:?}"))?.version;
-    cell.commit(CellCommit {
-        writes: vec![put_write(
-            "test.OrderLine",
-            "ol-life",
-            v1,
-            json!({"status":"promised","due_at":"2026-12-01T00:00:00Z","quantity":5,"unit":"g","currency":null}),
-        )?],
-        events: vec![transitioned(&ol, "promise", "requested", "promised")],
-        ..CellCommit::empty()
-    })
-    .map_err(|e| format!("requested -> promised must admit: {e:?}"))?;
-    let v2 = cell.load(&ol).map_err(|e| format!("{e:?}"))?.version;
-    cell.commit(CellCommit {
-        writes: vec![put_write(
-            "test.OrderLine",
-            "ol-life",
-            v2,
-            json!({"status":"fulfilled","due_at":"2026-12-01T00:00:00Z","quantity":5,"unit":"g","currency":null}),
-        )?],
-        events: vec![transitioned(&ol, "fulfil", "promised", "fulfilled")],
-        ..CellCommit::empty()
-    })
-    .map_err(|e| format!("promised -> fulfilled must admit: {e:?}"))?;
-    let v3 = cell.load(&ol).map_err(|e| format!("{e:?}"))?.version;
-    let reopen = cell.commit(CellCommit {
-        writes: vec![put_write(
-            "test.OrderLine",
-            "ol-life",
-            v3,
-            json!({"status":"promised","due_at":"2026-12-01T00:00:00Z","quantity":5,"unit":"g","currency":null}),
-        )?],
-        events: vec![transitioned(&ol, "promise", "fulfilled", "promised")],
-        ..CellCommit::empty()
-    });
-    assert!(
-        reopen.is_err(),
-        "reopening terminal fulfilled commitment must be refused by inherited core.Commitment lifecycle"
-    );
+    for (transition, from, to, admits) in [
+        ("promise", "requested", "promised", true),
+        ("fulfil", "promised", "fulfilled", true),
+        ("promise", "fulfilled", "promised", false),
+    ] {
+        let version = cell.load(&ol).map_err(|e| format!("{e:?}"))?.version;
+        let result = cell.commit(CellCommit {
+            writes: vec![put_write(
+                "test.OrderLine",
+                "ol-life",
+                version,
+                json!({"status":to,"due_at":"2026-12-01T00:00:00Z","quantity":5,"unit":"g","currency":null}),
+            )?],
+            events: vec![transitioned(&ol, transition, from, to)],
+            ..CellCommit::empty()
+        });
+        if admits {
+            result.map_err(|e| format!("{from} -> {to} must admit: {e:?}"))?;
+        } else {
+            assert!(
+                result.is_err(),
+                "reopening terminal fulfilled commitment must be refused by inherited core.Commitment lifecycle"
+            );
+        }
+    }
     Ok(())
 }

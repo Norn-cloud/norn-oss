@@ -1,0 +1,239 @@
+[
+  {
+    "artifactId": "demo.Week.entity",
+    "dependencies": [],
+    "irVersion": "0.1",
+    "kind": "entity",
+    "lifecycle": "draft",
+    "name": "demo.Week.entity",
+    "namespace": "demo",
+    "payload": {
+      "entityVersion": "2.0",
+      "objectType": {
+        "identity": [
+          {
+            "name": "primary",
+            "properties": [
+              "week_id"
+            ]
+          }
+        ],
+        "name": "demo.Week",
+        "properties": [
+          {
+            "id": "week_id",
+            "type": {
+              "kind": "text"
+            }
+          },
+          {
+            "id": "assignment",
+            "type": {
+              "kind": "text"
+            },
+            "default": ""
+          },
+          {
+            "id": "receipt",
+            "type": {
+              "kind": "text"
+            },
+            "default": "pending"
+          },
+          {
+            "id": "status",
+            "default": "draft",
+            "type": {
+              "kind": "enum",
+              "values": [
+                {
+                  "value": "draft"
+                },
+                {
+                  "value": "published"
+                }
+              ]
+            }
+          }
+        ],
+        "lifecycles": [
+          {
+            "property": "status",
+            "initial": [
+              "draft"
+            ],
+            "terminal": [
+              "published"
+            ],
+            "transitions": [
+              {
+                "id": "publish",
+                "from": [
+                  "draft"
+                ],
+                "to": "published"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "provenance": {
+      "source": "authoring_sdk",
+      "sourcePath": "demo.ts"
+    },
+    "scope": {
+      "orgId": "org_demo",
+      "environmentId": "dev"
+    },
+    "version": "0.1.0"
+  },
+  {
+    "artifactId": "demo.week.open.action",
+    "dependencies": [],
+    "irVersion": "0.1",
+    "kind": "action",
+    "lifecycle": "draft",
+    "name": "demo.week.open.action",
+    "namespace": "demo",
+    "payload": {
+      "actionId": "demo.week.open",
+      "effectProgram": {
+        "entityArtifactId": "demo.Week.entity",
+        "entityArtifactVersion": "0.1.0",
+        "kind": "upsert_input_object",
+        "objectIdField": "week_id",
+        "objectKind": "demo.Week"
+      },
+      "idempotent": true,
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "week_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "week_id"
+        ],
+        "type": "object"
+      },
+      "ledgered": true,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "week_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "week_id"
+        ],
+        "type": "object"
+      },
+      "scopeRequired": [
+        "orgId",
+        "environmentId"
+      ],
+      "title": "Open week",
+      "writes": [
+        {
+          "change": "created",
+          "entityKind": "demo.Week"
+        },
+        {
+          "change": "modified",
+          "entityKind": "demo.Week"
+        }
+      ]
+    },
+    "provenance": {
+      "source": "authoring_sdk",
+      "sourcePath": "demo.ts"
+    },
+    "scope": {
+      "orgId": "org_demo",
+      "environmentId": "dev"
+    },
+    "version": "0.1.0"
+  },
+  {
+    "artifactId": "demo.week.publish.action",
+    "dependencies": [],
+    "irVersion": "0.1",
+    "kind": "action",
+    "lifecycle": "draft",
+    "name": "demo.week.publish.action",
+    "namespace": "demo",
+    "payload": {
+      "actionId": "demo.week.publish",
+      "effectProgram": {
+        "acceptReceipt": {
+          "digestProperty": "receipt",
+          "manifestDigest": "sha256:5f1c0a54b8f0e5d6a1d3c2b4e6f8091a2b3c4d5e6f708192a3b4c5d6e7f80910",
+          "referenceField": "receipt",
+          "resultBindings": {
+            "assignment": "assignment"
+          }
+        },
+        "entityArtifactId": "demo.Week.entity",
+        "entityArtifactVersion": "0.1.0",
+        "kind": "fire_transition",
+        "lifecycle": "status",
+        "objectIdField": "week_id",
+        "objectKind": "demo.Week",
+        "transition": "publish"
+      },
+      "idempotent": true,
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "week_id": {
+            "type": "string"
+          },
+          "receipt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "week_id",
+          "receipt"
+        ],
+        "type": "object"
+      },
+      "ledgered": true,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "week_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "week_id"
+        ],
+        "type": "object"
+      },
+      "scopeRequired": [
+        "orgId",
+        "environmentId"
+      ],
+      "title": "Publish week",
+      "writes": [
+        {
+          "change": "modified",
+          "entityKind": "demo.Week"
+        }
+      ]
+    },
+    "provenance": {
+      "source": "authoring_sdk",
+      "sourcePath": "demo.ts"
+    },
+    "scope": {
+      "orgId": "org_demo",
+      "environmentId": "dev"
+    },
+    "version": "0.1.0"
+  }
+]

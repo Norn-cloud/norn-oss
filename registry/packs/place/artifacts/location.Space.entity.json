@@ -1,0 +1,196 @@
+{
+  "artifactId": "location.Space.entity",
+  "dependencies": [
+    {
+      "artifactId": "core.value_types.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.2.0"
+    }
+  ],
+  "irVersion": "0.1",
+  "kind": "entity",
+  "lifecycle": "active",
+  "name": "Space",
+  "namespace": "location",
+  "payload": {
+    "entityVersion": "2.0",
+    "objectType": {
+      "description": "A structure or area within a site: a building, floor, room, aisle, bin or yard. Spaces nest acyclically through `parent`.",
+      "identity": [
+        {
+          "name": "primary",
+          "properties": [
+            "space_code"
+          ]
+        }
+      ],
+      "implements": [
+        "location.GeoLocated"
+      ],
+      "links": [
+        {
+          "cardinality": {
+            "from": "many",
+            "to": "one"
+          },
+          "description": "The site the space belongs to.",
+          "id": "site",
+          "target": "location.Site"
+        },
+        {
+          "acyclic": true,
+          "cardinality": {
+            "from": "many",
+            "to": "one"
+          },
+          "description": "The enclosing space (for example the building of a floor).",
+          "id": "parent",
+          "target": "location.Space"
+        }
+      ],
+      "name": "location.Space",
+      "properties": [
+        {
+          "id": "space_code",
+          "type": {
+            "kind": "ref",
+            "name": "core.code"
+          }
+        },
+        {
+          "id": "display_name",
+          "type": {
+            "kind": "ref",
+            "name": "core.display_name"
+          }
+        },
+        {
+          "id": "kind",
+          "type": {
+            "kind": "enum",
+            "values": [
+              {
+                "value": "building"
+              },
+              {
+                "value": "floor"
+              },
+              {
+                "value": "room"
+              },
+              {
+                "value": "zone"
+              },
+              {
+                "value": "aisle"
+              },
+              {
+                "value": "bin"
+              },
+              {
+                "value": "yard"
+              },
+              {
+                "value": "other"
+              }
+            ]
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "level",
+          "type": {
+            "kind": "integer"
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "latitude",
+          "type": {
+            "kind": "decimal",
+            "scale": 6
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "longitude",
+          "type": {
+            "kind": "decimal",
+            "scale": 6
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "altitude_m",
+          "type": {
+            "kind": "decimal",
+            "scale": 3
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "accuracy_m",
+          "type": {
+            "kind": "decimal",
+            "scale": 3
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "shape",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "h3_cell",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "planar_bearing_deg",
+          "type": {
+            "kind": "decimal",
+            "scale": 3
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "is_group",
+          "type": {
+            "kind": "boolean"
+          }
+        }
+      ],
+      "role": "thing"
+    }
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/place/artifacts/location.Space.entity.json"
+  },
+  "scope": {},
+  "version": "0.3.0"
+}

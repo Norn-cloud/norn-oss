@@ -4,6 +4,7 @@ import { join, relative } from "node:path"
 import { compileDefinitionFiles } from "../src/native-compiler.ts"
 import { runExamples, type CompiledExample } from "../src/examples.ts"
 import { TOOL_ROOT } from "../src/profile.ts"
+import { RETAINED_HOMES } from "../src/registry-homes.ts"
 import { checker } from "./checker.ts"
 
 /**
@@ -19,7 +20,11 @@ function compiledPack(dir: string): { readonly artifacts: any[]; readonly exampl
   const registryPackagePath = relative(REPO, dir).split("\\").join("/")
   const artifacts: any[] = []
   const examples: CompiledExample[] = []
-  for (const result of compileDefinitionFiles(files, path => ({ scope: {}, sourcePath: relative(REPO, path), registryPackagePath }))) {
+  const env = (path: string) => {
+    const home = RETAINED_HOMES.get(relative(REPO, path).split("\\").join("/"))
+    return home ? { scope: {}, ...home } : { scope: {}, sourcePath: relative(REPO, path), registryPackagePath }
+  }
+  for (const result of compileDefinitionFiles(files, env)) {
     if (!result.ok) throw new Error(JSON.stringify(result.diagnostics))
     artifacts.push(...(result.artifacts as any[]))
     examples.push(...result.examples)
@@ -41,11 +46,13 @@ describe("compile registry and fixture packs", () => {
     for (const { dir, artifacts } of compiledPacks) {
       const out = join(dir, "artifacts")
       if (update) {
-        rmSync(out, { recursive: true, force: true })
-        mkdirSync(out)
+        mkdirSync(out, { recursive: true })
+        for (const file of readdirSync(out)) {
+          if (!file.endsWith(".profile.json")) rmSync(join(out, file), { force: true })
+        }
         for (const artifact of artifacts) writeFileSync(join(out, `${artifact.artifactId}.json`), `${JSON.stringify(artifact, null, 2)}\n`)
       }
-      const committed = readdirSync(out).sort()
+      const committed = readdirSync(out).filter(f => !f.endsWith(".profile.json")).sort()
       expect(committed).toEqual(artifacts.map(a => `${a.artifactId}.json`).sort())
       for (const artifact of artifacts) expect(JSON.parse(readFileSync(join(out, `${artifact.artifactId}.json`), "utf8"))).toEqual(artifact)
     }
@@ -56,12 +63,12 @@ describe("compile registry and fixture packs", () => {
     const artifacts = compiledPacks.flatMap(pack => pack.artifacts)
     const examples = compiledPacks.flatMap(pack => pack.examples)
     const core = join(REPO, "registry/core/artifacts")
-    const physics = ["Agent", "AgentRole", "Resource", "Commitment", "Hold", "EconomicEvent", "LedgerEffect", "Claim"]
+    // Domain-neutral L1 core only; REA and Place are now compiled as L2 packs in `compiledPacks`.
     const base = [
-      ...physics.map(name => `core.${name}.interface.json`),
       "core.TimeInterval.interface.json",
       "identity.BusinessUnit.entity.json",
       "identity.Directory.interface.json",
+      "party.Brand.entity.json",
       "party.Organization.entity.json",
       "norn.SourceEvidence.interface.json",
       "norn.SourceDocument.interface.json",

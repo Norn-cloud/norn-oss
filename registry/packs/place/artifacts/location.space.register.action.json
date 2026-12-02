@@ -1,0 +1,110 @@
+{
+  "artifactId": "location.space.register.action",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "action",
+  "lifecycle": "active",
+  "name": "Register a space within a site",
+  "namespace": "location",
+  "payload": {
+    "actionId": "location.space.register",
+    "effectProgram": {
+      "entityArtifactId": "location.Space.entity",
+      "entityArtifactVersion": "0.3.0",
+      "kind": "upsert_input_object",
+      "objectIdField": "space_code",
+      "objectKind": "location.Space",
+      "writeMode": {
+        "kind": "create_only"
+      }
+    },
+    "idempotent": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "accuracy_m": {
+          "nornType": {
+            "kind": "decimal",
+            "scale": 3
+          },
+          "type": "number"
+        },
+        "display_name": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "building",
+            "floor",
+            "room",
+            "zone",
+            "aisle",
+            "bin",
+            "yard",
+            "other"
+          ],
+          "type": "string"
+        },
+        "latitude": {
+          "nornType": {
+            "kind": "decimal",
+            "scale": 6
+          },
+          "type": "number"
+        },
+        "longitude": {
+          "nornType": {
+            "kind": "decimal",
+            "scale": 6
+          },
+          "type": "number"
+        },
+        "space_code": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "space_code",
+        "display_name",
+        "kind",
+        "latitude",
+        "longitude",
+        "accuracy_m"
+      ],
+      "type": "object"
+    },
+    "ledgered": true,
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "space_code": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "space_code"
+      ],
+      "type": "object"
+    },
+    "preconditions": [
+      "((((latitude >= -90) and (latitude <= 90)) and (longitude >= -180)) and (longitude <= 180)) and (accuracy_m >= 0)"
+    ],
+    "scopeRequired": [
+      "orgId",
+      "environmentId"
+    ],
+    "title": "Register a space within a site",
+    "writes": [
+      {
+        "change": "created",
+        "entityKind": "location.Space"
+      }
+    ]
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/place/artifacts/location.space.register.action.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

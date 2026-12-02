@@ -261,7 +261,17 @@ fn artifacts_in(dir: &Path) -> Vec<ArtifactEnvelope> {
 /// core artifacts it builds on, and the ids it declares itself.
 pub(crate) fn corpus() -> Vec<(String, Vec<ArtifactEnvelope>, BTreeSet<String>)> {
     let root = workspace();
-    let core = artifacts_in(&root.join("registry/core/artifacts"));
+    // The base every directory is graded over: L1 core plus the L2 REA and
+    // Place profiles that left it (decision 2026-11-29), so packs written
+    // against the former core still resolve.
+    let core: Vec<ArtifactEnvelope> = [
+        "registry/core/artifacts",
+        "registry/packs/rea/artifacts",
+        "registry/packs/place/artifacts",
+    ]
+    .iter()
+    .flat_map(|dir| artifacts_in(&root.join(dir)))
+    .collect();
     let mut dirs = Vec::new();
     for top in ["registry", "fixtures"] {
         artifact_dirs(&root.join(top), &mut dirs);

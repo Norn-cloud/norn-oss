@@ -12,6 +12,10 @@ export type {
   RouteArgs, RouteCall, RouteResult, Scope, Success, SuccessMedia, TraceContext, UiEffects, UntypedActions,
 } from "./client.ts"
 
+/** Scenarios: copy-on-write forks of the live cell under the live rules. */
+export { scenarios } from "./scenarios.ts"
+export type { DiffOptions, ForkOptions, Scenario, ScenarioDiff, ScenarioList, ScenarioProposal, Scenarios, ScenarioVisibility } from "./scenarios.ts"
+
 /** Exact JSON: numbers kept as their source text. */
 export { parseExactJson } from "./exact-json.ts"
 export type { ExactJson } from "./exact-json.ts"

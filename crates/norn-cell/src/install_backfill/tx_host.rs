@@ -123,6 +123,7 @@ impl<S: SqlEngine> BackfillTxHost<'_, S> {
             seq: LedgerSeq(commit_seq),
             written: versions.written,
             linked: versions.linked,
+            attribution: None,
         })
     }
 

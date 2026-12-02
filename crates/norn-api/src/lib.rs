@@ -93,6 +93,7 @@ pub mod question_routes;
 pub mod routes;
 /// Start, read and list runs of installed flows (RUN-ROUTES-1).
 pub mod run_routes;
+pub mod scenarios;
 /// In-cell source sync over the pull engine: claims, steps and run reports.
 pub mod sources;
 /// STEP-PIN-1 (D2): target-definition pinning for parked `norn.action@1` flow steps.

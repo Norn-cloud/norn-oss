@@ -23,7 +23,7 @@ use super::hosted_read::Mapping;
 use norn_api::authz::{AccessRequest, Authorizer, ReadRequest};
 use norn_api::host::DevHost;
 use norn_api::object_query::ObjectQueryParams;
-use norn_api::object_review::get_object_history;
+use norn_api::object_review::{ValidTimeQuery, get_object_history, get_object_valid_at};
 use norn_api::object_routes::{get_object_query, get_queried_object};
 use norn_api::privacy::{NornMaskMode, NornRevealRequest, reveal};
 use norn_api::refusal::Refusal;
@@ -85,6 +85,17 @@ fn host(
     host_with(org, mask, secret, &[])
 }
 
+fn with_initial(mut row: FactWriteRow, extra: &[(Json, &str)]) -> FactWriteRow {
+    if let FactWriteRow::Put { values, .. } = &mut row {
+        for (property, value) in extra {
+            if let Some(id) = property["id"].as_str() {
+                values.insert(id.to_owned(), V::from(*value));
+            }
+        }
+    }
+    row
+}
+
 /// [`host`], then each of `later` committed in turn, one commit each.
 fn host_with(
     org: &str,
@@ -92,16 +103,25 @@ fn host_with(
     secret: Option<&[u8]>,
     later: &[Vec<FactWriteRow>],
 ) -> (DevHost<NativeEngine>, tempfile::TempDir) {
+    host_with_properties(org, mask, secret, later, &[])
+}
+
+fn host_with_properties(
+    org: &str,
+    mask: &Json,
+    secret: Option<&[u8]>,
+    later: &[Vec<FactWriteRow>],
+    extra: &[(Json, &str)],
+) -> (DevHost<NativeEngine>, tempfile::TempDir) {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("cell.sqlite");
-    let object: norn_ir::ObjectTypeDef = serde_json::from_value(json!({
-        "name": TYPE,
-        "properties": [
-            {"id": "name", "type": {"kind": "text"}},
-            {"id": "email", "type": {"kind": "text"}, "constraints": {"nullable": true}, "markings": ["pii.contact"]}
-        ]
-    }))
-    .unwrap();
+    let mut properties = vec![
+        json!({"id": "name", "type": {"kind": "text"}}),
+        json!({"id": "email", "type": {"kind": "text"}, "constraints": {"nullable": true}, "markings": ["pii.contact"]}),
+    ];
+    properties.extend(extra.iter().map(|(property, _)| property.clone()));
+    let object: norn_ir::ObjectTypeDef =
+        serde_json::from_value(json!({ "name": TYPE, "properties": properties })).unwrap();
     let model = norn_cell::Model::from_definitions(std::slice::from_ref(&object), &[]).unwrap();
     let artifacts = json!([
         {"irVersion":"0.1","artifactId":"shop.Customer.entity","kind":"entity","namespace":"shop","name":"Customer","version":"0.1.0","lifecycle":"draft","scope":{"orgId":org,"environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","objectType":object}},
@@ -133,11 +153,14 @@ fn host_with(
                 world: MAIN_WORLD.into(),
                 scope: key,
                 logical_time: 2,
-                writes: vec![
+                writes: [
                     customer("c1", "Ada", "ada@example.com"),
                     customer("c2", "Ada L.", "ada@example.com"),
                     customer("c3", "Grace", "grace@example.com"),
-                ],
+                ]
+                .into_iter()
+                .map(|row| with_initial(row, extra))
+                .collect(),
                 ..CommitBatch::default()
             })
             .unwrap();
@@ -1862,4 +1885,47 @@ fn history_keeps_equal_value_versions_when_visible_writer_changes() {
         serde_json::to_value(&history.versions[1].writer).unwrap()["kind"],
         json!("other")
     );
+}
+
+#[test]
+fn an_as_of_read_never_surfaces_a_write_that_changed_only_withheld_values() {
+    let since = [(
+        json!({"id": "since", "type": {"kind": "date"}, "constraints": {"nullable": true}}),
+        "2026-01-05",
+    )];
+    let hidden_only = with_initial(customer("c1", "Ada", "hidden@example.com"), &since);
+    let (host, _dir) = host_with_properties(
+        "org_a",
+        &json!({"kind": "refuse"}),
+        Some(&SECRET),
+        &[vec![hidden_only]],
+        &since,
+    );
+    let history =
+        get_object_history(&host, &scope("org_a"), Some("viewer"), TYPE, "c1", &Mapping).unwrap();
+    let visible = history
+        .versions
+        .iter()
+        .find(|entry| entry.version == 1)
+        .expect("the dated write is visible");
+    let as_of = get_object_valid_at(
+        &host,
+        &scope("org_a"),
+        Some("viewer"),
+        (TYPE, "c1"),
+        &ValidTimeQuery {
+            valid_at: Some("2026-02-01".into()),
+            valid_time: Some("since".into()),
+        },
+        &Mapping,
+    )
+    .unwrap();
+    assert_eq!(as_of.versions.len(), 1);
+    let chosen = &as_of.versions[0];
+    assert_eq!(
+        (chosen.version, chosen.commit, chosen.logical_time),
+        (visible.version, visible.commit, visible.logical_time)
+    );
+    let document = serde_json::to_string(&as_of).unwrap();
+    assert!(!document.contains("hidden@example.com"), "{document}");
 }

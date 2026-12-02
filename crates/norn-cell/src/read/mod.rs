@@ -37,7 +37,8 @@ pub(crate) use batch::{
     EVIDENCE_ROW_BYTES, answered_prefix, batch_binding, evidence_budget_binding, read_batched,
 };
 pub(crate) use definitions::{
-    active_definition_version, definition_by_version, validate_active_definition_pointer,
+    active_definition_version, definition_by_version, refuse_stale_model,
+    validate_active_definition_pointer,
 };
 pub use findings::FindingLedgerPage;
 pub use ledger::{LedgerEntry, LedgerHead};

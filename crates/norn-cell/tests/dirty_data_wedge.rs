@@ -64,6 +64,7 @@ mod wedge {
         let mut artifacts = Vec::new();
         for dir in [
             "core",
+            "packs/rea",
             "packs/canon",
             "packs/erpnext",
             "packs/shopify",

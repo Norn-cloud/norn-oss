@@ -280,11 +280,17 @@ fn the_compiled_in_base_is_the_seeds_reserved_artifacts() {
     seeded.sort_by_key(id);
     compiled.sort_by_key(id);
     assert_eq!(compiled, seeded);
-    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../registry/core/artifacts");
+    let core_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../registry/core/artifacts");
+    let rea_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../registry/packs/rea/artifacts");
     for source in base::SOURCES {
         let artifact: Value = serde_json::from_str(source).unwrap();
-        let on_disk =
-            std::fs::read_to_string(directory.join(format!("{}.json", id(&artifact)))).unwrap();
+        let file = format!("{}.json", id(&artifact));
+        let path = if core_dir.join(&file).exists() {
+            core_dir.join(&file)
+        } else {
+            rea_dir.join(&file)
+        };
+        let on_disk = std::fs::read_to_string(path).unwrap();
         assert_eq!(source, on_disk, "{}", id(&artifact));
     }
     let trusted = base::trusted_base().unwrap();
@@ -709,6 +715,54 @@ fn an_identical_retry_replays_and_a_different_one_refuses() {
     }
     let mut cell = open(&path, &scope);
     assert_eq!(definitions(&mut cell, Some(&owner)), installed);
+}
+
+/// A provisioning retry for a cell that exists is checked against the base its
+/// first revision was admitted over, even once the host compiles another
+/// base: the original `baseSha256` replays, and the new base's is another
+/// submission.
+#[test]
+fn a_retry_replays_against_the_base_its_cell_was_provisioned_over() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = file(&directory, "a");
+    let scope = scope("org_a", "prod");
+    let owner = user("org_a", "owner");
+    let original = base::trusted_base().unwrap();
+    let body = submission_on(original.sha256(), &full());
+    let mut cell = open(&path, &scope);
+    let first = json_of(&provision(&mut cell, Some(&owner), &body));
+    assert_eq!(first["outcome"], "provisioned");
+    drop(cell);
+
+    let mut sources: Vec<&str> = base::SOURCES.to_vec();
+    sources.push(include_str!(
+        "../../../fixtures/ir/legacy-core/core.Order.interface.json"
+    ));
+    let later = TrustedBase::from_sources(&sources).unwrap();
+    let later_sha256 = later.sha256().to_owned();
+    assert_ne!(later_sha256, original.sha256());
+    let Cell { tenant, tokens } = open(&path, &scope);
+    let mut cell = Cell {
+        tenant: tenant.with_base(later),
+        tokens,
+    };
+    let response = provision(&mut cell, Some(&owner), &body);
+    assert_eq!(response.status, 200, "{}", response.body);
+    let mut receipt = json_of(&response);
+    assert_eq!(receipt["outcome"], "replayed");
+    assert_eq!(receipt["baseSha256"], original.sha256());
+    receipt["outcome"] = json!("provisioned");
+    assert_eq!(receipt, first);
+
+    let other = provision(
+        &mut cell,
+        Some(&owner),
+        &submission_on(&later_sha256, &full()),
+    );
+    assert_eq!(
+        (other.status, code(&other).as_str()),
+        (409, provision::codes::BASE_MISMATCH)
+    );
 }
 
 /// a cell answers "which connections?" from its first request: its

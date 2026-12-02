@@ -44,6 +44,8 @@ mod cell_host;
 mod cell_host_dst;
 #[path = "commit_path.rs"]
 mod commit_path;
+#[path = "constitution.rs"]
+mod constitution;
 #[cfg(all(feature = "duckdb", feature = "native"))]
 #[path = "dataset_laws.rs"]
 mod dataset_laws;
@@ -87,6 +89,8 @@ mod outbox_generations;
 mod outbox_generations_restore;
 #[path = "parent_rows.rs"]
 mod parent_rows;
+#[path = "path_equations.rs"]
+mod path_equations;
 #[path = "principal_inputs.rs"]
 mod principal_inputs;
 #[path = "query_envelope.rs"]

@@ -90,6 +90,8 @@ pub struct TypeCatalog<'a> {
     pub(crate) action_rules: &'a [crate::SynchronousRule],
     pub(crate) transition_guards: Option<&'a [crate::TransitionGuard]>,
     pub(crate) law_artifacts: Vec<&'a norn_ir::ArtifactEnvelope>,
+    pub(crate) path_equations:
+        Option<&'a BTreeMap<ObjectTypeName, Vec<norn_ir::entity::PathEquation>>>,
     types: BTreeMap<&'a str, &'a ObjectTypeDef>,
     interfaces: BTreeMap<&'a str, &'a InterfaceDef>,
     extensions: Vec<&'a ObjectTypeExtension>,
@@ -154,6 +156,7 @@ impl<'a> TypeCatalog<'a> {
                 .into_iter()
                 .map(|object_type| (object_type.name.as_str(), object_type))
                 .collect(),
+            path_equations: None,
             law_artifacts: Vec::new(),
             interfaces: BTreeMap::new(),
             extensions: Vec::new(),
@@ -216,6 +219,16 @@ impl<'a> TypeCatalog<'a> {
                         .any(EffectiveProperty::protected)
             })
         })
+    }
+
+    /// Bind admitted PATH-EQ-1 declarations, retained independently of projected DDL.
+    #[must_use]
+    pub fn with_path_equations(
+        mut self,
+        equations: &'a BTreeMap<ObjectTypeName, Vec<norn_ir::entity::PathEquation>>,
+    ) -> Self {
+        self.path_equations = Some(equations);
+        self
     }
 
     /// OBS-EVIDENCE-1: bind the retained law artifacts of this definition snapshot.

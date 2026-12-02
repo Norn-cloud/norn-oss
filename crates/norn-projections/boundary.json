@@ -2,8 +2,7 @@
   "name": "norn-projections",
   "ring": "Zero",
   "allowed_norn": [
-    "norn-ir",
-    "norn-graph"
+    "norn-ir"
   ],
   "dev_only_norn": [],
   "third_party": []

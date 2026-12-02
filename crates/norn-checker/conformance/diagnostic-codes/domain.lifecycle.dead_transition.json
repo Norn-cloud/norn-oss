@@ -1,0 +1,7 @@
+{
+  "code": "domain.lifecycle.dead_transition",
+  "message": "a lifecycle transition is never enabled: its guard holds on no reachable row: {detail}",
+  "severity": "warning",
+  "since": "0.2.0",
+  "tier": "T3"
+}

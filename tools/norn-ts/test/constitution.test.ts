@@ -22,8 +22,8 @@ test("MVP-CONSTITUTION compiles removal and restoration of the loss writer", () 
   const dir = mkdtempSync(join(tmpdir(), "norn-constitution-"))
   try {
     const mutant = join(dir, "omitted.source.ts")
-    const coreImport = relative(dir, join(root, "registry/core/src/rea")).split(sep).join("/")
-    writeFileSync(mutant, original.replace(line, "").replace('"../../registry/core/src/rea"', JSON.stringify(coreImport)))
+    const coreImport = relative(dir, join(root, "registry/packs/rea/rea")).split(sep).join("/")
+    writeFileSync(mutant, original.replace(line, "").replace('"../../registry/packs/rea/rea"', JSON.stringify(coreImport)))
     const compile = (file: string) => {
       const result = compileDefinitions(file, options)
       if (!result.ok) throw new Error(JSON.stringify(result.diagnostics))
@@ -40,7 +40,11 @@ test("MVP-CONSTITUTION compiles removal and restoration of the loss writer", () 
     if (process.env.NORN_UPDATE_CONSTITUTION_GOLDEN === "1") writeFileSync(fixture, JSON.stringify(generated) + "\n")
     expect(canonicalJson(generated)).toBe(canonicalJson(JSON.parse(readFileSync(fixture, "utf8"))))
     if (checker) {
-      const base = ["core.units", "core.Process.interface", "core.Conversion.interface"].map(id => JSON.parse(readFileSync(join(root, `registry/core/artifacts/${id}.json`), "utf8")))
+      const base = [
+        "registry/core/artifacts/core.units.json",
+        "registry/packs/rea/artifacts/core.Process.interface.json",
+        "registry/packs/rea/artifacts/core.Conversion.interface.json",
+      ].map(rel => JSON.parse(readFileSync(join(root, rel), "utf8")))
       for (const artifacts of [withLoss, withoutLoss]) {
         const checked = checkPack(checker, artifacts, base)
         expect(checked.diagnostics.diagnostics.filter(d => d.severity === "error")).toEqual([])

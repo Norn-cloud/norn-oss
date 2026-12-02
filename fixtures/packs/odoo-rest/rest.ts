@@ -1,5 +1,5 @@
 import { Norn } from "@norn/authoring"
-import { Agent, AgentRole, Resource, Commitment } from "../../../registry/core/src/rea.ts"
+import { Agent, AgentRole, Resource, Commitment } from "../../../registry/packs/rea/rea.ts"
 import { Catalog, Item, Party, PartyRole, Holding, OrderLine, ISO_4217_CODE_SET } from "../../../registry/packs/canon/records.ts"
 
 

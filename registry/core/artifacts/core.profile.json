@@ -1,0 +1,285 @@
+{
+  "irVersion": "0.1",
+  "artifactId": "core.profile",
+  "kind": "business_pack",
+  "namespace": "core",
+  "name": "Core profile pin",
+  "version": "0.1.0",
+  "lifecycle": "active",
+  "scope": {},
+  "dependencies": [
+    {
+      "artifactId": "core.Change.interface",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "core.Entitlement.entity",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "core.Measure.interface",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "core.Observation.interface",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "core.Occurrence.interface",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "core.TimeInterval.interface",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "core.analytics.Restatement.entity",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "core.analytics.RestatementEvidence.interface",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "core.analytics.restatement.access.policy",
+      "kind": "policy",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "core.analytics.restatement.activate.action",
+      "kind": "action",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "core.analytics.restatement.approve.action",
+      "kind": "action",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "core.analytics.restatement_policy.law",
+      "kind": "law",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "core.time",
+      "kind": "entity",
+      "version": "1.0.0",
+      "required": false
+    },
+    {
+      "artifactId": "core.units",
+      "kind": "entity",
+      "version": "1.0.0",
+      "required": false
+    },
+    {
+      "artifactId": "identity.BusinessUnit.entity",
+      "kind": "entity",
+      "version": "0.3.0",
+      "required": false
+    },
+    {
+      "artifactId": "identity.Directory.interface",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "norn.ObservedLinkClaim.entity",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "norn.SourceDocument.interface",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "norn.SourceEvidence.interface",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "party.Brand.entity",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "party.Organization.entity",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "std.value_types.entity",
+      "kind": "entity",
+      "version": "0.2.0",
+      "required": false
+    }
+  ],
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/core/src/constitution.rs"
+  },
+  "payload": {
+    "packId": "norn.core",
+    "packVersion": "0.1.0",
+    "packKind": "composition",
+    "artifacts": [
+      {
+        "artifactId": "core.value_types.entity",
+        "kind": "entity",
+        "version": "0.2.0"
+      }
+    ],
+    "extensions": {
+      "norn.profile/1.0.0": {
+        "members": [
+          {
+            "artifactId": "core.Change.interface",
+            "version": "0.1.0",
+            "digest": "7be9fff4ae4e6b991af83924ee664b7779d62c0b6ee5b4d923f1c336a5572af3"
+          },
+          {
+            "artifactId": "core.Entitlement.entity",
+            "version": "0.1.0",
+            "digest": "edf7f2060f0168fad218d0f00c89dd4e1de401d1d0b27f7db0f7d910678febc1"
+          },
+          {
+            "artifactId": "core.Measure.interface",
+            "version": "0.1.0",
+            "digest": "cefa54b740b6f81e9b6e7d9efc20d58c781c27ced52d59f8c88d191d998881af"
+          },
+          {
+            "artifactId": "core.Observation.interface",
+            "version": "0.1.0",
+            "digest": "1435f8aa41248831b309d4bf39fdab6447257f41bd22eb493efb1811c39b8b1b"
+          },
+          {
+            "artifactId": "core.Occurrence.interface",
+            "version": "0.1.0",
+            "digest": "cc106af9a2b1fe7fb9ef8d77f90ae7ab40009b7748f1bb6b3008673c1f808d80"
+          },
+          {
+            "artifactId": "core.TimeInterval.interface",
+            "version": "0.1.0",
+            "digest": "d846dcf72448a05baaa4e59c3de2786b2136829bcc9becac7843a51098031207"
+          },
+          {
+            "artifactId": "core.analytics.Restatement.entity",
+            "version": "0.1.0",
+            "digest": "fda4660c4f4fc87364c2c37efd2710b227434882ea2b4299d986d94d2294df55"
+          },
+          {
+            "artifactId": "core.analytics.RestatementEvidence.interface",
+            "version": "0.1.0",
+            "digest": "fdf38db554bf2afb4c45d10a177eeb182dad65d80eaab68efeb1b1de85627ea3"
+          },
+          {
+            "artifactId": "core.analytics.restatement.access.policy",
+            "version": "0.1.0",
+            "digest": "8467e8946a0a6a40bc7d53e9bf4e4edf10e68de41977d6ed4b226d68181df8e3"
+          },
+          {
+            "artifactId": "core.analytics.restatement.activate.action",
+            "version": "0.1.0",
+            "digest": "c167bf8fbac6a1b1512769f0e51a99438be6360375939a42575d67af5394f9e1"
+          },
+          {
+            "artifactId": "core.analytics.restatement.approve.action",
+            "version": "0.1.0",
+            "digest": "c9b6906d0daf80825a919b8aa2c0d3ccc7bbab3be08d9b94428820908187bc1a"
+          },
+          {
+            "artifactId": "core.analytics.restatement_policy.law",
+            "version": "0.1.0",
+            "digest": "cc80a6a975f847c9df890ca8d51fd361c2eac56102d191032a1f2383b828d1a4"
+          },
+          {
+            "artifactId": "core.time",
+            "version": "1.0.0",
+            "digest": "2f7d19798903483dc2ca97fb3de07a245933202955b845fbdef1c30a170ebd13"
+          },
+          {
+            "artifactId": "core.units",
+            "version": "1.0.0",
+            "digest": "b3e25c00f7f722c9aca02f668a35628f77e5bc7b53b63f2794667ddecf68f0b7"
+          },
+          {
+            "artifactId": "core.value_types.entity",
+            "version": "0.2.0",
+            "digest": "734704502a4d40eb53e84c30f82d0b831f7ce6f6a295104ce36c23586649280d"
+          },
+          {
+            "artifactId": "identity.BusinessUnit.entity",
+            "version": "0.3.0",
+            "digest": "10b8a1ceb4d1ac2da0d557e6744f8afcca49b65b7908692cf04c9cbf6beaf9a9"
+          },
+          {
+            "artifactId": "identity.Directory.interface",
+            "version": "0.1.0",
+            "digest": "2e1de0c6465d34b5e73a8c202b8605acf4c5bf591f16779468e19c9e3203dad1"
+          },
+          {
+            "artifactId": "norn.ObservedLinkClaim.entity",
+            "version": "0.1.0",
+            "digest": "8437219a8971f340d9a8ce1761f89bda10a0d7863bccc7707d066873f7a76db4"
+          },
+          {
+            "artifactId": "norn.SourceDocument.interface",
+            "version": "0.1.0",
+            "digest": "87fb1b1fda4099e373b4be221df27cff24f062b167ba79875ff39e2be853cf12"
+          },
+          {
+            "artifactId": "norn.SourceEvidence.interface",
+            "version": "0.1.0",
+            "digest": "b5217a54f79714640ffdb8a7fd73a2f0da62d2f369ffc1af960a13c16d068c3f"
+          },
+          {
+            "artifactId": "party.Brand.entity",
+            "version": "0.1.0",
+            "digest": "d95b09e50ef89234b961e44e5bf616c172e667dc12692b851644ff3d0150d9f4"
+          },
+          {
+            "artifactId": "party.Organization.entity",
+            "version": "0.1.0",
+            "digest": "116d4621f2407b05d54033f6d80b6b3ac7bf1d4fb6eeb2815df09f504946d205"
+          },
+          {
+            "artifactId": "std.value_types.entity",
+            "version": "0.2.0",
+            "digest": "14c5fbfb0584de07de6e5958fa93d543eda48f717de09c890a58acaef6572a19"
+          }
+        ],
+        "laws": [
+          "core.analytics.restatement_policy"
+        ],
+        "digest": "af3441cebeaf4e9f411add795f64f795821a61e91eb4136265a217f126a21086"
+      }
+    }
+  }
+}

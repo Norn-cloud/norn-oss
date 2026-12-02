@@ -9,13 +9,22 @@ use norn_checker::{
     EntityArtifactSetContext, check_artifact_set,
     verification::{LawWriter, codes, conservative_closure},
 };
-use norn_graph::Budget;
+use norn_datalog::graph::Budget;
 use norn_ir::{
     ArtifactEnvelope, ArtifactPayload, CompositionPackRoot, LawIR, PackArtifactKind,
     PackArtifactRef, PackInstance, PackInstanceRef,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+
+/// Re-encodes a typed root as the payload of an artifact of `kind`.
+fn payload(kind: &norn_ir::ArtifactKind, root: &impl serde::Serialize) -> ArtifactPayload {
+    ArtifactPayload::from_kind_json(
+        kind,
+        serde_json::from_value(serde_json::to_value(root).expect("wire")).expect("tree"),
+    )
+    .expect("payload")
+}
 
 fn projected(
     artifact: &ArtifactEnvelope,
@@ -56,11 +65,7 @@ fn diamond_model(base: &mut Vec<ArtifactEnvelope>) {
         root.interface.extends = vec![norn_ir::InterfaceName("core.Order".to_owned())];
         root.interface.properties.clear();
         root.interface.links.clear();
-        artifact.payload = norn_ir::ArtifactPayload::from_kind_json(
-            &norn_ir::ArtifactKind::Entity,
-            serde_json::from_value(serde_json::to_value(root).expect("wire")).expect("tree"),
-        )
-        .expect("root");
+        artifact.payload = payload(&norn_ir::ArtifactKind::Entity, &root);
         base.push(artifact);
     }
     let parent = base
@@ -74,11 +79,7 @@ fn diamond_model(base: &mut Vec<ArtifactEnvelope>) {
         norn_ir::InterfaceName("toy.Left".to_owned()),
         norn_ir::InterfaceName("toy.Right".to_owned()),
     ];
-    parent.payload = norn_ir::ArtifactPayload::from_kind_json(
-        &norn_ir::ArtifactKind::Entity,
-        serde_json::from_value(serde_json::to_value(&root).expect("wire")).expect("tree"),
-    )
-    .expect("root");
+    parent.payload = payload(&norn_ir::ArtifactKind::Entity, &root);
     let mut child = parent.clone();
     child.artifact_id = "toy.Child.entity".to_owned();
     child.namespace = "toy".to_owned();
@@ -92,11 +93,7 @@ fn diamond_model(base: &mut Vec<ArtifactEnvelope>) {
     root.object_type.lifecycles.clear();
     root.object_type.invariants.clear();
     root.object_type.owned_collections.clear();
-    child.payload = norn_ir::ArtifactPayload::from_kind_json(
-        &norn_ir::ArtifactKind::Entity,
-        serde_json::from_value(serde_json::to_value(root).expect("wire")).expect("tree"),
-    )
-    .expect("root");
+    child.payload = payload(&norn_ir::ArtifactKind::Entity, &root);
     base.push(child);
 }
 
@@ -176,11 +173,7 @@ fn membership_case() -> (ArtifactEnvelope, Vec<ArtifactEnvelope>) {
             instances,
             extensions: None,
         };
-        artifact.payload = ArtifactPayload::from_kind_json(
-            &norn_ir::ArtifactKind::BusinessPack,
-            serde_json::from_value(serde_json::to_value(root).expect("pack")).expect("tree"),
-        )
-        .expect("payload");
+        artifact.payload = payload(&norn_ir::ArtifactKind::BusinessPack, &root);
         artifact
     };
     let root = pack("toy.root", "core.Order.interface", None);
@@ -223,27 +216,12 @@ fn membership_case() -> (ArtifactEnvelope, Vec<ArtifactEnvelope>) {
         .collect();
     let holder = pack("toy.instances", "core.Order.interface", Some(nodes));
     base.extend([root, leaf, holder]);
-    assert_eq!(
-        check_artifact_set(
-            &base,
-            &EntityArtifactSetContext {
-                registry: &BTreeSet::new(),
-                base: &[],
-                tenant: None
-            }
-        ),
-        [],
-        "retained fixture admission"
-    );
+    assert_eq!(check_set(&base, &[]), [], "retained fixture admission");
     let mut declaration: LawIR =
         serde_json::from_value(serde_json::to_value(law.payload.to_json_value()).expect("law"))
             .expect("typed");
     declaration.scope.root = norn_ir::LawRoot::App("app-root".to_owned());
-    law.payload = ArtifactPayload::from_kind_json(
-        &norn_ir::ArtifactKind::Law,
-        serde_json::from_value(serde_json::to_value(declaration).expect("law")).expect("tree"),
-    )
-    .expect("payload");
+    law.payload = payload(&norn_ir::ArtifactKind::Law, &declaration);
     (law, base)
 }
 
@@ -332,11 +310,7 @@ fn law_contained_unknown_stale_missing_duplicate_cycle_and_budget_refuse() {
                 }];
             }
         }
-        owner.payload = ArtifactPayload::from_kind_json(
-            &norn_ir::ArtifactKind::BusinessPack,
-            serde_json::from_value(serde_json::to_value(root).expect("root")).expect("tree"),
-        )
-        .expect("payload");
+        owner.payload = payload(&norn_ir::ArtifactKind::BusinessPack, &root);
         let errors = membership(&law, &base).expect_err("incomplete membership");
         assert_eq!(errors[0].code.as_str(), codes::UNRESOLVED_SCOPE);
     }
@@ -353,21 +327,13 @@ fn law_contained_pending_path_bytes_refuse_before_multiplying_large_identities()
         serde_json::from_value(serde_json::to_value(law.payload.to_json_value()).expect("wire"))
             .expect("law");
     declaration.scope.root = norn_ir::LawRoot::App(large_id.clone());
-    law.payload = ArtifactPayload::from_kind_json(
-        &norn_ir::ArtifactKind::Law,
-        serde_json::from_value(serde_json::to_value(declaration).expect("law")).expect("tree"),
-    )
-    .expect("payload");
+    law.payload = payload(&norn_ir::ArtifactKind::Law, &declaration);
     let owner = base.last_mut().expect("holder");
     let mut root: CompositionPackRoot =
         serde_json::from_value(serde_json::to_value(owner.payload.to_json_value()).expect("wire"))
             .expect("pack");
     root.instances.as_mut().expect("instances")[0].instance_id = large_id;
-    owner.payload = ArtifactPayload::from_kind_json(
-        &norn_ir::ArtifactKind::BusinessPack,
-        serde_json::from_value(serde_json::to_value(root).expect("root")).expect("tree"),
-    )
-    .expect("payload");
+    owner.payload = payload(&norn_ir::ArtifactKind::BusinessPack, &root);
     assert!(membership(&law, &base).is_err());
 }
 
@@ -421,19 +387,8 @@ fn law_weaken_candidate_containment_cannot_replace_retained_membership() {
     root.instances.as_mut().expect("instances")[0]
         .imports
         .clear();
-    owner.payload = ArtifactPayload::from_kind_json(
-        &norn_ir::ArtifactKind::BusinessPack,
-        serde_json::from_value(serde_json::to_value(root).expect("root")).expect("tree"),
-    )
-    .expect("payload");
-    let errors = check_artifact_set(
-        &[law, owner],
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &base,
-            tenant: None,
-        },
-    );
+    owner.payload = payload(&norn_ir::ArtifactKind::BusinessPack, &root);
+    let errors = check_set(&[law, owner], &base);
     assert!(
         errors
             .iter()
@@ -464,11 +419,7 @@ fn law_contained_global_subtype_outside_retained_scope_is_excluded() {
     root.object_type.owned_collections.clear();
     outside.artifact_id = "outside.Order.entity".to_owned();
     outside.namespace = "outside".to_owned();
-    outside.payload = ArtifactPayload::from_kind_json(
-        &norn_ir::ArtifactKind::Entity,
-        serde_json::from_value(serde_json::to_value(root).expect("entity")).expect("tree"),
-    )
-    .expect("payload");
+    outside.payload = payload(&norn_ir::ArtifactKind::Entity, &root);
     base.push(outside);
     let instances = projected(&law, &base);
     assert_eq!(instances.len(), 1);
@@ -505,11 +456,7 @@ fn law_contained_instances_keep_origins_and_import_diamonds() {
     )
     .expect("law");
     declaration.scope.root = norn_ir::LawRoot::Pack("app-root".to_owned());
-    pack_law.payload = norn_ir::ArtifactPayload::from_kind_json(
-        &norn_ir::ArtifactKind::Law,
-        serde_json::from_value(serde_json::to_value(declaration).expect("law")).expect("tree"),
-    )
-    .expect("payload");
+    pack_law.payload = payload(&norn_ir::ArtifactKind::Law, &declaration);
     assert_eq!(projected(&pack_law, &base)[0].instance_paths.len(), 2);
 }
 
@@ -526,12 +473,7 @@ fn law_tighten_is_conjunctive_and_weakening_or_stale_containment_refuses() {
     declaration.response = norn_ir::LawResponse::Predicate {
         expression: norn_ir::ZenExpression("self.total_amount >= 1".to_owned()),
     };
-    tighter.payload = norn_ir::ArtifactPayload::from_kind_json(
-        &norn_ir::ArtifactKind::Law,
-        serde_json::from_value(serde_json::to_value(declaration.clone()).expect("law"))
-            .expect("tree"),
-    )
-    .expect("payload");
+    tighter.payload = payload(&norn_ir::ArtifactKind::Law, &declaration);
     let all = projected(&tighter, &base);
     assert_eq!(all.len(), 2);
     assert!(
@@ -544,19 +486,8 @@ fn law_tighten_is_conjunctive_and_weakening_or_stale_containment_refuses() {
     .expect("law")
     .id;
     declaration.condition = Some(norn_ir::ZenExpression("self.total_amount >= 2".to_owned()));
-    tighter.payload = norn_ir::ArtifactPayload::from_kind_json(
-        &norn_ir::ArtifactKind::Law,
-        serde_json::from_value(serde_json::to_value(declaration).expect("law")).expect("tree"),
-    )
-    .expect("payload");
-    let errors = check_artifact_set(
-        &[tighter],
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &base,
-            tenant: None,
-        },
-    );
+    tighter.payload = payload(&norn_ir::ArtifactKind::Law, &declaration);
+    let errors = check_set(&[tighter], &base);
     assert!(
         errors
             .iter()
@@ -594,11 +525,7 @@ fn update_instances(
         serde_json::from_value(serde_json::to_value(owner.payload.to_json_value()).expect("wire"))
             .expect("root");
     edit(root.instances.as_mut().expect("instances"));
-    owner.payload = norn_ir::ArtifactPayload::from_kind_json(
-        &norn_ir::ArtifactKind::BusinessPack,
-        serde_json::from_value(serde_json::to_value(root).expect("root")).expect("tree"),
-    )
-    .expect("payload");
+    owner.payload = payload(&norn_ir::ArtifactKind::BusinessPack, &root);
 }
 
 #[test]
@@ -635,11 +562,7 @@ fn law_contained_empty_scoped_implementation_is_not_non_vacuity() {
     declaration.scope.root = norn_ir::LawRoot::App("empty-app".to_owned());
     declaration.id = "toy.empty_scope".to_owned();
     law.artifact_id = "toy.empty_scope.law".to_owned();
-    law.payload = norn_ir::ArtifactPayload::from_kind_json(
-        &norn_ir::ArtifactKind::Law,
-        serde_json::from_value(serde_json::to_value(declaration).expect("law")).expect("tree"),
-    )
-    .expect("payload");
+    law.payload = payload(&norn_ir::ArtifactKind::Law, &declaration);
     assert_eq!(projected(&law, &base), []);
     assert!(
         norn_checker::verification::retained_law_membership(
@@ -730,11 +653,7 @@ fn interface_case(
         version: Some("0.1.0".to_owned()),
         required: true,
     }];
-    artifact.payload = norn_ir::ArtifactPayload::from_kind_json(
-        &norn_ir::ArtifactKind::Law,
-        serde_json::from_value(serde_json::to_value(law).expect("wire")).expect("tree"),
-    )
-    .expect("root");
+    artifact.payload = payload(&norn_ir::ArtifactKind::Law, &law);
     (artifact, base)
 }
 
@@ -784,13 +703,13 @@ fn run(values: Vec<Value>, base: &[ArtifactEnvelope]) -> Vec<String> {
         .map(|d| d.code.as_str().to_owned())
         .collect()
 }
-fn diagnostics(values: Vec<Value>, base: &[ArtifactEnvelope]) -> Vec<norn_checker::Diagnostic> {
-    let pool: Vec<ArtifactEnvelope> = values
-        .into_iter()
-        .map(|v| serde_json::from_value(v).expect("envelope"))
-        .collect();
+/// Checks `pool` as one artifact set over `base`, with no registry or tenant.
+fn check_set(
+    pool: &[ArtifactEnvelope],
+    base: &[ArtifactEnvelope],
+) -> Vec<norn_checker::Diagnostic> {
     check_artifact_set(
-        &pool,
+        pool,
         &EntityArtifactSetContext {
             registry: &BTreeSet::new(),
             base,
@@ -798,16 +717,16 @@ fn diagnostics(values: Vec<Value>, base: &[ArtifactEnvelope]) -> Vec<norn_checke
         },
     )
 }
+fn diagnostics(values: Vec<Value>, base: &[ArtifactEnvelope]) -> Vec<norn_checker::Diagnostic> {
+    let pool: Vec<ArtifactEnvelope> = values
+        .into_iter()
+        .map(|v| serde_json::from_value(v).expect("envelope"))
+        .collect();
+    check_set(&pool, base)
+}
 #[test]
 fn erpnext_laws_admit_through_the_shared_set_checker() {
-    let entity_findings = check_artifact_set(
-        &entities(),
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &[],
-            tenant: None,
-        },
-    );
+    let entity_findings = check_set(&entities(), &[]);
     assert_eq!(entity_findings, [], "{entity_findings:?}");
     assert_eq!(run(laws(), &entities()), Vec::<String>::new());
 }
@@ -820,11 +739,7 @@ fn law_contained_pack_root_refuses_unknown_retained_instance() {
     )
     .expect("law");
     law.scope.root = norn_ir::LawRoot::Pack("toy.unknown".to_owned());
-    artifact.payload = norn_ir::ArtifactPayload::from_kind_json(
-        &norn_ir::ArtifactKind::Law,
-        serde_json::from_value(serde_json::to_value(law).expect("wire")).expect("tree"),
-    )
-    .expect("root");
+    artifact.payload = payload(&norn_ir::ArtifactKind::Law, &law);
     assert!(
         norn_checker::verification::check_law_set(&[artifact], &entities(), &BTreeSet::new())
             .iter()
@@ -1269,14 +1184,7 @@ fn conditions_until_state_action_transition_and_deadline_slots_are_checked() {
     let mut computed = serde_json::to_value(&base[2]).expect("request with deadline");
     computed["payload"]["objectType"]["properties"].as_array_mut().expect("properties").push(json!({"id":"computed_deadline", "type":{"kind":"timestamp", "timezone":"utc"}, "computed":"self.deadline"}));
     base[2] = serde_json::from_value(computed).expect("computed timestamp type");
-    let entity_findings = check_artifact_set(
-        &base,
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &[],
-            tenant: None,
-        },
-    );
+    let entity_findings = check_set(&base, &[]);
     assert_eq!(entity_findings, [], "{entity_findings:?}");
     law["payload"]["timing"]["property"] = json!("computed_deadline");
     assert!(run(vec![law], &base).contains(&codes::UNKNOWN_BINDING.to_owned()));
@@ -1653,14 +1561,7 @@ fn installed_law_is_closed_to_exceptions_from_another_artifact() {
     )]);
     child["artifactId"] = json!("downstream.no_unpaid_ship.law");
     let pool = vec![serde_json::from_value::<ArtifactEnvelope>(child).expect("child")];
-    let findings = check_artifact_set(
-        &pool,
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &base,
-            tenant: None,
-        },
-    );
+    let findings = check_set(&pool, &base);
     assert!(
         findings
             .iter()

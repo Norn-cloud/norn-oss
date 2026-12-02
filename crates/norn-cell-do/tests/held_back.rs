@@ -253,13 +253,17 @@ fn loaded_with(path: &Path, handle_key: Option<&[u8]>) -> Cell {
 
 impl Cell {
     fn get(&mut self, path: &str, role: &str) -> (u16, Value) {
+        self.get_at(path, QUERY, role)
+    }
+
+    fn get_at(&mut self, path: &str, query: &str, role: &str) -> (u16, Value) {
         let auth = user(role);
         let response = self.tenant.handle(
             &self.tokens,
             &Request {
                 method: "GET",
                 path,
-                query: QUERY,
+                query,
                 authorization: Some(&auth),
                 now: NOW,
                 body: "",
@@ -291,6 +295,40 @@ impl Cell {
             history.to_string().contains("720"),
             "{id}: the imported total: {history}"
         );
+        self.valid_at(&document, &history);
+    }
+
+    fn valid_at(&mut self, document: &str, history: &Value) {
+        let issued = history["versions"][0]["values"]["issued_on"]
+            .as_str()
+            .expect("an issue date")
+            .to_owned();
+        let leaf = format!("{document}/history");
+        let (status, as_of) = self.get_at(
+            &leaf,
+            &format!("{QUERY}&validAt={issued}&validTime=issued_on"),
+            "admin",
+        );
+        assert_eq!(status, 200, "{as_of}");
+        assert_eq!(
+            as_of["versions"][0]["version"], history["versions"][0]["version"],
+            "{as_of}"
+        );
+        assert_eq!(as_of["versions"].as_array().map(Vec::len), Some(1));
+        let (status, before) = self.get_at(
+            &leaf,
+            &format!("{QUERY}&validAt=1900-01-01&validTime=issued_on"),
+            "admin",
+        );
+        assert_eq!(status, 404, "{before}");
+        let (status, absent) = self.get_at(
+            "/v1/objects/docs.ScannedDocument/SCAN-NONE/history",
+            &format!("{QUERY}&validAt={issued}&validTime=issued_on"),
+            "admin",
+        );
+        assert_eq!((status, &absent), (404, &before));
+        let (status, invalid) = self.get_at(&leaf, &format!("{QUERY}&validAt={issued}"), "admin");
+        assert_eq!(status, 400, "{invalid}");
     }
 
     /// The released document `id`: its plain read serves `total`.

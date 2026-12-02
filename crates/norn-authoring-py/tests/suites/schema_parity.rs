@@ -148,8 +148,8 @@ class Agent(
     kind: Field[AgentKind]
 "#;
 
-    let agent_opts = EnvelopeOptions::new(BTreeMap::new(), "registry/core/src/rea.ts")
-        .with_registry_package_path("registry/core");
+    let agent_opts = EnvelopeOptions::new(BTreeMap::new(), "registry/packs/rea/rea.ts")
+        .with_registry_package_path("registry/packs/rea");
     let agent_res = elaborate_source(agent_src, &agent_opts)?;
     assert_eq!(agent_res.artifacts.len(), 1);
     let agent_art = agent_res
@@ -157,7 +157,7 @@ class Agent(
         .first()
         .ok_or("missing Agent artifact")?;
     let expected_agent =
-        include_str!("../../../../registry/core/artifacts/core.Agent.interface.json");
+        include_str!("../../../../registry/packs/rea/artifacts/core.Agent.interface.json");
     assert_eq!(canonical_json(agent_art)?, expected_agent);
     let parsed_agent_golden = norn_canonical::parse(expected_agent)?;
     assert_eq!(

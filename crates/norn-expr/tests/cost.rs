@@ -1136,3 +1136,58 @@ fn literal_table_lookup_stays_within_decide_fuel_and_bounds_runtime() {
         );
     }
 }
+
+#[test]
+fn heterogeneous_literal_patches_keep_individual_copy_bounds() {
+    let env = ZenTypeEnv::input_only(
+        BTreeMap::from([("id".to_owned(), Type::text())]),
+        EnvOptions::default(),
+    )
+    .expect("env");
+    let source = "[{op: 'set', objectType: 'Invoice', key: input.id, property: 'paid', value: 1}, {op: 'set', objectType: 'Settlement', key: input.id, property: 'used', value: 2}, {op: 'set', objectType: 'Invoice', key: input.id, property: 'count', value: 3}, {op: 'set', objectType: 'Invoice', key: 'invoice', property: 'remaining', value: 4}, {op: 'set', objectType: 'Settlement', key: 'settlement', property: 'balance', value: 5}]";
+    let expression = Expression::compile(source).expect("compile");
+    let checked = check_expression_with(&expression, &env, &Type::Json, &limits())
+        .expect("five patches admit without raising limits");
+    for size in [0, 1, 1000, 100_000] {
+        let context = Value::object([(
+            "input",
+            Value::object([("id", Value::String("x".repeat(size)))]),
+        )]);
+        let result =
+            expression.evaluate_metered(&context, EvaluationBudget::new(checked.cost().units()));
+        assert!(result.result.is_ok(), "{size}: {:?}", result.result);
+    }
+}
+
+#[test]
+fn nullable_nested_record_join_keeps_recursive_copy_bounds() {
+    let env = ZenTypeEnv::input_only(
+        BTreeMap::from([("id".to_owned(), Type::text())]),
+        EnvOptions::default(),
+    )
+    .expect("env");
+    let expression = Expression::compile("map([{a: {text: input.id}}, {b: 1}], #.a ?? {text: ''})")
+        .expect("compile");
+    let checked = check_expression_with(&expression, &env, &Type::Json, &limits()).expect("admit");
+    let context = Value::object([(
+        "input",
+        Value::object([("id", Value::String("x".repeat(100_000)))]),
+    )]);
+    let result =
+        expression.evaluate_metered(&context, EvaluationBudget::new(checked.cost().units()));
+    assert!(result.result.is_ok(), "{:?}", result.result);
+}
+
+#[test]
+fn deeply_nested_record_join_stays_linear() {
+    let env = ZenTypeEnv::input_only(BTreeMap::new(), EnvOptions::default()).expect("env");
+    let nested = (0..24).fold("1".to_owned(), |inner, _| format!("{{a: {inner}, b: 1}}"));
+    let expression = Expression::compile(&format!("[{nested}, {nested}]")).expect("compile");
+    let started = std::time::Instant::now();
+    let admitted = check_expression_with(&expression, &env, &Type::Json, &limits()).is_ok();
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_secs(2),
+        "admitted={admitted} in {elapsed:?}"
+    );
+}

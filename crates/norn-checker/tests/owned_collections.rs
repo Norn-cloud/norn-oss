@@ -229,16 +229,22 @@ fn ordinary_child_action(
     action
 }
 
-fn admission_findings(effect: &Value) -> Vec<(String, String)> {
-    admission_diagnostics(effect)
-        .into_iter()
-        .map(|finding| {
-            (
-                finding.code.as_str().to_owned(),
-                finding.span.map_or_default(|span| span.pointer),
-            )
-        })
-        .collect()
+/// The parent and child entities, neither declaring a dependency.
+fn independent_entities() -> Vec<Value> {
+    vec![
+        entity_artifact(
+            PARENT_ARTIFACT,
+            PARENT,
+            &parent_type(20, &json!({ "to": "many", "from": "one" })),
+            &json!([]),
+        ),
+        entity_artifact(
+            CHILD_ARTIFACT,
+            CHILD,
+            &child_type("text", "integer"),
+            &json!([]),
+        ),
+    ]
 }
 
 fn admission_diagnostics(effect: &Value) -> Vec<norn_checker::Diagnostic> {
@@ -300,10 +306,84 @@ fn assert_finding(findings: &[(String, String)], code: &str, pointer: &str) {
     );
 }
 
+/// `(label, collection config, expected (code, pointer, message fragment))`.
+type RowConfigCase<'a> = (&'a str, Value, Option<(&'a str, &'a str, &'a str)>);
+
+/// Row preconditions and derivations are checked in the child type's
+/// environment, and the nested collection config is closed: `None` admits,
+/// `Some((code, pointer, message))` refuses there with a message containing
+/// `message`.
 #[test]
-fn positive_parent_and_rows_artifact_set_is_admitted() {
-    let findings = admission_findings(&row_effect(&valid_collection_action()));
-    assert_eq!(findings, [], "valid parent-and-rows set: {findings:?}");
+fn row_collection_configs_are_checked_in_the_child_type_environment() {
+    const COLLECTIONS: &str = "/payload/effectProgram/collections";
+    let mut materialized_read = valid_collection_action();
+    materialized_read["preconditions"] = json!(["self.double_quantity > 0"]);
+    let mut unknown_member = valid_collection_action();
+    unknown_member["untrustedPolicy"] = json!("silently ignored is unsafe");
+    let cases: [RowConfigCase<'_>; 6] = [
+        ("valid parent-and-rows set", valid_collection_action(), None),
+        (
+            "precondition over an unknown child property",
+            json!({
+                "id": COLLECTION,
+                "preconditions": ["self.missing > 0"],
+                "derive": { "double_quantity": "self.quantity * 2" }
+            }),
+            Some((TARGET_NOT_WRITABLE, COLLECTIONS, "")),
+        ),
+        (
+            "preconditions can read completed row derivations",
+            materialized_read,
+            None,
+        ),
+        (
+            "a derivation reading another derived property",
+            json!({
+                "id": COLLECTION,
+                "preconditions": [],
+                "derive": {
+                    "double_quantity": "self.quantity * 2",
+                    "quantity": "self.double_quantity"
+                }
+            }),
+            Some((TARGET_NOT_WRITABLE, COLLECTIONS, "double_quantity")),
+        ),
+        (
+            "a derivation of the reserved row id",
+            json!({
+                "id": COLLECTION,
+                "preconditions": ["self.quantity > 0"],
+                "derive": { "row_id": "self.quantity" }
+            }),
+            Some((TARGET_NOT_WRITABLE, COLLECTIONS, "")),
+        ),
+        (
+            "an unknown nested collection member",
+            unknown_member,
+            Some((
+                "action.validation.invalid_effect_program",
+                "/payload/effectProgram",
+                "untrustedPolicy",
+            )),
+        ),
+    ];
+    for (label, config, expected) in cases {
+        let findings = admission_diagnostics(&row_effect(&config));
+        match expected {
+            None => assert_eq!(findings, [], "{label}: {findings:?}"),
+            Some((code, pointer, message)) => assert!(
+                findings.iter().any(|finding| {
+                    finding.code.as_str() == code
+                        && finding
+                            .span
+                            .as_ref()
+                            .is_some_and(|span| span.pointer == pointer)
+                        && finding.message.contains(message)
+                }),
+                "{label}: expected {code} at {pointer}; found {findings:?}"
+            ),
+        }
+    }
 }
 
 #[test]
@@ -385,99 +465,81 @@ fn ordinary_upsert_and_transition_effects_cannot_target_owned_child_types() {
     }
 }
 
+/// An owned collection is bounded to 1..=100 rows, owns its child through a
+/// many-from-one link, and its child's row id is text and its ordering key an
+/// integer whose constraints admit every dense position through `maxRows`:
+/// `None` admits cleanly, `Some(member)` refuses at that collection member.
 #[test]
-fn owned_collection_bounds_are_one_through_one_hundred() {
-    for max_rows in [0, 101] {
-        let findings = entity_model_findings(
-            parent_type(max_rows, &json!({ "to": "many", "from": "one" })),
-            child_type("text", "integer"),
-        );
-        assert_finding(
-            &findings,
-            object_codes::INVALID_OWNED_COLLECTION,
-            "/objectTypes/0/ownedCollections/0/maxRows",
-        );
-    }
-}
-
-#[test]
-fn row_identity_and_ordering_properties_must_have_the_declared_types() {
-    let invalid_row_id = entity_model_findings(
-        parent_type(20, &json!({ "to": "many", "from": "one" })),
-        child_type("integer", "integer"),
-    );
-    assert_finding(
-        &invalid_row_id,
-        object_codes::INVALID_OWNED_COLLECTION,
-        "/objectTypes/0/ownedCollections/0/rowIdProperty",
-    );
-
-    let invalid_order = entity_model_findings(
-        parent_type(20, &json!({ "to": "many", "from": "one" })),
-        child_type("text", "text"),
-    );
-    assert_finding(
-        &invalid_order,
-        object_codes::INVALID_OWNED_COLLECTION,
-        "/objectTypes/0/ownedCollections/0/orderingKey",
-    );
-}
-
-#[test]
-fn ordering_constraints_must_admit_every_dense_position_through_max_rows() {
-    for constraints in [json!({ "min": "10" }), json!({ "max": "19" })] {
+fn owned_collection_shape_is_checked_against_its_link_and_child_type() {
+    let many_from_one = json!({ "to": "many", "from": "one" });
+    let ordered = |constraints: Value| {
         let mut child = child_type("text", "integer");
         child["properties"][1]["constraints"] = constraints;
-        let findings = entity_model_findings(
-            parent_type(20, &json!({ "to": "many", "from": "one" })),
-            child,
-        );
-        assert_finding(
-            &findings,
-            object_codes::INVALID_OWNED_COLLECTION,
-            "/objectTypes/0/ownedCollections/0/orderingKey",
-        );
+        child
+    };
+    let cases = [
+        (
+            "zero rows",
+            parent_type(0, &many_from_one),
+            child_type("text", "integer"),
+            Some("maxRows"),
+        ),
+        (
+            "101 rows",
+            parent_type(101, &many_from_one),
+            child_type("text", "integer"),
+            Some("maxRows"),
+        ),
+        (
+            "integer row id",
+            parent_type(20, &many_from_one),
+            child_type("integer", "integer"),
+            Some("rowIdProperty"),
+        ),
+        (
+            "text ordering key",
+            parent_type(20, &many_from_one),
+            child_type("text", "text"),
+            Some("orderingKey"),
+        ),
+        (
+            "ordering minimum above the first position",
+            parent_type(20, &many_from_one),
+            ordered(json!({ "min": "10" })),
+            Some("orderingKey"),
+        ),
+        (
+            "ordering maximum below the last position",
+            parent_type(20, &many_from_one),
+            ordered(json!({ "max": "19" })),
+            Some("orderingKey"),
+        ),
+        (
+            "bounds containing every dense row position",
+            parent_type(20, &many_from_one),
+            ordered(json!({ "min": "1", "max": "20" })),
+            None,
+        ),
+        (
+            "one-from-many link",
+            parent_type(20, &json!({ "to": "one", "from": "many" })),
+            child_type("text", "integer"),
+            Some("id"),
+        ),
+    ];
+    for (label, parent, child, refused_at) in cases {
+        let findings = entity_model_findings(parent, child);
+        match refused_at {
+            None => assert_eq!(findings, [], "{label}: {findings:?}"),
+            Some(member) => assert!(
+                findings.contains(&(
+                    object_codes::INVALID_OWNED_COLLECTION.to_owned(),
+                    format!("/objectTypes/0/ownedCollections/0/{member}")
+                )),
+                "{label}: {findings:?}"
+            ),
+        }
     }
-
-    let mut child = child_type("text", "integer");
-    child["properties"][1]["constraints"] = json!({ "min": "1", "max": "20" });
-    let findings = entity_model_findings(
-        parent_type(20, &json!({ "to": "many", "from": "one" })),
-        child,
-    );
-    assert_eq!(
-        findings,
-        [],
-        "bounds containing every dense row position: {findings:?}"
-    );
-}
-
-#[test]
-fn owned_collection_requires_a_many_from_one_link_to_its_child_type() {
-    let findings = entity_model_findings(
-        parent_type(20, &json!({ "to": "one", "from": "many" })),
-        child_type("text", "integer"),
-    );
-    assert_finding(
-        &findings,
-        object_codes::INVALID_OWNED_COLLECTION,
-        "/objectTypes/0/ownedCollections/0/id",
-    );
-}
-
-#[test]
-fn row_preconditions_are_checked_in_the_child_type_environment() {
-    let invalid_guard = json!({
-        "id": COLLECTION,
-        "preconditions": ["self.missing > 0"],
-        "derive": { "double_quantity": "self.quantity * 2" }
-    });
-    let findings = admission_findings(&row_effect(&invalid_guard));
-    assert_finding(
-        &findings,
-        TARGET_NOT_WRITABLE,
-        "/payload/effectProgram/collections",
-    );
 }
 
 #[test]
@@ -516,44 +578,6 @@ fn row_preconditions_cannot_read_computed_child_properties() {
                 && finding.message.contains("double_quantity")
         }),
         "expected computed row-property read refusal; found {findings:?}"
-    );
-}
-
-#[test]
-fn row_preconditions_may_read_materialized_derived_properties() {
-    let mut config = valid_collection_action();
-    config["preconditions"] = json!(["self.double_quantity > 0"]);
-
-    let findings = admission_findings(&row_effect(&config));
-    assert_eq!(
-        findings,
-        [],
-        "preconditions can read completed row derivations: {findings:?}"
-    );
-}
-
-#[test]
-fn row_derivations_cannot_read_other_derived_properties() {
-    let dependent_derivations = json!({
-        "id": COLLECTION,
-        "preconditions": [],
-        "derive": {
-            "double_quantity": "self.quantity * 2",
-            "quantity": "self.double_quantity"
-        }
-    });
-
-    let findings = admission_diagnostics(&row_effect(&dependent_derivations));
-    assert!(
-        findings.iter().any(|finding| {
-            finding.code.as_str() == TARGET_NOT_WRITABLE
-                && finding
-                    .span
-                    .as_ref()
-                    .is_some_and(|span| span.pointer == "/payload/effectProgram/collections")
-                && finding.message.contains("double_quantity")
-        }),
-        "expected dependent derivation refusal; found {findings:?}"
     );
 }
 
@@ -606,40 +630,6 @@ fn parent_values_schema_cannot_include_a_lifecycle_property() {
                 && finding.message.contains("lifecycle property")
         }),
         "expected parent lifecycle schema member refusal; found {findings:?}"
-    );
-}
-
-#[test]
-fn row_derivations_may_not_target_reserved_identity_or_order_properties() {
-    let invalid_derive_target = json!({
-        "id": COLLECTION,
-        "preconditions": ["self.quantity > 0"],
-        "derive": { "row_id": "self.quantity" }
-    });
-    let findings = admission_findings(&row_effect(&invalid_derive_target));
-    assert_finding(
-        &findings,
-        TARGET_NOT_WRITABLE,
-        "/payload/effectProgram/collections",
-    );
-}
-
-#[test]
-fn nested_collection_action_config_rejects_unknown_members() {
-    let mut config = valid_collection_action();
-    config["untrustedPolicy"] = json!("silently ignored is unsafe");
-
-    let findings = admission_diagnostics(&row_effect(&config));
-    assert!(
-        findings.iter().any(|finding| {
-            finding.code.as_str() == "action.validation.invalid_effect_program"
-                && finding
-                    .span
-                    .as_ref()
-                    .is_some_and(|span| span.pointer == "/payload/effectProgram")
-                && finding.message.contains("untrustedPolicy")
-        }),
-        "expected unknown nested collection member rejection; found {findings:?}"
     );
 }
 
@@ -835,23 +825,7 @@ fn closed_parent_patch_schema_rejects_unknown_and_reserved_members() {
         action["payload"]["inputSchema"]["properties"]["parentValues"] = json!({
             "type": "object", "properties": { name: { "type": "string" } }, "required": [name], "additionalProperties": false
         });
-        let findings = admission_findings_for_artifacts(
-            vec![
-                entity_artifact(
-                    PARENT_ARTIFACT,
-                    PARENT,
-                    &parent_type(20, &json!({ "to": "many", "from": "one" })),
-                    &json!([]),
-                ),
-                entity_artifact(
-                    CHILD_ARTIFACT,
-                    CHILD,
-                    &child_type("text", "integer"),
-                    &json!([]),
-                ),
-            ],
-            action,
-        );
+        let findings = admission_findings_for_artifacts(independent_entities(), action);
         assert_finding(
             &findings,
             TARGET_NOT_WRITABLE,
@@ -984,23 +958,7 @@ fn row_operation_items_must_admit_the_bounded_json_operation_profile() {
         let mut action = action_artifact(&row_effect(&valid_collection_action()));
         action["payload"]["inputSchema"]["properties"]["rowOps"] =
             json!({ "type": "array", "items": items });
-        let findings = admission_diagnostics_for_artifacts(
-            vec![
-                entity_artifact(
-                    PARENT_ARTIFACT,
-                    PARENT,
-                    &parent_type(20, &json!({ "to": "many", "from": "one" })),
-                    &json!([]),
-                ),
-                entity_artifact(
-                    CHILD_ARTIFACT,
-                    CHILD,
-                    &child_type("text", "integer"),
-                    &json!([]),
-                ),
-            ],
-            action,
-        );
+        let findings = admission_diagnostics_for_artifacts(independent_entities(), action);
         if accepted {
             assert_eq!(findings, [], "{findings:?}");
         } else {

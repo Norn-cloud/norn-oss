@@ -48,6 +48,7 @@ pub(super) fn validate_action_payload(
             "createLinks",
             "synchronousRule",
             "independentOf",
+            "interval",
         ],
         "payload",
         diagnostics,

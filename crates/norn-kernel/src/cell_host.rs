@@ -64,6 +64,7 @@ pub type JsonObject = norn_ir::RuntimeObject;
 /// One exact runtime value ([`norn_ir::RuntimeValue`]).
 pub type JsonValue = norn_ir::RuntimeValue;
 
+use crate::constitution::{CommitAttribution, present_non_null as present};
 use crate::effect::{CommandId, Effect, Generation, Timer, TimerId};
 use crate::observations::LogicalTime;
 pub use crate::predicate_read::{
@@ -607,10 +608,13 @@ pub struct CommitReceipt {
     pub seq: LedgerSeq,
     /// Every written object and its new version, in write order.
     pub written: Vec<WrittenVersion>,
-    /// Every written link and its new version, in write order. Omitted when
-    /// empty.
+    /// Every written link and its new version, in write order; omitted when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub linked: Vec<WrittenLinkVersion>,
+    /// C3: who the commit is attributed to; omitted when absent, `null` refused.
+    #[serde(default, deserialize_with = "present")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attribution: Option<CommitAttribution>,
 }
 
 /// A link's version after a commit wrote it.

@@ -23,7 +23,9 @@ use norn_expr::{Evaluation, EvaluationBudget, ExprError, Expression, Number, Val
 use std::collections::{BTreeMap, BTreeSet};
 
 mod rules;
-pub use rules::{Rule, RuleKind, Verdict, fields, rules, verdict, verdict_with};
+pub use rules::{
+    Rule, RuleKind, Verdict, fields, rules, rules_with_pin_findings, verdict, verdict_with,
+};
 
 /// The largest decimal coefficient the evaluator holds: `2^96 - 1`.
 pub const ENGINE_LIMIT: i128 = 79_228_162_514_264_337_593_543_950_335;

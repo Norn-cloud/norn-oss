@@ -1,0 +1,151 @@
+{
+  "artifactId": "location.Site.entity",
+  "dependencies": [
+    {
+      "artifactId": "core.value_types.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.2.0"
+    },
+    {
+      "artifactId": "std.value_types.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.2.0"
+    }
+  ],
+  "irVersion": "0.1",
+  "kind": "entity",
+  "lifecycle": "active",
+  "name": "Site",
+  "namespace": "location",
+  "payload": {
+    "entityVersion": "2.0",
+    "objectType": {
+      "description": "A physical campus, facility, store, warehouse, clinic or port, optionally carrying a GS1 GLN or UN/LOCODE.",
+      "identity": [
+        {
+          "name": "primary",
+          "properties": [
+            "site_code"
+          ]
+        }
+      ],
+      "implements": [
+        "location.GeoLocated"
+      ],
+      "links": [
+        {
+          "cardinality": {
+            "from": "many",
+            "to": "one"
+          },
+          "id": "region",
+          "target": "location.Region"
+        }
+      ],
+      "name": "location.Site",
+      "properties": [
+        {
+          "id": "site_code",
+          "type": {
+            "kind": "ref",
+            "name": "core.code"
+          }
+        },
+        {
+          "id": "display_name",
+          "type": {
+            "kind": "ref",
+            "name": "core.display_name"
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "gln",
+          "type": {
+            "kind": "ref",
+            "name": "gs1.gln"
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "unlocode",
+          "type": {
+            "kind": "ref",
+            "name": "unlocode.location_code"
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "latitude",
+          "type": {
+            "kind": "decimal",
+            "scale": 6
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "longitude",
+          "type": {
+            "kind": "decimal",
+            "scale": 6
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "altitude_m",
+          "type": {
+            "kind": "decimal",
+            "scale": 3
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "accuracy_m",
+          "type": {
+            "kind": "decimal",
+            "scale": 3
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "shape",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "h3_cell",
+          "type": {
+            "kind": "text"
+          }
+        }
+      ],
+      "role": "thing"
+    }
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/place/artifacts/location.Site.entity.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

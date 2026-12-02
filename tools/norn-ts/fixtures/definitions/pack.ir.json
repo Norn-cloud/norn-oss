@@ -1,0 +1,55 @@
+[
+  {
+    "artifactId": "crm.pack.core",
+    "dependencies": [],
+    "irVersion": "0.1",
+    "kind": "business_pack",
+    "lifecycle": "draft",
+    "name": "CRM core pack",
+    "namespace": "crm",
+    "payload": {
+      "artifacts": [
+        {
+          "artifactId": "crm.Account.entity",
+          "kind": "entity",
+          "version": "0.1.0"
+        },
+        {
+          "artifactId": "crm.Contact.entity",
+          "kind": "entity",
+          "version": "0.1.0"
+        },
+        {
+          "artifactId": "crm.contact.upsert.action",
+          "kind": "action",
+          "version": "0.1.0"
+        },
+        {
+          "artifactId": "crm.contact.access.policy",
+          "kind": "policy",
+          "version": "0.1.0"
+        },
+        {
+          "artifactId": "crm.contact.active_only.law",
+          "kind": "law",
+          "version": "0.1.0"
+        }
+      ],
+      "packId": "crm.pack.core",
+      "packKind": "composition",
+      "packVersion": "0.1.0",
+      "provides": [
+        "crm.contacts"
+      ]
+    },
+    "provenance": {
+      "source": "authoring_sdk",
+      "sourcePath": "tools/norn-ts/fixtures/definitions/pack.source.ts"
+    },
+    "scope": {
+      "environmentId": "dev",
+      "orgId": "org_demo"
+    },
+    "version": "0.1.0"
+  }
+]

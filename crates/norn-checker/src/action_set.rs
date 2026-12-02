@@ -98,6 +98,7 @@ use crate::{Diagnostic, DiagnosticCode, Span};
 mod actor_binding;
 mod compensation;
 mod create_links;
+mod interval;
 mod set_fields;
 
 use actor_binding::{actor_binding_findings, transition_guard_findings, writer_protected_findings};
@@ -460,6 +461,7 @@ fn check_action(
     findings.extend(synchronous_rule_findings(artifact, root, artifacts, base));
     findings.extend(quantity_effect_findings(artifact, root, model));
     findings.extend(create_link_findings(artifact, root, model));
+    findings.extend(interval::interval_findings(artifact, root, model));
     findings.extend(actor_binding_findings(artifact, root, model));
     let writer = synchronous_writer_payload(root, artifacts, base);
     let mut targets: BTreeSet<(&str, WriteChange)> = BTreeSet::new();

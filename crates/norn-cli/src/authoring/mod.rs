@@ -33,6 +33,10 @@ use self::fs_io::{
     BoundedJsonArray, LoadedFile, SourceLang, classify_source_file, display_posix_path,
     is_declaration_file, is_json_file, read_opened_file_budgeted, validate_safe_relative,
 };
+#[cfg(unix)]
+pub(crate) use self::fs_io::{
+    final_dir_flags, format_dir_open_error, open_dir_components_no_follow,
+};
 use self::retained::validate_retained_definition;
 pub(crate) use self::trusted_dir::{PinnedSourceTarget, TrustedDir, open_source_target_pinned};
 use self::ts::{TsCompileOptions, TsCompileTarget};
@@ -164,6 +168,9 @@ pub(crate) struct QuestionArgs {
     /// Optional path to `tools/norn-ts` containing pinned `node_modules/effect`.
     #[arg(long)]
     pub(crate) tool_root: Option<PathBuf>,
+    /// Print `[]` for a module that declares no `Norn.question` instead of failing.
+    #[arg(long)]
+    pub(crate) allow_empty: bool,
 }
 
 /// Arguments for `norn dashboard`.
@@ -671,7 +678,12 @@ pub(crate) fn execute_profile(args: &ProfileArgs) -> CommandOutput {
 
 /// Executes `norn question`.
 pub(crate) fn execute_question(args: &QuestionArgs) -> CommandOutput {
-    match ts::run_question(&args.path, args.out.as_deref(), args.tool_root.as_deref()) {
+    match ts::run_question(
+        &args.path,
+        args.out.as_deref(),
+        args.tool_root.as_deref(),
+        args.allow_empty,
+    ) {
         Ok(output) => CommandOutput::ok(output),
         Err(failure) => failure.into_output(),
     }

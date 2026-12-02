@@ -828,589 +828,372 @@ fn naming_series_contracts_validate_patterns_scopes_timezone_and_reset_periods()
     }
 }
 
-#[test]
-fn inherited_naming_series_properties_remain_plain_text() {
-    let inherited_generated_key = serde_json::json!([
-        {
-            "name": "test.Base",
-            "properties": [
-                { "id": "number", "type": { "kind": "text" } }
-            ],
-            "identity": [{
-                "name": "primary",
-                "properties": ["number"],
-                "namingSeries": {
-                    "pattern": "PO-{YYYY}-{#####}",
-                    "timezone": "UTC",
-                    "resetPolicy": "year",
-                    "gapPolicy": "gapless_within_commit"
-                }
-            }]
-        },
-        {
-            "name": "test.Child",
-            "extends": "test.Base",
-            "properties": [
-                { "id": "number", "type": { "kind": "text", "format": "uuid" } }
-            ]
-        }
-    ]);
-    assert!(findings(&inherited_generated_key).contains(&(
-        codes::INVALID_NAMING_SERIES.to_owned(),
-        "/1/extends".to_owned(),
-    )));
-
-    let inherited_scope = serde_json::json!([
-        {
-            "name": "test.Base",
-            "properties": [
-                { "id": "number", "type": { "kind": "text" } },
-                { "id": "company", "type": { "kind": "text" } }
-            ],
-            "identity": [{
-                "name": "primary",
-                "properties": ["number"],
-                "namingSeries": {
-                    "pattern": "PO-{company}-{YYYY}-{#####}",
-                    "timezone": "UTC",
-                    "scopeFields": ["company"],
-                    "resetPolicy": "year",
-                    "gapPolicy": "gapless_within_commit"
-                }
-            }]
-        },
-        {
-            "name": "test.Child",
-            "extends": "test.Base",
-            "properties": [
-                { "id": "company", "type": { "kind": "text", "format": "uuid" } }
-            ]
-        }
-    ]);
-    assert!(findings(&inherited_scope).contains(&(
-        codes::INVALID_NAMING_SERIES.to_owned(),
-        "/1/extends".to_owned(),
-    )));
+/// A naming series with this pattern; `scoped` scopes it by `company`.
+fn series(pattern: &str, scoped: bool, reset: &str, gap: &str) -> serde_json::Value {
+    let mut series = serde_json::json!({
+        "pattern": pattern, "timezone": "UTC", "resetPolicy": reset, "gapPolicy": gap
+    });
+    if scoped {
+        series["scopeFields"] = serde_json::json!(["company"]);
+    }
+    series
 }
 
+/// `naming_series_thing` with constraints on `number` and `company` (null: none).
+fn constrained(
+    series: serde_json::Value,
+    number: serde_json::Value,
+    company: serde_json::Value,
+) -> serde_json::Value {
+    let mut value = naming_series_thing(series);
+    for (index, constraints) in [(0_usize, number), (1, company)] {
+        if !constraints.is_null() {
+            value[0]["properties"][index]["constraints"] = constraints;
+        }
+    }
+    value
+}
+
+/// `test.Base` keyed by a `number` series (with a `company` property when
+/// `company`), and `test.Child` extending it with `child` properties.
+fn inherited_series(
+    series: serde_json::Value,
+    company: bool,
+    child: serde_json::Value,
+) -> serde_json::Value {
+    let mut properties = vec![serde_json::json!({ "id": "number", "type": { "kind": "text" } })];
+    if company {
+        properties.push(serde_json::json!({ "id": "company", "type": { "kind": "text" } }));
+    }
+    let mut value = serde_json::json!([
+        {
+            "name": "test.Base",
+            "properties": properties,
+            "identity": [{ "name": "primary", "properties": ["number"] }]
+        },
+        { "name": "test.Child", "extends": "test.Base" }
+    ]);
+    value[0]["identity"][0]["namingSeries"] = series;
+    value[1]["properties"] = child;
+    value
+}
+
+/// A plain-text property with these constraints.
+fn text_property(id: &str, constraints: serde_json::Value) -> serde_json::Value {
+    let mut property = serde_json::json!({ "id": id, "type": { "kind": "text" } });
+    property["constraints"] = constraints;
+    property
+}
+
+/// The generated key's effective text constraints (declared or inherited),
+/// its rendered byte size and its scope domains bound a naming series:
+/// `None` admits cleanly, `Some(pointer)` refuses at that pointer.
 #[test]
-fn naming_series_minimum_rendered_key_size_obeys_object_key_byte_limit() {
-    let pattern = |extra_bytes: usize| {
-        format!(
+fn naming_series_effective_constraints_bound_the_generated_key() {
+    const PATTERN: &str = "/0/identity/0/namingSeries/pattern";
+    const EXTENDS: &str = "/1/extends";
+    let rendered = |extra_bytes: usize| {
+        let pattern = format!(
             "{}{{YYYY}}-{{company}}-{{#####}}",
             "x".repeat(MAX_OBJECT_KEY_BYTES - 12 + extra_bytes)
-        )
+        );
+        naming_series_thing(series(&pattern, true, "year", "allow_gaps"))
     };
-    let at_limit = naming_series_thing(serde_json::json!({
-        "pattern": pattern(0),
-        "timezone": "UTC",
-        "scopeFields": ["company"],
-        "resetPolicy": "year",
-        "gapPolicy": "allow_gaps"
-    }));
-    assert_eq!(findings(&at_limit), Vec::new());
-
-    let over_limit = naming_series_thing(serde_json::json!({
-        "pattern": pattern(1),
-        "timezone": "UTC",
-        "scopeFields": ["company"],
-        "resetPolicy": "year",
-        "gapPolicy": "allow_gaps"
-    }));
-    assert!(findings(&over_limit).contains(&(
-        codes::INVALID_NAMING_SERIES.to_owned(),
-        "/0/identity/0/namingSeries/pattern".to_owned(),
-    )));
-}
-
-#[test]
-fn naming_series_respects_generated_text_length_constraints() {
-    let series = serde_json::json!({
-        "pattern": "PO-{YYYY}-{#####}",
-        "timezone": "UTC",
-        "resetPolicy": "year",
-        "gapPolicy": "allow_gaps"
-    });
-    let mut too_short_max = naming_series_thing(series.clone());
-    too_short_max[0]["properties"][0]["constraints"] = serde_json::json!({ "maxLength": 12 });
-    assert!(findings(&too_short_max).contains(&(
-        codes::INVALID_NAMING_SERIES.to_owned(),
-        "/0/identity/0/namingSeries/pattern".to_owned(),
-    )));
-
-    let mut too_long_min = naming_series_thing(series.clone());
-    too_long_min[0]["properties"][0]["constraints"] = serde_json::json!({ "minLength": 14 });
-    assert!(findings(&too_long_min).contains(&(
-        codes::INVALID_NAMING_SERIES.to_owned(),
-        "/0/identity/0/namingSeries/pattern".to_owned(),
-    )));
-
-    let mut exact_bounds = naming_series_thing(series);
-    exact_bounds[0]["properties"][0]["constraints"] =
-        serde_json::json!({ "minLength": 13, "maxLength": 13 });
-    assert_eq!(findings(&exact_bounds), Vec::new());
-
-    let inherited_max = serde_json::json!([
-        {
-            "name": "test.Base",
-            "properties": [
-                { "id": "number", "type": { "kind": "text" } }
-            ],
-            "identity": [{
-                "name": "primary",
-                "properties": ["number"],
-                "namingSeries": {
-                    "pattern": "PO-{YYYY}-{#####}",
-                    "timezone": "UTC",
-                    "resetPolicy": "year",
-                    "gapPolicy": "allow_gaps"
-                }
-            }]
-        },
-        {
-            "name": "test.Child",
-            "extends": "test.Base",
-            "properties": [{
-                "id": "number",
-                "type": { "kind": "text" },
-                "constraints": { "maxLength": 12 }
-            }]
-        }
-    ]);
-    assert!(findings(&inherited_max).contains(&(
-        codes::INVALID_NAMING_SERIES.to_owned(),
-        "/1/extends".to_owned(),
-    )));
-}
-
-#[test]
-fn naming_series_scope_minimum_length_constrains_generated_key_length() {
-    let mut declared = naming_series_thing(serde_json::json!({
-        "pattern": "{company}-{#}",
-        "timezone": "UTC",
-        "scopeFields": ["company"],
-        "resetPolicy": "never",
-        "gapPolicy": "allow_gaps"
-    }));
-    declared[0]["properties"][0]["constraints"] = serde_json::json!({ "maxLength": 10 });
-    declared[0]["properties"][1]["constraints"] = serde_json::json!({ "minLength": 20 });
-    assert!(findings(&declared).contains(&(
-        codes::INVALID_NAMING_SERIES.to_owned(),
-        "/0/identity/0/namingSeries/pattern".to_owned(),
-    )));
-
-    let mut valid = naming_series_thing(serde_json::json!({
-        "pattern": "{company}-{#}",
-        "timezone": "UTC",
-        "scopeFields": ["company"],
-        "resetPolicy": "never",
-        "gapPolicy": "allow_gaps"
-    }));
-    valid[0]["properties"][0]["constraints"] = serde_json::json!({ "maxLength": 4 });
-    valid[0]["properties"][1]["constraints"] = serde_json::json!({ "minLength": 2 });
-    assert_eq!(findings(&valid), Vec::new());
-
-    let inherited_scope_minimum = serde_json::json!([
-        {
-            "name": "test.Base",
-            "properties": [
-                { "id": "number", "type": { "kind": "text" } },
-                { "id": "company", "type": { "kind": "text" } }
-            ],
-            "identity": [{
-                "name": "primary",
-                "properties": ["number"],
-                "namingSeries": {
-                    "pattern": "{company}-{#}",
-                    "timezone": "UTC",
-                    "scopeFields": ["company"],
-                    "resetPolicy": "never",
-                    "gapPolicy": "allow_gaps"
-                }
-            }]
-        },
-        {
-            "name": "test.Child",
-            "extends": "test.Base",
-            "properties": [
-                {
-                    "id": "number",
-                    "type": { "kind": "text" },
-                    "constraints": { "maxLength": 10 }
-                },
-                {
-                    "id": "company",
-                    "type": { "kind": "text" },
-                    "constraints": { "minLength": 20 }
-                }
-            ]
-        }
-    ]);
-    assert!(findings(&inherited_scope_minimum).contains(&(
-        codes::INVALID_NAMING_SERIES.to_owned(),
-        "/1/extends".to_owned(),
-    )));
-}
-
-#[test]
-fn naming_series_scope_maximum_length_bounds_generated_minimum() {
-    let mut rejected = naming_series_thing(serde_json::json!({
-        "pattern": "{company}-{#}",
-        "timezone": "UTC",
-        "scopeFields": ["company"],
-        "resetPolicy": "never",
-        "gapPolicy": "allow_gaps"
-    }));
-    rejected[0]["properties"][0]["constraints"] = serde_json::json!({ "minLength": 5 });
-    rejected[0]["properties"][1]["constraints"] = serde_json::json!({ "maxLength": 2 });
-    assert!(findings(&rejected).contains(&(
-        codes::INVALID_NAMING_SERIES.to_owned(),
-        "/0/identity/0/namingSeries/pattern".to_owned(),
-    )));
-
-    let mut exact_boundary = naming_series_thing(serde_json::json!({
-        "pattern": "{company}-{#}",
-        "timezone": "UTC",
-        "scopeFields": ["company"],
-        "resetPolicy": "never",
-        "gapPolicy": "allow_gaps"
-    }));
-    exact_boundary[0]["properties"][0]["constraints"] = serde_json::json!({ "minLength": 4 });
-    exact_boundary[0]["properties"][1]["constraints"] = serde_json::json!({ "maxLength": 2 });
-    assert_eq!(findings(&exact_boundary), Vec::new());
-
-    let inherited = |scope_maximum| {
-        serde_json::json!([
-            {
-                "name": "test.Base",
-                "properties": [
-                    { "id": "number", "type": { "kind": "text" } },
-                    { "id": "company", "type": { "kind": "text" } }
-                ],
-                "identity": [{
-                    "name": "primary",
-                    "properties": ["number"],
-                    "namingSeries": {
-                        "pattern": "{company}-{#}",
-                        "timezone": "UTC",
-                        "scopeFields": ["company"],
-                        "resetPolicy": "never",
-                        "gapPolicy": "allow_gaps"
-                    }
-                }]
-            },
-            {
-                "name": "test.Child",
-                "extends": "test.Base",
-                "properties": [
-                    {
-                        "id": "number",
-                        "type": { "kind": "text" },
-                        "constraints": { "minLength": 5 }
-                    },
-                    {
-                        "id": "company",
-                        "type": { "kind": "text" },
-                        "constraints": { "maxLength": scope_maximum }
-                    }
-                ]
-            }
-        ])
-    };
-    assert!(findings(&inherited(2)).contains(&(
-        codes::INVALID_NAMING_SERIES.to_owned(),
-        "/1/extends".to_owned(),
-    )));
-}
-
-#[test]
-fn naming_series_rejects_empty_or_unchecked_regex_scope_domains() {
-    let mut declared = naming_series_thing(serde_json::json!({
-        "pattern": "{company}-{#}",
-        "timezone": "UTC",
-        "scopeFields": ["company"],
-        "resetPolicy": "never",
-        "gapPolicy": "allow_gaps"
-    }));
-    declared[0]["properties"][1]["constraints"] =
-        serde_json::json!({ "maxLength": 0, "pattern": "^X$" });
-    let declared_findings = findings(&declared);
-    assert!(declared_findings.contains(&(
-        codes::INVALID_NAMING_SERIES.to_owned(),
-        "/0/identity/0/namingSeries/scopeFields/0".to_owned(),
-    )));
-
-    let inherited = serde_json::json!([
-        {
-            "name": "test.Base",
-            "properties": [
-                { "id": "number", "type": { "kind": "text" } },
-                { "id": "company", "type": { "kind": "text" } }
-            ],
-            "identity": [{
-                "name": "primary",
-                "properties": ["number"],
-                "namingSeries": {
-                    "pattern": "{company}-{#}",
-                    "timezone": "UTC",
-                    "scopeFields": ["company"],
-                    "resetPolicy": "never",
-                    "gapPolicy": "allow_gaps"
-                }
-            }]
-        },
-        {
-            "name": "test.Child",
-            "extends": "test.Base",
-            "properties": [{
-                "id": "company",
-                "type": { "kind": "text" },
-                "constraints": { "maxLength": 0, "pattern": "^X$" }
-            }]
-        }
-    ]);
-    assert!(findings(&inherited).contains(&(
-        codes::INVALID_NAMING_SERIES.to_owned(),
-        "/1/extends".to_owned(),
-    )));
-}
-
-#[test]
-fn inherited_naming_series_minimum_bytes_obey_object_key_limit() {
-    let inherited = |scope_minimum| {
-        serde_json::json!([
-            {
-                "name": "test.Base",
-                "properties": [
-                    { "id": "number", "type": { "kind": "text" } },
-                    { "id": "company", "type": { "kind": "text" } }
-                ],
-                "identity": [{
-                    "name": "primary",
-                    "properties": ["number"],
-                    "namingSeries": {
-                        "pattern": "{company}-{#}",
-                        "timezone": "UTC",
-                        "scopeFields": ["company"],
-                        "resetPolicy": "never",
-                        "gapPolicy": "allow_gaps"
-                    }
-                }]
-            },
-            {
-                "name": "test.Child",
-                "extends": "test.Base",
-                "properties": [{
-                    "id": "company",
-                    "type": { "kind": "text" },
-                    "constraints": { "minLength": scope_minimum }
-                }]
-            }
-        ])
-    };
-    assert_eq!(findings(&inherited(MAX_OBJECT_KEY_BYTES - 2)), Vec::new());
-    assert!(findings(&inherited(MAX_OBJECT_KEY_BYTES)).contains(&(
-        codes::INVALID_NAMING_SERIES.to_owned(),
-        "/1/extends".to_owned(),
-    )));
-}
-
-#[test]
-fn generated_minimum_length_obeys_key_byte_limit_with_unbounded_scope() {
-    let series = serde_json::json!({
-        "pattern": "{company}-{#}",
-        "timezone": "UTC",
-        "scopeFields": ["company"],
-        "resetPolicy": "never",
-        "gapPolicy": "allow_gaps"
-    });
-    let mut at_limit = naming_series_thing(series.clone());
-    at_limit[0]["properties"][0]["constraints"] =
-        serde_json::json!({ "minLength": MAX_OBJECT_KEY_BYTES });
-    assert_eq!(findings(&at_limit), Vec::new());
-
-    let mut over_limit = naming_series_thing(series);
-    over_limit[0]["properties"][0]["constraints"] =
-        serde_json::json!({ "minLength": MAX_OBJECT_KEY_BYTES + 1 });
-    assert!(findings(&over_limit).contains(&(
-        codes::INVALID_NAMING_SERIES.to_owned(),
-        "/0/identity/0/namingSeries/pattern".to_owned(),
-    )));
-
-    let inherited = serde_json::json!([
-        {
-            "name": "test.Base",
-            "properties": [
-                { "id": "number", "type": { "kind": "text" } },
-                { "id": "company", "type": { "kind": "text" } }
-            ],
-            "identity": [{
-                "name": "primary",
-                "properties": ["number"],
-                "namingSeries": {
-                    "pattern": "{company}-{#}",
-                    "timezone": "UTC",
-                    "scopeFields": ["company"],
-                    "resetPolicy": "never",
-                    "gapPolicy": "allow_gaps"
-                }
-            }]
-        },
-        {
-            "name": "test.Child",
-            "extends": "test.Base",
-            "properties": [{
-                "id": "number",
-                "type": { "kind": "text" },
-                "constraints": { "minLength": MAX_OBJECT_KEY_BYTES + 1 }
-            }]
-        }
-    ]);
-    assert!(findings(&inherited).contains(&(
-        codes::INVALID_NAMING_SERIES.to_owned(),
-        "/1/extends".to_owned(),
-    )));
-}
-
-#[test]
-fn naming_series_text_length_counts_unicode_scalars_not_key_bytes() {
-    let pattern = format!(
+    let yearly = series("PO-{YYYY}-{#####}", false, "year", "allow_gaps");
+    let scoped = series("{company}-{#}", true, "never", "allow_gaps");
+    let invoice = series("INV-{#####}", false, "never", "allow_gaps");
+    let gapless = "gapless_within_commit";
+    let none = serde_json::Value::Null;
+    let unicode_pattern = format!(
         "{}{{YYYY}}-{{#####}}",
         "é".repeat((MAX_OBJECT_KEY_BYTES - 10) / 2)
     );
-    let value = thing(
-        &serde_json::json!([{
-            "id": "number",
-            "type": { "kind": "text" },
-            "constraints": { "maxLength": 2053 }
-        }]),
-        &serde_json::json!([{
-            "name": "primary",
-            "properties": ["number"],
-            "namingSeries": {
-                "pattern": pattern,
-                "timezone": "UTC",
-                "resetPolicy": "year",
-                "gapPolicy": "allow_gaps"
-            }
-        }]),
-    );
-    assert_eq!(findings(&value), Vec::new());
-}
-
-#[test]
-fn naming_series_rejects_effective_regex_constraints_on_generated_properties() {
-    let mut declared = naming_series_thing(serde_json::json!({
-        "pattern": "INV-{#####}",
-        "timezone": "UTC",
-        "resetPolicy": "never",
-        "gapPolicy": "allow_gaps"
-    }));
-    declared[0]["properties"][0]["constraints"] = serde_json::json!({ "pattern": "^X$" });
-    assert!(findings(&declared).contains(&(
-        codes::INVALID_NAMING_SERIES.to_owned(),
-        "/0/identity/0/namingSeries/pattern".to_owned(),
-    )));
-
-    let inherited = serde_json::json!([
-        {
-            "name": "test.Base",
-            "properties": [
-                { "id": "number", "type": { "kind": "text" } }
-            ],
-            "identity": [{
-                "name": "primary",
-                "properties": ["number"],
-                "namingSeries": {
-                    "pattern": "INV-{#####}",
-                    "timezone": "UTC",
-                    "resetPolicy": "never",
-                    "gapPolicy": "allow_gaps"
+    let cases: [(&str, serde_json::Value, Option<&str>); 26] = [
+        ("rendered key at the byte limit", rendered(0), None),
+        (
+            "rendered key over the byte limit",
+            rendered(1),
+            Some(PATTERN),
+        ),
+        (
+            "maxLength below the rendered key",
+            constrained(
+                yearly.clone(),
+                serde_json::json!({ "maxLength": 12 }),
+                none.clone(),
+            ),
+            Some(PATTERN),
+        ),
+        (
+            "minLength above the rendered key",
+            constrained(
+                yearly.clone(),
+                serde_json::json!({ "minLength": 14 }),
+                none.clone(),
+            ),
+            Some(PATTERN),
+        ),
+        (
+            "exact length bounds",
+            constrained(
+                yearly.clone(),
+                serde_json::json!({ "minLength": 13, "maxLength": 13 }),
+                none.clone(),
+            ),
+            None,
+        ),
+        (
+            "inherited maxLength below the rendered key",
+            inherited_series(
+                yearly,
+                false,
+                serde_json::json!([text_property(
+                    "number",
+                    serde_json::json!({ "maxLength": 12 })
+                )]),
+            ),
+            Some(EXTENDS),
+        ),
+        (
+            "scope minimum over the key maximum",
+            constrained(
+                scoped.clone(),
+                serde_json::json!({ "maxLength": 10 }),
+                serde_json::json!({ "minLength": 20 }),
+            ),
+            Some(PATTERN),
+        ),
+        (
+            "scope minimum within the key maximum",
+            constrained(
+                scoped.clone(),
+                serde_json::json!({ "maxLength": 4 }),
+                serde_json::json!({ "minLength": 2 }),
+            ),
+            None,
+        ),
+        (
+            "inherited scope minimum over the key maximum",
+            inherited_series(
+                scoped.clone(),
+                true,
+                serde_json::json!([
+                    text_property("number", serde_json::json!({ "maxLength": 10 })),
+                    text_property("company", serde_json::json!({ "minLength": 20 }))
+                ]),
+            ),
+            Some(EXTENDS),
+        ),
+        (
+            "scope maximum under the key minimum",
+            constrained(
+                scoped.clone(),
+                serde_json::json!({ "minLength": 5 }),
+                serde_json::json!({ "maxLength": 2 }),
+            ),
+            Some(PATTERN),
+        ),
+        (
+            "scope maximum exactly reaching the key minimum",
+            constrained(
+                scoped.clone(),
+                serde_json::json!({ "minLength": 4 }),
+                serde_json::json!({ "maxLength": 2 }),
+            ),
+            None,
+        ),
+        (
+            "inherited scope maximum under the key minimum",
+            inherited_series(
+                scoped.clone(),
+                true,
+                serde_json::json!([
+                    text_property("number", serde_json::json!({ "minLength": 5 })),
+                    text_property("company", serde_json::json!({ "maxLength": 2 }))
+                ]),
+            ),
+            Some(EXTENDS),
+        ),
+        (
+            "empty or regex scope domain",
+            constrained(
+                scoped.clone(),
+                none.clone(),
+                serde_json::json!({ "maxLength": 0, "pattern": "^X$" }),
+            ),
+            Some("/0/identity/0/namingSeries/scopeFields/0"),
+        ),
+        (
+            "inherited empty or regex scope domain",
+            inherited_series(
+                scoped.clone(),
+                true,
+                serde_json::json!([text_property(
+                    "company",
+                    serde_json::json!({ "maxLength": 0, "pattern": "^X$" })
+                )]),
+            ),
+            Some(EXTENDS),
+        ),
+        (
+            "inherited scope minimum within the key byte limit",
+            inherited_series(
+                scoped.clone(),
+                true,
+                serde_json::json!([text_property(
+                    "company",
+                    serde_json::json!({ "minLength": MAX_OBJECT_KEY_BYTES - 2 })
+                )]),
+            ),
+            None,
+        ),
+        (
+            "inherited scope minimum at the key byte limit",
+            inherited_series(
+                scoped.clone(),
+                true,
+                serde_json::json!([text_property(
+                    "company",
+                    serde_json::json!({ "minLength": MAX_OBJECT_KEY_BYTES })
+                )]),
+            ),
+            Some(EXTENDS),
+        ),
+        (
+            "generated minLength at the byte limit, unbounded scope",
+            constrained(
+                scoped.clone(),
+                serde_json::json!({ "minLength": MAX_OBJECT_KEY_BYTES }),
+                none.clone(),
+            ),
+            None,
+        ),
+        (
+            "generated minLength over the byte limit, unbounded scope",
+            constrained(
+                scoped.clone(),
+                serde_json::json!({ "minLength": MAX_OBJECT_KEY_BYTES + 1 }),
+                none.clone(),
+            ),
+            Some(PATTERN),
+        ),
+        (
+            "inherited generated minLength over the byte limit",
+            inherited_series(
+                scoped,
+                true,
+                serde_json::json!([text_property(
+                    "number",
+                    serde_json::json!({ "minLength": MAX_OBJECT_KEY_BYTES + 1 })
+                )]),
+            ),
+            Some(EXTENDS),
+        ),
+        (
+            "text length counts unicode scalars, not key bytes",
+            thing(
+                &serde_json::json!([text_property(
+                    "number",
+                    serde_json::json!({ "maxLength": 2053 })
+                )]),
+                &serde_json::json!([{
+                    "name": "primary",
+                    "properties": ["number"],
+                    "namingSeries": series(&unicode_pattern, false, "year", "allow_gaps")
+                }]),
+            ),
+            None,
+        ),
+        (
+            "regex constraint on the generated property",
+            constrained(
+                invoice.clone(),
+                serde_json::json!({ "pattern": "^X$" }),
+                none,
+            ),
+            Some(PATTERN),
+        ),
+        (
+            "inherited regex constraint on the generated property",
+            inherited_series(
+                invoice,
+                false,
+                serde_json::json!([text_property(
+                    "number",
+                    serde_json::json!({ "pattern": "^X$" })
+                )]),
+            ),
+            Some(EXTENDS),
+        ),
+        (
+            "regex constraint through a shared property type",
+            thing(
+                &serde_json::json!([{
+                    "id": "number",
+                    "type": { "kind": "ref", "name": "commerce.sku_code" }
+                }]),
+                &serde_json::json!([{
+                    "name": "primary",
+                    "properties": ["number"],
+                    "namingSeries": series("inv-{#####}", false, "never", "allow_gaps")
+                }]),
+            ),
+            Some(PATTERN),
+        ),
+        (
+            "inherited generated key stays plain text",
+            inherited_series(
+                series("PO-{YYYY}-{#####}", false, "year", gapless),
+                false,
+                serde_json::json!([{ "id": "number", "type": { "kind": "text", "format": "uuid" } }]),
+            ),
+            Some(EXTENDS),
+        ),
+        (
+            "inherited scope field stays plain text",
+            inherited_series(
+                series("PO-{company}-{YYYY}-{#####}", true, "year", gapless),
+                true,
+                serde_json::json!([{ "id": "company", "type": { "kind": "text", "format": "uuid" } }]),
+            ),
+            Some(EXTENDS),
+        ),
+        (
+            "an effective type cannot declare a second naming-series key",
+            serde_json::json!([
+                {
+                    "name": "test.Base",
+                    "properties": [{ "id": "base_number", "type": { "kind": "text" } }],
+                    "identity": [{
+                        "name": "primary",
+                        "properties": ["base_number"],
+                        "namingSeries": series("BASE-{YYYY}-{#####}", false, "year", gapless)
+                    }]
+                },
+                {
+                    "name": "test.Child",
+                    "extends": "test.Base",
+                    "properties": [{ "id": "child_number", "type": { "kind": "text" } }],
+                    "identity": [{
+                        "name": "child_number_key",
+                        "properties": ["child_number"],
+                        "namingSeries": series("CHILD-{YYYY}-{#####}", false, "year", gapless)
+                    }]
                 }
-            }]
-        },
-        {
-            "name": "test.Child",
-            "extends": "test.Base",
-            "properties": [{
-                "id": "number",
-                "type": { "kind": "text" },
-                "constraints": { "pattern": "^X$" }
-            }]
+            ]),
+            Some("/1/identity/0/namingSeries"),
+        ),
+    ];
+    for (label, model, expected) in cases {
+        let found = findings(&model);
+        match expected {
+            None => assert_eq!(found, Vec::new(), "{label}"),
+            Some(at) => assert!(
+                found.contains(&(codes::INVALID_NAMING_SERIES.to_owned(), at.to_owned())),
+                "{label}: {found:?}"
+            ),
         }
-    ]);
-    assert!(findings(&inherited).contains(&(
-        codes::INVALID_NAMING_SERIES.to_owned(),
-        "/1/extends".to_owned(),
-    )));
-
-    let shared_type = thing(
-        &serde_json::json!([{
-            "id": "number",
-            "type": { "kind": "ref", "name": "commerce.sku_code" }
-        }]),
-        &serde_json::json!([{
-            "name": "primary",
-            "properties": ["number"],
-            "namingSeries": {
-                "pattern": "inv-{#####}",
-                "timezone": "UTC",
-                "resetPolicy": "never",
-                "gapPolicy": "allow_gaps"
-            }
-        }]),
-    );
-    assert!(findings(&shared_type).contains(&(
-        codes::INVALID_NAMING_SERIES.to_owned(),
-        "/0/identity/0/namingSeries/pattern".to_owned(),
-    )));
-}
-
-#[test]
-fn an_effective_type_cannot_declare_a_second_naming_series_key() {
-    let value = serde_json::json!([
-        {
-            "name": "test.Base",
-            "properties": [
-                { "id": "base_number", "type": { "kind": "text" } }
-            ],
-            "identity": [{
-                "name": "primary",
-                "properties": ["base_number"],
-                "namingSeries": {
-                    "pattern": "BASE-{YYYY}-{#####}",
-                    "timezone": "UTC",
-                    "resetPolicy": "year",
-                    "gapPolicy": "gapless_within_commit"
-                }
-            }]
-        },
-        {
-            "name": "test.Child",
-            "extends": "test.Base",
-            "properties": [
-                { "id": "child_number", "type": { "kind": "text" } }
-            ],
-            "identity": [{
-                "name": "child_number_key",
-                "properties": ["child_number"],
-                "namingSeries": {
-                    "pattern": "CHILD-{YYYY}-{#####}",
-                    "timezone": "UTC",
-                    "resetPolicy": "year",
-                    "gapPolicy": "gapless_within_commit"
-                }
-            }]
-        }
-    ]);
-
-    assert!(
-        findings(&value).contains(&(
-            codes::INVALID_NAMING_SERIES.to_owned(),
-            "/1/identity/0/namingSeries".to_owned(),
-        )),
-        "a child series must be rejected when the inherited type already declares one"
-    );
+    }
 }
 
 #[test]

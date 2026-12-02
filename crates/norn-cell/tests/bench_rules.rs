@@ -89,7 +89,7 @@ fn selected_rules_admit_commit_and_refuse_with_atomicity_and_controls() {
     let rules = corpus["rules"].as_array().expect("rules array");
     assert_eq!(rules.len(), 30);
     let base: Vec<ArtifactEnvelope> = [
-        include_str!("../../../registry/core/artifacts/core.Process.interface.json"),
+        include_str!("../../../registry/packs/rea/artifacts/core.Process.interface.json"),
         include_str!("../../../registry/core/artifacts/core.units.json"),
     ]
     .into_iter()

@@ -711,17 +711,12 @@ mod tests {
                 .expect("actual declarations");
         let sources: Sources<'_> = serde_json::from_str(&corpus).expect("source corpus");
         let base = [
-            "core.units",
-            "core.Process.interface",
-            "core.Conversion.interface",
+            "registry/core/artifacts/core.units.json",
+            "registry/packs/rea/artifacts/core.Process.interface.json",
+            "registry/packs/rea/artifacts/core.Conversion.interface.json",
         ]
         .iter()
-        .map(|name| {
-            compact(
-                &std::fs::read_to_string(root.join(format!("registry/core/artifacts/{name}.json")))
-                    .expect("base artifact"),
-            )
-        })
+        .map(|rel| compact(&std::fs::read_to_string(root.join(rel)).expect("base artifact")))
         .collect::<Vec<_>>()
         .join(",");
         let base = format!("[{base}]");

@@ -1,0 +1,46 @@
+{
+  "irVersion": "0.1",
+  "artifactId": "core.Observation.interface",
+  "kind": "entity",
+  "namespace": "core",
+  "name": "Observation",
+  "version": "0.1.0",
+  "lifecycle": "active",
+  "scope": {},
+  "dependencies": [],
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/core/src/constitution.rs"
+  },
+  "payload": {
+    "interface": {
+      "name": "core.Observation",
+      "description": "L1 constitution: an immutable observed record and the source record it came from. Generated from norn_kernel::ObservationId, norn_kernel::snapshot_observe::ObservationEvent and norn_ir::provenance::SourceRecordRef; read-only. C1: never also a Change. Its time roles (phenomenon time, result time, knowledge frontier) are pending a kernel contract.",
+      "role": "happening",
+      "properties": [
+        {
+          "id": "observation_id",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "source_system",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "source_record",
+          "type": {
+            "kind": "text"
+          }
+        }
+      ],
+      "disjointWith": [
+        "core.Change"
+      ]
+    },
+    "entityVersion": "2.0"
+  }
+}

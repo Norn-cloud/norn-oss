@@ -1,11 +1,17 @@
 {
-  "artifactId": "privacy.markings.entity",
-  "dependencies": [],
   "irVersion": "0.1",
+  "artifactId": "privacy.markings.entity",
   "kind": "entity",
-  "lifecycle": "active",
-  "name": "Personal data markings",
   "namespace": "privacy",
+  "name": "Personal data markings",
+  "version": "0.1.0",
+  "lifecycle": "active",
+  "scope": {},
+  "dependencies": [],
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/privacy/src/markings.rs"
+  },
   "payload": {
     "entityVersion": "2.0",
     "markings": [
@@ -27,13 +33,34 @@
           "kind": "refuse"
         },
         "severity": "critical"
+      },
+      {
+        "category": "pii.financial",
+        "id": "pii.financial",
+        "label": "Personal financial",
+        "mask": {
+          "kind": "redacted"
+        },
+        "severity": "high"
+      },
+      {
+        "category": "confidential.finance",
+        "id": "confidential.finance",
+        "label": "Confidential financial",
+        "mask": {
+          "kind": "redacted"
+        },
+        "severity": "high"
+      },
+      {
+        "category": "pii.health",
+        "id": "pii.health",
+        "label": "Personal health",
+        "mask": {
+          "kind": "redacted"
+        },
+        "severity": "critical"
       }
     ]
-  },
-  "provenance": {
-    "source": "system",
-    "sourcePath": "registry/privacy/artifacts/privacy.markings.entity.json"
-  },
-  "scope": {},
-  "version": "0.1.0"
+  }
 }

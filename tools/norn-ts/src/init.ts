@@ -128,7 +128,11 @@ function packTemplate(name: PackTemplateName): PackLayout {
   const profile = JSON.parse(readFileSync(join(TOOL_ROOT, "templates", name, "template.json"), "utf8")) as PackProfile
   const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`
   const files: Record<string, string> = {}
-  for (const id of profile.core) files[`definitions/core/${id}.json`] = readFileSync(join(registry, "core/artifacts", `${id}.json`), "utf8")
+  const coreOrRea = (id: string) => {
+    const corePath = join(registry, "core/artifacts", `${id}.json`)
+    return existsSync(corePath) ? corePath : join(registry, "packs/rea/artifacts", `${id}.json`)
+  }
+  for (const id of profile.core) files[`definitions/core/${id}.json`] = readFileSync(coreOrRea(id), "utf8")
   for (const pack of profile.packs) {
     const dir = join(registry, "packs", pack, "artifacts")
     for (const file of readdirSync(dir).filter((name) => name.endsWith(".json")).sort()) files[`definitions/packs/${pack}/${file}`] = readFileSync(join(dir, file), "utf8")

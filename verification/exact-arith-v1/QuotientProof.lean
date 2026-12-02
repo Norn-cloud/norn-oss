@@ -22,6 +22,7 @@ def modeOf : scaled.Rounding → Mode
   | .TowardZero => .towardZero
   | .HalfEven => .halfEven
   | .HalfAwayFromZero => .halfAwayFromZero
+  | .Floor => .floor
 
 /-- A production result as a written-semantics result: `Err` is refusal. -/
 def project {E : Type} : core.result.Result Std.I128 E → Option ℤ
@@ -178,6 +179,15 @@ theorem rounded_quotient_correct (rounding : scaled.Rounding) (n d : Std.I128) :
           refine ⟨.Ok t, ?_, ?_⟩
           · eval_prog []
           · simp [project, modeOf, hr0, fits_val, Option.filter]
+      | Floor =>
+          by_cases hn : n.val < 0 <;> by_cases hd : d.val < 0 <;>
+            first
+            | (refine ⟨.Ok t, ?_, ?_⟩
+               · eval_prog [lt_zero_iff, hn, hd]
+               · simp [project, modeOf, hr0, hn, hd, fits_val, Option.filter])
+            | (refine ⟨.Ok zd, ?_, ?_⟩
+               · eval_prog [lt_zero_iff, hn, hd, hzd]
+               · simp [project, modeOf, hr0, hn, hd, hzdv, hfd, Option.filter, sub_eq_add_neg])
       | HalfEven =>
           by_cases hA : d.val.natAbs - r.val.natAbs < r.val.natAbs <;>
           by_cases hB : d.val.natAbs - r.val.natAbs = r.val.natAbs <;>

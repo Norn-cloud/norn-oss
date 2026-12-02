@@ -2,7 +2,14 @@
 # Fails if crates/norn-skeleton-guard/baseline.json gained any entry or raised
 # any `ratchets` count relative to a base git ref (default: origin/main), or if
 # crates/norn-skeleton-guard/loc-baseline.json gained any file, raised any
-# ceiling, or raised `max_non_test_loc`.
+# ceiling, or raised `max_non_test_loc`, or if
+# crates/norn-skeleton-guard/test-loc-baseline.json raised any per-package
+# test LOC ceiling or gained an entry for a package that already exists on the
+# base ref. Ceilings are keyed by package identity (Cargo package name,
+# package.json name), so a moved package keeps its ceiling; a key that looks
+# like a path (`crates/x`, `apps/x`, ...) is a directory without a manifest
+# name and exists when that path does. A genuinely new entry must equal the
+# package's measured test LOC, which the guard suite checks against the base.
 #
 # All guard baselines are shrink-only. A file or ratchet rule absent on the
 # base ref is treated as a first introduction and is not compared (its schema is
@@ -13,6 +20,7 @@ set -euo pipefail
 base="${1:-origin/main}"
 baseline_file="crates/norn-skeleton-guard/baseline.json"
 loc_file="crates/norn-skeleton-guard/loc-baseline.json"
+test_loc_file="crates/norn-skeleton-guard/test-loc-baseline.json"
 repo_root="$(git rev-parse --show-toplevel)"
 cd "${repo_root}"
 
@@ -51,6 +59,19 @@ validate_loc_schema() {
     and ($new[0].files | to_entries | all(.[]; (.value | type == "number")))
   ' >/dev/null 2>&1; then
     printf '::error::%s is empty, malformed, or violates expected LOC baseline schema.\n' "${loc_file}"
+    exit 1
+  fi
+}
+
+validate_test_loc_schema() {
+  if ! jq -ne --slurpfile new "${test_loc_file}" '
+    ($new | length == 1)
+    and ($new[0] | type == "object")
+    and ([ "rust", "ts" ] | all(.[]; ($new[0][.] | type == "object")
+         and ($new[0][.] | to_entries | all(.[];
+               (.value | type == "number") and (.value == (.value | floor)) and (.value > 0)))))
+  ' >/dev/null 2>&1; then
+    printf '::error::%s is empty, malformed, or violates expected test LOC baseline schema.\n' "${test_loc_file}"
     exit 1
   fi
 }
@@ -115,4 +136,78 @@ else
     exit 1
   fi
   echo "${loc_file}: no entries added and no ceiling raised relative to ${base}."
+fi
+
+test_loc_entry="$(git ls-tree --full-tree --name-only "${base}^{commit}" -- "${test_loc_file}")"
+if [[ -z "${test_loc_entry}" ]]; then
+  if [[ -f "${test_loc_file}" ]]; then
+    validate_test_loc_schema
+  fi
+  echo "${test_loc_file} does not exist on ${base}; nothing to compare (first introduction)."
+else
+  test_loc_base_json="$(git show "${base}:${test_loc_file}")"
+  validate_test_loc_schema
+  test_loc_grew="$(jq -rn --argjson old "${test_loc_base_json}" --slurpfile new "${test_loc_file}" '
+    [ "rust", "ts" ][] as $lang
+    | ($old[$lang] // {}) as $was
+    | $new[0][$lang] | to_entries[]
+    | if $was[.key] == null then
+        "new\t\($lang)\t\(.key)\t\(.value)"
+      elif .value > $was[.key] then
+        "rose\t\($lang)\t\(.key)\t\($was[.key]) to \(.value)"
+      else empty end')"
+  # Package identities present on the base: Cargo `[package] name`s of
+  # crates/*/Cargo.toml and package.json `name`s under apps/, packages/, tools/.
+  base_rust_names=""
+  base_ts_names=""
+  while IFS= read -r manifest; do
+    [[ -n "${manifest}" ]] || continue
+    case "${manifest}" in
+      crates/*/Cargo.toml)
+        base_rust_names+="$(git show "${base}:${manifest}" | awk '
+          /^[[:space:]]*\[/ { section = $0; gsub(/[[:space:]]/, "", section) }
+          section == "[package]" && /^[[:space:]]*name[[:space:]]*=/ {
+            if (!found) { sub(/^[^=]*=[[:space:]]*"/, ""); sub(/".*/, ""); print; found = 1 }
+          }')"$'\n'
+        ;;
+      apps/*/package.json | packages/*/package.json | tools/*/package.json)
+        base_ts_names+="$(git show "${base}:${manifest}" | jq -r '.name // empty' 2>/dev/null || true)"$'\n'
+        ;;
+      *) ;;
+    esac
+  done < <(git ls-tree -r --full-tree --name-only "${base}^{commit}" -- crates apps packages tools \
+    | grep -E '^(crates/[^/]+/Cargo\.toml|(apps|packages|tools)/[^/]+/package\.json)$')
+  test_loc_errors=()
+  while IFS=$'\t' read -r kind lang unit detail; do
+    [[ -n "${kind}" ]] || continue
+    if [[ "${kind}" == rose ]]; then
+      test_loc_errors+=("${lang}.${unit}: ceiling rose from ${detail}")
+      continue
+    fi
+    exists=""
+    case "${unit}" in
+      crates/* | apps/* | packages/* | tools/*)
+        exists="$(git ls-tree --full-tree --name-only "${base}^{commit}" -- "${unit}")"
+        ;;
+      *)
+        if [[ "${lang}" == rust ]]; then
+          names="${base_rust_names}"
+        else
+          names="${base_ts_names}"
+        fi
+        if grep -Fxq -- "${unit}" <<<"${names}"; then
+          exists=yes
+        fi
+        ;;
+    esac
+    if [[ -n "${exists}" ]]; then
+      test_loc_errors+=("${lang}.${unit}: new entry (${detail}) for a package that exists on ${base}; existing packages have no new test budget")
+    fi
+  done <<<"${test_loc_grew}"
+  if ((${#test_loc_errors[@]} > 0)); then
+    printf '::error::%s grew relative to %s (test LOC ceilings are shrink-only):\n' "${test_loc_file}" "${base}"
+    printf '%s\n' "${test_loc_errors[@]}"
+    exit 1
+  fi
+  echo "${test_loc_file}: no ceiling raised and no entry added for an existing package relative to ${base}."
 fi

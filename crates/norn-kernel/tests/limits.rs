@@ -105,62 +105,64 @@ fn slice_within_limits_is_admitted_and_decided() {
 }
 
 #[test]
-fn over_depth_slice_is_refused_while_reading_with_zero_effects() {
-    let decider = PerRecord::default();
+fn over_limit_slices_are_refused_while_reading_and_oversized_decisions_by_step() {
     let profile = ResourceLimitProfile::norn_limits_v1();
-    let source = [record(10, 0), record(10, 4), record(10, 0)];
-    assert_eq!(
-        turn(&decider, &profile, &source),
-        Err(TurnError::Ingress(IngressLimitExceeded {
-            kind: IngressLimit::SliceRelationDepth,
-            limit: 3,
-            actual: 4,
-        }))
-    );
-    assert_eq!(
-        decider.decides.get(),
-        0,
-        "a refused slice never reaches decide"
-    );
-}
-
-#[test]
-fn over_record_slice_is_refused_at_the_first_excess_record() {
-    let decider = PerRecord::default();
-    let profile = ResourceLimitProfile::norn_limits_v1();
-    let source = vec![record(1, 0); 1_001];
-    assert_eq!(
-        turn(&decider, &profile, &source),
-        Err(TurnError::Ingress(IngressLimitExceeded {
-            kind: IngressLimit::SliceRecords,
-            limit: 1_000,
-            actual: 1_001,
-        }))
-    );
-    assert_eq!(decider.decides.get(), 0);
-    // Exactly at the cap is admitted.
+    let ingress = |kind, limit, actual| {
+        TurnError::Ingress(IngressLimitExceeded {
+            kind,
+            limit,
+            actual,
+        })
+    };
+    for (label, source, expected, decides) in [
+        (
+            "depth",
+            vec![record(10, 0), record(10, 4), record(10, 0)],
+            ingress(IngressLimit::SliceRelationDepth, 3, 4),
+            0,
+        ),
+        // Refused at the first excess record.
+        (
+            "records",
+            vec![record(1, 0); 1_001],
+            ingress(IngressLimit::SliceRecords, 1_000, 1_001),
+            0,
+        ),
+        // Refused before the slice is assembled.
+        (
+            "bytes",
+            vec![record(200 * 1024, 0), record(56 * 1024, 1), record(1, 0)],
+            ingress(IngressLimit::SliceBytes, 256 * 1024, 256 * 1024 + 1),
+            0,
+        ),
+        // 33 tiny records: the slice is fine, the decision emits 33 events.
+        (
+            "envelope",
+            vec![record(1, 0); 33],
+            TurnError::Step(StepError::EnvelopeExceeded {
+                kind: EnvelopeKind::Events,
+                limit: 32,
+                actual: 33,
+            }),
+            1,
+        ),
+    ] {
+        let decider = PerRecord::default();
+        assert_eq!(turn(&decider, &profile, &source), Err(expected), "{label}");
+        assert_eq!(
+            decider.decides.get(),
+            decides,
+            "{label}: a refused slice never reaches decide; a refused decision decides once"
+        );
+    }
+    // Exactly at the record cap is admitted.
+    let at_cap = vec![record(1, 0); 1_000];
     assert!(
-        turn(&decider, &profile, &source[..1_000]).is_err_and(|error| matches!(
+        turn(&PerRecord::default(), &profile, &at_cap).is_err_and(|error| matches!(
             error,
             TurnError::Step(StepError::EnvelopeExceeded { .. })
         ))
     );
-}
-
-#[test]
-fn over_byte_slice_is_refused_before_it_is_assembled() {
-    let decider = PerRecord::default();
-    let profile = ResourceLimitProfile::norn_limits_v1();
-    let source = [record(200 * 1024, 0), record(56 * 1024, 1), record(1, 0)];
-    assert_eq!(
-        turn(&decider, &profile, &source),
-        Err(TurnError::Ingress(IngressLimitExceeded {
-            kind: IngressLimit::SliceBytes,
-            limit: 256 * 1024,
-            actual: 256 * 1024 + 1,
-        }))
-    );
-    assert_eq!(decider.decides.get(), 0);
 }
 
 #[test]
@@ -186,22 +188,6 @@ fn slice_meter_charges_nothing_on_refusal_and_stays_refused() {
     assert_eq!(
         (huge.kind, huge.actual),
         (IngressLimit::SliceBytes, u64::MAX)
-    );
-}
-
-#[test]
-fn over_envelope_decision_is_refused_by_step_with_zero_effects() {
-    let decider = PerRecord::default();
-    let profile = ResourceLimitProfile::norn_limits_v1();
-    // 33 tiny records: the slice is fine, the decision emits 33 events.
-    let source = vec![record(1, 0); 33];
-    assert_eq!(
-        turn(&decider, &profile, &source),
-        Err(TurnError::Step(StepError::EnvelopeExceeded {
-            kind: EnvelopeKind::Events,
-            limit: 32,
-            actual: 33,
-        }))
     );
 }
 

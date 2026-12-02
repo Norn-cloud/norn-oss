@@ -127,6 +127,12 @@ impl SyntaxCompiler<'_> {
                 let x1 = self.data(a1, spec.env, checker, expansion, hooks)?;
                 Ok(Some(Expr::call(CallFn::Take, vec![x0, x1])))
             }
+            "@norn/authoring#Norn.round" => {
+                let lowered = self.lower_args(spec.args, spec.env, checker, expansion, hooks)?;
+                super::expr_type::validate_round_site(&lowered)
+                    .map_err(|err| CompileError::new(err.code, err.message, spec.node))?;
+                Ok(Some(Expr::call(CallFn::Round, lowered)))
+            }
             "@norn/authoring#Norn.floor" => {
                 if spec.args.len() != 1 {
                     return Err(CompileError::new(

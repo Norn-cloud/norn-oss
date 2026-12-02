@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// # Errors
 /// Tenant declarations using SQLite-equivalent reserved names or invalid models refuse.
 pub fn prepare_action_model(model: &norn_cell::Model) -> Result<norn_cell::Model, Refusal> {
-    prepare(model, false)
+    prepare(model, false, false)
 }
 
 /// What a cell's stored model serves, which the model of every later
@@ -24,6 +24,7 @@ pub struct Serving {
     /// it, later revisions keep it whether or not they declare principal
     /// inputs, so a rollback never orphans stored values.
     pub principal_inputs: bool,
+    pub function_commands: bool,
 }
 
 impl Serving {
@@ -31,6 +32,7 @@ impl Serving {
     pub const ACTIONS: Self = Self {
         actions: true,
         principal_inputs: false,
+        function_commands: false,
     };
 
     /// What `model` serves.
@@ -46,6 +48,9 @@ impl Serving {
                     .properties
                     .iter()
                     .any(|property| property.id.as_str() == norn_cell::PRINCIPAL_INPUTS_PROPERTY)
+            }),
+            function_commands: model.object_types().any(|declared| {
+                declared.name.as_str() == norn_cell::function_receipt::FUNCTION_COMMAND_TYPE
             }),
         }
     }
@@ -73,7 +78,7 @@ pub fn prepare_action_model_for(
     model: &norn_cell::Model,
     artifacts: &[ArtifactEnvelope],
 ) -> Result<norn_cell::Model, Refusal> {
-    prepare_action_model_keeping(model, artifacts, false)
+    prepare_action_model_keeping(model, artifacts, Serving::ACTIONS)
 }
 
 /// [`prepare_action_model_for`], keeping the call record's `principalInputs`
@@ -83,19 +88,80 @@ pub fn prepare_action_model_for(
 pub fn prepare_action_model_keeping(
     model: &norn_cell::Model,
     artifacts: &[ArtifactEnvelope],
-    keep: bool,
+    kept: Serving,
 ) -> Result<norn_cell::Model, Refusal> {
-    let declared = artifacts.iter().any(|artifact| {
+    prepare(
+        model,
+        declares_principal_inputs(artifacts) || kept.principal_inputs,
+        accepts_function_receipts(artifacts) || kept.function_commands,
+    )
+}
+
+pub fn prepare_action_model_installed(
+    model: &norn_cell::Model,
+    artifacts: &[ArtifactEnvelope],
+    model_hash: &str,
+) -> Result<norn_cell::Model, Refusal> {
+    let principal = declares_principal_inputs(artifacts);
+    let function = accepts_function_receipts(artifacts);
+    for (principal, function) in [
+        (principal, function),
+        (true, function),
+        (principal, true),
+        (true, true),
+        (principal, false),
+        (true, false),
+    ] {
+        let candidate = prepare(model, principal, function)?;
+        if candidate.model_hash() == model_hash {
+            return Ok(candidate);
+        }
+    }
+    Err(Refusal::host(format!(
+        "no served model of the retained set has the recorded model hash {model_hash}"
+    )))
+}
+
+#[must_use]
+pub fn gains_function_commands(stored: Serving, candidate: &norn_cell::Model) -> bool {
+    !stored.function_commands && Serving::of(candidate).function_commands
+}
+
+#[must_use]
+pub fn accepts_function_receipts(artifacts: &[ArtifactEnvelope]) -> bool {
+    artifacts.iter().any(|artifact| {
+        artifact.kind() == ArtifactKind::Action
+            && artifact
+                .payload
+                .to_json_value()
+                .as_object()
+                .and_then(|payload| payload.get("effectProgram"))
+                .and_then(norn_ir::JsonValue::as_object)
+                .is_some_and(|program| {
+                    program.get("kind").and_then(norn_ir::JsonValue::as_string)
+                        == Some("fire_transition")
+                        && program
+                            .get("acceptReceipt")
+                            .is_some_and(|accept| accept.as_object().is_some())
+                })
+    })
+}
+
+fn declares_principal_inputs(artifacts: &[ArtifactEnvelope]) -> bool {
+    artifacts.iter().any(|artifact| {
         artifact.kind() == ArtifactKind::Rule
             && matches!(
                 artifact.payload.to_json_value().as_object().and_then(|payload| payload.get("principalInputs")),
                 Some(norn_ir::JsonValue::Array(inputs)) if !inputs.is_empty()
             )
-    });
-    prepare(model, declared || keep)
+    })
 }
 
-fn prepare(model: &norn_cell::Model, principal_inputs: bool) -> Result<norn_cell::Model, Refusal> {
+fn prepare(
+    model: &norn_cell::Model,
+    principal_inputs: bool,
+    function_commands: bool,
+) -> Result<norn_cell::Model, Refusal> {
     let mut snapshot = model.definitions_snapshot();
     let declared = snapshot.object_types.iter().map(|ty| ty.name.as_str());
     if declared
@@ -111,6 +177,11 @@ fn prepare(model: &norn_cell::Model, principal_inputs: bool) -> Result<norn_cell
     } else {
         norn_cell::kernel_record_types()
     });
+    if function_commands {
+        snapshot
+            .object_types
+            .push(norn_cell::function_command_record_type());
+    }
     norn_cell::Model::from_snapshot(&snapshot).map_err(Refusal::host)
 }
 
@@ -641,7 +712,8 @@ mod serving_tests {
             Serving::of(&recorded),
             Serving {
                 actions: true,
-                principal_inputs: true
+                principal_inputs: true,
+                function_commands: false
             }
         );
         let recorded = call_record_properties(&recorded);
@@ -650,6 +722,19 @@ mod serving_tests {
             recorded.split_last().map(|(_, rest)| rest),
             Some(plain.as_slice())
         );
+    }
+
+    #[test]
+    fn an_installed_hash_no_served_variant_reproduces_is_refused() {
+        let model = norn_cell::Model::from_definitions(&[], &[]).expect("model");
+        let served = prepare_action_model(&model).expect("served model");
+        assert_eq!(
+            prepare_action_model_installed(&model, &[], served.model_hash())
+                .expect("recorded")
+                .model_hash(),
+            served.model_hash()
+        );
+        assert!(prepare_action_model_installed(&model, &[], "unrecorded").is_err());
     }
 
     /// DEFS-REOPEN-1: a cell that recorded principal inputs keeps the column
@@ -662,10 +747,18 @@ mod serving_tests {
         let plain = prepare_action_model(&model).expect("served model");
         assert!(!Serving::of(&model).actions);
         assert_eq!(Serving::of(&plain), Serving::ACTIONS);
-        let kept = prepare_action_model_keeping(&model, &undeclared, true).expect("served model");
+        let kept = prepare_action_model_keeping(
+            &model,
+            &undeclared,
+            Serving {
+                principal_inputs: true,
+                ..Serving::ACTIONS
+            },
+        )
+        .expect("served model");
         assert!(Serving::of(&kept).principal_inputs);
-        let dropped =
-            prepare_action_model_keeping(&model, &undeclared, false).expect("served model");
+        let dropped = prepare_action_model_keeping(&model, &undeclared, Serving::ACTIONS)
+            .expect("served model");
         assert_eq!(dropped.model_hash(), plain.model_hash());
         assert_ne!(kept.model_hash(), plain.model_hash());
     }

@@ -24,6 +24,8 @@
 //! the native SQLite test driver; portable hosts supply their own engine.
 
 mod claim;
+mod commit_links;
+mod definitions_fence;
 
 use std::collections::BTreeMap;
 use std::marker::PhantomData;
@@ -815,21 +817,17 @@ impl<S: SqlEngine> CommitView for GuardView<'_, '_, S> {
             .map(|record| record.values))
     }
 
+    fn bounded_links_of(
+        &self,
+        key: &FactKey,
+        max_records: usize,
+        max_bytes: usize,
+    ) -> Result<Option<Vec<LinkKey>>, CellError> {
+        commit_links::bounded_links_of(self.0, key, max_records, max_bytes)
+    }
+
     fn links_of(&self, key: &FactKey) -> Result<Vec<LinkKey>, CellError> {
-        let mut links: Vec<LinkKey> = self
-            .0
-            .links_touching(MAIN_WORLD, key.object_type.as_str(), &key.key)?
-            .into_iter()
-            .map(|link| {
-                LinkKey::new(
-                    FactKey::new(link.source_type, link.source),
-                    link.link,
-                    FactKey::new(link.target_type, link.target),
-                )
-            })
-            .collect();
-        links.sort();
-        Ok(links)
+        commit_links::links_of(self.0, key)
     }
 
     fn predicate_members(
@@ -1919,6 +1917,7 @@ where
                     } else {
                         linked
                     },
+                    attribution: None,
                 })
             }
             Err(GuardedError::Guard(refusal)) => Err(refusal),

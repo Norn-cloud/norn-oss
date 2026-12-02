@@ -35,12 +35,15 @@ function compileDataPack() {
 
 function loadCoreBase(): any[] {
   const core = join(REPO, "registry/core/artifacts")
+  const rea = join(REPO, "registry/packs/rea/artifacts")
   return [
-    "core.Agent.interface.json",
-    "core.TimeInterval.interface.json",
-    "core.value_types.entity.json",
-    "core.time.json",
-  ].map((name) => JSON.parse(readFileSync(join(core, name), "utf8")))
+    JSON.parse(readFileSync(join(rea, "core.Agent.interface.json"), "utf8")),
+    ...[
+      "core.TimeInterval.interface.json",
+      "core.value_types.entity.json",
+      "core.time.json",
+    ].map((name) => JSON.parse(readFileSync(join(core, name), "utf8"))),
+  ]
 }
 
 describe("data constitutional ontology pack", () => {

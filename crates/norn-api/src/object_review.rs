@@ -608,7 +608,7 @@ fn collect_history_versions<V>(
 /// A denied gate (the opaque 403); an absent or withheld object (one 404;
 /// Sources is not needed, and gates only each version's lineage); a commit
 /// between the reads (409 `object.snapshot_moved`); or a host failure.
-#[utoipa::path(get, path = "/v1/objects/{type}/{id}/history", operation_id = "get_object_history", params(ScopeQuery, ("type" = String, Path, description = "The object type (concept) name; percent-escapes are decoded."), ("id" = String, Path, description = "The object identity; percent-escapes are decoded.")), responses((status = 200, description = "The object's proven versions the caller may read, newest first, each with its commit and what wrote it.", body = NornObjectHistory), (status = 400, description = "The request was refused as invalid (`request.invalid`): an unknown or repeated query parameter, a query over the host bound, or a path segment that is not UTF-8 once decoded.", body = Refusal), (status = 403, description = "The request was refused: scope or authority denied, with the same document whatever the reason.", body = Refusal), (status = 404, description = "The request was refused (`object.not_found`): the object is absent or withheld (no Population or Values); these are not told apart. Sources is not needed: without it no version names its source lineage. A quarantined object is served.", body = Refusal), (status = 409, description = "The request was refused (`object.snapshot_moved`, retryable): the cell committed between the reads.", body = Refusal), (status = 500, description = "The request was refused: host failure.", body = Refusal), (status = 503, description = "The request was refused (`object.snapshot_unavailable`): the engine cannot pin one snapshot for the read. The shipped engines do not return it.", body = Refusal)))]
+#[utoipa::path(get, path = "/v1/objects/{type}/{id}/history", operation_id = "get_object_history", params(ScopeQuery, ValidTimeQuery, ("type" = String, Path, description = "The object type (concept) name; percent-escapes are decoded."), ("id" = String, Path, description = "The object identity; percent-escapes are decoded.")), responses((status = 200, description = "The object's proven versions the caller may read, newest first, each with its commit and what wrote it.", body = NornObjectHistory), (status = 400, description = "The request was refused as invalid (`request.invalid`): an unknown or repeated query parameter, a query over the host bound, or a path segment that is not UTF-8 once decoded.", body = Refusal), (status = 403, description = "The request was refused: scope or authority denied, with the same document whatever the reason.", body = Refusal), (status = 404, description = "The request was refused (`object.not_found`): the object is absent or withheld (no Population or Values); these are not told apart. Sources is not needed: without it no version names its source lineage. A quarantined object is served.", body = Refusal), (status = 409, description = "The request was refused (`object.snapshot_moved`, retryable): the cell committed between the reads.", body = Refusal), (status = 500, description = "The request was refused: host failure.", body = Refusal), (status = 503, description = "The request was refused (`object.snapshot_unavailable`): the engine cannot pin one snapshot for the read. The shipped engines do not return it.", body = Refusal)))]
 pub fn get_object_history<E: SqlEngine>(
     host: &DevHost<E>,
     scope: &ScopeQuery,
@@ -635,6 +635,138 @@ pub fn get_object_history<E: SqlEngine>(
             versions,
             truncated,
         ))
+    })
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize, utoipa::IntoParams)]
+#[serde(rename_all = "camelCase")]
+#[into_params(parameter_in = Query, rename_all = "camelCase")]
+pub struct ValidTimeQuery {
+    #[param(nullable = false)]
+    pub valid_at: Option<String>,
+    #[param(nullable = false)]
+    pub valid_time: Option<String>,
+}
+
+impl ValidTimeQuery {
+    #[must_use]
+    pub fn from_fields(fields: &BTreeMap<&str, String>) -> Self {
+        Self {
+            valid_at: fields.get("validAt").cloned(),
+            valid_time: fields.get("validTime").cloned(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ValidKey {
+    Instant(jiff::Timestamp),
+    Day(jiff::civil::Date),
+}
+
+fn valid_key(kind: &norn_ir::PropertyType, text: &str) -> Option<ValidKey> {
+    if matches!(kind, norn_ir::PropertyType::Timestamp { .. }) {
+        text.parse::<jiff::Timestamp>().ok().map(ValidKey::Instant)
+    } else if matches!(kind, norn_ir::PropertyType::Date {}) {
+        text.parse::<jiff::civil::Date>().ok().map(ValidKey::Day)
+    } else {
+        None
+    }
+}
+
+fn valid_time_kind<E: SqlEngine>(
+    reader: &StoreReader<'_, E>,
+    object_type: &str,
+    property: &str,
+) -> Result<norn_ir::PropertyType, Refusal> {
+    reader
+        .model()
+        .effective_property_types(object_type)
+        .map_err(Refusal::host)?
+        .into_iter()
+        .find(|(id, _)| id == property)
+        .and_then(|(_, kind)| kind)
+        .filter(|kind| {
+            matches!(
+                kind,
+                norn_ir::PropertyType::Timestamp { .. } | norn_ir::PropertyType::Date {}
+            )
+        })
+        .ok_or_else(|| {
+            Refusal::invalid("validTime names no timestamp or date property of the type")
+        })
+}
+
+pub fn get_object_history_at<E: SqlEngine>(
+    host: &DevHost<E>,
+    scope: &ScopeQuery,
+    actor: Option<&str>,
+    object: (&str, &str),
+    valid: &ValidTimeQuery,
+    access: &dyn ObjectAccess,
+) -> Result<DisclosedObjectHistory, Refusal> {
+    if valid.valid_at.is_none() && valid.valid_time.is_none() {
+        get_object_history(host, scope, actor, object.0, object.1, access)
+    } else {
+        get_object_valid_at(host, scope, actor, object, valid, access)
+    }
+}
+
+pub fn get_object_valid_at<E: SqlEngine>(
+    host: &DevHost<E>,
+    scope: &ScopeQuery,
+    actor: Option<&str>,
+    (object_type, id): (&str, &str),
+    valid: &ValidTimeQuery,
+    access: &dyn ObjectAccess,
+) -> Result<DisclosedObjectHistory, Refusal> {
+    let (Some(at), Some(property)) = (valid.valid_at.as_deref(), valid.valid_time.as_deref())
+    else {
+        return Err(Refusal::invalid("validAt and validTime come together"));
+    };
+    let (_epoch, actor) = collection(host, scope, actor, object_type, access)?;
+    let mut start = None;
+    let (row, sources) = raw_row(host, access, (object_type, id), &mut start)?;
+    let row = readable(host, access, &actor, row, &sources)?;
+    locked(host, access, &mut start, |reader| {
+        let kind = valid_time_kind(reader, &row.object_type, property)?;
+        let at = valid_key(&kind, at).ok_or_else(|| {
+            Refusal::invalid("validAt is not a valid time of the validTime property's kind")
+        })?;
+        let max_versions = usize::try_from(MAX_HISTORY_VERSIONS).unwrap_or(usize::MAX);
+        let (versions, truncated) =
+            collect_history_versions(row.version, max_versions, MAX_HISTORY_SCAN, |version| {
+                version_entry((host, access, &actor), reader, &row, version)
+            })?;
+        let mut best: Option<(ValidKey, DisclosedObjectVersion)> = None;
+        for entry in versions {
+            let key = entry
+                .values
+                .as_ref()
+                .and_then(|values| values.get(property))
+                .and_then(|value| {
+                    if let RuntimeValue::String(text) = value {
+                        valid_key(&kind, text)
+                    } else {
+                        None
+                    }
+                })
+                .filter(|key| *key <= at);
+            if let Some(key) = key
+                && best.as_ref().is_none_or(|(held, _)| key > *held)
+            {
+                best = Some((key, entry));
+            }
+        }
+        best.map(|(_, entry)| {
+            project_object_history(
+                row.object_type.clone(),
+                row.id.clone(),
+                vec![entry],
+                truncated,
+            )
+        })
+        .ok_or_else(not_found)
     })
 }
 
@@ -768,12 +900,28 @@ pub fn get_object_lineage_at<E: SqlEngine>(
 ) -> Result<DisclosedSourceLineage, Refusal> {
     let (_epoch, actor) = collection(host, scope, actor, object_type, access)?;
     let mut start = None;
-    let row = reviewable(host, access, &actor, (object_type, id), &mut start)?;
-    if version == 0 || version > row.version {
-        return Err(not_found());
-    }
-    let fact = FactRef::new(row.object_type.as_str(), &row.id, version);
     locked(host, access, &mut start, |reader| {
+        let snapshot = (version > 0 && reader.model().has_type(object_type))
+            .then(|| reader.object_at_version(MAIN_WORLD, object_type, id, version))
+            .and_then(Result::ok)
+            .flatten()
+            .filter(|record| {
+                record.id == id && reader.model().is_a(&record.object_type, object_type)
+            })
+            .ok_or_else(not_found)?;
+        let sources = reader
+            .run_question_source_types(MAIN_WORLD, &snapshot.object_type, &snapshot.id)
+            .map_err(|_unreadable| not_found())?;
+        let readable = [Population, Values, Sources]
+            .into_iter()
+            .all(|capability| permitted(host, access, &actor, &snapshot, capability))
+            && [Population, Values].into_iter().all(|capability| {
+                question_sources_permitted(host, access, &actor, &sources, capability)
+            });
+        if !readable {
+            return Err(not_found());
+        }
+        let fact = FactRef::new(snapshot.object_type.as_str(), &snapshot.id, version);
         project_source_lineage(host, reader, &fact, &mut budget())?.ok_or_else(not_found)
     })
 }

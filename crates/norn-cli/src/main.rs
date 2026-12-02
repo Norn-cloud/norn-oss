@@ -14,6 +14,7 @@ mod explain_support;
 mod local;
 mod mcp;
 mod mcp_tools;
+mod pack_lock;
 mod red_team;
 mod remote;
 mod source;
@@ -105,10 +106,18 @@ pub(crate) enum Command {
     Question(authoring::QuestionArgs),
     /// Compile standalone `Norn.dashboard` declarations from a `TypeScript` module.
     Dashboard(authoring::DashboardArgs),
+    #[command(
+        about = "Copy upstream packs into this project and merge later upstream changes into the copy"
+    )]
+    Pack(pack_lock::PackArgs),
     /// Run declarative scenario suites against an isolated in-memory local cell.
     Test(local::TestArgs),
     /// Run a loopback-only local HTTP/1.1 development cell.
     Dev(local::DevArgs),
+    #[command(
+        about = "Perform one governed action against a local dev cell (SQLite file or in memory)."
+    )]
+    Perform(local::PerformArgs),
     /// List the available human operations and their input schemas.
     #[command(
         long_about = "List the available human operations and their input schemas. Returns tools and a catalogDigest, with at most 32 tools per page. Follow nextCursor using --cursor until it is absent. A cursor is bound to this working directory and catalog; restart without it after a revision. Only installed backends appear; discovery never installs definitions."
@@ -348,8 +357,10 @@ pub(crate) fn run(command: Command) -> authoring::CommandOutput {
         Command::Profile(args) => authoring::execute_profile(&args),
         Command::Question(args) => authoring::execute_question(&args),
         Command::Dashboard(args) => authoring::execute_dashboard(&args),
+        Command::Pack(args) => pack_lock::execute(&args),
         Command::Test(args) => local::execute_test(&args),
         Command::Dev(args) => local::execute_dev(&args),
+        Command::Perform(args) => local::execute_perform(&args),
         Command::Openapi => legacy_to_output(
             norn_api::openapi::openapi_json()
                 .map(|document| (document, true))

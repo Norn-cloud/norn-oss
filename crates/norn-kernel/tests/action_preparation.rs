@@ -104,6 +104,7 @@ fn cell() -> Cell {
 }
 
 fn assert_rejected_preparation(
+    label: &str,
     preparation: ActionInputPreparation<'_>,
     call: &ActionCall<'_>,
     catalog: &TypeCatalog<'_>,
@@ -111,12 +112,13 @@ fn assert_rejected_preparation(
     let mut storage = cell();
     let refusal = commit_action_with_preparation(&mut storage, catalog, call, &Allow, preparation)
         .unwrap_err();
-    assert_eq!(refusal.code(), "action.invalid_input");
+    assert_eq!(refusal.code(), "action.invalid_input", "{label}");
     assert!(
         !storage
             .load(&FactKey::new("test.Target", "C26"))
             .unwrap()
-            .exists()
+            .exists(),
+        "{label}"
     );
 }
 
@@ -136,7 +138,7 @@ fn action_actor_preparation_cannot_be_reused_under_a_different_principal() {
     .unwrap();
     let mut other = call(&action, raw.clone(), "1.0.0");
     other.actor = "person:other".into();
-    assert_rejected_preparation(preparation, &other, &catalog);
+    assert_rejected_preparation("different principal", preparation, &other, &catalog);
     assert!(
         prepare_action_input_for_call::<Infallible>(
             &action,
@@ -397,83 +399,38 @@ proptest::proptest! {
 }
 
 #[test]
-fn prepared_input_token_rejects_changed_raw_input() {
+fn prepared_input_token_rejects_any_changed_call_binding() {
     let action = action();
-    let types = types();
-    let catalog = TypeCatalog::new(&types);
-    let raw = input(" c26 ");
-
-    let preparation = prepare_action_input_for_call::<Infallible>(
-        &action,
-        &raw,
-        "test.target.create.action",
-        "1.0.0",
-        "test:caller",
-    )
-    .unwrap();
-    let wrong_input = call(&action, input("different"), "1.0.0");
-    assert_rejected_preparation(preparation, &wrong_input, &catalog);
-}
-
-#[test]
-fn prepared_input_token_rejects_changed_action_version() {
-    let action = action();
-    let types = types();
-    let catalog = TypeCatalog::new(&types);
-    let raw = input(" c26 ");
-    let preparation = prepare_action_input_for_call::<Infallible>(
-        &action,
-        &raw,
-        "test.target.create.action",
-        "1.0.0",
-        "test:caller",
-    )
-    .unwrap();
-    let wrong_version = call(&action, raw.clone(), "2.0.0");
-    assert_rejected_preparation(preparation, &wrong_version, &catalog);
-}
-
-#[test]
-fn prepared_input_token_rejects_changed_action_artifact() {
-    let action = action();
-    let types = types();
-    let catalog = TypeCatalog::new(&types);
-    let raw = input(" c26 ");
-    let preparation = prepare_action_input_for_call::<Infallible>(
-        &action,
-        &raw,
-        "test.target.create.action",
-        "1.0.0",
-        "test:caller",
-    )
-    .unwrap();
-    let mut wrong_artifact = call(&action, raw.clone(), "1.0.0");
-    wrong_artifact.action_artifact_id = "test.other.action";
-    assert_rejected_preparation(preparation, &wrong_artifact, &catalog);
-}
-
-#[test]
-fn prepared_input_token_rejects_changed_action_definition() {
-    let action = action();
-    let types = types();
-    let catalog = TypeCatalog::new(&types);
-    let raw = input(" c26 ");
-    let preparation = prepare_action_input_for_call::<Infallible>(
-        &action,
-        &raw,
-        "test.target.create.action",
-        "1.0.0",
-        "test:caller",
-    )
-    .unwrap();
     let mut changed_action = action.clone();
     changed_action
         .derive
         .first_mut()
         .expect("fixture has a derivation")
         .expression = ZenExpression("lower(trim(input.code))".to_owned());
+    let types = types();
+    let catalog = TypeCatalog::new(&types);
+    let raw = input(" c26 ");
+    let wrong_input = call(&action, input("different"), "1.0.0");
+    let wrong_version = call(&action, raw.clone(), "2.0.0");
+    let mut wrong_artifact = call(&action, raw.clone(), "1.0.0");
+    wrong_artifact.action_artifact_id = "test.other.action";
     let wrong_action = call(&changed_action, raw.clone(), "1.0.0");
-    assert_rejected_preparation(preparation, &wrong_action, &catalog);
+    for (label, wrong_call) in [
+        ("raw input", &wrong_input),
+        ("action version", &wrong_version),
+        ("action artifact", &wrong_artifact),
+        ("action definition", &wrong_action),
+    ] {
+        let preparation = prepare_action_input_for_call::<Infallible>(
+            &action,
+            &raw,
+            "test.target.create.action",
+            "1.0.0",
+            "test:caller",
+        )
+        .unwrap();
+        assert_rejected_preparation(label, preparation, wrong_call, &catalog);
+    }
 }
 
 #[test]
@@ -534,19 +491,8 @@ fn unbound_input_preparation_cannot_be_committed() {
     let catalog = TypeCatalog::new(&types);
     let raw = input(" c26 ");
     let preparation = prepare_action_input::<Infallible>(&action, &raw).unwrap();
-    let mut storage = cell();
     let call = call(&action, raw.clone(), "1.0.0");
-
-    let refusal =
-        commit_action_with_preparation(&mut storage, &catalog, &call, &Allow, preparation)
-            .unwrap_err();
-    assert_eq!(refusal.code(), "action.invalid_input");
-    assert!(
-        !storage
-            .load(&FactKey::new("test.Target", "C26"))
-            .unwrap()
-            .exists()
-    );
+    assert_rejected_preparation("unbound preparation", preparation, &call, &catalog);
 }
 
 #[test]

@@ -1,0 +1,120 @@
+{
+  "irVersion": "0.1",
+  "artifactId": "place.profile",
+  "kind": "business_pack",
+  "namespace": "place",
+  "name": "Place L2 profile pin",
+  "version": "0.1.0",
+  "lifecycle": "active",
+  "scope": {},
+  "dependencies": [
+    {
+      "artifactId": "location.GeoLocated.wgs84_bounds.law",
+      "kind": "law",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "location.Region.entity",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "location.Site.entity",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "location.Space.entity",
+      "kind": "entity",
+      "version": "0.3.0",
+      "required": false
+    },
+    {
+      "artifactId": "location.region.register.action",
+      "kind": "action",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "location.site.register.action",
+      "kind": "action",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "location.space.register.action",
+      "kind": "action",
+      "version": "0.1.0",
+      "required": false
+    }
+  ],
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/core/src/constitution.rs"
+  },
+  "payload": {
+    "packId": "norn.profile.place",
+    "packVersion": "0.1.0",
+    "packKind": "composition",
+    "artifacts": [
+      {
+        "artifactId": "location.GeoLocated.interface",
+        "kind": "entity",
+        "version": "0.1.0"
+      }
+    ],
+    "extensions": {
+      "norn.profile/1.0.0": {
+        "members": [
+          {
+            "artifactId": "location.GeoLocated.interface",
+            "version": "0.1.0",
+            "digest": "38e6e2c6a7641f5f6bb66223f7f7b4bb2b393551f3e8c998b34f579ac74ae96a"
+          },
+          {
+            "artifactId": "location.GeoLocated.wgs84_bounds.law",
+            "version": "0.1.0",
+            "digest": "dae6196a2863607adfac0cfb861319593ce6f24f904120b281e5602690e923c1"
+          },
+          {
+            "artifactId": "location.Region.entity",
+            "version": "0.1.0",
+            "digest": "fc2be42a783e9e39a15db362f0c4bb08deeab0d6a5734a24334d4e6e87de5baa"
+          },
+          {
+            "artifactId": "location.Site.entity",
+            "version": "0.1.0",
+            "digest": "6541ad534e8d757b8f01e66d35b479add664f9482ceb16b6c0c54526e7bb088b"
+          },
+          {
+            "artifactId": "location.Space.entity",
+            "version": "0.3.0",
+            "digest": "d9c6644016e068b0987537b3d121ed34b1e0772f7f99a9177c09f4107d994f9d"
+          },
+          {
+            "artifactId": "location.region.register.action",
+            "version": "0.1.0",
+            "digest": "662ecd63845989e75c946bed928039374707d9569755177b9b4c66047f353522"
+          },
+          {
+            "artifactId": "location.site.register.action",
+            "version": "0.1.0",
+            "digest": "c6f4b8d86004e9a1feb083778f910062d224f831302f13b7f24e7ce1a09ad860"
+          },
+          {
+            "artifactId": "location.space.register.action",
+            "version": "0.1.0",
+            "digest": "cfca37594c35ea698402448c1b77aa92aae58d726a1e32254445b270418e77d2"
+          }
+        ],
+        "laws": [
+          "location.GeoLocated.wgs84_bounds"
+        ],
+        "digest": "6a959eab63130f6777440848d2c7173ffe2de6f959029be131eb09fdb2e11dbb"
+      }
+    }
+  }
+}

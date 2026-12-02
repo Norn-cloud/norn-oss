@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
+#![deny(clippy::disallowed_types, clippy::float_arithmetic)]
 
 mod exec;
+pub mod graph;
 pub mod overlap;
 mod validate;
 

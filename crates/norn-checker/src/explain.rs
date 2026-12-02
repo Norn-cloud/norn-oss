@@ -116,7 +116,7 @@ fn project_report_body(
         artifact,
         &pool,
         context.registry,
-        norn_graph::Budget {
+        norn_datalog::graph::Budget {
             max_nodes: 16_384,
             max_edges: 131_072,
             max_steps: 1_048_576,

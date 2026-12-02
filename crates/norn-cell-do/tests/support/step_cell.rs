@@ -471,6 +471,36 @@ pub(crate) fn call_at<E: SqlEngine>(
     (status, serde_json::from_str(&body).unwrap())
 }
 
+/// Admits definition `body` as the operator, signs the restatement the
+/// admission returned, and installs it, over `expected_version` when given:
+/// both calls succeed.
+pub(crate) fn admit_and_install<E: SqlEngine>(
+    cell: &Cell<E>,
+    mut body: Value,
+    expected_version: Option<u64>,
+) {
+    let (status, admitted) = call(
+        cell,
+        "POST",
+        "/v1/definitions:admit",
+        OPERATOR,
+        &body.to_string(),
+    );
+    assert_eq!(status, 200, "{admitted}");
+    body["signoff"] = json!({ "restatementSha256": admitted["restatementSha256"] });
+    if let Some(version) = expected_version {
+        body["expectedVersion"] = json!(version);
+    }
+    let (status, installed) = call(
+        cell,
+        "POST",
+        "/v1/definitions:install",
+        OPERATOR,
+        &body.to_string(),
+    );
+    assert_eq!(status, 200, "{installed}");
+}
+
 pub(crate) fn install<E: SqlEngine>(cell: &Cell<E>) {
     let artifacts: Vec<Value> = serde_json::from_str::<Vec<Value>>(LOWERED)
         .unwrap()

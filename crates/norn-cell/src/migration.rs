@@ -2,6 +2,8 @@
 //! install. The shared preflight uses reads only; the commit applies its
 //! already checked plan inside the definition transaction.
 
+pub(crate) mod path_equations;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -237,6 +239,7 @@ pub(crate) fn preflight_model_migration<E: SqlEngine>(
         &candidate_catalog,
     )?;
     let law_checked = if retained.is_none() && run_law_check {
+        path_equations::validate_candidate_path_equations(engine, previous, candidate, false)?;
         validate_candidate_laws(
             engine,
             previous,

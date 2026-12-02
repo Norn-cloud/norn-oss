@@ -926,7 +926,7 @@ mod tests {
     fn pack_artifacts() -> Vec<ArtifactEnvelope> {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         let mut artifacts = Vec::new();
-        for dir in ["core", "packs/canon", "packs/erpnext"] {
+        for dir in ["core", "packs/rea", "packs/canon", "packs/erpnext"] {
             for file in std::fs::read_dir(root.join(format!("registry/{dir}/artifacts")))
                 .expect("artifacts")
             {

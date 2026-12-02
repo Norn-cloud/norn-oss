@@ -37,7 +37,8 @@ and quantization use the declared result scale and rounding: `refuse` rejects
 nonzero remainder; `toward_zero` discards its magnitude; `half_even` selects the
 nearest value and the even coefficient at an exact midpoint;
 `half_away_from_zero` selects the nearest value and increases the absolute
-coefficient at an exact midpoint. Both nearest modes apply symmetrically to
+coefficient at an exact midpoint. `floor` selects the greatest coefficient at
+or below the exact quotient. Both nearest modes apply symmetrically to
 negative inputs. Division by zero refuses, including zero balance unless a
 rule explicitly branches before division. No f64 conversion, implicit rounding,
 ordinary ZEN division or nullable arithmetic fallback satisfies this policy.

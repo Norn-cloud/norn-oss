@@ -32,13 +32,7 @@ use norn_api::refusal::Refusal;
 use norn_api::scope::{CellScope, ScopeQuery};
 use norn_cell::CellStore;
 use norn_cell::engine::SqlEngine;
-
-use norn_api::authz::ReadCapability;
-use norn_api::question_routes::{QuestionRuntime, QuestionSnapshot};
-use norn_cell::ObjectRecord;
 use norn_checker::EffectiveCatalog;
-use norn_checker::metric::compute::QuestionPlan;
-use norn_ir::MetricDefinition;
 
 use crate::actions::ActionPolicy;
 use crate::analytics::DemoQuestions;
@@ -50,14 +44,10 @@ use crate::reveal::RevealPolicy;
 use crate::seed::SeedError;
 use crate::server::{self, Request, Response};
 
-/// Opens this scope's storage engine: once when the host starts, and again
-/// for a provisioning attempt (a refused attempt consumes its engine).
 pub type OpenEngine<E> = Box<dyn Fn() -> Result<E, String>>;
 
-/// `POST /v1/access:decide`: Studio's connector permission checks.
 pub const ACCESS_DECIDE_PATH: &str = "/v1/access:decide";
 
-/// The retained-definition kinds every cell of this host admits.
 #[must_use]
 pub fn host_kinds(table: &'static GrantTable) -> DefinitionKinds {
     DefinitionKinds::default()
@@ -68,89 +58,24 @@ pub fn host_kinds(table: &'static GrantTable) -> DefinitionKinds {
         .with_builtins(norn_cell::builtin_registered)
 }
 
-/// The receipt-disclosure authority of a cell that publishes no questions:
-/// the handle key that keys its receipt coordinates, and nothing else.
-struct ReceiptHandles {
-    key: Vec<u8>,
-    catalog: EffectiveCatalog,
-}
+mod receipt_handles;
+use receipt_handles::ReceiptHandles;
 
-impl<E: SqlEngine> QuestionRuntime<E> for ReceiptHandles {
-    fn plan(&self, _question: &str) -> Result<QuestionPlan, Refusal> {
-        Err(norn_api::authz::read_denied())
-    }
-    fn snapshot(
-        &self,
-        _store: &CellStore<E>,
-        _plan: &QuestionPlan,
-        _actor: &str,
-    ) -> Result<QuestionSnapshot, Refusal> {
-        Err(norn_api::authz::read_denied())
-    }
-    fn access(
-        &self,
-        _scope: &CellScope,
-        _actor: &str,
-        _question: &str,
-        _capability: ReadCapability,
-        _row: Option<&ObjectRecord>,
-    ) -> Result<norn_kernel::authz::AccessRequest, Refusal> {
-        Err(norn_api::authz::read_denied())
-    }
-    fn min_disclosed_bucket(&self) -> usize {
-        norn_api::question_routes::DEFAULT_MIN_DISCLOSED_BUCKET
-    }
-    fn handle_key(&self) -> &[u8] {
-        &self.key
-    }
-}
-
-impl<E: SqlEngine> AdHocQuestions<E> for ReceiptHandles {
-    /// Receipt handles answer no question: a definition naming one is
-    /// refused as unavailable, never as an authorization failure.
-    fn publishes_questions(&self) -> bool {
-        false
-    }
-    fn definitions(&self) -> &[MetricDefinition] {
-        &[]
-    }
-    fn catalog(&self) -> &EffectiveCatalog {
-        &self.catalog
-    }
-    fn max_rows(&self) -> u32 {
-        0
-    }
-    fn max_buckets(&self) -> usize {
-        0
-    }
-    fn admit(
-        &self,
-        question: &norn_ir::QuestionIR,
-        max_rows: u32,
-    ) -> Result<norn_checker::metric::compute::QuestionPlan, Vec<norn_checker::Diagnostic>> {
-        norn_api::question_routes::admit_declared::<E>(self, question, max_rows)
-    }
-    fn unit_partition(&self, _metric: &str) -> Vec<String> {
-        Vec::new()
-    }
-}
-
-/// The smallest lineage key a cell's receipt handles are keyed with, in bytes.
 pub const MIN_HANDLE_KEY_BYTES: usize = 32;
 
 /// One opened cell and what its requests are served with.
 struct Serving<E: SqlEngine> {
     host: DevHost<E>,
-    /// The cell's admitted questions, when it publishes any.
     questions: Option<DemoQuestions>,
-    /// The cell's collections, for `GET /v1/access`.
     object_types: Vec<String>,
     /// The read PDP, asked about one role at a time (`GET /v1/access?objectType=`).
     role_reads: crate::policy::RoleReads,
-    /// Where the cell's action policy is installed.
     actions: ActionSlot,
     /// Where the cell's reveal policy is installed (PRIVACY-2).
     reveal: RevealSlot,
+    /// Where the active definitions' declared read rules are installed
+    /// refreshed before any request reads.
+    reads: crate::reads::ReadsSlot,
     /// The definitions version the installed action policy was compiled from.
     compiled: Option<u64>,
     /// Why the active definitions installed no action policy, if they failed.
@@ -173,11 +98,18 @@ impl<E: SqlEngine> Serving<E> {
             .with_caller(Arc::clone(caller));
         let actions = policy.action_slot();
         let reveal = policy.reveal_slot();
+        let reads = policy.reads_slot();
         let role_reads = policy.role_reads();
-        let object_types = collections(store.model().object_types());
+        let object_types = collections(
+            store
+                .model()
+                .object_types()
+                .map(|object_type| object_type.name.as_str()),
+        );
         let host = DevHost::from_store(store, scope.clone(), |command| command.payload.clone())
             .map_err(|refusal| SeedError(refusal.code))?
             .with_authorizer(policy);
+        crate::reads::refresh(&reads, &host);
         Ok(Self {
             host,
             questions,
@@ -185,6 +117,7 @@ impl<E: SqlEngine> Serving<E> {
             role_reads,
             actions,
             reveal,
+            reads,
             compiled: None,
             policy_error: None,
             policy_compiles: 0,
@@ -200,6 +133,7 @@ impl<E: SqlEngine> Serving<E> {
     /// install no action policy: the cell then serves no action, and the
     /// reason is kept for the operator ([`Tenant::action_policy_error`]).
     fn refresh_definitions(&mut self) {
+        crate::reads::refresh(&self.reads, &self.host);
         let version = match self.host.active_definitions_version() {
             Ok(version) => version,
             Err(refusal) => {
@@ -232,9 +166,11 @@ impl<E: SqlEngine> Serving<E> {
             // here.
             // Not marked compiled on failure: the next request tries again,
             // so `/v1/access` never keeps the previous version's collections.
-            let served = norn_api::action_admission::prepare_action_model_for(&model, &artifacts)
+            let live = self
+                .host
+                .object_type_names()
                 .map_err(|refusal| refusal.explanation)?;
-            self.object_types = collections(served.object_types());
+            self.object_types = collections(live.iter().map(String::as_str));
             let reveal = RevealPolicy::compile(&model, &artifacts, self.host.scope())
                 .map_err(|error| error.0)?;
             if let Ok(mut slot) = self.reveal.write() {
@@ -486,6 +422,7 @@ pub struct Tenant<E: SqlEngine> {
     engine: Option<crate::olap::Exchange>,
     /// Studio's connector checks, decided by the PDP.
     connectors: crate::policy::ConnectorPolicy,
+    remote: Option<Arc<dyn norn_api::scenarios::RemoteWorlds>>,
 }
 
 impl<E: SqlEngine> Tenant<E> {
@@ -523,7 +460,16 @@ impl<E: SqlEngine> Tenant<E> {
             pseudonym_secret: handle_key.map(<[u8]>::to_vec),
             engine: None,
             connectors,
+            remote: None,
         })
+    }
+
+    /// This tenant with `base` as the trusted base a vacant cell is
+    /// provisioned over (a host that compiles another base).
+    #[must_use]
+    pub fn with_base(mut self, base: TrustedBase) -> Self {
+        self.base = base;
+        self
     }
 
     /// A cell this build seeds itself (the demo cells), already opened as
@@ -553,6 +499,7 @@ impl<E: SqlEngine> Tenant<E> {
             pseudonym_secret: None,
             engine: None,
             connectors,
+            remote: None,
         })
     }
 
@@ -577,7 +524,10 @@ impl<E: SqlEngine> Tenant<E> {
         Arc::clone(&self.caller)
     }
 
-    /// The scope this cell serves.
+    pub fn set_remote_worlds(&mut self, remote: Arc<dyn norn_api::scenarios::RemoteWorlds>) {
+        self.remote = Some(remote);
+    }
+
     #[must_use]
     pub const fn scope(&self) -> &CellScope {
         &self.scope
@@ -615,6 +565,7 @@ impl<E: SqlEngine> Tenant<E> {
             return Ok(norn_api::timers::DueWork::default());
         };
         let configured = connect.map(Connect::configured_bindings);
+        crate::reads::refresh(&serving.reads, &serving.host);
         self.with_questions(serving, now_ms, configured, |questions| {
             crate::runs::run_due_with_runtime(
                 &serving.host,
@@ -667,6 +618,16 @@ impl<E: SqlEngine> Tenant<E> {
         match &self.state {
             State::Unopenable(reason) => Some(reason),
             State::Vacant | State::Serving(_) => None,
+        }
+    }
+
+    /// The definitions version the declared read rules were last
+    /// compiled from, or `None` before any or after a failed read.
+    #[must_use]
+    pub fn declared_reads_version(&self) -> Option<u64> {
+        match &self.state {
+            State::Serving(serving) => serving.reads.read().ok().and_then(|state| state.version()),
+            State::Vacant | State::Unopenable(_) => None,
         }
     }
 
@@ -754,6 +715,7 @@ impl<E: SqlEngine> Tenant<E> {
     ) -> Option<Response> {
         match (&self.state, &self.engine) {
             (State::Serving(serving), Some(engine)) => {
+                crate::reads::refresh(&serving.reads, &serving.host);
                 server::analytics(&serving.host, principals, engine, uploads, request)
             }
             (State::Serving(_) | State::Vacant | State::Unopenable(_), _) => None,
@@ -853,6 +815,11 @@ impl<E: SqlEngine> Tenant<E> {
                 serving
                     .host
                     .set_pseudonym_secret(self.pseudonym_secret.as_deref());
+            }
+            if let Some(remote) = &self.remote
+                && !serving.host.has_remote_worlds()
+            {
+                serving.host.set_remote_worlds(Arc::clone(remote));
             }
         }
         match &self.state {
@@ -1078,12 +1045,17 @@ impl<E: SqlEngine> Tenant<E> {
                 return Err(provision::unopenable(Some(reason)).with_cause(reason));
             }
         }
-        let admitted = provision::admit_submission(&self.base, &self.scope, request.body)?;
         if matches!(self.state, State::Vacant) {
-            // A model this host could not serve is refused before anything
-            // is written, never provisioned and then left unopenable.
-            ReadPolicy::compile(admitted.model.object_types(), &self.scope, self.table)
-                .map_err(|error| provision::unservable(error.to_string()))?;
+            // Admitted before anything is opened: a submission this host
+            // refuses writes nothing. One authored against another base may
+            // still be a retry for a cell provisioned since this host looked.
+            let admitted = match provision::admit_submission(&self.base, &self.scope, request.body)
+            {
+                Err(refusal) if refusal.code != provision::codes::BASE_MISMATCH => {
+                    return Err(refusal);
+                }
+                admitted => admitted,
+            };
             let engine = (self.open)().map_err(Refusal::host)?;
             if CellStore::read_active_definitions(&engine)
                 .map_err(Refusal::host)?
@@ -1095,6 +1067,11 @@ impl<E: SqlEngine> Tenant<E> {
                     .map_err(Refusal::host)?
                     .map_err(Refusal::host)?;
             } else {
+                let admitted = admitted?;
+                // A model this host could not serve is refused before anything
+                // is written, never provisioned and then left unopenable.
+                ReadPolicy::compile(admitted.model.object_types(), &self.scope, self.table)
+                    .map_err(|error| provision::unservable(error.to_string()))?;
                 let (store, receipt) = provision::provision_cell(
                     engine,
                     &self.scope,
@@ -1113,7 +1090,11 @@ impl<E: SqlEngine> Tenant<E> {
         let State::Serving(serving) = &self.state else {
             return Err(Refusal::host("the provisioned cell did not open"));
         };
-        let replayed = provision::replay(&serving.host, &self.base, &admitted)?;
+        // An existing cell replays against the base its first revision was
+        // admitted over; the compiled base only provisions a vacant cell.
+        let first_base = provision::first_revision_base(&serving.host)?;
+        let admitted = provision::admit_submission(&first_base, &self.scope, request.body)?;
+        let replayed = provision::replay(&serving.host, &first_base, &admitted)?;
         // A replay of the same set also completes a cell whose pack install
         // was interrupted, or that was provisioned before it was installed.
         install_sources_pack(&serving.host, request.now);
@@ -1205,14 +1186,13 @@ fn reopen<E: SqlEngine>(
 
 /// The cell's own collections, for `GET /v1/access`: every model type but the
 /// kernel's call records, which only definition writers read.
-fn collections<'a>(
-    object_types: impl IntoIterator<Item = &'a norn_ir::ObjectTypeDef>,
-) -> Vec<String> {
-    object_types
+fn collections<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    names
         .into_iter()
-        .map(|object_type| object_type.name.as_str())
         .filter(|name| {
-            *name != norn_kernel::ACTION_CALL_TYPE && *name != norn_kernel::OWNED_ROWS_TYPE
+            *name != norn_kernel::ACTION_CALL_TYPE
+                && *name != norn_kernel::OWNED_ROWS_TYPE
+                && *name != norn_cell::function_receipt::FUNCTION_COMMAND_TYPE
         })
         .map(str::to_owned)
         .collect()

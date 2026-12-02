@@ -37,6 +37,9 @@ use crate::privacy::{
 use crate::refusal::Refusal;
 use crate::scope::ScopeQuery;
 
+mod clearance;
+use clearance::inputs_cleared;
+
 /// Rows on one page when `limit` is absent.
 const DEFAULT_LIMIT: usize = 100;
 /// The largest page.
@@ -446,9 +449,19 @@ fn evaluate<E: SqlEngine>(
         .map_err(Refusal::host)?;
     let plan = installed_plan(store, transform)?;
     input_gates(host, access, &actor, &plan)?;
+    let mut live;
+    let cleared = plan.materialization.is_none()
+        || inputs_cleared(host, store.model(), (access, &actor), &plan);
+    let served_plan = if cleared {
+        &plan
+    } else {
+        live = plan.clone();
+        live.materialization = None;
+        &live
+    };
     let (served, classified) = store
         .serve_transform_checked(
-            &plan,
+            served_plan,
             (MAIN_WORLD, &host.scope().key()),
             |row| Ok(row_access(host, access, &actor, row)),
             now.as_millis(),
@@ -918,6 +931,9 @@ pub fn refresh_transform<E: SqlEngine>(
         return Err(Refusal::invalid(
             "the transform is evaluated on every read; only a materialized transform refreshes",
         ));
+    }
+    if !inputs_cleared(host, store.model(), (access, &actor), &plan) {
+        return Err(read_denied());
     }
     store
         .refresh_transform_checked(

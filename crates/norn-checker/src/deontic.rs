@@ -3,6 +3,9 @@
 use norn_ir::deontic::{DeonticModality, DeonticRule, RuleSourceSpan};
 use norn_ir::{LawIR, LawModality, LawResponse, LawRoot};
 
+mod subject;
+use subject::{admission_subject, normative_schema, separate_laws};
+
 /// Why a declaration cannot be represented faithfully as an ordinary law.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LawLoweringRefusal {
@@ -783,7 +786,7 @@ fn admission_order(
     let mut rules = Vec::new();
     let mut layers = Vec::new();
     let mut protected = BTreeSet::new();
-    let mut schema = None;
+    let mut subject = None;
     for (artifact, inherited) in base
         .iter()
         .map(|a| (a, true))
@@ -837,11 +840,11 @@ fn admission_order(
             if rule.law.scope.object_types != [rule.law.subject.clone()] {
                 return Err("normative scope must name exactly its grounded subject".into());
             }
-            let derived = admission_schema(&rule.law.subject, artifacts, base, artifact)?;
-            if schema.as_ref().is_some_and(|prior| prior != &derived) {
+            let object = admission_subject(&rule.law.subject, artifacts, base, artifact)?;
+            if subject.as_ref().is_some_and(|prior| prior != &object) {
                 return Err("different subject domains are unsupported".into());
             }
-            schema = Some(derived);
+            subject = Some(object);
             if inherited {
                 protected.insert(rules.len());
             }
@@ -856,15 +859,10 @@ fn admission_order(
     if rules.is_empty() {
         return Ok(None);
     }
-    if artifacts
-        .iter()
-        .chain(base)
-        .any(|a| a.kind() == norn_ir::ArtifactKind::Law)
-    {
-        return Err("mixed ordinary LawIR and normative declarations require unsupported joint grounding; no inherited law is ignored".into());
-    }
-    let lowered = lower_declared_order(&rules, &schema.ok_or("missing closed subject domain")?)
-        .map_err(|e| format!("{e:?}"))?;
+    let subject = subject.ok_or("missing closed subject domain")?;
+    separate_laws(&subject, artifacts, base)?;
+    let schema = normative_schema(&subject, &rules)?;
+    let lowered = lower_declared_order(&rules, &schema).map_err(|e| format!("{e:?}"))?;
     diagnose_candidate_order(
         &lowered.norms,
         &lowered.origins,
@@ -876,77 +874,6 @@ fn admission_order(
     )
     .map(Some)
     .map_err(|e| format!("{e:?}"))
-}
-
-fn normative_schema(object: &norn_ir::ObjectTypeDef) -> Result<norn_expr::schema::Schema, String> {
-    use norn_expr::schema::Schema;
-    use std::collections::{BTreeMap, BTreeSet};
-    if object.extends.is_some()
-        || !object.implements.is_empty()
-        || !object.links.is_empty()
-        || !object.invariants.is_empty()
-        || !object.lifecycles.is_empty()
-    {
-        return Err(
-            "normative subject requires unsupported inherited/relational constraints".into(),
-        );
-    }
-    let mut properties = BTreeMap::new();
-    for property in &object.properties {
-        // Enumerating an unconstrained superset is safe for refusal but cannot
-        // establish fulfilment. This fragment accepts plain Boolean properties.
-        if property.computed.is_some()
-            || property.constraints != norn_ir::PropertyConstraints::default()
-        {
-            return Err("normative property constraints are unsupported".into());
-        }
-        let norn_ir::PropertyType::Boolean {} = property.property_type else {
-            return Err("normative subject domain is not a closed Boolean domain".into());
-        };
-        properties.insert(property.id.0.clone(), Schema::Boolean);
-    }
-    let required = properties.keys().cloned().collect();
-    let subject = Schema::Object {
-        properties,
-        required,
-    };
-    Ok(Schema::Object {
-        properties: BTreeMap::from([("self".into(), subject)]),
-        required: BTreeSet::from(["self".into()]),
-    })
-}
-
-fn admission_schema(
-    subject: &str,
-    artifacts: &[norn_ir::ArtifactEnvelope],
-    base: &[norn_ir::ArtifactEnvelope],
-    owner: &norn_ir::ArtifactEnvelope,
-) -> Result<norn_expr::schema::Schema, String> {
-    for artifact in artifacts.iter().chain(base) {
-        let crate::entity_artifacts::Decoded::Root(root) =
-            crate::entity_artifacts::decode_v2(artifact)
-        else {
-            continue;
-        };
-        let norn_ir::EntityRoot::V2(root) = *root else {
-            continue;
-        };
-        if root.object_type.name.0 != subject {
-            continue;
-        }
-        if crate::scope_conflict(&owner.scope, &artifact.scope).is_some()
-            || (artifact.artifact_id != owner.artifact_id
-                && !owner.dependencies.iter().any(|d| {
-                    d.artifact_id == artifact.artifact_id
-                        && d.version.as_deref() == Some(artifact.version.as_str())
-                        && d.required
-                }))
-        {
-            return Err("normative subject requires a visible, exact pinned dependency".into());
-        }
-        return normative_schema(&root.object_type);
-    }
-    Err("normative subject is not installed or admitted".into())
 }
 
 fn valid_norm_identity(rule: &DeonticRule) -> bool {

@@ -40,6 +40,8 @@ mod decision_commit;
 mod execution_profile;
 #[path = "fact_event.rs"]
 mod fact_event;
+#[path = "fact_version.rs"]
+mod fact_version;
 #[path = "flow_primitives.rs"]
 mod flow_primitives;
 #[path = "invariant_commit.rs"]

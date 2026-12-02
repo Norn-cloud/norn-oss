@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use norn_graph::{Budget, Limit};
+use norn_datalog::graph::{Budget, Limit};
 use norn_ir::access::PolicyRoot;
 use norn_ir::action::ActionRoot;
 use norn_ir::business_pack::BusinessPackRoot;

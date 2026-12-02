@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use norn_checker::{EntityArtifactSetContext, check_artifact_set};
+use norn_checker::{Diagnostic, EntityArtifactSetContext, check_artifact_set};
 use norn_ir::ArtifactEnvelope;
 use serde_json::{Value, json};
 
@@ -229,6 +229,17 @@ fn base_artifacts(
     Ok(artifacts)
 }
 
+fn check(artifacts: &[ArtifactEnvelope]) -> Vec<Diagnostic> {
+    check_artifact_set(
+        artifacts,
+        &EntityArtifactSetContext {
+            base: &[],
+            registry: &BTreeSet::new(),
+            tenant: None,
+        },
+    )
+}
+
 fn valid_predicate_slice() -> Value {
     json!({
         "name": "existing",
@@ -270,14 +281,8 @@ fn valid_links_schema() -> Value {
 
 #[test]
 fn admits_valid_predicate_slice_and_checked_decision_links() -> TestResult {
-    let registry = BTreeSet::new();
-    let ctx = EntityArtifactSetContext {
-        base: &[],
-        registry: &registry,
-        tenant: None,
-    };
     let artifacts = base_artifacts(&valid_predicate_slice(), Some(valid_links_schema()))?;
-    let findings = check_artifact_set(&artifacts, &ctx);
+    let findings = check(&artifacts);
     assert_eq!(findings, [], "{findings:?}");
     Ok(())
 }
@@ -285,20 +290,13 @@ fn admits_valid_predicate_slice_and_checked_decision_links() -> TestResult {
 #[test]
 fn rejects_computed_property_type_mismatch_optional_and_out_of_range_predicate_slices() -> TestResult
 {
-    let registry = BTreeSet::new();
-    let ctx = EntityArtifactSetContext {
-        base: &[],
-        registry: &registry,
-        tenant: None,
-    };
-
     let computed = json!({
         "name": "existing",
         "objectType": "schedule.Commitment",
         "key": {"predicate": {"filter": {"derived_label": "agent_id"}}}
     });
     assert!(
-        !check_artifact_set(&base_artifacts(&computed, None)?, &ctx).is_empty(),
+        !check(&base_artifacts(&computed, None)?).is_empty(),
         "computed property must fail closed"
     );
 
@@ -308,7 +306,7 @@ fn rejects_computed_property_type_mismatch_optional_and_out_of_range_predicate_s
         "key": {"predicate": {"filter": {"agent_id": "count_limit"}}}
     });
     assert!(
-        !check_artifact_set(&base_artifacts(&mismatch, None)?, &ctx).is_empty(),
+        !check(&base_artifacts(&mismatch, None)?).is_empty(),
         "type mismatch must fail closed"
     );
 
@@ -319,7 +317,7 @@ fn rejects_computed_property_type_mismatch_optional_and_out_of_range_predicate_s
         "key": {"predicate": {"filter": {"agent_id": "agent_id"}}}
     });
     assert!(
-        !check_artifact_set(&base_artifacts(&optional, None)?, &ctx).is_empty(),
+        !check(&base_artifacts(&optional, None)?).is_empty(),
         "optional predicate slice must fail closed"
     );
 
@@ -330,7 +328,7 @@ fn rejects_computed_property_type_mismatch_optional_and_out_of_range_predicate_s
             "key": {"predicate": {"filter": {"agent_id": "agent_id"}, "maxItems": bad_cap}}
         });
         assert!(
-            !check_artifact_set(&base_artifacts(&capped, None)?, &ctx).is_empty(),
+            !check(&base_artifacts(&capped, None)?).is_empty(),
             "maxItems={bad_cap} must fail closed"
         );
     }
@@ -339,25 +337,19 @@ fn rejects_computed_property_type_mismatch_optional_and_out_of_range_predicate_s
 
 #[test]
 fn rejects_undeclared_or_uncaptured_decision_links() -> TestResult {
-    let registry = BTreeSet::new();
-    let ctx = EntityArtifactSetContext {
-        base: &[],
-        registry: &registry,
-        tenant: None,
-    };
     let valid_slice = valid_predicate_slice();
 
     let mut bad_link = valid_links_schema();
     bad_link["items"]["properties"]["link"]["enum"] = json!(["nonexistent_link"]);
     assert!(
-        !check_artifact_set(&base_artifacts(&valid_slice, Some(bad_link))?, &ctx).is_empty(),
+        !check(&base_artifacts(&valid_slice, Some(bad_link))?).is_empty(),
         "undeclared link must fail closed"
     );
 
     let mut no_enum = valid_links_schema();
     no_enum["items"]["properties"]["link"] = json!({"type": "string"});
     assert!(
-        !check_artifact_set(&base_artifacts(&valid_slice, Some(no_enum))?, &ctx).is_empty(),
+        !check(&base_artifacts(&valid_slice, Some(no_enum))?).is_empty(),
         "unbounded link schema must fail closed"
     );
 
@@ -366,11 +358,7 @@ fn rejects_undeclared_or_uncaptured_decision_links() -> TestResult {
     remove_with_values["items"]["properties"]["values"] =
         json!({"type": "object", "additionalProperties": false, "properties": {}});
     assert!(
-        !check_artifact_set(
-            &base_artifacts(&valid_slice, Some(remove_with_values))?,
-            &ctx
-        )
-        .is_empty(),
+        !check(&base_artifacts(&valid_slice, Some(remove_with_values))?).is_empty(),
         "values on remove-only links must fail closed"
     );
     Ok(())
@@ -378,12 +366,6 @@ fn rejects_undeclared_or_uncaptured_decision_links() -> TestResult {
 
 #[test]
 fn rejects_slice_only_link_source_without_write_authority() -> TestResult {
-    let registry = BTreeSet::new();
-    let ctx = EntityArtifactSetContext {
-        base: &[],
-        registry: &registry,
-        tenant: None,
-    };
     // Give `schedule.Agent` an outgoing link `preferred_plan -> schedule.Plan`,
     // keep `schedule.Agent` ONLY in `action.slice` (NOT in `action.writes` or primary target).
     let mut artifacts = base_artifacts(
@@ -415,7 +397,7 @@ fn rejects_slice_only_link_source_without_write_authority() -> TestResult {
     agent_json["payload"] = payload;
     artifacts[0] = serde_json::from_value(agent_json)?;
 
-    let findings = check_artifact_set(&artifacts, &ctx);
+    let findings = check(&artifacts);
     assert!(
         findings.iter().any(|d| d
             .message
@@ -427,12 +409,6 @@ fn rejects_slice_only_link_source_without_write_authority() -> TestResult {
 
 #[test]
 fn validates_link_values_properties_against_declared_non_computed_link_properties() -> TestResult {
-    let registry = BTreeSet::new();
-    let ctx = EntityArtifactSetContext {
-        base: &[],
-        registry: &registry,
-        tenant: None,
-    };
     let valid_slice = valid_predicate_slice();
 
     // 1. Unknown property on a link with zero declared properties must fail closed.
@@ -443,7 +419,7 @@ fn validates_link_values_properties_against_declared_non_computed_link_propertie
         "properties": {"bogus": {"type": "string"}},
         "required": ["bogus"]
     });
-    let findings = check_artifact_set(&base_artifacts(&valid_slice, Some(unknown_on_empty))?, &ctx);
+    let findings = check(&base_artifacts(&valid_slice, Some(unknown_on_empty))?);
     assert!(
         findings.iter().any(|d| d.message.contains("not declared")),
         "unknown link values key on empty-property link must fail closed; got {findings:?}"
@@ -475,7 +451,7 @@ fn validates_link_values_properties_against_declared_non_computed_link_propertie
         "properties": {"role": {"type": "string"}},
         "required": ["role"]
     }))?;
-    let ok_findings = check_artifact_set(&ok_artifacts, &ctx);
+    let ok_findings = check(&ok_artifacts);
     assert_eq!(
         ok_findings,
         [],
@@ -489,7 +465,7 @@ fn validates_link_values_properties_against_declared_non_computed_link_propertie
         "properties": {"tag": {"type": "string"}},
         "required": ["tag"]
     }))?;
-    let computed_findings = check_artifact_set(&computed_artifacts, &ctx);
+    let computed_findings = check(&computed_artifacts);
     assert!(
         computed_findings
             .iter()
@@ -504,7 +480,7 @@ fn validates_link_values_properties_against_declared_non_computed_link_propertie
         "properties": {"role": {"type": "integer"}},
         "required": ["role"]
     }))?;
-    let mismatch_findings = check_artifact_set(&mismatch_artifacts, &ctx);
+    let mismatch_findings = check(&mismatch_artifacts);
     assert!(
         mismatch_findings
             .iter()
@@ -516,12 +492,6 @@ fn validates_link_values_properties_against_declared_non_computed_link_propertie
 
 #[test]
 fn rejects_non_scalar_action_input_fields_in_predicate_slice_filter_and_window() -> TestResult {
-    let registry = BTreeSet::new();
-    let ctx = EntityArtifactSetContext {
-        base: &[],
-        registry: &registry,
-        tenant: None,
-    };
     let non_scalar_inputs = [
         (
             "obj_input",
@@ -553,7 +523,7 @@ fn rejects_non_scalar_action_input_fields_in_predicate_slice_filter_and_window()
             .ok_or("required array")?
             .push(json!(field_name));
         filter_artifacts[action_idx] = serde_json::from_value(action_json)?;
-        let findings = check_artifact_set(&filter_artifacts, &ctx);
+        let findings = check(&filter_artifacts);
         assert!(
             findings
                 .iter()
@@ -586,7 +556,7 @@ fn rejects_non_scalar_action_input_fields_in_predicate_slice_filter_and_window()
             .ok_or("required array")?
             .push(json!(field_name));
         window_artifacts[action_idx] = serde_json::from_value(action_json)?;
-        let findings = check_artifact_set(&window_artifacts, &ctx);
+        let findings = check(&window_artifacts);
         assert!(
             findings
                 .iter()
@@ -599,20 +569,14 @@ fn rejects_non_scalar_action_input_fields_in_predicate_slice_filter_and_window()
 
 #[test]
 fn rejects_unmatched_source_or_target_in_multi_source_multi_link_schema() -> TestResult {
-    let registry = BTreeSet::new();
-    let ctx = EntityArtifactSetContext {
-        base: &[],
-        registry: &registry,
-        tenant: None,
-    };
     // Declare two sources (`Commitment`, `Plan`) where `Plan` has no `for_agent` link.
     let mut multi_source = valid_links_schema();
     multi_source["items"]["properties"]["sourceType"]["enum"] =
         json!(["schedule.Commitment", "schedule.Plan"]);
-    let findings = check_artifact_set(
-        &base_artifacts(&valid_predicate_slice(), Some(multi_source))?,
-        &ctx,
-    );
+    let findings = check(&base_artifacts(
+        &valid_predicate_slice(),
+        Some(multi_source),
+    )?);
     assert!(
         findings.iter().any(|d| d.message.contains("sourceType")),
         "unmatched sourceType in multi-source schema must fail closed; got {findings:?}"
@@ -631,7 +595,7 @@ fn rejects_unmatched_source_or_target_in_multi_source_multi_link_schema() -> Tes
         {"id": "for_plan", "target": "schedule.Plan", "cardinality": {"to": "one", "from": "many"}}
     ]);
     artifacts[2] = serde_json::from_value(commitment_json)?;
-    let findings = check_artifact_set(&artifacts, &ctx);
+    let findings = check(&artifacts);
     assert!(
         findings.iter().any(|d| d.message.contains("targetType")),
         "unmatched targetType in multi-link schema must fail closed; got {findings:?}"

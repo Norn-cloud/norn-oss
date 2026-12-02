@@ -1283,7 +1283,11 @@ fn assert_window_links_exist(host: &Cell, window_id: &str, expected: bool) {
 
 fn assert_materialized_links(host: &Cell, window_id: &str, working_window: &str, expected: bool) {
     let key = FactKey::new("time.MaterializedWindow", window_id);
-    assert_eq!(host.load(&key).expect("window target").exists(), expected);
+    assert_eq!(
+        host.load(&key).expect("window target").exists(),
+        expected,
+        "{window_id}"
+    );
     assert_eq!(
         host.load_link(&LinkKey::new(
             key.clone(),
@@ -1292,7 +1296,8 @@ fn assert_materialized_links(host: &Cell, window_id: &str, working_window: &str,
         ))
         .expect("calendar link")
         .exists(),
-        expected
+        expected,
+        "{window_id}"
     );
     assert_eq!(
         host.load_link(&LinkKey::new(
@@ -1302,7 +1307,8 @@ fn assert_materialized_links(host: &Cell, window_id: &str, working_window: &str,
         ))
         .expect("working_window link")
         .exists(),
-        expected
+        expected,
+        "{window_id}"
     );
 }
 
@@ -1348,161 +1354,219 @@ fn materialize(
     let before = host.ledger().len();
     match commit_action(host, catalog, call, &Allow) {
         Ok(outcome) => {
-            assert!(matches!(outcome, ActionOutcome::Committed { .. }));
+            assert!(matches!(outcome, ActionOutcome::Committed { .. }), "{id}");
             assert_materialized_links(host, id, working_window, true);
             None
         }
         Err(refusal) => {
-            assert_eq!(host.ledger().len(), before, "a refusal writes nothing");
+            assert_eq!(
+                host.ledger().len(),
+                before,
+                "{id}: a refusal writes nothing"
+            );
             assert_materialized_links(host, id, working_window, false);
             Some(refusal.code())
         }
     }
 }
 
-#[test]
-fn time_window_materialize_interval_crosses_local_midnight_with_end_day_offset() {
-    let fixture = TimeMaterializeFixture::load();
-    let catalog = fixture.catalog();
-    let mut host = fixture.seeded_host();
+/// A refused materialization: `action.precondition_failed`, no writes, no links.
+const REFUSED: Option<&str> = Some("action.precondition_failed");
 
-    // Friday 2026-06-12 22:00 EDT -> Saturday 06:00 EDT is an 8 h interval on the next UTC day.
-    let overnight = fixture.call(
-        "mw-fri-night",
-        "ww-fri-night",
-        "2026-06-12",
-        ["2026-06-12T22:00:00", "2026-06-13T06:00:00"],
-        ["2026-06-13T02:00:00Z", "2026-06-13T10:00:00Z"],
-    );
-    assert_eq!(
-        materialize(&mut host, &catalog, &overnight, "ww-fri-night"),
-        None
-    );
+/// `(id, window, calendar_date, local [start, end], claimed UTC [starts_at, ends_at],
+/// expected refusal)`: `None` commits with both links.
+type MaterializeRow = (
+    &'static str,
+    &'static str,
+    &'static str,
+    [&'static str; 2],
+    [&'static str; 2],
+    Option<&'static str>,
+);
 
-    // The end wall time must sit on calendar_date + end_day_offset: binding it to the
-    // start date (as offset 0 would) or two days later refuses with no writes.
-    let same_date_end = fixture.call(
-        "mw-fri-night-same-date",
-        "ww-fri-night",
-        "2026-06-12",
-        ["2026-06-12T22:00:00", "2026-06-12T06:00:00"],
-        ["2026-06-13T02:00:00Z", "2026-06-12T10:00:00Z"],
-    );
-    assert_eq!(
-        materialize(&mut host, &catalog, &same_date_end, "ww-fri-night"),
-        Some("action.precondition_failed")
-    );
-    let two_days_later = fixture.call(
-        "mw-fri-night-two-days",
-        "ww-fri-night",
-        "2026-06-12",
-        ["2026-06-12T22:00:00", "2026-06-14T06:00:00"],
-        ["2026-06-13T02:00:00Z", "2026-06-14T10:00:00Z"],
-    );
-    assert_eq!(
-        materialize(&mut host, &catalog, &two_days_later, "ww-fri-night"),
-        Some("action.precondition_failed")
-    );
+/// Overnight windows and their `end_day_offset` civil-date binding.
+fn overnight_materialize_rows() -> Vec<MaterializeRow> {
+    vec![
+        // Friday 2026-06-12 22:00 EDT -> Saturday 06:00 EDT is an 8 h interval on the next UTC day.
+        (
+            "mw-fri-night",
+            "ww-fri-night",
+            "2026-06-12",
+            ["2026-06-12T22:00:00", "2026-06-13T06:00:00"],
+            ["2026-06-13T02:00:00Z", "2026-06-13T10:00:00Z"],
+            None,
+        ),
+        // The end wall time must sit on calendar_date + end_day_offset: binding it to the
+        // start date (as offset 0 would) or two days later refuses with no writes.
+        (
+            "mw-fri-night-same-date",
+            "ww-fri-night",
+            "2026-06-12",
+            ["2026-06-12T22:00:00", "2026-06-12T06:00:00"],
+            ["2026-06-13T02:00:00Z", "2026-06-12T10:00:00Z"],
+            REFUSED,
+        ),
+        (
+            "mw-fri-night-two-days",
+            "ww-fri-night",
+            "2026-06-12",
+            ["2026-06-12T22:00:00", "2026-06-14T06:00:00"],
+            ["2026-06-13T02:00:00Z", "2026-06-14T10:00:00Z"],
+            REFUSED,
+        ),
+        // A same-day window (default offset 0) cannot be stretched into the next civil day.
+        (
+            "mw-mon-stretched",
+            "ww-mon",
+            "2026-06-15",
+            ["2026-06-15T09:00:00", "2026-06-16T17:00:00"],
+            ["2026-06-15T13:00:00Z", "2026-06-16T21:00:00Z"],
+            REFUSED,
+        ),
+        // Sunday 2026-06-14 22:00 EDT -> Monday 2026-06-15 06:00 EDT.
+        (
+            "mw-sun-night",
+            "ww-sun-night",
+            "2026-06-14",
+            ["2026-06-14T22:00:00", "2026-06-15T06:00:00"],
+            ["2026-06-15T02:00:00Z", "2026-06-15T10:00:00Z"],
+            None,
+        ),
+        // calendar_date is the start date: anchoring the Sunday window on its Monday end date refuses.
+        (
+            "mw-sun-night-monday",
+            "ww-sun-night",
+            "2026-06-15",
+            ["2026-06-15T22:00:00", "2026-06-16T06:00:00"],
+            ["2026-06-16T02:00:00Z", "2026-06-16T10:00:00Z"],
+            REFUSED,
+        ),
+    ]
+}
 
-    // A same-day window (default offset 0) cannot be stretched into the next civil day.
-    let stretched = fixture.call(
-        "mw-mon-stretched",
-        "ww-mon",
-        "2026-06-15",
-        ["2026-06-15T09:00:00", "2026-06-16T17:00:00"],
-        ["2026-06-15T13:00:00Z", "2026-06-16T21:00:00Z"],
-    );
-    assert_eq!(
-        materialize(&mut host, &catalog, &stretched, "ww-mon"),
-        Some("action.precondition_failed")
-    );
+/// DST gaps and folds, year ends and leap days.
+fn civil_calendar_materialize_rows() -> Vec<MaterializeRow> {
+    vec![
+        // 08:00 -> 08:00 next day is one civil day. Across the 2026-03-08 spring-forward
+        // gap it is 23 elapsed hours (EST -> EDT) ...
+        (
+            "mw-sat-spring",
+            "ww-sat-day",
+            "2026-03-07",
+            ["2026-03-07T08:00:00", "2026-03-08T08:00:00"],
+            ["2026-03-07T13:00:00Z", "2026-03-08T12:00:00Z"],
+            None,
+        ),
+        // ... and a claimed 24 h end does not match the checked tzdb resolution.
+        (
+            "mw-sat-spring-24h",
+            "ww-sat-day",
+            "2026-03-07",
+            ["2026-03-07T08:00:00", "2026-03-08T08:00:00"],
+            ["2026-03-07T13:00:00Z", "2026-03-08T13:00:00Z"],
+            REFUSED,
+        ),
+        // Across the 2026-11-01 fall-back fold it is 25 elapsed hours (EDT -> EST).
+        (
+            "mw-sat-fall",
+            "ww-sat-day",
+            "2026-10-31",
+            ["2026-10-31T08:00:00", "2026-11-01T08:00:00"],
+            ["2026-10-31T12:00:00Z", "2026-11-01T13:00:00Z"],
+            None,
+        ),
+        (
+            "mw-sat-fall-24h",
+            "ww-sat-day",
+            "2026-10-31",
+            ["2026-10-31T08:00:00", "2026-11-01T08:00:00"],
+            ["2026-10-31T12:00:00Z", "2026-11-01T12:00:00Z"],
+            REFUSED,
+        ),
+        // Thursday 2026-12-31 22:00 EST -> Friday 2027-01-01 06:00 EST crosses the year.
+        (
+            "mw-new-year",
+            "ww-thu-night",
+            "2026-12-31",
+            ["2026-12-31T22:00:00", "2027-01-01T06:00:00"],
+            ["2027-01-01T03:00:00Z", "2027-01-01T11:00:00Z"],
+            None,
+        ),
+        // Wednesday 2024-02-28 -> leap day 2024-02-29; skipping the leap day to 03-01 is two days.
+        (
+            "mw-leap-day",
+            "ww-wed-night",
+            "2024-02-28",
+            ["2024-02-28T22:00:00", "2024-02-29T06:00:00"],
+            ["2024-02-29T03:00:00Z", "2024-02-29T11:00:00Z"],
+            None,
+        ),
+        (
+            "mw-skips-leap-day",
+            "ww-wed-night",
+            "2024-02-28",
+            ["2024-02-28T22:00:00", "2024-03-01T06:00:00"],
+            ["2024-02-29T03:00:00Z", "2024-03-01T11:00:00Z"],
+            REFUSED,
+        ),
+        // Saturday 2026-02-28 -> Sunday 2026-03-01 in a common year; 2026-02-29 is no date.
+        (
+            "mw-common-year",
+            "ww-sat-day",
+            "2026-02-28",
+            ["2026-02-28T08:00:00", "2026-03-01T08:00:00"],
+            ["2026-02-28T13:00:00Z", "2026-03-01T13:00:00Z"],
+            None,
+        ),
+        (
+            "mw-no-such-date",
+            "ww-sat-day",
+            "2026-02-28",
+            ["2026-02-28T08:00:00", "2026-02-29T08:00:00"],
+            ["2026-02-28T13:00:00Z", "2026-03-01T13:00:00Z"],
+            REFUSED,
+        ),
+        // 2026-11-01T01:30 occurs twice in America/New_York; the calendar's `reject`
+        // policy refuses the ambiguous overnight end, whichever instant is claimed.
+        (
+            "mw-fold-edt",
+            "ww-sat-fold",
+            "2026-10-31",
+            ["2026-10-31T22:00:00", "2026-11-01T01:30:00"],
+            ["2026-11-01T02:00:00Z", "2026-11-01T05:30:00Z"],
+            REFUSED,
+        ),
+        (
+            "mw-fold-est",
+            "ww-sat-fold",
+            "2026-10-31",
+            ["2026-10-31T22:00:00", "2026-11-01T01:30:00"],
+            ["2026-11-01T02:00:00Z", "2026-11-01T06:30:00Z"],
+            REFUSED,
+        ),
+    ]
 }
 
 #[test]
-fn time_window_materialize_interval_anchors_weekday_to_start_date_across_week_rollover() {
+fn time_window_materialize_interval_resolves_civil_dates_offsets_and_dst() {
     let fixture = TimeMaterializeFixture::load();
     let catalog = fixture.catalog();
     let mut host = fixture.seeded_host();
 
-    // Sunday 2026-06-14 22:00 EDT -> Monday 2026-06-15 06:00 EDT.
-    let sunday_night = fixture.call(
-        "mw-sun-night",
-        "ww-sun-night",
-        "2026-06-14",
-        ["2026-06-14T22:00:00", "2026-06-15T06:00:00"],
-        ["2026-06-15T02:00:00Z", "2026-06-15T10:00:00Z"],
-    );
-    assert_eq!(
-        materialize(&mut host, &catalog, &sunday_night, "ww-sun-night"),
-        None
-    );
-
-    // calendar_date is the start date: anchoring the Sunday window on its Monday end date refuses.
-    let monday_anchor = fixture.call(
-        "mw-sun-night-monday",
-        "ww-sun-night",
-        "2026-06-15",
-        ["2026-06-15T22:00:00", "2026-06-16T06:00:00"],
-        ["2026-06-16T02:00:00Z", "2026-06-16T10:00:00Z"],
-    );
-    assert_eq!(
-        materialize(&mut host, &catalog, &monday_anchor, "ww-sun-night"),
-        Some("action.precondition_failed")
-    );
-}
-
-#[test]
-fn time_window_materialize_interval_full_civil_day_spans_23_or_25_hours_across_dst() {
-    let fixture = TimeMaterializeFixture::load();
-    let catalog = fixture.catalog();
-    let mut host = fixture.seeded_host();
-
-    // 08:00 -> 08:00 next day is one civil day. Across the 2026-03-08 spring-forward
-    // gap it is 23 elapsed hours (EST -> EDT) ...
-    let spring = fixture.call(
-        "mw-sat-spring",
-        "ww-sat-day",
-        "2026-03-07",
-        ["2026-03-07T08:00:00", "2026-03-08T08:00:00"],
-        ["2026-03-07T13:00:00Z", "2026-03-08T12:00:00Z"],
-    );
-    assert_eq!(
-        materialize(&mut host, &catalog, &spring, "ww-sat-day"),
-        None
-    );
-    // ... and a claimed 24 h end does not match the checked tzdb resolution.
-    let spring_24h = fixture.call(
-        "mw-sat-spring-24h",
-        "ww-sat-day",
-        "2026-03-07",
-        ["2026-03-07T08:00:00", "2026-03-08T08:00:00"],
-        ["2026-03-07T13:00:00Z", "2026-03-08T13:00:00Z"],
-    );
-    assert_eq!(
-        materialize(&mut host, &catalog, &spring_24h, "ww-sat-day"),
-        Some("action.precondition_failed")
-    );
-
-    // Across the 2026-11-01 fall-back fold it is 25 elapsed hours (EDT -> EST).
-    let fall = fixture.call(
-        "mw-sat-fall",
-        "ww-sat-day",
-        "2026-10-31",
-        ["2026-10-31T08:00:00", "2026-11-01T08:00:00"],
-        ["2026-10-31T12:00:00Z", "2026-11-01T13:00:00Z"],
-    );
-    assert_eq!(materialize(&mut host, &catalog, &fall, "ww-sat-day"), None);
-    let fall_24h = fixture.call(
-        "mw-sat-fall-24h",
-        "ww-sat-day",
-        "2026-10-31",
-        ["2026-10-31T08:00:00", "2026-11-01T08:00:00"],
-        ["2026-10-31T12:00:00Z", "2026-11-01T12:00:00Z"],
-    );
-    assert_eq!(
-        materialize(&mut host, &catalog, &fall_24h, "ww-sat-day"),
-        Some("action.precondition_failed")
-    );
+    // Each row materializes `window` on `calendar_date` with local `[start, end]` wall
+    // timestamps and the claimed UTC `[starts_at, ends_at]`; `None` commits with both
+    // links, a refusal writes nothing and leaves no links.
+    for (id, window, calendar_date, local, utc, expected) in overnight_materialize_rows()
+        .into_iter()
+        .chain(civil_calendar_materialize_rows())
+    {
+        let call = fixture.call(id, window, calendar_date, local, utc);
+        assert_eq!(
+            materialize(&mut host, &catalog, &call, window),
+            expected,
+            "{id}"
+        );
+    }
 }
 
 #[test]
@@ -1542,98 +1606,4 @@ fn time_working_window_law_refuses_empty_or_out_of_range_end_day_offset() {
     );
     host.commit(seed)
         .expect("equal endpoints with offset 1 cover one civil day");
-}
-
-#[test]
-fn time_window_materialize_interval_end_date_rolls_over_month_year_and_leap_day() {
-    let fixture = TimeMaterializeFixture::load();
-    let catalog = fixture.catalog();
-    let mut host = fixture.seeded_host();
-
-    // Thursday 2026-12-31 22:00 EST -> Friday 2027-01-01 06:00 EST crosses the year.
-    let new_year = fixture.call(
-        "mw-new-year",
-        "ww-thu-night",
-        "2026-12-31",
-        ["2026-12-31T22:00:00", "2027-01-01T06:00:00"],
-        ["2027-01-01T03:00:00Z", "2027-01-01T11:00:00Z"],
-    );
-    assert_eq!(
-        materialize(&mut host, &catalog, &new_year, "ww-thu-night"),
-        None
-    );
-
-    // Wednesday 2024-02-28 -> leap day 2024-02-29; skipping the leap day to 03-01 is two days.
-    let leap_day = fixture.call(
-        "mw-leap-day",
-        "ww-wed-night",
-        "2024-02-28",
-        ["2024-02-28T22:00:00", "2024-02-29T06:00:00"],
-        ["2024-02-29T03:00:00Z", "2024-02-29T11:00:00Z"],
-    );
-    assert_eq!(
-        materialize(&mut host, &catalog, &leap_day, "ww-wed-night"),
-        None
-    );
-    let skips_leap_day = fixture.call(
-        "mw-skips-leap-day",
-        "ww-wed-night",
-        "2024-02-28",
-        ["2024-02-28T22:00:00", "2024-03-01T06:00:00"],
-        ["2024-02-29T03:00:00Z", "2024-03-01T11:00:00Z"],
-    );
-    assert_eq!(
-        materialize(&mut host, &catalog, &skips_leap_day, "ww-wed-night"),
-        Some("action.precondition_failed")
-    );
-
-    // Saturday 2026-02-28 -> Sunday 2026-03-01 in a common year; 2026-02-29 is no date.
-    let common_year = fixture.call(
-        "mw-common-year",
-        "ww-sat-day",
-        "2026-02-28",
-        ["2026-02-28T08:00:00", "2026-03-01T08:00:00"],
-        ["2026-02-28T13:00:00Z", "2026-03-01T13:00:00Z"],
-    );
-    assert_eq!(
-        materialize(&mut host, &catalog, &common_year, "ww-sat-day"),
-        None
-    );
-    let no_such_date = fixture.call(
-        "mw-no-such-date",
-        "ww-sat-day",
-        "2026-02-28",
-        ["2026-02-28T08:00:00", "2026-02-29T08:00:00"],
-        ["2026-02-28T13:00:00Z", "2026-03-01T13:00:00Z"],
-    );
-    assert_eq!(
-        materialize(&mut host, &catalog, &no_such_date, "ww-sat-day"),
-        Some("action.precondition_failed")
-    );
-}
-
-#[test]
-fn time_window_materialize_interval_refuses_overnight_end_in_dst_fold_under_reject() {
-    let fixture = TimeMaterializeFixture::load();
-    let catalog = fixture.catalog();
-    let mut host = fixture.seeded_host();
-
-    // 2026-11-01T01:30 occurs twice in America/New_York; the calendar's `reject`
-    // policy refuses the ambiguous overnight end, whichever instant is claimed.
-    for (id, ends_at) in [
-        ("mw-fold-edt", "2026-11-01T05:30:00Z"),
-        ("mw-fold-est", "2026-11-01T06:30:00Z"),
-    ] {
-        let fold = fixture.call(
-            id,
-            "ww-sat-fold",
-            "2026-10-31",
-            ["2026-10-31T22:00:00", "2026-11-01T01:30:00"],
-            ["2026-11-01T02:00:00Z", ends_at],
-        );
-        assert_eq!(
-            materialize(&mut host, &catalog, &fold, "ww-sat-fold"),
-            Some("action.precondition_failed")
-        );
-    }
 }

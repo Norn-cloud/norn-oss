@@ -14,8 +14,8 @@ fn constitution() -> DefinitionSource {
     .expect("constitution");
     let base: Vec<Value> = [
         include_str!("../../../../registry/core/artifacts/core.units.json"),
-        include_str!("../../../../registry/core/artifacts/core.Process.interface.json"),
-        include_str!("../../../../registry/core/artifacts/core.Conversion.interface.json"),
+        include_str!("../../../../registry/packs/rea/artifacts/core.Process.interface.json"),
+        include_str!("../../../../registry/packs/rea/artifacts/core.Conversion.interface.json"),
     ]
     .into_iter()
     .map(|text| serde_json::from_str(text).expect("base"))
@@ -61,7 +61,7 @@ fn constitution_ten_goal_inventory_golden() {
     );
     assert_eq!(
         challenge.sha256(),
-        "0c6d8ed272d1877406bbd4760b9e83cf303d7b88c749bab37699047a682f40f9"
+        "adfd2658ba5b97e07c2582c829659ba1b2e039ba8641b438b0f6ae217228f73a"
     );
 }
 

@@ -5,7 +5,7 @@
 //! with a reconstruction, never used as the source of required obligations.
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_graph::Budget;
+use norn_datalog::graph::Budget;
 use norn_ir::{ArtifactEnvelope, ArtifactKind, DiagnosticSeverity, ResourceLimitProfile};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -20,6 +20,7 @@ pub(crate) mod agreement_tests;
 pub mod conservation;
 /// Exact result identity for generated goals; not proof checking.
 pub mod evidence;
+pub mod explicit;
 /// Bounded declaration-to-Quint lowering, without solver execution.
 pub mod finite;
 mod induction;
@@ -40,6 +41,7 @@ pub mod transition;
 pub mod translation;
 #[cfg(test)]
 mod translation_tests;
+pub mod values;
 
 /// Generator semantics; changing the obligation rules invalidates all challenges.
 /// Profile 9 also binds verified retained-layer authority; profile 8 bound

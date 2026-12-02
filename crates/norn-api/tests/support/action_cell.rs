@@ -31,8 +31,8 @@ fn documents(set: &str) -> Vec<Value> {
     .unwrap();
     let mut documents: Vec<Value> = [
         include_str!("../../../../registry/core/artifacts/core.units.json"),
-        include_str!("../../../../registry/core/artifacts/core.Process.interface.json"),
-        include_str!("../../../../registry/core/artifacts/core.Conversion.interface.json"),
+        include_str!("../../../../registry/packs/rea/artifacts/core.Process.interface.json"),
+        include_str!("../../../../registry/packs/rea/artifacts/core.Conversion.interface.json"),
     ]
     .into_iter()
     .map(|text| serde_json::from_str(text).unwrap())

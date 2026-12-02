@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto"
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync, watch, type FSWatcher } from "node:fs"
 import { join, relative, resolve, sep } from "node:path"
-import type { Json } from "./canonical.ts"
-import type { RetainedDefinitionDoc } from "./native-compiler.ts"
+import { canonicalJson, type Json } from "./canonical.ts"
+import { compileQuestions, type RetainedDefinitionDoc } from "./native-compiler.ts"
 import { artifactId, compilePack, isArtifact, packModules, readArtifacts, type PackResult } from "./pack.ts"
 import { TOOL_ROOT } from "./profile.ts"
 import { ProjectError, readProject, type Project } from "./project.ts"
@@ -221,6 +221,70 @@ function cellOwned(artifacts: ReadonlyArray<Json>): Json[] {
   return CELL_OWNED.flatMap((id) => readArtifacts(join(CELL_OWNED_DIR, `${id}.json`)).map(({ artifact }) => artifact))
 }
 
+const trusted = (id: string) => id.startsWith("core.") || id.startsWith("std.")
+const TRUSTED_BASE_LIST = resolve(CELL_OWNED_DIR, "..", "trusted-base.json")
+const trustedIndexes = new Map<string, ReadonlyMap<string, Json>>()
+
+function trustedBase(dir: string): ReadonlyMap<string, Json> {
+  const cached = trustedIndexes.get(dir)
+  if (cached) return cached
+  const listed = (JSON.parse(readFileSync(TRUSTED_BASE_LIST, "utf8")) as { readonly artifactIds: ReadonlyArray<string> }).artifactIds
+  const index = new Map<string, Json>()
+  for (const id of listed) {
+    const l1 = join(dir, `${id}.json`)
+    const file = dir === CELL_OWNED_DIR && !existsSync(l1)
+      ? resolve(dir, "../../packs/rea/artifacts", `${id}.json`)
+      : l1
+    if (!existsSync(file)) continue
+    for (const { artifact } of readArtifacts(file)) if (artifactId(artifact) === id) index.set(id, artifact)
+  }
+  trustedIndexes.set(dir, index)
+  return index
+}
+
+function dependencies(artifact: Json): Array<{ readonly id: string; readonly version: unknown }> {
+  const declared = (artifact as { readonly dependencies?: unknown }).dependencies
+  if (!Array.isArray(declared)) return []
+  return declared.flatMap((dependency) => {
+    const id = (dependency as { readonly artifactId?: unknown }).artifactId
+    return typeof id === "string" ? [{ id, version: (dependency as { readonly version?: unknown }).version }] : []
+  })
+}
+
+export function pinnedBase(artifacts: ReadonlyArray<Json>, dir: string = CELL_OWNED_DIR): Json[] {
+  const index = trustedBase(dir)
+  const declared = new Set(artifacts.map(artifactId))
+  const pinned = new Map<string, Json>()
+  const pending = [...artifacts]
+  for (let artifact = pending.shift(); artifact !== undefined; artifact = pending.shift()) {
+    for (const { id, version } of dependencies(artifact)) {
+      if (!trusted(id) || declared.has(id) || pinned.has(id)) continue
+      const base = index.get(id)
+      if (base === undefined || typeof version !== "string" || version !== (base as { readonly version?: unknown }).version) continue
+      pinned.set(id, base)
+      pending.push(base)
+    }
+  }
+  return [...pinned.keys()].sort().map((id) => pinned.get(id)!)
+}
+
+function devBase(base: ReadonlyArray<Json>, artifacts: ReadonlyArray<Json>): Json[] {
+  const declared = new Set(base.map(artifactId))
+  return [...base, ...pinnedBase(artifacts).filter((artifact) => !declared.has(artifactId(artifact)))]
+}
+
+export function untrustedBase(artifacts: ReadonlyArray<Json>, dir: string = CELL_OWNED_DIR): string | undefined {
+  const index = trustedBase(dir)
+  for (const artifact of artifacts) {
+    const id = artifactId(artifact)
+    if (!trusted(id)) continue
+    const base = index.get(id)
+    if (base === undefined) return `${id} is in the trusted core/std namespace but not in the host's trusted base`
+    if (canonicalJson(base) !== canonicalJson(artifact)) return `${id} differs from the trusted base copy`
+  }
+  return undefined
+}
+
 /**
  * The project compiled as one pack: `norn dev`, `norn check <project>` and
  * `norn explain` all compile through here, so each reads the same sources:
@@ -251,7 +315,7 @@ export function omittedLines(omitted: ReadonlyArray<OmittedDefinition>): string[
   return omitted.map((definition) => `note: ${definition.kind} ${definition.id} is not sent: ${definition.reason}`)
 }
 
-function projectPack(root: string, manifest: Project, options: { readonly forbidUnsafeZen?: boolean }): { readonly pack: PackResult; readonly reads: SourceDefinitionDoc[] } {
+function projectPack(root: string, manifest: Project, options: { readonly forbidUnsafeZen?: boolean; readonly dev?: boolean }): { readonly pack: PackResult; readonly reads: SourceDefinitionDoc[] } {
   const realRoot = realpathSync(root)
   const dirs = sourceDirs(root, manifest, realRoot)
   const modules = projectModules(root, dirs, realRoot)
@@ -282,6 +346,20 @@ function projectPack(root: string, manifest: Project, options: { readonly forbid
     if (error instanceof DefinitionSourceError) return refused(error.construct, error.message)
     throw error
   }
+  if (options.dev) {
+    for (const { real, logicalRel } of modules) {
+      const compiled = compileQuestions(real, { allowEmpty: true })
+      if (!compiled.ok) return { pack: { ok: false, profile: pack.profile, failures: [{ file: logicalRel, diagnostics: [...compiled.diagnostics] }] }, reads: [] }
+      for (const payload of compiled.questions) {
+        const id = (payload as { readonly name?: unknown }).name
+        if (typeof id !== "string" || id === "") return refused(logicalRel, `${logicalRel}: a lowered question has no name`)
+        if (definitions.some((definition) => definition.id === id)) return refused(id, `question ${id} is declared by more than one source`)
+        definitions.push({ kind: "question", id, payload })
+      }
+    }
+    const conflict = untrustedBase([...files, ...pack.artifacts])
+    if (conflict !== undefined) return refused("trusted base", conflict)
+  }
   const owned = cellOwned([...files, ...pack.artifacts])
   const sources = new Map(pack.sources)
   for (const artifact of files) {
@@ -297,7 +375,7 @@ function projectPack(root: string, manifest: Project, options: { readonly forbid
   // the dev host's to install once it serves (`reads`).
   const approvals = definitions.filter((definition): definition is RetainedDefinitionDoc => definition.kind === "approval")
   return {
-    pack: { ...pack, artifacts: [...owned, ...files, ...pack.artifacts], sources, retained: [...pack.retained, ...approvals] },
+    pack: { ...pack, artifacts: [...owned, ...files, ...pack.artifacts], ...(options.dev ? { baseArtifacts: devBase(pack.baseArtifacts, [...files, ...pack.artifacts]) } : {}), sources, retained: [...pack.retained, ...approvals] },
     reads: definitions.filter((definition) => definition.kind !== "approval"),
   }
 }
@@ -338,7 +416,7 @@ export function loadInputPack(input: string, options: InputPackOptions = {}): { 
 /** Compile every top-level module of every source directory as one set. */
 export function compileProject(root: string, manifest: Project, gen: number): CompiledEvent {
   const digest = sourceDigest(root, manifest)
-  const { pack, reads } = projectPack(root, manifest, {})
+  const { pack, reads } = projectPack(root, manifest, { dev: true })
   if (!pack.ok) {
     const diagnostics = pack.failures.flatMap((failure) => failure.diagnostics.map((diagnostic) => ({
       ...diagnostic,

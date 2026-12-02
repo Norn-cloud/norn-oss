@@ -161,7 +161,7 @@
           "canon.Delivery",
           "canon.Posting",
           "canon.Settlement",
-          "core.Order",
+          "core.Commitment",
           "core.Hold",
           "core.Claim",
           "core.Process",
@@ -1077,7 +1077,7 @@
         "proposedConcepts": [],
         "mapping": "done",
         "mappingEvidence": [
-          "registry/core/src/rea.ts"
+          "registry/packs/rea/rea.ts"
         ],
         "importerIssue": null
       },

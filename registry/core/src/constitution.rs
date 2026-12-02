@@ -1,0 +1,531 @@
+//! L1 constitution (decision 2026-11-29; #1450 item 9): the seven concepts,
+//! generated read-only from the kernel and IR contracts that own them.
+//!
+//! Each bound concept lists the fields of its source types through
+//! [`source_fields!`], whose destructuring pattern names every field: adding,
+//! removing or renaming a field of a source type fails to compile here, so a
+//! concept cannot drift from its contract. Fields the concept does not carry
+//! are listed with `skip`. No concept property is defined here that its
+//! source type does not have.
+//!
+//! Three concepts or roles have no kernel contract yet and are [`PENDING`],
+//! bound to nothing: Agent (principal and delegation chain), Evidence (issuer,
+//! version, digest and acceptance frontier) and the Observation time roles
+//! (phenomenon time, result time, knowledge frontier). The kernel lane adds
+//! those contracts; until then the laws that need them (C2, C3, C4) are not
+//! claimed.
+
+use norn_ir::entitlement::Entitlement;
+use norn_ir::provenance::SourceRecordRef;
+use norn_ir::quantity_ledger::EvaluatedLedgerLeg;
+use norn_ir::{UnitRef, UnitSystem};
+use norn_kernel::snapshot_observe::ObservationEvent;
+use norn_kernel::{CommitReceipt, FactWrite, LinkWrite, ObservationId};
+use serde_json::{Value, json};
+
+/// A concept field projected from a source-type field, or `None` when the
+/// concept does not carry that field.
+type Projection = (&'static str, Option<Value>);
+
+/// Lists `$ty`'s fields as concept projections. The pattern must name every
+/// field of `$ty` (no `..`), so the source type's shape is checked at compile
+/// time.
+macro_rules! source_fields {
+    ($ty:path { $($field:ident => $kind:expr),* $(,)? }) => {{
+        #[allow(
+            dead_code,
+            clippy::unneeded_field_pattern,
+            reason = "compile-time shape check: every field is named so a new one fails to compile"
+        )]
+        fn shape(value: &$ty) {
+            let $ty { $($field: _),* } = value;
+        }
+        vec![$((stringify!($field), $kind)),*]
+    }};
+}
+
+fn text() -> Value {
+    json!({ "kind": "text" })
+}
+
+fn integer() -> Value {
+    json!({ "kind": "integer" })
+}
+
+fn json_ext() -> Value {
+    json!({ "kind": "json-ext" })
+}
+
+fn enumeration(values: &[&str]) -> Value {
+    let values: Vec<Value> = values
+        .iter()
+        .map(|value| json!({ "value": value }))
+        .collect();
+    json!({ "kind": "enum", "values": values })
+}
+
+const SKIP: Option<Value> = None;
+
+/// A constitution concept that has no kernel contract yet.
+pub(super) struct Pending {
+    /// The concept, or `concept.role` for a missing part of a bound concept.
+    pub(super) name: &'static str,
+    /// The contract the kernel lane is adding.
+    pub(super) needs: &'static str,
+    /// The laws that cannot be claimed until it exists.
+    pub(super) laws: &'static [&'static str],
+}
+
+/// The constitution's unbound concepts and roles. Generating them before their
+/// contracts exist would be a registry-side definition, which L1 forbids.
+pub(super) const PENDING: [Pending; 3] = [
+    Pending {
+        name: "core.Agent",
+        needs: "a kernel principal with its verified delegation chain in the commit receipt",
+        laws: &["C3"],
+    },
+    Pending {
+        name: "core.Evidence",
+        needs: "a kernel evidence reference bound to issuer, version, digest and local acceptance frontier",
+        laws: &["C4"],
+    },
+    Pending {
+        name: "core.Observation.time_roles",
+        needs: "optional phenomenon time, result time and knowledge frontier on the observation contract",
+        laws: &["C2"],
+    },
+];
+
+/// How a constitution law is held today.
+pub(super) enum LawStatus {
+    /// Refused at admission or commit by the named diagnostic or invariant,
+    /// with a joint witness: the `admits` scenario passes and each `refuses`
+    /// scenario is refused for that reason. Scenarios are rows of the frozen
+    /// corpus (`crates/norn-checker/tests/corpus/ontology-v1.json`) or named
+    /// tests (`crate::path::test`).
+    Enforced {
+        by: &'static [&'static str],
+        admits: &'static str,
+        refuses: &'static [&'static str],
+    },
+    /// Not claimed: the contract or enforcement it needs does not exist yet.
+    Pending { needs: &'static str },
+}
+
+/// One constitution law (decision 2026-11-29).
+pub(super) struct Law {
+    pub(super) id: &'static str,
+    pub(super) statement: &'static str,
+    pub(super) status: LawStatus,
+}
+
+/// C1–C8. A pending law claims nothing; protection by pinned profile (#56)
+/// will refuse admission for any profile that depends on one.
+pub(super) const LAWS: [Law; 8] = [
+    Law {
+        id: "C1",
+        statement: "Observation and Change are disjoint",
+        status: LawStatus::Enforced {
+            by: &["interface.validation.disjoint_violation"],
+            admits: "norn-cell::constitution::c1_observation_is_never_a_change",
+            refuses: &["norn-cell::constitution::c1_observation_is_never_a_change"],
+        },
+    },
+    Law {
+        id: "C2",
+        statement: "phenomenon time, result time and knowledge frontier stay separate; forecast targets may be in the future",
+        status: LawStatus::Pending {
+            needs: "core.Observation.time_roles (kernel contract)",
+        },
+    },
+    Law {
+        id: "C3",
+        statement: "every change is attributed to an agent through a verified delegation chain",
+        status: LawStatus::Pending {
+            needs: "core.Agent (kernel principal and delegation chain)",
+        },
+    },
+    Law {
+        id: "C4",
+        statement: "knowledge is relative to the deciding party: foreign evidence is bound to its issuer, version and local acceptance frontier",
+        status: LawStatus::Pending {
+            needs: "core.Evidence (kernel evidence reference)",
+        },
+    },
+    Law {
+        id: "C5",
+        statement: "measures keep their dimensions: no arithmetic or assignment across incompatible units",
+        status: LawStatus::Enforced {
+            by: &[
+                "core.values.unit_mismatch",
+                "action.validation.invalid_payload",
+            ],
+            admits: "pass/analytics/compute_and_analytics",
+            refuses: &[
+                "refuse/units/rate_dimension_mismatch",
+                "refuse/units/unknown_unit_code",
+                "refuse/units/unpinned_catalog",
+            ],
+        },
+    },
+    Law {
+        id: "C6",
+        statement: "an interval is proper: it starts strictly before it ends",
+        status: LawStatus::Enforced {
+            by: &["core.TimeInterval.proper_interval"],
+            admits: "norn-kernel::temporal_intervals::two_unrelated_domains_share_core_time_interval_admission_and_commit_invariant",
+            refuses: &[
+                "norn-kernel::temporal_intervals::two_unrelated_domains_share_core_time_interval_admission_and_commit_invariant",
+                "norn-kernel::temporal_intervals::shift_rest_decision_evaluates_and_refuses_improper_intervals",
+            ],
+        },
+    },
+    Law {
+        id: "C7",
+        statement: "supersede, never erase: a correction adds a version and history keeps the old one",
+        status: LawStatus::Enforced {
+            by: &["fact_conflict", "bitemporal_tombstone_monotonicity"],
+            admits: "norn-cell::constitution::c7_supersede_never_erase",
+            refuses: &[
+                "norn-cell::constitution::c7_supersede_never_erase",
+                "norn-cell::recovery::deletes_leave_tombstones_so_versions_never_repeat",
+            ],
+        },
+    },
+    Law {
+        id: "C8",
+        statement: "neither an entitlement nor a citation grants action or read rights",
+        status: LawStatus::Enforced {
+            by: &[
+                "authz.entitlement.shadow_no_grant",
+                "authz.citation_redacted",
+            ],
+            admits: "norn-authz::projected_tests::entitlement_enforced_shadow_counterfactual_and_provenance",
+            refuses: &[
+                "norn-authz::projected_tests::entitlement_enforced_shadow_counterfactual_and_provenance",
+                "norn-authz::projected_tests::entitlement_catalog_and_admission_guards",
+                "norn-api::mcp_boundary::typed_invariant_pins_and_redaction_survive_without_transport_reinterpretation",
+            ],
+        },
+    },
+];
+
+fn properties(projections: Vec<Projection>, prefix: &str) -> Vec<Value> {
+    projections
+        .into_iter()
+        .filter_map(|(field, kind)| {
+            kind.map(|kind| json!({ "id": format!("{prefix}{field}"), "type": kind }))
+        })
+        .collect()
+}
+
+fn interface(
+    name: &str,
+    title: &str,
+    description: &str,
+    disjoint_with: &[&str],
+    properties: &[Value],
+) -> Value {
+    let mut interface = json!({
+        "name": name,
+        "description": description,
+        "role": "happening",
+        "properties": properties,
+    });
+    if !disjoint_with.is_empty() {
+        interface["disjointWith"] = json!(disjoint_with);
+    }
+    envelope(
+        &format!("{name}.interface"),
+        title,
+        "registry/core/src/constitution.rs",
+        json!({ "interface": interface }),
+    )
+}
+
+fn envelope(artifact_id: &str, title: &str, source_path: &str, mut payload: Value) -> Value {
+    payload["entityVersion"] = json!("2.0");
+    json!({
+        "irVersion": "0.1",
+        "artifactId": artifact_id,
+        "kind": "entity",
+        "namespace": "core",
+        "name": title,
+        "version": "0.1.0",
+        "lifecycle": "active",
+        "scope": {},
+        "dependencies": [],
+        "provenance": {
+            "source": "system",
+            "sourcePath": source_path
+        },
+        "payload": payload
+    })
+}
+
+/// Occurrence: a committed command, read from [`CommitReceipt`].
+fn occurrence() -> Value {
+    let fields = source_fields!(CommitReceipt {
+        seq => Some(integer()),
+        written => Some(json_ext()),
+        linked => Some(json_ext()),
+    });
+    interface(
+        "core.Occurrence",
+        "Occurrence",
+        "L1 constitution: a committed command, as its commit receipt records it (ledger position, written object versions, written link versions). Generated from norn_kernel::CommitReceipt; read-only.",
+        &[],
+        &properties(fields, ""),
+    )
+}
+
+/// Change: one committed effect, read from [`FactWrite`] and [`LinkWrite`],
+/// which share their field names.
+fn change() -> Value {
+    let facts = source_fields!(FactWrite {
+        key => Some(json_ext()),
+        expected => Some(integer()),
+        mutation => Some(json_ext()),
+    });
+    let links = source_fields!(LinkWrite {
+        key => Some(json_ext()),
+        expected => Some(integer()),
+        mutation => Some(json_ext()),
+    });
+    assert_eq!(
+        facts, links,
+        "fact and link writes must project to one Change"
+    );
+    interface(
+        "core.Change",
+        "Change",
+        "L1 constitution: one committed effect on an object or link: its key, the version it expected and its mutation. Generated from norn_kernel::FactWrite and norn_kernel::LinkWrite; read-only. C1: never also an Observation.",
+        &["core.Observation"],
+        &properties(facts, ""),
+    )
+}
+
+/// Observation: an observed record and its source, read from
+/// [`ObservationId`], [`SourceRecordRef`] and [`ObservationEvent`].
+fn observation() -> Value {
+    #[allow(dead_code, reason = "compile-time shape check only")]
+    fn shape(event: &ObservationEvent, id: &ObservationId) {
+        // A new observation kind must be placed under the concept first.
+        match event {
+            ObservationEvent::ObservedFact { .. }
+            | ObservationEvent::ObservedTransition { .. }
+            | ObservationEvent::DataQualityFinding { .. }
+            | ObservationEvent::ObservedDeleted { .. }
+            | ObservationEvent::ObservedRecreated { .. } => {}
+        }
+        let ObservationId(_) = id;
+    }
+    let source = source_fields!(SourceRecordRef {
+        system => Some(text()),
+        record => Some(text()),
+    });
+    let mut properties = vec![json!({ "id": "observation_id", "type": { "kind": "text" } })];
+    properties.extend(self::properties(source, "source_"));
+    interface(
+        "core.Observation",
+        "Observation",
+        "L1 constitution: an immutable observed record and the source record it came from. Generated from norn_kernel::ObservationId, norn_kernel::snapshot_observe::ObservationEvent and norn_ir::provenance::SourceRecordRef; read-only. C1: never also a Change. Its time roles (phenomenon time, result time, knowledge frontier) are pending a kernel contract.",
+        &["core.Change"],
+        &properties,
+    )
+}
+
+/// Measure: an exact amount in a declared unit, read from [`UnitRef`] and
+/// the quantity ledger's [`EvaluatedLedgerLeg`].
+fn measure() -> Value {
+    let unit = source_fields!(UnitRef {
+        system => Some(enumeration(&unit_systems())),
+        code => Some(text()),
+    });
+    let amount = source_fields!(EvaluatedLedgerLeg {
+        leg_id => SKIP,
+        account_id => SKIP,
+        unit_id => SKIP,
+        layer => SKIP,
+        unit_precision => Some(integer()),
+        amount_unscaled => Some(text()),
+    });
+    let mut properties = properties(unit, "unit_");
+    properties.extend(self::properties(amount, ""));
+    let mut root = interface(
+        "core.Measure",
+        "Measure",
+        "L1 constitution: an exact amount (unscaled integer text at a unit precision) in a declared unit of a standard vocabulary. Generated from norn_ir::UnitRef and norn_ir::quantity_ledger::EvaluatedLedgerLeg; read-only.",
+        &[],
+        &properties,
+    );
+    if let Some(interface) = root["payload"]["interface"].as_object_mut() {
+        interface.remove("role");
+    }
+    root
+}
+
+fn unit_systems() -> Vec<&'static str> {
+    [UnitSystem::Ucum, UnitSystem::Qudt]
+        .iter()
+        .map(|system| match system {
+            UnitSystem::Ucum => "ucum",
+            UnitSystem::Qudt => "qudt",
+        })
+        .collect()
+}
+
+/// Entitlement: a provenance-bearing permission grant, read from
+/// [`Entitlement`]. C8: holding one grants no action or read right by itself.
+fn entitlement() -> Value {
+    let fields = source_fields!(Entitlement {
+        entitlement_version => Some(enumeration(&["0.1"])),
+        id => Some(text()),
+        grantee => Some(json_ext()),
+        target_type => Some(text()),
+        actions => Some(json_ext()),
+        scope_attributes => Some(json_ext()),
+        condition => Some(json_ext()),
+        source => Some(json_ext()),
+        status => Some(enumeration(&["shadow", "enforced"])),
+    });
+    // The artifact keeps its historical provenance path so its bytes, which
+    // receipts and mappings already read, do not move.
+    envelope(
+        "core.Entitlement.entity",
+        "Entitlement",
+        "registry/core/artifacts/core.Entitlement.entity.json",
+        json!({
+            "objectType": {
+                "name": "core.Entitlement",
+                "description": "A versioned, provenance-bearing permission grant or shadow candidate evaluated by Core's fixed entitlement rules.",
+                "identity": [{ "name": "primary", "properties": ["id"] }],
+                "properties": properties(fields, "")
+            }
+        }),
+    )
+}
+
+/// Every generated constitution artifact, keyed by its file name in
+/// `registry/core/artifacts`.
+pub(super) fn artifacts() -> Vec<(&'static str, Value)> {
+    vec![
+        ("core.Occurrence.interface.json", occurrence()),
+        ("core.Change.interface.json", change()),
+        ("core.Observation.interface.json", observation()),
+        ("core.Measure.interface.json", measure()),
+        ("core.Entitlement.entity.json", entitlement()),
+    ]
+}
+
+/// The file the core profile pin is generated into.
+pub(super) const CORE_PROFILE_FILE: &str = "core.profile.json";
+
+/// The file the L2 REA profile pin is generated into (`registry/packs/rea/artifacts`).
+pub(super) const REA_PROFILE_FILE: &str = "rea.profile.json";
+
+/// The file the L2 Place profile pin is generated into (`registry/packs/place/artifacts`).
+pub(super) const PLACE_PROFILE_FILE: &str = "place.profile.json";
+
+/// The file the L2 Roles profile pin is generated into (`registry/profiles/roles`).
+pub(super) const ROLES_PROFILE_FILE: &str = "roles.profile.json";
+
+/// The file the L2 Lineage profile pin is generated into (`registry/profiles/lineage`).
+pub(super) const LINEAGE_PROFILE_FILE: &str = "lineage.profile.json";
+
+/// Builds a cryptographic `norn.profile/1.0.0` pin (PROFILE-PIN-1, #56) over
+/// every member artifact of a profile, exporting every law id the profile
+/// declares.
+pub(super) fn profile_pin(
+    artifact_id: &str,
+    namespace: &str,
+    name: &str,
+    pack_id: &str,
+    anchor: &str,
+    members: &[norn_ir::ArtifactEnvelope],
+) -> Value {
+    use norn_checker::core_preservation::profile::{PinSpec, pin_envelope};
+    pin_envelope(
+        &PinSpec {
+            artifact_id,
+            namespace,
+            name,
+            profile_id: pack_id,
+            version: "0.1.0",
+            anchor,
+            source_path: "registry/core/src/constitution.rs",
+        },
+        members,
+    )
+    .expect("a profile pins exactly one anchor over digestible, distinct members")
+}
+
+/// The domain-neutral L1 core profile pin (PROFILE-PIN-1, #56): every
+/// `registry/core` artifact pinned at its exact version and digest. REA and
+/// Place live in their own opt-in L2 profiles (#1237, #1963).
+pub(super) fn core_profile(members: &[norn_ir::ArtifactEnvelope]) -> Value {
+    profile_pin(
+        "core.profile",
+        "core",
+        "Core profile pin",
+        "norn.core",
+        "core.value_types.entity",
+        members,
+    )
+}
+
+/// The opt-in L2 REA profile pin (#1237): every `registry/packs/rea` artifact
+/// pinned at its exact version and digest, exporting every REA law id.
+pub(super) fn rea_profile(members: &[norn_ir::ArtifactEnvelope]) -> Value {
+    profile_pin(
+        "rea.profile",
+        "rea",
+        "REA L2 profile pin",
+        "norn.profile.rea",
+        "core.EconomicEvent.interface",
+        members,
+    )
+}
+
+/// The opt-in L2 Place profile pin (#1963): every `registry/packs/place`
+/// artifact pinned at its exact version and digest, exporting every Place law.
+pub(super) fn place_profile(members: &[norn_ir::ArtifactEnvelope]) -> Value {
+    profile_pin(
+        "place.profile",
+        "place",
+        "Place L2 profile pin",
+        "norn.profile.place",
+        "location.GeoLocated.interface",
+        members,
+    )
+}
+
+/// The opt-in L2 Roles profile pin (decision 2026-11-29): every
+/// `registry/packs/org` artifact (W3C ORG `org:Organization`, `org:Post`,
+/// `org:Membership` with its validity interval) pinned at its exact version
+/// and digest, exporting the membership and organization laws.
+pub(super) fn roles_profile(members: &[norn_ir::ArtifactEnvelope]) -> Value {
+    profile_pin(
+        "roles.profile",
+        "org",
+        "Roles L2 profile pin",
+        "norn.profile.roles",
+        "org.Membership.entity",
+        members,
+    )
+}
+
+/// The opt-in L2 Lineage profile pin (#1170, #351): every `registry/packs/data`
+/// artifact (PROV-O activities and derivations, DCAT datasets and snapshots,
+/// DQV quality findings) pinned at its exact version and digest, exporting the
+/// knowledge-time and quality laws.
+pub(super) fn lineage_profile(members: &[norn_ir::ArtifactEnvelope]) -> Value {
+    profile_pin(
+        "lineage.profile",
+        "data",
+        "Lineage L2 profile pin",
+        "norn.profile.lineage",
+        "data.Derivation.interface",
+        members,
+    )
+}

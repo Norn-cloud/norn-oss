@@ -239,6 +239,22 @@ impl<V: CommitView + ?Sized> CommitView for ProfileView<'_, V> {
             .has_link_source(source_type, target, link, excluded)
     }
 
+    fn bounded_links_of(
+        &self,
+        key: &FactKey,
+        max_records: usize,
+        max_bytes: usize,
+    ) -> Result<Option<Vec<LinkKey>>, Self::Error> {
+        self.fact(key);
+        let links = self.inner.bounded_links_of(key, max_records, max_bytes)?;
+        if let Some(links) = &links {
+            for link in links {
+                self.link(link);
+            }
+        }
+        Ok(links)
+    }
+
     fn links_of(&self, key: &FactKey) -> Result<Vec<LinkKey>, Self::Error> {
         self.fact(key);
         let links = self.inner.links_of(key)?;

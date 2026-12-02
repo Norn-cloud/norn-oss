@@ -665,15 +665,11 @@ fn load_registry_pack(
     let mut envelopes = Vec::new();
     let mut seen_ids = BTreeSet::new();
     if include_core {
-        for env in load_envelopes_from_dir(&root.join("registry/core/artifacts"))? {
-            if matches!(
-                env.artifact_id.as_str(),
-                "location.Region.entity" | "location.Space.entity" | "commerce.SalesOrder.entity"
-            ) {
-                continue;
-            }
-            if seen_ids.insert(env.artifact_id.clone()) {
-                envelopes.push(env);
+        for dir in ["registry/core/artifacts", "registry/packs/rea/artifacts"] {
+            for env in load_envelopes_from_dir(&root.join(dir))? {
+                if seen_ids.insert(env.artifact_id.clone()) {
+                    envelopes.push(env);
+                }
             }
         }
     }

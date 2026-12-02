@@ -110,7 +110,7 @@ test("CODEGEN-TS-3: a shape outside the closed dialect, or two definitions of on
   refused(decimal({ scale: 2, unit: { code: "kg", system: "si" } }), "unit names no unit system (ucum, qudt)")
   refused(decimal({ scale: 2, unit: { code: "kg", system: "ucum", label: "x" } }), "unit is not a unit reference")
   refused(decimal({ scale: 2, unit: { system: "ucum" } }), "unit has no code")
-  refused(decimal({ scale: 2, rounding: "up" }), "rounding is not one of refuse, toward_zero, half_even, half_away_from_zero")
+  refused(decimal({ scale: 2, rounding: "up" }), "rounding is not one of refuse, toward_zero, half_even, half_away_from_zero, floor")
   refused(decimal({ scale: 2, rounding: null }), "rounding is not one of")
   refused(decimal({ scale: 2, additivity: { kind: "summable" } }), "additivity is not an aggregation contract")
   refused(decimal({ scale: 2, additivity: { kind: "ratio", numerator: "a" } }), "additivity is not an aggregation contract")

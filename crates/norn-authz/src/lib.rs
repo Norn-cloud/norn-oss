@@ -61,7 +61,8 @@ pub use grants::CAPABILITY_SCHEMA;
 pub use lower::{
     ACTION_TYPE, ACTOR_TYPE, DECLASSIFY_ACTION_ID, MARKING_RESOURCE_TYPE, REVEAL_ACTION_ID,
     ROLE_TYPE, SCOPE_ATTRIBUTE, compile, compile_all, compile_all_projected,
-    compile_all_projected_with_entitlements, infer_principal_attributes,
+    compile_all_projected_with_entitlements, expand_generic_access_rules,
+    infer_principal_attributes,
 };
 pub use pdp::{ConjunctOutcome, DenyReason, DeterminingPolicy, Pdp, PdpDecision, PdpExplanation};
 pub use principal_inputs::{

@@ -103,7 +103,8 @@ pub(crate) struct RetainedPinTarget<'a> {
     pub(crate) max_rows: u32,
 }
 
-fn check_same_version_bindings(
+fn check_same_version_bindings<E: SqlEngine>(
+    reader: &StoreReader<'_, E>,
     scope: &CellScope,
     question_id: &str,
     plan: &QuestionPlan,
@@ -119,6 +120,7 @@ fn check_same_version_bindings(
         return Ok(());
     }
     let start_digest = effective_closure_digest(
+        reader,
         scope,
         question_id,
         plan,
@@ -167,6 +169,7 @@ pub(crate) fn verify_retained_pin_on<E: SqlEngine>(
     let active_conn_map =
         effective_connection_bindings_within(reader, target.configured, MAX_CONNECTION_SCAN)?;
     let active_digest = effective_closure_digest(
+        reader,
         scope,
         &record.definition.id,
         target.plan,
@@ -185,6 +188,7 @@ pub(crate) fn verify_retained_pin_on<E: SqlEngine>(
     let start_conn_map = target.run_connection_bindings.ok_or_else(pin_unavailable)?;
     if started_version == active_ver {
         return check_same_version_bindings(
+            reader,
             scope,
             &record.definition.id,
             target.plan,
@@ -234,6 +238,7 @@ fn verify_retained_cross_version<E: SqlEngine>(
     }
     let start_plan = resolve_plan_in_set(scope, &start_set, &start_ir, max_rows)?;
     let start_digest = effective_closure_digest(
+        reader,
         scope,
         &record.definition.id,
         &start_plan,
@@ -343,6 +348,7 @@ pub(crate) fn verify_named_pin_on<E: SqlEngine>(
         return Err(definition_changed());
     }
     let active_digest = effective_closure_digest(
+        reader,
         scope,
         target.question_id,
         &active_plan,
@@ -364,6 +370,7 @@ pub(crate) fn verify_named_pin_on<E: SqlEngine>(
     let start_conn_map = target.run_connection_bindings.ok_or_else(pin_unavailable)?;
     if started_version == active_ver {
         return check_same_version_bindings(
+            reader,
             scope,
             target.question_id,
             &active_plan,
@@ -388,6 +395,7 @@ pub(crate) fn verify_named_pin_on<E: SqlEngine>(
         return Err(definition_changed());
     }
     let start_digest = effective_closure_digest(
+        reader,
         scope,
         target.question_id,
         &start_plan,
@@ -457,7 +465,8 @@ fn derive_space(scope: &CellScope, artifacts: &[ArtifactEnvelope]) -> Result<Met
 
 /// Canonical 64-hex digest of the effective question, its resolved plan, and
 /// its full typed dependency closure in `set`.
-pub(crate) fn effective_closure_digest(
+pub(crate) fn effective_closure_digest<E: SqlEngine>(
+    reader: &StoreReader<'_, E>,
     scope: &CellScope,
     question_id: &str,
     plan: &QuestionPlan,
@@ -467,8 +476,7 @@ pub(crate) fn effective_closure_digest(
 ) -> Result<String, Refusal> {
     let artifacts =
         crate::kernel_set::retained_artifacts(&set.canonical_set).map_err(pin_unavailable_cause)?;
-    let model = crate::kernel_set::serving_model_installed(&artifacts, &set.model_hash)
-        .map_err(pin_unavailable_cause)?;
+    let model = crate::kernel_set::recorded_model(reader, set).map_err(pin_unavailable_cause)?;
     let space = derive_space(scope, &artifacts)?;
     let touched = collect_seed_types(&model, plan);
     let (closure_refs, matched_connections) =

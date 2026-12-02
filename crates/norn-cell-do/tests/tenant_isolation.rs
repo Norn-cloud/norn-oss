@@ -650,6 +650,20 @@ fn probes(route: Route, ids: &Ids) -> Vec<Probe> {
         Route::TransformsCompile => post("/v1/transforms:compile".into(), json!({})),
         Route::TransformRefresh => post(format!("/v1/transforms/{transform}:refresh"), json!({})),
         Route::Inbox => get("/v1/inbox".into()),
+        Route::ScenarioFork => post("/v1/scenarios:fork".into(), json!({"name": "what-if"})),
+        Route::Scenarios => get("/v1/scenarios".into()),
+        Route::Scenario => get("/v1/scenarios/scn-1".into()),
+        Route::ScenarioDiff => get("/v1/scenarios/scn-1:diff".into()),
+        Route::ScenarioPropose => post("/v1/scenarios/scn-1:propose".into(), json!({})),
+        Route::ScenarioDiscard => post("/v1/scenarios/scn-1:discard".into(), json!({})),
+        Route::ScenarioActionCatalog => get("/v1/scenarios/scn-1/actions".into()),
+        Route::ScenarioAction => post(
+            format!("/v1/scenarios/scn-1/actions/{action}"),
+            json!({"input": {"id": object}, "idempotencyKey": "k-1"}),
+        ),
+        Route::ScenarioObjects => get(format!("/v1/scenarios/scn-1/objects/{kind}")),
+        Route::ScenarioObject => get(format!("/v1/scenarios/scn-1/objects/{kind}/{object}")),
+        Route::ScenarioAnswer => get(format!("/v1/scenarios/scn-1/questions/{question}/answer")),
     }
 }
 

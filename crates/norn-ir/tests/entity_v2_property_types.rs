@@ -237,6 +237,7 @@ fn val_round_uses_the_shared_enum_and_keeps_omission_distinct_from_null() {
         Rounding::TowardZero,
         Rounding::HalfEven,
         Rounding::HalfAwayFromZero,
+        Rounding::Floor,
     ] {
         let mut value = value.clone();
         value["rounding"] = serde_json::to_value(rounding).expect("shared enum");

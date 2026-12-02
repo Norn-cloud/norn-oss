@@ -272,8 +272,18 @@ fn entitlement_policy_set() -> crate::ValidatedPolicySet {
         catalog.resource_actions[&ObjectTypeName("commerce.Order".to_owned())],
         vec!["norn.read".to_owned(), "orders.read".to_owned()]
     );
+    let expanded = crate::expand_generic_access_rules(&access, &projection)
+        .expect("the shared expansion validates the same templates");
+    let expected_ids: Vec<_> = expanded
+        .iter()
+        .map(|rule| {
+            assert!(rule.actions.iter().any(|id| id == "norn.read"));
+            format!("{}/{}", access.policy_id, rule.rule_id)
+        })
+        .collect();
     let policies = compile_all_projected(&schema(&projection), &[access], &projection)
         .expect("generic entitlement rules expand against admitted pairs");
+    assert_eq!(policies.policy_ids().collect::<Vec<_>>(), expected_ids);
     assert_eq!(policies.len(), 6, "three templates × two admitted types");
     policies
 }

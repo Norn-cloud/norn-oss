@@ -256,10 +256,7 @@ impl<'c, E: SqlEngine> StoreReader<'c, E> {
     }
 
     /// OBS-LEGACY-1: version zero supplies no authenticated governing definition.
-    pub(crate) fn retained_definition_model(
-        &self,
-        definitions_version: u64,
-    ) -> Result<Model, CellError> {
+    pub fn retained_definition_model(&self, definitions_version: u64) -> Result<Model, CellError> {
         if definitions_version == 0 {
             return Err(CellError::UnpinnedFinding);
         }

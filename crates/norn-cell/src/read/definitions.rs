@@ -21,6 +21,49 @@ pub(crate) fn active_definition_version(engine: &impl SqlEngine) -> Result<Optio
         .transpose()
 }
 
+/// PATH-EQ-1 (#2069): a write transaction's guards evaluate with exactly the
+/// model of the `active` version its receipt records. A handle whose cached
+/// model belongs to another version (a sibling handle installed since) is
+/// refused before any guard runs; it reopens on the active definitions.
+pub(crate) fn refuse_stale_model(
+    engine: &impl SqlEngine,
+    model: &crate::model::Model,
+    active: Option<u64>,
+) -> Result<(), CellError> {
+    let Some(active) = active else {
+        return Ok(());
+    };
+    let recorded: Option<(String, String)> = engine.query_optional(
+        &format!(
+            "SELECT \"model_hash\", \"ddl_hash\" FROM \"{DEFINITION_VERSION}\" WHERE \"version\" = ?1"
+        ),
+        params![to_i64(active, "definitions version")?],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let Some((model_hash, ddl_hash)) = recorded else {
+        return Err(CellError::LedgerCorrupt {
+            seq: active,
+            reason: "active definitions version has no retained set".to_owned(),
+        });
+    };
+    if model_hash == model.model_hash() && ddl_hash == model.ddl_hash() {
+        return Ok(());
+    }
+    let cached: Option<i64> = engine.query_row(
+        &format!(
+            "SELECT MAX(\"version\") FROM \"{DEFINITION_VERSION}\" WHERE \"model_hash\" = ?1 AND \"ddl_hash\" = ?2"
+        ),
+        params![model.model_hash(), model.ddl_hash()],
+        |row| row.get(0),
+    )?;
+    Err(CellError::DefinitionVersionConflict {
+        expected: cached
+            .map(|version| to_u64(version, "definitions version"))
+            .transpose()?,
+        actual: Some(active),
+    })
+}
+
 pub(crate) fn validate_active_definition_pointer(
     engine: &impl SqlEngine,
 ) -> Result<Option<u64>, CellError> {

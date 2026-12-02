@@ -189,21 +189,22 @@ mod tests {
     fn load_clearing_pack() -> ClearingPack {
         let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let core_dir = manifest_dir.join("../../registry/core/artifacts");
+        let rea_dir = manifest_dir.join("../../registry/packs/rea/artifacts");
         let base_files = [
-            "std.value_types.entity.json",
-            "core.value_types.entity.json",
-            "core.Agent.interface.json",
-            "core.Resource.interface.json",
-            "core.Commitment.interface.json",
-            "core.Hold.interface.json",
-            "core.EconomicEvent.interface.json",
-            "core.LedgerEffect.interface.json",
+            (&core_dir, "std.value_types.entity.json"),
+            (&core_dir, "core.value_types.entity.json"),
+            (&rea_dir, "core.Agent.interface.json"),
+            (&rea_dir, "core.Resource.interface.json"),
+            (&rea_dir, "core.Commitment.interface.json"),
+            (&rea_dir, "core.Hold.interface.json"),
+            (&rea_dir, "core.EconomicEvent.interface.json"),
+            (&rea_dir, "core.LedgerEffect.interface.json"),
         ];
         let mut base_raw = Vec::with_capacity(base_files.len());
         let mut property_types = Vec::new();
         let mut interfaces = Vec::new();
-        for file in &base_files {
-            let raw = fs::read_to_string(core_dir.join(file)).expect("read core base artifact");
+        for (dir, file) in &base_files {
+            let raw = fs::read_to_string(dir.join(file)).expect("read core base artifact");
             let val: Json = serde_json::from_str(&raw).expect("parse core base json");
             if let Some(pts) = val.pointer("/payload/propertyTypes") {
                 let decoded: Vec<PropertyTypeDef> =

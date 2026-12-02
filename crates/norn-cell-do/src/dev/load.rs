@@ -275,12 +275,21 @@ mod tests {
             .collect()
     }
 
+    fn core_or_rea(id: &str) -> PathBuf {
+        let core = repo().join(format!("registry/core/artifacts/{id}.json"));
+        if core.exists() {
+            core
+        } else {
+            repo().join(format!("registry/packs/rea/artifacts/{id}.json"))
+        }
+    }
+
     /// Every artifact the template copies into a project.
     fn artifacts() -> Vec<Value> {
         let template = template();
         let mut paths: Vec<PathBuf> = names(&template["core"])
             .iter()
-            .map(|id| repo().join(format!("registry/core/artifacts/{id}.json")))
+            .map(|id| core_or_rea(id))
             .collect();
         for pack in names(&template["packs"]) {
             let dir = repo().join(format!("registry/packs/{pack}/artifacts"));
@@ -312,7 +321,7 @@ mod tests {
         let mut ids: Vec<String> = reserved
             .iter()
             .map(|name| {
-                let path = repo().join(format!("registry/core/artifacts/{name}.json"));
+                let path = core_or_rea(name);
                 let artifact: Value =
                     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
                 artifact["artifactId"].as_str().unwrap().to_owned()
@@ -329,8 +338,12 @@ mod tests {
 
     #[test]
     fn the_synthetic_exports_load_whole_snapshot_and_incremental() {
-        let admitted = crate::dev::admit::admit(&artifacts(), 1_000, false)
-            .unwrap_or_else(|refused| panic!("{:#?}", refused.diagnostics));
+        let admitted = crate::dev::admit::admit(
+            &artifacts(),
+            1_000,
+            norn_api::action_admission::Serving::ACTIONS,
+        )
+        .unwrap_or_else(|refused| panic!("{:#?}", refused.diagnostics));
         let scope = "local/dev";
         let directory = tempfile::tempdir().unwrap();
         let engine = NativeEngine::open(

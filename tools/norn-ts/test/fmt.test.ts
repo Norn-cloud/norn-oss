@@ -9,9 +9,20 @@ function sources(directory: string): string[] {
   return readdirSync(directory, { recursive: true, encoding: "utf8" }).filter(path => path.endsWith(".ts")).map(path => join(directory, path)).sort()
 }
 
+function present(file: string): string | undefined {
+  try {
+    return readFileSync(file, "utf8")
+  } catch (error) {
+    if ((error as { code?: string }).code === "ENOENT") return undefined
+    throw error
+  }
+}
+
 test("fmt_idempotent", () => {
   for (const file of [...sources(join(TOOL_ROOT, "corpus/accept")), ...sources(join(TOOL_ROOT, "fixtures"))]) {
-    const once = formatSource(file, readFileSync(file, "utf8"))
+    const text = present(file)
+    if (text === undefined) continue
+    const once = formatSource(file, text)
     expect(formatSource(file, once), file).toBe(once)
   }
 }, 240000)

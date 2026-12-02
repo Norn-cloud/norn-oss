@@ -1,0 +1,50 @@
+{
+  "artifactId": "location.GeoLocated.wgs84_bounds.law",
+  "dependencies": [
+    {
+      "artifactId": "location.GeoLocated.interface",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    }
+  ],
+  "irVersion": "0.1",
+  "kind": "law",
+  "lifecycle": "active",
+  "name": "Geo-located coordinates stay within WGS84 bounds",
+  "namespace": "location",
+  "payload": {
+    "id": "location.GeoLocated.wgs84_bounds",
+    "lawVersion": "0.1",
+    "modality": {
+      "kind": "always"
+    },
+    "owner": "location",
+    "provenance": {
+      "source": "authoring_sdk",
+      "sourcePath": "registry/packs/place/place.ts"
+    },
+    "rationale": "L2 Place profile: every geo-located entity with coordinates must carry valid WGS84 latitude/longitude bounds and non-negative accuracy.",
+    "response": {
+      "expression": "(self.latitude ?? 0) >= -90 and (self.latitude ?? 0) <= 90 and (self.longitude ?? 0) >= -180 and (self.longitude ?? 0) <= 180 and (self.accuracy_m ?? 0) >= 0",
+      "kind": "predicate"
+    },
+    "scope": {
+      "objectTypes": [
+        "location.GeoLocated"
+      ],
+      "root": {
+        "id": "location.GeoLocated",
+        "kind": "entity"
+      }
+    },
+    "severity": "error",
+    "subject": "location.GeoLocated"
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/place/artifacts/location.GeoLocated.wgs84_bounds.law.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

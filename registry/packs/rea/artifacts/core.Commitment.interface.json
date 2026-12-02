@@ -1,0 +1,203 @@
+{
+  "artifactId": "core.Commitment.interface",
+  "dependencies": [
+    {
+      "artifactId": "core.value_types.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.2.0"
+    },
+    {
+      "artifactId": "std.value_types.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.2.0"
+    }
+  ],
+  "irVersion": "0.1",
+  "kind": "entity",
+  "lifecycle": "active",
+  "name": "Commitment",
+  "namespace": "core",
+  "payload": {
+    "entityVersion": "2.0",
+    "interface": {
+      "description": "A promise of a future economic event: an order line, a contract term, a subscription period. It ends fulfilled, cancelled or breached and is never dropped (DEMO request, promise, execute).",
+      "invariants": [
+        {
+          "expression": "self.quantity > 0",
+          "id": "positive_quantity",
+          "message": "A commitment quantity must be strictly positive."
+        },
+        {
+          "expression": "((self.unit != null) and (self.currency == null)) or ((self.unit == null) and (self.currency != null))",
+          "id": "single_measure",
+          "message": "A commitment must carry either a unit or a currency, never both or neither."
+        }
+      ],
+      "lifecycles": [
+        {
+          "endings": [
+            {
+              "outcome": "completed",
+              "state": "fulfilled"
+            },
+            {
+              "outcome": "cancelled",
+              "state": "cancelled"
+            },
+            {
+              "outcome": "breached_visible",
+              "state": "breached"
+            }
+          ],
+          "immutable": [
+            "fulfilled",
+            "cancelled",
+            "breached"
+          ],
+          "initial": [
+            "requested",
+            "promised"
+          ],
+          "property": "status",
+          "terminal": [
+            "fulfilled",
+            "cancelled",
+            "breached"
+          ],
+          "transitions": [
+            {
+              "from": [
+                "requested"
+              ],
+              "id": "promise",
+              "to": "promised"
+            },
+            {
+              "from": [
+                "promised"
+              ],
+              "id": "fulfil",
+              "to": "fulfilled"
+            },
+            {
+              "from": [
+                "requested",
+                "promised"
+              ],
+              "id": "cancel",
+              "to": "cancelled"
+            },
+            {
+              "from": [
+                "requested",
+                "promised"
+              ],
+              "id": "breach",
+              "to": "breached"
+            }
+          ]
+        }
+      ],
+      "links": [
+        {
+          "cardinality": {
+            "from": "many",
+            "required": true,
+            "to": "one"
+          },
+          "description": "The agent that promised to give.",
+          "id": "provider",
+          "target": "core.Agent"
+        },
+        {
+          "cardinality": {
+            "from": "many",
+            "required": true,
+            "to": "one"
+          },
+          "description": "The agent the promise is made to.",
+          "id": "receiver",
+          "target": "core.Agent"
+        },
+        {
+          "cardinality": {
+            "from": "many",
+            "to": "one"
+          },
+          "description": "The resource promised.",
+          "id": "resource",
+          "target": "core.Resource"
+        }
+      ],
+      "name": "core.Commitment",
+      "properties": [
+        {
+          "id": "status",
+          "type": {
+            "kind": "enum",
+            "values": [
+              {
+                "value": "requested"
+              },
+              {
+                "value": "promised"
+              },
+              {
+                "value": "fulfilled"
+              },
+              {
+                "value": "cancelled"
+              },
+              {
+                "value": "breached"
+              }
+            ]
+          }
+        },
+        {
+          "id": "due_at",
+          "type": {
+            "kind": "ref",
+            "name": "iso8601.timestamp"
+          }
+        },
+        {
+          "id": "quantity",
+          "type": {
+            "kind": "ref",
+            "name": "core.quantity"
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "unit",
+          "type": {
+            "kind": "ref",
+            "name": "ucum.unit_code"
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "currency",
+          "type": {
+            "kind": "ref",
+            "name": "core.code"
+          }
+        }
+      ],
+      "role": "happening"
+    }
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/rea/artifacts/core.Commitment.interface.json"
+  },
+  "scope": {},
+  "version": "0.2.0"
+}

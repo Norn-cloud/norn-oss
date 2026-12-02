@@ -736,6 +736,7 @@ impl Session<'_> {
                 return Ok(None);
             }
         };
+        admit::report_derived_checks(out, &artifacts);
         let definitions = event
             .get("definitions")
             .and_then(Value::as_array)
@@ -1008,6 +1009,10 @@ impl Session<'_> {
                         std::sync::Arc::clone(&self.actions),
                     )
                     .with_named(Arc::clone(&self.named)),
+                )
+                .with_forker(
+                    norn_api::scenarios::Forker::copying(),
+                    norn_api::scenarios::MAX_FORK_BYTES,
                 );
         let installed = host
             .active_definitions()

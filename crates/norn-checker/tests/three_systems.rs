@@ -27,6 +27,7 @@ fn root() -> PathBuf {
 fn artifacts() -> Vec<ArtifactEnvelope> {
     [
         "core",
+        "packs/rea",
         "packs/canon",
         "packs/erpnext",
         "packs/shopify",

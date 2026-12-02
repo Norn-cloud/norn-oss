@@ -254,53 +254,52 @@ fn check_with_base(
         .collect()
 }
 
+/// `crm.contact.<verb>` (artifact `crm.contact.<verb>.action`): a ledgered,
+/// active `org_demo`/`dev` action requiring `orgId` and `environmentId` that
+/// fires the `<verb>` transition, then adjusted by `tweak`.
+fn contact_action(
+    verb: &str,
+    compensation: Option<&str>,
+    tweak: impl FnOnce(&mut ActionSpec<'_>),
+) -> ArtifactEnvelope {
+    let artifact_id = format!("crm.contact.{verb}.action");
+    let action_id = format!("crm.contact.{verb}");
+    let mut spec = ActionSpec {
+        artifact_id: &artifact_id,
+        action_id: &action_id,
+        scope: scope(Some("org_demo"), Some("dev")),
+        scope_required: &["orgId", "environmentId"],
+        ledgered: true,
+        lifecycle: ArtifactLifecycle::Active,
+        transition: Some(verb),
+        compensation,
+    };
+    tweak(&mut spec);
+    transition_action(&spec)
+}
+
+/// The refusal every compensation finding carries.
+fn at_compensation(code: &str) -> (String, Option<String>) {
+    (
+        code.to_owned(),
+        Some("/payload/compensation/actionId".to_owned()),
+    )
+}
+
 #[test]
 fn admits_direct_multi_hop_cross_entity_and_base_compensations() {
-    let dev = scope(Some("org_demo"), Some("dev"));
-    let org = scope(Some("org_demo"), None);
-    let restore = transition_action(&ActionSpec {
-        artifact_id: "crm.contact.restore.action",
-        action_id: "crm.contact.restore",
-        scope: org,
-        scope_required: &["orgId"],
-        ledgered: true,
-        lifecycle: ArtifactLifecycle::Active,
-        transition: Some("restore"),
-        compensation: None,
+    let restore = contact_action("restore", None, |spec| {
+        spec.scope = scope(Some("org_demo"), None);
+        spec.scope_required = &["orgId"];
     });
-    let archive = transition_action(&ActionSpec {
-        artifact_id: "crm.contact.archive.action",
-        action_id: "crm.contact.archive",
-        scope: dev.clone(),
-        scope_required: &["orgId", "environmentId"],
-        ledgered: true,
-        lifecycle: ArtifactLifecycle::Draft,
-        transition: Some("archive"),
-        compensation: Some("crm.contact.restore"),
+    let archive = contact_action("archive", Some("crm.contact.restore"), |spec| {
+        spec.lifecycle = ArtifactLifecycle::Draft;
     });
     // Multi-hop reachability: approve -> approved -> posted -> archived, where restore fires.
-    let approve = transition_action(&ActionSpec {
-        artifact_id: "crm.contact.approve.action",
-        action_id: "crm.contact.approve",
-        scope: dev.clone(),
-        scope_required: &["orgId", "environmentId"],
-        ledgered: true,
-        lifecycle: ArtifactLifecycle::Active,
-        transition: Some("approve"),
-        compensation: Some("crm.contact.restore"),
-    });
+    let approve = contact_action("approve", Some("crm.contact.restore"), |_| {});
     // Cross-entity compensation (e.g. posting compensated by creating a separate Refund).
     let refund = refund_create_action("fin.refund.create.action", "fin.refund.create");
-    let post = transition_action(&ActionSpec {
-        artifact_id: "crm.contact.post.action",
-        action_id: "crm.contact.post",
-        scope: dev,
-        scope_required: &["orgId", "environmentId"],
-        ledgered: true,
-        lifecycle: ArtifactLifecycle::Active,
-        transition: Some("post"),
-        compensation: Some("fin.refund.create"),
-    });
+    let post = contact_action("post", Some("fin.refund.create"), |_| {});
 
     let base = [contact_entity(), restore];
     let candidates = [refund_entity(), refund, archive, approve, post];
@@ -310,69 +309,25 @@ fn admits_direct_multi_hop_cross_entity_and_base_compensations() {
 
 #[test]
 fn refuses_unresolved_compensation() {
-    let dev = scope(Some("org_demo"), Some("dev"));
-    let archive = transition_action(&ActionSpec {
-        artifact_id: "crm.contact.archive.action",
-        action_id: "crm.contact.archive",
-        scope: dev,
-        scope_required: &["orgId", "environmentId"],
-        ledgered: true,
-        lifecycle: ArtifactLifecycle::Active,
-        transition: Some("archive"),
-        compensation: Some("crm.contact.does_not_exist"),
-    });
+    let archive = contact_action("archive", Some("crm.contact.does_not_exist"), |_| {});
     let errors = check_with_base(&[contact_entity(), archive], &[]);
     assert!(
-        errors.contains(&(
-            codes::UNRESOLVED_COMPENSATION.to_owned(),
-            Some("/payload/compensation/actionId".to_owned()),
-        )),
+        errors.contains(&at_compensation(codes::UNRESOLVED_COMPENSATION)),
         "{errors:?}"
     );
 }
 
 #[test]
 fn refuses_self_and_mutual_compensation_cycles() {
-    let dev = scope(Some("org_demo"), Some("dev"));
-    let self_comp = transition_action(&ActionSpec {
-        artifact_id: "crm.contact.archive.action",
-        action_id: "crm.contact.archive",
-        scope: dev.clone(),
-        scope_required: &["orgId", "environmentId"],
-        ledgered: true,
-        lifecycle: ArtifactLifecycle::Active,
-        transition: Some("archive"),
-        compensation: Some("crm.contact.archive"),
-    });
+    let self_comp = contact_action("archive", Some("crm.contact.archive"), |_| {});
     let self_errors = check_with_base(&[contact_entity(), self_comp], &[]);
     assert!(
-        self_errors.contains(&(
-            codes::COMPENSATION_CYCLE.to_owned(),
-            Some("/payload/compensation/actionId".to_owned()),
-        )),
+        self_errors.contains(&at_compensation(codes::COMPENSATION_CYCLE)),
         "{self_errors:?}"
     );
 
-    let archive = transition_action(&ActionSpec {
-        artifact_id: "crm.contact.archive.action",
-        action_id: "crm.contact.archive",
-        scope: dev.clone(),
-        scope_required: &["orgId", "environmentId"],
-        ledgered: true,
-        lifecycle: ArtifactLifecycle::Active,
-        transition: Some("archive"),
-        compensation: Some("crm.contact.restore"),
-    });
-    let restore = transition_action(&ActionSpec {
-        artifact_id: "crm.contact.restore.action",
-        action_id: "crm.contact.restore",
-        scope: dev,
-        scope_required: &["orgId", "environmentId"],
-        ledgered: true,
-        lifecycle: ArtifactLifecycle::Active,
-        transition: Some("restore"),
-        compensation: Some("crm.contact.archive"),
-    });
+    let archive = contact_action("archive", Some("crm.contact.restore"), |_| {});
+    let restore = contact_action("restore", Some("crm.contact.archive"), |_| {});
     let cycle_errors = check_with_base(&[contact_entity(), archive, restore], &[]);
     let cycle_count = cycle_errors
         .iter()
@@ -386,117 +341,41 @@ fn refuses_self_and_mutual_compensation_cycles() {
 
 #[test]
 fn refuses_candidate_to_base_compensation_cycle() {
-    let dev = scope(Some("org_demo"), Some("dev"));
-    let base_approve = transition_action(&ActionSpec {
-        artifact_id: "crm.contact.approve.action",
-        action_id: "crm.contact.approve",
-        scope: dev.clone(),
-        scope_required: &["orgId", "environmentId"],
-        ledgered: true,
-        lifecycle: ArtifactLifecycle::Active,
-        transition: Some("approve"),
-        compensation: Some("crm.contact.restore"),
-    });
-    let base_restore = transition_action(&ActionSpec {
-        artifact_id: "crm.contact.restore.action",
-        action_id: "crm.contact.restore",
-        scope: dev.clone(),
-        scope_required: &["orgId", "environmentId"],
-        ledgered: true,
-        lifecycle: ArtifactLifecycle::Active,
-        transition: Some("restore"),
-        compensation: Some("crm.contact.approve"),
-    });
-    let cand_archive = transition_action(&ActionSpec {
-        artifact_id: "crm.contact.archive.action",
-        action_id: "crm.contact.archive",
-        scope: dev.clone(),
-        scope_required: &["orgId", "environmentId"],
-        ledgered: true,
-        lifecycle: ArtifactLifecycle::Active,
-        transition: Some("archive"),
-        compensation: Some("crm.contact.approve"),
-    });
+    let base_approve = contact_action("approve", Some("crm.contact.restore"), |_| {});
+    let base_restore = contact_action("restore", Some("crm.contact.approve"), |_| {});
+    let cand_archive = contact_action("archive", Some("crm.contact.approve"), |_| {});
     let base_cycle_errors = check_with_base(
         &[cand_archive],
         &[contact_entity(), base_approve, base_restore],
     );
     assert!(
-        base_cycle_errors.contains(&(
-            codes::COMPENSATION_CYCLE.to_owned(),
-            Some("/payload/compensation/actionId".to_owned()),
-        )),
+        base_cycle_errors.contains(&at_compensation(codes::COMPENSATION_CYCLE)),
         "{base_cycle_errors:?}"
     );
 
     // Direct candidate <-> base 2-cycle: candidate recurs via the base action's compensation.
-    let base_returning = transition_action(&ActionSpec {
-        artifact_id: "crm.contact.restore.action",
-        action_id: "crm.contact.restore",
-        scope: dev.clone(),
-        scope_required: &["orgId", "environmentId"],
-        ledgered: true,
-        lifecycle: ArtifactLifecycle::Active,
-        transition: Some("restore"),
-        compensation: Some("crm.contact.archive"),
-    });
-    let cand_returning = transition_action(&ActionSpec {
-        artifact_id: "crm.contact.archive.action",
-        action_id: "crm.contact.archive",
-        scope: dev,
-        scope_required: &["orgId", "environmentId"],
-        ledgered: true,
-        lifecycle: ArtifactLifecycle::Active,
-        transition: Some("archive"),
-        compensation: Some("crm.contact.restore"),
-    });
+    let base_returning = contact_action("restore", Some("crm.contact.archive"), |_| {});
+    let cand_returning = contact_action("archive", Some("crm.contact.restore"), |_| {});
     let mutual_base_errors =
         check_with_base(&[cand_returning], &[contact_entity(), base_returning]);
     assert!(
-        mutual_base_errors.contains(&(
-            codes::COMPENSATION_CYCLE.to_owned(),
-            Some("/payload/compensation/actionId".to_owned()),
-        )),
+        mutual_base_errors.contains(&at_compensation(codes::COMPENSATION_CYCLE)),
         "{mutual_base_errors:?}"
     );
 }
 
 #[test]
 fn skips_spurious_cycle_on_ambiguous_return_edge() {
-    let dev = scope(Some("org_demo"), Some("dev"));
     // Candidate `archive` duplicates base `archive` and points to `restore`,
     // which points back to `archive` (ambiguous across candidate + base).
     // Duplicate + ambiguity are reported without a misleading cycle finding.
-    let base_archive = transition_action(&ActionSpec {
-        artifact_id: "crm.contact.archive.base.action",
-        action_id: "crm.contact.archive",
-        scope: dev.clone(),
-        scope_required: &["orgId", "environmentId"],
-        ledgered: true,
-        lifecycle: ArtifactLifecycle::Active,
-        transition: Some("archive"),
-        compensation: None,
+    let base_archive = contact_action("archive", None, |spec| {
+        spec.artifact_id = "crm.contact.archive.base.action";
     });
-    let dup_archive = transition_action(&ActionSpec {
-        artifact_id: "crm.contact.archive.cand.action",
-        action_id: "crm.contact.archive",
-        scope: dev.clone(),
-        scope_required: &["orgId", "environmentId"],
-        ledgered: true,
-        lifecycle: ArtifactLifecycle::Active,
-        transition: Some("archive"),
-        compensation: Some("crm.contact.restore"),
+    let dup_archive = contact_action("archive", Some("crm.contact.restore"), |spec| {
+        spec.artifact_id = "crm.contact.archive.cand.action";
     });
-    let restore = transition_action(&ActionSpec {
-        artifact_id: "crm.contact.restore.action",
-        action_id: "crm.contact.restore",
-        scope: dev,
-        scope_required: &["orgId", "environmentId"],
-        ledgered: true,
-        lifecycle: ArtifactLifecycle::Active,
-        transition: Some("restore"),
-        compensation: Some("crm.contact.archive"),
-    });
+    let restore = contact_action("restore", Some("crm.contact.archive"), |_| {});
     let dup_errors = check_with_base(&[dup_archive, restore], &[contact_entity(), base_archive]);
     assert!(
         dup_errors
@@ -505,10 +384,7 @@ fn skips_spurious_cycle_on_ambiguous_return_edge() {
         "{dup_errors:?}"
     );
     assert!(
-        dup_errors.contains(&(
-            codes::INVALID_COMPENSATION.to_owned(),
-            Some("/payload/compensation/actionId".to_owned()),
-        )),
+        dup_errors.contains(&at_compensation(codes::INVALID_COMPENSATION)),
         "{dup_errors:?}"
     );
     assert!(
@@ -521,91 +397,34 @@ fn skips_spurious_cycle_on_ambiguous_return_edge() {
 
 #[test]
 fn refuses_incompatible_scope_visibility_on_compensation() {
-    let org_only = scope(Some("org_demo"), None);
-    let dev_only = scope(Some("org_demo"), Some("dev"));
-    let restore = transition_action(&ActionSpec {
-        artifact_id: "crm.contact.restore.action",
-        action_id: "crm.contact.restore",
-        scope: dev_only,
-        scope_required: &["orgId"],
-        ledgered: true,
-        lifecycle: ArtifactLifecycle::Active,
-        transition: Some("restore"),
-        compensation: None,
+    let restore = contact_action("restore", None, |spec| {
+        spec.scope_required = &["orgId"];
     });
-    let archive = transition_action(&ActionSpec {
-        artifact_id: "crm.contact.archive.action",
-        action_id: "crm.contact.archive",
-        scope: org_only,
-        scope_required: &["orgId"],
-        ledgered: true,
-        lifecycle: ArtifactLifecycle::Active,
-        transition: Some("archive"),
-        compensation: Some("crm.contact.restore"),
+    let archive = contact_action("archive", Some("crm.contact.restore"), |spec| {
+        spec.scope = scope(Some("org_demo"), None);
+        spec.scope_required = &["orgId"];
     });
     let errors = check_with_base(&[contact_entity(), restore, archive], &[]);
     assert!(
-        errors.contains(&(
-            set_codes::INCOMPATIBLE_SCOPE.to_owned(),
-            Some("/payload/compensation/actionId".to_owned()),
-        )),
+        errors.contains(&at_compensation(set_codes::INCOMPATIBLE_SCOPE)),
         "{errors:?}"
     );
 }
 
 #[test]
 fn refuses_unledgered_and_narrower_scope_compensations() {
-    let dev = scope(Some("org_demo"), Some("dev"));
-
-    let unledgered_restore = transition_action(&ActionSpec {
-        artifact_id: "crm.contact.restore.action",
-        action_id: "crm.contact.restore",
-        scope: dev.clone(),
-        scope_required: &["orgId", "environmentId"],
-        ledgered: false,
-        lifecycle: ArtifactLifecycle::Active,
-        transition: Some("restore"),
-        compensation: None,
-    });
-    let archive = transition_action(&ActionSpec {
-        artifact_id: "crm.contact.archive.action",
-        action_id: "crm.contact.archive",
-        scope: dev.clone(),
-        scope_required: &["orgId", "environmentId"],
-        ledgered: true,
-        lifecycle: ArtifactLifecycle::Active,
-        transition: Some("archive"),
-        compensation: Some("crm.contact.restore"),
-    });
+    let unledgered_restore = contact_action("restore", None, |spec| spec.ledgered = false);
+    let archive = contact_action("archive", Some("crm.contact.restore"), |_| {});
     let unledgered_errors = check_with_base(&[contact_entity(), unledgered_restore, archive], &[]);
     assert!(
-        unledgered_errors.contains(&(
-            codes::INVALID_COMPENSATION.to_owned(),
-            Some("/payload/compensation/actionId".to_owned()),
-        )),
+        unledgered_errors.contains(&at_compensation(codes::INVALID_COMPENSATION)),
         "{unledgered_errors:?}"
     );
 
-    let extra_scope_restore = transition_action(&ActionSpec {
-        artifact_id: "crm.contact.restore.action",
-        action_id: "crm.contact.restore",
-        scope: dev.clone(),
-        scope_required: &["orgId", "environmentId", "tenantId"],
-        ledgered: true,
-        lifecycle: ArtifactLifecycle::Active,
-        transition: Some("restore"),
-        compensation: None,
+    let extra_scope_restore = contact_action("restore", None, |spec| {
+        spec.scope_required = &["orgId", "environmentId", "tenantId"];
     });
-    let archive_missing_tenant = transition_action(&ActionSpec {
-        artifact_id: "crm.contact.archive.action",
-        action_id: "crm.contact.archive",
-        scope: dev,
-        scope_required: &["orgId", "environmentId"],
-        ledgered: true,
-        lifecycle: ArtifactLifecycle::Active,
-        transition: Some("archive"),
-        compensation: Some("crm.contact.restore"),
-    });
+    let archive_missing_tenant = contact_action("archive", Some("crm.contact.restore"), |_| {});
     let scope_errors = check_with_base(
         &[
             contact_entity(),
@@ -615,74 +434,31 @@ fn refuses_unledgered_and_narrower_scope_compensations() {
         &[],
     );
     assert!(
-        scope_errors.contains(&(
-            codes::INVALID_COMPENSATION.to_owned(),
-            Some("/payload/compensation/actionId".to_owned()),
-        )),
+        scope_errors.contains(&at_compensation(codes::INVALID_COMPENSATION)),
         "{scope_errors:?}"
     );
 }
 
 #[test]
 fn refuses_unreachable_transition_and_rejected_compensations() {
-    let dev = scope(Some("org_demo"), Some("dev"));
-
-    let cancel_early = transition_action(&ActionSpec {
-        artifact_id: "crm.contact.cancel.action",
-        action_id: "crm.contact.cancel",
-        scope: dev.clone(),
-        scope_required: &["orgId", "environmentId"],
-        ledgered: true,
-        lifecycle: ArtifactLifecycle::Active,
-        transition: Some("cancel_early"),
-        compensation: None,
+    let cancel_early = contact_action("cancel", None, |spec| {
+        spec.transition = Some("cancel_early");
     });
-    let approve = transition_action(&ActionSpec {
-        artifact_id: "crm.contact.approve.action",
-        action_id: "crm.contact.approve",
-        scope: dev.clone(),
-        scope_required: &["orgId", "environmentId"],
-        ledgered: true,
-        lifecycle: ArtifactLifecycle::Active,
-        transition: Some("approve"),
-        compensation: Some("crm.contact.cancel"),
-    });
+    let approve = contact_action("approve", Some("crm.contact.cancel"), |_| {});
     let reach_errors = check_with_base(&[contact_entity(), cancel_early, approve], &[]);
     assert!(
-        reach_errors.contains(&(
-            codes::INVALID_COMPENSATION.to_owned(),
-            Some("/payload/compensation/actionId".to_owned()),
-        )),
+        reach_errors.contains(&at_compensation(codes::INVALID_COMPENSATION)),
         "{reach_errors:?}"
     );
 
-    let rejected_restore = transition_action(&ActionSpec {
-        artifact_id: "crm.contact.restore.action",
-        action_id: "crm.contact.restore",
-        scope: dev.clone(),
-        scope_required: &["orgId", "environmentId"],
-        ledgered: true,
-        lifecycle: ArtifactLifecycle::Rejected,
-        transition: Some("restore"),
-        compensation: None,
+    let rejected_restore = contact_action("restore", None, |spec| {
+        spec.lifecycle = ArtifactLifecycle::Rejected;
     });
-    let archive_rejected = transition_action(&ActionSpec {
-        artifact_id: "crm.contact.archive.action",
-        action_id: "crm.contact.archive",
-        scope: dev,
-        scope_required: &["orgId", "environmentId"],
-        ledgered: true,
-        lifecycle: ArtifactLifecycle::Active,
-        transition: Some("archive"),
-        compensation: Some("crm.contact.restore"),
-    });
+    let archive_rejected = contact_action("archive", Some("crm.contact.restore"), |_| {});
     let lifecycle_errors =
         check_with_base(&[contact_entity(), rejected_restore, archive_rejected], &[]);
     assert!(
-        lifecycle_errors.contains(&(
-            codes::INVALID_COMPENSATION.to_owned(),
-            Some("/payload/compensation/actionId".to_owned()),
-        )),
+        lifecycle_errors.contains(&at_compensation(codes::INVALID_COMPENSATION)),
         "{lifecycle_errors:?}"
     );
 }

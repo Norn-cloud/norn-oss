@@ -68,6 +68,22 @@
       "summary": "One machine event moves differently (target, guards, mode or compensation) from different states.",
       "fix": "A transition has one target and one guard set: name two events."
     },
+    "NORN-PACK-MEMBER": {
+      "summary": "A Norn.pack member is neither a handle to a definition that lowers to a pinnable artifact nor a closed { artifactId, version, kind } pin with a known kind, or the pack pins nothing.",
+      "fix": "List definition handles, or pins with exactly artifactId, version and one of the pack artifact kinds."
+    },
+    "NORN-PACK-DUPLICATE": {
+      "summary": "A Norn.pack pins the same artifact id more than once.",
+      "fix": "Pin each artifact once, at the one exact version the pack ships."
+    },
+    "NORN-PACK-VERSION": {
+      "summary": "A Norn.pack version or pin version is not one exact MAJOR.MINOR.PATCH version (ranges, wildcards and tags are refused).",
+      "fix": "Write the exact version the pack ships, for example 1.2.0."
+    },
+    "NORN-PACK-CYCLE": {
+      "summary": "A Norn.pack pins itself, so it would have no installation order.",
+      "fix": "Remove the pack's own id from its artifacts."
+    },
     "NORN-FLOW-ROUTE": {
       "summary": "switch without a literal-union discriminant, with fall-through, with non-literal cases, or not exhaustive.",
       "fix": "Switch on a literal union, cover every member (or add default), and end each clause with return or break."
@@ -134,6 +150,7 @@
     { "symbol": "@norn/authoring#Norn.byteLength", "probe": "norn.Norn.byteLength", "row": "ontology", "use": "call", "context": "any" },
     { "symbol": "@norn/authoring#Norn.take", "probe": "norn.Norn.take", "row": "ontology", "use": "call", "context": "any" },
     { "symbol": "@norn/authoring#Norn.sum", "probe": "norn.Norn.sum", "row": "ontology", "use": "call", "context": "any" },
+    { "symbol": "@norn/authoring#Norn.round", "probe": "norn.Norn.round", "row": "ontology", "use": "call", "context": "any" },
     { "symbol": "@norn/authoring#Norn.floor", "probe": "norn.Norn.floor", "row": "ontology", "use": "call", "context": "any" },
     { "symbol": "@norn/authoring#Norn.daysBetween", "probe": "norn.Norn.daysBetween", "row": "ontology", "use": "call", "context": "any" },
     { "symbol": "@norn/authoring#Norn.addDays", "probe": "norn.Norn.addDays", "row": "ontology", "use": "call", "context": "any" },
@@ -166,6 +183,7 @@
     { "symbol": "@norn/authoring#Norn.sourceSchema", "probe": "norn.Norn.sourceSchema", "row": "ontology", "use": "call", "context": "definition" },
     { "symbol": "@norn/authoring#Norn.ontologyPack", "probe": "norn.Norn.ontologyPack", "row": "ontology", "use": "call", "context": "definition" },
     { "symbol": "@norn/authoring#Norn.packLink", "probe": "norn.Norn.packLink", "row": "ontology", "use": "call", "context": "definition" },
+    { "symbol": "@norn/authoring#Norn.pack", "probe": "norn.Norn.pack", "row": "ontology", "use": "call", "context": "definition" },
     { "symbol": "@norn/authoring#Norn.markings", "probe": "norn.Norn.markings", "row": "ontology", "use": "call", "context": "definition" },
     { "symbol": "@norn/authoring#Norn.connector", "probe": "norn.Norn.connector", "row": "ontology", "use": "call", "context": "definition" },
     { "symbol": "@norn/authoring#Norn.mapping", "probe": "norn.Norn.mapping", "row": "ontology", "use": "call", "context": "definition" },
