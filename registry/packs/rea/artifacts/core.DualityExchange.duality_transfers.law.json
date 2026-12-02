@@ -28,7 +28,7 @@
     "owner": "core",
     "provenance": {
       "source": "authoring_sdk",
-      "sourcePath": "registry/packs/rea/exchange.ts"
+      "sourcePath": "registry/packs/rea/rea.ts"
     },
     "rationale": "REA duality (#1237): an exchange pairs a reciprocal give transfer and take transfer, never consume or produce conversion events.",
     "response": {

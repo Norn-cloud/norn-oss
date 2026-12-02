@@ -131,7 +131,7 @@
           ]
         },
         {
-          "description": "ViewIR v1 (VIEW-TYPE-1): a closed relational plan over the declared\ninputs. Every node is typed by the checker against the effective\ncatalog; nothing in it is executed raw.",
+          "description": "ViewIR v1: a closed relational plan over the declared\ninputs. Every node is typed by the checker against the effective\ncatalog; nothing in it is executed raw.",
           "type": "object",
           "properties": {
             "kind": {

@@ -28,7 +28,7 @@
     "owner": "core",
     "provenance": {
       "source": "authoring_sdk",
-      "sourcePath": "registry/packs/rea/exchange.ts"
+      "sourcePath": "registry/packs/rea/rea.ts"
     },
     "rationale": "REA conversion coupling (#1237, #90): a conversion must pair at least one consume event with at least one produce event.",
     "response": {

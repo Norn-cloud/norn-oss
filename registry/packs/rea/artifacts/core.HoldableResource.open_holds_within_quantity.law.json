@@ -50,7 +50,7 @@
   },
   "provenance": {
     "source": "system",
-    "sourcePath": "registry/core/artifacts/core.HoldableResource.open_holds_within_quantity.law.json"
+    "sourcePath": "registry/packs/rea/artifacts/core.HoldableResource.open_holds_within_quantity.law.json"
   },
   "scope": {},
   "version": "0.2.0"

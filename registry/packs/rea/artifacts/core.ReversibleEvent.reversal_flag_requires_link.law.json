@@ -44,7 +44,7 @@
   },
   "provenance": {
     "source": "system",
-    "sourcePath": "registry/core/artifacts/core.ReversibleEvent.reversal_flag_requires_link.law.json"
+    "sourcePath": "registry/packs/rea/artifacts/core.ReversibleEvent.reversal_flag_requires_link.law.json"
   },
   "scope": {},
   "version": "0.2.0"

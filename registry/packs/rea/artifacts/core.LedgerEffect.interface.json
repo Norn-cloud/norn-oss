@@ -65,7 +65,7 @@
   },
   "provenance": {
     "source": "system",
-    "sourcePath": "registry/core/artifacts/core.LedgerEffect.interface.json"
+    "sourcePath": "registry/packs/rea/artifacts/core.LedgerEffect.interface.json"
   },
   "scope": {},
   "version": "0.2.0"

@@ -148,8 +148,8 @@ class Agent(
     kind: Field[AgentKind]
 "#;
 
-    let agent_opts = EnvelopeOptions::new(BTreeMap::new(), "registry/core/src/rea.ts")
-        .with_registry_package_path("registry/core");
+    let agent_opts = EnvelopeOptions::new(BTreeMap::new(), "registry/packs/rea/rea.ts")
+        .with_registry_package_path("registry/packs/rea");
     let agent_res = elaborate_source(agent_src, &agent_opts)?;
     assert_eq!(agent_res.artifacts.len(), 1);
     let agent_art = agent_res

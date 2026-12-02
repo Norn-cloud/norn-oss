@@ -114,7 +114,7 @@
   },
   "provenance": {
     "source": "system",
-    "sourcePath": "registry/core/artifacts/core.Resource.interface.json"
+    "sourcePath": "registry/packs/rea/artifacts/core.Resource.interface.json"
   },
   "scope": {},
   "version": "0.2.0"

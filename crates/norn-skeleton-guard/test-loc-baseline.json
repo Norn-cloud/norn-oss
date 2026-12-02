@@ -7,10 +7,10 @@
     "norn-authz": 2783,
     "norn-builtins": 1752,
     "norn-canonical": 1282,
-    "norn-cell": 109911,
-    "norn-cell-do": 46427,
+    "norn-cell": 109889,
+    "norn-cell-do": 46428,
     "norn-cell-rivet": 965,
-    "norn-checker": 77083,
+    "norn-checker": 76808,
     "norn-checker-wasm": 1239,
     "norn-cli": 8960,
     "norn-datalog": 1113,
@@ -25,7 +25,7 @@
     "norn-ui-checker": 8921
   },
   "ts": {
-    "@norn/authoring": 12608,
+    "@norn/authoring": 12595,
     "@norn/react": 3187,
     "@norn/sdk": 6756
   }

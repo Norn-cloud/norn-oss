@@ -3,7 +3,6 @@ import { readFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { checkPack, compilePack } from "../src/pack.ts"
 import { TOOL_ROOT } from "../src/profile.ts"
-import { RETAINED_HOMES } from "../src/registry-homes.ts"
 import { checker } from "./checker.ts"
 
 // Regenerate the artifacts after changing registry/core/src: write each
@@ -18,14 +17,7 @@ function corePack() {
 }
 
 function reaPack() {
-  const homes = [...RETAINED_HOMES].map(([module, home]) => [join(REPO, module), home] as const)
-  const result = compilePack(join(REPO, "registry/packs/rea"), {
-    scope: {},
-    registry: "registry/packs/rea",
-    root: REPO,
-    moduleSourcePaths: new Map(homes.map(([file, home]) => [file, home.sourcePath])),
-    moduleRegistryPaths: new Map(homes.map(([file, home]) => [file, home.registryPackagePath])),
-  })
+  const result = compilePack(join(REPO, "registry/packs/rea"), { scope: {}, registry: "registry/packs/rea", root: REPO })
   if (!result.ok) throw new Error(JSON.stringify(result.failures))
   return result
 }
@@ -69,10 +61,7 @@ const CORE_LAWS = [
 ]
 
 test("the L2 REA profile pack declares exactly its primitives and executable REA laws", () => {
-  const compiled = reaPack()
-  const ids = [...fromModule(compiled, "rea.ts"), ...fromModule(compiled, "exchange.ts")]
-    .map((artifact) => (artifact as { artifactId: string }).artifactId)
-    .sort()
+  const ids = fromModule(reaPack(), "rea.ts").map((artifact) => (artifact as { artifactId: string }).artifactId).sort()
   const expected = [
     ...PRIMITIVES.map((name) => `${name}.interface`),
     ...CORE_LAWS.map((name) => `${name}.law`),

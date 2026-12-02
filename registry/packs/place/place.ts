@@ -54,7 +54,7 @@ export const Region = Norn.type({
   name: "location.Region",
   role: "thing",
   title: "Region",
-  version: "0.2.0",
+  version: "0.1.0",
   description: "A named, optionally geolocated business or geographic region. Regions nest acyclically through `parent`.",
   implements: [GeoLocated],
   dependencies: [
@@ -113,7 +113,7 @@ export const Space = Norn.type({
   name: "location.Space",
   role: "thing",
   title: "Space",
-  version: "0.4.0",
+  version: "0.3.0",
   description: "A structure or area within a site: a building, floor, room, aisle, bin or yard. Spaces nest acyclically through `parent`.",
   implements: [GeoLocated],
   dependencies: [

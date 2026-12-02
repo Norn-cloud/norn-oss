@@ -49,7 +49,7 @@
   },
   "provenance": {
     "source": "system",
-    "sourcePath": "registry/core/artifacts/core.Hold.measure_matches_resource.law.json"
+    "sourcePath": "registry/packs/rea/artifacts/core.Hold.measure_matches_resource.law.json"
   },
   "scope": {},
   "version": "0.2.0"

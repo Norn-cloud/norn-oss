@@ -4,7 +4,6 @@ import { join, relative } from "node:path"
 import { compileDefinitionFiles } from "../src/native-compiler.ts"
 import { runExamples, type CompiledExample } from "../src/examples.ts"
 import { TOOL_ROOT } from "../src/profile.ts"
-import { RETAINED_HOMES } from "../src/registry-homes.ts"
 import { checker } from "./checker.ts"
 
 /**
@@ -20,11 +19,7 @@ function compiledPack(dir: string): { readonly artifacts: any[]; readonly exampl
   const registryPackagePath = relative(REPO, dir).split("\\").join("/")
   const artifacts: any[] = []
   const examples: CompiledExample[] = []
-  const env = (path: string) => {
-    const home = RETAINED_HOMES.get(relative(REPO, path).split("\\").join("/"))
-    return home ? { scope: {}, ...home } : { scope: {}, sourcePath: relative(REPO, path), registryPackagePath }
-  }
-  for (const result of compileDefinitionFiles(files, env)) {
+  for (const result of compileDefinitionFiles(files, path => ({ scope: {}, sourcePath: relative(REPO, path), registryPackagePath }))) {
     if (!result.ok) throw new Error(JSON.stringify(result.diagnostics))
     artifacts.push(...(result.artifacts as any[]))
     examples.push(...result.examples)

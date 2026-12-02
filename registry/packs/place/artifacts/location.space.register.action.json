@@ -10,7 +10,7 @@
     "actionId": "location.space.register",
     "effectProgram": {
       "entityArtifactId": "location.Space.entity",
-      "entityArtifactVersion": "0.4.0",
+      "entityArtifactVersion": "0.3.0",
       "kind": "upsert_input_object",
       "objectIdField": "space_code",
       "objectKind": "location.Space",

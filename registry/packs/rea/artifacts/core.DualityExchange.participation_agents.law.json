@@ -28,7 +28,7 @@
     "owner": "core",
     "provenance": {
       "source": "authoring_sdk",
-      "sourcePath": "registry/packs/rea/exchange.ts"
+      "sourcePath": "registry/packs/rea/rea.ts"
     },
     "rationale": "REA participation (#1237): every exchange links both an inside agent and an outside counterparty with non-empty identities.",
     "response": {

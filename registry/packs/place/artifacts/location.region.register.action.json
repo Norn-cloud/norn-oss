@@ -10,7 +10,7 @@
     "actionId": "location.region.register",
     "effectProgram": {
       "entityArtifactId": "location.Region.entity",
-      "entityArtifactVersion": "0.2.0",
+      "entityArtifactVersion": "0.1.0",
       "kind": "upsert_input_object",
       "objectIdField": "region_code",
       "objectKind": "location.Region",

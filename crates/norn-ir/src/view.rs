@@ -139,9 +139,10 @@ pub enum CalcExpr {
         additional: JsonObject,
     },
     /// Effectful TS leaf reference. Rejected inside a Derived view.
-    EffectfulTs {
-        source_ref: String,
-    },
+    EffectfulTs { source_ref: String },
+    /// ViewIR v1: a closed relational plan over the declared
+    /// inputs. Every node is typed by the checker against the effective
+    /// catalog; nothing in it is executed raw.
     Relational(RelationalPlan),
 }
 
