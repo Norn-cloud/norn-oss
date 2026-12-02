@@ -55,12 +55,7 @@ fn add_outbox_ledger(image: &mut Value) {
     image["schema"]
         .as_array_mut()
         .expect("schema")
-        .push(serde_json::json!({
-            "type": "table",
-            "name": "_norn_outbox_record",
-            "table": "_norn_outbox_record",
-            "sql": "CREATE TABLE \"_norn_outbox_record\" (\n  \"command_id\" TEXT NOT NULL,\n  \"epoch\" INTEGER NOT NULL,\n  \"seq\" INTEGER NOT NULL,\n  \"generation\" INTEGER NOT NULL,\n  \"record\" TEXT NOT NULL,\n  PRIMARY KEY (\"command_id\", \"epoch\", \"seq\")\n)",
-        }));
+        .push(serde_json::json!({ "type": "table", "name": "_norn_outbox_record", "table": "_norn_outbox_record", "sql": "CREATE TABLE \"_norn_outbox_record\" (\n  \"command_id\" TEXT NOT NULL,\n  \"epoch\" INTEGER NOT NULL,\n  \"seq\" INTEGER NOT NULL,\n  \"generation\" INTEGER NOT NULL,\n  \"record\" TEXT NOT NULL,\n  PRIMARY KEY (\"command_id\", \"epoch\", \"seq\")\n)", }));
     let cell_id = image["tables"]["_norn_meta"]["rows"]
         .as_array()
         .and_then(|rows| {
@@ -94,10 +89,7 @@ fn add_outbox_ledger(image: &mut Value) {
     }
     image["tables"].as_object_mut().expect("tables").insert(
         "_norn_outbox_record".to_owned(),
-        serde_json::json!({
-            "columns": ["rowid", "command_id", "epoch", "seq", "generation", "record"],
-            "rows": record_rows,
-        }),
+        serde_json::json!({ "columns": ["rowid", "command_id", "epoch", "seq", "generation", "record"], "rows": record_rows, }),
     );
 }
 
@@ -215,12 +207,7 @@ fn add_outbox_queue(image: &mut Value) {
             ));
         }
     }
-    schema.push(serde_json::json!({
-        "type": "index",
-        "name": "_norn_outbox/queue",
-        "table": "_norn_outbox",
-        "sql": "CREATE INDEX \"_norn_outbox/queue\" ON \"_norn_outbox\" (\"queue\", \"position\") WHERE \"consumed_commit_seq\" IS NULL",
-    }));
+    schema.push(serde_json::json!({ "type": "index", "name": "_norn_outbox/queue", "table": "_norn_outbox", "sql": "CREATE INDEX \"_norn_outbox/queue\" ON \"_norn_outbox\" (\"queue\", \"position\") WHERE \"consumed_commit_seq\" IS NULL", }));
     let outbox = &mut image["tables"]["_norn_outbox"];
     let command_at = outbox["columns"]
         .as_array()
@@ -250,18 +237,10 @@ fn add_export_context_table(image: &mut Value) {
     image["schema"]
         .as_array_mut()
         .expect("schema")
-        .push(serde_json::json!({
-            "type": "table",
-            "name": "_norn_export_context",
-            "table": "_norn_export_context",
-            "sql": "CREATE TABLE \"_norn_export_context\" (\n  \"hash\" TEXT NOT NULL PRIMARY KEY,\n  \"store_format\" TEXT NOT NULL,\n  \"ddl_hash\" TEXT NOT NULL,\n  \"model_hash\" TEXT NOT NULL,\n  \"ddl_sql\" TEXT NOT NULL,\n  \"bindings\" TEXT NOT NULL\n)",
-        }));
+        .push(serde_json::json!({ "type": "table", "name": "_norn_export_context", "table": "_norn_export_context", "sql": "CREATE TABLE \"_norn_export_context\" (\n  \"hash\" TEXT NOT NULL PRIMARY KEY,\n  \"store_format\" TEXT NOT NULL,\n  \"ddl_hash\" TEXT NOT NULL,\n  \"model_hash\" TEXT NOT NULL,\n  \"ddl_sql\" TEXT NOT NULL,\n  \"bindings\" TEXT NOT NULL\n)", }));
     image["tables"].as_object_mut().expect("tables").insert(
         "_norn_export_context".to_owned(),
-        serde_json::json!({
-            "columns": ["rowid", "hash", "store_format", "ddl_hash", "model_hash", "ddl_sql", "bindings"],
-            "rows": [],
-        }),
+        serde_json::json!({ "columns": ["rowid", "hash", "store_format", "ddl_hash", "model_hash", "ddl_sql", "bindings"], "rows": [], }),
     );
 }
 
@@ -392,68 +371,19 @@ fn add_empty_automation_rows(image: &mut Value) {
     let tables = image["tables"].as_object_mut().expect("tables");
     tables.insert(
         "_norn_automation_outbox".to_owned(),
-        serde_json::json!({
-            "columns": [
-                "rowid",
-                "world",
-                "automation_id",
-                "revision",
-                "trigger_commit_seq",
-                "object_type",
-                "object_id",
-                "object_version",
-                "trigger_kind",
-                "action_id",
-                "before_values",
-                "after_values",
-                "recorded_at_ms",
-                "consumed_commit_seq",
-                "voided_commit_seq"
-            ],
-            "rows": [],
-        }),
+        serde_json::json!({ "columns": ["rowid", "world", "automation_id", "revision", "trigger_commit_seq", "object_type", "object_id", "object_version", "trigger_kind", "action_id", "before_values", "after_values", "recorded_at_ms", "consumed_commit_seq", "voided_commit_seq"], "rows": [], }),
     );
     tables.insert(
         "_norn_automation_outbox_continuation".to_owned(),
-        serde_json::json!({
-            "columns": [
-                "rowid",
-                "trigger_commit_seq",
-                "world",
-                "cursor",
-                "storage_version",
-                "engine_version",
-                "definitions_version",
-                "matcher_version",
-                "recorded_at_ms",
-                "completed_commit_seq"
-            ],
-            "rows": [],
-        }),
+        serde_json::json!({ "columns": ["rowid", "trigger_commit_seq", "world", "cursor", "storage_version", "engine_version", "definitions_version", "matcher_version", "recorded_at_ms", "completed_commit_seq"], "rows": [], }),
     );
     tables.insert(
         "_norn_retained_automation_trigger".to_owned(),
-        serde_json::json!({
-            "columns": [
-                "rowid",
-                "automation_id",
-                "revision",
-                "object_type",
-                "root_type",
-                "trigger_kind",
-                "action_id",
-                "lifecycle_property",
-                "lifecycle_state"
-            ],
-            "rows": [],
-        }),
+        serde_json::json!({ "columns": ["rowid", "automation_id", "revision", "object_type", "root_type", "trigger_kind", "action_id", "lifecycle_property", "lifecycle_state"], "rows": [], }),
     );
     tables.insert(
         "_norn_retained_authority".to_owned(),
-        serde_json::json!({
-            "columns": ["rowid", "id", "revision", "authority"],
-            "rows": [],
-        }),
+        serde_json::json!({ "columns": ["rowid", "id", "revision", "authority"], "rows": [], }),
     );
 }
 
@@ -463,29 +393,101 @@ fn add_function_receipt_table(image: &mut Value) {
     image["schema"]
         .as_array_mut()
         .expect("schema")
-        .push(serde_json::json!({
-            "type": "table",
-            "name": "_norn_function_receipt",
-            "table": "_norn_function_receipt",
-            "sql": "CREATE TABLE \"_norn_function_receipt\" (\n  \"reference\" TEXT NOT NULL PRIMARY KEY,\n  \"scope\" TEXT NOT NULL,\n  \"world\" TEXT NOT NULL,\n  \"command_id\" TEXT NOT NULL,\n  \"generation\" INTEGER NOT NULL,\n  \"retained_at\" INTEGER NOT NULL,\n  \"body\" TEXT NOT NULL\n)",
-        }));
+        .push(serde_json::json!({ "type": "table", "name": "_norn_function_receipt", "table": "_norn_function_receipt", "sql": "CREATE TABLE \"_norn_function_receipt\" (\n  \"reference\" TEXT NOT NULL PRIMARY KEY,\n  \"scope\" TEXT NOT NULL,\n  \"world\" TEXT NOT NULL,\n  \"command_id\" TEXT NOT NULL,\n  \"generation\" INTEGER NOT NULL,\n  \"retained_at\" INTEGER NOT NULL,\n  \"body\" TEXT NOT NULL\n)", }));
     image["tables"].as_object_mut().expect("tables").insert(
         "_norn_function_receipt".to_owned(),
-        serde_json::json!({
-            "columns": [
-                "rowid",
-                "reference",
-                "scope",
-                "world",
-                "command_id",
-                "generation",
-                "retained_at",
-                "body"
-            ],
-            "rows": [],
-        }),
+        serde_json::json!({ "columns": ["rowid", "reference", "scope", "world", "command_id", "generation", "retained_at", "body"], "rows": [], }),
     );
     add_source_cursor_tables(image);
+    add_v13_link_claim_frontier_tables(image);
+}
+
+/// Storage version 13 (#1028, #1549, #1931) adds `_norn_link_claim_frontier`
+/// and `_norn_dispute_resolution`, empty on older cells without link claims.
+fn add_v13_link_claim_frontier_tables(image: &mut Value) {
+    let schema = image["schema"].as_array_mut().expect("schema");
+    for (name, sql) in [
+        (
+            "_norn_link_claim_frontier",
+            "CREATE TABLE \"_norn_link_claim_frontier\" (\n  \"claim_id\" TEXT NOT NULL PRIMARY KEY,\n  \"contribution_id\" TEXT NOT NULL,\n  \"source_scope\" TEXT NOT NULL,\n  \"source_type\" TEXT NOT NULL,\n  \"source_key\" TEXT NOT NULL,\n  \"role\" TEXT NOT NULL,\n  \"target_type\" TEXT,\n  \"target_key\" TEXT,\n  \"observation_id\" TEXT NOT NULL,\n  \"commit_seq\" INTEGER NOT NULL,\n  \"claim_ordinal\" INTEGER NOT NULL,\n  \"source_version\" TEXT NOT NULL,\n  \"version_kind\" TEXT NOT NULL,\n  \"event_keys_json\" TEXT NOT NULL,\n  \"active\" INTEGER NOT NULL DEFAULT 1,\n  \"claim_json\" TEXT NOT NULL\n)",
+        ),
+        (
+            "_norn_dispute_resolution",
+            "CREATE TABLE \"_norn_dispute_resolution\" (\n  \"dispute_id\" TEXT NOT NULL PRIMARY KEY,\n  \"decision\" TEXT NOT NULL CHECK (\"decision\" IN ('accept-first', 'accept-second-as-correction', 'reject')),\n  \"actor\" TEXT NOT NULL,\n  \"reason\" TEXT NOT NULL,\n  \"commit_seq\" INTEGER NOT NULL,\n  \"receipt_hash\" TEXT NOT NULL\n)",
+        ),
+    ] {
+        schema
+            .push(serde_json::json!({ "type": "table", "name": name, "table": name, "sql": sql, }));
+    }
+    add_v13_link_claim_frontier_indexes(schema);
+    let tables = image["tables"].as_object_mut().expect("tables");
+    tables.insert(
+        "_norn_link_claim_frontier".to_owned(),
+        serde_json::json!({ "columns": ["rowid", "claim_id", "contribution_id", "source_scope", "source_type", "source_key", "role", "target_type", "target_key", "observation_id", "commit_seq", "claim_ordinal", "source_version", "version_kind", "event_keys_json", "active", "claim_json"], "rows": [] }),
+    );
+    tables.insert(
+        "_norn_dispute_resolution".to_owned(),
+        serde_json::json!({ "columns": ["rowid", "dispute_id", "decision", "actor", "reason", "commit_seq", "receipt_hash"], "rows": [] }),
+    );
+}
+
+fn add_v13_link_claim_frontier_indexes(schema: &mut Vec<Value>) {
+    for (table, name, sql) in [
+        (
+            "_norn_link_claim_frontier",
+            "_norn_link_claim_frontier/contribution",
+            "CREATE INDEX \"_norn_link_claim_frontier/contribution\" ON \"_norn_link_claim_frontier\" (\"contribution_id\", \"active\", \"commit_seq\", \"claim_ordinal\")",
+        ),
+        (
+            "_norn_link_claim_frontier",
+            "_norn_link_claim_frontier/source_role",
+            "CREATE INDEX \"_norn_link_claim_frontier/source_role\" ON \"_norn_link_claim_frontier\" (\"source_key\", \"role\", \"commit_seq\", \"claim_ordinal\") WHERE \"active\" = 1",
+        ),
+        (
+            "_norn_link_claim_frontier",
+            "_norn_link_claim_frontier/target",
+            "CREATE INDEX \"_norn_link_claim_frontier/target\" ON \"_norn_link_claim_frontier\" (\"target_key\", \"source_key\", \"role\") WHERE \"active\" = 1 AND \"target_key\" IS NOT NULL",
+        ),
+        (
+            "_norn_link_claim_frontier",
+            "_norn_link_claim_frontier/observation",
+            "CREATE INDEX \"_norn_link_claim_frontier/observation\" ON \"_norn_link_claim_frontier\" (\"observation_id\")",
+        ),
+        (
+            "_norn_link_claim_frontier",
+            "_norn_link_claim_frontier/delete_withdrawal",
+            "CREATE INDEX \"_norn_link_claim_frontier/delete_withdrawal\" ON \"_norn_link_claim_frontier\" (\"source_scope\", \"source_type\", \"source_key\", \"commit_seq\") WHERE \"target_key\" IS NULL AND json_extract(\"claim_json\", '$.provenance.transform') LIKE '%#delete'",
+        ),
+        (
+            "_norn_ledger",
+            "_norn_ledger/dispute_resolved",
+            "CREATE INDEX \"_norn_ledger/dispute_resolved\" ON \"_norn_ledger\" (\"world\", json_extract(\"event\", '$.disputeId'), \"commit_seq\") WHERE json_extract(\"event\", '$.op') = 'dispute_resolved'",
+        ),
+        (
+            "_norn_ledger",
+            "_norn_ledger/observed_deleted",
+            "CREATE INDEX \"_norn_ledger/observed_deleted\" ON \"_norn_ledger\" (\"world\", json_extract(\"event\", '$.key.objectType'), json_extract(\"event\", '$.key.key'), \"commit_seq\") WHERE json_extract(\"event\", '$.op') = 'observed_deleted'",
+        ),
+        (
+            "_norn_receipt",
+            "_norn_receipt/noop_observation",
+            "CREATE INDEX \"_norn_receipt/noop_observation\" ON \"_norn_receipt\" (\"world\", \"commit_seq\") WHERE json_extract(\"receipt\", '$.consumed.kind') = 'observation' AND (json_array_length(json_extract(\"receipt\", '$.written')) = 0 OR json_extract(\"receipt\", '$.consumed.observationId') LIKE 'mapping-page:%')",
+        ),
+        (
+            "_norn_receipt",
+            "_norn_receipt/zero_write_obs",
+            "CREATE INDEX \"_norn_receipt/zero_write_obs\" ON \"_norn_receipt\" (\"world\", \"commit_seq\") WHERE json_extract(\"receipt\", '$.consumed.kind') = 'observation' AND json_array_length(json_extract(\"receipt\", '$.written')) = 0",
+        ),
+        (
+            "_norn_inbox",
+            "_norn_inbox/source_delete",
+            "CREATE INDEX \"_norn_inbox/source_delete\" ON \"_norn_inbox\" (json_extract(\"observed\", '$.input.input.connectorInstance'), json_extract(\"observed\", '$.input.input.partition'), json_extract(\"observed\", '$.input.raw.source'), json_extract(\"observed\", '$.input.raw.source_id')) WHERE \"observation_id\" LIKE 'mapping-bundle:%' AND json_extract(\"observed\", '$.input.raw.kind') = 'delete' AND \"consumed_commit_seq\" IS NOT NULL",
+        ),
+    ] {
+        schema.push(
+            serde_json::json!({ "type": "index", "name": name, "table": table, "sql": sql, }),
+        );
+    }
 }
 
 /// SOURCE-CAPTURE-1 adds the durable source lease and cursor tables, empty on
@@ -599,12 +601,8 @@ fn add_source_cursor_schema(schema: &mut Vec<Value>) {
             "CREATE TABLE \"_norn_flow_run_source\" (\n  \"world\" TEXT NOT NULL,\n  \"object_type\" TEXT NOT NULL,\n  \"run_id\" TEXT NOT NULL,\n  \"source_type\" TEXT NOT NULL,\n  \"requires_sources\" INTEGER NOT NULL DEFAULT 0,\n  PRIMARY KEY (\"world\", \"object_type\", \"run_id\", \"source_type\")\n)",
         ),
     ] {
-        schema.push(serde_json::json!({
-            "type": "table",
-            "name": name,
-            "table": name,
-            "sql": sql,
-        }));
+        schema
+            .push(serde_json::json!({ "type": "table", "name": name, "table": name, "sql": sql, }));
     }
 }
 
@@ -661,12 +659,9 @@ fn add_source_cursor_indexes(schema: &mut Vec<Value>) {
             "CREATE INDEX \"_norn_ledger/dataset_manifest\" ON \"_norn_ledger\" (\"world\", json_extract(\"event\", '$.objectType'), \"seq\" DESC) WHERE json_extract(\"event\", '$.type') = 'dataset.manifest'",
         ),
     ] {
-        schema.push(serde_json::json!({
-            "type": "index",
-            "name": name,
-            "table": table,
-            "sql": sql,
-        }));
+        schema.push(
+            serde_json::json!({ "type": "index", "name": name, "table": table, "sql": sql, }),
+        );
     }
 }
 
@@ -677,12 +672,7 @@ fn add_marking_history_index(image: &mut Value) {
     image["schema"]
         .as_array_mut()
         .expect("schema")
-        .push(serde_json::json!({
-            "type": "index",
-            "name": "_norn_marking_version_nonempty",
-            "table": "_norn_marking_version",
-            "sql": "CREATE INDEX \"_norn_marking_version_nonempty\" ON \"_norn_marking_version\" (\"world\", \"object_type\", \"property\") WHERE \"markings\" != '[]'"
-        }));
+        .push(serde_json::json!({ "type": "index", "name": "_norn_marking_version_nonempty", "table": "_norn_marking_version", "sql": "CREATE INDEX \"_norn_marking_version_nonempty\" ON \"_norn_marking_version\" (\"world\", \"object_type\", \"property\") WHERE \"markings\" != '[]'" }));
 }
 
 /// Storage version 3 adds the approval recovery tables, derived from
@@ -726,17 +716,11 @@ fn add_approval_recovery_tables(image: &mut Value, approved_calls: &Value) {
     let tables = image["tables"].as_object_mut().expect("tables");
     tables.insert(
         "_norn_approved_call".to_owned(),
-        serde_json::json!({
-            "columns": ["rowid", "world", "decision_id", "command_id", "run_id", "resolved_at_ms", "refused_status", "refused_code", "refused_category", "consumed_seq"],
-            "rows": approved_calls,
-        }),
+        serde_json::json!({ "columns": ["rowid", "world", "decision_id", "command_id", "run_id", "resolved_at_ms", "refused_status", "refused_code", "refused_category", "consumed_seq"], "rows": approved_calls, }),
     );
     tables.insert(
         "_norn_step_call".to_owned(),
-        serde_json::json!({
-            "columns": ["rowid", "world", "commit_seq", "run_id", "command_id", "generation"],
-            "rows": [],
-        }),
+        serde_json::json!({ "columns": ["rowid", "world", "commit_seq", "run_id", "command_id", "generation"], "rows": [], }),
     );
 }
 
@@ -903,10 +887,7 @@ fn add_open_checkpoint(
     }
     expected["tables"].as_object_mut().expect("tables").insert(
         "_norn_open_checkpoint".to_owned(),
-        serde_json::json!({
-            "columns": ["rowid", "id", "commits", "seq", "hash", "receipts_root", "boundary_seq", "boundary_commit", "quantity_receipts", "export_seq", "export_hash", "definitions", "mac"],
-            "rows": [[1, 1, head.commits, head.seq, head.hash, root, null, null, quantity, export_seq, export_hash, definitions, mac]],
-        }),
+        serde_json::json!({ "columns": ["rowid", "id", "commits", "seq", "hash", "receipts_root", "boundary_seq", "boundary_commit", "quantity_receipts", "export_seq", "export_hash", "definitions", "mac"], "rows": [[1, 1, head.commits, head.seq, head.hash, root, null, null, quantity, export_seq, export_hash, definitions, mac]], }),
     );
 }
 
@@ -1121,12 +1102,7 @@ fn a_storage_v1_cell_opens_on_this_engine_with_identical_receipts() {
     expected["storage"] = STORAGE_VERSION.into();
     let schema = expected["schema"].as_array_mut().expect("schema");
     schema.retain(|entry| entry["name"] != "_norn_retained_definition/version");
-    schema.push(serde_json::json!({
-        "type": "index",
-        "name": "_norn_retained_definition/version_id",
-        "table": "_norn_retained_definition",
-        "sql": "CREATE UNIQUE INDEX \"_norn_retained_definition/version_id\" ON \"_norn_retained_definition\" (\"definitions_version\", \"id\")"
-    }));
+    schema.push(serde_json::json!({ "type": "index", "name": "_norn_retained_definition/version_id", "table": "_norn_retained_definition", "sql": "CREATE UNIQUE INDEX \"_norn_retained_definition/version_id\" ON \"_norn_retained_definition\" (\"definitions_version\", \"id\")" }));
     // The v1 fixture holds no decision, so nothing is backfilled.
     add_approval_recovery_tables(&mut expected, &serde_json::json!([]));
     add_marking_history_index(&mut expected);
@@ -2414,6 +2390,7 @@ fn upgraded_v8_image(mut expected: Value) -> Result<Value, Box<dyn std::error::E
     add_outbox_queue(&mut expected);
     add_outbox_ledger(&mut expected);
     add_source_cursor_tables(&mut expected);
+    add_v13_link_claim_frontier_tables(&mut expected);
     by_name(&mut expected);
     Ok(expected)
 }

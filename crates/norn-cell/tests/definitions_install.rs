@@ -27,50 +27,22 @@ use serde_json::json;
 fn model(with_optional_property: bool) -> Model {
     let mut properties = vec![json!({"id":"name","type":{"kind":"text"}})];
     if with_optional_property {
-        properties.push(json!({
-            "id":"note",
-            "type":{"kind":"text"},
-            "constraints":{"nullable":true}
-        }));
+        properties
+            .push(json!({ "id":"note", "type":{"kind":"text"}, "constraints":{"nullable":true} }));
     }
-    let definition = serde_json::from_value(json!({
-        "name":"defs.Item",
-        "properties":properties
-    }))
-    .expect("object type decodes");
+    let definition = serde_json::from_value(json!({ "name":"defs.Item", "properties":properties }))
+        .expect("object type decodes");
     Model::from_definitions(&[definition], &[]).expect("model projects")
 }
 
 fn parent_rows_migration_model(owned: bool) -> Model {
-    let mut parent = json!({
-        "name":"defs.Parent",
-        "properties":[{"id":"title", "type":{"kind":"text"}}],
-        "links":[{
-            "id":"lines",
-            "target":"defs.Line",
-            "cardinality":{"to":"many", "from":"one"}
-        }]
-    });
+    let mut parent = json!({ "name":"defs.Parent", "properties":[{"id":"title", "type":{"kind":"text"}}], "links":[{ "id":"lines", "target":"defs.Line", "cardinality":{"to":"many", "from":"one"} }] });
     if owned {
-        parent["ownedCollections"] = json!([{
-            "id":"lines",
-            "childType":"defs.Line",
-            "rowIdProperty":"row_id",
-            "orderingKey":"idx",
-            "cascadeOnParentDelete":true,
-            "maxRows":10
-        }]);
+        parent["ownedCollections"] = json!([{ "id":"lines", "childType":"defs.Line", "rowIdProperty":"row_id", "orderingKey":"idx", "cascadeOnParentDelete":true, "maxRows":10 }]);
     }
     model_from_json(vec![
         parent,
-        json!({
-            "name":"defs.Line",
-            "properties":[
-                {"id":"row_id", "type":{"kind":"text"}},
-                {"id":"idx", "type":{"kind":"integer"}},
-                {"id":"label", "type":{"kind":"text"}}
-            ]
-        }),
+        json!({ "name":"defs.Line", "properties":[{"id":"row_id", "type":{"kind":"text"}}, {"id":"idx", "type":{"kind":"integer"}}, {"id":"label", "type":{"kind":"text"}}] }),
         owned_rows_record(),
     ])
 }
@@ -101,15 +73,7 @@ fn model_with_name_binding_index(model: &Model) -> Model {
 }
 
 fn admission_receipt(checker_version: &str, expr_profile: &str) -> (String, String) {
-    let value = Value::from_json(json!({
-        "format": "norn-checker/receipt@1",
-        "checker": { "name": "norn-checker", "version": checker_version },
-        "artifactSet": { "artifacts": [], "base": [], "sha256": "0".repeat(64) },
-        "limitProfile": { "id": "norn.limits", "version": 1, "sha256": "0".repeat(64) },
-        "exprProfile": expr_profile,
-        "diagnostics": { "count": 0, "errors": 0, "sha256": "0".repeat(64) },
-        "admitted": true
-    }))
+    let value = Value::from_json(json!({ "format": "norn-checker/receipt@1", "checker": { "name": "norn-checker", "version": checker_version }, "artifactSet": { "artifacts": [], "base": [], "sha256": "0".repeat(64) }, "limitProfile": { "id": "norn.limits", "version": 1, "sha256": "0".repeat(64) }, "exprProfile": expr_profile, "diagnostics": { "count": 0, "errors": 0, "sha256": "0".repeat(64) }, "admitted": true }))
     .expect("receipt is exact JSON");
     let receipt = String::from_utf8(value.canonical_json().expect("receipt canonicalizes"))
         .expect("canonical receipt is UTF-8");
@@ -132,10 +96,7 @@ fn total_invariant_model(
 ) -> Model {
     let mut properties = vec![json!({"id":"name", "type":{"kind":"text"}})];
     if include_total {
-        let mut total = json!({
-            "id":"total",
-            "type":{"kind":"integer"}
-        });
+        let mut total = json!({ "id":"total", "type":{"kind":"integer"} });
         if let Some(default) = default_total {
             total["default"] = json!(default.to_string());
         }
@@ -143,90 +104,41 @@ fn total_invariant_model(
     }
     let mut definition = json!({"name":"defs.Item", "properties":properties});
     if with_invariant {
-        definition["invariants"] = json!([{
-            "id":"non_negative_total",
-            "expression":"self.total >= 0",
-            "message":"total must be non-negative"
-        }]);
+        definition["invariants"] = json!([{ "id":"non_negative_total", "expression":"self.total >= 0", "message":"total must be non-negative" }]);
     }
     model_from_json(vec![definition])
 }
 
 fn temporal_default_model(timestamp: &str) -> Model {
-    model_from_json(vec![json!({
-        "name":"defs.Item",
-        "properties":[
-            {"id":"name", "type":{"kind":"text"}},
-            {
-                "id":"occurred_at",
-                "type":{"kind":"timestamp", "timezone":"utc"},
-                "default":timestamp
-            }
-        ]
-    })])
+    model_from_json(vec![
+        json!({ "name":"defs.Item", "properties":[{"id":"name", "type":{"kind":"text"}}, { "id":"occurred_at", "type":{"kind":"timestamp", "timezone":"utc"}, "default":timestamp }] }),
+    ])
 }
 
 fn temporal_contract_model(with_invariant: bool) -> Model {
-    let mut definition = json!({
-        "name":"defs.Item",
-        "properties":[
-            {"id":"name", "type":{"kind":"text"}},
-            {
-                "id":"service_date",
-                "type":{"kind":"date"},
-                "constraints":{"nullable":true}
-            }
-        ]
-    });
+    let mut definition = json!({ "name":"defs.Item", "properties":[{"id":"name", "type":{"kind":"text"}}, { "id":"service_date", "type":{"kind":"date"}, "constraints":{"nullable":true} }] });
     if with_invariant {
-        definition["invariants"] = json!([{
-            "id":"migration_gate",
-            "expression":"true",
-            "message":"the candidate invariant is satisfied"
-        }]);
+        definition["invariants"] = json!([{ "id":"migration_gate", "expression":"true", "message":"the candidate invariant is satisfied" }]);
     }
     model_from_json(vec![definition])
 }
 
 fn name_invariant_model(expression: &str) -> Model {
-    model_from_json(vec![json!({
-        "name":"defs.Item",
-        "properties":[{"id":"name", "type":{"kind":"text"}}],
-        "invariants":[{
-            "id":"name_invariant",
-            "expression":expression,
-            "message":"name invariant must hold"
-        }]
-    })])
+    model_from_json(vec![
+        json!({ "name":"defs.Item", "properties":[{"id":"name", "type":{"kind":"text"}}], "invariants":[{ "id":"name_invariant", "expression":expression, "message":"name invariant must hold" }] }),
+    ])
 }
 
 fn name_quality_invariant_model(expression: &str) -> Model {
-    model_from_json(vec![json!({
-        "name":"defs.Item",
-        "properties":[{"id":"name", "type":{"kind":"text"}}],
-        "invariants":[{
-            "id":"name_invariant",
-            "classification":"quality",
-            "expression":expression,
-            "message":"name is a quality expectation"
-        }]
-    })])
+    model_from_json(vec![
+        json!({ "name":"defs.Item", "properties":[{"id":"name", "type":{"kind":"text"}}], "invariants":[{ "id":"name_invariant", "classification":"quality", "expression":expression, "message":"name is a quality expectation" }] }),
+    ])
 }
 
 fn inherited_total_invariant_model(with_invariant: bool) -> Model {
-    let mut base = json!({
-        "name":"defs.Base",
-        "properties":[
-            {"id":"name", "type":{"kind":"text"}},
-            {"id":"total", "type":{"kind":"integer"}}
-        ]
-    });
+    let mut base = json!({ "name":"defs.Base", "properties":[{"id":"name", "type":{"kind":"text"}}, {"id":"total", "type":{"kind":"integer"}}] });
     if with_invariant {
-        base["invariants"] = json!([{
-            "id":"non_negative_total",
-            "expression":"self.total >= 0",
-            "message":"total must be non-negative"
-        }]);
+        base["invariants"] = json!([{ "id":"non_negative_total", "expression":"self.total >= 0", "message":"total must be non-negative" }]);
     }
     model_from_json(vec![
         base,
@@ -235,25 +147,11 @@ fn inherited_total_invariant_model(with_invariant: bool) -> Model {
 }
 
 fn interface_total_invariant_model(with_invariant: bool) -> Model {
-    let object_type = serde_json::from_value(json!({
-        "name":"defs.Item",
-        "implements":["defs.NonnegativeTotal"],
-        "properties":[
-            {"id":"name", "type":{"kind":"text"}},
-            {"id":"total", "type":{"kind":"integer"}}
-        ]
-    }))
+    let object_type = serde_json::from_value(json!({ "name":"defs.Item", "implements":["defs.NonnegativeTotal"], "properties":[{"id":"name", "type":{"kind":"text"}}, {"id":"total", "type":{"kind":"integer"}}] }))
     .expect("object type decodes");
-    let mut interface = json!({
-        "name":"defs.NonnegativeTotal",
-        "properties":[{"id":"total", "type":{"kind":"integer"}}]
-    });
+    let mut interface = json!({ "name":"defs.NonnegativeTotal", "properties":[{"id":"total", "type":{"kind":"integer"}}] });
     if with_invariant {
-        interface["invariants"] = json!([{
-            "id":"non_negative_total",
-            "expression":"self.total >= 0",
-            "message":"total must be non-negative"
-        }]);
+        interface["invariants"] = json!([{ "id":"non_negative_total", "expression":"self.total >= 0", "message":"total must be non-negative" }]);
     }
     let interface: InterfaceDef = serde_json::from_value(interface).expect("interface decodes");
     Model::from_definitions_with_interfaces(&[object_type], &[], &[interface])
@@ -277,23 +175,10 @@ fn lifecycle_model(remove_inherited_state: bool) -> Model {
     let transitions = if remove_inherited_state {
         json!([{"id":"finish", "from":["draft"], "to":"done"}])
     } else {
-        json!([
-            {"id":"activate", "from":["draft"], "to":"active"},
-            {"id":"finish", "from":["active"], "to":"done"}
-        ])
+        json!([{"id":"activate", "from":["draft"], "to":"active"}, {"id":"finish", "from":["active"], "to":"done"}])
     };
     model_from_json(vec![
-        json!({
-            "name":"defs.Base",
-            "properties":[
-                {"id":"name", "type":{"kind":"text"}},
-                {"id":"status", "type":{"kind":"enum", "values":status_values}}
-            ],
-            "lifecycles":[{
-                "property":"status", "initial":["draft"], "terminal":["done"],
-                "transitions":transitions
-            }]
-        }),
+        json!({ "name":"defs.Base", "properties":[{"id":"name", "type":{"kind":"text"}}, {"id":"status", "type":{"kind":"enum", "values":status_values}}], "lifecycles":[{ "property":"status", "initial":["draft"], "terminal":["done"], "transitions":transitions }] }),
         json!({"name":"defs.Child", "extends":"defs.Base"}),
     ])
 }
@@ -301,18 +186,10 @@ fn lifecycle_model(remove_inherited_state: bool) -> Model {
 fn overflow_model(add_boolean_default: bool) -> Model {
     let mut properties = vec![json!({"id":"name", "type":{"kind":"text"}})];
     properties.extend((0..110).map(|index| {
-        json!({
-            "id":format!("field_{index}"),
-            "type":{"kind":"text"},
-            "constraints":{"nullable":true}
-        })
+        json!({ "id":format!("field_{index}"), "type":{"kind":"text"}, "constraints":{"nullable":true} })
     }));
     if add_boolean_default {
-        properties.push(json!({
-            "id":"enabled",
-            "type":{"kind":"boolean"},
-            "default":true
-        }));
+        properties.push(json!({ "id":"enabled", "type":{"kind":"boolean"}, "default":true }));
     }
     model_from_json(vec![item_type(properties)])
 }
@@ -320,11 +197,7 @@ fn overflow_model(add_boolean_default: bool) -> Model {
 fn rowid_overflow_model(add_migration_properties: bool) -> Model {
     let mut properties = vec![json!({"id":"name", "type":{"kind":"text"}})];
     properties.extend((0..92).map(|index| {
-        json!({
-            "id":format!("field_{index}"),
-            "type":{"kind":"text"},
-            "constraints":{"nullable":true}
-        })
+        json!({ "id":format!("field_{index}"), "type":{"kind":"text"}, "constraints":{"nullable":true} })
     }));
     if add_migration_properties {
         properties.extend([
@@ -353,13 +226,7 @@ fn inherited_enum_model(values: &[&str]) -> Model {
         .map(|value| json!({"value":value}))
         .collect::<Vec<_>>();
     model_from_json(vec![
-        json!({
-            "name":"defs.Base",
-            "properties":[
-                {"id":"name", "type":{"kind":"text"}},
-                {"id":"status", "type":{"kind":"enum", "values":values}}
-            ]
-        }),
+        json!({ "name":"defs.Base", "properties":[{"id":"name", "type":{"kind":"text"}}, {"id":"status", "type":{"kind":"enum", "values":values}}] }),
         json!({"name":"defs.Child", "extends":"defs.Base"}),
     ])
 }
@@ -367,11 +234,7 @@ fn inherited_enum_model(values: &[&str]) -> Model {
 fn overflow_enum_model(values: &[&str]) -> Model {
     let mut properties = (0..110)
         .map(|index| {
-            json!({
-                "id":format!("field_{index}"),
-                "type":{"kind":"text"},
-                "constraints":{"nullable":true}
-            })
+            json!({ "id":format!("field_{index}"), "type":{"kind":"text"}, "constraints":{"nullable":true} })
         })
         .collect::<Vec<_>>();
     let values = values
@@ -390,32 +253,15 @@ fn link_enum_model(values: &[&str]) -> Model {
         .iter()
         .map(|value| json!({"value":value}))
         .collect::<Vec<_>>();
-    model_from_json(vec![json!({
-        "name":"defs.Item",
-        "properties":[{"id":"name", "type":{"kind":"text"}}],
-        "links":[{
-            "id":"next", "target":"defs.Item",
-            "cardinality":{"to":"many", "from":"many"},
-            "properties":[{"id":"role", "type":{"kind":"enum", "values":values}}]
-        }]
-    })])
+    model_from_json(vec![
+        json!({ "name":"defs.Item", "properties":[{"id":"name", "type":{"kind":"text"}}], "links":[{ "id":"next", "target":"defs.Item", "cardinality":{"to":"many", "from":"many"}, "properties":[{"id":"role", "type":{"kind":"enum", "values":values}}] }] }),
+    ])
 }
 
 fn required_link_model() -> Model {
     model_from_json(vec![
-        json!({
-            "name":"defs.Source",
-            "properties":[{"id":"name", "type":{"kind":"text"}}],
-            "links":[{
-                "id":"target",
-                "target":"defs.Target",
-                "cardinality":{"to":"many", "from":"many", "required":true}
-            }]
-        }),
-        json!({
-            "name":"defs.Target",
-            "properties":[{"id":"name", "type":{"kind":"text"}}]
-        }),
+        json!({ "name":"defs.Source", "properties":[{"id":"name", "type":{"kind":"text"}}], "links":[{ "id":"target", "target":"defs.Target", "cardinality":{"to":"many", "from":"many", "required":true} }] }),
+        json!({ "name":"defs.Target", "properties":[{"id":"name", "type":{"kind":"text"}}] }),
     ])
 }
 
@@ -431,34 +277,16 @@ fn interface_link_model(customer_implements: bool, other_implements: bool) -> Mo
         json!([])
     };
     let definitions: Vec<norn_ir::entity_v2::object::ObjectTypeDef> = vec![
-        json!({
-            "name":"crm.Customer",
-            "implements":customer_implements,
-            "properties":[{"id":"name", "type":{"kind":"text"}}]
-        }),
-        json!({
-            "name":"crm.Other",
-            "implements":other_implements,
-            "properties":[{"id":"name", "type":{"kind":"text"}}]
-        }),
-        json!({
-            "name":"sales.Order",
-            "properties":[{"id":"name", "type":{"kind":"text"}}],
-            "links":[{
-                "id":"customer",
-                "target":"party.Party",
-                "cardinality":{"to":"many", "from":"many"}
-            }]
-        }),
+        json!({ "name":"crm.Customer", "implements":customer_implements, "properties":[{"id":"name", "type":{"kind":"text"}}] }),
+        json!({ "name":"crm.Other", "implements":other_implements, "properties":[{"id":"name", "type":{"kind":"text"}}] }),
+        json!({ "name":"sales.Order", "properties":[{"id":"name", "type":{"kind":"text"}}], "links":[{ "id":"customer", "target":"party.Party", "cardinality":{"to":"many", "from":"many"} }] }),
     ]
     .into_iter()
     .map(|definition| serde_json::from_value(definition).expect("object type decodes"))
     .collect();
-    let party_interface: InterfaceDef = serde_json::from_value(json!({
-        "name":"party.Party",
-        "properties":[]
-    }))
-    .expect("party interface decodes");
+    let party_interface: InterfaceDef =
+        serde_json::from_value(json!({ "name":"party.Party", "properties":[] }))
+            .expect("party interface decodes");
     Model::from_definitions_with_interfaces(&definitions, &[], &[party_interface])
         .expect("interface link model projects")
 }
@@ -466,10 +294,7 @@ fn interface_link_model(customer_implements: bool, other_implements: bool) -> Mo
 fn decimal_unit_model(unit: &str) -> Model {
     model_from_json(vec![item_type(vec![
         json!({"id":"name", "type":{"kind":"text"}}),
-        json!({
-            "id":"amount",
-            "type":{"kind":"decimal", "scale":2, "unit":{"system":"ucum", "code":unit}}
-        }),
+        json!({ "id":"amount", "type":{"kind":"decimal", "scale":2, "unit":{"system":"ucum", "code":unit}} }),
     ])])
 }
 
@@ -487,19 +312,7 @@ pub(crate) fn model_set(model: &Model, scope: &serde_json::Value) -> String {
             let (namespace, name) = type_name
                 .rsplit_once('.')
                 .unwrap_or(("definitions_test", type_name));
-            json!({
-                "irVersion": "0.1",
-                "artifactId": format!("{type_name}.entity"),
-                "kind": "entity",
-                "namespace": namespace,
-                "name": name,
-                "version": "0.1.0",
-                "lifecycle": "draft",
-                "scope": scope,
-                "dependencies": [],
-                "provenance": {"source": "authoring_sdk"},
-                "payload": {"entityVersion": "2.0", "objectType": object_type}
-            })
+            json!({ "irVersion": "0.1", "artifactId": format!("{type_name}.entity"), "kind": "entity", "namespace": namespace, "name": name, "version": "0.1.0", "lifecycle": "draft", "scope": scope, "dependencies": [], "provenance": {"source": "authoring_sdk"}, "payload": {"entityVersion": "2.0", "objectType": object_type} })
         })
         .collect();
     artifacts.extend(model.interfaces().map(|interface| {
@@ -507,19 +320,7 @@ pub(crate) fn model_set(model: &Model, scope: &serde_json::Value) -> String {
         let (namespace, name) = type_name
             .rsplit_once('.')
             .unwrap_or(("definitions_test", type_name));
-        json!({
-            "irVersion": "0.1",
-            "artifactId": format!("{type_name}.interface"),
-            "kind": "entity",
-            "namespace": namespace,
-            "name": name,
-            "version": "0.1.0",
-            "lifecycle": "draft",
-            "scope": scope,
-            "dependencies": [],
-            "provenance": {"source": "authoring_sdk"},
-            "payload": {"entityVersion": "2.0", "interface": interface}
-        })
+        json!({ "irVersion": "0.1", "artifactId": format!("{type_name}.interface"), "kind": "entity", "namespace": namespace, "name": name, "version": "0.1.0", "lifecycle": "draft", "scope": scope, "dependencies": [], "provenance": {"source": "authoring_sdk"}, "payload": {"entityVersion": "2.0", "interface": interface} })
     }));
     let canonical_set = String::from_utf8(
         Value::from_json(json!(artifacts))
@@ -550,16 +351,7 @@ fn install_input(
 }
 
 fn layout_sidecar(x: i64) -> String {
-    let value = Value::from_json(json!({
-        "layoutVersion": "0.1",
-        "artifacts": {
-            "defs.Item.entity": {
-                "nodes": {
-                    "node-1": { "position": { "x": x, "y": 2 } }
-                }
-            }
-        }
-    }))
+    let value = Value::from_json(json!({ "layoutVersion": "0.1", "artifacts": { "defs.Item.entity": { "nodes": { "node-1": { "position": { "x": x, "y": 2 } } } } } }))
     .expect("layout sidecar is exact JSON");
     String::from_utf8(value.canonical_json().expect("layout canonicalizes"))
         .expect("layout is UTF-8")
@@ -600,6 +392,78 @@ fn batch(write: FactWriteRow, logical_time: u64) -> CommitBatch {
         writes: vec![write],
         ..CommitBatch::default()
     }
+}
+
+trait StoreExt {
+    fn try_inst(
+        &mut self,
+        model: &Model,
+        label: &str,
+        at: u64,
+        expected: Option<u64>,
+    ) -> Result<norn_cell::InstalledDefinitionSet, CellError>;
+    fn inst(
+        &mut self,
+        model: &Model,
+        label: &str,
+        at: u64,
+        expected: Option<u64>,
+    ) -> norn_cell::InstalledDefinitionSet {
+        self.try_inst(model, label, at, expected).expect("install")
+    }
+    fn defs(&self, version: Option<u64>) -> Option<norn_cell::InstalledDefinitionSet>;
+    fn put_at(&mut self, write: FactWriteRow, at: u64) -> CommitOutcome;
+    fn ledger_ok(&self) -> norn_cell::LedgerHead;
+    fn obj(&self, world: &str, ty: &str, key: &str) -> Option<norn_cell::ObjectRecord>;
+}
+
+impl StoreExt for CellStore {
+    fn try_inst(
+        &mut self,
+        model: &Model,
+        label: &str,
+        at: u64,
+        expected: Option<u64>,
+    ) -> Result<norn_cell::InstalledDefinitionSet, CellError> {
+        self.install_definitions(
+            model.clone(),
+            install_input(label, at, model),
+            expected,
+            "org_demo/dev",
+        )
+    }
+
+    fn defs(&self, version: Option<u64>) -> Option<norn_cell::InstalledDefinitionSet> {
+        self.read()
+            .installed_definitions(version)
+            .expect("installed definitions")
+    }
+
+    fn put_at(&mut self, write: FactWriteRow, at: u64) -> CommitOutcome {
+        self.commit(&batch(write, at)).expect("commit")
+    }
+
+    fn ledger_ok(&self) -> norn_cell::LedgerHead {
+        self.read().verify_ledger().expect("ledger")
+    }
+
+    fn obj(&self, world: &str, ty: &str, key: &str) -> Option<norn_cell::ObjectRecord> {
+        self.read().object(world, ty, key).expect("read")
+    }
+}
+
+fn assert_mig_refused<T: std::fmt::Debug>(r: Result<T, CellError>) {
+    let err = r.expect_err("expected migration refusal");
+    assert!(
+        matches!(err, CellError::DefinitionMigrationRefused(_)),
+        "got {err:?}"
+    );
+}
+
+fn seeded(model: &Model, label: &str) -> CellStore {
+    let mut store = CellStore::open_in_memory(model.clone()).expect("store opens");
+    store.inst(model, label, 1, Some(0));
+    store
 }
 
 /// Add large migration-budget fixture rows without sending huge values through
@@ -770,14 +634,12 @@ fn verified_definition_history_preserves_predecessors_without_raw_metadata() {
     let original = model(false);
     let mut store = CellStore::open_in_memory(original.clone()).expect("store opens");
     for version in 1..=3 {
-        store
-            .install_definitions(
-                original.clone(),
-                install_input(&format!("v{version}"), version, &original),
-                Some(version.checked_sub(1).expect("positive install version")),
-                "org_demo/dev",
-            )
-            .expect("consecutive install");
+        store.inst(
+            &original,
+            &format!("v{version}"),
+            version,
+            Some(version.checked_sub(1).expect("positive install version")),
+        );
     }
     let reader = store.read();
     let entries = reader.ledger(0).expect("retained install history");
@@ -828,38 +690,19 @@ fn definition_install_migrates_additive_columns_and_retains_versioned_history() 
     let changed = model(true);
     let mut store = CellStore::open_in_memory(original.clone()).expect("store opens");
 
-    let first = store
-        .install_definitions(
-            original.clone(),
-            install_input("v1", 1, &original),
-            Some(0),
-            "org_demo/dev",
-        )
-        .expect("seed v1 installs when the active version is zero");
+    let first = store.inst(&original, "v1", 1, Some(0));
     assert_eq!(first.version, 1);
     assert_eq!(first.commit_seq, 1);
 
-    let CommitOutcome::Committed(created) =
-        store.commit(&batch(put("Alpha", None), 2)).expect("create")
-    else {
+    let CommitOutcome::Committed(created) = store.put_at(put("Alpha", None), 2) else {
         panic!("create commits")
     };
     assert_eq!(created.body.definitions_version, 1);
 
-    let second = store
-        .install_definitions(
-            changed.clone(),
-            install_input("v2", 3, &changed),
-            Some(1),
-            "org_demo/dev",
-        )
-        .expect("additive optional property installs");
+    let second = store.inst(&changed, "v2", 3, Some(1));
     assert_eq!(second.version, 2);
     assert_eq!(second.commit_seq, 3);
-    assert_eq!(
-        store.read().installed_definitions(None).expect("active"),
-        Some(second)
-    );
+    assert_eq!(store.defs(None), Some(second));
     assert_eq!(
         store
             .read()
@@ -894,13 +737,9 @@ fn definition_install_migrates_additive_columns_and_retains_versioned_history() 
         Some(2)
     );
 
-    store
-        .commit(&batch(put("Alpha", Some("migrated")), 4))
-        .expect("new property writes");
+    store.put_at(put("Alpha", Some("migrated")), 4);
     let object = store
-        .read()
-        .object("main", "defs.Item", "item-1")
-        .expect("read")
+        .obj("main", "defs.Item", "item-1")
         .expect("object remains readable");
     assert_eq!(
         object.values.get("note").and_then(Value::as_str),
@@ -908,12 +747,7 @@ fn definition_install_migrates_additive_columns_and_retains_versioned_history() 
     );
     let stale = model(false);
     assert!(matches!(
-        store.install_definitions(
-            stale.clone(),
-            install_input("v3", 5, &stale),
-            Some(1),
-            "org_demo/dev"
-        ),
+        store.try_inst(&stale, "v3", 5, Some(1)),
         Err(CellError::DefinitionVersionConflict {
             expected: Some(1),
             actual: Some(2)
@@ -937,14 +771,7 @@ fn layout_snapshots_have_independent_revisions_and_share_definition_version_cas(
 
     // A semantic definition change with an omitted sidecar inherits the exact
     // prior bytes and does not advance the independent layout revision.
-    let second = store
-        .install_definitions(
-            expanded.clone(),
-            install_input("layout-v2", 2, &expanded),
-            Some(1),
-            "org_demo/dev",
-        )
-        .expect("omitted layout preserves the prior snapshot");
+    let second = store.inst(&expanded, "layout-v2", 2, Some(1));
     assert_eq!(second.layout.as_deref(), Some(first_layout.as_str()));
     assert_eq!(second.layout_revision, 1);
 
@@ -975,12 +802,7 @@ fn layout_snapshots_have_independent_revisions_and_share_definition_version_cas(
         Some(first_layout.as_str())
     );
     assert!(matches!(
-        store.install_definitions(
-            original.clone(),
-            install_input("stale", 5, &original),
-            Some(3),
-            "org_demo/dev"
-        ),
+        store.try_inst(&original, "stale", 5, Some(3)),
         Err(CellError::DefinitionVersionConflict {
             expected: Some(3),
             actual: Some(4)
@@ -992,27 +814,10 @@ fn layout_snapshots_have_independent_revisions_and_share_definition_version_cas(
 fn binding_sort_index_installs_and_retires_with_live_rows() {
     let original = model(false);
     let indexed = model_with_name_binding_index(&original);
-    let mut store = CellStore::open_in_memory(original.clone()).expect("store opens");
-    store
-        .install_definitions(
-            original.clone(),
-            install_input("binding-index-v1", 1, &original),
-            Some(0),
-            "org_demo/dev",
-        )
-        .expect("base definitions install");
-    store
-        .commit(&batch(put("Alpha", None), 2))
-        .expect("create a live row before index install");
+    let mut store = seeded(&original, "binding-index-v1");
+    store.put_at(put("Alpha", None), 2);
 
-    store
-        .install_definitions(
-            indexed.clone(),
-            install_input("binding-index-v2", 3, &indexed),
-            Some(1),
-            "org_demo/dev",
-        )
-        .expect("binding index installs over live rows");
+    store.inst(&indexed, "binding-index-v2", 3, Some(1));
     let limits = ReactiveLimits::from_profile(&norn_ir::ResourceLimitProfile::norn_limits_v1());
     let mut budget = DecodeBudget::new(&limits);
     let candidate_bytes = budget.remaining_bytes();
@@ -1034,80 +839,31 @@ fn binding_sort_index_installs_and_retires_with_live_rows() {
         Some(("item-1".to_owned(), "defs.Item".to_owned()))
     );
 
-    store
-        .install_definitions(
-            original.clone(),
-            install_input("binding-index-v3", 4, &original),
-            Some(2),
-            "org_demo/dev",
-        )
-        .expect("optional binding index can be removed with live rows");
+    store.inst(&original, "binding-index-v3", 4, Some(2));
 }
 
 #[test]
 fn removing_unique_key_named_for_binding_property_still_refuses_live_rows() {
-    let with_key = model_from_json(vec![json!({
-        "name":"defs.Item",
-        "properties":[{"id":"name", "type":{"kind":"text"}}],
-        "identity":[{
-            "name":"binding_property_name",
-            "properties":["name"]
-        }]
-    })]);
+    let with_key = model_from_json(vec![
+        json!({ "name":"defs.Item", "properties":[{"id":"name", "type":{"kind":"text"}}], "identity":[{ "name":"binding_property_name", "properties":["name"] }] }),
+    ]);
     let without_key = model(false);
-    let mut store = CellStore::open_in_memory(with_key.clone()).expect("store opens");
-    store
-        .install_definitions(
-            with_key.clone(),
-            install_input("binding-name-key-v1", 1, &with_key),
-            Some(0),
-            "org_demo/dev",
-        )
-        .expect("key definitions install");
-    store
-        .commit(&batch(put("Alpha", None), 2))
-        .expect("create a live row");
+    let mut store = seeded(&with_key, "binding-name-key-v1");
+    store.put_at(put("Alpha", None), 2);
 
-    assert!(matches!(
-        store.install_definitions(
-            without_key.clone(),
-            install_input("binding-name-key-v2", 3, &without_key),
-            Some(1),
-            "org_demo/dev"
-        ),
-        Err(CellError::DefinitionMigrationRefused(_))
-    ));
+    assert_mig_refused(store.try_inst(&without_key, "binding-name-key-v2", 3, Some(1)));
 }
 
 #[test]
 fn definition_install_canonicalizes_timestamp_defaults_for_existing_rows() {
     let original = model(false);
-    let mut store = CellStore::open_in_memory(original.clone()).expect("store opens");
-    store
-        .install_definitions(
-            original.clone(),
-            install_input("temporal-v1", 1, &original),
-            Some(0),
-            "org_demo/dev",
-        )
-        .expect("base definitions install");
-    store
-        .commit(&batch(put("Alpha", None), 2))
-        .expect("existing object commits");
+    let mut store = seeded(&original, "temporal-v1");
+    store.put_at(put("Alpha", None), 2);
 
     let candidate = temporal_default_model("2024-02-29T12:30:00+02:30");
-    store
-        .install_definitions(
-            candidate.clone(),
-            install_input("temporal-v2", 3, &candidate),
-            Some(1),
-            "org_demo/dev",
-        )
-        .expect("explicit offset timestamp default is admitted and normalized");
+    store.inst(&candidate, "temporal-v2", 3, Some(1));
     let object = store
-        .read()
-        .object(MAIN_WORLD, "defs.Item", "item-1")
-        .expect("object read succeeds")
+        .obj(MAIN_WORLD, "defs.Item", "item-1")
         .expect("existing object remains live");
     assert_eq!(
         object.values.get("occurred_at").and_then(Value::as_str),
@@ -1120,36 +876,21 @@ fn changed_invariant_scans_temporal_only_contracts_for_invalid_live_values() {
     for (date, should_install) in [("2025-02-29", false), ("2024-02-29", true)] {
         let original = temporal_contract_model(false);
         let candidate = temporal_contract_model(true);
-        let mut store = CellStore::open_in_memory(original.clone()).expect("store opens");
-        store
-            .install_definitions(
-                original.clone(),
-                install_input("temporal-check-v1", 1, &original),
-                Some(0),
-                "org_demo/dev",
-            )
-            .expect("original temporal contract installs");
-        store
-            .commit(&batch(
-                FactWriteRow::Put {
-                    object_type: "defs.Item".to_owned(),
-                    key: "item-1".to_owned(),
-                    values: BTreeMap::from([
-                        ("name".to_owned(), Value::String("Item".to_owned())),
-                        ("service_date".to_owned(), Value::String(date.to_owned())),
-                    ]),
-                },
-                2,
-            ))
-            .expect("low-level legacy row is stored for migration validation");
-        let before = store.read().verify_ledger().expect("ledger before install");
-
-        let result = store.install_definitions(
-            candidate.clone(),
-            install_input("temporal-check-v2", 3, &candidate),
-            Some(1),
-            "org_demo/dev",
+        let mut store = seeded(&original, "temporal-check-v1");
+        store.put_at(
+            FactWriteRow::Put {
+                object_type: "defs.Item".to_owned(),
+                key: "item-1".to_owned(),
+                values: BTreeMap::from([
+                    ("name".to_owned(), Value::String("Item".to_owned())),
+                    ("service_date".to_owned(), Value::String(date.to_owned())),
+                ]),
+            },
+            2,
         );
+        let before = store.ledger_ok();
+
+        let result = store.try_inst(&candidate, "temporal-check-v2", 3, Some(1));
         if should_install {
             result.expect("valid temporal value allows candidate invariant install");
         } else {
@@ -1170,18 +911,8 @@ fn changed_invariant_scans_temporal_only_contracts_for_invalid_live_values() {
                 violations[0].outcome,
                 norn_ir::DataQualityOutcome::NotSatisfied
             );
-            assert_eq!(
-                store
-                    .read()
-                    .installed_definitions(None)
-                    .expect("active definitions remain readable")
-                    .map(|installed| installed.version),
-                Some(1)
-            );
-            assert_eq!(
-                store.read().verify_ledger().expect("ledger after refusal"),
-                before
-            );
+            assert_eq!(store.defs(None).map(|installed| installed.version), Some(1));
+            assert_eq!(store.ledger_ok(), before);
         }
     }
 }
@@ -1189,110 +920,37 @@ fn changed_invariant_scans_temporal_only_contracts_for_invalid_live_values() {
 #[test]
 fn removing_a_property_with_live_values_refuses_the_migration() {
     let original = model(true);
-    let mut store = CellStore::open_in_memory(original.clone()).expect("store opens");
-    store
-        .install_definitions(
-            original.clone(),
-            install_input("v1", 1, &original),
-            Some(0),
-            "org_demo/dev",
-        )
-        .expect("seed installs");
-    store
-        .commit(&batch(put("Alpha", Some("live")), 2))
-        .expect("create");
+    let mut store = seeded(&original, "v1");
+    store.put_at(put("Alpha", Some("live")), 2);
 
     let candidate = model(false);
-    assert!(matches!(
-        store.install_definitions(
-            candidate.clone(),
-            install_input("v2", 3, &candidate),
-            Some(1),
-            "org_demo/dev"
-        ),
-        Err(CellError::DefinitionMigrationRefused(_))
-    ));
-    assert_eq!(
-        store
-            .read()
-            .installed_definitions(None)
-            .expect("active")
-            .map(|set| set.version),
-        Some(1)
-    );
-    assert_eq!(
-        store
-            .read()
-            .verify_ledger()
-            .expect("ledger verifies")
-            .commits,
-        2
-    );
+    assert_mig_refused(store.try_inst(&candidate, "v2", 3, Some(1)));
+    assert_eq!(store.defs(None).map(|set| set.version), Some(1));
+    assert_eq!(store.ledger_ok().commits, 2);
 }
 
 #[test]
 fn removing_a_type_with_live_rows_refuses_without_committing() {
     let original = model_from_json(vec![
         item_type(vec![json!({"id":"name", "type":{"kind":"text"}})]),
-        json!({
-            "name":"defs.Other",
-            "properties":[{"id":"name", "type":{"kind":"text"}}]
-        }),
+        json!({ "name":"defs.Other", "properties":[{"id":"name", "type":{"kind":"text"}}] }),
     ]);
     let candidate = model(false);
-    let mut store = CellStore::open_in_memory(original.clone()).expect("store opens");
-    store
-        .install_definitions(
-            original.clone(),
-            install_input("v1", 1, &original),
-            Some(0),
-            "org_demo/dev",
-        )
-        .expect("seed installs");
-    store
-        .commit(&batch(put_type("defs.Other", "other-1", "Other", None), 2))
-        .expect("create live other row");
+    let mut store = seeded(&original, "v1");
+    store.put_at(put_type("defs.Other", "other-1", "Other", None), 2);
 
-    assert!(matches!(
-        store.install_definitions(
-            candidate.clone(),
-            install_input("v2", 3, &candidate),
-            Some(1),
-            "org_demo/dev"
-        ),
-        Err(CellError::DefinitionMigrationRefused(_))
-    ));
-    assert_eq!(
-        store
-            .read()
-            .installed_definitions(None)
-            .expect("active set")
-            .map(|set| set.version),
-        Some(1)
-    );
-    assert_eq!(store.read().verify_ledger().expect("ledger").commits, 2);
+    assert_mig_refused(store.try_inst(&candidate, "v2", 3, Some(1)));
+    assert_eq!(store.defs(None).map(|set| set.version), Some(1));
+    assert_eq!(store.ledger_ok().commits, 2);
 }
 
 #[test]
 fn removing_a_link_with_live_rows_refuses_without_committing() {
-    let linked = model_from_json(vec![json!({
-        "name":"defs.Item",
-        "properties":[{"id":"name", "type":{"kind":"text"}}],
-        "links":[{
-            "id":"next", "target":"defs.Item",
-            "cardinality":{"to":"many", "from":"many"}
-        }]
-    })]);
+    let linked = model_from_json(vec![
+        json!({ "name":"defs.Item", "properties":[{"id":"name", "type":{"kind":"text"}}], "links":[{ "id":"next", "target":"defs.Item", "cardinality":{"to":"many", "from":"many"} }] }),
+    ]);
     let unlinked = model(false);
-    let mut store = CellStore::open_in_memory(linked.clone()).expect("store opens");
-    store
-        .install_definitions(
-            linked.clone(),
-            install_input("v1", 1, &linked),
-            Some(0),
-            "org_demo/dev",
-        )
-        .expect("seed installs");
+    let mut store = seeded(&linked, "v1");
     store
         .commit(&CommitBatch {
             world: MAIN_WORLD.to_owned(),
@@ -1314,39 +972,16 @@ fn removing_a_link_with_live_rows_refuses_without_committing() {
         })
         .expect("create live link");
 
-    assert!(matches!(
-        store.install_definitions(
-            unlinked.clone(),
-            install_input("v2", 3, &unlinked),
-            Some(1),
-            "org_demo/dev"
-        ),
-        Err(CellError::DefinitionMigrationRefused(_))
-    ));
-    assert_eq!(
-        store
-            .read()
-            .installed_definitions(None)
-            .expect("active set")
-            .map(|set| set.version),
-        Some(1)
-    );
-    assert_eq!(store.read().verify_ledger().expect("ledger").commits, 2);
+    assert_mig_refused(store.try_inst(&unlinked, "v2", 3, Some(1)));
+    assert_eq!(store.defs(None).map(|set| set.version), Some(1));
+    assert_eq!(store.ledger_ok().commits, 2);
 }
 
 #[test]
 fn adding_owned_collection_refuses_preexisting_child_facts_without_manifest_migration() {
     let legacy = parent_rows_migration_model(false);
     let candidate = parent_rows_migration_model(true);
-    let mut store = CellStore::open_in_memory(legacy.clone()).expect("store opens");
-    store
-        .install_definitions(
-            legacy.clone(),
-            install_input("owned-rows-v1", 1, &legacy),
-            Some(0),
-            "org_demo/dev",
-        )
-        .expect("legacy definitions install");
+    let mut store = seeded(&legacy, "owned-rows-v1");
     store
         .commit(&CommitBatch {
             world: MAIN_WORLD.to_owned(),
@@ -1366,60 +1001,31 @@ fn adding_owned_collection_refuses_preexisting_child_facts_without_manifest_migr
         .expect("an unowned child fact can predate the collection declaration");
 
     let input = install_input("owned-rows-v2", 3, &candidate);
-    let before = store.read().verify_ledger().expect("ledger before check");
-    assert!(matches!(
-        store.check_definitions_in_scope(&candidate, &input, Some(1), "org_demo/dev"),
-        Err(CellError::DefinitionMigrationRefused(_))
+    let before = store.ledger_ok();
+    assert_mig_refused(store.check_definitions_in_scope(
+        &candidate,
+        &input,
+        Some(1),
+        "org_demo/dev",
     ));
-    assert!(matches!(
-        store.install_definitions(candidate.clone(), input, Some(1), "org_demo/dev"),
-        Err(CellError::DefinitionMigrationRefused(_))
+    assert_mig_refused(store.install_definitions(
+        candidate.clone(),
+        input,
+        Some(1),
+        "org_demo/dev",
     ));
-    assert_eq!(
-        store.read().verify_ledger().expect("ledger after refusal"),
-        before
-    );
-    assert_eq!(
-        store
-            .read()
-            .installed_definitions(None)
-            .expect("active definitions")
-            .map(|installed| installed.version),
-        Some(1)
-    );
+    assert_eq!(store.ledger_ok(), before);
+    assert_eq!(store.defs(None).map(|installed| installed.version), Some(1));
 
-    let mut empty_store = CellStore::open_in_memory(legacy.clone()).expect("empty store opens");
-    empty_store
-        .install_definitions(
-            legacy.clone(),
-            install_input("owned-rows-empty-v1", 1, &legacy),
-            Some(0),
-            "org_demo/dev",
-        )
-        .expect("empty legacy definitions install");
-    empty_store
-        .install_definitions(
-            candidate.clone(),
-            install_input("owned-rows-empty-v2", 2, &candidate),
-            Some(1),
-            "org_demo/dev",
-        )
-        .expect("ownership can be introduced while affected live data is absent");
+    let mut empty_store = seeded(&legacy, "owned-rows-empty-v1");
+    empty_store.inst(&candidate, "owned-rows-empty-v2", 2, Some(1));
 }
 
 #[test]
 fn removing_owned_collection_refuses_live_child_rows_and_parent_links() {
     let previous = parent_rows_migration_model(true);
     let candidate = parent_rows_migration_model(false);
-    let mut store = CellStore::open_in_memory(previous.clone()).expect("store opens");
-    store
-        .install_definitions(
-            previous.clone(),
-            install_input("owned-rows-remove-v1", 1, &previous),
-            Some(0),
-            "org_demo/dev",
-        )
-        .expect("owned collection installs");
+    let mut store = seeded(&previous, "owned-rows-remove-v1");
     store
         .commit(&CommitBatch {
             world: MAIN_WORLD.to_owned(),
@@ -1456,52 +1062,23 @@ fn removing_owned_collection_refuses_live_child_rows_and_parent_links() {
         })
         .expect("seed live owned child and parent link");
 
-    let before = store.read().verify_ledger().expect("ledger before check");
-    assert!(matches!(
-        store.check_definitions_in_scope(
-            &candidate,
-            &install_input("owned-rows-remove-v2", 3, &candidate),
-            Some(1),
-            "org_demo/dev"
-        ),
-        Err(CellError::DefinitionMigrationRefused(_))
+    let before = store.ledger_ok();
+    assert_mig_refused(store.check_definitions_in_scope(
+        &candidate,
+        &install_input("owned-rows-remove-v2", 3, &candidate),
+        Some(1),
+        "org_demo/dev",
     ));
-    assert!(matches!(
-        store.install_definitions(
-            candidate.clone(),
-            install_input("owned-rows-remove-v2", 3, &candidate),
-            Some(1),
-            "org_demo/dev"
-        ),
-        Err(CellError::DefinitionMigrationRefused(_))
-    ));
-    assert_eq!(
-        store.read().verify_ledger().expect("ledger after refusal"),
-        before
-    );
-    assert_eq!(
-        store
-            .read()
-            .installed_definitions(None)
-            .expect("active definitions")
-            .map(|installed| installed.version),
-        Some(1)
-    );
+    assert_mig_refused(store.try_inst(&candidate, "owned-rows-remove-v2", 3, Some(1)));
+    assert_eq!(store.ledger_ok(), before);
+    assert_eq!(store.defs(None).map(|installed| installed.version), Some(1));
 }
 
 #[test]
 fn removing_owned_collection_refuses_a_live_manifest_even_without_rows() {
     let previous = parent_rows_migration_model(true);
     let candidate = parent_rows_migration_model(false);
-    let mut store = CellStore::open_in_memory(previous.clone()).expect("store opens");
-    store
-        .install_definitions(
-            previous.clone(),
-            install_input("owned-rows-manifest-remove-v1", 1, &previous),
-            Some(0),
-            "org_demo/dev",
-        )
-        .expect("owned collection installs");
+    let mut store = seeded(&previous, "owned-rows-manifest-remove-v1");
     store
         .commit(&CommitBatch {
             world: MAIN_WORLD.to_owned(),
@@ -1537,68 +1114,37 @@ fn removing_owned_collection_refuses_a_live_manifest_even_without_rows() {
         })
         .expect("seed parent and empty manifest");
 
-    let before = store.read().verify_ledger().expect("ledger before check");
-    assert!(matches!(
-        store.check_definitions_in_scope(
-            &candidate,
-            &install_input("owned-rows-manifest-remove-v2", 3, &candidate),
-            Some(1),
-            "org_demo/dev"
-        ),
-        Err(CellError::DefinitionMigrationRefused(_))
+    let before = store.ledger_ok();
+    assert_mig_refused(store.check_definitions_in_scope(
+        &candidate,
+        &install_input("owned-rows-manifest-remove-v2", 3, &candidate),
+        Some(1),
+        "org_demo/dev",
     ));
-    assert_eq!(
-        store.read().verify_ledger().expect("ledger after refusal"),
-        before
-    );
+    assert_eq!(store.ledger_ok(), before);
 }
 
 #[test]
 fn removing_an_inherited_lifecycle_state_with_live_objects_refuses() {
     let original = lifecycle_model(false);
     let candidate = lifecycle_model(true);
-    let mut store = CellStore::open_in_memory(original.clone()).expect("store opens");
-    store
-        .install_definitions(
-            original.clone(),
-            install_input("v1", 1, &original),
-            Some(0),
-            "org_demo/dev",
-        )
-        .expect("seed installs");
+    let mut store = seeded(&original, "v1");
     let values = BTreeMap::from([
         ("name".to_owned(), Value::String("Child".to_owned())),
         ("status".to_owned(), Value::String("active".to_owned())),
     ]);
-    store
-        .commit(&batch(
-            FactWriteRow::Put {
-                object_type: "defs.Child".to_owned(),
-                key: "child-1".to_owned(),
-                values,
-            },
-            2,
-        ))
-        .expect("create child in inherited state");
-
-    assert!(matches!(
-        store.install_definitions(
-            candidate.clone(),
-            install_input("v2", 3, &candidate),
-            Some(1),
-            "org_demo/dev"
-        ),
-        Err(CellError::DefinitionMigrationRefused(_))
-    ));
-    assert_eq!(
-        store
-            .read()
-            .installed_definitions(None)
-            .expect("active set")
-            .map(|set| set.version),
-        Some(1)
+    store.put_at(
+        FactWriteRow::Put {
+            object_type: "defs.Child".to_owned(),
+            key: "child-1".to_owned(),
+            values,
+        },
+        2,
     );
-    assert_eq!(store.read().verify_ledger().expect("ledger").commits, 2);
+
+    assert_mig_refused(store.try_inst(&candidate, "v2", 3, Some(1)));
+    assert_eq!(store.defs(None).map(|set| set.version), Some(1));
+    assert_eq!(store.ledger_ok().commits, 2);
 }
 
 #[test]
@@ -1606,92 +1152,36 @@ fn tightened_enum_contract_accepts_compatible_values_and_refuses_live_violations
     let original = enum_model(&["open", "closed"]);
     let candidate = enum_model(&["open"]);
 
-    let mut compatible_store = CellStore::open_in_memory(original.clone()).expect("store opens");
-    compatible_store
-        .install_definitions(
-            original.clone(),
-            install_input("enum-v1", 1, &original),
-            Some(0),
-            "org_demo/dev",
-        )
-        .expect("seed installs");
-    compatible_store
-        .commit(&batch(
-            FactWriteRow::Put {
-                object_type: "defs.Item".to_owned(),
-                key: "item-1".to_owned(),
-                values: BTreeMap::from([
-                    ("name".to_owned(), Value::String("Open".to_owned())),
-                    ("status".to_owned(), Value::String("open".to_owned())),
-                ]),
-            },
-            2,
-        ))
-        .expect("create compatible row");
-    compatible_store
-        .install_definitions(
-            candidate.clone(),
-            install_input("enum-v2-compatible", 3, &candidate),
-            Some(1),
-            "org_demo/dev",
-        )
-        .expect("narrowing with compatible live value installs");
-    assert_eq!(
-        compatible_store
-            .read()
-            .installed_definitions(None)
-            .expect("active set")
-            .map(|set| set.version),
-        Some(2)
+    let mut compatible_store = seeded(&original, "enum-v1");
+    compatible_store.put_at(
+        FactWriteRow::Put {
+            object_type: "defs.Item".to_owned(),
+            key: "item-1".to_owned(),
+            values: BTreeMap::from([
+                ("name".to_owned(), Value::String("Open".to_owned())),
+                ("status".to_owned(), Value::String("open".to_owned())),
+            ]),
+        },
+        2,
     );
+    compatible_store.inst(&candidate, "enum-v2-compatible", 3, Some(1));
+    assert_eq!(compatible_store.defs(None).map(|set| set.version), Some(2));
 
-    let mut violating_store = CellStore::open_in_memory(original.clone()).expect("store opens");
-    violating_store
-        .install_definitions(
-            original.clone(),
-            install_input("enum-v1", 1, &original),
-            Some(0),
-            "org_demo/dev",
-        )
-        .expect("seed installs");
-    violating_store
-        .commit(&batch(
-            FactWriteRow::Put {
-                object_type: "defs.Item".to_owned(),
-                key: "item-1".to_owned(),
-                values: BTreeMap::from([
-                    ("name".to_owned(), Value::String("Closed".to_owned())),
-                    ("status".to_owned(), Value::String("closed".to_owned())),
-                ]),
-            },
-            2,
-        ))
-        .expect("create violating row");
-    assert!(matches!(
-        violating_store.install_definitions(
-            candidate.clone(),
-            install_input("enum-v2-invalid", 3, &candidate),
-            Some(1),
-            "org_demo/dev"
-        ),
-        Err(CellError::DefinitionMigrationRefused(_))
-    ));
-    assert_eq!(
-        violating_store
-            .read()
-            .installed_definitions(None)
-            .expect("active set")
-            .map(|set| set.version),
-        Some(1)
+    let mut violating_store = seeded(&original, "enum-v1");
+    violating_store.put_at(
+        FactWriteRow::Put {
+            object_type: "defs.Item".to_owned(),
+            key: "item-1".to_owned(),
+            values: BTreeMap::from([
+                ("name".to_owned(), Value::String("Closed".to_owned())),
+                ("status".to_owned(), Value::String("closed".to_owned())),
+            ]),
+        },
+        2,
     );
-    assert_eq!(
-        violating_store
-            .read()
-            .verify_ledger()
-            .expect("ledger")
-            .commits,
-        2
-    );
+    assert_mig_refused(violating_store.try_inst(&candidate, "enum-v2-invalid", 3, Some(1)));
+    assert_eq!(violating_store.defs(None).map(|set| set.version), Some(1));
+    assert_eq!(violating_store.ledger_ok().commits, 2);
 }
 
 #[test]
@@ -1701,65 +1191,38 @@ fn first_install_validates_all_legacy_live_values_with_a_bounded_candidate_scan(
 
     for (value, should_install) in [("a", true), ("b", false)] {
         let mut store = CellStore::open_in_memory(original.clone()).expect("store opens");
-        store
-            .commit(&batch(
-                FactWriteRow::Put {
-                    object_type: "defs.Item".to_owned(),
-                    key: "legacy".to_owned(),
-                    values: BTreeMap::from([
-                        ("name".to_owned(), Value::String("Legacy".to_owned())),
-                        ("status".to_owned(), Value::String(value.to_owned())),
-                    ]),
-                },
-                1,
-            ))
-            .expect("legacy row is valid under the seed model");
-        assert!(
-            store
-                .read()
-                .installed_definitions(None)
-                .expect("no installed set")
-                .is_none()
+        store.put_at(
+            FactWriteRow::Put {
+                object_type: "defs.Item".to_owned(),
+                key: "legacy".to_owned(),
+                values: BTreeMap::from([
+                    ("name".to_owned(), Value::String("Legacy".to_owned())),
+                    ("status".to_owned(), Value::String(value.to_owned())),
+                ]),
+            },
+            1,
         );
-        let before = store.read().verify_ledger().expect("ledger before install");
+        assert!(store.defs(None).is_none());
+        let before = store.ledger_ok();
 
-        let result = store.install_definitions(
-            candidate.clone(),
-            install_input("legacy-candidate", 2, &candidate),
-            Some(0),
-            "org_demo/dev",
-        );
+        let result = store.try_inst(&candidate, "legacy-candidate", 2, Some(0));
         if should_install {
             assert_eq!(result.expect("compatible legacy value installs").version, 1);
         } else {
-            assert!(matches!(
-                result,
-                Err(CellError::DefinitionMigrationRefused(_))
-            ));
-            assert!(
-                store
-                    .read()
-                    .installed_definitions(None)
-                    .expect("legacy history remains absent")
-                    .is_none()
+            assert_mig_refused(result);
+            assert!(store.defs(None).is_none());
+            assert_eq!(store.ledger_ok(), before);
+            store.put_at(
+                FactWriteRow::Put {
+                    object_type: "defs.Item".to_owned(),
+                    key: "still-usable".to_owned(),
+                    values: BTreeMap::from([
+                        ("name".to_owned(), Value::String("Still usable".to_owned())),
+                        ("status".to_owned(), Value::String("b".to_owned())),
+                    ]),
+                },
+                2,
             );
-            assert_eq!(
-                store.read().verify_ledger().expect("ledger after refusal"),
-                before
-            );
-            store
-                .commit(&batch(
-                    FactWriteRow::Put {
-                        object_type: "defs.Item".to_owned(),
-                        key: "still-usable".to_owned(),
-                        values: BTreeMap::from([
-                            ("name".to_owned(), Value::String("Still usable".to_owned())),
-                            ("status".to_owned(), Value::String("b".to_owned())),
-                        ]),
-                    },
-                    2,
-                ))
-                .expect("refusal leaves the legacy model active");
         }
     }
 }
@@ -1770,26 +1233,11 @@ fn definition_install_validates_candidate_invariants_over_live_values() {
     let candidate = total_invariant_model(true, None, true);
 
     for (total, should_install) in [(-1, false), (7, true)] {
-        let mut store = CellStore::open_in_memory(original.clone()).expect("store opens");
-        store
-            .install_definitions(
-                original.clone(),
-                install_input("invariant-v1", 1, &original),
-                Some(0),
-                "org_demo/dev",
-            )
-            .expect("invariant-free seed installs");
-        store
-            .commit(&batch(put_total("defs.Item", "item-1", total), 2))
-            .expect("legacy value commits without an invariant");
-        let before = store.read().verify_ledger().expect("ledger before install");
+        let mut store = seeded(&original, "invariant-v1");
+        store.put_at(put_total("defs.Item", "item-1", total), 2);
+        let before = store.ledger_ok();
 
-        let result = store.install_definitions(
-            candidate.clone(),
-            install_input("invariant-v2", 3, &candidate),
-            Some(1),
-            "org_demo/dev",
-        );
+        let result = store.try_inst(&candidate, "invariant-v2", 3, Some(1));
         if should_install {
             assert_eq!(result.expect("valid object allows install").version, 2);
         } else {
@@ -1806,18 +1254,8 @@ fn definition_install_validates_candidate_invariants_over_live_values() {
             assert_eq!(violations[0].object.object_type, "defs.Item");
             assert_eq!(violations[0].object.id, "item-1");
             assert_eq!(violations[0].id.as_str(), "non_negative_total");
-            assert_eq!(
-                store
-                    .read()
-                    .installed_definitions(None)
-                    .expect("active definitions remain readable")
-                    .map(|installed| installed.version),
-                Some(1)
-            );
-            assert_eq!(
-                store.read().verify_ledger().expect("ledger after refusal"),
-                before
-            );
+            assert_eq!(store.defs(None).map(|installed| installed.version), Some(1));
+            assert_eq!(store.ledger_ok(), before);
         }
     }
 }
@@ -1826,15 +1264,7 @@ fn definition_install_validates_candidate_invariants_over_live_values() {
 fn quality_only_invariant_install_skips_scan_of_live_nonconforming_rows() {
     let original = model(false);
     let candidate = name_quality_invariant_model("false");
-    let mut store = CellStore::open_in_memory(original.clone()).expect("store opens");
-    store
-        .install_definitions(
-            original.clone(),
-            install_input("quality-only-v1", 1, &original),
-            Some(0),
-            "org_demo/dev",
-        )
-        .expect("invariant-free seed installs");
+    let mut store = seeded(&original, "quality-only-v1");
     let mut rows = CommitBatch {
         world: MAIN_WORLD.to_owned(),
         scope: "org_demo/dev".to_owned(),
@@ -1850,23 +1280,11 @@ fn quality_only_invariant_install_skips_scan_of_live_nonconforming_rows() {
 
     assert_eq!(
         store
-            .install_definitions(
-                candidate.clone(),
-                install_input("quality-only-v2", 3, &candidate),
-                Some(1),
-                "org_demo/dev",
-            )
-            .expect("quality expectations do not scan/refuse nonconforming rows")
+            .inst(&candidate, "quality-only-v2", 3, Some(1))
             .version,
         2
     );
-    assert!(
-        store
-            .read()
-            .object(MAIN_WORLD, "defs.Item", "quality-0")
-            .expect("quality row reads")
-            .is_some()
-    );
+    assert!(store.obj(MAIN_WORLD, "defs.Item", "quality-0").is_some());
 }
 
 #[test]
@@ -1876,20 +1294,10 @@ fn first_install_checks_new_default_values_before_activating_invariants() {
     for (default, should_install) in [(-1, false), (1, true)] {
         let candidate = total_invariant_model(true, Some(default), true);
         let mut store = CellStore::open_in_memory(original.clone()).expect("store opens");
-        store
-            .commit(&batch(
-                put_type("defs.Item", "defaulted", "Defaulted", None),
-                1,
-            ))
-            .expect("legacy object commits without total");
-        let before = store.read().verify_ledger().expect("ledger before install");
+        store.put_at(put_type("defs.Item", "defaulted", "Defaulted", None), 1);
+        let before = store.ledger_ok();
 
-        let result = store.install_definitions(
-            candidate.clone(),
-            install_input("default-invariant", 2, &candidate),
-            Some(0),
-            "org_demo/dev",
-        );
+        let result = store.try_inst(&candidate, "default-invariant", 2, Some(0));
         if should_install {
             let installed = result.unwrap_or_else(|error| {
                 panic!("non-negative default {default} should allow install; got {error:?}")
@@ -1897,9 +1305,7 @@ fn first_install_checks_new_default_values_before_activating_invariants() {
             assert_eq!(installed.version, 1);
             assert_eq!(
                 store
-                    .read()
-                    .object(MAIN_WORLD, "defs.Item", "defaulted")
-                    .expect("object reads")
+                    .obj(MAIN_WORLD, "defs.Item", "defaulted")
                     .expect("object remains live")
                     .values
                     .get("total")
@@ -1911,22 +1317,11 @@ fn first_install_checks_new_default_values_before_activating_invariants() {
                 matches!(&result, Err(CellError::DefinitionInvariantViolation { .. })),
                 "negative candidate default should refuse with an invariant violation; got {result:?}"
             );
-            assert!(
-                store
-                    .read()
-                    .installed_definitions(None)
-                    .expect("active definitions remain absent")
-                    .is_none()
-            );
-            assert_eq!(
-                store.read().verify_ledger().expect("ledger after refusal"),
-                before
-            );
+            assert!(store.defs(None).is_none());
+            assert_eq!(store.ledger_ok(), before);
             assert!(
                 !store
-                    .read()
-                    .object(MAIN_WORLD, "defs.Item", "defaulted")
-                    .expect("legacy object reads")
+                    .obj(MAIN_WORLD, "defs.Item", "defaulted")
                     .expect("legacy object remains live")
                     .values
                     .contains_key("total"),
@@ -1935,13 +1330,7 @@ fn first_install_checks_new_default_values_before_activating_invariants() {
             let clean_candidate = total_invariant_model(true, Some(1), true);
             assert_eq!(
                 store
-                    .install_definitions(
-                        clean_candidate.clone(),
-                        install_input("default-invariant-retry", 3, &clean_candidate),
-                        Some(0),
-                        "org_demo/dev",
-                    )
-                    .expect("failed DDL was rolled back and can be retried")
+                    .inst(&clean_candidate, "default-invariant-retry", 3, Some(0))
                     .version,
                 1
             );
@@ -1953,65 +1342,30 @@ fn first_install_checks_new_default_values_before_activating_invariants() {
 fn inherited_candidate_invariant_checks_live_subtype_values() {
     let original = inherited_total_invariant_model(false);
     let candidate = inherited_total_invariant_model(true);
-    let mut store = CellStore::open_in_memory(original.clone()).expect("store opens");
-    store
-        .install_definitions(
-            original.clone(),
-            install_input("inherited-v1", 1, &original),
-            Some(0),
-            "org_demo/dev",
-        )
-        .expect("invariant-free seed installs");
-    store
-        .commit(&batch(put_total("defs.Child", "child-1", -4), 2))
-        .expect("subtype value commits without invariant");
+    let mut store = seeded(&original, "inherited-v1");
+    store.put_at(put_total("defs.Child", "child-1", -4), 2);
 
-    let result = store.install_definitions(
-        candidate.clone(),
-        install_input("inherited-v2", 3, &candidate),
-        Some(1),
-        "org_demo/dev",
-    );
+    let result = store.try_inst(&candidate, "inherited-v2", 3, Some(1));
     assert!(matches!(
         result,
         Err(CellError::DefinitionInvariantViolation { violations, .. })
             if violations.iter().any(|finding| finding.object.object_type == "defs.Child")
     ));
-    assert_eq!(
-        store
-            .read()
-            .installed_definitions(None)
-            .expect("active definitions remain readable")
-            .map(|installed| installed.version),
-        Some(1)
-    );
+    assert_eq!(store.defs(None).map(|installed| installed.version), Some(1));
 }
 
 #[test]
 fn interface_invariant_scan_includes_objects_in_other_worlds() {
     let original = interface_total_invariant_model(false);
     let candidate = interface_total_invariant_model(true);
-    let mut store = CellStore::open_in_memory(original.clone()).expect("store opens");
-    store
-        .install_definitions(
-            original.clone(),
-            install_input("interface-v1", 1, &original),
-            Some(0),
-            "org_demo/dev",
-        )
-        .expect("invariant-free interface seed installs");
+    let mut store = seeded(&original, "interface-v1");
     let mut write = batch(put_total("defs.Item", "other-world-item", -1), 2);
     write.world = "simulation-17".to_owned();
     store
         .commit(&write)
         .expect("other-world value commits without invariant");
 
-    let result = store.install_definitions(
-        candidate.clone(),
-        install_input("interface-v2", 3, &candidate),
-        Some(1),
-        "org_demo/dev",
-    );
+    let result = store.try_inst(&candidate, "interface-v2", 3, Some(1));
     assert!(matches!(
         result,
         Err(CellError::DefinitionInvariantViolation { violations, .. })
@@ -2026,56 +1380,17 @@ fn interface_invariant_scan_includes_objects_in_other_worlds() {
 
 #[test]
 fn installing_a_new_invariant_bearing_type_with_no_live_rows_succeeds() {
-    let original = model_from_json(vec![json!({
-        "name":"defs.Base",
-        "properties":[
-            {"id":"name", "type":{"kind":"text"}},
-            {"id":"total", "type":{"kind":"integer"}}
-        ]
-    })]);
-    let candidate = model_from_json(vec![
-        json!({
-            "name":"defs.Base",
-            "properties":[
-                {"id":"name", "type":{"kind":"text"}},
-                {"id":"total", "type":{"kind":"integer"}}
-            ]
-        }),
-        json!({
-            "name":"defs.Child",
-            "extends":"defs.Base",
-            "invariants":[{
-                "id":"non_negative_total",
-                "expression":"self.total >= 0",
-                "message":"total must be non-negative"
-            }]
-        }),
+    let original = model_from_json(vec![
+        json!({ "name":"defs.Base", "properties":[{"id":"name", "type":{"kind":"text"}}, {"id":"total", "type":{"kind":"integer"}}] }),
     ]);
-    let mut store = CellStore::open_in_memory(original.clone()).expect("store opens");
-    store
-        .install_definitions(
-            original.clone(),
-            install_input("new-type-v1", 1, &original),
-            Some(0),
-            "org_demo/dev",
-        )
-        .expect("base definitions install");
-    store
-        .commit(&batch(put_total("defs.Base", "base-1", -3), 2))
-        .expect("base value has no candidate child invariant");
+    let candidate = model_from_json(vec![
+        json!({ "name":"defs.Base", "properties":[{"id":"name", "type":{"kind":"text"}}, {"id":"total", "type":{"kind":"integer"}}] }),
+        json!({ "name":"defs.Child", "extends":"defs.Base", "invariants":[{ "id":"non_negative_total", "expression":"self.total >= 0", "message":"total must be non-negative" }] }),
+    ]);
+    let mut store = seeded(&original, "new-type-v1");
+    store.put_at(put_total("defs.Base", "base-1", -3), 2);
 
-    assert_eq!(
-        store
-            .install_definitions(
-                candidate.clone(),
-                install_input("new-type-v2", 3, &candidate),
-                Some(1),
-                "org_demo/dev",
-            )
-            .expect("new concrete types have no existing rows to check")
-            .version,
-        2
-    );
+    assert_eq!(store.inst(&candidate, "new-type-v2", 3, Some(1)).version, 2);
 }
 
 #[test]
@@ -2084,35 +1399,16 @@ fn unrelated_definition_install_skips_unchanged_invariants_on_known_bad_rows() {
     let candidate = model_from_json(vec![
         serde_json::to_value(original.object_types().next().expect("item type"))
             .expect("item serializes"),
-        serde_json::from_value(json!({
-            "name":"defs.Other",
-            "properties":[{"id":"name", "type":{"kind":"text"}}]
-        }))
+        serde_json::from_value(
+            json!({ "name":"defs.Other", "properties":[{"id":"name", "type":{"kind":"text"}}] }),
+        )
         .expect("other type decodes"),
     ]);
-    let mut store = CellStore::open_in_memory(original.clone()).expect("store opens");
-    store
-        .install_definitions(
-            original.clone(),
-            install_input("quality-v1", 1, &original),
-            Some(0),
-            "org_demo/dev",
-        )
-        .expect("invariant definitions install");
-    store
-        .commit(&batch(put_total("defs.Item", "known-bad", -1), 2))
-        .expect("the store records an existing quality defect");
+    let mut store = seeded(&original, "quality-v1");
+    store.put_at(put_total("defs.Item", "known-bad", -1), 2);
 
     assert_eq!(
-        store
-            .install_definitions(
-                candidate.clone(),
-                install_input("unrelated-v2", 3, &candidate),
-                Some(1),
-                "org_demo/dev",
-            )
-            .expect("unchanged invariant contract does not revalidate unrelated rows")
-            .version,
+        store.inst(&candidate, "unrelated-v2", 3, Some(1)).version,
         2
     );
 }
@@ -2121,15 +1417,7 @@ fn unrelated_definition_install_skips_unchanged_invariants_on_known_bad_rows() {
 fn candidate_invariant_scan_caps_findings_after_paging() {
     let original = total_invariant_model(true, None, false);
     let candidate = total_invariant_model(true, None, true);
-    let mut store = CellStore::open_in_memory(original.clone()).expect("store opens");
-    store
-        .install_definitions(
-            original.clone(),
-            install_input("many-v1", 1, &original),
-            Some(0),
-            "org_demo/dev",
-        )
-        .expect("invariant-free seed installs");
+    let mut store = seeded(&original, "many-v1");
     let mut rows = CommitBatch {
         world: MAIN_WORLD.to_owned(),
         scope: "org_demo/dev".to_owned(),
@@ -2141,12 +1429,7 @@ fn candidate_invariant_scan_caps_findings_after_paging() {
         .collect();
     store.commit(&rows).expect("negative legacy rows commit");
 
-    let result = store.install_definitions(
-        candidate.clone(),
-        install_input("many-v2", 3, &candidate),
-        Some(1),
-        "org_demo/dev",
-    );
+    let result = store.try_inst(&candidate, "many-v2", 3, Some(1));
     assert!(matches!(
         result,
         Err(CellError::DefinitionInvariantViolation {
@@ -2160,15 +1443,7 @@ fn candidate_invariant_scan_caps_findings_after_paging() {
 fn candidate_invariant_scan_refuses_more_than_4096_affected_rows() {
     let original = model(false);
     let candidate = name_invariant_model("true");
-    let mut store = CellStore::open_in_memory(original.clone()).expect("store opens");
-    store
-        .install_definitions(
-            original.clone(),
-            install_input("row-budget-v1", 1, &original),
-            Some(0),
-            "org_demo/dev",
-        )
-        .expect("invariant-free seed installs");
+    let mut store = seeded(&original, "row-budget-v1");
     let mut rows = CommitBatch {
         world: MAIN_WORLD.to_owned(),
         scope: "org_demo/dev".to_owned(),
@@ -2179,14 +1454,9 @@ fn candidate_invariant_scan_refuses_more_than_4096_affected_rows() {
         .map(|index| put_type("defs.Item", &format!("row-{index}"), "ok", None))
         .collect();
     store.commit(&rows).expect("legacy rows commit");
-    let before = store.read().verify_ledger().expect("ledger before install");
+    let before = store.ledger_ok();
 
-    let result = store.install_definitions(
-        candidate.clone(),
-        install_input("row-budget-v2", 3, &candidate),
-        Some(1),
-        "org_demo/dev",
-    );
+    let result = store.try_inst(&candidate, "row-budget-v2", 3, Some(1));
     assert!(matches!(
         result,
         Err(CellError::DefinitionInvariantBudgetExceeded {
@@ -2196,33 +1466,15 @@ fn candidate_invariant_scan_refuses_more_than_4096_affected_rows() {
             object: None
         })
     ));
-    assert_eq!(
-        store
-            .read()
-            .installed_definitions(None)
-            .expect("active definitions remain readable")
-            .map(|installed| installed.version),
-        Some(1)
-    );
-    assert_eq!(
-        store.read().verify_ledger().expect("ledger after refusal"),
-        before
-    );
+    assert_eq!(store.defs(None).map(|installed| installed.version), Some(1));
+    assert_eq!(store.ledger_ok(), before);
 }
 
 #[test]
 fn candidate_invariant_scan_shares_fuel_across_live_rows() {
     let original = model(false);
     let candidate = name_invariant_model("len(self.name) >= 0");
-    let mut store = CellStore::open_in_memory(original.clone()).expect("store opens");
-    store
-        .install_definitions(
-            original.clone(),
-            install_input("fuel-budget-v1", 1, &original),
-            Some(0),
-            "org_demo/dev",
-        )
-        .expect("invariant-free seed installs");
+    let mut store = seeded(&original, "fuel-budget-v1");
     let long_name = "n".repeat(10_000);
     let mut rows = CommitBatch {
         world: MAIN_WORLD.to_owned(),
@@ -2234,14 +1486,9 @@ fn candidate_invariant_scan_shares_fuel_across_live_rows() {
         .map(|index| put_type("defs.Item", &format!("fuel-{index}"), &long_name, None))
         .collect();
     store.commit(&rows).expect("large legacy rows commit");
-    let before = store.read().verify_ledger().expect("ledger before install");
+    let before = store.ledger_ok();
 
-    let result = store.install_definitions(
-        candidate.clone(),
-        install_input("fuel-budget-v2", 3, &candidate),
-        Some(1),
-        "org_demo/dev",
-    );
+    let result = store.try_inst(&candidate, "fuel-budget-v2", 3, Some(1));
     assert!(matches!(
         result,
         Err(CellError::DefinitionInvariantBudgetExceeded {
@@ -2251,18 +1498,8 @@ fn candidate_invariant_scan_shares_fuel_across_live_rows() {
             object: Some(_)
         }) if scanned <= 128
     ));
-    assert_eq!(
-        store
-            .read()
-            .installed_definitions(None)
-            .expect("active definitions remain readable")
-            .map(|installed| installed.version),
-        Some(1)
-    );
-    assert_eq!(
-        store.read().verify_ledger().expect("ledger after refusal"),
-        before
-    );
+    assert_eq!(store.defs(None).map(|installed| installed.version), Some(1));
+    assert_eq!(store.ledger_ok(), before);
 }
 
 #[test]
@@ -2287,12 +1524,7 @@ fn first_install_refuses_legacy_sources_missing_required_links() {
         }
         store.commit(&legacy).expect("legacy objects are writable");
 
-        let result = store.install_definitions(
-            model.clone(),
-            install_input("required-link-seed", 2, &model),
-            Some(0),
-            "org_demo/dev",
-        );
+        let result = store.try_inst(&model, "required-link-seed", 2, Some(0));
         if should_install {
             assert_eq!(
                 result
@@ -2301,18 +1533,9 @@ fn first_install_refuses_legacy_sources_missing_required_links() {
                 1
             );
         } else {
-            assert!(matches!(
-                result,
-                Err(CellError::DefinitionMigrationRefused(_))
-            ));
-            assert!(
-                store
-                    .read()
-                    .installed_definitions(None)
-                    .expect("history remains absent")
-                    .is_none()
-            );
-            assert_eq!(store.read().verify_ledger().expect("ledger").commits, 1);
+            assert_mig_refused(result);
+            assert!(store.defs(None).is_none());
+            assert_eq!(store.ledger_ok().commits, 1);
         }
     }
 }
@@ -2325,15 +1548,7 @@ fn first_install_refuses_legacy_sources_missing_required_links() {
 fn narrowed_interface_target_checks_live_endpoint_root_and_membership() {
     let original = interface_link_model(true, true);
     let narrowed = interface_link_model(true, false);
-    let mut compatible_store = CellStore::open_in_memory(original.clone()).expect("store opens");
-    compatible_store
-        .install_definitions(
-            original.clone(),
-            install_input("party-v1", 1, &original),
-            Some(0),
-            "org_demo/dev",
-        )
-        .expect("party seed installs");
+    let mut compatible_store = seeded(&original, "party-v1");
     let mut compatible_batch = batch(put_type("crm.Customer", "same", "Customer", None), 2);
     compatible_batch.writes = vec![
         put_type("crm.Customer", "same", "Customer", None),
@@ -2351,32 +1566,10 @@ fn narrowed_interface_target_checks_live_endpoint_root_and_membership() {
     compatible_store
         .commit(&compatible_batch)
         .expect("link to the retained implementation installs");
-    compatible_store
-        .install_definitions(
-            narrowed.clone(),
-            install_input("party-v2-compatible", 3, &narrowed),
-            Some(1),
-            "org_demo/dev",
-        )
-        .expect("link remains valid despite an unrelated root sharing its id");
-    assert_eq!(
-        compatible_store
-            .read()
-            .installed_definitions(None)
-            .expect("active set")
-            .map(|set| set.version),
-        Some(2)
-    );
+    compatible_store.inst(&narrowed, "party-v2-compatible", 3, Some(1));
+    assert_eq!(compatible_store.defs(None).map(|set| set.version), Some(2));
 
-    let mut violating_store = CellStore::open_in_memory(original.clone()).expect("store opens");
-    violating_store
-        .install_definitions(
-            original.clone(),
-            install_input("party-v1", 1, &original),
-            Some(0),
-            "org_demo/dev",
-        )
-        .expect("party seed installs");
+    let mut violating_store = seeded(&original, "party-v1");
     let mut violating_batch = batch(put_type("crm.Customer", "customer-1", "Customer", None), 2);
     violating_batch.writes = vec![
         put_type("crm.Customer", "customer-1", "Customer", None),
@@ -2394,87 +1587,32 @@ fn narrowed_interface_target_checks_live_endpoint_root_and_membership() {
         .commit(&violating_batch)
         .expect("create live interface link");
     let removed_target = interface_link_model(false, true);
-    assert!(matches!(
-        violating_store.install_definitions(
-            removed_target.clone(),
-            install_input("party-v2-invalid", 3, &removed_target),
-            Some(1),
-            "org_demo/dev"
-        ),
-        Err(CellError::DefinitionMigrationRefused(_))
-    ));
-    assert_eq!(
-        violating_store
-            .read()
-            .installed_definitions(None)
-            .expect("active set")
-            .map(|set| set.version),
-        Some(1)
-    );
-    assert_eq!(
-        violating_store
-            .read()
-            .verify_ledger()
-            .expect("ledger")
-            .commits,
-        2
-    );
+    assert_mig_refused(violating_store.try_inst(&removed_target, "party-v2-invalid", 3, Some(1)));
+    assert_eq!(violating_store.defs(None).map(|set| set.version), Some(1));
+    assert_eq!(violating_store.ledger_ok().commits, 2);
 
-    let mut empty_store = CellStore::open_in_memory(original.clone()).expect("store opens");
-    empty_store
-        .install_definitions(
-            original.clone(),
-            install_input("party-v1", 1, &original),
-            Some(0),
-            "org_demo/dev",
-        )
-        .expect("party seed installs");
+    let mut empty_store = seeded(&original, "party-v1");
     let empty_candidate = interface_link_model(false, false);
-    empty_store
-        .install_definitions(
-            empty_candidate.clone(),
-            install_input("party-v2-empty", 2, &empty_candidate),
-            Some(1),
-            "org_demo/dev",
-        )
-        .expect("empty target set installs when no links can be orphaned");
+    empty_store.inst(&empty_candidate, "party-v2-empty", 2, Some(1));
 }
 
 #[test]
 fn tightened_enum_scan_covers_inherited_and_overflow_values() {
     let original = inherited_enum_model(&["open", "closed"]);
     let candidate = inherited_enum_model(&["open"]);
-    let mut inherited_store = CellStore::open_in_memory(original.clone()).expect("store opens");
-    inherited_store
-        .install_definitions(
-            original.clone(),
-            install_input("inherited-v1", 1, &original),
-            Some(0),
-            "org_demo/dev",
-        )
-        .expect("seed installs");
-    inherited_store
-        .commit(&batch(
-            FactWriteRow::Put {
-                object_type: "defs.Child".to_owned(),
-                key: "child-1".to_owned(),
-                values: BTreeMap::from([
-                    ("name".to_owned(), Value::String("Child".to_owned())),
-                    ("status".to_owned(), Value::String("closed".to_owned())),
-                ]),
-            },
-            2,
-        ))
-        .expect("create inherited row");
-    assert!(matches!(
-        inherited_store.install_definitions(
-            candidate.clone(),
-            install_input("inherited-v2", 3, &candidate),
-            Some(1),
-            "org_demo/dev"
-        ),
-        Err(CellError::DefinitionMigrationRefused(_))
-    ));
+    let mut inherited_store = seeded(&original, "inherited-v1");
+    inherited_store.put_at(
+        FactWriteRow::Put {
+            object_type: "defs.Child".to_owned(),
+            key: "child-1".to_owned(),
+            values: BTreeMap::from([
+                ("name".to_owned(), Value::String("Child".to_owned())),
+                ("status".to_owned(), Value::String("closed".to_owned())),
+            ]),
+        },
+        2,
+    );
+    assert_mig_refused(inherited_store.try_inst(&candidate, "inherited-v2", 3, Some(1)));
 
     let overflow_original = overflow_enum_model(&["open", "closed"]);
     let overflow_candidate = overflow_enum_model(&["open"]);
@@ -2489,35 +1627,23 @@ fn tightened_enum_scan_covers_inherited_and_overflow_values() {
     assert!(overflow_column.column.is_none());
     let mut overflow_store =
         CellStore::open_in_memory(overflow_original.clone()).expect("overflow store opens");
-    overflow_store
-        .install_definitions(
-            overflow_original.clone(),
-            install_input("overflow-enum-v1", 1, &overflow_original),
-            Some(0),
-            "org_demo/dev",
-        )
-        .expect("seed installs");
-    overflow_store
-        .commit(&batch(
-            FactWriteRow::Put {
-                object_type: "defs.Item".to_owned(),
-                key: "item-1".to_owned(),
-                values: BTreeMap::from([
-                    ("name".to_owned(), Value::String("Overflow".to_owned())),
-                    ("status".to_owned(), Value::String("closed".to_owned())),
-                ]),
-            },
-            2,
-        ))
-        .expect("create overflow row");
-    assert!(matches!(
-        overflow_store.install_definitions(
-            overflow_candidate.clone(),
-            install_input("overflow-enum-v2", 3, &overflow_candidate),
-            Some(1),
-            "org_demo/dev"
-        ),
-        Err(CellError::DefinitionMigrationRefused(_))
+    overflow_store.inst(&overflow_original, "overflow-enum-v1", 1, Some(0));
+    overflow_store.put_at(
+        FactWriteRow::Put {
+            object_type: "defs.Item".to_owned(),
+            key: "item-1".to_owned(),
+            values: BTreeMap::from([
+                ("name".to_owned(), Value::String("Overflow".to_owned())),
+                ("status".to_owned(), Value::String("closed".to_owned())),
+            ]),
+        },
+        2,
+    );
+    assert_mig_refused(overflow_store.try_inst(
+        &overflow_candidate,
+        "overflow-enum-v2",
+        3,
+        Some(1),
     ));
 }
 
@@ -2525,15 +1651,7 @@ fn tightened_enum_scan_covers_inherited_and_overflow_values() {
 fn tightened_link_property_contract_refuses_live_violations() {
     let original = link_enum_model(&["lead", "contributor"]);
     let candidate = link_enum_model(&["lead"]);
-    let mut store = CellStore::open_in_memory(original.clone()).expect("store opens");
-    store
-        .install_definitions(
-            original.clone(),
-            install_input("link-enum-v1", 1, &original),
-            Some(0),
-            "org_demo/dev",
-        )
-        .expect("seed installs");
+    let mut store = seeded(&original, "link-enum-v1");
     store
         .commit(&CommitBatch {
             world: MAIN_WORLD.to_owned(),
@@ -2557,71 +1675,31 @@ fn tightened_link_property_contract_refuses_live_violations() {
             ..CommitBatch::default()
         })
         .expect("create live link");
-    assert!(matches!(
-        store.install_definitions(
-            candidate.clone(),
-            install_input("link-enum-v2", 3, &candidate),
-            Some(1),
-            "org_demo/dev"
-        ),
-        Err(CellError::DefinitionMigrationRefused(_))
-    ));
-    assert_eq!(
-        store
-            .read()
-            .installed_definitions(None)
-            .expect("active set")
-            .map(|set| set.version),
-        Some(1)
-    );
+    assert_mig_refused(store.try_inst(&candidate, "link-enum-v2", 3, Some(1)));
+    assert_eq!(store.defs(None).map(|set| set.version), Some(1));
 }
 
 #[test]
 fn decimal_unit_change_refuses_to_reinterpret_a_live_value() {
     let original = decimal_unit_model("kg");
     let candidate = decimal_unit_model("g");
-    let mut store = CellStore::open_in_memory(original.clone()).expect("store opens");
-    store
-        .install_definitions(
-            original.clone(),
-            install_input("unit-kg-v1", 1, &original),
-            Some(0),
-            "org_demo/dev",
-        )
-        .expect("seed installs");
-    store
-        .commit(&batch(
-            FactWriteRow::Put {
-                object_type: "defs.Item".to_owned(),
-                key: "item-1".to_owned(),
-                values: BTreeMap::from([
-                    ("name".to_owned(), Value::String("Weight".to_owned())),
-                    (
-                        "amount".to_owned(),
-                        Value::from_json(json!(100)).expect("decimal value is exact"),
-                    ),
-                ]),
-            },
-            2,
-        ))
-        .expect("create live decimal");
-    assert!(matches!(
-        store.install_definitions(
-            candidate.clone(),
-            install_input("unit-g-v2", 3, &candidate),
-            Some(1),
-            "org_demo/dev"
-        ),
-        Err(CellError::DefinitionMigrationRefused(_))
-    ));
-    assert_eq!(
-        store
-            .read()
-            .installed_definitions(None)
-            .expect("active set")
-            .map(|set| set.version),
-        Some(1)
+    let mut store = seeded(&original, "unit-kg-v1");
+    store.put_at(
+        FactWriteRow::Put {
+            object_type: "defs.Item".to_owned(),
+            key: "item-1".to_owned(),
+            values: BTreeMap::from([
+                ("name".to_owned(), Value::String("Weight".to_owned())),
+                (
+                    "amount".to_owned(),
+                    Value::from_json(json!(100)).expect("decimal value is exact"),
+                ),
+            ]),
+        },
+        2,
     );
+    assert_mig_refused(store.try_inst(&candidate, "unit-g-v2", 3, Some(1)));
+    assert_eq!(store.defs(None).map(|set| set.version), Some(1));
 }
 
 #[test]
@@ -2629,35 +1707,13 @@ fn declared_defaults_backfill_existing_scalar_and_overflow_properties() {
     let original = model(false);
     let scalar_with_default = model_from_json(vec![item_type(vec![
         json!({"id":"name", "type":{"kind":"text"}}),
-        json!({
-            "id":"tag", "type":{"kind":"text"},
-            "default":"backfilled"
-        }),
+        json!({ "id":"tag", "type":{"kind":"text"}, "default":"backfilled" }),
     ])]);
-    let mut scalar_store = CellStore::open_in_memory(original.clone()).expect("store opens");
-    scalar_store
-        .install_definitions(
-            original.clone(),
-            install_input("scalar-v1", 1, &original),
-            Some(0),
-            "org_demo/dev",
-        )
-        .expect("seed installs");
-    scalar_store
-        .commit(&batch(put("Alpha", None), 2))
-        .expect("create before scalar property");
-    scalar_store
-        .install_definitions(
-            scalar_with_default.clone(),
-            install_input("scalar-v2", 3, &scalar_with_default),
-            Some(1),
-            "org_demo/dev",
-        )
-        .expect("add scalar property with default");
+    let mut scalar_store = seeded(&original, "scalar-v1");
+    scalar_store.put_at(put("Alpha", None), 2);
+    scalar_store.inst(&scalar_with_default, "scalar-v2", 3, Some(1));
     let scalar = scalar_store
-        .read()
-        .object(MAIN_WORLD, "defs.Item", "item-1")
-        .expect("read")
+        .obj(MAIN_WORLD, "defs.Item", "item-1")
         .expect("item remains");
     assert_eq!(
         scalar.values.get("tag").and_then(Value::as_str),
@@ -2668,48 +1724,26 @@ fn declared_defaults_backfill_existing_scalar_and_overflow_properties() {
     let overflow_candidate = overflow_model(true);
     let mut overflow_store =
         CellStore::open_in_memory(overflow_original.clone()).expect("overflow store opens");
-    overflow_store
-        .install_definitions(
-            overflow_original.clone(),
-            install_input("overflow-v1", 1, &overflow_original),
-            Some(0),
-            "org_demo/dev",
-        )
-        .expect("overflow seed installs");
-    overflow_store
-        .commit(&batch(put("Overflow", None), 2))
-        .expect("create before overflow property");
-    overflow_store
-        .install_definitions(
-            overflow_candidate.clone(),
-            install_input("overflow-v2", 3, &overflow_candidate),
-            Some(1),
-            "org_demo/dev",
-        )
-        .expect("add overflow boolean default");
+    overflow_store.inst(&overflow_original, "overflow-v1", 1, Some(0));
+    overflow_store.put_at(put("Overflow", None), 2);
+    overflow_store.inst(&overflow_candidate, "overflow-v2", 3, Some(1));
     let overflow = overflow_store
-        .read()
-        .object(MAIN_WORLD, "defs.Item", "item-1")
-        .expect("read")
+        .obj(MAIN_WORLD, "defs.Item", "item-1")
         .expect("item remains");
     assert_eq!(overflow.values.get("enabled"), Some(&Value::Bool(true)));
-    overflow_store
-        .commit(&batch(
-            FactWriteRow::Put {
-                object_type: "defs.Item".to_owned(),
-                key: "item-1".to_owned(),
-                values: BTreeMap::from([
-                    ("name".to_owned(), Value::String("Overflow".to_owned())),
-                    ("enabled".to_owned(), Value::Bool(false)),
-                ]),
-            },
-            4,
-        ))
-        .expect("write the migrated overflow boolean");
+    overflow_store.put_at(
+        FactWriteRow::Put {
+            object_type: "defs.Item".to_owned(),
+            key: "item-1".to_owned(),
+            values: BTreeMap::from([
+                ("name".to_owned(), Value::String("Overflow".to_owned())),
+                ("enabled".to_owned(), Value::Bool(false)),
+            ]),
+        },
+        4,
+    );
     let overflow = overflow_store
-        .read()
-        .object(MAIN_WORLD, "defs.Item", "item-1")
-        .expect("read updated object")
+        .obj(MAIN_WORLD, "defs.Item", "item-1")
         .expect("item remains");
     assert_eq!(overflow.values.get("enabled"), Some(&Value::Bool(false)));
 }
@@ -2734,33 +1768,11 @@ fn failed_migration_rolls_back_new_table_pointer_receipt_and_ddl() {
         original.clone(),
     )
     .expect("store opens");
-    store
-        .install_definitions(
-            original.clone(),
-            install_input("v1", 1, &original),
-            Some(0),
-            "org_demo/dev",
-        )
-        .expect("seed installs");
+    store.inst(&original, "v1", 1, Some(0));
 
-    assert!(matches!(
-        store.install_definitions(
-            candidate.clone(),
-            install_input("v2", 2, &candidate),
-            Some(1),
-            "org_demo/dev"
-        ),
-        Err(CellError::DefinitionMigrationRefused(_))
-    ));
-    assert_eq!(
-        store
-            .read()
-            .installed_definitions(None)
-            .expect("active set")
-            .map(|set| set.version),
-        Some(1)
-    );
-    assert_eq!(store.read().verify_ledger().expect("ledger").commits, 1);
+    assert_mig_refused(store.try_inst(&candidate, "v2", 2, Some(1)));
+    assert_eq!(store.defs(None).map(|set| set.version), Some(1));
+    assert_eq!(store.ledger_ok().commits, 1);
     let observer = NativeEngine::open(&path, StoreOptions::default()).expect("observer opens");
     let table_exists = observer
         .query_optional(
@@ -2786,14 +1798,7 @@ fn tampered_definition_history_fails_closed_on_reopen() {
         original.clone(),
     )
     .expect("store opens");
-    store
-        .install_definitions(
-            original.clone(),
-            install_input("v1", 1, &original),
-            Some(0),
-            "org_demo/dev",
-        )
-        .expect("seed installs");
+    store.inst(&original, "v1", 1, Some(0));
     drop(store);
 
     let tamper = NativeEngine::open(&path, StoreOptions::default()).expect("tamper engine opens");
@@ -2841,7 +1846,7 @@ fn readmission_is_atomic_preserves_the_definition_set_and_ledgers_receipt_eviden
         expr_profile: "norn-zen/6".to_owned(),
         layout_migration: false,
     };
-    let before = store.read().verify_ledger().expect("ledger before");
+    let before = store.ledger_ok();
     let mut invalid = install_input("readmit-invalid", 2, &original);
     invalid.receipt_sha256 = new_hash.clone();
     invalid.admission_receipt = Some(new_receipt.clone());
@@ -2858,17 +1863,8 @@ fn readmission_is_atomic_preserves_the_definition_set_and_ledgers_receipt_eviden
         ),
         Err(CellError::DefinitionReceiptInvalid(_))
     ));
-    assert_eq!(
-        store.read().verify_ledger().expect("ledger unchanged"),
-        before
-    );
-    assert_eq!(
-        store
-            .read()
-            .installed_definitions(None)
-            .expect("active unchanged"),
-        Some(first.clone())
-    );
+    assert_eq!(store.ledger_ok(), before);
+    assert_eq!(store.defs(None), Some(first.clone()));
 
     let mut tampered = install_input("readmit-tampered", 2, &original);
     tampered.receipt_sha256 = new_hash.clone();
@@ -2883,10 +1879,7 @@ fn readmission_is_atomic_preserves_the_definition_set_and_ledgers_receipt_eviden
         ),
         Err(CellError::DefinitionReceiptInvalid(_))
     ));
-    assert_eq!(
-        store.read().verify_ledger().expect("ledger unchanged"),
-        before
-    );
+    assert_eq!(store.ledger_ok(), before);
 
     let mut input = install_input("readmit", 2, &original);
     input.receipt_sha256 = new_hash.clone();
@@ -3127,31 +2120,17 @@ fn definition_check_is_read_only_and_matches_install_preview_and_refusal() {
         .check_definitions_in_scope(&original, &initial, Some(0), "org_demo/dev")
         .expect("initial candidate admitted");
     assert_eq!(counter.attempts.get(), 0);
-    assert!(
-        store
-            .read()
-            .installed_definitions(None)
-            .expect("active read")
-            .is_none()
-    );
-    assert_eq!(
-        store.read().verify_ledger().expect("ledger"),
-        norn_cell::read::LedgerHead::genesis()
-    );
+    assert!(store.defs(None).is_none());
+    assert_eq!(store.ledger_ok(), norn_cell::read::LedgerHead::genesis());
 
     counter.forbid.set(false);
     let installed = store
         .install_definitions(original, initial, Some(0), "org_demo/dev")
         .expect("initial install");
     assert_eq!(preview, installed);
-    store
-        .commit(&batch(put_type("defs.Item", "item-1", "Present", None), 2))
-        .expect("live object commits");
-    let before = store.read().verify_ledger().expect("ledger before check");
-    let active = store
-        .read()
-        .installed_definitions(None)
-        .expect("active before");
+    store.put_at(put_type("defs.Item", "item-1", "Present", None), 2);
+    let before = store.ledger_ok();
+    let active = store.defs(None);
     let candidate = total_invariant_model(true, Some(-1), true);
     let input = install_input("check-invalid-default", 3, &candidate);
     counter.attempts.set(0);
@@ -3170,17 +2149,8 @@ fn definition_check_is_read_only_and_matches_install_preview_and_refusal() {
         "{checked:?}"
     );
     assert_eq!(counter.attempts.get(), 0);
-    assert_eq!(
-        store.read().verify_ledger().expect("ledger after check"),
-        before
-    );
-    assert_eq!(
-        store
-            .read()
-            .installed_definitions(None)
-            .expect("active after"),
-        active
-    );
+    assert_eq!(store.ledger_ok(), before);
+    assert_eq!(store.defs(None), active);
     let stale = store.check_definitions_in_scope(&candidate, &input, Some(0), "org_demo/dev");
     assert!(
         matches!(&stale, Err(CellError::DefinitionVersionConflict { .. })),
@@ -3197,10 +2167,7 @@ fn definition_check_is_read_only_and_matches_install_preview_and_refusal() {
         ),
         "{refused:?}"
     );
-    assert_eq!(
-        store.read().verify_ledger().expect("ledger after refusal"),
-        before
-    );
+    assert_eq!(store.ledger_ok(), before);
 
     let accepted = total_invariant_model(true, Some(1), true);
     let input = install_input("check-valid-default", 4, &accepted);
@@ -3221,27 +2188,14 @@ fn definition_check_is_read_only_and_matches_install_preview_and_refusal() {
 fn definition_check_matches_overflow_default_and_orphan_refusal() {
     let original = overflow_model(false);
     let candidate = overflow_model(true);
-    let mut store = CellStore::open_in_memory(original.clone()).expect("store opens");
-    store
-        .install_definitions(
-            original.clone(),
-            install_input("overflow-v1", 1, &original),
-            Some(0),
-            "org_demo/dev",
-        )
-        .expect("seed install");
-    store
-        .commit(&batch(put("Existing", None), 2))
-        .expect("live object");
+    let mut store = seeded(&original, "overflow-v1");
+    store.put_at(put("Existing", None), 2);
     let input = install_input("overflow-v2", 3, &candidate);
-    let before = store.read().verify_ledger().expect("ledger before");
+    let before = store.ledger_ok();
     let preview = store
         .check_definitions_in_scope(&candidate, &input, Some(1), "org_demo/dev")
         .expect("overflow check");
-    assert_eq!(
-        store.read().verify_ledger().expect("ledger after check"),
-        before
-    );
+    assert_eq!(store.ledger_ok(), before);
     let actual = store
         .install_definitions(candidate, input, Some(1), "org_demo/dev")
         .expect("overflow install");
@@ -3265,35 +2219,16 @@ fn definition_check_matches_overflow_default_and_orphan_refusal() {
 fn definition_check_refuses_a_new_unique_key_with_duplicate_live_values() {
     let original = model(false);
     for candidate in [
-        model_from_json(vec![json!({
-            "name":"defs.Item",
-            "properties":[{"id":"name", "type":{"kind":"text"}}],
-            "identity":[{"name":"by_name", "properties":["name"]}]
-        })]),
-        model_from_json(vec![json!({
-            "name":"defs.Item",
-            "properties":[
-                {"id":"name", "type":{"kind":"text"}},
-                {"id":"rank", "type":{"kind":"integer"}, "default":"5"}
-            ],
-            "identity":[{"name":"by_rank", "properties":["rank"]}]
-        })]),
+        model_from_json(vec![
+            json!({ "name":"defs.Item", "properties":[{"id":"name", "type":{"kind":"text"}}], "identity":[{"name":"by_name", "properties":["name"]}] }),
+        ]),
+        model_from_json(vec![
+            json!({ "name":"defs.Item", "properties":[{"id":"name", "type":{"kind":"text"}}, {"id":"rank", "type":{"kind":"integer"}, "default":"5"}], "identity":[{"name":"by_rank", "properties":["rank"]}] }),
+        ]),
     ] {
-        let mut store = CellStore::open_in_memory(original.clone()).expect("store opens");
-        store
-            .install_definitions(
-                original.clone(),
-                install_input("unique-v1", 1, &original),
-                Some(0),
-                "org_demo/dev",
-            )
-            .expect("seed installs");
-        store
-            .commit(&batch(put_type("defs.Item", "one", "same", None), 2))
-            .expect("first object");
-        store
-            .commit(&batch(put_type("defs.Item", "two", "same", None), 3))
-            .expect("second object");
+        let mut store = seeded(&original, "unique-v1");
+        store.put_at(put_type("defs.Item", "one", "same", None), 2);
+        store.put_at(put_type("defs.Item", "two", "same", None), 3);
         let input = install_input("unique-v2", 4, &candidate);
         let checked = store.check_definitions_in_scope(&candidate, &input, Some(1), "org_demo/dev");
         assert!(
@@ -3310,35 +2245,19 @@ fn definition_check_refuses_a_new_unique_key_with_duplicate_live_values() {
 
 #[test]
 fn added_identity_index_uses_a_rowid_bounded_query_without_sorting_before_limit() {
-    let original = model_from_json(vec![json!({
-        "name":"defs.Item",
-        "properties":[
-            {"id":"name", "type":{"kind":"text"}},
-            {"id":"rowid", "type":{"kind":"text"}, "constraints":{"nullable":true}}
-        ]
-    })]);
-    let candidate = model_from_json(vec![json!({
-        "name":"defs.Item",
-        "properties":[
-            {"id":"name", "type":{"kind":"text"}},
-            {"id":"rowid", "type":{"kind":"text"}, "constraints":{"nullable":true}}
-        ],
-        "identity":[{"name":"by_name", "properties":["name"]}]
-    })]);
+    let original = model_from_json(vec![
+        json!({ "name":"defs.Item", "properties":[{"id":"name", "type":{"kind":"text"}}, {"id":"rowid", "type":{"kind":"text"}, "constraints":{"nullable":true}}] }),
+    ]);
+    let candidate = model_from_json(vec![
+        json!({ "name":"defs.Item", "properties":[{"id":"name", "type":{"kind":"text"}}, {"id":"rowid", "type":{"kind":"text"}, "constraints":{"nullable":true}}], "identity":[{"name":"by_name", "properties":["name"]}] }),
+    ]);
     let grouped_query = GroupedQueryPlan::default();
     let engine = ExplainEngine {
         inner: NativeEngine::open_in_memory().expect("engine opens"),
         grouped_query: grouped_query.clone(),
     };
     let mut store = CellStore::from_engine(engine, original.clone()).expect("store opens");
-    store
-        .install_definitions(
-            original.clone(),
-            install_input("identity-plan-v1", 1, &original),
-            Some(0),
-            "org_demo/dev",
-        )
-        .expect("seed installs");
+    store.inst(&original, "identity-plan-v1", 1, Some(0));
 
     store
         .check_definitions_in_scope(
@@ -3370,21 +2289,13 @@ fn added_identity_index_uses_a_rowid_bounded_query_without_sorting_before_limit(
 fn overflow_backfill_check_and_install_handle_a_new_rowid_property() {
     let original = rowid_overflow_model(false);
     let candidate = rowid_overflow_model(true);
-    let mut store = CellStore::open_in_memory(original.clone()).expect("store opens");
-    store
-        .install_definitions(
-            original.clone(),
-            install_input("rowid-overflow-v1", 1, &original),
-            Some(0),
-            "org_demo/dev",
-        )
-        .expect("seed installs");
+    let mut store = seeded(&original, "rowid-overflow-v1");
     let write = FactWriteRow::Put {
         object_type: "defs.Item".to_owned(),
         key: "rowid-overflow-item".to_owned(),
         values: BTreeMap::from([("name".to_owned(), Value::String("rowid-shadow".to_owned()))]),
     };
-    store.commit(&batch(write, 2)).expect("live row commits");
+    store.put_at(write, 2);
 
     let input = install_input("rowid-overflow-v2", 3, &candidate);
     let preview = store
@@ -3395,9 +2306,7 @@ fn overflow_backfill_check_and_install_handle_a_new_rowid_property() {
         .expect("overflow backfill installs");
     assert_eq!(preview, installed);
     let object = store
-        .read()
-        .object(MAIN_WORLD, "defs.Item", "rowid-overflow-item")
-        .expect("object reads")
+        .obj(MAIN_WORLD, "defs.Item", "rowid-overflow-item")
         .expect("object remains stored");
     assert_eq!(
         object.values.get("rowid"),
@@ -3410,20 +2319,10 @@ fn overflow_backfill_check_and_install_handle_a_new_rowid_property() {
 #[test]
 fn identity_preflight_accepts_exactly_the_row_limit() {
     let original = model(false);
-    let candidate = model_from_json(vec![json!({
-        "name":"defs.Item",
-        "properties":[{"id":"name", "type":{"kind":"text"}}],
-        "identity":[{"name":"by_name", "properties":["name"]}]
-    })]);
-    let mut store = CellStore::open_in_memory(original.clone()).expect("store opens");
-    store
-        .install_definitions(
-            original.clone(),
-            install_input("identity-row-boundary-v1", 1, &original),
-            Some(0),
-            "org_demo/dev",
-        )
-        .expect("seed installs");
+    let candidate = model_from_json(vec![
+        json!({ "name":"defs.Item", "properties":[{"id":"name", "type":{"kind":"text"}}], "identity":[{"name":"by_name", "properties":["name"]}] }),
+    ]);
+    let mut store = seeded(&original, "identity-row-boundary-v1");
     let mut rows = CommitBatch {
         world: MAIN_WORLD.to_owned(),
         scope: "org_demo/dev".to_owned(),
@@ -3451,20 +2350,10 @@ fn identity_preflight_accepts_exactly_the_row_limit() {
 #[test]
 fn identity_preflight_refuses_more_than_the_row_limit_in_check_and_install() {
     let original = model(false);
-    let candidate = model_from_json(vec![json!({
-        "name":"defs.Item",
-        "properties":[{"id":"name", "type":{"kind":"text"}}],
-        "identity":[{"name":"by_name", "properties":["name"]}]
-    })]);
-    let mut store = CellStore::open_in_memory(original.clone()).expect("store opens");
-    store
-        .install_definitions(
-            original.clone(),
-            install_input("identity-row-limit-v1", 1, &original),
-            Some(0),
-            "org_demo/dev",
-        )
-        .expect("seed installs");
+    let candidate = model_from_json(vec![
+        json!({ "name":"defs.Item", "properties":[{"id":"name", "type":{"kind":"text"}}], "identity":[{"name":"by_name", "properties":["name"]}] }),
+    ]);
+    let mut store = seeded(&original, "identity-row-limit-v1");
     let mut rows = CommitBatch {
         world: MAIN_WORLD.to_owned(),
         scope: "org_demo/dev".to_owned(),
@@ -3498,25 +2387,13 @@ fn identity_preflight_refuses_more_than_the_row_limit_in_check_and_install() {
 #[test]
 fn identity_preflight_refuses_oversized_key_bytes_in_check_and_install() {
     let original = model(false);
-    let candidate = model_from_json(vec![json!({
-        "name":"defs.Item",
-        "properties":[{"id":"name", "type":{"kind":"text"}}],
-        "identity":[{"name":"by_name", "properties":["name"]}]
-    })]);
-    let mut store = CellStore::open_in_memory(original.clone()).expect("store opens");
-    store
-        .install_definitions(
-            original.clone(),
-            install_input("identity-byte-limit-v1", 1, &original),
-            Some(0),
-            "org_demo/dev",
-        )
-        .expect("seed installs");
+    let candidate = model_from_json(vec![
+        json!({ "name":"defs.Item", "properties":[{"id":"name", "type":{"kind":"text"}}], "identity":[{"name":"by_name", "properties":["name"]}] }),
+    ]);
+    let mut store = seeded(&original, "identity-byte-limit-v1");
     let large = "x".repeat(8 * 1_024 * 1_024 + 1);
-    store
-        .commit(&batch(put_type("defs.Item", "item-1", &large, None), 2))
-        .expect("large key value commits");
-    let before_head = store.read().verify_ledger().expect("ledger before check");
+    store.put_at(put_type("defs.Item", "item-1", &large, None), 2);
+    let before_head = store.ledger_ok();
 
     let input = install_input("identity-byte-limit-v2", 3, &candidate);
     let checked = store.check_definitions_in_scope(&candidate, &input, Some(1), "org_demo/dev");
@@ -3524,23 +2401,15 @@ fn identity_preflight_refuses_oversized_key_bytes_in_check_and_install() {
         matches!(&checked, Err(CellError::DefinitionMigrationRefused(message)) if message.contains("8 MiB migration scan byte limit")),
         "{checked:?}"
     );
-    assert_eq!(
-        store.read().verify_ledger().expect("ledger after check"),
-        before_head
-    );
+    assert_eq!(store.ledger_ok(), before_head);
     let refused = store.install_definitions(candidate, input, Some(1), "org_demo/dev");
     assert!(
         matches!(&refused, Err(CellError::DefinitionMigrationRefused(message)) if message.contains("8 MiB migration scan byte limit")),
         "{refused:?}"
     );
-    assert_eq!(
-        store.read().verify_ledger().expect("ledger after install"),
-        before_head
-    );
+    assert_eq!(store.ledger_ok(), before_head);
     let object = store
-        .read()
-        .object(MAIN_WORLD, "defs.Item", "item-1")
-        .expect("large key remains readable")
+        .obj(MAIN_WORLD, "defs.Item", "item-1")
         .expect("large key remains stored");
     assert_eq!(
         object
@@ -3556,15 +2425,7 @@ fn identity_preflight_refuses_oversized_key_bytes_in_check_and_install() {
 fn overflow_backfill_refuses_more_than_the_row_limit_in_check_and_install() {
     let original = overflow_model(false);
     let candidate = overflow_model(true);
-    let mut store = CellStore::open_in_memory(original.clone()).expect("store opens");
-    store
-        .install_definitions(
-            original.clone(),
-            install_input("overflow-row-limit-v1", 1, &original),
-            Some(0),
-            "org_demo/dev",
-        )
-        .expect("seed installs");
+    let mut store = seeded(&original, "overflow-row-limit-v1");
     let mut rows = CommitBatch {
         world: MAIN_WORLD.to_owned(),
         scope: "org_demo/dev".to_owned(),
@@ -3603,14 +2464,7 @@ fn overflow_backfill_charges_multibyte_payload_bytes_before_fetching() {
         original.clone(),
     )
     .expect("store opens");
-    store
-        .install_definitions(
-            original.clone(),
-            install_input("overflow-byte-limit-v1", 1, &original),
-            Some(0),
-            "org_demo/dev",
-        )
-        .expect("seed installs");
+    store.inst(&original, "overflow-byte-limit-v1", 1, Some(0));
     let large = "é".repeat((8 * 1_024 * 1_024) / 2 + 1);
     let row_ids = vec!["large-overflow".to_owned()];
     let engine = seed_migration_budget_rows(MigrationBudgetRows {
@@ -3628,14 +2482,9 @@ fn overflow_backfill_charges_multibyte_payload_bytes_before_fetching() {
         migration_budget_column_bytes(&engine, &original, OVERFLOW_COLUMN, "simulation-17");
     assert!(before_bytes.0 > 8 * 1_024 * 1_024);
     assert_eq!(before_bytes.0, before_bytes.1);
-    let before_head = store.read().verify_ledger().expect("ledger before check");
+    let before_head = store.ledger_ok();
     let before_versions = migration_budget_version_snapshot(&engine, "simulation-17");
-    let before_version = store
-        .read()
-        .installed_definitions(None)
-        .expect("active definitions before check")
-        .expect("active definition set")
-        .version;
+    let before_version = store.defs(None).expect("active definition set").version;
 
     let input = install_input("overflow-byte-limit-v2", 3, &candidate);
     let checked =
@@ -3644,19 +2493,13 @@ fn overflow_backfill_charges_multibyte_payload_bytes_before_fetching() {
         matches!(&checked, Err(CellError::DefinitionMigrationRefused(message)) if message.contains("8 MiB migration scan byte limit")),
         "{checked:?}"
     );
-    assert_eq!(
-        store.read().verify_ledger().expect("ledger after check"),
-        before_head
-    );
+    assert_eq!(store.ledger_ok(), before_head);
     let refused = store.install_definitions(candidate, input, Some(before_version), "org_demo/dev");
     assert!(
         matches!(&refused, Err(CellError::DefinitionMigrationRefused(message)) if message.contains("8 MiB migration scan byte limit")),
         "{refused:?}"
     );
-    assert_eq!(
-        store.read().verify_ledger().expect("ledger after install"),
-        before_head
-    );
+    assert_eq!(store.ledger_ok(), before_head);
     assert_eq!(
         migration_budget_column_bytes(&engine, &original, OVERFLOW_COLUMN, "simulation-17"),
         before_bytes
@@ -3665,11 +2508,7 @@ fn overflow_backfill_charges_multibyte_payload_bytes_before_fetching() {
         migration_budget_version_snapshot(&engine, "simulation-17"),
         before_versions
     );
-    let active = store
-        .read()
-        .installed_definitions(None)
-        .expect("active definitions after refusal")
-        .expect("active definition set");
+    let active = store.defs(None).expect("active definition set");
     assert_eq!(active.version, before_version);
 }
 
@@ -3697,11 +2536,9 @@ fn migration_byte_budgets_cover_multiple_rows_below_the_do_row_limit() {
         } else if overflow {
             overflow_model(true)
         } else {
-            model_from_json(vec![json!({
-                "name":"defs.Item",
-                "properties":[{"id":"name", "type":{"kind":"text"}}],
-                "identity":[{"name":"by_name", "properties":["name"]}]
-            })])
+            model_from_json(vec![
+                json!({ "name":"defs.Item", "properties":[{"id":"name", "type":{"kind":"text"}}], "identity":[{"name":"by_name", "properties":["name"]}] }),
+            ])
         };
         let directory = tempfile::tempdir().expect("temp directory");
         let path = directory.path().join("cell.sqlite");
@@ -3710,14 +2547,7 @@ fn migration_byte_budgets_cover_multiple_rows_below_the_do_row_limit() {
             original.clone(),
         )
         .expect("store opens");
-        store
-            .install_definitions(
-                original.clone(),
-                install_input("aggregate-v1", 1, &original),
-                Some(0),
-                "org_demo/dev",
-            )
-            .expect("seed installs");
+        store.inst(&original, "aggregate-v1", 1, Some(0));
         let payload = "é".repeat(900_000);
         let row_ids = (0..5)
             .map(|index| format!("row-{index}"))
@@ -3746,12 +2576,10 @@ fn migration_byte_budgets_cover_multiple_rows_below_the_do_row_limit() {
             migration_budget_column_bytes(&engine, &original, value_column, MAIN_WORLD);
         assert!(before_bytes.0 > 8 * 1_024 * 1_024);
         assert!(before_bytes.1 < 2 * 1_024 * 1_024);
-        let before = store.read().verify_ledger().expect("ledger before proof");
+        let before = store.ledger_ok();
         let before_versions = migration_budget_version_snapshot(&engine, MAIN_WORLD);
         let before_version = store
-            .read()
-            .installed_definitions(None)
-            .expect("definitions before proof")
+            .defs(None)
             .expect("active definitions before proof")
             .version;
         let input = install_input("aggregate-v2", 10, &candidate);
@@ -3765,10 +2593,7 @@ fn migration_byte_budgets_cover_multiple_rows_below_the_do_row_limit() {
             matches!(&installed, Err(CellError::DefinitionMigrationRefused(message)) if message.contains("8 MiB migration scan byte limit")),
             "{installed:?}"
         );
-        assert_eq!(
-            store.read().verify_ledger().expect("ledger after refusals"),
-            before
-        );
+        assert_eq!(store.ledger_ok(), before);
         assert_eq!(
             migration_budget_column_bytes(&engine, &original, value_column, MAIN_WORLD),
             before_bytes
@@ -3777,15 +2602,7 @@ fn migration_byte_budgets_cover_multiple_rows_below_the_do_row_limit() {
             migration_budget_version_snapshot(&engine, MAIN_WORLD),
             before_versions
         );
-        assert_eq!(
-            store
-                .read()
-                .installed_definitions(None)
-                .expect("definitions")
-                .expect("active")
-                .version,
-            before_version
-        );
+        assert_eq!(store.defs(None).expect("active").version, before_version);
     }
 }
 
@@ -3799,15 +2616,7 @@ fn removing_an_empty_overflow_property_refuses_an_incomplete_row_scan() {
             .retain(|property| property.id.as_str() != "field_109");
     }
     let candidate = Model::from_definitions(&definitions, &[]).expect("candidate projects");
-    let mut store = CellStore::open_in_memory(original.clone()).expect("store opens");
-    store
-        .install_definitions(
-            original.clone(),
-            install_input("remove-overflow-v1", 1, &original),
-            Some(0),
-            "org_demo/dev",
-        )
-        .expect("seed installs");
+    let mut store = seeded(&original, "remove-overflow-v1");
     let rows = CommitBatch {
         world: MAIN_WORLD.to_owned(),
         scope: "org_demo/dev".to_owned(),
@@ -3837,11 +2646,7 @@ fn removing_an_empty_overflow_property_refuses_an_incomplete_row_scan() {
 fn first_overflow_column_charges_the_same_empty_object_bytes_in_check_and_install() {
     let mut properties = vec![json!({"id":"name", "type":{"kind":"text"}})];
     properties.extend((0..93).map(|index| {
-        json!({
-            "id":format!("field_{index}"),
-            "type":{"kind":"text"},
-            "constraints":{"nullable":true}
-        })
+        json!({ "id":format!("field_{index}"), "type":{"kind":"text"}, "constraints":{"nullable":true} })
     }));
     let original = model_from_json(vec![json!({"name":"defs.Item", "properties":properties})]);
     properties.push(json!({"id":"enabled", "type":{"kind":"boolean"}, "default":true}));
@@ -3849,15 +2654,7 @@ fn first_overflow_column_charges_the_same_empty_object_bytes_in_check_and_instal
     let candidate = model_from_json(vec![json!({"name":"defs.Item", "properties":properties})]);
     assert!(!original.schema().object_tables[0].has_overflow);
     assert!(candidate.schema().object_tables[0].has_overflow);
-    let mut store = CellStore::open_in_memory(original.clone()).expect("store opens");
-    store
-        .install_definitions(
-            original.clone(),
-            install_input("first-overflow-v1", 1, &original),
-            Some(0),
-            "org_demo/dev",
-        )
-        .expect("seed installs");
+    let mut store = seeded(&original, "first-overflow-v1");
     // Each row costs 64 overhead + 4 world + 1,952 id + 27 defaults + 2 '{}'
     // bytes: 2,049. Omitting '{}' would incorrectly admit this 4,096-row scan.
     let suffix = "x".repeat(1_948);
@@ -3872,7 +2669,7 @@ fn first_overflow_column_charges_the_same_empty_object_bytes_in_check_and_instal
             ..CommitBatch::default()
         })
         .expect("boundary rows commit");
-    let before = store.read().verify_ledger().expect("before proof");
+    let before = store.ledger_ok();
     let input = install_input("first-overflow-v2", 3, &candidate);
     let checked = store.check_definitions_in_scope(&candidate, &input, Some(1), "org_demo/dev");
     assert!(
@@ -3884,16 +2681,12 @@ fn first_overflow_column_charges_the_same_empty_object_bytes_in_check_and_instal
         matches!(&installed, Err(CellError::DefinitionMigrationRefused(message)) if message.contains("8 MiB migration scan byte limit")),
         "{installed:?}"
     );
-    assert_eq!(
-        store.read().verify_ledger().expect("after refusals"),
-        before
-    );
+    assert_eq!(store.ledger_ok(), before);
 }
 
 fn hierarchy_model(acyclic: bool) -> Model {
     model_from_json(vec![
-        json!({"name":"defs.Node", "properties":[{"id":"name","type":{"kind":"text"}}],
-            "links":[{"id":"parent","target":"defs.Node","acyclic":acyclic,"cardinality":{"to":"one","from":"many"}}]}),
+        json!({"name":"defs.Node", "properties":[{"id":"name","type":{"kind":"text"}}], "links":[{"id":"parent","target":"defs.Node","acyclic":acyclic,"cardinality":{"to":"one","from":"many"}}]}),
         json!({"name":"defs.TreeNode", "extends":"defs.Node"}),
     ])
 }
@@ -3915,15 +2708,7 @@ fn newly_acyclic_inherited_role_proves_live_graph_in_check_and_install_across_wo
         for world in [MAIN_WORLD, "world-branch"] {
             let original = hierarchy_model(false);
             let candidate = hierarchy_model(true);
-            let mut store = CellStore::open_in_memory(original.clone()).expect("store");
-            store
-                .install_definitions(
-                    original.clone(),
-                    install_input("v1", 1, &original),
-                    Some(0),
-                    "org_demo/dev",
-                )
-                .expect("initial");
+            let mut store = seeded(&original, "v1");
             let mut links = vec![hierarchy_link("a", "b")];
             if cyclic {
                 links.push(hierarchy_link("b", "a"));
@@ -3957,22 +2742,14 @@ fn newly_acyclic_inherited_role_proves_live_graph_in_check_and_install_across_wo
                     "{installed:?}"
                 );
                 assert_eq!(store.read().dump().expect("after refusal"), before);
-                assert_eq!(
-                    store
-                        .read()
-                        .installed_definitions(None)
-                        .expect("definitions")
-                        .expect("active")
-                        .version,
-                    1
-                );
-                assert_eq!(store.read().verify_ledger().expect("ledger").commits, 2);
+                assert_eq!(store.defs(None).expect("active").version, 1);
+                assert_eq!(store.ledger_ok().commits, 2);
             } else {
                 assert_eq!(
                     checked.expect("valid check"),
                     installed.expect("valid install")
                 );
-                assert_eq!(store.read().verify_ledger().expect("ledger").commits, 3);
+                assert_eq!(store.ledger_ok().commits, 3);
             }
         }
     }
@@ -3982,15 +2759,7 @@ fn newly_acyclic_inherited_role_proves_live_graph_in_check_and_install_across_wo
 fn newly_acyclic_role_refuses_incomplete_live_graph_proof() {
     let original = hierarchy_model(false);
     let candidate = hierarchy_model(true);
-    let mut store = CellStore::open_in_memory(original.clone()).expect("store");
-    store
-        .install_definitions(
-            original.clone(),
-            install_input("v1", 1, &original),
-            Some(0),
-            "org_demo/dev",
-        )
-        .expect("initial");
+    let mut store = seeded(&original, "v1");
     store
         .commit(&CommitBatch {
             world: MAIN_WORLD.to_owned(),
@@ -4083,8 +2852,7 @@ fn hierarchy_sql_host_bounds_outgoing_reads_before_materializing_high_fan_in() {
 fn required_to_many_scalar_updates_use_bounded_presence_above_the_adjacency_limit() {
     use norn_kernel::{CellCommit, CellHost, Command, FactKey, FactMutation, FactWrite};
     let model = model_from_json(vec![
-        json!({"name":"defs.Item", "properties":[{"id":"name","type":{"kind":"text"}}],
-            "links":[{"id":"owners","target":"defs.Owner","cardinality":{"to":"many","from":"many","required":true}}]}),
+        json!({"name":"defs.Item", "properties":[{"id":"name","type":{"kind":"text"}}], "links":[{"id":"owners","target":"defs.Owner","cardinality":{"to":"many","from":"many","required":true}}]}),
         json!({"name":"defs.Owner"}),
     ]);
     let counter = WriteCounter::default();
@@ -4149,15 +2917,7 @@ fn newly_acyclic_role_ignores_unrelated_large_same_name_graph() {
         json!({"name":"defs.A", "links":[{"id":"parent","target":"defs.A","acyclic":true,"cardinality":{"to":"one","from":"many"}}]}),
         json!({"name":"defs.B", "properties":[{"id":"name","type":{"kind":"text"}}], "links":[{"id":"parent","target":"defs.B","cardinality":{"to":"one","from":"many"}}]}),
     ]);
-    let mut store = CellStore::open_in_memory(original.clone()).expect("store");
-    store
-        .install_definitions(
-            original.clone(),
-            install_input("v1", 1, &original),
-            Some(0),
-            "org_demo/dev",
-        )
-        .expect("initial");
+    let mut store = seeded(&original, "v1");
     store
         .commit(&CommitBatch {
             world: MAIN_WORLD.to_owned(),
@@ -4200,15 +2960,7 @@ fn newly_acyclic_role_ignores_unrelated_large_same_name_graph() {
 )]
 fn live_owned_collection_accepts_only_monotonic_bound_increases() {
     let previous = parent_rows_migration_model(true);
-    let mut store = CellStore::open_in_memory(previous.clone()).expect("store opens");
-    store
-        .install_definitions(
-            previous.clone(),
-            install_input("bounds-v1", 1, &previous),
-            Some(0),
-            "org_demo/dev",
-        )
-        .expect("initial install");
+    let mut store = seeded(&previous, "bounds-v1");
     store
         .commit(&CommitBatch {
             world: MAIN_WORLD.to_owned(),
@@ -4261,22 +3013,9 @@ fn live_owned_collection_accepts_only_monotonic_bound_increases() {
             "org_demo/dev",
         )
         .expect("bound increase previews");
-    store
-        .install_definitions(
-            widened.clone(),
-            install_input("bounds-v2", 3, &widened),
-            Some(1),
-            "org_demo/dev",
-        )
-        .expect("bound increase installs over live data");
-    assert!(
-        store
-            .read()
-            .object(MAIN_WORLD, "defs.Line", "line-1")
-            .expect("read")
-            .is_some()
-    );
-    let before = store.read().verify_ledger().expect("ledger");
+    store.inst(&widened, "bounds-v2", 3, Some(1));
+    assert!(store.obj(MAIN_WORLD, "defs.Line", "line-1").is_some());
+    let before = store.ledger_ok();
     let mut narrowed = snapshot.clone();
     narrowed
         .object_types
@@ -4286,15 +3025,7 @@ fn live_owned_collection_accepts_only_monotonic_bound_increases() {
         .owned_collections[0]
         .max_rows = norn_ir::WholeNumber(10);
     let narrowed = Model::from_snapshot(&narrowed).expect("narrowed model");
-    assert!(matches!(
-        store.install_definitions(
-            narrowed.clone(),
-            install_input("bounds-v3", 4, &narrowed),
-            Some(2),
-            "org_demo/dev"
-        ),
-        Err(CellError::DefinitionMigrationRefused(_))
-    ));
+    assert_mig_refused(store.try_inst(&narrowed, "bounds-v3", 4, Some(2)));
     let parent = snapshot
         .object_types
         .iter_mut()
@@ -4302,19 +3033,8 @@ fn live_owned_collection_accepts_only_monotonic_bound_increases() {
         .expect("parent");
     parent.owned_collections[0].cascade_on_parent_delete = false;
     let changed = Model::from_snapshot(&snapshot).expect("changed model");
-    assert!(matches!(
-        store.install_definitions(
-            changed.clone(),
-            install_input("bounds-v3-cascade", 4, &changed),
-            Some(2),
-            "org_demo/dev"
-        ),
-        Err(CellError::DefinitionMigrationRefused(_))
-    ));
-    assert_eq!(
-        store.read().verify_ledger().expect("unchanged ledger"),
-        before
-    );
+    assert_mig_refused(store.try_inst(&changed, "bounds-v3-cascade", 4, Some(2)));
+    assert_eq!(store.ledger_ok(), before);
 }
 
 use super::quantity_support as quantity_v2_support;
@@ -4433,7 +3153,7 @@ async fn quantity_retry_binds_first_definition_and_submitted_values_before_new_d
     let dir = tempfile::tempdir().expect("directory");
     let mut exporter =
         norn_cell::export::Exporter::local(&dir.path().join("export")).expect("exporter");
-    let ledger_tip = cell.store().read().verify_ledger().expect("verified head");
+    let ledger_tip = cell.store().ledger_ok();
     for seq in 1..=ledger_tip.commits {
         let record = cell
             .store()
@@ -4492,16 +3212,10 @@ fn record_defaults_backfill_exact_numbers_in_columns_and_overflow() {
     for extra_fields in [0, 110] {
         let mut properties = vec![json!({"id":"name","type":{"kind":"text"}})];
         properties.extend((0..extra_fields).map(|index| {
-            json!({
-                "id":format!("field_{index}"),"type":{"kind":"text"},"constraints":{"nullable":true}
-            })
+            json!({ "id":format!("field_{index}"),"type":{"kind":"text"},"constraints":{"nullable":true} })
         }));
         let original = model_from_json(vec![item_type(properties.clone())]);
-        properties.push(json!({
-            "id":"zz_record","type":{"kind":"record","members":[
-                {"id":"amount","type":{"kind":"decimal","scale":2}}
-            ]},"constraints":{"nullable":true},"default":{"amount":"1.25"}
-        }));
+        properties.push(json!({ "id":"zz_record","type":{"kind":"record","members":[{"id":"amount","type":{"kind":"decimal","scale":2}}]},"constraints":{"nullable":true},"default":{"amount":"1.25"} }));
         let candidate = model_from_json(vec![item_type(properties)]);
         let column = candidate
             .schema()
@@ -4516,30 +3230,11 @@ fn record_defaults_backfill_exact_numbers_in_columns_and_overflow() {
             extra_fields > 0,
             "exercise both storage encodings"
         );
-        let mut store = CellStore::open_in_memory(original.clone()).expect("store");
-        store
-            .install_definitions(
-                original.clone(),
-                install_input("record-v1", 1, &original),
-                Some(0),
-                "org_demo/dev",
-            )
-            .expect("initial install");
-        store
-            .commit(&batch(put("Alpha", None), 2))
-            .expect("create before migration");
-        store
-            .install_definitions(
-                candidate.clone(),
-                install_input("record-v2", 3, &candidate),
-                Some(1),
-                "org_demo/dev",
-            )
-            .expect("record default migration");
+        let mut store = seeded(&original, "record-v1");
+        store.put_at(put("Alpha", None), 2);
+        store.inst(&candidate, "record-v2", 3, Some(1));
         let object = store
-            .read()
-            .object(MAIN_WORLD, "defs.Item", "item-1")
-            .expect("read")
+            .obj(MAIN_WORLD, "defs.Item", "item-1")
             .expect("object");
         let expected = Value::from_json_text(r#"{"amount":1.25}"#).expect("exact expected record");
         assert_eq!(object.values.get("zz_record"), Some(&expected));
@@ -4788,11 +3483,7 @@ fn property_ids_naming_rowid_aliases_and_system_columns_store_read_write_and_ind
         .iter()
         .map(|id| json!({"id":id, "type":{"kind":"text"}}))
         .collect();
-    let definition = serde_json::from_value(json!({
-        "name":"defs.Item",
-        "properties":properties,
-        "identity":[{"name":"by_rowid", "properties":["rowid", "_id"]}]
-    }))
+    let definition = serde_json::from_value(json!({ "name":"defs.Item", "properties":properties, "identity":[{"name":"by_rowid", "properties":["rowid", "_id"]}] }))
     .expect("object type decodes");
     let model = Model::from_definitions_with_binding_indexes(
         &[definition],
@@ -4809,15 +3500,13 @@ fn property_ids_naming_rowid_aliases_and_system_columns_store_read_write_and_ind
     let directory = tempfile::tempdir().expect("temp directory");
     let path = directory.path().join("reserved.sqlite");
     let mut store = CellStore::open(&path, model.clone(), StoreOptions::default()).expect("opens");
-    store.commit(&batch(put_reserved(1), 1)).expect("creates");
-    store.commit(&batch(put_reserved(2), 2)).expect("replaces");
+    store.put_at(put_reserved(1), 1);
+    store.put_at(put_reserved(2), 2);
     drop(store);
 
     let store = CellStore::open(&path, model, StoreOptions::default()).expect("reopens");
     let object = store
-        .read()
-        .object(MAIN_WORLD, "defs.Item", "reserved")
-        .expect("reads")
+        .obj(MAIN_WORLD, "defs.Item", "reserved")
         .expect("object exists");
     for id in RESERVED_PROPERTY_IDS {
         assert_eq!(object.values.get(id), Some(&reserved_value(id, 2)), "{id}");
@@ -4843,11 +3532,7 @@ fn sqlite_keywords_as_property_ids_store_read_write_and_index_in_generated_colum
             .iter()
             .map(|id| json!({"id":id, "type":{"kind":"text"}}))
             .collect();
-        let definition = serde_json::from_value(json!({
-            "name":"defs.Item",
-            "properties":properties,
-            "identity":[{"name":"by_keywords", "properties":[chunk[0], chunk[1]]}]
-        }))
+        let definition = serde_json::from_value(json!({ "name":"defs.Item", "properties":properties, "identity":[{"name":"by_keywords", "properties":[chunk[0], chunk[1]]}] }))
         .expect("object type decodes");
         let model = Model::from_definitions_with_binding_indexes(
             &[definition],
@@ -4875,15 +3560,13 @@ fn sqlite_keywords_as_property_ids_store_read_write_and_index_in_generated_colum
             .join(format!("keywords-{chunk_index}.sqlite"));
         let mut store =
             CellStore::open(&path, model.clone(), StoreOptions::default()).expect("opens");
-        store.commit(&batch(put(1), 1)).expect("creates");
-        store.commit(&batch(put(2), 2)).expect("replaces");
+        store.put_at(put(1), 1);
+        store.put_at(put(2), 2);
         drop(store);
 
         let store = CellStore::open(&path, model, StoreOptions::default()).expect("reopens");
         let object = store
-            .read()
-            .object(MAIN_WORLD, "defs.Item", "keywords")
-            .expect("reads")
+            .obj(MAIN_WORLD, "defs.Item", "keywords")
             .expect("object exists");
         for id in chunk {
             assert_eq!(object.values.get(*id), Some(&reserved_value(id, 2)), "{id}");
@@ -4904,15 +3587,7 @@ fn sqlite_keywords_as_property_ids_store_read_write_and_index_in_generated_colum
 
 #[test]
 fn mixed_or_incomplete_property_column_layouts_are_refused_and_left_untouched() {
-    let definition = serde_json::from_value(json!({
-        "name":"defs.Item",
-        "properties":[
-            {"id":"name", "type":{"kind":"text"}},
-            {"id":"code", "type":{"kind":"text"}},
-            {"id":"note", "type":{"kind":"text"}, "constraints":{"nullable":true}}
-        ],
-        "identity":[{"name":"by_code", "properties":["code"]}]
-    }))
+    let definition = serde_json::from_value(json!({ "name":"defs.Item", "properties":[{"id":"name", "type":{"kind":"text"}}, {"id":"code", "type":{"kind":"text"}}, {"id":"note", "type":{"kind":"text"}, "constraints":{"nullable":true}}], "identity":[{"name":"by_code", "properties":["code"]}] }))
     .expect("object type decodes");
     let model = Model::from_definitions(&[definition], &[]).expect("model projects");
     let directory = tempfile::tempdir().expect("temp directory");
@@ -4969,15 +3644,7 @@ fn mixed_or_incomplete_property_column_layouts_are_refused_and_left_untouched() 
 
 #[test]
 fn raw_named_property_columns_are_renamed_on_open_with_data_and_indexes() {
-    let definition = serde_json::from_value(json!({
-        "name":"defs.Item",
-        "properties":[
-            {"id":"name", "type":{"kind":"text"}},
-            {"id":"code", "type":{"kind":"text"}},
-            {"id":"note", "type":{"kind":"text"}, "constraints":{"nullable":true}}
-        ],
-        "identity":[{"name":"by_code", "properties":["code"]}]
-    }))
+    let definition = serde_json::from_value(json!({ "name":"defs.Item", "properties":[{"id":"name", "type":{"kind":"text"}}, {"id":"code", "type":{"kind":"text"}}, {"id":"note", "type":{"kind":"text"}, "constraints":{"nullable":true}}], "identity":[{"name":"by_code", "properties":["code"]}] }))
     .expect("object type decodes");
     let model = Model::from_definitions_with_binding_indexes(
         &[definition],
@@ -5006,10 +3673,8 @@ fn raw_named_property_columns_are_renamed_on_open_with_data_and_indexes() {
         key: key.to_owned(),
         values: values(code),
     };
-    store
-        .commit(&batch(write("legacy", "A-1"), 1))
-        .expect("commits");
-    let head = store.read().verify_ledger().expect("ledger verifies");
+    store.put_at(write("legacy", "A-1"), 1);
+    let head = store.ledger_ok();
     drop(store);
 
     // Rewrite the file into the raw-id layout older binaries created.
@@ -5028,11 +3693,9 @@ fn raw_named_property_columns_are_renamed_on_open_with_data_and_indexes() {
     drop(engine);
 
     let mut store = CellStore::open(&path, model, StoreOptions::default()).expect("upgrades");
-    assert_eq!(store.read().verify_ledger().expect("ledger verifies"), head);
+    assert_eq!(store.ledger_ok(), head);
     let object = store
-        .read()
-        .object(MAIN_WORLD, "defs.Item", "legacy")
-        .expect("reads")
+        .obj(MAIN_WORLD, "defs.Item", "legacy")
         .expect("object survives");
     assert_eq!(object.values, values("A-1"));
     binding_lookups(
@@ -5040,9 +3703,7 @@ fn raw_named_property_columns_are_renamed_on_open_with_data_and_indexes() {
         &[("code".to_owned(), Value::String("A-1".to_owned()))],
         "name",
     );
-    store
-        .commit(&batch(write("fresh", "B-2"), 2))
-        .expect("writes after upgrade");
+    store.put_at(write("fresh", "B-2"), 2);
     assert!(
         store.commit(&batch(write("duplicate", "A-1"), 3)).is_err(),
         "the renamed identity index still enforces uniqueness"
@@ -5067,34 +3728,16 @@ fn raw_named_property_columns_are_renamed_on_open_with_data_and_indexes() {
 #[test]
 fn adding_an_interface_parent_scans_existing_rows_before_activating_its_invariants() {
     let mut snapshot = interface_total_invariant_model(false).definitions_snapshot();
-    let parent: InterfaceDef = serde_json::from_value(json!({"name":"defs.ParentTotal",
-        "properties":[{"id":"total","type":{"kind":"integer"}}],
-        "invariants":[{"id":"non_negative_total","expression":"self.total >= 0","message":"nonnegative"}]
-    })).expect("parent");
+    let parent: InterfaceDef = serde_json::from_value(json!({"name":"defs.ParentTotal", "properties":[{"id":"total","type":{"kind":"integer"}}], "invariants":[{"id":"non_negative_total","expression":"self.total >= 0","message":"nonnegative"}] })).expect("parent");
     snapshot.interfaces.push(parent.clone());
     let original = Model::from_snapshot(&snapshot).expect("original model");
     snapshot.interfaces[0].extends = vec![parent.name.clone()];
     let candidate = Model::from_snapshot(&snapshot).expect("candidate model");
     assert_ne!(original.model_hash(), candidate.model_hash());
     for total in [-1, 1] {
-        let mut store = CellStore::open_in_memory(original.clone()).expect("store");
-        store
-            .install_definitions(
-                original.clone(),
-                install_input("parent-v1", 1, &original),
-                Some(0),
-                "org_demo/dev",
-            )
-            .expect("seed");
-        store
-            .commit(&batch(put_total("defs.Item", "existing", total), 2))
-            .expect("existing data");
-        let result = store.install_definitions(
-            candidate.clone(),
-            install_input("parent-v2", 3, &candidate),
-            Some(1),
-            "org_demo/dev",
-        );
+        let mut store = seeded(&original, "parent-v1");
+        store.put_at(put_total("defs.Item", "existing", total), 2);
+        let result = store.try_inst(&candidate, "parent-v2", 3, Some(1));
         if total < 0 {
             assert!(
                 matches!(result, Err(CellError::DefinitionInvariantViolation { violations, .. })
@@ -5120,16 +3763,16 @@ norn_testkit::proptest::proptest! {
         let original=model_for(Some(old_root));
         let directory=tempfile::tempdir().expect("directory");let path=directory.path().join("cell.sqlite");
         let mut store=CellStore::open(&path,original.clone(),StoreOptions::default()).expect("store");
-        store.install_definitions(original.clone(),install_input("identity-v1",1,&original),Some(0),"org_demo/dev").expect("seed");
+        store.inst(&original, "identity-v1", 1, Some(0));
         let write=|kind:&str|FactWriteRow::Put{object_type:kind.into(),key:"same".into(),values:[("name".into(),Value::from("retained"))].into()};
-        for version in 1..=unrelated_versions {store.commit(&batch(write(new_root),version.checked_add(1).expect("bounded"))).expect("independent same key");}
+        for version in 1..=unrelated_versions {store.put_at(write(new_root),version.checked_add(1).expect("bounded"));}
         let at=unrelated_versions.checked_add(2).expect("bounded");
-        store.commit(&batch(write("defs.Child"),at)).expect("child");
+        store.put_at(write("defs.Child"),at);
         let cutoff=KnowledgeCutoff{recorded_at:norn_kernel::LogicalTime::from_millis(at),frontier:at};
-        store.commit(&batch(FactWriteRow::Delete{object_type:"defs.Child".into(),key:"same".into()},at.checked_add(1).expect("bounded"))).expect("delete");
+        store.put_at(FactWriteRow::Delete{object_type:"defs.Child".into(),key:"same".into()},at.checked_add(1).expect("bounded"));
         for (index,parent) in [None,Some(new_root)].into_iter().enumerate() {
             let candidate=model_for(parent);let clock=at.checked_add(u64::try_from(index).expect("index")).and_then(|n|n.checked_add(2)).expect("bounded");
-            store.install_definitions(candidate.clone(),install_input("identity-next",clock,&candidate),Some(u64::try_from(index).expect("index").checked_add(1).expect("bounded")),"org_demo/dev").expect("migration");
+            store.inst(&candidate, "identity-next", clock, Some(u64::try_from(index).expect("index").checked_add(1).expect("bounded")));
             drop(store);store=CellStore::open(&path,candidate,StoreOptions::default()).expect("reopen migrated history");
             let limits=ReactiveLimits::from_profile(&norn_ir::ResourceLimitProfile::norn_limits_v1());
             for kind in ["defs.Child",old_root] {
@@ -5149,19 +3792,7 @@ fn governing_law_input(expression: &str, at: u64) -> (Model, InstalledDefinition
     let mut input = install_input("governing-laws", at, &plain);
     let mut artifacts: Vec<norn_ir::ArtifactEnvelope> =
         serde_json::from_str(&input.canonical_set).expect("artifacts");
-    artifacts.push(serde_json::from_value(json!({
-        "irVersion":"0.1", "artifactId":"defs.name.law", "kind":"law",
-        "namespace":"defs", "name":"name", "version":"0.1.0", "lifecycle":"draft",
-        "scope":{"orgId":"org_demo", "environmentId":"dev"},
-        "dependencies":[{"artifactId":"defs.Item.entity", "kind":"entity", "version":"0.1.0", "required":true}],
-        "provenance":{"source":"authoring_sdk"},
-        "payload":{
-            "lawVersion":"0.1", "id":"defs.name", "owner":"defs.controls", "severity":"error",
-            "rationale":"Observed names meet the declared contract", "provenance":{"source":"authoring_sdk"},
-            "subject":"defs.Item", "scope":{"root":{"kind":"entity", "id":"defs.Item"}, "objectTypes":["defs.Item"]},
-            "modality":{"kind":"always"}, "response":{"kind":"predicate", "expression":expression}
-        }
-    })).expect("law"));
+    artifacts.push(serde_json::from_value(json!({ "irVersion":"0.1", "artifactId":"defs.name.law", "kind":"law", "namespace":"defs", "name":"name", "version":"0.1.0", "lifecycle":"draft", "scope":{"orgId":"org_demo", "environmentId":"dev"}, "dependencies":[{"artifactId":"defs.Item.entity", "kind":"entity", "version":"0.1.0", "required":true}], "provenance":{"source":"authoring_sdk"}, "payload":{ "lawVersion":"0.1", "id":"defs.name", "owner":"defs.controls", "severity":"error", "rationale":"Observed names meet the declared contract", "provenance":{"source":"authoring_sdk"}, "subject":"defs.Item", "scope":{"root":{"kind":"entity", "id":"defs.Item"}, "objectTypes":["defs.Item"]}, "modality":{"kind":"always"}, "response":{"kind":"predicate", "expression":expression} } })).expect("law"));
     let findings = norn_checker::check_artifact_set(
         &artifacts,
         &norn_checker::EntityArtifactSetContext {
@@ -5226,13 +3857,7 @@ fn obs_evidence_install_refuses_missing_or_substituted_governing_laws() {
             store.install_definitions(candidate, input.clone(), Some(0), "org_demo/dev"),
             Err(CellError::DefinitionReceiptInvalid(_) | CellError::LegacyLawSnapshot)
         ));
-        assert!(
-            store
-                .read()
-                .installed_definitions(None)
-                .expect("active version")
-                .is_none()
-        );
+        assert!(store.defs(None).is_none());
     }
     store
         .install_definitions(retained, input, Some(0), "org_demo/dev")
@@ -5369,12 +3994,7 @@ fn purity_quality_host_with_severity(
     norn_kernel::cell_host::JsonObject,
 > {
     let object = json!({"name":"quality.Measurement", "properties":[{"id":"purity", "type":{"kind":"decimal", "scale":6}}]});
-    let artifacts: Vec<norn_ir::ArtifactEnvelope> = serde_json::from_value(json!([
-        {"irVersion":"0.1", "artifactId":"quality.Measurement.entity", "kind":"entity", "namespace":"quality", "name":"Measurement", "version":"0.1.0", "lifecycle":"draft", "scope":{"orgId":"org_demo", "environmentId":"dev"}, "dependencies":[], "provenance":{"source":"authoring_sdk"}, "payload":{"entityVersion":"2.0", "objectType":object}},
-        {"irVersion":"0.1", "artifactId":"quality.purity.law", "kind":"law", "namespace":"quality", "name":"purity", "version":"0.1.0", "lifecycle":"draft", "scope":{"orgId":"org_demo", "environmentId":"dev"}, "dependencies":[{"artifactId":"quality.Measurement.entity", "kind":"entity", "version":"0.1.0", "required":true}], "provenance":{"source":"authoring_sdk"}, "payload":{
-            "lawVersion":"0.1", "id":"purity_in_range", "owner":"quality.controls", "severity":severity, "rationale":"Purity must be within zero and one", "provenance":{"source":"authoring_sdk"}, "subject":"quality.Measurement", "scope":{"root":{"kind":"entity", "id":"quality.Measurement"}, "objectTypes":["quality.Measurement"]}, "modality":{"kind":"always"}, "response":{"kind":"predicate", "expression":"self.purity >= 0 and self.purity <= 1"}
-        }}
-    ])).expect("typed synthetic declarations");
+    let artifacts: Vec<norn_ir::ArtifactEnvelope> = serde_json::from_value(json!([{"irVersion":"0.1", "artifactId":"quality.Measurement.entity", "kind":"entity", "namespace":"quality", "name":"Measurement", "version":"0.1.0", "lifecycle":"draft", "scope":{"orgId":"org_demo", "environmentId":"dev"}, "dependencies":[], "provenance":{"source":"authoring_sdk"}, "payload":{"entityVersion":"2.0", "objectType":object}}, {"irVersion":"0.1", "artifactId":"quality.purity.law", "kind":"law", "namespace":"quality", "name":"purity", "version":"0.1.0", "lifecycle":"draft", "scope":{"orgId":"org_demo", "environmentId":"dev"}, "dependencies":[{"artifactId":"quality.Measurement.entity", "kind":"entity", "version":"0.1.0", "required":true}], "provenance":{"source":"authoring_sdk"}, "payload":{ "lawVersion":"0.1", "id":"purity_in_range", "owner":"quality.controls", "severity":severity, "rationale":"Purity must be within zero and one", "provenance":{"source":"authoring_sdk"}, "subject":"quality.Measurement", "scope":{"root":{"kind":"entity", "id":"quality.Measurement"}, "objectTypes":["quality.Measurement"]}, "modality":{"kind":"always"}, "response":{"kind":"predicate", "expression":"self.purity >= 0 and self.purity <= 1"} }}])).expect("typed synthetic declarations");
     assert_eq!(
         norn_checker::check_artifact_set(
             &artifacts,
@@ -5529,7 +4149,7 @@ fn obs_recovery_upgrade_uses_each_findings_retained_model(fraction in 501u16..10
     let mut cell = purity_quality_host(&path);
     capture_purity(&mut cell, "original", "1.20");
     let original = cell.store().read().observation_findings(MAIN_WORLD, "quality.Measurement", "MEAS-1").expect("findings")[0].clone();
-    let previous = cell.store().read().installed_definitions(None).expect("definitions").expect("installed");
+    let previous = cell.store().defs(None).expect("installed");
     let mut artifacts: Vec<norn_ir::ArtifactEnvelope> = serde_json::from_str(&previous.canonical_set).expect("artifacts");
     let mut snapshot = cell.store().model().definitions_snapshot();
     let mut law = serde_json::to_value(&artifacts[1]).expect("law");
@@ -5586,9 +4206,7 @@ fn obs_bad_scrap_yield_purity_120_is_captured_but_native_write_refuses() {
     assert_eq!(refusal.code(), "core.laws.violated");
     assert!(
         cell.store()
-            .read()
-            .object(MAIN_WORLD, "quality.Measurement", "MEAS-1")
-            .expect("raw")
+            .obj(MAIN_WORLD, "quality.Measurement", "MEAS-1")
             .is_none()
     );
     capture_purity(&mut cell, "purity-120", "1.20");
@@ -5624,9 +4242,7 @@ fn warning_severity_governing_law_quarantines_observed_fact() {
     assert_eq!(refusal.code(), "core.laws.violated");
     assert!(
         cell.store()
-            .read()
-            .object(MAIN_WORLD, "quality.Measurement", "MEAS-1")
-            .expect("raw")
+            .obj(MAIN_WORLD, "quality.Measurement", "MEAS-1")
             .is_none()
     );
     capture_purity(&mut cell, "purity-120", "1.20");
@@ -5646,9 +4262,7 @@ fn warning_severity_governing_law_quarantines_observed_fact() {
     );
     let raw = cell
         .store()
-        .read()
-        .object(MAIN_WORLD, "quality.Measurement", "MEAS-1")
-        .expect("raw record")
+        .obj(MAIN_WORLD, "quality.Measurement", "MEAS-1")
         .expect("captured");
     assert!(
         cell.store()
@@ -5839,12 +4453,7 @@ fn obs_evidence_legacy_candidates_do_not_block_a_verified_producer() {
 
 fn mapping_bundle_store(path: &Path) -> CellStore {
     let cell = purity_quality_host(path);
-    let previous = cell
-        .store()
-        .read()
-        .installed_definitions(None)
-        .expect("definitions")
-        .expect("installed");
+    let previous = cell.store().defs(None).expect("installed");
     let mut artifacts: Vec<norn_ir::ArtifactEnvelope> =
         serde_json::from_str(&previous.canonical_set).expect("retained");
     let mut entity = serde_json::to_value(&artifacts[0]).expect("entity");
@@ -5862,10 +4471,7 @@ fn mapping_bundle_store(path: &Path) -> CellStore {
     .expect("source fixture");
     source["artifactId"] = json!("quality.source");
     source["payload"]["source"] = json!({"system":"synthetic-erpnext", "instance":"demo"});
-    source["payload"]["fields"] = json!([
-        {"dataset":"Rows", "name":"name", "ordinal":0, "nativeType":"text", "typeCandidate":{"type":"string", "origin":"declared"}, "required":true},
-        {"dataset":"Rows", "name":"purity", "ordinal":1, "nativeType":"decimal", "typeCandidate":{"type":"decimal", "origin":"declared"}, "required":true}
-    ]);
+    source["payload"]["fields"] = json!([{"dataset":"Rows", "name":"name", "ordinal":0, "nativeType":"text", "typeCandidate":{"type":"string", "origin":"declared"}, "required":true}, {"dataset":"Rows", "name":"purity", "ordinal":1, "nativeType":"decimal", "typeCandidate":{"type":"decimal", "origin":"declared"}, "required":true}]);
     let source: norn_ir::ArtifactEnvelope = serde_json::from_value(source).expect("source");
     let pin = norn_checker::ArtifactRef::of(&source).expect("source pin");
     let mut mapping: serde_json::Value = serde_json::from_str(include_str!(
@@ -5873,11 +4479,7 @@ fn mapping_bundle_store(path: &Path) -> CellStore {
     ))
     .expect("mapping fixture");
     mapping["artifactId"] = json!("quality.mapping");
-    mapping["dependencies"] = json!([
-        {"artifactId":"quality.source", "kind":"source_schema", "version":"1.0.0", "required":true},
-        {"artifactId":"quality.Measurement.entity", "kind":"entity", "version":"0.1.0", "required":true},
-        {"artifactId":"quality.Measured.interface", "kind":"entity", "version":"0.1.0", "required":true}
-    ]);
+    mapping["dependencies"] = json!([{"artifactId":"quality.source", "kind":"source_schema", "version":"1.0.0", "required":true}, {"artifactId":"quality.Measurement.entity", "kind":"entity", "version":"0.1.0", "required":true}, {"artifactId":"quality.Measured.interface", "kind":"entity", "version":"0.1.0", "required":true}]);
     mapping["payload"]["source"] =
         json!({"schemaId":"quality.source", "version":"1.0.0", "sha256":pin.sha256});
     mapping["payload"]["interfaces"] = json!(["quality.Measured.interface"]);
@@ -5891,7 +4493,10 @@ fn mapping_bundle_store(path: &Path) -> CellStore {
     let object =
         serde_json::to_value(&artifacts[0]).expect("object")["payload"]["objectType"].clone();
     let model = Model::from_definitions_with_interfaces(
-        &[serde_json::from_value(object).expect("object")],
+        &[
+            serde_json::from_value(object).expect("object"),
+            norn_cell::observed_tombstone_record_type(),
+        ],
         &[],
         &[serde_json::from_value(interface).expect("interface")],
     )
@@ -6052,9 +4657,7 @@ fn mapping_bundle_processing_refuses_forged_output_without_consumption() {
     );
     assert!(
         cell.store()
-            .read()
-            .object(MAIN_WORLD, "quality.Measurement", "MEAS-1")
-            .expect("fact")
+            .obj(MAIN_WORLD, "quality.Measurement", "MEAS-1")
             .is_none()
     );
     assert!(
@@ -6088,19 +4691,31 @@ fn mapping_bundle_processing_refuses_delete_and_diagnostics_without_consumption(
         let before = store.read().dump().expect("before");
         let mut cell =
             norn_cell::SqliteCell::new(store, "org_demo/dev", |_| BTreeMap::new()).expect("driver");
-        assert!(matches!(
-            cell.process_mapping_bundle(&id),
-            Err(CellError::UnsupportedMappingProfile)
-        ));
-        assert_eq!(cell.store().read().dump().expect("after"), before);
-        assert_eq!(
-            cell.store()
-                .read()
-                .pending_observations()
-                .expect("retained inbox")
-                .len(),
-            1
-        );
+        if delete {
+            // #1028: derivation 3 supports `kind == "delete"` bundles directly.
+            assert!(cell.process_mapping_bundle(&id).expect("delete bundle"));
+            assert!(
+                cell.store()
+                    .read()
+                    .pending_observations()
+                    .expect("consumed inbox")
+                    .is_empty()
+            );
+        } else {
+            assert!(matches!(
+                cell.process_mapping_bundle(&id),
+                Err(CellError::UnsupportedMappingProfile)
+            ));
+            assert_eq!(cell.store().read().dump().expect("after"), before);
+            assert_eq!(
+                cell.store()
+                    .read()
+                    .pending_observations()
+                    .expect("retained inbox")
+                    .len(),
+                1
+            );
+        }
     }
 }
 
@@ -6359,9 +4974,7 @@ fn mapping_bundle_refuses_mismatched_delivery_identity_without_consumption() {
     );
     assert!(
         cell.store()
-            .read()
-            .object(MAIN_WORLD, "quality.Measurement", "MEAS-1")
-            .expect("fact")
+            .obj(MAIN_WORLD, "quality.Measurement", "MEAS-1")
             .is_none()
     );
 }
@@ -6566,20 +5179,8 @@ fn legacy_law_snapshot_refuses_without_effects() {
             .starts_with("core.boundary.legacy_law_snapshot:")
     );
     assert_eq!(store.read().ledger_page(0, 100).expect("ledger"), before);
-    assert!(
-        store
-            .read()
-            .installed_definitions(None)
-            .expect("definitions")
-            .is_none()
-    );
-    assert!(
-        store
-            .read()
-            .object(MAIN_WORLD, "defs.Item", "existing")
-            .expect("fact")
-            .is_none()
-    );
+    assert!(store.defs(None).is_none());
+    assert!(store.obj(MAIN_WORLD, "defs.Item", "existing").is_none());
 }
 
 #[test]
@@ -6836,15 +5437,7 @@ fn host_provision_atomic_at_every_storage_boundary() {
             )
             .expect("retry");
             assert_eq!(store.read().receipts().expect("receipts").len(), 1);
-            assert_eq!(
-                store
-                    .read()
-                    .installed_definitions(None)
-                    .expect("set")
-                    .expect("active")
-                    .version,
-                1
-            );
+            assert_eq!(store.defs(None).expect("active").version, 1);
             drop(store);
             for change in 0..3 {
                 let engine = provision_engine(&path);
@@ -6927,15 +5520,7 @@ fn normalized_identity_activation_refuses_other_world_collisions_without_mutatio
         }),
     });
     let candidate = Model::from_definitions(&definitions, &[]).expect("normalized candidate");
-    let mut store = CellStore::open_in_memory(original.clone()).expect("store");
-    store
-        .install_definitions(
-            original.clone(),
-            install_input("normalized-v1", 1, &original),
-            Some(0),
-            "org_demo/dev",
-        )
-        .expect("seed");
+    let mut store = seeded(&original, "normalized-v1");
     for (id, name, time) in [("a", " abc ", 2), ("b", "ABC", 3)] {
         let mut write = batch(put_type("defs.Item", id, name, None), time);
         write.world = "simulation-key".into();
@@ -6973,7 +5558,7 @@ norn_testkit::proptest::proptest! {
         let (second_id, _) = store.inject_mapping_bundle(&original, &alternate).expect("second role");
         let mut cell = norn_cell::SqliteCell::new(store, "org_demo/dev", |_| BTreeMap::new()).expect("driver");
         cell.process_mapping_bundle(&second_id).expect("apply second role");
-        let before = cell.store().read().object(MAIN_WORLD, "quality.Measurement", "MEAS-1").expect("read").expect("object");
+        let before = cell.store().obj(MAIN_WORLD, "quality.Measurement", "MEAS-1").expect("object");
         drop(cell);
         store = CellStore::open(&path, model.clone(), StoreOptions::default()).expect("restart");
         let mut expected_id = None;
@@ -7002,12 +5587,16 @@ norn_testkit::proptest::proptest! {
             norn_testkit::proptest::prop_assert!(matches!(cell.process_mapping_bundle(&id), Err(CellError::UnsupportedMappingProfile)));
             if attempt.checked_add(1) == Some(deliveries) {
                 let delivery = norn_kernel::CellHost::observe(&mut cell).expect("queue").expect("conflict");
-                norn_kernel::CellHost::commit(&mut cell, norn_kernel::CellCommit::empty().consuming(delivery.consumed())).expect("ordinary acknowledgement receipt");
+                // #1549: generic commits cannot consume a mapping dispute row; only governed `mapping.dispute.resolve` can.
+                norn_testkit::proptest::prop_assert!(matches!(
+                    norn_kernel::CellHost::commit(&mut cell, norn_kernel::CellCommit::empty().consuming(delivery.consumed())),
+                    Err(norn_kernel::CommitError::Host(CellError::UnsupportedMappingProfile))
+                ));
                 norn_testkit::proptest::prop_assert!(matches!(cell.process_mapping_bundle(&bypass), Err(CellError::UnsupportedMappingProfile)));
             }
             norn_testkit::proptest::prop_assert!(cell.store().read().authoritative_object(MAIN_WORLD, "quality.Measurement", "MEAS-1").expect("projection").is_none());
-            norn_testkit::proptest::prop_assert_eq!(cell.store().read().object(MAIN_WORLD, "quality.Measurement", "MEAS-1").expect("first bytes"), Some(before.clone()));
-            norn_testkit::proptest::prop_assert!(cell.store().read().object(MAIN_WORLD, "quality.Measurement", "MEAS-1-ALT").expect("raw alternate").is_some());
+            norn_testkit::proptest::prop_assert_eq!(cell.store().obj(MAIN_WORLD, "quality.Measurement", "MEAS-1"), Some(before.clone()));
+            norn_testkit::proptest::prop_assert!(cell.store().obj(MAIN_WORLD, "quality.Measurement", "MEAS-1-ALT").is_some());
             norn_testkit::proptest::prop_assert!(cell.store().read().authoritative_object(MAIN_WORLD, "quality.Measurement", "MEAS-1-ALT").expect("alternate excluded").is_none());
             let governed = norn_kernel::FactKey::new("quality.Measurement", "MEAS-1");
             norn_testkit::proptest::prop_assert!(norn_kernel::CellHost::load(&cell, &governed).is_err());
@@ -7187,7 +5776,7 @@ norn_testkit::proptest::proptest! {
                 let page = store.read().authoritative_page(MAIN_WORLD, "quality.Measurement", None, 10).expect("aggregate population");
                 norn_testkit::proptest::prop_assert_eq!(page.quarantine_count, 1);
                 norn_testkit::proptest::prop_assert!(page.records.is_empty());
-                norn_testkit::proptest::prop_assert!(store.read().object(MAIN_WORLD, "quality.Measurement", "MEAS-1").expect("first preserved").is_some());
+                norn_testkit::proptest::prop_assert!(store.obj(MAIN_WORLD, "quality.Measurement", "MEAS-1").is_some());
             }
         }
     }
@@ -7240,11 +5829,7 @@ fn identity_guard_keeps_spelling_bytes_and_refuses_an_altered_finding() {
 fn retained_mapping_root_survives_removal_of_an_unapplied_type() {
     let dir = tempfile::tempdir().expect("directory");
     let mut store = mapping_bundle_store(&dir.path().join("retained-root.sqlite"));
-    let previous = store
-        .read()
-        .installed_definitions(None)
-        .expect("definitions")
-        .expect("installed");
+    let previous = store.defs(None).expect("installed");
     let model = model_from_json(vec![item_type(vec![
         json!({"id":"name", "type":{"kind":"text"}}),
     ])]);
@@ -7318,9 +5903,7 @@ fn source_dispute_world_fixture(
         })
         .expect("synthetic non-main fixture");
     let fork = store
-        .read()
-        .object("fork/test", "quality.Measurement", "MEAS-1")
-        .expect("raw world")
+        .obj("fork/test", "quality.Measurement", "MEAS-1")
         .expect("record");
     let mut candidate = if normalized {
         original.clone()
@@ -7672,9 +6255,7 @@ fn mapping_dispute_arriving_before_commit_refuses_without_consumption() {
         );
         assert!(
             cell.store()
-                .read()
-                .object(MAIN_WORLD, "quality.Measurement", "MEAS-1")
-                .expect("raw object")
+                .obj(MAIN_WORLD, "quality.Measurement", "MEAS-1")
                 .is_none()
         );
         assert!(
@@ -7776,15 +6357,12 @@ fn additivity_only_change_skips_live_scan_over_4096_rows() {
         let original = additivity_migration_model(integer, 3, false);
         let candidate = additivity_migration_model(integer, 3, true);
         let mut store = additivity_migration_store(&original);
-        let before = store.read().verify_ledger().expect("ledger");
+        let before = store.ledger_ok();
         let input = install_input("additivity-v2", 3, &candidate);
         let checked = store
             .check_definitions_in_scope(&candidate, &input, Some(1), "org_demo/dev")
             .expect("aggregation-only change needs no value scan");
-        assert_eq!(
-            store.read().verify_ledger().expect("read-only check"),
-            before
-        );
+        assert_eq!(store.ledger_ok(), before);
         assert_eq!(
             checked,
             store
@@ -7800,7 +6378,7 @@ fn additivity_change_with_value_narrowing_still_scans_live_rows() {
     let original = additivity_migration_model(false, 3, false);
     let candidate = additivity_migration_model(false, 2, true);
     let mut store = additivity_migration_store(&original);
-    let before = store.read().verify_ledger().expect("ledger");
+    let before = store.ledger_ok();
     let input = install_input("additivity-and-scale-v2", 3, &candidate);
     let checked = store.check_definitions_in_scope(&candidate, &input, Some(1), "org_demo/dev");
     assert!(
@@ -7812,10 +6390,7 @@ fn additivity_change_with_value_narrowing_still_scans_live_rows() {
         matches!(installed, Err(CellError::DefinitionMigrationRefused(message))
         if message.contains("4,096-row migration scan limit"))
     );
-    assert_eq!(
-        store.read().verify_ledger().expect("atomic refusal"),
-        before
-    );
+    assert_eq!(store.ledger_ok(), before);
 }
 
 #[test]
@@ -7829,44 +6404,24 @@ fn active_definition_pointer_and_latest_version_share_one_snapshot_during_instal
         counter: counter.clone(),
     };
     let mut reader = CellStore::from_engine(engine, initial.clone()).expect("reader store");
-    reader
-        .install_definitions(
-            initial.clone(),
-            install_input("v1", 1, &initial),
-            Some(0),
-            "org_demo/dev",
-        )
-        .expect("initial install");
+    reader.inst(&initial, "v1", 1, Some(0));
     let mut writer = CellStore::from_engine(
         NativeEngine::open(&path, StoreOptions::default()).expect("writer engine"),
         initial.clone(),
     )
     .expect("second store");
     *counter.after_active_read.borrow_mut() = Some(Box::new(move || {
-        writer.install_definitions(
-            initial.clone(),
-            install_input("v2", 2, &initial),
-            Some(1),
-            "org_demo/dev",
-        )?;
+        writer.try_inst(&initial, "v2", 2, Some(1))?;
         Ok(())
     }));
-    let before = reader
-        .read()
-        .installed_definitions(None)
-        .expect("coherent read across install")
-        .expect("v1");
+    let before = reader.defs(None).expect("v1");
     assert!(
         counter.after_active_read.borrow().is_none(),
         "install was interleaved"
     );
     assert_eq!(before.version, 1);
     assert_eq!(before.receipt_sha256, "receipt-v1");
-    let after = reader
-        .read()
-        .installed_definitions(None)
-        .expect("next snapshot")
-        .expect("v2");
+    let after = reader.defs(None).expect("v2");
     assert_eq!(after.version, 2);
     assert_eq!(after.receipt_sha256, "receipt-v2");
 }
@@ -7924,7 +6479,7 @@ fn an_install_whose_pointer_cascades_into_the_receipts_is_refused_and_writes_not
             .into_iter()
             .collect()
     };
-    let before = store.read().verify_ledger().expect("ledger before");
+    let before = store.ledger_ok();
     assert_eq!(receipts(&store), vec![receipt.clone()]);
     let (second_receipt, second_digest) = admission_receipt("0.1.0", "norn-zen/6");
     let mut second = install_input("v2", 2, &original);
@@ -7936,7 +6491,7 @@ fn an_install_whose_pointer_cascades_into_the_receipts_is_refused_and_writes_not
             .is_err(),
         "the install's pointer delete would cascade into a retained receipt"
     );
-    assert_eq!(store.read().verify_ledger().expect("ledger after"), before);
+    assert_eq!(store.ledger_ok(), before);
     assert_eq!(receipts(&store), vec![receipt]);
     let editor = rusqlite::Connection::open(&path).expect("editor connection");
     let (active, receipt_rows): (i64, i64) = editor
@@ -8135,29 +6690,7 @@ fn r2_blocker3a_hidden_disputed_row_in_predicate_slice_refuses_as_target_not_fou
     let (model, inner_cell) = r2_disputed_measurement_cell(&path);
     let mut cell = R2ActionHost { cell: inner_cell };
 
-    let action: norn_ir::ActionRoot = serde_json::from_value(json!({
-        "actionId": "quality.measurement.check",
-        "scopeRequired": ["orgId", "environmentId"],
-        "idempotent": true,
-        "ledgered": true,
-        "inputSchema": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {"target_id": {"type": "string"}, "purity": {"type": "string"}},
-            "required": ["target_id", "purity"]
-        },
-        "outputSchema": {"type": "object", "additionalProperties": false, "properties": {}},
-        "slice": [{"name": "all_measurements", "objectType": "quality.Measurement", "key": {"predicate": {"maxItems": 10}}}],
-        "preconditions": ["len(slice.all_measurements) >= 0"],
-        "writes": [{"entityKind": "quality.Measurement", "change": "modified"}],
-        "effectProgram": {
-            "kind": "upsert_input_object",
-            "objectIdField": "target_id",
-            "objectKind": "quality.Measurement",
-            "entityArtifactId": "quality.Measurement.entity",
-            "entityArtifactVersion": "1.0.0"
-        }
-    }))
+    let action: norn_ir::ActionRoot = serde_json::from_value(json!({ "actionId": "quality.measurement.check", "scopeRequired": ["orgId", "environmentId"], "idempotent": true, "ledgered": true, "inputSchema": { "type": "object", "additionalProperties": false, "properties": {"target_id": {"type": "string"}, "purity": {"type": "string"}}, "required": ["target_id", "purity"] }, "outputSchema": {"type": "object", "additionalProperties": false, "properties": {}}, "slice": [{"name": "all_measurements", "objectType": "quality.Measurement", "key": {"predicate": {"maxItems": 10}}}], "preconditions": ["len(slice.all_measurements) >= 0"], "writes": [{"entityKind": "quality.Measurement", "change": "modified"}], "effectProgram": { "kind": "upsert_input_object", "objectIdField": "target_id", "objectKind": "quality.Measurement", "entityArtifactId": "quality.Measurement.entity", "entityArtifactVersion": "1.0.0" } }))
     .expect("action");
     let catalog = model.type_catalog();
     let request = norn_kernel::ActionCall {

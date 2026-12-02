@@ -61,11 +61,15 @@ mod history;
 mod history_selection;
 pub mod host;
 pub mod install_backfill;
+pub mod link_claim_frontier;
 mod link_guard;
 mod link_laws;
 pub mod mapping_bundle;
 pub mod mapping_conflict;
 mod mapping_conflict_scoped;
+pub(crate) mod mapping_delete;
+pub mod mapping_dispute_resolve;
+mod mapping_dispute_verify;
 mod mapping_identity;
 mod mapping_links;
 pub use mapping_links::LINK_HELD_RULE;
@@ -128,6 +132,7 @@ pub use coverage_observer::{
 pub use definition_scope::{
     PRINCIPAL_INPUTS_PROPERTY, function_command_record_type, is_reserved_kernel_name,
     kernel_record_types, kernel_record_types_recording_principal_inputs,
+    observed_tombstone_record_type,
 };
 pub use error::CellError;
 
@@ -145,6 +150,11 @@ pub use function_receipt::ResultAuthority;
 pub use history::{FactSnapshot, FactVersionEvidence, HistoricalEvidence, KnowledgeCutoff};
 pub use host::{ClaimOutcome, CommitRecord, Responder, Settlement, SqliteCell};
 pub use install_backfill::BackfillActionCall;
+pub use link_claim_frontier::DisputeResolutionRecord;
+pub use mapping_dispute_resolve::{
+    DisputeDecision, DisputeResolutionInput, DisputeResolutionOutcome,
+    MAPPING_DISPUTE_RESOLVE_ACTION,
+};
 pub use mapping_process::{MappingOutcome, QuarantineReason};
 pub use model::{BindingIndexSpec, Model, ModelDefinitionSnapshot};
 pub use read::{

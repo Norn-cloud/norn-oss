@@ -116,6 +116,23 @@ fn tombstone_write(object_type: &str, key: &str) -> FactWriteRow {
     system_record_write("norn.ObservedTombstone", object_type, key)
 }
 
+fn put_row(object_type: String, key: String, values: BTreeMap<String, Value>) -> FactWriteRow {
+    FactWriteRow::Put {
+        object_type,
+        key,
+        values,
+    }
+}
+
+fn writes_batch(writes: Vec<FactWriteRow>) -> CommitBatch {
+    CommitBatch {
+        world: MAIN_WORLD.to_owned(),
+        scope: "s".to_owned(),
+        writes,
+        ..CommitBatch::default()
+    }
+}
+
 fn limits() -> ReactiveLimits {
     ReactiveLimits::from_profile(&ResourceLimitProfile::norn_limits_v1())
 }
@@ -175,19 +192,14 @@ fn a_change_entering_or_leaving_a_slice_invalidates_it_and_others_do_not() {
     // Leaving: an order in the last result changes status or is deleted.
     let mut store = CellStore::open_in_memory(model.clone()).expect("opens");
     store
-        .commit(&CommitBatch {
-            world: MAIN_WORLD.to_owned(),
-            scope: "s".to_owned(),
-            writes: vec![FactWriteRow::Put {
-                object_type: "commerce.SalesOrder".to_owned(),
-                key: "SO-1".to_owned(),
-                values: BTreeMap::from([
-                    ("so_number".to_owned(), Value::from("SO-1")),
-                    ("status".to_owned(), Value::from("on_hold")),
-                ]),
-            }],
-            ..CommitBatch::default()
-        })
+        .commit(&writes_batch(vec![put_row(
+            "commerce.SalesOrder".to_owned(),
+            "SO-1".to_owned(),
+            BTreeMap::from([
+                ("so_number".to_owned(), Value::from("SO-1")),
+                ("status".to_owned(), Value::from("on_hold")),
+            ]),
+        )]))
         .expect("commits");
     let result = evaluate(&store.read(), MAIN_WORLD, &on_hold(), &limits(), 1).expect("evaluates");
     assert_eq!(result.items.len(), 1);
@@ -311,23 +323,18 @@ fn evaluation_filters_orders_and_bounds() {
         ("SO-4", "on_hold"),
     ]
     .into_iter()
-    .map(|(key, status)| FactWriteRow::Put {
-        object_type: "commerce.SalesOrder".to_owned(),
-        key: key.to_owned(),
-        values: BTreeMap::from([
-            ("so_number".to_owned(), Value::from(key)),
-            ("status".to_owned(), Value::from(status)),
-        ]),
+    .map(|(key, status)| {
+        put_row(
+            "commerce.SalesOrder".to_owned(),
+            key.to_owned(),
+            BTreeMap::from([
+                ("so_number".to_owned(), Value::from(key)),
+                ("status".to_owned(), Value::from(status)),
+            ]),
+        )
     })
     .collect();
-    store
-        .commit(&CommitBatch {
-            world: MAIN_WORLD.to_owned(),
-            scope: "s".to_owned(),
-            writes,
-            ..CommitBatch::default()
-        })
-        .expect("commits");
+    store.commit(&writes_batch(writes)).expect("commits");
     let result = evaluate(
         &store.read(),
         MAIN_WORLD,
@@ -430,23 +437,18 @@ fn the_scan_bound_counts_every_examined_row() {
     let mut store = CellStore::open_in_memory(model).expect("opens");
     let writes = [("SO-1", "draft"), ("SO-2", "draft"), ("SO-3", "on_hold")]
         .into_iter()
-        .map(|(key, status)| FactWriteRow::Put {
-            object_type: "commerce.SalesOrder".to_owned(),
-            key: key.to_owned(),
-            values: BTreeMap::from([
-                ("so_number".to_owned(), Value::from(key)),
-                ("status".to_owned(), Value::from(status)),
-            ]),
+        .map(|(key, status)| {
+            put_row(
+                "commerce.SalesOrder".to_owned(),
+                key.to_owned(),
+                BTreeMap::from([
+                    ("so_number".to_owned(), Value::from(key)),
+                    ("status".to_owned(), Value::from(status)),
+                ]),
+            )
         })
         .collect();
-    store
-        .commit(&CommitBatch {
-            world: MAIN_WORLD.to_owned(),
-            scope: "s".to_owned(),
-            writes,
-            ..CommitBatch::default()
-        })
-        .expect("commits");
+    store.commit(&writes_batch(writes)).expect("commits");
     let bounded = ReactiveLimits {
         max_scan: 2,
         ..limits()
@@ -499,24 +501,23 @@ fn an_incomplete_slice_is_invalidated_by_sibling_changes_sharing_its_scan() {
 fn candidate_store(status: &str, count: usize) -> CellStore {
     let mut store = CellStore::open_in_memory(model()).expect("opens");
     store
-        .commit(&CommitBatch {
-            world: MAIN_WORLD.to_owned(),
-            scope: "s".to_owned(),
-            writes: (0..count)
-                .map(|index| FactWriteRow::Put {
-                    object_type: "commerce.SalesOrder".to_owned(),
-                    key: format!("SO-{index:04}"),
-                    values: BTreeMap::from([
-                        (
-                            "so_number".to_owned(),
-                            Value::from(format!("SO-{index:04}")),
-                        ),
-                        ("status".to_owned(), Value::from(status)),
-                    ]),
+        .commit(&writes_batch(
+            (0..count)
+                .map(|index| {
+                    put_row(
+                        "commerce.SalesOrder".to_owned(),
+                        format!("SO-{index:04}"),
+                        BTreeMap::from([
+                            (
+                                "so_number".to_owned(),
+                                Value::from(format!("SO-{index:04}")),
+                            ),
+                            ("status".to_owned(), Value::from(status)),
+                        ]),
+                    )
                 })
                 .collect(),
-            ..CommitBatch::default()
-        })
+        ))
         .expect("commits");
     store
 }
@@ -634,10 +635,8 @@ fn matching_root_pages_resume_after_a_deleted_boundary_and_ignore_other_sources(
     let mut store = CellStore::open_in_memory(model()).expect("opens");
     let source = "source'quoted";
     store
-        .commit(&CommitBatch {
-            world: MAIN_WORLD.to_owned(),
-            scope: "s".to_owned(),
-            writes: [
+        .commit(&writes_batch(
+            [
                 ("a", "other"),
                 ("b'boundary", source),
                 ("c", "other"),
@@ -645,17 +644,18 @@ fn matching_root_pages_resume_after_a_deleted_boundary_and_ignore_other_sources(
                 ("e", source),
             ]
             .into_iter()
-            .map(|(key, source)| FactWriteRow::Put {
-                object_type: "commerce.SalesOrder".to_owned(),
-                key: key.to_owned(),
-                values: BTreeMap::from([
-                    ("so_number".to_owned(), Value::from(source)),
-                    ("status".to_owned(), Value::from("draft")),
-                ]),
+            .map(|(key, source)| {
+                put_row(
+                    "commerce.SalesOrder".to_owned(),
+                    key.to_owned(),
+                    BTreeMap::from([
+                        ("so_number".to_owned(), Value::from(source)),
+                        ("status".to_owned(), Value::from("draft")),
+                    ]),
+                )
             })
             .collect(),
-            ..CommitBatch::default()
-        })
+        ))
         .expect("commits");
     let predicates = [("so_number", source), ("status", "draft")];
     let mut budget = norn_cell::reactive::DecodeBudget::new(&limits());
@@ -674,15 +674,10 @@ fn matching_root_pages_resume_after_a_deleted_boundary_and_ignore_other_sources(
     assert_eq!(first.len(), 1);
     assert!(!complete);
     store
-        .commit(&CommitBatch {
-            world: MAIN_WORLD.to_owned(),
-            scope: "s".to_owned(),
-            writes: vec![FactWriteRow::Delete {
-                object_type: "commerce.SalesOrder".to_owned(),
-                key: first[0].0.clone(),
-            }],
-            ..CommitBatch::default()
-        })
+        .commit(&writes_batch(vec![FactWriteRow::Delete {
+            object_type: "commerce.SalesOrder".to_owned(),
+            key: first[0].0.clone(),
+        }]))
         .expect("delete boundary");
     let mut budget = norn_cell::reactive::DecodeBudget::new(&limits());
     let (next, complete) = store
@@ -708,26 +703,25 @@ fn matching_root_pages_charge_only_matching_metadata_and_resume_after_byte_exhau
     let mut store = CellStore::open_in_memory(model()).expect("opens");
     let long_matching = format!("c{}", "x".repeat(1_024));
     store
-        .commit(&CommitBatch {
-            world: MAIN_WORLD.to_owned(),
-            scope: "s".to_owned(),
-            writes: [
+        .commit(&writes_batch(
+            [
                 (format!("a{}", "x".repeat(16_384)), "other"),
                 ("b".to_owned(), "source"),
                 (long_matching.clone(), "source"),
             ]
             .into_iter()
-            .map(|(key, source)| FactWriteRow::Put {
-                object_type: "commerce.SalesOrder".to_owned(),
-                key,
-                values: BTreeMap::from([
-                    ("so_number".to_owned(), Value::from(source)),
-                    ("status".to_owned(), Value::from("draft")),
-                ]),
+            .map(|(key, source)| {
+                put_row(
+                    "commerce.SalesOrder".to_owned(),
+                    key,
+                    BTreeMap::from([
+                        ("so_number".to_owned(), Value::from(source)),
+                        ("status".to_owned(), Value::from("draft")),
+                    ]),
+                )
             })
             .collect(),
-            ..CommitBatch::default()
-        })
+        ))
         .expect("commits");
     let bounded = ReactiveLimits {
         max_candidate_bytes_per_commit: 128,
@@ -778,12 +772,7 @@ fn live_root_scans_skip_large_tombstone_history_before_budgeting() {
     let live_key = "zz-live";
     writes.push(node_write("test.Node", live_key));
     store
-        .commit(&CommitBatch {
-            world: MAIN_WORLD.to_owned(),
-            scope: "s".to_owned(),
-            writes,
-            ..CommitBatch::default()
-        })
+        .commit(&writes_batch(writes))
         .expect("commits historical rows and one live row");
 
     let live_bytes = u64::try_from(
@@ -829,12 +818,7 @@ fn live_root_scans_skip_large_tombstone_history_before_budgeting() {
 fn tombstones_in_another_world_do_not_hide_root_rows() {
     let mut store = CellStore::open_in_memory(tombstone_model()).expect("opens");
     store
-        .commit(&CommitBatch {
-            world: MAIN_WORLD.to_owned(),
-            scope: "s".to_owned(),
-            writes: vec![node_write("test.Node", "same-key")],
-            ..CommitBatch::default()
-        })
+        .commit(&writes_batch(vec![node_write("test.Node", "same-key")]))
         .expect("commits main row");
     store
         .commit(&CommitBatch {
@@ -860,19 +844,14 @@ fn tombstones_in_another_world_do_not_hide_root_rows() {
 fn tombstone_keys_match_the_root_row_concrete_type_and_id() {
     let mut store = CellStore::open_in_memory(tombstone_model()).expect("opens");
     store
-        .commit(&CommitBatch {
-            world: MAIN_WORLD.to_owned(),
-            scope: "s".to_owned(),
-            writes: vec![
-                node_write("test.Node", "base-target"),
-                node_write("test.SpecialNode", "child-target"),
-                node_write("test.SpecialNode", "child-deleted"),
-                tombstone_write("test.SpecialNode", "base-target"),
-                tombstone_write("test.Node", "child-target"),
-                tombstone_write("test.SpecialNode", "child-deleted"),
-            ],
-            ..CommitBatch::default()
-        })
+        .commit(&writes_batch(vec![
+            node_write("test.Node", "base-target"),
+            node_write("test.SpecialNode", "child-target"),
+            node_write("test.SpecialNode", "child-deleted"),
+            tombstone_write("test.SpecialNode", "base-target"),
+            tombstone_write("test.Node", "child-target"),
+            tombstone_write("test.SpecialNode", "child-deleted"),
+        ]))
         .expect("commits rows and tombstones");
 
     let bounded = limits();
@@ -896,21 +875,16 @@ fn tombstone_keys_match_the_root_row_concrete_type_and_id() {
 fn subtype_tombstone_hides_target_but_sibling_sharing_root_does_not() {
     let mut store = CellStore::open_in_memory(tombstone_model()).expect("opens");
     store
-        .commit(&CommitBatch {
-            world: MAIN_WORLD.to_owned(),
-            scope: "s".to_owned(),
-            writes: vec![
-                node_write("test.Node", "hidden-by-subtype"),
-                node_write("test.Node", "visible-by-sibling"),
-                system_record_write(
-                    "norn.ArchivedObservedTombstone",
-                    "test.Node",
-                    "hidden-by-subtype",
-                ),
-                system_record_write("norn.OtherSystemRecord", "test.Node", "visible-by-sibling"),
-            ],
-            ..CommitBatch::default()
-        })
+        .commit(&writes_batch(vec![
+            node_write("test.Node", "hidden-by-subtype"),
+            node_write("test.Node", "visible-by-sibling"),
+            system_record_write(
+                "norn.ArchivedObservedTombstone",
+                "test.Node",
+                "hidden-by-subtype",
+            ),
+            system_record_write("norn.OtherSystemRecord", "test.Node", "visible-by-sibling"),
+        ]))
         .expect("commits target rows and shared-root system records");
 
     let bounded = limits();
@@ -948,15 +922,10 @@ fn untombstoned_root_scan_works_when_model_has_no_tombstone_type() {
 fn deleting_a_tombstone_restores_root_row_visibility() {
     let mut store = CellStore::open_in_memory(tombstone_model()).expect("opens");
     store
-        .commit(&CommitBatch {
-            world: MAIN_WORLD.to_owned(),
-            scope: "s".to_owned(),
-            writes: vec![
-                node_write("test.Node", "restored"),
-                tombstone_write("test.Node", "restored"),
-            ],
-            ..CommitBatch::default()
-        })
+        .commit(&writes_batch(vec![
+            node_write("test.Node", "restored"),
+            tombstone_write("test.Node", "restored"),
+        ]))
         .expect("commits row and tombstone");
 
     let bounded = limits();
@@ -969,15 +938,10 @@ fn deleting_a_tombstone_restores_root_row_visibility() {
     assert!(complete);
 
     store
-        .commit(&CommitBatch {
-            world: MAIN_WORLD.to_owned(),
-            scope: "s".to_owned(),
-            writes: vec![FactWriteRow::Delete {
-                object_type: "norn.ObservedTombstone".to_owned(),
-                key: "test.Node/restored".to_owned(),
-            }],
-            ..CommitBatch::default()
-        })
+        .commit(&writes_batch(vec![FactWriteRow::Delete {
+            object_type: "norn.ObservedTombstone".to_owned(),
+            key: "test.Node/restored".to_owned(),
+        }]))
         .expect("deletes tombstone");
     let mut budget = norn_cell::reactive::DecodeBudget::new(&bounded);
     let (rows, complete) = store
@@ -993,15 +957,10 @@ fn deleting_a_tombstone_restores_root_row_visibility() {
 fn untombstoned_root_scan_still_reports_live_row_overflow() {
     let mut store = CellStore::open_in_memory(tombstone_model()).expect("opens");
     store
-        .commit(&CommitBatch {
-            world: MAIN_WORLD.to_owned(),
-            scope: "s".to_owned(),
-            writes: vec![
-                node_write("test.Node", "first"),
-                node_write("test.Node", "second"),
-            ],
-            ..CommitBatch::default()
-        })
+        .commit(&writes_batch(vec![
+            node_write("test.Node", "first"),
+            node_write("test.Node", "second"),
+        ]))
         .expect("commits visible rows");
 
     let bounded = limits();
@@ -1023,24 +982,21 @@ fn long_scan_ids_are_bounded_before_owned_metadata_is_allocated() {
     let mut store = CellStore::open_in_memory(model()).expect("opens");
     let prefix = "x".repeat(50 * 1_024);
     store
-        .commit(&CommitBatch {
-            world: MAIN_WORLD.to_owned(),
-            scope: "s".to_owned(),
-            writes: (0..20)
+        .commit(&writes_batch(
+            (0..20)
                 .map(|index| {
                     let key = format!("{prefix}{index:04}");
-                    FactWriteRow::Put {
-                        object_type: "commerce.SalesOrder".to_owned(),
-                        key: key.clone(),
-                        values: BTreeMap::from([
+                    put_row(
+                        "commerce.SalesOrder".to_owned(),
+                        key.clone(),
+                        BTreeMap::from([
                             ("so_number".to_owned(), Value::from(key)),
                             ("status".to_owned(), Value::from("draft")),
                         ]),
-                    }
+                    )
                 })
                 .collect(),
-            ..CommitBatch::default()
-        })
+        ))
         .expect("commits");
     let bounded = ReactiveLimits {
         max_candidate_bytes_per_commit: 100 * 1_024,
@@ -1104,19 +1060,14 @@ fn an_individual_id_larger_than_the_budget_is_not_fetched() {
     let mut store = CellStore::open_in_memory(model()).expect("opens");
     let key = "x".repeat(300 * 1_024);
     store
-        .commit(&CommitBatch {
-            world: MAIN_WORLD.to_owned(),
-            scope: "s".to_owned(),
-            writes: vec![FactWriteRow::Put {
-                object_type: "commerce.SalesOrder".to_owned(),
-                key: key.clone(),
-                values: BTreeMap::from([
-                    ("so_number".to_owned(), Value::from(key)),
-                    ("status".to_owned(), Value::from("draft")),
-                ]),
-            }],
-            ..CommitBatch::default()
-        })
+        .commit(&writes_batch(vec![put_row(
+            "commerce.SalesOrder".to_owned(),
+            key.clone(),
+            BTreeMap::from([
+                ("so_number".to_owned(), Value::from(key)),
+                ("status".to_owned(), Value::from("draft")),
+            ]),
+        )]))
         .expect("commits");
     let bounded = limits();
     let mut budget = norn_cell::reactive::DecodeBudget::new(&bounded);
@@ -1151,22 +1102,21 @@ fn budgeted_id_page_skips_oversized_legacy_ids_before_fetching_them() {
     let oversized = format!("a{}", "x".repeat(300 * 1_024));
     let small = "z-normal";
     store
-        .commit(&CommitBatch {
-            world: MAIN_WORLD.to_owned(),
-            scope: "s".to_owned(),
-            writes: [oversized, small.to_owned()]
+        .commit(&writes_batch(
+            [oversized, small.to_owned()]
                 .into_iter()
-                .map(|key| FactWriteRow::Put {
-                    object_type: "commerce.SalesOrder".to_owned(),
-                    key: key.clone(),
-                    values: BTreeMap::from([
-                        ("so_number".to_owned(), Value::from(key.as_str())),
-                        ("status".to_owned(), Value::from("draft")),
-                    ]),
+                .map(|key| {
+                    put_row(
+                        "commerce.SalesOrder".to_owned(),
+                        key.clone(),
+                        BTreeMap::from([
+                            ("so_number".to_owned(), Value::from(key.as_str())),
+                            ("status".to_owned(), Value::from("draft")),
+                        ]),
+                    )
                 })
                 .collect(),
-            ..CommitBatch::default()
-        })
+        ))
         .expect("commits");
 
     let bounded = ReactiveLimits {
@@ -1206,22 +1156,20 @@ fn budgeted_id_page_returns_an_incomplete_affordable_prefix() {
         .map(|index| format!("{}-{index:02}", "x".repeat(100)))
         .collect();
     store
-        .commit(&CommitBatch {
-            world: MAIN_WORLD.to_owned(),
-            scope: "s".to_owned(),
-            writes: keys
-                .iter()
-                .map(|key| FactWriteRow::Put {
-                    object_type: "commerce.SalesOrder".to_owned(),
-                    key: key.clone(),
-                    values: BTreeMap::from([
-                        ("so_number".to_owned(), Value::from(key.as_str())),
-                        ("status".to_owned(), Value::from("draft")),
-                    ]),
+        .commit(&writes_batch(
+            keys.iter()
+                .map(|key| {
+                    put_row(
+                        "commerce.SalesOrder".to_owned(),
+                        key.clone(),
+                        BTreeMap::from([
+                            ("so_number".to_owned(), Value::from(key.as_str())),
+                            ("status".to_owned(), Value::from("draft")),
+                        ]),
+                    )
                 })
                 .collect(),
-            ..CommitBatch::default()
-        })
+        ))
         .expect("commits");
 
     let bounded = ReactiveLimits {

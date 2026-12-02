@@ -137,11 +137,31 @@ fn refused(path: &Path) -> String {
     }
 }
 
-#[test]
-fn every_hundred_twenty_eighth_commit_records_the_verified_head() {
+fn tmp_path() -> (tempfile::TempDir, std::path::PathBuf) {
     let dir = tempfile::tempdir().expect("directory");
     let path = dir.path().join("cell.sqlite");
-    cell(&path, EVERY.saturating_sub(1));
+    (dir, path)
+}
+
+fn seeded_tmp(commits: u64) -> (tempfile::TempDir, std::path::PathBuf) {
+    let (dir, path) = tmp_path();
+    cell(&path, commits);
+    (dir, path)
+}
+
+fn assert_fenced<T: std::fmt::Debug>(result: Result<T, CellError>) {
+    let err = result.expect_err("expected Fenced");
+    assert!(matches!(err, CellError::Fenced(_)), "got {err:?}");
+}
+
+fn assert_verifying<T: std::fmt::Debug>(result: Result<T, CellError>) {
+    let err = result.expect_err("expected Verifying");
+    assert!(matches!(err, CellError::Verifying(_)), "got {err:?}");
+}
+
+#[test]
+fn every_hundred_twenty_eighth_commit_records_the_verified_head() {
+    let (_dir, path) = seeded_tmp(EVERY.saturating_sub(1));
     assert_eq!(
         checkpoint(&path),
         None,
@@ -185,9 +205,7 @@ fn cell_more(path: &Path, from: u64, to: u64) {
 
 #[test]
 fn an_open_from_the_checkpoint_admits_the_same_cell_a_genesis_open_admits() {
-    let dir = tempfile::tempdir().expect("directory");
-    let path = dir.path().join("cell.sqlite");
-    cell(&path, EVERY.saturating_add(10));
+    let (_dir, path) = seeded_tmp(EVERY.saturating_add(10));
     assert!(checkpoint(&path).is_some());
     let from_checkpoint = open(&path).expect("open").verified_head().expect("head");
     execute(&path, "DELETE FROM _norn_open_checkpoint");
@@ -201,9 +219,7 @@ fn an_open_from_the_checkpoint_admits_the_same_cell_a_genesis_open_admits() {
 /// never trusted; the open verifies from genesis instead of refusing.
 #[test]
 fn a_checkpoint_row_changed_without_the_key_opens_from_genesis() {
-    let dir = tempfile::tempdir().expect("directory");
-    let path = dir.path().join("cell.sqlite");
-    cell(&path, EVERY.saturating_add(10));
+    let (_dir, path) = seeded_tmp(EVERY.saturating_add(10));
     execute(
         &path,
         "UPDATE _norn_open_checkpoint SET hash = '0000000000000000000000000000000000000000000000000000000000000000'",
@@ -218,9 +234,7 @@ fn a_checkpoint_row_changed_without_the_key_opens_from_genesis() {
 
 #[test]
 fn a_replaced_receipt_the_checkpoint_covers_refuses_the_open() {
-    let dir = tempfile::tempdir().expect("directory");
-    let path = dir.path().join("cell.sqlite");
-    cell(&path, EVERY.saturating_add(10));
+    let (_dir, path) = seeded_tmp(EVERY.saturating_add(10));
     // Commit 2's receipt digest, replaced as if rewritten with its own hash.
     execute(
         &path,
@@ -267,9 +281,7 @@ fn any_change_after_the_checkpoint_refuses_the_open() {
 
 #[test]
 fn an_old_row_changed_in_place_is_refused_when_read_and_from_genesis() {
-    let dir = tempfile::tempdir().expect("directory");
-    let path = dir.path().join("cell.sqlite");
-    cell(&path, EVERY.saturating_add(10));
+    let (_dir, path) = seeded_tmp(EVERY.saturating_add(10));
     let row = raw(&path)
         .query(
             "SELECT world, object_type, id, version FROM _norn_fact_values WHERE commit_seq = 7",
@@ -402,9 +414,7 @@ fn a_changed_quantity_projection_refuses_an_open_from_a_head_checkpoint() {
 
 #[test]
 fn a_changed_cell_identity_refuses_an_open_from_a_head_checkpoint() {
-    let dir = tempfile::tempdir().expect("directory");
-    let path = dir.path().join("cell.sqlite");
-    cell(&path, EVERY);
+    let (_dir, path) = seeded_tmp(EVERY);
     assert_eq!(checkpoint(&path).map(|(commits, ..)| commits), Some(EVERY));
     let records: i64 = raw(&path)
         .query_row("SELECT count(*) FROM _norn_export_journal", &[], |row| {
@@ -429,8 +439,7 @@ fn a_changed_cell_identity_refuses_an_open_from_a_head_checkpoint() {
 
 #[test]
 fn a_checkpoint_never_advances_over_a_record_it_has_not_verified() {
-    let dir = tempfile::tempdir().expect("directory");
-    let path = dir.path().join("cell.sqlite");
+    let (_dir, path) = tmp_path();
     let first_open = EVERY.saturating_add(10);
     let tampered = EVERY.saturating_mul(2).saturating_sub(3);
     cell(&path, first_open);
@@ -463,9 +472,7 @@ fn a_checkpoint_never_advances_over_a_record_it_has_not_verified() {
 
 #[test]
 fn an_old_receipt_changed_in_place_is_never_served() {
-    let dir = tempfile::tempdir().expect("directory");
-    let path = dir.path().join("cell.sqlite");
-    cell(&path, EVERY.saturating_add(10));
+    let (_dir, path) = seeded_tmp(EVERY.saturating_add(10));
     // A field no lookup column mirrors, its stored digest kept.
     execute(
         &path,
@@ -520,9 +527,7 @@ fn rewrite_receipt(path: &Path, commit: u64, change: impl FnOnce(&mut serde_json
 /// back, rewritten with its own digest, refuses the open, as from genesis.
 #[test]
 fn a_suffix_receipt_whose_time_goes_back_refuses_an_open_from_the_checkpoint() {
-    let dir = tempfile::tempdir().expect("directory");
-    let path = dir.path().join("cell.sqlite");
-    cell(&path, EVERY.saturating_add(10));
+    let (_dir, path) = seeded_tmp(EVERY.saturating_add(10));
     rewrite_receipt(&path, EVERY.saturating_add(5), |body| {
         body["logicalTime"] = serde_json::json!(1);
     });
@@ -540,9 +545,7 @@ fn a_suffix_receipt_whose_time_goes_back_refuses_an_open_from_the_checkpoint() {
 #[test]
 fn a_changed_identity_and_its_last_covered_export_record_refuse_an_open() {
     const OTHER: &str = "0123456789abcdef0123456789abcdef";
-    let dir = tempfile::tempdir().expect("directory");
-    let path = dir.path().join("cell.sqlite");
-    cell(&path, EVERY);
+    let (_dir, path) = seeded_tmp(EVERY);
     assert_eq!(checkpoint(&path).map(|(commits, ..)| commits), Some(EVERY));
     let mut record = open_unkeyed(&path)
         .expect("open")
@@ -586,8 +589,7 @@ fn a_changed_identity_and_its_last_covered_export_record_refuse_an_open() {
 /// the checkpoint did not advance either, but the cell kept serving it.
 #[test]
 fn a_checkpoint_never_advances_over_an_event_changed_before_the_handle_opened_past_it() {
-    let dir = tempfile::tempdir().expect("directory");
-    let path = dir.path().join("cell.sqlite");
+    let (_dir, path) = tmp_path();
     let head_commits = EVERY.saturating_add(12);
     cell(&path, head_commits);
     assert_eq!(checkpoint(&path).map(|(commits, ..)| commits), Some(EVERY));
@@ -601,15 +603,9 @@ fn a_checkpoint_never_advances_over_an_event_changed_before_the_handle_opened_pa
             EVERY.saturating_add(7)
         ),
     );
-    assert!(matches!(
-        store.commit(&put(head_commits)),
-        Err(CellError::Verifying(_))
-    ));
+    assert_verifying(store.commit(&put(head_commits)));
     assert!(matches!(store.scrub_to_end(), ScrubStatus::Fenced { .. }));
-    assert!(matches!(
-        store.commit(&put(head_commits)),
-        Err(CellError::Fenced(_))
-    ));
+    assert_fenced(store.commit(&put(head_commits)));
     drop(store);
     assert_eq!(checkpoint(&path), None, "the fence drops the checkpoint");
     refused(&path);
@@ -620,9 +616,7 @@ fn a_checkpoint_never_advances_over_an_event_changed_before_the_handle_opened_pa
 /// returned for another world.
 #[test]
 fn an_idempotency_lookup_never_trusts_a_changed_selector_column() {
-    let dir = tempfile::tempdir().expect("directory");
-    let path = dir.path().join("cell.sqlite");
-    cell(&path, EVERY.saturating_add(10));
+    let (_dir, path) = seeded_tmp(EVERY.saturating_add(10));
     execute(
         &path,
         "UPDATE _norn_receipt SET world = 'shadow' WHERE commit_seq = 7",
@@ -662,8 +656,7 @@ fn a_changed_active_or_superseded_definition_set_refuses_an_open_from_the_checkp
         ("active", &[(0, "0.1.0")][..]),
         ("superseded", &[(0, "0.1.0"), (1, "0.1.1")][..]),
     ] {
-        let dir = tempfile::tempdir().expect("directory");
-        let path = dir.path().join("cell.sqlite");
+        let (_dir, path) = tmp_path();
         engine_fixture::write_cell(&path);
         let model = engine_fixture::model();
         let mut store = open(&path).expect("open");
@@ -752,9 +745,7 @@ fn install_input(model: &norn_cell::Model, version: &str) -> norn_cell::Installe
 /// hash kept, is never served: every ledger read rehashes the entry.
 #[test]
 fn an_old_ledger_event_changed_in_place_is_never_served() {
-    let dir = tempfile::tempdir().expect("directory");
-    let path = dir.path().join("cell.sqlite");
-    cell(&path, EVERY.saturating_add(10));
+    let (_dir, path) = seeded_tmp(EVERY.saturating_add(10));
     let seq: i64 = raw(&path)
         .query_row(
             "SELECT seq FROM _norn_ledger WHERE commit_seq = 7 ORDER BY seq LIMIT 1",
@@ -821,9 +812,7 @@ fn receipts_root_at(path: &Path, commits: u64) -> String {
 /// the checkpoint.
 #[test]
 fn a_checkpoint_rewritten_with_the_history_it_covers_is_never_trusted() {
-    let dir = tempfile::tempdir().expect("directory");
-    let path = dir.path().join("cell.sqlite");
-    cell(&path, EVERY.saturating_add(10));
+    let (_dir, path) = seeded_tmp(EVERY.saturating_add(10));
     rewrite_receipt(&path, 7, |body| {
         body["logicalTime"] = serde_json::json!(1);
     });
@@ -852,8 +841,7 @@ fn a_checkpoint_rewritten_with_the_history_it_covers_is_never_trusted() {
 #[test]
 fn a_checkpoint_row_from_another_cell_is_never_trusted() {
     const OTHER: &str = "0123456789abcdef0123456789abcdef";
-    let dir = tempfile::tempdir().expect("directory");
-    let path = dir.path().join("cell.sqlite");
+    let (_dir, path) = tmp_path();
     let total = EVERY.saturating_add(10);
     cell(&path, total);
     let store = open_unkeyed(&path).expect("open");
@@ -904,9 +892,7 @@ fn a_checkpoint_row_from_another_cell_is_never_trusted() {
 /// genesis) refuses it. On 0030aa90b2 the retry committed a second time.
 #[test]
 fn a_hidden_idempotency_key_is_never_committed_twice() {
-    let dir = tempfile::tempdir().expect("directory");
-    let path = dir.path().join("cell.sqlite");
-    cell(&path, EVERY.saturating_add(10));
+    let (_dir, path) = seeded_tmp(EVERY.saturating_add(10));
     // put(n) is commit n + 1; this one is covered by the checkpoint at EVERY.
     let n = EVERY.saturating_sub(20);
     execute(
@@ -943,9 +929,7 @@ fn a_hidden_idempotency_key_is_never_committed_twice() {
 /// 0030aa90b2 the as-of read answered the older version.
 #[test]
 fn an_as_of_read_waits_for_the_scrub_over_a_deleted_version() {
-    let dir = tempfile::tempdir().expect("directory");
-    let path = dir.path().join("cell.sqlite");
-    cell(&path, EVERY.saturating_add(10));
+    let (_dir, path) = seeded_tmp(EVERY.saturating_add(10));
     let commit = EVERY.saturating_sub(30);
     let row = raw(&path)
         .query(
@@ -971,12 +955,11 @@ fn an_as_of_read_waits_for_the_scrub_over_a_deleted_version() {
         "an as-of read trusted the scan before the scrub"
     );
     assert!(matches!(store.scrub_to_end(), ScrubStatus::Fenced { .. }));
-    assert!(matches!(
+    assert_fenced(
         store
             .read()
             .version_as_of(MAIN_WORLD, object_type, id, commit),
-        Err(CellError::Fenced(_))
-    ));
+    );
 }
 
 /// (c) S8: a covered ledger event changed and rehashed over its own
@@ -985,9 +968,7 @@ fn an_as_of_read_waits_for_the_scrub_over_a_deleted_version() {
 /// chain and fences the cell. On 0030aa90b2 `ledger_page` served it.
 #[test]
 fn a_rehashed_ledger_event_is_never_served_before_the_scrub() {
-    let dir = tempfile::tempdir().expect("directory");
-    let path = dir.path().join("cell.sqlite");
-    cell(&path, EVERY.saturating_add(10));
+    let (_dir, path) = seeded_tmp(EVERY.saturating_add(10));
     let commit = EVERY.saturating_sub(40);
     let engine = raw(&path);
     let row = engine
@@ -1046,8 +1027,7 @@ fn a_rehashed_ledger_event_is_never_served_before_the_scrub() {
 /// seeds the checkpoint at the head the open verified.
 #[test]
 fn the_scrub_of_an_untampered_cell_reseeds_the_checkpoint_at_the_open_head() {
-    let dir = tempfile::tempdir().expect("directory");
-    let path = dir.path().join("cell.sqlite");
+    let (_dir, path) = tmp_path();
     let total = EVERY.saturating_add(10);
     cell(&path, total);
     let store = open(&path).expect("open");
@@ -1196,9 +1176,7 @@ fn malformed_checkpoint_row_opens_from_genesis() {
 /// the verified suffix are served immediately.
 #[test]
 fn idempotency_lookup_miss_is_gated_until_receipts_scrub_finishes() {
-    let dir = tempfile::tempdir().expect("directory");
-    let path = dir.path().join("cell.sqlite");
-    cell(&path, EVERY.saturating_add(10));
+    let (_dir, path) = seeded_tmp(EVERY.saturating_add(10));
     let store = open(&path).expect("checkpointed open");
     assert!(!history_ready(&store));
     assert!(
@@ -1257,21 +1235,17 @@ fn historical_frames_are_gated_before_population_selection() {
     {
         let store = open(&clean).expect("open");
         let mut budget = DecodeBudget::new(&limits);
-        assert!(matches!(
+        assert_verifying(
             store
                 .read()
                 .historical_revision_with_budget(cutoff, &mut budget),
-            Err(CellError::Verifying(_))
-        ));
-        assert!(matches!(
-            store.read().fact_evidence_known_at_with_budget(
-                MAIN_WORLD,
-                "fixture.Item",
-                "c1",
-                cutoff,
-                &mut budget
-            ),
-            Err(CellError::Verifying(_))
+        );
+        assert_verifying(store.read().fact_evidence_known_at_with_budget(
+            MAIN_WORLD,
+            "fixture.Item",
+            "c1",
+            cutoff,
+            &mut budget,
         ));
         assert_eq!(store.scrub_to_end(), ScrubStatus::Idle);
         let mut budget = DecodeBudget::new(&limits);
@@ -1316,47 +1290,26 @@ fn historical_frames_are_gated_before_population_selection() {
         "fact_evidence_known_at_with_budget must refuse before population selection"
     );
     assert!(matches!(store.scrub_to_end(), ScrubStatus::Fenced { .. }));
-    assert!(matches!(
+    assert_fenced(
         store
             .read()
             .historical_revision_with_budget(cutoff, &mut budget),
-        Err(CellError::Fenced(_))
-    ));
+    );
 }
 
 /// S8: `ledger()`, `export_commit_count()`, `export_record()`, and
 /// transparency proof reads are all gated until the history scrub finishes.
 #[test]
 fn ledger_export_and_transparency_reads_are_gated_until_scrub_ends() {
-    let dir = tempfile::tempdir().expect("directory");
-    let path = dir.path().join("cell.sqlite");
-    cell(&path, EVERY.saturating_add(10));
+    let (_dir, path) = seeded_tmp(EVERY.saturating_add(10));
     let (_, covered_seq, ..) = checkpoint(&path).expect("checkpoint");
     let store = open(&path).expect("checkpointed open");
-    assert!(matches!(
-        store.read().ledger(0),
-        Err(CellError::Verifying(_))
-    ));
-    assert!(matches!(
-        store.export_commit_count(),
-        Err(CellError::Verifying(_))
-    ));
-    assert!(matches!(
-        store.export_record(1),
-        Err(CellError::Verifying(_))
-    ));
-    assert!(matches!(
-        store.transparency_checkpoint(),
-        Err(CellError::Verifying(_))
-    ));
-    assert!(matches!(
-        store.transparency_inclusion(0),
-        Err(CellError::Verifying(_))
-    ));
-    assert!(matches!(
-        store.transparency_consistency(1),
-        Err(CellError::Verifying(_))
-    ));
+    assert_verifying(store.read().ledger(0));
+    assert_verifying(store.export_commit_count());
+    assert_verifying(store.export_record(1));
+    assert_verifying(store.transparency_checkpoint());
+    assert_verifying(store.transparency_inclusion(0));
+    assert_verifying(store.transparency_consistency(1));
     // Verified suffix remains readable.
     assert!(store.read().ledger_page(covered_seq, 1).is_ok());
 
@@ -1389,8 +1342,7 @@ fn ledger_export_and_transparency_reads_are_gated_until_scrub_ends() {
 /// a concurrent handle inside the checkpoint transaction.
 #[test]
 fn checkpoint_seed_does_not_regress_newer_concurrent_checkpoint() {
-    let dir = tempfile::tempdir().expect("directory");
-    let path = dir.path().join("cell.sqlite");
+    let (_dir, path) = tmp_path();
     let first_open = EVERY.saturating_add(10);
     let advanced = EVERY.saturating_mul(2);
     cell(&path, first_open);
@@ -1483,8 +1435,7 @@ impl SqlEngine for OneShotIoFault {
 /// corrupting accumulated state.
 #[test]
 fn staged_scrub_survives_transient_engine_io_fault() {
-    let dir = tempfile::tempdir().expect("directory");
-    let path = dir.path().join("cell.sqlite");
+    let (_dir, path) = tmp_path();
     let total = EVERY.saturating_add(10);
     cell(&path, total);
 
@@ -1588,8 +1539,7 @@ fn staged_scrub_survives_transient_engine_io_fault() {
 /// all fail closed with `Fenced`.
 #[test]
 fn durable_fence_persists_across_reopen_and_blocks_sibling_handles() {
-    let dir = tempfile::tempdir().expect("directory");
-    let path = dir.path().join("cell.sqlite");
+    let (_dir, path) = tmp_path();
     let total = EVERY.saturating_add(10);
     cell(&path, total);
     execute(&path, "DELETE FROM _norn_fact_values WHERE commit_seq = 10");
@@ -1727,8 +1677,7 @@ impl SqlEngine for NthCommitFault {
 /// `open_checkpoint:fenced` and `_norn_open_checkpoint` is deleted.
 #[test]
 fn transient_fence_persistence_failure_retries_until_durable() {
-    let dir = tempfile::tempdir().expect("directory");
-    let path = dir.path().join("cell.sqlite");
+    let (_dir, path) = tmp_path();
     let total = EVERY.saturating_add(10);
     cell(&path, total);
     execute(&path, "DELETE FROM _norn_fact_values WHERE commit_seq = 10");
@@ -1844,8 +1793,7 @@ fn a_trimmed_restore_under_max_advance_drops_stale_checkpoint_and_advances() {
 /// and fences the cell durably.
 #[test]
 fn external_mutation_between_scrub_steps_restarts_and_fences_cell() {
-    let dir = tempfile::tempdir().expect("directory");
-    let path = dir.path().join("cell.sqlite");
+    let (_dir, path) = tmp_path();
     let total = EVERY.saturating_add(10);
     cell(&path, total);
 
@@ -1883,7 +1831,7 @@ fn external_mutation_between_scrub_steps_restarts_and_fences_cell() {
     assert!(!history_ready(&store));
     drop(store);
     assert_eq!(checkpoint(&path), None, "fence dropped checkpoint");
-    assert!(matches!(open(&path), Err(CellError::Fenced(_))));
+    assert_fenced(open(&path));
 }
 
 fn measured_model() -> norn_cell::Model {
@@ -2012,9 +1960,7 @@ fn source_disagreements_are_gated_until_scrub_ends() {
 /// and `Fenced` when fenced.
 #[test]
 fn analytics_delta_dataset_manifest_and_quarantine_reads_are_gated_until_scrub_ends() {
-    let dir = tempfile::tempdir().expect("directory");
-    let path = dir.path().join("cell.sqlite");
-    cell(&path, EVERY.saturating_add(10));
+    let (_dir, path) = seeded_tmp(EVERY.saturating_add(10));
     let tenant = norn_cell::analytics::TenantId::of_scope(engine_fixture::SCOPE);
 
     let store = open(&path).expect("checkpointed open");
@@ -2083,20 +2029,13 @@ fn analytics_delta_dataset_manifest_and_quarantine_reads_are_gated_until_scrub_e
     execute(&path, "DELETE FROM _norn_fact_values WHERE commit_seq = 10");
     let fenced = open(&path).expect("open before scrub");
     assert!(matches!(fenced.scrub_to_end(), ScrubStatus::Fenced { .. }));
-    assert!(matches!(
-        fenced.analytics_delta(&tenant, MAIN_WORLD, 0, 100),
-        Err(CellError::Fenced(_))
-    ));
-    assert!(matches!(
-        fenced.dataset_manifest(MAIN_WORLD, "fixture.Item"),
-        Err(CellError::Fenced(_))
-    ));
-    assert!(matches!(
+    assert_fenced(fenced.analytics_delta(&tenant, MAIN_WORLD, 0, 100));
+    assert_fenced(fenced.dataset_manifest(MAIN_WORLD, "fixture.Item"));
+    assert_fenced(
         fenced
             .read()
             .observation_is_quarantined(MAIN_WORLD, &record),
-        Err(CellError::Fenced(_))
-    ));
+    );
 }
 
 /// S13: `CellStore::fork` refuses with `Verifying` while the history scrub
@@ -2104,9 +2043,7 @@ fn analytics_delta_dataset_manifest_and_quarantine_reads_are_gated_until_scrub_e
 /// scrub reaches `Idle`.
 #[test]
 fn fork_is_refused_while_scrub_is_incomplete_or_fenced() {
-    let dir = tempfile::tempdir().expect("directory");
-    let path = dir.path().join("cell.sqlite");
-    cell(&path, EVERY.saturating_add(10));
+    let (_dir, path) = seeded_tmp(EVERY.saturating_add(10));
 
     let store = open(&path).expect("checkpointed open");
     let head = store.verified_head().expect("head");
@@ -2137,8 +2074,7 @@ fn fork_is_refused_while_scrub_is_incomplete_or_fenced() {
 /// restart refreshes the scrub target to the live tail and fences the cell.
 #[test]
 fn external_suffix_corruption_after_mid_scrub_commit_restarts_and_fences() {
-    let dir = tempfile::tempdir().expect("directory");
-    let path = dir.path().join("cell.sqlite");
+    let (_dir, path) = tmp_path();
     let total = EVERY.saturating_add(10);
     cell(&path, total);
 
@@ -2184,7 +2120,7 @@ fn external_suffix_corruption_after_mid_scrub_commit_restarts_and_fences() {
     assert!(!history_ready(&store));
     drop(store);
     assert_eq!(checkpoint(&path), None, "fence dropped checkpoint");
-    assert!(matches!(open(&path), Err(CellError::Fenced(_))));
+    assert_fenced(open(&path));
 }
 
 /// S8/S12: `dump_filtered`/`dump` refuse during incomplete scrub
@@ -2192,17 +2128,12 @@ fn external_suffix_corruption_after_mid_scrub_commit_restarts_and_fences() {
 /// a sibling durable fence.
 #[test]
 fn dump_filtered_and_flow_run_respect_scrub_and_durable_fence() {
-    let dir = tempfile::tempdir().expect("directory");
-    let path = dir.path().join("cell.sqlite");
-    cell(&path, EVERY.saturating_add(10));
+    let (_dir, path) = seeded_tmp(EVERY.saturating_add(10));
 
     let store = open(&path).expect("checkpointed open");
     assert!(!history_ready(&store));
-    assert!(matches!(
-        store.read().dump_filtered(|_| true),
-        Err(CellError::Verifying(_))
-    ));
-    assert!(matches!(store.read().dump(), Err(CellError::Verifying(_))));
+    assert_verifying(store.read().dump_filtered(|_| true));
+    assert_verifying(store.read().dump());
     assert!(store.read().flow_run(MAIN_WORLD, "run-1").is_ok());
     assert_eq!(store.scrub_to_end(), ScrubStatus::Idle);
     assert!(store.read().dump_filtered(|_| true).is_ok());
@@ -2215,22 +2146,10 @@ fn dump_filtered_and_flow_run_respect_scrub_and_durable_fence() {
     assert!(matches!(first.scrub_to_end(), ScrubStatus::Fenced { .. }));
 
     let filter = norn_cell::flow_run::RunFilter::default();
-    assert!(matches!(
-        sibling.read().dump_filtered(|_| true),
-        Err(CellError::Fenced(_))
-    ));
-    assert!(matches!(
-        sibling.read().flow_run(MAIN_WORLD, "run-1"),
-        Err(CellError::Fenced(_))
-    ));
-    assert!(matches!(
-        sibling.read().flow_runs(MAIN_WORLD, &filter),
-        Err(CellError::Fenced(_))
-    ));
-    assert!(matches!(
-        sibling.read().live_runs(MAIN_WORLD, "flow.one"),
-        Err(CellError::Fenced(_))
-    ));
+    assert_fenced(sibling.read().dump_filtered(|_| true));
+    assert_fenced(sibling.read().flow_run(MAIN_WORLD, "run-1"));
+    assert_fenced(sibling.read().flow_runs(MAIN_WORLD, &filter));
+    assert_fenced(sibling.read().live_runs(MAIN_WORLD, "flow.one"));
 }
 
 struct FenceOnBeginEngine {
@@ -2279,9 +2198,7 @@ impl SqlEngine for FenceOnBeginEngine {
 /// write transaction, refusing if a sibling fences between pre-check and BEGIN.
 #[test]
 fn bind_refuses_when_sibling_fences_before_bind_transaction() {
-    let dir = tempfile::tempdir().expect("directory");
-    let path = dir.path().join("cell.sqlite");
-    cell(&path, 10);
+    let (_dir, path) = seeded_tmp(10);
 
     let armed = std::rc::Rc::new(Cell::new(false));
     let mut store = CellStore::from_engine(
@@ -2313,9 +2230,7 @@ fn bind_refuses_when_sibling_fences_before_bind_transaction() {
 /// durable fence written after `store.read()` was called.
 #[test]
 fn existing_store_reader_refuses_when_sibling_fences_after_acquire() {
-    let dir = tempfile::tempdir().expect("directory");
-    let path = dir.path().join("cell.sqlite");
-    cell(&path, EVERY.saturating_add(10));
+    let (_dir, path) = seeded_tmp(EVERY.saturating_add(10));
     execute(&path, "DELETE FROM _norn_fact_values WHERE commit_seq = 10");
 
     let first = open(&path).expect("first open");
@@ -2352,44 +2267,22 @@ fn existing_store_reader_refuses_when_sibling_fences_after_acquire() {
     assert!(matches!(first.scrub_to_end(), ScrubStatus::Fenced { .. }));
 
     // The already-acquired reader must fail closed via `PRAGMA data_version`.
-    assert!(matches!(
-        reader.flow_run(MAIN_WORLD, "run-1"),
-        Err(CellError::Fenced(_))
-    ));
-    assert!(matches!(
-        reader.object(MAIN_WORLD, "fixture.Item", "c0"),
-        Err(CellError::Fenced(_))
-    ));
-    assert!(matches!(
-        reader.head_commit_seq(),
-        Err(CellError::Fenced(_))
-    ));
-    assert!(matches!(
-        reader.database_revision(),
-        Err(CellError::Fenced(_))
-    ));
-    assert!(matches!(
-        reader.source_event_mapping_bundles("conn", "p0", "src", "s1", "e1"),
-        Err(CellError::Fenced(_))
-    ));
+    assert_fenced(reader.flow_run(MAIN_WORLD, "run-1"));
+    assert_fenced(reader.object(MAIN_WORLD, "fixture.Item", "c0"));
+    assert_fenced(reader.head_commit_seq());
+    assert_fenced(reader.database_revision());
+    assert_fenced(reader.source_event_mapping_bundles("conn", "p0", "src", "s1", "e1"));
     assert_budgeted_fact_evidence_fenced(&reader, c0_ver, &limits);
-    assert!(matches!(
+    assert_fenced(
         sibling
             .read()
             .source_event_mapping_bundles("conn", "p0", "src", "s1", "e1"),
-        Err(CellError::Fenced(_))
-    ));
+    );
     let model = engine_fixture::model();
     let candidate = install_input(&model, "0.2.0");
-    assert!(matches!(
-        sibling.check_definitions(&model, &candidate, None),
-        Err(CellError::Fenced(_))
-    ));
-    assert!(matches!(sibling.cell_id(), Err(CellError::Fenced(_))));
-    assert!(matches!(
-        sibling.perform_fence_generation("cmd-1"),
-        Err(CellError::Fenced(_))
-    ));
+    assert_fenced(sibling.check_definitions(&model, &candidate, None));
+    assert_fenced(sibling.cell_id());
+    assert_fenced(sibling.perform_fence_generation("cmd-1"));
     assert_budgeted_links_fenced(&limits);
 }
 
@@ -2593,8 +2486,7 @@ fn assert_budgeted_links_fenced(limits: &ReactiveLimits) {
 /// restart and fence the cell durably.
 #[test]
 fn restart_scrub_detects_corrupt_suffix_quantity_history_and_fences() {
-    let dir = tempfile::tempdir().expect("directory");
-    let path = dir.path().join("cell.sqlite");
+    let (_dir, path) = tmp_path();
     quantity_cell(&path);
 
     let mut store = open(&path).expect("checkpointed open");
@@ -2632,7 +2524,7 @@ fn restart_scrub_detects_corrupt_suffix_quantity_history_and_fences() {
     assert!(!history_ready(&store));
     drop(store);
     assert_eq!(checkpoint(&path), None, "fence dropped checkpoint");
-    assert!(matches!(open(&path), Err(CellError::Fenced(_))));
+    assert_fenced(open(&path));
 }
 
 struct RowBoundedEngine {
@@ -2699,8 +2591,7 @@ fn scrub_measuring_total_wake_rows(
 /// keeps the TOTAL SQL rows summed across all queries in each wake <= 512.
 #[test]
 fn restart_scrub_after_large_sibling_suffix_stays_within_512_row_bound() {
-    let dir = tempfile::tempdir().expect("directory");
-    let path = dir.path().join("cell.sqlite");
+    let (_dir, path) = tmp_path();
     let initial = EVERY.saturating_add(10);
     cell(&path, initial);
 
@@ -2750,8 +2641,7 @@ fn restart_scrub_after_large_sibling_suffix_stays_within_512_row_bound() {
 /// within 512 TOTAL SQL rows summed across all queries in every scrub wake.
 #[test]
 fn quantity_scrub_after_large_sibling_suffix_stays_within_512_total_rows_per_wake() {
-    let dir = tempfile::tempdir().expect("directory");
-    let path = dir.path().join("cell.sqlite");
+    let (_dir, path) = tmp_path();
     quantity_cell(&path);
 
     let armed = std::rc::Rc::new(Cell::new(false));
@@ -3038,8 +2928,7 @@ fn ordinary_commit_during_quantity_live_stage_verifies_append_and_beyond_tail() 
 /// `Phase::QuantityTail` suffix wakes must not falsely fence the cell.
 #[test]
 fn same_handle_quantity_commit_during_quantity_tail_completes_without_fencing() {
-    let dir = tempfile::tempdir().expect("directory");
-    let path = dir.path().join("cell.sqlite");
+    let (_dir, path) = tmp_path();
     quantity_cell(&path);
 
     let mut store = open(&path).expect("checkpointed open");

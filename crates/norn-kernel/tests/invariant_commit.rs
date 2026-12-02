@@ -943,20 +943,11 @@ fn quality_constraints_allow_commands_and_refresh_findings_for_unchanged_bad_obs
     )
     .expect("finding-only observation commits against its read version");
     let object_version = observed.load(&key).unwrap().version;
-    let first_finding = observed
-        .ledger()
-        .last()
-        .unwrap()
-        .events
-        .iter()
-        .find_map(|event| match event {
-            ObservationEvent::DataQualityFinding { fact } => Some(fact.clone()),
-            ObservationEvent::ObservedFact { .. }
-            | ObservationEvent::ObservedTransition { .. }
-            | ObservationEvent::ObservedDeleted { .. }
-            | ObservationEvent::ObservedRecreated { .. } => None,
-        })
-        .expect("the unchanged bad observation emits a unified finding");
+    let first_finding = last_entry_findings(&observed)
+        .first()
+        .copied()
+        .expect("the unchanged bad observation emits a unified finding")
+        .clone();
     assert_eq!(first_finding.severity, DataQualitySeverity::Warning);
     assert_eq!(first_finding.first_seen, first_provenance.recorded_at);
     assert_eq!(first_finding.last_seen, first_provenance.recorded_at);
@@ -1005,19 +996,9 @@ fn quality_constraints_allow_commands_and_refresh_findings_for_unchanged_bad_obs
         },
     )
     .expect("second finding-only observation commits");
-    let second_finding = observed
-        .ledger()
-        .last()
-        .unwrap()
-        .events
-        .iter()
-        .find_map(|event| match event {
-            ObservationEvent::DataQualityFinding { fact } => Some(fact),
-            ObservationEvent::ObservedFact { .. }
-            | ObservationEvent::ObservedTransition { .. }
-            | ObservationEvent::ObservedDeleted { .. }
-            | ObservationEvent::ObservedRecreated { .. } => None,
-        })
+    let second_finding = last_entry_findings(&observed)
+        .first()
+        .copied()
         .expect("the repeated observation emits a unified finding");
     assert_eq!(second_finding.id, first_finding.id);
     assert_eq!(second_finding.dedupe_key, first_finding.dedupe_key);
@@ -1045,19 +1026,9 @@ fn quality_constraints_allow_commands_and_refresh_findings_for_unchanged_bad_obs
         },
     )
     .expect("changed external evidence remains an observation, not a refusal");
-    let changed_finding = observed
-        .ledger()
-        .last()
-        .unwrap()
-        .events
-        .iter()
-        .find_map(|event| match event {
-            ObservationEvent::DataQualityFinding { fact } => Some(fact),
-            ObservationEvent::ObservedFact { .. }
-            | ObservationEvent::ObservedTransition { .. }
-            | ObservationEvent::ObservedDeleted { .. }
-            | ObservationEvent::ObservedRecreated { .. } => None,
-        })
+    let changed_finding = last_entry_findings(&observed)
+        .first()
+        .copied()
         .expect("changed invalid evidence emits a finding");
     assert_ne!(changed_finding.id, first_finding.id);
     assert_ne!(changed_finding.dedupe_key, first_finding.dedupe_key);
@@ -1098,7 +1069,8 @@ fn last_entry_findings(observed: &ObservationCell) -> Vec<&DataQualityFinding> {
             ObservationEvent::ObservedFact { .. }
             | ObservationEvent::ObservedTransition { .. }
             | ObservationEvent::ObservedDeleted { .. }
-            | ObservationEvent::ObservedRecreated { .. } => None,
+            | ObservationEvent::ObservedRecreated { .. }
+            | ObservationEvent::DisputeResolved { .. } => None,
         })
         .collect()
 }
@@ -3575,7 +3547,8 @@ fn obs_evidence_direct_law_violation_persists_its_governing_pin() {
             ObservationEvent::ObservedFact { .. }
             | ObservationEvent::ObservedTransition { .. }
             | ObservationEvent::ObservedDeleted { .. }
-            | ObservationEvent::ObservedRecreated { .. } => None,
+            | ObservationEvent::ObservedRecreated { .. }
+            | ObservationEvent::DisputeResolved { .. } => None,
         })
         .collect();
     assert_eq!(findings.len(), 1);
@@ -3600,7 +3573,7 @@ norn_testkit::proptest::proptest! {
         let finding = |id: &str| {
             let (mut commit, authority) = prepare_observed_snapshot(&catalog, &slice, &turn(id), ObservedSnapshot {key:&key, values:&values, lifecycles:&[], provenance:&provenance}).expect("prepare").into_parts();
             authority.append_findings(&mut commit);
-            commit.events.into_iter().find_map(|event| match event { ObservationEvent::DataQualityFinding {fact} => Some(fact), ObservationEvent::ObservedFact { .. } | ObservationEvent::ObservedTransition { .. } | ObservationEvent::ObservedDeleted { .. } | ObservationEvent::ObservedRecreated { .. } => None }).expect("law finding")
+            commit.events.into_iter().find_map(|event| match event { ObservationEvent::DataQualityFinding {fact} => Some(fact), ObservationEvent::ObservedFact { .. } | ObservationEvent::ObservedTransition { .. } | ObservationEvent::ObservedDeleted { .. } | ObservationEvent::ObservedRecreated { .. } | ObservationEvent::DisputeResolved { .. } => None }).expect("law finding")
         };
         let first = finding("first-delivery");
         let again = finding(&delivery);

@@ -201,12 +201,7 @@ fn marking_subjects_keep_world_type_and_full_key_distinct() {
         .expect("declassify exactly one subject");
     for (world, ty, key, label) in subjects {
         assert_eq!(
-            store
-                .read()
-                .object(world, ty, key)
-                .expect("object")
-                .expect("retained")
-                .values["value"],
+            store.obj(world, ty, key).expect("retained").values["value"],
             Value::String(label.to_owned())
         );
         for version in [None, Some(1)] {
@@ -247,23 +242,21 @@ fn uninterned_marking_storage_converts_atomically_without_reclassifying() {
     let directory = tempfile::tempdir().expect("directory");
     let path = directory.path().join("cell.sqlite");
     let mut store = CellStore::open(&path, model.clone(), StoreOptions::default()).expect("store");
-    store
-        .commit(&batch(
-            1,
-            vec![
-                put(
-                    "marking.Contact",
-                    "alice",
-                    &[("email", "private"), ("public", "public")],
-                ),
-                put(
-                    "marking.Contact",
-                    "partial",
-                    &[("email", "private"), ("public", "public")],
-                ),
-            ],
-        ))
-        .expect("seed");
+    store.put_batch(
+        1,
+        vec![
+            put(
+                "marking.Contact",
+                "alice",
+                &[("email", "private"), ("public", "public")],
+            ),
+            put(
+                "marking.Contact",
+                "partial",
+                &[("email", "private"), ("public", "public")],
+            ),
+        ],
+    );
     let change = MarkingDeclassification {
         object_type: "marking.Contact".to_owned(),
         key: "alice".to_owned(),
@@ -281,7 +274,7 @@ fn uninterned_marking_storage_converts_atomically_without_reclassifying() {
         .read()
         .dump_filtered(|table| !table.starts_with("_norn_marking_"))
         .expect("business and ledger state");
-    let head = store.read().verify_ledger().expect("head");
+    let head = store.ledger_ok();
     let current = store
         .read()
         .effective_markings(MAIN_WORLD, "marking.Contact", "alice", None)
@@ -339,10 +332,7 @@ fn uninterned_marking_storage_converts_atomically_without_reclassifying() {
             .expect("business and ledger state"),
         before
     );
-    assert_eq!(
-        store.read().verify_ledger().expect("ledger unchanged"),
-        head
-    );
+    assert_eq!(store.ledger_ok(), head);
     assert_eq!(
         store
             .read()
@@ -374,16 +364,14 @@ fn uninterned_marking_storage_converts_atomically_without_reclassifying() {
     drop(store);
     let mut store =
         CellStore::open(&path, model, StoreOptions::default()).expect("conversion is idempotent");
-    store
-        .commit(&batch(
-            3,
-            vec![put(
-                "marking.Contact",
-                "alice",
-                &[("email", "next"), ("public", "public")],
-            )],
-        ))
-        .expect("rewrite converted subject");
+    store.put_batch(
+        3,
+        vec![put(
+            "marking.Contact",
+            "alice",
+            &[("email", "next"), ("public", "public")],
+        )],
+    );
     assert_eq!(
         store
             .read()
@@ -409,16 +397,14 @@ async fn property_lineage_keeps_exact_operands_unknowns_and_restore() {
     let path = directory.path().join("properties.sqlite");
     let mut store = CellStore::open(&path, definitions(), StoreOptions::default()).expect("store");
     store.bind("scope", SCOPE).expect("binding");
-    store
-        .commit(&batch(
-            1,
-            vec![put(
-                "marking.PropertySource",
-                "source",
-                &[("id", "source"), ("contact", "private"), ("amount", "10")],
-            )],
-        ))
-        .expect("source");
+    store.put_batch(
+        1,
+        vec![put(
+            "marking.PropertySource",
+            "source",
+            &[("id", "source"), ("contact", "private"), ("amount", "10")],
+        )],
+    );
     let source = norn_kernel::FactExpectation {
         key: norn_kernel::FactKey::new("marking.PropertySource", "source"),
         expected: norn_kernel::FactVersion(1),
@@ -538,33 +524,31 @@ async fn reference_lineage_preserves_occurrence_unknown_full_reads_and_restore()
         CellStore::open(&path, reference_model(), StoreOptions::default()).expect("store");
     store.bind("scope", SCOPE).expect("binding");
     let large_contact = "private contact ".repeat(24_000);
-    store
-        .commit(&batch(
-            1,
-            vec![
-                put(
-                    "marking.PublicReference",
-                    "public",
-                    &[("id", "public"), ("contact", &large_contact)],
-                ),
-                put(
-                    "marking.PrivateReference",
-                    "private",
-                    &[("id", "private"), ("contact", "secret")],
-                ),
-                put(
-                    "marking.KeylessReference",
-                    "keyless",
-                    &[("contact", "secret")],
-                ),
-                put(
-                    "marking.PrivateIdentity",
-                    "private-id",
-                    &[("contact", "private-id")],
-                ),
-            ],
-        ))
-        .expect("sources");
+    store.put_batch(
+        1,
+        vec![
+            put(
+                "marking.PublicReference",
+                "public",
+                &[("id", "public"), ("contact", &large_contact)],
+            ),
+            put(
+                "marking.PrivateReference",
+                "private",
+                &[("id", "private"), ("contact", "secret")],
+            ),
+            put(
+                "marking.KeylessReference",
+                "keyless",
+                &[("contact", "secret")],
+            ),
+            put(
+                "marking.PrivateIdentity",
+                "private-id",
+                &[("contact", "private-id")],
+            ),
+        ],
+    );
     for (index, (source, key, full, labels)) in [
         ("marking.PublicReference", "public", false, vec![]),
         (
@@ -703,15 +687,13 @@ fn destination_cas_lineage_stays_local_while_explicit_reads_propagate() {
     };
     for explicit in [false, true] {
         let mut store = CellStore::open_in_memory(definitions()).expect("store");
-        store
-            .commit(&batch(
-                1,
-                vec![
-                    put("marking.Source", "source", &[("value", "private")]),
-                    put("norn.RuleRun", "protocol", &[("value", "opaque protocol")]),
-                ],
-            ))
-            .expect("classified sources");
+        store.put_batch(
+            1,
+            vec![
+                put("marking.Source", "source", &[("value", "private")]),
+                put("norn.RuleRun", "protocol", &[("value", "opaque protocol")]),
+            ],
+        );
         let mut seed = batch(
             2,
             vec![put(
@@ -819,6 +801,57 @@ fn put(object_type: &str, key: &str, fields: &[(&str, &str)]) -> FactWriteRow {
             .iter()
             .map(|(property, value)| ((*property).to_owned(), Value::String((*value).to_owned())))
             .collect(),
+    }
+}
+
+trait StoreExt {
+    fn put_batch(&mut self, logical_time: u64, writes: Vec<FactWriteRow>) -> CommitOutcome;
+    fn try_inst(
+        &mut self,
+        model: &Model,
+        label: &str,
+        at: u64,
+        expected: Option<u64>,
+    ) -> Result<norn_cell::InstalledDefinitionSet, CellError>;
+    fn inst(
+        &mut self,
+        model: &Model,
+        label: &str,
+        at: u64,
+        expected: Option<u64>,
+    ) -> norn_cell::InstalledDefinitionSet {
+        self.try_inst(model, label, at, expected).expect("install")
+    }
+    fn ledger_ok(&self) -> norn_cell::LedgerHead;
+    fn obj(&self, world: &str, ty: &str, key: &str) -> Option<norn_cell::ObjectRecord>;
+}
+
+impl StoreExt for CellStore {
+    fn put_batch(&mut self, logical_time: u64, writes: Vec<FactWriteRow>) -> CommitOutcome {
+        self.commit(&batch(logical_time, writes)).expect("commit")
+    }
+
+    fn try_inst(
+        &mut self,
+        model: &Model,
+        label: &str,
+        at: u64,
+        expected: Option<u64>,
+    ) -> Result<norn_cell::InstalledDefinitionSet, CellError> {
+        self.install_definitions(
+            model.clone(),
+            install_input(label, at, model),
+            expected,
+            SCOPE,
+        )
+    }
+
+    fn ledger_ok(&self) -> norn_cell::LedgerHead {
+        self.read().verify_ledger().expect("ledger")
+    }
+
+    fn obj(&self, world: &str, ty: &str, key: &str) -> Option<norn_cell::ObjectRecord> {
+        self.read().object(world, ty, key).expect("read")
     }
 }
 
@@ -1011,24 +1044,22 @@ fn action_and_command_outputs_preserve_empty_unions_and_fail_closed_on_partial_s
     let path = directory.path().join("cell.sqlite");
     let mut store =
         CellStore::open(&path, model.clone(), StoreOptions::default()).expect("cell opens");
-    store
-        .commit(&batch(
-            1,
-            vec![
-                put("marking.UnmarkedTarget", "public", &[("value", "public")]),
-                put(
-                    "marking.MarkedTarget",
-                    "marked",
-                    &[("contact", "email"), ("health", "diagnosis")],
-                ),
-                put(
-                    "marking.MarkedTarget",
-                    "partial",
-                    &[("contact", "email"), ("health", "diagnosis")],
-                ),
-            ],
-        ))
-        .expect("target facts commit with complete snapshots");
+    store.put_batch(
+        1,
+        vec![
+            put("marking.UnmarkedTarget", "public", &[("value", "public")]),
+            put(
+                "marking.MarkedTarget",
+                "marked",
+                &[("contact", "email"), ("health", "diagnosis")],
+            ),
+            put(
+                "marking.MarkedTarget",
+                "partial",
+                &[("contact", "email"), ("health", "diagnosis")],
+            ),
+        ],
+    );
     drop(store);
 
     // Keep one real marking row but remove another. A union over the rows
@@ -1052,41 +1083,39 @@ fn action_and_command_outputs_preserve_empty_unions_and_fail_closed_on_partial_s
             .expect("partial target snapshot reads")
             .is_none()
     );
-    store
-        .commit(&batch(
-            2,
-            vec![
-                action_call("call-public", "marking.UnmarkedTarget", "public"),
-                command_task(
-                    "task-public",
-                    "call-public",
-                    "marking.UnmarkedTarget",
-                    "public",
-                ),
-                action_call("call-marked", "marking.MarkedTarget", "marked"),
-                command_task(
-                    "task-marked",
-                    "call-marked",
-                    "marking.MarkedTarget",
-                    "marked",
-                ),
-                action_call("call-partial", "marking.MarkedTarget", "partial"),
-                command_task(
-                    "task-partial",
-                    "call-partial",
-                    "marking.MarkedTarget",
-                    "partial",
-                ),
-                action_call("call-malformed", "missing.Target", "ghost"),
-                command_task(
-                    "task-malformed",
-                    "call-malformed",
-                    "missing.Target",
-                    "ghost",
-                ),
-            ],
-        ))
-        .expect("action and command outputs commit");
+    store.put_batch(
+        2,
+        vec![
+            action_call("call-public", "marking.UnmarkedTarget", "public"),
+            command_task(
+                "task-public",
+                "call-public",
+                "marking.UnmarkedTarget",
+                "public",
+            ),
+            action_call("call-marked", "marking.MarkedTarget", "marked"),
+            command_task(
+                "task-marked",
+                "call-marked",
+                "marking.MarkedTarget",
+                "marked",
+            ),
+            action_call("call-partial", "marking.MarkedTarget", "partial"),
+            command_task(
+                "task-partial",
+                "call-partial",
+                "marking.MarkedTarget",
+                "partial",
+            ),
+            action_call("call-malformed", "missing.Target", "ghost"),
+            command_task(
+                "task-malformed",
+                "call-malformed",
+                "missing.Target",
+                "ghost",
+            ),
+        ],
+    );
 
     for (object_type, key, property) in [
         ("norn.ActionCall", "call-public", "object"),
@@ -1125,21 +1154,19 @@ fn action_and_command_outputs_preserve_empty_unions_and_fail_closed_on_partial_s
 #[test]
 fn command_tasks_keep_the_attributed_action_call_snapshot_after_target_declassification() {
     let mut store = CellStore::open_in_memory(system_lineage_model()).expect("cell opens");
-    store
-        .commit(&batch(
-            1,
-            vec![
-                put("marking.UnmarkedTarget", "public", &[("value", "public")]),
-                put(
-                    "marking.MarkedTarget",
-                    "private",
-                    &[("contact", "email"), ("health", "diagnosis")],
-                ),
-                action_call("call-public", "marking.UnmarkedTarget", "public"),
-                action_call("call-private", "marking.MarkedTarget", "private"),
-            ],
-        ))
-        .expect("targets and action calls commit");
+    store.put_batch(
+        1,
+        vec![
+            put("marking.UnmarkedTarget", "public", &[("value", "public")]),
+            put(
+                "marking.MarkedTarget",
+                "private",
+                &[("contact", "email"), ("health", "diagnosis")],
+            ),
+            action_call("call-public", "marking.UnmarkedTarget", "public"),
+            action_call("call-private", "marking.MarkedTarget", "private"),
+        ],
+    );
 
     let declassifications = [("contact", CONTACT), ("health", HEALTH)]
         .into_iter()
@@ -1177,32 +1204,30 @@ fn command_tasks_keep_the_attributed_action_call_snapshot_after_target_declassif
         "the action call retains the immutable target labels captured at enqueue"
     );
 
-    store
-        .commit(&batch(
-            3,
-            vec![
-                command_task(
-                    "task-private",
-                    "call-private",
-                    "marking.MarkedTarget",
-                    "private",
-                ),
-                command_task(
-                    "task-public",
-                    "call-public",
-                    "marking.UnmarkedTarget",
-                    "public",
-                ),
-                command_task(
-                    "task-missing-call",
-                    "missing-action-call",
-                    "marking.MarkedTarget",
-                    "private",
-                ),
-                unattributed_command_task("task-unattributed"),
-            ],
-        ))
-        .expect("command tasks commit after target declassification");
+    store.put_batch(
+        3,
+        vec![
+            command_task(
+                "task-private",
+                "call-private",
+                "marking.MarkedTarget",
+                "private",
+            ),
+            command_task(
+                "task-public",
+                "call-public",
+                "marking.UnmarkedTarget",
+                "public",
+            ),
+            command_task(
+                "task-missing-call",
+                "missing-action-call",
+                "marking.MarkedTarget",
+                "private",
+            ),
+            unattributed_command_task("task-unattributed"),
+        ],
+    );
 
     assert_eq!(
         effective_markings(&store, "norn.CommandTask", "task-private", None)["objectKey"],
@@ -1239,16 +1264,14 @@ fn typed_function_reconciliation_metadata_inherits_its_pinned_reads() {
             }]}),
         ]);
         let mut store = CellStore::open_in_memory(model).expect("cell opens");
-        store
-            .commit(&batch(
-                1,
-                vec![put(
-                    "marking.Input",
-                    "I-1",
-                    &[("email", "private@example.test")],
-                )],
-            ))
-            .expect("input commits");
+        store.put_batch(
+            1,
+            vec![put(
+                "marking.Input",
+                "I-1",
+                &[("email", "private@example.test")],
+            )],
+        );
         let state =
             runtime(json!({"generation":1,"cancelled":false,"accepted":null,"reschedules":0}));
         let mut commit = batch(
@@ -1304,16 +1327,14 @@ fn mapped_labels_follow_exact_historical_snapshots_and_unknowns_fail_closed() {
         }),
     ]);
     let mut store = CellStore::open_in_memory(model).expect("store opens");
-    store
-        .commit(&batch(
-            1,
-            vec![put(
-                "marking.Source",
-                "source-1",
-                &[("email", "alice@example.test")],
-            )],
-        ))
-        .expect("source fact commits");
+    store.put_batch(
+        1,
+        vec![put(
+            "marking.Source",
+            "source-1",
+            &[("email", "alice@example.test")],
+        )],
+    );
 
     // Current visibility is removed while the immutable version 1 labels stay
     // attached to the source snapshot named by the mapping's FactRef.
@@ -1387,9 +1408,7 @@ fn mapped_labels_follow_exact_historical_snapshots_and_unknowns_fail_closed() {
         "a missing exact upstream snapshot is not treated as unmarked"
     );
     let target = store
-        .read()
-        .object(MAIN_WORLD, "marking.Target", "target-1")
-        .expect("target reads")
+        .obj(MAIN_WORLD, "marking.Target", "target-1")
         .expect("target exists");
     assert_eq!(
         target.values["historical"],
@@ -1414,19 +1433,17 @@ fn read_set_markings_cover_each_emitted_version_and_only_changed_put_properties(
         }),
     ]);
     let mut store = CellStore::open_in_memory(model).expect("store opens");
-    store
-        .commit(&batch(
-            1,
-            vec![
-                put("marking.Input", "input", &[("private", "secret")]),
-                put(
-                    "marking.Output",
-                    "put-output",
-                    &[("derived", "old"), ("untouched", "steady")],
-                ),
-            ],
-        ))
-        .expect("initial facts commit");
+    store.put_batch(
+        1,
+        vec![
+            put("marking.Input", "input", &[("private", "secret")]),
+            put(
+                "marking.Output",
+                "put-output",
+                &[("derived", "old"), ("untouched", "steady")],
+            ),
+        ],
+    );
 
     let mut derived = batch(
         2,
@@ -1503,16 +1520,14 @@ fn same_batch_pending_lineage_uses_full_fact_identity_and_version() {
         }),
     ]);
     let mut store = CellStore::open_in_memory(model).expect("store opens");
-    store
-        .commit(&batch(
-            1,
-            vec![put(
-                "marking.Source",
-                "shared-key",
-                &[("email", "private@example.test")],
-            )],
-        ))
-        .expect("source v1 commits");
+    store.put_batch(
+        1,
+        vec![put(
+            "marking.Source",
+            "shared-key",
+            &[("email", "private@example.test")],
+        )],
+    );
 
     let source_v1 = evidence_provenance(
         &[],
@@ -1522,47 +1537,43 @@ fn same_batch_pending_lineage_uses_full_fact_identity_and_version() {
             1,
         )],
     );
-    store
-        .commit(&batch(
-            2,
-            vec![
-                put("marking.OtherSource", "shared-key", &[("value", "other")]),
-                FactWriteRow::Put {
-                    object_type: "marking.Evidence".to_owned(),
-                    key: "unrelated-root".to_owned(),
-                    values: BTreeMap::from([
-                        ("message".to_owned(), Value::String("derived".to_owned())),
-                        ("provenance".to_owned(), source_v1.clone()),
-                    ]),
-                },
-            ],
-        ))
-        .expect("unrelated same-key output resolves exact source v1");
+    store.put_batch(
+        2,
+        vec![
+            put("marking.OtherSource", "shared-key", &[("value", "other")]),
+            FactWriteRow::Put {
+                object_type: "marking.Evidence".to_owned(),
+                key: "unrelated-root".to_owned(),
+                values: BTreeMap::from([
+                    ("message".to_owned(), Value::String("derived".to_owned())),
+                    ("provenance".to_owned(), source_v1.clone()),
+                ]),
+            },
+        ],
+    );
     assert_eq!(
         effective_markings(&store, "marking.Evidence", "unrelated-root", None)["message"],
         vec![CONTACT.to_owned()]
     );
 
-    store
-        .commit(&batch(
-            3,
-            vec![
-                put(
-                    "marking.Source",
-                    "shared-key",
-                    &[("email", "new-private@example.test")],
-                ),
-                FactWriteRow::Put {
-                    object_type: "marking.Evidence".to_owned(),
-                    key: "historical-version".to_owned(),
-                    values: BTreeMap::from([
-                        ("message".to_owned(), Value::String("derived".to_owned())),
-                        ("provenance".to_owned(), source_v1),
-                    ]),
-                },
-            ],
-        ))
-        .expect("historical source v1 remains resolvable while v2 is emitted");
+    store.put_batch(
+        3,
+        vec![
+            put(
+                "marking.Source",
+                "shared-key",
+                &[("email", "new-private@example.test")],
+            ),
+            FactWriteRow::Put {
+                object_type: "marking.Evidence".to_owned(),
+                key: "historical-version".to_owned(),
+                values: BTreeMap::from([
+                    ("message".to_owned(), Value::String("derived".to_owned())),
+                    ("provenance".to_owned(), source_v1),
+                ]),
+            },
+        ],
+    );
     assert_eq!(
         effective_markings(&store, "marking.Evidence", "historical-version", None)["message"],
         vec![CONTACT.to_owned()]
@@ -1573,16 +1584,14 @@ fn same_batch_pending_lineage_uses_full_fact_identity_and_version() {
 fn same_batch_forward_lineage_remains_unknown_until_its_exact_snapshot_exists() {
     let model = evidence_model();
     let mut store = CellStore::open_in_memory(model).expect("store opens");
-    store
-        .commit(&batch(
-            1,
-            vec![put(
-                "marking.Source",
-                "source-1",
-                &[("email", "private@example.test")],
-            )],
-        ))
-        .expect("source v1 commits");
+    store.put_batch(
+        1,
+        vec![put(
+            "marking.Source",
+            "source-1",
+            &[("email", "private@example.test")],
+        )],
+    );
 
     let future = evidence_provenance(
         &[],
@@ -1592,26 +1601,24 @@ fn same_batch_forward_lineage_remains_unknown_until_its_exact_snapshot_exists() 
             2,
         )],
     );
-    store
-        .commit(&batch(
-            2,
-            vec![
-                FactWriteRow::Put {
-                    object_type: "marking.Evidence".to_owned(),
-                    key: "forward-reference".to_owned(),
-                    values: BTreeMap::from([
-                        ("message".to_owned(), Value::String("derived".to_owned())),
-                        ("provenance".to_owned(), future),
-                    ]),
-                },
-                put(
-                    "marking.Source",
-                    "source-1",
-                    &[("email", "new-private@example.test")],
-                ),
-            ],
-        ))
-        .expect("forward reference remains fail-closed");
+    store.put_batch(
+        2,
+        vec![
+            FactWriteRow::Put {
+                object_type: "marking.Evidence".to_owned(),
+                key: "forward-reference".to_owned(),
+                values: BTreeMap::from([
+                    ("message".to_owned(), Value::String("derived".to_owned())),
+                    ("provenance".to_owned(), future),
+                ]),
+            },
+            put(
+                "marking.Source",
+                "source-1",
+                &[("email", "new-private@example.test")],
+            ),
+        ],
+    );
     let labels = effective_markings(&store, "marking.Evidence", "forward-reference", None);
     assert!(labels["message"].contains(&CONTACT.to_owned()));
     assert!(labels["message"].contains(&"norn.unknown-lineage".to_owned()));
@@ -1655,16 +1662,14 @@ fn runtime_mapping_labels_close_over_computed_property_dependencies() {
 fn typed_declassification_is_ledgered_idempotent_and_reinherited_on_write() {
     let model = contact_model();
     let mut store = CellStore::open_in_memory(model).expect("store opens");
-    store
-        .commit(&batch(
-            1,
-            vec![put(
-                "marking.Contact",
-                "alice",
-                &[("email", "alice@example.test")],
-            )],
-        ))
-        .expect("source fact commits");
+    store.put_batch(
+        1,
+        vec![put(
+            "marking.Contact",
+            "alice",
+            &[("email", "alice@example.test")],
+        )],
+    );
 
     let change = MarkingDeclassification {
         object_type: "marking.Contact".to_owned(),
@@ -1684,7 +1689,7 @@ fn typed_declassification_is_ledgered_idempotent_and_reinherited_on_write() {
         .commit(&request)
         .expect("typed declassification commits");
     let first_receipt = committed.receipt().clone();
-    let head = store.read().verify_ledger().expect("ledger verifies");
+    let head = store.ledger_ok();
     let ledger = store.read().ledger(0).expect("ledger reads");
     assert_eq!(
         ledger.iter().filter(|entry| entry.event == audit).count(),
@@ -1700,9 +1705,7 @@ fn typed_declassification_is_ledgered_idempotent_and_reinherited_on_write() {
         "declassification changes current visibility, not historical lineage"
     );
     let raw = store
-        .read()
-        .object(MAIN_WORLD, "marking.Contact", "alice")
-        .expect("object reads")
+        .obj(MAIN_WORLD, "marking.Contact", "alice")
         .expect("contact exists");
     assert_eq!(
         raw.values["email"],
@@ -1714,18 +1717,16 @@ fn typed_declassification_is_ledgered_idempotent_and_reinherited_on_write() {
         panic!("same declassification request is idempotently replayed");
     };
     assert_eq!(replay_receipt, first_receipt);
-    assert_eq!(store.read().verify_ledger().expect("ledger verifies"), head);
+    assert_eq!(store.ledger_ok(), head);
 
-    store
-        .commit(&batch(
-            3,
-            vec![put(
-                "marking.Contact",
-                "alice",
-                &[("email", "alice.new@example.test")],
-            )],
-        ))
-        .expect("ordinary fact write commits");
+    store.put_batch(
+        3,
+        vec![put(
+            "marking.Contact",
+            "alice",
+            &[("email", "alice.new@example.test")],
+        )],
+    );
     assert_eq!(
         effective_markings(&store, "marking.Contact", "alice", None)["email"],
         vec![CONTACT.to_owned()],
@@ -1736,9 +1737,7 @@ fn typed_declassification_is_ledgered_idempotent_and_reinherited_on_write() {
         vec![CONTACT.to_owned()]
     );
     let updated = store
-        .read()
-        .object(MAIN_WORLD, "marking.Contact", "alice")
-        .expect("object reads")
+        .obj(MAIN_WORLD, "marking.Contact", "alice")
         .expect("contact exists");
     assert_eq!(
         updated.values["email"],
@@ -1823,50 +1822,31 @@ fn definition_marking_additions_backfill_history_and_removal_is_refused() {
     })]);
     let marked = contact_model();
     let mut store = CellStore::open_in_memory(unmarked.clone()).expect("store opens");
-    store
-        .install_definitions(
-            unmarked.clone(),
-            install_input("v1", 1, &unmarked),
-            Some(0),
-            SCOPE,
-        )
-        .expect("initial definition version installs");
-    store
-        .commit(&batch(
-            2,
-            vec![put(
-                "marking.Contact",
-                "alice",
-                &[("email", "alice@example.test")],
-            )],
-        ))
-        .expect("unmarked fact commits");
+    store.inst(&unmarked, "v1", 1, Some(0));
+    store.put_batch(
+        2,
+        vec![put(
+            "marking.Contact",
+            "alice",
+            &[("email", "alice@example.test")],
+        )],
+    );
     assert_eq!(
         effective_markings(&store, "marking.Contact", "alice", Some(1))["email"].len(),
         0
     );
 
-    let before_check = store.read().verify_ledger().expect("ledger verifies");
+    let before_check = store.ledger_ok();
     store
         .check_definitions_in_scope(&marked, &install_input("v2", 3, &marked), Some(1), SCOPE)
         .expect("check accepts a complete marking backfill");
-    assert_eq!(
-        store.read().verify_ledger().expect("ledger verifies"),
-        before_check
-    );
+    assert_eq!(store.ledger_ok(), before_check);
     assert_eq!(
         effective_markings(&store, "marking.Contact", "alice", Some(1))["email"].len(),
         0
     );
 
-    store
-        .install_definitions(
-            marked.clone(),
-            install_input("v2", 3, &marked),
-            Some(1),
-            SCOPE,
-        )
-        .expect("new marking is installed with a complete backfill");
+    store.inst(&marked, "v2", 3, Some(1));
     assert_eq!(
         effective_markings(&store, "marking.Contact", "alice", None)["email"],
         vec![CONTACT.to_owned()]
@@ -1877,7 +1857,7 @@ fn definition_marking_additions_backfill_history_and_removal_is_refused() {
         "new definitions classify retained historical fact versions too"
     );
 
-    let before = store.read().verify_ledger().expect("ledger verifies");
+    let before = store.ledger_ok();
     let checked = store.check_definitions_in_scope(
         &unmarked,
         &install_input("v3", 4, &unmarked),
@@ -1888,24 +1868,13 @@ fn definition_marking_additions_backfill_history_and_removal_is_refused() {
         checked,
         Err(CellError::DefinitionMigrationRefused(_))
     ));
-    assert_eq!(
-        store.read().verify_ledger().expect("ledger verifies"),
-        before
-    );
-    let refused = store.install_definitions(
-        unmarked.clone(),
-        install_input("v3", 4, &unmarked),
-        Some(2),
-        SCOPE,
-    );
+    assert_eq!(store.ledger_ok(), before);
+    let refused = store.try_inst(&unmarked, "v3", 4, Some(2));
     assert!(matches!(
         refused,
         Err(CellError::DefinitionMigrationRefused(_))
     ));
-    assert_eq!(
-        store.read().verify_ledger().expect("ledger verifies"),
-        before
-    );
+    assert_eq!(store.ledger_ok(), before);
     assert_eq!(
         effective_markings(&store, "marking.Contact", "alice", None)["email"],
         vec![CONTACT.to_owned()],
@@ -1924,14 +1893,7 @@ fn new_properties_keep_complete_snapshots_and_computed_inputs_inherit_runtime_la
         {"id":"copy","type":{"kind":"text"},"computed":"self.email"}
     ]})]);
     let mut store = CellStore::open_in_memory(previous.clone()).expect("store");
-    store
-        .install_definitions(
-            previous.clone(),
-            install_input("v1", 1, &previous),
-            Some(0),
-            SCOPE,
-        )
-        .expect("original definitions");
+    store.inst(&previous, "v1", 1, Some(0));
     let mut observed = batch(
         2,
         vec![put(
@@ -1946,14 +1908,7 @@ fn new_properties_keep_complete_snapshots_and_computed_inputs_inherit_runtime_la
         &json!({"email":{"markings":[CONTACT]}}),
     )];
     store.commit(&observed).expect("runtime classified input");
-    store
-        .install_definitions(
-            candidate.clone(),
-            install_input("v2", 3, &candidate),
-            Some(1),
-            SCOPE,
-        )
-        .expect("new nullable and computed properties install");
+    store.inst(&candidate, "v2", 3, Some(1));
     for version in [None, Some(1)] {
         let labels = effective_markings(&store, "marking.Contact", "alice", version);
         assert_eq!(
@@ -1987,14 +1942,7 @@ fn definition_install_classifies_current_and_historical_snapshots_in_every_world
         {"id":"copy","type":{"kind":"text"},"computed":"self.email"}
     ]})]);
     let mut store = CellStore::open_in_memory(previous.clone()).expect("store");
-    store
-        .install_definitions(
-            previous.clone(),
-            install_input("v1", 1, &previous),
-            Some(0),
-            SCOPE,
-        )
-        .expect("original definitions");
+    store.inst(&previous, "v1", 1, Some(0));
     for (world, time) in [(MAIN_WORLD, 2), ("alternate", 3)] {
         let mut request = batch(
             time,
@@ -2007,14 +1955,7 @@ fn definition_install_classifies_current_and_historical_snapshots_in_every_world
         request.world = world.to_owned();
         store.commit(&request).expect("fact in its world");
     }
-    store
-        .install_definitions(
-            candidate.clone(),
-            install_input("v2", 4, &candidate),
-            Some(1),
-            SCOPE,
-        )
-        .expect("classification backfills every world");
+    store.inst(&candidate, "v2", 4, Some(1));
     for world in [MAIN_WORLD, "alternate"] {
         for version in [None, Some(1)] {
             let labels = store
@@ -2065,16 +2006,14 @@ fn declassified_runtime_lineage_is_reinherited_by_an_ordinary_rewrite() {
         effective_markings(&store, "marking.Runtime", "R-1", None)["email"].len(),
         0
     );
-    store
-        .commit(&batch(
-            3,
-            vec![put(
-                "marking.Runtime",
-                "R-1",
-                &[("email", "rewritten@example.test")],
-            )],
-        ))
-        .expect("ordinary rewrite");
+    store.put_batch(
+        3,
+        vec![put(
+            "marking.Runtime",
+            "R-1",
+            &[("email", "rewritten@example.test")],
+        )],
+    );
     assert_eq!(
         effective_markings(&store, "marking.Runtime", "R-1", None)["email"],
         vec![CONTACT.to_owned()]
@@ -2084,16 +2023,14 @@ fn declassified_runtime_lineage_is_reinherited_by_an_ordinary_rewrite() {
 #[test]
 fn record_provenance_protects_derived_evidence_outside_mapping_events() {
     let mut store = CellStore::open_in_memory(evidence_model()).expect("store");
-    store
-        .commit(&batch(
-            1,
-            vec![put(
-                "marking.Source",
-                "S-1",
-                &[("email", "private@example.test")],
-            )],
-        ))
-        .expect("classified source");
+    store.put_batch(
+        1,
+        vec![put(
+            "marking.Source",
+            "S-1",
+            &[("email", "private@example.test")],
+        )],
+    );
     let provenance = norn_ir::InstanceProvenance {
         source: norn_ir::provenance::SourceRecordRef::new("internal", "evidence"),
         mapping_version: norn_ir::provenance::MappingVersion("evidence@1".to_owned()),
@@ -2122,9 +2059,7 @@ fn record_provenance_protects_derived_evidence_outside_mapping_events() {
             ),
         ]),
     };
-    store
-        .commit(&batch(2, vec![evidence]))
-        .expect("derived evidence");
+    store.put_batch(2, vec![evidence]);
     assert_eq!(
         effective_markings(&store, "marking.Evidence", "E-1", None)["message"],
         vec![CONTACT.to_owned()]
@@ -2142,16 +2077,14 @@ async fn canonical_fact_provenance_survives_declassification_restart_and_restore
     let mut store =
         CellStore::open(&path, evidence_model(), StoreOptions::default()).expect("store");
     store.bind("scope", SCOPE).expect("binding");
-    store
-        .commit(&batch(
-            1,
-            vec![put(
-                "marking.Source",
-                "S-1",
-                &[("email", "private@example.test")],
-            )],
-        ))
-        .expect("source");
+    store.put_batch(
+        1,
+        vec![put(
+            "marking.Source",
+            "S-1",
+            &[("email", "private@example.test")],
+        )],
+    );
     let change = MarkingDeclassification {
         object_type: "marking.Source".to_owned(),
         key: "S-1".to_owned(),
@@ -2518,34 +2451,22 @@ async fn public_and_classified_delete_recreate_preserve_tombstone_lineage_after_
             .expect("index")
             .checked_mul(3)
             .expect("time");
-        store
-            .commit(&batch(
-                time.checked_add(1).expect("create time"),
-                vec![put(object_type, "same-key", &[("value", "first")])],
-            ))
-            .expect("create");
-        store
-            .commit(&batch(
-                time.checked_add(2).expect("delete time"),
-                vec![FactWriteRow::Delete {
-                    object_type: object_type.to_owned(),
-                    key: "same-key".to_owned(),
-                }],
-            ))
-            .expect("delete");
-        assert!(
-            store
-                .read()
-                .object(MAIN_WORLD, object_type, "same-key")
-                .expect("read")
-                .is_none()
+        store.put_batch(
+            time.checked_add(1).expect("create time"),
+            vec![put(object_type, "same-key", &[("value", "first")])],
         );
-        store
-            .commit(&batch(
-                time.checked_add(3).expect("recreate time"),
-                vec![put(object_type, "same-key", &[("value", "recreated")])],
-            ))
-            .expect("recreate");
+        store.put_batch(
+            time.checked_add(2).expect("delete time"),
+            vec![FactWriteRow::Delete {
+                object_type: object_type.to_owned(),
+                key: "same-key".to_owned(),
+            }],
+        );
+        assert!(store.obj(MAIN_WORLD, object_type, "same-key").is_none());
+        store.put_batch(
+            time.checked_add(3).expect("recreate time"),
+            vec![put(object_type, "same-key", &[("value", "recreated")])],
+        );
         assert_eq!(
             store
                 .read()
@@ -2604,15 +2525,13 @@ fn ancestor_sets_close_subtype_computed_markings_on_every_immutable_version() {
         ]}),
     ]);
     let mut store = CellStore::open_in_memory(model).expect("store");
-    store
-        .commit(&batch(
-            1,
-            vec![
-                put("marking.Input", "input", &[("secret", "private")]),
-                put("marking.Child", "child", &[("source", "public")]),
-            ],
-        ))
-        .expect("seed");
+    store.put_batch(
+        1,
+        vec![
+            put("marking.Input", "input", &[("secret", "private")]),
+            put("marking.Child", "child", &[("source", "public")]),
+        ],
+    );
     let mutation = |value: &str| FactChange::Set {
         object_type: ObjectTypeName("marking.Base".to_owned()),
         key: "child".to_owned(),
@@ -2643,9 +2562,7 @@ fn ancestor_sets_close_subtype_computed_markings_on_every_immutable_version() {
     }
     assert_eq!(
         store
-            .read()
-            .object(MAIN_WORLD, "marking.Base", "child")
-            .expect("row")
+            .obj(MAIN_WORLD, "marking.Base", "child")
             .expect("child")
             .values["source"],
         Value::String("private second".to_owned())
@@ -2715,40 +2632,36 @@ fn ancestor_action_and_command_task_use_complete_public_and_classified_subtype_s
     }
     let model = Model::from_definitions(&types, &[]).expect("model");
     let mut store = CellStore::open_in_memory(model).expect("store");
-    store
-        .commit(&batch(
-            1,
-            vec![
-                put("marking.PublicChild", "public", &[("value", "public")]),
-                put(
-                    "marking.PrivateChild",
-                    "private",
-                    &[("contact", "private contact"), ("health", "private health")],
-                ),
-            ],
-        ))
-        .expect("targets");
-    store
-        .commit(&batch(
-            2,
-            vec![
-                action_call("public-call", "marking.UnmarkedTarget", "public"),
-                command_task(
-                    "public-task",
-                    "public-call",
-                    "marking.UnmarkedTarget",
-                    "public",
-                ),
-                action_call("private-call", "marking.MarkedTarget", "private"),
-                command_task(
-                    "private-task",
-                    "private-call",
-                    "marking.MarkedTarget",
-                    "private",
-                ),
-            ],
-        ))
-        .expect("ancestor action targets");
+    store.put_batch(
+        1,
+        vec![
+            put("marking.PublicChild", "public", &[("value", "public")]),
+            put(
+                "marking.PrivateChild",
+                "private",
+                &[("contact", "private contact"), ("health", "private health")],
+            ),
+        ],
+    );
+    store.put_batch(
+        2,
+        vec![
+            action_call("public-call", "marking.UnmarkedTarget", "public"),
+            command_task(
+                "public-task",
+                "public-call",
+                "marking.UnmarkedTarget",
+                "public",
+            ),
+            action_call("private-call", "marking.MarkedTarget", "private"),
+            command_task(
+                "private-task",
+                "private-call",
+                "marking.MarkedTarget",
+                "private",
+            ),
+        ],
+    );
     for (object_type, key, labels) in [
         ("norn.ActionCall", "public-call", vec![]),
         ("norn.CommandTask", "public-task", vec![]),
@@ -2846,19 +2759,17 @@ fn fact_trigger_lineage_uses_its_immutable_source_without_unrelated_staging_labe
 #[test]
 fn repeated_and_canonical_system_writes_classify_every_immutable_version() {
     let mut store = CellStore::open_in_memory(system_lineage_model()).expect("store");
-    store
-        .commit(&batch(
-            1,
-            vec![
-                put("marking.UnmarkedTarget", "public", &[("value", "public")]),
-                put(
-                    "marking.MarkedTarget",
-                    "private",
-                    &[("contact", "email"), ("health", "diagnosis")],
-                ),
-            ],
-        ))
-        .expect("targets");
+    store.put_batch(
+        1,
+        vec![
+            put("marking.UnmarkedTarget", "public", &[("value", "public")]),
+            put(
+                "marking.MarkedTarget",
+                "private",
+                &[("contact", "email"), ("health", "diagnosis")],
+            ),
+        ],
+    );
     let FactWriteRow::Put {
         object_type,
         key,
@@ -2936,12 +2847,10 @@ fn mixed_declassification_receipt_keeps_its_immutable_subject_lineage() {
         json!({"name":"marking.Public","properties":[{"id":"value","type":{"kind":"text"}}]}),
     ]);
     let mut store = CellStore::open_in_memory(model).expect("store");
-    store
-        .commit(&batch(
-            1,
-            vec![put("marking.Private", "subject", &[("value", "secret")])],
-        ))
-        .expect("subject");
+    store.put_batch(
+        1,
+        vec![put("marking.Private", "subject", &[("value", "secret")])],
+    );
     let change = MarkingDeclassification {
         object_type: "marking.Private".to_owned(),
         key: "subject".to_owned(),
@@ -3003,15 +2912,13 @@ fn deleted_classified_rows_do_not_conceal_live_public_marking_summaries() {
         &json!({"value":{"markings":[CONTACT]}}),
     )];
     store.commit(&first).expect("seed");
-    store
-        .commit(&batch(
-            2,
-            vec![FactWriteRow::Delete {
-                object_type: "marking.Row".to_owned(),
-                key: "private".to_owned(),
-            }],
-        ))
-        .expect("delete");
+    store.put_batch(
+        2,
+        vec![FactWriteRow::Delete {
+            object_type: "marking.Row".to_owned(),
+            key: "private".to_owned(),
+        }],
+    );
     assert_eq!(
         store
             .read()
@@ -3037,9 +2944,7 @@ fn repeated_absent_deletes_preserve_immutable_lineage_without_live_marking_rows(
             object_type: object_type.to_owned(),
             key: "absent".to_owned(),
         };
-        store
-            .commit(&batch(now.saturating_add(1), vec![delete(), delete()]))
-            .expect("repeated absent deletes");
+        store.put_batch(now.saturating_add(1), vec![delete(), delete()]);
         for version in [1, 2] {
             assert_eq!(
                 effective_markings(&store, object_type, "absent", Some(version))["value"],
@@ -3053,12 +2958,10 @@ fn repeated_absent_deletes_preserve_immutable_lineage_without_live_marking_rows(
                 .expect("no live rows"),
             Some(std::collections::BTreeSet::new())
         );
-        store
-            .commit(&batch(
-                now.saturating_add(2),
-                vec![put(object_type, "absent", &[("value", "created")])],
-            ))
-            .expect("create after absence");
+        store.put_batch(
+            now.saturating_add(2),
+            vec![put(object_type, "absent", &[("value", "created")])],
+        );
         assert_eq!(
             store
                 .read()
@@ -3070,16 +2973,14 @@ fn repeated_absent_deletes_preserve_immutable_lineage_without_live_marking_rows(
             effective_markings(&store, object_type, "absent", None)["value"],
             labels
         );
-        store
-            .commit(&batch(
-                now.saturating_add(3),
-                vec![
-                    delete(),
-                    delete(),
-                    put(object_type, "absent", &[("value", "recreated")]),
-                ],
-            ))
-            .expect("delete absent delete recreate");
+        store.put_batch(
+            now.saturating_add(3),
+            vec![
+                delete(),
+                delete(),
+                put(object_type, "absent", &[("value", "recreated")]),
+            ],
+        );
         for version in [4, 5, 6] {
             assert_eq!(
                 effective_markings(&store, object_type, "absent", Some(version))["value"],
@@ -3106,26 +3007,22 @@ fn repeated_ancestor_deletes_retain_the_concrete_subtype_snapshot() {
         ("private", "marking.PrivateChild", vec![CONTACT.to_owned()]),
     ] {
         let now = store.read().clock_floor().expect("cell clock");
-        store
-            .commit(&batch(
-                now.saturating_add(1),
-                vec![put(concrete, key, &[("value", "value")])],
-            ))
-            .expect("child");
+        store.put_batch(
+            now.saturating_add(1),
+            vec![put(concrete, key, &[("value", "value")])],
+        );
         let delete = || FactWriteRow::Delete {
             object_type: "marking.Base".to_owned(),
             key: key.to_owned(),
         };
-        store
-            .commit(&batch(
-                now.saturating_add(2),
-                vec![
-                    delete(),
-                    delete(),
-                    put(concrete, key, &[("value", "recreated")]),
-                ],
-            ))
-            .expect("ancestor deletes and concrete recreate");
+        store.put_batch(
+            now.saturating_add(2),
+            vec![
+                delete(),
+                delete(),
+                put(concrete, key, &[("value", "recreated")]),
+            ],
+        );
         for version in [None, Some(1), Some(2), Some(3), Some(4)] {
             let snapshot = effective_markings(&store, concrete, key, version);
             assert_eq!(snapshot["value"].len(), 0);
@@ -3206,12 +3103,10 @@ fn sibling_deletes_refuse_atomically_without_changing_live_versions_or_markings(
             json!({"name":"marking.Second","extends":"marking.Base","properties":[]}),
         ]);
         let mut store = CellStore::open_in_memory(model).expect("store");
-        store
-            .commit(&batch(
-                1,
-                vec![put("marking.First", "live", &[("value", "steady")])],
-            ))
-            .expect("live sibling");
+        store.put_batch(
+            1,
+            vec![put("marking.First", "live", &[("value", "steady")])],
+        );
         let before = store.read().dump().expect("full state");
         for canonical in [false, true] {
             let mut invalid = batch(
@@ -3234,9 +3129,7 @@ fn sibling_deletes_refuse_atomically_without_changing_live_versions_or_markings(
             );
             assert_eq!(store.read().dump().expect("rolled back full state"), before);
             let record = store
-                .read()
-                .object(MAIN_WORLD, "marking.First", "live")
-                .expect("live sibling")
+                .obj(MAIN_WORLD, "marking.First", "live")
                 .expect("still live");
             assert_eq!(record.version, 1);
             assert_eq!(record.values["value"].as_str(), Some("steady"));
@@ -3275,12 +3168,10 @@ async fn noop_put_occurrence_lineage_preserves_values_and_survives_restart_and_r
     ]);
     let mut store = CellStore::open(&path, model.clone(), StoreOptions::default()).expect("store");
     store.bind("scope", SCOPE).expect("scope");
-    store
-        .commit(&batch(
-            1,
-            vec![put("marking.Source", "source", &[("email", "secret")])],
-        ))
-        .expect("source");
+    store.put_batch(
+        1,
+        vec![put("marking.Source", "source", &[("email", "secret")])],
+    );
     for (key, expected_source, labels) in [
         ("classified", 1, vec![CONTACT.to_owned()]),
         ("unresolved", 999, vec!["norn.unknown-lineage".to_owned()]),
@@ -3288,9 +3179,7 @@ async fn noop_put_occurrence_lineage_preserves_values_and_survives_restart_and_r
     ] {
         let now = store.read().clock_floor().expect("cell clock");
         let write = || put("marking.Evidence", key, &[("message", "steady")]);
-        store
-            .commit(&batch(now.saturating_add(1), vec![write()]))
-            .expect("public target");
+        store.put_batch(now.saturating_add(1), vec![write()]);
         let mut noop = batch(now.saturating_add(2), vec![write()]);
         noop.marking_reads = vec![norn_kernel::FactExpectation {
             key: norn_kernel::FactKey::new("marking.Source", "source"),
@@ -3340,12 +3229,10 @@ async fn noop_put_occurrence_lineage_preserves_values_and_survives_restart_and_r
             )["message"],
             labels
         );
-        store
-            .commit(&batch(
-                now.saturating_add(4),
-                vec![put("marking.Evidence", key, &[("message", "later")])],
-            ))
-            .expect("later version retains occurrence");
+        store.put_batch(
+            now.saturating_add(4),
+            vec![put("marking.Evidence", key, &[("message", "later")])],
+        );
         assert_eq!(
             store
                 .read()
@@ -3459,19 +3346,17 @@ async fn noop_put_occurrence_lineage_preserves_values_and_survives_restart_and_r
 #[test]
 fn tasks_written_before_their_calls_inherit_complete_immutable_classifications() {
     let mut store = CellStore::open_in_memory(system_lineage_model()).expect("store");
-    store
-        .commit(&batch(
-            1,
-            vec![
-                put("marking.UnmarkedTarget", "public", &[("value", "public")]),
-                put(
-                    "marking.MarkedTarget",
-                    "private",
-                    &[("contact", "email"), ("health", "diagnosis")],
-                ),
-            ],
-        ))
-        .expect("targets");
+    store.put_batch(
+        1,
+        vec![
+            put("marking.UnmarkedTarget", "public", &[("value", "public")]),
+            put(
+                "marking.MarkedTarget",
+                "private",
+                &[("contact", "email"), ("health", "diagnosis")],
+            ),
+        ],
+    );
     let FactWriteRow::Put {
         object_type,
         key,
@@ -3532,9 +3417,7 @@ fn tasks_written_before_their_calls_inherit_complete_immutable_classifications()
     }
     assert_eq!(
         store
-            .read()
-            .object(MAIN_WORLD, "norn.CommandTask", "private-task")
-            .expect("record")
+            .obj(MAIN_WORLD, "norn.CommandTask", "private-task")
             .expect("present")
             .values["objectKey"]
             .as_str(),
@@ -3674,15 +3557,13 @@ fn source_field_marking_addition_refuses_live_and_deleted_immutable_lineage_atom
             store.commit(&mapped).expect("unmarked mapped value");
         }
         if deleted {
-            store
-                .commit(&batch(
-                    6,
-                    vec![FactWriteRow::Delete {
-                        object_type: "marking.Contact".to_owned(),
-                        key: "existing".to_owned(),
-                    }],
-                ))
-                .expect("only historical versions remain");
+            store.put_batch(
+                6,
+                vec![FactWriteRow::Delete {
+                    object_type: "marking.Contact".to_owned(),
+                    key: "existing".to_owned(),
+                }],
+            );
         }
         let before = store.read().dump().expect("snapshot");
         let mut candidate = source_classified_install(&model, true, false);
@@ -3702,10 +3583,7 @@ fn source_field_marking_addition_refuses_live_and_deleted_immutable_lineage_atom
                 0
             );
         }
-        let record = store
-            .read()
-            .object(MAIN_WORLD, "marking.Contact", "existing")
-            .expect("record");
+        let record = store.obj(MAIN_WORLD, "marking.Contact", "existing");
         if deleted {
             assert!(record.is_none());
             assert_eq!(
@@ -3822,13 +3700,7 @@ fn verify_deletion_lineage(store: &mut CellStore, entry: &norn_cell::LedgerEntry
             labels.iter().cloned().collect::<Vec<_>>()
         );
     }
-    assert!(
-        store
-            .read()
-            .object(MAIN_WORLD, "marking.Child", "target")
-            .expect("read")
-            .is_none()
-    );
+    assert!(store.obj(MAIN_WORLD, "marking.Child", "target").is_none());
     assert!(
         store
             .read()
@@ -3836,16 +3708,14 @@ fn verify_deletion_lineage(store: &mut CellStore, entry: &norn_cell::LedgerEntry
             .expect("current")
             .is_none()
     );
-    store
-        .commit(&batch(
-            3,
-            vec![put(
-                "marking.Child",
-                "target",
-                &[("value", "recreated public value")],
-            )],
-        ))
-        .expect("recreate");
+    store.put_batch(
+        3,
+        vec![put(
+            "marking.Child",
+            "target",
+            &[("value", "recreated public value")],
+        )],
+    );
     store
         .commit(&CommitBatch {
             marking_events: vec![entry.seq],
@@ -3869,9 +3739,7 @@ fn verify_deletion_lineage(store: &mut CellStore, entry: &norn_cell::LedgerEntry
     }
     assert_eq!(
         store
-            .read()
-            .object(MAIN_WORLD, "marking.Output", "output")
-            .expect("read")
+            .obj(MAIN_WORLD, "marking.Output", "output")
             .expect("output")
             .values["flag"]
             .as_str(),
@@ -3886,19 +3754,17 @@ fn orphan_and_additional_declassification_event_lookalikes_refuse_atomically() {
         json!({"name":"marking.Public","properties":[{"id":"value","type":{"kind":"text"}}]}),
     ]);
     let mut store = CellStore::open_in_memory(model).expect("store");
-    store
-        .commit(&batch(
-            1,
-            vec![
-                put(
-                    "marking.Input",
-                    "private",
-                    &[("value", "classified raw value")],
-                ),
-                put("marking.Public", "public", &[("value", "public value")]),
-            ],
-        ))
-        .expect("seed");
+    store.put_batch(
+        1,
+        vec![
+            put(
+                "marking.Input",
+                "private",
+                &[("value", "classified raw value")],
+            ),
+            put("marking.Public", "public", &[("value", "public value")]),
+        ],
+    );
     let change = MarkingDeclassification {
         object_type: "marking.Input".to_owned(),
         key: "private".to_owned(),
@@ -3974,9 +3840,7 @@ fn orphan_and_additional_declassification_event_lookalikes_refuse_atomically() {
         }
         assert!(
             store
-                .read()
-                .object(MAIN_WORLD, "marking.Public", "new-output")
-                .expect("read")
+                .obj(MAIN_WORLD, "marking.Public", "new-output")
                 .is_none()
         );
     }
@@ -3987,24 +3851,15 @@ fn definition_install_backfills_type_markings_on_propertyless_occurrences() {
     let public = model(&[json!({"name":"marking.Empty", "properties":[]})]);
     let private = model(&[json!({"name":"marking.Empty", "properties":[], "markings":[CONTACT]})]);
     let mut store = CellStore::open_in_memory(public.clone()).expect("store");
-    store
-        .commit(&batch(
-            1,
-            vec![FactWriteRow::Put {
-                object_type: "marking.Empty".to_owned(),
-                key: "empty".to_owned(),
-                values: BTreeMap::new(),
-            }],
-        ))
-        .expect("seed");
-    store
-        .install_definitions(
-            private.clone(),
-            install_input("private-empty", 2, &private),
-            None,
-            SCOPE,
-        )
-        .expect("install type marking");
+    store.put_batch(
+        1,
+        vec![FactWriteRow::Put {
+            object_type: "marking.Empty".to_owned(),
+            key: "empty".to_owned(),
+            values: BTreeMap::new(),
+        }],
+    );
+    store.inst(&private, "private-empty", 2, None);
     for version in [None, Some(1)] {
         assert_eq!(
             store
@@ -4016,12 +3871,7 @@ fn definition_install_backfills_type_markings_on_propertyless_occurrences() {
         );
     }
     assert!(matches!(
-        store.install_definitions(
-            public.clone(),
-            install_input("public-empty", 3, &public),
-            Some(1),
-            SCOPE
-        ),
+        store.try_inst(&public, "public-empty", 3, Some(1)),
         Err(CellError::DefinitionMigrationRefused(_))
     ));
 }
@@ -4065,16 +3915,14 @@ fn mask_policy_weakening_is_refused_without_changing_retained_history() {
                 SCOPE,
             )
             .expect("initial catalog");
-        store
-            .commit(&batch(
-                2,
-                vec![put(
-                    "marking.Contact",
-                    "alice",
-                    &[("email", "alice@example.test")],
-                )],
-            ))
-            .expect("retained fact");
+        store.put_batch(
+            2,
+            vec![put(
+                "marking.Contact",
+                "alice",
+                &[("email", "alice@example.test")],
+            )],
+        );
         let before = store.read().dump().expect("state");
         let candidate = install_with_mask(&model, json!({"kind":"last-n","count":4}), 3);
         assert!(matches!(

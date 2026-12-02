@@ -112,6 +112,18 @@ pub enum ObservationEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         time_roles: Option<ObservationTimeRoles>,
     },
+    /// A governed operator decision resolved a mapping dispute (#1549).
+    /// Immutable conflict/identity evidence stays retained in the inbox.
+    DisputeResolved {
+        /// The resolved dispute's inbox observation id (`mapping-conflict:` or `mapping-identity:`).
+        dispute_id: String,
+        /// The operator's decision (`accept-first`, `accept-second-as-correction`, or `reject`).
+        decision: String,
+        /// The actor who authorized the resolution.
+        actor: String,
+        /// The operator-supplied reason recorded for audit.
+        reason: String,
+    },
 }
 
 /// The system type of observed-delete tombstones: one object per
