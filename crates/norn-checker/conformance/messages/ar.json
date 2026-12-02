@@ -674,6 +674,34 @@
       "message": "العرض العلائقي يسمي عمودًا غير موجود في صف مدخله",
       "review": "needs_review"
     },
+    "domain.lifecycle.dead_state": {
+      "message": "حالة في دورة الحياة موجودة في المخطط لكن لا يصل إليها أي تشغيل مشروع: {$detail}",
+      "review": "needs_review"
+    },
+    "domain.lifecycle.dead_transition": {
+      "message": "انتقال في دورة الحياة لا يُفعَّل أبدًا: شرطه لا يتحقق في أي صف يمكن الوصول إليه: {$detail}",
+      "review": "needs_review"
+    },
+    "domain.lifecycle.law_refused_transition": {
+      "message": "انتقال مفعَّل في دورة الحياة يؤدي إلى حالة يرفضها قانون حاكم، فيفشل الإجراء الذي يطلقه عند الالتزام: {$detail}",
+      "review": "needs_review"
+    },
+    "domain.lifecycle.no_lawful_initial": {
+      "message": "لا توجد حالة ابتدائية معلنة في دورة الحياة تستوفي القوانين والثوابت الحاكمة: {$detail}",
+      "review": "needs_review"
+    },
+    "domain.value.always_true": {
+      "message": "تعبير يتحقق لكل قيمة، فلا يتحقق من شيء: {$detail}",
+      "review": "needs_review"
+    },
+    "domain.value.conflicting_laws": {
+      "message": "قانونان لا يمكن أن يتحققا معًا حيثما ينطبق كلاهما: {$detail}",
+      "review": "needs_review"
+    },
+    "domain.value.never_true": {
+      "message": "تعبير لا يتحقق لأي قيمة: {$detail}",
+      "review": "needs_review"
+    },
     "entity.deprecation.v1_payload": {
       "message": "الكيان {$artifactId} يستخدم صيغة حمولة EntityIR v1 المُهملة؛ تُقبل أثناء الترحيل وتُخفَّض إلى EntityIR v2 عند القراءة؛ ألّف الإصدارات الجديدة بـ entityVersion \"2.0\"",
       "review": "needs_review"

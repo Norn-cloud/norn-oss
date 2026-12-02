@@ -55,6 +55,12 @@ pub fn law_honesty(artifacts_json: &str) -> Result<String, JsError> {
 }
 
 #[cfg(feature = "checker")]
+#[wasm_bindgen(js_name = ruleGrades)]
+pub fn rule_grades(artifacts_json: &str) -> Result<String, JsError> {
+    crate::rule_grades_json(artifacts_json).map_err(JsError::from)
+}
+
+#[cfg(feature = "checker")]
 /// `analyzeRedTeam(artifactsJson)`: see [`crate::analyze_red_team_json`].
 ///
 /// # Errors

@@ -215,6 +215,51 @@ fn checked_definitions(envelopes: &[ArtifactEnvelope]) -> Result<Model, Refused>
     Ok(definitions)
 }
 
+pub(crate) fn derived_checks(artifacts: &[Value]) -> Vec<Value> {
+    let envelopes: Result<Vec<ArtifactEnvelope>, _> = bind_source_schemas(artifacts)
+        .into_iter()
+        .map(serde_json::from_value)
+        .collect();
+    envelopes.map_or_else(
+        |_error| Vec::new(),
+        |envelopes| norn_checker::grades::derived_checks(&envelopes, &BTreeSet::new()),
+    )
+}
+
+pub(crate) fn report_derived_checks(out: &mut super::Events, artifacts: &[Value]) {
+    let checks = derived_checks(artifacts);
+    let findings: Vec<String> = checks
+        .iter()
+        .flat_map(|check| {
+            let grade = check
+                .get("grade")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown");
+            check
+                .get("findings")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .map(move |finding| {
+                    let field = |key: &str| finding.get(key).and_then(Value::as_str).unwrap_or("");
+                    format!("  {grade} {}: {}", field("code"), field("message"))
+                })
+        })
+        .collect();
+    if findings.is_empty() {
+        return;
+    }
+    out.emit(
+        &json!({ "event": "checks", "checks": checks }),
+        &format!(
+            "· checks: {} derived, {} finding(s)\n{}",
+            checks.len(),
+            findings.len(),
+            findings.join("\n")
+        ),
+    );
+}
+
 /// Whether the cell `serving` holds already records the call record's
 /// `principalInputs` column. Every later revision keeps it.
 pub(crate) fn keeps(serving: &super::http::Serving) -> bool {

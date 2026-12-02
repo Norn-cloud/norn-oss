@@ -1,0 +1,7 @@
+{
+  "code": "domain.value.always_true",
+  "message": "an expression holds for every value, so it checks nothing: {detail}",
+  "severity": "warning",
+  "since": "0.2.0",
+  "tier": "T3"
+}

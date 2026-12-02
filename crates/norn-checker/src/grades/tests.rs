@@ -109,6 +109,7 @@ fn a_disagreement_grades_unknown_and_refuses_only_protected_rules() {
         let grading = Grading {
             grades: vec![entry],
             findings: vec![finding],
+            checks: Vec::new(),
         };
         assert_eq!(grading.refused(), protected);
     }

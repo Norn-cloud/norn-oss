@@ -322,7 +322,7 @@ fn dependency_fanout_does_not_copy_a_large_source_id_per_edge() {
         &typed[3],
         &typed,
         &BTreeSet::new(),
-        norn_graph::Budget {
+        norn_datalog::graph::Budget {
             max_nodes: 1024,
             max_edges: 4096,
             max_steps: 65_536,

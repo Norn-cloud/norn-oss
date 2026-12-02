@@ -585,6 +585,11 @@
       "call": "checkAgent",
       "agentJson": "{\"name\":\"sales.followup\",\"title\":\"Sales follow-up\",\"model\":\"claude-opus-5-5\",\"prompt\":\"Follow up on open quotes.\",\"tools\":[\"crm.lookup\",\"mail.send\"],\"budgets\":{\"maxRuns\":100,\"maxToolCalls\":20,\"maxCostUsd\":\"12.50\"},\"laws\":[\"privacy.no_pii\"],\"decisionPolicy\":{\"approve\":\"laws\",\"laws\":[\"finance.no_overspend\"],\"deciderRoles\":[\"sales.manager\"]}}",
       "contextJson": "{\"models\":[\"claude-opus-5-5\"],\"bindings\":[{\"id\":\"crm.lookup\",\"connector\":\"crm\",\"manifestDigest\":\"sha256:latest\"},{\"id\":\"mail.send\",\"connector\":\"mail\",\"manifestDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}],\"laws\":[\"finance.no_overspend\",\"privacy.no_pii\"]}"
+    },
+    {
+      "name": "derived-checks-seeded-bugs",
+      "call": "ruleGrades",
+      "artifactsText": "[{\"artifactId\":\"test.Ticket.entity\",\"dependencies\":[],\"irVersion\":\"0.1\",\"kind\":\"entity\",\"lifecycle\":\"draft\",\"name\":\"entity\",\"namespace\":\"test\",\"payload\":{\"entityVersion\":\"2.0\",\"objectType\":{\"identity\":[{\"name\":\"primary\",\"properties\":[\"id\"]}],\"lifecycles\":[{\"initial\":[\"open\"],\"property\":\"status\",\"terminal\":[\"archived\"],\"transitions\":[{\"from\":[\"open\"],\"guards\":[\"self.urgent == false\"],\"id\":\"close\",\"to\":\"closed\"},{\"from\":[\"closed\"],\"guards\":[\"self.amount > 5 and self.amount < 3\"],\"id\":\"archive\",\"to\":\"archived\"}]}],\"name\":\"test.Ticket\",\"properties\":[{\"id\":\"id\",\"type\":{\"kind\":\"text\"}},{\"id\":\"urgent\",\"immutableAfterCreate\":true,\"type\":{\"kind\":\"boolean\"}},{\"constraints\":{\"max\":\"0.05\",\"min\":\"0\"},\"id\":\"amount\",\"immutableAfterCreate\":true,\"type\":{\"kind\":\"decimal\",\"scale\":2}},{\"default\":\"open\",\"id\":\"status\",\"type\":{\"kind\":\"enum\",\"values\":[{\"value\":\"open\"},{\"value\":\"closed\"},{\"value\":\"archived\"}]}}]}},\"provenance\":{\"source\":\"authoring_sdk\"},\"scope\":{\"environmentId\":\"dev\",\"orgId\":\"org_demo\"},\"version\":\"0.1.0\"}]"
     }
   ]
 }

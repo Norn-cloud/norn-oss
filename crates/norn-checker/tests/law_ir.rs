@@ -9,7 +9,7 @@ use norn_checker::{
     EntityArtifactSetContext, check_artifact_set,
     verification::{LawWriter, codes, conservative_closure},
 };
-use norn_graph::Budget;
+use norn_datalog::graph::Budget;
 use norn_ir::{
     ArtifactEnvelope, ArtifactPayload, CompositionPackRoot, LawIR, PackArtifactKind,
     PackArtifactRef, PackInstance, PackInstanceRef,

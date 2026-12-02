@@ -4,9 +4,9 @@ use crate::entity_scopes::ScopedViews;
 use crate::{
     Diagnostic, DiagnosticCode, DiagnosticRemediation, DiagnosticSeverity, EffectiveCatalog, Span,
 };
+use norn_datalog::graph::{Budget, Direction, Graph, reachability};
 use norn_expr::env::{FieldSource, RecordKind, RecordType};
 use norn_expr::{Expression, Type, ZenTypeEnv, check_expression};
-use norn_graph::{Budget, Direction, Graph, reachability};
 use norn_ir::{
     ArtifactEnvelope, ArtifactKind, ArtifactPayload, LawIR, LawModality, LawResponse, LawRoot,
     LawTiming, PropertyTypeName,
@@ -1583,11 +1583,11 @@ pub fn conservative_closure(
     pool: &[ArtifactEnvelope],
     registry: &BTreeSet<PropertyTypeName>,
     budget: Budget,
-) -> Result<LawClosure, norn_graph::Error<String>> {
+) -> Result<LawClosure, norn_datalog::graph::Error<String>> {
     if pool.len() > budget.max_nodes {
-        return Err(norn_graph::Error::BudgetExceeded(
-            norn_graph::BudgetExceeded {
-                resource: norn_graph::Limit::Nodes,
+        return Err(norn_datalog::graph::Error::BudgetExceeded(
+            norn_datalog::graph::BudgetExceeded {
+                resource: norn_datalog::graph::Limit::Nodes,
                 limit: budget.max_nodes,
             },
         ));
@@ -1598,9 +1598,9 @@ pub fn conservative_closure(
     for a in pool {
         // Whole-set invalidation is deliberately broader than field-level influence.
         if edges.len() >= budget.max_edges {
-            return Err(norn_graph::Error::BudgetExceeded(
-                norn_graph::BudgetExceeded {
-                    resource: norn_graph::Limit::Edges,
+            return Err(norn_datalog::graph::Error::BudgetExceeded(
+                norn_datalog::graph::BudgetExceeded {
+                    resource: norn_datalog::graph::Limit::Edges,
                     limit: budget.max_edges,
                 },
             ));
@@ -1609,19 +1609,23 @@ pub fn conservative_closure(
         for d in &a.dependencies {
             if let Some(target) = by_id.get(d.artifact_id.as_str()) {
                 if d.version.as_ref() != Some(&target.version) || d.kind != target.kind() {
-                    return Err(norn_graph::Error::UnknownNode(d.artifact_id.clone()));
+                    return Err(norn_datalog::graph::Error::UnknownNode(
+                        d.artifact_id.clone(),
+                    ));
                 }
                 if edges.len() >= budget.max_edges {
-                    return Err(norn_graph::Error::BudgetExceeded(
-                        norn_graph::BudgetExceeded {
-                            resource: norn_graph::Limit::Edges,
+                    return Err(norn_datalog::graph::Error::BudgetExceeded(
+                        norn_datalog::graph::BudgetExceeded {
+                            resource: norn_datalog::graph::Limit::Edges,
                             limit: budget.max_edges,
                         },
                     ));
                 }
                 edges.push((a.artifact_id.as_str(), target.artifact_id.as_str()));
             } else if d.required {
-                return Err(norn_graph::Error::UnknownNode(d.artifact_id.clone()));
+                return Err(norn_datalog::graph::Error::UnknownNode(
+                    d.artifact_id.clone(),
+                ));
             }
         }
     }
@@ -1637,7 +1641,7 @@ pub fn conservative_closure(
         .map(|a| {
             crate::obligations::exact_artifact_digest(a)
                 .map(|digest| (a.artifact_id.clone(), digest))
-                .map_err(|_hash_error| norn_graph::Error::Invariant)
+                .map_err(|_hash_error| norn_datalog::graph::Error::Invariant)
         })
         .collect::<Result<BTreeMap<_, _>, _>>()?;
     let artifacts = pool
@@ -1666,17 +1670,15 @@ pub fn conservative_closure(
 
 // Graphs borrow names: a large artifact id is never copied once per edge.
 // Only an actual refusal is projected back to the public owned diagnostic type.
-fn owned_graph_error(error: norn_graph::Error<&str>) -> norn_graph::Error<String> {
-    use norn_graph::Error;
+fn owned_graph_error(
+    error: norn_datalog::graph::Error<&str>,
+) -> norn_datalog::graph::Error<String> {
+    use norn_datalog::graph::Error;
     match error {
         Error::BudgetExceeded(limit) => Error::BudgetExceeded(limit),
         Error::DuplicateNode(node) => Error::DuplicateNode(node.to_owned()),
         Error::UnknownNode(node) => Error::UnknownNode(node.to_owned()),
-        Error::MissingValue(node) => Error::MissingValue(node.to_owned()),
-        Error::NegativeValue(node) => Error::NegativeValue(node.to_owned()),
         Error::Cycle(nodes) => Error::Cycle(nodes.into_iter().map(str::to_owned).collect()),
-        Error::NotTree => Error::NotTree,
-        Error::Arithmetic(error) => Error::Arithmetic(error),
         Error::Invariant => Error::Invariant,
     }
 }

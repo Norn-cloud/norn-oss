@@ -2073,22 +2073,20 @@ fn guard_detects_unresolved_metadata_for_io_check() {
 }
 
 #[test]
-fn graph_library_edges_follow_the_pure_boundary() {
-    for consumer in ["norn-checker", "norn-projections"] {
-        let violations = check_dependencies(&with_dep(consumer, "norn-graph"));
-        assert_eq!(violations, [], "{}", render(&violations));
-    }
-    let violations = check_dependencies(&with_dep("norn-api", "norn-graph"));
+fn datalog_graph_edges_follow_the_pure_boundary() {
+    let violations = check_dependencies(&with_dep("norn-checker", "norn-datalog"));
+    assert_eq!(violations, [], "{}", render(&violations));
+    let violations = check_dependencies(&with_dep("norn-api", "norn-datalog"));
     assert!(rules_of(&violations).contains(&"norn-edge"));
     for host in ["norn-cell", "norn-api"] {
-        let violations = check_dependencies(&with_dep("norn-graph", host));
+        let violations = check_dependencies(&with_dep("norn-datalog", host));
         assert!(
             rules_of(&violations).contains(&"norn-edge"),
             "{}",
             render(&violations)
         );
     }
-    let violations = check_dependencies(&with_dep("norn-graph", "tokio"));
+    let violations = check_dependencies(&with_dep("norn-datalog", "tokio"));
     assert!(
         rules_of(&violations).contains(&"ring0-host"),
         "{}",

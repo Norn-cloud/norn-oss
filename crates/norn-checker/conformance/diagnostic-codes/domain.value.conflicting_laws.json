@@ -1,0 +1,7 @@
+{
+  "code": "domain.value.conflicting_laws",
+  "message": "two laws cannot both hold wherever both apply: {detail}",
+  "severity": "warning",
+  "since": "0.2.0",
+  "tier": "T3"
+}

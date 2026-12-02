@@ -672,6 +672,34 @@
     "fix": "Name a column of the input node's row; columns from a join carry the join's prefix."
   },
   {
+    "code": "domain.lifecycle.dead_state",
+    "fix": "Relax the guard or law that blocks every path to the state, or remove the state."
+  },
+  {
+    "code": "domain.lifecycle.dead_transition",
+    "fix": "Fix the guard so some reachable object satisfies it, or remove the transition."
+  },
+  {
+    "code": "domain.lifecycle.law_refused_transition",
+    "fix": "Add a guard that checks the law before the transition, or change the law or the transition."
+  },
+  {
+    "code": "domain.lifecycle.no_lawful_initial",
+    "fix": "Declare an initial state the governing laws and invariants admit, or relax the law."
+  },
+  {
+    "code": "domain.value.always_true",
+    "fix": "Remove the expression or correct the comparison it was meant to make."
+  },
+  {
+    "code": "domain.value.conflicting_laws",
+    "fix": "Change one of the laws or narrow its condition so they no longer overlap."
+  },
+  {
+    "code": "domain.value.never_true",
+    "fix": "Correct the comparison or remove the guard, precondition or law that can never hold."
+  },
+  {
     "code": "entity.deprecation.v1_payload",
     "fix": "Migrate the entity artifact to EntityIR v2 by setting entityVersion to \"2.0\" and authoring the payload in the v2 objectType schema."
   },

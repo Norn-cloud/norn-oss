@@ -1345,6 +1345,62 @@
       "no_fix": null
     },
     {
+      "code": "domain.lifecycle.dead_state",
+      "tier": "T3",
+      "severity": "warning",
+      "message": "a lifecycle state is on the chart but no lawful run reaches it: {detail}",
+      "fix": "Relax the guard or law that blocks every path to the state, or remove the state.",
+      "no_fix": null
+    },
+    {
+      "code": "domain.lifecycle.dead_transition",
+      "tier": "T3",
+      "severity": "warning",
+      "message": "a lifecycle transition is never enabled: its guard holds on no reachable row: {detail}",
+      "fix": "Fix the guard so some reachable object satisfies it, or remove the transition.",
+      "no_fix": null
+    },
+    {
+      "code": "domain.lifecycle.law_refused_transition",
+      "tier": "T3",
+      "severity": "warning",
+      "message": "an enabled lifecycle transition leads to a state a governing law refuses, so the action that fires it fails at commit: {detail}",
+      "fix": "Add a guard that checks the law before the transition, or change the law or the transition.",
+      "no_fix": null
+    },
+    {
+      "code": "domain.lifecycle.no_lawful_initial",
+      "tier": "T3",
+      "severity": "warning",
+      "message": "no declared initial lifecycle state satisfies the governing laws and invariants: {detail}",
+      "fix": "Declare an initial state the governing laws and invariants admit, or relax the law.",
+      "no_fix": null
+    },
+    {
+      "code": "domain.value.always_true",
+      "tier": "T3",
+      "severity": "warning",
+      "message": "an expression holds for every value, so it checks nothing: {detail}",
+      "fix": "Remove the expression or correct the comparison it was meant to make.",
+      "no_fix": null
+    },
+    {
+      "code": "domain.value.conflicting_laws",
+      "tier": "T3",
+      "severity": "warning",
+      "message": "two laws cannot both hold wherever both apply: {detail}",
+      "fix": "Change one of the laws or narrow its condition so they no longer overlap.",
+      "no_fix": null
+    },
+    {
+      "code": "domain.value.never_true",
+      "tier": "T3",
+      "severity": "warning",
+      "message": "an expression holds for no value: {detail}",
+      "fix": "Correct the comparison or remove the guard, precondition or law that can never hold.",
+      "no_fix": null
+    },
+    {
       "code": "entity.deprecation.v1_payload",
       "tier": "T4",
       "severity": "warning",

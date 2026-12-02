@@ -3,7 +3,7 @@ use norn_checker::ripple::{
     ImpactKind, RIPPLE_FORMAT, RippleStatus, compute_ripple_effects,
     compute_ripple_effects_with_budget,
 };
-use norn_graph::Budget;
+use norn_datalog::graph::Budget;
 use norn_ir::ArtifactEnvelope;
 use serde_json::{Value, json};
 

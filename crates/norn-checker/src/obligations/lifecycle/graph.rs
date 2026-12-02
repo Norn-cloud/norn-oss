@@ -294,10 +294,18 @@ fn violated(
     }
     Ok(failing)
 }
-fn build(inputs: Snapshot, property: &str) -> Result<Graph, String> {
+pub(crate) fn build(inputs: Snapshot, property: &str) -> Result<Graph, String> {
     let mut work = WORK;
-    let invariants = compile_invariants(&inputs, &mut work)?;
-    let laws = compile_laws(&inputs, &mut work)?;
+    build_within(inputs, property, &mut work)
+}
+
+pub(crate) fn build_within(
+    inputs: Snapshot,
+    property: &str,
+    work: &mut u64,
+) -> Result<Graph, String> {
+    let invariants = compile_invariants(&inputs, work)?;
+    let laws = compile_laws(&inputs, work)?;
     let typed_units = typed_property_units(&inputs.fields);
     let invariant_check = inputs
         .invariant_env
@@ -312,7 +320,7 @@ fn build(inputs: Snapshot, property: &str) -> Result<Graph, String> {
                 .guards
                 .iter()
                 .map(|guard| {
-                    compile(guard.as_str(), &mut work, &inputs.fields)
+                    compile(guard.as_str(), work, &inputs.fields)
                         .map_err(|error| format!("transition {}: {error}", transition.id.as_str()))
                 })
                 .collect::<Result<Vec<_>, _>>()?;
@@ -331,7 +339,7 @@ fn build(inputs: Snapshot, property: &str) -> Result<Graph, String> {
     }
     let failing = contexts
         .iter()
-        .map(|context| violated(invariant_check, &laws, context, &mut work))
+        .map(|context| violated(invariant_check, &laws, context, work))
         .collect::<Result<Vec<_>, _>>()?;
     let legal: Vec<bool> = failing.iter().map(Vec::is_empty).collect();
     let mut initial = Vec::new();
@@ -350,7 +358,7 @@ fn build(inputs: Snapshot, property: &str) -> Result<Graph, String> {
             if !transition.from.contains(state) {
                 continue;
             }
-            if !enabled(guards, context, &mut work)
+            if !enabled(guards, context, work)
                 .map_err(|error| format!("transition {}: {error}", transition.id.as_str()))?
             {
                 continue;

@@ -731,6 +731,7 @@ impl Session<'_> {
                 return Ok(None);
             }
         };
+        admit::report_derived_checks(out, &artifacts);
         let definitions = event
             .get("definitions")
             .and_then(Value::as_array)

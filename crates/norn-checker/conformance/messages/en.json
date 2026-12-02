@@ -506,6 +506,27 @@
     "derived.validation.unknown_column": {
       "message": "a relational view names a column that its input row does not have"
     },
+    "domain.lifecycle.dead_state": {
+      "message": "a lifecycle state is on the chart but no lawful run reaches it: {$detail}"
+    },
+    "domain.lifecycle.dead_transition": {
+      "message": "a lifecycle transition is never enabled: its guard holds on no reachable row: {$detail}"
+    },
+    "domain.lifecycle.law_refused_transition": {
+      "message": "an enabled lifecycle transition leads to a state a governing law refuses, so the action that fires it fails at commit: {$detail}"
+    },
+    "domain.lifecycle.no_lawful_initial": {
+      "message": "no declared initial lifecycle state satisfies the governing laws and invariants: {$detail}"
+    },
+    "domain.value.always_true": {
+      "message": "an expression holds for every value, so it checks nothing: {$detail}"
+    },
+    "domain.value.conflicting_laws": {
+      "message": "two laws cannot both hold wherever both apply: {$detail}"
+    },
+    "domain.value.never_true": {
+      "message": "an expression holds for no value: {$detail}"
+    },
     "entity.deprecation.v1_payload": {
       "message": "entity {$artifactId} uses the deprecated EntityIR v1 payload form; it is accepted during the migration and lowered to EntityIR v2 on read; author new versions with entityVersion \"2.0\""
     },

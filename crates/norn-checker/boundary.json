@@ -5,7 +5,6 @@
     "norn-ir",
     "norn-expr",
     "norn-canonical",
-    "norn-graph",
     "norn-datalog"
   ],
   "dev_only_norn": [],

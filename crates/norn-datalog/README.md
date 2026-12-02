@@ -21,8 +21,8 @@ is explicitly rejected, including min/max, pending sound finite-domain lattice
 semantics and matching implementations. No termination claim covers arbitrary
 executor bags, unbounded inputs or witnesses fed back into facts.
 
-The validator reuses `norn-graph` bounded forward/backward reachability and
-topological ordering with one conservative shared work budget. SCC membership
+The validator uses the crate's own built-in bounded forward/backward walk and
+topological ordering (`graph`) with one conservative shared work budget. SCC membership
 is forward/backward intersection. This is intended for small bounded rule
 packs; it does not add a general graph framework. Input decoding and canonical
 encoding are separate from validator budgets; callers must bound input bytes.
@@ -78,8 +78,8 @@ later work.
 ## Boundary
 
 - Ring 0: pure, synchronous, sans-IO, portable to wasm32-unknown-unknown.
-- Only Norn edges: norn-canonical (canonical encoding), norn-graph (bounded
-  traversal/order), norn-ir (shared fact data/schema). Third party: existing
+- Only Norn edges: norn-canonical (canonical encoding), norn-ir (shared fact
+  data/schema). Graph queries (`graph`) are Datalog programs and built-ins here. Third party: existing
   serde only; serde_json and proptest are test-only. See docs/platform/datalog-contract.md; the machine-checked rules are in `boundary.json`.
 - Rule AST, shared validator/diagnostic codes, provenance shape, fixed AST
   packs and the reference executor. No Ascent generation, DB/service,

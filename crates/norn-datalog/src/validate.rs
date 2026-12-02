@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use norn_graph::{Direction, Graph};
+use crate::graph::{Direction, Graph};
 use serde::{Deserialize, Serialize};
 
 use crate::{Atom, Literal, Program, RelationKind, Rule, Term, Value};
@@ -172,7 +172,7 @@ impl Meter {
         Ok(())
     }
 
-    fn graph_budget<N>(&mut self, graph: &Graph<N>) -> Result<norn_graph::Budget, Diagnostic> {
+    fn graph_budget<N>(&mut self, graph: &Graph<N>) -> Result<crate::graph::Budget, Diagnostic> {
         let size = graph
             .nodes
             .len()
@@ -183,7 +183,7 @@ impl Meter {
             .and_then(|n| n.checked_add(1))
             .ok_or_else(exhausted)?;
         self.charge(steps)?;
-        Ok(norn_graph::Budget {
+        Ok(crate::graph::Budget {
             max_nodes: graph.nodes.len(),
             max_edges: graph.edges.len(),
             max_steps: steps,
@@ -401,8 +401,8 @@ fn check_rule(
     Ok(())
 }
 
-fn graph_error<N>(error: &norn_graph::Error<N>) -> Diagnostic {
-    if matches!(error, norn_graph::Error::BudgetExceeded(_)) {
+fn graph_error<N>(error: &crate::graph::Error<N>) -> Diagnostic {
+    if matches!(error, crate::graph::Error::BudgetExceeded(_)) {
         exhausted()
     } else {
         refusal(Code::GraphRefused, None, None)
@@ -420,14 +420,14 @@ fn components<'a>(
         if assigned.contains(node) {
             continue;
         }
-        let down = norn_graph::reachability(
+        let down = crate::graph::walk(
             graph,
             &[*node],
             Direction::Downstream,
             meter.graph_budget(graph)?,
         )
         .map_err(|error| graph_error(&error))?;
-        let up = norn_graph::reachability(
+        let up = crate::graph::walk(
             graph,
             &[*node],
             Direction::Upstream,
@@ -487,7 +487,7 @@ fn stratify(
                 .push((from_group, negated));
         }
     }
-    let order = norn_graph::topological_order(&condensed, meter.graph_budget(&condensed)?)
+    let order = crate::graph::topological_order(&condensed, meter.graph_budget(&condensed)?)
         .map_err(|error| graph_error(&error))?;
     let mut strata: BTreeMap<usize, usize> = BTreeMap::new();
     for &index in &order {

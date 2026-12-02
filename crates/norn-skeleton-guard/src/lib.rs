@@ -103,7 +103,6 @@ const fn rule(name: &'static str, ring: Ring, allowed_norn: &'static [&'static s
 
 /// The SKELETON.md crate table (rings 0/1 plus unscoped and tooling crates).
 pub const CRATES: &[CrateRule] = &[
-    r0("norn-graph", &[], &["rust_decimal"]),
     // Canonical JSON (Norn1 + Legacy0 compatibility), SHA-256 digests, and
     // Unicode NFC normalization; sole owner of raw `serde_json` byte encoding.
     r0(
@@ -112,11 +111,7 @@ pub const CRATES: &[CrateRule] = &[
         &["serde", "serde_json", "sha2", "unicode-normalization"],
     ),
     // Shared data/validator only; no executor.
-    r0(
-        "norn-datalog",
-        &["norn-canonical", "norn-graph", "norn-ir"],
-        &["serde"],
-    ),
+    r0("norn-datalog", &["norn-canonical", "norn-ir"], &["serde"]),
     r0(
         "norn-ir",
         &["norn-canonical"],
@@ -127,13 +122,7 @@ pub const CRATES: &[CrateRule] = &[
     // at runtime; norn-datalog and quote only at build time.
     r0(
         "norn-checker",
-        &[
-            "norn-ir",
-            "norn-expr",
-            "norn-canonical",
-            "norn-graph",
-            "norn-datalog",
-        ],
+        &["norn-ir", "norn-expr", "norn-canonical", "norn-datalog"],
         &[
             "serde_json",
             "sha2",
@@ -148,7 +137,7 @@ pub const CRATES: &[CrateRule] = &[
         &["norn-ir", "norn-expr"],
         &["zen-engine", "serde", "thiserror"],
     ),
-    r0("norn-projections", &["norn-ir", "norn-graph"], &[]),
+    r0("norn-projections", &["norn-ir"], &[]),
     r0(
         "norn-authz",
         &["norn-ir", "norn-projections"],

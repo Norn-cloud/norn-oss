@@ -15,7 +15,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use norn_graph::{Budget, Direction, Graph, reachability};
+use norn_datalog::graph::{Budget, Direction, Graph, reachability};
 
 use super::theory::{Atom, Dependency, Term, Tgd, Theory, TheoryError, record_arity, variables};
 
@@ -329,7 +329,7 @@ fn weakly_acyclic(
         work.charge_units(graph.nodes.len().saturating_add(graph.edges.len()))?;
         let reached =
             reachability(&graph, &[to], Direction::Downstream, limits).map_err(|error| {
-                if let norn_graph::Error::BudgetExceeded(exceeded) = &error {
+                if let norn_datalog::graph::Error::BudgetExceeded(exceeded) = &error {
                     ChaseError::BudgetExceeded {
                         resource: "steps",
                         limit: exceeded.limit,
