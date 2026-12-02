@@ -951,3 +951,167 @@ fn regression_action_dx_sugar_matches_verbose_ir_and_fails_closed()
     );
     Ok(())
 }
+
+#[test]
+fn exact_round_call_lowers_to_declared_zen_site() -> Result<(), Box<dyn std::error::Error>> {
+    let profile = Profile::load()?;
+    let checker = ProfileChecker::new(profile.clone());
+    let (_, mut vfs) = mount_pinned_packages(&profile)?;
+    let path = "/reg/round.ts";
+    let source = r#"
+import { Schema } from "effect"
+import { Norn } from "@norn/authoring"
+export const Rounded = Norn.decision({
+  id: "test.round", title: "Explicit floor", version: "1.0.0",
+  contract: "sub_decision", scopeRequired: ["orgId"],
+  input: Schema.Struct({ value: Norn.decimal(3) }),
+  output: Schema.Struct({ value: Norn.decimal(2) }),
+}, input => ({ value: Norn.round(input.value, 2, "floor") }))
+"#;
+    vfs.add_file(path, source)?;
+    let program = AuthoringProgram::new(vfs, &[path], profile.clone())?
+        .with_effect_dist_prefix(PINNED_EFFECT_DIST_PREFIX);
+    let out = compile_definitions_program(&checker, &program, &[path], |file| {
+        DefinitionsCompileOptions {
+            envelope: EnvelopeOptions {
+                scope: demo_scope(),
+                source_path: file.trim_start_matches('/').to_owned(),
+                registry_package_path: None,
+            },
+            ..DefinitionsCompileOptions::default()
+        }
+    })?;
+    let Some(DefinitionsCompileOutcome::Ok(compiled)) = out.first() else {
+        return Err(format!("round lowering failed: {out:?}").into());
+    };
+    let json = canonical_json(&serde_json::Value::Array(compiled.artifacts.clone()))?;
+    assert!(json.contains("floor"));
+    assert!(json.contains("round("));
+    for invalid in [
+        "Norn.round(input.value, 19, \"floor\")",
+        "Norn.round(input.value, input.value, \"floor\")",
+        "Norn.round(input.value, 2, \"unknown\")",
+    ] {
+        let (_, mut vfs) = mount_pinned_packages(&profile)?;
+        vfs.add_file(
+            path,
+            source.replace("Norn.round(input.value, 2, \"floor\")", invalid),
+        )?;
+        let rejected = compile_definitions_vfs(
+            &checker,
+            vfs,
+            &[path],
+            Some(PINNED_EFFECT_DIST_PREFIX),
+            |file| DefinitionsCompileOptions {
+                envelope: EnvelopeOptions {
+                    scope: demo_scope(),
+                    source_path: file.trim_start_matches('/').to_owned(),
+                    registry_package_path: None,
+                },
+                ..DefinitionsCompileOptions::default()
+            },
+        )?;
+        assert!(
+            matches!(rejected.first(), Some(DefinitionsCompileOutcome::Err { diagnostics }) if !diagnostics.is_empty()),
+            "{invalid}: {rejected:?}"
+        );
+    }
+    Ok(())
+}
+
+const NULL_GUARD_ACTION_SRC: &str = r#"
+import { Schema } from "effect"
+import { Norn } from "@norn/authoring"
+
+const Input = Schema.Struct({ id: Schema.String, amount: Schema.NullOr(AMOUNT_TYPE) })
+const IdRef = Schema.Struct({ id: Schema.String })
+export const Guarded = Norn.action({
+  id: "dx.guarded.amount",
+  title: "Guarded amount",
+  version: "0.1.0",
+  input: Input,
+  output: IdRef,
+  preconditions: [(ctx) => PRECONDITION],
+})
+"#;
+
+fn compile_null_guard_action(
+    checker: &ProfileChecker,
+    profile: &Profile,
+    amount: &str,
+    precondition: &str,
+) -> Result<Vec<DefinitionsCompileOutcome>, Box<dyn std::error::Error>> {
+    let (_, mut vfs) = mount_pinned_packages(profile)?;
+    let path = "/reg/null_guard.ts";
+    vfs.add_file(
+        path,
+        NULL_GUARD_ACTION_SRC
+            .replace("AMOUNT_TYPE", amount)
+            .replace("PRECONDITION", precondition),
+    )?;
+    Ok(compile_definitions_vfs(
+        checker,
+        vfs,
+        &[path],
+        Some(PINNED_EFFECT_DIST_PREFIX),
+        |file| DefinitionsCompileOptions {
+            envelope: EnvelopeOptions {
+                scope: demo_scope(),
+                source_path: file.trim_start_matches('/').to_owned(),
+                registry_package_path: None,
+            },
+            ..DefinitionsCompileOptions::default()
+        },
+    )?)
+}
+
+/// The right operand of `&&`/`||` and each `?:` branch
+/// see the reads an explicit null guard proves non-null, exactly as the ZEN
+/// checker narrows the rendered precondition (`norn-expr` checks the same
+/// rendered text in `authoring_rendered_null_guards_admit_in_zen`).
+/// Unguarded reads still refuse.
+#[test]
+fn action_precondition_null_guards_narrow_like_zen() -> Result<(), Box<dyn std::error::Error>> {
+    let profile = Profile::load()?;
+    let checker = ProfileChecker::new(profile.clone());
+    for amount in ["Schema.Int", "Norn.decimal(2)"] {
+        for (precondition, rendered) in [
+            (
+                "ctx.input.amount !== null && ctx.input.amount > 0",
+                "(input.amount != null) and (input.amount > 0)",
+            ),
+            (
+                "ctx.input.amount === null || ctx.input.amount > 0",
+                "(input.amount == null) or (input.amount > 0)",
+            ),
+            (
+                "ctx.input.amount !== null ? ctx.input.amount > 0 : false",
+                "(input.amount != null) ? (input.amount > 0) : false",
+            ),
+        ] {
+            let out = compile_null_guard_action(&checker, &profile, amount, precondition)?;
+            let Some(DefinitionsCompileOutcome::Ok(compiled)) = out.first() else {
+                return Err(format!("{amount} `{precondition}` must compile: {out:?}").into());
+            };
+            let json = canonical_json(&serde_json::Value::Array(compiled.artifacts.clone()))?;
+            assert!(
+                json.contains(rendered),
+                "{amount} `{precondition}` must render `{rendered}`: {json}"
+            );
+        }
+        for precondition in [
+            "ctx.input.amount > 0",
+            "ctx.input.amount !== null || ctx.input.amount > 0",
+            "ctx.input.amount === null && ctx.input.amount > 0",
+            "ctx.input.amount !== null ? false : ctx.input.amount > 0",
+            "(ctx.input.amount !== null && ctx.input.amount > 0) || ctx.input.amount > 1",
+        ] {
+            let out = compile_null_guard_action(&checker, &profile, amount, precondition)?;
+            assert!(
+                matches!(out.first(), Some(DefinitionsCompileOutcome::Err { diagnostics }) if !diagnostics.is_empty()),
+                "{amount} `{precondition}` must refuse: {out:?}"
+            );
+        }
+    }
+    Ok(())
+}

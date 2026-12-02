@@ -75,6 +75,9 @@ use zen_expression::parser::Node;
 use super::{Rec, RootCostBounds, SUBJECT_VARIABLE, T, address};
 use crate::env::ZenTypeEnv;
 
+mod val_join;
+use val_join::join;
+
 // ---------------------------------------------------------------------------
 // Symbolic sizes
 // ---------------------------------------------------------------------------
@@ -271,6 +274,9 @@ struct Val {
     /// This is tighter than multiplying the per-element maximum for producers
     /// such as `tokens`, whose output bytes cannot exceed its input bytes.
     items_copy_size: Option<Lin>,
+    /// Aggregate recursive copy bound for a constructed list. Unlike the
+    /// joined element template, this retains each heterogeneous member.
+    literal_copy_size: Option<Lin>,
     /// The slice position the value is, if it is a direct slice read.
     origin: Option<Path>,
     /// Lists: a bound for every element.
@@ -302,6 +308,10 @@ impl Val {
         Self {
             size: self.size.map_paths(f),
             copy_size: self.copy_size.as_ref().map(|size| size.map_paths(f)),
+            literal_copy_size: self
+                .literal_copy_size
+                .as_ref()
+                .map(|size| size.map_paths(f)),
             count: self.count,
             items_copy_size: self.items_copy_size.as_ref().map(|size| size.map_paths(f)),
             origin: self.origin.as_ref().and_then(f),
@@ -334,48 +344,6 @@ impl Val {
                     .collect(),
             )
         })
-    }
-}
-
-/// A bound for either of two values.
-fn join(a: &Val, b: &Val) -> Val {
-    let elem = match (&a.elem, &b.elem) {
-        (Some(x), Some(y)) => Some(Box::new(join(x, y))),
-        (Some(x), None) | (None, Some(x)) => Some(x.clone()),
-        (None, None) => None,
-    };
-    let mut markers = a.markers.clone();
-    markers.extend(b.markers.iter().filter(|m| !a.markers.contains(m)));
-    let fields = match (&a.fields, &b.fields) {
-        (Some(x), Some(y)) if x.len() == y.len() && x.keys().all(|k| y.contains_key(k)) => Some(
-            x.iter()
-                .filter_map(|(name, left)| Some((name.clone(), join(left, y.get(name)?))))
-                .collect(),
-        ),
-        _ => None,
-    };
-    Val {
-        size: a.size.max(&b.size),
-        copy_size: match (&a.copy_size, &b.copy_size) {
-            (Some(left), Some(right)) => Some(left.max(right)),
-            (Some(left), None) => Some(left.max(&b.size)),
-            (None, Some(right)) => Some(right.max(&a.size)),
-            (None, None) => None,
-        },
-        count: a.count.max(b.count),
-        items_copy_size: match (&a.items_copy_size, &b.items_copy_size) {
-            (Some(left), Some(right)) => Some(left.max(right)),
-            _ => None,
-        },
-        origin: if a.origin == b.origin {
-            a.origin.clone()
-        } else {
-            None
-        },
-        elem,
-        markers,
-        fields,
-        record: a.record || b.record,
     }
 }
 
@@ -501,6 +469,9 @@ impl<'a, 'n> Estimator<'a, 'n> {
     fn deep(&self, val: &Val, level: u32) -> Lin {
         if let Some(path) = &val.origin {
             return Lin::atom(path.clone(), self.path_bytes(path));
+        }
+        if let Some(size) = &val.literal_copy_size {
+            return size.clone();
         }
         if let Some(elem) = &val.elem {
             if let Some(items_copy_size) = &val.items_copy_size {
@@ -700,6 +671,7 @@ impl<'a, 'n> Estimator<'a, 'n> {
                     record: false,
                     copy_size: None,
                     items_copy_size: None,
+                    literal_copy_size: None,
                 }
             }
         }
@@ -811,9 +783,18 @@ impl<'a, 'n> Estimator<'a, 'n> {
     fn list_literal(&mut self, items: &'n [&'n Node<'n>]) -> Out {
         let mut cost = Lin::constant(2);
         let mut elem: Option<Val> = None;
+        let mut copy = Lin::constant(1);
         for item in items {
             let out = self.eval(item);
             cost.add(&out.cost);
+            copy.add(
+                &self.deep(
+                    &out.val,
+                    u32::try_from(self.scopes.len())
+                        .unwrap_or(u32::MAX)
+                        .saturating_add(1),
+                ),
+            );
             elem = Some(match elem {
                 None => out.val,
                 Some(current) => join(&current, &out.val),
@@ -826,6 +807,7 @@ impl<'a, 'n> Estimator<'a, 'n> {
                 size: Lin::constant(count),
                 count,
                 elem: elem.map(Box::new),
+                literal_copy_size: Some(copy),
                 ..Val::default()
             },
         }

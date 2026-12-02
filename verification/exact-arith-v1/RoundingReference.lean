@@ -14,6 +14,7 @@ mentions machine integers, remainders or the Rust implementation:
 * `half_even` selects the nearest integer and the even one at an exact midpoint;
 * `half_away_from_zero` selects the nearest integer and the larger magnitude at
   an exact midpoint;
+* `floor` selects the greatest integer at or below the quotient;
 * both nearest modes are symmetric for negative quotients;
 * a result outside the signed 128-bit coefficient range refuses.
 -/
@@ -26,6 +27,7 @@ inductive Mode where
   | towardZero
   | halfEven
   | halfAwayFromZero
+  | floor
   deriving DecidableEq, Repr
 
 /-- Quantize an exact rational to an integer under a declared mode. -/
@@ -38,6 +40,7 @@ def roundRat : Mode → ℚ → Option ℤ
       else some (if Even ⌊q⌋ then ⌊q⌋ else ⌊q⌋ + 1)
   | .halfAwayFromZero, q =>
       some (if 0 ≤ q then ⌊q + 1 / 2⌋ else -⌊-q + 1 / 2⌋)
+  | .floor, q => some ⌊q⌋
 
 /-- Signed 128-bit coefficient range. -/
 def fitsI128 (z : ℤ) : Bool := decide (-2 ^ 127 ≤ z ∧ z < 2 ^ 127)

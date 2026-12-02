@@ -30,6 +30,7 @@ mod def_queries;
 mod def_settings;
 mod def_slices;
 pub(crate) mod expr;
+mod expr_narrow;
 mod expr_render;
 mod expr_type;
 pub(crate) mod flow_limits;

@@ -7,7 +7,7 @@ import type { Localized, MemberLabels } from "./labels.ts"
 // ------------------------------------------------------------ value kinds
 
 /** Wire spellings of the shared norn_ir::Rounding contract. */
-export type Rounding = "refuse" | "toward_zero" | "half_even" | "half_away_from_zero"
+export type Rounding = "refuse" | "toward_zero" | "half_even" | "half_away_from_zero" | "floor"
 
 export type TextFormat = "email" | "uri" | "uuid"
 export type TimezonePolicy = "utc" | "offset"

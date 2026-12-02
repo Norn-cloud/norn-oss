@@ -1794,10 +1794,10 @@ proptest::proptest! {
         n in -1_000_000_i64..=1_000_000,
         source in 0_u32..=18,
         target in 0_u32..=18,
-        mode in 0_u8..4,
+        mode in 0_u8..5,
     ) {
         use zen_engine::scaled::{Rounding, ScaledArithmetic};
-        let rounding = [Rounding::Refuse, Rounding::TowardZero, Rounding::HalfEven, Rounding::HalfAwayFromZero][usize::from(mode)];
+        let rounding = [Rounding::Refuse, Rounding::TowardZero, Rounding::HalfEven, Rounding::HalfAwayFromZero, Rounding::Floor][usize::from(mode)];
         let factor = 10_u64.pow(source);
         let text = if source == 0 { n.to_string() } else {
             format!("{}{}.{:0width$}", if n < 0 { "-" } else { "" }, n.unsigned_abs() / factor, n.unsigned_abs() % factor, width = usize::try_from(source).unwrap())
@@ -1815,6 +1815,7 @@ proptest::proptest! {
                 Rounding::Refuse | Rounding::TowardZero => false,
                 Rounding::HalfEven => 2 * remainder.abs() > denominator || (2 * remainder.abs() == denominator && q % 2 != 0),
                 Rounding::HalfAwayFromZero => 2 * remainder.abs() >= denominator,
+                Rounding::Floor => numerator < 0 && remainder != 0,
             };
             let expected = q + if away { numerator.signum() } else { 0 };
             proptest::prop_assert_eq!(profile.coefficient(actual.unwrap()).unwrap(), expected);
@@ -1923,9 +1924,9 @@ fn val_exact_runtime_preserves_predicates_intermediates_and_explicit_stores() {
 
 proptest::proptest! {
     #[test]
-    fn val_exact_runtime_division_matches_signed_integer_reference(a in -10000_i32..10000, b in 1_i32..100, mode in 0..4_usize) {
+    fn val_exact_runtime_division_matches_signed_integer_reference(a in -10000_i32..10000, b in 1_i32..100, mode in 0..5_usize) {
         use norn_ir::{PropertyType, Rounding, WholeNumber};
-        let rounding = [Rounding::Refuse, Rounding::TowardZero, Rounding::HalfEven, Rounding::HalfAwayFromZero][mode];
+        let rounding = [Rounding::Refuse, Rounding::TowardZero, Rounding::HalfEven, Rounding::HalfAwayFromZero, Rounding::Floor][mode];
         let site = PropertyType::Decimal {
         additivity: norn_ir::PropertyAdditivity::Undeclared {},
  scale: WholeNumber(2), rounding: Some(rounding), unit: None, currency_source: None, per_unit: None, unit_source: Vec::new(), };
@@ -1935,7 +1936,7 @@ proptest::proptest! {
         if rounding == Rounding::Refuse && numerator % b != 0 { proptest::prop_assert!(result.is_err()); }
         else {
             let q = numerator / b; let r = (numerator % b).abs();
-            let increment = match rounding { Rounding::Refuse | Rounding::TowardZero => false, Rounding::HalfEven => 2*r > b || (2*r == b && q%2 != 0), Rounding::HalfAwayFromZero => 2*r >= b };
+            let increment = match rounding { Rounding::Refuse | Rounding::TowardZero => false, Rounding::HalfEven => 2*r > b || (2*r == b && q%2 != 0), Rounding::HalfAwayFromZero => 2*r >= b, Rounding::Floor => r != 0 && numerator < 0 };
             let expected = q + if increment { a.signum() } else { 0 };
             let text = format!("{}{}.{:02}", if expected < 0 { "-" } else { "" }, expected.abs()/100, expected.abs()%100);
             proptest::prop_assert_eq!(result.unwrap().into_value(), Value::Number(text.parse().unwrap()));
@@ -1945,9 +1946,9 @@ proptest::proptest! {
 
 proptest::proptest! {
     #[test]
-    fn val_round_v1_canonical_modes_are_distinct(scale in 0_u64..=18, selected in 0_usize..4) {
+    fn val_round_v1_canonical_modes_are_distinct(scale in 0_u64..=18, selected in 0_usize..5) {
         use norn_ir::Rounding;
-        let mode = [Rounding::Refuse, Rounding::TowardZero, Rounding::HalfEven, Rounding::HalfAwayFromZero][selected];
+        let mode = [Rounding::Refuse, Rounding::TowardZero, Rounding::HalfEven, Rounding::HalfAwayFromZero, Rounding::Floor][selected];
         let environment = |rounding| norn_expr::ZenTypeEnv::input_only(
             std::collections::BTreeMap::from([("amount".to_owned(), norn_expr::Type::Decimal { scale, unit: None, rounding, currency_source: None, per_unit: None, })]),
             norn_expr::EnvOptions::default()).unwrap();
@@ -1984,9 +1985,9 @@ proptest::proptest! {
 
 proptest::proptest! {
     #[test]
-    fn val_round_explicit_expression_matches_declared_rescale(a in -10000_i32..10000, selected in 0_usize..4, scale in 0_u32..=28) {
+    fn val_round_explicit_expression_matches_declared_rescale(a in -10000_i32..10000, selected in 0_usize..5, scale in 0_u32..=28) {
         use norn_ir::Rounding;
-        let mode = [Rounding::Refuse, Rounding::TowardZero, Rounding::HalfEven, Rounding::HalfAwayFromZero][selected];
+        let mode = [Rounding::Refuse, Rounding::TowardZero, Rounding::HalfEven, Rounding::HalfAwayFromZero, Rounding::Floor][selected];
         let spelling = mode.canonical_field().unwrap_or("refuse");
         let factor = 10_i128.pow(scale);
         let coefficient = i128::from(a);

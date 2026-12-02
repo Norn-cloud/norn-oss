@@ -1759,12 +1759,18 @@ pub(crate) fn action_schema_type(schema: &JsonValue) -> Option<Type> {
         if names.len() == 6 && unique.len() == 6 && unique == json_domain {
             return (schema.len() == 1).then_some(Type::Json);
         }
-        if names.len() == 2 && unique.len() == 2 && unique.contains("null") && schema.len() == 1 {
-            return unique
-                .iter()
-                .copied()
-                .find(|name| *name != "null")
-                .and_then(|name| action_scalar_type(name).map(Type::optional));
+        if names.len() == 2 && unique.len() == 2 && unique.contains("null") {
+            let name = unique.iter().copied().find(|name| *name != "null")?;
+            if !matches!(name, "string" | "integer" | "number" | "boolean") {
+                return None;
+            }
+            // Validate the non-null scalar while retaining enum/decimal metadata.
+            // parse_action admits type arrays only nested in an input record.
+            let mut inner = schema.clone();
+            inner.insert("type".to_owned(), JsonValue::String(name.to_owned()));
+            let inner = JsonValue::Object(inner);
+            norn_expr::schema::Schema::parse_action(&inner, "input").ok()?;
+            return action_schema_type(&inner).map(Type::optional);
         }
         return None;
     }
@@ -1783,16 +1789,6 @@ pub(crate) fn action_schema_type(schema: &JsonValue) -> Option<Type> {
         "boolean" => Some(Type::Bool),
         "null" | "object" => Some(Type::Json),
         "array" => Some(action_schema_type(schema.get("items")?)?.list()),
-        _ => None,
-    }
-}
-
-fn action_scalar_type(name: &str) -> Option<Type> {
-    match name {
-        "string" => Some(Type::text()),
-        "integer" => Some(Type::Integer),
-        "number" => Some(Type::Number),
-        "boolean" => Some(Type::Bool),
         _ => None,
     }
 }
@@ -3850,6 +3846,33 @@ mod tests {
             "action.validation.invalid_payload",
             "payload.commands[0].fields.profile"
         ));
+    }
+
+    #[test]
+    fn nullable_enum_environment_keeps_constraints_and_requires_guards() {
+        let mut action = fixture(ACTION_FIXTURE);
+        action["payload"]["inputSchema"] = json!({
+            "type": "object", "additionalProperties": false,
+            "properties": {"state": {"type": ["string", "null"], "enum": ["draft", "posted"]}},
+            "required": ["state"]
+        });
+        action["payload"]["preconditions"] =
+            json!(["input.state != null and input.state == 'draft'"]);
+        assert_eq!(findings(action.clone()), []);
+        action["payload"]["preconditions"] = json!(["input.state == 'draft'"]);
+        assert!(has(
+            &findings(action.clone()),
+            "action.validation.invalid_payload",
+            "payload.preconditions[0]",
+        ));
+        let schema = serde_json::from_value(
+            json!({"type": ["string", "null"], "enum": ["draft", "posted"]}),
+        )
+        .expect("schema");
+        assert_eq!(
+            super::action_schema_type(&schema),
+            Some(norn_expr::Type::enumeration(["draft", "posted"]).optional())
+        );
     }
 
     #[test]

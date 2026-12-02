@@ -71,6 +71,7 @@ pub(crate) fn scaled_site(
         norn_ir::Rounding::TowardZero => Rounding::TowardZero,
         norn_ir::Rounding::HalfEven => Rounding::HalfEven,
         norn_ir::Rounding::HalfAwayFromZero => Rounding::HalfAwayFromZero,
+        norn_ir::Rounding::Floor => Rounding::Floor,
     };
     Ok(ScaledArithmetic { scale, rounding })
 }

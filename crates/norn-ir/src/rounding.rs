@@ -36,6 +36,7 @@ define_rounding! {
         TowardZero,
         HalfEven,
         HalfAwayFromZero,
+        Floor,
     }
 }
 
@@ -57,6 +58,7 @@ impl Rounding {
             Self::TowardZero => Some("toward_zero"),
             Self::HalfEven => Some("half_even"),
             Self::HalfAwayFromZero => Some("half_away_from_zero"),
+            Self::Floor => Some("floor"),
         }
     }
 }
@@ -75,7 +77,10 @@ mod tests {
             assert_eq!(Rounding::effective(Some(mode)), mode);
             match mode {
                 Rounding::Refuse => assert!(mode.canonical_field().is_none()),
-                Rounding::TowardZero | Rounding::HalfEven | Rounding::HalfAwayFromZero => {
+                Rounding::TowardZero
+                | Rounding::HalfEven
+                | Rounding::HalfAwayFromZero
+                | Rounding::Floor => {
                     assert!(mode.canonical_field().is_some());
                 }
             }

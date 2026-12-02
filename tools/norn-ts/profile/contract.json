@@ -8,6 +8,7 @@
     "`@norn/authoring#Norn.byteLength`",
     "`@norn/authoring#Norn.take`",
     "`@norn/authoring#Norn.sum`",
+    "`@norn/authoring#Norn.round`",
     "`@norn/authoring#Norn.floor`",
     "`@norn/authoring#Norn.daysBetween`",
     "`@norn/authoring#Norn.addDays`",
