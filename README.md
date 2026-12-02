@@ -6,7 +6,7 @@ SQLite cells record ordered commits. TypeScript definitions compile to the same 
 
 Start with [the quickstart](QUICK_START.md) or, for coding agents authoring apps, the
 [CURRENT-only Agent Handbook](docs/authoring/agent-handbook.md). Run native Rust `norn`
-(`check --source`, `compile`, `fmt`, `test`, `dev`, `mcp`, `eval`, `cell`) and the
+(`check --source`, `compile`, `fmt`, `test`, `dev`, `mcp`, `eval`, `cell`, `perform`, `pack`) and the
 TypeScript project/SDK CLI `norn-ts` (`setup`, `init`, `codegen`, `dev`, `plan`, `apply` in
 `tools/norn-ts`). Embed `norn-cell` and `norn-kernel` for execution; `packages/norn-sdk`
 contains generated core wire types. Crate READMEs describe the APIs.
