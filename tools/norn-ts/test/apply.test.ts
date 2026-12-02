@@ -432,7 +432,7 @@ test("plan, apply and check name each source question and dashboard they leave o
       { kind: "dashboard", id: "demo.refinery", payload: dashboard },
     ]
     const approval = {
-      kind: "approval",
+      kind: "approval" as const,
       id: "lab.product_review",
       payload: { action: "lab.product.add", decider: { roles: ["admin"] }, question: "Approve this product?", risk: "low" },
     }
