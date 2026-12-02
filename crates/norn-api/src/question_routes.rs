@@ -102,7 +102,7 @@ pub trait QuestionRuntime<E: SqlEngine>: Send + Sync {
     /// `suppressed`. Declared server policy, not a request parameter; the
     /// default policy is 3. Values below 1 are read as 1.
     fn min_disclosed_bucket(&self) -> usize;
-    /// D53: the cell's secret for keyed lineage handles, at least 32 bytes,
+    /// The cell's secret for keyed lineage handles, at least 32 bytes,
     /// held by the host (Durable Object storage or a Worker secret), never
     /// derived from cell data. A shorter key refuses every answer and trace.
     fn handle_key(&self) -> &[u8];
@@ -1209,7 +1209,7 @@ fn metrics_schema() -> utoipa::openapi::schema::Array {
 }
 
 /// `GET /v1/questions:catalog`: the metrics, object types and engine bounds
-/// an ad-hoc question is built from, for this caller (D67: only what the
+/// an ad-hoc question is built from, for this caller (only what the
 /// caller may read the population of).
 /// # Errors
 /// No actor or a scope that is not this cell's (one opaque 403), or a host

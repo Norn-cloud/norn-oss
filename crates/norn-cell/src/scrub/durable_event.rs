@@ -1,5 +1,5 @@
 //! Resumable, row-budget-bounded durable fact-event proof verifier for
-//! `Phase::History` (S10). Replaces unbounded 4,097-row emission scans and
+//! `Phase::History`. Replaces unbounded 4,097-row emission scans and
 //! unbounded packed export reads with keyset-paginated cursors under `RowBudget`.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};

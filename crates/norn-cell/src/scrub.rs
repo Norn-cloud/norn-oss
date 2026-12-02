@@ -1,14 +1,14 @@
 //! OPEN-CHECKPOINT-1: bounded post-open history scrub (`CellStore::scrub_step`).
 //!
-//! 1. **Receipts**: verifies receipt bodies, lookup columns (S4), loaded digests, RFC 6962
+//! 1. **Receipts**: verifies receipt bodies, lookup columns, loaded digests, RFC 6962
 //!    root, and quantity receipt digest; once done, idempotency misses are proven again.
-//! 2. **History**: verifies ledger chain, export cell identity, definition installs (S9), and
-//!    value snapshots (S7) in bounded chunks; refreshes target on external `data_version`
-//!    changes (S10).
+//! 2. **History**: verifies ledger chain, export cell identity, definition installs, and
+//!    value snapshots in bounded chunks; refreshes target on external `data_version`
+//!    changes.
 //! 3. **Seed**: verifies tail anchor, durable fence, and pins inside its transaction before
 //!    recording the MAC'd checkpoint.
 //!
-//! Until step 2 ends, history reads and forks refuse with retryable `cell.verifying` (S7/S8/S13).
+//! Until step 2 ends, history reads and forks refuse with retryable `cell.verifying`.
 //! Any defect fences the cell durably (`cell.fenced`, S12) and retries persistence until durable.
 
 use crate::engine::SqlEngine;
@@ -61,7 +61,7 @@ pub(crate) const RECEIPT_STEP: usize = 256;
 /// catch-up from a checkpoint (no SQL, hashing only).
 const TREE_STEP: u64 = 8_192;
 /// Maximum restarts from genesis when an external connection writes between
-/// scrub transactions (S10).
+/// scrub transactions.
 const MAX_RESTARTS: u32 = 8;
 
 fn fenced() -> CellError {
@@ -77,7 +77,7 @@ fn defect(seq: u64, reason: &str) -> CellError {
 
 /// Verified pins captured at the end of Phase 2 (`History`) or folded in
 /// genesis-seed Phase 3 (`Seed`) and re-checked inside Phase 3's transaction
-/// before writing the checkpoint (S10).
+/// before writing the checkpoint.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct VerifiedPins {
     export: Option<ExportPin>,
@@ -206,7 +206,7 @@ impl Run {
     }
 
     /// Discard cached step state and restart full verification from genesis
-    /// through the refreshed `target` after an external write (S10).
+    /// through the refreshed `target` after an external write.
     fn reset_from_genesis(
         &mut self,
         data_version: Option<u64>,
@@ -282,7 +282,7 @@ struct ReceiptsBatch {
     done: bool,
 }
 
-/// Staged result of one scrub step transaction (S11): applied to [`Run`] only
+/// Staged result of one scrub step transaction: applied to [`Run`] only
 /// after the transaction commits cleanly.
 enum StepOutcome {
     Restart {
@@ -312,7 +312,7 @@ impl<E: SqlEngine> CellStore<E> {
         self.scrub.borrow().status()
     }
 
-    /// Whether a local fence finding still needs durable persistence (S12).
+    /// Whether a local fence finding still needs durable persistence.
     #[must_use]
     pub fn fence_persist_pending(&self) -> bool {
         self.scrub.borrow().needs_fence_persist()
@@ -327,7 +327,7 @@ impl<E: SqlEngine> CellStore<E> {
 
     /// Run one bounded step of the history scrub in its own transaction,
     /// between commits. Step progress is staged and applied only after the
-    /// transaction commits (S11). A defect fences the cell durably (S12); the
+    /// transaction commits. A defect fences the cell durably; the
     /// returned status says so and carries the finding.
     pub fn scrub_step(&self) -> ScrubStatus {
         struct StepGuard<'a> {
@@ -480,7 +480,7 @@ impl<E: SqlEngine> CellStore<E> {
     }
 
     /// Phase 3: verify tail anchor and O(1) pins inside the seed tx before
-    /// recording, folding definitions in bounded pages first on genesis seed-only runs (S10).
+    /// recording, folding definitions in bounded pages first on genesis seed-only runs.
     fn scrub_seed(&self, run: &Run, seed_state: &SeedState) -> Result<StepOutcome, CellError> {
         let pins = match seed_state {
             SeedState::FoldingDefinitions(cursor) => {
@@ -672,7 +672,7 @@ impl<E: SqlEngine> CellStore<E> {
     }
 }
 
-/// Apply one committed step's staged progress to `run` (S11), failing closed on
+/// Apply one committed step's staged progress to `run`, failing closed on
 /// any cross-phase mismatch.
 fn apply_step(
     run: &mut Run,

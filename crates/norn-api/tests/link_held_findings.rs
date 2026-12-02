@@ -4,7 +4,7 @@
 //! the target (no Population on it) gets neither the finding nor a count that
 //! includes it, on every read that serves findings: the object's findings,
 //! the quarantined list's open-finding counts and the inbox's held-back groups.
-//! Each of them confirms its snapshot after that policy (S2).
+//! Each of them confirms its snapshot after that policy.
 #![cfg(not(target_arch = "wasm32"))]
 #![allow(
     clippy::expect_used,

@@ -86,7 +86,7 @@ const fn is_legacy_derivation(derivation: &u32) -> bool {
 /// The checker derivations a retained bundle's number can name. An
 /// unversioned bundle (`1`) was captured either before decimal text
 /// conformed or under main's MAPPING-DECIMAL-TEXT-1, so it verifies under
-/// either (S1).
+/// either.
 fn derivations_of(version: u32) -> Result<&'static [Derivation], CellError> {
     match version {
         1 => Ok(&[Derivation::V1DecimalText, Derivation::V1]),

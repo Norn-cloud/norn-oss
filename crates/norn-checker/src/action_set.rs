@@ -41,7 +41,7 @@
 //!
 //! # Lifecycles
 //!
-//! A lifecycle property changes only through a declared transition (ruling
+//! A lifecycle property changes only through a declared transition 
 //! 2026-09-25 §2; [`crate::lifecycle_writes`]):
 //!
 //! - an input schema property that is a lifecycle property of the effective
@@ -151,9 +151,9 @@ pub mod codes {
     pub const COMPENSATION_CYCLE: &str = "artifact_set.action.compensation_cycle";
     /// ACTION-COMPENSATION-1: compensating action violates ledgering, uniqueness, lifecycle, or scope rules.
     pub const INVALID_COMPENSATION: &str = "artifact_set.action.invalid_compensation";
-    /// D66: a string-enum input writes no enum property.
+    /// A string-enum input writes no enum property.
     pub const INPUT_ENUM_UNBOUND: &str = "action.validation.input_enum_unbound";
-    /// D66: a string-enum input admits a value its target property does not declare.
+    /// A string-enum input admits a value its target property does not declare.
     pub const INPUT_ENUM_NOT_SUBSET: &str = "action.validation.input_enum_not_subset";
 }
 
@@ -1563,7 +1563,7 @@ impl Defined<'_> {
         findings
     }
 
-    /// D66: a string input may declare an `enum` only when the action writes
+    /// A string input may declare an `enum` only when the action writes
     /// it to an enum property declaring every one of its values. An upsert
     /// writes each top-level input field to the property of the same name;
     /// no other effect writes an input field to a property, so an enum input

@@ -30,7 +30,7 @@
 //! row can't send a credential to another endpoint.
 //! OAUTH-STATE-1: an authorization starts with a random state bound to the
 //! starting principal, the connection and the cell, kept hashed for ten
-//! minutes with its PKCE (S256) verifier sealed in the vault. Completing
+//! minutes with its PKCE verifier sealed in the vault. Completing
 //! consumes it once, in one transaction that checks the sealed actor,
 //! connection, completion key, expiry and generation: a second use, an
 //! expired state, another principal or a superseded connection is refused

@@ -1008,7 +1008,7 @@ impl CellActor {
         Ok(Settled::Reply(reply))
     }
 
-    /// D102: one engine call the cell asked for; a `stream` call (an export
+    /// One engine call the cell asked for; a `stream` call (an export
     /// the cell authorized) answers the caller with the engine's file.
     async fn engine_call(&self, call: &Value) -> EngineAnswer {
         let unreachable = || {

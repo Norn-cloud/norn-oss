@@ -799,7 +799,7 @@ fn a_stale_approval_after_action_change_fails_closed_on_retry() {
     assert_eq!(melt_status(&cell), 404);
 }
 
-/// APPROVAL-REVISION-1 (S6): a replayed approval is fenced like the
+/// APPROVAL-REVISION-1: a replayed approval is fenced like the
 /// first dispatch. The gate is retired after the step's call parked; neither
 /// the decide nor its identical replay runs the call or drives the waiting
 /// step, so the action never executes under that approval.
@@ -945,7 +945,7 @@ fn a_revision_racing_the_approved_dispatch_is_fenced() {
     );
 }
 
-/// APPROVAL-RECOVERY-1 (S6), the interleaving: a dispatch of an approved
+/// APPROVAL-RECOVERY-1, the interleaving: a dispatch of an approved
 /// call reads it not executed and releases the cell; the requester's retry
 /// commits exactly that call; a revision lands; the dispatch then reaches
 /// its fence and is refused. Under its own hold it reads the call again

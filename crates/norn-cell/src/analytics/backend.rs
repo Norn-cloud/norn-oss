@@ -245,7 +245,7 @@ pub fn dispatch_members(
     engine.query_members(request)
 }
 
-/// D136: the typed operations the tenant analytics sidecar serves. No
+/// The typed operations the tenant analytics sidecar serves. No
 /// operation carries SQL, a table path or a column expression.
 pub trait AnalyticalEngine: Send + Sync {
     /// What this engine answers exactly.

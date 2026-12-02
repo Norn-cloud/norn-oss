@@ -2642,7 +2642,7 @@ impl<E: SqlEngine> CellStore<E> {
     /// receipt, readmission against the version before it, ledger event,
     /// retained model and governing laws all agree with the retained row.
     /// Run for every install after an open checkpoint and, on every open,
-    /// for the version active at the checkpoint (S6): live
+    /// for the version active at the checkpoint: live
     /// catalog reads consume its retained set.
     #[allow(
         clippy::too_many_lines,

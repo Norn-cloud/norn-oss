@@ -131,18 +131,18 @@ fn fence_state<E: SqlEngine>(host: &DevHost<E>) -> FenceState {
     }
 }
 
-/// OPEN-CHECKPOINT-1 (S12): backoff (logical ms) before retrying
+/// OPEN-CHECKPOINT-1: backoff (logical ms) before retrying
 /// an alarm wake when durable fence persistence failed transiently.
 pub const FENCE_RETRY_MS: u64 = 1_000;
 
-/// OPEN-CHECKPOINT-1 (S12): whether the cell has been fenced
+/// OPEN-CHECKPOINT-1: whether the cell has been fenced
 /// by its history scrub (locally or durably by a sibling).
 #[must_use]
 pub fn is_fenced<E: SqlEngine>(host: &DevHost<E>) -> bool {
     !matches!(fence_state(host), FenceState::None)
 }
 
-/// OPEN-CHECKPOINT-1 (S12): whether a local fence finding still
+/// OPEN-CHECKPOINT-1: whether a local fence finding still
 /// awaits durable persistence in `_norn_meta`, so alarm hosts must keep waking.
 #[must_use]
 pub fn is_fence_persist_pending<E: SqlEngine>(host: &DevHost<E>) -> bool {
@@ -160,7 +160,7 @@ fn fenced_due_work(finding: &str, next: Option<u64>) -> DueWork {
 }
 
 /// Retry durable fence persistence directly under the cell mutex without going
-/// through `host.cell`'s fence refusal (S12).
+/// through `host.cell`'s fence refusal.
 fn retry_pending_fence<E: SqlEngine>(host: &DevHost<E>, now: LogicalTime) -> Option<DueWork> {
     let guard = host.cell.lock().ok()?;
     let cell = guard.as_ref()?;

@@ -713,7 +713,7 @@ fn stored_values_leave<E: SqlEngine>(
 
 /// Issue a sealed export permit after bracketing `stored_values_leave`,
 /// inherited Run question source grants, and `store.analytics_source` at one
-/// cell snapshot (S3).
+/// cell snapshot.
 pub(crate) fn admit_export<E: SqlEngine>(
     host: &DevHost<E>,
     store: &CellStore<E>,

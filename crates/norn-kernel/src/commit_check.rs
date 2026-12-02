@@ -825,7 +825,7 @@ fn typed_properties<'c>(
         .collect()
 }
 
-/// MANIFEST-LAWS-1 (S2): the units the invariant budget is charged for a
+/// MANIFEST-LAWS-1: the units the invariant budget is charged for a
 /// row of `object_type` before its first invariant: one per typed property
 /// the runtime domain check reads. The dataset path adds it once per row
 /// to its fuel bound.

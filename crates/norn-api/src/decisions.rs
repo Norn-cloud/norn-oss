@@ -733,7 +733,7 @@ fn options(request: &DecisionRequest) -> Vec<DecisionOptionDocument> {
 }
 
 /// The run a parked call's step belongs to, when a flow step made the call:
-/// the step attempt recorded when it parked (S6b), so an attempt that ended
+/// the step attempt recorded when it parked, so an attempt that ended
 /// before the decision still names its run; else the parked call's own id,
 /// which is not a run.
 fn call_run<E: SqlEngine>(

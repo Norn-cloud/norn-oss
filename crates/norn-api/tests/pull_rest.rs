@@ -2095,7 +2095,7 @@ fn an_evicted_host_keeps_the_recorded_sync_schedule() {
     );
 }
 
-/// TIMER-ALARM-1 (S8): a cell from before connection records were
+/// TIMER-ALARM-1: a cell from before connection records were
 /// recorded has no `source.Connection` type. That is no recorded schedule,
 /// not a restore error: the host opens, and its scheduled connection is due
 /// as one never synced.

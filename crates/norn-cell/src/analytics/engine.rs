@@ -2724,7 +2724,7 @@ struct Parsed {
 }
 
 #[allow(clippy::too_many_lines, reason = "one arm per column kind")]
-/// MANIFEST-LAWS-1 (S4): a number the per-row decoder cannot hold exactly
+/// MANIFEST-LAWS-1: a number the per-row decoder cannot hold exactly
 /// (an Integer: a signed 64-bit integer; a Decimal: `norn_ir::Decimal`, a
 /// 96-bit mantissa and at most 28 fractional digits once canonical) is not
 /// typed, whichever rules read it.
@@ -3217,7 +3217,7 @@ fn held_columns(table: &TableSchema) -> Vec<String> {
     columns
 }
 
-/// MANIFEST-LAWS-1 (S3): the held-set value columns of a typed staged row
+/// MANIFEST-LAWS-1: the held-set value columns of a typed staged row
 /// (`d`), as the text the per-row path holds: each value's text, a number
 /// as its canonical decimal (`1.500` is `1.5`).
 pub(super) fn held_values(table: &TableSchema) -> Vec<String> {
@@ -3628,7 +3628,7 @@ fn check_sql(check: &RuleCheck, table: &TableSchema) -> Outcome<(Frag, Frag)> {
     Ok((residue, fails))
 }
 
-/// MANIFEST-LAWS-1 (S2): a bound, in SQL over the row, on the fuel the
+/// MANIFEST-LAWS-1: a bound, in SQL over the row, on the fuel the
 /// per-row evaluator charges for `check`: its static part
 /// ([`RuleCheck::fuel`]) and the data its operations read, as ZEN's meter
 /// charges it (an equality, `in` or text `+` its operands' sizes; every
@@ -3812,7 +3812,7 @@ fn rule_counts(
     Ok((counts, held))
 }
 
-/// MANIFEST-LAWS-1 (S6): the residue page after row `after`: the next
+/// MANIFEST-LAWS-1: the residue page after row `after`: the next
 /// residue rows in row order, at most `limit` of them (clamped to
 /// `1..=RESIDUE_PAGE_ROWS`), with their present values, ending before the
 /// row that would take the page's serialized rows past
@@ -3993,11 +3993,11 @@ fn too_wide(row: u64) -> EngineRefusal {
     )
 }
 
-/// MANIFEST-LAWS-1 (S1): refuse a landing whose residue takes more than
+/// MANIFEST-LAWS-1: refuse a landing whose residue takes more than
 /// [`MAX_RESIDUE_PAGES`] pages of `limit` rows (or holds a row larger than a
 /// page), so every host settles it within [`super::MAX_ENGINE_STEPS`] calls.
 /// Pages are counted as [`residue_page`] answers them, each settle ending
-/// at its page's last row (S5), so the count is the settles the landing
+/// at its page's last row, so the count is the settles the landing
 /// takes. Checked before the first answer; the caller drops the staging.
 fn residue_fits(conn: &Connection, table: &TableSchema, limit: u32) -> Outcome<()> {
     let mut after = 0;

@@ -41,7 +41,7 @@ pub struct DevHost<E: SqlEngine> {
     pseudonyms: Option<crate::privacy::PseudonymKey>,
     /// The marking catalog of the active definitions, keyed as
     /// [`Self::retained`] is: by definitions identity and foreign-write
-    /// revision (S2).
+    /// revision.
     markings: Mutex<Option<CachedCatalog>>,
     /// ADMIT-CACHE-1: the active definitions' verified retained
     /// actions, keyed by their version and admission receipt digest and by
@@ -261,7 +261,7 @@ impl<E: SqlEngine> DevHost<E> {
     }
     /// The marking catalog of the active definitions `reader` sees, with the
     /// kernel's own markings, reused under the same definitions identity and
-    /// foreign-write revision as [`Self::retained`] (S2).
+    /// foreign-write revision as [`Self::retained`].
     ///
     /// Empty only when nothing needs projecting: the definitions declare no
     /// marking and no object version, current or past, holds a label (one
@@ -510,7 +510,7 @@ impl<E: SqlEngine> DevHost<E> {
     /// resumes. Resuming with `rows[next..]` frames the rest in batch order,
     /// so runs this load already refused are not attempted again (their
     /// quarantined members stay pending as evidence) and every continuation
-    /// makes progress (S3); captured runs are found again, runs that
+    /// makes progress; captured runs are found again, runs that
     /// committed are consumed and commit nothing, and no row is lost or
     /// reported twice. A run whose own consumption commit does not fit
     /// resumes from its first member, and a row of it that landed before the
@@ -1149,7 +1149,7 @@ fn pages(
 /// A run member's own position among a page's `records`: runs and their
 /// members come in page order, so it is the first record with its id at or
 /// after `cursor` (just past the previous member), never an earlier row that
-/// repeats the id (S3). Advances `cursor` past it.
+/// repeats the id. Advances `cursor` past it.
 fn member_position(records: &[String], cursor: &mut usize, id: &str) -> Option<usize> {
     let at = records
         .get(*cursor..)?

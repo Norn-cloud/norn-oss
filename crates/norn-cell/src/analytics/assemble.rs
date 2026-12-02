@@ -74,7 +74,7 @@ pub struct Prepared {
     schema_pin: Option<String>,
     /// At a knowledge cutoff: the cutoff and the receipt it is pinned to.
     known_at: Option<(crate::KnowledgeCutoff, Option<String>)>,
-    /// D136: the engine the answer must name, when the host pinned one.
+    /// The engine the answer must name, when the host pinned one.
     engine: Option<super::AnalyticalEngineId>,
 }
 
@@ -85,7 +85,7 @@ impl Prepared {
         &self.request
     }
 
-    /// D136: accept an answer only from `engine` (the deployment's selection).
+    /// Accept an answer only from `engine` (the deployment's selection).
     #[must_use]
     pub const fn expecting(mut self, engine: Option<super::AnalyticalEngineId>) -> Self {
         self.engine = engine;
@@ -94,7 +94,7 @@ impl Prepared {
 }
 
 impl<E: SqlEngine> CellStore<E> {
-    /// D102: prepare `plan` for the tenant's engine at the verified head. Every
+    /// Prepare `plan` for the tenant's engine at the verified head. Every
     /// row of the grain is visible to the caller (the host decided the
     /// population gate for the whole type); open findings exclude their
     /// subjects exactly as the exact engine does.

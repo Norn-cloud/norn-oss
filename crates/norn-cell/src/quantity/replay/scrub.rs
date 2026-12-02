@@ -1,5 +1,5 @@
 //! Bounded (`<= 512` total rows/wake) quantity verification state carried by
-//! a scrub run across `Phase::History` and `Phase::QuantityTail` (S10).
+//! a scrub run across `Phase::History` and `Phase::QuantityTail`.
 use std::sync::Arc;
 
 use crate::history::IndexedReceipt;
@@ -67,7 +67,7 @@ enum TailState {
 }
 
 /// Bounded (`<= 512` total rows/wake) quantity verification state carried by a
-/// scrub run across `Phase::History` and `Phase::QuantityTail` (S10).
+/// scrub run across `Phase::History` and `Phase::QuantityTail`.
 #[derive(Default)]
 #[cfg_attr(test, derive(Debug))]
 pub(crate) struct QuantityScrub {

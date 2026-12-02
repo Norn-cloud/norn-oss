@@ -446,7 +446,7 @@ impl<'a, E: SqlEngine> StoreReader<'a, E> {
         self
     }
 
-    /// Attach the store's live scrub state for dynamic fence checks (S12).
+    /// Attach the store's live scrub state for dynamic fence checks.
     #[must_use]
     pub(crate) const fn with_live_scrub(
         mut self,

@@ -12,7 +12,7 @@
 //!   caller nobody verified; a verified member is told `cell.not_provisioned`.
 //! - Two scopes are isolated: one's owner is nobody at the other.
 //!
-//! These are refusal-path and isolation pins on a new authority (D79: each
+//! These are refusal-path and isolation pins on a new authority (each
 //! names one decision of the server's permission system, which no existing
 //! property covers); the storage-fault law is a sweep over every statement
 //! of the provisioning transaction.
@@ -1700,7 +1700,7 @@ fn post<'a>(path: &'a str, query: &'a str, authorization: &'a str, body: &'a str
     }
 }
 
-/// UPLOAD-RECORD-2 (S5): a caller's recorded export never lands the cell's
+/// UPLOAD-RECORD-2: a caller's recorded export never lands the cell's
 /// own records: an upload record naming another scope's object, sent as an
 /// observation through the cell's own `norn-connect` mapping, is refused,
 /// and nothing is kept.

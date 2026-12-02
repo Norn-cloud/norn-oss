@@ -91,7 +91,7 @@ fn invalid_fixtures_report_their_code() {
     assert!(cases >= 20, "every invalid fixture was exercised");
 }
 
-/// D84: the XSD admission hook is additive. Every existing source schema keeps
+/// The XSD admission hook is additive. Every existing source schema keeps
 /// its admission result; only a document that declares the generic XSD
 /// reader's adapter gains one finding when it omits its admission.
 #[test]

@@ -46,7 +46,7 @@ impl ComposeError {
     }
 }
 
-/// The ending of a product state (coordinator rule, 2026-11-13). Both sides must have ended or
+/// The ending of a product state. Both sides must have ended or
 /// be resting; otherwise the pair has no ending, so "the UI shows Done while the backend is still
 /// pending or stuck" is never Good. A breached, cancelled or compensated side makes the pair that
 /// outcome, worst first; the pair is Good only when the UI is Good, and Resting when the UI rests.

@@ -7,7 +7,7 @@
 //!   table ([`RuleDecisionV1`]) that `norn-engine`'s closed evaluator
 //!   (`RuleCondition`) still runs until a later change replaces it.
 //! - **RuleIR v2** (`ruleVersion` [`RULE_IR_V2_VERSION`]): a GoRules JDM graph
-//!   ([`JdmGraph`]) under the Norn profile, with ZEN Expression cells (ruling
+//!   ([`JdmGraph`]) under the Norn profile, with ZEN Expression cells 
 //!   2026-09-25 §3), and the [`RuleContractV2`] it implements. Evaluation
 //!   lands with `norn-decisions`.
 //!

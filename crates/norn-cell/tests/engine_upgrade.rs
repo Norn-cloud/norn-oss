@@ -782,7 +782,7 @@ fn quantity_receipts(store: &CellStore<NativeEngine>) -> String {
 }
 
 /// The last export record at or before the head, as the open checkpoint
-/// pins it (S2): its commit and digest, or none.
+/// pins it: its commit and digest, or none.
 fn export_pin(store: &CellStore<NativeEngine>, commits: u64) -> (Value, Value) {
     (1..=commits)
         .rev()

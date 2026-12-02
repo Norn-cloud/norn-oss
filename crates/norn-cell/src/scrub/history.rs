@@ -1,4 +1,4 @@
-//! Resumable, row-budget-bounded Phase 2 (`Phase::History`) stepper (S10).
+//! Resumable, row-budget-bounded Phase 2 (`Phase::History`) stepper.
 //! Every wake enforces a shared `WAKE_ROW_BUDGET` across retained definitions,
 //! receipts, ledger events (including packed payloads and durable fact proofs),
 //! fact snapshots, export journal records (including packed blobs), and quantity
@@ -89,7 +89,7 @@ struct ExportScanState {
     cursor: Option<ExportDecodeCursor>,
 }
 
-/// Resumable history-scrub cursor carried across `Phase::History` wakes (S10).
+/// Resumable history-scrub cursor carried across `Phase::History` wakes.
 #[cfg_attr(test, derive(Debug))]
 pub(super) struct HistoryCursor {
     versions: Vec<InstalledDefinitionSet>,

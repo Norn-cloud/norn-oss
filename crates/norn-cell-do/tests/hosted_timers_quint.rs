@@ -213,7 +213,7 @@ fn failed_row(why: &str) -> String {
     rest.split_once(": ").map_or(rest, |(id, _)| id).to_owned()
 }
 
-/// The model's order of trying items (R2): original deadline, kind, slot.
+/// The model's order of trying items: original deadline, kind, slot.
 fn kind_rank(kind: &str) -> u8 {
     match kind {
         "reservation" => 0,

@@ -16,9 +16,9 @@
 //! - the same work: the storage statements the request ran (an outsider's
 //!   request reads nothing at B, as nothing exists to read at a vacant
 //!   scope), so no timing shape tells the two apart;
-//! - the same token verifications (S2), and no storage statement at all;
+//! - the same token verifications, and no storage statement at all;
 //! - no engine call (olapd is never asked for an outsider), no continuation
-//!   or sync left for the host, and no deadline moved (S8);
+//!   or sync left for the host, and no deadline moved;
 //! - none of B's identifiers or data in the body.
 //!
 //! Inside A's own cell, a member naming B's scope, or B's decision and run
@@ -200,12 +200,12 @@ struct Answer {
     calls: u64,
     /// Whether it asked the analytics engine (olapd) anything.
     engine: bool,
-    /// Token verifications the request asked for (S2).
+    /// Token verifications the request asked for.
     resolves: u64,
     /// Whether it left work for the host to continue: a fetch to make and
-    /// resume, or a sync to run (S8).
+    /// resume, or a sync to run.
     continued: bool,
-    /// Whether the cell's next deadline moved: an alarm the host would arm (S8).
+    /// Whether the cell's next deadline moved: an alarm the host would arm.
     scheduled: bool,
 }
 

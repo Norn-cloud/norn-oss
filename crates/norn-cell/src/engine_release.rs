@@ -363,7 +363,7 @@ fn migrate_to<E: SqlEngine>(engine: &E, to: u32) -> Result<(), CellError> {
     }
 }
 
-/// D03: add `_norn_outbox.queue` and classify every stored command
+/// Add `_norn_outbox.queue` and classify every stored command
 /// once, through the same classifier enqueue uses.
 fn migrate_v10_outbox_queue<E: SqlEngine>(engine: &E) -> Result<(), CellError> {
     let has_column = engine

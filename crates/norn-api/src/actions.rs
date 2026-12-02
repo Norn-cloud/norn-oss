@@ -7,7 +7,7 @@
 //! against the physical cell, resolves the action from the verified retained
 //! definitions and dispatches to the kernel's `commit_action`, which decides
 //! current- and proposed-state authorization, laws, preconditions and
-//! idempotency. The receipt it returns follows D53: the raw receipt hash only
+//! idempotency. The receipt it returns follows this rule: the raw receipt hash only
 //! for a reader with whole-world Values, otherwise its keyed handle.
 use crate::{
     authz::{AccessRequest, KernelAuthorizer, Operation, RefusalDetailRequest},
@@ -528,9 +528,9 @@ fn authorize_action_call<'a, E: SqlEngine>(
 }
 
 /// Commit a call past its gate, as the caller gets it: under an approval,
-/// the commit names the approval it consumes in its own transaction (S6c),
+/// the commit names the approval it consumes in its own transaction,
 /// and a refusal that decides the approved call is recorded. A step
-/// attempt's call names that attempt as its owner the same way (S5a).
+/// attempt's call names that attempt as its owner the same way.
 fn commit_call<E: SqlEngine>(
     host: &DevHost<E>,
     cell: &mut crate::host::ActionCell<E>,
@@ -661,7 +661,7 @@ fn kernel_refusal<E: SqlEngine>(
 
 /// What the gate weighs besides the kernel call: the action's digest, the
 /// approved command an approver's dispatch runs, the request's
-/// authenticated principal, the trusted step attempt making the call (S5a)
+/// authenticated principal, the trusted step attempt making the call
 /// and the call's definitions pin.
 struct Admitted<'a> {
     action_digest: String,

@@ -108,7 +108,7 @@ pub struct Config {
     pub keys_file: PathBuf,
     /// Engine settings: `NORN_OLAP_DATA`, `NORN_OLAP_MEMORY_LIMIT`, `NORN_OLAP_THREADS`.
     pub settings: Settings,
-    /// D136: the one engine this daemon runs, `NORN_OLAP_ENGINE` (`duckdb`,
+    /// The one engine this daemon runs, `NORN_OLAP_ENGINE` (`duckdb`,
     /// the default, or `datafusion` in a build with it).
     pub engine: AnalyticalEngineId,
 }
@@ -275,7 +275,7 @@ pub fn serve(listener: &TcpListener, config: Config, clock: Arc<dyn Clock>) -> s
     serve_with(listener, config, clock, Arc::new(NoSeam))
 }
 
-/// D136: the one engine `selected` at startup, over `settings`.
+/// The one engine `selected` at startup, over `settings`.
 fn open_engine(
     selected: AnalyticalEngineId,
     settings: Settings,

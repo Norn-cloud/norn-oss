@@ -56,7 +56,7 @@ pub(crate) fn read(engine: &impl SqlEngine) -> Result<Option<CellId>, CellError>
 /// The current binding is live state, so a checkpoint never exempts it: the
 /// last export record at or before the checkpoint must be the one it pinned
 /// (same commit, same stored digest), hash-verify and name the current
-/// identity too (S2). Changing the binding, even together
+/// identity too. Changing the binding, even together
 /// with that record and its stored digest, therefore refuses an open at a
 /// head checkpoint, where no record follows it, as it refuses a genesis
 /// open.
@@ -71,9 +71,9 @@ pub(crate) fn verify_history_after(
     verify_records_between(engine, commits, u64::MAX)
 }
 
-/// The checkpoint's export pin (S2): the last record at or
+/// The checkpoint's export pin: the last record at or
 /// before it is the one it pinned, hash-verifies and names the live
-/// binding. Shared by the open, the scrub and every advancement (S3).
+/// binding. Shared by the open, the scrub and every advancement.
 ///
 /// # Errors
 /// A different, missing or foreign record; SQL failures.

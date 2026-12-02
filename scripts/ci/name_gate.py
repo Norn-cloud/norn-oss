@@ -33,7 +33,7 @@ RESIDUE = (
     ("residue-round", r"\b[Rr][o]und \d+\b|\b[rR]\d{1,2} [SB]\d+\b"),
     ("residue-lane", r"\b[Ll][a]ne[- ](?:[A-Z][A-Z0-9]*\b|[a-z]\b|[a-z]+-\d+\b)|\(agent, pr[o]posed\)"),
     ("residue-ruling", r"\b(?:[Cc][o]ordinator|[Oo]wner|[Ll]ead) (?:r[u]ling|d[e]cision|d[e]cisions|q[u]ote)\b|\(c[o]ordinator\)"),
-    ("residue-decision-id", r"(?<!const )(?<!Number\()\b[D]\d{2,3}\b(?!:)"),
+    ("residue-decision-id", r"(?<!const )(?<!Number\()\b[D]\d{2,3}\b"),
     ("residue-task-id", r"(?<![-\w/])[T]\d+-[A-Z][A-Z0-9]*(?:-\d+[a-z]?)?\b"),
     ("residue-slice", r"\b(?:this|next|the next|a later) s[l]ice\b"),
     ("residue-cloudflare-account", r"(?i:account[_ -]?id)\W{0,8}[0-9a-f]{32}\b|accounts/[0-9a-f]{32}\b"),

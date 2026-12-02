@@ -21,7 +21,7 @@
 //! - Forging a checkpoint needs the key. The row is MAC'd (HMAC-SHA256,
 //!   [`CheckpointKey`]) over every column and the cell's identity, under a
 //!   key the host keeps outside the file. A pin stored in the file cannot
-//!   authenticate itself (S2); only the MAC makes the pins trusted.
+//!   authenticate itself; only the MAC makes the pins trusted.
 //! - Missing key, a malformed row, a MAC that does not verify, no identity,
 //!   or a checkpoint past the end of the file (a restore that trimmed
 //!   history): the open is a genesis open, never a refusal.
@@ -41,14 +41,14 @@
 //!
 //! | Genesis open checks | From a checkpoint, at open | Scrub, from genesis |
 //! |---|---|---|
-//! | Ledger chain: sequence, `prev` links, entry hashes, every event in its receipt's commit and world, no orphan event | Suffix (a). Prefix (b): the head's sequence and hash, and the receipt root (which pins every commit's `ledgerHead`). | Full chain (S8). Ledger, finding and export reads wait for it. |
-//! | Logical time never goes back | Suffix (a), from the anchor receipt's time (S1). | Full. |
-//! | Receipts: body hash, lookup columns, commit tiling, quantity provenance | Suffix (a). Prefix (b) by the root; every receipt read checks body and columns (S4). | Every receipt, columns included, and the rebuilt root against the row's. An idempotency miss waits for it (S4). |
+//! | Ledger chain: sequence, `prev` links, entry hashes, every event in its receipt's commit and world, no orphan event | Suffix (a). Prefix (b): the head's sequence and hash, and the receipt root (which pins every commit's `ledgerHead`). | Full chain. Ledger, finding and export reads wait for it. |
+//! | Logical time never goes back | Suffix (a), from the anchor receipt's time. | Full. |
+//! | Receipts: body hash, lookup columns, commit tiling, quantity provenance | Suffix (a). Prefix (b) by the root; every receipt read checks body and columns. | Every receipt, columns included, and the rebuilt root against the row's. An idempotency miss waits for it. |
 //! | Transparency log | (a) rebuilt; (b) the covered digests rebuild the root. | Rebuilt again from the bodies it verified; it seeds the next root. |
-//! | Cell identity: every export record names the live binding | Suffix (a). Prefix (b): the last covered record, pinned by commit and digest, names the live binding (S2). | Every record. |
-//! | Definition history: order, each install's typed proof, the active pointer | Suffix (a). Prefix: order (a); the active version's proof (a, S6); every covered version (b) by the `definitions` digest. The pointer (a). | Every install, superseded ones included (S9). |
-//! | Value history: each version against its receipt's digest | Suffix (a). Prefix (c): exact-version reads prove their version. | Every version (S7). Historical frames, as-of reads and version lists wait for it. |
-//! | Quantity projections and the cell clock | (a): replayed from every quantity receipt; (b) the `quantity_receipts` digest names them; a qualified load (S5). | The digest is re-folded from the verified receipts for the seed. |
+//! | Cell identity: every export record names the live binding | Suffix (a). Prefix (b): the last covered record, pinned by commit and digest, names the live binding. | Every record. |
+//! | Definition history: order, each install's typed proof, the active pointer | Suffix (a). Prefix: order (a); the active version's proof (a, S6); every covered version (b) by the `definitions` digest. The pointer (a). | Every install, superseded ones included. |
+//! | Value history: each version against its receipt's digest | Suffix (a). Prefix (c): exact-version reads prove their version. | Every version. Historical frames, as-of reads and version lists wait for it. |
+//! | Quantity projections and the cell clock | (a): replayed from every quantity receipt; (b) the `quantity_receipts` digest names them; a qualified load. | The digest is re-folded from the verified receipts for the seed. |
 //! | Quantity boundary | (b) recorded; (a) against the pointer and the suffix. | Re-derived from the markers; must equal the open's. |
 //! | Object identities | (a) over current state. | Live: not repeated. |
 //! | Schema, storage version, markings, fork pin | (a). | Live: not repeated. |
@@ -58,9 +58,9 @@
 //! A checkpoint advances or is re-seeded only from scrub-verified state.
 //! A commit advances it every [`EVERY`] commits, from the row this handle
 //! validated, once its scrub has ended. It re-runs the open's pin checks on
-//! that row (S3) and verifies at most [`MAX_ADVANCE`] commits, after
-//! confirming the database tail inside the checkpoint transaction (S10). A
-//! longer gap goes to the scrub, off the commit path (S10). The scrub seeds
+//! that row and verifies at most [`MAX_ADVANCE`] commits, after
+//! confirming the database tail inside the checkpoint transaction. A
+//! longer gap goes to the scrub, off the commit path. The scrub seeds
 //! the row at the head it verified.
 
 pub(crate) mod verify;
@@ -75,7 +75,7 @@ use crate::{
 /// The table holding the cell's one open checkpoint.
 pub(crate) const TABLE: &str = "_norn_open_checkpoint";
 
-/// `_norn_meta` key marking a cell durably fenced by the history scrub (S12).
+/// `_norn_meta` key marking a cell durably fenced by the history scrub.
 /// Reopening or writing a cell carrying this marker fails closed with
 /// [`CellError::Fenced`].
 pub(crate) const FENCE_KEY: &str = "open_checkpoint:fenced";
@@ -99,7 +99,7 @@ pub(crate) const EVERY: u64 = 128;
 
 /// The most commits a commit's own checkpoint advancement verifies. A
 /// longer gap (a checkpoint seeded behind a busy head) is closed by the
-/// scrub, off the commit path, never inside a commit (S10).
+/// scrub, off the commit path, never inside a commit.
 pub(crate) const MAX_ADVANCE: u64 = 2 * EVERY;
 
 /// OPEN-CHECKPOINT-1: the key the host authenticates its
@@ -171,10 +171,10 @@ pub(crate) struct OpenCheckpoint {
     /// quantity receipt among the first `head.commits`, from
     /// [`quantity_seed`]. It names which covered receipts carry quantity, so
     /// an open replays the quantity projections from those receipts alone
-    /// and a quantity receipt hidden from that lookup refuses (S1).
+    /// and a quantity receipt hidden from that lookup refuses.
     pub(crate) quantity_receipts: String,
     /// The last export record at or before the head, if any: its commit and
-    /// stored digest (S2). An open checks the current cell
+    /// stored digest. An open checks the current cell
     /// identity against this record, so the record cannot be rewritten
     /// together with the identity.
     pub(crate) export: Option<ExportPin>,
@@ -263,7 +263,7 @@ fn mac(
 
 /// The checkpoint row. Every column is qualified by the table alias, so a
 /// column an older layout lacks is an error under either setting of
-/// SQLite's double-quoted-string mode, never a string literal (S5).
+/// SQLite's double-quoted-string mode, never a string literal.
 ///
 /// S2: every column is projected safely inside SQLite so
 /// malformed values confined to `_norn_open_checkpoint` (integers outside
@@ -342,10 +342,10 @@ pub(crate) fn definitions_digest(
 /// identity. Any malformed row (wrong SQLite column types, out-of-range
 /// integers, half-null optional pairs, bad MAC length or encoding) is treated
 /// as [`Loaded::Unauthentic`] so the open falls back to genesis instead of
-/// panicking, refusing a valid cell, or trusting partial fields (S2).
+/// panicking, refusing a valid cell, or trusting partial fields.
 ///
 /// # Errors
-/// SQL failures, or a checkpoint table of an older layout (S5).
+/// SQL failures, or a checkpoint table of an older layout.
 pub(crate) fn load(engine: &impl SqlEngine) -> Result<Loaded, CellError> {
     use hmac::Mac as _;
     let Some(row) = engine.query(LOAD_SQL, params![])?.into_iter().next() else {
@@ -421,7 +421,7 @@ fn opt_text_column(row: &SqlRow, index: usize) -> OptText {
 }
 
 /// Decode all 11 checkpoint columns and the 32-byte MAC tag, returning `None`
-/// for any column count, type, range, UTF-8, structural or MAC-encoding defect (S2).
+/// for any column count, type, range, UTF-8, structural or MAC-encoding defect.
 fn decode_with_tag(row: &SqlRow) -> Option<(OpenCheckpoint, [u8; 32])> {
     if row.0.len() != 11 {
         return None;
@@ -540,7 +540,7 @@ pub(crate) fn drop_row(engine: &impl SqlEngine) -> Result<(), CellError> {
     engine.execute(&format!("DELETE FROM \"{TABLE}\""), params![])
 }
 
-/// Read any durable history-scrub fence recorded in `_norn_meta` (S12).
+/// Read any durable history-scrub fence recorded in `_norn_meta`.
 /// A non-text value in the fence row fails closed as a fence finding.
 ///
 /// # Errors
@@ -572,7 +572,7 @@ pub(crate) fn read_fence(engine: &impl SqlEngine) -> Result<Option<String>, Cell
 }
 
 /// Read any durable fence in `_norn_meta` on an already-open cell, in one
-/// primary-key lookup (S12).
+/// primary-key lookup.
 ///
 /// # Errors
 /// SQL failures.
@@ -592,7 +592,7 @@ pub(crate) fn read_fence_open(engine: &impl SqlEngine) -> Result<Option<String>,
     }))
 }
 
-/// Refuse with [`CellError::Fenced`] if the cell carries a durable fence (S12).
+/// Refuse with [`CellError::Fenced`] if the cell carries a durable fence.
 ///
 /// # Errors
 /// [`CellError::Fenced`] or SQL failures.
@@ -604,7 +604,7 @@ pub(crate) fn check_fence(engine: &impl SqlEngine) -> Result<(), CellError> {
 }
 
 /// Persist the durable fence and drop the checkpoint row in one transaction
-/// so subsequent calls, sibling handles and reopens all fail closed (S12).
+/// so subsequent calls, sibling handles and reopens all fail closed.
 ///
 /// # Errors
 /// SQL failures.

@@ -182,7 +182,7 @@ pub struct NornQueryRow {
     #[serde(default, rename = "nullCounts")]
     #[schema(required = false)]
     pub null_counts: Vec<u64>,
-    /// D102: contributing members, present when `members` is not listed
+    /// Contributing members, present when `members` is not listed
     /// because the population exceeds the question's bound (the analytics
     /// engine answered); the trace pages them.
     #[serde(default, rename = "memberCount")]

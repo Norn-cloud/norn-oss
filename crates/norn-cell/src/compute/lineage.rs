@@ -106,7 +106,7 @@ impl<E: SqlEngine> CellStore<E> {
     }
 
     /// [`Self::trace_question`] for a caller that holds a handle to the
-    /// result pin rather than the pin itself (D53: a keyed public handle,
+    /// result pin rather than the pin itself (a keyed public handle,
     /// [`keyed_lineage_handle`]): `matches` decides whether the recomputed
     /// internal pin is the one the handle names.
     /// # Errors

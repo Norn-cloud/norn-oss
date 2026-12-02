@@ -295,7 +295,7 @@ impl<E: SqlEngine> QuestionRuntime<E> for EngineQuestions<'_, E> {
         self.inner
             .collection_access(scope, actor, capability, object_type)
     }
-    /// D102: the engine answers when both the root grain whole-type probe
+    /// The engine answers when both the root grain whole-type probe
     /// (`RowVisibilityRole::GrainProbe`) and, for linked-time questions, the
     /// policy-backed unconditional linked-target probe
     /// (`RowVisibilityRole::LinkedTargetProbe`) admit sidecar evaluation.
@@ -431,7 +431,7 @@ pub struct ExportQuery {
     pub format: Option<String>,
 }
 
-/// D102: every row of `object_type` the caller may read, with the named
+/// Every row of `object_type` the caller may read, with the named
 /// properties plus `id` and `version`, from the tenant's engine, exact at the
 /// cell's verified head (or a dataset's current load). The caller needs
 /// Population and Values on the type; quarantined rows are left out, as on a
@@ -571,7 +571,7 @@ pub trait Uploads {
     /// Whether `id` is an upload identity this host issued, readable from the
     /// cell scope `scope_key`, sealed to the object at exactly `uri`
     /// (UPLOAD-ID-1). A kept `source.Upload` record names a URI; only this
-    /// answer makes it one the cell may sign (S5).
+    /// answer makes it one the cell may sign.
     fn issued(&self, id: &str, scope_key: &str, uri: &str) -> bool;
     /// A GET URL for exactly `uri`, valid for `seconds` from `now_ms`.
     fn presigned_get(&self, uri: &str, seconds: u64, now_ms: u64) -> Option<String>;
@@ -1258,7 +1258,7 @@ struct Landing {
 }
 
 /// Landing steps one load may take: the landing, its residue settles, then
-/// storing its files. MANIFEST-LAWS-1 (S1): the bound every host shares
+/// storing its files. MANIFEST-LAWS-1: the bound every host shares
 /// (the engine refuses a landing whose residue takes more pages).
 const MAX_LAND_STEPS: u32 = norn_cell::analytics::MAX_ENGINE_STEPS;
 /// Residue rows one landing answer carries at most.

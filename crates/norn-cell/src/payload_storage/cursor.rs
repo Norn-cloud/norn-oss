@@ -1,4 +1,4 @@
-//! Resumable, row-budget-bounded packed payload & export-journal readers (S10),
+//! Resumable, row-budget-bounded packed payload & export-journal readers,
 //! residue rows included (EXPORT-RESIDUE-1).
 
 use std::collections::BTreeSet;

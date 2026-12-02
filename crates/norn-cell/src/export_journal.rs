@@ -388,7 +388,7 @@ impl<E: SqlEngine> CellStore<E> {
     ///
     /// `core.world.fork_evidence_forbidden` for a commit minted after the
     /// fork's lineage left main (FORK-EVIDENCE-1); [`CellError::Verifying`]
-    /// while the history scrub is incomplete (S8); [`CellError::Fenced`] on a
+    /// while the history scrub is incomplete; [`CellError::Fenced`] on a
     /// fenced cell; engine errors, invalid JSON, or an export record whose
     /// content hash does not verify.
     pub fn export_record(&self, commit_seq: u64) -> Result<Option<ExportRecord>, CellError> {

@@ -290,7 +290,7 @@ pub trait SqlEngine {
     /// statements this engine lets write the retained definitions
     /// (`_norn_definition_*`, `_norn_retained_*`). Outside it a native engine
     /// refuses every such write, whichever statement, trigger or foreign-key
-    /// action carries it (S1). An engine whose connection is its
+    /// action carries it. An engine whose connection is its
     /// database's only writer guards nothing and runs `f`; a wrapping engine
     /// forwards to the engine it wraps.
     ///
@@ -473,7 +473,7 @@ pub struct NativeEngine {
     /// Inside [`SqlEngine::definition_writes`], the table the statement being
     /// prepared writes: the first write SQLite reports for it. Every later
     /// write it reports to another table (a foreign-key action, a REPLACE's
-    /// cascade) is refused (S1). Cleared before each statement.
+    /// cascade) is refused. Cleared before each statement.
     target: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     /// The journal mode an open asked for, applied once a store admits the file.
     journal_mode: std::cell::Cell<Option<&'static str>>,
@@ -746,7 +746,7 @@ impl Drop for DefinitionWrites<'_> {
 #[cfg(feature = "native")]
 impl NativeEngine {
     /// Inside a definition-writes scope, forget the previous statement's
-    /// target before the next statement is prepared (S1).
+    /// target before the next statement is prepared.
     fn next_statement(&self) {
         if self.definitions.load(std::sync::atomic::Ordering::Relaxed)
             && let Ok(mut target) = self.target.lock()

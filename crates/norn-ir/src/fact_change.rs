@@ -19,7 +19,7 @@
 //! member has one schema type for every property a decision sets, a patch
 //! carries each property at its own type.
 //!
-//! **A lifecycle property changes only through `transition`** (ruling
+//! **A lifecycle property changes only through `transition`** 
 //! 2026-09-25 §2: the declared transition list "is the single owner of the
 //! state machine"). A decision names the transition by its id, which the
 //! lifecycle owns; `set` of a lifecycle property is rejected by the checker,

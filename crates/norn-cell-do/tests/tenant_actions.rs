@@ -1048,7 +1048,7 @@ fn outsiders_cannot_tell_a_vacant_scope_from_a_tenant_with_live_questions() {
     assert!(compared >= 200, "{compared}");
 }
 
-/// D84: a tenant cell publishes no questions, so a named question is the
+/// A tenant cell publishes no questions, so a named question is the
 /// base's 404 `question.not_found` on a vacant scope and a provisioned one
 /// alike, for every caller and with any query (r3 should 1).
 #[test]
@@ -1090,7 +1090,7 @@ fn a_named_question_is_not_found_on_vacant_and_provisioned_cells_alike() {
     }
 }
 
-/// D84: a tenant cell publishes no questions, so an ad-hoc question is the
+/// A tenant cell publishes no questions, so an ad-hoc question is the
 /// base's 403 whatever its body (malformed included), on a vacant scope and
 /// a provisioned one alike (r4 should 1).
 #[test]

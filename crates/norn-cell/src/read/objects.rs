@@ -659,7 +659,7 @@ impl<'a, E: SqlEngine> StoreReader<'a, E> {
     }
 
     /// Whether any version, current, past or deleted, of `object_type` or a
-    /// subtype in `world` holds a label on `property` (S2). A question
+    /// subtype in `world` holds a label on `property`. A question
     /// that reads history groups or filters on retained values, which the
     /// live [`Self::property_marking_summary`] does not see once a row is
     /// deleted or relabelled. One seek of the partial nonempty version index

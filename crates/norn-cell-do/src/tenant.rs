@@ -482,7 +482,7 @@ pub struct Tenant<E: SqlEngine> {
     /// PRIVACY-1: the stage's lineage key, which the cell's pseudonym key
     /// is derived from with its scope; none without one.
     pseudonym_secret: Option<Vec<u8>>,
-    /// D102: the link to the tenant analytics engine, once the host has one.
+    /// The link to the tenant analytics engine, once the host has one.
     engine: Option<crate::olap::Exchange>,
     /// Studio's connector checks, decided by the PDP.
     connectors: crate::policy::ConnectorPolicy,
@@ -703,7 +703,7 @@ impl<E: SqlEngine> Tenant<E> {
         self.base.sha256()
     }
 
-    /// D102: answer questions, loads and exports on the tenant analytics
+    /// Answer questions, loads and exports on the tenant analytics
     /// engine the host reaches; without it the cell has no analytics.
     /// OLAP-CRED-1: `issuer` is the host's signing key; every call carries a
     /// credential it mints for this cell's own tenant.
@@ -730,7 +730,7 @@ impl<E: SqlEngine> Tenant<E> {
             .and_then(|engine| engine.take_pending(now_ms))
     }
 
-    /// D102: a load or an export on a served cell with an engine, reading
+    /// A load or an export on a served cell with an engine, reading
     /// `uploads` for loads; `None` for any other request, and for a caller
     /// who is not a verified member, whom [`Self::handle`] answers as a scope
     /// with no cell (TENANT-ISOLATION-1): the engine routes never parse,

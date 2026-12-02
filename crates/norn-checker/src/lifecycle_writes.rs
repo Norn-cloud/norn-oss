@@ -1,4 +1,4 @@
-//! Lifecycle writes of decisions and actions (ruling
+//! Lifecycle writes of decisions and actions 
 //! 2026-09-25 §2): "The checker verifies that every rule that writes that
 //! property only emits declared transitions."
 //!

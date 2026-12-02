@@ -196,7 +196,7 @@ impl CellCore {
         })
     }
 
-    /// D102: answer questions on the tenant analytics engine. OLAP-CRED-1:
+    /// Answer questions on the tenant analytics engine. OLAP-CRED-1:
     /// `signing_key` is the host's key (`NORN_OLAP_SIGNING_KEY`); every
     /// engine call carries a credential minted for this cell's tenant.
     ///

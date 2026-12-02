@@ -22,7 +22,7 @@
 //! are ledger-derived, so a restored cell holds the same approved calls and
 //! the same refusals. The commit that runs an approved call carries one
 //! [`APPROVAL_CONSUMED`] event naming the approval it consumed, so each
-//! commit is attributed to exactly one approval (S6c). A commit that names
+//! commit is attributed to exactly one approval. A commit that names
 //! no approval (one made before the event existed, or an ungated one) is
 //! read the same way on every path: [`StoreReader::approval_consumed_at`]
 //! answers it from these ledger-derived rows alone, so an opened file and
@@ -118,7 +118,7 @@ pub(crate) const DDL: [&str; 6] = [
 /// logical time; such a ledger carries no refusal or consumption event, so
 /// none is recorded either way). Nothing is marked apart: whether a commit
 /// consumed an approval is read from the rows alone
-/// ([`StoreReader::approval_consumed_at`]), the same on both paths (S6c).
+/// ([`StoreReader::approval_consumed_at`]), the same on both paths.
 /// Idempotent: an approval already recorded is left as it is, so its refusal
 /// stays.
 pub(crate) const BACKFILL_APPROVED_CALLS: &str = r#"INSERT OR IGNORE INTO "_norn_approved_call" ("world","decision_id","command_id","run_id","resolved_at_ms") SELECT "world","decision_id","command_id","run_id","resolved_at_ms" FROM "_norn_decision" WHERE "resolution"='decided' AND "choice"='approve' AND substr("command_id",1,14)='norn.approval/'"#;
@@ -745,7 +745,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
     }
 
     /// APPROVAL-RECOVERY-1: the approved calls of `run_id`'s steps, in the
-    /// ledger order of their approving commits (S5c).
+    /// ledger order of their approving commits.
     ///
     /// # Errors
     /// SQL engine or decode errors.

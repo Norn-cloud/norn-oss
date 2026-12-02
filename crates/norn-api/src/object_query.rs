@@ -883,7 +883,7 @@ fn duration_nanos(text: &str) -> Option<i128> {
 /// One row as the query sees it: `None` when its values are withheld.
 pub(crate) type RowValues<'a> = Option<&'a BTreeMap<String, RuntimeValue>>;
 
-/// Whether a row matches every clause (D67: a withheld row matches none).
+/// Whether a row matches every clause (a withheld row matches none).
 pub(crate) fn matches(filter: &[Clause], values: RowValues<'_>) -> bool {
     filter.iter().all(|clause| {
         let Some(values) = values else { return false };

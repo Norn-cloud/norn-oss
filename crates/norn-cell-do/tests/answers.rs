@@ -153,7 +153,7 @@ fn ungranted_foreign_and_anonymous_reads_share_one_denial() {
 /// answered exactly as a scope with no cell, decided before any question is
 /// looked up, so the published question never shows: its
 /// answer, its trace and an unknown question's answer refuse alike, and
-/// identically to a vacant scope (D84: the base's 404 `question.not_found`).
+/// identically to a vacant scope (the base's 404 `question.not_found`).
 /// A member is still answered.
 #[test]
 fn an_outsiders_question_is_answered_as_a_scope_with_no_cell_on_the_hosted_tenant() {
@@ -318,7 +318,7 @@ fn cell_keyed(secret: Option<&[u8]>) -> Cell {
     (host, runtime, principals)
 }
 
-/// D53: without a stage lineage key the cell publishes no answer, a secret
+/// Without a stage lineage key the cell publishes no answer, a secret
 /// under 32 bytes is no key, and another stage's secret gives another handle
 /// that does not open this cell's traces.
 #[test]

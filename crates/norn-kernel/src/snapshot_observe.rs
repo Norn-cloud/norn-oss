@@ -1572,7 +1572,7 @@ pub fn finding_quarantines(
             && severity == DataQualitySeverity::Error))
 }
 
-/// MANIFEST-LAWS-1 (S2): the fuel [`observation_rule_findings`] charges a
+/// MANIFEST-LAWS-1: the fuel [`observation_rule_findings`] charges a
 /// row of `object_type` before any rule: one unit of its invariant budget
 /// per typed property the runtime domain check reads. The dataset path's
 /// fuel bound adds it once per row.
@@ -2204,7 +2204,7 @@ pub struct ObservedDelete<'a> {
 }
 
 /// Prepare a source delete against the read slice, which must hold the
-/// object and its [`tombstone_key`] (lead decision 2026-10-02).
+/// object and its [`tombstone_key`].
 ///
 /// Nothing is ever erased:
 ///

@@ -7949,7 +7949,7 @@ fn an_install_whose_pointer_cascades_into_the_receipts_is_refused_and_writes_not
     assert_eq!((active, receipt_rows), (1, 1));
 }
 
-/// Blocker 3(a): an unauthorized disputed row matching `SliceKey::Predicate`
+/// An unauthorized disputed row matching `SliceKey::Predicate`
 /// must refuse as `ActionRefusal::TargetNotFound` BEFORE surfacing
 /// `CellError::SourceIdentityDisputed`, while an authorized actor still gets
 /// `SourceIdentityDisputed` (fail closed).

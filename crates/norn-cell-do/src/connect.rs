@@ -396,7 +396,7 @@ impl Connect {
     /// Whether `id` is an upload id this host issued (sealed, UPLOAD-ID-1),
     /// readable from the cell serving `scope_key`, for the object at exactly
     /// `uri`: what a loader checks a kept record against before it signs
-    /// anything (S5), since a record names a URI but only the seal is the
+    /// anything, since a record names a URI but only the seal is the
     /// host's.
     #[must_use]
     pub fn issued_upload(&self, id: &str, scope_key: &str, uri: &str) -> bool {
@@ -1311,7 +1311,7 @@ mod tests {
         serde_json::from_str(&response.body).expect("a JSON answer")
     }
 
-    /// UPLOAD-SCOPE-1 (S4): every key a tenant begins is under its own
+    /// UPLOAD-SCOPE-1: every key a tenant begins is under its own
     /// `uploads/<scope>/`, a `synthetic/` prefix included, so no tenant
     /// signs a `PUT` outside its scope or over a shared fixture, and no
     /// tenant gets a signed read of another's object by id or by URI.

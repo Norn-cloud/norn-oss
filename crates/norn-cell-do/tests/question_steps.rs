@@ -2675,7 +2675,7 @@ fn run_routes_and_start_retries_enforce_all_members_row_gate() {
     );
 }
 
-/// Blocker 2 (Require `read_unconditional` at persisted Run &
+/// (Require `read_unconditional` at persisted Run &
 /// inherited object boundaries): a row-conditional caller (`ROW_CONDITIONAL`)
 /// whose `read()` permits both collection and synthetic `ALL_MEMBERS` on
 /// `canon.OrderLine` (while `read_unconditional()` returns `false`) must be
@@ -3169,7 +3169,7 @@ fn call_export(cell: &QuestionCell, object_type: &str, auth: Option<&str>) -> Re
     )
 }
 
-/// Blocker 2 (Inherited `RunQuestionRead` clearance on transform reads
+/// (Inherited `RunQuestionRead` clearance on transform reads
 /// and analytical object profiles): a caller with direct Run grants lacking
 /// inherited question source grants (`BLIND`, `PARTIAL`) is refused with 403
 /// on both `GET /v1/transforms/{id}/rows` and `profile_objects`, while a
@@ -3584,7 +3584,7 @@ fn commit_linked_time_records(store: &mut CellStore<NativeEngine>, scope: &CellS
         .expect("commit linked time records");
 }
 
-/// Blocker 2 (Linked time target row gate in native evaluator & flow
+/// (Linked time target row gate in native evaluator & flow
 /// question step): a starter who can read the grain (`demo.Entry`) with full
 /// Population+Values but lacks clearance on the linked time target (`demo.Event`,
 /// at collection, Values-only, or row level) settles `Denied`, while an
@@ -4336,7 +4336,7 @@ fn commit_subtype_linked_orders(store: &mut CellStore<NativeEngine>, scope: &Cel
         .expect("commit subtype linked orders");
 }
 
-/// Blocker 2 (Explicit grain vs linked-target role for descendant
+/// (Explicit grain vs linked-target role for descendant
 /// subtype linked targets): `demo.BaseOrder` links via `parent_order` to its
 /// descendant subtype `demo.TimedOrder`. Starters who can read `demo.BaseOrder`
 /// but lack `Values` (`PARTIAL`) or `Population` (`BASE_ONLY`) on
@@ -4422,7 +4422,7 @@ fn subtype_linked_target_denies_starter_without_target_clearance() {
     assert_eq!(admin_run["state"], json!("completed"), "{admin_run}");
 }
 
-/// Blocker 3 (Key revision hash before persisting EVERY non-genesis
+/// (Key revision hash before persisting EVERY non-genesis
 /// step answer): `ADMIN` holds whole-world `Values` and settles a non-genesis
 /// question step; a later reader (`ORDER_ONLY`) who has clearance on
 /// `canon.OrderLine` and the Run (but lacks whole-world `Values`) observes only

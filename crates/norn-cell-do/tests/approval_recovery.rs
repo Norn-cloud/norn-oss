@@ -257,7 +257,7 @@ fn an_approved_call_lost_to_a_restart_is_visible_and_the_retry_commits_it_once()
     assert_eq!(commit_count(&path), before, "nothing new");
 }
 
-/// APPROVAL-RECOVERY-REPLAY (S2): the approver's replay of the decide never
+/// APPROVAL-RECOVERY-REPLAY: the approver's replay of the decide never
 /// runs the call: the approver's request cannot carry the requester's
 /// current authority. The call stays approved and not executed until the
 /// requester's own retry commits it, once.
@@ -293,7 +293,7 @@ fn melt_as_approver<E: SqlEngine>(cell: &Cell<E>) -> u16 {
     .0
 }
 
-/// APPROVAL-RECOVERY-REVOKED (S2): the requester's roles are revoked after
+/// APPROVAL-RECOVERY-REVOKED: the requester's roles are revoked after
 /// the call parked. Neither the approval nor its replay runs the call with
 /// the roles recorded when it parked, and the requester's own retry is
 /// decided under its current authority: denied, and not recorded, so the
@@ -382,7 +382,7 @@ fn restore(path: &Path, target: &Path, directory: &Path) {
     });
 }
 
-/// APPROVAL-RECOVERY-REFUSED (S11): the approved call is refused when the
+/// APPROVAL-RECOVERY-REFUSED: the approved call is refused when the
 /// requester's retry runs it (another call created the melt first), and the
 /// refusal is recorded with the category it was served with: every later
 /// retry, and a cell restored from the export, answers exactly that
@@ -470,7 +470,7 @@ fn revise_gate_from<E: SqlEngine>(cell: &Cell<E>, revision: u64) {
     assert_eq!(status, 200, "{installed}");
 }
 
-/// APPROVAL-RECOVERY-UPGRADE (S9): a cell whose approval was recorded
+/// APPROVAL-RECOVERY-UPGRADE: a cell whose approval was recorded
 /// before approved calls were (its file has no `_norn_approved_call`) is
 /// upgraded in place when it opens: the approval carries its call exactly
 /// as an export restore of the same ledger rebuilds it, before and after

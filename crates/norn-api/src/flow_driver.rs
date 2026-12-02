@@ -247,7 +247,7 @@ fn parse_action_command(command: &RuntimeValue) -> Option<ParkedCellCommand<'_>>
 /// make the call keyed `idempotency_key`: each one's run, and its parked
 /// command at that generation. Only a call parked before attempts were
 /// recorded is placed this way; a call parks with the attempt its trusted
-/// invocation names (S5a).
+/// invocation names.
 ///
 /// # Errors
 /// A host failure.
@@ -514,13 +514,13 @@ enum StepApproval {
 /// step attempt makes: parked for that exact attempt (its run, its command
 /// and generation), under the attempt's idempotency key, the action, the
 /// input, matching definitions pin (the step's explicit pin, if any), and the
-/// run's starter, its whole recorded identity, as requester (S5a); a call
+/// run's starter, its whole recorded identity, as requester; a call
 /// parked before attempts were recorded binds by its approval's recorded
 /// run (S6b, [`crate::approvals::binding`]). Another call under the same
 /// key never delivers its result to the step, and a committed record is the
 /// step's output only when its attempt's own dispatch committed it
 /// ([`owns`]). Of several bound approvals the one the ledger committed last
-/// supersedes the earlier ones (S5c).
+/// supersedes the earlier ones.
 fn step_approval<E: SqlEngine>(
     cell: &ActionCell<E>,
     step: &StepCall,

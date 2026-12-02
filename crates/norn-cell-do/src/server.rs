@@ -1712,7 +1712,7 @@ fn without_engine(route: Route, method: &str) -> Refusal {
     }
 }
 
-/// D102: the routes of a host whose analytics run on the tenant's engine
+/// The routes of a host whose analytics run on the tenant's engine
 /// (`GET /v1/objects/{type}:export`, `POST /v1/datasets:load`), or `None`
 /// for any other request. `uploads` is the cell's completed uploads, when the
 /// host has an object store.

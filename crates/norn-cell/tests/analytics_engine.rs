@@ -392,7 +392,7 @@ fn exact_totals(result: &QueryResult) -> BTreeMap<String, Vec<String>> {
         .collect()
 }
 
-/// Ruling (b), MEMBERSHIP-DIGEST-1: past the plan's bound the exact
+/// MEMBERSHIP-DIGEST-1: past the plan's bound the exact
 /// engine refuses, the engine answers with counts and digests, and paging
 /// the members recomputes each digest.
 #[test]
@@ -565,7 +565,7 @@ fn a_sync_that_skips_commits_is_refused() {
     );
 }
 
-/// D136: a batch carries the mirror generation (model and table schemas) it
+/// A batch carries the mirror generation (model and table schemas) it
 /// was encoded under; once the mirror is reset to another, the batch is
 /// refused before any row is applied or the frontier moves.
 #[test]

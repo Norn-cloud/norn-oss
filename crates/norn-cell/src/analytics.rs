@@ -545,7 +545,7 @@ pub struct EvaluateResponse {
     /// object, so no time: skipped and counted.
     #[serde(default)]
     pub unlinked: u64,
-    /// D136: the engine and the snapshot it read; the cell accepts only an
+    /// The engine and the snapshot it read; the cell accepts only an
     /// exact read (`Freshness::Exact`) of the snapshot it prepared.
     pub provenance: SnapshotProvenance,
 }
@@ -725,11 +725,11 @@ pub struct RuleCheck {
     pub predicate: Option<RowPredicate>,
     /// The value the predicate must have (`always`: true, `never`: false).
     pub expect: bool,
-    /// MANIFEST-LAWS-1 (S2): static rule fuel bound ([`rule_fuel`]); rows exceeding [`row_fuel`] fall back per-row.
+    /// MANIFEST-LAWS-1: static rule fuel bound ([`rule_fuel`]); rows exceeding [`row_fuel`] fall back per-row.
     pub fuel: u64,
 }
 
-/// MANIFEST-LAWS-1 (S2): per-row decide fuel budget (`snapshot_observe::observation_rule_findings`).
+/// MANIFEST-LAWS-1: per-row decide fuel budget (`snapshot_observe::observation_rule_findings`).
 #[must_use]
 pub fn row_fuel() -> u64 {
     norn_ir::ResourceLimitProfile::norn_limits_v1()
@@ -745,7 +745,7 @@ pub const RULE_FUEL: u64 = 64;
 /// exact decimal site to a few more.
 pub const NODE_FUEL: u64 = 16;
 
-/// MANIFEST-LAWS-1 (S2): the static part of a rule's fuel bound: [`RULE_FUEL`]
+/// MANIFEST-LAWS-1: the static part of a rule's fuel bound: [`RULE_FUEL`]
 /// and [`NODE_FUEL`] for each node of its ZEN sources (the condition's
 /// too), counted before lowering, so a `??` the lowering drops is still
 /// paid for.
@@ -754,14 +754,14 @@ pub fn rule_fuel(nodes: u64) -> u64 {
     RULE_FUEL.saturating_add(NODE_FUEL.saturating_mul(nodes))
 }
 
-/// / MANIFEST-LAWS-1 (S1): maximum engine calls one request may make.
+/// / MANIFEST-LAWS-1: maximum engine calls one request may make.
 pub const MAX_ENGINE_STEPS: u32 = 64;
-/// MANIFEST-LAWS-1 (S1): maximum residue pages per landing (land, settles,
+/// MANIFEST-LAWS-1: maximum residue pages per landing (land, settles,
 /// store fit [`MAX_ENGINE_STEPS`]; more is [`RESIDUE_EXCEEDED`]).
 pub const MAX_RESIDUE_PAGES: u32 = MAX_ENGINE_STEPS - 2;
 /// Residue rows one page carries at most.
 pub const RESIDUE_PAGE_ROWS: u32 = 2_000;
-/// MANIFEST-LAWS-1 (S6): serialized bytes one page's residue rows take at
+/// MANIFEST-LAWS-1: serialized bytes one page's residue rows take at
 /// most; a page ends before the row that would pass it.
 pub const RESIDUE_PAGE_BYTES: usize = 4 << 20;
 /// A landing whose residue takes more than [`MAX_RESIDUE_PAGES`] pages, or
@@ -1094,7 +1094,7 @@ pub struct ProfileResponse {
     pub quarantined: u64,
     /// Per requested column.
     pub columns: Vec<ColumnProfile>,
-    /// D136: the engine and the snapshot it read, accepted only if read exactly.
+    /// The engine and the snapshot it read, accepted only if read exactly.
     pub provenance: SnapshotProvenance,
 }
 

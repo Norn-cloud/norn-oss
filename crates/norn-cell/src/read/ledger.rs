@@ -714,7 +714,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
     ///
     /// SQL engine or receipt decode errors; [`CellError::Verifying`] when
     /// no receipt is found while the scrub has not finished verifying covered
-    /// receipts (S4); [`CellError::Fenced`] on a fenced cell.
+    /// receipts; [`CellError::Fenced`] on a fenced cell.
     pub fn receipt_by_idempotency_key(
         &self,
         world: &str,

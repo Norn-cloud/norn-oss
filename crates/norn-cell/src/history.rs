@@ -443,7 +443,7 @@ impl<'c, E: SqlEngine> StoreReader<'c, E> {
 
     /// The version of `id` (an `object_type` identity) in `world` as of the
     /// commit `commit_seq`: the last version committed at or before it, `0`
-    /// when none was (S5b).
+    /// when none was.
     ///
     /// # Errors
     /// Unknown object type; engine failures.

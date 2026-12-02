@@ -171,7 +171,7 @@ impl Member {
         }
     }
 }
-/// D102: the identity a host's row gate is asked for when it decides every
+/// The identity a host's row gate is asked for when it decides every
 /// row of a type alike; a bucket whose members are not listed is gated by it.
 pub const ALL_MEMBERS: &str = ":all";
 impl QueryRow {
@@ -227,7 +227,7 @@ pub struct QueryRow {
     /// and when the bucket is `suppressed`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub null_counts: Vec<u64>,
-    /// D102: contributing members, when `members` is not inlined because the
+    /// Contributing members, when `members` is not inlined because the
     /// population exceeds the plan's bound (the analytics engine answered).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub member_count: Option<u64>,

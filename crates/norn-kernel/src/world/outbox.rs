@@ -1,4 +1,4 @@
-//! D03: the outbox command lifecycle as one total, pure transition.
+//! The outbox command lifecycle as one total, pure transition.
 //!
 //! Names the lifecycle requested → dispatched → succeeded / failed /
 //! outcome-unknown → reconciliation-required → compensation-pending →

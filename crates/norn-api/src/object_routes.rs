@@ -277,7 +277,7 @@ fn uniform_row<'h, E: SqlEngine>(
     Ok((epoch, actor, every))
 }
 
-/// D102: the collection gate, then the row gate asked once for every row of
+/// The collection gate, then the row gate asked once for every row of
 /// `object_type`, for a host whose read policy decides rows by their type
 /// alone (it is asked for [`norn_cell::compute::ALL_MEMBERS`]). The answer is
 /// whether the caller may also read the rows' values.

@@ -962,7 +962,7 @@ mod stamped_replay_tests {
 mod update_replay_tests {
     //! Direct `check_commit` regression tests for existing-object lifecycle
     //! updates: delete+recreate resets (B2), unresolved lifecycles
-    //! (B3), and forged `Set`s satisfying transition guards (S1).
+    //! (B3), and forged `Set`s satisfying transition guards.
 
     use std::convert::Infallible;
 

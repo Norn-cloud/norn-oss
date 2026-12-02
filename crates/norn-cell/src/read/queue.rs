@@ -23,7 +23,7 @@ pub struct PendingCommand {
     pub command: OutboxCommand,
     /// The recorded `perform` result, once performed.
     pub result: Option<Value>,
-    /// D03: the queue it waits in, stored when it was first enqueued.
+    /// The queue it waits in, stored when it was first enqueued.
     /// Read from the row only: it is not part of the wire form, so a journal
     /// preimage decoded as a `PendingCommand` (which never carries it) reads
     /// as the FIFO queue and must not be used to select a queue.
@@ -46,7 +46,7 @@ pub struct ParkedPage {
     pub next_after: Option<u64>,
 }
 
-/// PARKED-1, D03: the queue a kernel command (as enqueued) waits
+/// The queue a kernel command (as enqueued) waits
 /// in. Enqueue stores it with the row; every later read uses the stored
 /// queue, never this classification of the mutable payload.
 #[must_use]

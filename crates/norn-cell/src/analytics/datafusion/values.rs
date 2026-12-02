@@ -215,7 +215,7 @@ impl Dec {
     }
 }
 
-/// The bulk domain (S4): a canonical decimal with at most 28 fractional
+/// The bulk domain: a canonical decimal with at most 28 fractional
 /// digits and a mantissa of at most `2^96 - 1`.
 pub(super) fn in_bulk_domain(value: Dec) -> bool {
     let mut mag = value.m.unsigned_abs();

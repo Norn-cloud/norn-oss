@@ -230,7 +230,7 @@ fn grid_queries() -> Vec<ObjectQueryParams> {
     queries
 }
 
-/// D67: two cells that differ only in the withheld rows' values give a
+/// Two cells that differ only in the withheld rows' values give a
 /// Population-only caller byte-identical responses, page by page.
 #[test]
 fn withheld_values_never_change_a_population_only_response() {
