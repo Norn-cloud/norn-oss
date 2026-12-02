@@ -9,7 +9,7 @@ mod layer1_invariants;
 #[path = "xpa_dst/prng.rs"]
 mod prng;
 
-use prng::{active_seeds, format_replay_err};
+use prng::{active_seeds, format_replay_err, verify_prng_and_percentile_laws};
 
 #[test]
 fn prng_nearest_rank_percentiles_and_seed_profile_binding() -> Result<(), String> {

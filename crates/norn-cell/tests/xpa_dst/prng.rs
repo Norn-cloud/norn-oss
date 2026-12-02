@@ -115,6 +115,14 @@ impl SplitMix64 {
         Self { state: seed }
     }
 
+    /// Derive a domain-separated child generator from this seed and a tag.
+    #[must_use]
+    pub fn fork(self, domain_tag: u64) -> Self {
+        let mut child = Self::new(self.state ^ domain_tag.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let mixed = child.next_u64();
+        Self::new(mixed)
+    }
+
     /// Next deterministic 64-bit pseudorandom word.
     pub const fn next_u64(&mut self) -> u64 {
         self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
