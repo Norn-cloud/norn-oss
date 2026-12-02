@@ -30,12 +30,14 @@ pub(super) fn upsert_stored_input(
     input: &JsonObject,
 ) -> JsonObject {
     let mut values = input.clone();
-    for binding in &action.create_links {
-        if catalog
-            .effective_type(object_type)
-            .is_some_and(|definition| definition.property(&binding.target_id_field).is_none())
-        {
-            values.remove(&binding.target_id_field);
+    if let Some(definition) = catalog.effective_type(object_type) {
+        for binding in &action.create_links {
+            if definition.property(&binding.target_id_field).is_none() {
+                values.remove(&binding.target_id_field);
+            }
+        }
+        if action.synchronous_rule.is_some() {
+            values.retain(|field, _| definition.property(field).is_some());
         }
     }
     values
