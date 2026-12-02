@@ -259,7 +259,8 @@ fn scalar_table_patch_and_set_values_obey_the_effective_enum_contract() {
 
 #[test]
 fn lifecycle_fact_change_schema_is_the_canonical_record() {
-    let cases: [(fn(&mut Value), Vec<(String, String)>); 8] = [
+    type SchemaCase = (fn(&mut Value), Vec<(String, String)>);
+    let cases: [SchemaCase; 8] = [
         (
             |i| i["properties"]["patches"] = json!({"type": "string"}),
             invalid("/properties/patches"),
