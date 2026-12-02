@@ -22,8 +22,8 @@ export interface PackSpec {
 }
 export interface PackDef extends PackSpec { readonly _tag: "Pack"; readonly at?: SourceLocation }
 
-const NUMERIC = /^(0|[1-9][0-9]*)$/
-const IDENTIFIER = /^[0-9A-Za-z-]+$/
+const NUMERIC = /^(?:0|[1-9]\d*)$/
+const IDENTIFIER = /^[\da-z-]+$/i
 
 export function isExactVersion(version: string): boolean {
   const plus = version.indexOf("+")
@@ -34,7 +34,7 @@ export function isExactVersion(version: string): boolean {
   const pre = dash < 0 ? undefined : rest.slice(dash + 1)
   const parts = core.split(".")
   return parts.length === 3 && parts.every(part => NUMERIC.test(part))
-    && (pre === undefined || pre.split(".").every(id => IDENTIFIER.test(id) && (!/^[0-9]+$/.test(id) || NUMERIC.test(id))))
+    && (pre === undefined || pre.split(".").every(id => IDENTIFIER.test(id) && (!/^\d+$/.test(id) || NUMERIC.test(id))))
     && (build === undefined || build.split(".").every(id => IDENTIFIER.test(id)))
 }
 
