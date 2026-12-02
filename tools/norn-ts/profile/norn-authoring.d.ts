@@ -1122,6 +1122,29 @@ declare module "@norn/authoring" {
     }
     function packLink(meta: PackLinkSpec): { readonly _tag: "NornPackLink" }
 
+    type PackArtifactKind =
+      | "entity" | "relation" | "action" | "rule" | "connector" | "widget" | "customization" | "setting"
+      | "business_pack" | "policy" | "source_schema" | "mapping" | "law" | "defined_concept" | "labels" | "model"
+    interface PackPin {
+      readonly artifactId: string
+      readonly version: string
+      readonly kind: PackArtifactKind
+    }
+    type PackHandleTag =
+      | "NornType" | "NornInterface" | "NornAction" | "NornAccess" | "NornDecision" | "NornLaw" | "NornMapping"
+      | "NornConnector" | "NornSourceSchema" | "NornSetting" | "NornLabels" | "NornModel" | "NornMarkings"
+      | "NornOntologyPack" | "NornPackLink" | "NornPack"
+    type PackMember = { readonly _tag: PackHandleTag } | PackPin
+    interface PackSpec {
+      readonly id: string
+      readonly title: string
+      readonly version: string
+      readonly provides?: ReadonlyArray<string>
+      readonly artifacts: ReadonlyArray<PackMember>
+    }
+    interface PackDefinition { readonly _tag: "NornPack" }
+    function pack(meta: PackSpec): PackDefinition
+
     /** Opaque mapping definition; the syntax compiler lowers the call. */
     interface MappingDefinition {
       readonly _tag: "NornMapping"

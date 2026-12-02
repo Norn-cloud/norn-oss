@@ -77,6 +77,42 @@ All signatures are PROPOSED. They are written as `.d.ts` declarations for `@norn
 
 ### 4.1 `pack`
 
+**CURRENT**: `Norn.pack` in `tools/norn-ts/profile/norn-authoring.d.ts`, lowered by `crates/norn-authoring/src/compiler/def_pack.rs`; the data builder twin is `tools/norn-ts/src/builder/pack.ts` (`CP.pack`, `CP.lowerPack`).
+
+```ts
+declare namespace Norn {
+  type PackArtifactKind =
+    | "entity" | "relation" | "action" | "rule" | "connector" | "widget" | "customization" | "setting"
+    | "business_pack" | "policy" | "source_schema" | "mapping" | "law" | "defined_concept" | "labels" | "model"
+  interface PackPin { readonly artifactId: string; readonly version: string; readonly kind: PackArtifactKind }
+  type PackHandleTag =             // the handle of every definition that compiles to one pinnable artifact
+    | "NornType" | "NornInterface" | "NornAction" | "NornAccess" | "NornDecision" | "NornLaw" | "NornMapping"
+    | "NornConnector" | "NornSourceSchema" | "NornSetting" | "NornLabels" | "NornModel" | "NornMarkings"
+    | "NornOntologyPack" | "NornPackLink" | "NornPack"
+  type PackMember = { readonly _tag: PackHandleTag } | PackPin
+  function pack(meta: {
+    id: string                      // the business_pack artifact id: "hr.pack.leave"
+    title: string
+    version: SemVer                 // exact MAJOR.MINOR.PATCH
+    provides?: ReadonlyArray<string>
+    artifacts: ReadonlyArray<PackMember>
+  }): PackDefinition
+}
+```
+
+```ts
+export const LeavePack = Norn.pack({
+  id: "hr.pack.leave", title: "Leave", version: "1.0.0",
+  artifacts: [LeaveRequest, Submit, MaxDays, { artifactId: "hr.Employee.active.law", version: "2.1.0", kind: "law" }],
+})
+```
+
+- Lowers to the existing **composition pack** (`business_pack`, `packKind: "composition"`, `CompositionPackRoot` in `crates/norn-ir/src/business_pack.rs`): `packId` and `packVersion` are the pack's id and version, `provides` is copied when non-empty, and `artifacts` lists one exact `{ artifactId, kind, version }` per member in source order.
+- A handle pins the artifact its definition compiles to, from this module or an imported one, without emitting it again; a handle to another `Norn.pack` pins that pack. A pin names an artifact compiled elsewhere or already installed. A set holding the pack installs only when every pinned law is present at its exact version, and the kernel enforces installed laws on governed writes at commit.
+- Compile errors: `NORN-PACK-MEMBER` (a member that is neither a pinnable definition handle nor a closed pin with a known kind, or an empty list), `NORN-PACK-DUPLICATE` (one artifact id twice), `NORN-PACK-VERSION` (a range, tag or partial version), `NORN-PACK-CYCLE` (the pack pins itself). The TypeScript types already refuse non-artifact handles (questions, dashboards, approvals, norms, flows, transforms) and unknown kinds.
+- Resolution stays with the checker's artifact-set resolver (`crates/norn-checker/src/artifact_set.rs`): a pin to an absent artifact is `artifact_set.resolution.missing_dependency`, a pin at another version is `artifact_set.resolution.version_mismatch`, a pin with the wrong kind is `artifact_set.resolution.kind_mismatch`, and a pack that contains itself through any path is `artifact_set.resolution.dependency_cycle`.
+- **PROPOSED**: the namespace boundary below (`pack(name, { requires, exports })`, `instances[].imports` ← `requires`, pack-private definitions) is not built; `Norn.pack` pins members but does not qualify names or check `requires`.
+
 ```ts
 declare function pack<
   const Name extends string,
@@ -96,7 +132,6 @@ declare function pack<
 - Namespace: every definition in the pack is `<name>.<Local>`. A pack file contains definitions; `pack()` declares the namespace, version and boundary.
 - `CheckRequires` is the Effect Layer idea: each definition carries its referenced packs in its type (`Definition<R>`), and `exports` fails to typecheck unless `R ⊆ Req`. The error names the missing pack: `Type 'Pack<"core">' is missing in 'requires'`.
 - An unexported definition is pack-private: other packs cannot import it (enforced by the checker's composition pack, below).
-- Lowers to the existing **composition pack** (`business_pack`, `packKind: "composition"`, `CompositionPackRoot` in `crates/norn-ir/src/business_pack.rs`): `provides` ← export names, `artifacts` ← every compiled artifact with pinned versions, `instances[].imports` ← `requires`. The TS builder has no composition-pack constructor yet (PROPOSED unit).
 
 Python:
 
@@ -449,7 +484,7 @@ Every row names an existing IR kind; only the rows marked GAP need engine work.
 
 | Authoring syntax | IR kind (envelope `kind`) | Builder file | Rust IR | Status |
 |---|---|---|---|---|
-| `pack(...)` | `business_pack` (composition) | new (no TS constructor) | `business_pack.rs` `CompositionPackRoot` | PROPOSED |
+| `Norn.pack({ id, version, artifacts })` | `business_pack` (composition) | `compiler/def_pack.rs`, `builder/pack.ts` | `business_pack.rs` `CompositionPackRoot` | CURRENT compiler and builder; `requires`/`exports` namespace boundary PROPOSED |
 | `thing` / `happening` | `entity` (`objectType`) | `builder/entity.ts` `objectType` | `entity_v2/object.rs` | CURRENT builder, PROPOSED syntax |
 | `*.interface` | `entity` (`interface`) | `builder/entity.ts` `interfaceType` | `entity_v2/interface.rs` | CURRENT builder |
 | props / value types | `PropertyType` | `builder/entity.ts` | `entity_v2` | CURRENT |

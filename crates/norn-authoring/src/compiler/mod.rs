@@ -5,7 +5,7 @@
 //! `Norn.access`, `Norn.decision`, `Norn.law`, `Norn.obligation`/`prohibition`/
 //! `permission`, `Norn.connector`, `Norn.mapping`, `Norn.setting`,
 //! `Norn.transform`, `Norn.sourceSchema`, `Norn.ontologyPack`, `Norn.packLink`,
-//! `Norn.markings`, `Norn.labels`, `Norn.model`, `Norn.approval`,
+//! `Norn.pack`, `Norn.markings`, `Norn.labels`, `Norn.model`, `Norn.approval`,
 //! `Norn.question`, `Norn.dashboard`, and exported Effect Schema value schemas
 //! directly from `tsrs` AST and type information into canonical JSON IR.
 
@@ -26,6 +26,7 @@ mod def_mapping;
 mod def_models;
 mod def_module;
 mod def_norms;
+mod def_pack;
 mod def_queries;
 mod def_settings;
 mod def_slices;

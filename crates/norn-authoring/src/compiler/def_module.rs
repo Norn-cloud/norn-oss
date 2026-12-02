@@ -10,8 +10,8 @@ use super::canonical::to_canonical_json;
 use super::def_helpers::{
     ACCESS, ACTION, APPROVAL, CONNECTOR, CompiledExample, DASHBOARD, DECISION, DefinitionCompiler,
     DefinitionSource, FLOW, INTERFACE, LABELS, LAW, LoweredDef, MAPPING, MARKINGS, MODEL,
-    NORM_MEMBERS, OBJECT_TYPES, ONTOLOGY_PACK, PACK_LINK, QUESTION, RetainedDefinitionDoc, SETTING,
-    SOURCE_SCHEMA, TRANSFORM, TYPE, is_definition_call, is_norm_call,
+    NORM_MEMBERS, OBJECT_TYPES, ONTOLOGY_PACK, PACK, PACK_LINK, QUESTION, RetainedDefinitionDoc,
+    SETTING, SOURCE_SCHEMA, TRANSFORM, TYPE, is_definition_call, is_norm_call,
 };
 use super::types::{CompileError, EnvelopeOptions, diagnostic_for_node};
 use super::value_schema::ExpansionBudget;
@@ -222,7 +222,7 @@ impl DefinitionCompiler<'_> {
         Ok(())
     }
 
-    fn dispatch_definition(
+    pub(crate) fn dispatch_definition(
         &mut self,
         checker: &mut Checker,
         expansion: &mut ExpansionBudget,
@@ -234,6 +234,7 @@ impl DefinitionCompiler<'_> {
             SOURCE_SCHEMA => self.compile_source_schema(checker, expansion, call, options),
             ONTOLOGY_PACK => self.compile_ontology_pack(checker, expansion, call, options),
             PACK_LINK => self.compile_pack_link(checker, expansion, call, options),
+            PACK => self.compile_pack(checker, expansion, call, options),
             MARKINGS => self.compile_markings(checker, expansion, call, options),
             TYPE => self.compile_object_type(checker, expansion, call, options),
             INTERFACE => self.compile_interface_type(checker, expansion, call, options),

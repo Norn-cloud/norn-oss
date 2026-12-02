@@ -31,6 +31,7 @@ pub const PENDING_SOURCE_SHA256: &str = "pending:same-project-source-schema";
 pub(crate) const SOURCE_SCHEMA: &str = "@norn/authoring#Norn.sourceSchema";
 pub(crate) const ONTOLOGY_PACK: &str = "@norn/authoring#Norn.ontologyPack";
 pub(crate) const PACK_LINK: &str = "@norn/authoring#Norn.packLink";
+pub(crate) const PACK: &str = "@norn/authoring#Norn.pack";
 pub(crate) const MARKINGS: &str = "@norn/authoring#Norn.markings";
 pub(crate) const TYPE: &str = "@norn/authoring#Norn.type";
 pub(crate) const INTERFACE: &str = "@norn/authoring#Norn.interfaceType";
@@ -78,6 +79,7 @@ pub(crate) fn is_definition_call(id: &str) -> bool {
         SOURCE_SCHEMA
             | ONTOLOGY_PACK
             | PACK_LINK
+            | PACK
             | MARKINGS
             | TYPE
             | INTERFACE

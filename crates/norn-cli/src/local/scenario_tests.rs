@@ -635,3 +635,66 @@ fn observation_steps_refuse_caller_supplied_facts_and_incomplete_inspection() ->
     }
     Ok(())
 }
+
+const LEAVE_PACK_TS: &str = r#"import { Schema } from "effect"
+import { Norn } from "@norn/authoring"
+export const Request = Norn.type({
+  name: "leave.Request", title: "Leave request", version: "1.0.0",
+  properties: Schema.Struct({ id: Schema.String, days: Schema.Int }),
+  identity: [{ name: "primary", properties: ["id"] }],
+})
+export const MaxDays = Norn.law("max_days", {
+  on: Request, must: request => request.days <= 30, because: "A leave request covers at most 30 days",
+})
+const Input = Schema.Struct({ id: Schema.String, days: Schema.Int })
+export const Submit = Norn.action({
+  id: "leave.submit", title: "Submit a leave request", version: "1.0.0",
+  scopeRequired: ["orgId", "environmentId"], input: Input, output: Schema.Struct({ id: Schema.String }),
+  idempotent: true, ledgered: true,
+  effect: { kind: "upsert_input_object", type: Request, objectIdField: "id", writeMode: { kind: "create_only" } },
+  writes: [{ type: Request, change: "created" }],
+})
+export const LeavePack = Norn.pack({
+  id: "leave.pack", title: "Leave", version: "1.0.0",
+  artifacts: [Request, Submit, MaxDays],
+})
+"#;
+
+#[test]
+fn a_law_pinned_by_an_authored_pack_refuses_a_governed_write_at_commit() -> TestResult {
+    let scratch = Scratch::new("pack-law")?;
+    scratch.write("leave.ts", LEAVE_PACK_TS)?;
+    let member = json!({"userId":"employee", "roles":["member"]});
+    let scenario = json!({"name":"pack-law", "org":"org_demo", "env":"dev",
+        "pack":{"source":"leave.ts"}, "steps":[
+        {"op":"action", "actionId":"leave.submit", "idempotencyKey":"within", "actor":member,
+            "input":{"id":"r1", "days":5}, "expect":{"ok":true, "assertReceipt":true, "version":1}},
+        {"op":"action", "actionId":"leave.submit", "idempotencyKey":"over", "actor":member,
+            "input":{"id":"r2", "days":45}, "expect":{"ok":false, "refusalCode":"core.laws.violated"}},
+        {"op":"get_object", "type":"leave.Request", "id":"r2", "actor":member,
+            "expect":{"ok":false, "refusalCode":"object.not_found"}},
+        {"op":"get_object", "type":"leave.Request", "id":"r1", "actor":member,
+            "expect":{"ok":true, "version":1, "fields":{"days":5}}}
+    ]});
+    let file = scratch.write("scenario.json", &scenario.to_string())?;
+    let output = execute_test(&args_for(vec![file.clone()]));
+    assert_eq!(output.exit_code, 0, "{output:?}");
+    let steps = step_results(&output.stdout)?;
+    assert_eq!(steps.len(), 4, "{output:?}");
+    assert!(steps.iter().all(|(passed, _)| *passed), "{output:?}");
+
+    scratch.write(
+        "leave.ts",
+        &LEAVE_PACK_TS.replace(
+            "artifacts: [Request, Submit, MaxDays]",
+            r#"artifacts: [Request, Submit, { artifactId: "leave.Request.max_days.law", version: "2.0.0", kind: "law" }]"#,
+        ),
+    )?;
+    let refused = execute_test(&args_for(vec![file]));
+    assert_ne!(refused.exit_code, 0, "{refused:?}");
+    assert!(
+        format!("{refused:?}").contains("artifact_set.resolution.version_mismatch"),
+        "{refused:?}"
+    );
+    Ok(())
+}
