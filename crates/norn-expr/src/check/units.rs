@@ -10,7 +10,20 @@ mod algebra;
 pub(super) use algebra::{
     BoundScope, Operation, admit, admit_rounding, admit_sum, destination, join,
 };
-pub(super) type Operand = algebra::Operand<UnitRef, String>;
+
+/// Resolved currency identity for `Money` and `Rate` operands.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum CurrencyId {
+    /// Fixed 3-letter ISO-4217 code (singleton `currencySource` or narrowed by
+    /// an explicit literal-code guard such as `obs.currency == "EGP"`).
+    Code(String),
+    /// Dynamic currency-source path proven equal to another path by an
+    /// explicit equality guard (`obs.currency == payout.currency`),
+    /// canonicalized to the representative path of its equivalence class.
+    Symbolic(Vec<String>),
+}
+
+pub(super) type Operand = algebra::Operand<UnitRef, CurrencyId>;
 
 pub(super) fn literal(value: &crate::Number) -> Operand {
     if value.as_str() == "0" {
@@ -97,10 +110,27 @@ pub(super) fn instance_path(
 
 pub(super) fn strip_scope_operand(operand: &mut Operand, scope_id: usize) {
     let tag = format!("$scope:{scope_id}");
-    if let Operand::Bound(Some(bound)) = operand
-        && bound.instance.first().map(String::as_str) == Some(tag.as_str())
-    {
-        *operand = Operand::Bound(None);
+    match operand {
+        Operand::Bound(Some(bound))
+            if bound.instance.first().map(String::as_str) == Some(tag.as_str()) =>
+        {
+            *operand = Operand::Bound(None);
+        }
+        Operand::Money(CurrencyId::Symbolic(path))
+        | Operand::Rate(CurrencyId::Symbolic(path), _)
+            if path.first().map(String::as_str) == Some(tag.as_str()) =>
+        {
+            *operand = Operand::Unresolved;
+        }
+        Operand::Literal
+        | Operand::LiteralZero
+        | Operand::Dimensionless
+        | Operand::Legacy
+        | Operand::Quantity(_)
+        | Operand::Money(_)
+        | Operand::Rate(_, _)
+        | Operand::Bound(_)
+        | Operand::Unresolved => {}
     }
 }
 
@@ -336,19 +366,117 @@ pub(super) fn declared(
         (Some(u), None, None) => Operand::Quantity(u.clone()),
         (None, None, None) => Operand::Dimensionless,
         (None, Some(path), per) => currency(env, owner, path).map_or(Operand::Unresolved, |c| {
-            per.map_or_else(
-                || Operand::Money(c.clone()),
-                |u| Operand::Rate(c.clone(), u.clone()),
-            )
+            let id = CurrencyId::Code(c);
+            match per {
+                Some(u) => Operand::Rate(id, u.clone()),
+                None => Operand::Money(id),
+            }
         }),
         _ => Operand::Unresolved,
     }
 }
-fn singleton_currency(values: &[String]) -> Option<String> {
+
+pub(super) fn is_iso_currency_code(code: &str) -> bool {
+    code.len() == 3 && code.bytes().all(|c| c.is_ascii_uppercase())
+}
+
+pub(super) fn singleton_currency(values: &[String]) -> Option<String> {
     let [code] = values else {
         return None;
     };
-    (code.len() == 3 && code.bytes().all(|c| c.is_ascii_uppercase())).then(|| code.clone())
+    is_iso_currency_code(code).then(|| code.clone())
+}
+
+pub(super) fn currency_source_parts(mut ty: &Type) -> Option<(&DimensionPath, Option<&UnitRef>)> {
+    while let Type::Optional(inner) | Type::List(inner) = ty {
+        ty = inner;
+    }
+    match ty {
+        Type::Decimal {
+            unit: None,
+            currency_source: Some(path),
+            per_unit,
+            ..
+        } => Some((path, per_unit.as_ref())),
+        Type::Bool
+        | Type::Text { .. }
+        | Type::Integer
+        | Type::Decimal { .. }
+        | Type::DecimalBinding { .. }
+        | Type::Number
+        | Type::Timestamp { .. }
+        | Type::Date
+        | Type::Duration
+        | Type::Enum { .. }
+        | Type::Json
+        | Type::Record(_)
+        | Type::List(_)
+        | Type::Optional(_) => None,
+    }
+}
+
+/// Resolve a dynamic `currencySource` path under active equality guards.
+///
+/// Returns `Some(CurrencyId::Code(code))` when the path's guard equivalence
+/// class pins one unique 3-letter ISO-4217 code (via a literal guard such as
+/// `obs.currency == "EGP"` or a static singleton currency field equated to it).
+/// Returns `Some(CurrencyId::Symbolic(rep))` when the path is equated to at
+/// least one other path (`obs.currency == payout.currency`) with no concrete
+/// code; `rep` is the deterministic canonical representative of the class.
+/// Returns `None` (fail closed to `Operand::Unresolved`) when unguarded or
+/// when active guards imply contradictory ISO currency codes.
+pub(super) fn narrow_currency(
+    currency_path: &[String],
+    guards: &[super::guards::CurrencyGuard],
+    static_singleton: &impl Fn(&[String]) -> Option<String>,
+) -> Option<CurrencyId> {
+    if guards.is_empty() {
+        return None;
+    }
+    let mut class: BTreeSet<Vec<String>> = BTreeSet::from([currency_path.to_vec()]);
+    let mut concrete_codes: BTreeSet<String> = BTreeSet::new();
+    let mut touched = false;
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for guard in guards {
+            match guard {
+                super::guards::CurrencyGuard::EqualsCode { path, code } => {
+                    if class.contains(path) {
+                        touched = true;
+                        concrete_codes.insert(code.clone());
+                    }
+                }
+                super::guards::CurrencyGuard::EqualPaths { left, right } => {
+                    if class.contains(left) {
+                        touched = true;
+                        if class.insert(right.clone()) {
+                            changed = true;
+                        }
+                    }
+                    if class.contains(right) {
+                        touched = true;
+                        if class.insert(left.clone()) {
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if !touched {
+        return None;
+    }
+    for member_path in &class {
+        if let Some(code) = static_singleton(member_path) {
+            concrete_codes.insert(code);
+        }
+    }
+    match concrete_codes.len() {
+        1 => concrete_codes.into_iter().next().map(CurrencyId::Code),
+        0 if class.len() >= 2 => class.into_iter().next().map(CurrencyId::Symbolic),
+        _ => None,
+    }
 }
 
 fn currency(env: &ZenTypeEnv, owner: Option<&str>, path: &DimensionPath) -> Option<String> {
@@ -402,12 +530,19 @@ mod tests {
     #[test]
     fn val_rate_matches_currency_and_denominator_and_refuses_other_compounds() {
         let quantity = Operand::Quantity(grams());
-        let usd = Operand::Money("USD".into());
-        let rate = Operand::Rate("USD".into(), grams());
+        let usd = Operand::Money(CurrencyId::Code("USD".into()));
+        let rate = Operand::Rate(CurrencyId::Code("USD".into()), grams());
         assert_eq!(admit(Operation::Multiply, &rate, &quantity).unwrap().0, usd);
         assert_eq!(admit(Operation::Divide, &usd, &quantity).unwrap().0, rate);
         assert!(admit(Operation::Multiply, &rate, &rate).is_none());
-        assert!(admit(Operation::Add, &rate, &Operand::Rate("EUR".into(), grams())).is_none());
+        assert!(
+            admit(
+                Operation::Add,
+                &rate,
+                &Operand::Rate(CurrencyId::Code("EUR".into()), grams())
+            )
+            .is_none()
+        );
         assert!(
             admit(
                 Operation::Multiply,
@@ -584,5 +719,58 @@ mod tests {
                 .unwrap();
             assert_eq!(currency(&env, None, &path), None, "{invalid_code}");
         }
+    }
+
+    #[test]
+    fn narrow_currency_resolves_guarded_codes_and_symbolic_classes_and_fails_closed() {
+        use super::super::guards::CurrencyGuard;
+
+        let obs = vec!["obs".to_owned(), "currency".to_owned()];
+        let payout = vec!["payout".to_owned(), "currency".to_owned()];
+        let other = vec!["other".to_owned(), "currency".to_owned()];
+        let no_static = |_: &[String]| None;
+        let payout_egp = |path: &[String]| (path == payout.as_slice()).then(|| "EGP".to_owned());
+
+        assert_eq!(narrow_currency(&obs, &[], &no_static), None);
+
+        let eq_code = [CurrencyGuard::EqualsCode {
+            path: obs.clone(),
+            code: "EGP".to_owned(),
+        }];
+        assert_eq!(
+            narrow_currency(&obs, &eq_code, &no_static),
+            Some(CurrencyId::Code("EGP".to_owned()))
+        );
+        assert_eq!(narrow_currency(&other, &eq_code, &no_static), None);
+
+        let eq_paths = [CurrencyGuard::EqualPaths {
+            left: obs.clone(),
+            right: payout.clone(),
+        }];
+        assert_eq!(
+            narrow_currency(&obs, &eq_paths, &payout_egp),
+            Some(CurrencyId::Code("EGP".to_owned()))
+        );
+        assert_eq!(
+            narrow_currency(&obs, &eq_paths, &no_static),
+            Some(CurrencyId::Symbolic(obs.clone()))
+        );
+        assert_eq!(
+            narrow_currency(&payout, &eq_paths, &no_static),
+            Some(CurrencyId::Symbolic(obs.clone()))
+        );
+        assert_eq!(narrow_currency(&other, &eq_paths, &no_static), None);
+
+        let conflicting = [
+            CurrencyGuard::EqualsCode {
+                path: obs.clone(),
+                code: "EGP".to_owned(),
+            },
+            CurrencyGuard::EqualsCode {
+                path: obs.clone(),
+                code: "USD".to_owned(),
+            },
+        ];
+        assert_eq!(narrow_currency(&obs, &conflicting, &no_static), None);
     }
 }

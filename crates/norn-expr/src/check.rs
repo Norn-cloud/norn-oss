@@ -109,7 +109,10 @@ mod tzdb;
 pub(crate) mod units;
 
 pub use guards::condition_null_guards;
-use guards::{guard_key, narrow_zen_assumed, null_guards};
+use guards::{
+    CurrencyGuard, condition_currency_guards, currency_guards, guard_key, narrow_zen_assumed,
+    null_guards,
+};
 use lowered::{lowered_cost, validate_lowered_source};
 use units::{Operand, Operation, exact_type, expected_exact_type};
 pub(crate) use units::{decimal_destination, validate_exact_environment};
@@ -928,6 +931,8 @@ struct AnalysisContext<'a> {
     allow_narrowed_null_checks: bool,
     /// Read paths a guarding condition proved non-null.
     assumed: &'a [Vec<String>],
+    /// Currency equality constraints a guarding condition proved.
+    assumed_currencies: &'a [CurrencyGuard],
     tzdb: &'a crate::temporal::TzdbBundle,
 }
 struct Analysis {
@@ -955,6 +960,7 @@ fn analyze_expression(
         exact_enabled,
         allow_narrowed_null_checks,
         assumed,
+        assumed_currencies,
         tzdb,
     } = *context;
     let structural = StructuralLimits::NORN_EXPR_4;
@@ -984,6 +990,7 @@ fn analyze_expression(
     checker.exact_math = exact_enabled;
     checker.allow_narrowed_null_checks = allow_narrowed_null_checks;
     checker.non_null = assumed.to_vec();
+    checker.currency_guards = assumed_currencies.to_vec();
     let expectation = checker.expectation(expected);
     let found = checker.infer(ast, expectation.as_ref());
     if exact_enabled && let (Some(found), Some(expected)) = (&found, &expectation) {
@@ -1033,6 +1040,7 @@ pub(super) struct CheckOptions<'a> {
     pub(super) exact_enabled: bool,
     pub(super) allow_narrowed_null_checks: bool,
     pub(super) assumed: &'a [Vec<String>],
+    pub(super) assumed_currencies: &'a [CurrencyGuard],
     pub(super) tzdb: &'a crate::temporal::TzdbBundle,
 }
 
@@ -1055,6 +1063,7 @@ pub(super) fn check_expression_with_sources_and_root_bounds(
             exact_enabled,
             allow_narrowed_null_checks: false,
             assumed: &[],
+            assumed_currencies: &[],
             tzdb,
         },
     )
@@ -1081,6 +1090,7 @@ pub(super) fn check_guarded(
         exact_enabled: options.exact_enabled,
         allow_narrowed_null_checks: options.allow_narrowed_null_checks,
         assumed: options.assumed,
+        assumed_currencies: options.assumed_currencies,
         tzdb: options.tzdb,
     };
     let outcome = intellisense.with_ast(source, false, |ast, metadata| {
@@ -1645,6 +1655,8 @@ struct Checker<'a> {
     /// response is evaluated only when its condition holds. Short-circuit
     /// operands and selected conditional branches retain only their guards.
     non_null: Vec<Vec<String>>,
+    /// Currency equality constraints proved by active guarding conditions.
+    currency_guards: Vec<CurrencyGuard>,
     cross_check_guards: Vec<Vec<String>>,
     tzdb: &'a crate::temporal::TzdbBundle,
 }
@@ -1714,9 +1726,79 @@ impl<'a> Checker<'a> {
             exact_math: false,
             allow_narrowed_null_checks: false,
             non_null: Vec::new(),
+            currency_guards: Vec::new(),
             cross_check_guards: Vec::new(),
             tzdb,
         }
+    }
+
+    fn resolve_alias(&self, alias: &str) -> Option<usize> {
+        self.scopes
+            .iter()
+            .rev()
+            .find(|scope| scope.alias.as_deref() == Some(alias))
+            .map(|scope| scope.id)
+    }
+
+    fn currency_guards_of(&self, node: &Node<'_>, holds: bool) -> Vec<CurrencyGuard> {
+        currency_guards(
+            node,
+            holds,
+            &|alias| self.resolve_alias(alias),
+            self.scopes.last().map(|scope| scope.id),
+        )
+    }
+
+    fn static_singleton_currency(&self, path: &[String]) -> Option<String> {
+        let (root, rest) = path.split_first()?;
+        if let Some(scope_str) = root.strip_prefix("$scope:") {
+            let scope_id: usize = scope_str.parse().ok()?;
+            let scope = self.scopes.iter().find(|scope| scope.id == scope_id)?;
+            return resolve_t_singleton_currency(self.env, &scope.element, rest);
+        }
+        let declared = if root == SUBJECT_VARIABLE {
+            self.subject
+                .or_else(|| self.env.variables().get(root.as_str()))
+        } else {
+            self.env.variables().get(root.as_str())
+        }?;
+        resolve_type_singleton_currency(self.env, declared, rest)
+    }
+
+    fn narrow_currency_operand(&self, field_ty: &Type, target: Option<&Node<'_>>, ty: &mut T) {
+        if !self.exact_math || self.currency_guards.is_empty() {
+            return;
+        }
+        let Some((dim_path, per_unit)) = units::currency_source_parts(field_ty) else {
+            return;
+        };
+        let mut currency_path = match target {
+            Some(target) => {
+                let Some(path) = units::instance_path(
+                    target,
+                    &|alias| self.resolve_alias(alias),
+                    self.scopes.last().map(|scope| scope.id),
+                ) else {
+                    return;
+                };
+                path
+            }
+            None => Vec::new(),
+        };
+        currency_path.extend(dim_path.links.iter().map(|link| link.as_str().to_owned()));
+        currency_path.push(dim_path.property.as_str().to_owned());
+        let Some(currency_id) =
+            units::narrow_currency(&currency_path, &self.currency_guards, &|path| {
+                self.static_singleton_currency(path)
+            })
+        else {
+            return;
+        };
+        let narrowed = match per_unit {
+            Some(unit) => Operand::Rate(currency_id, unit.clone()),
+            None => Operand::Money(currency_id),
+        };
+        replace_unresolved_operand(ty, &narrowed);
     }
 
     /// Whether the guarding condition proved `node`'s read (a literal path
@@ -2236,25 +2318,35 @@ impl<'a> Checker<'a> {
             } => {
                 let guards_yes = null_guards(condition, true);
                 let guards_no = null_guards(condition, false);
+                let currency_yes = self.currency_guards_of(condition, true);
+                let currency_no = self.currency_guards_of(condition, false);
                 let condition = self.boolean(condition);
                 let saved = self.non_null.len();
+                let saved_currency = self.currency_guards.len();
                 let empty = |n: &Node<'_>| matches!(n, Node::Array(items) if items.is_empty());
                 // An empty-list branch takes the other branch's type.
                 let (yes, no) = if expected.is_none() && empty(on_true) {
                     self.non_null.extend(guards_no);
+                    self.currency_guards.extend(currency_no);
                     let no = self.infer(on_false, None);
                     self.non_null.truncate(saved);
+                    self.currency_guards.truncate(saved_currency);
                     self.non_null.extend(guards_yes);
+                    self.currency_guards.extend(currency_yes);
                     (self.infer(on_true, no.as_ref()), no)
                 } else {
                     self.non_null.extend(guards_yes);
+                    self.currency_guards.extend(currency_yes);
                     let yes = self.infer(on_true, expected);
                     self.non_null.truncate(saved);
+                    self.currency_guards.truncate(saved_currency);
                     self.non_null.extend(guards_no);
+                    self.currency_guards.extend(currency_no);
                     let no = self.infer(on_false, expected.or(yes.as_ref()));
                     (yes, no)
                 };
                 self.non_null.truncate(saved);
+                self.currency_guards.truncate(saved_currency);
                 let (yes, no) = (yes?, no?);
                 condition?;
                 match join(&yes, &no) {
@@ -2442,9 +2534,12 @@ impl<'a> Checker<'a> {
             _ => self.env.variables().get(name),
         };
         self.exact |= declared.is_some_and(exact_type);
-        match declared.map(|ty| lower(ty, depth, self.env, None, self.exact_math)) {
-            Some(Some(ty)) => Some(ty),
-            Some(None) => self.report(node, codes::OPAQUE_READ, format!("`{name}` is opaque")),
+        match declared.map(|ty| (ty, lower(ty, depth, self.env, None, self.exact_math))) {
+            Some((declared_ty, Some(mut ty))) => {
+                self.narrow_currency_operand(declared_ty, None, &mut ty);
+                Some(ty)
+            }
+            Some((_, None)) => self.report(node, codes::OPAQUE_READ, format!("`{name}` is opaque")),
             None => self.report(
                 node,
                 codes::UNKNOWN_VARIABLE,
@@ -2560,6 +2655,7 @@ impl<'a> Checker<'a> {
                         *slot = op;
                     }
                 }
+                self.narrow_currency_operand(&field.ty, Some(target), &mut ty);
                 Some(ty)
             }
             None => self.report(
@@ -2819,13 +2915,15 @@ impl<'a> Checker<'a> {
             }
             Operator::Logical(LogicalOperator::And | LogicalOperator::Or) => {
                 let l = self.boolean(left);
+                let holds = matches!(operator, Operator::Logical(LogicalOperator::And));
                 let saved = self.non_null.len();
-                self.non_null.extend(null_guards(
-                    left,
-                    matches!(operator, Operator::Logical(LogicalOperator::And)),
-                ));
+                let saved_currency = self.currency_guards.len();
+                self.non_null.extend(null_guards(left, holds));
+                self.currency_guards
+                    .extend(self.currency_guards_of(left, holds));
                 let r = self.boolean(right);
                 self.non_null.truncate(saved);
+                self.currency_guards.truncate(saved_currency);
                 l.and(r).map(|()| T::Bool)
             }
             Operator::Logical(LogicalOperator::NullishCoalescing) => {
@@ -3410,6 +3508,91 @@ impl<'a> Checker<'a> {
                 InferredType::Record(out)
             }
         })
+    }
+}
+
+fn resolve_type_singleton_currency<'a>(
+    env: &'a ZenTypeEnv,
+    mut ty: &'a Type,
+    members: &[String],
+) -> Option<String> {
+    for member in members {
+        while let Type::Optional(inner) = ty {
+            ty = inner;
+        }
+        let Type::Record(record_name) = ty else {
+            return None;
+        };
+        ty = &env.record(record_name)?.fields.get(member.as_str())?.ty;
+    }
+    while let Type::Optional(inner) = ty {
+        ty = inner;
+    }
+    let Type::Enum { values } = ty else {
+        return None;
+    };
+    units::singleton_currency(values)
+}
+
+fn resolve_t_singleton_currency(
+    env: &ZenTypeEnv,
+    mut ty: &T,
+    members: &[String],
+) -> Option<String> {
+    let mut remaining = members;
+    while let Some((head, tail)) = remaining.split_first() {
+        while let T::Optional(inner) = ty {
+            ty = inner;
+        }
+        match ty {
+            T::Record(Rec::Env { name, .. }) => {
+                let field_ty = &env.record(name)?.fields.get(head.as_str())?.ty;
+                return resolve_type_singleton_currency(env, field_ty, tail);
+            }
+            T::Record(Rec::Literal(fields)) => {
+                ty = fields.get(head.as_str())?;
+                remaining = tail;
+            }
+            T::Null
+            | T::Bool
+            | T::Number(_)
+            | T::Str(_)
+            | T::Date
+            | T::Timestamp
+            | T::ParsedDate
+            | T::ParsedTimestamp
+            | T::List(_)
+            | T::Optional(_) => return None,
+        }
+    }
+    while let T::Optional(inner) = ty {
+        ty = inner;
+    }
+    let T::Str(Some(values)) = ty else {
+        return None;
+    };
+    if values.len() != 1 {
+        return None;
+    }
+    let code = values.iter().next()?;
+    units::is_iso_currency_code(code).then(|| code.clone())
+}
+
+fn replace_unresolved_operand(ty: &mut T, replacement: &Operand) {
+    match ty {
+        T::Number(slot) if matches!(slot, Operand::Unresolved) => {
+            *slot = replacement.clone();
+        }
+        T::Optional(inner) | T::List(inner) => replace_unresolved_operand(inner, replacement),
+        T::Null
+        | T::Bool
+        | T::Number(_)
+        | T::Str(_)
+        | T::Date
+        | T::Timestamp
+        | T::ParsedDate
+        | T::ParsedTimestamp
+        | T::Record(_) => {}
     }
 }
 

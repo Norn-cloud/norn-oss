@@ -3253,3 +3253,151 @@ fn authoring_rendered_null_guards_admit_in_zen() {
         }
     }
 }
+
+#[test]
+fn guarded_cross_root_dynamic_currency_narrows_and_unguarded_or_mismatched_fail_closed() {
+    let currency_source = Some(norn_ir::metric::DimensionPath {
+        links: Vec::new(),
+        property: norn_ir::PropertyId("currency".into()),
+    });
+    let money = Type::Decimal {
+        scale: 2,
+        unit: None,
+        currency_source,
+        per_unit: None,
+        rounding: norn_ir::Rounding::Refuse,
+    };
+    let records = std::collections::BTreeMap::from([
+        (
+            "canon.SettlementObservation".to_owned(),
+            fields([
+                ("currency", Type::enumeration(["EGP", "USD", "EUR"])),
+                ("amount", money.clone()),
+            ]),
+        ),
+        (
+            "cash.Payout".to_owned(),
+            fields([
+                ("currency", Type::enumeration(["EGP"])),
+                ("amount", money.clone()),
+            ]),
+        ),
+        (
+            "cash.MultiCurrencyPayout".to_owned(),
+            fields([
+                ("currency", Type::enumeration(["EGP", "USD"])),
+                ("amount", money.clone()),
+            ]),
+        ),
+        (
+            "cash.Other".to_owned(),
+            fields([
+                ("currency", Type::enumeration(["EGP", "USD"])),
+                ("amount", money.clone()),
+            ]),
+        ),
+    ]);
+    let env = ZenTypeEnv::input_only_with_records(
+        records,
+        fields([
+            ("obs", Type::Record("canon.SettlementObservation".into())),
+            ("payout", Type::Record("cash.Payout".into())),
+            (
+                "dynamic_payout",
+                Type::Record("cash.MultiCurrencyPayout".into()),
+            ),
+            ("other", Type::Record("cash.Other".into())),
+            (
+                "observations",
+                Type::Record("canon.SettlementObservation".into()).list(),
+            ),
+        ]),
+        EnvOptions::default(),
+    )
+    .expect("cross-root currency env");
+
+    let env = env
+        .bind_operand("obs", Type::Record("canon.SettlementObservation".into()))
+        .expect("bind obs")
+        .bind_operand("payout", Type::Record("cash.Payout".into()))
+        .expect("bind payout")
+        .bind_operand(
+            "dynamic_payout",
+            Type::Record("cash.MultiCurrencyPayout".into()),
+        )
+        .expect("bind dynamic_payout")
+        .bind_operand("other", Type::Record("cash.Other".into()))
+        .expect("bind other")
+        .bind_operand(
+            "observations",
+            Type::Record("canon.SettlementObservation".into()).list(),
+        )
+        .expect("bind observations");
+
+    for admitted in [
+        "obs.currency == payout.currency and obs.amount == payout.amount",
+        "payout.currency == obs.currency and obs.amount == payout.amount",
+        "obs.currency == 'EGP' and obs.amount == payout.amount",
+        "obs.currency == payout.currency ? obs.amount == payout.amount : false",
+        "obs.currency != payout.currency or obs.amount == payout.amount",
+        "obs.currency == dynamic_payout.currency and obs.amount == dynamic_payout.amount",
+        "obs.currency == 'EGP' and dynamic_payout.currency == 'EGP' and obs.amount == dynamic_payout.amount",
+    ] {
+        let result = Expression::compile(admitted)
+            .expect("compile")
+            .check_typed(&env, &Type::Bool);
+        assert!(result.is_ok(), "{admitted} must admit: {result:?}");
+    }
+
+    // Closures are outside the exact scaled VM function set (`core.values.inexact`),
+    // so guarded element comparisons must not emit `core.values.unit_mismatch`,
+    // whereas unguarded element comparisons must fail closed with `core.values.unit_mismatch`.
+    for guarded_closure in [
+        "some(observations, #.currency == payout.currency and #.amount == payout.amount)",
+        "some(observations, #.currency == dynamic_payout.currency and #.amount == dynamic_payout.amount)",
+    ] {
+        let err = Expression::compile(guarded_closure)
+            .expect("compile")
+            .check_typed_with(&env, &Type::Bool, &roomy_limits())
+            .expect_err(guarded_closure);
+        assert!(
+            !err.iter().any(|d| d.code == codes::UNIT),
+            "{guarded_closure} must not fail unit algebra, got: {err:?}"
+        );
+        assert!(
+            err.iter().all(|d| d.code == "core.values.inexact"),
+            "{guarded_closure} expected only exact-function gate core.values.inexact, got: {err:?}"
+        );
+    }
+    let unguarded_closure_err =
+        Expression::compile("some(observations, #.amount == payout.amount)")
+            .expect("compile")
+            .check_typed_with(&env, &Type::Bool, &roomy_limits())
+            .expect_err("unguarded closure");
+    assert!(
+        unguarded_closure_err.iter().any(|d| d.code == codes::UNIT),
+        "unguarded closure must fail closed with core.values.unit_mismatch, got: {unguarded_closure_err:?}"
+    );
+
+    for refused in [
+        "obs.amount == payout.amount",
+        "obs.amount == dynamic_payout.amount",
+        "obs.currency == 'USD' and obs.amount == payout.amount",
+        "obs.currency == 'EGP' and dynamic_payout.currency == 'USD' and obs.amount == dynamic_payout.amount",
+        "obs.currency == payout.currency or obs.amount == payout.amount",
+        "obs.amount == payout.amount and obs.currency == payout.currency",
+        "obs.currency == dynamic_payout.currency and obs.amount == other.amount",
+        "obs.currency == 'EGP' and obs.amount == dynamic_payout.amount",
+        "obs.currency == 'EGP' and obs.currency == 'USD' and obs.amount == payout.amount",
+        "obs.currency == payout.currency ? false : obs.amount == payout.amount",
+    ] {
+        let err = Expression::compile(refused)
+            .expect("compile")
+            .check_typed(&env, &Type::Bool)
+            .expect_err(refused);
+        assert!(
+            err.iter().any(|d| d.code == codes::UNIT),
+            "{refused} must fail closed with core.values.unit_mismatch, got: {err:?}"
+        );
+    }
+}
