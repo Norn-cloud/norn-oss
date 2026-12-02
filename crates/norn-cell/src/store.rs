@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 #[cfg(feature = "native")]
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use norn_ir::{FactChange, RuntimeValue as Value};
 use serde::{Deserialize, Serialize};
@@ -1800,6 +1800,8 @@ pub struct CellStore<E: SqlEngine = DefaultEngine> {
     pub(crate) model: Model,
     pub(crate) candidate_validator: Cell<Option<CandidateValidator<E>>>,
     pub(crate) commit_precondition: RefCell<Option<CommitPrecondition>>,
+    /// Authority used to prepare a governed action, fenced in its write transaction.
+    pub(crate) action_definitions_version: Arc<Mutex<Option<u64>>>,
     #[cfg(feature = "native")]
     pub(crate) export_notify: Arc<Notify>,
     /// The last head this store verified: verification at open,
@@ -2384,6 +2386,7 @@ impl<E: SqlEngine> CellStore<E> {
             model,
             candidate_validator: Cell::new(None),
             commit_precondition: RefCell::default(),
+            action_definitions_version: Arc::default(),
             #[cfg(feature = "native")]
             export_notify: Arc::new(Notify::new()),
             verified: RefCell::new(LedgerHead::genesis()),
@@ -3235,6 +3238,14 @@ impl<E: SqlEngine> CellStore<E> {
                 CommitOrigin::Host(_) | CommitOrigin::Current | CommitOrigin::Provisioning(..) => None,
             };
             let actual_version = active_definition_version(&self.conn)?;
+            if let Some(expected) = *self.action_definitions_version.lock().map_err(|error| {
+                CellError::Engine(format!("action definitions fence poisoned: {error}"))
+            })? && actual_version != Some(expected) {
+                return Err(CellError::DefinitionVersionConflict {
+                    expected: Some(expected),
+                    actual: actual_version,
+                }.into());
+            }
             if let Some(pre) = self.commit_precondition.borrow().as_ref() {
                 if actual_version != pre.expected_definitions_version {
                     return Err(CellError::ForkMergeRefused {

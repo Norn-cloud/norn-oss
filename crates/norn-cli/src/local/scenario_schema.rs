@@ -35,7 +35,15 @@ pub(crate) fn scenario_json_schema() -> String {
                 "required": ["userId", "roles"],
                 "properties": {
                     "userId": { "type": "string" },
-                    "roles": { "type": "array", "items": { "type": "string" } }
+                    "roles": { "type": "array", "items": { "type": "string" } },
+                    "represents": {
+                        "type": "object", "additionalProperties": false,
+                        "required": ["objectType", "key"],
+                        "properties": {
+                            "objectType": { "type": "string", "minLength": 1, "pattern": "\\S" },
+                            "key": { "type": "string", "minLength": 1, "pattern": "\\S" }
+                        }
+                    }
                 }
             },
             "pack": {

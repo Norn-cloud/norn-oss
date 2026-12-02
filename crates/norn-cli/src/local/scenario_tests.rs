@@ -151,6 +151,20 @@ fn scenario_errors_name_the_fix_valid_fields_and_a_hint() -> TestResult {
         &with_steps(json!([{ "op": "defs", "actor": { "id": "u1", "roles": ["admin"] } }])),
     )?;
     assert!(actor.contains("`id` (did you mean `userId`?)"), "{actor}");
+    for represents in [
+        json!({"objectType":"", "key":"a"}),
+        json!({"objectType":"crm.Account", "key":" "}),
+        json!({"objectType":"crm.Account", "key":"\t \n"}),
+    ] {
+        let actor = run_one(
+            &scratch,
+            &with_steps(json!([{ "op": "defs", "actor": {
+                "userId":"u1", "roles":["member"], "represents":represents
+            }}])),
+        )?;
+        assert!(actor.contains(".actor.represents"), "{actor}");
+        assert!(actor.contains("non-blank"), "{actor}");
+    }
 
     let op = run_one(&scratch, &with_steps(json!([{ "op": "invoke" }])))?;
     assert!(op.contains("did you mean `action`"), "{op}");
@@ -252,6 +266,23 @@ fn confined_reads_refuse_out_of_root_paths_lexically_and_links_at_any_component(
             .ok_or("confined read followed a parent link")?;
         assert!(refused.contains("symlinks are refused"), "{refused}");
         super::scenario_parse::load_scenario(&through_link, &args)?;
+    }
+    Ok(())
+}
+
+/// The schema refuses exactly the blank identities the parser refuses: a
+/// whitespace-only `represents` part must contain a non-whitespace character.
+#[test]
+fn schema_and_parser_agree_represents_parts_are_non_blank() -> TestResult {
+    let schema: Value = serde_json::from_str(&super::scenario_schema::scenario_json_schema())?;
+    for part in ["objectType", "key"] {
+        let property = schema
+            .pointer(&format!(
+                "/$defs/actor/properties/represents/properties/{part}"
+            ))
+            .ok_or("represents part")?;
+        assert_eq!(property.get("minLength"), Some(&json!(1)), "{part}");
+        assert_eq!(property.get("pattern"), Some(&json!("\\S")), "{part}");
     }
     Ok(())
 }

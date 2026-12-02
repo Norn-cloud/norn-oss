@@ -23,6 +23,7 @@
 //! the native SQLite test driver; portable hosts supply their own engine.
 
 mod claim;
+mod definitions_fence;
 
 use std::collections::BTreeMap;
 use std::marker::PhantomData;

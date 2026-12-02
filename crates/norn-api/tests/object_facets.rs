@@ -237,8 +237,9 @@ fn past_the_scan_bound_every_count_is_a_lower_bound_of_the_truth() {
         .unwrap();
         assert!(scanned.lower_bound, "bound {bound}");
         assert_eq!(scanned.scan_limit, u64::try_from(bound).unwrap());
-        // The scan reads whole batches, so it may read past the bound; what it read, it counts exactly.
-        assert!(scanned.rows <= all.rows);
+        // A lower bound includes exactly one extra visible row, independent
+        // of the size and position of storage batches or denied rows.
+        assert_eq!(scanned.rows, u64::try_from(bound + 1).unwrap());
         for facet in &scanned.facets {
             let (values, nulls, other) = read(&scanned, &facet.property);
             let (truth, true_nulls, true_other) = read(&all, &facet.property);

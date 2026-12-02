@@ -56,6 +56,13 @@ pub trait ObjectAccess: Send + Sync {
         row: Option<&ObjectRecord>,
     ) -> Result<norn_kernel::authz::AccessRequest, Refusal>;
 
+    /// A local read's policy and data revision, captured before authorization.
+    /// Every read section must agree with this fence.
+    #[doc(hidden)]
+    fn read_version(&self) -> Option<(u64, Option<(u64, u64)>)> {
+        None
+    }
+
     /// Fault-injection seam for tests: called inside each locked read section
     /// of a page, after its opening head check and before its reads. A host
     /// mapping does nothing here.
@@ -601,7 +608,11 @@ pub(crate) fn locked<E: SqlEngine, T>(
     let cell = host.cell()?;
     let reader = cell.store().read();
     let version = version_of(&reader)?;
-    if *start.get_or_insert(version) != version {
+    if access
+        .read_version()
+        .is_some_and(|expected| expected != version)
+        || *start.get_or_insert(version) != version
+    {
         return Err(snapshot_moved());
     }
     access.within_snapshot();
@@ -669,6 +680,7 @@ pub(crate) fn scan_listed<E: SqlEngine>(
         let (held, catalog, marked) = locked(host, access, &mut start, |reader| {
             held_and_marked(host, reader, &seen)
         })?;
+        scan.version = start.unwrap_or_default();
         for (((readable, row), quarantined), markings) in seen.into_iter().zip(held).zip(marked) {
             if quarantined {
                 scan.quarantined = scan.quarantined.saturating_add(1);
@@ -682,19 +694,18 @@ pub(crate) fn scan_listed<E: SqlEngine>(
                     row,
                 ));
             }
-        }
-        scan.version = start.unwrap_or_default();
-        let visible = u64::try_from(scan.listed.len())
-            .unwrap_or(u64::MAX)
-            .saturating_add(scan.quarantined);
-        if visible > u64::try_from(max).unwrap_or(u64::MAX) {
-            return Ok(scan);
+            // Stop at the same visible coordinate irrespective of where a raw
+            // SQL batch ended. Denied rows cannot change totals or summaries.
+            let visible = scan
+                .listed
+                .len()
+                .saturating_add(usize::try_from(scan.quarantined).unwrap_or(usize::MAX));
+            if visible > max || scan.listed.len() >= want {
+                return Ok(scan);
+            }
         }
         if ended {
             scan.exhausted = true;
-            return Ok(scan);
-        }
-        if scan.listed.len() >= want {
             return Ok(scan);
         }
     }

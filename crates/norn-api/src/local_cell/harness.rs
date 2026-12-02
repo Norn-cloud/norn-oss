@@ -11,7 +11,7 @@ use std::ops::Deref;
 
 use norn_cell::MAIN_WORLD;
 
-use super::policy::{LocalObjectAccess, with_actor};
+use super::policy::{LocalObjectAccess, with_authority};
 use super::{LocalActor, LocalCell, LocalCellPacks};
 use crate::clock::Clock as _;
 use crate::object_review::get_object_findings;
@@ -110,15 +110,20 @@ impl ScenarioCell {
     ) -> Result<LocalObservationQuality, Refusal> {
         let cell = &self.cell;
         let _epoch = cell.definitions_epoch.read().map_err(Refusal::host)?;
+        let (version, snapshot) = cell.prepare_read()?;
         let actor_id = actor.map(|caller| caller.user_id.as_str());
-        let reviewed = with_actor(actor, || {
+        let reviewed = with_authority(actor, &cell.policies, &snapshot, || {
             get_object_findings(
                 &cell.host,
                 scope,
                 actor_id,
                 object_type,
                 id,
-                &LocalObjectAccess,
+                &LocalObjectAccess {
+                    snapshot: std::sync::Arc::clone(&snapshot),
+                    host: &cell.host,
+                    version,
+                },
             )
         })?;
         if !self.observed_source_subject(object_type, id)? {

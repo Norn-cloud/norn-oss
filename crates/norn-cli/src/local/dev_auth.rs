@@ -14,7 +14,7 @@ const DEV_AUTH_HEADERS_HINT: &str =
     "Send X-Norn-Dev-Token, X-Norn-Actor and X-Norn-Roles, with ?orgId=<org>&environmentId=<env>.";
 const DEV_AUTH_EXAMPLE: &str = "Example: curl -H \"X-Norn-Dev-Token: $NORN_DEV_TOKEN\" -H 'X-Norn-Actor: dev' -H 'X-Norn-Roles: admin' 'http://127.0.0.1:4040/v1/defs?orgId=org_demo&environmentId=dev'";
 
-const SINGLE_VALUED_HEADERS: [&str; 16] = [
+const SINGLE_VALUED_HEADERS: [&str; 18] = [
     "authorization",
     "x-norn-dev-token",
     "x-norn-org",
@@ -29,6 +29,8 @@ const SINGLE_VALUED_HEADERS: [&str; 16] = [
     "x-norn-user-id",
     "x-norn-roles",
     "x-norn-role",
+    "x-norn-represents-type",
+    "x-norn-represents-key",
     "content-length",
     "transfer-encoding",
 ];
@@ -250,7 +252,20 @@ pub(super) fn extract_actor(headers: &BTreeMap<String, Vec<String>>) -> Option<L
     if trimmed.is_empty() || roles.is_empty() {
         return None;
     }
-    Some(LocalActor::new(trimmed, roles))
+    let actor = LocalActor::new(trimmed, roles);
+    match (
+        single_header(headers, "x-norn-represents-type"),
+        single_header(headers, "x-norn-represents-key"),
+    ) {
+        (None, None) => Some(actor),
+        (Some(kind), Some(key)) if !kind.trim().is_empty() && !key.trim().is_empty() => {
+            Some(actor.representing(norn_ir::entitlement::ObjectRef {
+                object_type: norn_ir::ObjectTypeName(kind.to_owned()),
+                key: key.to_owned(),
+            }))
+        }
+        _ => None,
+    }
 }
 
 fn parse_role_list(raw: &str) -> Vec<String> {

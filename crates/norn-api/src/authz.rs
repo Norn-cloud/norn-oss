@@ -198,6 +198,15 @@ pub trait Authorizer: Send + Sync {
         None
     }
 
+    /// The committed definitions version whose policy decides the current
+    /// request, when this policy pins one. A governed action then runs and
+    /// commits only at exactly that version: a call whose authority came
+    /// from another version refuses before it writes. `None`, the default,
+    /// for a policy that is not versioned with the definitions.
+    fn authority_version(&self) -> Option<u64> {
+        None
+    }
+
     /// DEFS-REOPEN-1: whether this policy can serve a cell whose model has
     /// `object_types`, checked before an install writes it. A model the
     /// policy cannot serve would leave the cell unopenable after a restart.

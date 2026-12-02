@@ -13,6 +13,7 @@ pub use norn_authz::{
     PrincipalInput, ResourceInput, ScopeKey, UnboundProfile, VerifiedPrincipal, compile,
     compile_all_projected, infer_principal_attributes,
 };
+pub use norn_authz::{cedar_projection, expand_generic_access_rules};
 pub use norn_authz::{
     HOLDS_ROLE_ACTION, HoldsRoleKey, HoldsRolePdp, HoldsRolePolicy, PrincipalContext,
     PrincipalInputUnavailable, admit_principal_catalog, holds_role_keys,

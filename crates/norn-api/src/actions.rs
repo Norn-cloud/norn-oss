@@ -439,7 +439,11 @@ pub(crate) fn call_action_bound<E: SqlEngine>(
         active_pin,
     )?
     .ok_or_else(action_denied)?;
-    if query.version.is_some_and(|pin| pin != installed_version) {
+    let authority_moved = host
+        .authorizer
+        .authority_version()
+        .is_some_and(|authority| authority != installed_version);
+    if authority_moved || query.version.is_some_and(|pin| pin != installed_version) {
         return Err(stale_pin(&mut cell, approved, principal, attempt)?);
     }
     let model = cell.store().model().clone();
@@ -465,9 +469,10 @@ pub(crate) fn call_action_bound<E: SqlEngine>(
         now,
         trace,
     );
-    let outcome = match through_gate(
+    let outcome = fenced_gate_and_commit(
         host,
         &mut cell,
+        installed_version,
         &catalog,
         &kernel_call,
         &Admitted {
@@ -477,22 +482,44 @@ pub(crate) fn call_action_bound<E: SqlEngine>(
             attempt,
             definitions_version: query.version,
         },
-    )? {
-        Gated::Pending(pending) => return Ok(ActionAnswer::Pending(pending)),
-        Gated::Replayed(outcome) => *outcome,
-        Gated::Commit(approval) => commit_call(
-            host,
-            &mut cell,
-            &catalog,
-            &kernel_call,
-            approval.as_deref(),
-            attempt,
-        )?,
+    )?;
+    let outcome = match outcome {
+        Ok(outcome) => outcome,
+        Err(pending) => return Ok(ActionAnswer::Pending(pending)),
     };
     crate::step_pin::require_owned(cell.store(), action_id, &request.idempotency_key, attempt)?;
     let store = cell.store();
     let raw_hash = world_values(host, disclosure, store, actor);
     caller_receipt(store, action_id, request, outcome, raw_hash, key).map(ActionAnswer::Receipt)
+}
+
+/// The gate and the commit of one call, fenced at the definitions `version`
+/// that supplied its authority: every commit in it, retries included,
+/// rechecks that version inside its write transaction.
+fn fenced_gate_and_commit<E: SqlEngine>(
+    host: &DevHost<E>,
+    cell: &mut crate::host::ActionCell<E>,
+    version: u64,
+    catalog: &TypeCatalog<'_>,
+    kernel_call: &norn_kernel::ActionCall<'_>,
+    admitted: &Admitted<'_>,
+) -> Result<Result<ActionOutcome, crate::approvals::PendingAction>, Refusal> {
+    cell.with_definitions_version(version, |cell| {
+        match through_gate(host, cell, catalog, kernel_call, admitted)? {
+            Gated::Pending(pending) => Ok(Err(pending)),
+            Gated::Replayed(outcome) => Ok(Ok(*outcome)),
+            Gated::Commit(approval) => commit_call(
+                host,
+                cell,
+                catalog,
+                kernel_call,
+                approval.as_deref(),
+                admitted.attempt,
+            )
+            .map(Ok),
+        }
+    })
+    .map_err(Refusal::host)?
 }
 
 fn authorize_action_call<'a, E: SqlEngine>(

@@ -43,7 +43,25 @@ use crate::routes::{DefinitionsQuery, DefsResponse, get_defs};
 use crate::scope::{CellScope, ScopeQuery};
 
 use self::access_eval::PolicySnapshot;
-use self::policy::{LocalDisclosure, LocalObjectAccess, LocalPolicy, STANDARD_ROLES, with_actor};
+use self::policy::{
+    LocalDisclosure, LocalObjectAccess, LocalPolicy, PolicySlot, STANDARD_ROLES, with_actor,
+    with_authority,
+};
+
+/// A read's data fence and the policy snapshot captured with it.
+type ReadAuthority = ((u64, Option<(u64, u64)>), Arc<PolicySnapshot>);
+
+/// Test seam run once by [`LocalCell::call_action`].
+#[cfg(test)]
+type AuthorityHook = Box<dyn FnOnce(&LocalCell)>;
+
+#[cfg(test)]
+thread_local! {
+    /// Test seam: runs once in [`LocalCell::call_action`] after the call's
+    /// authority is captured and before the call runs under it.
+    static AFTER_ACTION_AUTHORITY: std::cell::RefCell<Option<AuthorityHook>> =
+        const { std::cell::RefCell::new(None) };
+}
 
 /// Deterministic default starting timestamp (`2026-01-01T00:00:00Z`).
 pub const DEFAULT_LOCAL_CLOCK_MS: u64 = 1_767_225_600_000;
@@ -170,7 +188,7 @@ pub struct LocalCell {
     clock: ManualClock,
     kinds: DefinitionKinds,
     disclosure: LocalDisclosure,
-    policies: Arc<RwLock<PolicySnapshot>>,
+    policies: PolicySlot,
     /// Serializes definitions apply + policy snapshot refresh against all reads
     /// and action calls so no request can observe a new revision under stale
     /// authorization rules.
@@ -217,7 +235,7 @@ impl LocalCell {
         scope.admit(Some(&scope.org_id), Some(&scope.environment_id))?;
         let base = decode_base_artifacts(packs.base_artifacts)?;
         let store = open_or_provision_store(engine, &scope, &base, clock_ms)?;
-        let policies = Arc::new(RwLock::new(PolicySnapshot::default()));
+        let policies: PolicySlot = Arc::new(RwLock::new(Arc::new(PolicySnapshot::default())));
         let policy = LocalPolicy {
             scope: scope.clone(),
             policies: Arc::clone(&policies),
@@ -251,7 +269,7 @@ impl LocalCell {
         Ok(cell)
     }
 
-    fn write_policy_snapshot(&self, snapshot: PolicySnapshot) {
+    fn write_policy_snapshot(&self, snapshot: Arc<PolicySnapshot>) {
         match self.policies.write() {
             Ok(mut slot) => *slot = snapshot,
             Err(poisoned) => *poisoned.into_inner() = snapshot,
@@ -259,24 +277,57 @@ impl LocalCell {
     }
 
     fn refresh_policies(&self) -> Result<(), Refusal> {
-        let computed = self
-            .host
-            .active_definitions()
-            .and_then(|active| match active {
-                Some(installed) => PolicySnapshot::from_canonical_set(&installed.canonical_set),
-                None => Ok(PolicySnapshot::default()),
-            });
-        match computed {
-            Ok(snapshot) => {
-                self.write_policy_snapshot(snapshot);
-                Ok(())
-            }
-            Err(err) => {
-                self.write_policy_snapshot(PolicySnapshot::fail_closed());
-                Err(err)
-            }
+        self.prepare_read().map(|_authority| ())
+    }
+
+    /// Capture one immutable policy snapshot and its data fence from the
+    /// same reader, so the snapshot's definitions version and the data
+    /// version are one committed cut. A racing commit or refresh retries
+    /// once instead of denying a valid read; a second failure fails closed.
+    fn prepare_read(&self) -> Result<ReadAuthority, Refusal> {
+        self.capture_authority()
+            .or_else(|_raced| self.capture_authority())
+            .inspect_err(|_error| {
+                self.write_policy_snapshot(Arc::new(PolicySnapshot::fail_closed()));
+            })
+    }
+
+    fn capture_authority(&self) -> Result<ReadAuthority, Refusal> {
+        let cell = self.host.cell()?;
+        let reader = cell.store().read();
+        let version = crate::object_routes::version_of(&reader)?;
+        let identity = reader
+            .active_definitions_identity()
+            .map_err(Refusal::host)?;
+        let cached = Arc::clone(&*self.policies.read().map_err(Refusal::host)?);
+        let snapshot = if cached.needs_refresh(identity.as_ref()) {
+            let mut snapshot = match reader.installed_definitions(None).map_err(Refusal::host)? {
+                Some(installed) => PolicySnapshot::from_canonical_set(&installed.canonical_set)?,
+                None => PolicySnapshot::default(),
+            };
+            snapshot.identity = identity;
+            let snapshot = Arc::new(snapshot);
+            self.write_policy_snapshot(Arc::clone(&snapshot));
+            snapshot
+        } else {
+            cached
+        };
+        if crate::object_routes::version_of(&reader)? != version {
+            return Err(crate::object_routes::snapshot_moved());
+        }
+        Ok((version, snapshot))
+    }
+
+    #[cfg(test)]
+    fn after_action_authority(&self) {
+        if let Some(hook) = AFTER_ACTION_AUTHORITY.with(|slot| slot.borrow_mut().take()) {
+            hook(self);
         }
     }
+
+    #[cfg(not(test))]
+    #[allow(clippy::unused_self, reason = "the test build runs a seam here")]
+    const fn after_action_authority(&self) {}
 
     /// Physical scope bound to this cell.
     #[must_use]
@@ -356,7 +407,11 @@ impl LocalCell {
         let applied = with_actor(actor, || {
             apply_definitions(&self.host, scope, actor_id, &self.kinds, body, now_ms)
         })?;
-        self.refresh_policies()?;
+        // The apply already committed. A racing foreign commit may invalidate
+        // this refresh, but must not turn a successful apply into a retry.
+        // prepare_read invalidates the cache on failure; the next operation
+        // must refresh it before using authority.
+        let _refreshed = self.refresh_policies();
         Ok(applied)
     }
 
@@ -383,10 +438,19 @@ impl LocalCell {
             return Err(crate::actions::action_denied());
         }
         let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+        // The call is authorized, run and fenced at this snapshot's version
+        // (`Authorizer::authority_version`), never at a version read later.
+        // The caller's own pin, if any, stays the only version in the call's
+        // identity.
+        let (_data_version, snapshot) = self.prepare_read()?;
+        if snapshot.version().is_none() {
+            return Err(crate::actions::action_denied());
+        }
+        self.after_action_authority();
         let actor_id = actor.map(|caller| caller.user_id.as_str());
         let request = decode_action_request(body)?;
         let now = self.clock.now();
-        with_actor(actor, || {
+        with_authority(actor, &self.policies, &snapshot, || {
             call_action(
                 &self.host,
                 query,
@@ -410,16 +474,22 @@ impl LocalCell {
         object_type: &str,
         params: &ObjectQueryParams,
     ) -> Result<DisclosedObjectQueryPage, Refusal> {
+        self.admit_read(scope, actor)?;
         let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+        let (version, snapshot) = self.prepare_read()?;
         let actor_id = actor.map(|caller| caller.user_id.as_str());
-        with_actor(actor, || {
+        with_authority(actor, &self.policies, &snapshot, || {
             get_object_query(
                 &self.host,
                 scope,
                 actor_id,
                 object_type,
                 params,
-                &LocalObjectAccess,
+                &LocalObjectAccess {
+                    snapshot: Arc::clone(&snapshot),
+                    host: &self.host,
+                    version,
+                },
             )
         })
     }
@@ -435,17 +505,35 @@ impl LocalCell {
         object_type: &str,
         id: &str,
     ) -> Result<DisclosedQueriedObject, Refusal> {
+        self.admit_read(scope, actor)?;
         let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+        let (version, snapshot) = self.prepare_read()?;
         let actor_id = actor.map(|caller| caller.user_id.as_str());
-        with_actor(actor, || {
+        with_authority(actor, &self.policies, &snapshot, || {
             get_queried_object(
                 &self.host,
                 scope,
                 actor_id,
                 object_type,
                 id,
-                &LocalObjectAccess,
+                &LocalObjectAccess {
+                    snapshot: Arc::clone(&snapshot),
+                    host: &self.host,
+                    version,
+                },
             )
         })
+    }
+
+    fn admit_read(&self, scope: &ScopeQuery, actor: Option<&LocalActor>) -> Result<(), Refusal> {
+        if actor.is_none_or(|caller| !caller.is_valid())
+            || self
+                .scope()
+                .admit(scope.org_id.as_deref(), scope.environment_id.as_deref())
+                .is_err()
+        {
+            return Err(crate::authz::read_denied());
+        }
+        Ok(())
     }
 }

@@ -476,7 +476,7 @@ fn parse_opt_actor(obj: &RuntimeObject, ctx: &str) -> Result<Option<LocalActor>,
     let actor_obj = val
         .as_object()
         .ok_or_else(|| format!("{ctx}: `actor` must be a JSON object"))?;
-    reject_unknown_keys(actor_obj, &["userId", "roles"], &actor_ctx)?;
+    reject_unknown_keys(actor_obj, &["userId", "roles", "represents"], &actor_ctx)?;
     let user_id = req_string(actor_obj, "userId", &actor_ctx)?;
     let roles_val = actor_obj
         .get("roles")
@@ -493,7 +493,20 @@ fn parse_opt_actor(obj: &RuntimeObject, ctx: &str) -> Result<Option<LocalActor>,
             .ok_or_else(|| format!("{actor_ctx}.roles[{idx}]: role must be a string"))?;
         roles.push(role.to_owned());
     }
-    Ok(Some(LocalActor::new(user_id, roles)))
+    let actor = LocalActor::new(user_id, roles);
+    let actor = if let Some(represents) = actor_obj.get("represents") {
+        let resource: norn_ir::entitlement::ObjectRef = norn_ir::runtime::decode(represents)
+            .map_err(|error| format!("{actor_ctx}.represents: {error}"))?;
+        if resource.object_type.as_str().trim().is_empty() || resource.key.trim().is_empty() {
+            return Err(format!(
+                "{actor_ctx}.represents: objectType and key must be non-blank strings"
+            ));
+        }
+        actor.representing(resource)
+    } else {
+        actor
+    };
+    Ok(Some(actor))
 }
 
 fn parse_expect(obj: &RuntimeObject, allowed: &[&str], ctx: &str) -> Result<StepExpect, String> {
