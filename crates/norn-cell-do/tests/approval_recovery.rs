@@ -18,8 +18,8 @@
 use std::path::{Path, PathBuf};
 
 use super::step_cell::{
-    APPROVER, Cell, DERIVES_LOSS, FLOW_ID, MELT_ACTION, NAMES, NOW, OPERATOR, REVOKED, SCOPE, call,
-    call_with, cell_on, melt_body, melt_store_on,
+    APPROVER, Cell, DERIVES_LOSS, FLOW_ID, MELT_ACTION, NAMES, NOW, OPERATOR, REVOKED, SCOPE,
+    admit_and_install, call, call_with, cell_on, melt_body, melt_store_on,
 };
 use norn_api::timers::{DueWork, next_due, run_due};
 use norn_cell::engine::{
@@ -48,26 +48,10 @@ fn store(path: &Path) -> CellStore<NativeEngine> {
 
 /// Install the approval gating the melt action, deciders `admin`.
 fn gate<E: SqlEngine>(cell: &Cell<E>) {
-    let mut body = json!({ "kind": "approval", "id": APPROVAL_ID, "payload": {
+    let body = json!({ "kind": "approval", "id": APPROVAL_ID, "payload": {
         "action": MELT_ACTION, "decider": { "roles": ["admin"] },
         "question": "Convert this melt?", "risk": "high" } });
-    let (status, admitted) = call(
-        cell,
-        "POST",
-        "/v1/definitions:admit",
-        OPERATOR,
-        &body.to_string(),
-    );
-    assert_eq!(status, 200, "{admitted}");
-    body["signoff"] = json!({ "restatementSha256": admitted["restatementSha256"] });
-    let (status, installed) = call(
-        cell,
-        "POST",
-        "/v1/definitions:install",
-        OPERATOR,
-        &body.to_string(),
-    );
-    assert_eq!(status, 200, "{installed}");
+    admit_and_install(cell, body, None);
 }
 
 /// The melt object as the operator reads it: its status and document.
@@ -447,27 +431,10 @@ fn revise_gate_from<E: SqlEngine>(cell: &Cell<E>, revision: u64) {
     } else {
         format!("Convert this melt now ({revision})?")
     };
-    let mut body = json!({ "kind": "approval", "id": APPROVAL_ID, "payload": {
+    let body = json!({ "kind": "approval", "id": APPROVAL_ID, "payload": {
         "action": MELT_ACTION, "decider": { "roles": ["admin"] },
         "question": question, "risk": "high" } });
-    let (status, admitted) = call(
-        cell,
-        "POST",
-        "/v1/definitions:admit",
-        OPERATOR,
-        &body.to_string(),
-    );
-    assert_eq!(status, 200, "{admitted}");
-    body["signoff"] = json!({ "restatementSha256": admitted["restatementSha256"] });
-    body["expectedVersion"] = json!(revision);
-    let (status, installed) = call(
-        cell,
-        "POST",
-        "/v1/definitions:install",
-        OPERATOR,
-        &body.to_string(),
-    );
-    assert_eq!(status, 200, "{installed}");
+    admit_and_install(cell, body, Some(revision));
 }
 
 /// APPROVAL-RECOVERY-UPGRADE (S9): a cell whose approval was recorded

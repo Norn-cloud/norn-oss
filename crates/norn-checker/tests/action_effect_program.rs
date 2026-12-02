@@ -61,13 +61,7 @@ fn action_artifact(effect_program: serde_json::Value) -> ArtifactEnvelope {
 }
 
 fn action_artifact_with_ui_effects(ui_effects: serde_json::Value) -> ArtifactEnvelope {
-    let mut artifact = action_artifact(serde_json::json!({
-        "kind": "upsert_input_object",
-        "objectIdField": "objectId",
-        "objectKind": "custom.Record",
-        "entityArtifactId": "custom.entity.record",
-        "entityArtifactVersion": "1.0.0"
-    }));
+    let mut artifact = action_artifact(upsert());
     let mut payload = serde_json::to_value(&artifact.payload).expect("payload should encode");
     payload
         .get_mut("payload")
@@ -80,13 +74,7 @@ fn action_artifact_with_ui_effects(ui_effects: serde_json::Value) -> ArtifactEnv
 
 #[test]
 fn action_payload_and_schemas_are_closed_before_promotion() {
-    let mut unknown_payload = action_artifact(serde_json::json!({
-        "kind": "upsert_input_object",
-        "objectIdField": "objectId",
-        "objectKind": "custom.Record",
-        "entityArtifactId": "custom.entity.record",
-        "entityArtifactVersion": "1.0.0"
-    }));
+    let mut unknown_payload = action_artifact(upsert());
     let mut payload =
         serde_json::to_value(&unknown_payload.payload).expect("payload should encode");
     payload["payload"]["unverifiedEffect"] = serde_json::json!(true);
@@ -99,13 +87,7 @@ fn action_payload_and_schemas_are_closed_before_promotion() {
             && diagnostic.path.as_deref() == Some("payload.unverifiedEffect")
     }));
 
-    let mut ignored_keyword = action_artifact(serde_json::json!({
-        "kind": "upsert_input_object",
-        "objectIdField": "objectId",
-        "objectKind": "custom.Record",
-        "entityArtifactId": "custom.entity.record",
-        "entityArtifactVersion": "1.0.0"
-    }));
+    let mut ignored_keyword = action_artifact(upsert());
     let mut payload =
         serde_json::to_value(&ignored_keyword.payload).expect("payload should encode");
     payload["payload"]["inputSchema"]["properties"]["value"]["minimum"] = serde_json::json!(0);
@@ -121,13 +103,7 @@ fn action_payload_and_schemas_are_closed_before_promotion() {
 
 #[test]
 fn closed_upsert_input_object_program_is_admitted() {
-    let artifact = action_artifact(serde_json::json!({
-        "kind": "upsert_input_object",
-        "objectIdField": "objectId",
-        "objectKind": "custom.Record",
-        "entityArtifactId": "custom.entity.record",
-        "entityArtifactVersion": "1.0.0"
-    }));
+    let artifact = action_artifact(upsert());
 
     assert!(artifact.validate().is_ok());
 }
@@ -140,24 +116,14 @@ fn create_only_upsert_can_omit_object_id_but_default_upsert_cannot() {
         artifact.payload = serde_json::from_value(payload).expect("payload decodes");
     };
 
-    let mut create_only = action_artifact(serde_json::json!({
-        "kind": "upsert_input_object",
-        "objectIdField": "objectId",
-        "objectKind": "custom.Record",
-        "entityArtifactId": "custom.entity.record",
-        "entityArtifactVersion": "1.0.0",
-        "writeMode": { "kind": "create_only" }
-    }));
+    let mut create_only = action_artifact(upsert_with(
+        "writeMode",
+        serde_json::json!({ "kind": "create_only" }),
+    ));
     omit_object_id(&mut create_only);
     assert!(create_only.validate().is_ok());
 
-    let mut upsert = action_artifact(serde_json::json!({
-        "kind": "upsert_input_object",
-        "objectIdField": "objectId",
-        "objectKind": "custom.Record",
-        "entityArtifactId": "custom.entity.record",
-        "entityArtifactVersion": "1.0.0"
-    }));
+    let mut upsert = action_artifact(upsert());
     omit_object_id(&mut upsert);
     let diagnostics = upsert
         .validate()
@@ -176,14 +142,7 @@ fn upsert_write_modes_are_closed_and_draft_mode_is_well_formed() {
         serde_json::json!({"kind": "draft_only", "lifecycle": "status"}),
         serde_json::json!({"kind": "draft_only", "lifecycle": "Bad Status", "state": "draft"}),
     ] {
-        let artifact = action_artifact(serde_json::json!({
-            "kind": "upsert_input_object",
-            "objectIdField": "objectId",
-            "objectKind": "custom.Record",
-            "entityArtifactId": "custom.entity.record",
-            "entityArtifactVersion": "1.0.0",
-            "writeMode": write_mode
-        }));
+        let artifact = action_artifact(upsert_with("writeMode", write_mode));
         let diagnostics = artifact
             .validate()
             .expect_err("malformed upsert write modes must fail closed");
@@ -199,14 +158,10 @@ fn upsert_write_modes_are_closed_and_draft_mode_is_well_formed() {
         );
     }
 
-    let artifact = action_artifact(serde_json::json!({
-        "kind": "upsert_input_object",
-        "objectIdField": "objectId",
-        "objectKind": "custom.Record",
-        "entityArtifactId": "custom.entity.record",
-        "entityArtifactVersion": "1.0.0",
-        "writeMode": {"kind": "draft_only", "lifecycle": "status", "state": "draft"}
-    }));
+    let artifact = action_artifact(upsert_with(
+        "writeMode",
+        serde_json::json!({"kind": "draft_only", "lifecycle": "status", "state": "draft"}),
+    ));
     assert!(artifact.validate().is_ok());
 }
 
@@ -350,16 +305,9 @@ fn fire_transition_names_its_lifecycle_and_transition_by_member_id() {
     }
 
     // The transition members belong to `fire_transition` only.
-    let diagnostics = action_artifact(serde_json::json!({
-        "kind": "upsert_input_object",
-        "objectIdField": "objectId",
-        "objectKind": "custom.Record",
-        "entityArtifactId": "custom.entity.record",
-        "entityArtifactVersion": "1.0.0",
-        "transition": "approve"
-    }))
-    .validate()
-    .expect_err("an upsert carries no transition");
+    let diagnostics = action_artifact(upsert_with("transition", serde_json::json!("approve")))
+        .validate()
+        .expect_err("an upsert carries no transition");
     assert!(diagnostics.iter().any(|diagnostic| {
         diagnostic.code == "action.validation.invalid_effect_program"
             && diagnostic.path.as_deref() == Some("payload.effectProgram.transition")
@@ -374,6 +322,14 @@ fn upsert() -> serde_json::Value {
         "entityArtifactId": "custom.entity.record",
         "entityArtifactVersion": "1.0.0"
     })
+}
+
+/// `upsert` with `member` set to `value`.
+#[allow(clippy::indexing_slicing, reason = "test-only fixture edit")]
+fn upsert_with(member: &str, value: serde_json::Value) -> serde_json::Value {
+    let mut program = upsert();
+    program[member] = value;
+    program
 }
 
 /// `action_artifact` with its input schema edited by `edit`.

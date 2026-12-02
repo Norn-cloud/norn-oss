@@ -4,6 +4,7 @@
     missing_docs,
     reason = "protected challenge regression tests"
 )]
+use norn_checker::obligations::specialisation::{PriorEvidence, SpecialisationChallenge};
 use norn_checker::obligations::{ApprovedContract, Challenge, ChallengeError, DefinitionSource};
 use norn_checker::verification::LawWriter;
 use serde_json::{Value, json};
@@ -176,18 +177,17 @@ fn exact_raw_literals_survive_or_are_refused_before_projection() {
     // A payload number that typed JsonValue reduces to f64 may never share
     // identity silently. Exact representable integers pass ingress; lossy ones refuse.
     assert!(DefinitionSource::parse(&make("9007199254740992"), "[]").is_ok());
-    assert_eq!(
-        DefinitionSource::parse(&make("1e-999999"), "[]").err(),
-        Some(ChallengeError::LossyInput)
-    );
-    assert_eq!(
-        DefinitionSource::parse(&make("9007199254740993"), "[]").err(),
-        Some(ChallengeError::LossyInput)
-    );
-    assert_eq!(
-        DefinitionSource::parse(&make("1.0000000000000000000000000001"), "[]").err(),
-        Some(ChallengeError::LossyInput)
-    );
+    for literal in [
+        "1e-999999",
+        "9007199254740993",
+        "1.0000000000000000000000000001",
+    ] {
+        assert_eq!(
+            DefinitionSource::parse(&make(literal), "[]").err(),
+            Some(ChallengeError::LossyInput),
+            "{literal}"
+        );
+    }
     assert_eq!(
         DefinitionSource::parse("[]", &make("9007199254740993")).err(),
         Some(ChallengeError::LossyInput)
@@ -224,16 +224,22 @@ fn stale_source_or_base_and_aggregate_exhaustion_are_not_success() {
         Some(ChallengeError::Limit)
     );
 }
-#[test]
-fn aggregate_goal_budget_refuses_before_materializing_per_law_inventory() {
+/// The first three fixture artifacts plus `count` renamed copies of the fourth (a law).
+fn many_laws(count: usize) -> Vec<Value> {
     let original = pool();
-    let mut large = original[..3].to_vec();
-    for index in 0..1_000 {
+    let mut laws = original[..3].to_vec();
+    for index in 0..count {
         let mut law = original[3].clone();
         law["artifactId"] = json!(format!("erpnext.law_{index}"));
         law["payload"]["id"] = json!(format!("erpnext.law_{index}"));
-        large.push(law);
+        laws.push(law);
     }
+    laws
+}
+
+#[test]
+fn aggregate_goal_budget_refuses_before_materializing_per_law_inventory() {
+    let large = many_laws(1_000);
     let source = source(&large);
     let authority = approve(&source);
     assert_eq!(
@@ -288,14 +294,7 @@ fn an_artifact_and_a_transition_with_the_same_display_name_remain_distinct_write
 }
 #[test]
 fn huge_writer_ids_cannot_multiply_into_unbounded_goal_allocations() {
-    let original = pool();
-    let mut pool = original[..3].to_vec();
-    for index in 0..500 {
-        let mut law = original[3].clone();
-        law["artifactId"] = json!(format!("erpnext.law_{index}"));
-        law["payload"]["id"] = json!(format!("erpnext.law_{index}"));
-        pool.push(law);
-    }
+    let mut pool = many_laws(500);
     pool.push(rule(&"w".repeat(4_194_304)));
     assert_eq!(
         DefinitionSource::parse(&serde_json::to_string(&pool).expect("source"), "[]").err(),
@@ -338,14 +337,7 @@ fn dependency_fanout_does_not_copy_a_large_source_id_per_edge() {
 
 #[test]
 fn goal_byte_preflight_is_independent_of_goal_count_and_ingress_limits() {
-    let original = pool();
-    let mut pool = original[..3].to_vec();
-    for index in 0..50 {
-        let mut law = original[3].clone();
-        law["artifactId"] = json!(format!("erpnext.law_{index}"));
-        law["payload"]["id"] = json!(format!("erpnext.law_{index}"));
-        pool.push(law);
-    }
+    let mut pool = many_laws(50);
     let authority = approve(&source(&pool));
     for index in 0..100 {
         pool.push(rule(&format!("writer_{index}_{}", "w".repeat(256))));
@@ -1122,7 +1114,6 @@ fn transition_frames_only_assess_conditional_preservation() {
 #[test]
 fn conjunctive_layer_reuses_only_current_safety_records() {
     use norn_checker::obligations::evidence::EvidenceTool;
-    use norn_checker::obligations::specialisation::PriorEvidence;
     let documents = pool();
     let base_source = source(&documents);
     let base_contract = approve(&base_source);
@@ -1292,13 +1283,12 @@ fn fire_transition_action(
     })
 }
 
-fn record_goal_evidence(
-    challenge: &Challenge,
-    goal_index: usize,
-) -> (
+type GoalEvidence = (
     norn_checker::obligations::evidence::EvidencePins,
     norn_checker::obligations::evidence::EvidenceRecord,
-) {
+);
+
+fn record_goal_evidence(challenge: &Challenge, goal_index: usize) -> GoalEvidence {
     use norn_checker::obligations::evidence::EvidenceTool;
     let pins = challenge
         .evidence_pins(
@@ -1328,14 +1318,46 @@ fn goal_index(challenge: &Challenge, law: &str, kind: &str, writer: Option<&LawW
         .expect("goal index")
 }
 
+fn priors(records: &[GoalEvidence]) -> Vec<PriorEvidence<'_>> {
+    records
+        .iter()
+        .map(|(pins, record)| PriorEvidence {
+            pins,
+            result_sha256: &record.result_sha256,
+            record,
+        })
+        .collect()
+}
+
+/// Approves `extension` over `base_docs` and challenges it against the
+/// approved base under specialisation.
+fn specialise(
+    extension: &[Value],
+    base_docs: &[Value],
+    (base_contract, base_source): (&ApprovedContract, &DefinitionSource),
+    prior: &[PriorEvidence<'_>],
+) -> SpecialisationChallenge {
+    let source = DefinitionSource::parse(
+        &serde_json::to_string(extension).expect("extension"),
+        &serde_json::to_string(base_docs).expect("base"),
+    )
+    .expect("specialised source");
+    approve(&source)
+        .challenge_under_specialisation(
+            &source,
+            &BTreeSet::new(),
+            base_contract,
+            base_source,
+            prior,
+        )
+        .expect("projected specialisation")
+}
+
 fn multilayer_projected_base() -> (
     Vec<Value>,
     DefinitionSource,
     ApprovedContract,
-    Vec<(
-        norn_checker::obligations::evidence::EvidencePins,
-        norn_checker::obligations::evidence::EvidenceRecord,
-    )>,
+    Vec<GoalEvidence>,
 ) {
     let documents = pool();
     let layer1 = documents[..3].to_vec();
@@ -1385,35 +1407,20 @@ fn disjoint_lot_artifacts() -> (Value, Value) {
 
 #[test]
 fn projected_safety_reuses_disjoint_entity_and_action_across_multilayer_base() {
-    use norn_checker::obligations::specialisation::{PROJECTED_RULE, PriorEvidence};
+    use norn_checker::obligations::specialisation::PROJECTED_RULE;
 
     let (flattened_base, base_source, base_contract, records) = multilayer_projected_base();
-    let prior: Vec<PriorEvidence<'_>> = records
-        .iter()
-        .map(|(pins, record)| PriorEvidence {
-            pins,
-            result_sha256: &record.result_sha256,
-            record,
-        })
-        .collect();
+    let prior = priors(&records);
 
     // (a) Unrelated new entity + action on that new entity preserves base safety
     //     reuse under specialisation-projected/1, even with shifted writer indices.
     let (lot, lot_action) = disjoint_lot_artifacts();
-    let disjoint_source = DefinitionSource::parse(
-        &serde_json::to_string(&[lot, lot_action]).expect("disjoint ext"),
-        &serde_json::to_string(&flattened_base).expect("flattened base"),
-    )
-    .expect("disjoint source");
-    let disjoint_result = approve(&disjoint_source)
-        .challenge_under_specialisation(
-            &disjoint_source,
-            &BTreeSet::new(),
-            &base_contract,
-            &base_source,
-            &prior,
-        )
-        .expect("disjoint projected specialisation");
+    let disjoint_result = specialise(
+        &[lot, lot_action],
+        &flattened_base,
+        (&base_contract, &base_source),
+        &prior,
+    );
     assert_eq!(disjoint_result.reused.len(), 3);
     assert!(
         disjoint_result
@@ -1447,17 +1454,10 @@ fn projected_safety_reuses_disjoint_entity_and_action_across_multilayer_base() {
 
 #[test]
 fn projected_safety_forces_recheck_when_new_writer_touches_base_law_subject() {
-    use norn_checker::obligations::specialisation::{PROJECTED_RULE, PriorEvidence};
+    use norn_checker::obligations::specialisation::PROJECTED_RULE;
 
     let (flattened_base, base_source, base_contract, records) = multilayer_projected_base();
-    let prior: Vec<PriorEvidence<'_>> = records
-        .iter()
-        .map(|(pins, record)| PriorEvidence {
-            pins,
-            result_sha256: &record.result_sha256,
-            record,
-        })
-        .collect();
+    let prior = priors(&records);
 
     // (b) Adding a new writer targeting a base law's subject forces recheck for
     //     that law while leaving untouched sibling base laws reusable.
@@ -1470,20 +1470,12 @@ fn projected_safety_forces_recheck_when_new_writer_touches_base_law_subject() {
         "status",
         "shipped",
     );
-    let touching_source = DefinitionSource::parse(
-        &serde_json::to_string(&[lot, lot_action, sales_action]).expect("touching ext"),
-        &serde_json::to_string(&flattened_base).expect("flattened base"),
-    )
-    .expect("touching source");
-    let touching_result = approve(&touching_source)
-        .challenge_under_specialisation(
-            &touching_source,
-            &BTreeSet::new(),
-            &base_contract,
-            &base_source,
-            &prior,
-        )
-        .expect("touching projected specialisation");
+    let touching_result = specialise(
+        &[lot, lot_action, sales_action],
+        &flattened_base,
+        (&base_contract, &base_source),
+        &prior,
+    );
     let expected_po_init = goal_index(
         &touching_result.challenge,
         "erpnext.approved_amount.law",
@@ -1548,7 +1540,7 @@ fn interface_projected_base() -> (Vec<Value>, Value, Value) {
 
 #[test]
 fn projected_safety_forces_recheck_on_new_interface_implementer_and_refuses_weakening() {
-    use norn_checker::obligations::specialisation::{PROJECTED_RULE, PriorEvidence};
+    use norn_checker::obligations::specialisation::PROJECTED_RULE;
 
     let (base_docs, sales_order, iface_law) = interface_projected_base();
     let base_source = source(&base_docs);
@@ -1569,20 +1561,12 @@ fn projected_safety_forces_recheck_on_new_interface_implementer_and_refuses_weak
     unrelated["artifactId"] = json!("jewelry.Assay.entity");
     unrelated["namespace"] = json!("jewelry");
     unrelated["payload"]["objectType"]["name"] = json!("jewelry.Assay");
-    let control_source = DefinitionSource::parse(
-        &serde_json::to_string(&[unrelated]).expect("unrelated"),
-        &serde_json::to_string(&base_docs).expect("base"),
-    )
-    .expect("control source");
-    let control_result = approve(&control_source)
-        .challenge_under_specialisation(
-            &control_source,
-            &BTreeSet::new(),
-            &base_contract,
-            &base_source,
-            &prior,
-        )
-        .expect("control projected reuse");
+    let control_result = specialise(
+        &[unrelated],
+        &base_docs,
+        (&base_contract, &base_source),
+        &prior,
+    );
     assert_eq!(control_result.reused.len(), 1);
     assert_eq!(control_result.reused[0].rule, PROJECTED_RULE);
 
@@ -1600,20 +1584,12 @@ fn projected_safety_forces_recheck_on_new_interface_implementer_and_refuses_weak
         "status",
         "submit",
     );
-    let impl_source = DefinitionSource::parse(
-        &serde_json::to_string(&[gold_order, gold_action]).expect("implementer ext"),
-        &serde_json::to_string(&base_docs).expect("base"),
-    )
-    .expect("implementer source");
-    let impl_result = approve(&impl_source)
-        .challenge_under_specialisation(
-            &impl_source,
-            &BTreeSet::new(),
-            &base_contract,
-            &base_source,
-            &prior,
-        )
-        .expect("implementer projected check");
+    let impl_result = specialise(
+        &[gold_order, gold_action],
+        &base_docs,
+        (&base_contract, &base_source),
+        &prior,
+    );
     assert_eq!(impl_result.reused, []);
 
     // (d) Weakening a protected base law still fails admission.
@@ -1638,17 +1614,10 @@ fn projected_safety_forces_recheck_on_new_interface_implementer_and_refuses_weak
 
 #[test]
 fn projected_safety_forces_recheck_on_v2_extension_targeting_base_law_subject() {
-    use norn_checker::obligations::specialisation::{PROJECTED_RULE, PriorEvidence};
+    use norn_checker::obligations::specialisation::PROJECTED_RULE;
 
     let (flattened_base, base_source, base_contract, records) = multilayer_projected_base();
-    let prior: Vec<PriorEvidence<'_>> = records
-        .iter()
-        .map(|(pins, record)| PriorEvidence {
-            pins,
-            result_sha256: &record.result_sha256,
-            record,
-        })
-        .collect();
+    let prior = priors(&records);
 
     // Adding a V2Extension targeting erpnext.SalesOrder widens SalesOrder, so
     // SalesOrder base laws must recheck while PurchaseOrder base law still reuses.
@@ -1663,20 +1632,12 @@ fn projected_safety_forces_recheck_on_v2_extension_targeting_base_law_subject() 
             "properties": [{"id": "jewelry__tag", "type": {"kind": "boolean"}}]
         }
     });
-    let ext_source = DefinitionSource::parse(
-        &serde_json::to_string(&[ext]).expect("v2 ext"),
-        &serde_json::to_string(&flattened_base).expect("flattened base"),
-    )
-    .expect("v2 ext source");
-    let result = approve(&ext_source)
-        .challenge_under_specialisation(
-            &ext_source,
-            &BTreeSet::new(),
-            &base_contract,
-            &base_source,
-            &prior,
-        )
-        .expect("v2 ext projected check");
+    let result = specialise(
+        &[ext],
+        &flattened_base,
+        (&base_contract, &base_source),
+        &prior,
+    );
     let expected_po_init = goal_index(
         &result.challenge,
         "erpnext.approved_amount.law",

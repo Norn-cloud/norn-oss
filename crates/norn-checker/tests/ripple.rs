@@ -346,65 +346,32 @@ fn budget_exhaustion_fails_closed_with_unknown_and_no_silent_truncation() {
     let c = entity_v2("b.C", "b.C", Some("b.B"), &[], &[dep("b.B", "entity")]);
     let set = vec![a, b, c];
 
-    let node_refused = compute_ripple_effects_with_budget(
-        &set,
-        &set,
-        &["b.A".to_owned()],
-        Budget {
-            max_nodes: 2,
-            max_edges: 100,
-            max_steps: 1000,
-        },
-    );
-    assert_eq!(node_refused.status, RippleStatus::Unknown);
-    assert_eq!(node_refused.ripples, Vec::new());
-    assert_eq!(
-        node_refused
-            .budget_exceeded
-            .as_ref()
-            .map(|r| r.resource.as_str()),
-        Some("nodes")
-    );
-
-    let edge_refused = compute_ripple_effects_with_budget(
-        &set,
-        &set,
-        &["b.A".to_owned()],
-        Budget {
-            max_nodes: 10,
-            max_edges: 1,
-            max_steps: 1000,
-        },
-    );
-    assert_eq!(edge_refused.status, RippleStatus::Unknown);
-    assert_eq!(edge_refused.ripples, Vec::new());
-    assert_eq!(
-        edge_refused
-            .budget_exceeded
-            .as_ref()
-            .map(|r| r.resource.as_str()),
-        Some("edges")
-    );
-
-    let step_refused = compute_ripple_effects_with_budget(
-        &set,
-        &set,
-        &["b.A".to_owned()],
-        Budget {
-            max_nodes: 10,
-            max_edges: 10,
-            max_steps: 1,
-        },
-    );
-    assert_eq!(step_refused.status, RippleStatus::Unknown);
-    assert_eq!(step_refused.ripples, Vec::new());
-    assert_eq!(
-        step_refused
-            .budget_exceeded
-            .as_ref()
-            .map(|r| r.resource.as_str()),
-        Some("steps")
-    );
+    for (resource, max_nodes, max_edges, max_steps) in [
+        ("nodes", 2, 100, 1000),
+        ("edges", 10, 1, 1000),
+        ("steps", 10, 10, 1),
+    ] {
+        let refused = compute_ripple_effects_with_budget(
+            &set,
+            &set,
+            &["b.A".to_owned()],
+            Budget {
+                max_nodes,
+                max_edges,
+                max_steps,
+            },
+        );
+        assert_eq!(refused.status, RippleStatus::Unknown, "{resource}");
+        assert_eq!(refused.ripples, Vec::new(), "{resource}");
+        assert_eq!(
+            refused
+                .budget_exceeded
+                .as_ref()
+                .map(|r| r.resource.as_str()),
+            Some(resource),
+            "{resource}"
+        );
+    }
 }
 
 #[test]

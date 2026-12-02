@@ -394,191 +394,133 @@ fn an_installed_default_does_not_prove_an_edited_row() {
         );
     }
 }
-
-/// Exact authenticated schema replay: a v1 row materialized with v2's
-/// default (`'standard'`) keeps `'standard'` across v3 (which changes the
-/// default to `'premium'`). Editing SQLite out-of-band to `'premium'` must
-/// fail closed with `UnprovenCorrection`, never pass via a union of defaults.
+/// Exact authenticated schema replay: a v1 row keeps the value its
+/// install history materialized, and editing SQLite out-of-band to any other
+/// value (even one a later install declares) fails closed with
+/// `UnprovenCorrection`, never passing via a union of defaults.
+/// - v2 defaults `grade` to `'standard'`, v3 to `'premium'`: tampered to
+///   `'premium'`.
+/// - a nullable `grade` added WITH a default materializes `'standard'`:
+///   tampered to `NULL`.
+/// - a nullable `remark` added WITHOUT a default materializes `NULL`, and a
+///   v3 default `'premium'` keeps it: tampered to `'premium'`.
 #[test]
-fn a_v1_row_tampered_from_v2_default_to_v3_default_is_unproven() {
-    let directory = tempfile::tempdir().expect("directory");
-    let path = directory.path().join("cell.sqlite");
-    let (first, first_set) = definitions(&item(&[]));
-    let (second, second_set) = definitions(&item(&defaulted("standard")));
-    let (third, third_set) = definitions(&item(&defaulted("premium")));
+fn a_v1_row_tampered_to_another_installed_value_is_unproven() {
+    let nullable = |id: &str| json!({ "id": id, "type": { "kind": "text" }, "constraints": { "nullable": true } });
+    let nullable_defaulted = |id: &str, default: &str| {
+        json!({
+            "id": id,
+            "type": { "kind": "text" },
+            "constraints": { "nullable": true },
+            "default": default
+        })
+    };
+    let cases = [
+        (
+            "v2 default tampered to v3 default",
+            vec![
+                defaulted("standard").to_vec(),
+                defaulted("premium").to_vec(),
+            ],
+            "grade",
+            None,
+            "\"p:grade\" = 'premium'",
+            None,
+        ),
+        (
+            "nullable with default tampered to null",
+            vec![vec![nullable_defaulted("grade", "standard")]],
+            "grade",
+            Some(Value::from("standard")),
+            "\"p:grade\" = NULL",
+            Some(Value::Null),
+        ),
+        (
+            "nullable without default tampered to v3 default",
+            vec![
+                vec![nullable("remark")],
+                vec![nullable_defaulted("remark", "premium")],
+            ],
+            "remark",
+            Some(Value::Null),
+            "\"p:remark\" = 'premium'",
+            Some(Value::from("premium")),
+        ),
+    ];
+    for (label, installs, field, materialized, tamper, tampered) in cases {
+        let directory = tempfile::tempdir().expect("directory");
+        let path = directory.path().join("cell.sqlite");
+        let (first, first_set) = definitions(&item(&[]));
+        let later: Vec<(Model, String)> = installs
+            .iter()
+            .map(|extra| definitions(&item(extra)))
+            .collect();
 
-    let mut store = CellStore::open(&path, first.clone(), StoreOptions::default()).expect("store");
-    store.bind("scope", SCOPE).expect("bind");
-    store
-        .install_definitions(first, input(&first_set, 10), Some(0), SCOPE)
-        .expect("first definitions");
-    store.commit(&create("a", 15)).expect("created");
-    store
-        .install_definitions(second, input(&second_set, 20), Some(1), SCOPE)
-        .expect("second definitions");
-    store
-        .install_definitions(third.clone(), input(&third_set, 30), Some(2), SCOPE)
-        .expect("third definitions");
-    assert_eq!(
+        let mut store =
+            CellStore::open(&path, first.clone(), StoreOptions::default()).expect("store");
+        store.bind("scope", SCOPE).expect("bind");
         store
-            .read()
-            .observation_findings(MAIN_WORLD, "install.Item", "a")
-            .expect("proven before tamper"),
-        []
-    );
-    drop(store);
+            .install_definitions(first, input(&first_set, 10), Some(0), SCOPE)
+            .expect("first definitions");
+        store.commit(&create("a", 15)).expect("created");
+        let mut last = None;
+        for ((model, set), (at, version)) in later.into_iter().zip([(20, 1), (30, 2)]) {
+            store
+                .install_definitions(model.clone(), input(&set, at), Some(version), SCOPE)
+                .unwrap_or_else(|error| panic!("{label}: install {version}: {error:?}"));
+            last = Some(model);
+        }
+        let last = last.expect("at least one later install");
+        if let Some(materialized) = &materialized {
+            let row = store
+                .read()
+                .object(MAIN_WORLD, "install.Item", "a")
+                .expect("read")
+                .expect("row");
+            assert_eq!(row.values.get(field), Some(materialized), "{label}");
+        }
+        assert_eq!(
+            store
+                .read()
+                .observation_findings(MAIN_WORLD, "install.Item", "a")
+                .expect("proven before tamper"),
+            [],
+            "{label}"
+        );
+        drop(store);
 
-    edit_rows(&path, "\"p:grade\" = 'premium'");
-    let reopened = CellStore::open(&path, third, StoreOptions::default()).expect("reopened");
-    let read = reopened.read();
-    let row = read
-        .object(MAIN_WORLD, "install.Item", "a")
-        .expect("raw read")
-        .expect("row");
-    assert!(matches!(
-        read.observation_findings(MAIN_WORLD, "install.Item", "a"),
-        Err(norn_cell::CellError::UnprovenCorrection)
-    ));
-    assert!(matches!(
-        read.observation_is_quarantined(MAIN_WORLD, &row),
-        Err(norn_cell::CellError::UnprovenCorrection)
-    ));
-    assert!(matches!(
-        read.authoritative_object(MAIN_WORLD, "install.Item", "a"),
-        Err(norn_cell::CellError::UnprovenCorrection)
-    ));
-}
-
-/// Exact authenticated schema replay: a newly added nullable column
-/// WITH a declared default (`'standard'`) materializes `'standard'` on v1
-/// rows. Editing SQLite out-of-band to `NULL` must fail closed with
-/// `UnprovenCorrection`.
-#[test]
-fn a_v1_row_nullable_with_default_tampered_to_null_is_unproven() {
-    let directory = tempfile::tempdir().expect("directory");
-    let path = directory.path().join("cell.sqlite");
-    let (first, first_set) = definitions(&item(&[]));
-    let (second, second_set) = definitions(&item(&[json!({
-        "id": "grade",
-        "type": { "kind": "text" },
-        "constraints": { "nullable": true },
-        "default": "standard"
-    })]));
-
-    let mut store = CellStore::open(&path, first.clone(), StoreOptions::default()).expect("store");
-    store.bind("scope", SCOPE).expect("bind");
-    store
-        .install_definitions(first, input(&first_set, 10), Some(0), SCOPE)
-        .expect("first definitions");
-    store.commit(&create("a", 15)).expect("created");
-    store
-        .install_definitions(second.clone(), input(&second_set, 20), Some(1), SCOPE)
-        .expect("second definitions");
-    let row = store
-        .read()
-        .object(MAIN_WORLD, "install.Item", "a")
-        .expect("read")
-        .expect("row");
-    assert_eq!(row.values.get("grade"), Some(&Value::from("standard")));
-    assert_eq!(
-        store
-            .read()
-            .observation_findings(MAIN_WORLD, "install.Item", "a")
-            .expect("proven before tamper"),
-        []
-    );
-    drop(store);
-
-    edit_rows(&path, "\"p:grade\" = NULL");
-    let reopened = CellStore::open(&path, second, StoreOptions::default()).expect("reopened");
-    let read = reopened.read();
-    let row = read
-        .object(MAIN_WORLD, "install.Item", "a")
-        .expect("raw read")
-        .expect("row");
-    assert_eq!(row.values.get("grade"), Some(&Value::Null));
-    assert!(matches!(
-        read.observation_findings(MAIN_WORLD, "install.Item", "a"),
-        Err(norn_cell::CellError::UnprovenCorrection)
-    ));
-    assert!(matches!(
-        read.observation_is_quarantined(MAIN_WORLD, &row),
-        Err(norn_cell::CellError::UnprovenCorrection)
-    ));
-    assert!(matches!(
-        read.authoritative_object(MAIN_WORLD, "install.Item", "a"),
-        Err(norn_cell::CellError::UnprovenCorrection)
-    ));
-}
-
-/// Exact authenticated schema replay: a nullable column added WITHOUT
-/// a default at v2 materializes `NULL` on v1 rows; adding a default
-/// (`'premium'`) to that existing column at v3 keeps `NULL` on the v1 row.
-/// Editing SQLite out-of-band from `NULL` to `'premium'` must fail closed.
-#[test]
-fn a_v1_row_nullable_without_default_tampered_to_v3_default_is_unproven() {
-    let directory = tempfile::tempdir().expect("directory");
-    let path = directory.path().join("cell.sqlite");
-    let (first, first_set) = definitions(&item(&[]));
-    let (second, second_set) = definitions(&item(&[json!({
-        "id": "remark",
-        "type": { "kind": "text" },
-        "constraints": { "nullable": true }
-    })]));
-    let (third, third_set) = definitions(&item(&[json!({
-        "id": "remark",
-        "type": { "kind": "text" },
-        "constraints": { "nullable": true },
-        "default": "premium"
-    })]));
-
-    let mut store = CellStore::open(&path, first.clone(), StoreOptions::default()).expect("store");
-    store.bind("scope", SCOPE).expect("bind");
-    store
-        .install_definitions(first, input(&first_set, 10), Some(0), SCOPE)
-        .expect("first definitions");
-    store.commit(&create("a", 15)).expect("created");
-    store
-        .install_definitions(second, input(&second_set, 20), Some(1), SCOPE)
-        .expect("second definitions");
-    store
-        .install_definitions(third.clone(), input(&third_set, 30), Some(2), SCOPE)
-        .expect("third definitions");
-    let row = store
-        .read()
-        .object(MAIN_WORLD, "install.Item", "a")
-        .expect("read")
-        .expect("row");
-    assert_eq!(row.values.get("remark"), Some(&Value::Null));
-    assert_eq!(
-        store
-            .read()
-            .observation_findings(MAIN_WORLD, "install.Item", "a")
-            .expect("proven before tamper"),
-        []
-    );
-    drop(store);
-
-    edit_rows(&path, "\"p:remark\" = 'premium'");
-    let reopened = CellStore::open(&path, third, StoreOptions::default()).expect("reopened");
-    let read = reopened.read();
-    let row = read
-        .object(MAIN_WORLD, "install.Item", "a")
-        .expect("raw read")
-        .expect("row");
-    assert_eq!(row.values.get("remark"), Some(&Value::from("premium")));
-    assert!(matches!(
-        read.observation_findings(MAIN_WORLD, "install.Item", "a"),
-        Err(norn_cell::CellError::UnprovenCorrection)
-    ));
-    assert!(matches!(
-        read.observation_is_quarantined(MAIN_WORLD, &row),
-        Err(norn_cell::CellError::UnprovenCorrection)
-    ));
-    assert!(matches!(
-        read.authoritative_object(MAIN_WORLD, "install.Item", "a"),
-        Err(norn_cell::CellError::UnprovenCorrection)
-    ));
+        edit_rows(&path, tamper);
+        let reopened = CellStore::open(&path, last, StoreOptions::default()).expect("reopened");
+        let read = reopened.read();
+        let row = read
+            .object(MAIN_WORLD, "install.Item", "a")
+            .expect("raw read")
+            .expect("row");
+        if let Some(tampered) = &tampered {
+            assert_eq!(row.values.get(field), Some(tampered), "{label}");
+        }
+        assert!(
+            matches!(
+                read.observation_findings(MAIN_WORLD, "install.Item", "a"),
+                Err(CellError::UnprovenCorrection)
+            ),
+            "{label}: findings"
+        );
+        assert!(
+            matches!(
+                read.observation_is_quarantined(MAIN_WORLD, &row),
+                Err(CellError::UnprovenCorrection)
+            ),
+            "{label}: quarantine"
+        );
+        assert!(
+            matches!(
+                read.authoritative_object(MAIN_WORLD, "install.Item", "a"),
+                Err(CellError::UnprovenCorrection)
+            ),
+            "{label}: authoritative object"
+        );
+    }
 }
 
 /// Build a model + canonical artifact set carrying `definition` and one

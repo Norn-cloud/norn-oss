@@ -10,6 +10,21 @@ use norn_checker::consistency::{
     check_instance, check_mapping_totality, check_schema_compatibility, codes,
 };
 
+/// The exchange over `schema` from `source` through `mapping` into `target`.
+fn exchange_of<'a>(
+    schema: &'a BTreeMap<String, Vec<String>>,
+    source: &'a Theory,
+    mapping: &'a Theory,
+    target: &'a Theory,
+) -> Exchange<'a> {
+    Exchange {
+        source_schema: schema,
+        source,
+        mapping,
+        target,
+    }
+}
+
 fn var(name: &str) -> Term {
     Term::Var(name.to_owned())
 }
@@ -155,12 +170,7 @@ fn codes_of(diagnostics: &[norn_checker::Diagnostic]) -> Vec<&str> {
 #[test]
 fn a_clean_exchange_is_compatible_and_its_data_valid() {
     let (schema, source, mapping, target) = (schema(), source(), mapping(), target());
-    let exchange = Exchange {
-        source_schema: &schema,
-        source: &source,
-        mapping: &mapping,
-        target: &target,
-    };
+    let exchange = exchange_of(&schema, &source, &mapping, &target);
     assert_eq!(
         check_schema_compatibility(&exchange, ChaseBudget::default()),
         []
@@ -176,12 +186,7 @@ fn a_clean_exchange_is_compatible_and_its_data_valid() {
 fn a_source_without_the_key_permits_what_the_canon_forbids_as_a_warning() {
     let (schema, mapping, target) = (schema(), mapping(), target());
     let source = without(&without(&source(), "source.invoice_key"), "source.line_fk");
-    let exchange = Exchange {
-        source_schema: &schema,
-        source: &source,
-        mapping: &mapping,
-        target: &target,
-    };
+    let exchange = exchange_of(&schema, &source, &mapping, &target);
     let findings = check_schema_compatibility(&exchange, ChaseBudget::default());
     assert_eq!(
         codes_of(&findings),
@@ -234,12 +239,7 @@ fn a_status_mapped_to_two_canon_states_is_incompatible() {
         var("s1"),
         var("s2"),
     ));
-    let exchange = Exchange {
-        source_schema: &schema,
-        source: &source,
-        mapping: &mapping,
-        target: &target,
-    };
+    let exchange = exchange_of(&schema, &source, &mapping, &target);
     let findings = check_schema_compatibility(&exchange, ChaseBudget::default());
     // Lines imply an invoice through the foreign key, so both relations fail;
     // the same source data is also the witness that `canon.one_state` is not
@@ -269,12 +269,7 @@ fn a_status_mapped_to_two_canon_states_is_incompatible() {
 fn data_that_breaks_either_system_is_an_instance_violation() {
     let (schema, mapping, target) = (schema(), mapping(), target());
     let keyless = without(&source(), "source.invoice_key");
-    let exchange = Exchange {
-        source_schema: &schema,
-        source: &keyless,
-        mapping: &mapping,
-        target: &target,
-    };
+    let exchange = exchange_of(&schema, &keyless, &mapping, &target);
     let two_customers = [
         fact("SInvoice", &["inv1", "acme", "paid"]),
         fact("SInvoice", &["inv1", "globex", "paid"]),
@@ -317,12 +312,7 @@ fn unmapped_relations_and_columns_are_reported_unless_declared_gaps() {
     let (source, mapping, target) = (source(), mapping(), target());
     let mut schema = schema();
     schema.insert("SNote".to_owned(), vec!["id".to_owned(), "text".to_owned()]);
-    let exchange = Exchange {
-        source_schema: &schema,
-        source: &source,
-        mapping: &mapping,
-        target: &target,
-    };
+    let exchange = exchange_of(&schema, &source, &mapping, &target);
     let findings = check_mapping_totality(&exchange, &BTreeSet::new());
     let messages: Vec<&str> = findings.iter().map(|f| f.message.as_str()).collect();
     assert_eq!(
@@ -347,12 +337,7 @@ fn a_mapping_with_an_equation_is_refused() {
         var("l"),
         var("i"),
     ));
-    let exchange = Exchange {
-        source_schema: &schema,
-        source: &source,
-        mapping: &mapping,
-        target: &target,
-    };
+    let exchange = exchange_of(&schema, &source, &mapping, &target);
     assert_eq!(
         codes_of(&check_schema_compatibility(
             &exchange,
@@ -396,12 +381,7 @@ fn instance_validation_maps_the_source_as_its_equations_resolve_it() {
             konst("b"),
         )],
     };
-    let exchange = Exchange {
-        source_schema: &schema,
-        source: &source,
-        mapping: &mapping,
-        target: &target,
-    };
+    let exchange = exchange_of(&schema, &source, &mapping, &target);
     let data = [Fact {
         relation: "S".to_owned(),
         values: vec![Value::Null(0), Value::Const("a".to_owned())],
@@ -442,12 +422,7 @@ fn an_unpreserved_witness_is_the_verified_source_instance() {
             &[atom("U", &[var("x")])],
         )],
     };
-    let exchange = Exchange {
-        source_schema: &schema,
-        source: &source,
-        mapping: &mapping,
-        target: &target,
-    };
+    let exchange = exchange_of(&schema, &source, &mapping, &target);
     let findings = check_schema_compatibility(&exchange, ChaseBudget::default());
     assert_eq!(codes_of(&findings), [codes::UNPRESERVED]);
     assert!(
@@ -479,12 +454,7 @@ fn join_columns_count_as_mapped() {
             &[atom("T", &[var("id"), var("name")])],
         )],
     };
-    let exchange = Exchange {
-        source_schema: &schema,
-        source: &source,
-        mapping: &mapping,
-        target: &target,
-    };
+    let exchange = exchange_of(&schema, &source, &mapping, &target);
     let messages: Vec<String> = check_mapping_totality(&exchange, &BTreeSet::new())
         .into_iter()
         .map(|f| f.message)
@@ -500,12 +470,7 @@ fn a_redundant_self_join_does_not_hide_an_unmapped_column() {
         let mapping = Theory {
             dependencies: vec![tgd("map.s", body, head)],
         };
-        let exchange = Exchange {
-            source_schema: &schema,
-            source: &source,
-            mapping: &mapping,
-            target: &target,
-        };
+        let exchange = exchange_of(&schema, &source, &mapping, &target);
         check_mapping_totality(&exchange, &BTreeSet::new())
             .into_iter()
             .map(|f| f.message)
@@ -570,12 +535,7 @@ fn a_mapping_unknown_value_is_not_a_false_unpreserved_witness() {
             var("c2"),
         )],
     };
-    let exchange = Exchange {
-        source_schema: &schema,
-        source: &source,
-        mapping: &mapping,
-        target: &target,
-    };
+    let exchange = exchange_of(&schema, &source, &mapping, &target);
     let findings = check_schema_compatibility(&exchange, ChaseBudget::default());
     // `SB` alone still permits two customers for one invoice; only the
     // `map.a`/`map.b` pairing was a false witness.
@@ -603,12 +563,7 @@ fn a_grounded_witness_never_collides_with_a_real_constant() {
             &[atom("R", &[konst("\u{0}witness:0")])],
         )],
     };
-    let exchange = Exchange {
-        source_schema: &schema,
-        source: &source,
-        mapping: &mapping,
-        target: &target,
-    };
+    let exchange = exchange_of(&schema, &source, &mapping, &target);
     let findings = check_schema_compatibility(&exchange, ChaseBudget::default());
     assert_eq!(codes_of(&findings), [codes::UNPRESERVED], "{findings:?}");
     // The same holds for concrete data.

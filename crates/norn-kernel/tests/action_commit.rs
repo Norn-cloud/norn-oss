@@ -1750,77 +1750,61 @@ fn action_shape_scope_input_preconditions_and_kind() {
 
     let mut no_org = call(&approve, "SO-1", "k1");
     no_org.scope.remove("orgId");
-    assert_refused(&mut cell, &catalog, &no_org, &Allow, "action.missing_scope");
     let mut no_env = call(&approve, "SO-1", "k1");
     no_env
         .scope
         .insert("environmentId".to_owned(), " ".to_owned());
-    assert_refused(&mut cell, &catalog, &no_env, &Allow, "action.missing_scope");
-    assert_refused(
-        &mut cell,
-        &catalog,
-        &call(&approve, "SO-1", " "),
-        &Allow,
-        "action.blank_field",
-    );
     let mut blank_artifact = call(&approve, "SO-1", "k-artifact");
     blank_artifact.action_artifact_id = " ";
-    assert_refused(
-        &mut cell,
-        &catalog,
-        &blank_artifact,
-        &Allow,
-        "action.blank_field",
-    );
     let mut blank_version = call(&approve, "SO-1", "k-version");
     blank_version.action_version = "\t";
-    assert_refused(
-        &mut cell,
-        &catalog,
-        &blank_version,
-        &Allow,
-        "action.blank_field",
-    );
-
-    // `len(so_number) > 0` is the fixture's precondition, but a blank id is
-    // refused first as invalid input.
-    assert_refused(
-        &mut cell,
-        &catalog,
-        &call(&approve, "", "k1"),
-        &Allow,
-        "action.invalid_input",
-    );
     let mut guarded = approve.clone();
     guarded.preconditions = vec![norn_ir::ZenExpression("so_number != \"SO-1\"".to_owned())];
-    assert_refused(
-        &mut cell,
-        &catalog,
-        &call(&guarded, "SO-1", "k1"),
-        &Allow,
-        "action.precondition_failed",
-    );
-
     let mut no_effect = approve.clone();
     no_effect.effect_program = None;
-    assert_refused(
-        &mut cell,
-        &catalog,
-        &call(&no_effect, "SO-1", "k1"),
-        &Allow,
-        "action.unsupported_effect",
-    );
-
     // A target of an unrelated type is not the effect's kind.
     let mut quote = call(&approve, "Q-1", "k1");
     quote.object_type = Some(ObjectTypeName("commerce.Quote".to_owned()));
-    assert_refused(
-        &mut cell,
-        &catalog,
-        &quote,
-        &Allow,
-        "artifact_set.action.effect_kind_mismatch",
-    );
+
+    for (label, refused, code) in [
+        ("missing org", no_org, "action.missing_scope"),
+        ("blank environment", no_env, "action.missing_scope"),
+        (
+            "blank idempotency key",
+            call(&approve, "SO-1", " "),
+            "action.blank_field",
+        ),
+        ("blank artifact", blank_artifact, "action.blank_field"),
+        ("blank version", blank_version, "action.blank_field"),
+        // `len(so_number) > 0` is the fixture's precondition, but a blank id is
+        // refused first as invalid input.
+        ("blank id", call(&approve, "", "k1"), "action.invalid_input"),
+        (
+            "false precondition",
+            call(&guarded, "SO-1", "k1"),
+            "action.precondition_failed",
+        ),
+        (
+            "no effect",
+            call(&no_effect, "SO-1", "k1"),
+            "action.unsupported_effect",
+        ),
+        (
+            "unrelated kind",
+            quote,
+            "artifact_set.action.effect_kind_mismatch",
+        ),
+    ] {
+        let ledger = cell.ledger().len();
+        let refusal = commit_action(&mut cell, &catalog, &refused, &Allow).unwrap_err();
+        assert_eq!(refusal.code(), code, "{label}: {refusal}");
+        assert_ne!(refusal.to_string().len(), 0, "{label}");
+        assert_eq!(
+            cell.ledger().len(),
+            ledger,
+            "{label}: a refused call committed"
+        );
+    }
 }
 
 #[test]
@@ -2310,73 +2294,107 @@ fn inherited_naming_series_shares_its_declaring_type_counter_for_both_gap_polici
     }
 }
 
+/// Commits an ACME record named `key` at `object_type`, so a series candidate
+/// with that key is already taken.
+fn occupy_series_key(cell: &mut Cell, object_type: &str, key: &str) {
+    cell.commit(CellCommit {
+        writes: vec![FactWrite {
+            key: FactKey::new(object_type, key),
+            expected: FactVersion::ABSENT,
+            mutation: FactMutation::Put {
+                values: JsonObject::from([
+                    ("name".to_owned(), JsonValue::String(key.to_owned())),
+                    ("company".to_owned(), JsonValue::String("ACME".to_owned())),
+                ]),
+            },
+        }],
+        ..CellCommit::empty()
+    })
+    .unwrap();
+}
+
+/// Occupies `SO-ACME-2025-00001` as `occupied_type`, then creates `object_type`
+/// through its inherited series: a gapless series refuses without effects, and
+/// `allow_gaps` skips the taken candidate to `SO-ACME-2025-00002` in one commit.
+fn assert_inherited_series_collision(
+    types: &[ObjectTypeDef],
+    gap_policy: &str,
+    occupied_type: &str,
+    object_type: &str,
+    action_id: &str,
+    idempotency_key: &str,
+) -> Cell {
+    let catalog = TypeCatalog::new(types);
+    let mut cell = new_cell().with_types(types.to_vec());
+    occupy_series_key(&mut cell, occupied_type, "SO-ACME-2025-00001");
+    let ledger_before = cell.ledger().len();
+    let action = inherited_naming_series_action(action_id, object_type);
+    let call = naming_call(&action, "ACME", idempotency_key, 1_767_225_600_000);
+
+    if gap_policy == "gapless_within_commit" {
+        let refusal = commit_action(&mut cell, &catalog, &call, &Allow).unwrap_err();
+        assert_eq!(
+            refusal.code(),
+            "decision.invalid_output",
+            "{idempotency_key}"
+        );
+        assert_eq!(cell.ledger().len(), ledger_before, "{idempotency_key}");
+    } else {
+        let outcome = commit_action(&mut cell, &catalog, &call, &Allow).unwrap();
+        let ActionOutcome::Committed { record, .. } = outcome else {
+            panic!("{idempotency_key}: a collision-skip create must commit once");
+        };
+        assert_eq!(
+            record.object.object_type.as_str(),
+            object_type,
+            "{idempotency_key}"
+        );
+        assert_eq!(record.object.key, "SO-ACME-2025-00002", "{idempotency_key}");
+        assert_eq!(
+            cell.ledger().len(),
+            ledger_before.saturating_add(1),
+            "{idempotency_key}"
+        );
+        let entry = cell.ledger().last().unwrap();
+        let allocation = entry
+            .events
+            .iter()
+            .find(|event| matches!(event, FactEvent::NamingSeriesAllocated { .. }));
+        assert!(
+            matches!(
+                allocation,
+                Some(FactEvent::NamingSeriesAllocated { value: 2, .. })
+            ),
+            "{idempotency_key}"
+        );
+        let counter = cell.load(&last_naming_counter_key(&cell)).unwrap();
+        assert_eq!(
+            counter.values.unwrap().get("current"),
+            Some(&JsonValue::Number(norn_ir::Decimal::parse("2").unwrap())),
+            "{idempotency_key}"
+        );
+    }
+    cell
+}
+
 #[test]
 fn inherited_naming_series_collision_probe_covers_base_and_sibling_keys() {
     for gap_policy in ["gapless_within_commit", "allow_gaps"] {
         for occupied_type in [NUMBERED_BASE, NUMBERED_SIBLING] {
-            let types = inherited_naming_series_types(gap_policy);
-            let catalog = TypeCatalog::new(&types);
-            let mut cell = new_cell().with_types(types.clone());
-            let occupied_key = "SO-ACME-2025-00001";
-            cell.commit(CellCommit {
-                writes: vec![FactWrite {
-                    key: FactKey::new(occupied_type, occupied_key),
-                    expected: FactVersion::ABSENT,
-                    mutation: FactMutation::Put {
-                        values: JsonObject::from([
-                            (
-                                "name".to_owned(),
-                                JsonValue::String(occupied_key.to_owned()),
-                            ),
-                            ("company".to_owned(), JsonValue::String("ACME".to_owned())),
-                        ]),
-                    },
-                }],
-                ..CellCommit::empty()
-            })
-            .unwrap();
-            let ledger_before = cell.ledger().len();
-            let action = inherited_naming_series_action(
-                "commerce.numbered.create.cross_hierarchy_collision",
+            let cell = assert_inherited_series_collision(
+                &inherited_naming_series_types(gap_policy),
+                gap_policy,
+                occupied_type,
                 NUMBERED_CHILD,
-            );
-            let call = naming_call(
-                &action,
-                "ACME",
+                "commerce.numbered.create.cross_hierarchy_collision",
                 &format!("{gap_policy}-{occupied_type}"),
-                1_767_225_600_000,
             );
-
-            if gap_policy == "gapless_within_commit" {
-                let refusal = commit_action(&mut cell, &catalog, &call, &Allow).unwrap_err();
-                assert_eq!(refusal.code(), "decision.invalid_output");
-                assert_eq!(cell.ledger().len(), ledger_before);
-            } else {
-                let outcome = commit_action(&mut cell, &catalog, &call, &Allow).unwrap();
-                let ActionOutcome::Committed { record, .. } = outcome else {
-                    panic!("a collision-skip create must commit once");
-                };
-                assert_eq!(record.object.object_type.as_str(), NUMBERED_CHILD);
-                assert_eq!(record.object.key, "SO-ACME-2025-00002");
-                assert_eq!(cell.ledger().len(), ledger_before + 1);
-                let entry = cell.ledger().last().unwrap();
-                let allocation = entry
-                    .events
-                    .iter()
-                    .find(|event| matches!(event, FactEvent::NamingSeriesAllocated { .. }));
-                assert!(matches!(
-                    allocation,
-                    Some(FactEvent::NamingSeriesAllocated { value: 2, .. })
-                ));
-                let counter = cell.load(&last_naming_counter_key(&cell)).unwrap();
-                assert_eq!(
-                    counter.values.unwrap().get("current"),
-                    Some(&JsonValue::Number(norn_ir::Decimal::parse("2").unwrap()))
-                );
+            if gap_policy == "allow_gaps" {
                 assert!(
                     cell.load(&FactKey::new(NUMBERED_CHILD, "SO-ACME-2025-00002"))
                         .unwrap()
-                        .exists()
+                        .exists(),
+                    "{occupied_type}"
                 );
             }
         }
@@ -2387,70 +2405,19 @@ fn inherited_naming_series_collision_probe_covers_base_and_sibling_keys() {
 fn intermediate_naming_series_owner_probes_the_hierarchy_root_for_sibling_keys() {
     for gap_policy in ["gapless_within_commit", "allow_gaps"] {
         for object_type in [NUMBERED_OWNER, NUMBERED_OWNER_CHILD] {
-            let types = intermediate_owner_naming_series_types(gap_policy);
-            let catalog = TypeCatalog::new(&types);
-            let mut cell = new_cell().with_types(types.clone());
-            let occupied_key = "SO-ACME-2025-00001";
-            cell.commit(CellCommit {
-                writes: vec![FactWrite {
-                    key: FactKey::new(NUMBERED_OUTSIDE_SIBLING, occupied_key),
-                    expected: FactVersion::ABSENT,
-                    mutation: FactMutation::Put {
-                        values: JsonObject::from([
-                            (
-                                "name".to_owned(),
-                                JsonValue::String(occupied_key.to_owned()),
-                            ),
-                            ("company".to_owned(), JsonValue::String("ACME".to_owned())),
-                        ]),
-                    },
-                }],
-                ..CellCommit::empty()
-            })
-            .unwrap();
-            let ledger_before = cell.ledger().len();
-            let action = inherited_naming_series_action(
-                &format!("commerce.numbered.create.{gap_policy}.{object_type}"),
+            let cell = assert_inherited_series_collision(
+                &intermediate_owner_naming_series_types(gap_policy),
+                gap_policy,
+                NUMBERED_OUTSIDE_SIBLING,
                 object_type,
-            );
-            let call = naming_call(
-                &action,
-                "ACME",
+                &format!("commerce.numbered.create.{gap_policy}.{object_type}"),
                 &format!("nested-owner-{gap_policy}-{object_type}"),
-                1_767_225_600_000,
             );
-
-            if gap_policy == "gapless_within_commit" {
-                let refusal = commit_action(&mut cell, &catalog, &call, &Allow).unwrap_err();
-                assert_eq!(refusal.code(), "decision.invalid_output");
-                assert_eq!(cell.ledger().len(), ledger_before);
-            } else {
-                let outcome = commit_action(&mut cell, &catalog, &call, &Allow).unwrap();
-                let ActionOutcome::Committed { record, .. } = outcome else {
-                    panic!("a collision-skip create must commit once");
-                };
-                assert_eq!(record.object.object_type.as_str(), object_type);
-                assert_eq!(record.object.key, "SO-ACME-2025-00002");
-                assert_eq!(cell.ledger().len(), ledger_before + 1);
-                let entry = cell.ledger().last().unwrap();
-                let allocation = entry
-                    .events
-                    .iter()
-                    .find(|event| matches!(event, FactEvent::NamingSeriesAllocated { .. }));
-                assert!(matches!(
-                    allocation,
-                    Some(FactEvent::NamingSeriesAllocated { value: 2, .. })
-                ));
-                let counter = cell.load(&last_naming_counter_key(&cell)).unwrap();
-                assert_eq!(
-                    counter.values.unwrap().get("current"),
-                    Some(&JsonValue::Number(norn_ir::Decimal::parse("2").unwrap()))
-                );
-            }
             assert!(
-                cell.load(&FactKey::new(NUMBERED_ROOT, occupied_key))
+                cell.load(&FactKey::new(NUMBERED_ROOT, "SO-ACME-2025-00001"))
                     .unwrap()
-                    .exists()
+                    .exists(),
+                "{gap_policy}-{object_type}"
             );
         }
     }
@@ -2994,23 +2961,7 @@ fn naming_series_gap_policy_skips_only_occupied_candidates_when_allowed() {
         let types = naming_series_types(gap_policy, "year");
         let catalog = TypeCatalog::new(&types);
         let mut cell = new_cell();
-        cell.commit(CellCommit {
-            writes: vec![FactWrite {
-                key: FactKey::new("commerce.NamedOrder", "SO-ACME-2025-00001"),
-                expected: FactVersion::ABSENT,
-                mutation: FactMutation::Put {
-                    values: JsonObject::from([
-                        (
-                            "name".to_owned(),
-                            JsonValue::String("SO-ACME-2025-00001".to_owned()),
-                        ),
-                        ("company".to_owned(), JsonValue::String("ACME".to_owned())),
-                    ]),
-                },
-            }],
-            ..CellCommit::empty()
-        })
-        .unwrap();
+        occupy_series_key(&mut cell, "commerce.NamedOrder", "SO-ACME-2025-00001");
         let action = naming_series_action("commerce.named_order.create");
         let call = naming_call(&action, "ACME", "series-gap", 1_767_225_600_000);
         if expected_skip {
@@ -3079,23 +3030,7 @@ fn naming_series_denied_calls_cannot_distinguish_private_allocator_failures() {
             }
         }
         if counter_state == "occupied" {
-            cell.commit(CellCommit {
-                writes: vec![FactWrite {
-                    key: FactKey::new("commerce.NamedOrder", "SO-ACME-2025-00001"),
-                    expected: FactVersion::ABSENT,
-                    mutation: FactMutation::Put {
-                        values: JsonObject::from([
-                            (
-                                "name".to_owned(),
-                                JsonValue::String("SO-ACME-2025-00001".to_owned()),
-                            ),
-                            ("company".to_owned(), JsonValue::String("ACME".to_owned())),
-                        ]),
-                    },
-                }],
-                ..CellCommit::empty()
-            })
-            .unwrap();
+            occupy_series_key(&mut cell, "commerce.NamedOrder", "SO-ACME-2025-00001");
         }
         let mut action = naming_series_action("commerce.named_order.create");
         if counter_state == "precondition" {

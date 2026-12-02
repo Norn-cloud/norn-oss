@@ -1294,7 +1294,7 @@
       "crates/norn-checker/tests/ontology_link.rs": 4,
       "crates/norn-checker/tests/ontology_pack.rs": 1,
       "crates/norn-checker/tests/transform.rs": 1,
-      "crates/norn-checker/tests/transform_sql.rs": 10,
+      "crates/norn-checker/tests/transform_sql.rs": 2,
       "crates/norn-expr/tests/check.rs": 8,
       "crates/norn-expr/tests/profile_conformance.rs": 3,
       "crates/norn-ir/src/verification/guarantees.rs": 3,

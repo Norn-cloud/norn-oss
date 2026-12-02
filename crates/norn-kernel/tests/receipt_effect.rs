@@ -297,6 +297,26 @@ fn issue_summary(
     digest.0
 }
 
+/// Rewrites `run`'s status directly, outside its lifecycle.
+fn set_status(cell: &mut ReceiptCell, run: &str, status: &str) {
+    let version = cell.load(&FactKey::new(RUN, run)).unwrap().version;
+    cell.cell
+        .commit(CellCommit {
+            writes: vec![FactWrite {
+                key: FactKey::new(RUN, run),
+                expected: version,
+                mutation: FactMutation::Put {
+                    values: JsonObject::from([
+                        ("run_id".to_owned(), JsonValue::String(run.to_owned())),
+                        ("status".to_owned(), JsonValue::String(status.to_owned())),
+                    ]),
+                },
+            }],
+            ..CellCommit::empty()
+        })
+        .unwrap();
+}
+
 fn fresh() -> ReceiptCell {
     ReceiptCell {
         cell: Cell::new(|command: &Command<JsonObject>| command.payload.clone()),
@@ -412,25 +432,7 @@ fn replay_against_a_reissued_waiting_run_is_refused_by_the_delivery_fence() {
         &Allow,
     )
     .unwrap();
-    let version = cell.load(&FactKey::new(RUN, "run-1")).unwrap().version;
-    cell.cell
-        .commit(CellCommit {
-            writes: vec![FactWrite {
-                key: FactKey::new(RUN, "run-1"),
-                expected: version,
-                mutation: FactMutation::Put {
-                    values: JsonObject::from([
-                        ("run_id".to_owned(), JsonValue::String("run-1".to_owned())),
-                        (
-                            "status".to_owned(),
-                            JsonValue::String("awaiting_perform_ask".to_owned()),
-                        ),
-                    ]),
-                },
-            }],
-            ..CellCommit::empty()
-        })
-        .unwrap();
+    set_status(&mut cell, "run-1", "awaiting_perform_ask");
     let ledger = cell.cell.ledger().len();
     let refused = commit_action(
         &mut cell,
@@ -506,22 +508,7 @@ fn no_transition_without_consumption_and_no_consumption_without_transition() {
     let mut cell = fresh();
     waiting_run(&mut cell, "run-1", 1);
     let receipt = issue(&mut cell, "run-1", 1, "approve");
-    let version = cell.load(&FactKey::new(RUN, "run-1")).unwrap().version;
-    cell.cell
-        .commit(CellCommit {
-            writes: vec![FactWrite {
-                key: FactKey::new(RUN, "run-1"),
-                expected: version,
-                mutation: FactMutation::Put {
-                    values: JsonObject::from([
-                        ("run_id".to_owned(), JsonValue::String("run-1".to_owned())),
-                        ("status".to_owned(), JsonValue::String("started".to_owned())),
-                    ]),
-                },
-            }],
-            ..CellCommit::empty()
-        })
-        .unwrap();
+    set_status(&mut cell, "run-1", "started");
     let ledger = cell.cell.ledger().len();
     assert!(
         commit_action(

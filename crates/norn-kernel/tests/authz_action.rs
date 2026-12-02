@@ -226,6 +226,7 @@ fn action_authorizer_preserves_shell_visibility_denial() {
 
 #[test]
 fn action_authorizer_rejects_mapper_target_and_scope_mismatches() {
+    type Mutate = fn(&mut Mapped);
     let call = call();
     let request = action_request(
         &call.action,
@@ -235,13 +236,20 @@ fn action_authorizer_rejects_mapper_target_and_scope_mismatches() {
         Some(&call.values),
     );
 
-    let mismatches: [fn(&mut Mapped); 4] = [
-        |mapped| mapped.subject = "mallory".to_owned(),
-        |mapped| mapped.action_id = "doc.read".to_owned(),
-        |mapped| mapped.resource.object_type = "app.Other".to_owned(),
-        |mapped| mapped.resource.id = "other-doc".to_owned(),
+    let mismatches: [(&str, Mutate); 5] = [
+        ("subject", |mapped| mapped.subject = "mallory".to_owned()),
+        ("action id", |mapped| {
+            mapped.action_id = "doc.read".to_owned();
+        }),
+        ("resource type", |mapped| {
+            mapped.resource.object_type = "app.Other".to_owned();
+        }),
+        ("resource id", |mapped| {
+            mapped.resource.id = "other-doc".to_owned();
+        }),
+        ("scope", |mapped| mapped.scope.org = "other-org".to_owned()),
     ];
-    for change in mismatches {
+    for (label, change) in mismatches {
         let authorizer = PdpActionAuthorizer::new(pdp(&["doc.approve"]), move |request| {
             let mut mapped = mapper_claims(request, "doc.approve");
             change(&mut mapped);
@@ -251,21 +259,10 @@ fn action_authorizer_rejects_mapper_target_and_scope_mismatches() {
             authorizer.authorize(&request),
             Err(ActionDenial::Forbidden {
                 reason: DenyReason::InvalidRequest.code().to_owned(),
-            })
+            }),
+            "{label}"
         );
     }
-
-    let wrong_scope = PdpActionAuthorizer::new(pdp(&["doc.approve"]), |request| {
-        let mut mapped = mapper_claims(request, "doc.approve");
-        mapped.scope.org = "other-org".to_owned();
-        Ok(mapped.build())
-    });
-    assert_eq!(
-        wrong_scope.authorize(&request),
-        Err(ActionDenial::Forbidden {
-            reason: DenyReason::InvalidRequest.code().to_owned(),
-        })
-    );
 
     let mut unknown_dimension = call.scope.clone();
     unknown_dimension.insert("divisionId".to_owned(), "x".to_owned());

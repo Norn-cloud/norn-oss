@@ -282,6 +282,9 @@ fn val_rate_token_pricing_admits_exact_product() {
     );
 }
 
+/// `(label, price-action mutation, expected code, message fragment)`.
+type PriceCase = (&'static str, fn(&mut Value), &'static str, &'static str);
+
 #[test]
 fn val_rate_token_pricing_refuses_mismatched_unpinned_and_unknown_units() {
     let base = core_base();
@@ -296,110 +299,75 @@ fn val_rate_token_pricing_refuses_mismatched_unpinned_and_unknown_units() {
         check_over_core(&decode_envelopes(mutated), &base)
     };
 
-    // Negative 1: dimensional mismatch — Rate<USD, {token}> * Quantity<{GPU}.s> must refuse.
-    let mismatch_findings = check_mutated(|action| {
-        action["payload"]["inputSchema"]["properties"]["token_quantity"]["nornType"]["unit"]["code"] =
-            json!("{GPU}.s");
-    });
-    assert!(
-        mismatch_findings.iter().any(|d| {
-            d.severity == DiagnosticSeverity::Error
-                && d.artifact_id.as_deref() == Some("compute.usage.price.action")
-                && d.code.as_str() == "action.validation.invalid_payload"
-                && d.message.contains("core.values.unit_mismatch")
-        }),
-        "expected VAL-RATE unit_mismatch on Rate<USD,{{token}}> * Quantity<{{GPU}}.s>: {mismatch_findings:#?}"
-    );
-
-    // Negative 2: unpinned compute unit catalog refuses with core.values.unit_mismatch.
-    let unpinned_findings = check_mutated(|action| {
-        action["dependencies"] = json!([]);
-    });
-    assert!(
-        unpinned_findings.iter().any(|d| {
-            d.severity == DiagnosticSeverity::Error
-                && d.artifact_id.as_deref() == Some("compute.usage.price.action")
-                && d.code.as_str() == "core.values.unit_mismatch"
-        }),
-        "expected unit_mismatch when units.compute pin is absent: {unpinned_findings:#?}"
-    );
-
-    // Negative 3: unknown unit code `{bogus}` refuses even when the catalog is pinned.
-    let bogus_findings = check_mutated(|action| {
-        action["payload"]["inputSchema"]["properties"]["token_quantity"]["nornType"]["unit"]["code"] =
-            json!("{bogus}");
-    });
-    assert!(
-        bogus_findings.iter().any(|d| {
-            d.severity == DiagnosticSeverity::Error
-                && d.artifact_id.as_deref() == Some("compute.usage.price.action")
-                && d.code.as_str() == "core.values.unit_mismatch"
-        }),
-        "expected unit_mismatch on unknown unit {{bogus}}: {bogus_findings:#?}"
-    );
+    // Each mutation of the price action refuses with an error on that action:
+    // a dimensional mismatch Rate<USD, {token}> * Quantity<{GPU}.s> (reported
+    // through the action payload), an unpinned compute unit catalog, and an
+    // unknown unit code `{bogus}` even when the catalog is pinned.
+    let cases: [PriceCase; 3] = [
+        (
+            "VAL-RATE mismatch on Quantity<{GPU}.s>",
+            |action| {
+                action["payload"]["inputSchema"]["properties"]["token_quantity"]["nornType"]["unit"]
+                    ["code"] = json!("{GPU}.s");
+            },
+            "action.validation.invalid_payload",
+            "core.values.unit_mismatch",
+        ),
+        (
+            "units.compute pin absent",
+            |action| action["dependencies"] = json!([]),
+            "core.values.unit_mismatch",
+            "",
+        ),
+        (
+            "unknown unit {bogus}",
+            |action| {
+                action["payload"]["inputSchema"]["properties"]["token_quantity"]["nornType"]["unit"]
+                    ["code"] = json!("{bogus}");
+            },
+            "core.values.unit_mismatch",
+            "",
+        ),
+    ];
+    for (label, mutate, code, message) in cases {
+        let findings = check_mutated(mutate);
+        assert!(
+            findings.iter().any(|d| {
+                d.severity == DiagnosticSeverity::Error
+                    && d.artifact_id.as_deref() == Some("compute.usage.price.action")
+                    && d.code.as_str() == code
+                    && d.message.contains(message)
+            }),
+            "expected {code} for {label}: {findings:#?}"
+        );
+    }
 }
 
 #[test]
-fn val_unit_admission_covers_physical_and_multi_catalog_pins() {
+fn val_unit_admission_pins_physical_and_multi_catalogs_and_fails_closed() {
     let base = core_base();
     let pack = load_pack_values("compute-units");
     let compute_catalog = find_artifact(&pack, "units.compute.UnitDefinition.entity");
     let physical_catalog = find_artifact(&pack, "units.physical.UnitDefinition.entity");
     let token_pool_template = find_artifact(&pack, "compute.TokenPool.entity");
+    let pin = |artifact_id: &str, version: &str| json!({ "artifactId": artifact_id, "kind": "entity", "required": true, "version": version });
 
-    // 1. Pinning `units.physical.UnitDefinition.entity` admits `kW.h`...
+    // Pinning `units.physical` admits `kW.h` and refuses `{token}`.
     let mut physical_ok = token_pool_template.clone();
-    physical_ok["dependencies"] = json!([{
-        "artifactId": "units.physical.UnitDefinition.entity",
-        "kind": "entity",
-        "required": true,
-        "version": "0.1.0"
-    }]);
+    physical_ok["dependencies"] = json!([pin("units.physical.UnitDefinition.entity", "0.1.0")]);
     physical_ok["payload"]["objectType"]["properties"][6]["type"]["unit"]["code"] = json!("kW.h");
-    let findings = check_over_core(
-        &decode_envelopes(vec![physical_catalog.clone(), physical_ok.clone()]),
-        &base,
-    );
-    let errors: Vec<_> = findings
-        .iter()
-        .filter(|d| d.severity == DiagnosticSeverity::Error)
-        .collect();
-    assert_eq!(errors, Vec::<&_>::new(), "unexpected errors: {errors:#?}");
-
-    // ...and refuses `{token}` when only `units.physical` is pinned.
-    let mut physical_refuses_token = physical_ok;
-    physical_refuses_token["payload"]["objectType"]["properties"][6]["type"]["unit"]["code"] =
+    let mut physical_token = physical_ok.clone();
+    physical_token["payload"]["objectType"]["properties"][6]["type"]["unit"]["code"] =
         json!("{token}");
-    let findings = check_over_core(
-        &decode_envelopes(vec![physical_catalog, physical_refuses_token]),
-        &base,
-    );
-    assert!(
-        findings.iter().any(|d| {
-            d.severity == DiagnosticSeverity::Error
-                && d.artifact_id.as_deref() == Some("compute.TokenPool.entity")
-                && d.code.as_str() == "core.values.unit_mismatch"
-        }),
-        "expected unit_mismatch for {{token}} under physical-only pin: {findings:#?}"
-    );
 
-    // 2. Pinning both `core.units` and `units.compute.UnitDefinition.entity` admits both `g` and `{token}`.
-    let mut multi_pin = token_pool_template;
+    // Pinning both `core.units` and `units.compute` admits both `g` and `{token}`...
+    let mut multi_pin = token_pool_template.clone();
     multi_pin["dependencies"] = json!([
-        {
-            "artifactId": "core.units",
-            "kind": "entity",
-            "required": true,
-            "version": "1.0.0"
-        },
-        {
-            "artifactId": "units.compute.UnitDefinition.entity",
-            "kind": "entity",
-            "required": true,
-            "version": "0.1.0"
-        }
+        pin("core.units", "1.0.0"),
+        pin("units.compute.UnitDefinition.entity", "0.1.0")
     ]);
-    multi_pin["payload"]["objectType"]["properties"]
+    let mut multi_pin_mass = multi_pin.clone();
+    multi_pin_mass["payload"]["objectType"]["properties"]
         .as_array_mut()
         .expect("properties")
         .push(json!({
@@ -411,73 +379,73 @@ fn val_unit_admission_covers_physical_and_multi_catalog_pins() {
                 "additivity": { "kind": "additive" }
             }
         }));
-    let findings = check_over_core(&decode_envelopes(vec![compute_catalog, multi_pin]), &base);
-    let errors: Vec<_> = findings
-        .iter()
-        .filter(|d| d.severity == DiagnosticSeverity::Error)
-        .collect();
-    assert_eq!(errors, Vec::<&_>::new(), "unexpected errors: {errors:#?}");
-}
-
-#[test]
-fn val_unit_admission_fails_closed_on_malformed_and_overlapping_catalogs() {
-    let base = core_base();
-    let pack = load_pack_values("compute-units");
-    let compute_catalog = find_artifact(&pack, "units.compute.UnitDefinition.entity");
-    let token_pool_template = find_artifact(&pack, "compute.TokenPool.entity");
-
-    // 1. Malformed catalog (nullable `code`) fails closed even when `core.units` is also pinned.
-    let mut multi_pin = token_pool_template.clone();
-    multi_pin["dependencies"] = json!([
-        {
-            "artifactId": "core.units",
-            "kind": "entity",
-            "required": true,
-            "version": "1.0.0"
-        },
-        {
-            "artifactId": "units.compute.UnitDefinition.entity",
-            "kind": "entity",
-            "required": true,
-            "version": "0.1.0"
-        }
-    ]);
+    // ...but a malformed catalog (nullable `code`) fails closed even when
+    // `core.units` is also pinned.
     let mut malformed_catalog = compute_catalog.clone();
     malformed_catalog["payload"]["objectType"]["properties"][0]["constraints"] =
         json!({ "nullable": true });
-    let findings = check_over_core(&decode_envelopes(vec![malformed_catalog, multi_pin]), &base);
-    assert!(
-        findings.iter().any(|d| {
-            d.severity == DiagnosticSeverity::Error
-                && d.artifact_id.as_deref() == Some("compute.TokenPool.entity")
-                && d.code.as_str() == "core.values.unit_mismatch"
-        }),
-        "expected unit_mismatch when a pinned catalog is malformed: {findings:#?}"
-    );
 
-    // 2. Overlapping catalog id `units.UnitDefinition.entity` (empty namespace segment) is rejected.
-    let mut overlapping_catalog = compute_catalog;
+    // An overlapping catalog id (empty namespace segment) is rejected.
+    let mut overlapping_catalog = compute_catalog.clone();
     overlapping_catalog["artifactId"] = json!("units.UnitDefinition.entity");
     overlapping_catalog["payload"]["objectType"]["name"] = json!("units.UnitDefinition");
     let mut overlapping_pin = token_pool_template;
-    overlapping_pin["dependencies"] = json!([{
-        "artifactId": "units.UnitDefinition.entity",
-        "kind": "entity",
-        "required": true,
-        "version": "0.1.0"
-    }]);
-    let findings = check_over_core(
-        &decode_envelopes(vec![overlapping_catalog, overlapping_pin]),
-        &base,
-    );
-    assert!(
-        findings.iter().any(|d| {
-            d.severity == DiagnosticSeverity::Error
-                && d.artifact_id.as_deref() == Some("compute.TokenPool.entity")
-                && d.code.as_str() == "core.values.unit_mismatch"
-        }),
-        "expected unit_mismatch for overlapping catalog id units.UnitDefinition.entity: {findings:#?}"
-    );
+    overlapping_pin["dependencies"] = json!([pin("units.UnitDefinition.entity", "0.1.0")]);
+
+    for (label, catalog, entity, admitted) in [
+        (
+            "physical pin admits kW.h",
+            physical_catalog.clone(),
+            physical_ok,
+            true,
+        ),
+        (
+            "physical-only pin refuses {token}",
+            physical_catalog,
+            physical_token,
+            false,
+        ),
+        (
+            "multi-catalog pin admits g and {token}",
+            compute_catalog,
+            multi_pin_mass,
+            true,
+        ),
+        (
+            "malformed pinned catalog",
+            malformed_catalog,
+            multi_pin,
+            false,
+        ),
+        (
+            "overlapping catalog id",
+            overlapping_catalog,
+            overlapping_pin,
+            false,
+        ),
+    ] {
+        let findings = check_over_core(&decode_envelopes(vec![catalog, entity]), &base);
+        if admitted {
+            let errors: Vec<_> = findings
+                .iter()
+                .filter(|d| d.severity == DiagnosticSeverity::Error)
+                .collect();
+            assert_eq!(
+                errors,
+                Vec::<&_>::new(),
+                "{label}: unexpected errors: {errors:#?}"
+            );
+        } else {
+            assert!(
+                findings.iter().any(|d| {
+                    d.severity == DiagnosticSeverity::Error
+                        && d.artifact_id.as_deref() == Some("compute.TokenPool.entity")
+                        && d.code.as_str() == "core.values.unit_mismatch"
+                }),
+                "{label}: expected unit_mismatch: {findings:#?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -675,44 +643,62 @@ fn metric_slice_laws_admit_exact_and_rounded_ratios_and_refuse_invalid() {
     let den_non_zero = law_by_id("bi.MetricSlice.denominator_non_zero.law");
     let ratio_consistent = law_by_id("bi.MetricSlice.non_additive_ratio_consistent.law");
 
-    let valid_exact = slice("s-1", json!(294), json!(300), json!(0.98));
-    assert_eq!(
-        evaluate_law(&den_non_zero, &valid_exact),
-        Ok(Verdict::Holds)
-    );
-    assert_eq!(
-        evaluate_law(&ratio_consistent, &valid_exact),
-        Ok(Verdict::Holds)
-    );
-
-    // Non-terminating ratio 1/3 rounded to scale 6 (0.333333) holds; off by 1 ULP (0.333332) fails.
-    let valid_third = slice("s-third", json!(1), json!(3), json!(0.333_333));
-    assert_eq!(
-        evaluate_law(&ratio_consistent, &valid_third),
-        Ok(Verdict::Holds)
-    );
-    let bad_third = slice("s-third-bad", json!(1), json!(3), json!(0.333_332));
-    assert_eq!(
-        evaluate_law(&ratio_consistent, &bad_third),
-        Ok(Verdict::Violated)
-    );
-
-    let zero_den = slice("s-2", json!(0), json!(0), json!(0));
-    assert_eq!(
-        evaluate_law(&den_non_zero, &zero_den),
-        Ok(Verdict::Violated)
-    );
-    assert_eq!(
-        evaluate_law(&ratio_consistent, &zero_den),
-        Ok(Verdict::Violated)
-    );
-
-    // Classic BI bug: unweighted average of 1/1 and 0/3 gives 0.50 instead of 1/4 = 0.25.
-    let bad_avg_ratio = slice("s-3", json!(1), json!(4), json!(0.5));
-    assert_eq!(
-        evaluate_law(&ratio_consistent, &bad_avg_ratio),
-        Ok(Verdict::Violated)
-    );
+    // `None` leaves a law unevaluated on that slice. The 1/3 cases are a
+    // non-terminating ratio rounded to scale 6 (0.333333 holds, 1 ULP off
+    // fails); `s-3` is the classic BI bug: the unweighted average of 1/1 and
+    // 0/3 gives 0.50 instead of 1/4 = 0.25.
+    for (id, numerator, denominator, value, non_zero, consistent) in [
+        (
+            "s-1",
+            json!(294),
+            json!(300),
+            json!(0.98),
+            Some(Verdict::Holds),
+            Verdict::Holds,
+        ),
+        (
+            "s-third",
+            json!(1),
+            json!(3),
+            json!(0.333_333),
+            None,
+            Verdict::Holds,
+        ),
+        (
+            "s-third-bad",
+            json!(1),
+            json!(3),
+            json!(0.333_332),
+            None,
+            Verdict::Violated,
+        ),
+        (
+            "s-2",
+            json!(0),
+            json!(0),
+            json!(0),
+            Some(Verdict::Violated),
+            Verdict::Violated,
+        ),
+        (
+            "s-3",
+            json!(1),
+            json!(4),
+            json!(0.5),
+            None,
+            Verdict::Violated,
+        ),
+    ] {
+        let instance = slice(id, numerator, denominator, value);
+        if let Some(expected) = non_zero {
+            assert_eq!(evaluate_law(&den_non_zero, &instance), Ok(expected), "{id}");
+        }
+        assert_eq!(
+            evaluate_law(&ratio_consistent, &instance),
+            Ok(consistent),
+            "{id}"
+        );
+    }
 }
 
 #[test]

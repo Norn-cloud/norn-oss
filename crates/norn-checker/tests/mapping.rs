@@ -934,14 +934,7 @@ fn map_roles_unqualified_interpretations_refuse_admission_and_record_compilation
         "mapping",
         &serde_json::to_value(document).expect("typed interpretation serializes"),
     );
-    let findings = check_artifact_set(
-        std::slice::from_ref(&artifact),
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &[],
-            tenant: None,
-        },
-    );
+    let findings = check_set(std::slice::from_ref(&artifact));
     assert!(
         findings
             .iter()
@@ -1056,15 +1049,7 @@ fn fashion_set_with(mapping: &ArtifactEnvelope, source_payload: &Value) -> Vec<A
 fn fashion_mapping_findings(payload: Value, source_payload: &Value) -> Vec<Diagnostic> {
     let mapping = fashion_mapping_artifact(payload, source_payload);
     let artifacts = fashion_set_with(&mapping, source_payload);
-    let registry = BTreeSet::new();
-    check_artifact_set(
-        &artifacts,
-        &EntityArtifactSetContext {
-            registry: &registry,
-            base: &[],
-            tenant: None,
-        },
-    )
+    check_set(&artifacts)
 }
 
 fn assert_fashion_mapping_finding(
@@ -1128,12 +1113,9 @@ fn mapping_artifact(mut payload: Value, keep_hash: bool) -> ArtifactEnvelope {
     artifact
 }
 
-fn check(mapping: ArtifactEnvelope) -> Vec<Diagnostic> {
-    let mut artifacts = model_artifacts();
-    artifacts.push(source_artifact());
-    artifacts.push(mapping);
+fn check_set(artifacts: &[ArtifactEnvelope]) -> Vec<Diagnostic> {
     check_artifact_set(
-        &artifacts,
+        artifacts,
         &EntityArtifactSetContext {
             registry: &BTreeSet::new(),
             base: &[],
@@ -1142,18 +1124,18 @@ fn check(mapping: ArtifactEnvelope) -> Vec<Diagnostic> {
     )
 }
 
+fn check(mapping: ArtifactEnvelope) -> Vec<Diagnostic> {
+    let mut artifacts = model_artifacts();
+    artifacts.push(source_artifact());
+    artifacts.push(mapping);
+    check_set(&artifacts)
+}
+
 #[test]
 fn model_and_source_check_clean_on_their_own() {
     let mut artifacts = model_artifacts();
     artifacts.push(source_artifact());
-    let findings = check_artifact_set(
-        &artifacts,
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &[],
-            tenant: None,
-        },
-    );
+    let findings = check_set(&artifacts);
     assert_eq!(findings, [], "{findings:#?}");
     let artifacts = model_artifacts();
     let view = ScopedView::uniform(&artifacts, &BTreeSet::new());
@@ -1200,17 +1182,10 @@ fn a_mapping_without_links_does_not_need_the_claim_type() {
             .collect();
         artifacts.push(source_artifact());
         artifacts.push(mapping);
-        let mut codes: Vec<String> = check_artifact_set(
-            &artifacts,
-            &EntityArtifactSetContext {
-                registry: &BTreeSet::new(),
-                base: &[],
-                tenant: None,
-            },
-        )
-        .into_iter()
-        .map(|finding| finding.code.to_string())
-        .collect();
+        let mut codes: Vec<String> = check_set(&artifacts)
+            .into_iter()
+            .map(|finding| finding.code.to_string())
+            .collect();
         codes.sort();
         codes
     };
@@ -1254,14 +1229,7 @@ fn a_linking_mapping_without_the_claim_type_is_refused() {
         .collect();
     artifacts.push(source_artifact());
     artifacts.push(mapping);
-    let findings = check_artifact_set(
-        &artifacts,
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &[],
-            tenant: None,
-        },
-    );
+    let findings = check_set(&artifacts);
     let refusals: Vec<&Diagnostic> = findings
         .iter()
         .filter(|finding| finding.code == "mapping.model.link_claim_type_missing")
@@ -1380,14 +1348,7 @@ fn composition_pack_can_contain_mapping_and_source_schema() {
     );
     let mut artifacts = model_artifacts();
     artifacts.extend([source_artifact(), mapping, pack]);
-    let findings = check_artifact_set(
-        &artifacts,
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &[],
-            tenant: None,
-        },
-    );
+    let findings = check_set(&artifacts);
     assert_eq!(findings, [], "{findings:#?}");
 }
 
@@ -1493,14 +1454,7 @@ fn compiled_actions_pass_the_artifact_set_check() {
     );
     let mut artifacts = model_artifacts();
     artifacts.extend_from_slice(compiled.action_artifacts());
-    let findings = check_artifact_set(
-        &artifacts,
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &[],
-            tenant: None,
-        },
-    );
+    let findings = check_set(&artifacts);
     assert_eq!(findings, [], "compiled actions pass T2/T3: {findings:#?}");
 }
 
@@ -1689,12 +1643,7 @@ fn mapped_provenance_inherits_member_and_identity_source_fields() {
     let mut artifacts = models;
     artifacts.push(source);
     artifacts.push(mapping.clone());
-    let context = EntityArtifactSetContext {
-        registry: &BTreeSet::new(),
-        base: &[],
-        tenant: None,
-    };
-    let findings = check_artifact_set(&artifacts, &context);
+    let findings = check_set(&artifacts);
     assert_eq!(
         findings,
         [],
@@ -2455,88 +2404,75 @@ fn guard_literal_text_is_not_a_field_read_and_bracket_fields_are_supported() {
 }
 
 #[test]
-fn nested_pivot_expression_and_target_type_errors_are_reported() {
-    let source_payload = fashion_source_payload();
-    let mut invalid = fashion_mapping_payload();
-    invalid["maps"][0]["properties"][2]["nested"]["where"] = json!("input.attribute");
-    assert_fashion_mapping_finding(
-        invalid,
-        &source_payload,
-        "mapping.model.expression_type",
-        "a text predicate is rejected",
-    );
-
-    let mut invalid = fashion_mapping_payload();
-    invalid["maps"][0]["properties"][2]["nested"]["where"] =
-        json!("input.attribute_name == 'Size'");
-    assert_fashion_mapping_finding(
-        invalid,
-        &source_payload,
-        "mapping.model.expression_type",
-        "an undeclared child field is rejected",
-    );
-
-    let mut invalid = fashion_mapping_payload();
-    invalid["maps"][0]["when"] = json!("input.variant_of");
-    assert_fashion_mapping_finding(
-        invalid,
-        &source_payload,
-        "mapping.model.expression_type",
-        "a non-boolean map guard is rejected",
-    );
-
-    let mut invalid = fashion_mapping_payload();
-    invalid["maps"][0]["properties"][2]["value"] = json!("1");
-    assert_fashion_mapping_finding(
-        invalid,
-        &source_payload,
-        "mapping.model.expression_type",
-        "a pivot value with the wrong target type is rejected",
-    );
-}
-
-#[test]
-fn nested_pivot_relation_errors_are_reported() {
-    let source_payload = fashion_source_payload();
-    let mut invalid = fashion_mapping_payload();
-    invalid["maps"][0]["properties"][2]["nested"]["dataset"] = json!("Item");
-    assert_fashion_mapping_finding(
-        invalid,
-        &source_payload,
-        "mapping.model.invalid_nesting",
-        "the child must match a declared parent_child relation",
-    );
-
-    let mut invalid = fashion_mapping_payload();
-    invalid["maps"][0]["properties"][2]["nested"]["field"] = json!("item_name");
-    assert_fashion_mapping_finding(
-        invalid,
-        &source_payload,
-        "mapping.model.invalid_nesting",
-        "a scalar field cannot stand in for the declared child collection",
-    );
-
-    let mut non_json_source = source_payload.clone();
-    non_json_source["fields"][4]["typeCandidate"]["type"] = json!("string");
-    assert_fashion_mapping_finding(
-        fashion_mapping_payload(),
-        &non_json_source,
-        "mapping.model.invalid_nesting",
-        "the parent collection field must have JSON type",
-    );
-
-    for (normalized_type, message) in [
-        ("binary", "a binary parent collection field is rejected"),
-        ("unknown", "an unknown parent collection field is rejected"),
-    ] {
-        let mut non_json_source = source_payload.clone();
-        non_json_source["fields"][4]["typeCandidate"]["type"] = json!(normalized_type);
-        assert_fashion_mapping_finding(
-            fashion_mapping_payload(),
-            &non_json_source,
-            "mapping.model.invalid_nesting",
-            message,
-        );
+fn nested_pivot_expression_type_and_relation_errors_are_reported() {
+    type Edit = fn(&mut Value);
+    const TYPE: &str = "mapping.model.expression_type";
+    const NESTING: &str = "mapping.model.invalid_nesting";
+    let cases: [(&str, Edit, Edit, &str); 9] = [
+        (
+            "a text predicate is rejected",
+            |m| m["maps"][0]["properties"][2]["nested"]["where"] = json!("input.attribute"),
+            |_| {},
+            TYPE,
+        ),
+        (
+            "an undeclared child field is rejected",
+            |m| {
+                m["maps"][0]["properties"][2]["nested"]["where"] =
+                    json!("input.attribute_name == 'Size'");
+            },
+            |_| {},
+            TYPE,
+        ),
+        (
+            "a non-boolean map guard is rejected",
+            |m| m["maps"][0]["when"] = json!("input.variant_of"),
+            |_| {},
+            TYPE,
+        ),
+        (
+            "a pivot value with the wrong target type is rejected",
+            |m| m["maps"][0]["properties"][2]["value"] = json!("1"),
+            |_| {},
+            TYPE,
+        ),
+        (
+            "the child must match a declared parent_child relation",
+            |m| m["maps"][0]["properties"][2]["nested"]["dataset"] = json!("Item"),
+            |_| {},
+            NESTING,
+        ),
+        (
+            "a scalar field cannot stand in for the declared child collection",
+            |m| m["maps"][0]["properties"][2]["nested"]["field"] = json!("item_name"),
+            |_| {},
+            NESTING,
+        ),
+        (
+            "the parent collection field must have JSON type",
+            |_| {},
+            |s| s["fields"][4]["typeCandidate"]["type"] = json!("string"),
+            NESTING,
+        ),
+        (
+            "a binary parent collection field is rejected",
+            |_| {},
+            |s| s["fields"][4]["typeCandidate"]["type"] = json!("binary"),
+            NESTING,
+        ),
+        (
+            "an unknown parent collection field is rejected",
+            |_| {},
+            |s| s["fields"][4]["typeCandidate"]["type"] = json!("unknown"),
+            NESTING,
+        ),
+    ];
+    for (label, edit_mapping, edit_source, code) in cases {
+        let mut mapping = fashion_mapping_payload();
+        edit_mapping(&mut mapping);
+        let mut source_payload = fashion_source_payload();
+        edit_source(&mut source_payload);
+        assert_fashion_mapping_finding(mapping, &source_payload, code, label);
     }
 }
 
@@ -2648,46 +2584,43 @@ fn lifecycle_state_expression_emits_snapshot_without_firing_transition_actions()
 }
 
 #[test]
-fn lifecycle_rule_requires_exactly_one_of_state_or_transition() {
-    let mut both = read_json(&ir_fixtures().join("mapping/erpnext.mapping.json"));
-    both["maps"][1]["lifecycles"][0]["state"] = json!("'submitted'");
-    let findings = check(mapping_artifact(both, false));
-    assert!(
-        findings
-            .iter()
-            .any(|finding| finding.code == "mapping.validation.lifecycle_rule_shape"),
-        "both forms are invalid: {findings:#?}"
-    );
-
-    let mut neither = read_json(&ir_fixtures().join("mapping/erpnext.mapping.json"));
-    neither["maps"][1]["lifecycles"][0]
-        .as_object_mut()
-        .expect("lifecycle rule is an object")
-        .remove("transition");
-    let findings = check(mapping_artifact(neither, false));
-    assert!(
-        findings
-            .iter()
-            .any(|finding| finding.code == "mapping.validation.lifecycle_rule_shape"),
-        "neither form is invalid: {findings:#?}"
-    );
-}
-
-#[test]
-fn lifecycle_state_expression_is_checked_against_the_lifecycle_enum() {
-    let mut payload = read_json(&ir_fixtures().join("mapping/erpnext.mapping.json"));
-    let rule = &mut payload["maps"][1]["lifecycles"][0];
-    rule.as_object_mut()
-        .expect("lifecycle rule is an object")
-        .remove("transition");
-    rule["state"] = json!("input.docstatus == 1 ? 'not_a_state' : null");
-    let findings = check(mapping_artifact(payload, false));
-    assert!(
-        findings
-            .iter()
-            .any(|finding| finding.code == "mapping.model.expression_type"),
-        "an undeclared lifecycle state is rejected: {findings:#?}"
-    );
+fn lifecycle_rules_need_one_of_state_or_transition_and_a_declared_state() {
+    type Edit = fn(&mut Value);
+    let cases: [(&str, Edit, &str); 3] = [
+        (
+            "both forms are invalid",
+            |rule| rule["state"] = json!("'submitted'"),
+            "mapping.validation.lifecycle_rule_shape",
+        ),
+        (
+            "neither form is invalid",
+            |rule| {
+                rule.as_object_mut()
+                    .expect("lifecycle rule is an object")
+                    .remove("transition");
+            },
+            "mapping.validation.lifecycle_rule_shape",
+        ),
+        (
+            "an undeclared lifecycle state is rejected",
+            |rule| {
+                rule.as_object_mut()
+                    .expect("lifecycle rule is an object")
+                    .remove("transition");
+                rule["state"] = json!("input.docstatus == 1 ? 'not_a_state' : null");
+            },
+            "mapping.model.expression_type",
+        ),
+    ];
+    for (label, edit, code) in cases {
+        let mut payload = read_json(&ir_fixtures().join("mapping/erpnext.mapping.json"));
+        edit(&mut payload["maps"][1]["lifecycles"][0]);
+        let findings = check(mapping_artifact(payload, false));
+        assert!(
+            findings.iter().any(|finding| finding.code == code),
+            "{label}: {findings:#?}"
+        );
+    }
 }
 
 #[test]

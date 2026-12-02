@@ -1147,6 +1147,26 @@ mod tests {
         ver: &str,
         now_ms: u64,
     ) -> Vec<norn_api::host::Ingested> {
+        ingest_party_page(
+            host,
+            conn,
+            obs,
+            &format!("run-{conn}-{now_ms}"),
+            Some(json!({"version": ver, "id": party_name}).to_string()),
+            now_ms,
+        )
+    }
+
+    /// Lands `obs` as one `Party` page of `conn` under a fresh lease for
+    /// `run`, advancing the dataset's cursor to `next_cursor`.
+    fn ingest_party_page(
+        host: &DevHost<NativeEngine>,
+        conn: &str,
+        obs: norn_kernel::Observed<RuntimeValue>,
+        run: &str,
+        next_cursor: Option<String>,
+        now_ms: u64,
+    ) -> Vec<norn_api::host::Ingested> {
         let input = norn_cell::mapping_bundle::MappingInput {
             mapping: "erpnext.rest.mapping".into(),
             dataset: "Party".into(),
@@ -1160,12 +1180,7 @@ mod tests {
             .get("Party")
             .map(|c| c.cursor_json.clone());
         let lease = host
-            .acquire_source_lease(
-                conn,
-                &format!("run-{conn}-{now_ms}"),
-                now_ms,
-                norn_api::sources::RUN_LEASE_MS,
-            )
+            .acquire_source_lease(conn, run, now_ms, norn_api::sources::RUN_LEASE_MS)
             .expect("lease");
         let adv = norn_cell::source_cursor::CursorAdvanceSpec {
             connection_id: conn.into(),
@@ -1174,7 +1189,7 @@ mod tests {
             generation: lease.generation,
             now_ms,
             expected_previous_cursor: prev,
-            next_cursor: Some(json!({"version": ver, "id": party_name}).to_string()),
+            next_cursor,
             renew_ttl_ms: Some(norn_api::sources::RUN_LEASE_MS),
         };
         let out = host
@@ -1310,45 +1325,18 @@ mod tests {
         obs: norn_kernel::Observed<RuntimeValue>,
         now_ms: u64,
     ) {
-        let input = norn_cell::mapping_bundle::MappingInput {
-            mapping: "erpnext.rest.mapping".into(),
-            dataset: "Party".into(),
-            connector_instance: "sandbox".into(),
-            partition: "Party".into(),
-            recorded_at: norn_ir::provenance::UtcTimestamp("2026-11-12T12:00:01Z".into()),
-        };
-        let prev = host
-            .source_cursors(conn)
-            .expect("cur")
-            .get("Party")
-            .map(|c| c.cursor_json.clone());
-        let lease = host
-            .acquire_source_lease(
-                conn,
-                &format!("run-nonterm-{conn}-{now_ms}"),
-                now_ms,
-                norn_api::sources::RUN_LEASE_MS,
-            )
-            .expect("lease");
-        let adv = norn_cell::source_cursor::CursorAdvanceSpec {
-            connection_id: conn.into(),
-            dataset: "Party".into(),
-            lease_id: lease.lease_id.clone(),
-            generation: lease.generation,
+        let out = ingest_party_page(
+            host,
+            conn,
+            obs,
+            &format!("run-nonterm-{conn}-{now_ms}"),
+            None,
             now_ms,
-            expected_previous_cursor: prev,
-            next_cursor: None,
-            renew_ttl_ms: Some(norn_api::sources::RUN_LEASE_MS),
-        };
-        let out = host
-            .ingest_source_page(&[(obs, input)], &adv)
-            .expect("ingest");
+        );
         assert!(matches!(
             out[0].outcome,
             norn_cell::MappingOutcome::Landed | norn_cell::MappingOutcome::AlreadyLanded
         ));
-        host.release_source_lease(conn, &lease.lease_id, lease.generation)
-            .expect("rel");
     }
 
     fn assert_pinned_trace_ok(

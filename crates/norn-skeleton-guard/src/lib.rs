@@ -2,7 +2,7 @@
 //!
 //! Evaluates [`CRATES`] against `cargo metadata`, checks `boundary.json` layout,
 //! enforces `norn-ir` `validate_*` rules, and pins shrink-only allowlists to
-//! `baseline.json`, `loc-baseline.json`, and `lint-pin.json`.
+//! `baseline.json`, `loc-baseline.json`, `test-loc-baseline.json`, and `lint-pin.json`.
 //!
 //! # What is checked, per dependency kind
 //!
@@ -19,7 +19,7 @@
 //!
 //! [`KNOWN_EDGE_VIOLATIONS`], [`KNOWN_THIRD_PARTY_VIOLATIONS`],
 //! [`NORN_IR_VALIDATE_ALLOWLIST`], [`ratchet`] per-file counts, [`loc_cap`]
-//! non-test LOC ceilings, and [`ring0_boundary`] `ring0_ui_modules`
+//! non-test LOC ceilings, [`test_loc`] per-crate test LOC ceilings, and [`ring0_boundary`] `ring0_ui_modules`
 //! must only shrink (`scripts/baseline-shrink-only.sh`). [`lint_pin`] pins the
 //! lint floor (`lint-pin.json`).
 
@@ -30,6 +30,7 @@ pub mod lint_pin;
 pub mod loc_cap;
 pub mod ratchet;
 pub mod ring0_boundary;
+pub mod test_loc;
 pub mod tzdb_pin;
 
 use std::collections::{BTreeMap, BTreeSet};

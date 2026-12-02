@@ -28,6 +28,21 @@ use serde_json::{Value, json};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
+/// `check_artifact_set` of `candidates` over the installed `base`.
+fn check_over(
+    candidates: &[ArtifactEnvelope],
+    base: &[ArtifactEnvelope],
+) -> Vec<norn_checker::Diagnostic> {
+    check_artifact_set(
+        candidates,
+        &EntityArtifactSetContext {
+            registry: &BTreeSet::new(),
+            base,
+            tenant: None,
+        },
+    )
+}
+
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
@@ -125,14 +140,7 @@ fn law_payload(artifacts: &[ArtifactEnvelope], artifact_id: &str) -> TestResult<
 fn data_pack_admits_cleanly_over_core_base() -> TestResult {
     let base = core_base_artifacts()?;
     let data = data_pack_artifacts()?;
-    let findings = check_artifact_set(
-        &data,
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &base,
-            tenant: None,
-        },
-    );
+    let findings = check_over(&data, &base);
     assert_eq!(
         findings,
         [],
@@ -256,14 +264,7 @@ fn quality_case_planted_trap_triggers_soundness_refusal() -> TestResult {
         .into_iter()
         .map(serde_json::from_value)
         .collect::<Result<_, _>>()?;
-    let trap_findings = check_artifact_set(
-        &trapped_envelopes,
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &base,
-            tenant: None,
-        },
-    );
+    let trap_findings = check_over(&trapped_envelopes, &base);
     assert!(
         trap_findings
             .iter()
@@ -331,14 +332,7 @@ fn snapshot_record_supersedes_is_acyclic_and_rejects_subtype_weakening() -> Test
         }
     }))?;
     with_weaker_sub.push(weaker_subtype);
-    let findings = check_artifact_set(
-        &with_weaker_sub,
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &base,
-            tenant: None,
-        },
-    );
+    let findings = check_over(&with_weaker_sub, &base);
     assert!(
         findings
             .iter()
@@ -440,14 +434,7 @@ fn data_causal_1_laws_refuse_second_hop_and_weakening() -> TestResult {
         .into_iter()
         .map(serde_json::from_value)
         .collect::<Result<_, _>>()?;
-    let hop_findings = check_artifact_set(
-        &second_hop_envelopes,
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &base,
-            tenant: None,
-        },
-    );
+    let hop_findings = check_over(&second_hop_envelopes, &base);
     assert!(
         hop_findings.iter().any(|d| {
             d.code.as_str() == law_codes::UNKNOWN_BINDING && d.message.contains("is a second hop")
@@ -490,14 +477,7 @@ fn data_causal_1_laws_refuse_second_hop_and_weakening() -> TestResult {
         json!("self.derivation_id != 'exempt'"),
     );
     let replacement_env: ArtifactEnvelope = serde_json::from_value(replacement)?;
-    let replace_findings = check_artifact_set(
-        &[replacement_env],
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &installed,
-            tenant: None,
-        },
-    );
+    let replace_findings = check_over(&[replacement_env], &installed);
     assert!(
         replace_findings
             .iter()

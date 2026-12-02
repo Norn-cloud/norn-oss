@@ -777,43 +777,35 @@ fn decision_refuses_false_guard_and_unknown_transition() {
     .unwrap();
     let slice = load_slice(&cell, [so0]).unwrap();
 
-    let submit = output(
-        json!({ "facts": [transition(ORDER, "SO-0", "submit")], "commands": [], "timers": [] }),
-    );
-    let refusal = assert_refused(
-        &mut cell,
-        &catalog,
-        &slice,
-        &turn("t2"),
-        &submit,
-        "decision.guard_false",
-    );
-    assert!(refusal.to_string().contains("self.amount > 0"), "{refusal}");
-
-    let ship = output(
-        json!({ "facts": [transition(ORDER, "SO-0", "ship")], "commands": [], "timers": [] }),
-    );
-    assert_refused(
-        &mut cell,
-        &catalog,
-        &slice,
-        &turn("t2"),
-        &ship,
-        "artifact_set.lifecycle.unknown_transition",
-    );
-
-    let other = output(json!({
-        "facts": [{ "op": "transition", "objectType": ORDER, "key": "SO-0", "lifecycle": "amount", "transition": "submit" }],
-        "commands": [], "timers": []
-    }));
-    assert_refused(
-        &mut cell,
-        &catalog,
-        &slice,
-        &turn("t2"),
-        &other,
-        "artifact_set.lifecycle.not_a_lifecycle",
-    );
+    // (fact, code, a fragment the refusal names)
+    let cases = [
+        (
+            transition(ORDER, "SO-0", "submit"),
+            "decision.guard_false",
+            "self.amount > 0",
+        ),
+        (
+            transition(ORDER, "SO-0", "ship"),
+            "artifact_set.lifecycle.unknown_transition",
+            "",
+        ),
+        (
+            json!({ "op": "transition", "objectType": ORDER, "key": "SO-0", "lifecycle": "amount", "transition": "submit" }),
+            "artifact_set.lifecycle.not_a_lifecycle",
+            "",
+        ),
+    ];
+    for (fact, code, names) in cases {
+        let refusal = assert_refused(
+            &mut cell,
+            &catalog,
+            &slice,
+            &turn("t2"),
+            &output(json!({ "facts": [fact], "commands": [], "timers": [] })),
+            code,
+        );
+        assert!(refusal.to_string().contains(names), "{code}: {refusal}");
+    }
 }
 
 #[test]

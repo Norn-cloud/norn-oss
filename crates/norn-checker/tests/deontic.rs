@@ -754,25 +754,57 @@ fn admission_fixture() -> (serde_json::Value, DeonticRule, DeonticRule) {
     (entity, low, high)
 }
 
+/// Checks `pool` as one artifact set over `base`, with no registry or tenant.
+fn check_set(
+    pool: &[norn_ir::ArtifactEnvelope],
+    base: &[norn_ir::ArtifactEnvelope],
+) -> Vec<norn_checker::Diagnostic> {
+    norn_checker::check_artifact_set(
+        pool,
+        &norn_checker::EntityArtifactSetContext {
+            registry: &std::collections::BTreeSet::new(),
+            base,
+            tenant: None,
+        },
+    )
+}
+
+/// Installs `base_rule` on the fixture entity, then checks a candidate entity
+/// that depends on it and declares `high`.
+#[allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    reason = "test-only typed fixture"
+)]
+fn check_layered(
+    entity: serde_json::Value,
+    base_rule: &impl serde::Serialize,
+    high: &DeonticRule,
+) -> Vec<norn_checker::Diagnostic> {
+    let mut high = high.clone();
+    let mut installed = entity.clone();
+    installed["payload"]["extensions"] = json!({norn_checker::deontic::NORMATIVE_SLOT:[base_rule]});
+    let base: norn_ir::ArtifactEnvelope = serde_json::from_value(installed).expect("base");
+    let mut candidate = entity;
+    candidate["artifactId"] = json!("candidate.entity");
+    candidate["payload"]["objectType"]["name"] = json!("candidate.Subject");
+    high.source.artifact_id = "candidate.entity".into();
+    high.source.pointer = "/payload/extensions/norn.normative~11.0.0/0".into();
+    candidate["dependencies"] = json!([{"artifactId":"erpnext.SalesOrder.entity","kind":"entity","version":"0.1.0","required":true}]);
+    candidate["payload"]["extensions"] = json!({norn_checker::deontic::NORMATIVE_SLOT:[high]});
+    let artifact = serde_json::from_value(candidate).expect("candidate");
+    check_set(&[artifact], &[base])
+}
+
 #[test]
 fn ordinary_admission_runs_native_declared_order() {
-    use norn_checker::{EntityArtifactSetContext, check_artifact_set};
-    use std::collections::BTreeSet;
     let (entity, mut low, mut high) = admission_fixture();
-    let registry = BTreeSet::new();
     let run = |rules: &[DeonticRule]| {
         let mut candidate = entity.clone();
         candidate["payload"]["extensions"] = json!({norn_checker::deontic::NORMATIVE_SLOT:rules});
         let artifact: norn_ir::ArtifactEnvelope =
             serde_json::from_value(candidate).expect("artifact");
-        check_artifact_set(
-            &[artifact],
-            &EntityArtifactSetContext {
-                registry: &registry,
-                base: &[],
-                tenant: None,
-            },
-        )
+        check_set(&[artifact], &[])
     };
     assert_eq!(run(&[]), [], "no declarations unchanged");
     let tie = run(&[low.clone(), high.clone()]);
@@ -821,8 +853,6 @@ fn ordinary_admission_runs_native_declared_order() {
 
 #[test]
 fn ordinary_admission_protects_base_and_refuses_cross_layer_wins() {
-    use norn_checker::{EntityArtifactSetContext, check_artifact_set};
-    use std::collections::BTreeSet;
     for scenario in ["protected", "higher-wins", "undeclared"] {
         let (entity, mut low, mut high) = admission_fixture();
         if scenario == "protected" {
@@ -837,25 +867,7 @@ fn ordinary_admission_protects_base_and_refuses_cross_layer_wins() {
         } else if scenario == "higher-wins" {
             high.defeated_by.push(low.law.id.clone());
         }
-        let mut installed = entity.clone();
-        installed["payload"]["extensions"] = json!({norn_checker::deontic::NORMATIVE_SLOT:[low]});
-        let base: norn_ir::ArtifactEnvelope = serde_json::from_value(installed).expect("base");
-        let mut candidate = entity;
-        candidate["artifactId"] = json!("candidate.entity");
-        candidate["payload"]["objectType"]["name"] = json!("candidate.Subject");
-        high.source.artifact_id = "candidate.entity".into();
-        high.source.pointer = "/payload/extensions/norn.normative~11.0.0/0".into();
-        candidate["dependencies"] = json!([{"artifactId":"erpnext.SalesOrder.entity","kind":"entity","version":"0.1.0","required":true}]);
-        candidate["payload"]["extensions"] = json!({norn_checker::deontic::NORMATIVE_SLOT:[high]});
-        let artifact = serde_json::from_value(candidate).expect("candidate");
-        let findings = check_artifact_set(
-            &[artifact],
-            &EntityArtifactSetContext {
-                registry: &BTreeSet::new(),
-                base: &[base],
-                tenant: None,
-            },
-        );
+        let findings = check_layered(entity, &low, &high);
         assert!(
             findings
                 .iter()
@@ -893,8 +905,6 @@ fn native_order_rejects_incomplete_law_identities() {
 
 #[test]
 fn live_diagnosis_exhaustion_refuses_without_partial_repairs() {
-    use norn_checker::{EntityArtifactSetContext, check_artifact_set};
-    use std::collections::BTreeSet;
     let (mut entity, low, high) = admission_fixture();
     let rules: Vec<_> = (0..32)
         .map(|index| {
@@ -910,14 +920,7 @@ fn live_diagnosis_exhaustion_refuses_without_partial_repairs() {
         .collect();
     entity["payload"]["extensions"] = json!({norn_checker::deontic::NORMATIVE_SLOT:rules});
     let artifact = serde_json::from_value(entity).expect("candidate");
-    let findings = check_artifact_set(
-        &[artifact],
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &[],
-            tenant: None,
-        },
-    );
+    let findings = check_set(&[artifact], &[]);
     assert!(
         findings
             .iter()
@@ -933,8 +936,6 @@ fn live_diagnosis_exhaustion_refuses_without_partial_repairs() {
 
 #[test]
 fn live_normative_unsupported_carriers_and_mixed_laws_refuse() {
-    use norn_checker::{EntityArtifactSetContext, check_artifact_set};
-    use std::collections::BTreeSet;
     for scenario in ["version", "carrier", "mixed"] {
         let (mut entity, low, _) = admission_fixture();
         let slot = if scenario == "version" {
@@ -955,14 +956,7 @@ fn live_normative_unsupported_carriers_and_mixed_laws_refuse() {
             serde_json::from_str(include_str!("../../../fixtures/law-ir/laws.json")).expect("laws");
         let base = if scenario == "mixed" { &laws[..1] } else { &[] };
         let artifact = serde_json::from_value(entity).expect("candidate");
-        let findings = check_artifact_set(
-            &[artifact],
-            &EntityArtifactSetContext {
-                registry: &BTreeSet::new(),
-                base,
-                tenant: None,
-            },
-        );
+        let findings = check_set(&[artifact], base);
         assert!(
             findings
                 .iter()
@@ -974,23 +968,14 @@ fn live_normative_unsupported_carriers_and_mixed_laws_refuse() {
 
 #[test]
 fn live_diagnosis_pins_reproduce_and_change_with_attempted_source() {
-    use norn_checker::{EntityArtifactSetContext, check_artifact_set};
-    use std::collections::BTreeSet;
     let (mut entity, low, high) = admission_fixture();
     entity["payload"]["extensions"] = json!({norn_checker::deontic::NORMATIVE_SLOT:[low, high]});
     let run = |value| {
         let artifact = serde_json::from_value(value).expect("candidate");
-        check_artifact_set(
-            &[artifact],
-            &EntityArtifactSetContext {
-                registry: &BTreeSet::new(),
-                base: &[],
-                tenant: None,
-            },
-        )
-        .into_iter()
-        .map(|d| d.message)
-        .collect::<Vec<_>>()
+        check_set(&[artifact], &[])
+            .into_iter()
+            .map(|d| d.message)
+            .collect::<Vec<_>>()
     };
     let original = run(entity.clone());
     assert_eq!(original, run(entity.clone()));
@@ -1005,48 +990,18 @@ fn live_diagnosis_pins_reproduce_and_change_with_attempted_source() {
 
 #[test]
 fn admitted_normative_resolution_survives_installation() {
-    use norn_checker::{EntityArtifactSetContext, check_artifact_set};
-    use std::collections::BTreeSet;
     let (mut entity, mut low, high) = admission_fixture();
     low.defeated_by.push(high.law.id.clone());
     entity["payload"]["extensions"] = json!({norn_checker::deontic::NORMATIVE_SLOT:[low,high]});
     let installed: norn_ir::ArtifactEnvelope = serde_json::from_value(entity).expect("installed");
-    let registry = BTreeSet::new();
-    assert_eq!(
-        check_artifact_set(
-            std::slice::from_ref(&installed),
-            &EntityArtifactSetContext {
-                registry: &registry,
-                base: &[],
-                tenant: None
-            }
-        ),
-        []
-    );
-    assert_eq!(
-        check_artifact_set(
-            &[],
-            &EntityArtifactSetContext {
-                registry: &registry,
-                base: std::slice::from_ref(&installed),
-                tenant: None
-            }
-        ),
-        []
-    );
+    assert_eq!(check_set(std::slice::from_ref(&installed), &[]), []);
+    assert_eq!(check_set(&[], std::slice::from_ref(&installed)), []);
     let (mut unrelated, _, _) = admission_fixture();
     unrelated["artifactId"] = json!("unrelated.entity");
     unrelated["payload"]["objectType"]["name"] = json!("unrelated.Subject");
     let unrelated = serde_json::from_value(unrelated).expect("unrelated");
     assert_eq!(
-        check_artifact_set(
-            &[unrelated],
-            &EntityArtifactSetContext {
-                registry: &registry,
-                base: std::slice::from_ref(&installed),
-                tenant: None
-            }
-        ),
+        check_set(&[unrelated], std::slice::from_ref(&installed)),
         []
     );
     // A candidate cannot redeclare the inherited law under its existing identity.
@@ -1065,13 +1020,9 @@ fn admitted_normative_resolution_survives_installation() {
     let mut run = |replacement: &DeonticRule| {
         candidate["payload"]["extensions"] =
             json!({norn_checker::deontic::NORMATIVE_SLOT:[replacement]});
-        check_artifact_set(
+        check_set(
             &[serde_json::from_value(candidate.clone()).expect("candidate")],
-            &EntityArtifactSetContext {
-                registry: &registry,
-                base: std::slice::from_ref(&installed),
-                tenant: None,
-            },
+            std::slice::from_ref(&installed),
         )
     };
     let findings = run(&replacement);
@@ -1099,8 +1050,6 @@ fn admitted_normative_resolution_survives_installation() {
 
 #[test]
 fn all_four_normative_cores_retain_their_attribution() {
-    use norn_checker::{EntityArtifactSetContext, check_artifact_set};
-    use std::collections::BTreeSet;
     let (mut entity, low, high) = admission_fixture();
     let rules: Vec<_> = (0..4)
         .map(|index| {
@@ -1112,14 +1061,7 @@ fn all_four_normative_cores_retain_their_attribution() {
         .collect();
     entity["payload"]["extensions"] = json!({norn_checker::deontic::NORMATIVE_SLOT:rules});
     let artifact = serde_json::from_value(entity).expect("candidate");
-    let findings = check_artifact_set(
-        &[artifact],
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &[],
-            tenant: None,
-        },
-    );
+    let findings = check_set(&[artifact], &[]);
     for left in 0..2 {
         for right in 2..4 {
             let pair = format!("rule-{left}, rule-{right}");
@@ -1138,8 +1080,6 @@ fn all_four_normative_cores_retain_their_attribution() {
 
 #[test]
 fn live_repairs_account_for_removed_transitive_priorities() {
-    use norn_checker::{EntityArtifactSetContext, check_artifact_set};
-    use std::collections::BTreeSet;
     let (mut entity, mut a, mut c) = admission_fixture();
     let mut b = a.clone();
     a.law.id = "A".into();
@@ -1152,14 +1092,7 @@ fn live_repairs_account_for_removed_transitive_priorities() {
     c.source.pointer = "/payload/extensions/norn.normative~11.0.0/2".into();
     entity["payload"]["extensions"] = json!({norn_checker::deontic::NORMATIVE_SLOT:[a,b,c]});
     let artifact = serde_json::from_value(entity).expect("candidate");
-    let findings = check_artifact_set(
-        &[artifact],
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &[],
-            tenant: None,
-        },
-    );
+    let findings = check_set(&[artifact], &[]);
     assert!(
         !findings
             .iter()
@@ -1209,21 +1142,12 @@ fn wording_pack_term_is_required_in_every_declared_locale_for_both_views() {
 
 #[test]
 fn normative_subject_names_cannot_be_installed_twice() {
-    use norn_checker::{EntityArtifactSetContext, check_artifact_set};
-    use std::collections::BTreeSet;
     let (entity, _, _) = admission_fixture();
     let mut other = entity.clone();
     other["artifactId"] = json!("other.entity");
     let installed = serde_json::from_value(entity).expect("installed");
     let candidate = serde_json::from_value(other).expect("candidate");
-    let findings = check_artifact_set(
-        &[candidate],
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &[installed],
-            tenant: None,
-        },
-    );
+    let findings = check_set(&[candidate], &[installed]);
     assert!(
         findings
             .iter()
@@ -1638,8 +1562,6 @@ fn native_order_folds_a_law_exception_tree() {
 
 #[test]
 fn layer_protection_reads_law_exception_trees_in_both_directions() {
-    use norn_checker::{EntityArtifactSetContext, check_artifact_set};
-    use std::collections::BTreeSet;
     // R1: only declared exceptions narrow a rule; a clash between layers is
     // refused whichever layer is higher, and an exception that a child
     // re-enables does not narrow anything.
@@ -1662,25 +1584,7 @@ fn layer_protection_reads_law_exception_trees_in_both_directions() {
                 "self.paid == false",
             ));
         }
-        let mut installed = entity.clone();
-        installed["payload"]["extensions"] = json!({norn_checker::deontic::NORMATIVE_SLOT:[low]});
-        let base: norn_ir::ArtifactEnvelope = serde_json::from_value(installed).expect("base");
-        let mut candidate = entity;
-        candidate["artifactId"] = json!("candidate.entity");
-        candidate["payload"]["objectType"]["name"] = json!("candidate.Subject");
-        high.source.artifact_id = "candidate.entity".into();
-        high.source.pointer = "/payload/extensions/norn.normative~11.0.0/0".into();
-        candidate["dependencies"] = json!([{"artifactId":"erpnext.SalesOrder.entity","kind":"entity","version":"0.1.0","required":true}]);
-        candidate["payload"]["extensions"] = json!({norn_checker::deontic::NORMATIVE_SLOT:[high]});
-        let artifact = serde_json::from_value(candidate).expect("candidate");
-        let findings = check_artifact_set(
-            &[artifact],
-            &EntityArtifactSetContext {
-                registry: &BTreeSet::new(),
-                base: &[base],
-                tenant: None,
-            },
-        );
+        let findings = check_layered(entity, &low, &high);
         // Every error is the expected conflict, and one appears exactly when
         // the child re-enables the base rule; informational notes may remain.
         let errors: Vec<_> = findings.iter().filter(|d| d.is_error()).collect();
@@ -1702,23 +1606,13 @@ fn layer_protection_reads_law_exception_trees_in_both_directions() {
 fn ordinary_admission_upgrades_flat_legacy_exceptions() {
     // A rule stored before exception trees carries `{ id, condition, source }`
     // exceptions. They still admit, with the same meaning: each lifts its rule.
-    use norn_checker::{EntityArtifactSetContext, check_artifact_set};
-    use std::collections::BTreeSet;
     let (entity, low, high) = admission_fixture();
-    let registry = BTreeSet::new();
     let run = |rules: serde_json::Value| {
         let mut candidate = entity.clone();
         candidate["payload"]["extensions"] = json!({norn_checker::deontic::NORMATIVE_SLOT:rules});
         let artifact: norn_ir::ArtifactEnvelope =
             serde_json::from_value(candidate).expect("artifact");
-        check_artifact_set(
-            &[artifact],
-            &EntityArtifactSetContext {
-                registry: &registry,
-                base: &[],
-                tenant: None,
-            },
-        )
+        check_set(&[artifact], &[])
     };
     let legacy = |condition: &str| {
         let mut rules = json!([low.clone(), high.clone()]);
@@ -1746,30 +1640,9 @@ fn installed_flat_legacy_exceptions_admit_through_the_base_decode() {
     // An installed (base) `norn.normative/1.0.0` rule stored with flat
     // `{ id, condition, source }` exceptions still decodes during artifact-set
     // admission, and admits exactly like the same rule in tree form.
-    use norn_checker::{EntityArtifactSetContext, check_artifact_set};
-    use std::collections::BTreeSet;
     let codes = |base_rule: serde_json::Value| {
-        let (entity, _low, mut high) = admission_fixture();
-        let mut installed = entity.clone();
-        installed["payload"]["extensions"] =
-            json!({norn_checker::deontic::NORMATIVE_SLOT:[base_rule]});
-        let base: norn_ir::ArtifactEnvelope = serde_json::from_value(installed).expect("base");
-        let mut candidate = entity;
-        candidate["artifactId"] = json!("candidate.entity");
-        candidate["payload"]["objectType"]["name"] = json!("candidate.Subject");
-        high.source.artifact_id = "candidate.entity".into();
-        high.source.pointer = "/payload/extensions/norn.normative~11.0.0/0".into();
-        candidate["dependencies"] = json!([{"artifactId":"erpnext.SalesOrder.entity","kind":"entity","version":"0.1.0","required":true}]);
-        candidate["payload"]["extensions"] = json!({norn_checker::deontic::NORMATIVE_SLOT:[high]});
-        let artifact = serde_json::from_value(candidate).expect("candidate");
-        let findings = check_artifact_set(
-            &[artifact],
-            &EntityArtifactSetContext {
-                registry: &BTreeSet::new(),
-                base: &[base],
-                tenant: None,
-            },
-        );
+        let (entity, _low, high) = admission_fixture();
+        let findings = check_layered(entity, &base_rule, &high);
         let refused = findings
             .iter()
             .any(|d| d.message.contains("Normative admission refused"));

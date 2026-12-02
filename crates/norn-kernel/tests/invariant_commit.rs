@@ -100,20 +100,8 @@ fn decimal_and_record_link_values_and_defaults_refuse_atomically() {
                 let mut cell = new_cell().with_types(vec![definition]);
                 let source = FactKey::new("demo.LinkDomain", "source");
                 let target = FactKey::new("demo.LinkDomain", "target");
-                cell.commit(CellCommit {
-                    writes: [source.clone(), target.clone()]
-                        .into_iter()
-                        .map(|key| FactWrite {
-                            key,
-                            expected: FactVersion::ABSENT,
-                            mutation: FactMutation::Put {
-                                values: JsonObject::new(),
-                            },
-                        })
-                        .collect(),
-                    ..CellCommit::empty()
-                })
-                .unwrap();
+                cell.commit(create_empty_commit([source.clone(), target.clone()]))
+                    .unwrap();
                 let link = LinkKey::new(source.clone(), "related", target.clone());
                 let side = FactKey::new("demo.LinkDomain", "side-effect");
                 let before = (
@@ -314,20 +302,8 @@ fn raw_reference_host_validates_and_normalizes_temporal_link_defaults() {
         let mut cell = new_cell().with_types(vec![definition]);
         let source = FactKey::new(TEMPORAL_ITEM, "source");
         let target = FactKey::new(TEMPORAL_ITEM, "target");
-        cell.commit(CellCommit {
-            writes: [source.clone(), target.clone()]
-                .into_iter()
-                .map(|key| FactWrite {
-                    key,
-                    expected: FactVersion::ABSENT,
-                    mutation: FactMutation::Put {
-                        values: JsonObject::new(),
-                    },
-                })
-                .collect(),
-            ..CellCommit::empty()
-        })
-        .unwrap();
+        cell.commit(create_empty_commit([source.clone(), target.clone()]))
+            .unwrap();
         let key = LinkKey::new(source.clone(), "related", target.clone());
         let before = (
             cell.load(&source).unwrap(),
@@ -379,6 +355,44 @@ fn object(value: Value) -> JsonObject {
     serde_json::from_value(value).expect("runtime object")
 }
 
+/// A commit whose only change puts `values` at `key`, guarded by `expected`.
+fn put_commit<E, C, T>(
+    key: FactKey,
+    expected: FactVersion,
+    values: JsonObject,
+) -> CellCommit<E, C, T> {
+    CellCommit {
+        writes: vec![FactWrite {
+            key,
+            expected,
+            mutation: FactMutation::Put { values },
+        }],
+        ..CellCommit::empty()
+    }
+}
+
+/// A commit whose only change creates `key` with `values`.
+fn create_commit<E, C, T>(key: FactKey, values: JsonObject) -> CellCommit<E, C, T> {
+    put_commit(key, FactVersion::ABSENT, values)
+}
+
+/// A commit whose only changes create each of `keys` with no values.
+fn create_empty_commit<E, C, T>(keys: impl IntoIterator<Item = FactKey>) -> CellCommit<E, C, T> {
+    CellCommit {
+        writes: keys
+            .into_iter()
+            .map(|key| FactWrite {
+                key,
+                expected: FactVersion::ABSENT,
+                mutation: FactMutation::Put {
+                    values: JsonObject::new(),
+                },
+            })
+            .collect(),
+        ..CellCommit::empty()
+    }
+}
+
 fn slice_with_values(
     slice: &norn_kernel::FactSlice,
     key: &FactKey,
@@ -415,20 +429,14 @@ fn turn(id: &str) -> DecisionTurn {
 
 fn seed(cell: &mut CommandCell, object_type: &str, key: &str, amount: i64) -> FactKey {
     let key = FactKey::new(object_type, key);
-    cell.commit(CellCommit {
-        writes: vec![FactWrite {
-            key: key.clone(),
-            expected: FactVersion::ABSENT,
-            mutation: FactMutation::Put {
-                values: object(json!({
-                    "item_id": key.key,
-                    "amount": amount,
-                    "status": "draft"
-                })),
-            },
-        }],
-        ..CellCommit::empty()
-    })
+    cell.commit(create_commit(
+        key.clone(),
+        object(json!({
+            "item_id": key.key,
+            "amount": amount,
+            "status": "draft"
+        })),
+    ))
     .expect("valid seed");
     key
 }
@@ -728,19 +736,13 @@ fn temporal_properties_are_checked_on_raw_and_decision_writes_and_observations()
     ] {
         let key = FactKey::new(TEMPORAL_ITEM, key_name);
         let error = cell
-            .commit(CellCommit {
-                writes: vec![FactWrite {
-                    key: key.clone(),
-                    expected: FactVersion::ABSENT,
-                    mutation: FactMutation::Put {
-                        values: object(json!({
-                            "service_date": date,
-                            "occurred_at": timestamp
-                        })),
-                    },
-                }],
-                ..CellCommit::empty()
-            })
+            .commit(create_commit(
+                key.clone(),
+                object(json!({
+                    "service_date": date,
+                    "occurred_at": timestamp
+                })),
+            ))
             .expect_err("raw invalid temporal writes are refused atomically");
         assert!(matches!(
             error,
@@ -759,19 +761,13 @@ fn temporal_properties_are_checked_on_raw_and_decision_writes_and_observations()
     let canonical_timestamp = "2024-02-29T10:00:00Z";
     let source_timestamp = "2024-02-29T12:30:00+02:30";
     let accepted = FactKey::new(TEMPORAL_ITEM, "accepted-offset");
-    cell.commit(CellCommit {
-        writes: vec![FactWrite {
-            key: accepted.clone(),
-            expected: FactVersion::ABSENT,
-            mutation: FactMutation::Put {
-                values: object(json!({
-                    "service_date": "2024-02-29",
-                    "occurred_at": source_timestamp
-                })),
-            },
-        }],
-        ..CellCommit::empty()
-    })
+    cell.commit(create_commit(
+        accepted.clone(),
+        object(json!({
+            "service_date": "2024-02-29",
+            "occurred_at": source_timestamp
+        })),
+    ))
     .expect("valid leap day and offset timestamp are admitted");
     assert_eq!(
         cell.load(&accepted)
@@ -783,19 +779,13 @@ fn temporal_properties_are_checked_on_raw_and_decision_writes_and_observations()
     );
 
     let patch_target = FactKey::new(TEMPORAL_ITEM, "decision-patch");
-    cell.commit(CellCommit {
-        writes: vec![FactWrite {
-            key: patch_target.clone(),
-            expected: FactVersion::ABSENT,
-            mutation: FactMutation::Put {
-                values: object(json!({
-                    "service_date": "2024-02-29",
-                    "occurred_at": canonical_timestamp
-                })),
-            },
-        }],
-        ..CellCommit::empty()
-    })
+    cell.commit(create_commit(
+        patch_target.clone(),
+        object(json!({
+            "service_date": "2024-02-29",
+            "occurred_at": canonical_timestamp
+        })),
+    ))
     .expect("seed valid temporal decision target");
     let slice = load_slice(&cell, [patch_target.clone()]).unwrap();
     let refusal = commit_decision(
@@ -902,16 +892,7 @@ fn quality_constraints_allow_commands_and_refresh_findings_for_unchanged_bad_obs
     let mut command_cell: CommandCell =
         MemoryCell::new(|_| JsonObject::new()).with_types(vec![quality_type.clone()]);
     command_cell
-        .commit(CellCommit {
-            writes: vec![FactWrite {
-                key: key.clone(),
-                expected: FactVersion::ABSENT,
-                mutation: FactMutation::Put {
-                    values: invalid_values.clone(),
-                },
-            }],
-            ..CellCommit::empty()
-        })
+        .commit(create_commit(key.clone(), invalid_values.clone()))
         .expect("quality expectations do not veto commands");
     assert_eq!(
         command_cell.load(&key).unwrap().values,
@@ -921,16 +902,7 @@ fn quality_constraints_allow_commands_and_refresh_findings_for_unchanged_bad_obs
     let mut observed: ObservationCell =
         MemoryCell::new(|_| JsonObject::new()).with_types(vec![quality_type.clone()]);
     observed
-        .commit(CellCommit {
-            writes: vec![FactWrite {
-                key: key.clone(),
-                expected: FactVersion::ABSENT,
-                mutation: FactMutation::Put {
-                    values: invalid_values.clone(),
-                },
-            }],
-            ..CellCommit::empty()
-        })
+        .commit(create_commit(key.clone(), invalid_values.clone()))
         .expect("fixture starts with an externally reported state");
 
     let catalog_types = [quality_type];
@@ -1468,16 +1440,11 @@ fn read_only_findings_refuse_on_catalog_change_or_stale_cas() {
             cell = cell.with_types(vec![integrity_type]);
         } else {
             let current_version = cell.load(&key).unwrap().version;
-            cell.commit(CellCommit {
-                writes: vec![FactWrite {
-                    key,
-                    expected: current_version,
-                    mutation: FactMutation::Put {
-                        values: object(json!({"item_id": case_id, "amount": -1})),
-                    },
-                }],
-                ..CellCommit::empty()
-            })
+            cell.commit(put_commit(
+                key,
+                current_version,
+                object(json!({"item_id": case_id, "amount": -1})),
+            ))
             .expect("quality violations remain admissible on commands");
         }
 
@@ -1499,19 +1466,13 @@ fn season_window_invariant_admits_leap_and_equal_dates_and_refuses_reversed_date
         ("equal-dates", "2024-02-29", "2024-02-29"),
     ] {
         let key = FactKey::new(SEASON_ITEM, key_name);
-        cell.commit(CellCommit {
-            writes: vec![FactWrite {
-                key: key.clone(),
-                expected: FactVersion::ABSENT,
-                mutation: FactMutation::Put {
-                    values: object(json!({
-                        "season_start": start,
-                        "season_end": end
-                    })),
-                },
-            }],
-            ..CellCommit::empty()
-        })
+        cell.commit(create_commit(
+            key.clone(),
+            object(json!({
+                "season_start": start,
+                "season_end": end
+            })),
+        ))
         .expect("ordered and equal season dates satisfy the invariant");
         accepted.push((key.clone(), cell.load(&key).unwrap()));
     }
@@ -1519,19 +1480,13 @@ fn season_window_invariant_admits_leap_and_equal_dates_and_refuses_reversed_date
     let reversed = FactKey::new(SEASON_ITEM, "reversed-dates");
     let ledger_len = cell.ledger().len();
     let error = cell
-        .commit(CellCommit {
-            writes: vec![FactWrite {
-                key: reversed.clone(),
-                expected: FactVersion::ABSENT,
-                mutation: FactMutation::Put {
-                    values: object(json!({
-                        "season_start": "2024-03-01",
-                        "season_end": "2024-02-29"
-                    })),
-                },
-            }],
-            ..CellCommit::empty()
-        })
+        .commit(create_commit(
+            reversed.clone(),
+            object(json!({
+                "season_start": "2024-03-01",
+                "season_end": "2024-02-29"
+            })),
+        ))
         .expect_err("a season end before its start must be refused");
 
     assert!(matches!(
@@ -1561,16 +1516,7 @@ fn omitted_nullable_default_is_evaluated_and_observed_value_is_retained() {
     let key = FactKey::new(ITEM, "negative-default");
     let mut command_cell = new_cell().with_types(vec![object_type.clone()]);
     let error = command_cell
-        .commit(CellCommit {
-            writes: vec![FactWrite {
-                key: key.clone(),
-                expected: FactVersion::ABSENT,
-                mutation: FactMutation::Put {
-                    values: JsonObject::new(),
-                },
-            }],
-            ..CellCommit::empty()
-        })
+        .commit(create_commit(key.clone(), JsonObject::new()))
         .expect_err("the effective -1 default violates the invariant");
     assert_eq!(error.code(), "commit.invariant_violation");
     assert!(matches!(
@@ -1590,16 +1536,7 @@ fn omitted_nullable_default_is_evaluated_and_observed_value_is_retained() {
     // and retain exactly that value.
     let mut observation_cell: ObservationCell = MemoryCell::new(|_| JsonObject::new());
     observation_cell
-        .commit(CellCommit {
-            writes: vec![FactWrite {
-                key: key.clone(),
-                expected: FactVersion::ABSENT,
-                mutation: FactMutation::Put {
-                    values: JsonObject::new(),
-                },
-            }],
-            ..CellCommit::empty()
-        })
+        .commit(create_commit(key.clone(), JsonObject::new()))
         .expect("seed incomplete pre-model value");
     observation_cell = observation_cell.with_types(vec![object_type.clone()]);
     let slice = load_slice(&observation_cell, [key.clone()]).expect("loads existing value");
@@ -1664,17 +1601,8 @@ fn numeric_and_referenced_defaults_resolve_canonically_or_fail_closed() {
     .expect("numeric defaults decode");
     let key = FactKey::new("test.NumericDefaults", "defaults");
     let mut cell = new_cell().with_types(vec![direct_type]);
-    cell.commit(CellCommit {
-        writes: vec![FactWrite {
-            key: key.clone(),
-            expected: FactVersion::ABSENT,
-            mutation: FactMutation::Put {
-                values: JsonObject::new(),
-            },
-        }],
-        ..CellCommit::empty()
-    })
-    .expect("the invariant evaluator sees exact numeric defaults");
+    cell.commit(create_commit(key.clone(), JsonObject::new()))
+        .expect("the invariant evaluator sees exact numeric defaults");
     let expected_values = JsonObject::from([
         (
             "amount".to_owned(),
@@ -1795,16 +1723,7 @@ norn_testkit::proptest::proptest! {
         .expect("prop numeric defaults decode");
         let key = FactKey::new("test.PropNumericDefaults", "row");
         let mut cell = new_cell().with_types(vec![object_type]);
-        let commit_res = cell.commit(CellCommit {
-            writes: vec![FactWrite {
-                key: key.clone(),
-                expected: FactVersion::ABSENT,
-                mutation: FactMutation::Put {
-                    values: JsonObject::new(),
-                },
-            }],
-            ..CellCommit::empty()
-        });
+        let commit_res = cell.commit(create_commit(key.clone(), JsonObject::new()));
         norn_testkit::proptest::prop_assert!(
             commit_res.is_ok(),
             "expected numeric default commit to succeed, got {:?}",
@@ -1829,16 +1748,10 @@ fn missing_runtime_interface_metadata_fails_closed() {
     let (types, _) = definitions();
     let mut cell = new_cell().with_types(types);
     let error = cell
-        .commit(CellCommit {
-            writes: vec![FactWrite {
-                key: FactKey::new(ITEM, "missing-interface"),
-                expected: FactVersion::ABSENT,
-                mutation: FactMutation::Put {
-                    values: object(json!({"item_id": "present", "amount": 1, "status": "draft"})),
-                },
-            }],
-            ..CellCommit::empty()
-        })
+        .commit(create_commit(
+            FactKey::new(ITEM, "missing-interface"),
+            object(json!({"item_id": "present", "amount": 1, "status": "draft"})),
+        ))
         .unwrap_err();
     assert_eq!(error.code(), "commit.invariant_model");
     assert_eq!(cell.ledger(), []);
@@ -1887,70 +1800,52 @@ fn decisions_refuse_invalid_create_set_transition_and_accept_valid_final_states(
         "turn-create",
     );
 
-    let existing = seed(&mut cell, ITEM, "decision-set", 12);
-    let before = cell.ledger().len();
-    let slice = load_slice(&cell, [existing.clone()]).unwrap();
-    let refusal = commit_decision(
-        &mut cell,
-        &catalog,
-        &slice,
-        &turn("turn-set"),
-        &output(
-            &json!([{"op": "set", "objectType": ITEM, "key": existing.key,
-                   "property": "amount", "value": 0}]),
-            true,
+    for (name, amount, operation, invariant, turn_id) in [
+        (
+            "decision-set",
+            12,
+            json!({"op": "set", "objectType": ITEM, "key": "decision-set",
+                   "property": "amount", "value": 0}),
+            "positive_amount",
+            "turn-set",
         ),
-    )
-    .unwrap_err();
-    assert_eq!(refusal.code(), "decision.invariant_violation");
-    assert_eq!(
-        cell.load(&existing).unwrap().values,
-        Some(object(
-            json!({"item_id": "decision-set", "amount": 12, "status": "draft"})
-        ))
-    );
-    assert_refusal_record(
-        &cell,
-        before,
-        &existing,
-        &InvariantOwner::Object(ObjectTypeName(ITEM.to_owned())),
-        "positive_amount",
-        "turn-set",
-    );
-
-    let transition_target = seed(&mut cell, ITEM, "decision-transition", 8);
-    let before = cell.ledger().len();
-    let slice = load_slice(&cell, [transition_target.clone()]).unwrap();
-    let refusal = commit_decision(
-        &mut cell,
-        &catalog,
-        &slice,
-        &turn("turn-transition"),
-        &output(
-            &json!([{
-                "op": "transition", "objectType": ITEM,
-                "key": transition_target.key, "lifecycle": "status",
-                "transition": "approve"
-            }]),
-            true,
+        (
+            "decision-transition",
+            8,
+            json!({"op": "transition", "objectType": ITEM, "key": "decision-transition",
+                   "lifecycle": "status", "transition": "approve"}),
+            "not_approved",
+            "turn-transition",
         ),
-    )
-    .unwrap_err();
-    assert_eq!(refusal.code(), "decision.invariant_violation");
-    assert_eq!(
-        cell.load(&transition_target).unwrap().values,
-        Some(object(json!({
-            "item_id": "decision-transition", "amount": 8, "status": "draft"
-        })))
-    );
-    assert_refusal_record(
-        &cell,
-        before,
-        &transition_target,
-        &InvariantOwner::Object(ObjectTypeName(ITEM.to_owned())),
-        "not_approved",
-        "turn-transition",
-    );
+    ] {
+        let existing = seed(&mut cell, ITEM, name, amount);
+        let before = cell.ledger().len();
+        let slice = load_slice(&cell, [existing.clone()]).unwrap();
+        let refusal = commit_decision(
+            &mut cell,
+            &catalog,
+            &slice,
+            &turn(turn_id),
+            &output(&json!([operation]), true),
+        )
+        .unwrap_err();
+        assert_eq!(refusal.code(), "decision.invariant_violation", "{turn_id}");
+        assert_eq!(
+            cell.load(&existing).unwrap().values,
+            Some(object(
+                json!({"item_id": name, "amount": amount, "status": "draft"})
+            )),
+            "{turn_id}"
+        );
+        assert_refusal_record(
+            &cell,
+            before,
+            &existing,
+            &InvariantOwner::Object(ObjectTypeName(ITEM.to_owned())),
+            invariant,
+            turn_id,
+        );
+    }
 
     let patched = seed(&mut cell, ITEM, "decision-patch", 12);
     let slice = load_slice(&cell, [patched.clone()]).unwrap();
@@ -1997,69 +1892,50 @@ fn subtype_create_is_checked_against_subtype_and_interface_invariants() {
     let (types, interfaces) = definitions();
     let catalog = catalog(&types, &interfaces);
     let mut cell = cell();
-    let key = FactKey::new(SUBTYPE, "interface-empty-id");
-    let empty_slice = load_slice(&cell, []).unwrap();
-    let before = cell.ledger().len();
-    let refusal = commit_decision(
-        &mut cell,
-        &catalog,
-        &empty_slice,
-        &turn("turn-interface"),
-        &output(
-            &json!([{"op": "create", "objectType": SUBTYPE, "key": key.key,
-                   "values": {"item_id": "", "amount": 5}}]),
-            false,
+    for (key_name, values, owner, invariant, turn_id) in [
+        (
+            "interface-empty-id",
+            json!({"item_id": "", "amount": 5}),
+            InvariantOwner::Interface(norn_ir::InterfaceName(INTERFACE.to_owned())),
+            "named_item",
+            "turn-interface",
         ),
-    )
-    .unwrap_err();
-    assert!(matches!(
-        refusal,
-        DecisionRefusal::InvariantViolation {
-            owner: InvariantOwner::Interface(ref owner),
-            ref id,
-            ..
-        } if owner.as_str() == INTERFACE && id.as_str() == "named_item"
-    ));
-    assert_refusal_record(
-        &cell,
-        before,
-        &key,
-        &InvariantOwner::Interface(norn_ir::InterfaceName(INTERFACE.to_owned())),
-        "named_item",
-        "turn-interface",
-    );
-
-    let key = FactKey::new(SUBTYPE, "subtype-limit");
-    let before = cell.ledger().len();
-    let empty_slice = load_slice(&cell, []).unwrap();
-    let refusal = commit_decision(
-        &mut cell,
-        &catalog,
-        &empty_slice,
-        &turn("turn-subtype-limit"),
-        &output(
-            &json!([{"op": "create", "objectType": SUBTYPE, "key": key.key,
-                   "values": {"item_id": "present", "amount": 100, "status": "draft"}}]),
-            false,
+        (
+            "subtype-limit",
+            json!({"item_id": "present", "amount": 100, "status": "draft"}),
+            InvariantOwner::Object(ObjectTypeName(SUBTYPE.to_owned())),
+            "below_limit",
+            "turn-subtype-limit",
         ),
-    )
-    .unwrap_err();
-    assert!(matches!(
-        refusal,
-        DecisionRefusal::InvariantViolation {
-            owner: InvariantOwner::Object(ref owner),
-            ref id,
-            ..
-        } if owner.as_str() == SUBTYPE && id.as_str() == "below_limit"
-    ));
-    assert_refusal_record(
-        &cell,
-        before,
-        &key,
-        &InvariantOwner::Object(ObjectTypeName(SUBTYPE.to_owned())),
-        "below_limit",
-        "turn-subtype-limit",
-    );
+    ] {
+        let key = FactKey::new(SUBTYPE, key_name);
+        let empty_slice = load_slice(&cell, []).unwrap();
+        let before = cell.ledger().len();
+        let refusal = commit_decision(
+            &mut cell,
+            &catalog,
+            &empty_slice,
+            &turn(turn_id),
+            &output(
+                &json!([{"op": "create", "objectType": SUBTYPE, "key": key.key,
+                       "values": values}]),
+                false,
+            ),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                refusal,
+                DecisionRefusal::InvariantViolation {
+                    owner: ref refused_owner,
+                    ref id,
+                    ..
+                } if *refused_owner == owner && id.as_str() == invariant
+            ),
+            "{turn_id}"
+        );
+        assert_refusal_record(&cell, before, &key, &owner, invariant, turn_id);
+    }
 }
 
 #[test]
@@ -2360,17 +2236,8 @@ fn raw_commit_uses_one_cumulative_invariant_fuel_budget() {
     let types = vec![object_type];
     let mut cell: CommandCell = MemoryCell::new(|_| JsonObject::new()).with_types(types);
     let single = FactKey::new(FUEL_ITEM, "one-evaluation");
-    cell.commit(CellCommit {
-        writes: vec![FactWrite {
-            key: single,
-            expected: FactVersion::ABSENT,
-            mutation: FactMutation::Put {
-                values: values.clone(),
-            },
-        }],
-        ..CellCommit::empty()
-    })
-    .expect("one invariant evaluation fits the per-commit budget");
+    cell.commit(create_commit(single, values.clone()))
+        .expect("one invariant evaluation fits the per-commit budget");
 
     let keys: Vec<_> = (0..BATCH_SIZE)
         .map(|index| FactKey::new(FUEL_ITEM, format!("raw-{index}")))
@@ -2643,17 +2510,8 @@ fn observed_findings_count_toward_the_existing_event_budget() {
     let catalog = TypeCatalog::new(&types);
     let key = FactKey::new(ITEM, "event-budget");
     let mut cell: CommandCell = MemoryCell::new(|_| JsonObject::new()).with_types(types.clone());
-    cell.commit(CellCommit {
-        writes: vec![FactWrite {
-            key: key.clone(),
-            expected: FactVersion::ABSENT,
-            mutation: FactMutation::Put {
-                values: object(before),
-            },
-        }],
-        ..CellCommit::empty()
-    })
-    .unwrap();
+    cell.commit(create_commit(key.clone(), object(before)))
+        .unwrap();
     let prior = cell.load(&key).unwrap();
     let slice = load_slice(&cell, [key.clone()]).unwrap();
     let after = object(after);
@@ -2975,20 +2833,8 @@ fn concrete_implementers_of_child_interfaces_are_valid_parent_link_targets() {
         .with_interfaces(interfaces);
     let source = FactKey::new("invariant.Source", "s");
     let target = FactKey::new("invariant.Target", "t");
-    cell.commit(CellCommit {
-        writes: vec![source.clone(), target.clone()]
-            .into_iter()
-            .map(|key| FactWrite {
-                key,
-                expected: FactVersion::ABSENT,
-                mutation: FactMutation::Put {
-                    values: JsonObject::new(),
-                },
-            })
-            .collect(),
-        ..CellCommit::empty()
-    })
-    .expect("objects commit");
+    cell.commit(create_empty_commit([source.clone(), target.clone()]))
+        .expect("objects commit");
     let key = LinkKey::new(source, "owner", target);
     cell.commit(CellCommit {
         links: vec![LinkWrite {
@@ -3097,16 +2943,7 @@ fn property_rule_pin_observations_are_classifiable_and_native_writes_refuse() {
     let key = FactKey::new("test.Quantity", "observed");
     let values = object(json!({"amount":1.2345,"reading":{"amount":1.2345}}));
     assert!(matches!(
-        cell.commit(CellCommit {
-            writes: vec![FactWrite {
-                key: key.clone(),
-                expected: FactVersion::ABSENT,
-                mutation: FactMutation::Put {
-                    values: values.clone()
-                }
-            }],
-            ..CellCommit::empty()
-        }),
+        cell.commit(create_commit(key.clone(), values.clone())),
         Err(CommitError::InvariantViolation { .. })
     ));
     assert_eq!(cell.ledger(), []);
@@ -3214,16 +3051,10 @@ fn law_invariant_runtime_valid_response_admits() {
         .with_governing_laws(laws);
     let key = FactKey::new(ITEM, "invariant-law-valid");
     native
-        .commit(CellCommit {
-            writes: vec![FactWrite {
-                key: key.clone(),
-                expected: FactVersion::ABSENT,
-                mutation: FactMutation::Put {
-                    values: object(json!({"item_id":"valid", "amount":1})),
-                },
-            }],
-            ..CellCommit::empty()
-        })
+        .commit(create_commit(
+            key.clone(),
+            object(json!({"item_id":"valid", "amount":1})),
+        ))
         .expect("supported invariant law admits");
     assert!(native.load(&key).unwrap().values.is_some());
 }
@@ -3297,16 +3128,10 @@ fn law_invariant_runtime_other_responses_still_refuse_before_activation() {
             .with_types(vec![quality_item_type()])
             .with_governing_laws(vec![serde_json::from_value(law).unwrap()]);
         let refusal = native
-            .commit(CellCommit {
-                writes: vec![FactWrite {
-                    key: FactKey::new(ITEM, "unsupported"),
-                    expected: FactVersion::ABSENT,
-                    mutation: FactMutation::Put {
-                        values: object(json!({"item_id":"valid", "amount":1})),
-                    },
-                }],
-                ..CellCommit::empty()
-            })
+            .commit(create_commit(
+                FactKey::new(ITEM, "unsupported"),
+                object(json!({"item_id":"valid", "amount":1})),
+            ))
             .expect_err("unsupported response cannot disappear behind false activation");
         assert_eq!(refusal.code(), "core.laws.unsupported_semantics");
         assert_eq!(native.ledger(), []);
@@ -3368,16 +3193,10 @@ fn law_invariant_runtime_resolves_the_retained_subjects_interface_member() {
         .with_types(types)
         .with_interfaces(interfaces)
         .with_governing_laws(vec![serde_json::from_value(law).unwrap()]);
-    let result = native.commit(CellCommit {
-        writes: vec![FactWrite {
-            key: FactKey::new(ITEM, "interface-member"),
-            expected: FactVersion::ABSENT,
-            mutation: FactMutation::Put {
-                values: object(json!({"item_id":"", "amount":1})),
-            },
-        }],
-        ..CellCommit::empty()
-    });
+    let result = native.commit(create_commit(
+        FactKey::new(ITEM, "interface-member"),
+        object(json!({"item_id":"", "amount":1})),
+    ));
     assert!(matches!(
         result,
         Err(CommitError::Law {
@@ -3577,16 +3396,8 @@ fn law_interface_transitive_and_diamond_implementors_govern_once_with_the_interf
         .with_types(types)
         .with_interfaces(interfaces)
         .with_governing_laws(laws.to_vec());
-    let write = |ty: &str, item_id: &str| CellCommit {
-        writes: vec![FactWrite {
-            key: FactKey::new(ty, item_id),
-            expected: FactVersion::ABSENT,
-            mutation: FactMutation::Put {
-                values: named_values(item_id),
-            },
-        }],
-        ..CellCommit::empty()
-    };
+    let write =
+        |ty: &str, item_id: &str| create_commit(FactKey::new(ty, item_id), named_values(item_id));
     native
         .commit(write(ITEM, "named"))
         .expect("implementor admits");
@@ -3723,13 +3534,7 @@ norn_testkit::proptest::proptest! {
             prop_assert_eq!(failures.is_empty(), amount <= 100);
             prop_assert!(budget.remaining() < EvaluationBudget::default().units());
             let mut native = cell().with_governing_laws(laws.into());
-            let result = native.commit(CellCommit {
-                writes: vec![FactWrite {
-                    key, expected: FactVersion::ABSENT,
-                    mutation: FactMutation::Put { values },
-                }],
-                ..CellCommit::empty()
-            });
+            let result = native.commit(create_commit(key, values));
             prop_assert_eq!(result.is_ok(), amount <= 100);
             if let Err(refusal) = result {
                 prop_assert_eq!(refusal.code(), "core.laws.violated");
@@ -3851,14 +3656,7 @@ fn property_domain_unsupported_record_member_is_not_a_validity_finding() {
     ));
     let mut native = new_cell().with_types(vec![definition]);
     let refusal = native
-        .commit(CellCommit {
-            writes: vec![FactWrite {
-                key: key.clone(),
-                expected: FactVersion::ABSENT,
-                mutation: FactMutation::Put { values },
-            }],
-            ..CellCommit::empty()
-        })
+        .commit(create_commit(key.clone(), values))
         .expect_err("unsupported members cannot become validity findings");
     let CommitError::EffectiveValues { reason, .. } = refusal else {
         panic!("expected unsupported effective values");
@@ -3902,16 +3700,10 @@ fn law_with_exceptions_folds_nested_overrides_and_is_order_independent() {
             .with_types(types.clone())
             .with_governing_laws(vec![artifact.clone()]);
         let commit_row = |cell: &mut CommandCell, key: &str, item_id: &str, amount: i64| {
-            cell.commit(CellCommit {
-                writes: vec![FactWrite {
-                    key: FactKey::new(ITEM, key),
-                    expected: FactVersion::ABSENT,
-                    mutation: FactMutation::Put {
-                        values: object(json!({"item_id": item_id, "amount": amount})),
-                    },
-                }],
-                ..CellCommit::empty()
-            })
+            cell.commit(create_commit(
+                FactKey::new(ITEM, key),
+                object(json!({"item_id": item_id, "amount": amount})),
+            ))
         };
 
         // Base law holds without needing any exception.
@@ -3982,16 +3774,10 @@ fn law_with_exceptions_folds_nested_overrides_and_is_order_independent() {
         ("lifted", "vip", 500, true),
         ("violated", "regular", 500, false),
     ] {
-        let res = native.commit(CellCommit {
-            writes: vec![FactWrite {
-                key: FactKey::new(ITEM, key),
-                expected: FactVersion::ABSENT,
-                mutation: FactMutation::Put {
-                    values: object(json!({"item_id": item_id, "amount": amount})),
-                },
-            }],
-            ..CellCommit::empty()
-        });
+        let res = native.commit(create_commit(
+            FactKey::new(ITEM, key),
+            object(json!({"item_id": item_id, "amount": amount})),
+        ));
         assert_eq!(res.is_ok(), ok, "key={key} res={res:?}");
     }
 }
@@ -4014,16 +3800,10 @@ fn law_with_exceptions_fails_closed_on_malformed_tree_broken_expr_invariant_and_
         .with_types(types.clone())
         .with_governing_laws(vec![cyclic_artifact.clone()]);
     let cyclic_err = cyclic_cell
-        .commit(CellCommit {
-            writes: vec![FactWrite {
-                key: FactKey::new(ITEM, "cyc"),
-                expected: FactVersion::ABSENT,
-                mutation: FactMutation::Put {
-                    values: object(json!({"item_id": "cyc", "amount": 5})),
-                },
-            }],
-            ..CellCommit::empty()
-        })
+        .commit(create_commit(
+            FactKey::new(ITEM, "cyc"),
+            object(json!({"item_id": "cyc", "amount": 5})),
+        ))
         .expect_err("malformed exception tree must refuse even when condition is false");
     assert_eq!(cyclic_err.code(), "core.laws.unresolved_scope");
     let cyclic_pin = DataQualityRuleRef::Law {
@@ -4070,16 +3850,10 @@ fn law_with_exceptions_fails_closed_on_malformed_tree_broken_expr_invariant_and_
             .with_types(types.clone())
             .with_governing_laws(vec![serde_json::from_value(broken).unwrap()]);
         let err = broken_cell
-            .commit(CellCommit {
-                writes: vec![FactWrite {
-                    key: FactKey::new(ITEM, "k"),
-                    expected: FactVersion::ABSENT,
-                    mutation: FactMutation::Put {
-                        values: object(json!({"item_id": "k", "amount": 5})),
-                    },
-                }],
-                ..CellCommit::empty()
-            })
+            .commit(create_commit(
+                FactKey::new(ITEM, "k"),
+                object(json!({"item_id": "k", "amount": 5})),
+            ))
             .expect_err("broken exception condition must refuse");
         assert_eq!(err.code(), "core.laws.violated");
         let CommitError::Law {
@@ -4112,16 +3886,10 @@ fn law_with_exceptions_fails_closed_on_malformed_tree_broken_expr_invariant_and_
         .with_types(types.clone())
         .with_governing_laws(vec![inv_artifact.clone()]);
     let inv_err = inv_cell
-        .commit(CellCommit {
-            writes: vec![FactWrite {
-                key: FactKey::new(ITEM, "inv"),
-                expected: FactVersion::ABSENT,
-                mutation: FactMutation::Put {
-                    values: object(json!({"item_id": "inv", "amount": 5})),
-                },
-            }],
-            ..CellCommit::empty()
-        })
+        .commit(create_commit(
+            FactKey::new(ITEM, "inv"),
+            object(json!({"item_id": "inv", "amount": 5})),
+        ))
         .expect_err("invariant law with exceptions is unsupported");
     assert_eq!(inv_err.code(), "core.laws.unsupported_semantics");
 
@@ -4358,16 +4126,11 @@ fn law_exception_reading_links_rechecks_on_target_mutation_and_supports_observat
     })?;
 
     // Lowering `doc.limit` revokes the exception and refuses the target mutation with link + operand evidence.
-    let lowered = cell.commit(CellCommit {
-        writes: vec![FactWrite {
-            key: doc,
-            expected: FactVersion(1),
-            mutation: FactMutation::Put {
-                values: object(json!({"limit": 50})),
-            },
-        }],
-        ..CellCommit::empty()
-    });
+    let lowered = cell.commit(put_commit(
+        doc,
+        FactVersion(1),
+        object(json!({"limit": 50})),
+    ));
     let Err(CommitError::Law {
         reason: norn_kernel::governing_laws::LawEvaluationError::Violated(failure),
         ..

@@ -813,6 +813,21 @@ fn commitment_implementer(name: &str, extra: &serde_json::Value) -> ObjectTypeDe
     serde_json::from_value(obj).expect("implementer decodes")
 }
 
+/// `commitment_implementer` overrides: `code`, and a `status` enum of
+/// `values` with an optional extra member.
+fn status_properties(values: &[&str], member: Option<(&str, &str)>) -> serde_json::Value {
+    let values: Vec<serde_json::Value> = values
+        .iter()
+        .map(|value| serde_json::json!({ "value": value }))
+        .collect();
+    let mut status =
+        serde_json::json!({ "id": "status", "type": { "kind": "enum", "values": values } });
+    if let Some((key, value)) = member {
+        status[key] = serde_json::json!(value);
+    }
+    serde_json::json!({ "properties": [{ "id": "code", "type": { "kind": "text" } }, status] })
+}
+
 #[test]
 fn interface_lifecycle_validates_standalone_and_enforces_life_sound() {
     let iface = commitment_interface();
@@ -899,6 +914,16 @@ fn interface_lifecycle_validates_standalone_and_enforces_life_sound() {
     );
 }
 
+/// `(type, status values, status member override, code, pointer, exact)`.
+type ImplementerCase<'a> = (
+    &'a str,
+    &'a [&'a str],
+    Option<(&'a str, &'a str)>,
+    &'a str,
+    &'a str,
+    bool,
+);
+
 #[test]
 fn implementer_inherits_interface_lifecycle_and_refuses_invalid_property_or_default() {
     let iface = commitment_interface();
@@ -914,107 +939,58 @@ fn implementer_inherits_interface_lifecycle_and_refuses_invalid_property_or_defa
         Vec::new()
     );
 
-    // Non-initial default on implementer refuses.
-    let bad_default = commitment_implementer(
-        "sales.BadDefault",
-        &serde_json::json!({
-            "properties": [
-                { "id": "code", "type": { "kind": "text" } },
-                {
-                    "id": "status",
-                    "type": {
-                        "kind": "enum",
-                        "values": [
-                            { "value": "proposed" }, { "value": "active" },
-                            { "value": "fulfilled" }, { "value": "cancelled" }
-                        ]
-                    },
-                    "default": "active"
-                }
-            ]
-        }),
-    );
-    assert_eq!(
-        run_with_interfaces(std::slice::from_ref(&iface), &[bad_default], &[], &[]),
-        vec![(
-            codes::DEFAULT_NOT_INITIAL.to_owned(),
-            "/objectTypes/0/properties/1".to_owned()
-        )]
-    );
-
-    // Computed implementation of an interface lifecycle property refuses.
-    let computed = commitment_implementer(
-        "sales.ComputedStatus",
-        &serde_json::json!({
-            "properties": [
-                { "id": "code", "type": { "kind": "text" } },
-                {
-                    "id": "status",
-                    "type": {
-                        "kind": "enum",
-                        "values": [
-                            { "value": "proposed" }, { "value": "active" },
-                            { "value": "fulfilled" }, { "value": "cancelled" }
-                        ]
-                    },
-                    "computed": "\"proposed\""
-                }
-            ]
-        }),
-    );
-    assert!(
-        run_with_interfaces(std::slice::from_ref(&iface), &[computed], &[], &[])
-            .iter()
-            .any(|(code, at)| code == codes::PROPERTY_COMPUTED
-                && at == "/objectTypes/0/implements/0")
-    );
-
-    // Enum narrowing without redeclaring lifecycle that drops initial state refuses.
-    let drops_initial = commitment_implementer(
-        "sales.NoInitial",
-        &serde_json::json!({
-            "properties": [
-                { "id": "code", "type": { "kind": "text" } },
-                {
-                    "id": "status",
-                    "type": {
-                        "kind": "enum",
-                        "values": [{ "value": "active" }, { "value": "fulfilled" }]
-                    }
-                }
-            ]
-        }),
-    );
-    assert_eq!(
-        run_with_interfaces(std::slice::from_ref(&iface), &[drops_initial], &[], &[]),
-        vec![(
-            codes::EMPTY_INITIAL.to_owned(),
-            "/objectTypes/0/properties/1".to_owned()
-        )]
-    );
-
-    // Enum narrowing without redeclaring lifecycle that leaves a dead end refuses.
-    let dead_end = commitment_implementer(
-        "sales.DeadEnd",
-        &serde_json::json!({
-            "properties": [
-                { "id": "code", "type": { "kind": "text" } },
-                {
-                    "id": "status",
-                    "type": {
-                        "kind": "enum",
-                        "values": [{ "value": "proposed" }, { "value": "active" }]
-                    },
-                    "default": "proposed"
-                }
-            ]
-        }),
-    );
-    assert!(
-        run_with_interfaces(std::slice::from_ref(&iface), &[dead_end], &[], &[])
-            .iter()
-            .any(|(code, _)| code == codes::DEAD_END_STATE)
-    );
+    // A non-initial default and a computed implementation refuse, and so does
+    // an enum narrowing (without a redeclared lifecycle) that drops every
+    // initial state or leaves a dead end. `exact` cases pin the finding list;
+    // an empty pointer matches any.
+    let all: &[&str] = &["proposed", "active", "fulfilled", "cancelled"];
+    let cases: [ImplementerCase<'_>; 4] = [
+        (
+            "sales.BadDefault",
+            all,
+            Some(("default", "active")),
+            codes::DEFAULT_NOT_INITIAL,
+            "/objectTypes/0/properties/1",
+            true,
+        ),
+        (
+            "sales.ComputedStatus",
+            all,
+            Some(("computed", "\"proposed\"")),
+            codes::PROPERTY_COMPUTED,
+            "/objectTypes/0/implements/0",
+            false,
+        ),
+        (
+            "sales.NoInitial",
+            &["active", "fulfilled"],
+            None,
+            codes::EMPTY_INITIAL,
+            "/objectTypes/0/properties/1",
+            true,
+        ),
+        (
+            "sales.DeadEnd",
+            &["proposed", "active"],
+            Some(("default", "proposed")),
+            codes::DEAD_END_STATE,
+            "",
+            false,
+        ),
+    ];
+    for (name, values, member, code, at, exact) in cases {
+        let implementer = commitment_implementer(name, &status_properties(values, member));
+        let found = run_with_interfaces(std::slice::from_ref(&iface), &[implementer], &[], &[]);
+        if exact {
+            assert_eq!(found, vec![(code.to_owned(), at.to_owned())], "{name}");
+        } else {
+            assert!(
+                found.iter().any(|(found_code, found_at)| found_code == code
+                    && (at.is_empty() || found_at == at)),
+                "{name}: {found:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -1145,26 +1121,10 @@ fn interface_lifecycle_diamond_meets_cleanly_and_conflicts_fail_closed() {
         }]
     }))
     .expect("right decodes");
-    let join_obj: ObjectTypeDef = serde_json::from_value(serde_json::json!({
-        "name": "test.DiamondCommitment",
-        "implements": ["test.LeftCommitment", "test.RightCommitment"],
-        "properties": [
-            { "id": "code", "type": { "kind": "text" } },
-            {
-                "id": "status",
-                "type": {
-                    "kind": "enum",
-                    "values": [
-                        { "value": "proposed" }, { "value": "active" },
-                        { "value": "fulfilled" }, { "value": "cancelled" }
-                    ]
-                },
-                "default": "proposed"
-            }
-        ],
-        "identity": [{ "name": "primary", "properties": ["code"] }]
-    }))
-    .expect("diamond obj decodes");
+    let join_obj = commitment_implementer(
+        "test.DiamondCommitment",
+        &serde_json::json!({ "implements": ["test.LeftCommitment", "test.RightCommitment"] }),
+    );
     assert_eq!(
         run_with_interfaces(&[base.clone(), left, right], &[join_obj], &[], &[]),
         Vec::new()
@@ -1194,26 +1154,10 @@ fn interface_lifecycle_diamond_meets_cleanly_and_conflicts_fail_closed() {
         }]
     }))
     .expect("conflicting decodes");
-    let bad_obj: ObjectTypeDef = serde_json::from_value(serde_json::json!({
-        "name": "test.ConflictedObj",
-        "implements": ["core.Commitment", "test.ConflictingCommitment"],
-        "properties": [
-            { "id": "code", "type": { "kind": "text" } },
-            {
-                "id": "status",
-                "type": {
-                    "kind": "enum",
-                    "values": [
-                        { "value": "proposed" }, { "value": "active" },
-                        { "value": "fulfilled" }, { "value": "cancelled" }
-                    ]
-                },
-                "default": "proposed"
-            }
-        ],
-        "identity": [{ "name": "primary", "properties": ["code"] }]
-    }))
-    .expect("bad obj decodes");
+    let bad_obj = commitment_implementer(
+        "test.ConflictedObj",
+        &serde_json::json!({ "implements": ["core.Commitment", "test.ConflictingCommitment"] }),
+    );
     let found = run_with_interfaces(&[base.clone(), conflicting.clone()], &[bad_obj], &[], &[]);
     assert!(found.iter().any(|(code, at)| code
         == norn_checker::object_types::codes::INTERFACE_REQUIREMENT_CONFLICT

@@ -127,57 +127,23 @@ fn a_flow_action_step_propagates_optional_trace_context() {
         "intentRef": "goal:flow-melt-7",
         "sessionDigest": session_digest,
     });
-    let mut artifacts: Vec<Value> = serde_json::from_str(step_cell::LOWERED).unwrap();
-    for artifact in &mut artifacts {
-        artifact["scope"] = json!({ "orgId": "org_demo", "environmentId": "dev" });
-    }
-    let rule = &mut artifacts[1]["payload"];
-    let rules = rule["graph"]["nodes"][1]["content"]["rules"]
-        .as_array_mut()
-        .unwrap();
-    let convert_rule = rules
-        .iter_mut()
-        .find(|entry| entry["_id"] == "awaiting_perform_ask_review/result/1")
-        .unwrap();
-    convert_rule["o_commands"] = json!(format!(
-        "[{{kind: 'perform', runId: slice.run.run_id, step: 'convert', function: 'norn.action', functionVersion: '1', idempotencyKey: slice.run.run_id + ':convert', attempt: 1, input: {{convert: {{action: 'constitution.melt.convert', input: {{id: 'melt-7', input_fine_g: '12', output_fine_g: '10'}}, trace: {{traceId: 'trc_flow_step_01', intentRef: 'goal:flow-melt-7', sessionDigest: '{session_digest}'}}}}}}}}]"
-    ));
-    rule["outputSchema"]["properties"]["commands"]["items"]["properties"]["input"]["properties"]
-        ["convert"]["properties"]["trace"] = json!({
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["traceId"],
-        "properties": {
-            "traceId": { "type": "string" },
-            "intentRef": { "type": "string" },
-            "sessionDigest": { "type": "string" }
-        }
-    });
-    let mut body = json!({
-        "kind": "flow",
-        "id": FLOW_ID,
-        "payload": {
-            "flow": { "id": FLOW_ID, "version": "1.0.0", "title": "Approve a melt" },
-            "artifacts": artifacts,
-        }
-    });
-    let (status, admitted) = call(
+    install_flow_with_convert_field(
         &cell,
-        "POST",
-        "/v1/definitions:admit",
-        OPERATOR,
-        &body.to_string(),
+        "trace",
+        &format!(
+            "{{traceId: 'trc_flow_step_01', intentRef: 'goal:flow-melt-7', sessionDigest: '{session_digest}'}}"
+        ),
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["traceId"],
+            "properties": {
+                "traceId": { "type": "string" },
+                "intentRef": { "type": "string" },
+                "sessionDigest": { "type": "string" }
+            }
+        }),
     );
-    assert_eq!(status, 200, "{admitted}");
-    body["signoff"] = json!({ "restatementSha256": admitted["restatementSha256"] });
-    let (status, installed) = call(
-        &cell,
-        "POST",
-        "/v1/definitions:install",
-        OPERATOR,
-        &body.to_string(),
-    );
-    assert_eq!(status, 200, "{installed}");
 
     let decided = start_and_approve(&cell, OPERATOR, "melt-run-traced");
     assert_eq!(decided["run"]["state"], json!("completed"), "{decided}");
@@ -294,6 +260,26 @@ fn a_parked_step_refuses_when_its_action_definition_changes() {
 }
 
 fn install_flow_with_pin(cell: &Cell, pin_expr: &str) {
+    install_flow_with_convert_field(
+        cell,
+        "pin",
+        pin_expr,
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "artifactId": { "type": "string" },
+                "version": { "type": "string" },
+                "digest": { "type": "string" },
+                "definitionsVersion": { "type": "integer" }
+            }
+        }),
+    );
+}
+
+/// Installs the melt flow with its `convert` step's `norn.action@1` input
+/// carrying `field: expr`, declared in the rule's output schema by `schema`.
+fn install_flow_with_convert_field(cell: &Cell, field: &str, expr: &str, schema: Value) {
     let mut artifacts: Vec<Value> = serde_json::from_str(step_cell::LOWERED).unwrap();
     for artifact in &mut artifacts {
         artifact["scope"] = json!({ "orgId": "org_demo", "environmentId": "dev" });
@@ -307,20 +293,11 @@ fn install_flow_with_pin(cell: &Cell, pin_expr: &str) {
         .find(|entry| entry["_id"] == "awaiting_perform_ask_review/result/1")
         .unwrap();
     convert_rule["o_commands"] = json!(format!(
-        "[{{kind: 'perform', runId: slice.run.run_id, step: 'convert', function: 'norn.action', functionVersion: '1', idempotencyKey: slice.run.run_id + ':convert', attempt: 1, input: {{convert: {{action: 'constitution.melt.convert', input: {{id: 'melt-7', input_fine_g: '12', output_fine_g: '10'}}, pin: {pin_expr}}}}}}}]"
+        "[{{kind: 'perform', runId: slice.run.run_id, step: 'convert', function: 'norn.action', functionVersion: '1', idempotencyKey: slice.run.run_id + ':convert', attempt: 1, input: {{convert: {{action: 'constitution.melt.convert', input: {{id: 'melt-7', input_fine_g: '12', output_fine_g: '10'}}, {field}: {expr}}}}}}}]"
     ));
     rule["outputSchema"]["properties"]["commands"]["items"]["properties"]["input"]["properties"]
-        ["convert"]["properties"]["pin"] = json!({
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-            "artifactId": { "type": "string" },
-            "version": { "type": "string" },
-            "digest": { "type": "string" },
-            "definitionsVersion": { "type": "integer" }
-        }
-    });
-    let mut body = json!({
+        ["convert"]["properties"][field] = schema;
+    let body = json!({
         "kind": "flow",
         "id": FLOW_ID,
         "payload": {
@@ -328,23 +305,7 @@ fn install_flow_with_pin(cell: &Cell, pin_expr: &str) {
             "artifacts": artifacts,
         }
     });
-    let (status, admitted) = call(
-        cell,
-        "POST",
-        "/v1/definitions:admit",
-        OPERATOR,
-        &body.to_string(),
-    );
-    assert_eq!(status, 200, "{admitted}");
-    body["signoff"] = json!({ "restatementSha256": admitted["restatementSha256"] });
-    let (status, installed) = call(
-        cell,
-        "POST",
-        "/v1/definitions:install",
-        OPERATOR,
-        &body.to_string(),
-    );
-    assert_eq!(status, 200, "{installed}");
+    step_cell::admit_and_install(cell, body, None);
 }
 
 /// STEP-PIN-1 (D2): an explicit `pin` matching the active action definition
@@ -421,7 +382,7 @@ fn starter_caller(starter: &norn_cell::flow_run::RunStarter) -> norn_cell_do::po
 }
 
 fn install_melt_approval_gate(cell: &Cell) {
-    let mut body = json!({
+    let body = json!({
         "kind": "approval",
         "id": "ops.approve_melt_convert",
         "payload": {
@@ -431,23 +392,7 @@ fn install_melt_approval_gate(cell: &Cell) {
             "risk": "high"
         }
     });
-    let (status, admitted) = call(
-        cell,
-        "POST",
-        "/v1/definitions:admit",
-        OPERATOR,
-        &body.to_string(),
-    );
-    assert_eq!(status, 200, "{admitted}");
-    body["signoff"] = json!({ "restatementSha256": admitted["restatementSha256"] });
-    let (status, installed) = call(
-        cell,
-        "POST",
-        "/v1/definitions:install",
-        OPERATOR,
-        &body.to_string(),
-    );
-    assert_eq!(status, 200, "{installed}");
+    step_cell::admit_and_install(cell, body, None);
 }
 
 fn decide_as_approver(

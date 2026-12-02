@@ -650,41 +650,57 @@ fn an_idempotency_lookup_never_trusts_a_changed_selector_column() {
 /// S6: the retained canonical set of the active definitions, changed after
 /// its install is covered, refuses the open: the active version's typed
 /// install proof runs on every open.
+///
+/// Beyond S6: a superseded definition version is read live too (historical
+/// compute, a mapping bundle pinned to it), so its retained set, changed
+/// after the checkpoint covers it, refuses the open: the checkpoint pins a
+/// digest of every retained version it covers.
 #[test]
-fn a_changed_active_definition_set_refuses_an_open_from_the_checkpoint() {
-    let dir = tempfile::tempdir().expect("directory");
-    let path = dir.path().join("cell.sqlite");
-    engine_fixture::write_cell(&path);
-    let model = engine_fixture::model();
-    let mut store = open(&path).expect("open");
-    store
-        .install_definitions(
-            model.clone(),
-            install_input(&model, "0.1.0"),
-            Some(0),
-            engine_fixture::SCOPE,
-        )
-        .expect("install");
-    let installed = store.read().verify_ledger().expect("ledger").commits;
-    for n in installed..EVERY.saturating_add(10) {
-        store.commit(&put(n)).expect("commit");
+fn a_changed_active_or_superseded_definition_set_refuses_an_open_from_the_checkpoint() {
+    for (label, installs) in [
+        ("active", &[(0, "0.1.0")][..]),
+        ("superseded", &[(0, "0.1.0"), (1, "0.1.1")][..]),
+    ] {
+        let dir = tempfile::tempdir().expect("directory");
+        let path = dir.path().join("cell.sqlite");
+        engine_fixture::write_cell(&path);
+        let model = engine_fixture::model();
+        let mut store = open(&path).expect("open");
+        for &(expected, version) in installs {
+            store
+                .install_definitions(
+                    model.clone(),
+                    install_input(&model, version),
+                    Some(expected),
+                    engine_fixture::SCOPE,
+                )
+                .expect("install");
+        }
+        let installed = store.read().verify_ledger().expect("ledger").commits;
+        for n in installed..EVERY.saturating_add(10) {
+            store.commit(&put(n)).expect("commit");
+        }
+        drop(store);
+        assert_eq!(
+            checkpoint(&path).map(|(commits, ..)| commits),
+            Some(EVERY),
+            "{label}"
+        );
+        open(&path).expect("the untouched cell opens from its checkpoint");
+        rusqlite::Connection::open(&path)
+            .expect("sqlite")
+            .execute(
+                "UPDATE _norn_definition_version SET canonical_set = ?1 WHERE version = 1",
+                rusqlite::params![install_input(&model, "0.2.0").canonical_set],
+            )
+            .expect("tamper");
+        assert!(
+            open(&path).is_err(),
+            "a changed {label} definition set opened from the checkpoint"
+        );
+        execute(&path, "DELETE FROM _norn_open_checkpoint");
+        refused(&path);
     }
-    drop(store);
-    assert_eq!(checkpoint(&path).map(|(commits, ..)| commits), Some(EVERY));
-    open(&path).expect("the untouched cell opens from its checkpoint");
-    rusqlite::Connection::open(&path)
-        .expect("sqlite")
-        .execute(
-            "UPDATE _norn_definition_version SET canonical_set = ?1 WHERE version = 1",
-            rusqlite::params![install_input(&model, "0.2.0").canonical_set],
-        )
-        .expect("tamper");
-    assert!(
-        open(&path).is_err(),
-        "a changed active definition set opened from the checkpoint"
-    );
-    execute(&path, "DELETE FROM _norn_open_checkpoint");
-    refused(&path);
 }
 
 /// One installed definition set naming `model`'s object types at `version`.
@@ -757,49 +773,6 @@ fn an_old_ledger_event_changed_in_place_is_never_served() {
             "ledger_page served the changed event"
         );
     }
-    execute(&path, "DELETE FROM _norn_open_checkpoint");
-    refused(&path);
-}
-
-/// Beyond S6: a superseded definition version is read live too (historical
-/// compute, a mapping bundle pinned to it), so its retained set, changed
-/// after the checkpoint covers it, refuses the open: the checkpoint pins a
-/// digest of every retained version it covers.
-#[test]
-fn a_changed_superseded_definition_set_refuses_an_open_from_the_checkpoint() {
-    let dir = tempfile::tempdir().expect("directory");
-    let path = dir.path().join("cell.sqlite");
-    engine_fixture::write_cell(&path);
-    let model = engine_fixture::model();
-    let mut store = open(&path).expect("open");
-    for (expected, version) in [(0, "0.1.0"), (1, "0.1.1")] {
-        store
-            .install_definitions(
-                model.clone(),
-                install_input(&model, version),
-                Some(expected),
-                engine_fixture::SCOPE,
-            )
-            .expect("install");
-    }
-    let installed = store.read().verify_ledger().expect("ledger").commits;
-    for n in installed..EVERY.saturating_add(10) {
-        store.commit(&put(n)).expect("commit");
-    }
-    drop(store);
-    assert_eq!(checkpoint(&path).map(|(commits, ..)| commits), Some(EVERY));
-    open(&path).expect("the untouched cell opens from its checkpoint");
-    rusqlite::Connection::open(&path)
-        .expect("sqlite")
-        .execute(
-            "UPDATE _norn_definition_version SET canonical_set = ?1 WHERE version = 1",
-            rusqlite::params![install_input(&model, "0.2.0").canonical_set],
-        )
-        .expect("tamper");
-    assert!(
-        open(&path).is_err(),
-        "a changed superseded definition set opened from the checkpoint"
-    );
     execute(&path, "DELETE FROM _norn_open_checkpoint");
     refused(&path);
 }

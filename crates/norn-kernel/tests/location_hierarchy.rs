@@ -63,6 +63,30 @@ fn edge(ty: &str, source: &str, target: &str) -> LinkWrite {
     }
 }
 
+/// A commit whose only changes are `writes`.
+fn writes_commit<E, C, T>(writes: Vec<FactWrite>) -> CellCommit<E, C, T> {
+    CellCommit {
+        writes,
+        ..CellCommit::empty()
+    }
+}
+
+/// A commit whose only changes are `links`.
+fn links_commit<E, C, T>(links: Vec<LinkWrite>) -> CellCommit<E, C, T> {
+    CellCommit {
+        links,
+        ..CellCommit::empty()
+    }
+}
+
+/// Whether a commit was refused for lacking observation authority.
+fn unauthorized<R, E>(result: &Result<R, norn_kernel::CommitError<E>>) -> bool {
+    matches!(
+        result,
+        Err(norn_kernel::CommitError::ObservationAuthorization)
+    )
+}
+
 #[test]
 fn hierarchy_cycles_refuse_atomically_including_same_commit_and_existing_paths() {
     for ty in ["location.Region", "location.Space", "identity.BusinessUnit"] {
@@ -88,10 +112,7 @@ fn hierarchy_cycles_refuse_atomically_including_same_commit_and_existing_paths()
         .expect("an acyclic chain admits");
         let before = cell.ledger().len();
         let refusal = cell
-            .commit(CellCommit {
-                links: vec![edge(ty, "c", "a")],
-                ..CellCommit::empty()
-            })
+            .commit(links_commit(vec![edge(ty, "c", "a")]))
             .expect_err("a back edge across committed ancestors refuses");
         assert!(refusal.to_string().contains("cycle"));
         assert_eq!(cell.ledger().len(), before);
@@ -100,11 +121,8 @@ fn hierarchy_cycles_refuse_atomically_including_same_commit_and_existing_paths()
         let mut removed = edge(ty, "a", "b");
         removed.expected = cell.load_link(&removed.key).expect("link").version;
         removed.mutation = LinkMutation::Remove;
-        cell.commit(CellCommit {
-            links: vec![removed, edge(ty, "c", "a")],
-            ..CellCommit::empty()
-        })
-        .expect("final acyclic reparenting admits");
+        cell.commit(links_commit(vec![removed, edge(ty, "c", "a")]))
+            .expect("final acyclic reparenting admits");
     }
 }
 
@@ -114,23 +132,14 @@ fn hierarchy_remote_cell_target_cannot_be_linked_and_missing_parents_admit() {
     let mut local = cell();
     let mut remote = cell();
     local
-        .commit(CellCommit {
-            writes: vec![create(ty, "local")],
-            ..CellCommit::empty()
-        })
+        .commit(writes_commit(vec![create(ty, "local")]))
         .expect("missing parent is allowed");
     remote
-        .commit(CellCommit {
-            writes: vec![create(ty, "remote")],
-            ..CellCommit::empty()
-        })
+        .commit(writes_commit(vec![create(ty, "remote")]))
         .expect("remote scope has its own parent");
     let before = local.ledger().len();
     let refusal = local
-        .commit(CellCommit {
-            links: vec![edge(ty, "local", "remote")],
-            ..CellCommit::empty()
-        })
+        .commit(links_commit(vec![edge(ty, "local", "remote")]))
         .expect_err("another cell's target is not a local endpoint");
     assert_eq!(refusal.code(), "commit.dangling_link");
     assert_eq!(local.ledger().len(), before);
@@ -142,24 +151,21 @@ fn hierarchy_traversal_budget_refuses_before_mutation() {
     let mut cell = cell();
     // Build a long, valid chain in independent commits; the final insertion
     // traverses more than the cumulative 1,000-record budget.
-    cell.commit(CellCommit {
-        writes: (0..=1001).map(|i| create(ty, &i.to_string())).collect(),
-        ..CellCommit::empty()
-    })
+    cell.commit(writes_commit(
+        (0..=1001).map(|i| create(ty, &i.to_string())).collect(),
+    ))
     .expect("objects admit");
     for i in 0..1000 {
-        cell.commit(CellCommit {
-            links: vec![edge(ty, &i.to_string(), &(i + 1).to_string())],
-            ..CellCommit::empty()
-        })
+        cell.commit(links_commit(vec![edge(
+            ty,
+            &i.to_string(),
+            &(i + 1).to_string(),
+        )]))
         .expect("each forward append has a short traversal");
     }
     let before = cell.ledger().len();
     let refusal = cell
-        .commit(CellCommit {
-            links: vec![edge(ty, "1001", "0")],
-            ..CellCommit::empty()
-        })
+        .commit(links_commit(vec![edge(ty, "1001", "0")]))
         .expect_err("long traversal fails closed");
     assert!(refusal.to_string().contains("budget"));
     assert_eq!(refusal.code(), "commit.traversal_limit_exceeded");
@@ -186,10 +192,7 @@ fn required_owner_checks_final_graph_and_inherited_concrete_contract() {
     let mut cell: Cell = MemoryCell::new(|command: &Command<JsonObject>| command.payload.clone())
         .with_types(vec![brand, organization, subtype]);
     let refusal = cell
-        .commit(CellCommit {
-            writes: vec![create("acme.Brand", "brand")],
-            ..CellCommit::empty()
-        })
+        .commit(writes_commit(vec![create("acme.Brand", "brand")]))
         .expect_err("ownerless inherited Brand refuses");
     assert!(refusal.to_string().contains("required link `legal_entity`"));
     assert_eq!(cell.ledger(), []);
@@ -220,10 +223,7 @@ fn required_owner_checks_final_graph_and_inherited_concrete_contract() {
     remove.expected = cell.load_link(&remove.key).expect("owner").version;
     remove.mutation = LinkMutation::Remove;
     let refusal = cell
-        .commit(CellCommit {
-            links: vec![remove.clone()],
-            ..CellCommit::empty()
-        })
+        .commit(links_commit(vec![remove.clone()]))
         .expect_err("last owner removal refuses");
     assert!(refusal.to_string().contains("required link `legal_entity`"));
     assert_eq!(cell.ledger().len(), before);
@@ -232,19 +232,16 @@ fn required_owner_checks_final_graph_and_inherited_concrete_contract() {
             .expect("unchanged owner")
             .exists()
     );
-    cell.commit(CellCommit {
-        links: vec![remove, owner("two")],
-        ..CellCommit::empty()
-    })
-    .expect("atomic replacement admits");
+    cell.commit(links_commit(vec![remove, owner("two")]))
+        .expect("atomic replacement admits");
 }
 
 #[test]
 fn hierarchy_high_fan_in_ancestor_uses_only_outgoing_role() {
     let ty = "location.Region";
     let mut cell = cell();
-    cell.commit(CellCommit {
-        writes: (0..1100)
+    cell.commit(writes_commit(
+        (0..1100)
             .map(|i| create(ty, &format!("child-{i}")))
             .chain([
                 create(ty, "ancestor"),
@@ -252,27 +249,21 @@ fn hierarchy_high_fan_in_ancestor_uses_only_outgoing_role() {
                 create(ty, "leaf"),
             ])
             .collect(),
-        ..CellCommit::empty()
-    })
+    ))
     .expect("objects");
     // Separate commits keep the per-turn topology proof within its budget.
     for i in 0..1100 {
-        cell.commit(CellCommit {
-            links: vec![edge(ty, &format!("child-{i}"), "ancestor")],
-            ..CellCommit::empty()
-        })
+        cell.commit(links_commit(vec![edge(
+            ty,
+            &format!("child-{i}"),
+            "ancestor",
+        )]))
         .expect("fan-in");
     }
-    cell.commit(CellCommit {
-        links: vec![edge(ty, "middle", "ancestor")],
-        ..CellCommit::empty()
-    })
-    .expect("middle");
-    cell.commit(CellCommit {
-        links: vec![edge(ty, "leaf", "middle")],
-        ..CellCommit::empty()
-    })
-    .expect("ancestor's unrelated incoming children consume no outgoing budget");
+    cell.commit(links_commit(vec![edge(ty, "middle", "ancestor")]))
+        .expect("middle");
+    cell.commit(links_commit(vec![edge(ty, "leaf", "middle")]))
+        .expect("ancestor's unrelated incoming children consume no outgoing budget");
 }
 
 #[test]
@@ -410,10 +401,7 @@ fn observed_link_authority_seals_changed_and_unchanged_sources_and_both_ownershi
     let mut no_marker = commit.clone();
     no_marker.writes.retain(|write| write.key != marker);
     assert!(
-        matches!(
-            cell.commit_observed(no_marker, authorization.clone()),
-            Err(norn_kernel::CommitError::ObservationAuthorization)
-        ),
+        unauthorized(&cell.commit_observed(no_marker, authorization.clone())),
         "an observed edge must durably retain its authority witness"
     );
     cell.commit_observed(commit, authorization)
@@ -426,32 +414,19 @@ fn observed_link_authority_seals_changed_and_unchanged_sources_and_both_ownershi
         let values = JsonObject::from([("name".to_owned(), name.into())]);
         let (mut commit, authority) = prepare(&cell, &values, &provenance);
         commit.links.push(remove.clone());
-        assert!(matches!(
-            cell.commit_observed(commit, authority),
-            Err(norn_kernel::CommitError::ObservationAuthorization)
-        ));
+        assert!(unauthorized(&cell.commit_observed(commit, authority)));
         assert_eq!(cell.ledger().len(), before);
         assert!(cell.load_link(&remove.key).expect("owner remains").exists());
     }
     // Ownership cannot be erased first to launder a later authored edge.
-    assert!(matches!(
-        cell.commit(CellCommit {
-            writes: vec![FactWrite {
-                key: marker.clone(),
-                expected: cell.load(&marker).expect("marker").version,
-                mutation: FactMutation::Delete
-            }],
-            ..CellCommit::empty()
-        }),
-        Err(norn_kernel::CommitError::ObservationAuthorization)
-    ));
+    assert!(unauthorized(&cell.commit(writes_commit(vec![FactWrite {
+        key: marker.clone(),
+        expected: cell.load(&marker).expect("marker").version,
+        mutation: FactMutation::Delete
+    }]))));
     // Even an atomic authored replacement is forbidden on a source-owned role.
-    assert!(matches!(
-        cell.commit(norn_kernel::CellCommit {
-            links: vec![remove.clone(), link(two.clone())],
-            ..CellCommit::empty()
-        }),
-        Err(norn_kernel::CommitError::ObservationAuthorization)
+    assert!(unauthorized(
+        &cell.commit(links_commit(vec![remove.clone(), link(two.clone())]))
     ));
     // A different source or mapping cannot borrow the observed owner's scope.
     for foreign_mapping in [false, true] {
@@ -466,10 +441,7 @@ fn observed_link_authority_seals_changed_and_unchanged_sources_and_both_ownershi
         authority
             .seal_link_intent(&catalog, &source, "legal_entity", Some(&two), &commit.links)
             .expect("sealed foreign intent");
-        assert!(matches!(
-            cell.commit_observed(commit, authority),
-            Err(norn_kernel::CommitError::ObservationAuthorization)
-        ));
+        assert!(unauthorized(&cell.commit_observed(commit, authority)));
         assert_eq!(cell.ledger().len(), before);
     }
     // Legitimate mapped replacement retains the exact removal/addition proof.
@@ -480,9 +452,8 @@ fn observed_link_authority_seals_changed_and_unchanged_sources_and_both_ownershi
         .expect("replacement intent");
     let mut altered = commit.clone();
     altered.links[1].mutation = LinkMutation::Remove;
-    assert!(matches!(
-        cell.commit_observed(altered, authority.clone()),
-        Err(norn_kernel::CommitError::ObservationAuthorization)
+    assert!(unauthorized(
+        &cell.commit_observed(altered, authority.clone())
     ));
     cell.commit_observed(commit, authority)
         .expect("mapped replacement");
@@ -506,13 +477,7 @@ fn observed_link_authority_seals_changed_and_unchanged_sources_and_both_ownershi
         },
     };
     assert!(
-        matches!(
-            cell.commit(CellCommit {
-                writes: vec![pending_write.clone()],
-                ..CellCommit::empty()
-            }),
-            Err(norn_kernel::CommitError::ObservationAuthorization)
-        ),
+        unauthorized(&cell.commit(writes_commit(vec![pending_write.clone()]))),
         "authored pending JSON cannot create a source-owned resolution intent"
     );
     let mut foreign = provenance.clone();
@@ -538,19 +503,13 @@ fn observed_link_authority_seals_changed_and_unchanged_sources_and_both_ownershi
         .seal_pending_link_changes(&original, &forged.writes)
         .expect("seals its own foreign claim");
     assert!(
-        matches!(
-            cell.commit_observed(forged, authority),
-            Err(norn_kernel::CommitError::ObservationAuthorization)
-        ),
+        unauthorized(&cell.commit_observed(forged, authority)),
         "retained ownership also seals pending changes before target resolution"
     );
     let (mut unsealed, authority) = prepare(&cell, &values, &provenance);
     unsealed.writes.push(pending_write.clone());
     assert!(
-        matches!(
-            cell.commit_observed(unsealed, authority),
-            Err(norn_kernel::CommitError::ObservationAuthorization)
-        ),
+        unauthorized(&cell.commit_observed(unsealed, authority)),
         "appended pending JSON must also carry exact opaque authority"
     );
     let (mut commit, mut authority) = prepare(&cell, &values, &provenance);
@@ -642,19 +601,12 @@ fn observed_link_authority_seals_changed_and_unchanged_sources_and_both_ownershi
         let observed_values = JsonObject::from([("name".to_owned(), name.into())]);
         let (mut commit, authority) = prepare(&authored, &observed_values, &provenance);
         commit.writes.push(adoption.clone());
-        assert!(matches!(
-            authored.commit_observed(commit, authority),
-            Err(norn_kernel::CommitError::ObservationAuthorization)
-        ));
+        assert!(unauthorized(&authored.commit_observed(commit, authority)));
         assert_eq!(authored.ledger().len(), before);
         assert!(!authored.load(&marker).expect("no adoption").exists());
     }
-    assert!(matches!(
-        authored.commit(CellCommit {
-            writes: vec![adoption.clone()],
-            ..CellCommit::empty()
-        }),
-        Err(norn_kernel::CommitError::ObservationAuthorization)
+    assert!(unauthorized(
+        &authored.commit(writes_commit(vec![adoption.clone()]))
     ));
     // A forged marker on a never-materialized object also refuses.
     let mut absent: MemoryCell<ObservationEvent, JsonObject, JsonObject> =
@@ -667,10 +619,7 @@ fn observed_link_authority_seals_changed_and_unchanged_sources_and_both_ownershi
         expected: FactVersion::ABSENT,
     });
     commit.writes.push(adoption);
-    assert!(matches!(
-        absent.commit_observed(commit, authority),
-        Err(norn_kernel::CommitError::ObservationAuthorization)
-    ));
+    assert!(unauthorized(&absent.commit_observed(commit, authority)));
     let mut removal = remove;
     removal.expected = authored
         .load_link(&removal.key)
@@ -681,15 +630,9 @@ fn observed_link_authority_seals_changed_and_unchanged_sources_and_both_ownershi
     authority
         .seal_link_intent(&catalog, &source, "legal_entity", Some(&two), &commit.links)
         .expect("mapped intent");
-    assert!(matches!(
-        authored.commit_observed(commit, authority),
-        Err(norn_kernel::CommitError::ObservationAuthorization)
-    ));
+    assert!(unauthorized(&authored.commit_observed(commit, authority)));
     authored
-        .commit(CellCommit {
-            links: vec![removal, link(two)],
-            ..CellCommit::empty()
-        })
+        .commit(links_commit(vec![removal, link(two)]))
         .expect("authored replacement remains authorized");
 }
 
@@ -719,14 +662,11 @@ fn claim_fixture() -> (
     );
     let mut cell = ClaimCell::new(|command: &Command<JsonObject>| command.payload.clone())
         .with_types(types.clone());
-    cell.commit(CellCommit {
-        writes: vec![
-            create("test.Source", "one"),
-            create("test.Target", "two"),
-            create("test.Target", "other"),
-        ],
-        ..CellCommit::empty()
-    })
+    cell.commit(writes_commit(vec![
+        create("test.Source", "one"),
+        create("test.Target", "two"),
+        create("test.Target", "other"),
+    ]))
     .expect("initial objects");
     let provenance = serde_json::from_value(serde_json::json!({
         "source":{"system":"synthetic-a","record":"rows/one"},
@@ -801,19 +741,12 @@ fn claimed_commit_with(
             .is_err(),
         "unprepared claim bytes confer no authority"
     );
-    let key = FactKey::new(
-        norn_ir::mapping::OBSERVED_LINK_CLAIM_TYPE,
-        claim.id().expect("claim id"),
-    );
-    let slice = norn_kernel::load_slice(cell, [key]).expect("claim slice");
-    let turn = norn_kernel::DecisionTurn {
-        id: claim.observation_id.clone(),
-        now: norn_kernel::LogicalTime::EPOCH,
-        world: norn_kernel::World::Main,
-        consumes: None,
-    };
+    let slice = norn_kernel::load_slice(cell, [claim_key(claim)]).expect("claim slice");
     norn_kernel::snapshot_observe::prepare_observed_link_claim_snapshot(
-        catalog, &slice, &turn, claim,
+        catalog,
+        &slice,
+        &claim_turn(claim),
+        claim,
     )
     .expect("claim snapshot")
     .append_to(&mut commit, &mut authority)
@@ -823,28 +756,37 @@ fn claimed_commit_with(
         .expect("exact claim authority");
     (commit, authority)
 }
+/// The content-addressed fact that retains `claim`.
+fn claim_key(claim: &norn_ir::mapping::ObservedLinkClaim) -> FactKey {
+    FactKey::new(
+        norn_ir::mapping::OBSERVED_LINK_CLAIM_TYPE,
+        claim.id().expect("claim id"),
+    )
+}
+/// The observation turn that delivers `claim`.
+fn claim_turn(claim: &norn_ir::mapping::ObservedLinkClaim) -> norn_kernel::DecisionTurn {
+    norn_kernel::DecisionTurn {
+        id: claim.observation_id.clone(),
+        now: norn_kernel::LogicalTime::EPOCH,
+        world: norn_kernel::World::Main,
+        consumes: None,
+    }
+}
 #[test]
 fn obs_link_convergence_seals_exact_claims_without_mapping_namespace_ownership() {
     let (types, mut cell, claim) = claim_fixture();
     let catalog = norn_kernel::TypeCatalog::new(types.iter());
     let (commit, authority) = claimed_commit(&catalog, &cell, &claim);
     assert!(
-        matches!(
-            cell.commit(commit.clone()),
-            Err(norn_kernel::CommitError::ObservationAuthorization)
-        ),
+        unauthorized(&cell.commit(commit.clone())),
         "authored claim writes refuse"
     );
     let mut forged = commit.clone();
     forged.links[0].key.target = FactKey::new("test.Target", "other");
-    assert!(matches!(
-        cell.commit_observed(forged, authority.clone()),
-        Err(norn_kernel::CommitError::ObservationAuthorization)
+    assert!(unauthorized(
+        &cell.commit_observed(forged, authority.clone())
     ));
-    let key = FactKey::new(
-        norn_ir::mapping::OBSERVED_LINK_CLAIM_TYPE,
-        claim.id().expect("id"),
-    );
+    let key = claim_key(&claim);
     assert!(cell.load(&key).expect("absent claim").values.is_none());
     cell.commit_observed(commit, authority)
         .expect("one convergent edge plus claim");
@@ -872,13 +814,10 @@ fn obs_link_convergence_seals_exact_claims_without_mapping_namespace_ownership()
     cell.commit_observed(commit, authority)
         .expect("second source");
     assert!(
-        cell.load(&FactKey::new(
-            norn_ir::mapping::OBSERVED_LINK_CLAIM_TYPE,
-            second.id().expect("id")
-        ))
-        .expect("second provenance")
-        .values
-        .is_some()
+        cell.load(&claim_key(&second))
+            .expect("second provenance")
+            .values
+            .is_some()
     );
 }
 #[test]
@@ -893,15 +832,8 @@ fn obs_link_wrong_endpoint_type_refuses_claim_and_edge_atomically() {
         cell.commit_observed(commit, authority),
         Err(norn_kernel::CommitError::LinkTarget { .. })
     ));
-    assert!(
-        cell.load(&FactKey::new(
-            norn_ir::mapping::OBSERVED_LINK_CLAIM_TYPE,
-            claim.id().expect("id")
-        ))
-        .expect("absent claim")
-        .values
-        .is_none()
-    );
+    let absent = cell.load(&claim_key(&claim)).expect("absent claim");
+    assert!(absent.values.is_none());
 }
 #[test]
 fn obs_link_missing_endpoint_refuses_claim_and_edge_atomically() {
@@ -913,34 +845,21 @@ fn obs_link_missing_endpoint_refuses_claim_and_edge_atomically() {
         cell.commit_observed(commit, authority),
         Err(norn_kernel::CommitError::DanglingLink { .. })
     ));
-    assert!(
-        cell.load(&FactKey::new(
-            norn_ir::mapping::OBSERVED_LINK_CLAIM_TYPE,
-            claim.id().expect("id")
-        ))
-        .expect("absent claim")
-        .values
-        .is_none()
-    );
+    let absent = cell.load(&claim_key(&claim)).expect("absent claim");
+    assert!(absent.values.is_none());
 }
 
 #[test]
 fn obs_link_authored_subtype_claims_refuse_at_identity_root() {
     let (_, mut cell, claim) = claim_fixture();
-    let forged = CellCommit {
-        writes: vec![FactWrite {
-            key: FactKey::new("test.ClaimAlias", "forged"),
-            expected: FactVersion::ABSENT,
-            mutation: FactMutation::Put {
-                values: claim.values().expect("claim fields"),
-            },
-        }],
-        ..CellCommit::empty()
-    };
-    assert!(matches!(
-        cell.commit(forged),
-        Err(norn_kernel::CommitError::ObservationAuthorization)
-    ));
+    let forged = writes_commit(vec![FactWrite {
+        key: FactKey::new("test.ClaimAlias", "forged"),
+        expected: FactVersion::ABSENT,
+        mutation: FactMutation::Put {
+            values: claim.values().expect("claim fields"),
+        },
+    }]);
+    assert!(unauthorized(&cell.commit(forged)));
 }
 
 /// Generic observations confer no content-addressed claim authority.
@@ -954,16 +873,10 @@ fn generic_claim_attempt(
     norn_kernel::ObservationAuthorization,
 ) {
     let slice = norn_kernel::load_slice(cell, [key.clone()]).expect("claim state");
-    let turn = norn_kernel::DecisionTurn {
-        id: claim.observation_id.clone(),
-        now: norn_kernel::LogicalTime::EPOCH,
-        world: norn_kernel::World::Main,
-        consumes: None,
-    };
     norn_kernel::snapshot_observe::prepare_observed_snapshot(
         catalog,
         &slice,
-        &turn,
+        &claim_turn(claim),
         norn_kernel::snapshot_observe::ObservedSnapshot {
             key,
             values: &claim.values().expect("values"),
@@ -983,10 +896,7 @@ fn obs_link_generic_claim_creation_and_existing_claim_rewrite_refuse() {
     for identity in ["forged-identity".to_owned(), actual.clone()] {
         let key = FactKey::new(norn_ir::mapping::OBSERVED_LINK_CLAIM_TYPE, identity);
         let (commit, authority) = generic_claim_attempt(&catalog, &cell, &key, &claim);
-        assert!(matches!(
-            cell.commit_observed(commit, authority),
-            Err(norn_kernel::CommitError::ObservationAuthorization)
-        ));
+        assert!(unauthorized(&cell.commit_observed(commit, authority)));
         assert!(cell.load(&key).expect("unchanged").values.is_none());
     }
     let (commit, authority) = claimed_commit(&catalog, &cell, &claim);
@@ -997,10 +907,7 @@ fn obs_link_generic_claim_creation_and_existing_claim_rewrite_refuse() {
     let mut changed = claim;
     changed.observation_id = "different-evidence".into();
     let (commit, authority) = generic_claim_attempt(&catalog, &cell, &key, &changed);
-    assert!(matches!(
-        cell.commit_observed(commit, authority),
-        Err(norn_kernel::CommitError::ObservationAuthorization)
-    ));
+    assert!(unauthorized(&cell.commit_observed(commit, authority)));
     assert_eq!(cell.load(&key).expect("retained"), original);
 }
 
@@ -1042,10 +949,7 @@ fn obs_link_extension_defaults_seal_and_redeliver_but_changed_defaults_require_m
     let (commit, authority) = claimed_commit(&catalog, &cell, &claim);
     cell.commit_observed(commit, authority)
         .expect("extended claim");
-    let key = FactKey::new(
-        norn_ir::mapping::OBSERVED_LINK_CLAIM_TYPE,
-        claim.id().expect("id"),
-    );
+    let key = claim_key(&claim);
     let retained = cell.load(&key).expect("retained");
     assert_eq!(
         retained.values.as_ref().expect("values")["demo__note"],
@@ -1060,17 +964,11 @@ fn obs_link_extension_defaults_seal_and_redeliver_but_changed_defaults_require_m
         Some(serde_json::from_value(serde_json::json!("changed")).expect("default"));
     let evolved_catalog = norn_kernel::TypeCatalog::new(&types).with_extensions([&evolved]);
     let slice = norn_kernel::load_slice(&cell, [key.clone()]).expect("slice");
-    let turn = norn_kernel::DecisionTurn {
-        id: claim.observation_id.clone(),
-        now: norn_kernel::LogicalTime::EPOCH,
-        world: norn_kernel::World::Main,
-        consumes: None,
-    };
     assert!(
         norn_kernel::snapshot_observe::prepare_observed_link_claim_snapshot(
             &evolved_catalog,
             &slice,
-            &turn,
+            &claim_turn(&claim),
             &claim
         )
         .is_err()
@@ -1099,19 +997,12 @@ fn append_retained_claim(
     commit: &mut CellCommit<norn_kernel::ObservationEvent, JsonObject, JsonObject>,
     authority: &mut norn_kernel::ObservationAuthorization,
 ) {
-    let key = FactKey::new(
-        norn_ir::mapping::OBSERVED_LINK_CLAIM_TYPE,
-        claim.id().expect("id"),
-    );
-    let slice = norn_kernel::load_slice(cell, [key]).expect("slice");
-    let turn = norn_kernel::DecisionTurn {
-        id: claim.observation_id.clone(),
-        now: norn_kernel::LogicalTime::EPOCH,
-        world: norn_kernel::World::Main,
-        consumes: None,
-    };
+    let slice = norn_kernel::load_slice(cell, [claim_key(claim)]).expect("slice");
     norn_kernel::snapshot_observe::prepare_observed_link_claim_snapshot(
-        catalog, &slice, &turn, claim,
+        catalog,
+        &slice,
+        &claim_turn(claim),
+        claim,
     )
     .expect("claim evidence")
     .append_to(commit, authority)
@@ -1128,54 +1019,32 @@ fn obs_link_supersession_requires_prepared_successor_and_retains_old_evidence() 
         let (commit, authority) = claimed_commit(&catalog, &cell, &old);
         cell.commit_observed(commit, authority)
             .expect("original claim");
-        let source = FactKey::new(old.source_type.as_str(), &old.source_key);
-        let key = LinkKey::new(
-            source.clone(),
-            old.role.as_str(),
-            FactKey::new("test.Target", "two"),
-        );
-        let removal = LinkWrite {
-            key: key.clone(),
-            expected: cell.load_link(&key).expect("link").version,
-            mutation: LinkMutation::Remove,
-        };
+        let key = claim_edge(&old, "two");
+        let withdrawal = removal(&cell, &key);
         let (mut commit, authority) = claimed_commit(&catalog, &cell, &old);
-        commit.links.push(removal.clone());
-        assert!(matches!(
-            cell.commit_observed(commit, authority),
-            Err(norn_kernel::CommitError::ObservationAuthorization)
-        ));
+        commit.links.push(withdrawal.clone());
+        assert!(unauthorized(&cell.commit_observed(commit, authority)));
         let successor = replacement_of(&old, "bundle:successor", "other");
         let (mut commit, mut authority) = claimed_commit(&catalog, &cell, &successor);
-        commit.links.push(removal);
+        commit.links.push(withdrawal);
         append_retained_claim(&catalog, &cell, &old, &mut commit, &mut authority);
-        let read = norn_kernel::FactExpectation {
-            key: source.clone(),
-            expected: cell.load(&source).expect("source").version,
-        };
         authority
-            .seal_observed_link_claim(&catalog, &old, read, &commit)
+            .seal_observed_link_claim(&catalog, &old, source_read(&cell, &old), &commit)
             .expect("backed withdrawal");
         cell.commit_observed(commit, authority)
             .expect("replacement");
         assert!(cell.load_link(&key).expect("old link").values.is_none());
-        let replacement = LinkKey::new(
-            source,
-            old.role.as_str(),
-            FactKey::new("test.Target", "other"),
-        );
+        let replacement = claim_edge(&old, "other");
         assert!(
             cell.load_link(&replacement)
                 .expect("new link")
                 .values
                 .is_some()
         );
-        let old_key = FactKey::new(
-            norn_ir::mapping::OBSERVED_LINK_CLAIM_TYPE,
-            old.id().expect("id"),
-        );
         assert_eq!(
-            cell.load(&old_key).expect("evidence retained").values,
+            cell.load(&claim_key(&old))
+                .expect("evidence retained")
+                .values,
             Some(old.values().expect("values"))
         );
     }
@@ -1186,43 +1055,28 @@ fn obs_link_clear_requires_old_claim_backing_and_preserves_authored_edges() {
     for backed in [false, true] {
         let (types, mut cell, old) = claim_fixture();
         let catalog = norn_kernel::TypeCatalog::new(&types);
-        let source = FactKey::new(old.source_type.as_str(), &old.source_key);
-        let key = LinkKey::new(
-            source.clone(),
-            old.role.as_str(),
-            FactKey::new("test.Target", "two"),
-        );
+        let key = claim_edge(&old, "two");
         if backed {
             let (commit, authority) = claimed_commit(&catalog, &cell, &old);
             cell.commit_observed(commit, authority).expect("old claim");
         } else {
-            cell.commit(CellCommit {
-                links: vec![LinkWrite {
-                    key: key.clone(),
-                    expected: norn_kernel::FactVersion(0),
-                    mutation: LinkMutation::Add {
-                        values: JsonObject::new(),
-                    },
-                }],
-                ..CellCommit::empty()
-            })
+            cell.commit(links_commit(vec![LinkWrite {
+                key: key.clone(),
+                expected: norn_kernel::FactVersion(0),
+                mutation: LinkMutation::Add {
+                    values: JsonObject::new(),
+                },
+            }]))
             .expect("authored edge");
         }
         let mut clear = old.clone();
         clear.observation_id = "bundle:clear".into();
         clear.target = None;
         clear.supersedes.insert(old.id().expect("id"));
-        let read = norn_kernel::FactExpectation {
-            key: source.clone(),
-            expected: cell.load(&source).expect("source").version,
-        };
+        let read = source_read(&cell, &old);
         let mut commit = CellCommit {
             reads: vec![read.clone()],
-            links: vec![LinkWrite {
-                key: key.clone(),
-                expected: cell.load_link(&key).expect("link").version,
-                mutation: LinkMutation::Remove,
-            }],
+            links: vec![removal(&cell, &key)],
             ..CellCommit::empty()
         };
         let mut authority = norn_kernel::ObservationAuthorization::empty();
@@ -1240,10 +1094,7 @@ fn obs_link_clear_requires_old_claim_backing_and_preserves_authored_edges() {
         if backed {
             result.expect("backed clear");
         } else {
-            assert!(matches!(
-                result,
-                Err(norn_kernel::CommitError::ObservationAuthorization)
-            ));
+            assert!(unauthorized(&result));
         }
         assert_eq!(cell.load_link(&key).expect("edge").values.is_none(), backed);
     }
@@ -1261,29 +1112,13 @@ fn obs_link_foreign_capture_namespace_cannot_authorize_a_withdrawal() {
     foreign.target.as_mut().expect("target").key = "other".into();
     foreign.supersedes.insert(old.id().expect("id"));
     let (mut commit, mut authority) = claimed_commit(&catalog, &cell, &foreign);
-    let source = FactKey::new(old.source_type.as_str(), &old.source_key);
-    let key = LinkKey::new(
-        source.clone(),
-        old.role.as_str(),
-        FactKey::new("test.Target", "two"),
-    );
-    commit.links.push(LinkWrite {
-        key: key.clone(),
-        expected: cell.load_link(&key).expect("old link").version,
-        mutation: LinkMutation::Remove,
-    });
+    let key = claim_edge(&old, "two");
+    commit.links.push(removal(&cell, &key));
     append_retained_claim(&catalog, &cell, &old, &mut commit, &mut authority);
-    let read = norn_kernel::FactExpectation {
-        key: source.clone(),
-        expected: cell.load(&source).expect("source").version,
-    };
     authority
-        .seal_observed_link_claim(&catalog, &old, read, &commit)
+        .seal_observed_link_claim(&catalog, &old, source_read(&cell, &old), &commit)
         .expect("checked evidence");
-    assert!(matches!(
-        cell.commit_observed(commit, authority),
-        Err(norn_kernel::CommitError::ObservationAuthorization)
-    ));
+    assert!(unauthorized(&cell.commit_observed(commit, authority)));
     assert!(cell.load_link(&key).expect("unchanged").values.is_some());
 }
 
@@ -1294,26 +1129,12 @@ fn replace_claim(
     old: &norn_ir::mapping::ObservedLinkClaim,
     successor: &norn_ir::mapping::ObservedLinkClaim,
 ) {
-    let source = FactKey::new(old.source_type.as_str(), &old.source_key);
-    let key = LinkKey::new(
-        source.clone(),
-        old.role.as_str(),
-        FactKey::new("test.Target", "two"),
-    );
-    let removal = LinkWrite {
-        key: key.clone(),
-        expected: cell.load_link(&key).expect("link").version,
-        mutation: LinkMutation::Remove,
-    };
+    let withdrawal = removal(cell, &claim_edge(old, "two"));
     let (mut commit, mut authority) = claimed_commit(catalog, cell, successor);
-    commit.links.push(removal);
+    commit.links.push(withdrawal);
     append_retained_claim(catalog, cell, old, &mut commit, &mut authority);
-    let read = norn_kernel::FactExpectation {
-        key: source.clone(),
-        expected: cell.load(&source).expect("source").version,
-    };
     authority
-        .seal_observed_link_claim(catalog, old, read, &commit)
+        .seal_observed_link_claim(catalog, old, source_read(cell, old), &commit)
         .expect("backed withdrawal");
     cell.commit_observed(commit, authority)
         .expect("replacement");
@@ -1321,37 +1142,14 @@ fn replace_claim(
 
 #[test]
 fn obs_link_stale_claim_cannot_reverse_its_retained_replacement() {
-    let (mut types, cell, old) = claim_fixture();
-    types[0].links[0].cardinality.to = norn_ir::Multiplicity::Many;
-    let mut cell = cell.with_types(types.clone());
+    let (types, mut cell, old, successor) = replaced_claims();
     let catalog = norn_kernel::TypeCatalog::new(&types);
-    let (commit, authority) = claimed_commit(&catalog, &cell, &old);
-    cell.commit_observed(commit, authority).expect("original");
-    let successor = replacement_of(&old, "bundle:successor", "other");
-    replace_claim(&catalog, &mut cell, &old, &successor);
-    let source = FactKey::new(old.source_type.as_str(), &old.source_key);
-    let stale = LinkKey::new(
-        source.clone(),
-        old.role.as_str(),
-        FactKey::new("test.Target", "two"),
-    );
-    let current = LinkKey::new(
-        source.clone(),
-        old.role.as_str(),
-        FactKey::new("test.Target", "other"),
-    );
-    let read = norn_kernel::FactExpectation {
-        key: source.clone(),
-        expected: cell.load(&source).expect("source").version,
-    };
+    let (stale, current) = (claim_edge(&old, "two"), claim_edge(&old, "other"));
+    let read = source_read(&cell, &old);
     let mut commit = CellCommit {
         reads: vec![read.clone()],
         links: vec![
-            LinkWrite {
-                key: current.clone(),
-                expected: cell.load_link(&current).expect("current").version,
-                mutation: LinkMutation::Remove,
-            },
+            removal(&cell, &current),
             LinkWrite {
                 key: stale.clone(),
                 expected: cell.load_link(&stale).expect("stale").version,
@@ -1370,10 +1168,7 @@ fn obs_link_stale_claim_cannot_reverse_its_retained_replacement() {
             .seal_observed_link_claim(&catalog, claim, read.clone(), &commit)
             .expect("retained evidence");
     }
-    assert!(matches!(
-        cell.commit_observed(commit, authority),
-        Err(norn_kernel::CommitError::ObservationAuthorization)
-    ));
+    assert!(unauthorized(&cell.commit_observed(commit, authority)));
     assert!(cell.load_link(&stale).expect("stale").values.is_none());
     assert!(cell.load_link(&current).expect("current").values.is_some());
 }
@@ -1393,33 +1188,18 @@ fn obs_link_withdrawal_refuses_while_another_connector_supports_the_edge() {
     cell.commit_observed(commit, authority)
         .expect("corroboration");
     let successor = replacement_of(&old, "bundle:successor", "other");
-    let source = FactKey::new(old.source_type.as_str(), &old.source_key);
-    let key = LinkKey::new(
-        source.clone(),
-        old.role.as_str(),
-        FactKey::new("test.Target", "two"),
-    );
+    let key = claim_edge(&old, "two");
     let (mut commit, mut authority) = claimed_commit(&catalog, &cell, &successor);
-    commit.links.push(LinkWrite {
-        key: key.clone(),
-        expected: cell.load_link(&key).expect("link").version,
-        mutation: LinkMutation::Remove,
-    });
+    commit.links.push(removal(&cell, &key));
     append_retained_claim(&catalog, &cell, &old, &mut commit, &mut authority);
     append_retained_claim(&catalog, &cell, &corroboration, &mut commit, &mut authority);
-    let read = norn_kernel::FactExpectation {
-        key: source.clone(),
-        expected: cell.load(&source).expect("source").version,
-    };
+    let read = source_read(&cell, &old);
     for claim in [&old, &corroboration] {
         authority
             .seal_observed_link_claim(&catalog, claim, read.clone(), &commit)
             .expect("retained evidence");
     }
-    assert!(matches!(
-        cell.commit_observed(commit, authority),
-        Err(norn_kernel::CommitError::ObservationAuthorization)
-    ));
+    assert!(unauthorized(&cell.commit_observed(commit, authority)));
     assert!(cell.load_link(&key).expect("supported").values.is_some());
 }
 
@@ -1435,10 +1215,7 @@ fn obs_link_convergent_add_refuses_non_default_link_values() {
     let note =
         |value: &str| JsonObject::from([("note".into(), norn_ir::RuntimeValue::from(value))]);
     let (commit, authority) = claimed_commit_with(&catalog, &cell, &claim, note("forged"));
-    assert!(matches!(
-        cell.commit_observed(commit, authority),
-        Err(norn_kernel::CommitError::ObservationAuthorization)
-    ));
+    assert!(unauthorized(&cell.commit_observed(commit, authority)));
     let (commit, authority) = claimed_commit_with(&catalog, &cell, &claim, note("plain"));
     cell.commit_observed(commit, authority)
         .expect("default link values");
@@ -1543,10 +1320,7 @@ fn obs_link_seal_then_merge_decides_standing_over_the_final_claim_set() {
         .extend(part.reads.into_iter().filter(|r| *r != read));
     authority.merge(other);
     assert!(!authority.validates(&commit));
-    assert!(matches!(
-        cell.commit_observed(commit, authority),
-        Err(norn_kernel::CommitError::ObservationAuthorization)
-    ));
+    assert!(unauthorized(&cell.commit_observed(commit, authority)));
     assert!(
         cell.load_link(&claim_edge(&old, "two"))
             .expect("edge")
@@ -1561,10 +1335,7 @@ fn obs_link_seal_then_append_decides_standing_over_the_final_claim_set() {
     let catalog = norn_kernel::TypeCatalog::new(&types);
     let (mut commit, mut authority) = sealed_stale_addition(&catalog, &cell, &old);
     append_retained_claim(&catalog, &cell, &successor, &mut commit, &mut authority);
-    assert!(matches!(
-        cell.commit_observed(commit, authority),
-        Err(norn_kernel::CommitError::ObservationAuthorization)
-    ));
+    assert!(unauthorized(&cell.commit_observed(commit, authority)));
     assert!(
         cell.load_link(&claim_edge(&old, "two"))
             .expect("edge")
@@ -1613,10 +1384,7 @@ fn obs_link_fresh_claim_without_a_recorded_order_is_contested() {
     authority
         .seal_observed_link_claim(&catalog, &successor, read, &commit)
         .expect("retained evidence");
-    assert!(matches!(
-        cell.commit_observed(commit, authority),
-        Err(norn_kernel::CommitError::ObservationAuthorization)
-    ));
+    assert!(unauthorized(&cell.commit_observed(commit, authority)));
     assert!(cell.load_link(&current).expect("kept").values.is_some());
 }
 
@@ -1678,19 +1446,13 @@ fn obs_link_removal_only_seal_needs_no_link_defaults() {
         "this relation has no default link values"
     );
     let key = claim_edge(&old, "two");
-    cell.commit(CellCommit {
-        links: vec![LinkWrite {
-            key: key.clone(),
-            expected: norn_kernel::FactVersion(0),
-            mutation: LinkMutation::Add {
-                values: JsonObject::from([(
-                    "note".into(),
-                    norn_ir::RuntimeValue::from("2026-11-05"),
-                )]),
-            },
-        }],
-        ..CellCommit::empty()
-    })
+    cell.commit(links_commit(vec![LinkWrite {
+        key: key.clone(),
+        expected: norn_kernel::FactVersion(0),
+        mutation: LinkMutation::Add {
+            values: JsonObject::from([("note".into(), norn_ir::RuntimeValue::from("2026-11-05"))]),
+        },
+    }]))
     .expect("authored edge");
     let (commit, authority) = claimed_commit(&catalog, &cell, &old);
     cell.commit_observed(commit, authority).expect("claim");
@@ -1721,16 +1483,13 @@ fn obs_link_retained_claim_cannot_supersede_a_fresh_claim() {
     let mut cell = cell.with_types(types.clone());
     let catalog = norn_kernel::TypeCatalog::new(&types);
     let held = claim_edge(&fresh, "other");
-    cell.commit(CellCommit {
-        links: vec![LinkWrite {
-            key: held.clone(),
-            expected: norn_kernel::FactVersion(0),
-            mutation: LinkMutation::Add {
-                values: JsonObject::new(),
-            },
-        }],
-        ..CellCommit::empty()
-    })
+    cell.commit(links_commit(vec![LinkWrite {
+        key: held.clone(),
+        expected: norn_kernel::FactVersion(0),
+        mutation: LinkMutation::Add {
+            values: JsonObject::new(),
+        },
+    }]))
     .expect("edge the fresh claim keeps");
     fresh.observation_id = "bundle:fresh".into();
     fresh.target.as_mut().expect("target").key = "other".into();
@@ -1747,9 +1506,6 @@ fn obs_link_retained_claim_cannot_supersede_a_fresh_claim() {
         .seal_observed_link_claim(&catalog, &fresh, read, &commit)
         .expect("fresh evidence");
     assert!(!authority.validates(&commit));
-    assert!(matches!(
-        cell.commit_observed(commit, authority),
-        Err(norn_kernel::CommitError::ObservationAuthorization)
-    ));
+    assert!(unauthorized(&cell.commit_observed(commit, authority)));
     assert!(cell.load_link(&held).expect("kept").values.is_some());
 }
