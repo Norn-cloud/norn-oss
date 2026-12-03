@@ -2152,6 +2152,7 @@ mod sources_pack {
 /// operation reads such a type as any other (the `label` profile fault).
 mod alias_names {
     use super::{CLOCK, CellStore, CommitBatch, FactWriteRow, Model, RuntimeValue, engine, tenant};
+    use crate::suites::builders::put_row;
     use norn_cell::analytics::{
         ExportFormat, ExportRequest, PageClause, PageKey, PageOp, PageOperand, PageRequest,
         ProfileRequest,
