@@ -523,65 +523,69 @@ mod tests {
         }
     }
 
-    #[test]
-    fn withheld_row_version_count_and_hidden_only_history_writes_do_not_leak() {
+    fn assert_history_noninterference(updates: &[(&str, &str)], note: &str) {
         let mask = json!({"kind": "redacted"});
-        let (w0, _d0) = open_object_world(&ObjectWorldSpec {
+        let baseline = ObjectWorldSpec {
             mask: &mask,
             secret_email: "a@secret.test",
             secret_note: "secret-v1",
             secret_note_v2: None,
             withheld_updates: &[("east", "v1@x.test")],
             hidden_link: false,
-        });
+        };
+        let (w0, _d0) = open_object_world(&baseline);
         let (w1, _d1) = open_object_world(&ObjectWorldSpec {
-            mask: &mask,
-            secret_email: "a@secret.test",
-            secret_note: "secret-v1",
-            secret_note_v2: Some("secret-v2-only-refused-field-changed"),
-            withheld_updates: &[
+            secret_note_v2: Some(note),
+            withheld_updates: updates,
+            ..baseline
+        });
+        let withheld = |host| {
+            json_of(
+                &get_queried_object(
+                    host,
+                    &scope(),
+                    Some("viewer"),
+                    CUSTOMER,
+                    "c-withheld",
+                    &Mapping,
+                )
+                .expect("withheld row"),
+            )
+        };
+        let history = |host| {
+            json_of(
+                &get_object_history(host, &scope(), Some("viewer"), CUSTOMER, "c1", &Mapping)
+                    .expect("visible history"),
+            )
+        };
+        assert_eq!(withheld(&w0), withheld(&w1), "withheld row version count");
+        assert_eq!(history(&w0), history(&w1), "hidden-only note update");
+    }
+
+    #[test]
+    fn withheld_row_version_count_and_hidden_only_history_writes_do_not_leak() {
+        assert_history_noninterference(
+            &[
                 ("west", "v1@x.test"),
                 ("north", "v2@x.test"),
                 ("south", "v3@x.test"),
             ],
-            hidden_link: false,
-        });
-        assert_eq!(
-            json_of(
-                &get_queried_object(
-                    &w0,
-                    &scope(),
-                    Some("viewer"),
-                    CUSTOMER,
-                    "c-withheld",
-                    &Mapping
-                )
-                .expect("w0 withheld")
-            ),
-            json_of(
-                &get_queried_object(
-                    &w1,
-                    &scope(),
-                    Some("viewer"),
-                    CUSTOMER,
-                    "c-withheld",
-                    &Mapping
-                )
-                .expect("w1 withheld")
-            ),
-            "withheld row version count must not leak"
+            "secret-v2-only-refused-field-changed",
         );
-        assert_eq!(
-            json_of(
-                &get_object_history(&w0, &scope(), Some("viewer"), CUSTOMER, "c1", &Mapping)
-                    .expect("w0 history")
-            ),
-            json_of(
-                &get_object_history(&w1, &scope(), Some("viewer"), CUSTOMER, "c1", &Mapping)
-                    .expect("w1 history")
-            ),
-            "hidden-only write must collapse identically"
-        );
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(16))]
+        #[test]
+        fn histories_ignore_denied_values_and_hidden_revision_counts(
+            fields in proptest::collection::vec(("[a-z]{1,16}", "[a-z]{1,16}"), 1..=8),
+            note in "private-[a-z]{1,20}",
+        ) {
+            let updates: Vec<_> = fields.iter()
+                .map(|(region, email)| (region.as_str(), email.as_str()))
+                .collect();
+            assert_history_noninterference(&updates, &note);
+        }
     }
 
     fn dynamic_marked_world(secret_text: &str) -> (DevHost<NativeEngine>, tempfile::TempDir) {

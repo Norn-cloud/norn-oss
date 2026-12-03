@@ -29,7 +29,7 @@ use norn_api::privacy::{NornMaskMode, NornRevealRequest, reveal};
 use norn_api::refusal::Refusal;
 use norn_api::scope::{CellScope, ScopeQuery};
 use norn_cell::engine::NativeEngine;
-use norn_cell::{CellStore, CommitBatch, FactWriteRow, MAIN_WORLD};
+use norn_cell::{CellStore, CommitBatch, FactWriteRow};
 use norn_checker::entity_scopes::ScopedView;
 use norn_ir::RuntimeValue as V;
 use serde_json::{Value as Json, json};

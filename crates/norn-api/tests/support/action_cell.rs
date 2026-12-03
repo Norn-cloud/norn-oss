@@ -120,7 +120,7 @@ where
 }
 
 /// The model and install input of `documents`, admitted by the checker.
-fn admitted_install<P, X>(
+pub(crate) fn admitted_install<P, X>(
     documents: &[Value],
     prepare: P,
     installed_at: u64,

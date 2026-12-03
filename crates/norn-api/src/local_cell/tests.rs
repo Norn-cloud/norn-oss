@@ -200,80 +200,72 @@ fn with_actor_swaps_and_restores_some_and_none() {
     assert!(current_actor().is_none());
 }
 
+fn upsert_authority(
+    policy: &LocalPolicy,
+    action: &norn_ir::ActionRoot,
+    actor: &LocalActor,
+    scope: &BTreeMap<String, String>,
+    values: Option<&RuntimeObject>,
+) -> Result<(), ActionDenial> {
+    with_actor(Some(actor), || {
+        policy.action(&ActionAuthzRequest {
+            action,
+            scope,
+            actor: "u1",
+            input: &RuntimeObject::new(),
+            target: &FactKey::new("demo.Item", "i-1"),
+            target_values: values,
+        })
+    })
+}
+
+fn pre_storage_upsert(policy: &LocalPolicy, actor: &LocalActor) -> Result<(), Refusal> {
+    with_actor(Some(actor), || {
+        policy.authorize(&AccessRequest {
+            scope: &demo_scope(),
+            actor: Some("u1"),
+            operation: Operation::CallAction("demo.item.upsert".to_owned()),
+        })
+    })
+}
+
 #[test]
 fn policy_enforces_resource_type_and_scope_dimensions_fail_closed() -> TestResult {
     let actor = LocalActor::new("u1", vec!["editor".to_owned()]);
     let role_only = vec![AccessCondition::Role(RoleCondition {
         any_of: vec!["editor".to_owned()],
     })];
+    let scope = demo_scope_map();
+    let mut spoofed = scope.clone();
+    spoofed.insert("tenantId".to_owned(), "t-spoofed".to_owned());
 
-    let mut wrong_type_rule = base_rule(role_only.clone());
-    wrong_type_rule.resource_type = ObjectTypeName("demo.Other".to_owned());
-    let (policy, action) = build_policy_from_rule(wrong_type_rule)?;
-    let scope_map = demo_scope_map();
-    let input = RuntimeObject::new();
-    let target = FactKey::new("demo.Item", "i-1");
-    let req = ActionAuthzRequest {
-        action: &action,
-        scope: &scope_map,
-        actor: "u1",
-        input: &input,
-        target: &target,
-        target_values: None,
-    };
-    let verdict = with_actor(Some(&actor), || policy.action(&req));
-    assert!(matches!(verdict, Err(ActionDenial::Forbidden { .. })));
-
-    let mut tenant_rule = base_rule(role_only);
-    tenant_rule.scope.dimensions.push(ScopeDimension::Tenant);
-    let (tenant_policy, tenant_action) = build_policy_from_rule(tenant_rule)?;
-    let pre = with_actor(Some(&actor), || {
-        tenant_policy.authorize(&AccessRequest {
-            scope: &demo_scope(),
-            actor: Some("u1"),
-            operation: Operation::CallAction("demo.item.upsert".to_owned()),
-        })
-    });
-    assert!(
-        pre.is_err(),
-        "pre-storage must deny unsatisfied tenant scope"
-    );
-    let kernel_req = ActionAuthzRequest {
-        action: &tenant_action,
-        scope: &scope_map,
-        actor: "u1",
-        input: &input,
-        target: &target,
-        target_values: None,
-    };
-    let kernel = with_actor(Some(&actor), || tenant_policy.action(&kernel_req));
-    assert!(matches!(kernel, Err(ActionDenial::Forbidden { .. })));
-    let mut spoofed_scope_map = scope_map.clone();
-    spoofed_scope_map.insert("tenantId".to_owned(), "t-spoofed".to_owned());
-    let spoofed_kernel_req = ActionAuthzRequest {
-        action: &tenant_action,
-        scope: &spoofed_scope_map,
-        actor: "u1",
-        input: &input,
-        target: &target,
-        target_values: None,
-    };
-    let spoofed_kernel = with_actor(Some(&actor), || tenant_policy.action(&spoofed_kernel_req));
-    assert!(matches!(
-        spoofed_kernel,
-        Err(ActionDenial::Forbidden { .. })
-    ));
-    // Even an org-only rule cannot admit a foreign dimension on a local cell.
+    let mut wrong_type = base_rule(role_only.clone());
+    wrong_type.resource_type = ObjectTypeName("demo.Other".to_owned());
+    let mut tenant = base_rule(role_only);
+    tenant.scope.dimensions.push(ScopeDimension::Tenant);
+    for (rule, pre_storage, scopes) in [
+        (wrong_type, false, &[&scope][..]),
+        (tenant, true, &[&scope, &spoofed]),
+    ] {
+        let (policy, action) = build_policy_from_rule(rule)?;
+        if pre_storage {
+            assert!(pre_storage_upsert(&policy, &actor).is_err());
+        }
+        for scope in scopes {
+            assert!(matches!(
+                upsert_authority(&policy, &action, &actor, scope, None),
+                Err(ActionDenial::Forbidden { .. })
+            ));
+        }
+    }
     for dimension in ["tenantId", "workspaceId", "businessUnitId", "unknown"] {
-        let mut extra_scope = demo_scope_map();
+        let mut extra_scope = scope.clone();
         extra_scope.insert(dimension.to_owned(), "foreign".to_owned());
         assert!(
             super::access_eval::kernel_scope_matches_cell(&demo_scope(), &extra_scope).is_err()
         );
     }
-    assert!(
-        super::access_eval::kernel_scope_matches_cell(&demo_scope(), &demo_scope_map()).is_ok()
-    );
+    assert!(super::access_eval::kernel_scope_matches_cell(&demo_scope(), &scope).is_ok());
     Ok(())
 }
 
@@ -296,49 +288,29 @@ fn policy_evaluates_resource_literal_predicates_against_target_values() -> TestR
         }),
     ]);
     let (policy, action) = build_policy_from_rule(rule)?;
-    let scope_map = demo_scope_map();
-    let input = RuntimeObject::new();
-    let target = FactKey::new("demo.Item", "i-1");
-
-    let mut matching = RuntimeObject::new();
-    matching.insert("tier".to_owned(), RuntimeValue::String("gold".to_owned()));
-    matching.insert("priority".to_owned(), RuntimeValue::from(5_i64));
-    let ok_req = ActionAuthzRequest {
-        action: &action,
-        scope: &scope_map,
-        actor: "u1",
-        input: &input,
-        target: &target,
-        target_values: Some(&matching),
-    };
-    assert!(with_actor(Some(&actor), || policy.action(&ok_req)).is_ok());
-
-    let mut wrong = RuntimeObject::new();
-    wrong.insert("tier".to_owned(), RuntimeValue::String("silver".to_owned()));
-    wrong.insert("priority".to_owned(), RuntimeValue::from(5_i64));
-    let bad_req = ActionAuthzRequest {
-        action: &action,
-        scope: &scope_map,
-        actor: "u1",
-        input: &input,
-        target: &target,
-        target_values: Some(&wrong),
-    };
+    let scope = demo_scope_map();
+    for tier in [None, Some("gold"), Some("silver")] {
+        for priority in [None, Some(4_i64), Some(5), Some(6)] {
+            let mut values = RuntimeObject::new();
+            if let Some(tier) = tier {
+                values.insert("tier".to_owned(), RuntimeValue::from(tier));
+            }
+            if let Some(priority) = priority {
+                values.insert("priority".to_owned(), RuntimeValue::from(priority));
+            }
+            let actual = upsert_authority(&policy, &action, &actor, &scope, Some(&values));
+            if tier == Some("gold") && priority.is_some_and(|priority| priority >= 5) {
+                assert!(actual.is_ok(), "{tier:?} {priority:?}");
+            } else {
+                assert!(
+                    matches!(actual, Err(ActionDenial::Forbidden { .. })),
+                    "{tier:?} {priority:?}"
+                );
+            }
+        }
+    }
     assert!(matches!(
-        with_actor(Some(&actor), || policy.action(&bad_req)),
-        Err(ActionDenial::Forbidden { .. })
-    ));
-
-    let absent_req = ActionAuthzRequest {
-        action: &action,
-        scope: &scope_map,
-        actor: "u1",
-        input: &input,
-        target: &target,
-        target_values: None,
-    };
-    assert!(matches!(
-        with_actor(Some(&actor), || policy.action(&absent_req)),
+        upsert_authority(&policy, &action, &actor, &scope, None),
         Err(ActionDenial::Forbidden { .. })
     ));
     Ok(())
@@ -389,28 +361,14 @@ fn policy_fails_closed_on_unverifiable_predicates() -> TestResult {
         ),
     ];
     let scope_map = demo_scope_map();
-    let input = RuntimeObject::new();
-    let target = FactKey::new("demo.Item", "i-1");
     for (label, extra_cond) in unverifiable {
         let access_rule = base_rule(vec![role.clone(), extra_cond]);
         let (policy, action) = build_policy_from_rule(access_rule)?;
-        let pre = with_actor(Some(&actor), || {
-            policy.authorize(&AccessRequest {
-                scope: &demo_scope(),
-                actor: Some("u1"),
-                operation: Operation::CallAction("demo.item.upsert".to_owned()),
-            })
-        });
-        assert!(pre.is_err(), "pre-storage must fail closed for {label}");
-        let req = ActionAuthzRequest {
-            action: &action,
-            scope: &scope_map,
-            actor: "u1",
-            input: &input,
-            target: &target,
-            target_values: None,
-        };
-        let kernel = with_actor(Some(&actor), || policy.action(&req));
+        assert!(
+            pre_storage_upsert(&policy, &actor).is_err(),
+            "pre-storage must fail closed for {label}"
+        );
+        let kernel = upsert_authority(&policy, &action, &actor, &scope_map, None);
         assert!(
             matches!(kernel, Err(ActionDenial::Forbidden { .. })),
             "kernel callback must fail closed for {label}"
@@ -644,15 +602,8 @@ fn normal_api_declared_till_reads_allow_manager_and_refuse_standard_roles() -> T
         },
     )
     .map_err(|err| refusal_err(&err))?;
-    let scope = ScopeQuery {
-        org_id: Some("org_demo".to_owned()),
-        environment_id: Some("dev".to_owned()),
-    };
-    let query = ActionQuery {
-        org_id: scope.org_id.clone(),
-        environment_id: scope.environment_id.clone(),
-        version: None,
-    };
+    let scope = scope_query();
+    let query = action_query(None);
     let member = LocalActor::new("cashier", vec!["member".to_owned(), "cashier".to_owned()]);
     let body = json!({"input": {"item_id": "synthetic-till", "tier": "gold", "expected": 12345}, "idempotencyKey": "synthetic-till"}).to_string();
     cell.call_action(&query, Some(&member), "demo.item.upsert", &body)
@@ -759,33 +710,30 @@ fn inspect_documents(aggregate: bool) -> Result<Vec<serde_json::Value>, Box<dyn 
 #[test]
 fn action_slice_and_aggregate_reads_require_the_declared_read_grant() -> TestResult {
     for aggregate in [false, true] {
-        let artifacts = inspect_documents(aggregate)?
-            .iter()
-            .map(raw_artifact)
-            .collect::<Result<Vec<_>, _>>()?;
-        let cell = LocalCell::open_in_memory(
-            demo_scope(),
-            DEFAULT_LOCAL_CLOCK_MS,
-            &LocalCellPacks {
-                base_artifacts: &[],
-                app_artifacts: &artifacts,
-            },
-        )
-        .map_err(|error| refusal_err(&error))?;
-        let query = ActionQuery {
-            org_id: Some("org_demo".to_owned()),
-            environment_id: Some("dev".to_owned()),
-            version: None,
-        };
+        let cell = open_cell(&inspect_documents(aggregate)?)?;
+        let query = action_query(None);
+        let call =
+            |actor: &LocalActor, action: &str, id: &str, source: &str, priority: i64, key: &str| {
+                cell.call_action(&query, Some(actor), action, &json!({
+                "input": {"item_id": id, "source_id": source, "tier": "gold", "priority": priority},
+                "idempotencyKey": key
+            }).to_string())
+            };
         let member = LocalActor::new("cashier", vec!["member".to_owned()]);
-        cell.call_action(&query, Some(&member), "demo.item.upsert", &json!({
-            "input":{"item_id":"secret", "source_id":"secret", "tier":"gold", "priority":5}, "idempotencyKey":"seed"
-        }).to_string()).map_err(|error| refusal_err(&error))?;
+        call(&member, "demo.item.upsert", "secret", "secret", 5, "seed")
+            .map_err(|error| refusal_err(&error))?;
         let mut denied_document = None;
         for source in ["secret", "absent"] {
-            let refusal = cell.call_action(&query, Some(&member), "demo.item.inspect", &json!({
-                "input":{"item_id":"copy", "source_id":source, "tier":"gold", "priority":7}, "idempotencyKey":format!("denied-{source}")
-            }).to_string()).err().ok_or("unreadable action input must deny")?;
+            let refusal = call(
+                &member,
+                "demo.item.inspect",
+                "copy",
+                source,
+                7,
+                &format!("denied-{source}"),
+            )
+            .err()
+            .ok_or("unreadable action input must deny")?;
             assert_eq!(refusal.code, "authz.denied");
             let document = serde_json::to_string(&refusal)?;
             if let Some(previous) = &denied_document {
@@ -794,9 +742,14 @@ fn action_slice_and_aggregate_reads_require_the_declared_read_grant() -> TestRes
             denied_document = Some(document);
         }
         let manager = LocalActor::new("manager", vec!["member".to_owned(), "manager".to_owned()]);
-        let allowed = cell.call_action(&query, Some(&manager), "demo.item.inspect", &json!({
-            "input":{"item_id":"copy", "source_id":"secret", "tier":"gold", "priority":7}, "idempotencyKey":"allowed"
-        }).to_string());
+        let allowed = call(
+            &manager,
+            "demo.item.inspect",
+            "copy",
+            "secret",
+            7,
+            "allowed",
+        );
         if aggregate {
             // A row-conditional grant never reads an aggregate: whether a
             // hidden row matches must not change its outcome or refusal.
@@ -806,18 +759,37 @@ fn action_slice_and_aggregate_reads_require_the_declared_read_grant() -> TestRes
             assert_eq!(refusal.code, "authz.denied");
             let auditor =
                 LocalActor::new("auditor", vec!["member".to_owned(), "auditor".to_owned()]);
-            cell.call_action(&query, Some(&auditor), "demo.item.inspect", &json!({
-                "input":{"item_id":"copy", "source_id":"secret", "tier":"gold", "priority":7}, "idempotencyKey":"full-read"
-            }).to_string()).map_err(|error| refusal_err(&error))?;
+            call(
+                &auditor,
+                "demo.item.inspect",
+                "copy",
+                "secret",
+                7,
+                "full-read",
+            )
+            .map_err(|error| refusal_err(&error))?;
             continue;
         }
         allowed.map_err(|error| refusal_err(&error))?;
-        cell.call_action(&query, Some(&member), "demo.item.upsert", &json!({
-            "input":{"item_id":"private", "source_id":"private", "tier":"gold", "priority":6}, "idempotencyKey":"private"
-        }).to_string()).map_err(|error| refusal_err(&error))?;
-        let refusal = cell.call_action(&query, Some(&manager), "demo.item.inspect", &json!({
-            "input":{"item_id":"blocked", "source_id":"private", "tier":"gold", "priority":7}, "idempotencyKey":"row-denied"
-        }).to_string()).err().ok_or("a qualifying role cannot read a denied row")?;
+        call(
+            &member,
+            "demo.item.upsert",
+            "private",
+            "private",
+            6,
+            "private",
+        )
+        .map_err(|error| refusal_err(&error))?;
+        let refusal = call(
+            &manager,
+            "demo.item.inspect",
+            "blocked",
+            "private",
+            7,
+            "row-denied",
+        )
+        .err()
+        .ok_or("a qualifying role cannot read a denied row")?;
         assert_eq!(refusal.code, "authz.denied");
     }
     Ok(())

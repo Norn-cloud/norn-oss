@@ -24,8 +24,8 @@
 mod tests {
     use std::collections::BTreeMap;
 
+    use super::super::hosted_read::Mapping;
     use super::super::rest::{self, admit_and_model, rest_catalog, root};
-    use super::hosted_read::Mapping;
     use norn_api::authz::{AccessRequest, Authorizer, ReadRequest};
     use norn_api::cell_definitions::plan_definitions;
     use norn_api::definition_routes::DefinitionKinds;

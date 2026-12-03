@@ -7,22 +7,19 @@
 )]
 use super::*;
 use crate::{
-    authz::{Authorizer, DenyAll, ReadCapability, ReadRequest, read_denied},
-    question_routes::QuestionSnapshot,
+    authz::{Authorizer, DenyAll, ReadRequest, read_denied},
     scope::CellScope,
 };
-use norn_cell::{CellStore, ObjectRecord, engine::NativeEngine};
-use norn_checker::metric::compute::QuestionPlan;
+use norn_cell::{CellStore, engine::NativeEngine};
 use norn_kernel::{
     ActionAuthzRequest, ActionDenial, ActionReadAuthzRequest, ActionReadTypeAuthzRequest,
-    authz::{ActorKind, ResourceInput, ScopeKey},
 };
 use std::collections::BTreeMap;
 
-#[path = "../tests/support/action_cell.rs"]
-mod action_cell;
-use action_cell::{
-    DERIVES_LOSS, MELT, MELT_ACTION, OMITS_LOSS, admitted_store, melt_body, melt_store,
+use crate::test_disclosure::Disclosure;
+
+use crate::action_cell::{
+    self, DERIVES_LOSS, MELT, MELT_ACTION, OMITS_LOSS, admitted_store, melt_body, melt_store,
 };
 use serde_json::{Value, json};
 
@@ -93,73 +90,6 @@ impl Authorizer for Policy {
     }
     fn disclose_refusal_detail(&self, request: &RefusalDetailRequest<'_>) -> bool {
         request.actor == OPERATOR
-    }
-}
-
-/// The cell's disclosure runtime: a handle key and collection-grant mapping only.
-struct Disclosure;
-impl<E: norn_cell::engine::SqlEngine> QuestionRuntime<E> for Disclosure {
-    fn plan(&self, _question: &str) -> Result<QuestionPlan, Refusal> {
-        Err(read_denied())
-    }
-    fn snapshot(
-        &self,
-        _store: &CellStore<E>,
-        _plan: &QuestionPlan,
-        _actor: &str,
-    ) -> Result<QuestionSnapshot, Refusal> {
-        Err(read_denied())
-    }
-    fn access(
-        &self,
-        _scope: &CellScope,
-        _actor: &str,
-        _question: &str,
-        _capability: ReadCapability,
-        _row: Option<&ObjectRecord>,
-    ) -> Result<norn_kernel::authz::AccessRequest, Refusal> {
-        Err(read_denied())
-    }
-    fn min_disclosed_bucket(&self) -> usize {
-        3
-    }
-    fn handle_key(&self) -> &[u8] {
-        &[7; 32]
-    }
-    fn collection_access(
-        &self,
-        scope: &CellScope,
-        actor: &str,
-        _capability: ReadCapability,
-        object_type: &str,
-    ) -> Result<norn_kernel::authz::AccessRequest, Refusal> {
-        let key = ScopeKey {
-            org: scope.org_id.clone(),
-            environment: Some(scope.environment_id.clone()),
-            tenant: None,
-            workspace: None,
-            business_unit: None,
-        };
-        Ok(norn_kernel::authz::AccessRequest::new(
-            &norn_kernel::authz::VerifiedPrincipal::new(
-                actor,
-                ActorKind::User,
-                None,
-                vec![],
-                BTreeMap::new(),
-            ),
-            Some(key.clone()),
-            "norn.read.values",
-            "norn.read",
-            ResourceInput {
-                object_type: object_type.into(),
-                id: object_type.into(),
-                scope: key,
-                attributes: BTreeMap::new(),
-            },
-            BTreeMap::new(),
-            norn_kernel::authz::Binding::Unbound(norn_kernel::authz::UnboundProfile::HostedRead),
-        ))
     }
 }
 
@@ -1658,51 +1588,31 @@ fn open_checkpoint_refusal_mappings_preserve_verifying_and_fenced() {
     use norn_cell::CellError;
     use norn_kernel::{ActionRefusal, CommitError, DecisionRefusal};
 
-    let verifying_action = Refusal::from_action_host_error(&ActionRefusal::Decision(
-        DecisionRefusal::Host(CellError::Verifying("idempotency")),
-    ))
-    .expect("verifying action refusal");
-    assert_eq!(
+    let cases: [(fn() -> CellError, &str, bool); 2] = [
         (
-            verifying_action.status,
-            verifying_action.code.as_str(),
-            verifying_action.retryable
+            || CellError::Verifying("idempotency"),
+            codes::CELL_VERIFYING,
+            true,
         ),
-        (503, codes::CELL_VERIFYING, true)
-    );
-    let fenced_action = Refusal::from_action_host_error(&ActionRefusal::Decision(
-        DecisionRefusal::Host(CellError::Fenced("tampered".to_owned())),
-    ))
-    .expect("fenced action refusal");
-    assert_eq!(
         (
-            fenced_action.status,
-            fenced_action.code.as_str(),
-            fenced_action.retryable
+            || CellError::Fenced("tampered".to_owned()),
+            codes::CELL_FENCED,
+            false,
         ),
-        (503, codes::CELL_FENCED, false)
-    );
-    let verifying_commit =
-        Refusal::from_commit_host_error(&CommitError::Host(CellError::Verifying("idempotency")));
-    assert_eq!(
-        (
-            verifying_commit.status,
-            verifying_commit.code.as_str(),
-            verifying_commit.retryable
-        ),
-        (503, codes::CELL_VERIFYING, true)
-    );
-    let fenced_commit = Refusal::from_commit_host_error(&CommitError::Host(CellError::Fenced(
-        "tampered".to_owned(),
-    )));
-    assert_eq!(
-        (
-            fenced_commit.status,
-            fenced_commit.code.as_str(),
-            fenced_commit.retryable
-        ),
-        (503, codes::CELL_FENCED, false)
-    );
+    ];
+    for (error, code, retryable) in cases {
+        let direct = Refusal::from_commit_host_error(&CommitError::Host(error()));
+        let action = Refusal::from_action_host_error(&ActionRefusal::Decision(
+            DecisionRefusal::Host(error()),
+        ))
+        .expect("typed action refusal");
+        for refusal in [direct, action] {
+            assert_eq!(
+                (refusal.status, refusal.code.as_str(), refusal.retryable),
+                (503, code, retryable)
+            );
+        }
+    }
 }
 
 #[test]

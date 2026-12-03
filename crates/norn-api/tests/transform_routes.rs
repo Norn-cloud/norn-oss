@@ -22,7 +22,7 @@ use norn_api::transform_routes::{
 use norn_cell::engine::NativeEngine;
 
 use super::governed::GovernedCommit as _;
-use norn_cell::{CellStore, CommitBatch, FactWriteRow, LinkChange, MAIN_WORLD};
+use norn_cell::{CellStore, CommitBatch, FactWriteRow, LinkChange};
 use norn_ir::{Decimal, ObjectTypeDef, RuntimeValue as V};
 use norn_kernel::LogicalTime;
 use serde_json::{Value, json};
@@ -775,7 +775,9 @@ fn remove_north_customer(writer: &mut CellStore<NativeEngine>) {
         .unwrap();
 }
 
-fn stale_materialization_fixture() -> (
+fn stale_materialization_fixture(
+    events: &[&str],
+) -> (
     DevHost<NativeEngine>,
     CellStore<NativeEngine>,
     tempfile::TempDir,
@@ -807,12 +809,20 @@ fn stale_materialization_fixture() -> (
                 ),
             ],
             links: vec![link("o2", "c-south")],
+            events: events
+                .iter()
+                .map(|kind| V::from_json(json!({"type": kind})).unwrap())
+                .collect(),
             ..crate::cell_fixture::main_batch(physical().key(), CLOCK + 500)
         })
         .unwrap();
     let state =
         refresh_transform(&host, &scope(), Some("full"), STORED, &Mapping, NOW).expect("refresh");
     assert!(!state.stale);
+    if !events.is_empty() {
+        let head = writer.verified_head().unwrap();
+        assert!(head.seq > head.commits);
+    }
     // Delete c-north so live `property_marking_summary` is empty while the
     // cached `STORED` materialization is stale and still holds the old value.
     remove_north_customer(&mut writer);
@@ -821,17 +831,19 @@ fn stale_materialization_fixture() -> (
 
 #[test]
 fn stale_materialization_withholds_deleted_marked_column() {
-    let (host, mut writer, _directory) = stale_materialization_fixture();
-    let stale_page = get_transform_rows(
-        &host,
-        &scope(),
-        Some("full"),
-        STORED,
-        &params(Some("1"), None),
-        &Mapping,
-        NOW,
-    )
-    .expect("stale materialized read");
+    let (host, mut writer, _directory) = stale_materialization_fixture(&[]);
+    let read = |limit, after| {
+        get_transform_rows(
+            &host,
+            &scope(),
+            Some("full"),
+            STORED,
+            &params(limit, after),
+            &Mapping,
+            NOW,
+        )
+    };
+    let stale_page = read(Some("1"), None).expect("stale materialized read");
     assert!(stale_page.materialization.as_ref().is_some_and(|m| m.stale));
     assert!(
         !stale_page.rows[0].values.contains_key("region"),
@@ -842,31 +854,15 @@ fn stale_materialization_withholds_deleted_marked_column() {
         .next_after
         .as_deref()
         .expect("route-issued stale cursor");
-    let stale_second = get_transform_rows(
-        &host,
-        &scope(),
-        Some("full"),
-        STORED,
-        &params(Some("1"), Some(stale_cursor)),
-        &Mapping,
-        NOW,
-    )
-    .expect("second stale page before refresh");
+    let stale_second =
+        read(Some("1"), Some(stale_cursor)).expect("second stale page before refresh");
     assert!(!stale_second.rows[0].values.contains_key("region"));
     // Refresh replaces the stored result without advancing head commits; the
     // route-issued stale cursor must be rejected with 409.
     let _ = refresh_transform(&host, &scope(), Some("full"), STORED, &Mapping, NOW)
         .expect("refresh after delete");
-    let moved = get_transform_rows(
-        &host,
-        &scope(),
-        Some("full"),
-        STORED,
-        &params(Some("1"), Some(stale_cursor)),
-        &Mapping,
-        NOW,
-    )
-    .expect_err("stale cursor must move after manual refresh");
+    let moved = read(Some("1"), Some(stale_cursor))
+        .expect_err("stale cursor must move after manual refresh");
     assert_eq!(
         (moved.status, moved.code.as_str()),
         (409, "transform.snapshot_moved")
@@ -879,16 +875,7 @@ fn stale_materialization_withholds_deleted_marked_column() {
             ..crate::cell_fixture::main_batch(physical().key(), CLOCK + 2_000)
         })
         .unwrap();
-    let exact_page = get_transform_rows(
-        &host,
-        &scope(),
-        Some("full"),
-        STORED,
-        &params(None, None),
-        &Mapping,
-        NOW,
-    )
-    .expect("exact materialized read after unrelated commit");
+    let exact_page = read(None, None).expect("exact materialized read after unrelated commit");
     assert!(
         exact_page
             .materialization
@@ -907,49 +894,10 @@ fn stale_materialization_withholds_deleted_marked_column() {
 
 #[test]
 fn stale_materialization_reauthorizes_deleted_row_after_multi_event_commit() {
-    const FILTERED: &str = "shop.filtered_by_region";
-    let secret = [9_u8; 32];
-    let (host, directory) = host_with_dynamic_region_marking(FILTERED, &secret);
-    let objects: Vec<ObjectTypeDef> = types()
-        .into_iter()
-        .map(|value| serde_json::from_value(value).unwrap())
-        .collect();
-    let model = norn_cell::Model::from_definitions(&objects, &[]).unwrap();
-    let mut writer = CellStore::open(
-        &directory.path().join("cell.sqlite"),
-        model,
-        norn_cell::StoreOptions::default(),
-    )
-    .unwrap();
-    // Commit multiple events so `revision.seq > revision.commits` before refresh.
-    writer
-        .commit(&CommitBatch {
-            writes: vec![
-                put("shop.Customer", "c-south", &[("region", V::from("south"))]),
-                put(
-                    "shop.Order",
-                    "o2",
-                    &[("amount", V::from(Decimal::parse("20.00").unwrap()))],
-                ),
-            ],
-            links: vec![link("o2", "c-south")],
-            events: vec![
-                V::from_json(json!({"type": "note.one"})).unwrap(),
-                V::from_json(json!({"type": "note.two"})).unwrap(),
-                V::from_json(json!({"type": "note.three"})).unwrap(),
-                V::from_json(json!({"type": "note.four"})).unwrap(),
-            ],
-            ..crate::cell_fixture::main_batch(physical().key(), CLOCK + 500)
-        })
-        .unwrap();
-    let refreshed =
-        refresh_transform(&host, &scope(), Some("full"), STORED, &Mapping, NOW).expect("refresh");
-    assert!(!refreshed.stale);
-    // Unlink and delete `c-north` at commits 4 and 5 (both `<= revision.seq`
-    // of commit 3). `pop` is denied Values on `c-north`, so `pop` must not
-    // reuse the stale cache containing `c-north` and must fall back to live
-    // evaluation instead.
-    remove_north_customer(&mut writer);
+    // Authors can write enough events that the deleted row's later commit
+    // numbers still compare below the materialization's event sequence.
+    let (host, _writer, _directory) =
+        stale_materialization_fixture(&["note.one", "note.two", "note.three", "note.four"]);
     let pop_page = get_transform_rows(
         &host,
         &scope(),

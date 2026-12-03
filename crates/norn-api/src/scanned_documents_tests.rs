@@ -38,17 +38,16 @@ use crate::authz::{
     RefusalDetailRequest, read_denied,
 };
 use crate::host::DevHost;
-use crate::question_routes::{QuestionRuntime, QuestionSnapshot};
+use crate::question_routes::QuestionRuntime;
 use crate::refusal::Refusal;
 use crate::scope::CellScope;
+use crate::test_disclosure::Disclosure;
 use norn_cell::engine::NativeEngine;
 use norn_cell::mapping_bundle::MappingInput;
 use norn_cell::reactive::{DecodeBudget, ReactiveLimits};
 use norn_cell::{CellStore, MAIN_WORLD, ObjectRecord, SqliteCell};
 use norn_checker::entity_scopes::ScopedView;
-use norn_checker::metric::compute::QuestionPlan;
 use norn_ir::{DataQualityFindingStatus, DataQualityRuleRef, FactRef, RuntimeObject, RuntimeValue};
-use norn_kernel::authz::{ActorKind, ResourceInput, ScopeKey};
 use norn_kernel::{
     ActionAuthzRequest, ActionDenial, ActionReadAuthzRequest, ActionReadTypeAuthzRequest,
     LogicalTime, ObservationEvent, ObservationId, Observed, Provenance,
@@ -121,63 +120,12 @@ fn documents() -> Vec<Value> {
 /// own action types registered (as `tests/support/action_cell.rs` does for
 /// the route tests; that file is already a module of this crate's tests).
 fn admitted_store(documents: &[Value]) -> CellStore<NativeEngine> {
-    let mut types = Vec::new();
-    let mut properties = Vec::new();
-    let mut interfaces = Vec::new();
-    for document in documents {
-        let payload = &document["payload"];
-        if let Some(object_type) = payload.get("objectType") {
-            types.push(serde_json::from_value(object_type.clone()).unwrap());
-        }
-        if let Some(interface) = payload.get("interface") {
-            interfaces.push(serde_json::from_value(interface.clone()).unwrap());
-        }
-        for property_type in payload
-            .get("propertyTypes")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            properties.push(serde_json::from_value(property_type.clone()).unwrap());
-        }
-    }
-    let artifacts: Vec<norn_ir::ArtifactEnvelope> =
-        serde_json::from_value(Value::Array(documents.to_vec())).unwrap();
-    let model =
-        norn_cell::Model::from_definitions_with_interfaces(&types, &properties, &interfaces)
-            .unwrap()
-            .with_governing_laws(&artifacts)
-            .unwrap();
-    let model = crate::action_admission::prepare_action_model(&model).unwrap();
-    let sources: Vec<RuntimeValue> = documents
-        .iter()
-        .cloned()
-        .map(RuntimeValue::from_json)
-        .collect::<Result<_, _>>()
-        .unwrap();
-    let checked = norn_checker::check_artifact_set_with_receipt(
-        &norn_checker::ReceiptSources::new(&sources, &[]).unwrap(),
-        &norn_checker::EntityArtifactSetContext {
-            registry: &std::collections::BTreeSet::new(),
-            base: &[],
-            tenant: None,
-        },
-        &norn_ir::ResourceLimitProfile::norn_limits_v1(),
-    )
-    .unwrap();
-    assert!(checked.receipt.admitted, "{:?}", checked.diagnostics);
-    let input = norn_cell::InstalledDefinitionInput {
-        canonical_set: serde_json::to_string(documents).unwrap(),
-        registry: vec![],
-        receipt_sha256: checked.receipt.content_sha256().unwrap(),
-        admission_receipt: Some(
-            String::from_utf8(checked.receipt.canonical_json().unwrap()).unwrap(),
-        ),
-        readmission: None,
-        diff: serde_json::json!({}),
-        installed_at: 1,
-        layout: None,
-    };
+    let (model, mut input) = crate::action_cell::admitted_install(
+        documents,
+        crate::action_admission::prepare_action_model,
+        1,
+    );
+    input.canonical_set = serde_json::to_string(documents).unwrap();
     CellStore::provision_definitions(
         NativeEngine::open_in_memory().unwrap(),
         model,
@@ -345,76 +293,18 @@ impl Authorizer for Policy {
     }
 }
 
-/// The cell's disclosure runtime: a handle key and collection-grant mapping only.
-struct Disclosure;
-impl QuestionRuntime<NativeEngine> for Disclosure {
-    fn plan(&self, _question: &str) -> Result<QuestionPlan, Refusal> {
-        Err(read_denied())
-    }
-    fn snapshot(
-        &self,
-        _store: &CellStore<NativeEngine>,
-        _plan: &QuestionPlan,
-        _actor: &str,
-    ) -> Result<QuestionSnapshot, Refusal> {
-        Err(read_denied())
-    }
-    fn access(
-        &self,
-        _scope: &CellScope,
-        _actor: &str,
-        _question: &str,
-        _capability: ReadCapability,
-        _row: Option<&ObjectRecord>,
-    ) -> Result<norn_kernel::authz::AccessRequest, Refusal> {
-        Err(read_denied())
-    }
-    fn min_disclosed_bucket(&self) -> usize {
-        3
-    }
-    fn handle_key(&self) -> &[u8] {
-        &[7; 32]
-    }
-    fn collection_access(
-        &self,
-        scope: &CellScope,
-        actor: &str,
-        _capability: ReadCapability,
-        object_type: &str,
-    ) -> Result<norn_kernel::authz::AccessRequest, Refusal> {
-        let key = ScopeKey {
-            org: scope.org_id.clone(),
-            environment: Some(scope.environment_id.clone()),
-            tenant: None,
-            workspace: None,
-            business_unit: None,
-        };
-        Ok(norn_kernel::authz::AccessRequest::new(
-            &norn_kernel::authz::VerifiedPrincipal::new(
-                actor,
-                ActorKind::User,
-                None,
-                vec![],
-                BTreeMap::new(),
-            ),
-            Some(key.clone()),
-            "norn.read.values",
-            "norn.read",
-            ResourceInput {
-                object_type: object_type.into(),
-                id: object_type.into(),
-                scope: key,
-                attributes: BTreeMap::new(),
-            },
-            BTreeMap::new(),
-            norn_kernel::authz::Binding::Unbound(norn_kernel::authz::UnboundProfile::HostedRead),
-        ))
-    }
+/// Server-selected access mappings used to exercise the exact requested row or
+/// collection, including whether the requested historical version is readable.
+enum ScanAccess {
+    Full,
+    NoCallRecords,
+    NoSources,
+    CorrectedOnly,
+    UncorrectedOnly,
+    NoDocuments,
 }
 
-/// The host's read mapping: the verified caller and the exact row or collection.
-struct Access;
-impl crate::object_routes::ObjectAccess for Access {
+impl crate::object_routes::ObjectAccess for ScanAccess {
     fn access(
         &self,
         scope: &CellScope,
@@ -423,6 +313,24 @@ impl crate::object_routes::ObjectAccess for Access {
         object_type: &str,
         row: Option<&ObjectRecord>,
     ) -> Result<norn_kernel::authz::AccessRequest, Refusal> {
+        let document = row.filter(|row| row.object_type == DOCUMENT);
+        let corrected = |row: &ObjectRecord| {
+            matches!(
+                row.values.get("corrected_by"),
+                Some(RuntimeValue::String(_))
+            )
+        };
+        let denied = match self {
+            Self::Full => false,
+            Self::NoCallRecords => object_type == norn_kernel::ACTION_CALL_TYPE,
+            Self::NoSources => capability == ReadCapability::Sources,
+            Self::CorrectedOnly => document.is_some_and(|row| !corrected(row)),
+            Self::UncorrectedOnly => document.is_some_and(corrected),
+            Self::NoDocuments => document.is_some(),
+        };
+        if denied {
+            return Err(read_denied());
+        }
         let mut request = Disclosure.collection_access(scope, actor, capability, object_type)?;
         if let Some(row) = row {
             let resource = request.resource_mut();
@@ -430,96 +338,6 @@ impl crate::object_routes::ObjectAccess for Access {
             resource.id.clone_from(&row.id);
         }
         Ok(request)
-    }
-}
-
-/// [`Access`], except that action-call records are never mapped: a caller
-/// whose read grants do not cover who called which action, with which input.
-struct NoCallRecords;
-impl crate::object_routes::ObjectAccess for NoCallRecords {
-    fn access(
-        &self,
-        scope: &CellScope,
-        actor: &str,
-        capability: ReadCapability,
-        object_type: &str,
-        row: Option<&ObjectRecord>,
-    ) -> Result<norn_kernel::authz::AccessRequest, Refusal> {
-        if object_type == norn_kernel::ACTION_CALL_TYPE {
-            return Err(read_denied());
-        }
-        Access.access(scope, actor, capability, object_type, row)
-    }
-}
-
-/// [`Access`], except that Sources is never mapped: a member's grants
-/// (Population and Values).
-struct NoSources;
-impl crate::object_routes::ObjectAccess for NoSources {
-    fn access(
-        &self,
-        scope: &CellScope,
-        actor: &str,
-        capability: ReadCapability,
-        object_type: &str,
-        row: Option<&ObjectRecord>,
-    ) -> Result<norn_kernel::authz::AccessRequest, Refusal> {
-        if capability == ReadCapability::Sources {
-            return Err(read_denied());
-        }
-        Access.access(scope, actor, capability, object_type, row)
-    }
-}
-
-/// [`Access`] under a row-level rule: a document is read only once a
-/// steward has corrected it (its `corrected_by` names one). The rule reads the
-/// row it is asked about, so a document's earlier versions, written before
-/// the field was set, stay denied after it is.
-struct CorrectedOnly;
-impl crate::object_routes::ObjectAccess for CorrectedOnly {
-    fn access(
-        &self,
-        scope: &CellScope,
-        actor: &str,
-        capability: ReadCapability,
-        object_type: &str,
-        row: Option<&ObjectRecord>,
-    ) -> Result<norn_kernel::authz::AccessRequest, Refusal> {
-        if let Some(row) = row
-            && row.object_type == DOCUMENT
-            && !matches!(
-                row.values.get("corrected_by"),
-                Some(RuntimeValue::String(_))
-            )
-        {
-            return Err(read_denied());
-        }
-        Access.access(scope, actor, capability, object_type, row)
-    }
-}
-
-/// [`CorrectedOnly`] reversed: a document is read only before a steward
-/// corrects it, so its imported version is readable and its current one not.
-struct UncorrectedOnly;
-impl crate::object_routes::ObjectAccess for UncorrectedOnly {
-    fn access(
-        &self,
-        scope: &CellScope,
-        actor: &str,
-        capability: ReadCapability,
-        object_type: &str,
-        row: Option<&ObjectRecord>,
-    ) -> Result<norn_kernel::authz::AccessRequest, Refusal> {
-        if let Some(row) = row
-            && row.object_type == DOCUMENT
-            && matches!(
-                row.values.get("corrected_by"),
-                Some(RuntimeValue::String(_))
-            )
-        {
-            return Err(read_denied());
-        }
-        Access.access(scope, actor, capability, object_type, row)
     }
 }
 
@@ -614,27 +432,35 @@ fn lineage_at_resolves_the_requested_snapshot() {
         )
     };
     // Deleted, yet its imported version is readable: its lineage is served.
-    at((DOCUMENT, "SCAN-RPT-1117", imported), &Access).expect("deleted but readable");
-    let absent = at((DOCUMENT, "SCAN-NONE", 1), &Access).expect_err("absent");
+    at((DOCUMENT, "SCAN-RPT-1117", imported), &ScanAccess::Full).expect("deleted but readable");
+    let absent = at((DOCUMENT, "SCAN-NONE", 1), &ScanAccess::Full).expect_err("absent");
     assert_eq!(absent.status, 404, "{absent:?}");
     let cases: [LineageCase<'_>; 5] = [
         (
             "tombstone",
             (DOCUMENT, "SCAN-RPT-1117", imported.saturating_add(1)),
-            &Access,
+            &ScanAccess::Full,
         ),
-        ("version 0", (DOCUMENT, "SCAN-RPT-1117", 0), &Access),
+        (
+            "version 0",
+            (DOCUMENT, "SCAN-RPT-1117", 0),
+            &ScanAccess::Full,
+        ),
         (
             "beyond",
             (DOCUMENT, "SCAN-RPT-1117", imported.saturating_add(9)),
-            &Access,
+            &ScanAccess::Full,
         ),
         (
             "out of type",
             (EVIDENCE, "SCAN-RPT-1117", imported),
-            &Access,
+            &ScanAccess::Full,
         ),
-        ("denied", (DOCUMENT, "SCAN-RPT-1117", imported), &NoSources),
+        (
+            "denied",
+            (DOCUMENT, "SCAN-RPT-1117", imported),
+            &ScanAccess::NoSources,
+        ),
     ];
     for (case, request, access) in cases {
         let refusal = at(request, access).expect_err(case);
@@ -992,7 +818,7 @@ fn corrected_with_history(host: &DevHost<NativeEngine>, slipped: u64) {
         Some(STEWARD),
         DOCUMENT,
         "SCAN-RPT-1117",
-        &Access,
+        &ScanAccess::Full,
     )
     .expect("history");
     assert_eq!(history.versions.len(), 2, "{history:#?}");
@@ -1018,7 +844,7 @@ fn corrected_with_history(host: &DevHost<NativeEngine>, slipped: u64) {
         Some(STEWARD),
         DOCUMENT,
         "SCAN-RPT-1117",
-        &NoCallRecords,
+        &ScanAccess::NoCallRecords,
     )
     .expect("history");
     assert_eq!(
@@ -1049,27 +875,10 @@ fn corrected_with_history(host: &DevHost<NativeEngine>, slipped: u64) {
         &scope_query(),
         Some(STEWARD),
         (DOCUMENT, "SCAN-RPT-1117", slipped),
-        &Access,
+        &ScanAccess::Full,
     )
     .expect("the imported version keeps its lineage");
     valid_time_reads(host, newest.version);
-}
-
-struct NoDocuments;
-impl crate::object_routes::ObjectAccess for NoDocuments {
-    fn access(
-        &self,
-        scope: &CellScope,
-        actor: &str,
-        capability: ReadCapability,
-        object_type: &str,
-        row: Option<&ObjectRecord>,
-    ) -> Result<norn_kernel::authz::AccessRequest, Refusal> {
-        if row.is_some_and(|row| row.object_type == DOCUMENT) {
-            return Err(read_denied());
-        }
-        Access.access(scope, actor, capability, object_type, row)
-    }
 }
 
 fn valid_time_reads(host: &DevHost<NativeEngine>, newest: u64) {
@@ -1102,32 +911,43 @@ fn valid_time_reads(host: &DevHost<NativeEngine>, newest: u64) {
                 access,
             )
         };
-    let as_of =
-        read("SCAN-RPT-1117", &issued, "issued_on", &Access).expect("valid on its issue date");
+    let as_of = read("SCAN-RPT-1117", &issued, "issued_on", &ScanAccess::Full)
+        .expect("valid on its issue date");
     let versions: Vec<u64> = as_of
         .versions
         .iter()
         .map(|version| version.version)
         .collect();
     assert_eq!(versions, [newest], "{as_of:#?}");
-    let corrected = read("SCAN-RPT-1117", &issued, "issued_on", &CorrectedOnly)
-        .expect("the corrected version is readable under the row rule");
+    let corrected = read(
+        "SCAN-RPT-1117",
+        &issued,
+        "issued_on",
+        &ScanAccess::CorrectedOnly,
+    )
+    .expect("the corrected version is readable under the row rule");
     assert_eq!(corrected.versions.len(), 1);
     let absent = serde_json::to_value(
-        read("SCAN-RPT-9999", &issued, "issued_on", &Access).expect_err("no such document"),
+        read("SCAN-RPT-9999", &issued, "issued_on", &ScanAccess::Full)
+            .expect_err("no such document"),
     )
     .expect("refusal");
     for refused in [
-        read("SCAN-RPT-1117", &day_before, "issued_on", &Access),
-        read("SCAN-RPT-1117", &issued, "issued_on", &NoDocuments),
+        read("SCAN-RPT-1117", &day_before, "issued_on", &ScanAccess::Full),
+        read(
+            "SCAN-RPT-1117",
+            &issued,
+            "issued_on",
+            &ScanAccess::NoDocuments,
+        ),
     ] {
         let refusal =
             serde_json::to_value(refused.expect_err("refused like absence")).expect("refusal");
         assert_eq!(refusal, absent);
     }
     for invalid in [
-        read("SCAN-RPT-1117", &issued, "total", &Access),
-        read("SCAN-RPT-1117", "yesterday", "issued_on", &Access),
+        read("SCAN-RPT-1117", &issued, "total", &ScanAccess::Full),
+        read("SCAN-RPT-1117", "yesterday", "issued_on", &ScanAccess::Full),
     ] {
         assert_eq!(invalid.expect_err("invalid").status, 400);
     }
@@ -1140,7 +960,7 @@ fn valid_time_reads(host: &DevHost<NativeEngine>, newest: u64) {
             valid_at: Some(issued),
             valid_time: None,
         },
-        &Access,
+        &ScanAccess::Full,
     );
     assert_eq!(lone.expect_err("validAt needs validTime").status, 400);
 }
@@ -1160,7 +980,7 @@ fn granted_later(
         Some(STEWARD),
         DOCUMENT,
         "SCAN-RPT-1117",
-        &CorrectedOnly,
+        &ScanAccess::CorrectedOnly,
     )
     .expect("the corrected row is readable");
     let versions: Vec<u64> = later
@@ -1196,7 +1016,7 @@ fn granted_later(
         &scope_query(),
         Some(STEWARD),
         (DOCUMENT, "SCAN-RPT-1117", slipped),
-        &CorrectedOnly,
+        &ScanAccess::CorrectedOnly,
     )
     .expect_err("an earlier version's lineage stays withheld");
     assert_eq!(lineage.status, 404, "{lineage:?}");
@@ -1205,7 +1025,7 @@ fn granted_later(
         &scope_query(),
         Some(STEWARD),
         (DOCUMENT, "SCAN-RPT-1117", slipped),
-        &UncorrectedOnly,
+        &ScanAccess::UncorrectedOnly,
     )
     .expect("the imported version's own grants decide its lineage");
 }
@@ -1225,7 +1045,7 @@ fn without_sources(
         Some(STEWARD),
         DOCUMENT,
         "SCAN-RPT-1117",
-        &NoSources,
+        &ScanAccess::NoSources,
     )
     .expect("the history is served without Sources");
     let writers: Vec<serde_json::Value> = without_sources
@@ -1255,7 +1075,7 @@ fn without_sources(
         &scope_query(),
         Some(STEWARD),
         (DOCUMENT, "SCAN-RPT-1117", slipped),
-        &NoSources,
+        &ScanAccess::NoSources,
     )
     .expect_err("the lineage is not served without Sources");
 }
@@ -1269,7 +1089,7 @@ fn a_correction_must_satisfy_the_law_and_then_releases_the_quarantine() {
         Some(STEWARD),
         DOCUMENT,
         "SCAN-INV-1042",
-        &Access,
+        &ScanAccess::Full,
     )
     .expect("a reviewer reads the findings of a quarantined document");
     assert!(findings.quarantined);
@@ -1288,7 +1108,7 @@ fn a_correction_must_satisfy_the_law_and_then_releases_the_quarantine() {
             Some("user:stranger"),
             DOCUMENT,
             "SCAN-INV-1042",
-            &Access,
+            &ScanAccess::Full,
         )
         .is_err(),
         "a caller without read authority learns nothing"
@@ -1298,7 +1118,7 @@ fn a_correction_must_satisfy_the_law_and_then_releases_the_quarantine() {
         &scope_query(),
         Some(STEWARD),
         DOCUMENT,
-        &Access,
+        &ScanAccess::Full,
     )
     .expect("the steward lists what is held back");
     assert_eq!(

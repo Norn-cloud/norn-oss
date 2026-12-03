@@ -25,7 +25,7 @@ use norn_api::refusal::Refusal;
 use norn_api::routes::object_counts;
 use norn_api::scope::{CellScope, ScopeQuery};
 use norn_cell::engine::NativeEngine;
-use norn_cell::{CellStore, FactWriteRow, MAIN_WORLD};
+use norn_cell::{CellStore, FactWriteRow};
 use norn_ir::RuntimeValue as V;
 use proptest::prelude::*;
 use serde_json::json;

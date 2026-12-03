@@ -1525,20 +1525,7 @@ mod tests {
         let profile = profile_of("erpnext");
         let dataset = "Party".to_owned();
         let (rows, next_wm) = sealed_page_for("erpnext", &dataset, T0);
-        let mut bad_row = rows[0].clone();
-        if let RuntimeValue::Object(obj) = &mut bad_row.0.input {
-            if let Some(RuntimeValue::Object(payload)) = obj.get_mut("payload") {
-                payload.insert("custom_norn_ref".into(), RuntimeValue::Null);
-            }
-            let digest = norn_ir::canonical::HashProfile::Norn1
-                .hash_json(serde_json::to_string(&obj["payload"]).expect("json"))
-                .expect("digest");
-            obj.insert("payload_digest".into(), RuntimeValue::String(digest));
-            obj.insert(
-                "event_id".into(),
-                RuntimeValue::String("quarantine-party-1".into()),
-            );
-        }
+        let bad_row = without_canonical_reference(&rows[0], "quarantine-party-1");
         let lease = host
             .acquire_source_lease("erpnext.rest", "run-q-empty", T0, RUN_LEASE_MS)
             .expect("lease");
@@ -1673,36 +1660,61 @@ mod tests {
         }
     }
 
-    #[test]
-    fn legacy_v2_page_digest_replays_idempotently_across_upgrade() {
+    type SealedRow = (norn_kernel::Observed<RuntimeValue>, MappingInput);
+
+    fn without_canonical_reference(row: &SealedRow, event_id: &str) -> SealedRow {
+        let mut changed = row.clone();
+        let RuntimeValue::Object(input) = &mut changed.0.input else {
+            panic!("sealed observation input must be an object");
+        };
+        let Some(RuntimeValue::Object(payload)) = input.get_mut("payload") else {
+            panic!("sealed payload must be an object");
+        };
+        payload.insert("custom_norn_ref".into(), RuntimeValue::Null);
+        let digest = norn_ir::canonical::HashProfile::Norn1
+            .hash_json(serde_json::to_string(&input["payload"]).expect("json"))
+            .expect("digest");
+        input.insert("payload_digest".into(), RuntimeValue::String(digest));
+        input.insert("event_id".into(), RuntimeValue::from(event_id));
+        changed
+    }
+
+    /// Capture with today's format, replace the stored digest with the legacy
+    /// form, then reopen and replay using the same lease and observation bytes.
+    fn legacy_replay(
+        run_id: &str,
+        rows: &[SealedRow],
+        watermark: &Watermark,
+        check: impl Fn(&DevHost<NativeEngine>, &CursorAdvanceSpec, bool, &[String]),
+    ) {
+        let dataset = "Party";
+        let connection = "erpnext.rest";
         let artifacts = rest_artifacts(&[]);
-        let db = TempDb::new("legacy-v2-digest-replay").expect("temporary database");
-        let dataset = "Party".to_owned();
-        let (rows, next_wm) = sealed_page_for("erpnext", &dataset, T0);
+        let db = TempDb::new(run_id).expect("temporary database");
         let delivered: Vec<_> = rows.iter().map(|(raw, _)| raw.clone()).collect();
-        let (advance, orig_records, v2_digest) = {
+        let (advance, records, v2_digest) = {
             let host = open_native_host_at(&artifacts, db.path());
             let lease = host
-                .acquire_source_lease("erpnext.rest", "run-v2-upgrade", T0, RUN_LEASE_MS)
+                .acquire_source_lease(connection, run_id, T0, RUN_LEASE_MS)
                 .expect("lease");
             let advance = cursor_advance(
-                ("erpnext.rest", &dataset),
+                (connection, dataset),
                 &lease,
                 T0.saturating_add(1),
-                Some(next_wm.cursor_json().expect("json")),
+                Some(watermark.cursor_json().expect("cursor JSON")),
             );
-            let v2_digest =
+            let digest =
                 norn_cell::source_cursor::page_digest_v2(&advance, &delivered).expect("v2 digest");
             let norn_api::host::SourceCapturePlan::Captured(pending) = host
-                .capture_source_page_planned(&rows, &advance, 10)
+                .capture_source_page_planned(rows, &advance, 10)
                 .expect("initial capture")
             else {
                 panic!("expected normal capture");
             };
-            host.complete_source_pending("erpnext.rest", &dataset, &pending.page_digest)
+            host.complete_source_pending(connection, dataset, &pending.page_digest)
                 .expect("complete");
-            assert_replay_mutations_conflict(&host, &rows, &advance, false);
-            (advance, pending.records, v2_digest)
+            check(&host, &advance, false, &pending.records);
+            (advance, pending.records, digest)
         };
         {
             let engine = NativeEngine::open(db.path(), StoreOptions::default()).expect("sqlite");
@@ -1713,21 +1725,34 @@ mod tests {
                     &[
                         SqlValue::Text(v2_digest.clone()),
                         SqlValue::Text("erpnext.rest".into()),
-                        SqlValue::Text(dataset),
+                        SqlValue::Text(dataset.to_owned()),
                     ],
                 )
                 .expect("rewrite to v2 digest");
         }
         let reopened = reopen_native_host(&artifacts, db.path());
         let norn_api::host::SourceCapturePlan::Captured(replayed) = reopened
-            .capture_source_page_planned(&rows, &advance, 10)
-            .expect("v2 digest replay must succeed under same mapping revision")
+            .capture_source_page_planned(rows, &advance, 10)
+            .expect("exact v2 replay")
         else {
-            panic!("expected idempotent replay");
+            panic!("expected normal replay");
         };
         assert_eq!(replayed.page_digest, v2_digest);
-        assert_eq!(replayed.records, orig_records);
-        assert_replay_mutations_conflict(&reopened, &rows, &advance, true);
+        assert_eq!(replayed.records, records);
+        check(&reopened, &advance, true, &replayed.records);
+    }
+
+    #[test]
+    fn legacy_v2_page_digest_replays_idempotently_across_upgrade() {
+        let (rows, watermark) = sealed_page_for("erpnext", "Party", T0);
+        legacy_replay(
+            "run-v2-upgrade",
+            &rows,
+            &watermark,
+            |host, advance, legacy, _records| {
+                assert_replay_mutations_conflict(host, &rows, advance, legacy);
+            },
+        );
     }
 
     /// Regression 19: two connections sharing one mapping isolate quarantine
@@ -1739,20 +1764,7 @@ mod tests {
         let profile = profile_of("erpnext");
         let dataset = "Party".to_owned();
         let (rows, next_wm) = sealed_page_for("erpnext", &dataset, T0);
-        let mut bad_row = rows[0].clone();
-        if let RuntimeValue::Object(obj) = &mut bad_row.0.input {
-            if let Some(RuntimeValue::Object(payload)) = obj.get_mut("payload") {
-                payload.insert("custom_norn_ref".into(), RuntimeValue::Null);
-            }
-            let digest = norn_ir::canonical::HashProfile::Norn1
-                .hash_json(serde_json::to_string(&obj["payload"]).expect("json"))
-                .expect("digest");
-            obj.insert("payload_digest".into(), RuntimeValue::String(digest));
-            obj.insert(
-                "event_id".into(),
-                RuntimeValue::String("quarantine-conn-a-1".into()),
-            );
-        }
+        let bad_row = without_canonical_reference(&rows[0], "quarantine-conn-a-1");
         let lease_a = host
             .acquire_source_lease("erpnext.a", "run-conn-a", T0, RUN_LEASE_MS)
             .expect("lease a");
@@ -1812,10 +1824,7 @@ mod tests {
     /// rejects a different NFC identity spelling.
     #[test]
     fn unicode_identity_bytes_fenced_in_v3_and_preserved_in_v2_replay() {
-        let artifacts = rest_artifacts(&[]);
-        let db = TempDb::new("unicode-identity-replay").expect("temporary database");
-        let dataset = "Party".to_owned();
-        let (base_rows, next_wm) = sealed_page_for("erpnext", &dataset, T0);
+        let (base_rows, next_wm) = sealed_page_for("erpnext", "Party", T0);
         let mut decomposed_rows = vec![base_rows[0].clone()];
         decomposed_rows[0].1.partition = "Party-e\u{0301}".into();
         if let RuntimeValue::Object(obj) = &mut decomposed_rows[0].0.input {
@@ -1832,65 +1841,18 @@ mod tests {
         }
         let mut composed_rows = decomposed_rows.clone();
         composed_rows[0].1.partition = "Party-\u{00e9}".into();
-        let delivered: Vec<_> = decomposed_rows.iter().map(|(raw, _)| raw.clone()).collect();
-        let (advance, orig_records, v2_digest) = {
-            let host = open_native_host_at(&artifacts, db.path());
-            let lease = host
-                .acquire_source_lease("erpnext.rest", "run-decomposed", T0, RUN_LEASE_MS)
-                .expect("lease");
-            let advance = cursor_advance(
-                ("erpnext.rest", &dataset),
-                &lease,
-                T0.saturating_add(1),
-                Some(next_wm.cursor_json().expect("json")),
-            );
-            let v2_digest =
-                norn_cell::source_cursor::page_digest_v2(&advance, &delivered).expect("v2");
-            let norn_api::host::SourceCapturePlan::Captured(pending) = host
-                .capture_source_page_planned(&decomposed_rows, &advance, 10)
-                .expect("capture non-NFC identity")
-            else {
-                panic!("expected capture");
-            };
-            assert!(pending.records[0].starts_with("mapping-identity:"));
-            host.complete_source_pending("erpnext.rest", &dataset, &pending.page_digest)
-                .expect("complete");
-            // V3 must reject NFC spelling against captured NFD spelling.
-            assert!(matches!(
-                host.capture_source_page_planned(&composed_rows, &advance, 10),
-                Err(SourceCaptureError::CursorConflict(_))
-            ));
-            (advance, pending.records, v2_digest)
-        };
-        {
-            let engine = NativeEngine::open(db.path(), StoreOptions::default()).expect("sqlite");
-            engine
-                .execute(
-                    "UPDATE \"_norn_source_cursor\" SET \"page_digest\" = ?1 \
-                     WHERE \"connection_id\" = ?2 AND \"dataset\" = ?3",
-                    &[
-                        SqlValue::Text(v2_digest.clone()),
-                        SqlValue::Text("erpnext.rest".into()),
-                        SqlValue::Text(dataset),
-                    ],
-                )
-                .expect("rewrite v2");
-        }
-        let reopened = reopen_native_host(&artifacts, db.path());
-        // Legacy v2 exact retry with unchanged NFD identity + NFD payload must succeed.
-        let norn_api::host::SourceCapturePlan::Captured(replayed) = reopened
-            .capture_source_page_planned(&decomposed_rows, &advance, 10)
-            .expect("v2 exact non-NFC retry must succeed")
-        else {
-            panic!("expected replay");
-        };
-        assert_eq!(replayed.page_digest, v2_digest);
-        assert_eq!(replayed.records, orig_records);
-        // Legacy v2 retry with NFC identity spelling must conflict.
-        assert!(matches!(
-            reopened.capture_source_page_planned(&composed_rows, &advance, 10),
-            Err(SourceCaptureError::CursorConflict(_))
-        ));
+        legacy_replay(
+            "run-decomposed",
+            &decomposed_rows,
+            &next_wm,
+            |host, advance, _legacy, records| {
+                assert!(records[0].starts_with("mapping-identity:"));
+                assert!(matches!(
+                    host.capture_source_page_planned(&composed_rows, advance, 10),
+                    Err(SourceCaptureError::CursorConflict(_))
+                ));
+            },
+        );
     }
 
     /// Regression 20b: if connection A captured a legacy pre-upgrade quarantine
@@ -1903,20 +1865,7 @@ mod tests {
         let db = TempDb::new("legacy-quarantine-sibling").expect("temporary database");
         let dataset = "Party".to_owned();
         let (rows, next_wm) = sealed_page_for("erpnext", &dataset, T0);
-        let mut bad_row = rows[0].clone();
-        if let RuntimeValue::Object(obj) = &mut bad_row.0.input {
-            if let Some(RuntimeValue::Object(payload)) = obj.get_mut("payload") {
-                payload.insert("custom_norn_ref".into(), RuntimeValue::Null);
-            }
-            let digest = norn_ir::canonical::HashProfile::Norn1
-                .hash_json(serde_json::to_string(&obj["payload"]).expect("json"))
-                .expect("digest");
-            obj.insert("payload_digest".into(), RuntimeValue::String(digest));
-            obj.insert(
-                "event_id".into(),
-                RuntimeValue::String("legacy-q-sibling-1".into()),
-            );
-        }
+        let bad_row = without_canonical_reference(&rows[0], "legacy-q-sibling-1");
         let cursor_json = next_wm.cursor_json().expect("json");
         let ingest_bad = |host: &DevHost<NativeEngine>, conn: &str, t: u64| {
             let lease = host
