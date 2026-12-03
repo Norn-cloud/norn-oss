@@ -2220,6 +2220,10 @@
     "fix": "Split the object type into smaller, cohesive business concepts linked together so each type stays within the member count threshold."
   },
   {
+    "code": "ontology.lint.missing_upper_lifecycle",
+    "fix": "Extend or implement the upper-ontology type to inherit its lifecycle, or declare an explicit lifecycle state machine on the linking object type."
+  },
+  {
     "code": "ontology.lint.plural_type_name",
     "fix": "Rename the type to the singular form of the business concept representing a single instance."
   },
@@ -2230,6 +2234,10 @@
   {
     "code": "ontology.lint.source_mirroring",
     "fix": "Model the domain concept in business terms rather than mirroring the source table's columns, and bridge the two with a mapping artifact."
+  },
+  {
+    "code": "ontology.lint.unattached_state_enum",
+    "fix": "Attach a lifecycle block to the state enum property with initial, terminal, and allowed transitions, or rename the property if it is a static classification rather than a state machine."
   },
   {
     "code": "ontology.lint.unknown_mapping_target",
@@ -2246,6 +2254,10 @@
   {
     "code": "ontology.lint.untraceable_provenance",
     "fix": "Declare the required provenance member on the artifact so its origin can be traced."
+  },
+  {
+    "code": "ontology.lint.unwired_lifecycle_transition",
+    "fix": "Wire at least one Norn.action (fire_transition) or decide rule to fire the transition, mark it as an event/timer/fact transition, or remove the unused transition."
   },
   {
     "code": "ontology.lint.versioned_name",

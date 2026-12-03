@@ -24,6 +24,9 @@
 //! | `NORN-OBJ-003` | `ontology.lint.deep_hierarchy` | warning | [`smells`] |
 //! | `NORN-REL-001` | `ontology.lint.weak_relationship` | warning | [`smells`] |
 //! | `NORN-SRC-003` | `ontology.lint.source_mirroring` | warning | [`smells`] |
+//! | `NORN-GAP-001` | `ontology.lint.unattached_state_enum` | warning | [`gaps`] |
+//! | `NORN-GAP-002` | `ontology.lint.missing_upper_lifecycle` | warning | [`gaps`] |
+//! | `NORN-GAP-003` | `ontology.lint.unwired_lifecycle_transition` | warning | [`gaps`] |
 //!
 //! Each module documents its rule's exact, deterministic test. The smells
 //! (tier 2) take [`LintThresholds`], whose [`Default`] is the documented
@@ -50,6 +53,7 @@
 pub mod coverage;
 pub mod duplicates;
 pub mod fingerprint;
+pub mod gaps;
 pub mod mapping;
 mod model;
 pub mod naming;
@@ -91,6 +95,7 @@ pub fn lint_artifact_set_with(
     out.extend(provenance::lint_provenance(&set));
     out.extend(mapping::lint_mapping_coverage(&set));
     out.extend(smells::lint_smells(&set, thresholds));
+    out.extend(gaps::lint_gaps(&set));
     out
 }
 

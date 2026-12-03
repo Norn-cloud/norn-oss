@@ -1,0 +1,80 @@
+{
+  "artifacts": [
+    {
+      "irVersion": "0.1",
+      "artifactId": "sales.Invoice.entity",
+      "kind": "entity",
+      "namespace": "sales",
+      "name": "Invoice",
+      "version": "0.1.0",
+      "lifecycle": "draft",
+      "scope": {
+        "orgId": "org_demo",
+        "environmentId": "dev"
+      },
+      "dependencies": [],
+      "provenance": {
+        "source": "authoring_sdk",
+        "sourcePath": "fixtures/ir/lint",
+        "actorId": "user_fixture",
+        "createdAt": "2026-10-01T00:00:00Z"
+      },
+      "payload": {
+        "entityVersion": "2.0",
+        "objectType": {
+          "name": "sales.Invoice",
+          "properties": [
+            {
+              "id": "id",
+              "type": {
+                "kind": "text"
+              }
+            },
+            {
+              "id": "status",
+              "type": {
+                "kind": "enum",
+                "values": [
+                  {
+                    "value": "draft"
+                  },
+                  {
+                    "value": "approved"
+                  }
+                ]
+              }
+            }
+          ],
+          "identity": [
+            {
+              "name": "primary",
+              "properties": [
+                "id"
+              ]
+            }
+          ],
+          "lifecycles": [
+            {
+              "property": "status",
+              "initial": [
+                "draft"
+              ],
+              "terminal": [
+                "approved"
+              ],
+              "transitions": [
+                {
+                  "id": "approve",
+                  "from": [
+                    "draft"
+                  ],
+                  "to": "approved"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

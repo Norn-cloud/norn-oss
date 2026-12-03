@@ -1,0 +1,7 @@
+{
+  "code": "ontology.lint.unwired_lifecycle_transition",
+  "message": "lifecycle transition {transition} on {name}.{property} is not fired by any action or rule in this artifact set",
+  "severity": "warning",
+  "since": "0.2.0",
+  "tier": "T3"
+}

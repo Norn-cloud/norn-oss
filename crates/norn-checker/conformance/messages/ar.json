@@ -2222,6 +2222,10 @@
       "message": "نوع الكائن {$name} يعلن {$count} خصائص وروابط، أكثر من {$max}؛ قسّمه إلى المفاهيم التي يجمعها",
       "review": "needs_review"
     },
+    "ontology.lint.missing_upper_lifecycle": {
+      "message": "نوع الكائن {$name} يرتبط بنوع الأنطولوجيا العليا ذي الحالة {$target} عبر {$link}، لكنه لا يعلن ولا يرث أي دورة حياة خاصة به",
+      "review": "needs_review"
+    },
     "ontology.lint.plural_type_name": {
       "message": "{$kind} {$name} اسمه المحلي بصيغة الجمع؛ سمِّ المفهوم باسم النسخة الواحدة",
       "review": "needs_review"
@@ -2232,6 +2236,10 @@
     },
     "ontology.lint.source_mirroring": {
       "message": "نوع الكائن {$name} يحاكي كيان المصدر {$entity} من {$schemaId}: {$shared} من أعضائه الـ {$members} تطابق حقول {$entity} الـ {$fields} بالاسم؛ نمذج مفهوم الأعمال وعيّن المصدر عليه",
+      "review": "needs_review"
+    },
+    "ontology.lint.unattached_state_enum": {
+      "message": "خاصية التعداد {$id} في {$name} تبدو كحقل حالة ولكن لا توجد آلة حالة لدورة الحياة مرتبطة بها",
       "review": "needs_review"
     },
     "ontology.lint.unknown_mapping_target": {
@@ -2248,6 +2256,10 @@
     },
     "ontology.lint.untraceable_provenance": {
       "message": "أداة {$source} هذه لا تسمّي {$member} للمصدر، فلا يمكن تتبّع أصلها",
+      "review": "needs_review"
+    },
+    "ontology.lint.unwired_lifecycle_transition": {
+      "message": "انتقال دورة الحياة {$transition} في {$name}.{$property} لا يُطلق من أي إجراء أو قاعدة في مجموعة الأدوات هذه",
       "review": "needs_review"
     },
     "ontology.lint.versioned_name": {

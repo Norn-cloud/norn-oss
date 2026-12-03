@@ -4,7 +4,7 @@ use super::smells::{
     DEEP_HIERARCHY_MAX_DEPTH, MEGA_OBJECT_MAX_MEMBERS, SOURCE_MIRROR_MIN_PERCENT,
     SOURCE_MIRROR_MIN_SHARED,
 };
-use super::{duplicates, mapping, naming, provenance, smells};
+use super::{duplicates, gaps, mapping, naming, provenance, smells};
 use crate::codes;
 
 /// The lint tier a rule belongs to.
@@ -67,6 +67,24 @@ const fn rule(
 
 /// Every lint rule, ordered by rule id.
 pub static RULES: &[LintRule] = &[
+    rule(
+        "NORN-GAP-001",
+        gaps::codes::UNATTACHED_STATE_ENUM,
+        LintTier::Two,
+        "state-like enum properties attach a lifecycle state machine",
+    ),
+    rule(
+        "NORN-GAP-002",
+        gaps::codes::MISSING_UPPER_LIFECYCLE,
+        LintTier::Two,
+        "object types linking to stateful upper-ontology types declare or inherit a lifecycle",
+    ),
+    rule(
+        "NORN-GAP-003",
+        gaps::codes::UNWIRED_LIFECYCLE_TRANSITION,
+        LintTier::Two,
+        "manual lifecycle transitions are wired to at least one action or rule",
+    ),
     rule(
         "NORN-MAP-001",
         mapping::codes::UNKNOWN_MAPPING_TARGET,

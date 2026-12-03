@@ -31,8 +31,8 @@
 mod analysis;
 #[cfg(feature = "checker")]
 pub use analysis::{
-    analyze_red_team_json, analyze_structural_json, explain_code_json, law_honesty_json,
-    ripple_effects_json,
+    analyze_ontology_lint_json, analyze_red_team_json, analyze_structural_json, explain_code_json,
+    law_honesty_json, ripple_effects_json,
 };
 #[cfg(feature = "checker")]
 mod checker;

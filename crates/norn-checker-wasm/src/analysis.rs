@@ -47,6 +47,53 @@ pub fn analyze_structural_json(artifacts_json: &str) -> Result<String, AbiError>
     serde_json::to_string(&report).map_err(|error| AbiError::Receipt(error.to_string()))
 }
 
+/// ONTOLOGY-LINT-1: run deterministic ontology lint and modeling-gap checks
+/// (`NORN-GAP-001`..`NORN-GAP-003`, naming, duplicates, provenance, smells)
+/// over `artifacts_json` against the optional `base` array in `context_json`.
+///
+/// # Errors
+///
+/// Invalid JSON or undecodable artifact envelopes.
+pub fn analyze_ontology_lint_json(
+    artifacts_json: &str,
+    context_json: &str,
+) -> Result<String, AbiError> {
+    let artifacts = parse_array("artifacts", artifacts_json)?;
+    let envelopes = envelopes_or_invalid("artifacts", &artifacts)?;
+    let base_envelopes = parse_context_base(context_json)?;
+    let findings = norn_checker::lint::lint_artifact_set(&norn_checker::lint::LintInput {
+        artifacts: &envelopes,
+        base: &base_envelopes,
+        coverage: &[],
+    });
+    let diagnostics: Vec<serde_json::Value> = findings
+        .iter()
+        .map(norn_checker::Diagnostic::to_json)
+        .collect();
+    let report = serde_json::json!({
+        "format": "norn-checker/ontology-lint@1",
+        "count": findings.len(),
+        "findings": diagnostics,
+    });
+    serde_json::to_string(&report).map_err(|error| AbiError::Receipt(error.to_string()))
+}
+
+fn parse_context_base(context_json: &str) -> Result<Vec<norn_ir::ArtifactEnvelope>, AbiError> {
+    let value: serde_json::Value =
+        serde_json::from_str(context_json).map_err(|error| AbiError::InvalidInput {
+            argument: "context",
+            detail: error.to_string(),
+        })?;
+    let Some(base) = value
+        .as_object()
+        .and_then(|map| map.get("base"))
+        .and_then(serde_json::Value::as_array)
+    else {
+        return Ok(Vec::new());
+    };
+    envelopes_or_invalid("context.base", base)
+}
+
 /// Compute exact transitive ripple effects between `before_json` and `after_json`
 /// for the root `changed_ids_json` array using `norn_checker::ripple`.
 ///

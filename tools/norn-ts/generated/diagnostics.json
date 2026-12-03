@@ -2010,11 +2010,11 @@
     },
     {
       "code": "labels.validation.limit_exceeded",
-      "fix": "Keep labels catalog entries, aliases per locale, glossary locks, and text byte lengths within the configured lexicon bounds.",
-      "message": "a labels catalog exceeds a lexicon entry, alias, glossary, or string byte limit",
-      "no_fix": null,
+      "tier": "T2",
       "severity": "error",
-      "tier": "T2"
+      "message": "a labels catalog exceeds a lexicon entry, alias, glossary, or string byte limit",
+      "fix": "Keep labels catalog entries, aliases per locale, glossary locks, and text byte lengths within the configured lexicon bounds.",
+      "no_fix": null
     },
     {
       "code": "labels.validation.not_nfc",
@@ -2786,27 +2786,27 @@
     },
     {
       "code": "lexicon.lint.ambiguous_alias",
-      "fix": "Give each object type or property a distinct normalized alias within the reported locale.",
-      "message": "two targets share the same normalized alias in one locale",
-      "no_fix": null,
+      "tier": "T2",
       "severity": "warning",
-      "tier": "T2"
+      "message": "two targets share the same normalized alias in one locale",
+      "fix": "Give each object type or property a distinct normalized alias within the reported locale.",
+      "no_fix": null
     },
     {
       "code": "lexicon.lint.glossary_violation",
-      "fix": "Preserve the locked do_not_translate glossary term or use the fixed translation declared for the target locale.",
-      "message": "a translated label omits a locked glossary term or fixed locale translation",
-      "no_fix": null,
+      "tier": "T2",
       "severity": "warning",
-      "tier": "T2"
+      "message": "a translated label omits a locked glossary term or fixed locale translation",
+      "fix": "Preserve the locked do_not_translate glossary term or use the fixed translation declared for the target locale.",
+      "no_fix": null
     },
     {
       "code": "lexicon.validation.placeholder_mismatch",
-      "fix": "Use the exact same named placeholder set in every translated label and CLDR plural form as the reference locale.",
-      "message": "a translated UI string or plural form does not match the reference placeholder set",
-      "no_fix": null,
+      "tier": "T2",
       "severity": "error",
-      "tier": "T2"
+      "message": "a translated UI string or plural form does not match the reference placeholder set",
+      "fix": "Use the exact same named placeholder set in every translated label and CLDR plural form as the reference locale.",
+      "no_fix": null
     },
     {
       "code": "lifecycle.soundness.cancellation_dead_end",
@@ -4441,6 +4441,14 @@
       "no_fix": null
     },
     {
+      "code": "ontology.lint.missing_upper_lifecycle",
+      "tier": "T3",
+      "severity": "warning",
+      "message": "object type {name} links to stateful upper-ontology type {target} via {link}, but declares or inherits no lifecycle of its own",
+      "fix": "Extend or implement the upper-ontology type to inherit its lifecycle, or declare an explicit lifecycle state machine on the linking object type.",
+      "no_fix": null
+    },
+    {
       "code": "ontology.lint.plural_type_name",
       "tier": "T3",
       "severity": "warning",
@@ -4462,6 +4470,14 @@
       "severity": "warning",
       "message": "object type {name} mirrors source entity {entity} of {schemaId}: {shared} of its {members} members match the {fields} fields of {entity} by name; model the business concept and map the source onto it",
       "fix": "Model the domain concept in business terms rather than mirroring the source table's columns, and bridge the two with a mapping artifact.",
+      "no_fix": null
+    },
+    {
+      "code": "ontology.lint.unattached_state_enum",
+      "tier": "T3",
+      "severity": "warning",
+      "message": "enum property {id} of {name} looks like a state field but has no lifecycle state machine attached",
+      "fix": "Attach a lifecycle block to the state enum property with initial, terminal, and allowed transitions, or rename the property if it is a static classification rather than a state machine.",
       "no_fix": null
     },
     {
@@ -4494,6 +4510,14 @@
       "severity": "error",
       "message": "this {source} artifact names no provenance {member}, so its origin cannot be traced",
       "fix": "Declare the required provenance member on the artifact so its origin can be traced.",
+      "no_fix": null
+    },
+    {
+      "code": "ontology.lint.unwired_lifecycle_transition",
+      "tier": "T3",
+      "severity": "warning",
+      "message": "lifecycle transition {transition} on {name}.{property} is not fired by any action or rule in this artifact set",
+      "fix": "Wire at least one Norn.action (fire_transition) or decide rule to fire the transition, mark it as an event/timer/fact transition, or remove the unused transition.",
       "no_fix": null
     },
     {

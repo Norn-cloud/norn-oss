@@ -1,0 +1,169 @@
+{
+  "base": [
+    {
+      "irVersion": "0.1",
+      "artifactId": "agree.Agreement.entity",
+      "kind": "entity",
+      "namespace": "agree",
+      "name": "Agreement",
+      "version": "0.1.0",
+      "lifecycle": "draft",
+      "scope": {
+        "orgId": "org_demo",
+        "environmentId": "dev"
+      },
+      "dependencies": [],
+      "provenance": {
+        "source": "authoring_sdk",
+        "sourcePath": "fixtures/ir/lint",
+        "actorId": "user_fixture",
+        "createdAt": "2026-10-01T00:00:00Z"
+      },
+      "payload": {
+        "entityVersion": "2.0",
+        "objectType": {
+          "name": "agree.Agreement",
+          "properties": [
+            {
+              "id": "id",
+              "type": {
+                "kind": "text"
+              }
+            },
+            {
+              "id": "status",
+              "type": {
+                "kind": "enum",
+                "values": [
+                  {
+                    "value": "draft"
+                  },
+                  {
+                    "value": "approved"
+                  }
+                ]
+              }
+            }
+          ],
+          "identity": [
+            {
+              "name": "primary",
+              "properties": [
+                "id"
+              ]
+            }
+          ],
+          "lifecycles": [
+            {
+              "property": "status",
+              "initial": [
+                "draft"
+              ],
+              "terminal": [
+                "approved"
+              ],
+              "transitions": [
+                {
+                  "id": "approve",
+                  "from": [
+                    "draft"
+                  ],
+                  "to": "approved"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "artifacts": [
+    {
+      "irVersion": "0.1",
+      "artifactId": "sales.PurchaseOrder.entity",
+      "kind": "entity",
+      "namespace": "sales",
+      "name": "PurchaseOrder",
+      "version": "0.1.0",
+      "lifecycle": "draft",
+      "scope": {
+        "orgId": "org_demo",
+        "environmentId": "dev"
+      },
+      "dependencies": [],
+      "provenance": {
+        "source": "authoring_sdk",
+        "sourcePath": "fixtures/ir/lint",
+        "actorId": "user_fixture",
+        "createdAt": "2026-10-01T00:00:00Z"
+      },
+      "payload": {
+        "entityVersion": "2.0",
+        "objectType": {
+          "name": "sales.PurchaseOrder",
+          "properties": [
+            {
+              "id": "id",
+              "type": {
+                "kind": "text"
+              }
+            },
+            {
+              "id": "status",
+              "type": {
+                "kind": "enum",
+                "values": [
+                  {
+                    "value": "draft"
+                  },
+                  {
+                    "value": "approved"
+                  }
+                ]
+              }
+            }
+          ],
+          "identity": [
+            {
+              "name": "primary",
+              "properties": [
+                "id"
+              ]
+            }
+          ],
+          "links": [
+            {
+              "id": "agreement",
+              "target": "agree.Agreement",
+              "cardinality": {
+                "to": "one",
+                "from": "many",
+                "required": true
+              }
+            }
+          ],
+          "lifecycles": [
+            {
+              "property": "status",
+              "initial": [
+                "draft"
+              ],
+              "terminal": [
+                "approved"
+              ],
+              "transitions": [
+                {
+                  "id": "approve",
+                  "from": [
+                    "draft"
+                  ],
+                  "to": "approved"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    }
+  ]
+}
