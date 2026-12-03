@@ -377,10 +377,9 @@ impl Authorizer for LocalDeveloper {
         let access = request.access;
         let actor = &access.principal().subject_id;
         self.read(request).is_ok()
-            && self.reads().is_some_and(|reads| {
-                !reads.governs(&access.resource().object_type)
-                    || reads.unconditional(&self.caller(actor), access)
-            })
+            && self
+                .reads()
+                .is_some_and(|reads| reads.unconditional(&self.caller(actor), access))
     }
     fn action(&self, request: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
         let denied = || ActionDenial::Forbidden {
@@ -415,13 +414,25 @@ impl Authorizer for LocalDeveloper {
         &self,
         request: &ActionReadTypeAuthzRequest<'_>,
     ) -> Result<(), ActionDenial> {
+        if !self.holds(request.actor, ReadCapability::Values) {
+            return Err(ActionDenial::Invisible);
+        }
+        let reads = self.reads().ok_or(ActionDenial::Invisible)?;
+        let key = action_scope(request.scope).ok_or(ActionDenial::Invisible)?;
         let object_type = request.object_type.as_str();
-        if self.action_reads(
+        let access = crate::actions::collection_access_key(
+            &key,
             request.actor,
-            request.scope,
-            (object_type, object_type),
-            None,
-        ) {
+            ReadCapability::Values,
+            object_type,
+        );
+        let caller = self.caller(request.actor);
+        let permitted = if request.is_multi_row() {
+            reads.unconditional_slice(&caller, &access)
+        } else {
+            reads.permits_slice_request(&caller, &access)
+        };
+        if permitted {
             Ok(())
         } else {
             Err(ActionDenial::Invisible)

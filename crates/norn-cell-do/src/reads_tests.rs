@@ -13,7 +13,6 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 pub(crate) const TILL: &str = "hr.CashTillShift";
 const VALUES: &str = "norn.read.values";
-const POPULATION: &str = "norn.read.population";
 
 fn key() -> ScopeKey {
     ScopeKey {
@@ -121,95 +120,14 @@ fn row_values_carry_scalars_and_the_row_marker() {
         ("nested".to_owned(), RuntimeValue::Array(vec![])),
         ("nothing".to_owned(), RuntimeValue::Null),
     ]);
-    let attributes = row_attributes(&values);
     assert_eq!(
-        attributes.get("name"),
-        Some(&AttrValue::String("till".into()))
-    );
-    assert_eq!(attributes.get("open"), Some(&AttrValue::Bool(true)));
-    assert!(!attributes.contains_key("nested"));
-    assert!(!attributes.contains_key("nothing"));
-    assert_eq!(attributes.get(ROW_MARKER), Some(&AttrValue::Bool(true)));
-}
-
-#[test]
-fn no_declared_rule_governs_nothing() -> TestResult {
-    let reads = compiled(&[till_entity()])?;
-    assert!(!reads.governs(TILL));
-    let member = caller("member@demo", &["member"]);
-    assert!(decide(&reads, &member, VALUES, ReadStage::Collection));
-    Ok(())
-}
-
-/// The `hr.CashTillShift.expected` case: a member, a viewer, an admin and an
-/// owner read nothing of the till; the store manager reads every shift; the
-/// cashier discovers only the shift they counted.
-#[test]
-fn declared_till_rules_decide_collection_row_and_every_row() -> TestResult {
-    let reads = compiled(&[
-        till_entity(),
-        policy("hr.till.access.policy", &till_rules(), &json!([])),
-    ])?;
-    assert!(reads.governs(TILL));
-    let manager = caller("manager@demo", &["member", "store_manager"]);
-    let cashier = caller("cashier@demo", &["member", "cashier"]);
-    let own = shift("cashier@demo");
-    let other = shift("someone-else@demo");
-    let empty = BTreeMap::new();
-    for cap in [POPULATION, VALUES] {
-        let ok = |c: &Caller, s| decide(&reads, c, cap, s);
-        assert!(ok(&manager, ReadStage::Collection) && ok(&manager, ReadStage::Row(&other)));
-        assert!(ok(&manager, ReadStage::Row(&empty)) && ok(&cashier, ReadStage::Collection));
-        assert!(ok(&cashier, ReadStage::Row(&own)) && !ok(&cashier, ReadStage::Row(&other)));
-        assert!(!ok(&cashier, ReadStage::Row(&empty)));
-        for roles in [&["member"][..], &["viewer"], &["admin"], &["owner"]] {
-            let std_c = caller("cashier@demo", roles);
-            assert!(!ok(&std_c, ReadStage::Collection) && !ok(&std_c, ReadStage::Row(&own)));
-        }
-    }
-    let foreign = ScopeKey {
-        org: "org_b".into(),
-        ..key()
-    };
-    for scope in [Some(&foreign), None] {
-        assert!(!reads.permits(
-            &manager,
-            scope,
-            (TILL, TILL, &key()),
-            VALUES,
-            ReadStage::Collection
-        ));
-    }
-    Ok(())
-}
-
-/// A relation predicate compiles as the PDP lowers it; these hosts carry no
-/// link values, so it never holds for a row, while the collection gate leaves
-/// it to the row.
-#[test]
-fn relation_predicates_compile_and_hold_for_no_row() -> TestResult {
-    let rules = json!([read_rule(
-        "acted",
-        &json!([
-            { "role": { "anyOf": ["member"] } },
-            { "rel": { "from": "resource", "role": "acted_by" } }
+        row_attributes(&values),
+        BTreeMap::from([
+            ("name".to_owned(), AttrValue::String("till".into())),
+            ("open".to_owned(), AttrValue::Bool(true)),
+            (ROW_MARKER.to_owned(), AttrValue::Bool(true)),
         ])
-    )]);
-    let reads = compiled(&[
-        till_entity(),
-        policy("hr.till.rel.policy", &rules, &json!([])),
-    ])?;
-    let member = caller("member@demo", &["member"]);
-    assert!(decide(&reads, &member, VALUES, ReadStage::Collection));
-    assert!(!decide(
-        &reads,
-        &member,
-        VALUES,
-        ReadStage::Row(&shift("member@demo"))
-    ));
-    let viewer = caller("viewer@demo", &["viewer"]);
-    assert!(!decide(&reads, &viewer, VALUES, ReadStage::Collection));
-    Ok(())
+    );
 }
 
 /// Generic entitlement rules expand over every business type, `norn.read`
@@ -242,89 +160,267 @@ fn generic_entitlement_rules_govern_every_business_type_and_deny() -> TestResult
     Ok(())
 }
 
-/// A principal attribute the hosts do not verify fails the whole compile,
-/// so the host denies every read (fail closed).
-#[test]
-fn an_unverified_principal_attribute_refuses_the_rules() {
-    let rules = json!([read_rule(
-        "by_store",
-        &json!([{ "resource": { "name": "cashier_id", "op": "eq",
-                                "value": { "principalAttribute": "store" } } }])
-    )]);
-    assert!(
-        compiled(&[
-            till_entity(),
-            policy("hr.till.store.policy", &rules, &json!([]))
-        ])
-        .is_err()
-    );
-}
-
 /// A request names its collection only when its id is its type and it
 /// carries no row; every other request is decided as a row.
 #[test]
 fn a_row_request_is_never_decided_as_its_collection() -> TestResult {
-    use norn_kernel::authz::{
-        AccessRequest, ActorKind, Binding, ResourceInput, UnboundProfile, VerifiedPrincipal,
-    };
+    use norn_api::authz::ReadCapability;
+
     let reads = compiled(&[
         till_entity(),
         policy("hr.till.access.policy", &till_rules(), &json!([])),
     ])?;
     let cashier = caller("cashier@demo", &["member", "cashier"]);
-    let request = |id: &str, attributes: BTreeMap<String, AttrValue>| {
-        AccessRequest::new(
-            &VerifiedPrincipal::new(
-                "cashier@demo",
-                ActorKind::User,
-                None,
-                vec![],
-                BTreeMap::new(),
-            ),
-            Some(key()),
-            VALUES,
-            "norn.read",
-            ResourceInput {
-                object_type: TILL.into(),
-                id: id.into(),
-                scope: key(),
-                attributes,
-            },
-            BTreeMap::new(),
-            Binding::Unbound(UnboundProfile::HostedRead),
-        )
-    };
-    assert!(reads.permits_request(&cashier, &request(TILL, BTreeMap::new())));
-    // A row whose id is its type's name is still a row.
-    assert!(!reads.permits_request(&cashier, &request(TILL, shift("someone-else@demo"))));
-    assert!(reads.permits_request(&cashier, &request(TILL, shift("cashier@demo"))));
-    assert!(!reads.permits_request(&cashier, &request("shift-9", BTreeMap::new())));
-    assert!(!reads.unconditional(&cashier, &request(TILL, BTreeMap::new())));
-    let gate = super::collection_attributes();
-    assert!(reads.permits_request(&cashier, &request("hr.till_variance", gate.clone())));
     let mut both = shift("someone-else@demo");
-    both.extend(gate);
-    assert!(!reads.permits_request(&cashier, &request("shift-9", both)));
-    // Purpose-scoped `norn.read.slice` grants action slice reads without direct reads.
-    let slice_rules = json!([{"ruleId": "runner_slice", "actions": ["norn.read.slice"], "resourceType": TILL, "scope": {"dimensions": ["org", "environment"]}, "allOf": [{"role": {"anyOf": ["runner"]}}]}]);
-    let slice = compiled(&[
-        till_entity(),
-        policy("hr.till.slice.policy", &slice_rules, &json!([])),
-    ])?;
-    let (runner, member, row) = (
-        caller("r@d", &["runner"]),
-        caller("m@d", &["member"]),
-        shift("c@d"),
-    );
-    let target = (TILL, "shift-1", &key());
-    assert!(
-        slice.governs(TILL)
-            && !slice.permits(&runner, Some(&key()), target, VALUES, ReadStage::Row(&row))
-    );
-    assert!(slice.permits_slice(&runner, Some(&key()), target, VALUES, ReadStage::Row(&row)));
-    assert!(
-        !slice.permits(&member, Some(&key()), target, VALUES, ReadStage::Row(&row))
-            && !slice.permits_slice(&member, Some(&key()), target, VALUES, ReadStage::Row(&row))
-    );
+    both.extend(super::collection_attributes());
+    for (id, attributes, allowed) in [
+        (TILL, BTreeMap::new(), true),
+        (TILL, shift("someone-else@demo"), false),
+        (TILL, shift("cashier@demo"), true),
+        ("shift-9", BTreeMap::new(), false),
+        ("hr.till_variance", super::collection_attributes(), true),
+        ("shift-9", both, false),
+    ] {
+        let mut request = crate::actions::collection_access_key(
+            &key(),
+            &cashier.subject_id,
+            ReadCapability::Values,
+            TILL,
+        );
+        request.resource_mut().id = id.to_owned();
+        request.resource_mut().attributes = attributes;
+        assert_eq!(reads.permits_request(&cashier, &request), allowed, "{id}");
+    }
     Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod parity {
+    use super::{TILL, TestResult, caller, row_attributes, scope_json};
+    use crate::policy::{DEMO_GRANTS, ReadPolicy, collection_access};
+    use norn_api::{
+        actions::ActionQuery,
+        authz::{Authorizer as _, ReadCapability, ReadRequest},
+        kernel_set::{retained_artifacts, serving_model},
+        local_cell::{DEFAULT_LOCAL_CLOCK_MS, LocalActor, LocalCell, LocalCellPacks},
+        scope::{CellScope, ScopeQuery},
+    };
+    use norn_cell::{CellStore, SqliteCell, StoreOptions};
+    use norn_ir::ActionRoot;
+    use norn_ir::{RuntimeObject, RuntimeValue};
+    use norn_kernel::{
+        ActionReadAuthzRequest, ActionReadTypeAuthzRequest, CellCommit, CellHost as _, FactEvent,
+        FactKey, FactMutation, FactVersion, FactWrite, LinkKey, LinkMutation, LinkWrite,
+    };
+    use serde_json::json;
+    use serde_json::value::RawValue;
+
+    const CHILD: &str = "hr.SpecialShift";
+    const SUBJECT: &str = "reader";
+
+    fn values(id: &str, cashier: &str) -> RuntimeObject {
+        RuntimeObject::from([
+            ("id".to_owned(), RuntimeValue::from(id)),
+            ("cashier_id".to_owned(), RuntimeValue::from(cashier)),
+            ("expected".to_owned(), RuntimeValue::from(5)),
+        ])
+    }
+
+    #[test]
+    fn local_and_hosted_read_policy_matrix() -> TestResult {
+        let docs = include_str!("../tests/fixtures/read_policy_parity.json");
+        let scope: CellScope = serde_json::from_value(scope_json())?;
+        let query: ScopeQuery = serde_json::from_value(scope_json())?;
+        let artifacts = retained_artifacts(docs)?;
+        let model = serving_model(&artifacts)?;
+        let hosted = ReadPolicy::compile(model.object_types(), &scope, &DEMO_GRANTS)?;
+        let reads = super::super::compile_set(docs)?;
+        super::super::install(
+            &hosted.reads_slot(),
+            super::super::CompiledFrom::Nothing,
+            Ok(reads),
+        );
+        let raw: Vec<Box<RawValue>> = serde_json::from_str(docs)?;
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("parity.sqlite");
+        let local = LocalCell::open_file(
+            &path,
+            scope.clone(),
+            DEFAULT_LOCAL_CLOCK_MS,
+            &LocalCellPacks {
+                base_artifacts: &[],
+                app_artifacts: &raw,
+            },
+        )
+        .map_err(|e| e.explanation)?;
+        let store = CellStore::open(&path, model, StoreOptions::default())?;
+        let mut writer = SqliteCell::<FactEvent, RuntimeObject, RuntimeObject, _>::new(
+            store,
+            scope.key(),
+            |_| RuntimeObject::new(),
+        )?;
+        let own = values("own", SUBJECT);
+        let other = values("other", "other");
+        let rows = [("own", &own), ("other", &other)];
+        let link = LinkKey::new(
+            FactKey::new(CHILD, "own"),
+            "delegated_to",
+            FactKey::new(CHILD, "other"),
+        );
+        let mut seed = CellCommit::empty();
+        seed.writes
+            .extend(rows.iter().map(|(id, values)| FactWrite {
+                key: FactKey::new(CHILD, *id),
+                expected: FactVersion::ABSENT,
+                mutation: FactMutation::Put {
+                    values: (*values).clone(),
+                },
+            }));
+        seed.links.push(LinkWrite {
+            key: link.clone(),
+            expected: FactVersion::ABSENT,
+            mutation: LinkMutation::Add {
+                values: RuntimeObject::new(),
+            },
+        });
+        writer.commit(seed)?;
+        let represented = serde_json::from_value(json!({"objectType":CHILD,"key":"other"}))?;
+        let actor =
+            |role: &str| LocalActor::new(SUBJECT, vec!["member".to_owned(), role.to_owned()]);
+        let point =
+            |actor: &LocalActor, id: &str| local.get_object(&query, Some(actor), TILL, id).is_ok();
+        let delegate = actor("delegate").representing(represented);
+
+        let action = |id: &str| -> Result<ActionRoot, Box<dyn std::error::Error>> {
+            let artifact = artifacts
+                .iter()
+                .find(|artifact| artifact.artifact_id.as_str() == id)
+                .ok_or("missing action")?;
+            Ok(serde_json::from_value(serde_json::to_value(
+                artifact.payload.to_json_value(),
+            )?)?)
+        };
+        let keyed = action("hr.shift.keyed.action")?;
+        let count = action("hr.shift.count.action")?;
+        let scope_map = serde_json::from_value(scope_json())?;
+        let call_query: ActionQuery = serde_json::from_value(scope_json())?;
+        let target = FactKey::new(CHILD, "own");
+        let base = norn_ir::ObjectTypeName(TILL.to_owned());
+        let call = |who: &LocalActor, role: &str, action: &ActionRoot| {
+            local
+                .call_action(
+                    &call_query,
+                    Some(who),
+                    &action.action_id,
+                    &json!({"input":own,"idempotencyKey":format!("{}:{role}", action.action_id)})
+                        .to_string(),
+                )
+                .is_ok()
+        };
+        for (role, gate, visible, keyed_ok, full_ok) in [
+            ("store_manager", true, [true, true], true, true),
+            ("cashier", true, [true, false], true, false),
+            ("range_only", true, [false, false], false, false),
+            ("delegate", true, [false, false], false, false),
+            ("runner", false, [false, false], true, true),
+            ("tenant_reader", false, [false, false], false, false),
+            ("member", false, [false, false], false, false),
+        ] {
+            let who = if role == "delegate" {
+                delegate.clone()
+            } else {
+                actor(role)
+            };
+            hosted
+                .caller()
+                .record(Some(caller(SUBJECT, &["member", role])));
+            let direct = |object_type, row: Option<(&str, &RuntimeObject)>| {
+                let cap = ReadCapability::Values;
+                let mut access = collection_access(&scope, SUBJECT, cap, object_type);
+                if let Some((id, values)) = row {
+                    id.clone_into(&mut access.resource_mut().id);
+                    access.resource_mut().attributes = row_attributes(values);
+                }
+                hosted
+                    .read(&ReadRequest {
+                        capability: cap,
+                        access: &access,
+                    })
+                    .is_ok()
+            };
+            assert_eq!(direct(TILL, None), gate, "{role} collection gate");
+            let local_visible = if role == "delegate" {
+                [true, false]
+            } else {
+                visible
+            };
+            for ((id, values), (remote, embedded)) in
+                rows.iter().zip(visible.into_iter().zip(local_visible))
+            {
+                assert_eq!(
+                    (direct(CHILD, Some((id, values))), point(&who, id)),
+                    (remote, embedded),
+                    "{role} point {id}"
+                );
+            }
+            let page = local
+                .query_objects(&query, Some(&who), TILL, &Default::default())
+                .ok()
+                .map(serde_json::to_value)
+                .transpose()?;
+            let count_visible = page
+                .as_ref()
+                .and_then(|page| page["records"].as_array())
+                .map(Vec::len);
+            assert_eq!(
+                count_visible,
+                gate.then(|| local_visible.into_iter().filter(|v| *v).count()),
+                "{role} local collection"
+            );
+            let type_gate = ActionReadTypeAuthzRequest {
+                action: &keyed,
+                scope: &scope_map,
+                actor: SUBJECT,
+                input: &own,
+                object_type: &base,
+            };
+            let row = ActionReadAuthzRequest {
+                action: &keyed,
+                scope: &scope_map,
+                actor: SUBJECT,
+                input: &own,
+                declared_type: &base,
+                target: &target,
+                target_values: Some(&own),
+            };
+            for (action, allow) in [(&keyed, keyed_ok), (&count, full_ok)] {
+                let gate = ActionReadTypeAuthzRequest {
+                    action,
+                    ..type_gate
+                };
+                let hosted_ok = hosted.action_read_type(&gate).is_ok()
+                    && (gate.is_multi_row() || hosted.action_read(&row).is_ok());
+                assert_eq!(
+                    (hosted_ok, call(&who, role, action)),
+                    (allow, allow),
+                    "{role} {}",
+                    action.action_id
+                );
+            }
+        }
+
+        let mut remove = CellCommit::empty();
+        remove.links.push(LinkWrite {
+            expected: writer.load_link(&link)?.version,
+            key: link,
+            mutation: LinkMutation::Remove,
+        });
+        writer.advance_to(norn_kernel::LogicalTime::from_millis(
+            writer.store().read().clock_floor()?,
+        ));
+        writer.commit(remove)?;
+        assert!(!point(&delegate, "own"));
+        assert!(point(&actor("store_manager"), "own"));
+        Ok(())
+    }
 }

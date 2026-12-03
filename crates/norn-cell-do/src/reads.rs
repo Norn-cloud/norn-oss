@@ -7,24 +7,25 @@
 //! and every generic entitlement rule (expanded over the admitted
 //! type/action catalog, which holds `norn.read` for every business type, as
 //! `norn-authz` lowers it) is compiled against the Cedar schema projected
-//! from the served model. An object type one of them names is *governed*:
-//! the declared rules replace the host's unconditional read permit for it, as
-//! the `AccessIR` conjunct of the PDP's AND rule. The host's own grant table
-//! stays the capability conjunct.
+//! from the served model. Each declaring type in a concrete row's lineage
+//! must permit the read. The host's grant table remains the PDP's capability
+//! conjunct.
 //!
 //! - A row is decided by the full rules over the row's projected scalar
 //!   values ([`row_attributes`]); a value of another shape is left out, so a
 //!   condition on it never holds. Relation predicates compile as the PDP
 //!   lowers them; the hosts verify no `represents` identity for a principal
 //!   and carry no link values, so a relation predicate never holds here.
+//!   LocalCell can verify committed links for direct reads against its
+//!   captured snapshot.
 //! - A collection gate is decided by the same rules with every condition on
 //!   the row (resource and relation conditions) left out: the caller may read
 //!   some row. Each row is then decided on its own, so a row the caller may
 //!   not read is absent, never counted.
-//! - A whole-type answer (an aggregate, a compact bucket, an action's type
-//!   read) is decided by the full rules over no row values
-//!   ([`DeclaredReads::unconditional`]): it holds only when no row condition
-//!   is needed.
+//! - A keyed action slice defers resource predicates to its row, and keeps
+//!   relation conditions at the type gate. A whole-type answer (an aggregate,
+//!   a compact bucket, or a list slice) needs an unconditional permit for
+//!   every concrete type in the requested range.
 //! - The hosts verify no entitlement snapshot, so a generic entitlement rule
 //!   never holds: its types are denied to everyone.
 //! - The only principal attribute the hosts verify is `id`, the caller's
@@ -38,16 +39,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, RwLock};
 
 use norn_api::host::DevHost;
-use norn_cell::engine::SqlEngine;
+use norn_cell::{Model, engine::SqlEngine};
 use norn_ir::access::{AccessCondition, AccessIr, AccessRule, PolicyRoot, SLICE_READ_ACTION};
-use norn_ir::{
-    ArtifactEnvelope, ArtifactKind, IrVersion01, ObjectTypeDef, RuntimeObject, RuntimeValue,
-};
+use norn_ir::{ArtifactEnvelope, ArtifactKind, ObjectTypeDef, RuntimeObject, RuntimeValue};
 use norn_kernel::authz::{
     self, AccessRequest, ActorKind, AttrValue, AuthzSchema, Binding, CapabilityGrant, Pdp,
     ResourceInput, ScopeKey, UnboundProfile, VerifiedPrincipal,
 };
-use norn_projections::{CedarAttribute, CedarPrincipalAttribute};
+use norn_projections::{
+    CedarAttribute, CedarPrincipalAttribute, project_cedar_schema_with_catalog,
+    project_cedar_schema_with_catalog_and_principal_attributes,
+};
 
 use crate::policy::{Caller, READ_ACTION, capability_name};
 use crate::seed::SeedError;
@@ -118,8 +120,13 @@ struct Stage {
 }
 
 impl Stage {
-    fn compile(types: &[ObjectTypeDef], documents: &[AccessIr]) -> Result<Self, SeedError> {
-        let plain = norn_projections::project_cedar_schema(types, &[], &[]);
+    fn compile(
+        types: &[ObjectTypeDef],
+        interfaces: &[norn_ir::InterfaceDef],
+        property_types: &[norn_ir::PropertyTypeDef],
+        documents: &[AccessIr],
+    ) -> Result<Self, SeedError> {
+        let plain = project_cedar_schema_with_catalog(types, interfaces, property_types, &[]);
         let principal = authz::infer_principal_attributes(documents, &plain)
             .map_err(|error| SeedError(format!("declared read policy: {error}")))?;
         if let Some((name, _)) = principal.iter().find(|(name, kind)| {
@@ -133,9 +140,10 @@ impl Stage {
                 "declared read policy: principal attribute {name:?} is not one this host verifies; only `{PRINCIPAL_ID}` (the caller's subject id) is"
             )));
         }
-        let projection = norn_projections::project_cedar_schema_with_principal_attributes(
+        let projection = project_cedar_schema_with_catalog_and_principal_attributes(
             types,
-            &[],
+            interfaces,
+            property_types,
             &[],
             &principal,
         );
@@ -201,18 +209,16 @@ struct Compiled {
 }
 
 /// The PDP of one stage, slice-mode flag, subject and scope.
-type PdpKey = (bool, bool, String, ScopeKey);
+type PdpKey = (bool, bool, usize, String, ScopeKey);
 
 /// The declared read rules of one definitions revision.
 pub struct DeclaredReads {
-    /// The object types the declared read or slice-read rules govern.
-    governed: BTreeSet<String>,
-    /// `None` when no direct `norn.read` rule is declared.
-    compiled: Option<Compiled>,
-    /// `None` when no direct `norn.read` or `norn.read.slice` rule is declared.
-    slice_compiled: Option<Compiled>,
-    /// Each subject's PDP per stage: the stage's rules and a grant of every
-    /// read capability (the host's grant table decides the capability).
+    /// Number of independent policy groups each concrete type must satisfy.
+    governed: BTreeMap<String, usize>,
+    /// Governed concrete descendants of each declared read range.
+    descendants: BTreeMap<String, Vec<String>>,
+    compiled: Vec<Option<Compiled>>,
+    slice_compiled: Vec<Option<Compiled>>,
     pdps: Mutex<BTreeMap<PdpKey, Arc<Pdp>>>,
 }
 
@@ -224,44 +230,43 @@ impl std::fmt::Debug for DeclaredReads {
     }
 }
 
-/// Whether a condition reads the row (its values or its links).
-const fn reads_row(condition: &AccessCondition) -> bool {
-    match condition {
-        AccessCondition::Resource(_) | AccessCondition::Rel(_) => true,
-        AccessCondition::Role(_)
-        | AccessCondition::Context(_)
-        | AccessCondition::Marking(_)
-        | AccessCondition::Entitlement(_) => false,
-    }
-}
-
 impl DeclaredReads {
     /// No declared rule: every type keeps the host's own read policy.
     #[must_use]
     pub fn none() -> Self {
         Self {
-            governed: BTreeSet::new(),
-            compiled: None,
-            slice_compiled: None,
+            governed: BTreeMap::new(),
+            descendants: BTreeMap::new(),
+            compiled: Vec::new(),
+            slice_compiled: Vec::new(),
             pdps: Mutex::default(),
         }
     }
 
-    /// Compile the declared read (`norn.read`) and purpose-scoped slice-read
-    /// (`norn.read.slice`) rules of `artifacts` against the served model's
-    /// `types`. A rule naming a type the model does not serve governs nothing
-    /// here.
+    /// Compile the declared rules for the served types and their interfaces.
     ///
     /// # Errors
-    /// A policy artifact does not decode, or the rules do not compile.
+    /// The model or rules cannot be compiled.
     pub fn compile(
         types: &[ObjectTypeDef],
         artifacts: &[ArtifactEnvelope],
     ) -> Result<Self, SeedError> {
-        let modeled: BTreeSet<&str> = types.iter().map(|ty| ty.name.as_str()).collect();
-        let mut governed = BTreeSet::new();
-        let mut documents = Vec::new();
-        let mut slice_documents = Vec::new();
+        let model = norn_api::kernel_set::kernel_model(artifacts)
+            .map_err(|error| SeedError(format!("{error:?}")))?;
+        let interfaces: Vec<_> = model.interfaces().cloned().collect();
+        let served =
+            Model::from_definitions_with_interfaces(types, model.property_types(), &interfaces)
+                .map_err(|error| SeedError(error.to_string()))?;
+        Self::compile_model(&served, artifacts)
+    }
+
+    fn compile_model(model: &Model, artifacts: &[ArtifactEnvelope]) -> Result<Self, SeedError> {
+        let types: Vec<_> = model.object_types().cloned().collect();
+        let interfaces: Vec<_> = model.interfaces().cloned().collect();
+        let property_types = model.property_types();
+        let plain = project_cedar_schema_with_catalog(&types, &interfaces, property_types, &[]);
+        let mut by_governor: BTreeMap<String, Vec<AccessIr>> = BTreeMap::new();
+        let mut generic = Vec::new();
         for artifact in artifacts {
             if artifact.kind() != ArtifactKind::Policy {
                 continue;
@@ -269,124 +274,155 @@ impl DeclaredReads {
             let root: PolicyRoot = serde_json::to_value(artifact.payload.to_json_value())
                 .and_then(serde_json::from_value)
                 .map_err(|error| SeedError(format!("{}: {error}", artifact.artifact_id)))?;
-            let PolicyRoot::Access(access) = root else {
+            let PolicyRoot::Access(mut access) = root else {
                 continue;
             };
-            let direct_rules: Vec<AccessRule> = access
-                .rules
-                .iter()
-                .filter(|rule| rule.actions.iter().any(|action| action == READ_ACTION))
-                .filter(|rule| modeled.contains(rule.resource_type.as_str()))
-                .map(|rule| AccessRule {
-                    actions: vec![READ_ACTION.to_owned()],
-                    ..rule.clone()
-                })
-                .collect();
-            let slice_rules: Vec<AccessRule> = access
-                .rules
-                .iter()
-                .filter(|rule| {
-                    rule.actions
-                        .iter()
-                        .any(|action| action == READ_ACTION || action == SLICE_READ_ACTION)
-                })
-                .filter(|rule| modeled.contains(rule.resource_type.as_str()))
-                .map(|rule| AccessRule {
-                    actions: vec![READ_ACTION.to_owned()],
-                    ..rule.clone()
-                })
-                .collect();
-            if direct_rules.is_empty() && slice_rules.is_empty() && access.generic_rules.is_empty()
-            {
-                continue;
-            }
-            governed.extend(
-                slice_rules
-                    .iter()
-                    .map(|rule| rule.resource_type.as_str().to_owned()),
+            access.policy_id = format!(
+                "read:{}:{}",
+                artifact.artifact_id.len(),
+                artifact.artifact_id
             );
+            let expanded = authz::expand_generic_access_rules(&access, &plain)
+                .map_err(|error| SeedError(format!("declared read policy: {error}")))?;
+            for rule in expanded {
+                by_governor.entry(rule.resource_type.0).or_default();
+            }
+            let mut rules = BTreeMap::<String, Vec<AccessRule>>::new();
+            let mut seen = BTreeSet::new();
+            for rule in std::mem::take(&mut access.rules) {
+                if rule
+                    .actions
+                    .iter()
+                    .any(|id| id == READ_ACTION || id == SLICE_READ_ACTION)
+                    && (model.has_type(rule.resource_type.as_str())
+                        || interfaces
+                            .iter()
+                            .any(|ty| ty.name.as_str() == rule.resource_type.as_str()))
+                {
+                    if !seen.insert(rule.rule_id.clone()) {
+                        return Err(SeedError(format!("duplicate read rule: {}", rule.rule_id)));
+                    }
+                    rules
+                        .entry(rule.resource_type.0.clone())
+                        .or_default()
+                        .push(rule);
+                }
+            }
+            for (resource, rules) in rules {
+                by_governor.entry(resource).or_default().push(AccessIr {
+                    rules,
+                    generic_rules: Vec::new(),
+                    ..access.clone()
+                });
+            }
             if !access.generic_rules.is_empty() {
-                // The catalog generic rules expand over: every business type.
-                governed.extend(
-                    modeled
-                        .iter()
-                        .filter(|name| !name.starts_with("norn."))
-                        .map(|name| (*name).to_owned()),
-                );
-            }
-            if !direct_rules.is_empty() || !access.generic_rules.is_empty() {
-                documents.push(AccessIr {
-                    access_version: IrVersion01::V0_1,
-                    // Length-prefixed, so no two artifacts share a policy id.
-                    policy_id: format!(
-                        "read:{}:{}",
-                        artifact.artifact_id.len(),
-                        artifact.artifact_id
-                    ),
-                    rules: direct_rules,
-                    generic_rules: access.generic_rules.clone(),
-                    principal_catalog: Vec::new(),
-                    extensions: None,
-                });
-            }
-            if !slice_rules.is_empty() || !access.generic_rules.is_empty() {
-                slice_documents.push(AccessIr {
-                    access_version: IrVersion01::V0_1,
-                    policy_id: format!(
-                        "slice:{}:{}",
-                        artifact.artifact_id.len(),
-                        artifact.artifact_id
-                    ),
-                    rules: slice_rules,
-                    generic_rules: access.generic_rules,
-                    principal_catalog: Vec::new(),
-                    extensions: None,
-                });
+                generic.push(access);
             }
         }
-        if documents.is_empty() && slice_documents.is_empty() {
-            return Ok(Self::none());
-        }
-        let compile_pair = |docs: &[AccessIr]| -> Result<Option<Compiled>, SeedError> {
-            if docs.is_empty() {
-                return Ok(None);
+
+        // Within a declaring type the rules are alternatives. Between types
+        // in a concrete row's lineage each group must permit independently.
+        // Each layer holds at most one group per concrete Cedar resource type.
+        let mut layers = vec![generic];
+        let mut reads = Self::none();
+        let ranges = types
+            .iter()
+            .map(|ty| ty.name.as_str())
+            .chain(interfaces.iter().map(|ty| ty.name.as_str()));
+        for ty in &types {
+            let name = ty.name.as_str();
+            let mut depth = 0;
+            for (governor, docs) in &by_governor {
+                if !model.is_a(name, governor) {
+                    continue;
+                }
+                if layers.len() == depth {
+                    layers.push(Vec::new());
+                }
+                layers[depth].extend(docs.iter().map(|doc| {
+                    AccessIr {
+                        policy_id: format!("{}:{name}", doc.policy_id),
+                        rules: doc
+                            .rules
+                            .iter()
+                            .map(|rule| AccessRule {
+                                resource_type: ty.name.clone(),
+                                ..rule.clone()
+                            })
+                            .collect(),
+                        ..doc.clone()
+                    }
+                }));
+                depth += 1;
             }
-            let collection: Vec<AccessIr> = docs
-                .iter()
-                .map(|document| AccessIr {
-                    rules: document
-                        .rules
-                        .iter()
-                        .map(|rule| AccessRule {
-                            all_of: rule
-                                .all_of
-                                .iter()
-                                .filter(|condition| !reads_row(condition))
-                                .cloned()
-                                .collect(),
-                            ..rule.clone()
+            if depth > 0 {
+                reads.governed.insert(name.to_owned(), depth);
+                for range in ranges.clone().filter(|range| model.is_a(name, range)) {
+                    reads
+                        .descendants
+                        .entry(range.to_owned())
+                        .or_default()
+                        .push(name.to_owned());
+                }
+            }
+        }
+        let compile_pair =
+            |docs: Vec<AccessIr>, slice: bool| -> Result<Option<Compiled>, SeedError> {
+                let docs: Vec<_> =
+                    docs.into_iter()
+                        .filter_map(|mut doc| {
+                            doc.rules.retain_mut(|rule| {
+                                let included = rule.actions.iter().any(|id| {
+                                    id == READ_ACTION || (slice && id == SLICE_READ_ACTION)
+                                });
+                                if included {
+                                    rule.actions = vec![READ_ACTION.to_owned()];
+                                }
+                                included
+                            });
+                            (!doc.rules.is_empty() || !doc.generic_rules.is_empty()).then_some(doc)
                         })
-                        .collect(),
-                    ..document.clone()
-                })
-                .collect();
-            Ok(Some(Compiled {
-                rows: Stage::compile(types, docs)?,
-                collection: Stage::compile(types, &collection)?,
-            }))
-        };
-        Ok(Self {
-            governed,
-            compiled: compile_pair(&documents)?,
-            slice_compiled: compile_pair(&slice_documents)?,
-            pdps: Mutex::default(),
-        })
+                        .collect();
+                if docs.is_empty() {
+                    return Ok(None);
+                }
+                let collection: Vec<_> = docs
+                    .iter()
+                    .map(|doc| {
+                        let mut doc = doc.clone();
+                        for rule in &mut doc.rules {
+                            rule.all_of.retain(|condition| {
+                                if slice {
+                                    !matches!(condition, AccessCondition::Resource(_))
+                                } else {
+                                    !condition.reads_row()
+                                }
+                            });
+                        }
+                        doc
+                    })
+                    .collect();
+                let compile = |docs| Stage::compile(&types, &interfaces, property_types, docs);
+                Ok(Some(Compiled {
+                    rows: compile(&docs)?,
+                    collection: compile(&collection)?,
+                }))
+            };
+        for layer in layers {
+            reads.compiled.push(compile_pair(layer.clone(), false)?);
+            reads.slice_compiled.push(compile_pair(layer, true)?);
+        }
+        Ok(reads)
     }
 
     /// Whether declared rules decide reads of `object_type`.
     #[must_use]
     pub fn governs(&self, object_type: &str) -> bool {
-        self.governed.contains(object_type)
+        self.governed.contains_key(object_type)
+    }
+
+    pub(crate) fn governs_range(&self, object_type: &str) -> bool {
+        self.descendants.contains_key(object_type)
     }
 
     /// Whether the declared rules let `caller` read what `access` asks: that
@@ -442,30 +478,32 @@ impl DeclaredReads {
     /// declared rule governs.
     #[must_use]
     pub fn unconditional(&self, caller: &Caller, access: &AccessRequest) -> bool {
-        let resource = access.resource();
-        self.permits_inner(
-            false,
-            caller,
-            access.scope(),
-            (&resource.object_type, &resource.id, &resource.scope),
-            access.capability(),
-            ReadStage::Row(&BTreeMap::new()),
-        )
+        self.unconditional_with(false, caller, access)
     }
 
     /// Whether the declared read or slice-read rules let `caller` read every
     /// row of the type `access` names at once inside an action slice/aggregate.
     #[must_use]
     pub fn unconditional_slice(&self, caller: &Caller, access: &AccessRequest) -> bool {
+        self.unconditional_with(true, caller, access)
+    }
+
+    fn unconditional_with(&self, slice: bool, caller: &Caller, access: &AccessRequest) -> bool {
         let resource = access.resource();
-        self.permits_inner(
-            true,
-            caller,
-            access.scope(),
-            (&resource.object_type, &resource.id, &resource.scope),
-            access.capability(),
-            ReadStage::Row(&BTreeMap::new()),
-        )
+        self.descendants
+            .get(&resource.object_type)
+            .is_none_or(|types| {
+                types.iter().all(|concrete| {
+                    self.permits_inner(
+                        slice,
+                        caller,
+                        access.scope(),
+                        (concrete, &resource.id, &resource.scope),
+                        access.capability(),
+                        ReadStage::Row(&BTreeMap::new()),
+                    )
+                })
+            })
     }
 
     /// Whether the declared rules let `caller` read `(object_type, id)` in
@@ -506,22 +544,56 @@ impl DeclaredReads {
         capability: &str,
         stage: ReadStage<'_>,
     ) -> bool {
-        if !self.governs(object_type) {
+        let Some(&depth) = self.governed.get(object_type) else {
             return true;
-        }
-        let compiled = if allow_slice {
+        };
+        let Some(scope) = scope else {
+            return false;
+        };
+        let layers = if allow_slice {
             &self.slice_compiled
         } else {
             &self.compiled
         };
-        let (Some(compiled), Some(scope)) = (compiled, scope) else {
-            return false;
-        };
+        layers
+            .iter()
+            .take(depth)
+            .enumerate()
+            .all(|(layer, compiled)| {
+                compiled.as_ref().is_some_and(|compiled| {
+                    self.permits_layer(
+                        (allow_slice, layer),
+                        compiled,
+                        caller,
+                        scope,
+                        (object_type, id, resource_scope),
+                        capability,
+                        stage,
+                    )
+                })
+            })
+    }
+
+    fn permits_layer(
+        &self,
+        (allow_slice, layer): (bool, usize),
+        compiled: &Compiled,
+        caller: &Caller,
+        scope: &ScopeKey,
+        (object_type, id, resource_scope): (&str, &str, &ScopeKey),
+        capability: &str,
+        stage: ReadStage<'_>,
+    ) -> bool {
         let (rows, policy, values) = match stage {
             ReadStage::Collection => (false, &compiled.collection, None),
             ReadStage::Row(values) => (true, &compiled.rows, Some(values)),
         };
-        let Some(pdp) = self.pdp(allow_slice, rows, policy, &caller.subject_id, scope) else {
+        let Some(pdp) = self.pdp(
+            (allow_slice, rows, layer),
+            policy,
+            &caller.subject_id,
+            scope,
+        ) else {
             return false;
         };
         let principal = if policy.principal_id {
@@ -560,13 +632,12 @@ impl DeclaredReads {
     /// kept. `None` (deny) when the grant does not compile.
     fn pdp(
         &self,
-        allow_slice: bool,
-        rows: bool,
+        (allow_slice, rows, layer): (bool, bool, usize),
         policy: &Stage,
         subject: &str,
         scope: &ScopeKey,
     ) -> Option<Arc<Pdp>> {
-        let key: PdpKey = (allow_slice, rows, subject.to_owned(), scope.clone());
+        let key: PdpKey = (allow_slice, rows, layer, subject.to_owned(), scope.clone());
         let mut kept = self
             .pdps
             .lock()
@@ -687,8 +758,7 @@ pub fn compile_artifacts(artifacts: &[ArtifactEnvelope]) -> Result<DeclaredReads
         norn_api::kernel_set::kernel_model(artifacts).map_err(|error| format!("{error:?}"))?;
     let served = norn_api::action_admission::prepare_action_model_for(&model, artifacts)
         .map_err(|refusal| refusal.explanation)?;
-    let types: Vec<ObjectTypeDef> = served.object_types().cloned().collect();
-    DeclaredReads::compile(&types, artifacts).map_err(|error| error.0)
+    DeclaredReads::compile_model(&served, artifacts).map_err(|error| error.0)
 }
 
 /// [`compile_artifacts`] of one revision's canonical set.

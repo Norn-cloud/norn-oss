@@ -69,7 +69,7 @@ impl LocalActor {
     }
 
     pub(super) fn is_valid(&self) -> bool {
-        !self.user_id.trim().is_empty()
+        !matches!(self.user_id.trim(), "" | "*")
             && self.represents.as_ref().is_none_or(|resource| {
                 !resource.object_type.as_str().trim().is_empty() && !resource.key.trim().is_empty()
             })
@@ -236,7 +236,8 @@ impl Authorizer for LocalPolicy {
             return Err(read_denied());
         };
         let resource = request.access.resource();
-        if resource.scope.org != self.scope.org_id
+        if request.access.scope() != Some(&resource.scope)
+            || resource.scope.org != self.scope.org_id
             || resource.scope.environment.as_deref() != Some(self.scope.environment_id.as_str())
             || resource.scope.tenant.is_some()
             || resource.scope.workspace.is_some()
@@ -290,11 +291,11 @@ impl Authorizer for LocalPolicy {
             .authorize_slice_read(
                 &actor,
                 request.target.object_type.as_str(),
-                &EvalStage::Kernel {
-                    cell_scope: &self.scope,
-                    request_scope: request.scope,
+                &EvalStage::Read {
+                    scope: &self.scope,
                     target_type: request.target.object_type.as_str(),
                     target_values: request.target_values,
+                    relations: None,
                 },
             )
             .map_err(|_denied| ActionDenial::Invisible)?;
@@ -324,17 +325,7 @@ impl Authorizer for LocalPolicy {
         // Aggregates, link lists and predicate lists read many rows: they need
         // full read of every type they can return, decided without touching
         // rows, so a hidden row can never change their outcome or refusal.
-        let multi_row = request
-            .action
-            .aggregates
-            .iter()
-            .any(|aggregate| aggregate.object_type == *request.object_type)
-            || request
-                .action
-                .slice
-                .iter()
-                .any(|entry| entry.is_list() && entry.object_type == *request.object_type);
-        if multi_row
+        if request.is_multi_row()
             && !snapshot.authorize_full_slice_read(
                 &actor,
                 request.object_type.as_str(),
