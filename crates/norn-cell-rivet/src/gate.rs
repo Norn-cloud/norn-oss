@@ -30,7 +30,7 @@ use tokio::sync::{Mutex, OnceCell};
 use tokio::time::Instant;
 
 use crate::actor::now_ms;
-use crate::config::HostConfig;
+use crate::config::{HostConfig, HostProfile};
 use crate::egress::outbound_client;
 use crate::jwks::fetch_jwks;
 
@@ -56,6 +56,7 @@ pub enum Admission {
 struct Tokens {
     jwks_url: String,
     issuer: String,
+    profile: HostProfile,
     http: reqwest::Client,
     keys: OnceCell<IssuerKeys>,
     /// When the last cold-start JWKS fetch failed, on the monotonic
@@ -96,16 +97,26 @@ impl Gate {
     /// # Errors
     /// The outbound HTTP client cannot be built.
     pub fn new(config: &HostConfig) -> Result<Self> {
-        let mode = match (&config.issuer, &config.jwks_url) {
-            (Some(issuer), Some(jwks_url)) => Mode::Tokens(Box::new(Tokens {
-                jwks_url: jwks_url.clone(),
-                issuer: issuer.clone(),
-                http: outbound_client()?,
-                keys: OnceCell::new(),
-                cold_backoff: Mutex::new(None),
-            })),
-            (None, None) if norn_cell_do::fixtures_enabled() => Mode::Fixtures,
-            _ => Mode::Closed,
+        let mode = if config.profile_invalid {
+            Mode::Closed
+        } else {
+            match (&config.issuer, &config.jwks_url) {
+                (Some(issuer), Some(jwks_url)) => Mode::Tokens(Box::new(Tokens {
+                    jwks_url: jwks_url.clone(),
+                    issuer: issuer.clone(),
+                    profile: config.profile,
+                    http: outbound_client()?,
+                    keys: OnceCell::new(),
+                    cold_backoff: Mutex::new(None),
+                })),
+                (None, None)
+                    if config.profile == HostProfile::Standard
+                        && norn_cell_do::fixtures_enabled() =>
+                {
+                    Mode::Fixtures
+                }
+                _ => Mode::Closed,
+            }
         };
         Ok(Self { mode })
     }
@@ -117,7 +128,9 @@ impl Gate {
         let tokens = match &self.mode {
             Mode::Fixtures => return Admission::Admit,
             Mode::Closed => {
-                tracing::debug!("the gate denied a request (no issuer configured)");
+                tracing::debug!(
+                    "the gate denied a request (no issuer configured or invalid host profile)"
+                );
                 return Admission::Unavailable;
             }
             Mode::Tokens(tokens) => &**tokens,
@@ -133,6 +146,15 @@ impl Gate {
             );
             return Admission::Deny;
         };
+        if !tokens.profile.admits_scope(scope) {
+            tracing::debug!(
+                org_id = %scope.org_id,
+                environment_id = %scope.environment_id,
+                profile = ?tokens.profile,
+                "the gate denied a request (scope not admitted by host profile)"
+            );
+            return Admission::Deny;
+        }
         let Some(keys) = cold_keys(tokens).await else {
             return Admission::Unavailable;
         };
@@ -197,9 +219,14 @@ async fn cold_keys(tokens: &Tokens) -> Option<&IssuerKeys> {
             return None;
         }
     };
-    let new_keys = match IssuerKeys::new(&tokens.issuer, &fetched.text, fetched.at / 1000)
-        .map_err(|refused| anyhow::anyhow!(refused.message))
-        .context("the issuer's JWKS is unusable")
+    let new_keys = match IssuerKeys::with_roles(
+        &tokens.issuer,
+        &fetched.text,
+        tokens.profile.role_table(),
+        fetched.at / 1000,
+    )
+    .map_err(|refused| anyhow::anyhow!(refused.message))
+    .context("the issuer's JWKS is unusable")
     {
         Ok(keys) => keys,
         Err(error) => {

@@ -39,5 +39,8 @@ module projection_trust {
   def mismatchRefuses = if (command == "reopen")
     ((not(chainIntact) or projected != folded) implies outcome == "refuse") else true
   def invariant = verifiedFold and mismatchRefuses
+  // Explicit-check bound: an execution of up to 8 steps reaches projected <= 12 (at most four
+  // appends of 2 and four tampers), so this covers every such execution.
+  def projectionBound = projected <= 12
   temporal safety = always(invariant)
 }

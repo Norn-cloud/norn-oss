@@ -480,7 +480,8 @@ fn check_decision_lifecycle_writes(
         }
     }
     if ops.contains(&FactChangeOp::Transition) {
-        findings.extend(transition_findings(artifact, schema, &resolved));
+        let scope = fact_literals::transition_scope(artifact);
+        findings.extend(transition_findings(artifact, schema, &resolved, &scope));
     }
     findings.extend(fact_literals::literal_findings(artifact, schema, &resolved));
 }
@@ -509,16 +510,19 @@ pub fn fact_decisions<'a>(
 /// checked per target object type: a lifecycle in the `lifecycle`
 /// enum must be declared by at least one object type the decision writes
 /// ([`codes::NOT_A_LIFECYCLE`]), and every id in the `transition` enum by
-/// that lifecycle of **every** written type that declares it
-/// ([`codes::UNKNOWN_TRANSITION`]). A written type without the lifecycle
-/// (a created ledger row, a patched balance) is not a transition target, so
-/// it no longer forces every type of the decision to share one machine. The
-/// kernel resolves each transition against its object's own type at commit,
-/// and literal records are checked per record (`fact_literals.rs`).
+/// that lifecycle of its scoped target types when the graph's fact-emitting
+/// sites are statically closed over literal `(objectType, lifecycle,
+/// transition)` records, or otherwise of **every** written type that declares
+/// the lifecycle ([`codes::UNKNOWN_TRANSITION`]). A written type without the
+/// lifecycle (a created ledger row, a patched balance) is not a transition
+/// target, so it no longer forces every type of the decision to share one
+/// machine. The kernel resolves each transition against its object's own type
+/// at commit, and literal records are checked per record (`fact_literals.rs`).
 fn transition_findings(
     artifact: &ArtifactEnvelope,
     schema: &FactSchema<'_>,
     resolved: &[fact_literals::Resolved<'_>],
+    scope: &fact_literals::TransitionScope,
 ) -> Vec<Diagnostic> {
     let transitions = schema.values("transition").unwrap_or_default();
     let mut findings = Vec::new();
@@ -557,7 +561,24 @@ fn transition_findings(
             continue;
         }
         for (transition_index, id) in transitions.iter().enumerate() {
-            for (kind, effective) in &declaring {
+            let scoped = match scope.targets_for(property, id) {
+                Some(targets) => {
+                    let matched: Vec<(&str, &EffectiveLifecycle)> = declaring
+                        .iter()
+                        .copied()
+                        .filter(|(kind, _)| targets.contains(*kind))
+                        .collect();
+                    if matched.is_empty() {
+                        None
+                    } else {
+                        Some(matched)
+                    }
+                }
+                None if scope.fires_transition_anywhere(id) => continue,
+                None => None,
+            };
+            let checked = scoped.as_deref().unwrap_or(&declaring);
+            for (kind, effective) in checked {
                 let declared = effective
                     .lifecycle
                     .transitions

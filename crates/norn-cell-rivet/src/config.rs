@@ -4,7 +4,125 @@
 
 use std::sync::{Arc, OnceLock};
 
+use norn_api::authz::ReadCapability;
+use norn_api::principal::{RoleTable, STUDIO_ROLES};
+use norn_api::scope::CellScope;
 use norn_cell::engine_release::{EngineVersion, STORAGE_VERSION, UPGRADES_FROM};
+use norn_cell_do::policy::{DEMO_GRANTS, GrantTable};
+
+/// Cell Zero's own organization id (`registry/packs/cloud/actions.ts`).
+pub const CELL_ZERO_ORG: &str = "norn_cloud";
+
+/// Norn Cloud's control-plane ("Cell Zero") roles (`cloud.access.policy`).
+///
+/// - `cloud.viewer`: read-only access (users or service keys).
+/// - `cloud.operator`: reads plus cell request and drain (users or service keys).
+/// - `cloud.reconciler`: reads plus provisioning transitions and quota recount
+///   (service keys or users).
+/// - `cloud.admin`: organizations, quotas, API keys, definition writes and cell
+///   provisioning (human users only; never a service key).
+pub const CELL_ZERO_ROLES: RoleTable = RoleTable {
+    version: "cell-zero-roles/1",
+    entries: &[
+        ("cloud.viewer", &["cloud.viewer"], true),
+        ("cloud.operator", &["cloud.operator"], true),
+        ("cloud.reconciler", &["cloud.reconciler"], true),
+        ("cloud.admin", &["cloud.admin"], false),
+    ],
+};
+
+/// Cell Zero's host read, definition-write, and provisioning grant table over
+/// [`CELL_ZERO_ROLES`].
+///
+/// Every declared `cloud.*` role holds `Population` and `Values` capabilities
+/// so the cloud pack's declared `norn.read` rules (`cloud.access.policy`:
+/// `read_orgs`, `read_cells`, `read_keys`) govern reads of `cloud.Organization`,
+/// `cloud.CellInstance`, and `cloud.ApiKey`, and so `cloud.operator`,
+/// `cloud.reconciler`, and `cloud.admin` can perform fenced slice/aggregate
+/// reads inside their governed actions. Only `cloud.admin` holds `Sources`,
+/// definition-write, and cell-provisioning authority. Non-cloud roles hold
+/// nothing and fail closed.
+pub const CELL_ZERO_GRANTS: GrantTable = GrantTable {
+    version: "norn-cell-zero-grants/1",
+    entries: &[
+        (
+            "cloud.viewer",
+            &[ReadCapability::Population, ReadCapability::Values],
+        ),
+        (
+            "cloud.operator",
+            &[ReadCapability::Population, ReadCapability::Values],
+        ),
+        (
+            "cloud.reconciler",
+            &[ReadCapability::Population, ReadCapability::Values],
+        ),
+        (
+            "cloud.admin",
+            &[
+                ReadCapability::Population,
+                ReadCapability::Values,
+                ReadCapability::Sources,
+            ],
+        ),
+    ],
+    definition_writers: &["cloud.admin"],
+    provisioners: &["cloud.admin"],
+};
+
+/// The host's identity and grant profile, pinned by `NORN_HOST_PROFILE`
+/// (never chosen by a request).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum HostProfile {
+    /// Standard multi-tenant Studio host ([`STUDIO_ROLES`], [`DEMO_GRANTS`]).
+    #[default]
+    Standard,
+    /// Norn Cloud's control plane ("Cell Zero"): serves only [`CELL_ZERO_ORG`],
+    /// maps verified JWT tokens through [`CELL_ZERO_ROLES`], and grants access
+    /// through [`CELL_ZERO_GRANTS`] alongside the cloud pack's declared
+    /// `norn.read` policy.
+    CellZero,
+}
+
+impl HostProfile {
+    /// Parse a `NORN_HOST_PROFILE` environment value. Returns `None` for any
+    /// unrecognized value so the host fails closed.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim() {
+            "standard" => Some(Self::Standard),
+            "cell_zero" | "cell-zero" => Some(Self::CellZero),
+            _ => None,
+        }
+    }
+
+    /// The declared token role table for this profile.
+    #[must_use]
+    pub const fn role_table(self) -> &'static RoleTable {
+        match self {
+            Self::Standard => &STUDIO_ROLES,
+            Self::CellZero => &CELL_ZERO_ROLES,
+        }
+    }
+
+    /// The declared host grant table for this profile.
+    #[must_use]
+    pub const fn grant_table(self) -> &'static GrantTable {
+        match self {
+            Self::Standard => &DEMO_GRANTS,
+            Self::CellZero => &CELL_ZERO_GRANTS,
+        }
+    }
+
+    /// Whether this profile serves cells of `scope`.
+    #[must_use]
+    pub fn admits_scope(self, scope: &CellScope) -> bool {
+        match self {
+            Self::Standard => true,
+            Self::CellZero => scope.org_id == CELL_ZERO_ORG,
+        }
+    }
+}
 
 /// Stages a `fixtures` build may serve.
 pub const FIXTURE_STAGES: &[&str] = &["smoke", "test"];
@@ -81,6 +199,12 @@ pub(crate) const fn admission_floor(channel: &[RivetkitRelease]) -> u32 {
 /// Everything the host reads from its environment.
 #[derive(Clone, Default)]
 pub struct HostConfig {
+    /// `NORN_HOST_PROFILE`: the host's identity and grant profile
+    /// (`standard` by default, or `cell_zero` / `cell-zero` for Cell Zero).
+    pub profile: HostProfile,
+    /// Set when `NORN_HOST_PROFILE` carried an unrecognized value: the gate
+    /// and cell open fail closed instead of falling back to `standard`.
+    pub profile_invalid: bool,
     /// `NORN_HOST_ISSUER`: the token issuer; required without `fixtures`.
     pub issuer: Option<String>,
     /// `NORN_HOST_JWKS_URL`: the issuer's pinned key document.
@@ -139,6 +263,8 @@ impl HostConfig {
 impl std::fmt::Debug for HostConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HostConfig")
+            .field("profile", &self.profile)
+            .field("profile_invalid", &self.profile_invalid)
             .field("issuer", &self.issuer)
             .field("jwks_url", &self.jwks_url)
             .field("olap_url", &self.olap_url)
@@ -157,6 +283,20 @@ impl HostConfig {
     /// Read the configuration from the environment.
     #[must_use]
     pub fn from_env() -> Self {
+        let (profile, profile_invalid) = match var("NORN_HOST_PROFILE") {
+            None => (HostProfile::Standard, false),
+            Some(raw) => {
+                if let Some(profile) = HostProfile::parse(&raw) {
+                    (profile, false)
+                } else {
+                    tracing::error!(
+                        value = %raw,
+                        "NORN_HOST_PROFILE is not recognized; host will fail closed"
+                    );
+                    (HostProfile::Standard, true)
+                }
+            }
+        };
         let stage = var("NORN_STAGE");
         let connect_vars = std::env::vars()
             .filter(|(name, _)| {
@@ -182,6 +322,8 @@ impl HostConfig {
             && stage.as_deref() == Some("test")
             && var("NORN_CONFORMANCE").as_deref() == Some("synthetic");
         Self {
+            profile,
+            profile_invalid,
             issuer: var("NORN_HOST_ISSUER"),
             jwks_url: var("NORN_HOST_JWKS_URL"),
             lineage_key: var("NORN_LINEAGE_KEY"),
@@ -262,87 +404,247 @@ pub fn check_engine_transport(endpoint: &str, plaintext: Option<&str>) -> Result
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{
-        PLAINTEXT_SINGLE_HOST, RIVETKIT_CHANNEL, RIVETKIT_VERSION, check_engine_transport,
-    };
-    use norn_cell::engine_release::STORAGE_VERSION;
+pub(crate) mod tests {
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+    use ed25519_dalek::{Signer as _, SigningKey};
+    use norn_api::authz::{AccessRequest, Authorizer as _, Operation};
+    use norn_cell_do::policy::{Caller, CallerSlot, Provisioners, collection_access};
+    use norn_cell_do::principal::{IssuerKeys, PrincipalResolver as _, TokenPrincipals};
+    use serde_json::json;
+
+    use super::*;
+
+    const ISSUER: &str = "https://cloud.test";
+    const NOW: u64 = 1_770_000_000;
+    const CLOUD_TYPES: [&str; 3] = ["cloud.Organization", "cloud.CellInstance", "cloud.ApiKey"];
+
+    pub(crate) fn make_jwks(s: &SigningKey, kid: &str) -> String {
+        let x = URL_SAFE_NO_PAD.encode(s.verifying_key().as_bytes());
+        json!({"keys":[{"kty":"OKP","crv":"Ed25519","alg":"EdDSA","kid":kid,"x":x}]}).to_string()
+    }
+
+    pub(crate) fn sign_jwt(s: &SigningKey, kid: &str, claims: &serde_json::Value) -> String {
+        let head = URL_SAFE_NO_PAD.encode(json!({"alg":"EdDSA","kid":kid}).to_string());
+        let body = URL_SAFE_NO_PAD.encode(claims.to_string());
+        let sig = URL_SAFE_NO_PAD.encode(s.sign(format!("{head}.{body}").as_bytes()).to_bytes());
+        format!("{head}.{body}.{sig}")
+    }
+
+    fn jwt(s: &SigningKey, sub: &str, kind: &str, org: &str, role: &str, amr: &str) -> String {
+        let claims = json!({"iss":ISSUER,"aud":"norn-host","sub":sub,"iat":NOW.saturating_sub(10),
+            "exp":NOW.saturating_add(280),"norn":{"kind":kind,"org":org,"role":role,"amr":amr}});
+        sign_jwt(s, "k1", &claims)
+    }
+
+    #[test]
+    fn host_profile_parsing_and_scope_admission() {
+        let (st, cz) = (HostProfile::Standard, HostProfile::CellZero);
+        for (raw, want) in [
+            ("standard", Some(st)),
+            ("cell_zero", Some(cz)),
+            (" cell-zero ", Some(cz)),
+            ("", None),
+            ("cloud", None),
+            ("CELL_ZERO", None),
+        ] {
+            assert_eq!(HostProfile::parse(raw), want, "{raw}");
+        }
+        for (org, env, ok) in [
+            (CELL_ZERO_ORG, "prod", true),
+            ("org_demo", "dev", false),
+            ("org_tenant", "prod", false),
+        ] {
+            let s = CellScope {
+                org_id: org.to_owned(),
+                environment_id: env.to_owned(),
+            };
+            assert!(cz.admits_scope(&s) == ok && st.admits_scope(&s));
+        }
+        assert_eq!(
+            (cz.role_table().version, cz.grant_table().version),
+            (CELL_ZERO_ROLES.version, CELL_ZERO_GRANTS.version)
+        );
+        assert_eq!(
+            (st.role_table().version, st.grant_table().version),
+            (STUDIO_ROLES.version, DEMO_GRANTS.version)
+        );
+    }
+
+    fn assert_cell_zero_refusals(
+        s: &SigningKey,
+        sc: &CellScope,
+        slot: &CallerSlot,
+        p: &TokenPrincipals,
+        prov: &Provisioners,
+        reads: &norn_cell_do::reads::DeclaredReads,
+    ) {
+        let grants = HostProfile::CellZero.grant_table();
+        assert!(p.resolve(None, NOW).is_none() && slot.current().is_none());
+        let anon = AccessRequest {
+            scope: sc,
+            actor: None,
+            operation: Operation::ProvisionCell,
+        };
+        assert!(prov.authorize(&anon).is_err());
+        for (kind, org, role, amr) in [
+            ("user", CELL_ZERO_ORG, "owner", "password"),
+            ("user", CELL_ZERO_ORG, "admin", "password"),
+            ("user", CELL_ZERO_ORG, "member", "password"),
+            ("user", CELL_ZERO_ORG, "viewer", "password"),
+            ("service", CELL_ZERO_ORG, "cloud.admin", "api_key"),
+            ("service", "org_other", "cloud.reconciler", "api_key"),
+        ] {
+            let auth = format!("Bearer {}", jwt(s, "u1", kind, org, role, amr));
+            assert!(p.resolve(Some(&auth), NOW).is_none() && slot.current().is_none());
+            p.end_request();
+        }
+        let out = Caller {
+            subject_id: "user:outsider".to_owned(),
+            roles: vec!["owner".to_owned()],
+            actor_kind: "user",
+            role_table: STUDIO_ROLES.version,
+            accountable_person: None,
+        };
+        assert_eq!(grants.capabilities(&out.roles), Vec::new());
+        assert!(!grants.writes_definitions(&out.roles) && !grants.provisions(&out.roles));
+        assert!(CLOUD_TYPES.iter().all(|t| !reads.permits_request(
+            &out,
+            &collection_access(sc, &out.subject_id, ReadCapability::Population, t)
+        )));
+    }
+
+    #[test]
+    fn cell_zero_authz_rejects_foreign_and_retains_roles_across_jwks_refresh() {
+        let s = SigningKey::from_bytes(&[7; 32]);
+        let doc = make_jwks(&s, "k1");
+        let sc = CellScope {
+            org_id: CELL_ZERO_ORG.to_owned(),
+            environment_id: "prod".to_owned(),
+        };
+        let slot = Arc::new(CallerSlot::default());
+        let rt = HostProfile::CellZero.role_table();
+        let p = TokenPrincipals::with_roles(ISSUER, &doc, rt, sc.clone(), Arc::clone(&slot), NOW)
+            .expect("principals");
+        let set = format!(
+            "[{},{},{},{}]",
+            include_str!("../../../registry/packs/cloud/artifacts/cloud.Organization.entity.json"),
+            include_str!("../../../registry/packs/cloud/artifacts/cloud.CellInstance.entity.json"),
+            include_str!("../../../registry/packs/cloud/artifacts/cloud.ApiKey.entity.json"),
+            include_str!("../../../registry/packs/cloud/artifacts/cloud.access.policy.json"),
+        );
+        let reads = norn_cell_do::reads::compile_set(&set).expect("cloud reads");
+        let grants = HostProfile::CellZero.grant_table();
+        let prov = Provisioners::new(grants, Arc::clone(&slot));
+        assert!(CLOUD_TYPES.iter().all(|t| reads.governs(t)));
+        for (sub, kind, role, amr, admin) in [
+            (
+                "reconciler-1",
+                "service",
+                "cloud.reconciler",
+                "api_key",
+                false,
+            ),
+            ("viewer-1", "user", "cloud.viewer", "password", false),
+            ("operator-1", "service", "cloud.operator", "api_key", false),
+            ("admin-1", "user", "cloud.admin", "password", true),
+        ] {
+            let auth = format!("Bearer {}", jwt(&s, sub, kind, CELL_ZERO_ORG, role, amr));
+            let sub_id = p.resolve(Some(&auth), NOW).expect(role);
+            let c = slot.current().expect("caller");
+            assert_eq!(
+                (&sub_id, c.actor_kind, c.role_table),
+                (&format!("{kind}:{sub}"), kind, CELL_ZERO_ROLES.version)
+            );
+            assert_eq!(c.roles, [role]);
+            let caps = grants.capabilities(&c.roles);
+            if role == "cloud.reconciler" {
+                assert_eq!(caps, [ReadCapability::Population, ReadCapability::Values]);
+                assert_eq!(DEMO_GRANTS.capabilities(&c.roles), Vec::new());
+            }
+            let src = caps.contains(&ReadCapability::Sources);
+            assert_eq!(
+                (
+                    grants.writes_definitions(&c.roles),
+                    grants.provisions(&c.roles),
+                    src
+                ),
+                (admin, admin, admin)
+            );
+            for t in CLOUD_TYPES {
+                for cap in [ReadCapability::Population, ReadCapability::Values] {
+                    assert!(
+                        reads.permits_request(&c, &collection_access(&sc, &c.subject_id, cap, t))
+                    );
+                }
+            }
+            let req = AccessRequest {
+                scope: &sc,
+                actor: Some(&sub_id),
+                operation: Operation::ProvisionCell,
+            };
+            assert_eq!(prov.authorize(&req).is_ok(), admin);
+            p.end_request();
+        }
+        assert_cell_zero_refusals(&s, &sc, &slot, &p, &prov, &reads);
+        let rec = jwt(
+            &s,
+            "reconciler-1",
+            "service",
+            CELL_ZERO_ORG,
+            "cloud.reconciler",
+            "api_key",
+        );
+        let stu = jwt(&s, "u1", "user", CELL_ZERO_ORG, "owner", "password");
+        let keys = IssuerKeys::with_roles(ISSUER, &doc, rt, NOW).expect("issuer keys");
+        for t in [NOW, NOW.saturating_add(60)] {
+            if t != NOW {
+                keys.replace_jwks(&doc, t).expect("jwks refresh");
+            }
+            assert!(
+                keys.principal(&rec, &sc, t).is_some() && keys.principal(&stu, &sc, t).is_none()
+            );
+        }
+    }
 
     #[test]
     fn engine_transport_refuses_cleartext_tokens_off_the_machine() {
-        let ok =
-            |endpoint: &str, flag: Option<&str>| check_engine_transport(endpoint, flag).is_ok();
-        assert!(ok("https://default:t@10.0.0.2:6420", None));
-        assert!(!ok("wss://default:t@lb.rivet.internal:6420", None));
-        assert!(ok("http://default:t@127.0.0.1:6420", None));
-        assert!(ok("http://default:t@[::1]:6420", None));
-        assert!(ok("http://default:t@localhost:6420", None));
-        assert!(ok("http://default:t@lb:6420", Some(PLAINTEXT_SINGLE_HOST)));
-        assert!(!ok("http://default:t@10.0.0.2:6420", None));
-        assert!(!ok("http://default:t@lb:6420", None));
-        assert!(!ok("http://default:t@10.0.0.2:6420", Some("1")));
-        assert!(!ok("ftp://default:t@10.0.0.2", None));
-        assert!(!ok("not a url", None));
+        let flag = Some(PLAINTEXT_SINGLE_HOST);
+        for (ep, f, ok) in [
+            ("https://default:t@10.0.0.2:6420", None, true),
+            ("wss://default:t@lb.rivet.internal:6420", None, false),
+            ("http://default:t@127.0.0.1:6420", None, true),
+            ("http://default:t@[::1]:6420", None, true),
+            ("http://default:t@localhost:6420", None, true),
+            ("http://default:t@lb:6420", flag, true),
+            ("http://default:t@10.0.0.2:6420", None, false),
+            ("http://default:t@lb:6420", None, false),
+            ("http://default:t@10.0.0.2:6420", Some("1"), false),
+            ("ftp://default:t@10.0.0.2", None, false),
+            ("not a url", None, false),
+        ] {
+            assert_eq!(check_engine_transport(ep, f).is_ok(), ok, "{ep}");
+        }
         let refused = check_engine_transport("http://default:secret-token@10.0.0.2:6420", None);
-        assert!(refused.is_err_and(|message| !message.contains("secret-token")));
+        assert!(refused.is_err_and(|m| !m.contains("secret-token")));
     }
 
-    /// The version `Cargo.lock` locks `name` at.
-    fn locked(name: &str) -> String {
-        let lock = include_str!("../Cargo.lock");
-        let entry = format!("name = \"{name}\"\n");
-        let (_, rest) = lock
-            .split_once(&entry)
-            .unwrap_or_else(|| panic!("{name} is not in Cargo.lock"));
-        rest.strip_prefix("version = \"")
-            .and_then(|v| v.split('"').next())
-            .unwrap_or_else(|| panic!("{name} has no version in Cargo.lock"))
-            .to_owned()
-    }
-
-    /// A `RivetKit` change in `Cargo.lock` fails here until
-    /// `RIVETKIT_VERSION` and `RIVETKIT_CHANNEL` name it, and the channel
-    /// admits a new entry only at a storage version above the last one's:
-    /// the `RivetKit` bump forces a storage version bump.
     #[test]
     fn rivetkit_pin_matches_the_lock_and_the_storage_version() {
+        let lock = include_str!("../Cargo.lock");
         for name in ["rivetkit", "rivetkit-core"] {
-            assert_eq!(
-                locked(name),
-                RIVETKIT_VERSION,
-                "{name} changed in Cargo.lock: bump STORAGE_VERSION, append a RIVETKIT_CHANNEL entry at it, and update RIVETKIT_VERSION (docs/platform/engine-upgrades.md)"
-            );
+            let ver = lock
+                .split_once(&format!("name = \"{name}\"\n"))
+                .and_then(|(_, r)| r.strip_prefix("version = \""))
+                .and_then(|v| v.split('"').next())
+                .expect("missing in Cargo.lock");
+            assert_eq!(ver, RIVETKIT_VERSION, "{name}");
         }
-        let manifest = include_str!("../Cargo.toml");
-        assert!(
-            manifest.contains(&format!("rivetkit = {{ version = \"={RIVETKIT_VERSION}\"")),
-            "Cargo.toml must pin rivetkit at ={RIVETKIT_VERSION}"
-        );
-        let last = RIVETKIT_CHANNEL
-            .last()
-            .expect("the channel lists this release");
-        assert_eq!(
-            last.rivetkit, RIVETKIT_VERSION,
-            "the last channel entry is this release"
-        );
-        assert!(
-            last.from_storage <= STORAGE_VERSION,
-            "the channel names storage version {} that this engine does not write ({STORAGE_VERSION})",
-            last.from_storage
-        );
-        for pair in RIVETKIT_CHANNEL.windows(2) {
-            assert!(
-                pair[0].from_storage < pair[1].from_storage,
-                "RivetKit {} starts at storage version {}, not above {}'s {}: a RivetKit change needs a storage version bump",
-                pair[1].rivetkit,
-                pair[1].from_storage,
-                pair[0].rivetkit,
-                pair[0].from_storage
-            );
-            assert_ne!(
-                pair[0].rivetkit, pair[1].rivetkit,
-                "a RivetKit release is listed once"
-            );
+        let pin = format!("rivetkit = {{ version = \"={RIVETKIT_VERSION}\"");
+        assert!(include_str!("../Cargo.toml").contains(&pin));
+        let last = RIVETKIT_CHANNEL.last().expect("channel lists this release");
+        assert!(last.rivetkit == RIVETKIT_VERSION && last.from_storage <= STORAGE_VERSION);
+        for p in RIVETKIT_CHANNEL.windows(2) {
+            assert!(p[0].from_storage < p[1].from_storage && p[0].rivetkit != p[1].rivetkit);
         }
     }
 }

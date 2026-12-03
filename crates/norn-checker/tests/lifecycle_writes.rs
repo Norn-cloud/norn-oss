@@ -165,83 +165,47 @@ fn lifecycle_fact_change_fixture_is_valid() {
 fn stored_property_writes_check_patch_and_set_contracts() {
     let entity = entity_with_mode();
     let checked = |rule| set_findings(vec![entity.clone(), rule]);
-    let write =
-        |value_schema, expression| stored_write_rule("patch", "mode", value_schema, expression);
+    let write = |schema, expr| stored_write_rule("patch", "mode", schema, expr);
+    let has_invalid = |r: Value| {
+        checked(r)
+            .iter()
+            .any(|(c, _)| c == codes::INVALID_STORED_PROPERTY_WRITE)
+    };
     let patch = "[{op: 'patch', objectType: 'commerce.PurchaseOrder', key: event.poNumber, patch: {mode: 'open'}}]";
-    assert_eq!(
-        checked(write(json!({ "type": "string" }), patch)),
-        Vec::new()
-    );
-
-    let invalid_literal = "[{op: 'patch', objectType: 'commerce.PurchaseOrder', key: event.poNumber, patch: {mode: 'bogus'}}]";
-    assert!(
-        checked(write(json!({ "type": "string" }), invalid_literal))
-            .iter()
-            .any(|(code, _)| code == codes::INVALID_STORED_PROPERTY_WRITE)
-    );
-
-    // A broad schema can carry a computed string. Admission checks its
-    // effective property contract at runtime, while exact schema enums are
-    // rejected here when they admit an invalid enum value.
+    let bogus = "[{op: 'patch', objectType: 'commerce.PurchaseOrder', key: event.poNumber, patch: {mode: 'bogus'}}]";
     let computed = "[{op: 'patch', objectType: 'commerce.PurchaseOrder', key: event.poNumber, patch: {mode: event.kind}}]";
+    assert_eq!(checked(write(json!({"type": "string"}), patch)), Vec::new());
+    assert!(has_invalid(write(json!({"type": "string"}), bogus)));
     assert_eq!(
-        checked(write(json!({ "type": "string" }), computed)),
+        checked(write(json!({"type": "string"}), computed)),
         Vec::new()
     );
-    assert!(
-        checked(write(
-            json!({ "type": "string", "enum": ["bogus"] }),
-            computed
-        ))
-        .iter()
-        .any(|(code, _)| code == codes::INVALID_STORED_PROPERTY_WRITE)
-    );
-
-    // An optional schema member is still writable and must be a property of
-    // the specific type the literal patch targets.
-    let mut unknown_field = write(json!({ "type": "string" }), patch);
+    assert!(has_invalid(write(
+        json!({"type": "string", "enum": ["bogus"]}),
+        computed
+    )));
+    let mut unknown_field = write(json!({"type": "string"}), patch);
     unknown_field["payload"]["outputSchema"]["properties"]["facts"]["items"]["properties"]["patch"]
-        ["properties"]["missing"] = json!({ "type": "string" });
-    assert!(
-        checked(unknown_field)
-            .iter()
-            .any(|(code, _)| code == codes::INVALID_STORED_PROPERTY_WRITE)
-    );
-
+        ["properties"]["missing"] = json!({"type": "string"});
+    assert!(has_invalid(unknown_field));
     let set = stored_write_rule(
         "set",
         "mode",
-        json!({ "type": "string" }),
+        json!({"type": "string"}),
         "[{op: 'set', objectType: 'commerce.PurchaseOrder', key: event.poNumber, property: 'mode', value: 'bogus'}]",
     );
-    assert!(
-        checked(set)
-            .iter()
-            .any(|(code, _)| code == codes::INVALID_STORED_PROPERTY_WRITE)
-    );
-}
-
-#[test]
-fn a_literal_create_does_not_disable_computed_patch_contract_checks() {
-    let mut rule = stored_write_rule(
+    assert!(has_invalid(set));
+    let mut create_and_event = stored_write_rule(
         "patch",
         "missing",
-        json!({ "type": "string" }),
+        json!({"type": "string"}),
         "[{op: 'create', objectType: 'commerce.PurchaseOrder', key: 'new', values: {}}, event]",
     );
-    let properties =
-        &mut rule["payload"]["outputSchema"]["properties"]["facts"]["items"]["properties"];
-    properties["op"]["enum"] = json!(["create", "patch"]);
-    properties["values"] = json!({
-        "type": "object", "properties": {}, "required": [], "additionalProperties": false
-    });
-    let findings = set_findings(vec![entity_with_mode(), rule]);
-    assert!(
-        findings
-            .iter()
-            .any(|(code, _)| code == codes::INVALID_STORED_PROPERTY_WRITE),
-        "literal create hid an unknown computed patch member: {findings:?}"
-    );
+    let props = &mut create_and_event["payload"]["outputSchema"]["properties"]["facts"]["items"]["properties"];
+    props["op"]["enum"] = json!(["create", "patch"]);
+    props["values"] =
+        json!({"type": "object", "properties": {}, "required": [], "additionalProperties": false});
+    assert!(has_invalid(create_and_event));
 }
 
 #[test]
@@ -295,65 +259,60 @@ fn scalar_table_patch_and_set_values_obey_the_effective_enum_contract() {
 
 #[test]
 fn lifecycle_fact_change_schema_is_the_canonical_record() {
-    // A member outside the fact change.
-    assert_eq!(
-        fact_change_findings(|items| items["properties"]["patches"] = json!({ "type": "string" })),
-        invalid("/properties/patches")
-    );
-    // A required member missing, and one declared but optional.
-    assert_eq!(
-        fact_change_findings(|items| {
-            items["properties"]
-                .as_object_mut()
-                .expect("object")
-                .remove("key");
-            items["required"] = json!(["op", "objectType"]);
-        }),
-        invalid("/properties")
-    );
-    assert_eq!(
-        fact_change_findings(|items| items["required"] = json!(["op", "key"])),
-        invalid("/required")
-    );
-    // `key` is a string; the enumerated members are string enums.
-    assert_eq!(
-        fact_change_findings(|items| items["properties"]["key"] = json!({ "type": "integer" })),
-        invalid("/properties/key")
-    );
+    type SchemaCase = (fn(&mut Value), Vec<(String, String)>);
+    let cases: [SchemaCase; 8] = [
+        (
+            |i| i["properties"]["patches"] = json!({"type": "string"}),
+            invalid("/properties/patches"),
+        ),
+        (
+            |i| {
+                i["properties"].as_object_mut().expect("obj").remove("key");
+                i["required"] = json!(["op", "objectType"]);
+            },
+            invalid("/properties"),
+        ),
+        (
+            |i| i["required"] = json!(["op", "key"]),
+            invalid("/required"),
+        ),
+        (
+            |i| i["properties"]["key"] = json!({"type": "integer"}),
+            invalid("/properties/key"),
+        ),
+        (
+            |i| i["properties"]["values"] = json!({"type": "string"}),
+            invalid("/properties/values"),
+        ),
+        (
+            |i| {
+                i["properties"]["op"] =
+                    json!({"type": "string", "enum": ["create", "upsert", "transition"]});
+            },
+            invalid("/properties/op/enum/1"),
+        ),
+        (
+            |i| {
+                i["properties"]["op"] =
+                    json!({"type": "string", "enum": ["create", "transition", "set"]});
+            },
+            [invalid("/properties"), invalid("/properties")].concat(),
+        ),
+        (
+            |i| i["properties"]["op"] = json!({"type": "string", "enum": ["transition"]}),
+            invalid("/properties/values"),
+        ),
+    ];
+    for (mutate, expected) in cases {
+        assert_eq!(fact_change_findings(mutate), expected);
+    }
     for member in ["objectType", "lifecycle", "transition"] {
         assert_eq!(
-            fact_change_findings(|items| items["properties"][member] = json!({ "type": "string" })),
+            fact_change_findings(|i| i["properties"][member] = json!({"type": "string"})),
             invalid(&format!("/properties/{member}")),
             "{member}"
         );
     }
-    // `values` is a record.
-    assert_eq!(
-        fact_change_findings(|items| items["properties"]["values"] = json!({ "type": "string" })),
-        invalid("/properties/values")
-    );
-    // An unknown op.
-    assert_eq!(
-        fact_change_findings(|items| {
-            items["properties"]["op"] =
-                json!({ "type": "string", "enum": ["create", "upsert", "transition"] });
-        }),
-        invalid("/properties/op/enum/1")
-    );
-    // An emitted op without its members, and a member no emitted op carries.
-    assert_eq!(
-        fact_change_findings(|items| {
-            items["properties"]["op"] =
-                json!({ "type": "string", "enum": ["create", "transition", "set"] });
-        }),
-        [invalid("/properties"), invalid("/properties")].concat()
-    );
-    assert_eq!(
-        fact_change_findings(|items| {
-            items["properties"]["op"] = json!({ "type": "string", "enum": ["transition"] });
-        }),
-        invalid("/properties/values")
-    );
 }
 
 #[test]
@@ -425,58 +384,51 @@ fn input_enum_findings(action: Value) -> Vec<(String, String)> {
 
 #[test]
 fn an_enum_input_must_fit_the_enum_property_it_writes() {
-    let at = "/payload/inputSchema/properties/valuation_method/enum".to_owned();
-    // Equal, or a subset of, the property's declared values: admitted.
     for values in [
         json!(["fifo", "weighted_average", "standard"]),
         json!(["fifo"]),
     ] {
-        let action = upsert_with_input(
+        let a = upsert_with_input(
             "valuation_method",
-            json!({ "type": "string", "enum": values }),
+            json!({"type": "string", "enum": values}),
         );
-        assert_eq!(input_enum_findings(action), vec![]);
+        assert_eq!(input_enum_findings(a), vec![]);
     }
-    // A value the property does not declare: refused at the input's enum.
-    let action = upsert_with_input(
+    let sub = upsert_with_input(
         "valuation_method",
-        json!({ "type": "string", "enum": ["fifo", "lifo"] }),
+        json!({"type": "string", "enum": ["fifo", "lifo"]}),
     );
     assert_eq!(
-        input_enum_findings(action),
-        vec![("action.validation.input_enum_not_subset".to_owned(), at)]
+        input_enum_findings(sub),
+        vec![(
+            "action.validation.input_enum_not_subset".to_owned(),
+            "/payload/inputSchema/properties/valuation_method/enum".to_owned()
+        )]
     );
-    // An enum input that writes a text property, or no property at all, binds
-    // to nothing to check against.
-    for (field, schema) in [
-        ("so_number", json!({ "type": "string", "enum": ["SO-1"] })),
-        ("channel", json!({ "type": "string", "enum": ["web"] })),
-    ] {
-        let action = upsert_with_input(field, schema);
-        assert_eq!(
-            input_enum_findings(action),
-            vec![(
-                "action.validation.input_enum_unbound".to_owned(),
-                format!("/payload/inputSchema/properties/{field}/enum")
-            )]
-        );
-    }
-    for (schema, pointer) in [
+    let web = json!({"type": "string", "enum": ["web"]});
+    for (field, schema, ptr) in [
         (
-            json!({ "type": "array", "items": { "type": "string", "enum": ["web"] } }),
-            "/payload/inputSchema/properties/channel/items/enum",
+            "so_number",
+            json!({"type": "string", "enum": ["SO-1"]}),
+            "so_number/enum",
+        ),
+        ("channel", web.clone(), "channel/enum"),
+        (
+            "channel",
+            json!({"type": "array", "items": web}),
+            "channel/items/enum",
         ),
         (
-            json!({ "type": "array", "items": { "type": "array", "items": { "type": "string", "enum": ["web"] } } }),
-            "/payload/inputSchema/properties/channel/items/items/enum",
+            "channel",
+            json!({"type": "array", "items": {"type": "array", "items": {"type": "string", "enum": ["web"]}}}),
+            "channel/items/items/enum",
         ),
     ] {
-        let action = upsert_with_input("channel", schema);
         assert_eq!(
-            input_enum_findings(action),
+            input_enum_findings(upsert_with_input(field, schema)),
             vec![(
                 "action.validation.input_enum_unbound".to_owned(),
-                pointer.to_owned()
+                format!("/payload/inputSchema/properties/{ptr}")
             )]
         );
     }
@@ -542,22 +494,12 @@ fn effective_lifecycles_are_the_declared_list_narrowed_along_inheritance() {
 
 #[test]
 fn lifecycle_transitions_are_checked_against_the_effective_machine() {
-    // `reject` is declared by the purchase order but dropped by the rush
-    // subtype, so a decision that may fire it on either type is rejected for
-    // the subtype only.
     let mut rule = approval_rule();
     let items = &mut rule["payload"]["outputSchema"]["properties"]["facts"]["items"]["properties"];
     items["objectType"]["enum"] = json!(["commerce.PurchaseOrder", "commerce.RushPurchaseOrder"]);
     items["transition"]["enum"] = json!(["submit", "approve", "reject"]);
-    let mut rush = rush_purchase_order_entity();
-    rush["dependencies"] = json!([{
-        "artifactId": "commerce.PurchaseOrder.entity",
-        "kind": "entity",
-        "version": "0.1.0",
-        "required": true
-    }]);
     assert_eq!(
-        set_findings(vec![purchase_order_entity(), rush, rule]),
+        set_findings(vec![purchase_order_entity(), rush_with_dependency(), rule]),
         vec![(
             codes::UNKNOWN_TRANSITION.to_owned(),
             format!("{ITEMS}/properties/transition/enum/2")
@@ -565,49 +507,24 @@ fn lifecycle_transitions_are_checked_against_the_effective_machine() {
     );
 }
 
-/// The rush subtype as an entity artifact that depends on the purchase order.
 fn rush_with_dependency() -> Value {
     let mut rush = rush_purchase_order_entity();
-    rush["dependencies"] = json!([{
-        "artifactId": "commerce.PurchaseOrder.entity",
-        "kind": "entity",
-        "version": "0.1.0",
-        "required": true
-    }]);
+    rush["dependencies"] = json!([{"artifactId":"commerce.PurchaseOrder.entity","kind":"entity","version":"0.1.0","required":true}]);
     rush
 }
 
-/// A `fire_transition` action on `object_kind`, defined
-/// by `entity_artifact_id`: the submit-invoice fixture retargeted.
-fn transition_action(
-    object_kind: &str,
-    entity_artifact_id: &str,
-    lifecycle: &str,
-    transition: &str,
-) -> Value {
+fn transition_action(kind: &str, entity_id: &str, lifecycle: &str, transition: &str) -> Value {
     let mut action = read_json("ir/commerce-sales-order-submit-invoice.action.json");
     action["artifactId"] = json!("commerce.purchase_order.transition.action");
-    let payload = &mut action["payload"];
-    payload["actionId"] = json!("commerce.purchase_order.transition");
-    let schema = json!({
-        "type": "object",
-        "properties": { "po_number": { "type": "string" } },
-        "required": ["po_number"],
-        "additionalProperties": false
-    });
-    payload["inputSchema"] = schema.clone();
-    payload["outputSchema"] = schema;
-    payload["preconditions"] = json!(["len(po_number) > 0"]);
-    payload["writes"] = json!([{ "entityKind": object_kind, "change": "modified" }]);
-    payload["effectProgram"] = json!({
-        "kind": "fire_transition",
-        "objectIdField": "po_number",
-        "objectKind": object_kind,
-        "entityArtifactId": entity_artifact_id,
-        "entityArtifactVersion": "0.1.0",
-        "lifecycle": lifecycle,
-        "transition": transition
-    });
+    let p = &mut action["payload"];
+    p["actionId"] = json!("commerce.purchase_order.transition");
+    let schema = json!({"type":"object","properties":{"po_number":{"type":"string"}},"required":["po_number"],"additionalProperties":false});
+    p["inputSchema"] = schema.clone();
+    p["outputSchema"] = schema;
+    p["preconditions"] = json!(["len(po_number) > 0"]);
+    p["writes"] = json!([{"entityKind":kind,"change":"modified"}]);
+    p["effectProgram"] = json!({"kind":"fire_transition","objectIdField":"po_number","objectKind":kind,
+        "entityArtifactId":entity_id,"entityArtifactVersion":"0.1.0","lifecycle":lifecycle,"transition":transition});
     action
 }
 
@@ -616,54 +533,32 @@ fn series_purchase_order_entity() -> Value {
     entity["payload"]["objectType"]["properties"]
         .as_array_mut()
         .expect("properties")
-        .push(json!({ "id": "company", "type": { "kind": "text" } }));
+        .push(json!({"id": "company", "type": {"kind": "text"}}));
     entity["payload"]["objectType"]["identity"][0]["namingSeries"] = json!({
-        "pattern": "PO-{company}-{YYYY}{MM}{DD}-{#####}",
-        "timezone": "America/New_York",
-        "scopeFields": ["company"],
-        "resetPolicy": "day",
-        "gapPolicy": "gapless_within_commit"
+        "pattern": "PO-{company}-{YYYY}{MM}{DD}-{#####}", "timezone": "America/New_York",
+        "scopeFields": ["company"], "resetPolicy": "day", "gapPolicy": "gapless_within_commit"
     });
     entity
 }
 
-fn series_create_action(
-    object_id_required: bool,
-    scope_required: bool,
-    write_mode: &Value,
-) -> Value {
+fn series_create_action(id_req: bool, scope_req: bool, write_mode: &Value) -> Value {
     let mut action = read_json("ir/commerce-sales-order-submit-invoice.action.json");
     action["artifactId"] = json!("commerce.purchase_order.create.action");
     action["name"] = json!("Create purchase order");
-    let payload = &mut action["payload"];
-    payload["actionId"] = json!("commerce.purchase_order.create");
-    let required = match (object_id_required, scope_required) {
-        (true, true) => json!(["po_number", "company"]),
-        (true, false) => json!(["po_number"]),
-        (false, true) => json!(["company"]),
-        (false, false) => json!([]),
-    };
-    payload["inputSchema"] = json!({
-        "type": "object",
-        "properties": {
-            "po_number": { "type": "string" },
-            "company": { "type": "string" }
-        },
-        "required": required,
-        "additionalProperties": false
-    });
-    payload["preconditions"] = json!([]);
-    payload["writes"] = json!([
-        { "entityKind": "commerce.PurchaseOrder", "change": "created" }
-    ]);
-    payload["effectProgram"] = json!({
-        "kind": "upsert_input_object",
-        "objectIdField": "po_number",
-        "objectKind": "commerce.PurchaseOrder",
-        "entityArtifactId": "commerce.PurchaseOrder.entity",
-        "entityArtifactVersion": "0.1.0",
-        "writeMode": write_mode
-    });
+    let p = &mut action["payload"];
+    p["actionId"] = json!("commerce.purchase_order.create");
+    let mut req = Vec::new();
+    if id_req {
+        req.push("po_number");
+    }
+    if scope_req {
+        req.push("company");
+    }
+    p["inputSchema"] = json!({"type":"object","properties":{"po_number":{"type":"string"},"company":{"type":"string"}},"required":req,"additionalProperties":false});
+    p["preconditions"] = json!([]);
+    p["writes"] = json!([{"entityKind":"commerce.PurchaseOrder","change":"created"}]);
+    p["effectProgram"] = json!({"kind":"upsert_input_object","objectIdField":"po_number","objectKind":"commerce.PurchaseOrder",
+        "entityArtifactId":"commerce.PurchaseOrder.entity","entityArtifactVersion":"0.1.0","writeMode":write_mode});
     action
 }
 
@@ -739,105 +634,77 @@ fn update_only_declares_only_a_modify_and_never_targets_a_series_key() {
 
 #[test]
 fn optional_create_id_requires_a_matching_series_and_required_scope_inputs() {
-    let valid = series_create_action(false, true, &json!({ "kind": "create_only" }));
-    assert_eq!(
-        set_findings(vec![series_purchase_order_entity(), valid]),
-        Vec::new()
-    );
-
-    let no_series = series_create_action(false, true, &json!({ "kind": "create_only" }));
-    assert_eq!(
-        set_findings(vec![purchase_order_entity(), no_series]),
-        vec![(
-            norn_checker::action_set::codes::NAMING_SERIES_TARGET_MISMATCH.to_owned(),
-            "/payload/effectProgram/objectIdField".to_owned()
-        )]
-    );
-
-    let missing_scope = series_create_action(false, false, &json!({ "kind": "create_only" }));
-    assert_eq!(
-        set_findings(vec![series_purchase_order_entity(), missing_scope]),
-        vec![(
-            norn_checker::action_set::codes::NAMING_SERIES_TARGET_MISMATCH.to_owned(),
-            "/payload/inputSchema/properties/company".to_owned()
-        )]
-    );
-
-    let manual_id_create = series_create_action(true, true, &json!({ "kind": "create_only" }));
-    assert_eq!(
-        set_findings(vec![series_purchase_order_entity(), manual_id_create]),
-        vec![(
-            norn_checker::action_set::codes::NAMING_SERIES_TARGET_MISMATCH.to_owned(),
-            "/payload/effectProgram/objectIdField".to_owned()
-        )]
-    );
-
-    let mut wrong_required_id = series_create_action(true, true, &json!({ "kind": "create_only" }));
-    wrong_required_id["payload"]["effectProgram"]["objectIdField"] = json!("company");
-    assert_eq!(
-        set_findings(vec![series_purchase_order_entity(), wrong_required_id]),
-        vec![(
-            norn_checker::action_set::codes::NAMING_SERIES_TARGET_MISMATCH.to_owned(),
-            "/payload/effectProgram/objectIdField".to_owned()
-        )]
-    );
-
-    let manual_upsert = series_create_action(true, true, &json!({ "kind": "upsert" }));
-    assert_eq!(
-        set_findings(vec![series_purchase_order_entity(), manual_upsert]),
-        vec![
-            (
-                norn_checker::action_set::codes::NAMING_SERIES_TARGET_MISMATCH.to_owned(),
-                "/payload/effectProgram/writeMode".to_owned()
-            ),
-            (
-                norn_checker::action_set::codes::UNDECLARED_EFFECT_WRITE.to_owned(),
-                "/payload/effectProgram".to_owned()
-            )
-        ]
-    );
-
-    let mut wrong_upsert_id = series_create_action(true, true, &json!({ "kind": "upsert" }));
-    wrong_upsert_id["payload"]["effectProgram"]["objectIdField"] = json!("company");
+    use norn_checker::action_set::codes::{
+        NAMING_SERIES_TARGET_MISMATCH as MISMATCH, UNDECLARED_EFFECT_WRITE,
+    };
+    let pair = |code: &str, ptr: &str| (code.to_owned(), ptr.to_owned());
+    let (create, upsert) = (json!({"kind": "create_only"}), json!({"kind": "upsert"}));
+    let id_err = vec![pair(MISMATCH, "/payload/effectProgram/objectIdField")];
+    for (use_series, id_req, scope_req, mode, id_field, expected) in [
+        (true, false, true, &create, None, Vec::new()),
+        (false, false, true, &create, None, id_err.clone()),
+        (
+            true,
+            false,
+            false,
+            &create,
+            None,
+            vec![pair(MISMATCH, "/payload/inputSchema/properties/company")],
+        ),
+        (true, true, true, &create, None, id_err.clone()),
+        (true, true, true, &create, Some("company"), id_err.clone()),
+        (
+            true,
+            true,
+            true,
+            &upsert,
+            None,
+            vec![
+                pair(MISMATCH, "/payload/effectProgram/writeMode"),
+                pair(UNDECLARED_EFFECT_WRITE, "/payload/effectProgram"),
+            ],
+        ),
+    ] {
+        let entity = if use_series {
+            series_purchase_order_entity()
+        } else {
+            purchase_order_entity()
+        };
+        let mut action = series_create_action(id_req, scope_req, mode);
+        if let Some(f) = id_field {
+            action["payload"]["effectProgram"]["objectIdField"] = json!(f);
+        }
+        assert_eq!(set_findings(vec![entity, action]), expected);
+    }
+    let draft = json!({"kind": "draft_only", "lifecycle": "status", "state": "draft"});
+    for mode in [&upsert, &draft] {
+        let mut action = series_create_action(true, true, mode);
+        action["payload"]["effectProgram"]["objectIdField"] = json!("company");
+        assert!(set_findings(vec![series_purchase_order_entity(), action]).contains(&id_err[0]));
+    }
+    let mut derived = series_create_action(false, true, &create);
+    derived["payload"]["derive"] =
+        json!([{"field":"po_number","expression":"\"MANUAL\"","inputRequired":false}]);
     assert!(
-        set_findings(vec![series_purchase_order_entity(), wrong_upsert_id]).contains(&(
-            norn_checker::action_set::codes::NAMING_SERIES_TARGET_MISMATCH.to_owned(),
-            "/payload/effectProgram/objectIdField".to_owned()
-        ))
-    );
-
-    let mut wrong_draft_id = series_create_action(
-        true,
-        true,
-        &json!({ "kind": "draft_only", "lifecycle": "status", "state": "draft" }),
-    );
-    wrong_draft_id["payload"]["effectProgram"]["objectIdField"] = json!("company");
-    assert!(
-        set_findings(vec![series_purchase_order_entity(), wrong_draft_id]).contains(&(
-            norn_checker::action_set::codes::NAMING_SERIES_TARGET_MISMATCH.to_owned(),
-            "/payload/effectProgram/objectIdField".to_owned()
-        ))
+        set_findings(vec![series_purchase_order_entity(), derived])
+            .contains(&pair(MISMATCH, "/payload/derive/0/field"))
     );
 }
 
 #[test]
 fn a_transition_of_a_domain_engine_type_is_not_writable_by_an_action() {
     let mut order = read_json("ir/entity-v2/artifact-set/commerce-sales-order.entity.json");
-    order["payload"]["mutationAuthority"] =
-        json!({ "kind": "domain_engine", "domain": "inventory" });
-    let action = read_json("ir/commerce-sales-order-submit-invoice.action.json");
+    order["payload"]["mutationAuthority"] = json!({"kind": "domain_engine", "domain": "inventory"});
+    let code = norn_checker::action_set::codes::TARGET_NOT_WRITABLE.to_owned();
     assert_eq!(
-        set_findings(vec![order, action]),
-        [
-            "/payload/effectProgram/objectKind",
-            "/payload/writes/0/entityKind"
+        set_findings(vec![
+            order,
+            read_json("ir/commerce-sales-order-submit-invoice.action.json")
+        ]),
+        vec![
+            (code.clone(), "/payload/effectProgram/objectKind".to_owned()),
+            (code, "/payload/writes/0/entityKind".to_owned())
         ]
-        .into_iter()
-        .map(|pointer| (
-            norn_checker::action_set::codes::TARGET_NOT_WRITABLE.to_owned(),
-            pointer.to_owned()
-        ))
-        .collect::<Vec<_>>()
     );
 }
 
@@ -848,87 +715,68 @@ fn an_action_fires_from_the_source_states_of_the_objects_own_lifecycle() {
         envelope(rush_purchase_order_entity()),
     ];
     let catalog = ScopedView::uniform(&artifacts, &BTreeSet::new()).into_catalog();
-    let effective = |artifact_id: &str| {
-        catalog
-            .object_type(artifact_id)
-            .expect("defined")
-            .expect("available")
-    };
-    let order = effective("commerce.PurchaseOrder.entity");
-    let rush = effective("commerce.RushPurchaseOrder.entity");
-    let action = |object_kind: &str, transition: &str| -> ActionRoot {
+    let order = catalog
+        .object_type("commerce.PurchaseOrder.entity")
+        .expect("defined")
+        .expect("avail");
+    let rush = catalog
+        .object_type("commerce.RushPurchaseOrder.entity")
+        .expect("defined")
+        .expect("avail");
+    let action = |kind: &str, tr: &str| -> ActionRoot {
         serde_json::from_value(
-            transition_action(
-                object_kind,
-                "commerce.PurchaseOrder.entity",
-                "status",
-                transition,
-            )["payload"]
+            transition_action(kind, "commerce.PurchaseOrder.entity", "status", tr)["payload"]
                 .clone(),
         )
-        .expect("action payload decodes")
+        .expect("action")
     };
-    let values = |status: Option<&str>| -> JsonObject {
-        let mut values = json!({ "po_number": "PO-0001" });
-        if let Some(status) = status {
-            values["status"] = json!(status);
+    let vals = |status: Option<&str>| -> JsonObject {
+        let mut v = json!({"po_number": "PO-0001"});
+        if let Some(s) = status {
+            v["status"] = json!(s);
         }
-        serde_json::from_value(values).expect("values decode")
+        serde_json::from_value(v).expect("values")
     };
-    let refused = |member: &str, code: &str| {
-        vec![(code.to_owned(), format!("/payload/effectProgram/{member}"))]
-    };
+    let refused = |m: &str, c: &str| vec![(c.to_owned(), format!("/payload/effectProgram/{m}"))];
     let cancel = action("commerce.PurchaseOrder", "cancel");
-
-    // `cancel` leaves draft, submitted, and approved on a purchase order; the
-    // rush subtype narrows it to draft, and its objects follow their own
-    // (narrowed) lifecycle.
-    assert_eq!(
-        pairs(check_action_firing(
-            &cancel,
-            order,
-            &values(Some("submitted"))
-        )),
-        Vec::new()
-    );
-    assert_eq!(
-        pairs(check_action_firing(
+    let reject = action("commerce.PurchaseOrder", "reject");
+    let rush_cancel = action("commerce.RushPurchaseOrder", "cancel");
+    for (act, target, status, expected) in [
+        (&cancel, order, Some("submitted"), Vec::new()),
+        (
             &cancel,
             rush,
-            &values(Some("submitted"))
-        )),
-        refused("transition", UNDECLARED_WRITE)
-    );
-    assert_eq!(
-        pairs(check_action_firing(&cancel, rush, &values(Some("draft")))),
-        Vec::new()
-    );
-    // No state, an undeclared transition, and an object of another type all
-    // fail closed.
-    assert_eq!(
-        pairs(check_action_firing(&cancel, order, &values(None))),
-        refused("transition", UNDECLARED_WRITE)
-    );
-    assert_eq!(
-        pairs(check_action_firing(
-            &action("commerce.PurchaseOrder", "reject"),
-            rush,
-            &values(Some("submitted"))
-        )),
-        refused("transition", codes::UNKNOWN_TRANSITION)
-    );
-    assert_eq!(
-        pairs(check_action_firing(
-            &action("commerce.RushPurchaseOrder", "cancel"),
+            Some("submitted"),
+            refused("transition", UNDECLARED_WRITE),
+        ),
+        (&cancel, rush, Some("draft"), Vec::new()),
+        (
+            &cancel,
             order,
-            &values(Some("draft"))
-        )),
-        refused(
-            "objectKind",
-            norn_checker::action_set::codes::EFFECT_KIND_MISMATCH
-        )
-    );
-    // Only a transition effect is a firing.
+            None,
+            refused("transition", UNDECLARED_WRITE),
+        ),
+        (
+            &reject,
+            rush,
+            Some("submitted"),
+            refused("transition", codes::UNKNOWN_TRANSITION),
+        ),
+        (
+            &rush_cancel,
+            order,
+            Some("draft"),
+            refused(
+                "objectKind",
+                norn_checker::action_set::codes::EFFECT_KIND_MISMATCH,
+            ),
+        ),
+    ] {
+        assert_eq!(
+            pairs(check_action_firing(act, target, &vals(status))),
+            expected
+        );
+    }
     let mut upsert = cancel;
     upsert.effect_program = Some(ActionEffectProgram::UpsertInputObject {
         object_id_field: "po_number".to_owned(),
@@ -938,28 +786,8 @@ fn an_action_fires_from_the_source_states_of_the_objects_own_lifecycle() {
         write_mode: norn_ir::UpsertWriteMode::default(),
     });
     assert_eq!(
-        pairs(check_action_firing(
-            &upsert,
-            order,
-            &values(Some("received"))
-        )),
+        pairs(check_action_firing(&upsert, order, &vals(Some("received")))),
         Vec::new()
-    );
-}
-
-#[test]
-fn generated_series_key_cannot_be_written_by_input_derivation() {
-    let mut action = series_create_action(false, true, &json!({ "kind": "create_only" }));
-    action["payload"]["derive"] = json!([{
-        "field": "po_number",
-        "expression": "\"MANUAL\"",
-        "inputRequired": false
-    }]);
-    assert!(
-        set_findings(vec![series_purchase_order_entity(), action]).contains(&(
-            norn_checker::action_set::codes::NAMING_SERIES_TARGET_MISMATCH.to_owned(),
-            "/payload/derive/0/field".to_owned()
-        ))
     );
 }
 
@@ -981,59 +809,51 @@ fn heterogeneous_patch_example(expression: &str) -> Vec<Value> {
             json!({"kind":"decimal","scale":3}),
         ),
     ];
-    let mut artifacts = Vec::new();
-    for (kind, property, property_type) in &targets {
-        let mut entity = entity_with_mode();
-        entity["artifactId"] = json!(format!("{kind}.entity"));
-        entity["namespace"] = json!("jewelry");
-        entity["payload"]["objectType"]["name"] = json!(kind);
-        entity["payload"]["objectType"]["properties"]
-            .as_array_mut()
-            .expect("properties")
-            .push(json!({"id":property,"type":property_type}));
-        artifacts.push(entity);
-    }
+    let mut artifacts: Vec<Value> = targets
+        .iter()
+        .map(|(kind, prop, ty)| {
+            let mut entity = entity_with_mode();
+            entity["artifactId"] = json!(format!("{kind}.entity"));
+            entity["namespace"] = json!("jewelry");
+            entity["payload"]["objectType"]["name"] = json!(kind);
+            entity["payload"]["objectType"]["properties"]
+                .as_array_mut()
+                .expect("properties")
+                .push(json!({"id": prop, "type": ty}));
+            entity
+        })
+        .collect();
     let mut rule = stored_write_rule("patch", "eligible", json!({"type":"boolean"}), expression);
-    let properties =
-        &mut rule["payload"]["outputSchema"]["properties"]["facts"]["items"]["properties"];
-    properties["objectType"]["enum"] =
-        json!(targets.iter().map(|(kind, _, _)| kind).collect::<Vec<_>>());
-    properties["patch"]["properties"]["account_code"] = json!({"type":"string"});
-    properties["patch"]["properties"]["output_gross"] = json!({"type":"number"});
+    let props = &mut rule["payload"]["outputSchema"]["properties"]["facts"]["items"]["properties"];
+    props["objectType"]["enum"] = json!(targets.iter().map(|(k, _, _)| k).collect::<Vec<_>>());
+    props["patch"]["properties"]["account_code"] = json!({"type":"string"});
+    props["patch"]["properties"]["output_gross"] = json!({"type":"number"});
     artifacts.push(rule);
     artifacts
 }
 
 #[test]
-fn closed_exchange_patch_does_not_write_ledger_or_conversion_members() {
-    for expression in [
+fn heterogeneous_closed_and_uncertain_patch_contracts() {
+    let ex = "jewelry.CycleExchange";
+    let ex_patch = |patch: &str| {
+        set_diagnostics(heterogeneous_patch_example(&format!(
+            "[{{op:'patch',objectType:'{ex}',key:'exchange',patch:{patch}}}]"
+        )))
+    };
+    for expr in [
         "[{op:'patch',objectType:'jewelry.CycleExchange',key:'exchange',patch:{eligible:true}}]",
         "[{op:'patch',objectType:'jewelry.CycleExchange',key:'exchange',patch:{eligible:true}},{op:'patch',objectType:'jewelry.CycleLedger',key:'ledger',patch:{account_code:'Sales'}},{op:'patch',objectType:'jewelry.CycleConversion',key:'conversion',patch:{output_gross:1}}]",
     ] {
-        let findings = set_diagnostics(heterogeneous_patch_example(expression));
-        assert_eq!(findings, [], "{findings:?}");
+        assert_eq!(set_diagnostics(heterogeneous_patch_example(expr)), []);
     }
-}
-
-#[test]
-fn closed_patch_still_refuses_an_undeclared_member_or_invalid_stored_value() {
     for patch in ["{account_code:'Sales'}", "{eligible:'invalid'}"] {
-        let expression = format!(
-            "[{{op:'patch',objectType:'jewelry.CycleExchange',key:'exchange',patch:{patch}}}]"
-        );
-        let findings = set_diagnostics(heterogeneous_patch_example(&expression));
+        let f = ex_patch(patch);
         assert!(
-            findings
-                .iter()
-                .any(|d| d.code == codes::INVALID_STORED_PROPERTY_WRITE
-                    && d.message.contains("jewelry.CycleExchange")),
-            "{patch}: {findings:?}"
+            f.iter()
+                .any(|d| d.code == codes::INVALID_STORED_PROPERTY_WRITE && d.message.contains(ex)),
+            "{patch}: {f:?}"
         );
     }
-}
-
-#[test]
-fn uncertain_patch_keys_keep_the_full_schema_refusal() {
     let deep = format!(
         "{{eligible:true,nested:{}0{}}}",
         "{nested:".repeat(34),
@@ -1048,20 +868,134 @@ fn uncertain_patch_keys_keep_the_full_schema_refusal() {
         "{eligible:true, eligible:false}",
         "{eligible:true",
     ] {
-        let expression = format!(
-            "[{{op:'patch',objectType:'jewelry.CycleExchange',key:'exchange',patch:{patch}}}]"
-        );
-        let findings = set_diagnostics(heterogeneous_patch_example(&expression));
-        for property in ["account_code", "output_gross"] {
+        let f = ex_patch(patch);
+        for prop in ["account_code", "output_gross"] {
             assert!(
-                findings
-                    .iter()
+                f.iter()
                     .any(|d| d.code == codes::INVALID_STORED_PROPERTY_WRITE
-                        && d.message.contains("jewelry.CycleExchange")
-                        && d.message.contains(property)),
-                "{patch}/{property}: {findings:?}"
+                        && d.message.contains(ex)
+                        && d.message.contains(prop)),
+                "{patch}/{prop}: {f:?}"
             );
         }
+    }
+}
+
+fn status_entity(
+    ns: &str,
+    name: &str,
+    id_prop: &str,
+    extra: Option<&str>,
+    (from, to, tr): (&str, &str, &str),
+) -> Value {
+    let mut entity = purchase_order_entity();
+    let kind = format!("{ns}.{name}");
+    entity["artifactId"] = json!(format!("{kind}.entity"));
+    entity["namespace"] = json!(ns);
+    entity["name"] = json!(name);
+    let mut props = vec![json!({"id": id_prop, "type": {"kind": "text"}})];
+    if let Some(p) = extra {
+        props.push(json!({"id": p, "type": {"kind": "text"}}));
+    }
+    props.push(json!({"id": "status", "type": {"kind": "enum", "values": [{"value": from}, {"value": to}]}, "default": from}));
+    entity["payload"]["objectType"] = json!({
+        "name": kind, "properties": props, "identity": [{"name": "primary", "properties": [id_prop]}],
+        "lifecycles": [{"property": "status", "initial": [from], "terminal": [to], "transitions": [{"id": tr, "from": [from], "to": to}]}]
+    });
+    entity
+}
+
+fn multi_object_transition_rule(
+    ops: &[&str],
+    transitions: &[&str],
+    include_patch: bool,
+    expr: &str,
+) -> Value {
+    let mut rule = approval_rule();
+    let items = &mut rule["payload"]["outputSchema"]["properties"]["facts"]["items"];
+    let mut props = json!({
+        "op": {"type": "string", "enum": ops},
+        "objectType": {"type": "string", "enum": ["ledger.JournalEntry", "commerce.Invoice"]},
+        "key": {"type": "string"},
+        "lifecycle": {"type": "string", "enum": ["status"]},
+        "transition": {"type": "string", "enum": transitions}
+    });
+    if include_patch {
+        props["patch"] = json!({"type": "object", "properties": {"note": {"type": "string"}}, "required": [], "additionalProperties": false});
+    }
+    items["properties"] = props;
+    items["required"] = json!(["op", "objectType", "key"]);
+    items["additionalProperties"] = json!(false);
+    rule["payload"]["graph"]["nodes"][1]["content"]["expressions"][0]["value"] = json!(expr);
+    rule
+}
+
+#[test]
+fn multi_object_distinct_status_lifecycles_scope_transitions_and_fail_closed() {
+    let journal = status_entity(
+        "ledger",
+        "JournalEntry",
+        "entry_id",
+        None,
+        ("draft", "posted", "post"),
+    );
+    let invoice = status_entity(
+        "commerce",
+        "Invoice",
+        "invoice_id",
+        Some("note"),
+        ("open", "paid", "mark_paid"),
+    );
+    let both_expr = "[{op: 'transition', objectType: 'ledger.JournalEntry', key: event.poNumber, lifecycle: 'status', transition: 'post'}, {op: 'transition', objectType: 'commerce.Invoice', key: event.poNumber, lifecycle: 'status', transition: 'mark_paid'}]";
+    let patch_expr = "[{op: 'transition', objectType: 'ledger.JournalEntry', key: event.poNumber, lifecycle: 'status', transition: 'post'}, {op: 'patch', objectType: 'commerce.Invoice', key: event.poNumber, patch: {note: 'posted'}}]";
+    let transition_and_patch =
+        multi_object_transition_rule(&["transition", "patch"], &["post"], true, patch_expr);
+    let distinct =
+        multi_object_transition_rule(&["transition"], &["post", "mark_paid"], false, both_expr);
+    let mut table_rule = distinct.clone();
+    table_rule["payload"]["graph"]["nodes"][1] = json!({
+        "id": "emit", "name": "emit", "type": "decisionTableNode",
+        "content": {
+            "hitPolicy": "first", "inputs": [{"id": "condition"}],
+            "outputs": [{"id": "facts", "field": "facts"}, {"id": "commands", "field": "commands"}, {"id": "timers", "field": "timers"}],
+            "rules": [{"_id": "row", "condition": "true", "facts": both_expr, "commands": "[]", "timers": "[]"}]
+        }
+    });
+    for valid_rule in [transition_and_patch, distinct, table_rule] {
+        assert_eq!(
+            set_diagnostics(vec![journal.clone(), invoice.clone(), valid_rule]),
+            Vec::new()
+        );
+    }
+    let wrong = multi_object_transition_rule(
+        &["transition"],
+        &["post"],
+        false,
+        "[{op: 'transition', objectType: 'commerce.Invoice', key: event.poNumber, lifecycle: 'status', transition: 'post'}]",
+    );
+    let wrong_findings = set_findings(vec![journal.clone(), invoice.clone(), wrong]);
+    assert!(
+        wrong_findings
+            .iter()
+            .any(|(c, _)| c == codes::UNKNOWN_TRANSITION)
+    );
+    assert!(
+        wrong_findings
+            .iter()
+            .any(|(c, _)| c == codes::UNDECLARED_TRANSITION_LITERAL)
+    );
+    for expr in [
+        "[{op: 'transition', objectType: event.kind, key: event.poNumber, lifecycle: 'status', transition: 'post'}]",
+        "[{op: 'transition', objectType: 'ledger.JournalEntry', key: event.poNumber, lifecycle: 'status', transition: event.kind}]",
+        "[{op: 'transition', objectType: 'ledger.JournalEntry', key: event.poNumber, lifecycle: 'status', transition: 'post'}, event]",
+        "[{op: event.kind, objectType: 'ledger.JournalEntry', key: event.poNumber, lifecycle: 'status', transition: 'post'}]",
+    ] {
+        let rule = multi_object_transition_rule(&["transition"], &["post"], false, expr);
+        let findings = set_findings(vec![journal.clone(), invoice.clone(), rule]);
+        assert!(
+            findings.iter().any(|(c, _)| c == codes::UNKNOWN_TRANSITION),
+            "{expr}: {findings:?}"
+        );
     }
 }
 

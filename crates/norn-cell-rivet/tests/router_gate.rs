@@ -1,9 +1,4 @@
-//! The public router refuses a caller without a valid host token before it
-//! reads the body, looks up or creates an actor, or upgrades a socket. The
-//! engine here is a bare TCP listener that counts connections and signals a
-//! shared `Notify` on each accept: every actor lookup, creation or request
-//! goes through it, so a refused request leaves the count at zero. A valid
-//! token is the control that reaches it.
+//! Router host-token gate tests against a counting TCP listener engine.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -14,7 +9,7 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use ed25519_dalek::{Signer as _, SigningKey};
 use http::StatusCode;
 use norn_cell_rivet::actor::{MAX_PROVISION_BODY, now_ms};
-use norn_cell_rivet::config::HostConfig;
+use norn_cell_rivet::config::{CELL_ZERO_ORG, HostConfig, HostProfile};
 use norn_cell_rivet::gate::COLD_BACKOFF;
 use norn_cell_rivet::router::{Router, app};
 use rivetkit::client::{Client, ClientConfig};
@@ -22,358 +17,280 @@ use serde_json::{Value, json};
 use tokio::sync::Notify;
 
 const ISSUER: &str = "https://studio.test";
+const SCOPED: &str = "/v1/cell:provision?orgId=org_a&environmentId=dev";
+const ME_DEV: &str = "/v1/me?orgId=org_a&environmentId=dev";
 
 fn key() -> SigningKey {
     SigningKey::from_bytes(&[3; 32])
 }
 
-fn jwks() -> String {
-    json!({ "keys": [{ "kty": "OKP", "crv": "Ed25519", "alg": "EdDSA", "kid": "k1",
-                       "x": URL_SAFE_NO_PAD.encode(key().verifying_key().as_bytes()) }] })
-    .to_string()
-}
-
-fn now() -> u64 {
-    now_ms() / 1000
-}
-
-/// A host token signed by `signer` for `org`, issued `age` seconds ago.
-fn token_with(signer: &SigningKey, org: &str, age: u64) -> String {
-    let issued = now().saturating_sub(age);
-    let claims = json!({ "iss": ISSUER, "aud": "norn-host", "sub": "u1",
-            "iat": issued, "exp": issued.saturating_add(290),
-            "norn": { "kind": "user", "org": org, "role": "owner", "amr": "password" } });
-    let head = URL_SAFE_NO_PAD.encode(json!({ "alg": "EdDSA", "kid": "k1" }).to_string());
+fn jwt(s: &SigningKey, org: &str, kind: &str, role: &str, amr: &str, age: u64) -> String {
+    let iat = (now_ms() / 1000).saturating_sub(age);
+    let claims = json!({"iss":ISSUER,"aud":"norn-host","sub":"u1","iat":iat,
+        "exp":iat.saturating_add(290),"norn":{"kind":kind,"org":org,"role":role,"amr":amr}});
+    let head = URL_SAFE_NO_PAD.encode(r#"{"alg":"EdDSA","kid":"k1"}"#);
     let body = URL_SAFE_NO_PAD.encode(claims.to_string());
-    let signature = signer.sign(format!("{head}.{body}").as_bytes());
-    format!(
-        "Bearer {head}.{body}.{}",
-        URL_SAFE_NO_PAD.encode(signature.to_bytes())
-    )
+    let sig = URL_SAFE_NO_PAD.encode(s.sign(format!("{head}.{body}").as_bytes()).to_bytes());
+    format!("Bearer {head}.{body}.{sig}")
+}
+
+fn tok(s: &SigningKey, org: &str, age: u64) -> String {
+    jwt(s, org, "user", "owner", "password", age)
 }
 
 fn token(org: &str) -> String {
-    token_with(&key(), org, 10)
+    tok(&key(), org, 10)
 }
 
 struct Host {
     url: String,
-    engine_connections: Arc<AtomicUsize>,
-    /// Woken on each accept by the counting engine, so tests can await a
-    /// real outbound hit without a yield-spin.
-    engine_connected: Arc<Notify>,
+    engine: Arc<(AtomicUsize, Notify)>,
     http: reqwest::Client,
-    /// Number of JWKS fetches the issuer mock has served (test-controlled).
-    jwks_fetches: Arc<AtomicUsize>,
-    /// When `true`, the issuer mock serves 200 with the JWKS document;
-    /// otherwise it serves 500 and the fetch fails.
-    jwks_ok: Arc<AtomicBool>,
+    issuer: Arc<(AtomicUsize, AtomicBool)>,
 }
 
-async fn start_counting_engine() -> (std::net::SocketAddr, Arc<AtomicUsize>, Arc<Notify>) {
-    let engine = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let engine_addr = engine.local_addr().unwrap();
-    let engine_connections = Arc::new(AtomicUsize::new(0));
-    let engine_connected = Arc::new(Notify::new());
-    let counted = Arc::clone(&engine_connections);
-    let notifier = Arc::clone(&engine_connected);
+impl Host {
+    fn hits(&self) -> usize {
+        self.engine.0.load(Ordering::SeqCst)
+    }
+
+    fn fetches(&self) -> usize {
+        self.issuer.0.load(Ordering::SeqCst)
+    }
+
+    async fn send(
+        &self,
+        path: &str,
+        auth: Option<&str>,
+        body: Option<Vec<u8>>,
+    ) -> reqwest::Response {
+        let url = format!("{}{path}", self.url);
+        let mut r = match body {
+            Some(b) => self.http.post(url).body(b),
+            None => self.http.get(url),
+        };
+        if let Some(a) = auth {
+            r = r.header("authorization", a);
+        }
+        r.send().await.unwrap()
+    }
+}
+
+async fn bind() -> (tokio::net::TcpListener, std::net::SocketAddr) {
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let a = l.local_addr().unwrap();
+    (l, a)
+}
+
+async fn host(profile: HostProfile, invalid: bool, env: &str) -> Host {
+    let ((eng_l, eng_a), (iss_l, iss_a), (pub_l, pub_a)) = tokio::join!(bind(), bind(), bind());
+    let engine = Arc::new((AtomicUsize::new(0), Notify::new()));
+    let e = Arc::clone(&engine);
     tokio::spawn(async move {
-        while let Ok((stream, _)) = engine.accept().await {
-            counted.fetch_add(1, Ordering::SeqCst);
-            notifier.notify_one();
+        while let Ok((stream, _)) = eng_l.accept().await {
+            e.0.fetch_add(1, Ordering::SeqCst);
+            e.1.notify_one();
             drop(stream);
         }
     });
-    (engine_addr, engine_connections, engine_connected)
-}
-
-async fn start_issuer_mock() -> (std::net::SocketAddr, Arc<AtomicUsize>, Arc<AtomicBool>) {
-    let issuer = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let issuer_addr = issuer.local_addr().unwrap();
-    let fetches = Arc::new(AtomicUsize::new(0));
-    let ok = Arc::new(AtomicBool::new(true));
-    let counted = Arc::clone(&fetches);
-    let ok_flag = Arc::clone(&ok);
+    let issuer = Arc::new((AtomicUsize::new(0), AtomicBool::new(true)));
+    let iss = Arc::clone(&issuer);
     tokio::spawn(async move {
-        let document = jwks();
+        let x = URL_SAFE_NO_PAD.encode(key().verifying_key().as_bytes());
+        let doc = Arc::new(
+            json!({"keys":[{"kty":"OKP","crv":"Ed25519","alg":"EdDSA","kid":"k1","x":x}]})
+                .to_string(),
+        );
         let keys = axum::Router::new().fallback(move || {
-            let document = document.clone();
-            let counted = Arc::clone(&counted);
-            let ok_flag = Arc::clone(&ok_flag);
+            let (doc, iss) = (Arc::clone(&doc), Arc::clone(&iss));
             async move {
-                counted.fetch_add(1, Ordering::SeqCst);
-                if ok_flag.load(Ordering::SeqCst) {
-                    (StatusCode::OK, document).into_response()
+                iss.0.fetch_add(1, Ordering::SeqCst);
+                if iss.1.load(Ordering::SeqCst) {
+                    (StatusCode::OK, (*doc).clone()).into_response()
                 } else {
                     (StatusCode::INTERNAL_SERVER_ERROR, String::new()).into_response()
                 }
             }
         });
-        axum::serve(issuer, keys).await.unwrap();
+        axum::serve(iss_l, keys).await.unwrap();
     });
-    (issuer_addr, fetches, ok)
-}
-
-/// A router in front of a counting engine, with a controllable JWKS mock.
-/// The gate uses its real (production) cold-start backoff ([`COLD_BACKOFF`]).
-async fn host() -> Host {
-    let (engine_addr, engine_connections, engine_connected) = start_counting_engine().await;
-    let (issuer_addr, jwks_fetches, jwks_ok) = start_issuer_mock().await;
-    let config = Arc::new(HostConfig {
+    let cfg = Arc::new(HostConfig {
+        profile,
+        profile_invalid: invalid,
         issuer: Some(ISSUER.to_owned()),
-        jwks_url: Some(format!("http://{issuer_addr}/jwks")),
-        environments: vec!["dev".to_owned()],
+        jwks_url: Some(format!("http://{iss_a}/jwks")),
+        environments: vec![env.to_owned()],
         ..HostConfig::default()
     });
-    let client = Client::new(ClientConfig::new(format!("http://default:t@{engine_addr}")));
-    let router = Arc::new(Router::new(client, config).unwrap());
-    let public = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let public_addr = public.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(public, app(router)).await.unwrap() });
+    let router = Arc::new(
+        Router::new(
+            Client::new(ClientConfig::new(format!("http://default:t@{eng_a}"))),
+            cfg,
+        )
+        .unwrap(),
+    );
+    tokio::spawn(async move { axum::serve(pub_l, app(router)).await.unwrap() });
     Host {
-        url: format!("http://{public_addr}"),
-        engine_connections,
-        engine_connected,
+        url: format!("http://{pub_a}"),
+        engine,
         http: reqwest::Client::new(),
-        jwks_fetches,
-        jwks_ok,
+        issuer,
     }
 }
 
-const SCOPED: &str = "/v1/cell:provision?orgId=org_a&environmentId=dev";
-
-async fn refusal(response: reqwest::Response) -> (u16, Value) {
-    let status = response.status().as_u16();
-    let text = response.text().await.unwrap();
-    (status, serde_json::from_str(&text).unwrap())
+async fn refusal(r: reqwest::Response) -> (u16, String) {
+    let s = r.status().as_u16();
+    let v: Value = serde_json::from_str(&r.text().await.unwrap()).unwrap();
+    (s, v["code"].as_str().unwrap_or_default().to_owned())
 }
 
 #[tokio::test]
-async fn a_post_without_a_valid_token_never_reaches_the_engine() {
-    let host = host().await;
+async fn standard_http_gate_enforces_tokens_healthz_and_engine_admission() {
+    let h = host(HostProfile::Standard, false, "dev").await;
+    assert_eq!(h.send("/healthz", None, None).await.status().as_u16(), 200);
     let forger = SigningKey::from_bytes(&[9; 32]);
-    let refused: [(&str, Option<String>); 6] = [
+    let big = MAX_PROVISION_BODY.saturating_add(1);
+    for (case, auth) in [
         ("no token", None),
-        ("not a bearer", Some("Basic dTpw".to_owned())),
+        ("not bearer", Some("Basic dTpw".to_owned())),
         ("garbage", Some("Bearer not.a.token".to_owned())),
-        ("forged", Some(token_with(&forger, "org_a", 10))),
-        ("another org", Some(token("org_b"))),
-        ("expired", Some(token_with(&key(), "org_a", 3600))),
-    ];
-    for (case, authorization) in refused {
-        // Larger than any body the router would buffer: a refusal before
-        // reading answers 403, not 413.
-        let mut request = host
-            .http
-            .post(format!("{}{SCOPED}", host.url))
-            .body(vec![b'x'; MAX_PROVISION_BODY.saturating_add(1)]);
-        if let Some(authorization) = authorization {
-            request = request.header("authorization", authorization);
-        }
-        let (status, body) = refusal(request.send().await.unwrap()).await;
-        assert_eq!(status, 403, "{case}: {body}");
-        assert_eq!(body["code"], "authz.denied", "{case}");
-    }
-    let get = host
-        .http
-        .get(format!("{}/v1/me?orgId=org_a&environmentId=dev", host.url))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(get.status().as_u16(), 403);
-    // No scope named: the demo cell's scope, which org_a's token is not for.
-    let unscoped = host
-        .http
-        .get(format!("{}/v1/me", host.url))
-        .header("authorization", token("org_a"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(unscoped.status().as_u16(), 403);
-    assert_eq!(
-        host.engine_connections.load(Ordering::SeqCst),
-        0,
-        "a refused request looked up or created an actor"
-    );
-}
-
-#[tokio::test]
-async fn a_socket_without_a_valid_token_is_refused_before_the_upgrade() {
-    let host = host().await;
-    let upgrade = |authorization: Option<String>| {
-        let mut request = host
-            .http
-            .get(format!(
-                "{}/v1/subscribe?orgId=org_a&environmentId=dev",
-                host.url
-            ))
-            .header("connection", "upgrade")
-            .header("upgrade", "websocket")
-            .header("sec-websocket-version", "13")
-            .header("sec-websocket-key", URL_SAFE_NO_PAD.encode([7_u8; 16]))
-            .header("sec-websocket-protocol", "norn.live.v1");
-        if let Some(authorization) = authorization {
-            request = request.header("authorization", authorization);
-        }
-        request.send()
-    };
-    let (status, body) = refusal(upgrade(None).await.unwrap()).await;
-    assert_eq!(
-        (status, body["code"].as_str()),
-        (401, Some("authn.required"))
-    );
-    for authorization in [
-        "Bearer not.a.token".to_owned(),
-        token("org_b"),
-        token_with(&SigningKey::from_bytes(&[9; 32]), "org_a", 10),
+        ("forged", Some(tok(&forger, "org_a", 10))),
+        ("other org", Some(token("org_b"))),
+        ("expired", Some(tok(&key(), "org_a", 3600))),
     ] {
-        let (status, body) = refusal(upgrade(Some(authorization)).await.unwrap()).await;
-        assert_eq!((status, body["code"].as_str()), (403, Some("authz.denied")));
+        let res = refusal(h.send(SCOPED, auth.as_deref(), Some(vec![b'x'; big])).await).await;
+        assert_eq!(res, (403, "authz.denied".to_owned()), "{case}");
     }
-    assert_eq!(
-        host.engine_connections.load(Ordering::SeqCst),
-        0,
-        "a refused socket reached the engine"
+    let t = token("org_a");
+    for (path, auth) in [(ME_DEV, None), ("/v1/me", Some(t.as_str()))] {
+        assert_eq!(h.send(path, auth, None).await.status().as_u16(), 403);
+    }
+    assert_eq!(h.hits(), 0);
+    let ok = h.send(SCOPED, Some(&t), Some(b"{}".to_vec())).await;
+    assert!(ok.status().as_u16() == 503 && h.hits() > 0);
+}
+
+#[tokio::test]
+async fn websocket_upgrade_gate_refuses_bad_tokens_and_admits_valid() {
+    let h = host(HostProfile::Standard, false, "dev").await;
+    let sub = "/v1/subscribe?orgId=org_a&environmentId=dev";
+    let hdrs = [
+        ("connection", "upgrade"),
+        ("upgrade", "websocket"),
+        ("sec-websocket-version", "13"),
+        ("sec-websocket-protocol", "norn.live.v1"),
+    ];
+    let up = |auth: Option<&str>| {
+        let mut req = h
+            .http
+            .get(format!("{}{sub}", h.url))
+            .header("sec-websocket-key", URL_SAFE_NO_PAD.encode([7_u8; 16]));
+        for (k, v) in hdrs {
+            req = req.header(k, v);
+        }
+        if let Some(a) = auth {
+            req = req.header("authorization", a);
+        }
+        req.send()
+    };
+    let (other, forged) = (
+        token("org_b"),
+        tok(&SigningKey::from_bytes(&[9; 32]), "org_a", 10),
     );
-}
-
-#[tokio::test]
-async fn the_health_check_answers_without_a_token_or_the_engine() {
-    let host = host().await;
-    let response = host
-        .http
-        .get(format!("{}/healthz", host.url))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status().as_u16(), 200);
-    assert_eq!(host.engine_connections.load(Ordering::SeqCst), 0);
-}
-
-#[tokio::test]
-async fn a_valid_token_reaches_the_engine() {
-    let host = host().await;
-    let response = host
-        .http
-        .post(format!("{}{SCOPED}", host.url))
-        .header("authorization", token("org_a"))
-        .body("{}")
-        .send()
-        .await
-        .unwrap();
-    // The counting engine speaks no protocol, so the actor is unavailable;
-    // what matters is that the router went to it.
-    assert_eq!(response.status().as_u16(), 503);
-    assert!(
-        host.engine_connections.load(Ordering::SeqCst) > 0,
-        "an admitted request did not reach the engine"
-    );
-}
-
-/// The WebSocket subscribe path with a valid token: the gate admits, axum
-/// completes the upgrade handshake (101 Switching Protocols), and the
-/// spawned join task opens a connection to the counting engine.
-#[tokio::test]
-async fn a_valid_token_on_a_websocket_upgrade_reaches_the_engine() {
-    let host = host().await;
-    let public_addr = host.url.strip_prefix("http://").unwrap();
-    let stream = tokio::net::TcpStream::connect(public_addr).await.unwrap();
-    let request = http::Request::builder()
-        .uri(format!(
-            "ws://{public_addr}/v1/subscribe?orgId=org_a&environmentId=dev"
-        ))
-        .header("host", public_addr)
-        .header("connection", "upgrade")
-        .header("upgrade", "websocket")
-        .header("sec-websocket-version", "13")
+    for (auth, code) in [
+        (None, (401, "authn.required")),
+        (Some("Bearer not.a.token"), (403, "authz.denied")),
+        (Some(other.as_str()), (403, "authz.denied")),
+        (Some(forged.as_str()), (403, "authz.denied")),
+    ] {
+        let (s, c) = refusal(up(auth).await.unwrap()).await;
+        assert_eq!((s, c.as_str()), code);
+    }
+    assert_eq!(h.hits(), 0);
+    let addr = h.url.strip_prefix("http://").unwrap();
+    let stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let mut b = http::Request::builder()
+        .uri(format!("ws://{addr}{sub}"))
+        .header("host", addr)
         .header("sec-websocket-key", URL_SAFE_NO_PAD.encode([5_u8; 16]))
-        .header("sec-websocket-protocol", "norn.live.v1")
-        .header("authorization", token("org_a"))
-        .body(())
-        .unwrap();
-    let (socket, response) = tokio_tungstenite::client_async(request, stream)
+        .header("authorization", token("org_a"));
+    for (k, v) in hdrs {
+        b = b.header(k, v);
+    }
+    let (socket, resp) = tokio_tungstenite::client_async(b.body(()).unwrap(), stream)
         .await
         .unwrap();
-    assert_eq!(
-        response.status().as_u16(),
-        101,
-        "a valid-token WebSocket upgrade was not accepted"
-    );
-    // axum spawns the join future after the upgrade. The counting engine
-    // notifies on accept; await under a timeout so a regression fails the
-    // test instead of hanging.
-    tokio::time::timeout(Duration::from_secs(5), host.engine_connected.notified())
+    assert_eq!(resp.status().as_u16(), 101);
+    tokio::time::timeout(Duration::from_secs(5), h.engine.1.notified())
         .await
-        .expect("the admitted WebSocket upgrade never reached the engine");
-    assert!(host.engine_connections.load(Ordering::SeqCst) > 0);
+        .expect("hit");
+    assert!(h.hits() > 0);
     drop(socket);
 }
 
-/// A cold-start JWKS outage returns 503 for every request and backs off:
-/// a concurrent burst coalesces on the gate's mutex and hits the issuer
-/// exactly once, the backoff holds a recovered JWKS behind 503 until
-/// the real [`COLD_BACKOFF`] elapses (advanced via `tokio::time::pause`
-/// so reqwest's live-time HTTP timeouts are untouched), and then the gate
-/// refetches and admits.
 #[tokio::test]
 async fn jwks_unreachable_at_cold_start_backs_off_and_recovers() {
-    let host = host().await;
-    host.jwks_ok.store(false, Ordering::SeqCst);
-
-    // Five concurrent requests: the coalescing path (mutex waiters) must
-    // dedupe to one outbound JWKS fetch.
-    let request = || async {
-        host.http
-            .post(format!("{}{SCOPED}", host.url))
-            .header("authorization", token("org_a"))
-            .body("{}")
-            .send()
-            .await
-    };
-    let (r1, r2, r3, r4, r5) = tokio::join!(request(), request(), request(), request(), request());
+    let h = host(HostProfile::Standard, false, "dev").await;
+    h.issuer.1.store(false, Ordering::SeqCst);
+    let tok = token("org_a");
+    let send = || h.send(SCOPED, Some(&tok), Some(b"{}".to_vec()));
+    let (r1, r2, r3, r4, r5) = tokio::join!(send(), send(), send(), send(), send());
     for r in [r1, r2, r3, r4, r5] {
-        assert_eq!(r.unwrap().status().as_u16(), 503);
+        assert_eq!(r.status().as_u16(), 503);
     }
-    assert_eq!(
-        host.jwks_fetches.load(Ordering::SeqCst),
-        1,
-        "cold-start backoff did not coalesce the burst (expected 1 fetch)"
-    );
-    assert_eq!(
-        host.engine_connections.load(Ordering::SeqCst),
-        0,
-        "an unavailable gate let a request through to the engine"
-    );
-
-    // JWKS recovers, but the backoff still holds within the cooldown.
-    host.jwks_ok.store(true, Ordering::SeqCst);
-    let response = request().await.unwrap();
-    assert_eq!(response.status().as_u16(), 503);
-    assert_eq!(
-        host.jwks_fetches.load(Ordering::SeqCst),
-        1,
-        "the gate hit JWKS inside the cold-start backoff window"
-    );
-
-    // Real cooldown elapses on the monotonic clock. `pause` + `advance`
-    // only around the time jump, then `resume` immediately so reqwest's
-    // live HTTP timeouts are not affected.
+    assert_eq!((h.fetches(), h.hits()), (1, 0));
+    h.issuer.1.store(true, Ordering::SeqCst);
+    assert_eq!((send().await.status().as_u16(), h.fetches()), (503, 1));
     tokio::time::pause();
     tokio::time::advance(COLD_BACKOFF.saturating_add(Duration::from_millis(1))).await;
     tokio::time::resume();
+    assert_eq!((send().await.status().as_u16(), h.fetches()), (503, 2));
+    assert!(h.hits() > 0);
+}
 
-    // The next request refetches and admits.
-    let response = request().await.unwrap();
-    // The counting engine drops the connection: the admitted request
-    // answers 503, but the engine saw it.
-    assert_eq!(response.status().as_u16(), 503);
+#[tokio::test]
+async fn cell_zero_profile_refuses_bad_and_admits_verified_cloud_principals() {
+    let h = host(HostProfile::CellZero, false, "prod").await;
+    let s = key();
+    let c = CELL_ZERO_ORG;
+    let cz_buf = format!("/v1/me?orgId={c}&environmentId=prod");
+    let cz = cz_buf.as_str();
+    let rec = Some((c, "service", "cloud.reconciler", "api_key"));
+    for (path, claims) in [
+        (cz, None),
+        (cz, Some((c, "user", "owner", "password"))),
+        (cz, Some((c, "user", "admin", "password"))),
+        (cz, Some((c, "service", "cloud.admin", "api_key"))),
+        (
+            cz,
+            Some(("org_a", "service", "cloud.reconciler", "api_key")),
+        ),
+        ("/v1/me?orgId=org_a&environmentId=prod", rec),
+        ("/v1/me", rec),
+    ] {
+        let auth = claims.map(|(o, k, r, a)| jwt(&s, o, k, r, a, 10));
+        let res = refusal(h.send(path, auth.as_deref(), None).await).await;
+        assert_eq!(res, (403, "authz.denied".to_owned()), "{path} {claims:?}");
+    }
+    assert_eq!(h.hits(), 0);
+    for (kind, role, amr) in [
+        ("service", "cloud.reconciler", "api_key"),
+        ("user", "cloud.viewer", "password"),
+    ] {
+        let before = h.hits();
+        let auth = jwt(&s, c, kind, role, amr, 10);
+        assert_eq!(
+            h.send(cz, Some(&auth), None).await.status().as_u16(),
+            503,
+            "{role}"
+        );
+        assert!(h.hits() > before, "{role}");
+    }
+    let bad = host(HostProfile::Standard, true, "dev").await;
+    let tok = token("org_a");
+    let res = refusal(bad.send(ME_DEV, Some(&tok), None).await).await;
     assert_eq!(
-        host.jwks_fetches.load(Ordering::SeqCst),
-        2,
-        "the gate did not refetch JWKS after the cooldown elapsed"
-    );
-    assert!(
-        host.engine_connections.load(Ordering::SeqCst) > 0,
-        "the gate did not recover: an admitted request did not reach the engine"
+        (res, bad.hits(), bad.fetches()),
+        ((503, "host.unavailable".to_owned()), 0, 0)
     );
 }

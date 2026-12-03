@@ -1,0 +1,5 @@
+--- a/Veil/Base.lean
++++ b/Veil/Base.lean
+@@ -54 +54 @@
+-  (`maxRecDepth, DataValue.ofNat 1024),
++  (`maxRecDepth, DataValue.ofNat 8192),

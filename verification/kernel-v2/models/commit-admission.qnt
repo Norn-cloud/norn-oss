@@ -52,6 +52,8 @@ module commit_admission {
   def casSafe = if (Set("commit", "lost_ack").contains(outcome))
     request.expected == before.versions[request.owner] else true
   def invariant = atomicity and receiptsOnce and refusalTransparent and casSafe
+  // `invariant` under a name Lean accepts, for the Veil proof (CommitAdmissionProofs.lean).
+  def admission = invariant
   temporal safety = always(invariant)
   // Safety only: clients and external consumers have no fairness assumptions.
 }

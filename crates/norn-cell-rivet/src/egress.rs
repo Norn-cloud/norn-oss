@@ -214,59 +214,44 @@ mod tests {
 
     #[test]
     fn a_name_resolving_to_an_internal_address_is_refused_unless_listed() {
-        let listed = vec!["metrics.internal.example".to_owned()];
-        for internal in ["127.0.0.1", "10.0.0.7", "169.254.169.254", "::1", "fd00::1"] {
-            // One internal address among public ones refuses the name.
-            let resolved = vec![at("93.184.216.34"), at(internal)];
-            assert!(
-                checked("api.example.com", resolved.clone(), &listed).is_err(),
-                "{internal}"
-            );
-            assert_eq!(
-                checked("metrics.internal.example", resolved.clone(), &listed),
-                Ok(resolved.clone())
-            );
-            assert_eq!(
-                checked("METRICS.INTERNAL.EXAMPLE.", resolved.clone(), &listed),
-                Ok(resolved)
-            );
+        let (listed, api) = (
+            vec!["metrics.internal.example".to_owned()],
+            "api.example.com",
+        );
+        for ip in ["127.0.0.1", "10.0.0.7", "169.254.169.254", "::1", "fd00::1"] {
+            let res = vec![at("93.184.216.34"), at(ip)];
+            assert!(checked(api, res.clone(), &listed).is_err(), "{ip}");
+            for host in ["metrics.internal.example", "METRICS.INTERNAL.EXAMPLE."] {
+                assert_eq!(checked(host, res.clone(), &listed), Ok(res.clone()));
+            }
         }
-        let public = vec![at("93.184.216.34"), at("2606:2800:220:1::1")];
-        assert_eq!(checked("api.example.com", public.clone(), &[]), Ok(public));
-        assert!(checked("api.example.com", Vec::new(), &listed).is_err());
+        let pub_addrs = vec![at("93.184.216.34"), at("2606:2800:220:1::1")];
+        assert_eq!(checked(api, pub_addrs.clone(), &[]), Ok(pub_addrs));
+        assert!(checked(api, Vec::new(), &listed).is_err());
+        assert!(Outbound::new("{}").is_ok());
+        assert!(Outbound::new(r#"{"NORN_SOURCE_ALLOWED_HOSTS":"a.example, b"}"#).is_ok());
+        let bad = r#"{"NORN_SOURCE_ALLOWED_HOSTS":"https://a.example:8443/x"}"#;
+        assert!(Outbound::new(bad).is_err());
     }
 
-    /// End to end: a sync request to a name that resolves to loopback never
-    /// connects unless the name is listed, and then connects to the address
-    /// the resolver checked.
     #[tokio::test]
     async fn the_sync_client_connects_only_to_checked_addresses() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let served = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut request = [0_u8; 1024];
-            let _read = stream.read(&mut request).unwrap();
-            stream
-                .write_all(b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n")
-                .unwrap();
+            let (mut s, _) = listener.accept().unwrap();
+            let _read = s.read(&mut [0_u8; 1024]).unwrap();
+            let resp = b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n";
+            s.write_all(resp).unwrap();
         });
         let url = format!("http://localhost:{port}/");
         let unlisted = pinned_client(Vec::new()).unwrap();
-        let refused = unlisted.get(&url).send().await;
-        assert!(refused.is_err(), "{refused:?}");
+        assert!(unlisted.get(&url).send().await.is_err());
         let listed = pinned_client(vec!["localhost".to_owned()]).unwrap();
-        let answered = listed.get(&url).send().await.unwrap();
-        assert_eq!(answered.status().as_u16(), 204);
-        served.join().unwrap();
-    }
-
-    #[test]
-    fn the_allowlist_is_read_from_the_connection_variables() {
-        assert!(Outbound::new("{}").is_ok());
-        assert!(Outbound::new(r#"{"NORN_SOURCE_ALLOWED_HOSTS":"a.example, b"}"#).is_ok());
-        assert!(
-            Outbound::new(r#"{"NORN_SOURCE_ALLOWED_HOSTS":"https://a.example:8443/x"}"#).is_err()
+        assert_eq!(
+            listed.get(&url).send().await.unwrap().status().as_u16(),
+            204
         );
+        served.join().unwrap();
     }
 }

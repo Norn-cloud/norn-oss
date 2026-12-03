@@ -8,7 +8,7 @@ Experimental, isolated symbolic-tracing Python 3.12+ authoring front end for Nor
   `Quantity[U]`, `Money[C]`, `Rate[C, U]`, `StrEnum`, and `Link[Target]` preserve concrete
   static types under `mypy --strict` so unit, timestamp, float, state, and link bugs fail
   in the editor. **Rust `norn-checker` stays the sole admission authority** feeding
-  Quint/Apalache, SMT, and Lean.
+  Quint/Veil, SMT, and Lean.
 - **No `eval()` on annotations and no raw IR hatches (`norn_py/schema.py`, `norn_py/expr.py`):**
   - Field annotations are parsed directly via `ast.parse(..., mode="eval")` and resolved
     only against a closed allowlist of Norn types, primitives, and safe local bindings

@@ -7,7 +7,7 @@ use norn_ir::ResourceLimitProfile;
 use super::{
     CheckOptions, CheckedExpression, ConstructionSource, CostEstimate, Diagnostic, InferredType,
     RootCostBounds, check_expression_with_sources_and_root_bounds, check_guarded,
-    check_unary_with_bundle, condition_null_guards,
+    check_unary_with_bundle, condition_currency_guards, condition_null_guards,
 };
 use crate::env::{Type, ZenTypeEnv};
 use crate::temporal::TzdbBundle;
@@ -186,6 +186,7 @@ pub fn check_expression_under_in(
 ) -> Result<InferredType, Vec<Diagnostic>> {
     let limits = ResourceLimitProfile::norn_limits_v1();
     let assumed = condition_null_guards(condition);
+    let assumed_currencies = condition_currency_guards(condition);
     check_guarded(
         expr,
         env,
@@ -196,6 +197,7 @@ pub fn check_expression_under_in(
             exact_enabled: false,
             allow_narrowed_null_checks: false,
             assumed: &assumed,
+            assumed_currencies: &assumed_currencies,
             tzdb,
         },
     )
@@ -241,6 +243,7 @@ pub fn check_inherited_expression_in(
             exact_enabled: false,
             allow_narrowed_null_checks: true,
             assumed: &[],
+            assumed_currencies: &[],
             tzdb,
         },
     )
@@ -284,6 +287,7 @@ pub fn check_inherited_expression_under_in(
 ) -> Result<InferredType, Vec<Diagnostic>> {
     let limits = ResourceLimitProfile::norn_limits_v1();
     let assumed = condition_null_guards(condition);
+    let assumed_currencies = condition_currency_guards(condition);
     check_guarded(
         expr,
         env,
@@ -294,6 +298,7 @@ pub fn check_inherited_expression_under_in(
             exact_enabled: false,
             allow_narrowed_null_checks: true,
             assumed: &assumed,
+            assumed_currencies: &assumed_currencies,
             tzdb,
         },
     )

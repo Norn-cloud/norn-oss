@@ -2038,48 +2038,56 @@ fn a_prepared_admission_runs_only_the_expression_that_prepared_it() {
     assert_eq!(refused.units_used, 0);
 }
 
-#[test]
-fn val_exact_admits_and_evaluates_temporal_and_string_builtins_with_decimals()
--> Result<(), Box<dyn std::error::Error>> {
-    let shift_def: ObjectTypeDef = serde_json::from_value(serde_json::json!({
-        "name": "time.Shift",
-        "properties": [
-            {"id": "count", "type": {"kind": "integer"}},
-            {"id": "hours", "type": {"kind": "decimal", "scale": 2}},
-            {"id": "start_date", "type": {"kind": "date"}},
-            {"id": "end_date", "type": {"kind": "date"}},
-            {"id": "start_ts", "type": {"kind": "timestamp", "timezone": "utc"}},
-            {"id": "end_ts", "type": {"kind": "timestamp", "timezone": "utc"}},
-            {"id": "other_start_ts", "type": {"kind": "timestamp", "timezone": "utc"}},
-            {"id": "other_end_ts", "type": {"kind": "timestamp", "timezone": "utc"}},
-            {"id": "local_wall", "type": {"kind": "text"}},
-            {"id": "code", "type": {"kind": "text"}}
-        ]
-    }))?;
-    let object_types = [shift_def];
+fn self_env(
+    type_name: &str,
+    def: serde_json::Value,
+) -> Result<ZenTypeEnv, Box<dyn std::error::Error>> {
+    let object_types = [serde_json::from_value::<ObjectTypeDef>(def)?];
     let defs = norn_expr::EntityDefinitions {
         property_types: &[],
         interfaces: &[],
         object_types: &object_types,
         extensions: &[],
     };
-    let env = ZenTypeEnv::from_artifact_set(&defs, EnvOptions::default())
-        .map_err(|errors| format!("env: {errors:?}"))?
-        .bind_self(&name("time.Shift"))
-        .map_err(|error| format!("bind_self: {error:?}"))?;
+    Ok(ZenTypeEnv::from_artifact_set(&defs, EnvOptions::default())
+        .map_err(|e| format!("env: {e:?}"))?
+        .bind_self(&name(type_name))
+        .map_err(|e| format!("bind_self: {e:?}"))?)
+}
 
-    let make_context = |count: i64,
-                        hours: &str,
-                        start_date: &str,
-                        end_date: &str|
+#[test]
+fn val_exact_admits_and_evaluates_temporal_and_string_builtins_with_decimals()
+-> Result<(), Box<dyn std::error::Error>> {
+    let env = self_env(
+        "time.Shift",
+        serde_json::json!({
+            "name": "time.Shift",
+            "properties": [
+                {"id": "count", "type": {"kind": "integer"}},
+                {"id": "hours", "type": {"kind": "decimal", "scale": 2}},
+                {"id": "start_date", "type": {"kind": "date"}},
+                {"id": "end_date", "type": {"kind": "date"}},
+                {"id": "start_ts", "type": {"kind": "timestamp", "timezone": "utc"}},
+                {"id": "end_ts", "type": {"kind": "timestamp", "timezone": "utc"}},
+                {"id": "other_start_ts", "type": {"kind": "timestamp", "timezone": "utc"}},
+                {"id": "other_end_ts", "type": {"kind": "timestamp", "timezone": "utc"}},
+                {"id": "local_wall", "type": {"kind": "text"}},
+                {"id": "code", "type": {"kind": "text"}}
+            ]
+        }),
+    )?;
+    let make_ctx = |count: i64,
+                    hours: &str,
+                    sd: &str,
+                    ed: &str|
      -> Result<Value, Box<dyn std::error::Error>> {
         Ok(Value::object([(
             "self",
             Value::object([
                 ("count", Value::from(count)),
                 ("hours", Value::Number(hours.parse::<Number>()?)),
-                ("start_date", Value::from(start_date)),
-                ("end_date", Value::from(end_date)),
+                ("start_date", Value::from(sd)),
+                ("end_date", Value::from(ed)),
                 ("start_ts", Value::from("2026-03-09T14:00:00Z")),
                 ("end_ts", Value::from("2026-03-09T18:00:00Z")),
                 ("other_start_ts", Value::from("2026-03-09T16:30:00Z")),
@@ -2090,17 +2098,18 @@ fn val_exact_admits_and_evaluates_temporal_and_string_builtins_with_decimals()
         )]))
     };
 
-    let reproducer = "((self.count >= 0) and ((self.hours >= 0.00) and (self.hours <= 24.00))) and (date(self.start_date) < date(self.end_date))";
-    let expr = Expression::compile(reproducer)?;
-    let checked = expr
-        .check_typed(&env, &Type::Bool)
-        .map_err(|errors| format!("reproducer check_typed failed: {errors:?}"))?;
-    assert!(checked.uses_exact_arithmetic());
+    let expr = Expression::compile(
+        "((self.count >= 0) and ((self.hours >= 0.00) and (self.hours <= 24.00))) and (date(self.start_date) < date(self.end_date))",
+    )?;
+    assert!(
+        expr.check_typed(&env, &Type::Bool)
+            .map_err(|e| format!("{e:?}"))?
+            .uses_exact_arithmetic()
+    );
     expr.check_admitted(&env, &Type::Bool)
-        .map_err(|errors| format!("reproducer check_admitted failed: {errors:?}"))?;
+        .map_err(|e| format!("{e:?}"))?;
     let prepared = expr.prepare_admitted(&env, &Type::Bool);
-
-    for (count, hours, start_date, end_date, expected_bool) in [
+    for (count, hours, sd, ed, want) in [
         (1, "8.50", "2026-01-01", "2026-01-02", true),
         (0, "0.00", "2026-01-01", "2026-12-31", true),
         (1, "24.00", "2026-01-02", "2026-01-02", false),
@@ -2108,127 +2117,73 @@ fn val_exact_admits_and_evaluates_temporal_and_string_builtins_with_decimals()
         (1, "24.01", "2026-01-01", "2026-01-02", false),
         (-1, "8.50", "2026-01-01", "2026-01-02", false),
     ] {
-        let context = make_context(count, hours, start_date, end_date)?;
-        let typed_val = expr
-            .evaluate_typed_metered(&context, EvaluationBudget::default(), &env, &Type::Bool)
+        let ctx = make_ctx(count, hours, sd, ed)?;
+        let b = EvaluationBudget::default();
+        let t = expr
+            .evaluate_typed_metered(&ctx, b, &env, &Type::Bool)
             .result?
             .into_value();
-        let admitted_val = expr
-            .evaluate_admitted_metered(&context, EvaluationBudget::default(), &env, &Type::Bool)
+        let a = expr
+            .evaluate_admitted_metered(&ctx, b, &env, &Type::Bool)
             .result?
             .into_value();
-        let prepared_val = expr
-            .evaluate_prepared(
-                &prepared,
-                &context,
-                EvaluationBudget::default(),
-                &env,
-                &Type::Bool,
-            )
+        let p = expr
+            .evaluate_prepared(&prepared, &ctx, b, &env, &Type::Bool)
             .result?
             .into_value();
-        assert_eq!(typed_val, Value::Bool(expected_bool));
-        assert_eq!(admitted_val, Value::Bool(expected_bool));
-        assert_eq!(prepared_val, Value::Bool(expected_bool));
+        assert_eq!(
+            (t, a, p),
+            (Value::Bool(want), Value::Bool(want), Value::Bool(want))
+        );
     }
-
-    // Invalid dynamic date text still fails closed as a typed evaluation error.
-    let bad_date_ctx = make_context(1, "8.50", "2026-02-30", "2026-03-01")?;
-    let bad_attempt = expr.evaluate_prepared(
-        &prepared,
-        &bad_date_ctx,
-        EvaluationBudget::default(),
-        &env,
-        &Type::Bool,
-    );
+    let bad_ctx = make_ctx(1, "8.50", "2026-02-30", "2026-03-01")?;
     assert!(matches!(
-        bad_attempt.result,
+        expr.evaluate_prepared(
+            &prepared,
+            &bad_ctx,
+            EvaluationBudget::default(),
+            &env,
+            &Type::Bool
+        )
+        .result,
         Err(norn_expr::ExprError::Evaluation { .. })
     ));
 
-    // All exact temporal and pure string builtins combined with Decimal comparisons.
-    let valid_ctx = make_context(2, "8.50", "2026-01-01", "2026-01-05")?;
-    for (source, expected_val) in [
-        (
-            "(self.hours > 0.00) and (timestamp(self.start_ts) < timestamp(self.end_ts))",
-            true,
-        ),
-        (
-            "(self.hours > 0.00) and (days_between(date(self.start_date), date(self.end_date)) == 4)",
-            true,
-        ),
-        (
-            "(self.hours > 0.00) and (add_days(date(self.start_date), self.count) == date('2026-01-03'))",
-            true,
-        ),
-        (
-            "(self.hours * 3600 > 0) and (seconds_between(timestamp(self.start_ts), timestamp(self.end_ts)) == 14400)",
-            true,
-        ),
-        (
-            "(self.hours > 0.00) and (add_seconds(timestamp(self.start_ts), 14400) == timestamp(self.end_ts))",
-            true,
-        ),
-        (
-            "(self.hours > 0.00) and intervals_overlap(timestamp(self.start_ts), timestamp(self.end_ts), timestamp(self.other_start_ts), timestamp(self.other_end_ts))",
-            true,
-        ),
-        (
-            "(self.hours > 0.00) and (interval_gap_seconds(timestamp(self.start_ts), timestamp(self.end_ts), timestamp(self.other_start_ts), timestamp(self.other_end_ts)) == 0)",
-            true,
-        ),
-        (
-            "(self.hours > 0.00) and (interval_intersection_seconds(timestamp(self.start_ts), timestamp(self.end_ts), timestamp(self.other_start_ts), timestamp(self.other_end_ts)) == 5400)",
-            true,
-        ),
-        (
-            "(self.hours > 0.00) and (resolve_local_timestamp(self.local_wall, 'America/New_York', 'earlier') < resolve_local_timestamp(self.local_wall, 'America/New_York', 'later'))",
-            true,
-        ),
-        (
-            "(self.hours > 0.00) and startsWith(self.code, '  Shift-')",
-            true,
-        ),
-        ("(self.hours > 0.00) and endsWith(self.code, '-01  ')", true),
-        ("(self.hours > 0.00) and contains(self.code, 'Alpha')", true),
-        (
-            "(self.hours > 0.00) and (trim(self.code) == 'Shift-Alpha-01')",
-            true,
-        ),
-        (
-            "(self.hours > 0.00) and (lower(self.code) == '  shift-alpha-01  ')",
-            true,
-        ),
-        (
-            "(self.hours > 0.00) and (upper(take(self.code, 7)) == '  SHIFT')",
-            true,
-        ),
-        (
-            "(self.hours > 0.00) and (join(tokens(self.code, 'alnum', 4, 8), '/') == 'Shift/Alpha/01')",
-            true,
-        ),
-        (
-            "(self.hours > 0.00) and (len(split(self.code, '')) - 2 == 18)",
-            true,
-        ),
-        (
-            "(self.hours > 0.00) and (round(seconds_between(timestamp(self.start_ts), timestamp(self.other_start_ts)) / 3600, 2, 'half_even') == 2.50)",
-            true,
-        ),
+    let valid_ctx = make_ctx(2, "8.50", "2026-01-01", "2026-01-05")?;
+    for source in [
+        "(self.hours > 0.00) and (timestamp(self.start_ts) < timestamp(self.end_ts))",
+        "(self.hours > 0.00) and (days_between(date(self.start_date), date(self.end_date)) == 4)",
+        "(self.hours > 0.00) and (add_days(date(self.start_date), self.count) == date('2026-01-03'))",
+        "(self.hours * 3600 > 0) and (seconds_between(timestamp(self.start_ts), timestamp(self.end_ts)) == 14400)",
+        "(self.hours > 0.00) and (add_seconds(timestamp(self.start_ts), 14400) == timestamp(self.end_ts))",
+        "(self.hours > 0.00) and intervals_overlap(timestamp(self.start_ts), timestamp(self.end_ts), timestamp(self.other_start_ts), timestamp(self.other_end_ts))",
+        "(self.hours > 0.00) and (interval_gap_seconds(timestamp(self.start_ts), timestamp(self.end_ts), timestamp(self.other_start_ts), timestamp(self.other_end_ts)) == 0)",
+        "(self.hours > 0.00) and (interval_intersection_seconds(timestamp(self.start_ts), timestamp(self.end_ts), timestamp(self.other_start_ts), timestamp(self.other_end_ts)) == 5400)",
+        "(self.hours > 0.00) and (resolve_local_timestamp(self.local_wall, 'America/New_York', 'earlier') < resolve_local_timestamp(self.local_wall, 'America/New_York', 'later'))",
+        "(self.hours > 0.00) and startsWith(self.code, '  Shift-')",
+        "(self.hours > 0.00) and endsWith(self.code, '-01  ')",
+        "(self.hours > 0.00) and contains(self.code, 'Alpha')",
+        "(self.hours > 0.00) and (trim(self.code) == 'Shift-Alpha-01')",
+        "(self.hours > 0.00) and (lower(self.code) == '  shift-alpha-01  ')",
+        "(self.hours > 0.00) and (upper(take(self.code, 7)) == '  SHIFT')",
+        "(self.hours > 0.00) and (join(tokens(self.code, 'alnum', 4, 8), '/') == 'Shift/Alpha/01')",
+        "(self.hours > 0.00) and (len(split(self.code, '')) - 2 == 18)",
+        "(self.hours > 0.00) and (round(seconds_between(timestamp(self.start_ts), timestamp(self.other_start_ts)) / 3600, 2, 'half_even') == 2.50)",
     ] {
-        let compiled = Expression::compile(source)?;
-        let checked = compiled
-            .check_typed(&env, &Type::Bool)
-            .map_err(|errors| format!("`{source}` check_typed failed: {errors:?}"))?;
-        assert!(checked.uses_exact_arithmetic(), "{source}");
-        let eval_val = compiled
+        let c = Expression::compile(source)?;
+        assert!(
+            c.check_typed(&env, &Type::Bool)
+                .map_err(|e| format!("{source}: {e:?}"))?
+                .uses_exact_arithmetic(),
+            "{source}"
+        );
+        let v = c
             .evaluate_admitted_metered(&valid_ctx, EvaluationBudget::default(), &env, &Type::Bool)
             .result?
             .into_value();
-        assert_eq!(eval_val, Value::Bool(expected_val), "{source}");
+        assert_eq!(v, Value::Bool(true), "{source}");
     }
 
-    // Temporal numeric result divided into an explicit Decimal destination.
     let hours_dest = Type::Decimal {
         scale: 2,
         unit: None,
@@ -2236,21 +2191,18 @@ fn val_exact_admits_and_evaluates_temporal_and_string_builtins_with_decimals()
         currency_source: None,
         per_unit: None,
     };
-    let div_expr = Expression::compile(
+    let div = Expression::compile(
         "seconds_between(timestamp(self.start_ts), timestamp(self.other_start_ts)) / 3600",
     )?;
-    div_expr
-        .check_typed(&env, &hours_dest)
-        .map_err(|errors| format!("decimal destination temporal division failed: {errors:?}"))?;
-    let div_val = div_expr
+    div.check_typed(&env, &hours_dest)
+        .map_err(|e| format!("{e:?}"))?;
+    let div_val = div
         .evaluate_typed_metered(&valid_ctx, EvaluationBudget::default(), &env, &hours_dest)
         .result?
         .into_value();
     assert_eq!(div_val, Value::Number("2.5".parse::<Number>()?));
 
-    // Negative controls: inexact / unsupported numeric functions, bare division,
-    // membership, and over-scale literals STILL fail closed with `core.values.inexact`.
-    for refused_source in [
+    for src in [
         "abs(self.hours) >= 0.00",
         "floor(self.hours) >= 0",
         "ceil(self.hours) >= 0",
@@ -2265,35 +2217,24 @@ fn val_exact_admits_and_evaluates_temporal_and_string_builtins_with_decimals()
         "self.hours >= 0.0000000000000000001",
         "sum([self.hours]) >= 0",
     ] {
-        let compiled = Expression::compile(refused_source)?;
-        let Err(errors) = compiled.check_typed(&env, &Type::Bool) else {
-            return Err(format!("`{refused_source}` must refuse with core.values.inexact").into());
-        };
+        let errs = Expression::compile(src)?
+            .check_typed(&env, &Type::Bool)
+            .expect_err(src);
         assert!(
-            errors.iter().any(|d| d.code == "core.values.inexact"),
-            "`{refused_source}` expected core.values.inexact, got {errors:?}"
+            errs.iter().any(|d| d.code == "core.values.inexact"),
+            "{src}: {errs:?}"
         );
     }
-
-    // Over-scale explicit round (> 18) refuses at compile time for 3-arg round and
-    // with `core.values.inexact` for 2-arg round inside a Decimal destination.
     assert!(Expression::compile("round(self.hours, 19, 'half_even') >= 0").is_err());
-    let oversized_round = Expression::compile("round(self.hours, 19)")?;
-    let Err(oversized_errors) = oversized_round.check_typed(&env, &hours_dest) else {
-        return Err("round(self.hours, 19) at Decimal destination must refuse".into());
-    };
+    let over = Expression::compile("round(self.hours, 19)")?
+        .check_typed(&env, &hours_dest)
+        .expect_err("round scale > 18");
+    assert!(over.iter().any(|d| d.code == "core.values.inexact"));
     assert!(
-        oversized_errors
-            .iter()
-            .any(|d| d.code == "core.values.inexact"),
-        "expected core.values.inexact for round scale > 18, got {oversized_errors:?}"
+        Expression::compile("avg([self.hours]) >= 0")?
+            .check_typed(&env, &Type::Bool)
+            .is_err()
     );
-
-    // `avg` stays refused outside the profile.
-    let avg_expr = Expression::compile("avg([self.hours]) >= 0")?;
-    assert!(avg_expr.check_typed(&env, &Type::Bool).is_err());
-
-    // Runtime exact-VM negative controls: array `contains` and numeric functions remain refused.
     for vm_refused in [
         "contains([1, 2], 1)",
         "abs(1.5)",
@@ -2301,53 +2242,39 @@ fn val_exact_admits_and_evaluates_temporal_and_string_builtins_with_decimals()
         "ceil(1.5)",
         "sum([1.5])",
     ] {
-        let attempt = Expression::compile(vm_refused)?.evaluate_exact_metered(
-            &Value::Null,
-            EvaluationBudget::default(),
-            None,
-        );
         assert!(
-            attempt.result.is_err(),
-            "exact VM must refuse `{vm_refused}` at runtime"
+            Expression::compile(vm_refused)?
+                .evaluate_exact_metered(&Value::Null, EvaluationBudget::default(), None)
+                .result
+                .is_err(),
+            "{vm_refused}"
         );
     }
-
     Ok(())
 }
 
 #[test]
 fn val_exact_ternary_arms_nanoseconds_and_temporal_amounts()
 -> Result<(), Box<dyn std::error::Error>> {
-    let shift_def: ObjectTypeDef = serde_json::from_value(serde_json::json!({
-        "name": "time.PrecisionShift",
-        "properties": [
-            {"id": "flag", "type": {"kind": "boolean"}},
-            {"id": "other_flag", "type": {"kind": "boolean"}},
-            {"id": "count", "type": {"kind": "integer"}},
-            {"id": "hours", "type": {"kind": "decimal", "scale": 2}},
-            {"id": "start_date", "type": {"kind": "date"}},
-            {"id": "start_ts", "type": {"kind": "timestamp", "timezone": "utc"}},
-            {"id": "one_sec_ts", "type": {"kind": "timestamp", "timezone": "utc"}},
-            {"id": "nano_start", "type": {"kind": "timestamp", "timezone": "utc"}},
-            {"id": "nano_end", "type": {"kind": "timestamp", "timezone": "utc"}},
-            {"id": "nano_other_start", "type": {"kind": "timestamp", "timezone": "utc"}},
-            {"id": "nano_other_end", "type": {"kind": "timestamp", "timezone": "utc"}},
-            {"id": "nano_gap_start", "type": {"kind": "timestamp", "timezone": "utc"}},
-            {"id": "nano_gap_end", "type": {"kind": "timestamp", "timezone": "utc"}}
-        ]
-    }))?;
-    let object_types = [shift_def];
-    let defs = norn_expr::EntityDefinitions {
-        property_types: &[],
-        interfaces: &[],
-        object_types: &object_types,
-        extensions: &[],
-    };
-    let env = ZenTypeEnv::from_artifact_set(&defs, EnvOptions::default())
-        .map_err(|errors| format!("env: {errors:?}"))?
-        .bind_self(&name("time.PrecisionShift"))
-        .map_err(|error| format!("bind_self: {error:?}"))?;
-
+    let env = self_env(
+        "time.PrecisionShift",
+        serde_json::json!({
+            "name": "time.PrecisionShift",
+            "properties": [
+                {"id": "flag", "type": {"kind": "boolean"}}, {"id": "other_flag", "type": {"kind": "boolean"}},
+                {"id": "count", "type": {"kind": "integer"}}, {"id": "hours", "type": {"kind": "decimal", "scale": 2}},
+                {"id": "start_date", "type": {"kind": "date"}},
+                {"id": "start_ts", "type": {"kind": "timestamp", "timezone": "utc"}},
+                {"id": "one_sec_ts", "type": {"kind": "timestamp", "timezone": "utc"}},
+                {"id": "nano_start", "type": {"kind": "timestamp", "timezone": "utc"}},
+                {"id": "nano_end", "type": {"kind": "timestamp", "timezone": "utc"}},
+                {"id": "nano_other_start", "type": {"kind": "timestamp", "timezone": "utc"}},
+                {"id": "nano_other_end", "type": {"kind": "timestamp", "timezone": "utc"}},
+                {"id": "nano_gap_start", "type": {"kind": "timestamp", "timezone": "utc"}},
+                {"id": "nano_gap_end", "type": {"kind": "timestamp", "timezone": "utc"}}
+            ]
+        }),
+    )?;
     let make_ctx =
         |flag: bool, other_flag: bool, hours: &str| -> Result<Value, Box<dyn std::error::Error>> {
             Ok(Value::object([(
@@ -2382,95 +2309,6 @@ fn val_exact_ternary_arms_nanoseconds_and_temporal_amounts()
             )]))
         };
 
-    // 1. Ternary division in true arm, false arm, and nested ternary under explicit round(...).
-    let true_arm = Expression::compile(
-        "round(self.flag ? seconds_between(timestamp(self.start_ts), timestamp(self.one_sec_ts)) / 3 : 0, 2, 'half_even')",
-    )?;
-    true_arm
-        .check_typed(&env, &Type::Number)
-        .map_err(|errors| format!("true_arm check_typed: {errors:?}"))?;
-    assert_eq!(
-        true_arm
-            .evaluate_typed_metered(
-                &make_ctx(true, false, "8.50")?,
-                EvaluationBudget::default(),
-                &env,
-                &Type::Number,
-            )
-            .result?
-            .into_value(),
-        Value::Number("0.33".parse::<Number>()?)
-    );
-    assert_eq!(
-        true_arm
-            .evaluate_typed_metered(
-                &make_ctx(false, false, "8.50")?,
-                EvaluationBudget::default(),
-                &env,
-                &Type::Number,
-            )
-            .result?
-            .into_value(),
-        Value::Number("0".parse::<Number>()?)
-    );
-
-    let false_arm = Expression::compile(
-        "round(self.flag ? 0 : seconds_between(timestamp(self.start_ts), timestamp(self.one_sec_ts)) / 3, 2, 'half_even')",
-    )?;
-    false_arm
-        .check_typed(&env, &Type::Number)
-        .map_err(|errors| format!("false_arm check_typed: {errors:?}"))?;
-    assert_eq!(
-        false_arm
-            .evaluate_typed_metered(
-                &make_ctx(false, false, "8.50")?,
-                EvaluationBudget::default(),
-                &env,
-                &Type::Number,
-            )
-            .result?
-            .into_value(),
-        Value::Number("0.33".parse::<Number>()?)
-    );
-    assert_eq!(
-        false_arm
-            .evaluate_typed_metered(
-                &make_ctx(true, false, "8.50")?,
-                EvaluationBudget::default(),
-                &env,
-                &Type::Number,
-            )
-            .result?
-            .into_value(),
-        Value::Number("0".parse::<Number>()?)
-    );
-
-    let nested = Expression::compile(
-        "round(self.flag ? (self.other_flag ? seconds_between(timestamp(self.start_ts), timestamp(self.one_sec_ts)) / 3 : 2 / 3) : 5 / 3, 2, 'half_even')",
-    )?;
-    nested
-        .check_typed(&env, &Type::Number)
-        .map_err(|errors| format!("nested check_typed: {errors:?}"))?;
-    for (flag, other_flag, expected_num) in [
-        (true, true, "0.33"),
-        (true, false, "0.67"),
-        (false, true, "1.67"),
-    ] {
-        assert_eq!(
-            nested
-                .evaluate_typed_metered(
-                    &make_ctx(flag, other_flag, "8.50")?,
-                    EvaluationBudget::default(),
-                    &env,
-                    &Type::Number,
-                )
-                .result?
-                .into_value(),
-            Value::Number(expected_num.parse::<Number>()?)
-        );
-    }
-
-    // Ternary division under a declared Decimal destination (both arms).
     let half_even_dest = Type::Decimal {
         scale: 2,
         unit: None,
@@ -2478,93 +2316,100 @@ fn val_exact_ternary_arms_nanoseconds_and_temporal_amounts()
         currency_source: None,
         per_unit: None,
     };
-    let dest_ternary = Expression::compile(
-        "self.flag ? seconds_between(timestamp(self.start_ts), timestamp(self.one_sec_ts)) / 3 : 2 / 3",
-    )?;
-    dest_ternary
-        .check_typed(&env, &half_even_dest)
-        .map_err(|errors| format!("dest_ternary check_typed: {errors:?}"))?;
-    assert_eq!(
-        dest_ternary
-            .evaluate_typed_metered(
-                &make_ctx(true, false, "8.50")?,
-                EvaluationBudget::default(),
-                &env,
-                &half_even_dest,
-            )
-            .result?
-            .into_value(),
-        Value::Number("0.33".parse::<Number>()?)
-    );
-    assert_eq!(
-        dest_ternary
-            .evaluate_typed_metered(
-                &make_ctx(false, false, "8.50")?,
-                EvaluationBudget::default(),
-                &env,
-                &half_even_dest,
-            )
-            .result?
-            .into_value(),
-        Value::Number("0.67".parse::<Number>()?)
-    );
+    type TernaryCase<'a> = (&'a str, &'a Type, &'a [(bool, bool, &'a str)]);
+    let ternary_cases: &[TernaryCase<'_>] = &[
+        (
+            "round(self.flag ? seconds_between(timestamp(self.start_ts), timestamp(self.one_sec_ts)) / 3 : 0, 2, 'half_even')",
+            &Type::Number,
+            &[(true, false, "0.33"), (false, false, "0")],
+        ),
+        (
+            "round(self.flag ? 0 : seconds_between(timestamp(self.start_ts), timestamp(self.one_sec_ts)) / 3, 2, 'half_even')",
+            &Type::Number,
+            &[(false, false, "0.33"), (true, false, "0")],
+        ),
+        (
+            "round(self.flag ? (self.other_flag ? seconds_between(timestamp(self.start_ts), timestamp(self.one_sec_ts)) / 3 : 2 / 3) : 5 / 3, 2, 'half_even')",
+            &Type::Number,
+            &[
+                (true, true, "0.33"),
+                (true, false, "0.67"),
+                (false, true, "1.67"),
+            ],
+        ),
+        (
+            "self.flag ? seconds_between(timestamp(self.start_ts), timestamp(self.one_sec_ts)) / 3 : 2 / 3",
+            &half_even_dest,
+            &[(true, false, "0.33"), (false, false, "0.67")],
+        ),
+    ];
+    for &(src, ty, runs) in ternary_cases {
+        let compiled = Expression::compile(src)?;
+        compiled
+            .check_typed(&env, ty)
+            .map_err(|e| format!("{src}: {e:?}"))?;
+        for &(flag, other_flag, want) in runs {
+            let v = compiled
+                .evaluate_typed_metered(
+                    &make_ctx(flag, other_flag, "8.50")?,
+                    EvaluationBudget::default(),
+                    &env,
+                    ty,
+                )
+                .result?
+                .into_value();
+            assert_eq!(v, Value::Number(want.parse::<Number>()?), "{src}");
+        }
+    }
 
-    // Negative controls: bare division in ternary condition MUST refuse statically AND at runtime.
     let ctx_true = make_ctx(true, false, "8.50")?;
     for bad_cond in [
         "round((1 / 3 > 0) ? 1 : 2, 2, 'half_even')",
         "round((seconds_between(timestamp(self.start_ts), timestamp(self.one_sec_ts)) / 3 > 0) ? 1 : 2, 2, 'half_even')",
         "round((0.0000000000000000001 > 0) ? 1 : 2, 2, 'half_even')",
     ] {
-        let compiled = Expression::compile(bad_cond)?;
-        let Err(errors) = compiled.check_typed(&env, &Type::Number) else {
-            return Err(format!("`{bad_cond}` must refuse with core.values.inexact").into());
-        };
+        let c = Expression::compile(bad_cond)?;
+        let errs = c.check_typed(&env, &Type::Number).expect_err(bad_cond);
         assert!(
-            errors.iter().any(|d| d.code == "core.values.inexact"),
-            "`{bad_cond}` expected core.values.inexact, got {errors:?}"
+            errs.iter().any(|d| d.code == "core.values.inexact"),
+            "{bad_cond}: {errs:?}"
         );
         assert!(
-            compiled
-                .evaluate_exact_metered(&ctx_true, EvaluationBudget::default(), None)
+            c.evaluate_exact_metered(&ctx_true, EvaluationBudget::default(), None)
                 .result
                 .is_err(),
-            "exact VM must refuse `{bad_cond}` at runtime too"
+            "{bad_cond}"
         );
     }
-
-    // Non-final division inside the true arm still refuses at runtime.
-    let non_final_true_arm =
-        Expression::compile("round(self.flag ? (1 / 3) * 3 : 0, 2, 'half_even')")?;
     assert!(
-        non_final_true_arm
+        Expression::compile("round(self.flag ? (1 / 3) * 3 : 0, 2, 'half_even')")?
             .evaluate_typed_metered(&ctx_true, EvaluationBudget::default(), &env, &Type::Number)
             .result
             .is_err()
     );
 
-    // 2. Nanosecond duration arithmetic & comparison against Decimal and integer operands
-    // inside the exact VM (`self.hours` activates exact arithmetic on every case).
-    for source in [
+    for src in [
         "(self.hours > 0.00) and (seconds_between(timestamp(self.nano_start), timestamp(self.nano_end)) == 1.0000005) and (seconds_between(timestamp(self.nano_start), timestamp(self.nano_end)) > self.count)",
         "seconds_between(timestamp(self.nano_start), timestamp(self.nano_end)) + self.hours == 9.5000005",
         "(self.hours > 0.00) and (seconds_between(timestamp(self.nano_start), timestamp(self.nano_end)) * 2 == 2.000001)",
         "(self.hours > 0.00) and (interval_intersection_seconds(timestamp(self.nano_start), timestamp(self.nano_end), timestamp(self.nano_other_start), timestamp(self.nano_other_end)) == 0.5000005) and (interval_intersection_seconds(timestamp(self.nano_start), timestamp(self.nano_end), timestamp(self.nano_other_start), timestamp(self.nano_other_end)) < self.count)",
         "(interval_gap_seconds(timestamp(self.nano_start), timestamp(self.nano_end), timestamp(self.nano_gap_start), timestamp(self.nano_gap_end)) == 0.25) and (interval_gap_seconds(timestamp(self.nano_start), timestamp(self.nano_end), timestamp(self.nano_gap_start), timestamp(self.nano_gap_end)) + self.hours == 8.75)",
+        "(self.hours > 0.00) and (add_days(date(self.start_date), round(self.hours / 2, 0, 'half_even')) == date('2026-01-05'))",
+        "(self.hours > 0.00) and (add_seconds(timestamp(self.start_ts), round(seconds_between(timestamp(self.nano_start), timestamp(self.nano_end)), 0, 'half_even')) == timestamp(self.one_sec_ts))",
     ] {
-        let compiled = Expression::compile(source)?;
-        let checked = compiled
-            .check_typed(&env, &Type::Bool)
-            .map_err(|errors| format!("nanosecond `{source}` check_typed: {errors:?}"))?;
-        assert!(checked.uses_exact_arithmetic(), "{source}");
-        let val = compiled
+        let c = Expression::compile(src)?;
+        assert!(
+            c.check_typed(&env, &Type::Bool)
+                .map_err(|e| format!("{src}: {e:?}"))?
+                .uses_exact_arithmetic(),
+            "{src}"
+        );
+        let v = c
             .evaluate_admitted_metered(&ctx_true, EvaluationBudget::default(), &env, &Type::Bool)
             .result?
             .into_value();
-        assert_eq!(val, Value::Bool(true), "{source}");
+        assert_eq!(v, Value::Bool(true), "{src}");
     }
-
-    // 3. Fractional `add_days` and `add_seconds` refuse statically (literals) and at runtime (dynamic decimals/sub-second durations).
     for static_frac in [
         "(self.hours > 0.00) and (add_days(date(self.start_date), 1.5) == date('2026-01-02'))",
         "(self.hours > 0.00) and (add_seconds(timestamp(self.start_ts), 0.25) == timestamp(self.one_sec_ts))",
@@ -2573,91 +2418,56 @@ fn val_exact_ternary_arms_nanoseconds_and_temporal_amounts()
             Expression::compile(static_frac)?
                 .check_typed(&env, &Type::Bool)
                 .is_err(),
-            "static fractional amount must refuse: {static_frac}"
+            "{static_frac}"
         );
     }
-
     let frac_ctx = make_ctx(true, false, "1.50")?;
     for runtime_frac in [
         "(self.hours > 0.00) and (add_days(date(self.start_date), self.hours) == date('2026-01-02'))",
         "(self.hours > 0.00) and (add_seconds(timestamp(self.start_ts), self.hours) == timestamp(self.one_sec_ts))",
         "(self.hours > 0.00) and (add_seconds(timestamp(self.start_ts), seconds_between(timestamp(self.nano_start), timestamp(self.nano_end))) == timestamp(self.one_sec_ts))",
     ] {
-        let compiled = Expression::compile(runtime_frac)?;
-        compiled
-            .check_typed(&env, &Type::Bool)
-            .map_err(|errors| format!("dynamic frac `{runtime_frac}` check_typed: {errors:?}"))?;
-        let attempt = compiled.evaluate_admitted_metered(
-            &frac_ctx,
-            EvaluationBudget::default(),
-            &env,
-            &Type::Bool,
-        );
+        let c = Expression::compile(runtime_frac)?;
+        c.check_typed(&env, &Type::Bool)
+            .map_err(|e| format!("{runtime_frac}: {e:?}"))?;
+        let attempt =
+            c.evaluate_admitted_metered(&frac_ctx, EvaluationBudget::default(), &env, &Type::Bool);
         assert!(
             matches!(attempt.result, Err(norn_expr::ExprError::Evaluation { .. })),
-            "runtime fractional temporal amount must fail closed: `{runtime_frac}`, got {:?}",
+            "{runtime_frac}: {:?}",
             attempt.result
         );
     }
-
-    // 4. Explicit `round(..., 0, 'half_even')` inside temporal amounts succeeds, while bare division refuses statically.
-    for rounded_amount in [
-        "(self.hours > 0.00) and (add_days(date(self.start_date), round(self.hours / 2, 0, 'half_even')) == date('2026-01-05'))",
-        "(self.hours > 0.00) and (add_seconds(timestamp(self.start_ts), round(seconds_between(timestamp(self.nano_start), timestamp(self.nano_end)), 0, 'half_even')) == timestamp(self.one_sec_ts))",
-    ] {
-        let compiled = Expression::compile(rounded_amount)?;
-        compiled.check_typed(&env, &Type::Bool).map_err(|errors| {
-            format!("rounded amount `{rounded_amount}` check_typed: {errors:?}")
-        })?;
-        let val = compiled
-            .evaluate_admitted_metered(&ctx_true, EvaluationBudget::default(), &env, &Type::Bool)
-            .result?
-            .into_value();
-        assert_eq!(val, Value::Bool(true), "{rounded_amount}");
-    }
-
-    for bare_div_amount in [
+    for bare_div in [
         "(self.hours > 0.00) and (add_days(date(self.start_date), self.hours / 2) == date('2026-01-05'))",
         "(self.hours > 0.00) and (add_seconds(timestamp(self.start_ts), self.hours / 2) == timestamp(self.one_sec_ts))",
     ] {
-        let Err(errors) = Expression::compile(bare_div_amount)?.check_typed(&env, &Type::Bool)
-        else {
-            return Err(format!("`{bare_div_amount}` must refuse bare division").into());
-        };
+        let errs = Expression::compile(bare_div)?
+            .check_typed(&env, &Type::Bool)
+            .expect_err(bare_div);
         assert!(
-            errors.iter().any(|d| d.code == "core.values.inexact"),
-            "`{bare_div_amount}` expected core.values.inexact, got {errors:?}"
+            errs.iter().any(|d| d.code == "core.values.inexact"),
+            "{bare_div}: {errs:?}"
         );
     }
-
     Ok(())
 }
 
 #[test]
 fn val_exact_isolates_ternary_conditions_and_call_arguments_from_outer_site()
 -> Result<(), Box<dyn std::error::Error>> {
-    let shift_def: ObjectTypeDef = serde_json::from_value(serde_json::json!({
-        "name": "time.SiteIsolationShift",
-        "properties": [
-            {"id": "flag", "type": {"kind": "boolean"}},
-            {"id": "hours", "type": {"kind": "decimal", "scale": 2}},
-            {"id": "start_date", "type": {"kind": "date"}},
-            {"id": "end_date", "type": {"kind": "date"}},
-            {"id": "start_ts", "type": {"kind": "timestamp", "timezone": "utc"}},
-            {"id": "one_sec_ts", "type": {"kind": "timestamp", "timezone": "utc"}}
-        ]
-    }))?;
-    let object_types = [shift_def];
-    let defs = norn_expr::EntityDefinitions {
-        property_types: &[],
-        interfaces: &[],
-        object_types: &object_types,
-        extensions: &[],
-    };
-    let env = ZenTypeEnv::from_artifact_set(&defs, EnvOptions::default())
-        .map_err(|errors| format!("env: {errors:?}"))?
-        .bind_self(&name("time.SiteIsolationShift"))
-        .map_err(|error| format!("bind_self: {error:?}"))?;
+    let env = self_env(
+        "time.SiteIsolationShift",
+        serde_json::json!({
+            "name": "time.SiteIsolationShift",
+            "properties": [
+                {"id": "flag", "type": {"kind": "boolean"}}, {"id": "hours", "type": {"kind": "decimal", "scale": 2}},
+                {"id": "start_date", "type": {"kind": "date"}}, {"id": "end_date", "type": {"kind": "date"}},
+                {"id": "start_ts", "type": {"kind": "timestamp", "timezone": "utc"}},
+                {"id": "one_sec_ts", "type": {"kind": "timestamp", "timezone": "utc"}}
+            ]
+        }),
+    )?;
     let ctx = Value::object([(
         "self",
         Value::object([
@@ -2669,42 +2479,26 @@ fn val_exact_isolates_ternary_conditions_and_call_arguments_from_outer_site()
             ("one_sec_ts", Value::from("2026-03-09T14:00:01Z")),
         ]),
     )]);
-
-    // Terminating quotients and 2-arg `round` inside ternary conditions or non-`round`
-    // call arguments MUST NOT inherit the enclosing `round(..., scale, mode)` site.
-    for isolated_refusal in [
+    let b = EvaluationBudget::default();
+    for src in [
         "round((1 / 2 > 0) ? 1 : 2, 2, 'half_even')",
         "round((round(1.25, 1) > 1) ? 1 : 2, 2, 'half_even')",
         "round(((self.flag ? 1 / 2 : 1) > 0) ? 1 : 2, 2, 'half_even')",
         "round(days_between(date(self.start_date), add_days(date(self.start_date), 1 / 2)), 2, 'half_even')",
         "round(days_between(date(self.start_date), add_days(date(self.start_date), round(1.25, 0))), 2, 'half_even')",
     ] {
-        let compiled = Expression::compile(isolated_refusal)?;
-        let Err(errors) = compiled.check_typed(&env, &Type::Number) else {
-            return Err(format!("`{isolated_refusal}` must refuse statically").into());
-        };
+        let c = Expression::compile(src)?;
+        let errs = c.check_typed(&env, &Type::Number).expect_err(src);
         assert!(
-            errors.iter().any(|d| d.code == "core.values.inexact"),
-            "`{isolated_refusal}` expected core.values.inexact, got {errors:?}"
+            errs.iter().any(|d| d.code == "core.values.inexact"),
+            "{src}: {errs:?}"
         );
         assert!(
-            compiled
-                .evaluate_exact_metered(&ctx, EvaluationBudget::default(), None)
-                .result
-                .is_err(),
-            "exact VM must refuse `{isolated_refusal}` directly at runtime"
+            c.evaluate_exact_metered(&ctx, b, None).result.is_err(),
+            "{src}"
         );
-        assert!(
-            compiled
-                .evaluate_metered(&ctx, EvaluationBudget::default())
-                .result
-                .is_err(),
-            "metered VM inside explicit round must refuse `{isolated_refusal}` at runtime"
-        );
+        assert!(c.evaluate_metered(&ctx, b).result.is_err(), "{src}");
     }
-
-    // Direct top-level Decimal site (`evaluate_exact_metered(..., Some(&site))`) must
-    // also isolate ternary conditions and non-`round` call arguments from the top-level site.
     let top_site = norn_ir::PropertyType::Decimal {
         additivity: norn_ir::PropertyAdditivity::Undeclared {},
         scale: norn_ir::WholeNumber(2),
@@ -2714,32 +2508,25 @@ fn val_exact_isolates_ternary_conditions_and_call_arguments_from_outer_site()
         per_unit: None,
         unit_source: Vec::new(),
     };
-    for top_refusal in [
+    for src in [
         "(1 / 2 > 0) ? 1 : 2",
         "(round(1.25, 1) > 1) ? 1 : 2",
         "days_between(date(self.start_date), add_days(date(self.start_date), 1 / 2))",
     ] {
-        let compiled = Expression::compile(top_refusal)?;
         assert!(
-            compiled
-                .evaluate_exact_metered(&ctx, EvaluationBudget::default(), Some(&top_site))
+            Expression::compile(src)?
+                .evaluate_exact_metered(&ctx, b, Some(&top_site))
                 .result
                 .is_err(),
-            "top-level Decimal site must isolate `{top_refusal}` at runtime"
+            "{src}"
         );
     }
-    assert_eq!(
-        Expression::compile("self.flag ? 1 / 3 : 2")?
-            .evaluate_exact_metered(&ctx, EvaluationBudget::default(), Some(&top_site))
-            .result?
-            .into_value(),
-        Value::Number("0.33".parse::<Number>()?)
-    );
-
-    // Positive controls: explicit inner `round(..., scale, mode)` and exact temporal
-    // comparisons inside ternary conditions or non-`round` call arguments still work,
-    // and the enclosing rounding site resumes for the ternary value arms.
-    for (source, expected_num) in [
+    let top_ok = Expression::compile("self.flag ? 1 / 3 : 2")?
+        .evaluate_exact_metered(&ctx, b, Some(&top_site))
+        .result?
+        .into_value();
+    assert_eq!(top_ok, Value::Number("0.33".parse::<Number>()?));
+    for (src, want) in [
         (
             "round((round(1 / 2, 1, 'half_even') > 0) ? 1 / 3 : 2, 2, 'half_even')",
             "0.33",
@@ -2753,22 +2540,17 @@ fn val_exact_isolates_ternary_conditions_and_call_arguments_from_outer_site()
             "0",
         ),
     ] {
-        let compiled = Expression::compile(source)?;
-        compiled
-            .check_typed(&env, &Type::Number)
-            .map_err(|errors| format!("`{source}` check_typed: {errors:?}"))?;
-        let exact_val = compiled
-            .evaluate_exact_metered(&ctx, EvaluationBudget::default(), None)
+        let c = Expression::compile(src)?;
+        c.check_typed(&env, &Type::Number)
+            .map_err(|e| format!("{src}: {e:?}"))?;
+        let ex = c.evaluate_exact_metered(&ctx, b, None).result?.into_value();
+        let ty = c
+            .evaluate_typed_metered(&ctx, b, &env, &Type::Number)
             .result?
             .into_value();
-        assert_eq!(exact_val, Value::Number(expected_num.parse::<Number>()?));
-        let typed_val = compiled
-            .evaluate_typed_metered(&ctx, EvaluationBudget::default(), &env, &Type::Number)
-            .result?
-            .into_value();
-        assert_eq!(typed_val, Value::Number(expected_num.parse::<Number>()?));
+        let want_val = Value::Number(want.parse::<Number>()?);
+        assert_eq!((ex, ty), (want_val.clone(), want_val));
     }
-
     Ok(())
 }
 
@@ -3251,5 +3033,119 @@ fn authoring_rendered_null_guards_admit_in_zen() {
                 "{amount} {source}: {found:?}"
             );
         }
+    }
+}
+
+#[test]
+fn guarded_cross_root_dynamic_currency_narrows_and_unguarded_or_mismatched_fail_closed() {
+    let currency_source = Some(norn_ir::metric::DimensionPath {
+        links: Vec::new(),
+        property: norn_ir::PropertyId("currency".into()),
+    });
+    let money = Type::Decimal {
+        scale: 2,
+        unit: None,
+        currency_source,
+        per_unit: None,
+        rounding: norn_ir::Rounding::Refuse,
+    };
+    let rec = |codes: &[&str]| {
+        fields([
+            ("currency", Type::enumeration(codes.iter().copied())),
+            ("amount", money.clone()),
+        ])
+    };
+    let records = std::collections::BTreeMap::from([
+        (
+            "canon.SettlementObservation".to_owned(),
+            rec(&["EGP", "USD", "EUR"]),
+        ),
+        ("cash.Payout".to_owned(), rec(&["EGP"])),
+        ("cash.MultiCurrencyPayout".to_owned(), rec(&["EGP", "USD"])),
+        ("cash.Other".to_owned(), rec(&["EGP", "USD"])),
+    ]);
+    let bindings = [
+        ("obs", Type::Record("canon.SettlementObservation".into())),
+        ("payout", Type::Record("cash.Payout".into())),
+        (
+            "dynamic_payout",
+            Type::Record("cash.MultiCurrencyPayout".into()),
+        ),
+        ("other", Type::Record("cash.Other".into())),
+        (
+            "observations",
+            Type::Record("canon.SettlementObservation".into()).list(),
+        ),
+    ];
+    let mut env = ZenTypeEnv::input_only_with_records(
+        records,
+        fields(bindings.clone()),
+        EnvOptions::default(),
+    )
+    .expect("cross-root currency env");
+    for (k, ty) in bindings {
+        env = env.bind_operand(k, ty).expect(k);
+    }
+
+    for admitted in [
+        "obs.currency == payout.currency and obs.amount == payout.amount",
+        "payout.currency == obs.currency and obs.amount == payout.amount",
+        "obs.currency == 'EGP' and obs.amount == payout.amount",
+        "obs.currency == payout.currency ? obs.amount == payout.amount : false",
+        "obs.currency != payout.currency or obs.amount == payout.amount",
+        "obs.currency == dynamic_payout.currency and obs.amount == dynamic_payout.amount",
+        "obs.currency == 'EGP' and dynamic_payout.currency == 'EGP' and obs.amount == dynamic_payout.amount",
+    ] {
+        let res = Expression::compile(admitted)
+            .expect("compile")
+            .check_typed(&env, &Type::Bool);
+        assert!(res.is_ok(), "{admitted} must admit: {res:?}");
+    }
+    for guarded_closure in [
+        "some(observations, #.currency == payout.currency and #.amount == payout.amount)",
+        "some(observations, #.currency == dynamic_payout.currency and #.amount == dynamic_payout.amount)",
+    ] {
+        let err = Expression::compile(guarded_closure)
+            .expect("compile")
+            .check_typed_with(&env, &Type::Bool, &roomy_limits())
+            .expect_err(guarded_closure);
+        assert!(
+            !err.iter().any(|d| d.code == codes::UNIT),
+            "{guarded_closure}: {err:?}"
+        );
+        assert!(
+            err.iter().all(|d| d.code == "core.values.inexact"),
+            "{guarded_closure}: {err:?}"
+        );
+    }
+    let unguarded = Expression::compile("some(observations, #.amount == payout.amount)")
+        .expect("compile")
+        .check_typed_with(&env, &Type::Bool, &roomy_limits())
+        .expect_err("unguarded closure");
+    assert!(
+        unguarded.iter().any(|d| d.code == codes::UNIT),
+        "{unguarded:?}"
+    );
+
+    for refused in [
+        "obs.amount == payout.amount",
+        "obs.amount == dynamic_payout.amount",
+        "obs.currency == 'USD' and obs.amount == payout.amount",
+        "obs.currency == 'EGP' and dynamic_payout.currency == 'USD' and obs.amount == dynamic_payout.amount",
+        "obs.currency == payout.currency or obs.amount == payout.amount",
+        "obs.amount == payout.amount and obs.currency == payout.currency",
+        "obs.currency == dynamic_payout.currency and obs.amount == other.amount",
+        "obs.currency == 'EGP' and obs.amount == dynamic_payout.amount",
+        "obs.currency == 'EGP' and obs.currency == 'USD' and obs.amount == payout.amount",
+        "obs.currency == payout.currency ? false : obs.amount == payout.amount",
+    ] {
+        let err = Expression::compile(refused)
+            .expect("compile")
+            .check_typed(&env, &Type::Bool)
+            .expect_err(refused);
+        assert!(
+            err.iter().any(|d| d.code == codes::UNIT),
+            "{refused}: {err:?}"
+        );
     }
 }
