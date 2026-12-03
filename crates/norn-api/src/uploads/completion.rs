@@ -49,6 +49,7 @@ pub fn check_upload_size(size: u64) -> Result<(), Refusal> {
 }
 
 /// The authorized, scope-owned object the host read back from storage.
+#[derive(Clone, Copy)]
 pub struct UploadObject<'a> {
     pub id: &'a str,
     pub store: Store,
