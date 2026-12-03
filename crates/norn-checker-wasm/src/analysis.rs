@@ -20,8 +20,8 @@ pub fn law_honesty_json(artifacts_json: &str) -> Result<String, AbiError> {
 }
 
 /// RED-TEAM-1: execute terminating `norn-datalog` scope-confinement, external
-/// settlement receipt-binding, recursive lifecycle `SoD`, and unconstrained-write
-/// checks over `artifacts_json`.
+/// settlement receipt-binding, recursive lifecycle `SoD`, unconstrained-write,
+/// and rogue blast-radius checks over `artifacts_json`.
 ///
 /// # Errors
 ///
@@ -30,6 +30,20 @@ pub fn analyze_red_team_json(artifacts_json: &str) -> Result<String, AbiError> {
     let artifacts = parse_array("artifacts", artifacts_json)?;
     let envelopes = envelopes_or_invalid("artifacts", &artifacts)?;
     let report = norn_checker::red_team::analyze_red_team(&envelopes).to_json_value();
+    serde_json::to_string(&report).map_err(|error| AbiError::Receipt(error.to_string()))
+}
+
+/// STRUCT-FP-1 / `#46`: run the unified 4-primitive structural checking engine
+/// (`CanonicalNormalizer`, WL+Aroma `StructuralIndex`, `BoundaryProbe`, `RelationProver`)
+/// across all artifact IR surfaces in `artifacts_json`.
+///
+/// # Errors
+///
+/// Invalid JSON or undecodable artifact envelopes.
+pub fn analyze_structural_json(artifacts_json: &str) -> Result<String, AbiError> {
+    let artifacts = parse_array("artifacts", artifacts_json)?;
+    let envelopes = envelopes_or_invalid("artifacts", &artifacts)?;
+    let report = norn_checker::structural::analyze_structural(&envelopes).to_json_value();
     serde_json::to_string(&report).map_err(|error| AbiError::Receipt(error.to_string()))
 }
 

@@ -29,11 +29,18 @@
 //! [`RedTeamReport::evaluation_errors`] / [`RedTeamReport::decode_errors`] rather
 //! than silently returning empty findings.
 
+pub mod governance;
 mod reads;
 mod scope;
 mod settlement;
 mod sod;
 mod writes;
+
+pub use governance::{
+    DelegationSelfRatifyFinding, GoalCascadeInversionFinding, GovernanceAuditReport,
+    GovernanceGraphFacts, HierarchyCoiFinding, RoguePrincipalBlastRadius, analyze_governance_graph,
+    evaluate_governance_program, governance_coi_program,
+};
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -168,6 +175,8 @@ pub struct RedTeamReport {
     pub self_ratifiable_transitions: Vec<SelfRatifiableFinding>,
     /// Caller-written stored properties lacking any enforced law, invariant, precondition, or derive.
     pub unconstrained_writes: Vec<UnconstrainedWriteFinding>,
+    /// Worst-case blast radius per role/principal if compromised or rogue (`norn-datalog`).
+    pub rogue_blast_radius: Vec<RoguePrincipalBlastRadius>,
     /// Write-governed or protected/marked entity types lacking explicit `norn.read` rules.
     pub missing_read_policies: Vec<MissingReadPolicyFinding>,
     /// Datalog evaluation refusals (e.g. budget exhaustion or non-NFC constants).
@@ -221,6 +230,15 @@ impl RedTeamReport {
                 self.unconstrained_writes
                     .iter()
                     .map(UnconstrainedWriteFinding::to_json_value)
+                    .collect(),
+            ),
+        );
+        map.insert(
+            "rogueBlastRadius".to_owned(),
+            JsonValue::Array(
+                self.rogue_blast_radius
+                    .iter()
+                    .map(RoguePrincipalBlastRadius::to_json_value)
                     .collect(),
             ),
         );
@@ -520,12 +538,14 @@ pub fn analyze_red_team(artifacts: &[ArtifactEnvelope]) -> RedTeamReport {
         settlement::run_external_settlement_check(&set, &mut evaluation_errors);
     let self_ratifiable_transitions = sod::run_sod_reachability(&set, &mut evaluation_errors);
     let unconstrained_writes = writes::collect_unconstrained_writes(&set);
+    let rogue_blast_radius = governance::run_rogue_blast_radius(&set, &mut evaluation_errors);
     let missing_read_policies = reads::collect_missing_read_policies(&set);
     RedTeamReport {
         scope_confinement,
         unauthenticated_settlements,
         self_ratifiable_transitions,
         unconstrained_writes,
+        rogue_blast_radius,
         missing_read_policies,
         evaluation_errors,
         decode_errors: set.decode_errors,
