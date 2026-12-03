@@ -26,12 +26,21 @@
           "type": "string"
         },
         "effective_to": {
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "id": {
           "type": "string"
         },
         "status": {
+          "enum": [
+            "draft",
+            "active",
+            "suspended",
+            "terminated"
+          ],
           "type": "string"
         },
         "title": {
@@ -42,7 +51,8 @@
         "id",
         "title",
         "status",
-        "effective_from"
+        "effective_from",
+        "effective_to"
       ],
       "type": "object"
     },
@@ -60,7 +70,7 @@
       "type": "object"
     },
     "preconditions": [
-      "(effective_to == null) or (date(effective_from) <= date(effective_to ?? effective_from))"
+      "(effective_to == null) or (not (date(effective_to ?? effective_from) < date(effective_from)))"
     ],
     "scopeRequired": [
       "orgId",
@@ -76,7 +86,7 @@
   },
   "provenance": {
     "source": "system",
-    "sourcePath": "registry/packs/agreements/agreements.ts"
+    "sourcePath": "registry/packs/agreements/artifacts/agree.agreement.register.action.json"
   },
   "scope": {},
   "version": "0.1.0"

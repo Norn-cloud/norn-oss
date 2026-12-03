@@ -26,13 +26,21 @@
           "type": "string"
         },
         "decision": {
+          "enum": [
+            "approved",
+            "rejected",
+            "pending"
+          ],
           "type": "string"
         },
         "id": {
           "type": "string"
         },
         "rationale": {
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "requester_principal": {
           "type": "string"
@@ -46,7 +54,8 @@
         "subject_ref",
         "requester_principal",
         "approver_principal",
-        "decision"
+        "decision",
+        "rationale"
       ],
       "type": "object"
     },
@@ -80,7 +89,7 @@
   },
   "provenance": {
     "source": "system",
-    "sourcePath": "registry/packs/governance/governance.ts"
+    "sourcePath": "registry/packs/governance/artifacts/gov.approval.record.action.json"
   },
   "scope": {},
   "version": "0.1.0"

@@ -25,7 +25,7 @@
             "required": true,
             "to": "one"
           },
-          "description": "Local or contributing goal.",
+          "description": "Contributing goal.",
           "id": "source_goal",
           "target": "goals.Goal"
         },
@@ -35,7 +35,7 @@
             "required": true,
             "to": "one"
           },
-          "description": "Parent or affected goal.",
+          "description": "Impacted goal.",
           "id": "target_goal",
           "target": "goals.Goal"
         }
@@ -80,12 +80,13 @@
             "kind": "text"
           }
         }
-      ]
+      ],
+      "role": "thing"
     }
   },
   "provenance": {
     "source": "system",
-    "sourcePath": "registry/packs/goals/goals.ts"
+    "sourcePath": "registry/packs/goals/artifacts/goals.Contribution.entity.json"
   },
   "scope": {},
   "version": "0.1.0"

@@ -25,7 +25,7 @@
             "required": true,
             "to": "one"
           },
-          "description": "Parent agreement.",
+          "description": "Underlying agreement.",
           "id": "agreement",
           "target": "agree.Agreement"
         }
@@ -50,12 +50,13 @@
             "kind": "text"
           }
         }
-      ]
+      ],
+      "role": "thing"
     }
   },
   "provenance": {
     "source": "system",
-    "sourcePath": "registry/packs/agreements/agreements.ts"
+    "sourcePath": "registry/packs/agreements/artifacts/agree.Term.entity.json"
   },
   "scope": {},
   "version": "0.1.0"

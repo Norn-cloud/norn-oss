@@ -67,12 +67,13 @@
             "kind": "text"
           }
         }
-      ]
+      ],
+      "role": "thing"
     }
   },
   "provenance": {
     "source": "system",
-    "sourcePath": "registry/packs/agreements/agreements.ts"
+    "sourcePath": "registry/packs/agreements/artifacts/agree.Agreement.entity.json"
   },
   "scope": {},
   "version": "0.1.0"

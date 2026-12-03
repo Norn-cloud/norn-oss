@@ -81,53 +81,53 @@
           {
             "artifactId": "gov.Approval.entity",
             "version": "0.1.0",
-            "digest": "6b10711e358fa21cc8933ec204412b1c1e15851a1057dce1aad77018ab6ace27"
+            "digest": "9b003babd889ff4f2f2c446c33bb116681736320e0fa4061f15bda2bdf586368"
           },
           {
             "artifactId": "gov.Approval.independent_approver.law",
             "version": "0.1.0",
-            "digest": "b2473138f5476a35efd4593fc27cc79bd91bf64d61189e6eb4c0f9d91e3050c0"
+            "digest": "a3be1d343521ff5f106be80493fca3835cf018adc1bcb89099eefbbc64dd5892"
           },
           {
             "artifactId": "gov.Attestation.entity",
             "version": "0.1.0",
-            "digest": "0aec7dd200ea6602ee326f992f3a1b4925a643e940e10432b4b392cf56869a4f"
+            "digest": "8ad4ccd5a728739d904e90f383205e386f24afc5350f7e54cbb043c9a6af6730"
           },
           {
             "artifactId": "gov.AuditFinding.entity",
             "version": "0.1.0",
-            "digest": "4cb186ce1ac6d39ca48e27f08cab0abb62886cd89b69ee2255600404255c0c26"
+            "digest": "d2d3382646803069429c50d0aebc3c71fcb34ce197c2ef8e8729fa9aa11a77b1"
           },
           {
             "artifactId": "gov.Consent.entity",
             "version": "0.1.0",
-            "digest": "2fc8094a6bf87bdd35c360cfd937e19abe40bfaf6251df28910fbe979194c062"
+            "digest": "73326de9a4bd6a57fe37e3cfa4245519423c1b56d9cf0716796acf6cbd4faf61"
           },
           {
             "artifactId": "gov.Inspection.entity",
             "version": "0.1.0",
-            "digest": "97fc922743e87bc363537cc84da4c2f69322e6cbdc07344af81566205ef55c1e"
+            "digest": "0b3069db82223cbcd3b121cb8348ca5db3d4819b40abbafc1d702e543d5d594f"
           },
           {
             "artifactId": "gov.Norm.entity",
             "version": "0.1.0",
-            "digest": "8c19b1d0fe6ec7dfd037138f9354dc212de592dc6f577bf5028e88bc265d375c"
+            "digest": "e76474f0ac28ac411f7c65c5dcf853972837a70d30cf4c8c518fa90a1a2a449f"
           },
           {
             "artifactId": "gov.PolicyException.entity",
             "version": "0.1.0",
-            "digest": "ade79480f44771a92db909636bffbbd119a6afbb5532e497de66ee918ca2e5e3"
+            "digest": "833ff5f1ee4cb00b589db00955477eebe3a93039f81adf1b06fb183eb269c55f"
           },
           {
             "artifactId": "gov.approval.record.action",
             "version": "0.1.0",
-            "digest": "9c3eed1d87525233d1659d4e81809ef304de5fd98d6f4f229a0f481527e77880"
+            "digest": "4ca3ea0d0cbe6e70b043e1c0ccc12e2f544a201249761b738625c370174f6cd0"
           }
         ],
         "laws": [
           "gov.Approval.independent_approver"
         ],
-        "digest": "e3d73e1e3ae1cadb9614b420f884368197ba5843781066aed5f7ff4c7847fe55"
+        "digest": "43ae156b69e8f6149233dfa249de2265c853fc6dca8f9a8582e21a6a2dafe495"
       }
     }
   }

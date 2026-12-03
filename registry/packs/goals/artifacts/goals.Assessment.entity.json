@@ -25,7 +25,7 @@
             "required": true,
             "to": "one"
           },
-          "description": "Assessed driver.",
+          "description": "Motivating driver.",
           "id": "driver",
           "target": "goals.Driver"
         }
@@ -64,12 +64,13 @@
             ]
           }
         }
-      ]
+      ],
+      "role": "thing"
     }
   },
   "provenance": {
     "source": "system",
-    "sourcePath": "registry/packs/goals/goals.ts"
+    "sourcePath": "registry/packs/goals/artifacts/goals.Assessment.entity.json"
   },
   "scope": {},
   "version": "0.1.0"

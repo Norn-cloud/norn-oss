@@ -35,13 +35,21 @@
           "type": "string"
         },
         "priority_tier": {
+          "enum": [
+            "constitutional_hard",
+            "safety_harm_floor",
+            "legal_normative"
+          ],
           "type": "string"
         },
         "rationale": {
           "type": "string"
         },
         "unit_code": {
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -50,6 +58,7 @@
         "predicate_expr",
         "priority_tier",
         "non_compensatory",
+        "unit_code",
         "rationale"
       ],
       "type": "object"
@@ -84,7 +93,7 @@
   },
   "provenance": {
     "source": "system",
-    "sourcePath": "registry/packs/goals/goals.ts"
+    "sourcePath": "registry/packs/goals/artifacts/goals.constraint.register.action.json"
   },
   "scope": {},
   "version": "0.1.0"

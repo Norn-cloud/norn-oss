@@ -72,12 +72,13 @@
             ]
           }
         }
-      ]
+      ],
+      "role": "thing"
     }
   },
   "provenance": {
     "source": "system",
-    "sourcePath": "registry/packs/goals/goals.ts"
+    "sourcePath": "registry/packs/goals/artifacts/goals.Softgoal.entity.json"
   },
   "scope": {},
   "version": "0.1.0"

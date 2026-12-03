@@ -111,72 +111,72 @@
           {
             "artifactId": "goals.Assessment.entity",
             "version": "0.1.0",
-            "digest": "853ca4a52282555db2d1b06222a60c9d98632a85e906c308b5c704c7be465742"
+            "digest": "431b22871de8bd58059b8e465d7d035e091e1e0e03197a16a7b81f70ee6d2102"
           },
           {
             "artifactId": "goals.Constraint.entity",
             "version": "0.1.0",
-            "digest": "46b3cf0d20ebfea795a14eb09fb4fffd06ae78894a8b414e3bb8bacc004c1742"
+            "digest": "e943f540fb8b6751bc2a12edaea41df4ffe413d5406d8f14bd55a76e8b79a8e1"
           },
           {
             "artifactId": "goals.Constraint.safety_non_compensatory.law",
             "version": "0.1.0",
-            "digest": "1a43c66fd86e6c7832cdec285bab59df77d3f9c5ab08affafee514031f6306fb"
+            "digest": "a740f8daf4f87294e5c092e05f6fb8e5eec8eb5368031f1affca27c43fcf7f51"
           },
           {
             "artifactId": "goals.Contribution.entity",
             "version": "0.1.0",
-            "digest": "fe6ebfe735c8037e9cd1cbd6dae01df678472a520b0789e0e36e4ad699b38616"
+            "digest": "dc222e00e8d5104953c1080e724ac0c82c4988db5bb9f4874f79ce5f46feefd7"
           },
           {
             "artifactId": "goals.Delegation.entity",
             "version": "0.1.0",
-            "digest": "7e251ac6199549358a68bdadc44b66a1226909f2d7d9132a470be1be3df6fb1a"
+            "digest": "d1a1dd65e246c00cb73a9d836bd95f582fc8c40a1b5e06adb505c13ee6a33c26"
           },
           {
             "artifactId": "goals.Driver.entity",
             "version": "0.1.0",
-            "digest": "d684e880a435f5d558748e1ccaebbf000c57371e44c8c69e6996d20856a4a20c"
+            "digest": "7ee8c241b094aead9ec6816c0ac2556e8325b9adcf7702a4f46932caeac78581"
           },
           {
             "artifactId": "goals.Goal.entity",
             "version": "0.1.0",
-            "digest": "bcb6d3617511a45f96f5a71dc0585855dbdd046e8616831902f897d5ae4adfe1"
+            "digest": "ae6eef1ae6254d51fb1cd5c8bd222d8af61cdb3fd9f1c1dcf58b34e3ad7a0817"
           },
           {
             "artifactId": "goals.Objective.entity",
             "version": "0.1.0",
-            "digest": "bc80a462736d379036403e73e23a58b914537b12590717ab0f461802cab2759a"
+            "digest": "abc2832cd789d4c8a270af1c9c4e25d5d75b9068203badda6f0e8dffcf436610"
           },
           {
             "artifactId": "goals.Objective.non_negative_weight.law",
             "version": "0.1.0",
-            "digest": "0d0d43a34181d6314567c93c387bce696e088a7da8b29e30b17c803628bb33bd"
+            "digest": "41d17481393a96fe9d60a52348ce9fe4ac9556a5d8d96f1a11bb14635f41f0e0"
           },
           {
             "artifactId": "goals.Objective.valid_bounds.law",
             "version": "0.1.0",
-            "digest": "59d825129dc395c3174a33486a3360ddf65a6beded7aa1496d7e1cfb341f48d4"
+            "digest": "31ec339507ee2c29148556eb01413edb9f308d5964c92156df04d4bb781be9e1"
           },
           {
             "artifactId": "goals.Outcome.entity",
             "version": "0.1.0",
-            "digest": "d39aeb145f8e3417cfc9dc78022d3bc7a6e74355f1207e145836113ed784e27d"
+            "digest": "76bfc9ed841e5f745a413ebeb7e3f50c23bc66cc96d391ebb299e5a506bbb109"
           },
           {
             "artifactId": "goals.Softgoal.entity",
             "version": "0.1.0",
-            "digest": "f814c1632b28095e2c76947c86d3a8a8bf39c02bf6fbfa5d04a04d569132c498"
+            "digest": "89843d53cd23f8a1251fac43f294bf69822e7e9cb3add62669990f11fdbbd68f"
           },
           {
             "artifactId": "goals.constraint.register.action",
             "version": "0.1.0",
-            "digest": "dd4d1ad29fa6fbc446a2ee721fbeebd82dd08c54f8861c5ff5ce80823290dae3"
+            "digest": "0ad525d325bf5638aa199c4f33206757e36d3362a71581408eeb2e003e089c9b"
           },
           {
             "artifactId": "goals.objective.register.action",
             "version": "0.1.0",
-            "digest": "7f6284c234a1ebd6d3e4b3537399339f491587d487102654c381f827afff68c8"
+            "digest": "d2347967f7562964b71dabc6d778759fbc0ee1451863eb492afbb85e470588ce"
           }
         ],
         "laws": [
@@ -184,7 +184,7 @@
           "goals.Objective.non_negative_weight",
           "goals.Objective.valid_bounds"
         ],
-        "digest": "2d35ca0824585d36a3406786a2979840b9d7e05b1f22981a388496939fe298a7"
+        "digest": "c281498dab4d32502b27c42c32d02d25a1e5a8346e6e6d8debeb6f8ea5abb8a6"
       }
     }
   }

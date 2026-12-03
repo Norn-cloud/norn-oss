@@ -44,12 +44,13 @@
             "kind": "text"
           }
         }
-      ]
+      ],
+      "role": "thing"
     }
   },
   "provenance": {
     "source": "system",
-    "sourcePath": "registry/packs/governance/governance.ts"
+    "sourcePath": "registry/packs/governance/artifacts/gov.Attestation.entity.json"
   },
   "scope": {},
   "version": "0.1.0"

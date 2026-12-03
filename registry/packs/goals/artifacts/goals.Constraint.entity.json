@@ -25,7 +25,7 @@
             "required": true,
             "to": "one"
           },
-          "description": "Goal protected by this hard constraint.",
+          "description": "Parent goal.",
           "id": "goal",
           "target": "goals.Goal"
         }
@@ -88,12 +88,13 @@
             "kind": "text"
           }
         }
-      ]
+      ],
+      "role": "thing"
     }
   },
   "provenance": {
     "source": "system",
-    "sourcePath": "registry/packs/goals/goals.ts"
+    "sourcePath": "registry/packs/goals/artifacts/goals.Constraint.entity.json"
   },
   "scope": {},
   "version": "0.1.0"

@@ -24,7 +24,7 @@
             "from": "many",
             "to": "one"
           },
-          "description": "Originating inspection.",
+          "description": "Source inspection.",
           "id": "inspection",
           "target": "gov.Inspection"
         }
@@ -69,12 +69,13 @@
             "kind": "text"
           }
         }
-      ]
+      ],
+      "role": "thing"
     }
   },
   "provenance": {
     "source": "system",
-    "sourcePath": "registry/packs/governance/governance.ts"
+    "sourcePath": "registry/packs/governance/artifacts/gov.AuditFinding.entity.json"
   },
   "scope": {},
   "version": "0.1.0"

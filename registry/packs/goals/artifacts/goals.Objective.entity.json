@@ -25,7 +25,7 @@
             "required": true,
             "to": "one"
           },
-          "description": "Parent goal quantified by this objective.",
+          "description": "Parent goal.",
           "id": "goal",
           "target": "goals.Goal"
         }
@@ -153,12 +153,13 @@
             "kind": "integer"
           }
         }
-      ]
+      ],
+      "role": "thing"
     }
   },
   "provenance": {
     "source": "system",
-    "sourcePath": "registry/packs/goals/goals.ts"
+    "sourcePath": "registry/packs/goals/artifacts/goals.Objective.entity.json"
   },
   "scope": {},
   "version": "0.1.0"

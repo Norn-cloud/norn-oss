@@ -25,7 +25,7 @@
             "required": true,
             "to": "one"
           },
-          "description": "Governing agreement.",
+          "description": "Underlying agreement.",
           "id": "agreement",
           "target": "agree.Agreement"
         }
@@ -76,12 +76,13 @@
             ]
           }
         }
-      ]
+      ],
+      "role": "thing"
     }
   },
   "provenance": {
     "source": "system",
-    "sourcePath": "registry/packs/agreements/agreements.ts"
+    "sourcePath": "registry/packs/agreements/artifacts/agree.Obligation.entity.json"
   },
   "scope": {},
   "version": "0.1.0"

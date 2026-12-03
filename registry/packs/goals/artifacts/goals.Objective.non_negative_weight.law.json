@@ -11,7 +11,7 @@
   "irVersion": "0.1",
   "kind": "law",
   "lifecycle": "active",
-  "name": "Objective weights must be non-negative",
+  "name": "Within a lexicographic tier, objective weights must be >= 0 (#48).",
   "namespace": "goals",
   "payload": {
     "id": "goals.Objective.non_negative_weight",

@@ -11,7 +11,7 @@
   "irVersion": "0.1",
   "kind": "law",
   "lifecycle": "active",
-  "name": "Requester and approver principals must be distinct",
+  "name": "Basic separation of duties: a principal cannot approve their own request (#47).",
   "namespace": "gov",
   "payload": {
     "id": "gov.Approval.independent_approver",

@@ -69,43 +69,43 @@
           {
             "artifactId": "agree.Agreement.entity",
             "version": "0.1.0",
-            "digest": "151e1165f3835de92587e90de0dd6d4f7beb07879252241d569105da6683eec3"
+            "digest": "8f214aa31bcaa220b335937d2ed769baf35bcd06030563511913b9c1301a2fbf"
           },
           {
             "artifactId": "agree.Agreement.valid_term_dates.law",
             "version": "0.1.0",
-            "digest": "eef63bdd20e101e8ccc7b9d959247a5a7f952351d15e38e167cc2fcb021817cf"
+            "digest": "f8da183f98cbb084ac1342c47a7d2e7f506a8755bc005b2f1e4ec81a4608ca53"
           },
           {
             "artifactId": "agree.Contract.entity",
             "version": "0.1.0",
-            "digest": "585ef538fe02a101970410f04b7e128e9339c1bfe0754533a38c6296c7caf878"
+            "digest": "1e0163de5769dd5fbed1cac3dd9b422dad2a26956fb8eaad57c36cfedbd1e613"
           },
           {
             "artifactId": "agree.Obligation.entity",
             "version": "0.1.0",
-            "digest": "8b6fde91bd35e7196f1c76e501ee17be8adb733d0e152e6f4f972a26c5ae3412"
+            "digest": "0e9cc4546d50769207a9f7811db5d546a520bdf5fd961c63ed1da7b8fd3d048e"
           },
           {
             "artifactId": "agree.SLA.entity",
             "version": "0.1.0",
-            "digest": "de7726511b5c3045efa31a4d3d914b549376c71c1e6117173191508362ea7d2e"
+            "digest": "30d9a4ec41a4fd24cc614b5eeb612600d935465c1c8f966832f073d433e4f6dc"
           },
           {
             "artifactId": "agree.Term.entity",
             "version": "0.1.0",
-            "digest": "1ea12aec53d748653ded3b8034dfccbc6c486446904fc9dd5d9dfb8359eca807"
+            "digest": "95dc0a3b87553b23800cb9a7cb8b94a0af5d2a28a45caafbf8ca9b63873a9105"
           },
           {
             "artifactId": "agree.agreement.register.action",
             "version": "0.1.0",
-            "digest": "0321ac753b0b3b0e2721dbcaf8f3dada10673ae08981eeec9cfe9f9f180ab0f2"
+            "digest": "da3235f6e0e91fb34bdfee38158cbc170aa4c5f5ca5f06c8804d3656a1f1b4cd"
           }
         ],
         "laws": [
           "agree.Agreement.valid_term_dates"
         ],
-        "digest": "a44c63dc34a92bb4636655fc34cbd5d4fae0d6eab52259a69f7f6e6931f53323"
+        "digest": "cc34316dc3c762c8fe8723b10994bd678efeb0d2f0e44b34591e3c240b73017b"
       }
     }
   }

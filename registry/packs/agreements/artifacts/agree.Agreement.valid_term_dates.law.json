@@ -11,7 +11,7 @@
   "irVersion": "0.1",
   "kind": "law",
   "lifecycle": "active",
-  "name": "Agreement effective_from must not follow effective_to",
+  "name": "An agreement's effective window cannot end before it starts (#47).",
   "namespace": "agree",
   "payload": {
     "id": "agree.Agreement.valid_term_dates",
@@ -26,7 +26,7 @@
     },
     "rationale": "An agreement's effective window cannot end before it starts (#47).",
     "response": {
-      "expression": "(self.effective_to == null) or (date(self.effective_from) <= date(self.effective_to ?? self.effective_from))",
+      "expression": "(self.effective_to == null) or (not (date(self.effective_to ?? self.effective_from) < date(self.effective_from)))",
       "kind": "predicate"
     },
     "scope": {

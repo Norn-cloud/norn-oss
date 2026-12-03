@@ -24,7 +24,7 @@
             "from": "many",
             "to": "one"
           },
-          "description": "Parent org or ministry goal refined by this goal.",
+          "description": "Parent goal.",
           "id": "parent",
           "target": "goals.Goal"
         },
@@ -101,12 +101,13 @@
             ]
           }
         }
-      ]
+      ],
+      "role": "thing"
     }
   },
   "provenance": {
     "source": "system",
-    "sourcePath": "registry/packs/goals/goals.ts"
+    "sourcePath": "registry/packs/goals/artifacts/goals.Goal.entity.json"
   },
   "scope": {},
   "version": "0.1.0"

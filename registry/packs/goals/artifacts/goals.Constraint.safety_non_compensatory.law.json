@@ -11,7 +11,7 @@
   "irVersion": "0.1",
   "kind": "law",
   "lifecycle": "active",
-  "name": "Constitutional and safety/harm floor constraints must be non-compensatory",
+  "name": "Hard constitutional and patient/human safety floors cannot be traded off into monetary penalties (#48).",
   "namespace": "goals",
   "payload": {
     "id": "goals.Constraint.safety_non_compensatory",

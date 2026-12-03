@@ -11,7 +11,7 @@
   "irVersion": "0.1",
   "kind": "law",
   "lifecycle": "active",
-  "name": "Objective lower bound must not exceed upper bound",
+  "name": "A quantified objective cannot declare an empty inverted interval (#48).",
   "namespace": "goals",
   "payload": {
     "id": "goals.Objective.valid_bounds",
@@ -26,7 +26,7 @@
     },
     "rationale": "A quantified objective cannot declare an empty inverted interval (#48).",
     "response": {
-      "expression": "(self.lower_bound == null) or (self.upper_bound == null) or ((self.lower_bound ?? 0) <= (self.upper_bound ?? 0))",
+      "expression": "((self.lower_bound == null) or (self.upper_bound == null)) or ((self.lower_bound ?? 0) <= (self.upper_bound ?? 0))",
       "kind": "predicate"
     },
     "scope": {

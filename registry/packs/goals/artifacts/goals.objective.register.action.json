@@ -23,16 +23,28 @@
       "additionalProperties": false,
       "properties": {
         "direction": {
+          "enum": [
+            "maximize",
+            "minimize",
+            "satisfy_band",
+            "achieve_threshold"
+          ],
           "type": "string"
         },
         "epsilon_tolerance": {
-          "type": "integer"
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "id": {
           "type": "string"
         },
         "lower_bound": {
-          "type": "integer"
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "metric_expr": {
           "type": "string"
@@ -41,22 +53,41 @@
           "type": "string"
         },
         "priority_tier": {
+          "enum": [
+            "constitutional_hard",
+            "safety_harm_floor",
+            "legal_normative",
+            "strategic_mission",
+            "operational_target"
+          ],
           "type": "string"
         },
         "scope_owner": {
           "type": "string"
         },
         "target_value": {
-          "type": "integer"
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "unit_code": {
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "upper_bound": {
-          "type": "integer"
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "weight": {
-          "type": "integer"
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       },
       "required": [
@@ -65,7 +96,13 @@
         "metric_expr",
         "direction",
         "priority_tier",
-        "scope_owner"
+        "scope_owner",
+        "target_value",
+        "lower_bound",
+        "upper_bound",
+        "unit_code",
+        "weight",
+        "epsilon_tolerance"
       ],
       "type": "object"
     },
@@ -83,7 +120,7 @@
       "type": "object"
     },
     "preconditions": [
-      "((weight ?? 0) >= 0) and ((lower_bound == null) or (upper_bound == null) or ((lower_bound ?? 0) <= (upper_bound ?? 0)))"
+      "((weight ?? 0) >= 0) and (((lower_bound == null) or (upper_bound == null)) or ((lower_bound ?? 0) <= (upper_bound ?? 0)))"
     ],
     "scopeRequired": [
       "orgId",
@@ -99,7 +136,7 @@
   },
   "provenance": {
     "source": "system",
-    "sourcePath": "registry/packs/goals/goals.ts"
+    "sourcePath": "registry/packs/goals/artifacts/goals.objective.register.action.json"
   },
   "scope": {},
   "version": "0.1.0"
