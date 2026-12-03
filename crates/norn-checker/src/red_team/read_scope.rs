@@ -1,0 +1,162 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use norn_ir::access::{
+    AccessCondition, AccessRule, READ_ACTION, RoleCondition, SLICE_READ_ACTION, ScopeDimension,
+};
+use serde_json::{Value, json};
+
+use super::ExtractedSet;
+
+/// A read grant that omits restrictions shared by the role's write grants.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ReadScopeBroaderThanWriteFinding {
+    pub object_type: String,
+    pub role: String,
+    pub read_policy_id: String,
+    pub read_rule_id: String,
+    pub write_rule_ids: Vec<String>,
+    /// Omitted scope dimensions and relation or resource conjuncts.
+    pub missing_constraints: Vec<String>,
+}
+
+impl ReadScopeBroaderThanWriteFinding {
+    pub(super) fn to_json_value(&self) -> Value {
+        json!({
+            "objectType": self.object_type,
+            "role": self.role,
+            "readPolicyId": self.read_policy_id,
+            "readRuleId": self.read_rule_id,
+            "writeRuleIds": self.write_rule_ids,
+            "missingConstraints": self.missing_constraints,
+        })
+    }
+}
+
+pub(super) fn collect_read_scope_broader_than_write(
+    set: &ExtractedSet,
+) -> Vec<ReadScopeBroaderThanWriteFinding> {
+    let mut reads = Vec::new();
+    let mut writes_by_type = BTreeMap::<&str, Vec<&AccessRule>>::new();
+    for policy in &set.policies {
+        for rule in &policy.rules {
+            if rule.actions.iter().any(|action| is_read(action)) {
+                reads.push((policy.policy_id.as_str(), rule));
+            }
+            if rule.actions.iter().any(|action| !is_read(action)) {
+                writes_by_type
+                    .entry(rule.resource_type.as_str())
+                    .or_default()
+                    .push(rule);
+            }
+        }
+    }
+
+    let mut findings = Vec::new();
+    for (policy_id, read) in reads {
+        let Some(writes) = writes_by_type.get(read.resource_type.as_str()) else {
+            continue;
+        };
+        let Some(first_roles) = role_conditions(read).next() else {
+            continue;
+        };
+        for role in &first_roles.any_of {
+            if !role_conditions(read).all(|condition| condition.any_of.contains(role)) {
+                continue;
+            }
+            let writes: Vec<_> = writes
+                .iter()
+                .copied()
+                .filter(|rule| could_grant_to_role(rule, role))
+                .collect();
+            let missing_constraints = shared_missing_constraints(read, &writes);
+            if !missing_constraints.is_empty() {
+                let ids: BTreeSet<_> = writes.iter().map(|rule| rule.rule_id.as_str()).collect();
+                findings.push(ReadScopeBroaderThanWriteFinding {
+                    object_type: read.resource_type.as_str().to_owned(),
+                    role: role.clone(),
+                    read_policy_id: policy_id.to_owned(),
+                    read_rule_id: read.rule_id.clone(),
+                    write_rule_ids: ids.into_iter().map(str::to_owned).collect(),
+                    missing_constraints,
+                });
+            }
+        }
+    }
+    findings.sort_unstable();
+    findings.dedup();
+    findings
+}
+
+fn is_read(action: &str) -> bool {
+    matches!(action, READ_ACTION | SLICE_READ_ACTION)
+}
+
+fn role_conditions(rule: &AccessRule) -> impl Iterator<Item = &RoleCondition> {
+    rule.all_of.iter().filter_map(|condition| {
+        if let AccessCondition::Role(role) = condition {
+            Some(role)
+        } else {
+            None
+        }
+    })
+}
+
+fn could_grant_to_role(rule: &AccessRule, role: &str) -> bool {
+    role_conditions(rule).all(|condition| condition.any_of.iter().any(|id| id == role))
+}
+
+fn shared_missing_constraints(read: &AccessRule, writes: &[&AccessRule]) -> Vec<String> {
+    let Some(first) = writes.first() else {
+        return Vec::new();
+    };
+    // Conjunct inclusion establishes the direction of the comparison. A write
+    // that lacks a read restriction makes the rules incomparable here.
+    if !writes.iter().all(|write| {
+        read.scope
+            .dimensions
+            .iter()
+            .all(|dimension| write.scope.dimensions.contains(dimension))
+            && read.all_of.iter().all(|condition| {
+                matches!(condition, AccessCondition::Role(_)) || write.all_of.contains(condition)
+            })
+    }) {
+        return Vec::new();
+    }
+
+    let dimensions = first.scope.dimensions.iter().copied().filter(|dimension| {
+        *dimension != ScopeDimension::Org
+            && !read.scope.dimensions.contains(dimension)
+            && writes
+                .iter()
+                .all(|write| write.scope.dimensions.contains(dimension))
+    });
+    let predicates = first.all_of.iter().filter(|condition| {
+        let absent = match condition {
+            AccessCondition::Rel(_) => !read.all_of.contains(condition),
+            AccessCondition::Resource(resource) => !read.all_of.iter().any(|read_condition| {
+                matches!(read_condition, AccessCondition::Resource(other) if other.name == resource.name)
+            }),
+            AccessCondition::Role(_)
+            | AccessCondition::Context(_)
+            | AccessCondition::Marking(_)
+            | AccessCondition::Entitlement(_) => false,
+        };
+        absent && writes.iter().all(|write| write.all_of.contains(condition))
+    });
+    let constraints: BTreeSet<_> = dimensions
+        .map(scope_constraint)
+        .chain(predicates.map(|condition| format!("allOf:{}", json!(condition))))
+        .collect();
+    constraints.into_iter().collect()
+}
+
+fn scope_constraint(dimension: ScopeDimension) -> String {
+    let name = match dimension {
+        ScopeDimension::Org => "org",
+        ScopeDimension::Tenant => "tenant",
+        ScopeDimension::Workspace => "workspace",
+        ScopeDimension::Environment => "environment",
+        ScopeDimension::BusinessUnit => "businessUnit",
+    };
+    format!("scope:{name}")
+}

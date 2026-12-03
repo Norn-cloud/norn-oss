@@ -1,8 +1,7 @@
 //! Terminating `norn-datalog` red-team analysis + unconstrained-write report (`RED-TEAM-1`).
 //!
 //! Runs purely on admitted IR (zero IO, guaranteed termination via stratified
-//! function-free Datalog over the finite artifact domain) and surfaces four
-//! high-signal structural security/modeling checks:
+//! function-free Datalog over the finite artifact domain).
 //!
 //! 1. **Scope Confinement** (`scope_confinement`): a role that uses a set-scope
 //!    attribute (`in principalAttribute(Attr)`) on at least one rule, yet holds
@@ -23,6 +22,11 @@
 //!    properties) written directly from caller input in an `upsert_input_object`
 //!    with zero `Enforced` `LawIR`, `Invariant`, `preconditions`, or `derive`
 //!    referencing them.
+//! 5. **Missing Write Policies** (`missing_write_policies`): mutations of
+//!    governed or stateful entities without declared access coverage.
+//! 6. **Read Scope Broader Than Write** (`read_scope_broader_than_write`): read
+//!    grants missing restrictions shared by every declared write grant for the
+//!    role on the same resource type.
 //!
 //! Fail-closed completeness: any Datalog evaluation error (budget exhaustion,
 //! non-NFC constant) or undecodable artifact envelope is recorded explicitly in
@@ -30,17 +34,24 @@
 //! than silently returning empty findings.
 
 pub mod governance;
+mod read_scope;
 mod reads;
 mod scope;
 mod settlement;
 mod sod;
+mod write_policies;
 mod writes;
+
+#[cfg(test)]
+mod tests;
 
 pub use governance::{
     DelegationSelfRatifyFinding, GoalCascadeInversionFinding, GovernanceAuditReport,
     GovernanceGraphFacts, HierarchyCoiFinding, RoguePrincipalBlastRadius, analyze_governance_graph,
     evaluate_governance_program, governance_coi_program,
 };
+pub use read_scope::ReadScopeBroaderThanWriteFinding;
+pub use write_policies::MissingWritePolicyFinding;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -179,6 +190,10 @@ pub struct RedTeamReport {
     pub rogue_blast_radius: Vec<RoguePrincipalBlastRadius>,
     /// Write-governed or protected/marked entity types lacking explicit `norn.read` rules.
     pub missing_read_policies: Vec<MissingReadPolicyFinding>,
+    /// Mutations of governed or stateful entity types without declared access coverage.
+    pub missing_write_policies: Vec<MissingWritePolicyFinding>,
+    /// Read grants missing restrictions shared by the role's write grants.
+    pub read_scope_broader_than_write: Vec<ReadScopeBroaderThanWriteFinding>,
     /// Datalog evaluation refusals (e.g. budget exhaustion or non-NFC constants).
     pub evaluation_errors: Vec<String>,
     /// Artifact envelopes that failed decoding during extraction.
@@ -248,6 +263,24 @@ impl RedTeamReport {
                 self.missing_read_policies
                     .iter()
                     .map(MissingReadPolicyFinding::to_json_value)
+                    .collect(),
+            ),
+        );
+        map.insert(
+            "missingWritePolicies".to_owned(),
+            JsonValue::Array(
+                self.missing_write_policies
+                    .iter()
+                    .map(MissingWritePolicyFinding::to_json_value)
+                    .collect(),
+            ),
+        );
+        map.insert(
+            "readScopeBroaderThanWrite".to_owned(),
+            JsonValue::Array(
+                self.read_scope_broader_than_write
+                    .iter()
+                    .map(ReadScopeBroaderThanWriteFinding::to_json_value)
                     .collect(),
             ),
         );
@@ -527,8 +560,7 @@ pub(super) fn is_principal_identity_attr(name: &str) -> bool {
     )
 }
 
-/// Executes all three terminating `norn-datalog` red-team checks and the
-/// unconstrained-write report over an artifact set.
+/// Executes the advisory red-team checks over an artifact set.
 #[must_use]
 pub fn analyze_red_team(artifacts: &[ArtifactEnvelope]) -> RedTeamReport {
     let set = extract_set(artifacts);
@@ -540,6 +572,8 @@ pub fn analyze_red_team(artifacts: &[ArtifactEnvelope]) -> RedTeamReport {
     let unconstrained_writes = writes::collect_unconstrained_writes(&set);
     let rogue_blast_radius = governance::run_rogue_blast_radius(&set, &mut evaluation_errors);
     let missing_read_policies = reads::collect_missing_read_policies(&set);
+    let missing_write_policies = write_policies::collect_missing_write_policies(&set);
+    let read_scope_broader_than_write = read_scope::collect_read_scope_broader_than_write(&set);
     RedTeamReport {
         scope_confinement,
         unauthenticated_settlements,
@@ -547,6 +581,8 @@ pub fn analyze_red_team(artifacts: &[ArtifactEnvelope]) -> RedTeamReport {
         unconstrained_writes,
         rogue_blast_radius,
         missing_read_policies,
+        missing_write_policies,
+        read_scope_broader_than_write,
         evaluation_errors,
         decode_errors: set.decode_errors,
     }

@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_ir::ActionEffectProgram;
+use norn_ir::ActionRoot;
 use norn_ir::access::{MARKING_RESOURCE_TYPE, READ_ACTION, SLICE_READ_ACTION};
 
 use super::{
@@ -19,21 +19,18 @@ fn is_system_type(name: &str) -> bool {
     name.starts_with("norn.") || name.starts_with("source.")
 }
 
-fn action_written_types(action: &norn_ir::ActionRoot) -> BTreeSet<String> {
-    let mut targets = BTreeSet::new();
-    for write in &action.writes {
-        targets.insert(write.entity_kind.clone());
-    }
-    if let Some(effect) = &action.effect_program {
-        match effect {
-            ActionEffectProgram::UpsertInputObject { object_kind, .. }
-            | ActionEffectProgram::FireTransition { object_kind, .. }
-            | ActionEffectProgram::MutateParentWithRows { object_kind, .. } => {
-                targets.insert(object_kind.clone());
-            }
-        }
-    }
-    targets
+pub(super) fn action_written_types(action: &ActionRoot) -> BTreeSet<&str> {
+    action
+        .writes
+        .iter()
+        .map(|write| write.entity_kind.as_str())
+        .chain(
+            action
+                .effect_program
+                .iter()
+                .map(|effect| effect.target().object_kind),
+        )
+        .collect()
 }
 
 pub(super) fn collect_missing_read_policies(set: &ExtractedSet) -> Vec<MissingReadPolicyFinding> {
@@ -79,9 +76,9 @@ pub(super) fn collect_missing_read_policies(set: &ExtractedSet) -> Vec<MissingRe
             continue;
         }
         for target in action_written_types(action) {
-            if !is_system_type(&target) {
+            if !is_system_type(target) {
                 governed_action_writers
-                    .entry(target)
+                    .entry(target.to_owned())
                     .or_default()
                     .insert(format!("governed_action:{}", action.action_id));
             }
