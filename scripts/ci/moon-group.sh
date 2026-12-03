@@ -45,6 +45,21 @@ if [[ -n ${NORN_MBX_BUCKET:-} && -n ${NORN_MBX_ENDPOINT:-} && -n ${AWS_ACCESS_KE
   export MBX_GC_MAX_SIZE="20GiB"
   export MBX_DISPLAY="plain"
   export MBX_SUMMARY="short"
+  # mbx treats `-C linker-features=-lld` as an unmodeled codegen flag and
+  # bypasses caching for every native x86_64-unknown-linux-gnu unit. Strip the
+  # mold override so Rust 1.100 uses its built-in rust-lld linker (fast, no
+  # clang requirement, does not affect wasm32 targets, and fully cached by mbx).
+  if [[ -n ${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS:-} ]]; then
+    cleaned="${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS//-C linker-features=-lld/}"
+    cleaned="${cleaned//-C link-arg=-fuse-ld=mold/}"
+    cleaned="${cleaned#"${cleaned%%[![:space:]]*}"}"
+    cleaned="${cleaned%"${cleaned##*[![:space:]]}"}"
+    if [[ -n $cleaned ]]; then
+      export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="$cleaned"
+    else
+      unset CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS
+    fi
+  fi
   mbx setup --yes > /dev/null
   mbx_shim_dir="${XDG_DATA_HOME:-$HOME/.local/share}/mbx/bin"
   if [[ -x "$mbx_shim_dir/cargo" ]]; then

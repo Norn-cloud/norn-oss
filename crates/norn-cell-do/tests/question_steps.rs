@@ -1516,58 +1516,65 @@ type DriftCase = (
 /// Finding 5); and only that persisted binding (`connector_id`), with the
 /// definitions version and every connector artifact version unchanged (
 /// Should 3).
-#[test]
-fn parked_question_step_drift_settles_definition_changed() {
-    let cases: [DriftCase; 4] = [
-        (
-            "retained question revised",
-            "q-drift-1",
-            "k-drift-q",
-            || QuestionCell::open(true, false),
-            |cell| {
-                cell.install_order_line_question(30_000, Some(1));
-            },
-        ),
-        (
-            "dependency-only mapping upgrade",
-            "q-dep-drift-1",
-            "k-dep-drift",
-            || QuestionCell::open(true, false),
-            QuestionCell::upgrade_erpnext_mapping,
-        ),
-        (
-            "source.Connection-bound connector upgrade",
-            "q-conn-drift-1",
-            "k-conn-drift",
-            bound_connector_cell,
-            |cell| cell.upgrade_artifact_version("erpnext.bound.connector", "0.1.1"),
-        ),
-        (
-            "source.Connection binding-only change",
-            "q-bind-drift-1",
-            "k-bind-drift",
-            || {
-                QuestionCell::open_with(
-                    true,
-                    false,
-                    None,
-                    std::slice::from_ref(&alt_connector()),
-                    None,
-                )
-            },
-            rebind_to_alt_connector,
-        ),
-    ];
-    for (case, run_id, idempotency_key, open, drift) in cases {
-        let cell = open();
-        cell.install_order_line_question(60_000, None);
-        cell.install_decide_then_question_flow();
-        cell.sync_erpnext(T0);
-        start_parked_decide_run(&cell, case, run_id);
-        drift(&cell);
-        assert_approval_settles_definition_changed(&cell, case, run_id, idempotency_key, true);
-    }
+macro_rules! drift_test {
+    ($name:ident, $case:expr, $run:expr, $key:expr, $open:expr, $drift:expr) => {
+        #[test]
+        fn $name() {
+            run_parked_question_step_drift_case(($case, $run, $key, $open, $drift));
+        }
+    };
 }
+
+fn run_parked_question_step_drift_case((case, run_id, idempotency_key, open, drift): DriftCase) {
+    let cell = open();
+    cell.install_order_line_question(60_000, None);
+    cell.install_decide_then_question_flow();
+    cell.sync_erpnext(T0);
+    start_parked_decide_run(&cell, case, run_id);
+    drift(&cell);
+    assert_approval_settles_definition_changed(&cell, case, run_id, idempotency_key, true);
+}
+
+drift_test!(
+    parked_question_step_drift_retained_question_revised,
+    "retained question revised",
+    "q-drift-1",
+    "k-drift-q",
+    || QuestionCell::open(true, false),
+    |c| {
+        c.install_order_line_question(30_000, Some(1));
+    }
+);
+drift_test!(
+    parked_question_step_drift_dependency_mapping_upgrade,
+    "dependency-only mapping upgrade",
+    "q-dep-drift-1",
+    "k-dep-drift",
+    || QuestionCell::open(true, false),
+    QuestionCell::upgrade_erpnext_mapping
+);
+drift_test!(
+    parked_question_step_drift_bound_connector_upgrade,
+    "source.Connection-bound connector upgrade",
+    "q-conn-drift-1",
+    "k-conn-drift",
+    bound_connector_cell,
+    |c| c.upgrade_artifact_version("erpnext.bound.connector", "0.1.1")
+);
+drift_test!(
+    parked_question_step_drift_binding_only_change,
+    "source.Connection binding-only change",
+    "q-bind-drift-1",
+    "k-bind-drift",
+    || QuestionCell::open_with(
+        true,
+        false,
+        None,
+        std::slice::from_ref(&alt_connector()),
+        None
+    ),
+    rebind_to_alt_connector
+);
 
 /// Negative 4: a privileged decider approving an earlier `norn.decision@1` step
 /// cannot escalate authority for a subsequent `norn.question@1` step; it
