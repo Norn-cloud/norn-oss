@@ -2958,3 +2958,112 @@ fn dst_two_execution_confidentiality_noninterference() -> DstResult<()> {
     }
     Ok(())
 }
+
+type SnapshotHook<'a> = &'a dyn Fn() -> Result<(), CellError>;
+
+struct SnapshotReader<'a> {
+    native: &'a NativeEngine,
+    after_root: &'a std::cell::Cell<Option<SnapshotHook<'a>>>,
+}
+
+impl SqlEngine for SnapshotReader<'_> {
+    fn execute(&self, sql: &str, params: &[norn_cell::engine::SqlValue]) -> Result<(), CellError> {
+        self.native.execute(sql, params)
+    }
+
+    fn query(
+        &self,
+        sql: &str,
+        params: &[norn_cell::engine::SqlValue],
+    ) -> Result<Vec<Vec<norn_cell::engine::SqlValue>>, CellError> {
+        let rows = self.native.query(sql, params)?;
+        if sql.starts_with("SELECT \"_type\", \"_scope\", \"_version\" FROM ")
+            && let Some(commit) = self.after_root.take()
+        {
+            commit()?;
+        }
+        Ok(rows)
+    }
+
+    fn execute_batch(&self, sql: &str) -> Result<(), CellError> {
+        self.native.execute_batch(sql)
+    }
+
+    fn transaction<T, X: From<CellError>>(&self, f: impl FnOnce() -> Result<T, X>) -> Result<T, X> {
+        self.native.transaction(f)
+    }
+
+    norn_cell::forward_sql_read_isolation!(native);
+}
+
+/// A real WAL commit between the root metadata and the inherited property reads.
+#[test]
+fn standalone_object_read_keeps_one_wal_snapshot() -> Result<(), Box<dyn std::error::Error>> {
+    use norn_cell::JournalMode;
+
+    let definitions: Vec<ObjectTypeDef> = serde_json::from_value(json!([
+        {"name":"dst.Base", "properties":[{"id":"base", "type":{"kind":"integer"}}]},
+        {"name":"dst.Child", "extends":"dst.Base",
+         "properties":[{"id":"child", "type":{"kind":"integer"}}]}
+    ]))?;
+    let model = Model::from_definitions(&definitions, &[])?;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("point-read.sqlite");
+    let options = StoreOptions {
+        journal_mode: JournalMode::Wal,
+        ..StoreOptions::default()
+    };
+    let mut writer = SqliteCell::new(
+        CellStore::open(&path, model.clone(), options)?,
+        SCOPE,
+        dst_responder,
+    )?;
+    let write = |expected, value: i64| DstCommit {
+        writes: vec![FactWrite {
+            key: FactKey::new("dst.Child", "shared"),
+            expected: FactVersion(expected),
+            mutation: FactMutation::Put {
+                values: BTreeMap::from([
+                    ("base".to_owned(), JsonValue::from(value)),
+                    ("child".to_owned(), JsonValue::from(value)),
+                ]),
+            },
+        }],
+        ..CellCommit::empty()
+    };
+    writer.commit(write(0, 1))?;
+    let writer = std::cell::RefCell::new(writer);
+    let sibling_commit = || {
+        writer
+            .borrow_mut()
+            .commit(write(1, 2))
+            .map(|_| ())
+            .map_err(|error| CellError::Engine(error.to_string()))
+    };
+    let after_root = std::cell::Cell::new(None);
+    let native = NativeEngine::open(&path, options)?;
+    let store = CellStore::from_engine(
+        SnapshotReader {
+            native: &native,
+            after_root: &after_root,
+        },
+        model,
+    )?;
+    let read = || store.read().object(MAIN_WORLD, "dst.Base", "shared");
+    let before = read()?;
+    assert_eq!(before.as_ref().map(|record| record.version), Some(1));
+    after_root.set(Some(&sibling_commit));
+    assert_eq!(read()?, before);
+    assert!(
+        after_root.get().is_none(),
+        "commit ran after reading root metadata"
+    );
+
+    let after = native.transaction(read)?;
+    assert_eq!(after.as_ref().map(|record| record.version), Some(2));
+    assert_ne!(
+        before.map(|record| record.values),
+        after.map(|record| record.values)
+    );
+    Ok(())
+}

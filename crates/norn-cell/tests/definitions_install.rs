@@ -1749,6 +1749,73 @@ fn declared_defaults_backfill_existing_scalar_and_overflow_properties() {
 }
 
 #[test]
+fn populated_migration_matches_concrete_create_defaults() {
+    for (non_root, overflow) in [(false, false), (true, false), (false, true), (true, true)] {
+        let model = |upgraded: bool| {
+            let mut types = Vec::new();
+            let mut properties = vec![json!({"id":"name", "type":{"kind":"text"}})];
+            if overflow {
+                properties.extend((0..110).map(|index| {
+                    json!({"id":format!("field_{index}"), "type":{"kind":"text"}, "constraints":{"nullable":true}})
+                }));
+            }
+            let mut child = json!({"name":"defs.Child", "extends":"defs.Base"});
+            if upgraded {
+                properties.extend([
+                    json!({"id":"total", "type":{"kind":"integer"}, "default":"11"}),
+                    json!({"id":"note", "type":{"kind":"text"}, "constraints":{"nullable":true}}),
+                ]);
+                child["properties"] = json!([
+                    {"id":"total", "type":{"kind":"integer"}, "default":"22"},
+                    {"id":"note", "type":{"kind":"text"}, "constraints":{"nullable":true}, "default":"child"}
+                ]);
+                child["invariants"] = json!([
+                    {"id":"child_total", "expression":"self.total == 22", "message":"child total"}
+                ]);
+            }
+            let mut owner = json!({"name":"defs.Base", "properties":properties});
+            if non_root {
+                types.push(json!({"name":"defs.Root"}));
+                owner["extends"] = json!("defs.Root");
+            }
+            if upgraded && !overflow {
+                owner["identity"] = json!([{"name":"by_total", "properties":["total"]}]);
+            }
+            types.extend([owner, child]);
+            model_from_json(types)
+        };
+        let original = model(false);
+        let candidate = model(true);
+        let mut migrated = seeded(&original, "concrete-defaults-v1");
+        let mut fresh = seeded(&candidate, "concrete-defaults-fresh");
+        let cases = [
+            ("defs.Base", "base", 11, None),
+            ("defs.Child", "child", 22, Some("child")),
+        ];
+        for ((ty, id, _, _), time) in cases.into_iter().zip([2, 3]) {
+            migrated.put_at(put_type(ty, id, id, None), time);
+            fresh.put_at(put_type(ty, id, id, None), time);
+        }
+        let input = install_input("concrete-defaults-v2", 4, &candidate);
+        migrated
+            .check_definitions_in_scope(&candidate, &input, Some(1), "org_demo/dev")
+            .expect("preflight admits distinct concrete defaults");
+        migrated.inst(&candidate, "concrete-defaults-v2", 4, Some(1));
+
+        for (ty, id, total, note) in cases {
+            let historical = migrated.obj(MAIN_WORLD, ty, id).expect("historical row");
+            let created = fresh.obj(MAIN_WORLD, ty, id).expect("created row");
+            assert_eq!(historical.values, created.values);
+            assert_eq!(
+                historical.values.get("total").and_then(Value::as_i64),
+                Some(total)
+            );
+            assert_eq!(historical.values.get("note").and_then(Value::as_str), note);
+        }
+    }
+}
+
+#[test]
 fn failed_migration_rolls_back_new_table_pointer_receipt_and_ddl() {
     let directory = tempfile::tempdir().expect("temp directory");
     let path = directory.path().join("cell.sqlite");
@@ -1968,9 +2035,7 @@ impl CountedEngine {
 }
 
 impl SqlEngine for CountedEngine {
-    fn read_isolation(&self) -> norn_cell::engine::ReadIsolation {
-        self.inner.read_isolation()
-    }
+    norn_cell::forward_sql_read_isolation!(inner);
     fn read_cache_revision(&self) -> Result<Option<(u64, u64)>, CellError> {
         let Some((writes, remote)) = self.inner.read_cache_revision()? else {
             return Ok(None);
@@ -2068,9 +2133,7 @@ struct ExplainEngine {
 }
 
 impl SqlEngine for ExplainEngine {
-    fn read_isolation(&self) -> norn_cell::engine::ReadIsolation {
-        self.inner.read_isolation()
-    }
+    norn_cell::forward_sql_read_isolation!(inner);
     fn definition_writes<T>(
         &self,
         f: impl FnOnce() -> Result<T, CellError>,
@@ -5291,9 +5354,7 @@ impl ProvisionFault {
 }
 
 impl SqlEngine for ProvisionFault {
-    fn read_isolation(&self) -> norn_cell::engine::ReadIsolation {
-        self.inner.read_isolation()
-    }
+    norn_cell::forward_sql_read_isolation!(inner);
     fn definition_writes<T>(
         &self,
         f: impl FnOnce() -> Result<T, CellError>,

@@ -2,9 +2,10 @@
 //! install. The shared preflight uses reads only; the commit applies its
 //! already checked plan inside the definition transaction.
 
+mod column_defaults;
 pub(crate) mod path_equations;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use std::fmt::Write as _;
 
 use norn_checker::{
@@ -22,9 +23,12 @@ use norn_projections::sqlite_ddl::{
     ID_COLUMN, OVERFLOW_COLUMN, PROPERTY_COLUMN_PREFIX, SCOPE_COLUMN, SOURCE_COLUMN, TARGET_COLUMN,
     TYPE_COLUMN, WORLD_COLUMN, quote_identifier,
 };
-use norn_projections::{PropertyColumn, ValueEncoding, sqlite_ddl::LinkTable};
+use norn_projections::{
+    PropertyColumn, ValueEncoding,
+    sqlite_ddl::{LinkTable, ObjectTable},
+};
 
-use crate::codec::{canonical_json, encode};
+use crate::codec::canonical_json;
 use crate::engine::{SqlEngine, SqlRow, SqlValue, params};
 use crate::error::{
     CellError, DefinitionInvariantBudget, DefinitionInvariantFinding, DefinitionInvariantObject,
@@ -32,6 +36,10 @@ use crate::error::{
 use crate::model::Model;
 use crate::read::StoreReader;
 use crate::system::{LINK_VERSIONS, META};
+
+use column_defaults::{
+    declared_default, reconcile_link_columns, reconcile_object_columns, sql_literal,
+};
 
 const CONTRACT_SCAN_PAGE_ROWS: usize = 32;
 const CONTRACT_SCAN_ROW_LIMIT: usize = 4_096;
@@ -1012,13 +1020,7 @@ fn overlay_candidate_object_values<E: SqlEngine>(
         let value = if let Some(value) = old_overflow_value {
             value
         } else {
-            let encoded = declared_default(
-                candidate,
-                catalog,
-                column.table.object_type.as_str(),
-                None,
-                column.column,
-            )?;
+            let encoded = declared_default(candidate, catalog, object_type, None, column.column)?;
             encoded
                 .as_ref()
                 .map(|value| crate::codec::decode(&column.table.table, column.column, value))
@@ -3293,6 +3295,112 @@ fn migration_rowid_alias(
         })
 }
 
+struct ObjectHierarchy<'a> {
+    table: &'a ObjectTable,
+    root: &'a ObjectTable,
+    model: &'a Model,
+}
+
+impl<'a> ObjectHierarchy<'a> {
+    fn new(model: &'a Model, table: &'a ObjectTable) -> Result<Self, CellError> {
+        let owner = table.object_type.as_str();
+        let root = model
+            .chain(owner)?
+            .first()
+            .ok_or_else(|| CellError::UnknownObjectType(owner.to_owned()))?;
+        let root = model.table(root)?;
+        Ok(Self { table, root, model })
+    }
+
+    fn concrete_types(&self) -> impl Iterator<Item = &str> {
+        let owner = self.table.object_type.as_str();
+        self.model
+            .object_types()
+            .map(|definition| definition.name.as_str())
+            .filter(move |concrete| self.model.is_a(concrete, owner))
+    }
+
+    fn concrete_type_sql(&self, row: &str) -> String {
+        let type_column = quote_identifier(TYPE_COLUMN);
+        if self.table.is_root() {
+            return format!("{row}.{type_column}");
+        }
+        let world = quote_identifier(WORLD_COLUMN);
+        let id = quote_identifier(ID_COLUMN);
+        let root = quote_identifier(&self.root.table);
+        format!(
+            "(SELECT migration_root.{type_column} FROM {root} AS migration_root WHERE migration_root.{world} = {row}.{world} AND migration_root.{id} = {row}.{id})"
+        )
+    }
+}
+
+struct DefaultContext<'a> {
+    model: &'a Model,
+    catalog: &'a EffectiveCatalog,
+    owner: &'a str,
+    link: Option<(&'a str, &'a str)>,
+    hierarchy: Option<ObjectHierarchy<'a>>,
+}
+
+impl DefaultContext<'_> {
+    fn resolve(
+        &self,
+        concrete: &str,
+        column: &PropertyColumn,
+    ) -> Result<Option<SqlValue>, CellError> {
+        declared_default(self.model, self.catalog, concrete, self.link, column)
+            .map(|value| value.filter(|value| *value != SqlValue::Null))
+    }
+
+    fn for_column(&self, column: &PropertyColumn) -> Result<ColumnDefaults<'_>, CellError> {
+        let Some(hierarchy) = &self.hierarchy else {
+            return Ok(ColumnDefaults::Uniform(self.resolve(self.owner, column)?));
+        };
+        let defaults = hierarchy
+            .concrete_types()
+            .map(|name| Ok((name, self.resolve(name, column)?)))
+            .collect::<Result<Vec<_>, CellError>>()?;
+        if let Some((_, first)) = defaults.first()
+            && defaults.iter().all(|(_, value)| value == first)
+        {
+            return Ok(ColumnDefaults::Uniform(first.clone()));
+        }
+        Ok(ColumnDefaults::ByType(hierarchy, defaults))
+    }
+}
+
+enum ColumnDefaults<'a> {
+    Uniform(Option<SqlValue>),
+    ByType(&'a ObjectHierarchy<'a>, Vec<(&'a str, Option<SqlValue>)>),
+}
+
+impl ColumnDefaults<'_> {
+    fn index_value(&self, row: &str) -> Result<String, CellError> {
+        let (hierarchy, defaults) = match self {
+            Self::Uniform(value) => return default_literal(value.as_ref()),
+            Self::ByType(hierarchy, defaults) => (hierarchy, defaults),
+        };
+        let concrete_type = hierarchy.concrete_type_sql(row);
+        let clauses = defaults
+            .iter()
+            .filter_map(|(name, value)| value.as_ref().map(|value| (name, value)))
+            .map(|(name, value)| {
+                let name = sql_literal(&SqlValue::from(*name))?;
+                let value = sql_literal(value)?;
+                Ok(format!("WHEN {name} THEN {value}"))
+            })
+            .collect::<Result<Vec<_>, CellError>>()?;
+        Ok(format!(
+            "CASE {concrete_type} {} ELSE NULL END",
+            clauses.join(" ")
+        ))
+    }
+}
+
+fn default_literal(value: Option<&SqlValue>) -> Result<String, CellError> {
+    value.map_or_else(|| Ok("NULL".to_owned()), sql_literal)
+}
+
 /// SQLite builds a new identity-key index over all existing rows. Check the
 /// same non-NULL tuples in advance, substituting defaults for columns that
 /// the migration has not added yet. Each proposed index gets its own bounded
@@ -3314,6 +3422,13 @@ fn check_added_unique_indexes<E: SqlEngine>(
             continue;
         };
         let table = candidate.table(definition.name.as_str())?;
+        let context = DefaultContext {
+            model: candidate,
+            catalog,
+            owner: definition.name.as_str(),
+            link: None,
+            hierarchy: Some(ObjectHierarchy::new(candidate, table)?),
+        };
         for key in &definition.identity {
             let index = format!("{}/key:{}", table.table, key.name.as_str());
             if old_table
@@ -3359,17 +3474,9 @@ fn check_added_unique_indexes<E: SqlEngine>(
                         })?)
                     )
                 } else {
-                    let literal = declared_default(
-                        candidate,
-                        catalog,
-                        definition.name.as_str(),
-                        None,
-                        candidate_column,
-                    )?
-                    .as_ref()
-                    .map(sql_literal)
-                    .transpose()?
-                    .unwrap_or_else(|| "NULL".to_owned());
+                    let literal = context
+                        .for_column(candidate_column)?
+                        .index_value("migration_candidate_rows")?;
                     // A bare numeric literal in GROUP BY is a select-column
                     // ordinal, and ALTER TABLE applies column affinity.
                     format!(
@@ -3453,292 +3560,30 @@ fn check_added_unique_indexes<E: SqlEngine>(
     Ok(())
 }
 
-fn reconcile_object_columns<E: SqlEngine>(
-    engine: &E,
-    previous: &Model,
-    candidate: &Model,
-    effective_catalog: &EffectiveCatalog,
-    mode: MigrationMode,
-) -> Result<(), CellError> {
-    for old in &previous.schema().object_tables {
-        let Some(new) = candidate.schema().object_table(old.object_type.as_str()) else {
-            continue;
-        };
-        reconcile_columns(
-            engine,
-            &old.table,
-            old.object_type.as_str(),
-            None,
-            &old.columns,
-            &new.columns,
-            old.has_overflow,
-            new.has_overflow,
-            candidate,
-            effective_catalog,
-            mode,
-        )?;
-    }
-    Ok(())
+struct OverflowDefaults {
+    values: BTreeMap<String, RuntimeValue>,
+    bytes: u64,
 }
 
-fn reconcile_link_columns<E: SqlEngine>(
-    engine: &E,
-    previous: &Model,
-    candidate: &Model,
-    effective_catalog: &EffectiveCatalog,
-    mode: MigrationMode,
-) -> Result<(), CellError> {
-    for old in &previous.schema().link_tables {
-        let Some(new) = candidate
-            .schema()
-            .link_table(old.source.as_str(), old.link.as_str())
-        else {
-            continue;
-        };
-        reconcile_columns(
-            engine,
-            &old.table,
-            &format!("{}.{}", old.source.as_str(), old.link.as_str()),
-            Some((new.source.as_str(), new.link.as_str())),
-            &old.columns,
-            &new.columns,
-            old.has_overflow,
-            new.has_overflow,
-            candidate,
-            effective_catalog,
-            mode,
-        )?;
-    }
-    Ok(())
-}
-
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the column migration operates on one projected table delta"
-)]
-fn reconcile_columns<E: SqlEngine>(
-    engine: &E,
-    table_name: &str,
-    owner: &str,
-    link: Option<(&str, &str)>,
-    previous: &[PropertyColumn],
-    candidate_columns: &[PropertyColumn],
-    previous_overflow: bool,
-    candidate_overflow: bool,
-    candidate_model: &Model,
-    effective_catalog: &EffectiveCatalog,
-    mode: MigrationMode,
-) -> Result<(), CellError> {
-    let old_by_name: BTreeMap<&str, &PropertyColumn> = previous
-        .iter()
-        .map(|column| (column.property.as_str(), column))
-        .collect();
-    let new_by_name: BTreeMap<&str, &PropertyColumn> = candidate_columns
-        .iter()
-        .map(|column| (column.property.as_str(), column))
-        .collect();
-    for old in previous {
-        match new_by_name.get(old.property.as_str()) {
-            None => {
-                if mode == MigrationMode::Apply
-                    && let Some(column) = &old.column
-                {
-                    engine.execute_batch(&format!(
-                        "ALTER TABLE {} DROP COLUMN {}",
-                        quote_identifier(table_name),
-                        quote_identifier(column)
-                    ))?;
-                }
-            }
-            Some(new) if old.encoding != new.encoding || old.nullable != new.nullable => {
-                return Err(refused(format!(
-                    "changing the stored representation of `{owner}.{}` is not additive",
-                    old.property.as_str()
-                )));
-            }
-            Some(_) => {}
+impl OverflowDefaults {
+    fn new(
+        table: &str,
+        context: &DefaultContext<'_>,
+        concrete: &str,
+        columns: &[&PropertyColumn],
+    ) -> Result<Self, CellError> {
+        let mut values = BTreeMap::new();
+        for column in columns {
+            let value = match context.resolve(concrete, column)? {
+                Some(encoded) => crate::codec::decode(table, column, &encoded)?,
+                None if column.nullable => RuntimeValue::Null,
+                None => continue,
+            };
+            values.insert(column.property.as_str().to_owned(), value);
         }
-    }
-    let added_overflow: Vec<&PropertyColumn> = candidate_columns
-        .iter()
-        .filter(|column| !old_by_name.contains_key(column.property.as_str()))
-        .filter(|column| column.column.is_none())
-        .collect();
-    for column in &added_overflow {
-        if !candidate_overflow {
-            return Err(refused(format!(
-                "property `{}` cannot be migrated through a missing overflow column",
-                column.property.as_str()
-            )));
-        }
-    }
-    for column in candidate_columns {
-        if !old_by_name.contains_key(column.property.as_str()) && column.column.is_some() {
-            add_column(
-                engine,
-                table_name,
-                owner,
-                link,
-                column,
-                candidate_model,
-                effective_catalog,
-                mode,
-            )?;
-        }
-    }
-    if !added_overflow.is_empty() {
-        let rowid_alias = migration_rowid_alias(table_name, previous, candidate_columns)?;
-        let keys = if link.is_some() {
-            vec![SOURCE_COLUMN, TARGET_COLUMN]
-        } else {
-            vec![ID_COLUMN]
-        };
-        fill_overflow_defaults(
-            engine,
-            table_name,
-            rowid_alias,
-            &keys,
-            &added_overflow,
-            owner,
-            link,
-            candidate_model,
-            effective_catalog,
-            previous_overflow || mode == MigrationMode::Apply,
-            mode,
-        )?;
-    }
-    Ok(())
-}
-
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the shared column plan needs its table, contract, default encoding, and write mode"
-)]
-fn add_column<E: SqlEngine>(
-    engine: &E,
-    table_name: &str,
-    owner: &str,
-    link: Option<(&str, &str)>,
-    column: &PropertyColumn,
-    candidate_model: &Model,
-    effective_catalog: &EffectiveCatalog,
-    mode: MigrationMode,
-) -> Result<(), CellError> {
-    let name = column
-        .column
-        .as_deref()
-        .ok_or_else(|| refused("overflow property is not a SQL column"))?;
-    let default = declared_default(candidate_model, effective_catalog, owner, link, column)?;
-    if !column.nullable && default.is_none() && table_has_rows(engine, table_name)? {
-        return Err(refused(format!(
-            "new required property `{owner}.{}` has live rows and no declared default",
-            column.property.as_str()
-        )));
-    }
-    if !column.nullable && default.is_none() {
-        return Err(refused(format!(
-            "new required property `{owner}.{}` needs a declared default for ALTER TABLE",
-            column.property.as_str()
-        )));
-    }
-    let default_sql = default
-        .as_ref()
-        .map(sql_literal)
-        .transpose()?
-        .map_or_default(|value| format!(" DEFAULT {value}"));
-    let not_null = if column.nullable { "" } else { " NOT NULL" };
-    let sql = format!(
-        "ALTER TABLE {} ADD COLUMN {} {}{not_null}{default_sql}",
-        quote_identifier(table_name),
-        quote_identifier(name),
-        column.encoding.sql_type()
-    );
-    if sql.len() > norn_projections::sqlite_ddl::MAX_STATEMENT_BYTES {
-        return Err(refused(
-            "projected column migration exceeds the SQLite statement limit",
-        ));
-    }
-    if mode == MigrationMode::Apply {
-        engine.execute_batch(&sql)?;
-    }
-    Ok(())
-}
-
-fn declared_default(
-    model: &Model,
-    effective_catalog: &EffectiveCatalog,
-    owner: &str,
-    link: Option<(&str, &str)>,
-    column: &PropertyColumn,
-) -> Result<Option<SqlValue>, CellError> {
-    let effective_property = if let Some((source, link_id)) = link {
-        effective_catalog
-            .links_for_object_type(source)
-            .and_then(|links| {
-                links
-                    .iter()
-                    .find(|effective| effective.id.as_str() == link_id)
-            })
-            .and_then(|effective| {
-                effective
-                    .properties
-                    .iter()
-                    .find(|property| property.id == column.property)
-            })
-    } else {
-        match effective_catalog.object_type_named(owner) {
-            Some(Ok(object_type)) => object_type.property(column.property.as_str()),
-            Some(Err(finding)) => {
-                return Err(refused(format!(
-                    "candidate property `{owner}.{}` is unavailable: {}",
-                    column.property.as_str(),
-                    finding.message
-                )));
-            }
-            None => None,
-        }
-    };
-    let declared = if let Some(property) = effective_property {
-        property.default()
-    } else if let Some((source, link_id)) = link {
-        model
-            .link(source, link_id)?
-            .0
-            .properties
-            .iter()
-            .find(|property| property.id == column.property)
-            .and_then(|property| property.default.as_ref())
-    } else {
-        model
-            .declaration(owner, column.property.as_str())?
-            .and_then(|property| property.default.as_ref())
-    };
-    let Some(default) = declared else {
-        return Ok(None);
-    };
-    let mut value = if let Some(property) = effective_property {
-        property.runtime_default_literal(&default.0)?
-    } else if column.kind == norn_ir::PropertyKind::Record {
-        return Err(refused(
-            "record defaults require an effective typed contract",
-        ));
-    } else {
-        RuntimeValue::from_ir(&default.0)?
-    };
-    if let Some(property) = effective_property {
-        value = property.canonical_runtime_value(&value);
-    }
-    encode(owner, column, &value).map(Some)
-}
-
-fn sql_literal(value: &SqlValue) -> Result<String, CellError> {
-    match value {
-        SqlValue::Null => Ok("NULL".to_owned()),
-        SqlValue::Integer(value) => Ok(value.to_string()),
-        SqlValue::Text(value) => Ok(format!("'{}'", value.replace('\'', "''"))),
-        SqlValue::Real(_) | SqlValue::Blob(_) => Err(refused(
-            "projected property default has an unsupported SQLite storage class",
-        )),
+        let encoded = canonical_json(&RuntimeValue::Object(values.clone()))?;
+        let bytes = u64::try_from(encoded.len().saturating_sub(2)).unwrap_or(u64::MAX);
+        Ok(Self { values, bytes })
     }
 }
 
@@ -3756,13 +3601,22 @@ fn fill_overflow_defaults<E: SqlEngine>(
     rowid_alias: &str,
     keys: &[&str],
     columns: &[&PropertyColumn],
-    owner: &str,
-    link: Option<(&str, &str)>,
-    candidate_model: &Model,
-    effective_catalog: &EffectiveCatalog,
+    context: &DefaultContext<'_>,
     source_has_overflow: bool,
     mode: MigrationMode,
 ) -> Result<(), CellError> {
+    let owner = context.owner;
+    let mut metadata_projection =
+        overflow_metadata_projection(rowid_alias, keys, source_has_overflow);
+    let shared_hierarchy = context
+        .hierarchy
+        .as_ref()
+        .filter(|hierarchy| hierarchy.concrete_types().nth(1).is_some());
+    if let Some(hierarchy) = shared_hierarchy {
+        metadata_projection.push_str(", ");
+        metadata_projection.push_str(&hierarchy.concrete_type_sql(&quote_identifier(table_name)));
+    }
+    let type_index = keys.len().saturating_add(3);
     let key_projection = keys
         .iter()
         .map(|key| quote_identifier(key))
@@ -3770,10 +3624,8 @@ fn fill_overflow_defaults<E: SqlEngine>(
     let mut cursor = None;
     let mut scanned = 0usize;
     let mut scanned_bytes = 0u64;
-    let mut defaults = None;
+    let mut defaults = BTreeMap::new();
     loop {
-        let metadata_projection =
-            overflow_metadata_projection(rowid_alias, keys, source_has_overflow);
         let metadata_rows = query_migration_rowid_page(
             engine,
             table_name,
@@ -3792,41 +3644,35 @@ fn fill_overflow_defaults<E: SqlEngine>(
             "overflow backfill",
         )?;
 
-        // Defaults are candidate data too. Include their canonical JSON bytes
-        // in every row's charge before fetching any stored overflow payload.
-        if defaults.is_none() {
-            let mut encoded_defaults = Vec::with_capacity(columns.len());
-            let mut runtime_defaults = BTreeMap::new();
-            for column in columns {
-                let encoded =
-                    declared_default(candidate_model, effective_catalog, owner, link, column)?;
-                let value = encoded
-                    .as_ref()
-                    .map(|value| crate::codec::decode(table_name, column, value))
-                    .transpose()?
-                    .unwrap_or(RuntimeValue::Null);
-                encoded_defaults.push(encoded);
-                runtime_defaults.insert(column.property.as_str().to_owned(), value);
-            }
-            let encoded = canonical_json(&RuntimeValue::Object(runtime_defaults.clone()))?;
-            let default_bytes = u64::try_from(encoded.len().saturating_sub(2)).unwrap_or(u64::MAX);
-            defaults = Some((encoded_defaults, runtime_defaults, default_bytes));
-        }
-        let (encoded_defaults, runtime_defaults, default_bytes) = defaults
-            .as_ref()
-            .ok_or_else(|| CellError::Engine("overflow defaults were not prepared".to_owned()))?;
         let page_row_count = metadata_rows.len();
 
+        // Admit each row's stored payload and its concrete defaults before
+        // fetching any overflow JSON.
         let mut page_bytes = 0u64;
         let mut rowids = Vec::with_capacity(metadata_rows.len());
+        let mut concrete_types = Vec::with_capacity(metadata_rows.len());
         for values in &metadata_rows {
             let metadata = SqlRow(values.clone());
+            let (concrete, type_bytes) = if shared_hierarchy.is_some() {
+                let concrete: String = metadata.get(type_index)?;
+                let bytes = u64::try_from(concrete.len()).unwrap_or(u64::MAX);
+                (concrete, bytes)
+            } else {
+                (owner.to_owned(), 0)
+            };
+            let prepared = match defaults.entry(concrete.clone()) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => entry.insert(OverflowDefaults::new(
+                    table_name, context, &concrete, columns,
+                )?),
+            };
             page_bytes = page_bytes.saturating_add(migration_overflow_row_bytes(
                 &metadata,
                 keys.len(),
-                *default_bytes,
+                prepared.bytes.saturating_add(type_bytes),
             )?);
             rowids.push(metadata.get::<i64>(0)?);
+            concrete_types.push(concrete);
         }
         if scanned_bytes.saturating_add(page_bytes) > MIGRATION_SCAN_BYTE_LIMIT {
             return Err(refused(format!(
@@ -3862,7 +3708,12 @@ fn fill_overflow_defaults<E: SqlEngine>(
         }
 
         let mut last = None;
-        for (metadata_values, values) in metadata_rows.into_iter().zip(full_rows) {
+        for ((metadata_values, values), concrete) in
+            metadata_rows.into_iter().zip(full_rows).zip(concrete_types)
+        {
+            let prepared = defaults.get(&concrete).ok_or_else(|| {
+                CellError::Engine("overflow defaults were not prepared".to_owned())
+            })?;
             let metadata = SqlRow(metadata_values);
             let row = SqlRow(values);
             let rowid: i64 = row.get(0)?;
@@ -3891,21 +3742,15 @@ fn fill_overflow_defaults<E: SqlEngine>(
                 .transpose()?
                 .unwrap_or_default();
             let mut changed = false;
-            for (column, encoded_default) in columns.iter().zip(encoded_defaults) {
-                if !properties.contains_key(column.property.as_str()) {
-                    if encoded_default.is_none() && !column.nullable {
-                        return Err(refused(format!(
-                            "new required overflow property `{owner}.{}` needs a declared default",
-                            column.property.as_str()
-                        )));
-                    }
-                    properties.insert(
-                        column.property.as_str().to_owned(),
-                        runtime_defaults
-                            .get(column.property.as_str())
-                            .cloned()
-                            .unwrap_or(RuntimeValue::Null),
-                    );
+            for column in columns {
+                let property = column.property.as_str();
+                if let Entry::Vacant(entry) = properties.entry(property.to_owned()) {
+                    let value = prepared.values.get(property).ok_or_else(|| {
+                        refused(format!(
+                            "new required overflow property `{concrete}.{property}` needs a declared default"
+                        ))
+                    })?;
+                    entry.insert(value.clone());
                     changed = true;
                 }
             }

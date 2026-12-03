@@ -36,7 +36,7 @@ use super::engine_fixture;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 
-use norn_cell::engine::{NativeEngine, ReadIsolation, SqlEngine, SqlValue};
+use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
 use norn_cell::engine_release::{
     self, Admission, EngineStamp, EngineVersion, STAMP_FORMAT, STAMP_KEY, STORAGE_VERSION,
     StoredVersion,
@@ -386,9 +386,7 @@ struct Racing {
 }
 
 impl SqlEngine for Racing {
-    fn read_isolation(&self) -> ReadIsolation {
-        self.inner.read_isolation()
-    }
+    norn_cell::forward_sql_read_isolation!(inner);
     fn definition_writes<T>(
         &self,
         f: impl FnOnce() -> Result<T, CellError>,
@@ -418,9 +416,7 @@ impl SqlEngine for Racing {
 struct Shared(std::rc::Rc<Racing>);
 
 impl SqlEngine for Shared {
-    fn read_isolation(&self) -> ReadIsolation {
-        self.0.read_isolation()
-    }
+    norn_cell::forward_sql_read_isolation!(0);
     fn definition_writes<T>(
         &self,
         f: impl FnOnce() -> Result<T, CellError>,
