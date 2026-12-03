@@ -416,7 +416,7 @@ export declare const Number: Schema<number>
 export declare const BigInt: Schema<bigint>
 "#;
 
-const AI_TOOL_DTS: &str = r#"import type * as Schema from "../../Schema"
+const AI_TOOL_DTS: &str = r#"import type * as Schema from "../Schema"
 
 export interface Tool<Name extends string = string> {
   readonly _tag: "Tool"
