@@ -3,19 +3,27 @@
 
 use std::collections::BTreeMap;
 
-use norn_cell::{CommitBatch, FactWriteRow, InstalledDefinitionInput, LinkChange};
+use norn_cell::{CommitBatch, FactWriteRow, InstalledDefinitionInput, LinkChange, MAIN_WORLD};
+use norn_ir::RuntimeValue;
 use serde_json::Value;
 
 pub(crate) fn put_row(
     object_type: impl Into<String>,
     key: impl Into<String>,
-    values: BTreeMap<String, Value>,
+    values: BTreeMap<String, RuntimeValue>,
 ) -> FactWriteRow {
-    super::builders::put_row(object_type.into(), key.into(), values)
+    FactWriteRow::Put {
+        object_type: object_type.into(),
+        key: key.into(),
+        values,
+    }
 }
 
 pub(crate) fn delete_row(object_type: impl Into<String>, key: impl Into<String>) -> FactWriteRow {
-    super::builders::delete_row(object_type.into(), key.into())
+    FactWriteRow::Delete {
+        object_type: object_type.into(),
+        key: key.into(),
+    }
 }
 
 pub(crate) fn add_link(
@@ -24,12 +32,14 @@ pub(crate) fn add_link(
     source: impl Into<String>,
     target: impl Into<String>,
 ) -> LinkChange {
-    super::builders::add_link(
-        object_type.into(),
-        link.into(),
-        source.into(),
-        target.into(),
-    )
+    LinkChange::Add {
+        object_type: object_type.into(),
+        link: link.into(),
+        source: source.into(),
+        target: target.into(),
+        values: BTreeMap::new(),
+        target_type: None,
+    }
 }
 
 pub(crate) fn writes_batch(
@@ -37,7 +47,13 @@ pub(crate) fn writes_batch(
     logical_time: u64,
     writes: Vec<FactWriteRow>,
 ) -> CommitBatch {
-    super::builders::writes_batch(scope.into(), logical_time, writes)
+    CommitBatch {
+        world: MAIN_WORLD.to_owned(),
+        scope: scope.into(),
+        logical_time,
+        writes,
+        ..CommitBatch::default()
+    }
 }
 
 pub(crate) fn world_writes_batch(
@@ -46,7 +62,13 @@ pub(crate) fn world_writes_batch(
     logical_time: u64,
     writes: Vec<FactWriteRow>,
 ) -> CommitBatch {
-    super::builders::world_writes_batch(world.into(), scope.into(), logical_time, writes)
+    CommitBatch {
+        world: world.into(),
+        scope: scope.into(),
+        logical_time,
+        writes,
+        ..CommitBatch::default()
+    }
 }
 
 pub(crate) fn links_batch(
@@ -54,7 +76,13 @@ pub(crate) fn links_batch(
     logical_time: u64,
     links: Vec<LinkChange>,
 ) -> CommitBatch {
-    super::builders::links_batch(scope.into(), logical_time, links)
+    CommitBatch {
+        world: MAIN_WORLD.to_owned(),
+        scope: scope.into(),
+        logical_time,
+        links,
+        ..CommitBatch::default()
+    }
 }
 
 pub(crate) fn writes_links_batch(
@@ -63,7 +91,14 @@ pub(crate) fn writes_links_batch(
     writes: Vec<FactWriteRow>,
     links: Vec<LinkChange>,
 ) -> CommitBatch {
-    super::builders::writes_links_batch(scope.into(), logical_time, writes, links)
+    CommitBatch {
+        world: MAIN_WORLD.to_owned(),
+        scope: scope.into(),
+        logical_time,
+        writes,
+        links,
+        ..CommitBatch::default()
+    }
 }
 
 pub(crate) fn install_input(
@@ -72,5 +107,14 @@ pub(crate) fn install_input(
     diff: Value,
     installed_at: u64,
 ) -> InstalledDefinitionInput {
-    super::builders::install_input(canonical_set, receipt_sha256, diff, installed_at)
+    InstalledDefinitionInput {
+        canonical_set,
+        registry: Vec::new(),
+        receipt_sha256,
+        admission_receipt: None,
+        readmission: None,
+        diff,
+        installed_at,
+        layout: None,
+    }
 }
