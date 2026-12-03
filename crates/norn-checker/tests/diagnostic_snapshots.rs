@@ -15,6 +15,7 @@
 //! [`norn_checker::diagnostics_to_json`] output for each fixture is pinned in
 //! `tests/snapshots/`.
 
+use crate::core_preservation_fixtures::read_json;
 use std::{fs, path::Path};
 
 use norn_checker::{check_artifact_json, codes, diagnostics_to_json};
@@ -27,12 +28,6 @@ fn repo_root() -> &'static Path {
         .ancestors()
         .nth(2)
         .expect("crate sits two levels below the repo root")
-}
-
-fn read_json(path: &Path) -> Value {
-    let text =
-        fs::read_to_string(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-    serde_json::from_str(&text).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
 fn field<'a>(entry: &'a Value, key: &str) -> &'a str {

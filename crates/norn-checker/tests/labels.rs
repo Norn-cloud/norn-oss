@@ -7,7 +7,8 @@
     missing_docs,
     reason = "integration scenarios"
 )]
-use norn_checker::{EntityArtifactSetContext, check_artifact, check_artifact_set};
+use crate::ir_fixture as ir;
+use norn_checker::check_artifact;
 use norn_ir::ArtifactEnvelope;
 use proptest::prelude::*;
 use serde_json::{Value, json};
@@ -15,11 +16,9 @@ use std::collections::BTreeSet;
 
 fn envelope(id: &str, kind: &str, payload: &Value) -> ArtifactEnvelope {
     let (namespace, name) = id.split_once('.').expect("qualified id");
-    serde_json::from_value(json!({
-        "irVersion": "0.1", "artifactId": id, "kind": kind, "namespace": namespace,
-        "name": name, "version": "1.0.0", "lifecycle": "draft", "scope": {},
-        "dependencies": [], "provenance": { "source": "system" }, "payload": payload,
-    }))
+    serde_json::from_value(
+        ir::Envelope::draft(id, kind, namespace, name, "1.0.0").payload(payload.clone()),
+    )
     .expect("envelope")
 }
 
@@ -28,18 +27,13 @@ fn invoice() -> ArtifactEnvelope {
     envelope(
         "sales.Invoice.entity",
         "entity",
-        &json!({
-            "entityVersion": "2.0",
-            "objectType": {
-                "name": "sales.Invoice",
-                "properties": [
-                    { "id": "number", "type": { "kind": "text" } },
-                    { "id": "status", "type": { "kind": "enum", "values": [
-                        { "value": "draft" }, { "value": "posted" }
-                    ] } }
-                ]
-            }
-        }),
+        &ir::entity(ir::object_type(
+            "sales.Invoice",
+            json!([
+                ir::primitive_property("number", "text"),
+                ir::property("status", ir::enum_type(&["draft", "posted"]))
+            ]),
+        )),
     )
 }
 
@@ -60,14 +54,7 @@ fn codes(findings: &[norn_checker::Diagnostic]) -> BTreeSet<String> {
 }
 
 fn set_codes(candidates: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> BTreeSet<String> {
-    codes(&check_artifact_set(
-        candidates,
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base,
-            tenant: None,
-        },
-    ))
+    codes(&crate::checker_fixture::check_set(candidates, base))
 }
 
 fn invoice_labels() -> Value {
@@ -285,17 +272,10 @@ fn missing_label_findings(
     candidates: &[ArtifactEnvelope],
     base: &[ArtifactEnvelope],
 ) -> Vec<norn_checker::Diagnostic> {
-    check_artifact_set(
-        candidates,
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base,
-            tenant: None,
-        },
-    )
-    .into_iter()
-    .filter(|finding| finding.code.as_str() == "labels.lint.missing_label")
-    .collect()
+    crate::checker_fixture::check_set(candidates, base)
+        .into_iter()
+        .filter(|finding| finding.code.as_str() == "labels.lint.missing_label")
+        .collect()
 }
 
 #[test]

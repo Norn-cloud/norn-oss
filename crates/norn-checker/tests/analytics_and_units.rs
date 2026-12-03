@@ -21,7 +21,7 @@ use norn_checker::law_examples::{Verdict, evaluate as evaluate_law};
 use norn_checker::lifecycle_soundness::codes as soundness_codes;
 use norn_checker::obligations::lifecycle::finite::Bounds;
 use norn_checker::obligations::{ApprovedContract, DefinitionSource};
-use norn_checker::{ArtifactValidation, Diagnostic, EntityArtifactSetContext, check_artifact_set};
+use norn_checker::{ArtifactValidation, Diagnostic};
 use norn_ir::{ArtifactEnvelope, DiagnosticSeverity, LawIR};
 use serde_json::{Value, json};
 
@@ -95,14 +95,7 @@ fn core_base() -> Vec<ArtifactEnvelope> {
 }
 
 fn check_over_core(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<Diagnostic> {
-    check_artifact_set(
-        artifacts,
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base,
-            tenant: None,
-        },
-    )
+    crate::checker_fixture::check_set(artifacts, base)
 }
 
 #[allow(clippy::panic, reason = "test fixture helper")]

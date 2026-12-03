@@ -61,14 +61,7 @@ fn challenge(artifacts: &[Value]) -> Challenge {
         .iter()
         .map(|a| serde_json::from_value(a.clone()).expect("typed artifact"))
         .collect();
-    let findings = norn_checker::check_artifact_set(
-        &typed,
-        &norn_checker::EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &[],
-            tenant: None,
-        },
-    );
+    let findings = crate::checker_fixture::check_set(&typed, &[]);
     assert_eq!(findings, [], "fixture admission: {findings:?}");
     let source = DefinitionSource::parse(
         &serde_json::to_string(artifacts).expect("exact source"),

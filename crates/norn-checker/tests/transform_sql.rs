@@ -11,6 +11,7 @@
 //! plan, the checker types that plan like any other, and anything without a
 //! typed operator is refused rather than run.
 
+use crate::ir_fixture as ir;
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_checker::transform::eval::{InputRow, TransformInput, evaluate};
@@ -22,13 +23,12 @@ use serde_json::{Value, json};
 fn entity(name: &str, object_type: Value) -> ArtifactEnvelope {
     let mut object_type = object_type;
     object_type["name"] = json!(name);
-    serde_json::from_value(json!({
-        "irVersion": "0.1", "artifactId": format!("{name}.entity"), "kind": "entity",
-        "namespace": "shop", "name": name, "version": "0.1.0", "lifecycle": "draft",
-        "scope": {"orgId": "org_demo", "environmentId": "dev"}, "dependencies": [],
-        "provenance": {"source": "authoring_sdk"},
-        "payload": {"entityVersion": "2.0", "objectType": object_type}
-    }))
+    serde_json::from_value(
+        ir::Envelope::draft(&format!("{name}.entity"), "entity", "shop", name, "0.1.0")
+            .scoped(ir::demo_scope())
+            .authored(None)
+            .payload(ir::entity(json!(object_type))),
+    )
     .expect("entity")
 }
 
@@ -38,10 +38,10 @@ fn pool() -> Vec<ArtifactEnvelope> {
             "shop.Customer",
             json!({
                 "properties": [
-                    {"id": "email", "type": {"kind": "text"}},
-                    {"id": "region", "type": {"kind": "text"}}
+                    ir::primitive_property("email", "text"),
+                    ir::primitive_property("region", "text")
                 ],
-                "identity": [{"name": "email", "properties": ["email"]}]
+                "identity": [ir::object_type("email", json!(["email"]))]
             }),
         ),
         entity(
@@ -53,16 +53,15 @@ fn pool() -> Vec<ArtifactEnvelope> {
                     {"id": "rate", "type": {"kind": "decimal", "scale": 4}},
                     {"id": "note", "constraints": {"nullable": true}, "type": {"kind": "text"}}
                 ],
-                "links": [{"id": "customer", "target": "shop.Customer",
-                    "cardinality": {"to": "one", "from": "many"}}]
+                "links": [ir::link("customer", "shop.Customer", "one", "many")]
             }),
         ),
         entity(
             "shop.Lead",
             json!({
                 "properties": [
-                    {"id": "email", "type": {"kind": "text"}},
-                    {"id": "source", "type": {"kind": "text"}}
+                    ir::primitive_property("email", "text"),
+                    ir::primitive_property("source", "text")
                 ]
             }),
         ),
@@ -339,10 +338,10 @@ fn a_join_on_a_declared_key_named_id_is_refused() {
         "shop.Customer",
         json!({
             "properties": [
-                {"id": "email", "type": {"kind": "text"}},
-                {"id": "region", "type": {"kind": "text"}}
+                ir::primitive_property("email", "text"),
+                ir::primitive_property("region", "text")
             ],
-            "identity": [{"name": "id", "properties": ["email"]}]
+            "identity": [ir::object_type("id", json!(["email"]))]
         }),
     );
     let found = sql_artifact(

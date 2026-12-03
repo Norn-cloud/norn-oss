@@ -5,11 +5,13 @@
     reason = "integration-test crate"
 )]
 
+use crate::ir_fixture as ir;
 use norn_checker::ArtifactValidation;
 use norn_ir::{
     ArtifactEnvelope, ArtifactLifecycle, ArtifactPayload, ArtifactProvenance, ProvenanceSource,
     SUPPORTED_IR_VERSION, ScopeRef,
 };
+use serde_json::json;
 
 fn action_artifact(effect_program: serde_json::Value) -> ArtifactEnvelope {
     ArtifactEnvelope {
@@ -39,20 +41,11 @@ fn action_artifact(effect_program: serde_json::Value) -> ArtifactEnvelope {
                 "scopeRequired": ["orgId", "workspaceId", "environmentId"],
                 "idempotent": true,
                 "ledgered": true,
-                "inputSchema": {
-                    "type": "object",
-                    "required": ["objectId", "value"],
-                    "properties": {
+                "inputSchema": ir::closed_schema(json!({
                         "objectId": { "type": "string" },
                         "value": { "type": "integer" }
-                    },
-                    "additionalProperties": false
-                },
-                "outputSchema": {
-                    "type": "object",
-                    "properties": {},
-                    "additionalProperties": false
-                },
+                    }), &["objectId", "value"]),
+                "outputSchema": ir::empty_schema(),
                 "effectProgram": effect_program
             }))
             .expect("Action payload should convert to Norn JSON"),
@@ -475,9 +468,10 @@ fn input_labels_and_groups_are_refused_with_typed_diagnostics() {
 /// without them.
 #[test]
 fn a_relabelled_input_parses_to_the_same_type() {
-    let plain: norn_ir::JsonValue = serde_json::from_value(serde_json::json!({
-        "type": "object", "required": ["kind"], "additionalProperties": false,
-        "properties": { "kind": { "type": "string", "enum": ["a", "b"] } } }))
+    let plain: norn_ir::JsonValue = serde_json::from_value(ir::closed_schema(
+        json!({ "kind": { "type": "string", "enum": ["a", "b"] } }),
+        &["kind"],
+    ))
     .expect("schema");
     let labelled: norn_ir::JsonValue = serde_json::from_value(serde_json::json!({
         "type": "object", "required": ["kind"], "additionalProperties": false,

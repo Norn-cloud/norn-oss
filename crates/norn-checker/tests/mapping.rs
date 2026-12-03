@@ -18,6 +18,10 @@
 //! artifact-set check, coverage for every map, and, applied to `ERPNext`
 //! documents, action invocations, link patches, and provenance.
 
+use crate::checker_fixture::assert_code;
+use crate::checker_fixture::assert_error_code;
+use crate::core_preservation_fixtures::read_json;
+use crate::ir_fixture as ir;
 use std::collections::{BTreeMap, BTreeSet};
 use std::{fs, path::Path};
 
@@ -28,7 +32,7 @@ use norn_checker::mapping::{
     lint_observed_deviations, mapping_key,
 };
 use norn_checker::source_schema::decode_source_schema;
-use norn_checker::{ArtifactRef, Diagnostic, EntityArtifactSetContext, check_artifact_set};
+use norn_checker::{ArtifactRef, Diagnostic, EntityArtifactSetContext};
 use norn_ir::mapping::SnapshotDeviationReason;
 use norn_ir::provenance::{InstanceProvenance, MappingVersion, SourceRecordRef, UtcTimestamp};
 use norn_ir::source_schema::SourceSchemaIr;
@@ -235,10 +239,10 @@ fn edge_layered_retained(base: Vec<ArtifactEnvelope>) -> norn_checker::obligatio
         envelope(
             &format!("{namespace}.Customer.extension"),
             "entity",
-            &json!({"entityVersion":"2.0", "objectTypeExtension":{
+            &ir::entity_extension(json!({
                 "namespace":namespace, "target":"party.Customer",
-                "properties":[{"id":format!("{namespace}__checked"), "type":{"kind":"boolean"}}]
-            }}),
+                "properties":[ir::primitive_property(&format!("{namespace}__checked"), "boolean")]
+            })),
         )
     };
     let mut installed = Vec::new();
@@ -845,11 +849,7 @@ fn map_pins_refuse_stale_versions_and_mismatched_hashes() {
         invalid.dependencies = candidate.dependencies.clone();
         let findings =
             norn_checker::mapping::check_mapping_artifacts(&[invalid], &base, &BTreeSet::new());
-        assert!(
-            findings
-                .iter()
-                .any(|f| f.code == "mapping.interpretation.invalid_endpoint")
-        );
+        assert_code(&findings, "mapping.interpretation.invalid_endpoint");
     }
 }
 
@@ -866,21 +866,13 @@ fn map_pins_refuse_missing_ambiguous_edited_or_candidate_only_layers() {
             &retained,
             &BTreeSet::new(),
         );
-        assert!(
-            findings
-                .iter()
-                .any(|f| f.code == "mapping.interpretation.invalid_endpoint")
-        );
+        assert_code(&findings, "mapping.interpretation.invalid_endpoint");
     }
     let mut candidates = base;
     candidates.push(candidate);
     let findings =
         norn_checker::mapping::check_mapping_artifacts(&candidates, &[], &BTreeSet::new());
-    assert!(
-        findings
-            .iter()
-            .any(|f| f.code == "mapping.interpretation.invalid_endpoint")
-    );
+    assert_code(&findings, "mapping.interpretation.invalid_endpoint");
 }
 
 #[test]
@@ -901,11 +893,7 @@ fn map_pins_require_unique_required_exact_dependencies() {
         }
         let findings =
             norn_checker::mapping::check_mapping_artifacts(&[candidate], &base, &BTreeSet::new());
-        assert!(
-            findings
-                .iter()
-                .any(|f| f.code == "mapping.interpretation.invalid_endpoint")
-        );
+        assert_code(&findings, "mapping.interpretation.invalid_endpoint");
     }
 }
 
@@ -932,24 +920,12 @@ fn map_roles_unqualified_interpretations_refuse_admission_and_record_compilation
         &serde_json::to_value(document).expect("typed interpretation serializes"),
     );
     let findings = check_set(std::slice::from_ref(&artifact));
-    assert!(
-        findings
-            .iter()
-            .any(|f| f.is_error() && f.code == "mapping.interpretation.unsupported"),
-        "{findings:#?}"
-    );
+    assert_error_code(&findings, "mapping.interpretation.unsupported");
     assert!(compile_mapping_artifact(&artifact, &[], &[]).is_err());
 }
 
 fn ir_fixtures() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../norn-ir/tests/fixtures")
-}
-
-fn read_json(path: &Path) -> Value {
-    let text = fs::read_to_string(path)
-        .unwrap_or_else(|error| panic!("{} should be readable: {error}", path.display()));
-    serde_json::from_str(&text)
-        .unwrap_or_else(|error| panic!("{} should be JSON: {error}", path.display()))
 }
 
 fn frappe() -> Value {
@@ -962,19 +938,12 @@ fn source() -> SourceSchemaIr {
 }
 
 fn envelope(artifact_id: &str, kind: &str, payload: &Value) -> ArtifactEnvelope {
-    serde_json::from_value(json!({
-        "irVersion": "0.1",
-        "artifactId": artifact_id,
-        "kind": kind,
-        "namespace": "erpnext",
-        "name": artifact_id,
-        "version": "0.1.0",
-        "lifecycle": "draft",
-        "scope": { "orgId": "org_demo", "environmentId": "dev" },
-        "dependencies": [],
-        "provenance": { "source": "import" },
-        "payload": payload
-    }))
+    serde_json::from_value(
+        ir::Envelope::draft(artifact_id, kind, "erpnext", artifact_id, "0.1.0")
+            .scoped(ir::demo_scope())
+            .provenance(json!({ "source": "import" }))
+            .payload(payload.clone()),
+    )
     .expect("the envelope should decode leniently")
 }
 
@@ -1111,14 +1080,7 @@ fn mapping_artifact(mut payload: Value, keep_hash: bool) -> ArtifactEnvelope {
 }
 
 fn check_set(artifacts: &[ArtifactEnvelope]) -> Vec<Diagnostic> {
-    check_artifact_set(
-        artifacts,
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &[],
-            tenant: None,
-        },
-    )
+    crate::checker_fixture::check_set(artifacts, &[])
 }
 
 fn check(mapping: ArtifactEnvelope) -> Vec<Diagnostic> {
@@ -1317,12 +1279,7 @@ fn mapping_targets_must_be_declared_dependencies() {
         .dependencies
         .retain(|dependency| dependency.artifact_id != "party.Customer.entity");
     let findings = check(mapping);
-    assert!(
-        findings
-            .iter()
-            .any(|finding| finding.code == "mapping.model.undeclared_dependency"),
-        "{findings:#?}"
-    );
+    assert_code(&findings, "mapping.model.undeclared_dependency");
 }
 
 #[test]
@@ -1521,6 +1478,33 @@ fn an_uncovered_required_member_refuses_the_mapping() {
     );
 }
 
+fn fashion_item(
+    name: &str,
+    title: &str,
+    variant_of: Option<&str>,
+    attributes: &[(&str, &str, &str)],
+) -> Value {
+    let attributes: Vec<_> = attributes
+        .iter()
+        .map(|(row_id, attribute, value)| {
+            json!({
+                "name": row_id, "parent": name, "attribute": attribute, "attribute_value": value
+            })
+        })
+        .collect();
+    json!({
+        "name": name, "item_code": name, "item_name": title,
+        "variant_of": variant_of, "attributes": attributes
+    })
+}
+
+fn sales_order(name: &str, customer: &str, total: &Value, status: u8, items: &Value) -> Value {
+    json!({
+        "doctype": "Sales Order", "name": name, "customer": customer,
+        "transaction_date": "2026-09-29", "grand_total": total, "docstatus": status, "items": items
+    })
+}
+
 fn document(dataset: &str, record: &Value) -> SourceDocument {
     SourceDocument::from_json(
         dataset,
@@ -1545,15 +1529,13 @@ fn applying_the_mapping_yields_actions_links_and_provenance() {
         ),
         document(
             "Sales Order",
-            &json!({
-                "doctype": "Sales Order",
-                "name": "SAL-ORD-0001",
-                "customer": "CUST-0001",
-                "transaction_date": "2026-09-29",
-                "grand_total": 1250.5,
-                "docstatus": 1,
-                "items": [{ "name": "row-1", "parent": "SAL-ORD-0001", "item_code": "SKU-1", "qty": 2 }]
-            }),
+            &sales_order(
+                "SAL-ORD-0001",
+                "CUST-0001",
+                &json!(1250.5),
+                1,
+                &json!([{ "name": "row-1", "parent": "SAL-ORD-0001", "item_code": "SKU-1", "qty": 2 }]),
+            ),
         ),
     ];
     let recorded_at = UtcTimestamp("2026-10-01T00:00:00Z".to_owned());
@@ -1664,20 +1646,18 @@ fn mapped_provenance_inherits_member_and_identity_source_fields() {
                 ),
                 document(
                     "Sales Order",
-                    &json!({
-                        "doctype": "Sales Order",
-                        "name": "SAL-ORD-0001",
-                        "customer": "CUST-0001",
-                        "transaction_date": "2026-09-29",
-                        "grand_total": 1250.5,
-                        "docstatus": 1,
-                        "items": [{
+                    &sales_order(
+                        "SAL-ORD-0001",
+                        "CUST-0001",
+                        &json!(1250.5),
+                        1,
+                        &json!([{
                             "name": "row-1",
                             "parent": "SAL-ORD-0001",
                             "item_code": "SKU-1",
                             "qty": 2
-                        }]
-                    }),
+                        }]),
+                    ),
                 ),
             ],
             &UtcTimestamp("2026-10-01T00:00:00Z".to_owned()),
@@ -1746,27 +1726,11 @@ fn classified_link_rule_refuses_string_and_null_results_before_evaluation() {
             &[
                 document(
                     "Sales Order",
-                    &json!({
-                        "doctype": "Sales Order",
-                        "name": "SO-STRING",
-                        "customer": "C-1",
-                        "transaction_date": "2026-09-29",
-                        "grand_total": 1.0,
-                        "docstatus": 0,
-                        "items": []
-                    }),
+                    &sales_order("SO-STRING", "C-1", &json!(1.0), 0, &json!([])),
                 ),
                 document(
                     "Sales Order",
-                    &json!({
-                        "doctype": "Sales Order",
-                        "name": "SO-NULL",
-                        "customer": "CLEAR",
-                        "transaction_date": "2026-09-29",
-                        "grand_total": 1.0,
-                        "docstatus": 0,
-                        "items": []
-                    }),
+                    &sales_order("SO-NULL", "CLEAR", &json!(1.0), 0, &json!([])),
                 ),
             ],
             &UtcTimestamp("2026-10-01T00:00:00Z".to_owned()),
@@ -1790,15 +1754,7 @@ fn classified_link_identity_source_is_refused_before_evaluation() {
         .apply(
             &[document(
                 "Sales Order",
-                &json!({
-                    "doctype": "Sales Order",
-                    "name": "SO-IDENTITY",
-                    "customer": "C-1",
-                    "transaction_date": "2026-09-29",
-                    "grand_total": 1.0,
-                    "docstatus": 0,
-                    "items": []
-                }),
+                &sales_order("SO-IDENTITY", "C-1", &json!(1.0), 0, &json!([])),
             )],
             &UtcTimestamp("2026-10-01T00:00:00Z".to_owned()),
         )
@@ -1870,12 +1826,12 @@ fn compiled_marked_mapping(
 fn fashion_marking_document() -> SourceDocument {
     document(
         "Item",
-        &json!({
-            "name": "STYLE-M", "item_code": "STYLE-M", "item_name": "Private Style",
-            "variant_of": "STYLE", "attributes": [{
-                "name": "ATTR-M", "parent": "STYLE-M", "attribute": "Size", "attribute_value": "M"
-            }]
-        }),
+        &fashion_item(
+            "STYLE-M",
+            "Private Style",
+            Some("STYLE"),
+            &[("ATTR-M", "Size", "M")],
+        ),
     )
 }
 
@@ -1994,10 +1950,15 @@ fn classified_guard_refuses_constant_and_null_associations() {
             .pointer_mut("/maps/1/links/0/key")
             .expect("link key exists") = json!(expression);
         let compiled = compiled_marked_mapping(&source_payload, payload, SOURCE_ID, MAPPING_ID);
-        let findings = compiled.apply(&[document("Sales Order", &json!({
-            "doctype": "Sales Order", "name": "SO-PRIVATE", "customer": "C-1",
-            "transaction_date": "2026-09-29", "grand_total": 1, "docstatus": 0, "items": []
-        }))], &UtcTimestamp("2026-10-01T00:00:00Z".to_owned())).expect_err("guard classification protects associations");
+        let findings = compiled
+            .apply(
+                &[document(
+                    "Sales Order",
+                    &sales_order("SO-PRIVATE", "C-1", &json!(1), 0, &json!([])),
+                )],
+                &UtcTimestamp("2026-10-01T00:00:00Z".to_owned()),
+            )
+            .expect_err("guard classification protects associations");
         assert_eq!(findings.len(), 1);
         assert_eq!(
             findings.first().expect("refusal exists").code,
@@ -2080,38 +2041,18 @@ fn nested_map_inherits_classified_parent_collection_without_changing_child_field
 fn fashion_size_color_pivot_filters_templates_and_preserves_field_provenance() {
     let compiled = compiled_fashion();
     let documents = [
+        document("Item", &fashion_item("ONE-DRS-001", "One Dress", None, &[])),
         document(
             "Item",
-            &json!({
-                "name": "ONE-DRS-001",
-                "item_code": "ONE-DRS-001",
-                "item_name": "One Dress",
-                "variant_of": null,
-                "attributes": []
-            }),
-        ),
-        document(
-            "Item",
-            &json!({
-                "name": "ONE-DRS-001-S-BLK",
-                "item_code": "ONE-DRS-001-S-BLK",
-                "item_name": "  ONE-DRS-001-S-BLK  ",
-                "variant_of": "ONE-DRS-001",
-                "attributes": [
-                    {
-                        "name": "ONE-DRS-001-S-BLK-Size",
-                        "parent": "ONE-DRS-001-S-BLK",
-                        "attribute": "Size",
-                        "attribute_value": "S"
-                    },
-                    {
-                        "name": "ONE-DRS-001-S-BLK-Color",
-                        "parent": "ONE-DRS-001-S-BLK",
-                        "attribute": "Color",
-                        "attribute_value": "Black"
-                    }
-                ]
-            }),
+            &fashion_item(
+                "ONE-DRS-001-S-BLK",
+                "  ONE-DRS-001-S-BLK  ",
+                Some("ONE-DRS-001"),
+                &[
+                    ("ONE-DRS-001-S-BLK-Size", "Size", "S"),
+                    ("ONE-DRS-001-S-BLK-Color", "Color", "Black"),
+                ],
+            ),
         ),
     ];
     let recorded_at = UtcTimestamp("2026-10-01T00:00:00Z".to_owned());
@@ -2181,20 +2122,12 @@ fn nested_pivot_absence_clears_nullable_fields_and_duplicates_refuse() {
     let recorded_at = UtcTimestamp("2026-10-01T00:00:00Z".to_owned());
     let absent = document(
         "Item",
-        &json!({
-            "name": "ONE-DRS-001-M-RED",
-            "item_code": "ONE-DRS-001-M-RED",
-            "item_name": "One Dress M Red",
-            "variant_of": "ONE-DRS-001",
-            "attributes": [
-                {
-                    "name": "ONE-DRS-001-M-RED-Color",
-                    "parent": "ONE-DRS-001-M-RED",
-                    "attribute": "Color",
-                    "attribute_value": "Red"
-                }
-            ]
-        }),
+        &fashion_item(
+            "ONE-DRS-001-M-RED",
+            "One Dress M Red",
+            Some("ONE-DRS-001"),
+            &[("ONE-DRS-001-M-RED-Color", "Color", "Red")],
+        ),
     );
     let output = compiled
         .apply(&[absent], &recorded_at)
@@ -2212,26 +2145,12 @@ fn nested_pivot_absence_clears_nullable_fields_and_duplicates_refuse() {
 
     let duplicate = document(
         "Item",
-        &json!({
-            "name": "ONE-DRS-001-M-BLK",
-            "item_code": "ONE-DRS-001-M-BLK",
-            "item_name": "One Dress M Black",
-            "variant_of": "ONE-DRS-001",
-            "attributes": [
-                {
-                    "name": "size-1",
-                    "parent": "ONE-DRS-001-M-BLK",
-                    "attribute": "Size",
-                    "attribute_value": "M"
-                },
-                {
-                    "name": "size-2",
-                    "parent": "ONE-DRS-001-M-BLK",
-                    "attribute": "Size",
-                    "attribute_value": "L"
-                }
-            ]
-        }),
+        &fashion_item(
+            "ONE-DRS-001-M-BLK",
+            "One Dress M Black",
+            Some("ONE-DRS-001"),
+            &[("size-1", "Size", "M"), ("size-2", "Size", "L")],
+        ),
     );
     let findings = compiled
         .apply(&[duplicate], &recorded_at)
@@ -2248,16 +2167,16 @@ fn nested_pivot_refuses_a_collection_over_the_slice_row_limit() {
     let max_rows = ResourceLimitProfile::norn_limits_v1().slice.max_records;
     let row_count = usize::try_from(u64::from(max_rows) + 1)
         .expect("the configured row limit fits the test host");
-    let document = document(
-        "Item",
-        &json!({
-            "name": "ONE-DRS-001-S-BLK",
-            "item_code": "ONE-DRS-001-S-BLK",
-            "item_name": "One Dress S Black",
-            "variant_of": "ONE-DRS-001",
-            "attributes": vec![Value::Null; row_count]
-        }),
-    );
+    let document = document("Item", &{
+        let mut item = fashion_item(
+            "ONE-DRS-001-S-BLK",
+            "One Dress S Black",
+            Some("ONE-DRS-001"),
+            &[],
+        );
+        item["attributes"] = json!(vec![Value::Null; row_count]);
+        item
+    });
     let findings = compiled
         .apply(
             &[document],
@@ -2285,16 +2204,7 @@ fn guarded_maps_skip_nullable_subjects_and_guarded_deletes_refuse_partial_record
     let compiled = compile_mapping_artifact(&mapping, &artifacts, &[]).unwrap_or_else(|findings| {
         panic!("the guarded nullable subject type checks: {findings:#?}")
     });
-    let template = document(
-        "Item",
-        &json!({
-            "name": "ONE-DRS-001",
-            "item_code": "ONE-DRS-001",
-            "item_name": "One Dress",
-            "variant_of": null,
-            "attributes": []
-        }),
-    );
+    let template = document("Item", &fashion_item("ONE-DRS-001", "One Dress", None, &[]));
     assert_eq!(
         compiled
             .apply(
@@ -2313,13 +2223,12 @@ fn guarded_maps_skip_nullable_subjects_and_guarded_deletes_refuse_partial_record
     );
     let variant_delete = document(
         "Item",
-        &json!({
-            "name": "ONE-DRS-001-S-BLK",
-            "item_code": "ONE-DRS-001-S-BLK",
-            "item_name": "One Dress S Black",
-            "variant_of": "ONE-DRS-001",
-            "attributes": []
-        }),
+        &fashion_item(
+            "ONE-DRS-001-S-BLK",
+            "One Dress S Black",
+            Some("ONE-DRS-001"),
+            &[],
+        ),
     );
     let deletes = compiled
         .apply_delete(
@@ -2362,28 +2271,15 @@ fn guard_literal_text_is_not_a_field_read_and_bracket_fields_are_supported() {
     let records = compiled
         .apply(
             &[
+                document("Item", &fashion_item("ONE-DRS-001", "One Dress", None, &[])),
                 document(
                     "Item",
-                    &json!({
-                        "name": "ONE-DRS-001",
-                        "item_code": "ONE-DRS-001",
-                        "item_name": "One Dress",
-                        "variant_of": null,
-                        "attributes": []
-                    }),
-                ),
-                document(
-                    "Item",
-                    &json!({
-                        "name": "ONE-DRS-001-S-BLK",
-                        "item_code": "ONE-DRS-001-S-BLK",
-                        "item_name": "One Dress S Black",
-                        "variant_of": "ONE-DRS-001",
-                        "attributes": [
-                            { "name": "size", "parent": "ONE-DRS-001-S-BLK", "attribute": "Size", "attribute_value": "S" },
-                            { "name": "color", "parent": "ONE-DRS-001-S-BLK", "attribute": "Color", "attribute_value": "Black" }
-                        ]
-                    }),
+                    &fashion_item(
+                        "ONE-DRS-001-S-BLK",
+                        "One Dress S Black",
+                        Some("ONE-DRS-001"),
+                        &[("size", "Size", "S"), ("color", "Color", "Black")],
+                    ),
                 ),
             ],
             &UtcTimestamp("2026-10-01T00:00:00Z".to_owned()),
@@ -2498,20 +2394,12 @@ fn a_nested_pivot_without_a_match_refuses_a_required_target_property() {
         .unwrap_or_else(|findings| panic!("required target compiles: {findings:#?}"));
     let document = document(
         "Item",
-        &json!({
-            "name": "ONE-DRS-001-M-RED",
-            "item_code": "ONE-DRS-001-M-RED",
-            "item_name": "One Dress M Red",
-            "variant_of": "ONE-DRS-001",
-            "attributes": [
-                {
-                    "name": "color",
-                    "parent": "ONE-DRS-001-M-RED",
-                    "attribute": "Color",
-                    "attribute_value": "Red"
-                }
-            ]
-        }),
+        &fashion_item(
+            "ONE-DRS-001-M-RED",
+            "One Dress M Red",
+            Some("ONE-DRS-001"),
+            &[("color", "Color", "Red")],
+        ),
     );
     let findings = compiled
         .apply(
@@ -2745,15 +2633,7 @@ fn decimal_text_conforms_and_a_refusal_explains_its_field() {
     let order = |total: Value| {
         document(
             "Sales Order",
-            &json!({
-                "doctype": "Sales Order",
-                "name": "SAL-ORD-0001",
-                "customer": "CUST-0001",
-                "transaction_date": "2026-09-29",
-                "grand_total": total,
-                "docstatus": 1,
-                "items": []
-            }),
+            &sales_order("SAL-ORD-0001", "CUST-0001", &json!(total), 1, &json!([])),
         )
     };
     let recorded_at = UtcTimestamp("2026-10-01T00:00:00Z".to_owned());
@@ -2801,12 +2681,7 @@ fn a_nonconforming_record_is_a_typed_failure() {
     let findings = compiled()
         .apply(&documents, &UtcTimestamp("2026-10-01T00:00:00Z".to_owned()))
         .expect_err("an undeclared Select value does not conform");
-    assert!(
-        findings
-            .iter()
-            .any(|finding| finding.code == "mapping.runtime.invalid_record"),
-        "{findings:#?}"
-    );
+    assert_code(&findings, "mapping.runtime.invalid_record");
 }
 
 #[test]
@@ -2849,12 +2724,7 @@ fn on_delete_must_name_a_terminal_state() {
         .expect("sales_order lifecycle rule");
     lifecycle.insert("onDelete".to_owned(), json!("submitted"));
     let findings = check(mapping_artifact(payload.clone(), false));
-    assert!(
-        findings
-            .iter()
-            .any(|finding| finding.code == "mapping.model.invalid_on_delete"),
-        "{findings:#?}"
-    );
+    assert_code(&findings, "mapping.model.invalid_on_delete");
     payload["maps"][1]["lifecycles"][0]["onDelete"] = json!("cancelled");
     let findings = check(mapping_artifact(payload, false));
     assert!(

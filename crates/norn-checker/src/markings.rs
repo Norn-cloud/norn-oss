@@ -593,24 +593,39 @@ mod tests {
         assert_eq!(marking.mask, MaskPolicy::LastN { count: 4 });
     }
 
-    #[test]
-    fn unknown_references_fail_with_payload_relative_locations() {
-        let artifact = artifact(
+    fn contact_catalog(labels: &[&str]) -> ArtifactEnvelope {
+        let markings: Vec<_> = labels
+            .iter()
+            .map(|label| {
+                json!({
+                    "id": "pii.contact", "label": label, "severity": "high",
+                    "category": "pii.contact", "mask": { "kind": "redacted" }
+                })
+            })
+            .collect();
+        artifact(
+            "test.markings",
+            "entity",
+            &json!({ "entityVersion": "2.0", "markings": markings }),
+        )
+    }
+
+    fn person_email(markings: &[&str]) -> ArtifactEnvelope {
+        artifact(
             "test.person",
             "entity",
             &json!({
                 "entityVersion": "2.0",
-                "objectType": {
-                    "name": "test.Person",
-                    "properties": [{
-                        "id": "email",
-                        "type": {"kind": "text"},
-                        "markings": ["pii.contact"]
-                    }]
-                }
+                "objectType": { "name": "test.Person", "properties": [
+                    { "id": "email", "type": { "kind": "text" }, "markings": markings }
+                ]}
             }),
-        );
-        let findings = check_references(&[artifact], &[]);
+        )
+    }
+
+    #[test]
+    fn unknown_references_fail_with_payload_relative_locations() {
+        let findings = check_references(&[person_email(&["pii.contact"])], &[]);
         let unknown = findings
             .iter()
             .find(|finding| finding.code.as_str() == codes::UNKNOWN)
@@ -664,20 +679,7 @@ mod tests {
                 }
             }),
         );
-        let catalog = artifact(
-            "test.markings",
-            "entity",
-            &json!({
-                "entityVersion": "2.0",
-                "markings": [{
-                    "id": "pii.contact",
-                    "label": "Contact",
-                    "severity": "high",
-                    "category": "pii.contact",
-                    "mask": {"kind": "redacted"}
-                }]
-            }),
-        );
+        let catalog = contact_catalog(&["Contact"]);
         let findings = check_references(&[candidate, extension], &[catalog]);
 
         assert!(findings.iter().any(|finding| {
@@ -696,32 +698,8 @@ mod tests {
 
     #[test]
     fn duplicate_declared_and_referenced_markings_remain_invalid() {
-        let duplicate_catalog = artifact(
-            "test.markings",
-            "entity",
-            &json!({
-                "entityVersion": "2.0",
-                "markings": [
-                    {"id": "pii.contact", "label": "Contact", "severity": "high", "category": "pii.contact", "mask": {"kind": "redacted"}},
-                    {"id": "pii.contact", "label": "Contact duplicate", "severity": "high", "category": "pii.contact", "mask": {"kind": "redacted"}}
-                ]
-            }),
-        );
-        let duplicate_reference = artifact(
-            "test.person",
-            "entity",
-            &json!({
-                "entityVersion": "2.0",
-                "objectType": {
-                    "name": "test.Person",
-                    "properties": [{
-                        "id": "email",
-                        "type": {"kind": "text"},
-                        "markings": ["pii.contact", "pii.contact"]
-                    }]
-                }
-            }),
-        );
+        let duplicate_catalog = contact_catalog(&["Contact", "Contact duplicate"]);
+        let duplicate_reference = person_email(&["pii.contact", "pii.contact"]);
         let declarations = check_references(&[duplicate_catalog], &[]);
         assert!(declarations.iter().any(|finding| {
             finding.code.as_str() == codes::DUPLICATE
@@ -731,20 +709,7 @@ mod tests {
                     .is_some_and(|span| span.pointer == "/payload/markings/1/id")
         }));
 
-        let catalog = artifact(
-            "test.markings",
-            "entity",
-            &json!({
-                "entityVersion": "2.0",
-                "markings": [{
-                    "id": "pii.contact",
-                    "label": "Contact",
-                    "severity": "high",
-                    "category": "pii.contact",
-                    "mask": {"kind": "redacted"}
-                }]
-            }),
-        );
+        let catalog = contact_catalog(&["Contact"]);
         let references = check_references(&[duplicate_reference], &[catalog]);
         assert!(references.iter().any(|finding| {
             finding.code.as_str() == codes::DUPLICATE

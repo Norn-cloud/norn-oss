@@ -1,10 +1,13 @@
 //! The consistency engine must bite: each diagnostic fires on a planted
 //! contradiction and stays silent on clean theories (norn#63 ).
 
+use crate::checker_fixture::codes_of;
+use crate::ir_fixture as ir;
 use norn_checker::consistency::{
     Atom, ChaseBudget, ChaseError, ChaseOutcome, Dependency, Egd, Fact, RuleOrigin, Term, Tgd,
     Theory, TheoryError, Value, chase, check_non_vacuity, codes, non_vacuity_witness,
 };
+use serde_json::json;
 
 fn var(name: &str) -> Term {
     Term::Var(name.to_owned())
@@ -84,10 +87,6 @@ fn invoice_mapping() -> Theory {
             &[atom("LineOf", &[var("l"), var("i")])],
         ),
     ])
-}
-
-fn codes_of(diagnostics: &[norn_checker::Diagnostic]) -> Vec<&str> {
-    diagnostics.iter().map(|d| d.code.as_str()).collect()
 }
 
 #[test]
@@ -540,15 +539,9 @@ fn path_concept(
     equations: &serde_json::Value,
     many: bool,
 ) -> Result<norn_ir::ArtifactEnvelope, serde_json::Error> {
-    serde_json::from_value(serde_json::json!({
-        "irVersion":"0.1", "artifactId":"paths.Node.entity", "kind":"entity",
-        "namespace":"paths", "name":"Node", "version":"0.1.0", "lifecycle":"draft",
-        "scope":{"orgId":"org_demo","environmentId":"dev"}, "dependencies":[],
-        "provenance":{"source":"authoring_sdk","sourcePath":"paths.ts"},
-        "payload":{"entityVersion":"2.0", "objectType":{"name":"paths.Node",
+    serde_json::from_value(ir::Envelope::draft("paths.Node.entity", "entity", "paths", "Node", "0.1.0").scoped(ir::demo_scope()).authored(Some("paths.ts")).payload(json!({"entityVersion":"2.0", "objectType":{"name":"paths.Node",
             "links":[{"id":"next","target":"paths.Node","cardinality":{"to":if many {"many"} else {"one"},"from":"many"}}]},
-            "extensions":{"norn.path-equations/1.0.0":equations}}
-    }))
+            "extensions":{"norn.path-equations/1.0.0":equations}})))
 }
 
 #[test]
@@ -771,7 +764,8 @@ fn path_equation_inherited_failure_names_tenant_subtype() {
     child["name"] = serde_json::json!("Child");
     child["payload"]["objectType"]["name"] = serde_json::json!("paths.Child");
     child["payload"]["objectType"]["extends"] = serde_json::json!("paths.Node");
-    child["dependencies"] = serde_json::json!([{"artifactId":"paths.Node.entity","kind":"entity","version":"0.1.0","required":true}]);
+    child["dependencies"] =
+        serde_json::json!([ir::dependency("paths.Node.entity", "entity", "0.1.0")]);
     let findings = norn_checker::check_entity_artifacts(
         &[serde_json::from_value(child).unwrap()],
         &norn_checker::EntityArtifactSetContext {

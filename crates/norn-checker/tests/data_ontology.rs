@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use norn_checker::ArtifactValidation;
 use norn_checker::entity_scopes::ScopedView;
 use norn_checker::law_examples::{Verdict, evaluate};
 use norn_checker::lifecycle_soundness::codes as soundness_codes;
@@ -22,7 +23,6 @@ use norn_checker::object_types::codes as object_codes;
 use norn_checker::obligations::lifecycle::finite::Bounds;
 use norn_checker::obligations::{ApprovedContract, DefinitionSource};
 use norn_checker::verification::codes as law_codes;
-use norn_checker::{ArtifactValidation, EntityArtifactSetContext, check_artifact_set};
 use norn_ir::{ArtifactEnvelope, LawIR, LifecycleOutcome};
 use serde_json::{Value, json};
 
@@ -33,14 +33,7 @@ fn check_over(
     candidates: &[ArtifactEnvelope],
     base: &[ArtifactEnvelope],
 ) -> Vec<norn_checker::Diagnostic> {
-    check_artifact_set(
-        candidates,
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base,
-            tenant: None,
-        },
-    )
+    crate::checker_fixture::check_set(candidates, base)
 }
 
 fn repo_root() -> PathBuf {
