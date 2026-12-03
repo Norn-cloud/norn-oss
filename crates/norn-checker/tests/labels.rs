@@ -414,7 +414,7 @@ fn inline_ui_string_checks_placeholders_without_requiring_a_definition() {
         "plural": { "en": { "one": "{count} invoice" } }
     }]);
     let catalog = labels("sales.labels", &entries);
-    assert!(set_codes(&[catalog], &[]).is_empty());
+    assert_eq!(set_codes(&[catalog], &[]), BTreeSet::new());
     entries[0]["plural"]["en"]["one"] = json!("One invoice");
     let catalog = labels("sales.labels", &entries);
     assert!(codes(&check_artifact(&catalog)).contains("lexicon.validation.placeholder_mismatch"));
