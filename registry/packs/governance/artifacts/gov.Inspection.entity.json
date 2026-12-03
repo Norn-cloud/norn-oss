@@ -1,0 +1,68 @@
+{
+  "artifactId": "gov.Inspection.entity",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "entity",
+  "lifecycle": "active",
+  "name": "Inspection",
+  "namespace": "gov",
+  "payload": {
+    "entityVersion": "2.0",
+    "objectType": {
+      "description": "Structured compliance or quality inspection event.",
+      "identity": [
+        {
+          "name": "primary",
+          "properties": [
+            "id"
+          ]
+        }
+      ],
+      "name": "gov.Inspection",
+      "properties": [
+        {
+          "id": "id",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "inspector_principal",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "target_ref",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "outcome",
+          "type": {
+            "kind": "enum",
+            "values": [
+              {
+                "value": "passed"
+              },
+              {
+                "value": "failed"
+              },
+              {
+                "value": "conditional"
+              }
+            ]
+          }
+        }
+      ],
+      "role": "thing"
+    }
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/governance/artifacts/gov.Inspection.entity.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

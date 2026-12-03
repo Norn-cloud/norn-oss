@@ -13,63 +13,49 @@ use std::path::{Path, PathBuf};
 
 use norn_ir::ObjectTypeDef;
 use norn_projections::{
-    LIFECYCLE_DIAGRAM_DIR, declared_lifecycle_diagrams, lifecycle_state_diagram,
+    ContributionEffect, GoalConstraintDecl, GoalContributionDecl, GoalObjectiveDecl,
+    GoalProgramInput, LIFECYCLE_DIAGRAM_DIR, OptimizationCompileError, OptimizationDirection,
+    PriorityTier, compile_optimization_problem, declared_lifecycle_diagrams,
+    lifecycle_state_diagram,
 };
 
 const UPDATE_ENV: &str = "NORN_PROJECTIONS_UPDATE_GOLDENS";
 
+fn load_fixture(rel: &str) -> ObjectTypeDef {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(rel);
+    serde_json::from_str(&std::fs::read_to_string(path).expect("fixture reads"))
+        .expect("fixture decodes")
+}
 fn purchase_order() -> ObjectTypeDef {
-    serde_json::from_str(include_str!(
-        "../../../fixtures/ir/entity-v2/object-types/purchase-order.object-type.json"
-    ))
-    .expect("fixture decodes")
+    load_fixture("../../fixtures/ir/entity-v2/object-types/purchase-order.object-type.json")
+}
+fn rush_purchase_order() -> ObjectTypeDef {
+    load_fixture("../../fixtures/ir/entity-v2/object-types/rush-purchase-order.object-type.json")
+}
+fn golden_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures")
 }
 
 #[test]
 fn lifecycle_state_labels_are_escaped() {
     let lifecycle = serde_json::from_value(serde_json::json!({
-        "property": "stage",
-        "initial": ["on \"hold\"; #1"],
-        "terminal": ["done: ok"],
+        "property": "stage", "initial": ["on \"hold\"; #1"], "terminal": ["done: ok"],
         "transitions": [{ "id": "finish", "from": ["on \"hold\"; #1"], "to": "done: ok" }]
     }))
     .expect("decodes");
     assert_eq!(
         lifecycle_state_diagram(&[], &lifecycle),
-        "stateDiagram-v2
-    state \"on #quot;hold#quot;#59; #35;1\" as s0
-    state \"done#58; ok\" as s1
-    [*] --> s0
-    s0 --> s1 : finish
-    s1 --> [*]
-"
+        "stateDiagram-v2\n    state \"on #quot;hold#quot;#59; #35;1\" as s0\n    state \"done#58; ok\" as s1\n    [*] --> s0\n    s0 --> s1 : finish\n    s1 --> [*]\n"
     );
 }
 
-fn rush_purchase_order() -> ObjectTypeDef {
-    serde_json::from_str(include_str!(
-        "../../../fixtures/ir/entity-v2/object-types/rush-purchase-order.object-type.json"
-    ))
-    .expect("fixture decodes")
-}
-
-fn golden_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures")
-}
-
-/// The diagram artifacts of the fixture lifecycles are the checked-in
-/// goldens under `fixtures/projections/lifecycles/`, and nothing else is
-/// there. Regenerate with `NORN_PROJECTIONS_UPDATE_GOLDENS=1`.
 #[test]
 fn lifecycle_diagram_artifacts_match_their_goldens() {
     let diagrams: Vec<_> = [purchase_order(), rush_purchase_order()]
         .iter()
         .flat_map(declared_lifecycle_diagrams)
         .collect();
-    let paths: Vec<&str> = diagrams
-        .iter()
-        .map(|diagram| diagram.path.as_str())
-        .collect();
+    let paths: Vec<&str> = diagrams.iter().map(|d| d.path.as_str()).collect();
     assert_eq!(
         paths,
         [
@@ -81,31 +67,22 @@ fn lifecycle_diagram_artifacts_match_their_goldens() {
     let root = golden_root();
     let update = std::env::var_os(UPDATE_ENV).is_some();
     if update {
-        std::fs::create_dir_all(root.join(LIFECYCLE_DIAGRAM_DIR)).expect("golden directory");
+        std::fs::create_dir_all(root.join(LIFECYCLE_DIAGRAM_DIR)).expect("golden dir");
     }
     for diagram in &diagrams {
         let path = root.join(&diagram.path);
         if update {
             std::fs::write(&path, &diagram.mermaid).expect("golden writes");
         }
-        let golden = std::fs::read_to_string(&path).unwrap_or_else(|error| {
-            panic!(
-                "missing golden {}: {error}; regenerate with {UPDATE_ENV}=1",
-                path.display()
-            )
-        });
-        assert_eq!(
-            golden, diagram.mermaid,
-            "{} is stale; regenerate with {UPDATE_ENV}=1 cargo test -p norn-projections --test suites lifecycle_diagram::",
-            diagram.path
-        );
+        let golden = std::fs::read_to_string(&path).expect("missing golden");
+        assert_eq!(golden, diagram.mermaid, "{} is stale", diagram.path);
     }
     let on_disk: BTreeSet<String> = std::fs::read_dir(root.join(LIFECYCLE_DIAGRAM_DIR))
-        .expect("golden directory")
-        .map(|entry| {
+        .expect("golden dir")
+        .map(|e| {
             format!(
                 "{LIFECYCLE_DIAGRAM_DIR}/{}",
-                entry.expect("entry").file_name().to_string_lossy()
+                e.expect("entry").file_name().to_string_lossy()
             )
         })
         .collect();
@@ -113,17 +90,14 @@ fn lifecycle_diagram_artifacts_match_their_goldens() {
         on_disk,
         paths
             .iter()
-            .map(|path| (*path).to_owned())
-            .collect::<BTreeSet<_>>(),
-        "every golden is generated"
+            .map(|p| (*p).to_owned())
+            .collect::<BTreeSet<_>>()
     );
 }
 
 #[test]
 fn a_lifecycle_over_an_inherited_property_has_no_declared_diagram() {
     let mut rush = rush_purchase_order();
-    // Drop the local status override: the redeclared lifecycle now governs an
-    // inherited property, whose states only the checker's effective view has.
     rush.properties.clear();
     assert_eq!(declared_lifecycle_diagrams(&rush), Vec::new());
 }
@@ -131,9 +105,7 @@ fn a_lifecycle_over_an_inherited_property_has_no_declared_diagram() {
 #[test]
 fn duplicate_states_are_deduplicated_and_front_matter_strips_newlines() {
     let lifecycle = serde_json::from_value(serde_json::json!({
-        "property": "status",
-        "initial": ["open"],
-        "terminal": ["closed"],
+        "property": "status", "initial": ["open"], "terminal": ["closed"],
         "transitions": [{ "id": "close", "from": ["open"], "to": "closed" }]
     }))
     .expect("decodes");
@@ -142,12 +114,129 @@ fn duplicate_states_are_deduplicated_and_front_matter_strips_newlines() {
         &["open", "open", "closed"],
         &lifecycle,
     );
-    assert_eq!(
-        diagram.mermaid.matches("state \"open\"").count(),
-        1,
-        "{}",
-        diagram.mermaid
+    assert_eq!(diagram.mermaid.matches("state \"open\"").count(), 1);
+    assert!(
+        !diagram
+            .mermaid
+            .split("---")
+            .nth(1)
+            .expect("fm")
+            .trim()
+            .contains('\n')
     );
-    let front_matter = diagram.mermaid.split("---").nth(1).expect("front matter");
-    assert!(!front_matter.trim().contains('\n'), "{front_matter}");
+}
+
+#[test]
+fn optimization_compiler_enforces_lexicographic_tiers_and_detects_conflicts() {
+    let mk_c =
+        |id: &str, goal: &str, m: &str, t: PriorityTier, nc: bool, lo, hi| GoalConstraintDecl {
+            id: id.into(),
+            goal_id: goal.into(),
+            scope_owner: "moh".into(),
+            metric_expr: Some(m.into()),
+            predicate_expr: format!("{m} >= 0"),
+            priority_tier: t,
+            non_compensatory: nc,
+            lower_bound: lo,
+            upper_bound: hi,
+            unit_code: Some("1".into()),
+            source_artifact_id: id.into(),
+        };
+    let mk_o = |id: &str, goal: &str, d: OptimizationDirection, t: PriorityTier, u: &str| {
+        GoalObjectiveDecl {
+            id: id.into(),
+            goal_id: goal.into(),
+            scope_owner: goal.into(),
+            metric_expr: "budget.spend".into(),
+            direction: d,
+            priority_tier: t,
+            target_value: None,
+            lower_bound: None,
+            upper_bound: None,
+            unit_code: Some(u.into()),
+            weight: 1,
+            epsilon_tolerance: None,
+        }
+    };
+    let mut bad = GoalProgramInput::default();
+    bad.constraints.push(mk_c(
+        "c.bad",
+        "g.safe",
+        "er.harm",
+        PriorityTier::SafetyHarmFloor,
+        false,
+        None,
+        Some(0),
+    ));
+    assert_eq!(
+        compile_optimization_problem(&bad),
+        Err(OptimizationCompileError::CompensableSafetyConstraint(
+            "c.bad".into()
+        ))
+    );
+
+    let mut prog = GoalProgramInput::default();
+    prog.goal_tiers.extend([
+        ("g.safe".into(), PriorityTier::SafetyHarmFloor),
+        ("g.dept".into(), PriorityTier::OperationalTarget),
+    ]);
+    prog.constraints.extend([
+        mk_c(
+            "c.lo",
+            "g.safe",
+            "staff.ratio",
+            PriorityTier::SafetyHarmFloor,
+            true,
+            Some(10),
+            None,
+        ),
+        mk_c(
+            "c.hi",
+            "g.dept",
+            "staff.ratio",
+            PriorityTier::OperationalTarget,
+            true,
+            None,
+            Some(5),
+        ),
+    ]);
+    prog.objectives.extend([
+        mk_o(
+            "o.cost",
+            "g.dept",
+            OptimizationDirection::Minimize,
+            PriorityTier::OperationalTarget,
+            "USD",
+        ),
+        mk_o(
+            "o.care",
+            "g.safe",
+            OptimizationDirection::Maximize,
+            PriorityTier::SafetyHarmFloor,
+            "EUR",
+        ),
+    ]);
+    prog.contributions.push(GoalContributionDecl {
+        id: "k.1".into(),
+        source_goal_id: "g.dept".into(),
+        target_goal_id: "g.safe".into(),
+        effect: ContributionEffect::Hurts,
+    });
+    let spec = compile_optimization_problem(&prog).expect("compiles");
+    let tiers: Vec<_> = spec.lexicographic_tiers.iter().map(|t| t.tier).collect();
+    assert_eq!(
+        tiers,
+        vec![
+            PriorityTier::SafetyHarmFloor,
+            PriorityTier::OperationalTarget
+        ]
+    );
+    assert_eq!(
+        spec.conflicts
+            .iter()
+            .map(|c| c.kind)
+            .collect::<BTreeSet<_>>()
+            .len(),
+        4
+    );
 }

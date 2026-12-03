@@ -1,0 +1,112 @@
+{
+  "irVersion": "0.1",
+  "artifactId": "agreements.profile",
+  "kind": "business_pack",
+  "namespace": "agree",
+  "name": "Agreements L1 foundation profile pin",
+  "version": "0.1.0",
+  "lifecycle": "active",
+  "scope": {},
+  "dependencies": [
+    {
+      "artifactId": "agree.Agreement.valid_term_dates.law",
+      "kind": "law",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "agree.Contract.entity",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "agree.Obligation.entity",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "agree.SLA.entity",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "agree.Term.entity",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "agree.agreement.register.action",
+      "kind": "action",
+      "version": "0.1.0",
+      "required": false
+    }
+  ],
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/agreements/agreements.ts"
+  },
+  "payload": {
+    "packId": "norn.profile.agreements",
+    "packVersion": "0.1.0",
+    "packKind": "composition",
+    "artifacts": [
+      {
+        "artifactId": "agree.Agreement.entity",
+        "kind": "entity",
+        "version": "0.1.0"
+      }
+    ],
+    "extensions": {
+      "norn.pack-taxonomy/1.0.0": {
+        "category": "foundation"
+      },
+      "norn.profile/1.0.0": {
+        "members": [
+          {
+            "artifactId": "agree.Agreement.entity",
+            "version": "0.1.0",
+            "digest": "8f214aa31bcaa220b335937d2ed769baf35bcd06030563511913b9c1301a2fbf"
+          },
+          {
+            "artifactId": "agree.Agreement.valid_term_dates.law",
+            "version": "0.1.0",
+            "digest": "f8da183f98cbb084ac1342c47a7d2e7f506a8755bc005b2f1e4ec81a4608ca53"
+          },
+          {
+            "artifactId": "agree.Contract.entity",
+            "version": "0.1.0",
+            "digest": "1e0163de5769dd5fbed1cac3dd9b422dad2a26956fb8eaad57c36cfedbd1e613"
+          },
+          {
+            "artifactId": "agree.Obligation.entity",
+            "version": "0.1.0",
+            "digest": "0e9cc4546d50769207a9f7811db5d546a520bdf5fd961c63ed1da7b8fd3d048e"
+          },
+          {
+            "artifactId": "agree.SLA.entity",
+            "version": "0.1.0",
+            "digest": "30d9a4ec41a4fd24cc614b5eeb612600d935465c1c8f966832f073d433e4f6dc"
+          },
+          {
+            "artifactId": "agree.Term.entity",
+            "version": "0.1.0",
+            "digest": "95dc0a3b87553b23800cb9a7cb8b94a0af5d2a28a45caafbf8ca9b63873a9105"
+          },
+          {
+            "artifactId": "agree.agreement.register.action",
+            "version": "0.1.0",
+            "digest": "19c8645491620623681b0f957ccc6e1a19d2620885a4c26cb4188defd2983ffb"
+          }
+        ],
+        "laws": [
+          "agree.Agreement.valid_term_dates"
+        ],
+        "digest": "1bd4932e2c5c8cc097880ee9486d63ef92f15bd17d88e06dfdbfe8a8e8c6f3f0"
+      }
+    }
+  }
+}

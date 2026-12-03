@@ -3,6 +3,7 @@ pub mod interop;
 pub mod lifecycle;
 pub mod lineage;
 pub mod mcp;
+pub mod optimization;
 pub mod sqlite_ddl;
 pub mod tool_manifest;
 
@@ -24,6 +25,12 @@ pub use lineage::{
     BusinessType, BusinessView, CausalChain, LineageBinding, LineageEdge, LineageEdgeKind,
     LineageError, LineageNode, LineageNodeKind, TechnicalAsset, TechnicalView, TwoViews, ViewLink,
     explain, explain_latest, project_views,
+};
+pub use optimization::{
+    ConflictEvidence, ContributionEffect, GoalConflictFinding, GoalConflictKind,
+    GoalConstraintDecl, GoalContributionDecl, GoalObjectiveDecl, GoalProgramInput,
+    LexicographicTier, OptimizationCompileError, OptimizationDirection, OptimizationProblemSpec,
+    PriorityTier, compile_optimization_problem,
 };
 pub use sqlite_ddl::{
     LinkTable, ObjectTable, PropertyColumn, SqliteDdlError, SqliteDdlInput, SqliteSchema,

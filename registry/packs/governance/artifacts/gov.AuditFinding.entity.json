@@ -1,0 +1,82 @@
+{
+  "artifactId": "gov.AuditFinding.entity",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "entity",
+  "lifecycle": "active",
+  "name": "Audit finding",
+  "namespace": "gov",
+  "payload": {
+    "entityVersion": "2.0",
+    "objectType": {
+      "description": "Recorded audit or conflict-of-interest finding produced by an inspection.",
+      "identity": [
+        {
+          "name": "primary",
+          "properties": [
+            "id"
+          ]
+        }
+      ],
+      "links": [
+        {
+          "cardinality": {
+            "from": "many",
+            "to": "one"
+          },
+          "description": "Source inspection.",
+          "id": "inspection",
+          "target": "gov.Inspection"
+        }
+      ],
+      "name": "gov.AuditFinding",
+      "properties": [
+        {
+          "id": "id",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "severity",
+          "type": {
+            "kind": "enum",
+            "values": [
+              {
+                "value": "info"
+              },
+              {
+                "value": "warning"
+              },
+              {
+                "value": "high"
+              },
+              {
+                "value": "critical"
+              }
+            ]
+          }
+        },
+        {
+          "id": "code",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "summary",
+          "type": {
+            "kind": "text"
+          }
+        }
+      ],
+      "role": "thing"
+    }
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/governance/artifacts/gov.AuditFinding.entity.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

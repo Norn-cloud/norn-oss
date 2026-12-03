@@ -1,0 +1,114 @@
+{
+  "artifactId": "goals.Goal.entity",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "entity",
+  "lifecycle": "active",
+  "name": "Goal",
+  "namespace": "goals",
+  "payload": {
+    "entityVersion": "2.0",
+    "objectType": {
+      "description": "Desired end-state owned by an organization, department, or ministry with a lexicographic priority tier.",
+      "identity": [
+        {
+          "name": "primary",
+          "properties": [
+            "id"
+          ]
+        }
+      ],
+      "links": [
+        {
+          "cardinality": {
+            "from": "many",
+            "to": "one"
+          },
+          "description": "Parent goal.",
+          "id": "parent",
+          "target": "goals.Goal"
+        },
+        {
+          "cardinality": {
+            "from": "many",
+            "to": "one"
+          },
+          "description": "Motivating driver.",
+          "id": "driver",
+          "target": "goals.Driver"
+        }
+      ],
+      "name": "goals.Goal",
+      "properties": [
+        {
+          "id": "id",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "name",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "priority_tier",
+          "type": {
+            "kind": "enum",
+            "values": [
+              {
+                "value": "constitutional_hard"
+              },
+              {
+                "value": "safety_harm_floor"
+              },
+              {
+                "value": "legal_normative"
+              },
+              {
+                "value": "strategic_mission"
+              },
+              {
+                "value": "operational_target"
+              }
+            ]
+          }
+        },
+        {
+          "id": "scope_owner",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "status",
+          "type": {
+            "kind": "enum",
+            "values": [
+              {
+                "value": "proposed"
+              },
+              {
+                "value": "active"
+              },
+              {
+                "value": "achieved"
+              },
+              {
+                "value": "retired"
+              }
+            ]
+          }
+        }
+      ],
+      "role": "thing"
+    }
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/goals/artifacts/goals.Goal.entity.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

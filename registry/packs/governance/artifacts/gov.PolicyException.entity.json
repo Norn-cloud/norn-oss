@@ -1,0 +1,66 @@
+{
+  "artifactId": "gov.PolicyException.entity",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "entity",
+  "lifecycle": "active",
+  "name": "Policy exception",
+  "namespace": "gov",
+  "payload": {
+    "entityVersion": "2.0",
+    "objectType": {
+      "description": "Time-bounded governed exception to a defeasible norm or policy.",
+      "identity": [
+        {
+          "name": "primary",
+          "properties": [
+            "id"
+          ]
+        }
+      ],
+      "name": "gov.PolicyException",
+      "properties": [
+        {
+          "id": "id",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "policy_id",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "approver_principal",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "rationale",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "expires_at",
+          "type": {
+            "kind": "text"
+          }
+        }
+      ],
+      "role": "thing"
+    }
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/governance/artifacts/gov.PolicyException.entity.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

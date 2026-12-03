@@ -1,0 +1,50 @@
+{
+  "artifactId": "agree.Agreement.valid_term_dates.law",
+  "dependencies": [
+    {
+      "artifactId": "agree.Agreement.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    }
+  ],
+  "irVersion": "0.1",
+  "kind": "law",
+  "lifecycle": "active",
+  "name": "An agreement's effective window cannot end before it starts (#47).",
+  "namespace": "agree",
+  "payload": {
+    "id": "agree.Agreement.valid_term_dates",
+    "lawVersion": "0.1",
+    "modality": {
+      "kind": "always"
+    },
+    "owner": "agree",
+    "provenance": {
+      "source": "authoring_sdk",
+      "sourcePath": "registry/packs/agreements/agreements.ts"
+    },
+    "rationale": "An agreement's effective window cannot end before it starts (#47).",
+    "response": {
+      "expression": "(self.effective_to == null) or (not (date(self.effective_to ?? self.effective_from) < date(self.effective_from)))",
+      "kind": "predicate"
+    },
+    "scope": {
+      "objectTypes": [
+        "agree.Agreement"
+      ],
+      "root": {
+        "id": "agree.Agreement",
+        "kind": "entity"
+      }
+    },
+    "severity": "error",
+    "subject": "agree.Agreement"
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/agreements/artifacts/agree.Agreement.valid_term_dates.law.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

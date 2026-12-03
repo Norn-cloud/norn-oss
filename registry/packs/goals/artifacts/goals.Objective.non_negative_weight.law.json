@@ -1,0 +1,50 @@
+{
+  "artifactId": "goals.Objective.non_negative_weight.law",
+  "dependencies": [
+    {
+      "artifactId": "goals.Objective.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    }
+  ],
+  "irVersion": "0.1",
+  "kind": "law",
+  "lifecycle": "active",
+  "name": "Within a lexicographic tier, objective weights must be >= 0 (#48).",
+  "namespace": "goals",
+  "payload": {
+    "id": "goals.Objective.non_negative_weight",
+    "lawVersion": "0.1",
+    "modality": {
+      "kind": "always"
+    },
+    "owner": "goals",
+    "provenance": {
+      "source": "authoring_sdk",
+      "sourcePath": "registry/packs/goals/goals.ts"
+    },
+    "rationale": "Within a lexicographic tier, objective weights must be >= 0 (#48).",
+    "response": {
+      "expression": "(self.weight ?? 0) >= 0",
+      "kind": "predicate"
+    },
+    "scope": {
+      "objectTypes": [
+        "goals.Objective"
+      ],
+      "root": {
+        "id": "goals.Objective",
+        "kind": "entity"
+      }
+    },
+    "severity": "error",
+    "subject": "goals.Objective"
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/goals/artifacts/goals.Objective.non_negative_weight.law.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

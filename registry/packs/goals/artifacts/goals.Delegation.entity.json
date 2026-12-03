@@ -1,0 +1,69 @@
+{
+  "artifactId": "goals.Delegation.entity",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "entity",
+  "lifecycle": "active",
+  "name": "Delegation",
+  "namespace": "goals",
+  "payload": {
+    "entityVersion": "2.0",
+    "objectType": {
+      "description": "Delegation of a higher-level goal to a department, ministry, or agent principal with explicit accountability.",
+      "identity": [
+        {
+          "name": "primary",
+          "properties": [
+            "id"
+          ]
+        }
+      ],
+      "links": [
+        {
+          "cardinality": {
+            "from": "many",
+            "required": true,
+            "to": "one"
+          },
+          "description": "Delegated goal.",
+          "id": "goal",
+          "target": "goals.Goal"
+        }
+      ],
+      "name": "goals.Delegation",
+      "properties": [
+        {
+          "id": "id",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "delegator_principal",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "delegatee_principal",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "max_scope",
+          "type": {
+            "kind": "text"
+          }
+        }
+      ],
+      "role": "thing"
+    }
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/goals/artifacts/goals.Delegation.entity.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

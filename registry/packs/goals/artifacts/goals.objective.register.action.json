@@ -1,0 +1,143 @@
+{
+  "artifactId": "goals.objective.register.action",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "action",
+  "lifecycle": "active",
+  "name": "Register a quantified goal objective",
+  "namespace": "goals",
+  "payload": {
+    "actionId": "goals.objective.register",
+    "effectProgram": {
+      "entityArtifactId": "goals.Objective.entity",
+      "entityArtifactVersion": "0.1.0",
+      "kind": "upsert_input_object",
+      "objectIdField": "id",
+      "objectKind": "goals.Objective",
+      "writeMode": {
+        "kind": "create_only"
+      }
+    },
+    "idempotent": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "direction": {
+          "enum": [
+            "maximize",
+            "minimize",
+            "satisfy_band",
+            "achieve_threshold"
+          ],
+          "type": "string"
+        },
+        "epsilon_tolerance": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "lower_bound": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "metric_expr": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "priority_tier": {
+          "enum": [
+            "constitutional_hard",
+            "safety_harm_floor",
+            "legal_normative",
+            "strategic_mission",
+            "operational_target"
+          ],
+          "type": "string"
+        },
+        "scope_owner": {
+          "type": "string"
+        },
+        "target_value": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "unit_code": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "upper_bound": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "weight": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "metric_expr",
+        "direction",
+        "priority_tier",
+        "scope_owner",
+        "target_value",
+        "lower_bound",
+        "upper_bound",
+        "unit_code",
+        "weight",
+        "epsilon_tolerance"
+      ],
+      "type": "object"
+    },
+    "ledgered": true,
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "preconditions": [
+      "((input.weight ?? 0) >= 0) and (((input.lower_bound == null) or (input.upper_bound == null)) or ((input.lower_bound ?? 0) <= (input.upper_bound ?? 0)))"
+    ],
+    "scopeRequired": [
+      "orgId",
+      "environmentId"
+    ],
+    "title": "Register a quantified goal objective",
+    "writes": [
+      {
+        "change": "created",
+        "entityKind": "goals.Objective"
+      }
+    ]
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/goals/artifacts/goals.objective.register.action.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

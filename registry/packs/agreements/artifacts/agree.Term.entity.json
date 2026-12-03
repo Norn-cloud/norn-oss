@@ -1,0 +1,63 @@
+{
+  "artifactId": "agree.Term.entity",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "entity",
+  "lifecycle": "active",
+  "name": "Term",
+  "namespace": "agree",
+  "payload": {
+    "entityVersion": "2.0",
+    "objectType": {
+      "description": "Discrete clause or condition of an Agreement.",
+      "identity": [
+        {
+          "name": "primary",
+          "properties": [
+            "id"
+          ]
+        }
+      ],
+      "links": [
+        {
+          "cardinality": {
+            "from": "many",
+            "required": true,
+            "to": "one"
+          },
+          "description": "Underlying agreement.",
+          "id": "agreement",
+          "target": "agree.Agreement"
+        }
+      ],
+      "name": "agree.Term",
+      "properties": [
+        {
+          "id": "id",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "code",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "text",
+          "type": {
+            "kind": "text"
+          }
+        }
+      ],
+      "role": "thing"
+    }
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/agreements/artifacts/agree.Term.entity.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

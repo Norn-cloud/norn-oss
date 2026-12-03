@@ -1,0 +1,96 @@
+{
+  "artifactId": "gov.approval.record.action",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "action",
+  "lifecycle": "active",
+  "name": "Record an independent approval",
+  "namespace": "gov",
+  "payload": {
+    "actionId": "gov.approval.record",
+    "effectProgram": {
+      "entityArtifactId": "gov.Approval.entity",
+      "entityArtifactVersion": "0.1.0",
+      "kind": "upsert_input_object",
+      "objectIdField": "id",
+      "objectKind": "gov.Approval",
+      "writeMode": {
+        "kind": "create_only"
+      }
+    },
+    "idempotent": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "approver_principal": {
+          "type": "string"
+        },
+        "decision": {
+          "enum": [
+            "approved",
+            "rejected",
+            "pending"
+          ],
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "rationale": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "requester_principal": {
+          "type": "string"
+        },
+        "subject_ref": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "subject_ref",
+        "requester_principal",
+        "approver_principal",
+        "decision",
+        "rationale"
+      ],
+      "type": "object"
+    },
+    "ledgered": true,
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "preconditions": [
+      "input.requester_principal != input.approver_principal"
+    ],
+    "scopeRequired": [
+      "orgId",
+      "environmentId"
+    ],
+    "title": "Record an independent approval",
+    "writes": [
+      {
+        "change": "created",
+        "entityKind": "gov.Approval"
+      }
+    ]
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/governance/artifacts/gov.approval.record.action.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

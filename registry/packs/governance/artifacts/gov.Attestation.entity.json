@@ -1,0 +1,57 @@
+{
+  "artifactId": "gov.Attestation.entity",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "entity",
+  "lifecycle": "active",
+  "name": "Attestation",
+  "namespace": "gov",
+  "payload": {
+    "entityVersion": "2.0",
+    "objectType": {
+      "description": "Signed factual attestation bound to an evidence digest (W3C PROV-O).",
+      "identity": [
+        {
+          "name": "primary",
+          "properties": [
+            "id"
+          ]
+        }
+      ],
+      "name": "gov.Attestation",
+      "properties": [
+        {
+          "id": "id",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "subject_ref",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "attestor_principal",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "evidence_digest",
+          "type": {
+            "kind": "text"
+          }
+        }
+      ],
+      "role": "thing"
+    }
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/governance/artifacts/gov.Attestation.entity.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

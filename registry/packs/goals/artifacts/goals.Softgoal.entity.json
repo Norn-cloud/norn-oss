@@ -1,0 +1,85 @@
+{
+  "artifactId": "goals.Softgoal.entity",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "entity",
+  "lifecycle": "active",
+  "name": "Softgoal",
+  "namespace": "goals",
+  "payload": {
+    "entityVersion": "2.0",
+    "objectType": {
+      "description": "Qualitative non-functional criterion (GRL / i*) refined into measurable Objectives and Constraints.",
+      "identity": [
+        {
+          "name": "primary",
+          "properties": [
+            "id"
+          ]
+        }
+      ],
+      "links": [
+        {
+          "cardinality": {
+            "from": "many",
+            "to": "one"
+          },
+          "description": "Parent goal.",
+          "id": "goal",
+          "target": "goals.Goal"
+        }
+      ],
+      "name": "goals.Softgoal",
+      "properties": [
+        {
+          "id": "id",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "name",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "criterion",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "priority_tier",
+          "type": {
+            "kind": "enum",
+            "values": [
+              {
+                "value": "constitutional_hard"
+              },
+              {
+                "value": "safety_harm_floor"
+              },
+              {
+                "value": "legal_normative"
+              },
+              {
+                "value": "strategic_mission"
+              },
+              {
+                "value": "operational_target"
+              }
+            ]
+          }
+        }
+      ],
+      "role": "thing"
+    }
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/goals/artifacts/goals.Softgoal.entity.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

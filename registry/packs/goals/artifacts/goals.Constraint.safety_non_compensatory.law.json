@@ -1,0 +1,50 @@
+{
+  "artifactId": "goals.Constraint.safety_non_compensatory.law",
+  "dependencies": [
+    {
+      "artifactId": "goals.Constraint.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    }
+  ],
+  "irVersion": "0.1",
+  "kind": "law",
+  "lifecycle": "active",
+  "name": "Hard constitutional and patient/human safety floors cannot be traded off into monetary penalties (#48).",
+  "namespace": "goals",
+  "payload": {
+    "id": "goals.Constraint.safety_non_compensatory",
+    "lawVersion": "0.1",
+    "modality": {
+      "kind": "always"
+    },
+    "owner": "goals",
+    "provenance": {
+      "source": "authoring_sdk",
+      "sourcePath": "registry/packs/goals/goals.ts"
+    },
+    "rationale": "Hard constitutional and patient/human safety floors cannot be traded off into monetary penalties (#48).",
+    "response": {
+      "expression": "((self.priority_tier != 'constitutional_hard') and (self.priority_tier != 'safety_harm_floor')) or (self.non_compensatory == true)",
+      "kind": "predicate"
+    },
+    "scope": {
+      "objectTypes": [
+        "goals.Constraint"
+      ],
+      "root": {
+        "id": "goals.Constraint",
+        "kind": "entity"
+      }
+    },
+    "severity": "error",
+    "subject": "goals.Constraint"
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/goals/artifacts/goals.Constraint.safety_non_compensatory.law.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

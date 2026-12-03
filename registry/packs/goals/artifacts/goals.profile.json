@@ -1,0 +1,191 @@
+{
+  "irVersion": "0.1",
+  "artifactId": "goals.profile",
+  "kind": "business_pack",
+  "namespace": "goals",
+  "name": "Goals L1 foundation profile pin",
+  "version": "0.1.0",
+  "lifecycle": "active",
+  "scope": {},
+  "dependencies": [
+    {
+      "artifactId": "goals.Assessment.entity",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "goals.Constraint.entity",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "goals.Constraint.safety_non_compensatory.law",
+      "kind": "law",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "goals.Contribution.entity",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "goals.Delegation.entity",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "goals.Driver.entity",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "goals.Objective.entity",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "goals.Objective.non_negative_weight.law",
+      "kind": "law",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "goals.Objective.valid_bounds.law",
+      "kind": "law",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "goals.Outcome.entity",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "goals.Softgoal.entity",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "goals.constraint.register.action",
+      "kind": "action",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "goals.objective.register.action",
+      "kind": "action",
+      "version": "0.1.0",
+      "required": false
+    }
+  ],
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/goals/goals.ts"
+  },
+  "payload": {
+    "packId": "norn.profile.goals",
+    "packVersion": "0.1.0",
+    "packKind": "composition",
+    "artifacts": [
+      {
+        "artifactId": "goals.Goal.entity",
+        "kind": "entity",
+        "version": "0.1.0"
+      }
+    ],
+    "extensions": {
+      "norn.pack-taxonomy/1.0.0": {
+        "category": "foundation"
+      },
+      "norn.profile/1.0.0": {
+        "members": [
+          {
+            "artifactId": "goals.Assessment.entity",
+            "version": "0.1.0",
+            "digest": "431b22871de8bd58059b8e465d7d035e091e1e0e03197a16a7b81f70ee6d2102"
+          },
+          {
+            "artifactId": "goals.Constraint.entity",
+            "version": "0.1.0",
+            "digest": "e943f540fb8b6751bc2a12edaea41df4ffe413d5406d8f14bd55a76e8b79a8e1"
+          },
+          {
+            "artifactId": "goals.Constraint.safety_non_compensatory.law",
+            "version": "0.1.0",
+            "digest": "a740f8daf4f87294e5c092e05f6fb8e5eec8eb5368031f1affca27c43fcf7f51"
+          },
+          {
+            "artifactId": "goals.Contribution.entity",
+            "version": "0.1.0",
+            "digest": "dc222e00e8d5104953c1080e724ac0c82c4988db5bb9f4874f79ce5f46feefd7"
+          },
+          {
+            "artifactId": "goals.Delegation.entity",
+            "version": "0.1.0",
+            "digest": "d1a1dd65e246c00cb73a9d836bd95f582fc8c40a1b5e06adb505c13ee6a33c26"
+          },
+          {
+            "artifactId": "goals.Driver.entity",
+            "version": "0.1.0",
+            "digest": "7ee8c241b094aead9ec6816c0ac2556e8325b9adcf7702a4f46932caeac78581"
+          },
+          {
+            "artifactId": "goals.Goal.entity",
+            "version": "0.1.0",
+            "digest": "ae6eef1ae6254d51fb1cd5c8bd222d8af61cdb3fd9f1c1dcf58b34e3ad7a0817"
+          },
+          {
+            "artifactId": "goals.Objective.entity",
+            "version": "0.1.0",
+            "digest": "abc2832cd789d4c8a270af1c9c4e25d5d75b9068203badda6f0e8dffcf436610"
+          },
+          {
+            "artifactId": "goals.Objective.non_negative_weight.law",
+            "version": "0.1.0",
+            "digest": "41d17481393a96fe9d60a52348ce9fe4ac9556a5d8d96f1a11bb14635f41f0e0"
+          },
+          {
+            "artifactId": "goals.Objective.valid_bounds.law",
+            "version": "0.1.0",
+            "digest": "31ec339507ee2c29148556eb01413edb9f308d5964c92156df04d4bb781be9e1"
+          },
+          {
+            "artifactId": "goals.Outcome.entity",
+            "version": "0.1.0",
+            "digest": "76bfc9ed841e5f745a413ebeb7e3f50c23bc66cc96d391ebb299e5a506bbb109"
+          },
+          {
+            "artifactId": "goals.Softgoal.entity",
+            "version": "0.1.0",
+            "digest": "89843d53cd23f8a1251fac43f294bf69822e7e9cb3add62669990f11fdbbd68f"
+          },
+          {
+            "artifactId": "goals.constraint.register.action",
+            "version": "0.1.0",
+            "digest": "ea261b2dd7b6915e7138cfee80787ed90603ce867f53cd64c9a9cabbe09c3da2"
+          },
+          {
+            "artifactId": "goals.objective.register.action",
+            "version": "0.1.0",
+            "digest": "ad547cadcb7fa5edf8daa331d189fb38d4c27f1d75c246bcd0d5cc2035160760"
+          }
+        ],
+        "laws": [
+          "goals.Constraint.safety_non_compensatory",
+          "goals.Objective.non_negative_weight",
+          "goals.Objective.valid_bounds"
+        ],
+        "digest": "d9e021ca46a69270bc01614de7b4dcf1227d27e6fa2bd766aa326af19ff62812"
+      }
+    }
+  }
+}
