@@ -1701,143 +1701,97 @@ pub(crate) mod tests {
         )
     }
 
-    #[test]
-    fn empty_polls_over_4096_without_rebind_preserve_pinned_trace() {
+    #[derive(Clone, Copy)]
+    enum PollBoundary {
+        StableBinding,
+        RebindWithStaleCursor,
+        RebindWithAdvancedCursor,
+    }
+
+    /// The history depth and cursor binding are part of the proof. Repeating
+    /// empty polls cannot turn a cursor from another binding into evidence.
+    fn assert_deep_poll_history(boundary: PollBoundary) {
         const POLL_COUNT: u64 = 4_105;
+        const CONNECTION: &str = "erpnext.rest";
+        const MAPPING: &str = "erpnext.rest.mapping";
+
         let (mut store, scope) = open_store(&["erpnext"]);
-        let cursor_json = order_cursor_json("2026-11-12 12:00:00", "SO-1");
-        let watermark = order_watermark_json("2026-11-12 12:00:00", "SO-1");
         commit_sample_order_line(&mut store, &scope, T0);
+        let original = ("2026-11-12 12:00:00", "SO-1");
+        let (first, last, cursor, binding) = match boundary {
+            PollBoundary::StableBinding => (1, POLL_COUNT, original, Some(POLL_COUNT)),
+            PollBoundary::RebindWithStaleCursor => {
+                (2, POLL_COUNT.saturating_add(1), original, None)
+            }
+            PollBoundary::RebindWithAdvancedCursor => {
+                let last = POLL_COUNT.saturating_add(2);
+                (2, last, ("2026-11-12 13:00:00", "SO-2"), Some(last))
+            }
+        };
+        if !matches!(boundary, PollBoundary::StableBinding) {
+            let previous = order_watermark_json(original.0, original.1);
+            commit_connection_poll(
+                &mut store,
+                &scope,
+                CONNECTION,
+                "other.mapping",
+                &previous,
+                T0.saturating_add(1),
+            );
+        }
+        let watermark = order_watermark_json(cursor.0, cursor.1);
         commit_connection_polls(
             &mut store,
             &scope,
-            (1..=POLL_COUNT).map(|step| {
+            (first..=last).map(|step| {
                 connection_poll_batch(
                     &scope,
-                    "erpnext.rest",
-                    "erpnext.rest.mapping",
+                    CONNECTION,
+                    MAPPING,
                     "ok",
                     &watermark,
                     T0.saturating_add(step),
                 )
             }),
         );
-        seed_order_cursor_binding(
-            &mut store,
-            "erpnext.rest",
-            &cursor_json,
-            T0.saturating_add(POLL_COUNT),
-        );
+        if let Some(at) = binding {
+            let cursor_json = order_cursor_json(cursor.0, cursor.1);
+            seed_order_cursor_binding(&mut store, CONNECTION, &cursor_json, T0.saturating_add(at));
+        }
+
         let (host, principals, scope) = wrap_host(store, scope);
         let derived = DerivedQuestions::new([7; 32], scope);
-        let runtime = derived.questions(&host).expect("runtime");
+        let now = T0.saturating_add(POLL_COUNT).saturating_add(2);
+        let runtime = match boundary {
+            PollBoundary::StableBinding => derived.questions(&host),
+            _ => derived.questions_at(&host, now),
+        }
+        .expect("runtime");
         let metric = metric_name_for(&host, &principals, &runtime, "canon.OrderLine", "quantity");
         let q = order_line_question(&metric, 60_000);
-        let ans = eval_question(&host, &principals, &derived, &q);
-        assert_eq!(ans["freshness"], "exact", "{ans}");
-        assert_pinned_trace_ok(&host, &principals, &runtime, &q, &ans);
+        if binding.is_some() {
+            let answer = eval_question(&host, &principals, &derived, &q);
+            assert_eq!(answer["freshness"], "exact", "{answer}");
+            assert_pinned_trace_ok(&host, &principals, &runtime, &q, &answer);
+        } else {
+            let answer = eval_question_at(&host, &principals, &derived, ADMIN, now, &q);
+            assert_eq!(answer["freshness"], "incomplete", "{answer}");
+        }
+    }
+
+    #[test]
+    fn empty_polls_over_4096_without_rebind_preserve_pinned_trace() {
+        assert_deep_poll_history(PollBoundary::StableBinding);
     }
 
     #[test]
     fn empty_polls_over_4096_after_rebind_preserve_pinned_trace_and_reject_stale() {
-        const POLL_COUNT: u64 = 4_105;
-        let prior_watermark = order_watermark_json("2026-11-12 12:00:00", "SO-1");
-        let advanced_cursor_json = order_cursor_json("2026-11-12 13:00:00", "SO-2");
-        let advanced_watermark = order_watermark_json("2026-11-12 13:00:00", "SO-2");
-        let eval_now = T0.saturating_add(POLL_COUNT).saturating_add(2);
-
-        // Stale cursor carried over across a mapping rebind must stay incomplete even after >4,096 empty polls.
-        let (mut stale_store, stale_scope) = open_store(&["erpnext"]);
-        commit_sample_order_line(&mut stale_store, &stale_scope, T0);
-        commit_connection_poll(
-            &mut stale_store,
-            &stale_scope,
-            "erpnext.rest",
-            "other.mapping",
-            &prior_watermark,
-            T0.saturating_add(1),
-        );
-        commit_connection_polls(
-            &mut stale_store,
-            &stale_scope,
-            (2..=POLL_COUNT.saturating_add(1)).map(|step| {
-                connection_poll_batch(
-                    &stale_scope,
-                    "erpnext.rest",
-                    "erpnext.rest.mapping",
-                    "ok",
-                    &prior_watermark,
-                    T0.saturating_add(step),
-                )
-            }),
-        );
-        let (stale_host, stale_principals, stale_scope) = wrap_host(stale_store, stale_scope);
-        let stale_derived = DerivedQuestions::new([7; 32], stale_scope);
-        let stale_rt = stale_derived
-            .questions_at(&stale_host, eval_now)
-            .expect("stale runtime");
-        let stale_metric = metric_name_for(
-            &stale_host,
-            &stale_principals,
-            &stale_rt,
-            "canon.OrderLine",
-            "quantity",
-        );
-        let stale_ans = eval_question_at(
-            &stale_host,
-            &stale_principals,
-            &stale_derived,
-            ADMIN,
-            eval_now,
-            &order_line_question(&stale_metric, 60_000),
-        );
-        assert_eq!(stale_ans["freshness"], "incomplete", "{stale_ans}");
-
-        // Advancing cursor after rebind and repeating >4,096 empty polls must stay Exact and trace cleanly.
-        let (mut fresh_store, fresh_scope) = open_store(&["erpnext"]);
-        commit_sample_order_line(&mut fresh_store, &fresh_scope, T0);
-        commit_connection_poll(
-            &mut fresh_store,
-            &fresh_scope,
-            "erpnext.rest",
-            "other.mapping",
-            &prior_watermark,
-            T0.saturating_add(1),
-        );
-        commit_connection_polls(
-            &mut fresh_store,
-            &fresh_scope,
-            (2..=POLL_COUNT.saturating_add(2)).map(|step| {
-                connection_poll_batch(
-                    &fresh_scope,
-                    "erpnext.rest",
-                    "erpnext.rest.mapping",
-                    "ok",
-                    &advanced_watermark,
-                    T0.saturating_add(step),
-                )
-            }),
-        );
-        seed_order_cursor_binding(
-            &mut fresh_store,
-            "erpnext.rest",
-            &advanced_cursor_json,
-            eval_now,
-        );
-        let (fresh_host, fresh_principals, fresh_scope) = wrap_host(fresh_store, fresh_scope);
-        let fresh_derived = DerivedQuestions::new([7; 32], fresh_scope);
-        let fresh_rt = fresh_derived.questions(&fresh_host).expect("fresh runtime");
-        let fresh_metric = metric_name_for(
-            &fresh_host,
-            &fresh_principals,
-            &fresh_rt,
-            "canon.OrderLine",
-            "quantity",
-        );
-        let q = order_line_question(&fresh_metric, 60_000);
-        let fresh_ans = eval_question(&fresh_host, &fresh_principals, &fresh_derived, &q);
-        assert_eq!(fresh_ans["freshness"], "exact", "{fresh_ans}");
-        assert_pinned_trace_ok(&fresh_host, &fresh_principals, &fresh_rt, &q, &fresh_ans);
+        for boundary in [
+            PollBoundary::RebindWithStaleCursor,
+            PollBoundary::RebindWithAdvancedCursor,
+        ] {
+            assert_deep_poll_history(boundary);
+        }
     }
 
     fn tamper_connection_snapshot(path: &Path, version: i64, field: &str, replacement: &str) {

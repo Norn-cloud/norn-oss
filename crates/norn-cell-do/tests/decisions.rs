@@ -530,7 +530,7 @@ fn studio_decision_and_run_documents_match_the_served_routes() {
     );
     let law_cell = cell_with(&with_law);
     start(&law_cell, "refund-with-law");
-    let (_, law_page) = get(&law_cell, "/v1/decisions", "&state=pending", ADMIN);
+    let (_, law_page) = law_cell.get("/v1/decisions", "&state=pending", ADMIN);
     let law = decide(
         &law_cell,
         law_page["items"][0]["id"].as_str().unwrap(),

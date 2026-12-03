@@ -26,7 +26,7 @@ use norn_cell_do::analytics::{self, DemoQuestions};
 use norn_cell_do::policy::{DEMO_GRANTS, ReadPolicy};
 use norn_cell_do::principal::DEMO_FIXTURES;
 use norn_cell_do::principal::FixturePrincipals;
-use norn_cell_do::server::Response;
+use norn_cell_do::server::{self, Response};
 use norn_checker::{Diagnostic, DiagnosticCode, DiagnosticSeverity, Span};
 use norn_ir::{MetricDefinition, ResourceLimitProfile};
 use serde_json::{Value, json};
@@ -737,7 +737,7 @@ fn studio_definition_refusals_match_the_client_contract() {
         "signoff": { "restatementSha256": sha256("something else") },
     });
     let unverifiable = cell(DefinitionKinds::default());
-    let signoff_unavailable = post(&unverifiable, "/v1/definitions:install", ADMIN, &body);
+    let signoff_unavailable = unverifiable.post("/v1/definitions:install", ADMIN, &body);
     let cell = cell(DefinitionKinds::default().with_restater(stub_restate));
     let signoff_mismatch = cell.post("/v1/definitions:install", ADMIN, &body);
     let not_found = cell.get("/v1/definitions/studio.dashboard.signed", "", VIEWER);
