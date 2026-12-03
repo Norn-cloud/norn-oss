@@ -169,10 +169,8 @@ impl GovernanceAuditReport {
 /// Returns a diagnostic message if the program fails stratification/validation
 /// or exceeds execution budgets.
 pub fn evaluate_governance_program(program: &Program, facts: &Facts) -> Result<Evaluation, String> {
-    let plan = norn_datalog::validate(program, Budget::default())
-        .map_err(|diags| format!("governance datalog validation failed: {diags:?}"))?;
-    evaluate(&plan, facts, ExecBudget::default())
-        .map_err(|diags| format!("governance datalog evaluation failed: {diags:?}"))
+    evaluate(program, facts, Budget::default(), ExecBudget::default())
+        .map_err(|diag| format!("governance datalog evaluation failed: {diag:?}"))
 }
 
 /// Declarative recursive `norn.datalog.v1` program for CoI, circular audits,
@@ -351,7 +349,7 @@ pub fn analyze_governance_graph(graph: &GovernanceGraphFacts) -> GovernanceAudit
         }
     };
     let mut hier = BTreeSet::new();
-    for row in eval.facts.get("coi_hierarchy").into_iter().flatten() {
+    for row in eval.tuples("coi_hierarchy") {
         if let [sub, sup] = row.as_slice() {
             hier.insert(HierarchyCoiFinding {
                 subordinate: as_str(sub).to_owned(),
@@ -360,18 +358,13 @@ pub fn analyze_governance_graph(graph: &GovernanceGraphFacts) -> GovernanceAudit
         }
     }
     let mut cycles = BTreeSet::new();
-    for row in eval.facts.get("coi_cycle").into_iter().flatten() {
+    for row in eval.tuples("coi_cycle") {
         if let [p] = row.as_slice() {
             cycles.insert(as_str(p).to_owned());
         }
     }
     let mut deleg = BTreeSet::new();
-    for row in eval
-        .facts
-        .get("coi_delegation_self_ratify")
-        .into_iter()
-        .flatten()
-    {
+    for row in eval.tuples("coi_delegation_self_ratify") {
         if let [root, agent] = row.as_slice() {
             deleg.insert(DelegationSelfRatifyFinding {
                 delegator: as_str(root).to_owned(),
@@ -380,12 +373,7 @@ pub fn analyze_governance_graph(graph: &GovernanceGraphFacts) -> GovernanceAudit
         }
     }
     let mut inversions = BTreeSet::new();
-    for row in eval
-        .facts
-        .get("goal_cascade_inversion")
-        .into_iter()
-        .flatten()
-    {
+    for row in eval.tuples("goal_cascade_inversion") {
         if let [low, high] = row.as_slice() {
             inversions.insert(GoalCascadeInversionFinding {
                 lower_goal: as_str(low).to_owned(),
@@ -484,11 +472,11 @@ pub(super) fn run_rogue_blast_radius(
                     vec![s(&action.action_id), s(object_kind), s(transition.as_str())],
                 );
             }
-            Some(ActionEffectProgram::MutateParentWithRows { parent_kind, .. }) => {
+            Some(ActionEffectProgram::MutateParentWithRows { object_kind, .. }) => {
                 push_fact(
                     &mut facts,
                     "action_writes_type",
-                    vec![s(&action.action_id), s(parent_kind)],
+                    vec![s(&action.action_id), s(object_kind)],
                 );
             }
             None => {}
@@ -508,7 +496,7 @@ pub(super) fn run_rogue_blast_radius(
                         push_fact(
                             &mut facts,
                             "role_reads_type",
-                            vec![s(role), s(&rule.resource_type)],
+                            vec![s(role), s(rule.resource_type.as_str())],
                         );
                     } else {
                         push_fact(
@@ -531,7 +519,7 @@ pub(super) fn run_rogue_blast_radius(
     };
     let mut by_role: BTreeMap<String, (BTreeSet<String>, BTreeSet<String>, BTreeSet<String>)> =
         BTreeMap::new();
-    for row in eval.facts.get("rogue_can_write").into_iter().flatten() {
+    for row in eval.tuples("rogue_can_write") {
         if let [role, ty] = row.as_slice() {
             by_role
                 .entry(as_str(role).to_owned())
@@ -540,12 +528,7 @@ pub(super) fn run_rogue_blast_radius(
                 .insert(as_str(ty).to_owned());
         }
     }
-    for row in eval
-        .facts
-        .get("rogue_unreviewed_irreversible")
-        .into_iter()
-        .flatten()
-    {
+    for row in eval.tuples("rogue_unreviewed_irreversible") {
         if let [role, action] = row.as_slice() {
             by_role
                 .entry(as_str(role).to_owned())
@@ -554,12 +537,7 @@ pub(super) fn run_rogue_blast_radius(
                 .insert(as_str(action).to_owned());
         }
     }
-    for row in eval
-        .facts
-        .get("rogue_marked_exfiltration")
-        .into_iter()
-        .flatten()
-    {
+    for row in eval.tuples("rogue_marked_exfiltration") {
         if let [role, ty] = row.as_slice() {
             by_role
                 .entry(as_str(role).to_owned())

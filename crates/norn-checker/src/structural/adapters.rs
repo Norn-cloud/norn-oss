@@ -209,7 +209,11 @@ fn adapt_entity(
             let root_node = graph.add_node("interface:v2");
             for prop in &iface.interface.properties {
                 let ptype = serde_json::to_string(&prop.property_type).unwrap_or_default();
-                let p_node = graph.add_node(format!("prop:type={ptype}:prot={}", prop.protected));
+                let p_node = graph.add_node(format!(
+                    "prop:type={ptype}:marks={}:cons={}",
+                    prop.markings.len(),
+                    prop.constraints.len()
+                ));
                 graph.add_edge(root_node, p_node, "has_property");
             }
             index.insert(
@@ -222,8 +226,8 @@ fn adapt_entity(
             let mut graph = StructuralGraph::default();
             let root_node = graph.add_node("entity:v1");
             for field in v1.fields.values() {
-                let kind = serde_json::to_string(&field.field_type).unwrap_or_default();
-                let f_node = graph.add_node(format!("field:{kind}:req={}", field.required));
+                let shape = serde_json::to_string(field).unwrap_or_default();
+                let f_node = graph.add_node(format!("field:{shape}"));
                 graph.add_edge(root_node, f_node, "has_field");
             }
             index.insert(IrSurface::Entity, v1.object_kind, &graph);
@@ -514,7 +518,7 @@ fn adapt_access(
         for action in &rule.actions {
             predicates.push(ExtractedPredicate {
                 surface: IrSurface::Access,
-                bucket: format!("{}:{}", rule.resource_type, action),
+                bucket: format!("{}:{action}", rule.resource_type.as_str()),
                 unit_id: format!("{}#{}", policy.policy_id, rule.rule_id),
                 normalized: norm.clone(),
             });
