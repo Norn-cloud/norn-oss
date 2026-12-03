@@ -1,7 +1,7 @@
 //! PATH-EQ-1 identity and atomicity regressions over the actual SQLite commit seam.
 #![cfg(feature = "native")]
+use super::builders::AllowAction as NoCalls;
 use super::builders::install_input;
-use crate::builders::AllowAction as NoCalls;
 use norn_cell::{CellError, CellStore, InstalledDefinitionInput, Model, SqliteCell, StoreOptions};
 use norn_ir::{ArtifactEnvelope, ObjectTypeDef};
 use norn_kernel::cell_host::JsonObject;

@@ -25,7 +25,7 @@
     reason = "adversarial multi-source dirty-data and reconciliation stress wedge"
 )]
 mod wedge {
-    use super::super::builders::install_input;
+    use super::super::builders::{AllowActionAndReads as AllowAll, install_input};
     use std::collections::{BTreeMap, BTreeSet};
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -1288,8 +1288,6 @@ mod wedge {
         );
         assert!(matches!(refused, Err(CellError::TemporalLeakage)));
     }
-
-    use crate::builders::AllowActionAndReads as AllowAll;
 
     fn envelope(id: &str, kind: &str, ns: &str, payload: Value, deps: Value) -> ArtifactEnvelope {
         let mut object = json!({

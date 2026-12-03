@@ -7,8 +7,9 @@
 //! replay any failure deterministically.
 #![cfg(feature = "native")]
 
+use super::builders::AllowActionAndReads as AllowAll;
+use super::builders::delegate_sql_engine;
 use super::quantity_support;
-use crate::builders::AllowActionAndReads as AllowAll;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{Debug, Display};
@@ -2964,7 +2965,7 @@ impl SqlEngine for SnapshotReader<'_> {
         Ok(rows)
     }
 
-    crate::builders::delegate_sql_engine!(native; execute, execute_batch, transaction);
+    delegate_sql_engine!(native; execute, execute_batch, transaction);
 }
 
 /// A real WAL commit between the root metadata and the inherited property reads.

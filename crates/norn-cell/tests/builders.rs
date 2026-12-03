@@ -124,7 +124,7 @@ pub(crate) fn install_input(
 macro_rules! delegate_sql_engine {
     ($field:tt; $($method:ident),+ $(,)?) => {
         norn_cell::forward_sql_read_isolation!($field);
-        $(crate::builders::delegate_sql_engine!(@method $field, $method);)+
+        $(delegate_sql_engine!(@method $field, $method);)+
     };
     (@method $field:tt, execute) => {
         fn execute(&self, sql: &str, params: &[norn_cell::engine::SqlValue]) -> Result<(), norn_cell::CellError> {

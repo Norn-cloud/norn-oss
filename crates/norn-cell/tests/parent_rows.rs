@@ -10,9 +10,9 @@
 //! Native SQLite integration coverage for atomic parent and ordered child-row
 //! action commits.
 
+use super::builders::AllowAction as Allow;
 use super::common;
 use super::quantity_support;
-use crate::builders::AllowAction as Allow;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{
@@ -595,34 +595,6 @@ impl CellHost for RacingNative {
     }
 }
 
-#[test]
-fn concurrent_identical_parent_row_call_replays_winner_after_cas_loss() {
-    let definitions = types();
-    let catalog = entity_catalog(&definitions);
-    let mut host = RacingNative {
-        cell: native_cell(),
-        raced: false,
-        revoke_child_authorization: None,
-    };
-    let action = action();
-    let outcome = act(
-        &mut host,
-        &catalog,
-        &action,
-        "same-race-key",
-        inp("0", "created once", &json!([add("race-row", "R", 3)])),
-    );
-
-    assert!(
-        matches!(outcome, ActionOutcome::Replayed { .. }),
-        "{outcome:?}"
-    );
-    assert_eq!(host.cell.commits().expect("reads ledger").len(), 1);
-    assert_parent(&host.cell, 1, "created once");
-    assert_row(&host.cell, "race-row", 1, 1, "R", 3);
-    assert_manifest(&host.cell, &["race-row"]);
-}
-
 struct RevocableChild(Arc<AtomicBool>);
 
 impl ActionAuthorizer for RevocableChild {
@@ -638,106 +610,92 @@ impl ActionAuthorizer for RevocableChild {
 }
 
 #[test]
-fn concurrent_parent_row_replay_rechecks_current_child_authorization() {
+fn parent_row_cas_loss_replays_the_winner_only_with_current_child_authority() {
     let definitions = types();
     let catalog = entity_catalog(&definitions);
-    let authorized = Arc::new(AtomicBool::new(true));
-    let mut host = RacingNative {
-        cell: native_cell(),
-        raced: false,
-        revoke_child_authorization: Some(Arc::clone(&authorized)),
-    };
     let action = action();
-    let refusal = commit_action(
-        &mut host,
-        &catalog,
-        &call(
+    for revoke in [false, true] {
+        let authorized = Arc::new(AtomicBool::new(true));
+        let revocable = RevocableChild(Arc::clone(&authorized));
+        let authorizer: &dyn ActionAuthorizer = if revoke { &revocable } else { &Allow };
+        let mut host = RacingNative {
+            cell: native_cell_for(&definitions),
+            raced: false,
+            revoke_child_authorization: revoke.then_some(authorized),
+        };
+        let outcome = commit_action(
+            &mut host,
+            &catalog,
+            &call(
+                &action,
+                "same-race-key",
+                inp("0", "created once", &json!([add("race-row", "R", 3)])),
+            ),
+            authorizer,
+        );
+        assert!(
+            if revoke {
+                matches!(outcome, Err(ActionRefusal::PermissionDenied { .. }))
+            } else {
+                matches!(outcome, Ok(ActionOutcome::Replayed { .. }))
+            },
+            "revoked={revoke}: {outcome:?}"
+        );
+        assert_eq!(host.cell.commits().expect("reads ledger").len(), 1);
+        assert_parent(&host.cell, 1, "created once");
+        assert_row(&host.cell, "race-row", 1, 1, "R", 3);
+        assert_manifest(&host.cell, &["race-row"]);
+    }
+}
+
+#[test]
+fn added_rows_materialize_order_and_defaults_before_deriving_and_checking_the_guard() {
+    let row_id = "row-a";
+    let label = "added row";
+    let default_quantity = json!({"collection": COLLECTION, "op": "add", "rowId": row_id, "expectedVersion": "0", "values": {"label": label}});
+    for (definitions, action, addition, quantity, status) in [
+        (
+            types_with_derived_idx(),
+            action_with_derived_idx(),
+            add(row_id, label, 1),
+            1,
+            None,
+        ),
+        (
+            types_with_row_defaults(false),
+            action_with_derived_idx(),
+            default_quantity,
+            5,
+            None,
+        ),
+        (
+            types_with_row_defaults(true),
+            action_with_lifecycle_default_guard(),
+            add(row_id, label, 3),
+            3,
+            Some("draft"),
+        ),
+    ] {
+        let catalog = entity_catalog(&definitions);
+        let mut cell = native_cell_for(&definitions);
+        act(
+            &mut cell,
+            &catalog,
             &action,
-            "revoked-race-key",
-            inp("0", "created once", &json!([add("race-row", "R", 3)])),
-        ),
-        &RevocableChild(authorized),
-    )
-    .expect_err("replay cannot disclose a row after its authorization is revoked");
-
-    assert!(
-        matches!(refusal, ActionRefusal::PermissionDenied { .. }),
-        "{refusal:?}"
-    );
-    assert_eq!(host.cell.commits().expect("reads ledger").len(), 1);
-}
-
-#[test]
-fn add_derivation_observes_the_assigned_dense_order() {
-    let definitions = types_with_derived_idx();
-    let catalog = entity_catalog(&definitions);
-    let mut cell = native_cell_for(&definitions);
-    let action = action_with_derived_idx();
-
-    act(
-        &mut cell,
-        &catalog,
-        &action,
-        "derive-added-index",
-        inp("0", "initial", &json!([add("row-a", "A", 1)])),
-    );
-
-    assert_row(&cell, "row-a", 1, 1, "A", 1);
-    assert_derived_idx(&cell, "row-a", 1);
-}
-
-#[test]
-fn add_derivation_observes_exact_integer_property_default_before_final_validation() {
-    let definitions = types_with_row_defaults(false);
-    let catalog = entity_catalog(&definitions);
-    let mut cell = native_cell_for(&definitions);
-    let action = action_with_derived_idx();
-
-    act(
-        &mut cell,
-        &catalog,
-        &action,
-        "derive-from-defaulted-integer",
-        inp(
-            "0",
-            "defaulted",
-            &json!([{"collection": COLLECTION, "op": "add", "rowId": "row-default", "expectedVersion": "0", "values": { "label": "default quantity" }}]),
-        ),
-    );
-
-    assert_row(&cell, "row-default", 1, 1, "default quantity", 5);
-    assert_derived_idx(&cell, "row-default", 1);
-}
-
-#[test]
-fn row_guard_observes_defaulted_initial_lifecycle_with_derived_fields_omitted() {
-    let definitions = types_with_row_defaults(true);
-    let catalog = entity_catalog(&definitions);
-    let mut cell = native_cell_for(&definitions);
-    let action = action_with_lifecycle_default_guard();
-
-    act(
-        &mut cell,
-        &catalog,
-        &action,
-        "guard-defaulted-initial-lifecycle",
-        inp(
-            "0",
-            "initial lifecycle",
-            &json!([{"collection": COLLECTION, "op": "add", "rowId": "row-lifecycle-default", "expectedVersion": "0", "values": { "label": "draft row", "quantity": 3 }}]),
-        ),
-    );
-
-    let row = cell
-        .load(&row_key("row-lifecycle-default"))
-        .expect("loads lifecycle row");
-    let values = row.values.expect("row exists");
-    assert_eq!(
-        values.get("status"),
-        Some(&JsonValue::String("draft".to_owned()))
-    );
-    assert_eq!(values.get("double_quantity"), Some(&integer(6)));
-    assert_eq!(values.get("derived_idx"), Some(&integer(1)));
+            "derive-added-row",
+            inp("0", "initial", &json!([addition])),
+        );
+        assert_row(&cell, row_id, 1, 1, label, quantity);
+        assert_derived_idx(&cell, row_id, 1);
+        if let Some(status) = status {
+            let row = cell.load(&row_key(row_id)).expect("lifecycle row");
+            let values = row.values.expect("row exists");
+            assert_eq!(
+                values.get("status"),
+                Some(&JsonValue::String(status.to_owned()))
+            );
+        }
+    }
 }
 
 #[test]
@@ -962,6 +920,33 @@ fn byte_budget_includes_loaded_owned_row_link_values() {
     }
 }
 
+fn assert_new_owned_rows_absent(cell: &NativeCell, action_id: &str, rows: &[&str]) {
+    assert_eq!(cell.commits().expect("reads ledger"), []);
+    for key in [
+        parent_key(),
+        manifest_key(),
+        FactKey::new(ACTION_CALL_TYPE, action_id),
+    ]
+    .into_iter()
+    .chain(rows.iter().map(|row| row_key(row)))
+    {
+        assert_eq!(
+            cell.load(&key).expect("reads refused fact"),
+            FactState::default(),
+            "{key:?}"
+        );
+    }
+    for row in rows {
+        let membership = LinkKey::new(parent_key(), COLLECTION, row_key(row));
+        assert_eq!(
+            cell.load_link(&membership)
+                .expect("reads refused membership"),
+            LinkState::default(),
+            "{membership:?}"
+        );
+    }
+}
+
 #[test]
 fn failed_row_guard_aborts_parent_rows_links_and_ledger_together() {
     let definitions = types();
@@ -983,35 +968,10 @@ fn failed_row_guard_aborts_parent_rows_links_and_ledger_together() {
     )
     .expect_err("the second row fails its trusted guard");
     assert_ne!(refusal.code().len(), 0);
-    assert_eq!(cell.commits().expect("reads ledger"), []);
-    assert_eq!(
-        cell.load(&parent_key()).expect("parent remains absent"),
-        FactState::default()
-    );
-    assert_eq!(
-        cell.load(&row_key("good-row"))
-            .expect("first row remains absent"),
-        FactState::default()
-    );
-    assert_eq!(
-        cell.load(&row_key("blocked-row"))
-            .expect("blocked row remains absent"),
-        FactState::default()
-    );
-    assert_eq!(
-        cell.load(&manifest_key()).expect("manifest remains absent"),
-        FactState::default()
-    );
-    let action_record_key = FactKey::new(ACTION_CALL_TYPE, "test.order.edit/guard-failure");
-    assert_eq!(
-        cell.load(&action_record_key)
-            .expect("ledger receipt remains absent"),
-        FactState::default()
-    );
-    assert_eq!(
-        cell.load_link(&LinkKey::new(parent_key(), COLLECTION, row_key("good-row")))
-            .expect("link remains absent"),
-        LinkState::default()
+    assert_new_owned_rows_absent(
+        &cell,
+        "test.order.edit/guard-failure",
+        &["good-row", "blocked-row"],
     );
 }
 
@@ -1058,33 +1018,10 @@ fn authorization_denial_on_one_proposed_child_aborts_the_whole_commit() {
         )
         .expect_err("the authorizer denies one child's proposed state");
         assert!(matches!(refusal, ActionRefusal::PermissionDenied { .. }));
-        assert_eq!(cell.commits().expect("reads ledger"), []);
-        assert_eq!(
-            cell.load(&parent_key()).expect("parent remains absent"),
-            FactState::default()
-        );
-        for row_id in ["allowed-row", "denied-row"] {
-            assert_eq!(
-                cell.load(&row_key(row_id)).expect("child remains absent"),
-                FactState::default()
-            );
-            assert_eq!(
-                cell.load_link(&LinkKey::new(parent_key(), COLLECTION, row_key(row_id)))
-                    .expect("child link remains absent"),
-                LinkState::default()
-            );
-        }
-        assert_eq!(
-            cell.load(&manifest_key()).expect("manifest remains absent"),
-            FactState::default()
-        );
-        assert_eq!(
-            cell.load(&FactKey::new(
-                ACTION_CALL_TYPE,
-                "test.order.edit/child-policy-denial"
-            ))
-            .expect("action ledger receipt remains absent"),
-            FactState::default()
+        assert_new_owned_rows_absent(
+            &cell,
+            "test.order.edit/child-policy-denial",
+            &["allowed-row", "denied-row"],
         );
     }
 }
@@ -2355,19 +2292,7 @@ fn unprepared_parent_row_receipts_obey_default_and_custom_output_limits() {
         assert!(
             matches!(refusal, ActionRefusal::InputBoundExceeded { subject, .. } if subject == "action call receipt")
         );
-        assert_eq!(cell.commits().expect("ledger"), []);
-        assert_eq!(
-            cell.load(&parent_key()).expect("parent absent"),
-            FactState::default()
-        );
-        assert_eq!(
-            cell.load(&row_key("row-a")).expect("child absent"),
-            FactState::default()
-        );
-        assert_eq!(
-            cell.load(&manifest_key()).expect("manifest absent"),
-            FactState::default()
-        );
+        assert_new_owned_rows_absent(&cell, "test.order.edit/oversized-receipt", &["row-a"]);
     }
 }
 

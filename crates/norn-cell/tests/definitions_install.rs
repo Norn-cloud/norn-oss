@@ -6,6 +6,7 @@
     reason = "integration-test assertions"
 )]
 
+use super::builders::delegate_sql_engine;
 use super::builders::{add_link, delete_row, put_row, writes_batch};
 use norn_cell::test_door::TestCommit as _;
 use std::collections::BTreeMap;
@@ -1947,7 +1948,7 @@ impl CountedEngine {
 }
 
 impl SqlEngine for CountedEngine {
-    crate::builders::delegate_sql_engine!(inner; definition_writes);
+    delegate_sql_engine!(inner; definition_writes);
     fn read_cache_revision(&self) -> Result<Option<(u64, u64)>, CellError> {
         let Some((writes, remote)) = self.inner.read_cache_revision()? else {
             return Ok(None);
@@ -2038,7 +2039,7 @@ struct ExplainEngine {
 }
 
 impl SqlEngine for ExplainEngine {
-    crate::builders::delegate_sql_engine!(inner; execute, execute_batch, transaction, definition_writes);
+    delegate_sql_engine!(inner; execute, execute_batch, transaction, definition_writes);
 
     fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
         if sql.contains(" GROUP BY ") {
@@ -5144,7 +5145,7 @@ impl ProvisionFault {
 }
 
 impl SqlEngine for ProvisionFault {
-    crate::builders::delegate_sql_engine!(inner; definition_writes);
+    delegate_sql_engine!(inner; definition_writes);
 
     fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<(), CellError> {
         self.inner.execute(sql, params)?;

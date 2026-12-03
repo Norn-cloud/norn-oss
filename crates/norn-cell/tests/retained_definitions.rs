@@ -9,6 +9,7 @@
 //! one revision per commit, compare-and-set per id, history kept, and the
 //! revision travels in the export record so a restore rebuilds it.
 
+use super::builders::delegate_sql_engine;
 use super::builders::install_input;
 use std::collections::BTreeMap;
 
@@ -532,7 +533,7 @@ struct ReadbackFault {
 }
 
 impl norn_cell::engine::SqlEngine for ReadbackFault {
-    crate::builders::delegate_sql_engine!(inner; execute, execute_batch, definition_writes);
+    delegate_sql_engine!(inner; execute, execute_batch, definition_writes);
 
     fn query(
         &self,

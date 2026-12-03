@@ -5,6 +5,7 @@
     reason = "native query correspondence"
 )]
 
+use super::builders::delegate_sql_engine;
 use super::builders::delete_row;
 use super::query_support::*;
 use norn_cell::compute::{Engine, ivm::IncrementalQuestion};
@@ -21,7 +22,7 @@ use std::{cell::Cell, rc::Rc, time::Instant};
 
 struct CountedEngine(NativeEngine, Rc<Cell<(usize, usize)>>);
 impl SqlEngine for CountedEngine {
-    crate::builders::delegate_sql_engine!(0; execute, execute_batch, transaction, definition_writes, read_cache_revision);
+    delegate_sql_engine!(0; execute, execute_batch, transaction, definition_writes, read_cache_revision);
 
     fn query(&self, sql: &str, p: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
         let (queries, findings) = self.1.get();

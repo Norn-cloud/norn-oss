@@ -26,8 +26,9 @@
 //! - Forks (Core 08, FORK-PIN-1, WORLD-ISOLATE-1): WORLD-FORK, and the
 //!   FORK-NONINTERFERE property against main run alone.
 
+use super::builders::AllowActionAndReads as R2AllowAll;
+use super::builders::delegate_sql_engine;
 use super::common;
-use crate::builders::AllowActionAndReads as R2AllowAll;
 
 use std::cell::Cell as FlagCell;
 use std::fmt::Debug;
@@ -250,7 +251,7 @@ impl<S: LawEngine> LawEngine for CommitsAfterFault<S> {
 }
 
 impl<S: SqlEngine> SqlEngine for CommitsAfterFault<S> {
-    crate::builders::delegate_sql_engine!(inner; execute, query, execute_batch, definition_writes, read_cache_revision);
+    delegate_sql_engine!(inner; execute, query, execute_batch, definition_writes, read_cache_revision);
 
     fn transaction<T, X: From<CellError>>(&self, f: impl FnOnce() -> Result<T, X>) -> Result<T, X> {
         self.inner
@@ -301,7 +302,7 @@ impl LawEngine for RestrictedEngine {
 }
 
 impl SqlEngine for RestrictedEngine {
-    crate::builders::delegate_sql_engine!(native; definition_writes);
+    delegate_sql_engine!(native; definition_writes);
 
     fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<(), CellError> {
         validate_do_sql(sql, params)?;
@@ -379,7 +380,7 @@ impl<S: LawEngine> LawEngine for DoSubset<S> {
 }
 
 impl<S: SqlEngine> SqlEngine for DoSubset<S> {
-    crate::builders::delegate_sql_engine!(0; transaction, definition_writes, read_cache_revision, platform_table_globs);
+    delegate_sql_engine!(0; transaction, definition_writes, read_cache_revision, platform_table_globs);
 
     fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<(), CellError> {
         validate_do_sql(sql, params)?;
@@ -429,132 +430,86 @@ impl<S: OpenDo> LawEngine for DoEngine<S> {
 /// `transactionSync` emulator, restricted to the DO SQL subset.
 type DoLawEngine<S = DoStorageEmulator> = DoSubset<DoEngine<S>>;
 
-/// Mutant glue input: it never recognises its own rollback marker, so every
-/// rolled-back refusal is reported as an engine error.
-#[derive(Debug)]
-struct MisreadsRollback(DoStorageEmulator);
-
-/// Mutant storage: it ignores the rollback marker, commits what the callback
-/// wrote, and only then rethrows.
-#[derive(Debug)]
-struct CommitsOnRollback(DoStorageEmulator);
-
-impl OpenDo for MisreadsRollback {
-    fn over(native: NativeEngine, faults: &FaultSwitch) -> Self {
-        Self(DoStorageEmulator::over(native, faults))
-    }
-}
-
-impl OpenDo for CommitsOnRollback {
-    fn over(native: NativeEngine, faults: &FaultSwitch) -> Self {
-        Self(DoStorageEmulator::over(native, faults))
-    }
-}
-
-/// Mutant storage: when its own commit fails it reports success anyway, so
-/// the caller believes a rolled-back write committed (semantics 6).
-#[derive(Debug)]
-struct HidesFailedCommit(DoStorageEmulator);
-
-impl OpenDo for HidesFailedCommit {
-    fn over(native: NativeEngine, faults: &FaultSwitch) -> Self {
-        Self(DoStorageEmulator::over(native, faults))
-    }
-}
-
-impl Transact for HidesFailedCommit {
-    type Thrown = Thrown;
-
-    fn transaction_sync<F: FnMut() -> Result<(), Thrown>>(
-        &self,
-        callback: &mut F,
+trait DoMutation: Debug + 'static {
+    fn transaction(
+        storage: &DoStorageEmulator,
+        callback: &mut impl FnMut() -> Result<(), Thrown>,
     ) -> Result<(), Thrown> {
-        match self.0.transaction_sync(callback) {
-            // The bug: the storage's own failure is reported as a commit.
+        storage.transaction_sync(callback)
+    }
+
+    fn is_rollback_marker(storage: &DoStorageEmulator, thrown: &Thrown) -> bool {
+        storage.is_rollback_marker(thrown)
+    }
+}
+
+/// Storage reports success even when its own commit rolls back.
+#[derive(Debug)]
+struct HidesFailedCommit;
+
+impl DoMutation for HidesFailedCommit {
+    fn transaction(
+        storage: &DoStorageEmulator,
+        callback: &mut impl FnMut() -> Result<(), Thrown>,
+    ) -> Result<(), Thrown> {
+        match storage.transaction_sync(callback) {
             Err(Thrown::Storage(_)) => Ok(()),
             other => other,
         }
     }
-
-    fn rollback_marker(&self) -> Thrown {
-        self.0.rollback_marker()
-    }
-
-    fn is_rollback_marker(&self, thrown: &Thrown) -> bool {
-        self.0.is_rollback_marker(thrown)
-    }
-
-    fn callback_reused(&self) -> Thrown {
-        self.0.callback_reused()
-    }
-
-    fn engine_error(&self, thrown: &Thrown) -> CellError {
-        self.0.engine_error(thrown)
-    }
 }
 
-impl DoStorage for HidesFailedCommit {
-    fn exec(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
-        self.0.exec(sql, params)
-    }
+/// The adapter reports a rolled-back refusal as an engine error.
+#[derive(Debug)]
+struct MisreadsRollback;
 
-    fn exec_batch(&self, sql: &str) -> Result<(), CellError> {
-        self.0.exec_batch(sql)
-    }
-
-    fn definition_writes<T>(
-        &self,
-        f: impl FnOnce() -> Result<T, CellError>,
-    ) -> Result<T, CellError> {
-        self.0.definition_writes(f)
-    }
-}
-
-impl Transact for MisreadsRollback {
-    type Thrown = Thrown;
-
-    fn transaction_sync<F: FnMut() -> Result<(), Thrown>>(
-        &self,
-        callback: &mut F,
-    ) -> Result<(), Thrown> {
-        self.0.transaction_sync(callback)
-    }
-
-    fn rollback_marker(&self) -> Thrown {
-        self.0.rollback_marker()
-    }
-
-    fn is_rollback_marker(&self, _thrown: &Thrown) -> bool {
-        // The bug.
+impl DoMutation for MisreadsRollback {
+    fn is_rollback_marker(_: &DoStorageEmulator, _: &Thrown) -> bool {
         false
     }
-
-    fn callback_reused(&self) -> Thrown {
-        self.0.callback_reused()
-    }
-
-    fn engine_error(&self, thrown: &Thrown) -> CellError {
-        self.0.engine_error(thrown)
-    }
 }
 
-impl Transact for CommitsOnRollback {
-    type Thrown = Thrown;
+/// Storage commits a failed callback's writes before rethrowing.
+#[derive(Debug)]
+struct CommitsOnRollback;
 
-    fn transaction_sync<F: FnMut() -> Result<(), Thrown>>(
-        &self,
-        callback: &mut F,
+impl DoMutation for CommitsOnRollback {
+    fn transaction(
+        storage: &DoStorageEmulator,
+        callback: &mut impl FnMut() -> Result<(), Thrown>,
     ) -> Result<(), Thrown> {
         let mut swallowed = None;
-        // The bug: a throw does not stop the commit.
         let mut commit_anyway = || {
             callback().or_else(|thrown| {
                 swallowed = Some(thrown);
                 Ok(())
             })
         };
-        let result = self.0.transaction_sync(&mut commit_anyway);
+        let result = storage.transaction_sync(&mut commit_anyway);
         swallowed.map_or(result, Err)
+    }
+}
+
+#[derive(Debug)]
+struct MutantDo<M>(DoStorageEmulator, std::marker::PhantomData<M>);
+
+impl<M: DoMutation> OpenDo for MutantDo<M> {
+    fn over(native: NativeEngine, faults: &FaultSwitch) -> Self {
+        Self(
+            DoStorageEmulator::over(native, faults),
+            std::marker::PhantomData,
+        )
+    }
+}
+
+impl<M: DoMutation> Transact for MutantDo<M> {
+    type Thrown = Thrown;
+
+    fn transaction_sync<F: FnMut() -> Result<(), Thrown>>(
+        &self,
+        callback: &mut F,
+    ) -> Result<(), Thrown> {
+        M::transaction(&self.0, callback)
     }
 
     fn rollback_marker(&self) -> Thrown {
@@ -562,7 +517,7 @@ impl Transact for CommitsOnRollback {
     }
 
     fn is_rollback_marker(&self, thrown: &Thrown) -> bool {
-        self.0.is_rollback_marker(thrown)
+        M::is_rollback_marker(&self.0, thrown)
     }
 
     fn callback_reused(&self) -> Thrown {
@@ -574,24 +529,7 @@ impl Transact for CommitsOnRollback {
     }
 }
 
-impl DoStorage for MisreadsRollback {
-    fn exec(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
-        self.0.exec(sql, params)
-    }
-
-    fn exec_batch(&self, sql: &str) -> Result<(), CellError> {
-        self.0.exec_batch(sql)
-    }
-
-    fn definition_writes<T>(
-        &self,
-        f: impl FnOnce() -> Result<T, CellError>,
-    ) -> Result<T, CellError> {
-        self.0.definition_writes(f)
-    }
-}
-
-impl DoStorage for CommitsOnRollback {
+impl<M: DoMutation> DoStorage for MutantDo<M> {
     fn exec(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
         self.0.exec(sql, params)
     }
@@ -1157,12 +1095,13 @@ fn cell_host_laws_hold_under_injected_crashes_for_the_do_transaction_glue() {
 /// commit fault.
 #[test]
 fn cell_host_mutant_do_storage_hiding_a_failed_commit_is_caught() {
-    let failure = run_cell_host::<LawSqlite<true, FaultEngine<DoLawEngine<HidesFailedCommit>>>>(
-        &Settings::new(file!())
-            .without_persistence()
-            .max_shrink_iters(1),
-    )
-    .expect_err("a storage that hides a failed commit must fail the laws");
+    let failure =
+        run_cell_host::<LawSqlite<true, FaultEngine<DoLawEngine<MutantDo<HidesFailedCommit>>>>>(
+            &Settings::new(file!())
+                .without_persistence()
+                .max_shrink_iters(1),
+        )
+        .expect_err("a storage that hides a failed commit must fail the laws");
     assert!(
         failure.reason.starts_with(SURVIVING_ROLLBACK_LAW),
         "{failure}"
@@ -1180,7 +1119,7 @@ fn cell_host_mutant_do_storage_hiding_a_failed_commit_is_caught() {
 /// refusal into an engine error, and the commit law catches it.
 #[test]
 fn cell_host_mutant_do_glue_misreading_rollback_is_caught() {
-    let failure = run_cell_host::<LawSqlite<false, DoLawEngine<MisreadsRollback>>>(
+    let failure = run_cell_host::<LawSqlite<false, DoLawEngine<MutantDo<MisreadsRollback>>>>(
         &Settings::new(file!())
             .without_persistence()
             .max_shrink_iters(1),
@@ -1196,12 +1135,13 @@ fn cell_host_mutant_do_glue_misreading_rollback_is_caught() {
 /// refused) transaction's writes survive, and the laws catch it.
 #[test]
 fn cell_host_mutant_do_storage_committing_on_rollback_is_caught() {
-    let failure = run_cell_host::<LawSqlite<true, FaultEngine<DoLawEngine<CommitsOnRollback>>>>(
-        &Settings::new(file!())
-            .without_persistence()
-            .max_shrink_iters(1),
-    )
-    .expect_err("a storage that commits on rollback must fail the laws");
+    let failure =
+        run_cell_host::<LawSqlite<true, FaultEngine<DoLawEngine<MutantDo<CommitsOnRollback>>>>>(
+            &Settings::new(file!())
+                .without_persistence()
+                .max_shrink_iters(1),
+        )
+        .expect_err("a storage that commits on rollback must fail the laws");
     // Its own law, not a harness panic or another law, on a run that rolled back
     // a faulted transaction.
     assert!(
@@ -4987,7 +4927,7 @@ struct QuerySpyEngine {
 }
 
 impl SqlEngine for QuerySpyEngine {
-    crate::builders::delegate_sql_engine!(inner; execute, execute_batch, transaction, definition_writes, read_cache_revision);
+    delegate_sql_engine!(inner; execute, execute_batch, transaction, definition_writes, read_cache_revision);
     fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
         self.queries.borrow_mut().push(sql.to_owned());
         self.inner.query(sql, params)

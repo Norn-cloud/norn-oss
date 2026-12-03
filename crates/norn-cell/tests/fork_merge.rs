@@ -5,8 +5,8 @@
 //! `norn_kernel::commit_action`, and a real `ActionAuthorizer` — never copying
 //! fork rows, pages, or receipts into `main`.
 
+use super::builders::AllowActionAndReads as AllowAll;
 use super::builders::install_input;
-use crate::builders::AllowActionAndReads as AllowAll;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};

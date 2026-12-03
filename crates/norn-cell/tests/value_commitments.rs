@@ -327,31 +327,52 @@ proptest! {
         first_recorded_at in 0_u64..1_000_000,
     ) {
         use norn_cell::reactive::BudgetedRead;
+        use norn_cell::{HistoricalEvidence, KnowledgeCutoff};
         use norn_kernel::{FactKey, LogicalTime};
 
-        let mut store = CellStore::open_in_memory(model()).expect("store");
-        store.commit(&at_batch(first_recorded_at, vec![put("proof.Item", "item", &original.to_string())])).expect("original input");
         let limits = ReactiveLimits::from_profile(&norn_ir::ResourceLimitProfile::norn_limits_v1());
         let fact = FactKey::new("proof.Item", "item");
-        let mut recorded_at = first_recorded_at;
-        let mut version = 1_u64;
-        for correction in corrections {
-            recorded_at = recorded_at.checked_add(1).expect("bounded clock");
-            version = version.checked_add(1).expect("bounded history");
-            store.commit(&at_batch(recorded_at, vec![put("proof.Item", "item", &correction.to_string())])).expect("append correction");
-            let read = |version, at| store.read().object_at_version_known_at_with_budget(
-                MAIN_WORLD, &fact, version, LogicalTime::from_millis(at),
-                &mut DecodeBudget::new(&limits),
-            );
-            let BudgetedRead::Found(old) = read(1, first_recorded_at).expect("old cutoff") else {
-                return Err(TestCaseError::fail("old input disappeared"));
+        let original = original.to_string();
+        let first = LogicalTime::from_millis(first_recorded_at);
+        for same_clock in [false, true] {
+            let mut store = CellStore::open_in_memory(model()).expect("store");
+            store.commit(&at_batch(first_recorded_at, vec![put("proof.Item", "item", &original)])).expect("original input");
+            let select = |store: &CellStore, recorded_at, frontier| {
+                store.read().fact_evidence_known_at_with_budget(
+                    MAIN_WORLD, "proof.Item", "item", KnowledgeCutoff { recorded_at, frontier }, &mut DecodeBudget::new(&limits),
+                )
             };
-            prop_assert_eq!(&old.values["value"], &Value::from(original.to_string()));
-            prop_assert!(matches!(read(version, first_recorded_at), Err(CellError::TemporalLeakage)));
-            let BudgetedRead::Found(new) = read(version, recorded_at).expect("new cutoff") else {
-                return Err(TestCaseError::fail("new input disappeared"));
+            let HistoricalEvidence::Found(initial) = select(&store, first, 1).expect("initial proof") else {
+                return Err(TestCaseError::fail("initial proof lost"));
             };
-            prop_assert_eq!(&new.values["value"], &Value::from(correction.to_string()));
+            let initial = serde_json::to_vec(&*initial).expect("initial proof bytes");
+            for (version, correction) in (2_u64..).zip(&corrections) {
+                let at = if same_clock { first_recorded_at } else { first_recorded_at.checked_add(version.saturating_sub(1)).expect("bounded clock") };
+                let recorded = LogicalTime::from_millis(at);
+                let correction = correction.to_string();
+                store.commit(&at_batch(at, vec![put("proof.Item", "item", &correction)])).expect("append correction");
+                for (time, selected_version, expected) in [(first, 1, &original), (recorded, version, &correction)] {
+                    let HistoricalEvidence::Found(proof) = select(&store, time, selected_version).expect("history") else {
+                        return Err(TestCaseError::fail("selected proof lost"));
+                    };
+                    prop_assert_eq!(proof.snapshot().version, selected_version);
+                    prop_assert_eq!(proof.snapshot().values.as_ref().expect("live")["value"].as_str(), Some(expected.as_str()));
+                    if selected_version == 1 {
+                        prop_assert_eq!(&serde_json::to_vec(&*proof).expect("reproduced proof bytes"), &initial);
+                    }
+                    let BudgetedRead::Found(point) = store.read().object_at_version_known_at_with_budget(
+                        MAIN_WORLD, &fact, selected_version, time, &mut DecodeBudget::new(&limits),
+                    ).expect("point proof") else {
+                        return Err(TestCaseError::fail("point proof lost"));
+                    };
+                    prop_assert_eq!(point.values["value"].as_str(), Some(expected.as_str()));
+                }
+                if !same_clock {
+                    prop_assert!(matches!(store.read().object_at_version_known_at_with_budget(
+                        MAIN_WORLD, &fact, version, first, &mut DecodeBudget::new(&limits),
+                    ), Err(CellError::TemporalLeakage)));
+                }
+            }
         }
     }
 }
@@ -2063,33 +2084,6 @@ fn historical_revision_reproduces_real_prefixes_and_refuses_future_or_unbudgeted
             .expect("budget refusal")
             .is_none()
     );
-}
-
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(32))]
-    #[test]
-    fn selected_old_answer_reproduces_after_each_appended_correction(
-        original in any::<u64>(), corrections in prop::collection::vec(any::<u64>(),1..8), same_clock in any::<bool>(),
-    ) {
-        use norn_cell::{HistoricalEvidence, KnowledgeCutoff};
-        use norn_kernel::LogicalTime;
-        let mut store=CellStore::open_in_memory(model()).expect("store");
-        store.commit(&at_batch(10, vec![put("proof.Item","item",&original.to_string())])).expect("original");
-        let limits=ReactiveLimits::from_profile(&norn_ir::ResourceLimitProfile::norn_limits_v1());
-        let HistoricalEvidence::Found(initial)=store.read().fact_evidence_known_at_with_budget(MAIN_WORLD,"proof.Item","item",KnowledgeCutoff{recorded_at:LogicalTime::from_millis(10),frontier:1},&mut DecodeBudget::new(&limits)).expect("initial proof") else {return Err(TestCaseError::fail("initial proof lost"))};
-        let initial=serde_json::to_vec(&*initial).expect("initial evidence bytes");
-        for (time,correction) in (11u64..).zip(corrections) {
-            let recorded=if same_clock {10} else {time};
-            store.commit(&at_batch(recorded, vec![put("proof.Item","item",&correction.to_string())])).expect("correction");
-            let HistoricalEvidence::Found(old)=store.read().fact_evidence_known_at_with_budget(MAIN_WORLD,"proof.Item","item",KnowledgeCutoff{recorded_at:LogicalTime::from_millis(10),frontier:1},&mut DecodeBudget::new(&limits)).expect("old answer") else {return Err(TestCaseError::fail("old answer lost"))};
-            prop_assert_eq!(serde_json::to_vec(&*old).expect("reproduced evidence bytes"),initial.clone());
-            prop_assert_eq!(old.snapshot().version,1);
-            prop_assert_eq!(&old.snapshot().values.as_ref().expect("live")["value"],&Value::from(original.to_string()));
-            let HistoricalEvidence::Found(new)=store.read().fact_evidence_known_at_with_budget(MAIN_WORLD,"proof.Item","item",KnowledgeCutoff{recorded_at:LogicalTime::from_millis(recorded),frontier:time.checked_sub(9).expect("fixture frontier")},&mut DecodeBudget::new(&limits)).expect("new answer") else {return Err(TestCaseError::fail("new answer lost"))};
-            prop_assert_eq!(new.snapshot().version,time.checked_sub(9).expect("fixture version"));
-            prop_assert_eq!(&new.snapshot().values.as_ref().expect("live")["value"],&Value::from(correction.to_string()));
-        }
-    }
 }
 
 proptest! {

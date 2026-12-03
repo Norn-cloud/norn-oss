@@ -31,6 +31,7 @@
     reason = "integration-test crate"
 )]
 
+use super::builders::delegate_sql_engine;
 use super::builders::install_input;
 use super::engine_fixture;
 
@@ -383,7 +384,7 @@ struct Racing {
 }
 
 impl SqlEngine for Racing {
-    crate::builders::delegate_sql_engine!(inner; execute, query, execute_batch, definition_writes);
+    delegate_sql_engine!(inner; execute, query, execute_batch, definition_writes);
 
     fn transaction<T, X: From<CellError>>(&self, f: impl FnOnce() -> Result<T, X>) -> Result<T, X> {
         if !self.fired.replace(true) {
@@ -398,7 +399,7 @@ impl SqlEngine for Racing {
 struct Shared(std::rc::Rc<Racing>);
 
 impl SqlEngine for Shared {
-    crate::builders::delegate_sql_engine!(0; execute, query, execute_batch, transaction, definition_writes);
+    delegate_sql_engine!(0; execute, query, execute_batch, transaction, definition_writes);
 }
 
 fn config(cases: u32) -> ProptestConfig {

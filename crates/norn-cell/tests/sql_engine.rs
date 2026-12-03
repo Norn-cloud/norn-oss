@@ -6,6 +6,7 @@
 )]
 #![cfg(feature = "native")]
 
+use super::builders::delegate_sql_engine;
 use super::builders::{add_link, put_row};
 use super::common;
 
@@ -190,7 +191,7 @@ impl MeasuredEngine {
 }
 
 impl SqlEngine for MeasuredEngine {
-    crate::builders::delegate_sql_engine!(native; execute_batch, transaction, definition_writes, external_data_version);
+    delegate_sql_engine!(native; execute_batch, transaction, definition_writes, external_data_version);
 
     fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<(), CellError> {
         self.note_values(params);
@@ -1153,7 +1154,7 @@ impl SqlEngine for PlatformTables {
     fn platform_table_globs(&self) -> &'static [&'static str] {
         &["_cf_*", "__cf_*"]
     }
-    crate::builders::delegate_sql_engine!(0; execute, query, execute_batch, transaction, definition_writes);
+    delegate_sql_engine!(0; execute, query, execute_batch, transaction, definition_writes);
 }
 
 #[test]

@@ -17,8 +17,8 @@
     reason = "durable receipt scenarios"
 )]
 
+use super::builders::AllowAction as Allow;
 use super::common;
-use crate::builders::AllowAction as Allow;
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;

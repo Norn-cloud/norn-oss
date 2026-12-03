@@ -6,7 +6,7 @@
     missing_docs,
     reason = "named acceptance scenarios"
 )]
-use crate::builders::AllowActionAndReads as Allow;
+use super::builders::AllowActionAndReads as Allow;
 use norn_cell::{CellStore, Model, SqliteCell};
 use norn_ir::{
     ArtifactEnvelope, ArtifactPayload, EntityRootV2, InterfaceDef, ObjectTypeDef, Property,

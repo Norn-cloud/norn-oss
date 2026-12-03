@@ -1139,16 +1139,8 @@ fn command_tasks_keep_the_attributed_action_call_snapshot_after_target_declassif
             reason: "target labels are removed after action enqueue".to_owned(),
         })
         .collect::<Vec<_>>();
-    let mut declass = batch(2, Vec::new());
-    declass.events = declassifications
-        .iter()
-        .map(|change| {
-            change
-                .ledger_event()
-                .expect("declassification ledger event")
-        })
-        .collect();
-    declass.marking_declassifications = declassifications;
+    let declass =
+        declassification_batch(batch(2, Vec::new()), declassifications).expect("audit events");
     store
         .commit(&declass)
         .expect("target labels are declassified after enqueue");
@@ -1297,18 +1289,8 @@ fn mapped_labels_follow_exact_historical_snapshots_and_unknowns_fail_closed() {
 
     // Current visibility is removed while the immutable version 1 labels stay
     // attached to the source snapshot named by the mapping's FactRef.
-    let change = MarkingDeclassification {
-        object_type: "marking.Source".to_owned(),
-        key: "source-1".to_owned(),
-        property: "email".to_owned(),
-        expected_version: 1,
-        markings: vec![CONTACT.to_owned()],
-        actor: "privacy.officer".to_owned(),
-        reason: "approved source snapshot".to_owned(),
-    };
-    let mut declass = batch(2, Vec::new());
-    declass.events = vec![change.ledger_event().expect("audit event encodes")];
-    declass.marking_declassifications = vec![change];
+    let change = email_declassification("marking.Source", "source-1", "approved source snapshot");
+    let declass = declassification_batch(batch(2, Vec::new()), vec![change]).expect("audit event");
     store
         .commit(&declass)
         .expect("source current marking is removed");
@@ -1617,91 +1599,117 @@ fn runtime_mapping_labels_close_over_computed_property_dependencies() {
     assert_eq!(labels["second"], vec![HEALTH.to_owned()]);
 }
 
-#[test]
-fn typed_declassification_is_ledgered_idempotent_and_reinherited_on_write() {
-    let model = contact_model();
-    let mut store = CellStore::open_in_memory(model).expect("store opens");
-    store.put_batch(
-        1,
-        vec![put(
-            "marking.Contact",
-            "alice",
-            &[("email", "alice@example.test")],
-        )],
-    );
+fn declassification_batch(
+    mut batch: CommitBatch,
+    changes: Vec<MarkingDeclassification>,
+) -> Result<CommitBatch, CellError> {
+    batch.events = changes
+        .iter()
+        .map(MarkingDeclassification::ledger_event)
+        .collect::<Result<_, _>>()?;
+    batch.marking_declassifications = changes;
+    Ok(batch)
+}
 
-    let change = MarkingDeclassification {
-        object_type: "marking.Contact".to_owned(),
-        key: "alice".to_owned(),
+fn email_declassification(object_type: &str, key: &str, reason: &str) -> MarkingDeclassification {
+    MarkingDeclassification {
+        object_type: object_type.to_owned(),
+        key: key.to_owned(),
         property: "email".to_owned(),
         expected_version: 1,
         markings: vec![CONTACT.to_owned()],
         actor: "privacy.officer".to_owned(),
-        reason: "approved for this exact contact fact".to_owned(),
-    };
-    let audit = change.ledger_event().expect("audit event encodes");
-    let mut request = batch(2, Vec::new());
-    request.idempotency_key = Some("declass-contact-v1".to_owned());
-    request.events = vec![audit.clone()];
-    request.marking_declassifications = vec![change];
-    let committed = store
-        .commit(&request)
-        .expect("typed declassification commits");
-    let first_receipt = committed.receipt().clone();
-    let head = store.ledger_ok();
-    let ledger = store.read().ledger(0).expect("ledger reads");
-    assert_eq!(
-        ledger.iter().filter(|entry| entry.event == audit).count(),
-        1
-    );
-    assert_eq!(
-        effective_markings(&store, "marking.Contact", "alice", None)["email"].len(),
-        0
-    );
-    assert_eq!(
-        effective_markings(&store, "marking.Contact", "alice", Some(1))["email"],
-        vec![CONTACT.to_owned()],
-        "declassification changes current visibility, not historical lineage"
-    );
-    let raw = store
-        .obj(MAIN_WORLD, "marking.Contact", "alice")
-        .expect("contact exists");
-    assert_eq!(
-        raw.values["email"],
-        Value::String("alice@example.test".to_owned())
-    );
+        reason: reason.to_owned(),
+    }
+}
 
-    let replay = store.commit(&request).expect("same request replays");
-    let CommitOutcome::Replayed(replay_receipt) = replay else {
-        panic!("same declassification request is idempotently replayed");
-    };
-    assert_eq!(replay_receipt, first_receipt);
-    assert_eq!(store.ledger_ok(), head);
-
-    store.put_batch(
-        3,
-        vec![put(
+#[test]
+fn typed_declassification_is_ledgered_idempotent_and_reinherited_on_write() {
+    let runtime_type = model(&[json!({
+        "name":"marking.Runtime","properties":[{"id":"email","type":{"kind":"text"}}]
+    })]);
+    for (model, object_type, key, original, rewritten, reason, runtime) in [
+        (
+            contact_model(),
             "marking.Contact",
             "alice",
-            &[("email", "alice.new@example.test")],
-        )],
-    );
-    assert_eq!(
-        effective_markings(&store, "marking.Contact", "alice", None)["email"],
-        vec![CONTACT.to_owned()],
-        "the declared marking applies to a new fact version"
-    );
-    assert_eq!(
-        effective_markings(&store, "marking.Contact", "alice", Some(1))["email"],
-        vec![CONTACT.to_owned()]
-    );
-    let updated = store
-        .obj(MAIN_WORLD, "marking.Contact", "alice")
-        .expect("contact exists");
-    assert_eq!(
-        updated.values["email"],
-        Value::String("alice.new@example.test".to_owned())
-    );
+            "alice@example.test",
+            "alice.new@example.test",
+            "approved for this exact contact fact",
+            false,
+        ),
+        (
+            runtime_type,
+            "marking.Runtime",
+            "R-1",
+            "private@example.test",
+            "rewritten@example.test",
+            "this version may be public",
+            true,
+        ),
+    ] {
+        let mut store = CellStore::open_in_memory(model).expect("store");
+        let mut initial = batch(1, vec![put(object_type, key, &[("email", original)])]);
+        if runtime {
+            initial.events = vec![mapping_event(
+                object_type,
+                key,
+                &json!({"email":{"markings":[CONTACT]}}),
+            )];
+        }
+        store.commit(&initial).expect("seed marked contact");
+
+        let change = email_declassification(object_type, key, reason);
+        let audit = change.ledger_event().expect("audit event encodes");
+        let mut request =
+            declassification_batch(batch(2, Vec::new()), vec![change]).expect("declassification");
+        request.idempotency_key = Some("declass-contact-v1".to_owned());
+        let committed = store
+            .commit(&request)
+            .expect("typed declassification commits");
+        let head = store.ledger_ok();
+        let ledger = store.read().ledger(0).expect("ledger reads");
+        assert_eq!(
+            ledger.iter().filter(|entry| entry.event == audit).count(),
+            1
+        );
+        assert!(effective_markings(&store, object_type, key, None)["email"].is_empty());
+        assert_eq!(
+            effective_markings(&store, object_type, key, Some(1))["email"],
+            [CONTACT]
+        );
+        assert_eq!(
+            store
+                .obj(MAIN_WORLD, object_type, key)
+                .expect("contact")
+                .values["email"]
+                .as_str(),
+            Some(original)
+        );
+
+        let replay = store.commit(&request).expect("same request replays");
+        let CommitOutcome::Replayed(receipt) = replay else {
+            panic!("same declassification request must replay");
+        };
+        assert_eq!(&receipt, committed.receipt());
+        assert_eq!(store.ledger_ok(), head);
+
+        store.put_batch(3, vec![put(object_type, key, &[("email", rewritten)])]);
+        for version in [None, Some(1)] {
+            assert_eq!(
+                effective_markings(&store, object_type, key, version)["email"],
+                [CONTACT]
+            );
+        }
+        assert_eq!(
+            store
+                .obj(MAIN_WORLD, object_type, key)
+                .expect("contact")
+                .values["email"]
+                .as_str(),
+            Some(rewritten)
+        );
+    }
 }
 
 fn install_input(
@@ -1926,57 +1934,6 @@ fn definition_install_classifies_current_and_historical_snapshots_in_every_world
             assert_eq!(labels["copy"], vec![CONTACT.to_owned()]);
         }
     }
-}
-
-#[test]
-fn declassified_runtime_lineage_is_reinherited_by_an_ordinary_rewrite() {
-    let model = model(&[json!({
-        "name":"marking.Runtime","properties":[{"id":"email","type":{"kind":"text"}}]
-    })]);
-    let mut store = CellStore::open_in_memory(model).expect("store");
-    let mut first = batch(
-        1,
-        vec![put(
-            "marking.Runtime",
-            "R-1",
-            &[("email", "private@example.test")],
-        )],
-    );
-    first.events = vec![mapping_event(
-        "marking.Runtime",
-        "R-1",
-        &json!({"email":{"markings":[CONTACT]}}),
-    )];
-    store.commit(&first).expect("runtime source marker");
-    let change = MarkingDeclassification {
-        object_type: "marking.Runtime".to_owned(),
-        key: "R-1".to_owned(),
-        property: "email".to_owned(),
-        expected_version: 1,
-        markings: vec![CONTACT.to_owned()],
-        actor: "privacy.officer".to_owned(),
-        reason: "this version may be public".to_owned(),
-    };
-    let mut declass = batch(2, Vec::new());
-    declass.events = vec![change.ledger_event().expect("audit")];
-    declass.marking_declassifications = vec![change];
-    store.commit(&declass).expect("declassification");
-    assert_eq!(
-        effective_markings(&store, "marking.Runtime", "R-1", None)["email"].len(),
-        0
-    );
-    store.put_batch(
-        3,
-        vec![put(
-            "marking.Runtime",
-            "R-1",
-            &[("email", "rewritten@example.test")],
-        )],
-    );
-    assert_eq!(
-        effective_markings(&store, "marking.Runtime", "R-1", None)["email"],
-        vec![CONTACT.to_owned()]
-    );
 }
 
 #[test]
@@ -2777,15 +2734,12 @@ fn mixed_declassification_receipt_keeps_its_immutable_subject_lineage() {
         actor: "privacy.officer".to_owned(),
         reason: "private reason".to_owned(),
     };
+    let mixed = batch(
+        2,
+        vec![put("marking.Public", "unrelated", &[("value", "public")])],
+    );
     store
-        .commit(&CommitBatch {
-            events: vec![change.ledger_event().expect("event")],
-            marking_declassifications: vec![change],
-            ..batch(
-                2,
-                vec![put("marking.Public", "unrelated", &[("value", "public")])],
-            )
-        })
+        .commit(&declassification_batch(mixed, vec![change]).expect("audit event"))
         .expect("mixed batch");
     let entry = store
         .read()
@@ -4157,10 +4111,7 @@ fn declassify_mixed_email_batch(
         actor: "officer".to_owned(),
         reason: "approved".to_owned(),
     };
-    let mut request = batch(logical_time, Vec::new());
-    request.events = vec![change.ledger_event()?];
-    request.marking_declassifications = vec![change];
-    Ok(request)
+    declassification_batch(batch(logical_time, Vec::new()), vec![change])
 }
 
 fn inject_legacy_empty_marking_rows(path: &std::path::Path) -> Result<i64, rusqlite::Error> {

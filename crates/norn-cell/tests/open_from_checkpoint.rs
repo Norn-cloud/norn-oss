@@ -10,6 +10,7 @@
 //! not verified; and an old receipt changed in place is never served.
 #![cfg(feature = "native")]
 
+use super::builders::delegate_sql_engine;
 use super::builders::{add_link, put_row};
 use super::engine_fixture;
 
@@ -216,23 +217,6 @@ fn an_open_from_the_checkpoint_admits_the_same_cell_a_genesis_open_admits() {
     assert_eq!(checkpoint(&path), None);
 }
 
-/// a checkpoint row changed by anyone without the key is
-/// never trusted; the open verifies from genesis instead of refusing.
-#[test]
-fn a_checkpoint_row_changed_without_the_key_opens_from_genesis() {
-    let (_dir, path) = seeded_tmp(EVERY.saturating_add(10));
-    execute(
-        &path,
-        "UPDATE _norn_open_checkpoint SET hash = '0000000000000000000000000000000000000000000000000000000000000000'",
-    );
-    let store = open(&path).expect("a genesis open");
-    assert!(
-        history_ready(&store),
-        "the changed row was trusted: {:?}",
-        store.scrub_status()
-    );
-}
-
 #[test]
 fn a_replaced_receipt_the_checkpoint_covers_refuses_the_open() {
     let (_dir, path) = seeded_tmp(EVERY.saturating_add(10));
@@ -246,38 +230,23 @@ fn a_replaced_receipt_the_checkpoint_covers_refuses_the_open() {
 
 #[test]
 fn any_change_after_the_checkpoint_refuses_the_open() {
-    let dir = tempfile::tempdir().expect("directory");
-    let path = dir.path().join("cell.sqlite");
-    cell(&path, EVERY.saturating_add(10));
-    let fresh = dir.path().join("fresh.sqlite");
-    std::fs::copy(&path, &fresh).expect("copy");
+    let (dir, pristine) = seeded_tmp(EVERY.saturating_add(10));
     let suffix = EVERY.saturating_add(5);
-    // A ledger event after the checkpoint.
-    execute(
-        &path,
-        &format!(
-            "UPDATE _norn_ledger SET hash = 'ff' || substr(hash, 3) WHERE commit_seq = {suffix}"
-        ),
-    );
-    refused(&path);
-    // A receipt after the checkpoint.
-    let receipt = dir.path().join("receipt.sqlite");
-    std::fs::copy(&fresh, &receipt).expect("copy");
-    execute(
-        &receipt,
-        &format!(
-            "UPDATE _norn_receipt SET receipt_hash = 'ff' || substr(receipt_hash, 3) WHERE commit_seq = {suffix}"
-        ),
-    );
-    refused(&receipt);
-    // A value version after the checkpoint.
-    execute(
-        &fresh,
-        &format!(
-            "UPDATE _norn_fact_values SET hash = 'ff' || substr(hash, 3) WHERE commit_seq = {suffix}"
-        ),
-    );
-    refused(&fresh);
+    for (table, digest) in [
+        ("_norn_ledger", "hash"),
+        ("_norn_receipt", "receipt_hash"),
+        ("_norn_fact_values", "hash"),
+    ] {
+        let path = dir.path().join(format!("{table}.sqlite"));
+        std::fs::copy(&pristine, &path).expect("copy");
+        execute(
+            &path,
+            &format!(
+                "UPDATE {table} SET {digest} = 'ff' || substr({digest}, 3) WHERE commit_seq = {suffix}"
+            ),
+        );
+        assert!(open(&path).is_err(), "changed suffix table {table} opened");
+    }
 }
 
 #[test]
@@ -1101,11 +1070,15 @@ fn a_trimmed_restore_reseeds_the_checkpoint_through_the_scrub() {
 /// open rather than failing or trusting partial fields; tampered history
 /// under a malformed row is still refused by the genesis open.
 #[test]
-fn malformed_checkpoint_row_opens_from_genesis() {
+fn unauthenticated_or_malformed_checkpoint_rows_open_from_genesis() {
     let dir = tempfile::tempdir().expect("directory");
     let base = dir.path().join("base.sqlite");
     cell(&base, EVERY.saturating_add(10));
     for (name, sql) in [
+        (
+            "valid hash with invalid MAC",
+            "UPDATE _norn_open_checkpoint SET hash = '0000000000000000000000000000000000000000000000000000000000000000'",
+        ),
         (
             "non-integer commits",
             "UPDATE _norn_open_checkpoint SET commits = 'corrupt'",
@@ -1386,7 +1359,7 @@ struct OneShotIoFault {
 }
 
 impl SqlEngine for OneShotIoFault {
-    crate::builders::delegate_sql_engine!(inner; execute, query, execute_batch, definition_writes, checkpoint_key, external_data_version);
+    delegate_sql_engine!(inner; execute, query, execute_batch, definition_writes, checkpoint_key, external_data_version);
     fn transaction<T, X: From<CellError>>(&self, f: impl FnOnce() -> Result<T, X>) -> Result<T, X> {
         if !self.fail_next.replace(false) {
             return self.inner.transaction(f);
@@ -1608,7 +1581,7 @@ struct NthCommitFault {
 }
 
 impl SqlEngine for NthCommitFault {
-    crate::builders::delegate_sql_engine!(inner; execute, query, execute_batch, definition_writes, checkpoint_key, external_data_version);
+    delegate_sql_engine!(inner; execute, query, execute_batch, definition_writes, checkpoint_key, external_data_version);
     fn transaction<T, X: From<CellError>>(&self, f: impl FnOnce() -> Result<T, X>) -> Result<T, X> {
         if !self.armed.get() {
             return self.inner.transaction(f);
@@ -2114,7 +2087,7 @@ struct FenceOnBeginEngine {
 }
 
 impl SqlEngine for FenceOnBeginEngine {
-    crate::builders::delegate_sql_engine!(inner; execute, query, execute_batch, definition_writes, checkpoint_key, external_data_version);
+    delegate_sql_engine!(inner; execute, query, execute_batch, definition_writes, checkpoint_key, external_data_version);
     fn transaction<T, X: From<CellError>>(&self, f: impl FnOnce() -> Result<T, X>) -> Result<T, X> {
         if self.armed.replace(false) {
             execute(
@@ -2460,7 +2433,7 @@ struct RowBoundedEngine {
 }
 
 impl SqlEngine for RowBoundedEngine {
-    crate::builders::delegate_sql_engine!(inner; execute, execute_batch, transaction, definition_writes, checkpoint_key, external_data_version);
+    delegate_sql_engine!(inner; execute, execute_batch, transaction, definition_writes, checkpoint_key, external_data_version);
     fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
         let rows = self.inner.query(sql, params)?;
         if self.armed.get() {
@@ -2704,7 +2677,7 @@ fn multi_row_commits_history_scrub_stays_within_512_total_rows_per_wake() {
 struct SharedEngine(std::rc::Rc<NativeEngine>);
 
 impl SqlEngine for SharedEngine {
-    crate::builders::delegate_sql_engine!(0; execute, query, execute_batch, transaction, definition_writes, checkpoint_key, external_data_version);
+    delegate_sql_engine!(0; execute, query, execute_batch, transaction, definition_writes, checkpoint_key, external_data_version);
 }
 
 fn step_into_quantity_live<E: SqlEngine>(store: &CellStore<E>, tail_wakes: usize) {

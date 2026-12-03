@@ -5,6 +5,7 @@
     reason = "test assertions"
 )]
 
+use super::builders::delegate_sql_engine;
 use super::common;
 
 use norn_cell::test_door::TestCommit as _;
@@ -194,7 +195,7 @@ fn cache_read_failure_cannot_turn_a_durable_commit_into_an_error() {
     use std::{cell::Cell, rc::Rc};
     struct FaultEngine(NativeEngine, Rc<Cell<bool>>);
     impl SqlEngine for FaultEngine {
-        crate::builders::delegate_sql_engine!(0; execute, execute_batch, transaction, definition_writes);
+        delegate_sql_engine!(0; execute, execute_batch, transaction, definition_writes);
 
         fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
             if self.1.get() && sql.starts_with("SELECT receipt_hash FROM _norn_receipt") {

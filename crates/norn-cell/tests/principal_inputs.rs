@@ -9,7 +9,7 @@
 //! The host seam ([`Directory`]) resolves the inputs from the principal it
 //! verified and the PDP, never from the call.
 
-use crate::builders::AllowAction as NoResolver;
+use super::builders::AllowAction as NoResolver;
 use std::cell::{Cell as Counter, RefCell};
 use std::collections::BTreeMap;
 use std::path::Path;

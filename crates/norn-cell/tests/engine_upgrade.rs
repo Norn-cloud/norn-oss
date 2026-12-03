@@ -14,6 +14,7 @@
     reason = "integration-test crate"
 )]
 
+use super::builders::delegate_sql_engine;
 use super::builders::install_input;
 use super::engine_fixture;
 
@@ -1774,7 +1775,7 @@ impl Racing {
 }
 
 impl SqlEngine for Racing {
-    crate::builders::delegate_sql_engine!(inner; query, definition_writes);
+    delegate_sql_engine!(inner; query, definition_writes);
 
     fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<(), CellError> {
         self.count_ddl(sql);
@@ -1865,7 +1866,7 @@ fn provisioning_admits_and_upgrades_inside_its_transaction() {
 struct RcEngine(std::rc::Rc<Racing>);
 
 impl SqlEngine for RcEngine {
-    crate::builders::delegate_sql_engine!(0; execute, query, execute_batch, transaction, definition_writes);
+    delegate_sql_engine!(0; execute, query, execute_batch, transaction, definition_writes);
 }
 
 /// U5: a fork admits the copied snapshot's storage version before it reads

@@ -5,6 +5,7 @@
     reason = "scenario assertions"
 )]
 
+use super::builders::delegate_sql_engine;
 use norn_cell::cell_identity::CellId;
 use norn_cell::engine::NativeEngine;
 use norn_cell::export::Exporter;
@@ -523,7 +524,7 @@ impl NoIdentityFunctions {
 }
 
 impl norn_cell::engine::SqlEngine for NoIdentityFunctions {
-    crate::builders::delegate_sql_engine!(inner; definition_writes);
+    delegate_sql_engine!(inner; definition_writes);
 
     fn execute(&self, sql: &str, params: &[norn_cell::engine::SqlValue]) -> Result<(), CellError> {
         self.admit(sql)?;
