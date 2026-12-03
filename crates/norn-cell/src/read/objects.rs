@@ -395,6 +395,16 @@ impl<'a, E: SqlEngine> StoreReader<'a, E> {
         object_type: &str,
         id: &str,
     ) -> Result<Option<ObjectRecord>, CellError> {
+        self.conn
+            .read_snapshot(|| self.object_in_snapshot(world, object_type, id))
+    }
+
+    fn object_in_snapshot(
+        &self,
+        world: &str,
+        object_type: &str,
+        id: &str,
+    ) -> Result<Option<ObjectRecord>, CellError> {
         let Some((concrete, scope, version)) = self.root_row(world, object_type, id)? else {
             return Ok(None);
         };
@@ -425,6 +435,17 @@ impl<'a, E: SqlEngine> StoreReader<'a, E> {
     /// # Errors
     /// Unknown object type, malformed stored JSON, or a SQL-engine error.
     pub fn effective_markings(
+        &self,
+        world: &str,
+        object_type: &str,
+        id: &str,
+        version: Option<u64>,
+    ) -> Result<Option<EffectiveMarkings>, CellError> {
+        self.conn
+            .read_snapshot(|| self.effective_markings_in_snapshot(world, object_type, id, version))
+    }
+
+    fn effective_markings_in_snapshot(
         &self,
         world: &str,
         object_type: &str,
@@ -532,6 +553,18 @@ impl<'a, E: SqlEngine> StoreReader<'a, E> {
     /// # Errors
     /// Unknown type, malformed marking JSON, or a SQL-engine error.
     pub fn fact_occurrence_markings(
+        &self,
+        world: &str,
+        object_type: &str,
+        id: &str,
+        version: Option<u64>,
+    ) -> Result<Option<BTreeSet<String>>, CellError> {
+        self.conn.read_snapshot(|| {
+            self.fact_occurrence_markings_in_snapshot(world, object_type, id, version)
+        })
+    }
+
+    fn fact_occurrence_markings_in_snapshot(
         &self,
         world: &str,
         object_type: &str,

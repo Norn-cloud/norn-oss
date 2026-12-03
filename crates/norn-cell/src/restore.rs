@@ -411,7 +411,7 @@ impl CellStore<NativeEngine> {
 /// once, inside one read transaction (one snapshot, one pass-scoped proof
 /// cache).
 fn diagnose(engine: &NativeEngine) -> Result<(HistoryDiagnosis, Vec<ExportRecord>), CellError> {
-    engine.read_transaction(|| {
+    engine.read_snapshot(|| {
         crate::engine_release::admission(engine)?;
         let records = journal(engine)?;
         let model = latest_model(&records)?;

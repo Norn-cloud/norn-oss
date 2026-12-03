@@ -51,8 +51,9 @@ TASKS = {
     "rust": {"format": task(), "shared": task(), **{name.split(":")[1]: task() for name in affected.CRATE_SCOPED}},
     "sdk": {"test": task()},
 }
-TASKS["scripts"]["native-a"] = task("rust:tests-a", "rust:doctest")
-TASKS["scripts"]["native-b"] = task("rust:tests-b", "rust:features")
+TASKS["scripts"]["native-1"] = task("rust:tests-1")
+TASKS["scripts"]["lint"] = task("rust:clippy", "rust:doc", "rust:doctest")
+TASKS["scripts"]["features"] = task("rust:features")
 TASKS["rust"]["features"] = task()
 
 
@@ -86,28 +87,29 @@ class AffectedTests(unittest.TestCase):
         plan = affected.Plan(TASKS, self.projects, None, None, root=self.root)
         self.assertEqual(plan.groups(), list(affected.GROUPS))
         self.assertEqual(plan.targets("core"), ["scripts:core"])
-        self.assertEqual(plan.targets("lint-backend"), ["scripts:lint-backend"])
+        self.assertEqual(plan.targets("lint"), ["scripts:lint"])
         self.assertIsNone(plan.crates())
 
     def test_an_unrelated_change_runs_only_the_guards(self):
         plan = self.plan([], [])
         self.assertEqual(plan.targets("core"), ["scripts:secrets", "scripts:guards"])
-        self.assertEqual(plan.targets("native-b"), [])
+        self.assertEqual(plan.targets("features"), [])
         self.assertEqual(plan.groups(), [])
         self.assertEqual(plan.crates(), [])
 
     def test_a_crate_change_reaches_its_dependents_and_dev_dependents(self):
-        plan = self.plan(["rust:tests-a", "rust:doctest", "rust:format"], ["mid"])
+        plan = self.plan(["rust:tests-1", "rust:doctest", "rust:format"], ["mid"])
         self.assertEqual(plan.crates(), ["pkg-leaf", "pkg-mid", "pkg-tester"])
-        self.assertEqual(plan.targets("native-a"), ["rust:tests-a", "rust:doctest"])
+        self.assertEqual(plan.targets("native-1"), ["rust:tests-1"])
+        self.assertEqual(plan.targets("lint"), ["rust:doctest"])
         self.assertEqual(plan.targets("core"), ["scripts:secrets", "scripts:guards", "rust:format"])
-        self.assertEqual(self.plan(["rust:tests-a"], ["base"]).crates(), ["pkg-base", "pkg-leaf", "pkg-mid", "pkg-tester"])
-        self.assertEqual(self.plan(["rust:tests-a"], ["leaf"]).crates(), ["pkg-leaf"])
+        self.assertEqual(self.plan(["rust:tests-1"], ["base"]).crates(), ["pkg-base", "pkg-leaf", "pkg-mid", "pkg-tester"])
+        self.assertEqual(self.plan(["rust:tests-1"], ["leaf"]).crates(), ["pkg-leaf"])
 
     def test_a_shared_rust_input_selects_every_crate(self):
-        plan = self.plan(["rust:shared", "rust:tests-a"], [])
+        plan = self.plan(["rust:shared", "rust:tests-1"], [])
         self.assertIsNone(plan.crates())
-        self.assertEqual(plan.targets("native-a"), ["rust:tests-a"])
+        self.assertEqual(plan.targets("native-1"), ["rust:tests-1"])
 
     def test_a_docs_only_change_in_a_ci_environment_selects_no_rust_crate(self):
         tasks = {project: {name: {**entry, "inputEnv": ["CI", "NORN_CI_TOOLCHAIN", "RUSTFLAGS", "NORN_CI_BASE"]}
@@ -119,7 +121,7 @@ class AffectedTests(unittest.TestCase):
         plan = affected.Plan(tasks, self.projects, set(), set(), root=self.root)
         self.assertEqual(plan.crates(), [])
         self.assertEqual(plan.groups(), [])
-        self.assertEqual(plan.targets("native-a"), [])
+        self.assertEqual(plan.targets("native-1"), [])
 
     def test_a_shared_task_moon_would_hide_in_ci_is_refused(self):
         tasks = {**TASKS, "rust": {**TASKS["rust"], "shared": {**task(), "options": {"runInCI": False}}}}
@@ -127,9 +129,10 @@ class AffectedTests(unittest.TestCase):
             affected.Plan(tasks, self.projects, set(), set(), root=self.root).crates()
 
     def test_crate_scoped_tasks_skip_when_no_crate_is_selected(self):
-        plan = self.plan(["rust:tests-a", "rust:doctest", "rust:features"], [])
-        self.assertEqual(plan.targets("native-a"), [])
-        self.assertEqual(plan.targets("native-b"), ["rust:features"])
+        plan = self.plan(["rust:tests-1", "rust:doctest", "rust:features"], [])
+        self.assertEqual(plan.targets("native-1"), [])
+        self.assertEqual(plan.targets("lint"), [])
+        self.assertEqual(plan.targets("features"), ["rust:features"])
 
     def test_a_task_without_file_inputs_always_runs(self):
         tasks = {**TASKS, "sdk": {"test": task(files=False)}}
@@ -197,6 +200,21 @@ class MoonCratesTests(unittest.TestCase):
         moon_crates.main(["--root", str(self.root)])
         self.write("crates/a/moon.yml", self.read("crates/a/moon.yml").replace(moon_crates.END, ""))
         self.assertEqual(moon_crates.main(["--root", str(self.root)]), 2)
+
+    def test_generates_scoped_crate_file_groups_in_tasks_all(self):
+        self.write("Cargo.toml", '[workspace]\nmembers = ["crates/norn-ir", "crates/norn-cell", "crates/norn-cli"]\n')
+        self.write("crates/norn-ir/Cargo.toml", '[package]\nname = "norn-ir"\n')
+        self.write("crates/norn-cell/Cargo.toml", '[package]\nname = "norn-cell"\n[dependencies]\nnorn-ir = { path = "../norn-ir" }\n')
+        self.write("crates/norn-cli/Cargo.toml", '[package]\nname = "norn-cli"\n[dependencies]\nnorn-cell = { path = "../norn-cell" }\n')
+        self.write(".moon/workspace.yml", 'projects:\n  rust: "."\n')
+        self.write(".moon/tasks/all.yml", "fileGroups:\n  rust-shared:\n    - '/Cargo.toml'\n")
+        self.assertEqual(moon_crates.main(["--root", str(self.root), "--check"]), 1)
+        self.assertEqual(moon_crates.main(["--root", str(self.root)]), 0)
+        self.assertEqual(moon_crates.main(["--root", str(self.root), "--check"]), 0)
+        tasks_all = self.read(".moon/tasks/all.yml")
+        self.assertIn('  crates-duckdb:\n    - "/crates/norn-cell/**/*"\n    - "/crates/norn-ir/**/*"', tasks_all)
+        self.assertNotIn('  crates-duckdb:\n    - "/crates/norn-cell/**/*"\n    - "/crates/norn-cli/**/*"', tasks_all)
+        self.assertIn('  crates-rivet:\n    - "/crates/norn-cell-rivet/**/*"\n    - "/crates/norn-cell/**/*"\n    - "/crates/norn-ir/**/*"', tasks_all)
 
 
 if __name__ == "__main__":
