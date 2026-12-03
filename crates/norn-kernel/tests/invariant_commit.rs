@@ -1529,7 +1529,7 @@ fn missing_runtime_interface_metadata_fails_closed() {
     assert_eq!(cell.ledger(), []);
 }
 
-fn check_action_and_decision_invariant_refusals(
+fn assert_action_and_decision_invariant_refusals(
     transition_amount: i64,
     patch_amount: i64,
     invalid_amount: i64,
@@ -1623,8 +1623,8 @@ fn check_action_and_decision_invariant_refusals(
 
 #[test]
 fn action_and_decision_invariant_refusal_witnesses() {
-    check_action_and_decision_invariant_refusals(5, 7, 0);
-    check_action_and_decision_invariant_refusals(8, 12, 0);
+    assert_action_and_decision_invariant_refusals(5, 7, 0);
+    assert_action_and_decision_invariant_refusals(8, 12, 0);
 }
 
 norn_testkit::proptest::proptest! {
@@ -1636,7 +1636,7 @@ norn_testkit::proptest::proptest! {
         patch_amount in 1_i64..10_000,
         invalid_amount in -10_000_i64..=0,
     ) {
-        check_action_and_decision_invariant_refusals(transition_amount, patch_amount, invalid_amount);
+        assert_action_and_decision_invariant_refusals(transition_amount, patch_amount, invalid_amount);
     }
 }
 

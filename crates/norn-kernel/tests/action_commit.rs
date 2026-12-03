@@ -2370,6 +2370,14 @@ impl StateMachineTest for SeriesMachine {
     }
 }
 
+fn assert_series_model(
+    config: norn_testkit::proptest::test_runner::Config,
+    initial: SeriesLedger,
+    calls: Vec<SeriesCall>,
+) {
+    SeriesMachine::test_sequential(config, initial, calls, None);
+}
+
 #[test]
 fn naming_series_allocates_in_the_create_commit_replays_and_resets_in_local_timezone() {
     let calls = [
@@ -2380,27 +2388,27 @@ fn naming_series_allocates_in_the_create_commit_replays_and_resets_in_local_time
         ("OTHER", 4, true),
     ];
     let config = norn_testkit::Settings::new(file!()).config();
-    SeriesMachine::test_sequential(
+    assert_series_model(
         config,
         SeriesLedger::default(),
         calls
             .map(|(company, slot, year)| SeriesCall::new(company, slot, year))
             .to_vec(),
-        None,
     );
 }
 
 #[test]
 fn naming_series_matches_counter_and_replay_model_over_call_sequences() {
     let settings = norn_testkit::Settings::new(file!()).cases(24);
-    norn_testkit::check_property(
+    norn_testkit::run_property(
         &settings,
         &SeriesMachine::sequential_strategy(1..10),
         |(initial, calls, seen)| {
             SeriesMachine::test_sequential(settings.config(), initial, calls, seen);
             Ok(())
         },
-    );
+    )
+    .expect("naming series model holds");
 }
 
 #[test]
