@@ -6,7 +6,6 @@
     missing_docs,
     reason = "named acceptance scenarios"
 )]
-use super::builders::AllowActionAndReads as Allow;
 use norn_cell::{CellStore, Model, SqliteCell};
 use norn_ir::{
     ArtifactEnvelope, ArtifactPayload, EntityRootV2, InterfaceDef, ObjectTypeDef, Property,
@@ -14,12 +13,32 @@ use norn_ir::{
 };
 use norn_kernel::cell_host::JsonObject;
 use norn_kernel::{
-    ACTION_CALL_TYPE, ActionCall, ActionOutcome, CellHost, DecisionTurn, FactEvent, LogicalTime,
-    TypeCatalog, World, commit_action,
+    ACTION_CALL_TYPE, ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionDenial,
+    ActionOutcome, CellHost, DecisionTurn, FactEvent, LogicalTime, TypeCatalog, World,
+    commit_action,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 pub(crate) type Cell = SqliteCell<FactEvent, JsonObject, JsonObject>;
+pub(crate) struct Allow;
+impl ActionAuthorizer for Allow {
+    fn authorize_read(
+        &self,
+        _: &norn_kernel::ActionReadAuthzRequest<'_>,
+    ) -> Result<(), ActionDenial> {
+        Ok(())
+    }
+    fn authorize_read_type(
+        &self,
+        _: &norn_kernel::ActionReadTypeAuthzRequest<'_>,
+    ) -> Result<(), ActionDenial> {
+        Ok(())
+    }
+    fn authorize(&self, _: &ActionAuthzRequest<'_>) -> std::result::Result<(), ActionDenial> {
+        Ok(())
+    }
+}
+
 // The host's existing action idempotency record is infrastructure, not a business writer.
 fn audit_type() -> ObjectTypeDef {
     let mut object: ObjectTypeDef =

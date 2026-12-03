@@ -33,7 +33,6 @@ use std::path::Path;
 type Cell = SqliteCell<FactEvent, JsonObject, JsonObject>;
 const ORDER: &str = "commerce.SalesOrder";
 const QUOTE: &str = "commerce.Quote";
-use super::builders::AllowActionAndReads as Allow;
 struct DenyQuote;
 impl ActionAuthorizer for DenyQuote {
     fn authorize(&self, request: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {

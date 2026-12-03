@@ -51,7 +51,7 @@ fn test_key_bytes() -> [u8; 32] {
 /// The host's open options: the test key.
 fn keyed() -> StoreOptions {
     StoreOptions {
-        checkpoint_key: Some(norn_cell::CheckpointKey::from_bytes(test_key_bytes())),
+        checkpoint_key: Some(CheckpointKey::from_bytes(test_key_bytes())),
         ..StoreOptions::default()
     }
 }
@@ -242,7 +242,7 @@ fn any_change_after_the_checkpoint_refuses_the_open() {
         execute(
             &path,
             &format!(
-                "UPDATE {table} SET {digest} = 'ff' || substr({digest}, 3) WHERE commit_seq = {suffix}"
+                "UPDATE {table} SET {digest} = CASE substr({digest}, 1, 1) WHEN '0' THEN '1' ELSE '0' END || substr({digest}, 2) WHERE commit_seq = {suffix}"
             ),
         );
         assert!(open(&path).is_err(), "changed suffix table {table} opened");
