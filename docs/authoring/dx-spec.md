@@ -69,7 +69,9 @@ flowchart LR
   P --> A["norn apply<br/>install in a cell"]
 ```
 
-The builder layer (`tools/norn-ts/src/builder/`) is already the single lowering target of hand-written definitions and the syntax compiler (`builder/index.ts`). v2 adds a new front end above it, not a new IR. The Python twin emits the same builder data as canonical JSON.
+> **Status note (Python authoring archived):** The experimental Python authoring front end (`tools/norn-py`, `crates/norn-authoring-py`) was removed from `main` in `#45` and archived on `draft/python-authoring`. Typed TypeScript/Effect (`tools/norn-ts` + `crates/norn-authoring`) is the single supported authoring front end; Python runtime callers use the generated HTTP client in [`sdks/python/README.md`](../../sdks/python/README.md).
+
+The builder layer (`tools/norn-ts/src/builder/`) is already the single lowering target of hand-written definitions and the syntax compiler (`builder/index.ts`). v2 adds a new front end above it, not a new IR.
 
 ## 4. Primitives
 

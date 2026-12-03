@@ -307,7 +307,7 @@ pub enum NornCheckerWitnessSide {
 /// Checker tier labels are wire strings such as `T2` and `T3`.
 #[derive(Debug, Clone, Copy, ToSchema)]
 pub enum NornCheckerTier {
-    /// Starlark syntax and load resolution.
+    /// Authoring syntax and module resolution.
     #[serde(rename = "T0")]
     T0,
     /// Builder construction.

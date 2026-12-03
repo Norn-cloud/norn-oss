@@ -10,10 +10,6 @@ use std::fmt::Write as _;
 use serde_json::{Map, Number, Value};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
-use unicode_normalization::UnicodeNormalization;
-
-/// `Norn1` domain separator matching `crates/norn-canonical` and `definitions.ts`.
-const NORN1_DOMAIN_TAG: &[u8] = b"norn.canonical.json/norn1\0";
 
 /// Maximum safe IEEE-754 integer (`2^53 - 1`), matching JavaScript `Number.MAX_SAFE_INTEGER`.
 pub(crate) const MAX_SAFE_INTEGER_I64: i64 = 9_007_199_254_740_991;
@@ -453,94 +449,33 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     out
 }
 
-/// Computes the lower-case 64-hex `Norn1` `SHA-256` hash of `value` for the
-/// exact canonical subset, returning `None` when `value` falls outside it
-/// (for example control characters, non-ASCII object keys, or non-safe-integer
-/// numbers).
+/// Computes the lower-case 64-hex `Norn1` `SHA-256` hash of `value` through
+/// `norn_canonical::HashProfile::Norn1` for the exact canonical subset,
+/// returning `None` when `value` falls outside it (for example control
+/// characters, non-ASCII object keys, or non-safe-integer numbers).
 #[must_use]
 pub fn norn1_sha256(value: &Value) -> Option<String> {
     let normalized = to_canonical_json(value).ok()?;
-    let mut text = String::new();
-    write_norn1_subset(&normalized, &mut text)?;
-    let mut hasher = Sha256::new();
-    hasher.update(NORN1_DOMAIN_TAG);
-    hasher.update(text.as_bytes());
-    let digest = hasher.finalize();
-    let mut hex = String::with_capacity(64);
-    for byte in digest {
-        let _written = write!(hex, "{byte:02x}");
+    if !is_norn1_subset(&normalized) {
+        return None;
     }
-    Some(hex)
+    norn_canonical_hash(&normalized)
 }
 
-fn write_norn1_subset(value: &Value, out: &mut String) -> Option<()> {
+fn is_norn1_subset(value: &Value) -> bool {
     match value {
-        Value::Null => {
-            out.push_str("null");
-            Some(())
-        }
-        Value::Bool(b) => {
-            out.push_str(if *b { "true" } else { "false" });
-            Some(())
-        }
+        Value::Null | Value::Bool(_) => true,
         Value::Number(num) => {
             if let Some(i) = num.as_i64() {
-                if !(MIN_SAFE_INTEGER_I64..=MAX_SAFE_INTEGER_I64).contains(&i) {
-                    return None;
-                }
-                let _written = write!(out, "{i}");
-                return Some(());
+                return (MIN_SAFE_INTEGER_I64..=MAX_SAFE_INTEGER_I64).contains(&i);
             }
-            if let Some(u) = num.as_u64() {
-                if u > MAX_SAFE_INTEGER_U64 {
-                    return None;
-                }
-                let _written = write!(out, "{u}");
-                return Some(());
-            }
-            None
+            num.as_u64().is_some_and(|u| u <= MAX_SAFE_INTEGER_U64)
         }
-        Value::String(text) => {
-            if text.chars().any(|ch| u32::from(ch) <= 0x1F) {
-                return None;
-            }
-            let normalized: String = text.nfc().collect();
-            write_escaped_string(&normalized, out);
-            Some(())
-        }
-        Value::Array(items) => {
-            out.push('[');
-            for (idx, item) in items.iter().enumerate() {
-                if idx > 0 {
-                    out.push(',');
-                }
-                write_norn1_subset(item, out)?;
-            }
-            out.push(']');
-            Some(())
-        }
-        Value::Object(map) => {
-            let mut keys: Vec<&str> = map.keys().map(String::as_str).collect();
-            if keys
-                .iter()
-                .any(|key| key.bytes().any(|b| !(0x20..=0x7E).contains(&b)))
-            {
-                return None;
-            }
-            keys.sort_unstable();
-            out.push('{');
-            for (idx, key) in keys.iter().enumerate() {
-                if idx > 0 {
-                    out.push(',');
-                }
-                write_escaped_string(key, out);
-                out.push(':');
-                let member = map.get(*key)?;
-                write_norn1_subset(member, out)?;
-            }
-            out.push('}');
-            Some(())
-        }
+        Value::String(text) => !text.chars().any(|ch| u32::from(ch) <= 0x1F),
+        Value::Array(items) => items.iter().all(is_norn1_subset),
+        Value::Object(map) => map.iter().all(|(key, member)| {
+            key.bytes().all(|b| (0x20..=0x7E).contains(&b)) && is_norn1_subset(member)
+        }),
     }
 }
 

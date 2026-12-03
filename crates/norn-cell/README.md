@@ -10,15 +10,16 @@ Its dependency boundary is in `boundary.json` and enforced by `norn-skeleton-gua
 - `compute`: exact question and transform evaluation over the cell's own rows,
   with lineage, materialized transform results (VIEW-MAT-1) and receipt-driven
   incremental maintenance of question answers (`compute::ivm`,
-  QUERY-ENGINE-1). With the `duckdb` feature an admitted transform can also run
-  on embedded DuckDB over the same authorized snapshot (VIEW-ENGINE-1); a plan
-  outside its subset refuses `core.compute.unsupported_engine`.
+  QUERY-ENGINE-1). With the `datafusion` (default OLAP) or optional `duckdb`
+  feature an admitted transform can also run over the same authorized snapshot
+  (VIEW-ENGINE-1); a plan outside its subset refuses `core.compute.unsupported_engine`.
 - `analytics`: the typed contract of the tenant analytics engine. The
   cell authorizes, lowers an admitted plan and verifies every answer; the
   engine only runs typed operations (no SQL, table or column expression) over
-  one tenant's database. `analytics::engine`, the DuckDB implementation, needs
-  the `duckdb` and `native` features; the daemon that serves it is
-  `norn-olapd` in `norn-cell-do`.
+  one tenant's database. Pure-Rust `analytics::datafusion` (`datafusion` +
+  `native` features) is the default OLAP backend; `analytics::engine` (`duckdb`
+  + `native` features) is optional. The daemon that serves it is `norn-olapd`
+  in `norn-cell-do`.
 - `reactive`: subscriptions over declared, profile-bounded read slices.
 - `export` exports the committed journal; `restore` (`native`) rebuilds a
   prefix of it through the typed commit path.

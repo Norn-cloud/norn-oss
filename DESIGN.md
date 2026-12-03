@@ -1,5 +1,3 @@
 # Norn Design System
 
-The design system for every Norn UI (Studio, `@norn/ui`, first-party apps built on Norn, and generated or
-custom Norn apps) lives in one place: [`apps/studio/DESIGN.md`](apps/studio/DESIGN.md). This file
-only points there, so design tools and agents that look for a root `DESIGN.md` find it.
+`norn-oss` houses the embedded Apache-2.0 Rust core, typed TypeScript authoring toolchain (`tools/norn-ts`), Ring-1 UI checker (`crates/norn-ui-checker`, `WidgetIR`, `W.*`), and generated SDKs (`packages/norn-sdk`, `sdks/`). The full Studio visual design system (`apps/studio/DESIGN.md`) lives in the Studio application repository.

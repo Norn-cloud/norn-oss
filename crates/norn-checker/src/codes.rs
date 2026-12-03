@@ -27,9 +27,9 @@ pub const MANIFEST_FORMAT: &str = "norn-checker/diagnostic-codes@1";
 /// The checker tier a code belongs to (2026-08-27 ruling, "Tiers").
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Tier {
-    /// Starlark syntax, names, advisory types, load resolution, limits.
+    /// Authoring syntax, names, advisory types, module resolution, limits.
     T0,
-    /// Builder construction (arguments, enums, ranges, local ids, CEL parse).
+    /// Builder construction (arguments, enums, ranges, local ids, ZEN parse).
     T1,
     /// Per-artifact IR validation.
     T2,

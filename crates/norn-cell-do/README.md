@@ -34,7 +34,7 @@ binaries.
   owns the project's SQLite cell, serves the same dispatch on a loopback
   address, and admits and installs each compiled set; a failed compile,
   admission or install keeps the last good revision serving.
-- `norn-olapd` (native, `duckdb` feature): the tenant analytics engine as a
+- `norn-olapd` (native, `datafusion` default or optional `duckdb` feature): the tenant analytics engine as a
   sidecar next to the cell host. It serves `norn_cell::analytics`' typed
   operations over HTTP to the cells. OLAP-CRED-1: each call carries
   the calling cell's own credential, an Ed25519-signed `nolap2.<kid>.<tenant>.
