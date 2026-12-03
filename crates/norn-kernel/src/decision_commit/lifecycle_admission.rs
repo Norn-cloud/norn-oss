@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use norn_expr::Value as ExprValue;
+use norn_expr::{TurnFuel, Value as ExprValue};
 use norn_ir::{FiringRefusal, PropertyId, Transition, TransitionId};
 
 use super::{DecisionRefusal, TypeCatalog, expr_value, guard_holds};
@@ -126,12 +126,13 @@ pub(crate) fn resolve_transition<X>(
     }
 }
 
-/// Evaluates every guard of `declared` against the object's state before
-/// the change (the checker does not: guards read the object).
+/// Evaluates the guards against the object's state before the change,
+/// charging each evaluation to the fuel shared by the decision.
 pub(crate) fn check_guards<X>(
     key: &FactKey,
     values: &JsonObject,
     declared: &Transition,
+    fuel: &mut TurnFuel,
 ) -> Result<(), DecisionRefusal<X>> {
     if declared.guards.is_empty() {
         return Ok(());
@@ -159,8 +160,9 @@ pub(crate) fn check_guards<X>(
             return Err(guard_error(first, reason));
         }
     };
+    let mut transition_budget = norn_expr::EvaluationBudget::default().units();
     for guard in &declared.guards {
-        match guard_holds(guard.as_str(), &context) {
+        match guard_holds(guard.as_str(), &context, fuel, &mut transition_budget) {
             Ok(true) => {}
             Ok(false) => {
                 return Err(DecisionRefusal::GuardFalse {
@@ -174,4 +176,28 @@ pub(crate) fn check_guards<X>(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guards_share_fuel() -> Result<(), serde_json::Error> {
+        let mut transition: Transition = serde_json::from_str(
+            r#"{"id":"close","from":["open"],"to":"closed","guards":["true"]}"#,
+        )?;
+        let key = FactKey::new("test.Item", "one");
+        let values = JsonObject::new();
+        let mut probe = TurnFuel::default();
+        assert!(check_guards::<()>(&key, &values, &transition, &mut probe).is_ok());
+        transition.guards.extend(transition.guards.first().cloned());
+        let mut fuel = TurnFuel::new(probe.spent());
+        assert!(matches!(
+            check_guards::<()>(&key, &values, &transition, &mut fuel),
+            Err(DecisionRefusal::GuardError { reason, .. }) if reason.contains("budget exhausted")
+        ));
+        assert_eq!(fuel.remaining(), 0);
+        Ok(())
+    }
 }

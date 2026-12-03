@@ -4328,35 +4328,34 @@ fn trace_context_is_strictly_optional_persists_in_receipts_and_refuses_malformed
         session_digest: Some(digest),
     };
 
-    // Omitting trace writes no `trace` key in the canonical stored ActionCall record.
+    let load_rec = |cell: &Cell, key: &str| {
+        let key = FactKey::new(
+            norn_kernel::ACTION_CALL_TYPE,
+            format!("commerce.sales_order.approve/{key}"),
+        );
+        cell.load(&key).unwrap().values.unwrap()
+    };
     let mut plain_cell = new_cell();
     seed(&mut plain_cell, ORDER, "SO-1", "draft");
-    let plain_req = call(&action, "SO-1", "plain-key");
     let ActionOutcome::Committed {
         record: plain_rec, ..
-    } = commit_action(&mut plain_cell, &catalog, &plain_req, &Allow).unwrap()
+    } = commit_action(
+        &mut plain_cell,
+        &catalog,
+        &call(&action, "SO-1", "plain-key"),
+        &Allow,
+    )
+    .unwrap()
     else {
         unreachable!()
     };
-    assert_eq!(plain_rec.trace, None);
-    let stored_plain = plain_cell
-        .load(&FactKey::new(
-            norn_kernel::ACTION_CALL_TYPE,
-            "commerce.sales_order.approve/plain-key",
-        ))
-        .unwrap()
-        .values
-        .unwrap();
-    assert!(
-        !stored_plain.contains_key("trace"),
-        "omitting trace must not add a trace field to canonical record values"
-    );
+    let stored_plain = load_rec(&plain_cell, "plain-key");
+    assert!(plain_rec.trace.is_none() && !stored_plain.contains_key("trace"));
     assert_eq!(
         norn_kernel::ActionCallRecord::from_values(&stored_plain),
         Some(plain_rec)
     );
 
-    // Supplying trace persists it into ActionCallRecord and survives exact replay.
     let mut traced_cell = new_cell();
     seed(&mut traced_cell, ORDER, "SO-1", "draft");
     let mut traced_req = call(&action, "SO-1", "traced-key");
@@ -4368,112 +4367,72 @@ fn trace_context_is_strictly_optional_persists_in_receipts_and_refuses_malformed
     else {
         unreachable!()
     };
+    let stored_traced = load_rec(&traced_cell, "traced-key");
     assert_eq!(committed_rec.trace.as_ref(), Some(&trace));
-    let stored_traced = traced_cell
-        .load(&FactKey::new(
-            norn_kernel::ACTION_CALL_TYPE,
-            "commerce.sales_order.approve/traced-key",
-        ))
-        .unwrap()
-        .values
-        .unwrap();
     assert_eq!(
         norn_kernel::ActionCallRecord::from_values(&stored_traced),
         Some(committed_rec.clone())
     );
-    let ActionOutcome::Replayed {
-        record: replayed_rec,
-    } = commit_action(&mut traced_cell, &catalog, &traced_req, &Allow).unwrap()
-    else {
-        unreachable!()
-    };
-    assert_eq!(replayed_rec, committed_rec);
+    assert!(
+        matches!(commit_action(&mut traced_cell, &catalog, &traced_req, &Allow).unwrap(), ActionOutcome::Replayed { record } if record == committed_rec)
+    );
 
     // Changing or dropping trace under the same idempotency key refuses conflict.
-    let mut changed_trace = traced_req.clone();
-    changed_trace.trace = Some(norn_kernel::TraceContext {
-        trace_id: "trace-different".to_owned(),
-        intent_ref: None,
-        session_digest: None,
-    });
-    assert_refused(
-        &mut traced_cell,
-        &catalog,
-        &changed_trace,
-        &Allow,
-        "action.idempotency_conflict",
-    );
-    let mut dropped_trace = traced_req.clone();
-    dropped_trace.trace = None;
-    assert_refused(
-        &mut traced_cell,
-        &catalog,
-        &dropped_trace,
-        &Allow,
-        "action.idempotency_conflict",
-    );
+    let mk_trace =
+        |id: String, intent: Option<String>, digest: Option<String>| norn_kernel::TraceContext {
+            trace_id: id,
+            intent_ref: intent,
+            session_digest: digest.map(norn_ir::function::Digest),
+        };
+    for next in [Some(mk_trace("trace-different".into(), None, None)), None] {
+        let mut req = traced_req.clone();
+        req.trace = next;
+        assert_refused(
+            &mut traced_cell,
+            &catalog,
+            &req,
+            &Allow,
+            "action.idempotency_conflict",
+        );
+    }
 
     // Malformed / oversized / raw-transcript trace inputs refuse fail-closed before host IO.
-    let invalid_cases = [
-        norn_kernel::TraceContext {
-            trace_id: "   ".to_owned(),
-            intent_ref: None,
-            session_digest: None,
-        },
-        norn_kernel::TraceContext {
-            trace_id: "x".repeat(norn_kernel::MAX_TRACE_ID_BYTES + 1),
-            intent_ref: None,
-            session_digest: None,
-        },
-        norn_kernel::TraceContext {
-            trace_id: "trace\nwith-newline".to_owned(),
-            intent_ref: None,
-            session_digest: None,
-        },
-        norn_kernel::TraceContext {
-            trace_id: "trace-ok".to_owned(),
-            intent_ref: Some(" ".to_owned()),
-            session_digest: None,
-        },
-        norn_kernel::TraceContext {
-            trace_id: "trace-ok".to_owned(),
-            intent_ref: Some("i".repeat(norn_kernel::MAX_INTENT_REF_BYTES + 1)),
-            session_digest: None,
-        },
-        norn_kernel::TraceContext {
-            trace_id: "trace-ok".to_owned(),
-            intent_ref: None,
-            session_digest: Some(norn_ir::function::Digest(
-                "user: raw transcript text must never be stored".to_owned(),
-            )),
-        },
-        norn_kernel::TraceContext {
-            trace_id: "trace-ok".to_owned(),
-            intent_ref: None,
-            session_digest: Some(norn_ir::function::Digest(format!(
-                "sha256:{}",
-                "A".repeat(64)
-            ))),
-        },
-    ];
-    for bad in invalid_cases {
+    for (id, intent, digest) in [
+        ("   ".into(), None, None),
+        ("x".repeat(norn_kernel::MAX_TRACE_ID_BYTES + 1), None, None),
+        ("trace\nwith-newline".into(), None, None),
+        ("trace-ok".into(), Some(" ".into()), None),
+        (
+            "trace-ok".into(),
+            Some("i".repeat(norn_kernel::MAX_INTENT_REF_BYTES + 1)),
+            None,
+        ),
+        (
+            "trace-ok".into(),
+            None,
+            Some("user: raw transcript text must never be stored".into()),
+        ),
+        (
+            "trace-ok".into(),
+            None,
+            Some(format!("sha256:{}", "A".repeat(64))),
+        ),
+    ] {
         let mut req = call(&action, "SO-1", "bad-trace");
-        req.trace = Some(bad);
-        let refusal = commit_action(&mut NoReadOrCommit, &catalog, &req, &Allow).unwrap_err();
-        assert_eq!(refusal.code(), "action.invalid_input");
+        req.trace = Some(mk_trace(id, intent, digest));
+        assert_eq!(
+            commit_action(&mut NoReadOrCommit, &catalog, &req, &Allow)
+                .unwrap_err()
+                .code(),
+            "action.invalid_input"
+        );
     }
 
     // Corrupt stored trace fails closed on record decode.
     let mut corrupt = stored_traced;
     corrupt.insert(
-        "trace".to_owned(),
-        JsonValue::Object(JsonObject::from([
-            ("traceId".to_owned(), JsonValue::String("t".to_owned())),
-            (
-                "sessionDigest".to_owned(),
-                JsonValue::String("not-a-digest".to_owned()),
-            ),
-        ])),
+        "trace".into(),
+        serde_json::from_value(json!({"traceId":"t","sessionDigest":"not-a-digest"})).unwrap(),
     );
     assert!(norn_kernel::ActionCallRecord::from_values(&corrupt).is_none());
 }
@@ -4486,72 +4445,44 @@ fn trace_context_is_strictly_optional_persists_in_receipts_and_refuses_malformed
 fn ancestor_addressed_action_with_subtype_slice_read_commits_and_reports_version() {
     let mut types = order_types();
     types[0].properties.push(
-        serde_json::from_value(json!({
-            "id": "note",
-            "type": { "kind": "text" },
-            "constraints": { "nullable": true }
-        }))
+        serde_json::from_value(
+            json!({"id":"note","type":{"kind":"text"},"constraints":{"nullable":true}}),
+        )
         .unwrap(),
     );
     let subtype = "commerce.ReviewedOrder";
-    types.push(
-        serde_json::from_value(json!({
-            "name": subtype,
-            "extends": ORDER
-        }))
-        .unwrap(),
-    );
+    types.push(serde_json::from_value(json!({"name": subtype, "extends": ORDER})).unwrap());
     let catalog = TypeCatalog::new(&types);
     let mut cell = new_cell().with_types(types.clone());
     let concrete = seed(&mut cell, subtype, "SO-sub", "draft");
 
-    // Bump an ordinary non-lifecycle property on the concrete subtype to version 2.
     let mut bump_payload =
         fixture("ir/commerce-sales-order-submit-invoice.action.json")["payload"].clone();
     bump_payload["actionId"] = json!("commerce.bump");
-    bump_payload["inputSchema"] = json!({
-        "type": "object",
-        "properties": { "so_number": { "type": "string" }, "note": { "type": "string" } },
-        "required": ["so_number", "note"],
-        "additionalProperties": false
-    });
+    bump_payload["inputSchema"] = json!({"type":"object","properties":{"so_number":{"type":"string"},"note":{"type":"string"}},"required":["so_number","note"],"additionalProperties":false});
     bump_payload["preconditions"] = json!([]);
-    bump_payload["effectProgram"] = json!({
-        "kind": "upsert_input_object",
-        "objectIdField": "so_number",
-        "objectKind": ORDER,
-        "entityArtifactId": "commerce.SalesOrder.entity",
-        "entityArtifactVersion": "0.1.0",
-        "writeMode": { "kind": "upsert" }
-    });
+    bump_payload["effectProgram"] = json!({"kind":"upsert_input_object","objectIdField":"so_number","objectKind":ORDER,"entityArtifactId":"commerce.SalesOrder.entity","entityArtifactVersion":"0.1.0","writeMode":{"kind":"upsert"}});
     let bump: ActionRoot = serde_json::from_value(bump_payload.clone()).unwrap();
     let mut bump_call = call(&bump, "SO-sub", "bump-1");
-    bump_call.input =
-        serde_json::from_value(json!({ "so_number": "SO-sub", "note": "ready" })).unwrap();
+    bump_call.input = serde_json::from_value(json!({"so_number":"SO-sub","note":"ready"})).unwrap();
     bump_call.object_type = Some(ObjectTypeName(subtype.to_owned()));
     let ActionOutcome::Committed { target_version, .. } =
         commit_action(&mut cell, &catalog, &bump_call, &Allow).unwrap()
     else {
         panic!("expected bump commit");
     };
-    assert_eq!(target_version, FactVersion(2));
-    assert_eq!(cell.load(&concrete).unwrap().version, FactVersion(2));
+    assert_eq!(
+        (target_version, cell.load(&concrete).unwrap().version),
+        (FactVersion(2), FactVersion(2))
+    );
 
-    // Action addressed through ancestor `ORDER` with a declared slice read of
-    // concrete `subtype` and unchanged property values; `upsert_input_object`
-    // emits `FactChange::Set` resolved via `slice_identity` to `subtype` (v2 -> v3).
     let mut noop_payload = bump_payload;
     noop_payload["actionId"] = json!("commerce.noop_ancestor");
-    noop_payload["slice"] = json!([{
-        "name": "reviewed",
-        "objectType": subtype,
-        "key": { "property": { "from": "input", "property": "so_number" } }
-    }]);
+    noop_payload["slice"] = json!([{"name":"reviewed","objectType":subtype,"key":{"property":{"from":"input","property":"so_number"}}}]);
     noop_payload["preconditions"] = json!(["slice.reviewed.note == \"ready\""]);
     let noop: ActionRoot = serde_json::from_value(noop_payload).unwrap();
     let mut noop_call = call(&noop, "SO-sub", "noop-ancestor-1");
-    noop_call.input =
-        serde_json::from_value(json!({ "so_number": "SO-sub", "note": "ready" })).unwrap();
+    noop_call.input = serde_json::from_value(json!({"so_number":"SO-sub","note":"ready"})).unwrap();
     noop_call.object_type = Some(ObjectTypeName(ORDER.to_owned()));
 
     struct AllowSlice;
@@ -4572,17 +4503,19 @@ fn ancestor_addressed_action_with_subtype_slice_read_commits_and_reports_version
             Ok(())
         }
     }
-
-    let outcome = commit_action(&mut cell, &catalog, &noop_call, &AllowSlice)
-        .expect("ancestor-addressed action with subtype slice read must not refuse as stale");
-    let ActionOutcome::Committed { target_version, .. } = outcome else {
+    let ActionOutcome::Committed { target_version, .. } =
+        commit_action(&mut cell, &catalog, &noop_call, &AllowSlice).unwrap()
+    else {
         panic!("expected fresh commit");
     };
-    assert_eq!(target_version, FactVersion(3));
-    assert_eq!(cell.load(&concrete).unwrap().version, FactVersion(3));
-
-    let replayed = commit_action(&mut cell, &catalog, &noop_call, &AllowSlice).unwrap();
-    assert!(matches!(replayed, ActionOutcome::Replayed { .. }));
+    assert_eq!(
+        (target_version, cell.load(&concrete).unwrap().version),
+        (FactVersion(3), FactVersion(3))
+    );
+    assert!(matches!(
+        commit_action(&mut cell, &catalog, &noop_call, &AllowSlice).unwrap(),
+        ActionOutcome::Replayed { .. }
+    ));
 }
 
 /// AUTH-INDEPENDENT-PERSON, exhaustive-finite over a small identity
@@ -4648,8 +4581,7 @@ fn approved_intent_binds_the_prepared_commit_not_the_raw_input() {
     let approve = approve_with_submit_command("input.so_number");
     let granted = call(&approve, "SO-1", "approve-so-1");
     let digest = intent_digest(&cell, &catalog, &granted);
-    assert!(digest.is_some());
-    assert_eq!(cell.ledger().len(), 1);
+    assert!(digest.is_some() && cell.ledger().len() == 1);
 
     let other_turn = ActionCall {
         approved_intent: digest.clone(),
@@ -4659,36 +4591,30 @@ fn approved_intent_binds_the_prepared_commit_not_the_raw_input() {
         },
         ..granted.clone()
     };
-    let refused = commit_action(&mut cell, &catalog, &other_turn, &Allow);
     assert!(
-        matches!(&refused, Err(refusal) if refusal.code() == "action.approved_intent_changed"),
-        "{refused:?}"
+        matches!(commit_action(&mut cell, &catalog, &other_turn, &Allow), Err(ref r) if r.code() == "action.approved_intent_changed")
     );
-    let restated = cell.commit(CellCommit {
+    let values = JsonObject::from([
+        ("so_number".into(), "SO-1".into()),
+        ("status".into(), "draft".into()),
+    ]);
+    cell.commit(CellCommit {
         writes: vec![FactWrite {
             key: target,
             expected: FactVersion(1),
-            mutation: FactMutation::Put {
-                values: JsonObject::from([
-                    ("so_number".to_owned(), JsonValue::String("SO-1".to_owned())),
-                    ("status".to_owned(), JsonValue::String("draft".to_owned())),
-                ]),
-            },
+            mutation: FactMutation::Put { values },
         }],
         ..CellCommit::empty()
-    });
-    assert!(restated.is_ok(), "{restated:?}");
+    })
+    .unwrap();
     let stale = ActionCall {
         approved_intent: digest.clone(),
         ..granted.clone()
     };
-    let refused = commit_action(&mut cell, &catalog, &stale, &Allow);
     assert!(
-        matches!(&refused, Err(refusal) if refusal.code() == "action.approved_intent_changed"),
-        "{refused:?}"
+        matches!(commit_action(&mut cell, &catalog, &stale, &Allow), Err(ref r) if r.code() == "action.approved_intent_changed")
     );
-    assert_eq!(cell.ledger().len(), 2);
-    assert!(cell.outbox().is_empty());
+    assert_eq!((cell.ledger().len(), cell.outbox().len()), (2, 0));
 
     let regranted = intent_digest(&cell, &catalog, &granted);
     assert!(regranted.is_some() && regranted != digest);
@@ -4701,16 +4627,9 @@ fn approved_intent_binds_the_prepared_commit_not_the_raw_input() {
         },
         &Allow,
     );
-    assert!(
-        matches!(committed, Ok(ActionOutcome::Committed { .. })),
-        "{committed:?}"
-    );
-    assert_eq!(cell.outbox().len(), 1);
+    assert!(matches!(committed, Ok(ActionOutcome::Committed { .. })) && cell.outbox().len() == 1);
 }
 
-/// AUTH-INDEPENDENT-PERSON: intent digests preserve exact Unicode
-/// spelling (NFC vs NFD) and bind concealed generated-key allocations to
-/// `action.approved_intent_changed` rather than a concealed `TargetNotFound`.
 #[test]
 fn approved_intent_binds_unicode_spelling_and_concealed_generated_keys() {
     let types = order_types();
@@ -4719,13 +4638,12 @@ fn approved_intent_binds_unicode_spelling_and_concealed_generated_keys() {
     seed(&mut cell, ORDER, "SO-1", "draft");
     let action = approve_with_guarded_update_command("input.modified", "input.owner", "input.rows");
     let spelled = |owner: &str| {
-        let mut call = guarded_update_call(&action, "approve-owner");
-        call.input
+        let mut c = guarded_update_call(&action, "approve-owner");
+        c.input
             .insert("owner".to_owned(), JsonValue::String(owner.to_owned()));
-        call
+        c
     };
-    let composed = spelled("caf\u{e9}");
-    let decomposed = spelled("cafe\u{301}");
+    let (composed, decomposed) = (spelled("caf\u{e9}"), spelled("cafe\u{301}"));
     let granted = intent_digest(&cell, &catalog, &composed);
     assert!(granted.is_some() && granted != intent_digest(&cell, &catalog, &decomposed));
     let refused = commit_action(
@@ -4738,10 +4656,9 @@ fn approved_intent_binds_unicode_spelling_and_concealed_generated_keys() {
         &Allow,
     );
     assert!(
-        matches!(&refused, Err(refusal) if refusal.code() == "action.approved_intent_changed"),
-        "{refused:?}"
+        matches!(&refused, Err(r) if r.code() == "action.approved_intent_changed")
+            && cell.outbox().is_empty()
     );
-    assert!(cell.outbox().is_empty());
 
     let naming_types = naming_series_types("gapless_within_commit", "year");
     let naming_catalog = TypeCatalog::new(&naming_types);
@@ -4749,16 +4666,15 @@ fn approved_intent_binds_unicode_spelling_and_concealed_generated_keys() {
     let naming_action = naming_series_action("commerce.named_order.create");
     let first = naming_call(&naming_action, "ACME", "create-1", 1_767_225_600_000);
     let second = naming_call(&naming_action, "ACME", "create-2", 1_767_225_600_000);
-    let prepared =
-        norn_kernel::prepare_action_intent(&naming_cell, &naming_catalog, &first, &AllowAction);
-    let Ok(norn_kernel::Prepared::Commit(granted_create)) = prepared else {
-        panic!("the concealed create reaches its commit point: {prepared:?}");
+    let Ok(norn_kernel::Prepared::Commit(granted_create)) =
+        norn_kernel::prepare_action_intent(&naming_cell, &naming_catalog, &first, &AllowAction)
+    else {
+        panic!("expected commit");
     };
-    let taken = commit_action(&mut naming_cell, &naming_catalog, &second, &AllowAction);
-    assert!(
-        matches!(taken, Ok(ActionOutcome::Committed { .. })),
-        "{taken:?}"
-    );
+    assert!(matches!(
+        commit_action(&mut naming_cell, &naming_catalog, &second, &AllowAction),
+        Ok(ActionOutcome::Committed { .. })
+    ));
     let refused_create = commit_action(
         &mut naming_cell,
         &naming_catalog,
@@ -4768,8 +4684,80 @@ fn approved_intent_binds_unicode_spelling_and_concealed_generated_keys() {
         },
         &AllowAction,
     );
-    assert!(
-        matches!(&refused_create, Err(refusal) if refusal.code() == "action.approved_intent_changed"),
-        "{refused_create:?}"
+    assert!(matches!(&refused_create, Err(r) if r.code() == "action.approved_intent_changed"));
+}
+
+#[test]
+fn absent_target_with_deleted_idempotency_tombstone_refuses_not_found() {
+    let del = |cell: &mut Cell, keys: &[FactKey]| {
+        let writes = keys
+            .iter()
+            .map(|k| FactWrite {
+                expected: cell.load(k).unwrap().version,
+                key: k.clone(),
+                mutation: FactMutation::Delete,
+            })
+            .collect();
+        cell.commit(CellCommit {
+            writes,
+            ..CellCommit::empty()
+        })
+        .unwrap();
+    };
+    let types = order_types();
+    let catalog = TypeCatalog::new(&types);
+    let mut cell = new_cell();
+    let upsert = upsert_action("commerce.sales_order.create", &json!({"kind": "upsert"}));
+    let req = call(&upsert, "SO-TOMB", "k-tomb");
+    assert!(matches!(
+        commit_action(&mut cell, &catalog, &req, &Allow),
+        Ok(ActionOutcome::Committed { .. })
+    ));
+    del(
+        &mut cell,
+        &[
+            FactKey::new(ORDER, "SO-TOMB"),
+            FactKey::new(
+                norn_kernel::ACTION_CALL_TYPE,
+                "commerce.sales_order.create/k-tomb",
+            ),
+        ],
     );
+    assert!(matches!(
+        commit_action(&mut cell, &catalog, &req, &Allow),
+        Err(ActionRefusal::TargetNotFound)
+    ));
+
+    let owned_types = owned_series_types(false, false);
+    let owned_catalog = TypeCatalog::new(&owned_types);
+    let mut owned_cell = new_cell().with_types(owned_types.clone());
+    let owned = owned_series_action();
+    let owned_rec = FactKey::new(
+        norn_kernel::ACTION_CALL_TYPE,
+        format!("{}/k-owned-tomb", owned.action_id),
+    );
+    owned_cell
+        .commit(CellCommit {
+            writes: vec![FactWrite {
+                key: owned_rec.clone(),
+                expected: FactVersion::ABSENT,
+                mutation: FactMutation::Put {
+                    values: JsonObject::new(),
+                },
+            }],
+            ..CellCommit::empty()
+        })
+        .unwrap();
+    del(&mut owned_cell, &[owned_rec]);
+    let owned_req = owned_series_call(
+        &owned,
+        "k-owned-tomb",
+        "0",
+        &json!({"name":"ORDER-1","company":"ACME"}),
+        &json!([owned_series_add("R1")]),
+    );
+    assert!(matches!(
+        commit_action(&mut owned_cell, &owned_catalog, &owned_req, &Allow),
+        Err(ActionRefusal::TargetNotFound)
+    ));
 }

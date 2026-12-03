@@ -440,9 +440,22 @@ pub(crate) fn call_action_bound<E: SqlEngine>(
         .map(TraceContext::to_ir)
         .transpose()?;
     let mut cell = host.cell()?;
-    let (installed_version, admitted) = host
+    let ((installed_version, installed_receipt), admitted) = host
         .retained(&cell.store().read())?
         .ok_or_else(action_denied)?;
+    let authority_moved = host
+        .authorizer
+        .authority_identity()
+        .is_some_and(|(version, receipt)| {
+            version != installed_version || receipt != installed_receipt
+        })
+        || host
+            .authorizer
+            .authority_version()
+            .is_some_and(|version| version != installed_version);
+    if authority_moved {
+        return Err(stale_pin(&mut cell, approved, principal, attempt)?);
+    }
     let active_pin = step_pin.filter(|_| approved.is_none());
     let (artifact, action) = crate::step_pin::resolve_step_action(
         host,
@@ -453,11 +466,7 @@ pub(crate) fn call_action_bound<E: SqlEngine>(
         active_pin,
     )?
     .ok_or_else(action_denied)?;
-    let authority_moved = host
-        .authorizer
-        .authority_version()
-        .is_some_and(|authority| authority != installed_version);
-    if authority_moved || query.version.is_some_and(|pin| pin != installed_version) {
+    if query.version.is_some_and(|pin| pin != installed_version) {
         return Err(stale_pin(&mut cell, approved, principal, attempt)?);
     }
     let model = cell.store().model().clone();

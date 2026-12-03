@@ -33,6 +33,7 @@ use super::types::{
 use super::{
     authorize_current_target, authorize_identity_collision, check_action_envelope, check_kind,
     host_failure, ledger_action_invariant_refusal, precondition_read_refusal, replay,
+    replay_slot_occupied,
 };
 
 #[derive(Debug, Clone)]
@@ -1085,7 +1086,7 @@ where
         principal_inputs: None,
     };
     let recorded = host.load(&record_key).map_err(host_failure)?;
-    if !parent_state.exists() && recorded.exists() {
+    if !parent_state.exists() && replay_slot_occupied(&recorded) {
         // A deleted parent cannot be used to reveal a formerly successful
         // mutation through its idempotency record. Create retries still
         // replay because their current parent exists and was authorized.
@@ -1837,7 +1838,7 @@ where
     H: CellHost + ?Sized,
 {
     let recorded = host.load(record_key).map_err(host_failure)?;
-    if !recorded.exists() {
+    if !replay_slot_occupied(&recorded) {
         return Ok(None);
     }
     let parent_state = host.load(parent).map_err(host_failure)?;

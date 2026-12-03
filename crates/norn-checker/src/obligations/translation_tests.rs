@@ -54,7 +54,7 @@ fn fixture() -> Vec<Value> {
     vec![source, target, law]
 }
 
-fn lowered(artifacts: &[Value]) -> Result<Queries, String> {
+fn batch(artifacts: &[Value]) -> Batch {
     let source = DefinitionSource::parse(&serde_json::to_string(artifacts).expect("json"), "[]")
         .expect("source");
     let registry = BTreeSet::new();
@@ -66,7 +66,11 @@ fn lowered(artifacts: &[Value]) -> Result<Queries, String> {
         json!({"level":"smt"}),
     )
     .expect("admitted");
-    let batch = authority.translation(&source, &registry).expect("lowered");
+    authority.translation(&source, &registry).expect("lowered")
+}
+
+fn lowered(artifacts: &[Value]) -> Result<Queries, String> {
+    let batch = batch(artifacts);
     assert_eq!(batch.goals.len(), 1);
     assert_eq!(batch.goals[0].0, "test.Payable.law");
     batch.goals.into_iter().next().expect("goal").1
@@ -88,17 +92,13 @@ fn generated_translation_smt_states_the_central_obligation() {
         "(assert (>= (+ 0 0 (* 1 s3)) (+ 0 0 )))",
         &format!("(assert (>= {net} (+ 0 0 )))"),
     ] {
-        assert!(
-            queries.non_vacuity.contains(premise),
-            "{premise}: {queries:?}"
-        );
+        assert!(queries.non_vacuity.contains(premise), "{premise}");
     }
-    let conclusion = queries
-        .preservation
-        .strip_prefix(&queries.non_vacuity)
-        .expect("one added assertion");
     let expected = format!("\n(assert (not (and true (>= {gross} (+ 0 0 )) (= {gross} {gross}))))");
-    assert_eq!(conclusion, expected);
+    assert_eq!(
+        queries.preservation,
+        format!("{}{expected}", queries.non_vacuity)
+    );
 }
 
 #[test]
@@ -112,15 +112,35 @@ fn generated_translation_smt_changes_with_the_translation() {
 }
 
 #[test]
-fn generated_translation_smt_keeps_unsupported_goals_visible() {
-    for (property, expression) in [
-        ("gross", "self.net * 2"),
-        ("gross", "self.id"),
-        ("ref", "self.net"),
+fn generated_translation_smt_checks_supported_fragment() {
+    let plain = lowered(&fixture()).expect("plain text copy");
+    for case in [
+        (None, None, "gross", "self.net * 2", false),
+        (None, None, "gross", "self.id", false),
+        (None, None, "ref", "self.net", false),
+        (None, Some("uuid"), "ref", "self.id", false),
+        (Some("uuid"), Some("uuid"), "ref", "self.id", true),
+        (Some("uuid"), None, "ref", "self.id", true),
+        (Some("email"), None, "ref", "self.id", false),
+        (Some("uri"), None, "ref", "self.id", false),
+        (Some("uri"), None, "ref", "self.payer", false),
+        (None, Some("email"), "ref", "self.id", false),
+        (None, Some("uri"), "ref", "self.id", false),
+        (None, Some("uuid"), "ref", r#""plain""#, false),
     ] {
+        let (source, target, property, expression, allowed) = case;
         let mut artifacts = fixture();
+        if let Some(format) = source {
+            artifacts[0]["payload"]["objectType"]["properties"][0]["type"]["format"] =
+                json!(format);
+        }
+        if let Some(format) = target {
+            artifacts[1]["payload"]["objectType"]["properties"][0]["type"]["format"] =
+                json!(format);
+        }
         assign(&mut artifacts, property, expression);
-        assert!(lowered(&artifacts).is_err(), "{expression}");
+        let expected = allowed.then_some(&plain);
+        assert_eq!(lowered(&artifacts).as_ref().ok(), expected, "{case:?}");
     }
     let mut scale = fixture();
     scale[1]["payload"]["objectType"]["properties"][1]["type"]["scale"] = json!(3);
@@ -132,28 +152,13 @@ fn generated_translation_smt_keeps_unsupported_goals_visible() {
     let mut mixed = fixture();
     mixed[2]["payload"]["response"]["observation"]["source"] = json!("self.id");
     for artifacts in [scale, kind, boolean, mixed] {
-        assert!(
-            lowered(&artifacts).is_err(),
-            "{:?}",
-            artifacts[2]["payload"]
-        );
+        assert!(lowered(&artifacts).is_err(), "{:?}", artifacts[2]);
     }
 }
 
 #[test]
 fn challenge_lists_one_unknown_translation_goal() {
-    let source = DefinitionSource::parse(&serde_json::to_string(&fixture()).expect("json"), "[]")
-        .expect("source");
-    let registry = BTreeSet::new();
-    let authority = ApprovedContract::approve(
-        &source,
-        &registry,
-        json!({"expr":"norn-zen/6"}),
-        json!({"store":"empty"}),
-        json!({"level":"smt"}),
-    )
-    .expect("admitted");
-    let challenge = authority.challenge(&source, &registry).expect("challenge");
+    let challenge = batch(&fixture()).challenge;
     let goals: Vec<_> = challenge.body()["obligations"]
         .as_array()
         .expect("obligations")

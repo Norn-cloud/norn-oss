@@ -100,10 +100,10 @@ fn boolean(
         }
     }
 }
-/// Native gives every guard a fresh decide budget and stops at the first false guard.
+/// Guards share a decide budget and stop at the first false guard.
 fn enabled(guards: &[Expression], context: &Value, work: &mut u64) -> Result<bool, String> {
+    let mut native = EvaluationBudget::default().units();
     for guard in guards {
-        let mut native = EvaluationBudget::default().units();
         if !boolean(guard, context, work, &mut native)? {
             return Ok(false);
         }
@@ -416,7 +416,7 @@ impl ApprovedContract {
             "maxLawsAndInvariants":128,"maxEdges":EDGES,"workBudget":WORK,
             "workSemantics":"expression source bytes plus compilation and metered evaluation units",
             "maxGuardUnits":native,"maxIntegrityInvariantUnits":native,"maxRowLawUnits":native,
-            "evaluationSemantics":"each guard gets the native decide budget; each row's integrity invariants share one after typed-property units, and its laws share one, with one extra unit per expression; every unit also charges workBudget; exhaustion is Unknown",
+            "evaluationSemantics":"each transition check shares the native decide budget across its guards; each row's integrity invariants share one after typed-property units, and its laws share one, with one extra unit per expression; every unit also charges workBudget; exhaustion is Unknown",
             "initial":"declared initial state satisfying all integrity invariants and supported governing laws",
             "steps":"declared transition guards and all post-state integrity invariants and governing laws; frozen context"});
         let bytes = norn_canonical::canonical_json_exact_of(&profile)

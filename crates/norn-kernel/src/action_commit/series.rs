@@ -7,6 +7,7 @@ use crate::cell_host::{CellHost, FactKey, FactState, JsonObject, JsonValue};
 use crate::decision_commit::{DecisionRefusal, FactEvent, TypeCatalog};
 use crate::limits::{EnvelopeLimits, SliceMeter};
 use crate::naming_series::{prepare_candidate, scope_from_values};
+use crate::replay_decision::Recorded;
 
 use super::input::{check_action_record_size, validate_action_input};
 use super::slice::{ActionSliceContext, check_action_preconditions, load_action_slice};
@@ -15,7 +16,7 @@ use super::types::{
     ActionOutcome, ActionRefusal, EnvelopePolicy, Pending,
 };
 use super::upsert::{creator_stamp, upsert_stored_input};
-use super::{authorize_target, commit_effect, host_failure};
+use super::{authorize_target, commit_effect, host_failure, recorded_call};
 
 const MAX_NAMING_SERIES_RETRIES: usize = 128;
 
@@ -294,24 +295,15 @@ fn recorded_generated_call<X>(
     trace: Option<&TraceContext>,
     key: &str,
 ) -> Result<Option<ActionCallRecord>, ActionRefusal<X>> {
-    if recorded.version == crate::cell_host::FactVersion::ABSENT {
-        return Ok(None);
-    }
-    let Some(values) = &recorded.values else {
-        return Err(ActionRefusal::IdempotencyConflict {
+    match recorded_call(recorded) {
+        Recorded::Empty => Ok(None),
+        Recorded::Record(record)
+            if record.binds_same_generated_call(action_id, object_type, input, actor, trace) =>
+        {
+            Ok(Some(record))
+        }
+        Recorded::Record(_) | Recorded::Unreadable => Err(ActionRefusal::IdempotencyConflict {
             key: key.to_owned(),
-        });
-    };
-    let Some(record) = ActionCallRecord::from_values(values) else {
-        return Err(ActionRefusal::IdempotencyConflict {
-            key: key.to_owned(),
-        });
-    };
-    if record.binds_same_generated_call(action_id, object_type, input, actor, trace) {
-        Ok(Some(record))
-    } else {
-        Err(ActionRefusal::IdempotencyConflict {
-            key: key.to_owned(),
-        })
+        }),
     }
 }
