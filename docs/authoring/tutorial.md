@@ -1,12 +1,12 @@
-# Your first Norn project (alpha)
+# Your first Norn project (beta)
 
 This takes you from an empty directory to a running Norn project on your own machine: define a product type and an action, run the dev host, call the action, see what Norn refuses and why, and repair it.
 
-Norn is in alpha. Read "What works where" first.
+Norn is in beta (`v0.2.0-beta.2`). Read "What works where" first.
 
 ## What works where
 
-- **Bun 1.3.x** is required (`bun --version`). The TypeScript CLI runs on Bun; Node cannot run it yet.
+- **Bun 1.4.5** is required (`bun --version`). The TypeScript CLI runs on Bun; Node cannot run it yet.
 - **Linux x64:** the path below is the one that is exercised.
 - **Linux arm64 and macOS:** building from source is expected to work, but nobody has run this tutorial there yet. Tell us if it works.
 - **Windows:** use WSL (Linux x64) and follow the Linux path.
@@ -18,14 +18,14 @@ Two distinct CLIs ship in this repository:
 - **`norn-ts`** in `tools/norn-ts`: `setup`, `init`, `codegen`, `seed`, `plan`, `apply`, plus TS-wrapped `dev`, `fmt`, `check`, `compile`, `profile`, `question`, `dashboard`, `explain`. Inside a project made by `norn-ts init`, run it as `bunx norn-ts`.
 - **`norn`** (native Rust binary) in `crates/norn-cli` (cached at `$XDG_CACHE_HOME/norn/runtime/bin/norn`): `check --source` / `--artifacts`, `compile`, `fmt`, `profile`, `question`, `dashboard`, `test`, `dev`, `explain`, `eval`, `mcp`, `remote`, `cell`, `source`, `capabilities`, `openapi`, `source-digest`, `version`.
 
-For a concise CURRENT-only reference (including copy-paste recipes and top pitfalls), see the [Agent Handbook](agent-handbook.md).
+For a concise CURRENT-only reference (including copy-paste recipes, Beta 2 foundations, and top pitfalls), see the [Agent Handbook](agent-handbook.md).
 
 ## 1. Install the runtime (prebuilt or from source)
 
-Each `drop-*` release attaches the prebuilt checker WASM (`norn-checker-wasm.tar.gz`), local dev host (`norn-dev-host-PLATFORM.tar.gz`), Rust `norn`, `@norn/sdk`, Python client, `install.sh`, and `SHA256SUMS` ([`scripts/release/assets.sh`](../../scripts/release/assets.sh)). The fastest way from a checkout is `norn setup`, which downloads and verifies the checker WASM, dev host, and Rust `norn` into `$XDG_CACHE_HOME/norn/runtime/`:
+Every `main` push publishes a `cli-<sha>` release with `norn-linux-x86_64.tar.gz`, `norn-registry.tar.gz`, and `SHA256SUMS`; tagged `drop-*` releases also attach the prebuilt checker WASM, local dev host, `@norn/sdk`, Python client, and `install.sh`. The fastest way from a checkout is `bun src/cli.ts setup`, which downloads and verifies the checker WASM, dev host, and Rust `norn` into `$XDG_CACHE_HOME/norn/runtime/`:
 
 ```sh
-git clone https://github.com/Norn-cloud/norn-oss && cd norn
+git clone https://github.com/Norn-cloud/norn-oss && cd norn-oss
 NORN=$PWD
 (cd tools/norn-ts && bun install --frozen-lockfile && bun src/cli.ts setup)
 ```

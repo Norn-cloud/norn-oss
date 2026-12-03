@@ -6,7 +6,7 @@
 //! the per-state [`StateVerdict`] to its own codes and pointers.
 //!
 //! Workflow-net soundness's option to complete is the CTL property `AG EF ending`, which no
-//! LTL tool (TLC, Apalache, Quint) can state, so it is computed here as two fixpoints, written
+//! LTL tool (such as TLC or Quint) can state, so it is computed here as two fixpoints, written
 //! in the notation of the `// rule:` comments so they can move to `norn-datalog` unchanged:
 //!
 //! ```text

@@ -60,7 +60,7 @@ are the Durable Object Worker's:
 - `ALLOWED_ORIGINS`
 - `NORN_SYNC_STEP_MS`
 
-See [the runner image and rehearsal](../../apps/norn-cell-rivet/README.md).
+See the Rivet runner deployment configuration in the private platform repository for image and rehearsal instructions.
 
 ## Conformance
 

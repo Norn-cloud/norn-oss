@@ -42,7 +42,7 @@ You need Rust 1.100.0 with the `wasm32-unknown-unknown` target, `wasm-bindgen-cl
 so the paths below follow it.
 
 ```sh
-git clone https://github.com/Norn-cloud/norn-oss && cd norn
+git clone https://github.com/Norn-cloud/norn-oss && cd norn-oss
 rustup target add wasm32-unknown-unknown
 cargo install --locked wasm-bindgen-cli --version 0.2.129
 
@@ -52,29 +52,22 @@ crates/norn-checker-wasm/scripts/build-pkg.sh
 TARGET="$(cd "${CARGO_TARGET_DIR:-target}" && pwd)"
 export NORN_CHECKER_WASM_PKG="$TARGET/norn-checker-wasm/pkg"
 
-# the Rust `norn` and the local dev host that the TypeScript `norn dev` runs
+# the Rust `norn` and the local dev host that the TypeScript `norn-ts dev` runs
 cargo build --locked --release -p norn-cli
 cargo build --locked --release -p norn-cell-do --bin norn-dev-host
 export NORN_DEV_HOST_BIN="$TARGET/release/norn-dev-host"
 
-# the TypeScript `norn`, and Studio if you want the web app
+# the TypeScript `norn-ts` CLI
 (cd tools/norn-ts && bun install --frozen-lockfile)
-(cd apps/studio && bun install --frozen-lockfile)
 ```
 
 To install only the Rust `norn` from a tag:
 `cargo install --locked --git https://github.com/Norn-cloud/norn-oss --tag TAG norn-cli`.
-For a step-by-step walkthrough, follow [the authoring tutorial](docs/authoring/tutorial.md).
+For a step-by-step walkthrough, follow [the authoring tutorial](docs/authoring/tutorial.md) or [the Agent Handbook](docs/authoring/agent-handbook.md).
 
-## From a release (available from drop-29)
+## From a release (`cli-<sha>` and `drop-*`)
 
-`drop-28` and earlier releases have no files attached. From `drop-29` on, each
-`drop-*` release attaches what [`scripts/release/assets.sh`](scripts/release/assets.sh)
-builds: the Rust `norn` (`norn-PLATFORM.tar.gz`) and local dev host
-(`norn-dev-host-PLATFORM.tar.gz`) for Linux and macOS on x64 and arm64, the
-checker WASM (`norn-checker-wasm.tar.gz`), the TypeScript SDK
-(`norn-sdk-VERSION.tgz`), the Python client (wheel and sdist), `install.sh`, and
-`SHA256SUMS`. `VERSION` is `0.0.N` for `drop-N`.
+Every `main` push publishes a `cli-<sha>` release on GitHub containing `norn-linux-x86_64.tar.gz`, `norn-registry.tar.gz`, and `SHA256SUMS` (built by [`.github/workflows/release.yml`](.github/workflows/release.yml)). Tagged `drop-*` releases also attach the local dev host, checker WASM, `@norn/sdk`, Python client, `install.sh`, and `SHA256SUMS`.
 
 ```sh
 TAG=drop-29
@@ -153,7 +146,7 @@ bun run local --project /tmp/packs --as reviewer --port 5181
 (`.norn/dev.token`) and its reviewer (`.norn/dev.reviewer.token`). An approval
 admits against the hosted roles (`viewer`, `member`, `admin`, `owner`); a call
 it gates waits until someone other than its requester decides it, so ask in one
-Studio and decide in the reviewer's. Holding every role is not holding every
-action: an action whose `access` names a policy is decided by that policy for
-both principals, as on a hosted cell. A worked example with an approval, a law
-and an ERPNext export is [docs/build/purchase-requests.md](docs/build/purchase-requests.md).
+Studio and decide in the reviewer's. Holding every role is not holding every action: an action whose `access` names a
+policy is decided by that policy for both principals, as on a hosted cell. See
+[the Agent Handbook](docs/authoring/agent-handbook.md) for verified end-to-end
+examples with approvals, laws, and access policies.
