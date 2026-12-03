@@ -30,7 +30,7 @@ export interface BuildDiagnostic {
   readonly at?: SourceLocation
 }
 
-const FRAME = /\(?((?:file:\/\/)?[^\s()]+?):(\d+):(\d+)\)?\s*$/
+const FRAME = /\(?((?:file:\/\/)?[^\s()]+?):(\d+):\d+\)?\s*$/
 
 /**
  * The location of the first stack frame outside the builder modules: the

@@ -181,7 +181,8 @@ const IDENT = /^[a-z_]\w*$/i
 
 /** A ZEN string literal; v1 admits no escape sequences (their ZEN semantics are not qualified yet). */
 export function zenString(value: string): string {
-  if (/[\\\n\r\u0000-\u001f]/.test(value) || (value.includes("'") && value.includes('"'))) {
+  // oxlint-disable-next-line no-control-regex -- Rejects ASCII control characters in ZEN v1 string literals.
+  if (/[\\\u0000-\u001f]/.test(value) || (value.includes("'") && value.includes('"'))) {
     throw new ExprError("NORN-FLOW-EXPRESSION", `string ${JSON.stringify(value)} needs escapes, which ZEN v1 lowering does not emit`)
   }
   return value.includes("'") ? `"${value}"` : `'${value}'`
@@ -318,7 +319,7 @@ function narrowSchema(schema: ValueSchema, path: ReadonlyArray<string>): ValueSc
   const member = inner.properties[head]!
   const required = inner.required?.includes(head)
     ? inner.required
-    : [...Object.keys(inner.properties).filter((name) => name === head || inner.required?.includes(name))]
+    : Object.keys(inner.properties).filter((name) => name === head || inner.required?.includes(name))
   return { ...inner, properties: { ...inner.properties, [head]: narrowSchema(member, tail) }, required }
 }
 

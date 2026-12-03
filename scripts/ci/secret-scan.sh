@@ -2,7 +2,7 @@
 # Scan the checkout with the checksum-pinned gitleaks release.
 set -euo pipefail
 repo=$(cd "${1:-.}" && git rev-parse --show-toplevel)
-version=8.28.0 digest=a65b5253807a68ac0cafa4414031fd740aeb55f54fb7e55f386acb52e6a840eb
+version=8.30.1 digest=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
 [[ $(uname -sm) == 'Linux x86_64' ]] || { printf 'secret scan: no pinned gitleaks for %s\n' "$(uname -sm)" >&2; exit 1; }
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

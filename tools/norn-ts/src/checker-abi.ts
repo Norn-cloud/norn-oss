@@ -195,6 +195,7 @@ export async function loadChecker(dir: string | undefined = checkerPackageDir())
   const js = join(dir, "norn_checker_wasm.js")
   const wasm = join(dir, "norn_checker_wasm_bg.wasm")
   if (!existsSync(js) || !existsSync(wasm)) throw new Error(`${CHECKER_PKG_ENV}=${dir} holds no norn-checker-wasm package`)
+  // oxlint-disable-next-line no-unsanitized/method -- Local file URL verified with existsSync above.
   const abi = (await import(pathToFileURL(js).href)) as WasmModule
   abi.initSync({ module: readFileSync(wasm) })
   const explain = abi.explainArtifactSet?.bind(abi)

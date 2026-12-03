@@ -4,7 +4,7 @@ import { Diagnostics, type BuildDiagnostic, type SourceLocation } from "./diagno
 import { type EnvelopeOptions, envelope } from "./envelope.ts"
 import { type Binding, type Expr, assignmentError, ExprError, type Scope, render, typeOf, zenJson, zenString } from "./expr.ts"
 import { BudgetExceeded, ExpansionBudget, type ExpansionLimits } from "./budget.ts"
-import type { All, CatchTag, FlowDef, FnRef, Perform, RetryPolicy, Step, TaggedErrorDecl } from "./flow.ts"
+import type { CatchTag, FlowDef, FnRef, Perform, RetryPolicy, Step, TaggedErrorDecl } from "./flow.ts"
 import {
   type ObjectSchema,
   type ValueSchema,

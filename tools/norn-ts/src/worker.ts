@@ -155,7 +155,7 @@ function exactNumbers(inexact: string[]): (key: string, value: unknown, context?
   return (_key, value, context) => {
     if (typeof value !== "number") return value
     const source = context?.source
-    if (source === undefined || !/^-?(0|[1-9][0-9]*)$/.test(source) || !Number.isSafeInteger(value)) inexact.push(source ?? String(value))
+    if (source === undefined || !/^-?(?:0|[1-9]\d*)$/.test(source) || !Number.isSafeInteger(value)) inexact.push(source ?? String(value))
     return value
   }
 }

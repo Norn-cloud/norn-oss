@@ -40,7 +40,7 @@ export interface ActiveRuntimeRoot {
   readonly generationId?: string
 }
 
-const VALID_GENERATION_ID = /^[A-Za-z0-9._-]+$/
+const VALID_GENERATION_ID = /^[\w.-]+$/
 
 function isDirectory(path: string): boolean {
   try {

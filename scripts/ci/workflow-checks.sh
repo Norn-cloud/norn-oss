@@ -10,8 +10,8 @@ fetch() {
 }
 fetch actionlint https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz \
   8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
-fetch zizmor https://github.com/zizmorcore/zizmor/releases/download/v1.32.0/zizmor-x86_64-unknown-linux-gnu.tar.gz \
-  bb110cc765eca9cd7efb2e284a956be5974c60027b0970f16397d86208a9957b
+fetch zizmor https://github.com/zizmorcore/zizmor/releases/download/v1.33.1/zizmor-x86_64-unknown-linux-gnu.tar.gz \
+  3e6a301c7a820a2501915f5a9de8c0486da82bdec7965f068477538a98743d43
 "$dir/actionlint" -no-color -shellcheck= -pyflakes= .github/workflows/*.yml
 "$dir/zizmor" --quiet --quiet --offline --collect=all --strict-collection --no-config --no-ignores \
   --pedantic --no-progress --format plain .github/workflows

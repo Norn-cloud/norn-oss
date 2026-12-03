@@ -9,8 +9,8 @@
 
 export type ExactJson = null | boolean | string | readonly ExactJson[] | { readonly [key: string]: ExactJson }
 
-const NUMBER = /-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/y
-const HEX = /^[0-9a-fA-F]{4}$/
+const NUMBER = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:e[+-]?\d+)?/iy
+const HEX = /^[0-9a-f]{4}$/i
 const ESCAPES = new Set(['"', "\\", "/", "b", "f", "n", "r", "t"])
 const SPACE = /[ \t\n\r]*/y
 

@@ -67,7 +67,7 @@ export type AccessBuildResult =
   | { readonly ok: true; readonly artifact: Json }
   | { readonly ok: false; readonly diagnostics: ReadonlyArray<BuildDiagnostic> }
 
-const POLICY_ID = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/
+const POLICY_ID = /^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+$/
 
 /** Lower one access policy to its `policy` artifact (`<id>.policy`). */
 export function lowerAccess(def: AccessDef, options: EnvelopeOptions): AccessBuildResult {

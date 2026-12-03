@@ -1,10 +1,10 @@
 import { Schema } from "effect"
 
 const Alias = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,63}$/))
-const Decimal = Schema.String.check(Schema.isPattern(/^(0|[1-9][0-9]{0,11})(\.[0-9]{1,6})?$/))
+const Decimal = Schema.String.check(Schema.isPattern(/^(0|[1-9]\d{0,11})(\.\d{1,6})?$/))
 const Positive = Decimal.check(Schema.isPattern(/[1-9]/))
 const Warehouse = Schema.Literals(["a", "b"])
-const Timestamp = Schema.String.check(Schema.isPattern(/^20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/))
+const Timestamp = Schema.String.check(Schema.isPattern(/^20\d{2}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/))
 export const StockOperation = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("receipt"), warehouse: Warehouse, quantity: Positive, rate: Decimal }),
   Schema.Struct({ kind: Schema.Literal("transfer"), from: Warehouse, to: Warehouse, quantity: Positive }),

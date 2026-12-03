@@ -48,7 +48,7 @@ function principals(value: unknown, actor: string): value is DevPrincipal[] {
 }
 /** A relative path that stays inside the project: not absolute, no `..` segment. */
 function inside(value: unknown): value is string {
-  return text(value) && !isAbsolute(value) && !/^[a-zA-Z]:/.test(value) && !value.split(/[\\/]/).includes("..")
+  return text(value) && !isAbsolute(value) && !/^[a-z]:/i.test(value) && !value.split(/[\\/]/).includes("..")
 }
 
 export function parseProject(value: unknown): Project {

@@ -7,7 +7,7 @@ tasks:
     options:
       cache: false
   eslint:
-    command: "bun tools/lint/node_modules/eslint/bin/eslint.js --config tools/lint/eslint.config.js --suppressions-location tools/lint/eslint-suppressions.json --max-warnings 0"
+    command: "tools/lint/node_modules/.bin/oxlint --config tools/lint/oxlint.json --deny-warnings tools/norn-ts/src packages/norn-sdk/src packages/norn-react/src"
     inputs:
       - "/tools/lint/**/*"
       - "/tools/norn-ts/src/**/*"

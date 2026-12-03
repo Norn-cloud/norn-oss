@@ -26,7 +26,7 @@ export function projectDependencies(mode: "repository" | "published" = distribut
 /** Normalizes and validates one scaffold-relative file path, rejecting traversal, absolute paths, and `.github` segments. */
 export function normalizeScaffoldPath(rawPath: string): string {
   const slashed = rawPath.replaceAll("\\", "/")
-  if (slashed.length === 0 || slashed.includes("\0") || slashed.startsWith("/") || /^[A-Za-z]:/.test(slashed)) {
+  if (slashed.length === 0 || slashed.includes("\0") || slashed.startsWith("/") || /^[A-Z]:/i.test(slashed)) {
     throw new Error(`Refusing to scaffold invalid path "${rawPath}": scaffold paths must be non-empty relative paths.`)
   }
   const normalized = posix.normalize(slashed)
