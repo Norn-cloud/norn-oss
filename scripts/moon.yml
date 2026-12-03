@@ -96,24 +96,6 @@ tasks:
       - "rust:tests-3"
     options:
       cache: false
-  native-4:
-    command: "noop"
-    deps:
-      - "rust:tests-4"
-    options:
-      cache: false
-  native-5:
-    command: "noop"
-    deps:
-      - "rust:tests-5"
-    options:
-      cache: false
-  native-6:
-    command: "noop"
-    deps:
-      - "rust:tests-6"
-    options:
-      cache: false
   features:
     command: "noop"
     deps:
@@ -164,11 +146,7 @@ tasks:
       - "~:native-1"
       - "~:native-2"
       - "~:native-3"
-      - "~:native-4"
-      - "~:native-5"
-      - "~:native-6"
       - "~:features"
-      - "~:duckdb"
       - "~:wasm-target"
       - "~:rivet"
       - "~:lint"

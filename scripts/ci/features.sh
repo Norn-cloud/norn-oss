@@ -11,3 +11,8 @@ ensure_nextest
 "${nextest[@]}" run --locked --ignore-default-filter --no-fail-fast -p norn-canonical -p norn-checker -p norn-ui-checker --features norn-canonical/preserve-order-probe
 "${nextest[@]}" run --locked --ignore-default-filter --no-fail-fast -p norn-canonical -p norn-ir -p norn-checker -p norn-ui-checker --features serde_json/arbitrary_precision
 cargo test --locked --doc -p norn-ir --features serde_json/arbitrary_precision
+# Default pure-Rust OLAP engine (DataFusion) & daemon build check.
+cargo check --locked -p norn-cell-do --features datafusion --bin norn-olapd
+"${nextest[@]}" run --locked --ignore-default-filter --no-fail-fast \
+  -p norn-cell --features datafusion --lib \
+  -E 'test(/^analytics::datafusion::/)'
