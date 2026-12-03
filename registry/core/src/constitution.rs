@@ -1,5 +1,6 @@
-//! L1 constitution (decision 2026-11-29; #1450 item 9): the seven concepts,
-//! generated read-only from the kernel and IR contracts that own them.
+//! L1 constitution (decision 2026-11-29; #1450 item 9; #47): all seven
+//! concepts, generated read-only from the kernel and IR contracts that own
+//! them.
 //!
 //! Each bound concept lists the fields of its source types through
 //! [`source_fields!`], whose destructuring pattern names every field: adding,
@@ -8,17 +9,20 @@
 //! are listed with `skip`. No concept property is defined here that its
 //! source type does not have.
 //!
-//! Three concepts or roles have no kernel contract yet and are [`PENDING`],
-//! bound to nothing: Agent (principal and delegation chain), Evidence (issuer,
-//! version, digest and acceptance frontier) and the Observation time roles
-//! (phenomenon time, result time, knowledge frontier). The kernel lane adds
-//! those contracts; until then the laws that need them (C2, C3, C4) are not
-//! claimed.
+//! All seven concepts (`core.Occurrence`, `core.Change`, `core.Observation`
+//! with C2 time roles, `core.Principal` for C3 verified attribution,
+//! `core.Evidence` for C4 relative knowledge, `core.Measure`, and
+//! `core.Entitlement`) and all eight constitution laws (C1–C8) are bound and
+//! enforced with joint witnesses (`PENDING` is empty).
 
 use norn_ir::entitlement::Entitlement;
 use norn_ir::provenance::SourceRecordRef;
 use norn_ir::quantity_ledger::EvaluatedLedgerLeg;
 use norn_ir::{UnitRef, UnitSystem};
+use norn_kernel::authz::ActorKind;
+use norn_kernel::constitution::{
+    CommitAttributionProjection, EvidenceRefProjection, ObservationTimeRoles, VerifiedDelegation,
+};
 use norn_kernel::snapshot_observe::ObservationEvent;
 use norn_kernel::{CommitReceipt, FactWrite, LinkWrite, ObservationId};
 use serde_json::{Value, json};
@@ -76,25 +80,9 @@ pub(super) struct Pending {
     pub(super) laws: &'static [&'static str],
 }
 
-/// The constitution's unbound concepts and roles. Generating them before their
-/// contracts exist would be a registry-side definition, which L1 forbids.
-pub(super) const PENDING: [Pending; 3] = [
-    Pending {
-        name: "core.Agent",
-        needs: "a kernel principal with its verified delegation chain in the commit receipt",
-        laws: &["C3"],
-    },
-    Pending {
-        name: "core.Evidence",
-        needs: "a kernel evidence reference bound to issuer, version, digest and local acceptance frontier",
-        laws: &["C4"],
-    },
-    Pending {
-        name: "core.Observation.time_roles",
-        needs: "optional phenomenon time, result time and knowledge frontier on the observation contract",
-        laws: &["C2"],
-    },
-];
+/// The constitution's unbound concepts and roles. Empty once all seven
+/// concepts and their kernel contracts are bound (C1–C8).
+pub(super) const PENDING: [Pending; 0] = [];
 
 /// How a constitution law is held today.
 pub(super) enum LawStatus {
@@ -134,22 +122,42 @@ pub(super) const LAWS: [Law; 8] = [
     Law {
         id: "C2",
         statement: "phenomenon time, result time and knowledge frontier stay separate; forecast targets may be in the future",
-        status: LawStatus::Pending {
-            needs: "core.Observation.time_roles (kernel contract)",
+        status: LawStatus::Enforced {
+            by: &[
+                "constitution.c2.improper_interval",
+                "constitution.c2.null_time_roles",
+            ],
+            admits: "norn-cell::constitution::c2_time_roles_stay_separate_and_allow_forecasts",
+            refuses: &["norn-cell::constitution::c2_time_roles_stay_separate_and_allow_forecasts"],
         },
     },
     Law {
         id: "C3",
         statement: "every change is attributed to an agent through a verified delegation chain",
-        status: LawStatus::Pending {
-            needs: "core.Agent (kernel principal and delegation chain)",
+        status: LawStatus::Enforced {
+            by: &[
+                "constitution.c3.unverified_delegation",
+                "constitution.c3.invalid_accountable_delegator",
+            ],
+            admits: "norn-cell::constitution::c3_commit_attribution_requires_verified_delegation",
+            refuses: &[
+                "norn-cell::constitution::c3_commit_attribution_requires_verified_delegation",
+            ],
         },
     },
     Law {
         id: "C4",
         statement: "knowledge is relative to the deciding party: foreign evidence is bound to its issuer, version and local acceptance frontier",
-        status: LawStatus::Pending {
-            needs: "core.Evidence (kernel evidence reference)",
+        status: LawStatus::Enforced {
+            by: &[
+                "constitution.c4.empty_issuer",
+                "constitution.c4.empty_source_version",
+                "constitution.c4.malformed_digest",
+            ],
+            admits: "norn-cell::constitution::c4_evidence_bound_to_issuer_version_digest_and_frontier",
+            refuses: &[
+                "norn-cell::constitution::c4_evidence_bound_to_issuer_version_digest_and_frontier",
+            ],
         },
     },
     Law {
@@ -263,20 +271,43 @@ fn envelope(artifact_id: &str, title: &str, source_path: &str, mut payload: Valu
     })
 }
 
+fn nullable_properties(projections: Vec<Projection>, prefix: &str) -> Vec<Value> {
+    projections
+        .into_iter()
+        .filter_map(|(field, kind)| {
+            kind.map(|kind| {
+                json!({
+                    "id": format!("{prefix}{field}"),
+                    "type": kind,
+                    "constraints": { "nullable": true }
+                })
+            })
+        })
+        .collect()
+}
+
 /// Occurrence: a committed command, read from [`CommitReceipt`].
 fn occurrence() -> Value {
-    let fields = source_fields!(CommitReceipt {
+    let required = source_fields!(CommitReceipt {
         seq => Some(integer()),
         written => Some(json_ext()),
         linked => Some(json_ext()),
         attribution => SKIP,
     });
+    let optional = source_fields!(CommitReceipt {
+        seq => SKIP,
+        written => SKIP,
+        linked => SKIP,
+        attribution => Some(json_ext()),
+    });
+    let mut props = properties(required, "");
+    props.extend(nullable_properties(optional, ""));
     interface(
         "core.Occurrence",
         "Occurrence",
-        "L1 constitution: a committed command, as its commit receipt records it (ledger position, written object versions, written link versions). Generated from norn_kernel::CommitReceipt; read-only.",
+        "L1 constitution: a committed command, as its commit receipt records it (ledger position, written object versions, written link versions, optional verified C3 attribution). Generated from norn_kernel::CommitReceipt; read-only.",
         &[],
-        &properties(fields, ""),
+        &props,
     )
 }
 
@@ -306,8 +337,9 @@ fn change() -> Value {
     )
 }
 
-/// Observation: an observed record and its source, read from
-/// [`ObservationId`], [`SourceRecordRef`] and [`ObservationEvent`].
+/// Observation: an observed record, its source and its C2 time roles, read from
+/// [`ObservationId`], [`SourceRecordRef`], [`ObservationEvent`] and
+/// [`ObservationTimeRoles`].
 fn observation() -> Value {
     #[allow(dead_code, reason = "compile-time shape check only")]
     fn shape(event: &ObservationEvent, id: &ObservationId) {
@@ -326,15 +358,109 @@ fn observation() -> Value {
         system => Some(text()),
         record => Some(text()),
     });
-    let mut properties = vec![json!({ "id": "observation_id", "type": { "kind": "text" } })];
-    properties.extend(self::properties(source, "source_"));
+    let time_roles: Vec<Projection> = source_fields!(ObservationTimeRoles {
+        phenomenon => Some(json_ext()),
+        result => Some(integer()),
+        knowledge_frontier => Some(integer()),
+    })
+    .into_iter()
+    .map(|(field, kind)| {
+        let id = match field {
+            "phenomenon" => "phenomenon_time",
+            "result" => "result_time",
+            other => other,
+        };
+        (id, kind)
+    })
+    .collect();
+    let mut props = vec![json!({ "id": "observation_id", "type": { "kind": "text" } })];
+    props.extend(properties(source, "source_"));
+    props.extend(nullable_properties(time_roles, ""));
     interface(
         "core.Observation",
         "Observation",
-        "L1 constitution: an immutable observed record and the source record it came from. Generated from norn_kernel::ObservationId, norn_kernel::snapshot_observe::ObservationEvent and norn_ir::provenance::SourceRecordRef; read-only. C1: never also a Change. Its time roles (phenomenon time, result time, knowledge frontier) are pending a kernel contract.",
+        "L1 constitution: an immutable observed record, the source record it came from and its C2 time roles (phenomenon time, result time, knowledge frontier). Generated from norn_kernel::ObservationId, norn_kernel::snapshot_observe::ObservationEvent, norn_kernel::constitution::ObservationTimeRoles and norn_ir::provenance::SourceRecordRef; read-only. C1: never also a Change.",
         &["core.Change"],
-        &properties,
+        &props,
     )
+}
+
+fn actor_kinds() -> Vec<&'static str> {
+    [
+        ActorKind::User,
+        ActorKind::Agent,
+        ActorKind::System,
+        ActorKind::Service,
+    ]
+    .iter()
+    .map(|kind| match kind {
+        ActorKind::User => "user",
+        ActorKind::Agent => "agent",
+        ActorKind::System => "system",
+        ActorKind::Service => "service",
+    })
+    .collect()
+}
+
+/// Principal: an authenticated actor and its verified C3 delegation chain, read
+/// from [`CommitAttributionProjection`], [`ActorKind`] and [`VerifiedDelegation`].
+fn principal() -> Value {
+    #[allow(dead_code, reason = "compile-time shape check only")]
+    fn delegation_shape(delegation: &VerifiedDelegation) {
+        match delegation {
+            VerifiedDelegation::Direct => {}
+        }
+    }
+    let required = source_fields!(CommitAttributionProjection {
+        principal => Some(text()),
+        actor_kind => Some(enumeration(&actor_kinds())),
+        acting_session => SKIP,
+        accountable_delegator => SKIP,
+        delegation => Some(json_ext()),
+    });
+    let optional = source_fields!(CommitAttributionProjection {
+        principal => SKIP,
+        actor_kind => SKIP,
+        acting_session => Some(text()),
+        accountable_delegator => Some(text()),
+        delegation => SKIP,
+    });
+    let mut props = properties(required, "");
+    props.extend(nullable_properties(optional, ""));
+    let mut root = interface(
+        "core.Principal",
+        "Principal",
+        "L1 constitution: an authenticated principal, its actor kind, optional acting session, optional accountable delegator and verified delegation chain (C3). Generated from norn_kernel::constitution::CommitAttribution; read-only.",
+        &[],
+        &props,
+    );
+    if let Some(iface) = root["payload"]["interface"].as_object_mut() {
+        iface["role"] = json!("thing");
+    }
+    root
+}
+
+/// Evidence: a reference to foreign evidence bound to issuer, source version,
+/// content digest and local acceptance frontier (C4), read from
+/// [`EvidenceRefProjection`].
+fn evidence() -> Value {
+    let fields = source_fields!(EvidenceRefProjection {
+        issuer => Some(text()),
+        source_version => Some(text()),
+        digest => Some(text()),
+        accepted_at => Some(integer()),
+    });
+    let mut root = interface(
+        "core.Evidence",
+        "Evidence",
+        "L1 constitution: foreign evidence bound to its issuer, issuer source version, content digest and local acceptance frontier (C4). Generated from norn_kernel::constitution::EvidenceRef; read-only.",
+        &[],
+        &properties(fields, ""),
+    );
+    if let Some(iface) = root["payload"]["interface"].as_object_mut() {
+        iface.remove("role");
+    }
+    root
 }
 
 /// Measure: an exact amount in a declared unit, read from [`UnitRef`] and
@@ -415,6 +541,8 @@ pub(super) fn artifacts() -> Vec<(&'static str, Value)> {
         ("core.Occurrence.interface.json", occurrence()),
         ("core.Change.interface.json", change()),
         ("core.Observation.interface.json", observation()),
+        ("core.Principal.interface.json", principal()),
+        ("core.Evidence.interface.json", evidence()),
         ("core.Measure.interface.json", measure()),
         ("core.Entitlement.entity.json", entitlement()),
     ]

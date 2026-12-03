@@ -15,7 +15,7 @@
   "payload": {
     "interface": {
       "name": "core.Occurrence",
-      "description": "L1 constitution: a committed command, as its commit receipt records it (ledger position, written object versions, written link versions). Generated from norn_kernel::CommitReceipt; read-only.",
+      "description": "L1 constitution: a committed command, as its commit receipt records it (ledger position, written object versions, written link versions, optional verified C3 attribution). Generated from norn_kernel::CommitReceipt; read-only.",
       "role": "happening",
       "properties": [
         {
@@ -34,6 +34,15 @@
           "id": "linked",
           "type": {
             "kind": "json-ext"
+          }
+        },
+        {
+          "id": "attribution",
+          "type": {
+            "kind": "json-ext"
+          },
+          "constraints": {
+            "nullable": true
           }
         }
       ]

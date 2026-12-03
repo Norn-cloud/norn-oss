@@ -285,6 +285,42 @@ impl CommitAttribution {
     }
 }
 
+/// Read-only structural projection of [`CommitAttribution`] for L1 constitution
+/// generation (C3). Destructuring [`CommitAttribution`] in [`From`] locks every
+/// field at compile time without weakening [`CommitAttribution::verified`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitAttributionProjection {
+    /// The authenticated principal's subject id.
+    pub principal: String,
+    /// The authenticated principal's actor kind.
+    pub actor_kind: ActorKind,
+    /// The agent session the principal acted in, when present.
+    pub acting_session: Option<String>,
+    /// The accountable person who answers for the act, when named.
+    pub accountable_delegator: Option<String>,
+    /// The verified delegation chain.
+    pub delegation: VerifiedDelegation,
+}
+
+impl From<&CommitAttribution> for CommitAttributionProjection {
+    fn from(value: &CommitAttribution) -> Self {
+        let CommitAttribution {
+            principal,
+            actor_kind,
+            acting_session,
+            accountable_delegator,
+            delegation,
+        } = value;
+        Self {
+            principal: principal.clone(),
+            actor_kind: *actor_kind,
+            acting_session: acting_session.clone(),
+            accountable_delegator: accountable_delegator.clone(),
+            delegation: *delegation,
+        }
+    }
+}
+
 fn checked_accountable(person: Option<&str>) -> Result<Option<String>, ConstitutionError> {
     match person {
         None => Ok(None),
@@ -418,6 +454,38 @@ impl EvidenceRef {
     #[must_use]
     pub const fn accepted_at(&self) -> LogicalTime {
         self.accepted_at
+    }
+}
+
+/// Read-only structural projection of [`EvidenceRef`] for L1 constitution
+/// generation (C4). Destructuring [`EvidenceRef`] in [`From`] locks every field
+/// at compile time without weakening [`EvidenceRef::new`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvidenceRefProjection {
+    /// The issuer of the evidence.
+    pub issuer: String,
+    /// The issuer's version of the source the evidence came from.
+    pub source_version: String,
+    /// The evidence's content digest.
+    pub digest: Digest,
+    /// The local knowledge cut at which this cell accepted the evidence.
+    pub accepted_at: LogicalTime,
+}
+
+impl From<&EvidenceRef> for EvidenceRefProjection {
+    fn from(value: &EvidenceRef) -> Self {
+        let EvidenceRef {
+            issuer,
+            source_version,
+            digest,
+            accepted_at,
+        } = value;
+        Self {
+            issuer: issuer.clone(),
+            source_version: source_version.clone(),
+            digest: digest.clone(),
+            accepted_at: *accepted_at,
+        }
     }
 }
 
