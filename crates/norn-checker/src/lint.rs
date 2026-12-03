@@ -99,6 +99,15 @@ pub fn lint_artifact_set_with(
     out
 }
 
+/// Run only the mapping-coverage lint rules (`NORN-MAP-001`..`NORN-MAP-003`)
+/// over `input`. Mapping admission calls this per mapping so it does not rerun
+/// naming, duplicate, provenance, smell, and gap lints.
+#[must_use]
+pub fn lint_mapping_coverage_only(input: &LintInput<'_>) -> Vec<Diagnostic> {
+    let set = LintSet::new(input);
+    mapping::lint_mapping_coverage(&set)
+}
+
 /// The lowest severity that fails a lint run (Spectral's `--fail-severity`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FailSeverity {

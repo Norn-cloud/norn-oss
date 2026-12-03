@@ -13,7 +13,7 @@ use norn_ir::{ArtifactEnvelope, ArtifactKind, ArtifactPayload};
 use super::{CompiledMapping, MappingModel, check_mapping_local, codes, compile_mapping};
 use crate::entity_scopes::{ScopedView, ScopedViews};
 use crate::lint::mapping::codes as lint_codes;
-use crate::lint::{LintInput, lint_artifact_set};
+use crate::lint::{LintInput, MappingCoverage, lint_mapping_coverage_only};
 use crate::property_types::error;
 use crate::receipt::ArtifactRef;
 use crate::source_schema::check_source_schema;
@@ -809,6 +809,35 @@ fn compile_checked(
     }
 }
 
+/// Compile every ordinary candidate `mapping` artifact (without rerunning
+/// inner generated-action admission) and return their combined
+/// [`MappingCoverage`] entries for read-only ontology lint
+/// (`NORN-MAP-001`..`NORN-MAP-003`, `NORN-SRC-003`).
+#[must_use]
+pub fn collect_mapping_coverage(
+    artifacts: &[ArtifactEnvelope],
+    base: &[ArtifactEnvelope],
+) -> Vec<MappingCoverage> {
+    let mut views = ScopedViews::new(artifacts, base, &BTreeSet::new());
+    let mut out = Vec::new();
+    for artifact in artifacts {
+        let Some(document) = mapping_payload(artifact) else {
+            continue;
+        };
+        let view = views.of(artifact);
+        let Ok(model) = MappingModel::of(view) else {
+            continue;
+        };
+        let Ok(source) = resolve_source(&document, artifacts, base) else {
+            continue;
+        };
+        if let Ok(compiled) = compile_mapping(artifact, &document, &source, &model) {
+            out.extend(compiled.coverage().iter().cloned());
+        }
+    }
+    out
+}
+
 /// The coverage rules of the ontology lint over a compiled
 /// mapping: an unknown target member, or a required member neither mapped
 /// nor declared a gap, refuses the mapping.
@@ -818,7 +847,7 @@ fn coverage_findings(
     view: &ScopedView<'_>,
 ) -> Vec<Diagnostic> {
     let owned = |set: &[&ArtifactEnvelope]| set.iter().map(|a| (*a).clone()).collect::<Vec<_>>();
-    lint_artifact_set(&LintInput {
+    lint_mapping_coverage_only(&LintInput {
         artifacts: &owned(view.candidates()),
         base: &owned(view.installed()),
         coverage: compiled.coverage(),

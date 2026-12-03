@@ -22,8 +22,6 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use ed25519_dalek::{Signer, SigningKey};
 use norn_api::provision::PROVISION_PATH;
 use norn_api::scope::CellScope;
 use norn_cell::StoreOptions;
@@ -45,27 +43,13 @@ fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-fn key() -> SigningKey {
-    SigningKey::from_bytes(&[1; 32])
-}
-
-fn jwks() -> String {
-    json!({ "keys": [{ "kty": "OKP", "crv": "Ed25519", "alg": "EdDSA", "kid": "k1",
-                       "x": URL_SAFE_NO_PAD.encode(key().verifying_key().as_bytes()) }] })
-    .to_string()
-}
+use super::provision::{jwks, sign_bearer};
 
 fn owner(org: &str) -> String {
     let claims = json!({ "iss": ISSUER, "aud": "norn-host", "sub": format!("owner-of-{org}"),
             "iat": NOW - 10, "exp": NOW + 290,
             "norn": { "kind": "user", "org": org, "role": "owner", "amr": "password" } });
-    let head = URL_SAFE_NO_PAD.encode(json!({ "alg": "EdDSA", "kid": "k1" }).to_string());
-    let body = URL_SAFE_NO_PAD.encode(claims.to_string());
-    let signature = key().sign(format!("{head}.{body}").as_bytes());
-    format!(
-        "Bearer {head}.{body}.{}",
-        URL_SAFE_NO_PAD.encode(signature.to_bytes())
-    )
+    sign_bearer(&claims)
 }
 
 /// The tenant's submission: every pack artifact outside the base and the

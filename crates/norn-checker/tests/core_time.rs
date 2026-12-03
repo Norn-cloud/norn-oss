@@ -16,8 +16,7 @@ use norn_ir::{
     PropertyTypeName, RuntimeValue,
 };
 
-fn catalog() -> Vec<PropertyTypeDef> {
-    let pack = time::pack().expect("typed core.time pack");
+pub(crate) fn admitted_catalog(pack: norn_ir::ArtifactEnvelope) -> Vec<PropertyTypeDef> {
     pack.validate().expect("ordinary entity admission");
     let ArtifactPayload::Entity(payload) = pack.payload else {
         panic!("entity catalog")
@@ -28,13 +27,17 @@ fn catalog() -> Vec<PropertyTypeDef> {
     root.property_types
 }
 
-fn property(name: &str) -> EffectiveProperty {
+pub(crate) fn catalog_ref_property(
+    id: &str,
+    type_name: String,
+    catalog: &[PropertyTypeDef],
+) -> EffectiveProperty {
     EffectiveProperty::from_declared_property(
         &Property {
-            id: PropertyId("value".to_owned()),
+            id: PropertyId(id.to_owned()),
             description: None,
             property_type: PropertyType::Ref {
-                name: PropertyTypeName(format!("core.time.{name}")),
+                name: PropertyTypeName(type_name),
                 additivity: norn_ir::PropertyAdditivity::Undeclared {},
                 unit_source: Vec::new(),
             },
@@ -46,8 +49,16 @@ fn property(name: &str) -> EffectiveProperty {
             origin: None,
             immutable_after_create: false,
         },
-        &catalog(),
+        catalog,
     )
+}
+
+fn catalog() -> Vec<PropertyTypeDef> {
+    admitted_catalog(time::pack().expect("typed core.time pack"))
+}
+
+fn property(name: &str) -> EffectiveProperty {
+    catalog_ref_property("value", format!("core.time.{name}"), &catalog())
 }
 
 #[test]

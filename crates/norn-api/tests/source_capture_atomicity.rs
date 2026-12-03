@@ -29,7 +29,7 @@
     clippy::panic,
     reason = "SOURCE-CAPTURE-1 atomic source capture regressions"
 )]
-mod tests {
+pub(super) mod tests {
     use std::collections::{BTreeMap, BTreeSet};
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
@@ -196,7 +196,9 @@ mod tests {
         set
     }
 
-    fn admit_and_model(artifacts: &[ArtifactEnvelope]) -> (Model, InstalledDefinitionInput) {
+    pub(crate) fn admit_and_model(
+        artifacts: &[ArtifactEnvelope],
+    ) -> (Model, InstalledDefinitionInput) {
         let (base, candidate): (Vec<_>, Vec<_>) = artifacts
             .iter()
             .cloned()

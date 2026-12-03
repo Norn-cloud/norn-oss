@@ -61,10 +61,11 @@ pub fn analyze_ontology_lint_json(
     let artifacts = parse_array("artifacts", artifacts_json)?;
     let envelopes = envelopes_or_invalid("artifacts", &artifacts)?;
     let base_envelopes = parse_context_base(context_json)?;
+    let coverage = norn_checker::mapping::collect_mapping_coverage(&envelopes, &base_envelopes);
     let findings = norn_checker::lint::lint_artifact_set(&norn_checker::lint::LintInput {
         artifacts: &envelopes,
         base: &base_envelopes,
-        coverage: &[],
+        coverage: &coverage,
     });
     let diagnostics: Vec<serde_json::Value> = findings
         .iter()

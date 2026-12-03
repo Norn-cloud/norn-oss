@@ -90,3 +90,31 @@ pub fn crash_image(from: &Path, to: &Path) {
         }
     }
 }
+
+/// Restore `exporter` into `target` with `scope` and the exporter's own
+/// verified cell identity bindings (`cell_id`, `cell_identity_format`).
+#[cfg(feature = "native")]
+pub async fn restore_with_source_identity(
+    exporter: &mut norn_cell::export::Exporter,
+    target: &Path,
+    model: Model,
+    scope: &str,
+) -> Result<norn_cell::RestoreReport, norn_cell::RestoreError> {
+    let mut expected = std::collections::BTreeMap::from([("scope".to_owned(), scope.to_owned())]);
+    let source = exporter.verify().await.expect("source identity");
+    expected.extend(["cell_id", "cell_identity_format"].map(|key| {
+        (
+            key.to_owned(),
+            source.bindings.get(key).expect("binding").clone(),
+        )
+    }));
+    norn_cell::CellStore::restore_from(
+        exporter,
+        target,
+        model,
+        scope,
+        &expected,
+        norn_cell::StoreOptions::default(),
+    )
+    .await
+}

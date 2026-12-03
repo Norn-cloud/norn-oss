@@ -242,8 +242,12 @@ fn collect_wired_transitions(set: &LintSet<'_>) -> WiredTransitions {
             | ArtifactPayload::Model(_) => {}
         }
     }
-    for (_artifact, output) in fact_decisions(set.candidates.iter()) {
-        if let Some(schema) = FactSchema::of(&output)
+    for (artifact, output) in fact_decisions(set.candidates.iter()) {
+        if let Some(emitted) = crate::lifecycle_writes::rule_emitted_transitions(artifact) {
+            for (type_name, lifecycle, transition) in emitted {
+                record_fired_transition(set, &type_name, &lifecycle, &transition, &mut wired);
+            }
+        } else if let Some(schema) = FactSchema::of(&output)
             && schema.ops().contains(&FactChangeOp::Transition)
         {
             for type_name in schema.values("objectType").unwrap_or_default() {

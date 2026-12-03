@@ -40,7 +40,10 @@ use norn_testkit::proptest::prelude::*;
 use serde_json::json;
 use std::convert::Infallible;
 
-use super::support::{Cell, new_cell as cell};
+use crate::support::{
+    Cell, add_link, commit_links, commit_writes, commit_writes_and_links, main_turn,
+    new_cell as cell, put_fact, remove_link,
+};
 
 const ORDER: &str = "commerce.SalesOrder";
 const BIG: &str = "commerce.BigOrder";
@@ -144,16 +147,11 @@ fn timestamp_guard_type(guard: &str) -> Vec<ObjectTypeDef> {
 
 fn seed_timestamp_guard_row(cell: &mut Cell, id: &str, a: &str, b: &str) -> FactKey {
     let row = key("temporal.Guarded", id);
-    cell.commit(CellCommit {
-        writes: vec![FactWrite {
-            key: row.clone(),
-            expected: FactVersion::ABSENT,
-            mutation: FactMutation::Put {
-                values: record(json!({ "status": "draft", "a": a, "b": b })),
-            },
-        }],
-        ..CellCommit::empty()
-    })
+    cell.commit(commit_writes(vec![put_fact(
+        row.clone(),
+        FactVersion::ABSENT,
+        record(json!({ "status": "draft", "a": a, "b": b })),
+    )]))
     .unwrap();
     row
 }
@@ -183,12 +181,7 @@ fn record(value: serde_json::Value) -> JsonObject {
 }
 
 fn turn(id: &str) -> DecisionTurn {
-    DecisionTurn {
-        id: id.to_owned(),
-        now: LogicalTime::from_millis(1_000),
-        world: World::Main,
-        consumes: None,
-    }
+    main_turn(id.to_owned(), 1_000)
 }
 
 fn key(object_type: &str, key: &str) -> FactKey {
@@ -310,13 +303,7 @@ fn decision_result_is_one_prepared_transition() {
     let expected: CellCommit<FactEvent, JsonObject, JsonObject> = CellCommit {
         consumes: None,
         reads: vec![],
-        writes: vec![FactWrite {
-            key: so1.clone(),
-            expected: FactVersion(1),
-            mutation: FactMutation::Put {
-                values: submitted.clone(),
-            },
-        }],
+        writes: vec![put_fact(so1.clone(), FactVersion(1), submitted.clone())],
         events: vec![
             FactEvent::Transitioned {
                 key: so1.clone(),
@@ -1450,14 +1437,11 @@ fn decision_commit_corresponds_to_checker_action_firing() {
         let catalog = TypeCatalog::new(&types);
         let mut cell = cell();
         let object = key(object_type, &id);
-        cell.commit(CellCommit {
-            writes: vec![FactWrite {
-                key: object.clone(),
-                expected: FactVersion::ABSENT,
-                mutation: FactMutation::Put { values },
-            }],
-            ..CellCommit::empty()
-        })
+        cell.commit(commit_writes(vec![put_fact(
+            object.clone(),
+            FactVersion::ABSENT,
+            values,
+        )]))
         .unwrap();
         let slice = load_slice(&cell, [object]).unwrap();
         let lifecycle = effect["lifecycle"].clone();
@@ -1538,16 +1522,11 @@ fn decision_missing_state_is_an_undeclared_write_before_the_transition_id() {
     let catalog = TypeCatalog::new(&types);
     let mut cell = cell();
     let stateless = key(ORDER, "SO-X");
-    cell.commit(CellCommit {
-        writes: vec![FactWrite {
-            key: stateless.clone(),
-            expected: FactVersion::ABSENT,
-            mutation: FactMutation::Put {
-                values: record(json!({ "order_no": "SO-X", "amount": 5 })),
-            },
-        }],
-        ..CellCommit::empty()
-    })
+    cell.commit(commit_writes(vec![put_fact(
+        stateless.clone(),
+        FactVersion::ABSENT,
+        record(json!({ "order_no": "SO-X", "amount": 5 })),
+    )]))
     .unwrap();
     let slice = load_slice(&cell, [stateless]).unwrap();
     for name in ["ship", "submit"] {
@@ -1877,16 +1856,11 @@ fn decision_unresolved_lifecycle_fails_closed() {
     let catalog = TypeCatalog::new(&types).with_extensions([&extension]);
     let mut cell = cell();
     let ticket = key("commerce.TieredTicket", "T-2");
-    cell.commit(CellCommit {
-        writes: vec![FactWrite {
-            key: ticket.clone(),
-            expected: FactVersion::ABSENT,
-            mutation: FactMutation::Put {
-                values: record(json!({ "title": "x", "tier": "bronze" })),
-            },
-        }],
-        ..CellCommit::empty()
-    })
+    cell.commit(commit_writes(vec![put_fact(
+        ticket.clone(),
+        FactVersion::ABSENT,
+        record(json!({ "title": "x", "tier": "bronze" })),
+    )]))
     .unwrap();
     let slice = load_slice(&cell, [ticket]).unwrap();
     let cases = [
@@ -2183,19 +2157,14 @@ fn lean_l1_lifecycle_corpus_matches_real_commit() {
         let accepted: bool = fields[3].parse().unwrap();
         let mut cell = cell();
         let object = key(ORDER, "lean");
-        cell.commit(CellCommit {
-            writes: vec![FactWrite {
-                key: object.clone(),
-                expected: FactVersion::ABSENT,
-                mutation: FactMutation::Put {
-                    values: record(json!({
-                        "order_no": "lean", "amount": amount, "approver": "",
-                        "status": fields[1]
-                    })),
-                },
-            }],
-            ..CellCommit::empty()
-        })
+        cell.commit(commit_writes(vec![put_fact(
+            object.clone(),
+            FactVersion::ABSENT,
+            record(json!({
+                "order_no": "lean", "amount": amount, "approver": "",
+                "status": fields[1]
+            })),
+        )]))
         .unwrap();
         let before = visible(&cell, std::slice::from_ref(&object));
         let result = decide(
@@ -2225,10 +2194,7 @@ fn lean_l1_lifecycle_corpus_matches_real_commit() {
 
 #[test]
 fn complete_partition_reads_fence_insertion_removal_and_member_updates() {
-    use norn_kernel::{
-        EnvelopeLimits, LinkKey, LinkMutation, LinkWrite, ResourceLimitProfile,
-        load_partition_slice,
-    };
+    use norn_kernel::{EnvelopeLimits, LinkKey, ResourceLimitProfile, load_partition_slice};
     let definitions: Vec<ObjectTypeDef> =
         vec![serde_json::from_value(json!({
         "name": "capacity.Node", "properties": [{"id": "amount", "type": {"kind": "integer"}}],
@@ -2240,13 +2206,7 @@ fn complete_partition_reads_fence_insertion_removal_and_member_updates() {
         .map(|id| key("capacity.Node", id))
         .to_vec();
     let link = |target: &FactKey| LinkKey::new(keys[0].clone(), "members", target.clone());
-    let edge = |target: &FactKey| LinkWrite {
-        key: link(target),
-        expected: FactVersion::ABSENT,
-        mutation: LinkMutation::Add {
-            values: JsonObject::new(),
-        },
-    };
+    let edge = |target: &FactKey| add_link(link(target), FactVersion::ABSENT, JsonObject::new());
     for (initial_member, race) in [
         (false, "insert"),
         (true, "insert"),
@@ -2255,24 +2215,22 @@ fn complete_partition_reads_fence_insertion_removal_and_member_updates() {
         (true, "none"),
     ] {
         let mut cell = cell().with_types(definitions.clone());
-        cell.commit(CellCommit {
-            writes: keys
-                .iter()
-                .map(|key| FactWrite {
-                    key: key.clone(),
-                    expected: FactVersion::ABSENT,
-                    mutation: FactMutation::Put {
-                        values: record(json!({"amount": 5})),
-                    },
+        cell.commit(commit_writes_and_links(
+            keys.iter()
+                .map(|key| {
+                    put_fact(
+                        key.clone(),
+                        FactVersion::ABSENT,
+                        record(json!({"amount": 5})),
+                    )
                 })
                 .collect(),
-            links: if initial_member {
+            if initial_member {
                 vec![edge(&keys[1])]
             } else {
                 vec![]
             },
-            ..CellCommit::empty()
-        })
+        ))
         .unwrap();
         let mut short = ResourceLimitProfile::norn_limits_v1().slice;
         short.max_records = 1;
@@ -2343,18 +2301,14 @@ fn complete_partition_reads_fence_insertion_removal_and_member_updates() {
         let mut concurrent = CellCommit::empty();
         match race {
             "insert" => concurrent.links.push(edge(&keys[2])),
-            "remove" => concurrent.links.push(LinkWrite {
-                key: link(&keys[1]),
-                expected: FactVersion(1),
-                mutation: LinkMutation::Remove,
-            }),
-            "update" => concurrent.writes.push(FactWrite {
-                key: keys[1].clone(),
-                expected: FactVersion(1),
-                mutation: FactMutation::Put {
-                    values: record(json!({"amount": 4})),
-                },
-            }),
+            "remove" => concurrent
+                .links
+                .push(remove_link(link(&keys[1]), FactVersion(1))),
+            "update" => concurrent.writes.push(put_fact(
+                keys[1].clone(),
+                FactVersion(1),
+                record(json!({"amount": 4})),
+            )),
             _ => unreachable!(),
         }
         cell.commit(concurrent).unwrap();
@@ -2442,10 +2396,7 @@ impl CellHost for PagedFoldHost {
 #[test]
 fn fold_membership_refuses_paginated_prefix_and_fences_empty_and_populated_sets() {
     use norn_decisions::{AdmittedDecision, DecisionBinding, evaluate, value_from_runtime};
-    use norn_kernel::{
-        EnvelopeLimits, LinkKey, LinkMutation, LinkWrite, ResourceLimitProfile,
-        load_partition_slice,
-    };
+    use norn_kernel::{EnvelopeLimits, LinkKey, ResourceLimitProfile, load_partition_slice};
     use std::collections::BTreeMap;
     let artifacts: Vec<serde_json::Value> = serde_json::from_str(include_str!(
         "../../norn-decisions/tests/fixtures/typed-ordered-fold.json"
@@ -2485,12 +2436,12 @@ fn fold_membership_refuses_paginated_prefix_and_fences_empty_and_populated_sets(
     let definitions = vec![definition];
     let catalog = TypeCatalog::new(&definitions);
     let keys = ["pool", "a", "b", "unrelated"].map(|id| key("example.Accumulation", id));
-    let edge = |target: &FactKey| LinkWrite {
-        key: LinkKey::new(keys[0].clone(), "members", target.clone()),
-        expected: FactVersion::ABSENT,
-        mutation: LinkMutation::Add {
-            values: JsonObject::new(),
-        },
+    let edge = |target: &FactKey| {
+        add_link(
+            LinkKey::new(keys[0].clone(), "members", target.clone()),
+            FactVersion::ABSENT,
+            JsonObject::new(),
+        )
     };
     for (count, page_size, insert) in [
         (0, None, false),
@@ -2508,21 +2459,19 @@ fn fold_membership_refuses_paginated_prefix_and_fences_empty_and_populated_sets(
             commits: 0,
         };
         host.cell
-            .commit(CellCommit {
-                writes: keys
-                    .iter()
+            .commit(commit_writes_and_links(
+                keys.iter()
                     .zip([99, 2, 3, 99])
-                    .map(|(key, total)| FactWrite {
-                        key: key.clone(),
-                        expected: FactVersion::ABSENT,
-                        mutation: FactMutation::Put {
-                            values: record(json!({"id":key.key,"total":total,"count":0})),
-                        },
+                    .map(|(key, total)| {
+                        put_fact(
+                            key.clone(),
+                            FactVersion::ABSENT,
+                            record(json!({"id":key.key,"total":total,"count":0})),
+                        )
                     })
                     .collect(),
-                links: keys.iter().skip(1).take(count).map(edge).collect(),
-                ..CellCommit::empty()
-            })
+                keys.iter().skip(1).take(count).map(edge).collect(),
+            ))
             .unwrap();
         let before = visible(&host.cell, &keys);
         let ledger_before = host.cell.ledger().len();
@@ -2592,10 +2541,7 @@ fn fold_membership_refuses_paginated_prefix_and_fences_empty_and_populated_sets(
         let prepared = prepared.unwrap();
         if insert {
             host.cell
-                .commit(CellCommit {
-                    links: vec![edge(&keys[3])],
-                    ..CellCommit::empty()
-                })
+                .commit(commit_links(vec![edge(&keys[3])]))
                 .unwrap();
             let before = visible(&host.cell, &keys);
             let links_before = host
@@ -2632,12 +2578,9 @@ proptest! {
         let catalog = TypeCatalog::new(&types);
         let mut cell = cell();
         let row = key(ORDER, "diagnostic");
-        cell.commit(CellCommit { writes: vec![FactWrite {
-            key: row.clone(), expected: FactVersion::ABSENT,
-            mutation: FactMutation::Put { values: record(json!({
+        cell.commit(commit_writes(vec![put_fact(row.clone(), FactVersion::ABSENT, record(json!({
                 "order_no":"diagnostic", "status":"draft", "approver":"", "amount":amount
-            })) },
-        }], ..CellCommit::empty() }).unwrap();
+            })))])).unwrap();
         let slice = load_slice(&cell, [row]).unwrap();
         let command = output(json!({"facts":[transition(ORDER,"diagnostic","submit")], "commands":[], "timers":[]}));
         let result = prepare_decision::<Infallible>(&catalog, &slice, &turn("alias"), &command);
@@ -2698,16 +2641,11 @@ fn inherited_immutable_objects_refuse_atomically_and_outrank_conflict_only_when_
     let key = FactKey::new(BIG, "append-only");
     let values =
         record(json!({"order_no":"append-only", "amount":1, "status":"draft", "approver":""}));
-    host.commit(CellCommit {
-        writes: vec![FactWrite {
-            key: key.clone(),
-            expected: FactVersion::ABSENT,
-            mutation: FactMutation::Put {
-                values: values.clone(),
-            },
-        }],
-        ..CellCommit::empty()
-    })
+    host.commit(commit_writes(vec![put_fact(
+        key.clone(),
+        FactVersion::ABSENT,
+        values.clone(),
+    )]))
     .unwrap();
     let before = visible(&host, std::slice::from_ref(&key));
     let observed = before.0[0].version;
@@ -2724,14 +2662,11 @@ fn inherited_immutable_objects_refuse_atomically_and_outrank_conflict_only_when_
             FactMutation::Delete,
         ] {
             let error = host
-                .commit(CellCommit {
-                    writes: vec![FactWrite {
-                        key: key.clone(),
-                        expected,
-                        mutation,
-                    }],
-                    ..CellCommit::empty()
-                })
+                .commit(commit_writes(vec![FactWrite {
+                    key: key.clone(),
+                    expected,
+                    mutation,
+                }]))
                 .unwrap_err();
             assert_eq!(error.code(), code);
             assert_eq!(visible(&host, std::slice::from_ref(&key)), before);

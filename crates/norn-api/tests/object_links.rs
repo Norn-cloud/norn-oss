@@ -12,13 +12,11 @@
 )]
 
 use super::hosted_read::Mapping;
-use norn_api::authz::{AccessRequest, Authorizer, ReadCapability, ReadRequest};
 use norn_api::host::DevHost;
 use norn_api::object_links::LINK_COUNT_BOUND;
 use norn_api::object_links::{ObjectLinkParams, get_object_lineage, get_object_links};
 use norn_api::objects::{NornLinkCount, NornLinkDirection};
 use norn_api::refusal::Refusal;
-use norn_api::scope::{CellScope, ScopeQuery};
 use norn_cell::engine::NativeEngine;
 
 use super::governed::GovernedCommit as _;
@@ -30,42 +28,7 @@ const TYPE: &str = "test.Node";
 /// The row `few` may not see at all.
 const HIDDEN: &str = "h";
 
-fn physical() -> CellScope {
-    CellScope {
-        org_id: "org_demo".into(),
-        environment_id: "dev".into(),
-    }
-}
-fn scope() -> ScopeQuery {
-    ScopeQuery {
-        org_id: Some("org_demo".into()),
-        environment_id: Some("dev".into()),
-    }
-}
-
-/// `full` reads everything; `few` everything but [`HIDDEN`]; `pop` every
-/// row's existence and no value; `nosrc` existence and values, no sources.
-struct Policy;
-impl Authorizer for Policy {
-    fn authorize(&self, _: &AccessRequest<'_>) -> Result<(), Refusal> {
-        Ok(())
-    }
-    fn read(&self, request: &ReadRequest<'_>) -> Result<(), Refusal> {
-        let resource = request.access.resource().id.as_str();
-        let allowed = match request.access.principal().subject_id.as_str() {
-            "full" => true,
-            "few" => resource != HIDDEN,
-            "pop" => request.capability == ReadCapability::Population,
-            "nosrc" => request.capability != ReadCapability::Sources,
-            _ => false,
-        };
-        if allowed {
-            Ok(())
-        } else {
-            Err(Refusal::invalid("private policy diagnostic"))
-        }
-    }
-}
+use super::object_facets::{Policy, physical, scope};
 
 fn model() -> Model {
     let node = serde_json::from_str(

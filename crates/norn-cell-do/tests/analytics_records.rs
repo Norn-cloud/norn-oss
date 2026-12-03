@@ -115,6 +115,46 @@ impl Uploads for Files<'_> {
     }
 }
 
+fn open_loading_transport(dir: &std::path::Path) -> Loading {
+    Loading(
+        InProcess(
+            Engine::new(Settings {
+                root: dir.to_path_buf(),
+                memory_limit: "256MB".into(),
+                threads: 1,
+            })
+            .unwrap(),
+        ),
+        Mutex::default(),
+    )
+}
+
+fn load_dataset(
+    host: &DevHost<NativeEngine>,
+    principals: &FixturePrincipals,
+    transport: &Loading,
+    upload_id: &str,
+    object_type: &str,
+) -> server::Response {
+    let files = Files(transport);
+    let uploads: &dyn Uploads = &files;
+    server::analytics(
+        host,
+        principals,
+        transport,
+        Some(uploads),
+        &server::Request {
+            method: "POST",
+            path: "/v1/datasets:load",
+            query: SCOPE,
+            authorization: ADMIN,
+            now: 0,
+            body: &json!({"uploadId": upload_id, "objectType": object_type}).to_string(),
+        },
+    )
+    .expect("load route")
+}
+
 fn get(
     host: &DevHost<NativeEngine>,
     principals: &FixturePrincipals,
@@ -321,17 +361,7 @@ fn a_loaded_datasets_grid_equals_the_native_grid_of_the_same_rows() {
         .map(|table| (table.name.clone(), table))
         .collect();
     let dir = tempfile::tempdir().unwrap();
-    let transport = Loading(
-        InProcess(
-            Engine::new(Settings {
-                root: dir.path().to_path_buf(),
-                memory_limit: "256MB".into(),
-                threads: 1,
-            })
-            .unwrap(),
-        ),
-        Mutex::default(),
-    );
+    let transport = open_loading_transport(dir.path());
     let mut compared = 0;
     for (name, table) in &tables {
         let path = format!("/v1/objects/{}", encode(name));
@@ -397,23 +427,7 @@ fn a_loaded_datasets_grid_equals_the_native_grid_of_the_same_rows() {
             .lock()
             .unwrap()
             .insert(format!("file://{id}"), file.into_bytes());
-        let files = Files(&transport);
-        let uploads: &dyn Uploads = &files;
-        let load = server::analytics(
-            &host,
-            &principals,
-            &transport,
-            Some(uploads),
-            &server::Request {
-                method: "POST",
-                path: "/v1/datasets:load",
-                query: SCOPE,
-                authorization: ADMIN,
-                now: 0,
-                body: &json!({"uploadId": id, "objectType": name}).to_string(),
-            },
-        )
-        .expect("the load route");
+        let load = load_dataset(&host, &principals, &transport, &id, name);
         let loaded: Value = serde_json::from_str(&load.body).unwrap();
         if load.status != 200 || loaded["rejected"] != 0 {
             // A type no plain mapping binds (MANIFEST-03), whose laws the
@@ -570,40 +584,19 @@ fn dataset_lineage_requires_values_and_sources_capabilities() {
     // Row 1 is valid; row 2 fails integer typing so it is held back.
     let data_csv = "row_id,code,units\nr1,A1,10\nr2,A2,not-an-int\n";
     let dir = tempfile::tempdir().unwrap();
-    let transport = Loading(
-        InProcess(
-            Engine::new(Settings {
-                root: dir.path().to_path_buf(),
-                memory_limit: "256MB".into(),
-                threads: 1,
-            })
-            .unwrap(),
-        ),
-        Mutex::default(),
-    );
+    let transport = open_loading_transport(dir.path());
     transport
         .1
         .lock()
         .unwrap()
         .insert("file://lineage_items".into(), data_csv.as_bytes().to_vec());
-    let files = Files(&transport);
-    let uploads: &dyn Uploads = &files;
-    let load = server::analytics(
+    let load = load_dataset(
         &host,
         &principals,
         &transport,
-        Some(uploads),
-        &server::Request {
-            method: "POST",
-            path: "/v1/datasets:load",
-            query: SCOPE,
-            authorization: ADMIN,
-            now: 0,
-            body: &json!({"uploadId": "lineage_items", "objectType": "upload.LineageItems"})
-                .to_string(),
-        },
-    )
-    .expect("load route");
+        "lineage_items",
+        "upload.LineageItems",
+    );
     assert_eq!(load.status, 200, "{}", load.body);
     let loaded: Value = serde_json::from_str(&load.body).unwrap();
     assert_eq!(loaded["rows"], 1);
@@ -716,38 +709,19 @@ fn dataset_point_reads_decide_the_fetched_row() {
     .unwrap();
     norn_api::uploads::install(&host, &generated, norn_cell::provision::DEMO_ROWS_AT + 1).unwrap();
     let dir = tempfile::tempdir().unwrap();
-    let transport = Loading(
-        InProcess(
-            Engine::new(Settings {
-                root: dir.path().to_path_buf(),
-                memory_limit: "256MB".into(),
-                threads: 1,
-            })
-            .unwrap(),
-        ),
-        Mutex::default(),
-    );
+    let transport = open_loading_transport(dir.path());
     transport.1.lock().unwrap().insert(
         "file://contacts".into(),
         b"row_id,contact_id,email,score\nr1,C1,alice@example.com,10\nr2,C2,bob@example.com,90\n"
             .to_vec(),
     );
-    let files = Files(&transport);
-    let load = server::analytics(
+    let load = load_dataset(
         &host,
         &principals,
         &transport,
-        Some(&files),
-        &server::Request {
-            method: "POST",
-            path: "/v1/datasets:load",
-            query: SCOPE,
-            authorization: ADMIN,
-            now: 0,
-            body: &json!({"uploadId": "contacts", "objectType": "upload.Contacts"}).to_string(),
-        },
-    )
-    .expect("load route");
+        "contacts",
+        "upload.Contacts",
+    );
     assert_eq!(load.status, 200, "{}", load.body);
     let (page, _) = get(
         &host,
@@ -885,40 +859,20 @@ fn dataset_markings_enforce_post_load_additions_and_profile_refusal() {
     norn_api::uploads::install(&host, &generated, norn_cell::provision::DEMO_ROWS_AT + 1).unwrap();
 
     let dir = tempfile::tempdir().unwrap();
-    let transport = Loading(
-        InProcess(
-            Engine::new(Settings {
-                root: dir.path().to_path_buf(),
-                memory_limit: "256MB".into(),
-                threads: 1,
-            })
-            .unwrap(),
-        ),
-        Mutex::default(),
-    );
+    let transport = open_loading_transport(dir.path());
     let data_csv = "row_id,contact_id,email,score,recorded_at\nr1,C1,alice@example.com,10,2026-10-21T08:00:00Z\nr2,C2,bob@example.com,90,2026-10-22T09:00:00Z\n";
     transport
         .1
         .lock()
         .unwrap()
         .insert("file://contacts".into(), data_csv.as_bytes().to_vec());
-    let files = Files(&transport);
-    let uploads: &dyn Uploads = &files;
-    let load = server::analytics(
+    let load = load_dataset(
         &host,
         &principals,
         &transport,
-        Some(uploads),
-        &server::Request {
-            method: "POST",
-            path: "/v1/datasets:load",
-            query: SCOPE,
-            authorization: ADMIN,
-            now: 0,
-            body: &json!({"uploadId": "contacts", "objectType": "upload.Contacts"}).to_string(),
-        },
-    )
-    .expect("load route");
+        "contacts",
+        "upload.Contacts",
+    );
     assert_eq!(load.status, 200, "{}", load.body);
 
     // Confirm the committed v1 manifest has empty markings.

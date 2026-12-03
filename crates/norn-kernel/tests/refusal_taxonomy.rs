@@ -21,6 +21,7 @@
 //! domain code, classification, and redaction, and the existence-never-leaks
 //! matrix holds through the action path.
 
+use crate::support::{commit_writes, demo_scope, main_turn, put_fact};
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::path::Path;
@@ -36,11 +37,10 @@ use norn_kernel::action::{
 };
 use norn_kernel::cell_host::{JsonObject, JsonValue};
 use norn_kernel::{
-    ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionDenial, ActionRefusal, CellCommit,
-    CellHost, Command, CommitError, DecisionRefusal, DecisionTurn, Entropy, EnvelopeKind,
-    EnvelopeLimits, FactEvent, FactKey, FactMutation, FactVersion, FactWrite, INTERNAL_MESSAGE,
-    LogicalTime, NOT_FOUND_MESSAGE, Observations, Refusable, Refusal, RefusalCategory, StepError,
-    TypeCatalog, World, commit_action, step,
+    ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionDenial, ActionRefusal, CellHost,
+    Command, CommitError, DecisionRefusal, Entropy, EnvelopeKind, EnvelopeLimits, FactEvent,
+    FactKey, FactVersion, INTERNAL_MESSAGE, LogicalTime, NOT_FOUND_MESSAGE, Observations,
+    Refusable, Refusal, RefusalCategory, StepError, TypeCatalog, commit_action, step,
 };
 use norn_testkit::cell_host::MemoryCell;
 use serde_json::{Value, json};
@@ -446,28 +446,17 @@ fn existence_never_leaks_matrix() {
     )
     .unwrap();
     let mut cell = Cell::new(|command: &Command<JsonObject>| command.payload.clone());
-    cell.commit(CellCommit {
-        writes: vec![FactWrite {
-            key: FactKey::new("commerce.SalesOrder", "SO-HIDDEN"),
-            expected: FactVersion::ABSENT,
-            mutation: FactMutation::Put {
-                values: serde_json::from_value(
-                    json!({ "so_number": "SO-HIDDEN", "status": "approved" }),
-                )
-                .unwrap(),
-            },
-        }],
-        ..CellCommit::empty()
-    })
+    cell.commit(commit_writes(vec![put_fact(
+        FactKey::new("commerce.SalesOrder", "SO-HIDDEN"),
+        FactVersion::ABSENT,
+        serde_json::from_value(json!({ "so_number": "SO-HIDDEN", "status": "approved" })).unwrap(),
+    )]))
     .unwrap();
     let call = |so_number: &str| ActionCall {
         action: &action,
         action_artifact_id: "fixture.action",
         action_version: "0.1.0",
-        scope: BTreeMap::from([
-            ("orgId".to_owned(), "org_demo".to_owned()),
-            ("environmentId".to_owned(), "dev".to_owned()),
-        ]),
+        scope: demo_scope(),
         actor: "agent:outsider".to_owned(),
         approved_intent: None,
         input: JsonObject::from([(
@@ -476,12 +465,7 @@ fn existence_never_leaks_matrix() {
         )]),
         idempotency_key: "k".to_owned(),
         object_type: None,
-        turn: DecisionTurn {
-            id: "t".to_owned(),
-            now: LogicalTime::from_millis(0),
-            world: World::Main,
-            consumes: None,
-        },
+        turn: main_turn("t".to_owned(), 0),
         trace: None,
     };
     let invisible = Policy(Some(ActionDenial::Invisible));

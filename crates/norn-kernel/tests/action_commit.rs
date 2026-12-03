@@ -33,15 +33,15 @@ use norn_kernel::{
     ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionDenial, ActionOutcome, ActionRefusal,
     CellCommit, CellHost, CommitError, CommitModel, CommitReceipt, CommitVersions, CommitView,
     DecisionTurn, DueTimer, FactEvent, FactKey, FactMutation, FactSlice, FactState, FactVersion,
-    FactWrite, LinkKey, LinkState, LogicalTime, Observed, OwnedRowsCommitProof, Performed,
-    TurnEnvelopeLimits, TurnEnvelopeMeter, TypeCatalog, World, check_commit, commit_action,
-    commit_action_with_limits, commit_action_with_meter, commit_decision_with_meter,
+    LinkKey, LinkState, LogicalTime, Observed, OwnedRowsCommitProof, Performed, TurnEnvelopeLimits,
+    TurnEnvelopeMeter, TypeCatalog, check_commit, commit_action, commit_action_with_limits,
+    commit_action_with_meter, commit_decision_with_meter,
 };
 use serde_json::{Value, json};
 
-use super::support::{
-    AllowAction, AllowWithNamingSeries as Allow, Cell, DenyAction as Deny, HookCell,
-    demo_scope as scope, new_cell,
+use crate::support::{
+    AllowAction, AllowWithNamingSeries as Allow, Cell, DenyAction as Deny, HookCell, commit_writes,
+    delete_fact, demo_scope as scope, main_turn, new_cell, put_fact,
 };
 
 const ORDER: &str = "commerce.SalesOrder";
@@ -374,12 +374,7 @@ fn call<'a>(action: &'a ActionRoot, so_number: &str, key: &str) -> ActionCall<'a
         )]),
         idempotency_key: key.to_owned(),
         object_type: None,
-        turn: DecisionTurn {
-            id: format!("turn-{key}"),
-            now: LogicalTime::from_millis(1_000),
-            world: World::Main,
-            consumes: None,
-        },
+        turn: main_turn(format!("turn-{key}"), 1_000),
         trace: None,
     }
 }
@@ -546,43 +541,32 @@ impl ActionAuthorizer for Revocable {
 
 fn seed(cell: &mut Cell, object_type: &str, so_number: &str, status: &str) -> FactKey {
     let key = FactKey::new(object_type, so_number);
-    cell.commit(CellCommit {
-        writes: vec![FactWrite {
-            key: key.clone(),
-            expected: FactVersion::ABSENT,
-            mutation: FactMutation::Put {
-                values: serde_json::from_value(json!({ "so_number": so_number, "status": status }))
-                    .unwrap(),
-            },
-        }],
-        ..CellCommit::empty()
-    })
+    cell.commit(commit_writes(vec![put_fact(
+        key.clone(),
+        FactVersion::ABSENT,
+        serde_json::from_value(json!({ "so_number": so_number, "status": status })).unwrap(),
+    )]))
     .unwrap();
     key
 }
 
 fn seed_business_unit_order(cell: &mut Cell, key: &str, business_unit: &str) -> FactKey {
     let fact_key = FactKey::new("commerce.AuthzOrder", key);
-    cell.commit(CellCommit {
-        writes: vec![FactWrite {
-            key: fact_key.clone(),
-            expected: FactVersion::ABSENT,
-            mutation: FactMutation::Put {
-                values: JsonObject::from([
-                    ("so_number".to_owned(), JsonValue::String(key.to_owned())),
-                    (
-                        "business_unit".to_owned(),
-                        JsonValue::String(business_unit.to_owned()),
-                    ),
-                    (
-                        "amount".to_owned(),
-                        JsonValue::Number(norn_ir::Decimal::parse("1").unwrap()),
-                    ),
-                ]),
-            },
-        }],
-        ..CellCommit::empty()
-    })
+    cell.commit(commit_writes(vec![put_fact(
+        fact_key.clone(),
+        FactVersion::ABSENT,
+        JsonObject::from([
+            ("so_number".to_owned(), JsonValue::String(key.to_owned())),
+            (
+                "business_unit".to_owned(),
+                JsonValue::String(business_unit.to_owned()),
+            ),
+            (
+                "amount".to_owned(),
+                JsonValue::Number(norn_ir::Decimal::parse("1").unwrap()),
+            ),
+        ]),
+    )]))
     .unwrap();
     fact_key
 }
@@ -936,15 +920,8 @@ fn upsert_authorizes_canonical_proposed_values_for_creates() {
 
     let own_key = FactKey::new("commerce.OwnAuthzOrder", "OWN-1");
     let own_state = cell.load(&own_key).unwrap();
-    cell.commit(CellCommit {
-        writes: vec![FactWrite {
-            key: own_key,
-            expected: own_state.version,
-            mutation: FactMutation::Delete,
-        }],
-        ..CellCommit::empty()
-    })
-    .unwrap();
+    cell.commit(commit_writes(vec![delete_fact(own_key, own_state.version)]))
+        .unwrap();
     assert_refused(
         &mut cell,
         &catalog,
@@ -1451,12 +1428,7 @@ fn turn_envelope_meter_shared_across_decision_action_and_retry() {
         "timers": []
     }))
     .unwrap();
-    let turn = DecisionTurn {
-        id: "decision-before-action".to_owned(),
-        now: LogicalTime::from_millis(1_000),
-        world: World::Main,
-        consumes: None,
-    };
+    let turn = main_turn("decision-before-action".to_owned(), 1_000);
     commit_decision_with_meter(
         &mut cell,
         &catalog,
@@ -2011,14 +1983,11 @@ fn legacy_action_record_replays_without_action_attribution() {
     let mut values = state.values.unwrap();
     values.insert("actionArtifactId".to_owned(), JsonValue::Null);
     values.insert("actionVersion".to_owned(), JsonValue::Null);
-    cell.commit(CellCommit {
-        writes: vec![FactWrite {
-            key: record_key,
-            expected: state.version,
-            mutation: FactMutation::Put { values },
-        }],
-        ..CellCommit::empty()
-    })
+    cell.commit(commit_writes(vec![put_fact(
+        record_key,
+        state.version,
+        values,
+    )]))
     .unwrap();
 
     let mut upgraded_call = call(&approve, "SO-LEGACY", "k1");
@@ -2297,19 +2266,14 @@ fn inherited_naming_series_shares_its_declaring_type_counter_for_both_gap_polici
 /// Commits an ACME record named `key` at `object_type`, so a series candidate
 /// with that key is already taken.
 fn occupy_series_key(cell: &mut Cell, object_type: &str, key: &str) {
-    cell.commit(CellCommit {
-        writes: vec![FactWrite {
-            key: FactKey::new(object_type, key),
-            expected: FactVersion::ABSENT,
-            mutation: FactMutation::Put {
-                values: JsonObject::from([
-                    ("name".to_owned(), JsonValue::String(key.to_owned())),
-                    ("company".to_owned(), JsonValue::String("ACME".to_owned())),
-                ]),
-            },
-        }],
-        ..CellCommit::empty()
-    })
+    cell.commit(commit_writes(vec![put_fact(
+        FactKey::new(object_type, key),
+        FactVersion::ABSENT,
+        JsonObject::from([
+            ("name".to_owned(), JsonValue::String(key.to_owned())),
+            ("company".to_owned(), JsonValue::String("ACME".to_owned())),
+        ]),
+    )]))
     .unwrap();
 }
 
@@ -2480,22 +2444,14 @@ fn inherited_naming_series_candidate_cas_catches_concurrent_base_create() {
                     let key = "SO-ACME-2025-00001";
                     CellHost::commit(
                         cell,
-                        CellCommit {
-                            writes: vec![FactWrite {
-                                key: FactKey::new(NUMBERED_BASE, key),
-                                expected: FactVersion::ABSENT,
-                                mutation: FactMutation::Put {
-                                    values: JsonObject::from([
-                                        ("name".to_owned(), JsonValue::String(key.to_owned())),
-                                        (
-                                            "company".to_owned(),
-                                            JsonValue::String("ACME".to_owned()),
-                                        ),
-                                    ]),
-                                },
-                            }],
-                            ..CellCommit::empty()
-                        },
+                        commit_writes(vec![put_fact(
+                            FactKey::new(NUMBERED_BASE, key),
+                            FactVersion::ABSENT,
+                            JsonObject::from([
+                                ("name".to_owned(), JsonValue::String(key.to_owned())),
+                                ("company".to_owned(), JsonValue::String("ACME".to_owned())),
+                            ]),
+                        )]),
                     )?;
                 }
                 Ok(())
@@ -3018,15 +2974,8 @@ fn naming_series_denied_calls_cannot_distinguish_private_allocator_failures() {
                 let state = cell.load(&key).unwrap();
                 let mut values = state.values.unwrap();
                 values.insert("current".to_owned(), JsonValue::String("bad".to_owned()));
-                cell.commit(CellCommit {
-                    writes: vec![FactWrite {
-                        key,
-                        expected: state.version,
-                        mutation: FactMutation::Put { values },
-                    }],
-                    ..CellCommit::empty()
-                })
-                .unwrap();
+                cell.commit(commit_writes(vec![put_fact(key, state.version, values)]))
+                    .unwrap();
             }
         }
         if counter_state == "occupied" {
@@ -4598,14 +4547,11 @@ fn approved_intent_binds_the_prepared_commit_not_the_raw_input() {
         ("so_number".into(), "SO-1".into()),
         ("status".into(), "draft".into()),
     ]);
-    cell.commit(CellCommit {
-        writes: vec![FactWrite {
-            key: target,
-            expected: FactVersion(1),
-            mutation: FactMutation::Put { values },
-        }],
-        ..CellCommit::empty()
-    })
+    cell.commit(commit_writes(vec![put_fact(
+        target,
+        FactVersion(1),
+        values,
+    )]))
     .unwrap();
     let stale = ActionCall {
         approved_intent: digest.clone(),
@@ -4692,17 +4638,9 @@ fn absent_target_with_deleted_idempotency_tombstone_refuses_not_found() {
     let del = |cell: &mut Cell, keys: &[FactKey]| {
         let writes = keys
             .iter()
-            .map(|k| FactWrite {
-                expected: cell.load(k).unwrap().version,
-                key: k.clone(),
-                mutation: FactMutation::Delete,
-            })
+            .map(|k| delete_fact(k.clone(), cell.load(k).unwrap().version))
             .collect();
-        cell.commit(CellCommit {
-            writes,
-            ..CellCommit::empty()
-        })
-        .unwrap();
+        cell.commit(commit_writes(writes)).unwrap();
     };
     let types = order_types();
     let catalog = TypeCatalog::new(&types);
@@ -4737,16 +4675,11 @@ fn absent_target_with_deleted_idempotency_tombstone_refuses_not_found() {
         format!("{}/k-owned-tomb", owned.action_id),
     );
     owned_cell
-        .commit(CellCommit {
-            writes: vec![FactWrite {
-                key: owned_rec.clone(),
-                expected: FactVersion::ABSENT,
-                mutation: FactMutation::Put {
-                    values: JsonObject::new(),
-                },
-            }],
-            ..CellCommit::empty()
-        })
+        .commit(commit_writes(vec![put_fact(
+            owned_rec.clone(),
+            FactVersion::ABSENT,
+            JsonObject::new(),
+        )]))
         .unwrap();
     del(&mut owned_cell, &[owned_rec]);
     let owned_req = owned_series_call(

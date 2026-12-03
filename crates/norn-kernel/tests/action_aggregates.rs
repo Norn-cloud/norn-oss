@@ -8,16 +8,15 @@
 //! aggregate inputs fold over a predicate read during action
 //! preparation, and the commit's read-set recheck keeps the fold valid.
 
-use std::collections::BTreeMap;
+use crate::support::{demo_scope, main_turn, put_fact};
 
 use super::support::HookCell;
 use norn_ir::{ActionRoot, ObjectTypeDef};
 use norn_kernel::cell_host::JsonObject;
 use norn_kernel::{
     ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionDenial, ActionOutcome,
-    ActionReadAuthzRequest, ActionReadTypeAuthzRequest, CellCommit, CellHost, Command,
-    DecisionTurn, FactEvent, FactKey, FactMutation, FactWrite, LogicalTime, TypeCatalog, World,
-    commit_action,
+    ActionReadAuthzRequest, ActionReadTypeAuthzRequest, CellCommit, CellHost, Command, FactEvent,
+    FactKey, TypeCatalog, commit_action,
 };
 use norn_testkit::cell_host::MemoryCell;
 use serde_json::{Value, json};
@@ -86,10 +85,7 @@ fn call<'a>(action: &'a ActionRoot, code: &str) -> ActionCall<'a> {
         action,
         action_artifact_id: "books.spend.create.action",
         action_version: "0.1.0",
-        scope: BTreeMap::from([
-            ("orgId".to_owned(), "org_demo".to_owned()),
-            ("environmentId".to_owned(), "dev".to_owned()),
-        ]),
+        scope: demo_scope(),
         actor: "books:clerk".to_owned(),
         approved_intent: None,
         input: object(json!({
@@ -97,12 +93,7 @@ fn call<'a>(action: &'a ActionRoot, code: &str) -> ActionCall<'a> {
         })),
         idempotency_key: format!("spend-{code}"),
         object_type: None,
-        turn: DecisionTurn {
-            id: format!("spend-{code}-turn"),
-            now: LogicalTime::from_millis(1000),
-            world: World::Main,
-            consumes: None,
-        },
+        turn: main_turn(format!("spend-{code}-turn"), 1000),
         trace: None,
     }
 }
@@ -132,13 +123,7 @@ fn put(cell: &mut Cell, id: &str, values: Value) {
     let key = FactKey::new("books.Entry", id);
     let expected = cell.load(&key).expect("current version").version;
     let mut commit = CellCommit::empty();
-    commit.writes.push(FactWrite {
-        key,
-        expected,
-        mutation: FactMutation::Put {
-            values: object(values),
-        },
-    });
+    commit.writes.push(put_fact(key, expected, object(values)));
     cell.commit(commit).expect("seed commit");
 }
 
