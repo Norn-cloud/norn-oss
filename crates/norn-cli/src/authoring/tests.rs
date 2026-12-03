@@ -65,109 +65,6 @@ fn tools_norn_ts_root() -> PathBuf {
 }
 
 #[test]
-fn py_compile_and_check_source_admits_hr_pilot_and_standalone_module() -> TestResult {
-    let hr_pilot = repo_root().join("tools/norn-py/examples/hr_pilot.py");
-    let compiled = execute_compile(&CompileArgs {
-        path: hr_pilot.clone(),
-        org: Some("org_demo".to_owned()),
-        env: Some("dev".to_owned()),
-        forbid_unsafe_zen: false,
-        out: None,
-        tool_root: None,
-        pack_json: false,
-        registry: None,
-        root: None,
-        source_path: None,
-        modules: None,
-        allow_empty: false,
-        max_expansion_work: None,
-    });
-    assert_eq!(
-        compiled.exit_code, 0,
-        "hr_pilot compile failed: stdout={} stderr={}",
-        compiled.stdout, compiled.stderr
-    );
-    let artifacts: Value = serde_json::from_str(&compiled.stdout)?;
-    let list = artifacts.as_array().ok_or("expected JSON artifact array")?;
-    assert_eq!(list.len(), 6);
-    assert!(
-        list.iter().any(
-            |item| item.get("artifactId").and_then(Value::as_str) == Some("hr.Employee.entity")
-        )
-    );
-    assert!(
-        list.iter()
-            .any(|item| item.get("artifactId").and_then(Value::as_str)
-                == Some("hr.shift.valid_window_and_hours.law"))
-    );
-
-    // Check hr_pilot.py in-process against core.units base layer.
-    let scratch = TempWorkspace::new("py-hr-pilot")?;
-    let core_units_text =
-        std::fs::read_to_string(repo_root().join("registry/core/artifacts/core.units.json"))?;
-    let core_units: Value = serde_json::from_str(&core_units_text)?;
-    let ctx_path = scratch.write("context.json", &json!({ "base": [core_units] }).to_string())?;
-    let checked = execute_check_source(&CheckSourceRequest {
-        source: &hr_pilot,
-        context: Some(&ctx_path),
-        base: &[],
-        org: Some("org_demo"),
-        env: Some("dev"),
-        forbid_unsafe_zen: false,
-        tool_root: None,
-        boundary_root: None,
-    });
-    assert_eq!(
-        checked.exit_code, 0,
-        "hr_pilot check --source failed: stdout={} stderr={}",
-        checked.stdout, checked.stderr
-    );
-    let report: Value = serde_json::from_str(&checked.stdout)?;
-    assert_eq!(report.get("admitted").and_then(Value::as_bool), Some(true));
-
-    // Also verify a standalone Python module admits with zero context file.
-    let standalone = scratch.write(
-        "standalone.py",
-        r#"from __future__ import annotations
-
-from norn_py import Concept, Field, KeySpec
-
-
-class Item(
-    Concept,
-    name="demo.Item",
-    title="Item",
-    version="0.1.0",
-    identity=(KeySpec("primary", ("id",)),),
-):
-    id: Field[str]
-    label: Field[str]
-"#,
-    )?;
-    let standalone_check = execute_check_source(&CheckSourceRequest {
-        source: &standalone,
-        context: None,
-        base: &[],
-        org: Some("org_demo"),
-        env: Some("dev"),
-        forbid_unsafe_zen: false,
-        tool_root: None,
-        boundary_root: None,
-    });
-    assert_eq!(
-        standalone_check.exit_code, 0,
-        "standalone py check failed: stdout={} stderr={}",
-        standalone_check.stdout, standalone_check.stderr
-    );
-    let standalone_report: Value = serde_json::from_str(&standalone_check.stdout)?;
-    assert_eq!(
-        standalone_report.get("admitted").and_then(Value::as_bool),
-        Some(true)
-    );
-    Ok(())
-}
-
-#[test]
 fn ts_compile_check_profile_on_crm_fixture() -> TestResult {
     let ts_root = tools_norn_ts_root();
     assert!(
@@ -373,26 +270,22 @@ fn ts_question_dashboard_and_profile_refusal() -> TestResult {
 }
 
 #[test]
-fn fmt_check_and_write_for_ts_and_py() -> TestResult {
+fn fmt_check_and_write_for_ts() -> TestResult {
     let scratch = TempWorkspace::new("fmt")?;
     let unformatted_typescript = "export const item={a:1,b:2};\n";
-    let unformatted_python = "x=1+2\n";
     let typescript_file = scratch.write("src/model.ts", unformatted_typescript)?;
-    let python_file = scratch.write("src/model.py", unformatted_python)?;
 
-    // --check must exit 1, list both files, and leave files unmodified.
+    // --check must exit 1, list the file, and leave it unmodified.
     let check_dirty = execute_fmt(&FmtArgs {
         check: true,
         path: scratch.path().to_path_buf(),
     });
     assert_eq!(check_dirty.exit_code, 1);
     assert!(check_dirty.stdout.contains("src/model.ts"));
-    assert!(check_dirty.stdout.contains("src/model.py"));
     assert_eq!(
         std::fs::read_to_string(&typescript_file)?,
         unformatted_typescript
     );
-    assert_eq!(std::fs::read_to_string(&python_file)?, unformatted_python);
 
     // Format in place.
     let formatted = execute_fmt(&FmtArgs {
@@ -404,7 +297,6 @@ fn fmt_check_and_write_for_ts_and_py() -> TestResult {
         std::fs::read_to_string(&typescript_file)?,
         "export const item = { a: 1, b: 2 }\n"
     );
-    assert_eq!(std::fs::read_to_string(&python_file)?, "x = 1 + 2\n");
 
     // Re-running --check must now exit 0 with empty output.
     let check_clean = execute_fmt(&FmtArgs {
@@ -451,22 +343,21 @@ fn check_source_refuses_norn_app_with_github_workflows() -> TestResult {
         })
         .to_string(),
     )?;
-    let app_py = scratch.write(
-        "src/app.py",
-        r#"from __future__ import annotations
+    let app_ts = scratch.write(
+        "src/app.ts",
+        r#"import { Schema } from "effect"
+import { Norn } from "@norn/authoring"
 
-from norn_py import Concept, Field, KeySpec
-
-
-class Note(
-    Concept,
-    name="app.Note",
-    title="Note",
-    version="0.1.0",
-    identity=(KeySpec("primary", ("id",)),),
-):
-    id: Field[str]
-    body: Field[str]
+export const Note = Norn.type({
+  name: "app.Note",
+  title: "Note",
+  version: "0.1.0",
+  properties: Schema.Struct({
+    id: Schema.String,
+    body: Schema.String,
+  }),
+  identity: [{ name: "primary", properties: ["id"] }],
+})
 "#,
     )?;
     scratch.write(".github/workflows/ci.yml", "name: ci\non: push\n")?;
@@ -474,7 +365,8 @@ class Note(
     // Both the app directory and a source file inside it must be refused, even if a spoofed
     // `crates/norn-checker` directory exists inside the app.
     std::fs::create_dir_all(scratch.path().join("crates/norn-checker"))?;
-    for target in [scratch.path(), app_py.as_path()] {
+    let ts_root = tools_norn_ts_root();
+    for target in [scratch.path(), app_ts.as_path()] {
         let refused = execute_check_source(&CheckSourceRequest {
             source: target,
             context: None,
@@ -482,7 +374,7 @@ class Note(
             org: Some("local"),
             env: Some("dev"),
             forbid_unsafe_zen: false,
-            tool_root: None,
+            tool_root: Some(&ts_root),
             boundary_root: None,
         });
         assert_eq!(refused.exit_code, 1);
@@ -522,7 +414,7 @@ class Note(
         org: None,
         env: None,
         forbid_unsafe_zen: false,
-        tool_root: None,
+        tool_root: Some(&ts_root),
         boundary_root: None,
     });
     assert_eq!(
@@ -646,12 +538,12 @@ fn compile_and_fmt_refuse_symlink_inputs() -> TestResult {
     use std::os::unix::fs::symlink;
 
     let scratch = TempWorkspace::new("symlink")?;
-    let target_python = scratch.write("real.py", "x = 1\n")?;
-    let symlink_python = scratch.path().join("link.py");
-    symlink(&target_python, &symlink_python)?;
+    let target_ts = scratch.write("real.ts", "export const x = 1\n")?;
+    let symlink_ts = scratch.path().join("link.ts");
+    symlink(&target_ts, &symlink_ts)?;
 
     let compile_out = execute_compile(&CompileArgs {
-        path: symlink_python.clone(),
+        path: symlink_ts.clone(),
         org: Some("org_demo".to_owned()),
         env: Some("dev".to_owned()),
         forbid_unsafe_zen: false,
@@ -670,7 +562,7 @@ fn compile_and_fmt_refuse_symlink_inputs() -> TestResult {
 
     let fmt_out = execute_fmt(&FmtArgs {
         check: true,
-        path: symlink_python,
+        path: symlink_ts,
     });
     assert_eq!(fmt_out.exit_code, 2);
     assert!(fmt_out.stderr.contains("symlink"));

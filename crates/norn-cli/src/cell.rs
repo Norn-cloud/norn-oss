@@ -35,7 +35,7 @@ pub(super) struct Target {
     /// Named target profile in `norn.json` (`targets.<NAME>`); defaults to `defaultTarget` when omitted.
     #[arg(id = "target", long = "target", value_name = "TARGET")]
     pub(super) profile: Option<String>,
-    /// `TypeScript` (`.ts`) or Python (`.py`) authoring file or directory to compile in-process and push directly.
+    /// `TypeScript` (`.ts`, `.tsx`) authoring file or directory to compile in-process and push directly.
     #[arg(long, conflicts_with = "paths", required_unless_present = "paths")]
     pub(super) source: Option<PathBuf>,
     /// Promote `NORN-AUTHORING-UNSAFE-ZEN` warnings to hard errors when compiling `--source`.

@@ -55,7 +55,7 @@ pub(crate) fn scenario_json_schema() -> String {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
-                    "source": { "type": "string", "description": "Authoring .ts/.py file or directory." },
+                    "source": { "type": "string", "description": "Authoring .ts file or directory." },
                     "artifacts": { "type": "string", "description": "Compiled artifact JSON file or directory." }
                 },
                 "oneOf": one_pack_path()

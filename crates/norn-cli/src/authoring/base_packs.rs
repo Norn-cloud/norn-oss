@@ -2,7 +2,7 @@
 //!
 //! Each base pack entry may be a `.json` artifact file (single envelope or JSON
 //! array of envelopes), a directory of `*.json` artifacts (recursive, bounded,
-//! symlink-free), or a `.ts`/`.py` authoring file or pack directory compiled
+//! symlink-free), or a `.ts` authoring file or pack directory compiled
 //! in-process. All resolved base artifacts are merged into `context.base`
 //! before calling the checker so cross-pack `core_preservation`, `core.laws.*`,
 //! and canon->`core` link completeness run automatically.
@@ -25,7 +25,7 @@ use super::{
     compile_single_file_pinned, read_norn_manifest_from_dir,
 };
 
-/// Scope and tool options used when compiling `.ts`/`.py` base packs.
+/// Scope and tool options used when compiling `.ts` base packs.
 pub(crate) struct BasePackScope<'a> {
     pub(crate) org: Option<&'a str>,
     pub(crate) env: Option<&'a str>,
@@ -149,7 +149,7 @@ fn load_pinned_base_pack(
                 push_json_artifacts(&display_path, &compiled, out).map_err(AuthoringFailure::Io)
             } else {
                 Err(AuthoringFailure::Io(format!(
-                    "{}: unsupported base pack file (expected .json, .ts, .tsx, or .py)",
+                    "{}: unsupported base pack file (expected .json, .ts, or .tsx)",
                     display_path.display()
                 )))
             }
@@ -196,7 +196,7 @@ fn load_base_directory(
         !is_declaration_file(name)
             && matches!(
                 classify_source_file(&file.display_path),
-                Some(SourceLang::TypeScript | SourceLang::Python)
+                Some(SourceLang::TypeScript)
             )
     });
     if has_authoring {
@@ -233,7 +233,7 @@ fn load_base_directory(
     }
     if out.len() == before {
         return Err(AuthoringFailure::Io(format!(
-            "{}: base pack directory contains no .json, .ts, or .py artifacts",
+            "{}: base pack directory contains no .json or .ts artifacts",
             root_dir.display_path().display()
         )));
     }
@@ -640,34 +640,32 @@ export const BreakBucket = Norn.action({
 })
 "#;
 
-    const SHARED_TAG_PY: &str = r#"from __future__ import annotations
+    const SHARED_TAG_TS: &str = r#"import { Schema } from "effect"
+import { Norn } from "@norn/authoring"
 
-from norn_py import Concept, Field, KeySpec
-
-
-class SharedTag(
-    Concept,
-    name="shared.Tag",
-    title="Shared Tag",
-    version="0.1.0",
-    identity=(KeySpec("primary", ("id",)),),
-):
-    id: Field[str]
+export const SharedTag = Norn.type({
+  name: "shared.Tag",
+  title: "Shared Tag",
+  version: "0.1.0",
+  properties: Schema.Struct({
+    id: Schema.String,
+  }),
+  identity: [{ name: "primary", properties: ["id"] }],
+})
 "#;
 
-    const APP_ITEM_PY: &str = r#"from __future__ import annotations
+    const APP_ITEM_TS: &str = r#"import { Schema } from "effect"
+import { Norn } from "@norn/authoring"
 
-from norn_py import Concept, Field, KeySpec
-
-
-class Item(
-    Concept,
-    name="app.Item",
-    title="Item",
-    version="0.1.0",
-    identity=(KeySpec("primary", ("id",)),),
-):
-    id: Field[str]
+export const Item = Norn.type({
+  name: "app.Item",
+  title: "Item",
+  version: "0.1.0",
+  properties: Schema.Struct({
+    id: Schema.String,
+  }),
+  identity: [{ name: "primary", properties: ["id"] }],
+})
 "#;
 
     #[test]
@@ -790,20 +788,21 @@ class Item(
     }
 
     #[test]
-    fn manifest_base_packs_loads_python_base_and_refuses_traversal() -> TestResult {
+    fn manifest_base_packs_loads_ts_base_and_refuses_traversal() -> TestResult {
         let scratch = Scratch::new("manifest-base")?;
+        let ts_root = tools_norn_ts_root();
         let core_units =
             std::fs::read_to_string(repo_root().join("registry/core/artifacts/core.units.json"))?;
         scratch.write("vendor/core/core.units.json", &core_units)?;
-        scratch.write("base/common.py", SHARED_TAG_PY)?;
-        scratch.write("src/item.py", APP_ITEM_PY)?;
+        scratch.write("base/common.ts", SHARED_TAG_TS)?;
+        scratch.write("src/item.ts", APP_ITEM_TS)?;
         scratch.write(
             "norn.json",
             &json!({
                 "format": "norn-project/1",
                 "name": "base-pack-app",
                 "sources": ["src"],
-                "basePacks": ["vendor/core/core.units.json", "base/common.py"],
+                "basePacks": ["vendor/core/core.units.json", "base/common.ts"],
                 "scope": { "orgId": "local", "environmentId": "dev" },
             })
             .to_string(),
@@ -816,7 +815,7 @@ class Item(
             org: None,
             env: None,
             forbid_unsafe_zen: false,
-            tool_root: None,
+            tool_root: Some(&ts_root),
             boundary_root: None,
         });
         assert_eq!(

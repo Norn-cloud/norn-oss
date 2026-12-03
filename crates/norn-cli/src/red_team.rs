@@ -243,24 +243,24 @@ mod tests {
     }
 
     #[test]
-    fn check_source_clean_python_reports_empty_red_team() -> TestResult {
-        let scratch = Scratch::new("clean-py")?;
+    fn check_source_clean_ts_reports_empty_red_team() -> TestResult {
+        let scratch = Scratch::new("clean-ts")?;
+        let ts_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/norn-ts");
         let module = scratch.write(
-            "clean.py",
-            r#"from __future__ import annotations
+            "clean.ts",
+            r#"import { Schema } from "effect"
+import { Norn } from "@norn/authoring"
 
-from norn_py import Concept, Field, KeySpec
-
-
-class Item(
-    Concept,
-    name="demo.Item",
-    title="Item",
-    version="0.1.0",
-    identity=(KeySpec("primary", ("id",)),),
-):
-    id: Field[str]
-    label: Field[str]
+export const Item = Norn.type({
+  name: "demo.Item",
+  title: "Item",
+  version: "0.1.0",
+  properties: Schema.Struct({
+    id: Schema.String,
+    label: Schema.String,
+  }),
+  identity: [{ name: "primary", properties: ["id"] }],
+})
 "#,
         )?;
         let checked = execute_check_source(&CheckSourceRequest {
@@ -270,12 +270,12 @@ class Item(
             org: Some("org_demo"),
             env: Some("dev"),
             forbid_unsafe_zen: false,
-            tool_root: None,
+            tool_root: Some(&ts_root),
             boundary_root: None,
         });
         assert_eq!(
             checked.exit_code, 0,
-            "clean python check failed: stdout={} stderr={}",
+            "clean ts check failed: stdout={} stderr={}",
             checked.stdout, checked.stderr
         );
         let report: Value = serde_json::from_str(&checked.stdout)?;

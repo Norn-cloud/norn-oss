@@ -31,7 +31,6 @@ fileGroups:
     - "/verification/stripmine-2026-08-22/**/*"
     - "/docs/platform/structured-physics.tsv"
     - "/tools/norn-ts/**/*"
-    - "/tools/norn-py/examples/hr_pilot.py"
     - "/apps/studio/test/fixtures/**/*"
     - "/apps/studio/src/decisions/decision-sheet.widget.json"
     - "/sdks/openapi/norn-api.openapi.json"

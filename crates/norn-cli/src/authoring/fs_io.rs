@@ -202,8 +202,6 @@ impl InvocationBudget {
 pub(crate) enum SourceLang {
     /// Typed `TypeScript` (`.ts` or `.tsx`, excluding declaration `.d.ts` files).
     TypeScript,
-    /// Typed Python (`.py`).
-    Python,
 }
 
 /// Result of inspecting `.github/workflows` relative to a trusted Norn app root.
@@ -497,9 +495,6 @@ pub(crate) fn is_declaration_file(file_name: &str) -> bool {
 /// Classifies a source file path by case-insensitive extension.
 pub(crate) fn classify_source_file(path: &Path) -> Option<SourceLang> {
     let ext = path.extension()?;
-    if ext.eq_ignore_ascii_case("py") {
-        return Some(SourceLang::Python);
-    }
     if ext.eq_ignore_ascii_case("ts") || ext.eq_ignore_ascii_case("tsx") {
         let name = path.file_name().and_then(std::ffi::OsStr::to_str)?;
         if is_declaration_file(name) {
@@ -516,7 +511,7 @@ pub(crate) fn is_json_file(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
 }
 
-/// Returns `true` if `path` is formattable by `norn fmt` (`.ts`, `.tsx`, or `.py`).
+/// Returns `true` if `path` is formattable by `norn fmt` (`.ts` or `.tsx`).
 pub(crate) fn is_formattable_file(name: &str, path: &Path) -> bool {
     if is_declaration_file(name) {
         return false;

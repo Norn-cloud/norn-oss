@@ -3,7 +3,6 @@
   "rust": {
     "norn-api": 36836,
     "norn-authoring": 3735,
-    "norn-authoring-py": 1894,
     "norn-authz": 2783,
     "norn-builtins": 1752,
     "norn-canonical": 1282,

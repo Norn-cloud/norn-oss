@@ -52,7 +52,7 @@ pub(crate) struct PerformArgs {
     #[arg(
         long,
         conflicts_with = "artifacts",
-        help = "Authoring source (`.ts`/`.py` file or directory) installed before the call."
+        help = "Authoring source (`.ts` file or directory) installed before the call."
     )]
     pub(crate) source: Option<PathBuf>,
     #[arg(

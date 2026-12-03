@@ -1,4 +1,4 @@
-//! Native Rust `norn fmt [--check] <path>` for `TypeScript` and Python authoring sources.
+//! Native Rust `norn fmt [--check] <path>` for `TypeScript` authoring sources.
 //!
 //! Reads every target directly from a trusted FD-pinned descriptor under an
 //! [`InvocationBudget`] and atomically writes modified files directly through
@@ -24,49 +24,24 @@ struct PendingFmtWrite {
     formatted: String,
 }
 
-fn format_one(file: &Path, lang: SourceLang, source: &str) -> Result<String, String> {
-    match lang {
-        SourceLang::TypeScript => {
-            let virtual_name = format!(
-                "/{}",
-                file.file_name()
-                    .and_then(std::ffi::OsStr::to_str)
-                    .unwrap_or("module.ts")
-            );
-            norn_authoring::format_ts(&virtual_name, source).map_err(|err| {
-                json!({
-                    "ok": false,
-                    "diagnostics": [{
-                        "code": "NORN-FMT-TS",
-                        "file": display_posix_path(file),
-                        "message": err.to_string(),
-                    }],
-                })
-                .to_string()
-            })
-        }
-        SourceLang::Python => norn_authoring_py::format_python_source(source).map_err(|err| {
-            let diag = match err.span() {
-                Some(span) => json!({
-                    "code": err.code(),
-                    "file": display_posix_path(file),
-                    "line": span.line,
-                    "column": span.column,
-                    "message": err.message(),
-                }),
-                None => json!({
-                    "code": err.code(),
-                    "file": display_posix_path(file),
-                    "message": err.message(),
-                }),
-            };
-            json!({
-                "ok": false,
-                "diagnostics": [diag],
-            })
-            .to_string()
-        }),
-    }
+fn format_one(file: &Path, source: &str) -> Result<String, String> {
+    let virtual_name = format!(
+        "/{}",
+        file.file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .unwrap_or("module.ts")
+    );
+    norn_authoring::format_ts(&virtual_name, source).map_err(|err| {
+        json!({
+            "ok": false,
+            "diagnostics": [{
+                "code": "NORN-FMT-TS",
+                "file": display_posix_path(file),
+                "message": err.to_string(),
+            }],
+        })
+        .to_string()
+    })
 }
 
 fn classify_fmt_single_file(path: &Path) -> Option<SourceLang> {
@@ -91,12 +66,12 @@ fn execute_fmt_single_file(
     opened: std::fs::File,
     budget: &mut InvocationBudget,
 ) -> CommandOutput {
-    let Some(lang) = classify_fmt_single_file(display_path) else {
+    if classify_fmt_single_file(display_path).is_none() {
         return CommandOutput::usage_or_io_error(&format!(
-            "{}: expected a .ts, .tsx, or .py authoring file",
+            "{}: expected a .ts or .tsx authoring file",
             display_path.display()
         ));
-    };
+    }
     if let Err(err) = budget.charge_accepted_file(display_path) {
         return CommandOutput::usage_or_io_error(&err);
     }
@@ -104,7 +79,7 @@ fn execute_fmt_single_file(
         Ok(content) => content,
         Err(err) => return CommandOutput::usage_or_io_error(&err),
     };
-    let after = match format_one(display_path, lang, &before) {
+    let after = match format_one(display_path, &before) {
         Ok(formatted) => formatted,
         Err(diag_json) => return CommandOutput::refused(diag_json),
     };
@@ -139,10 +114,10 @@ fn execute_fmt_directory(
     let mut pending: Vec<PendingFmtWrite> = Vec::new();
     let mut changed = Vec::new();
     for loaded in files {
-        let Some(lang) = classify_source_file(&loaded.display_path) else {
+        if classify_source_file(&loaded.display_path).is_none() {
             continue;
-        };
-        let after = match format_one(&loaded.display_path, lang, &loaded.content) {
+        }
+        let after = match format_one(&loaded.display_path, &loaded.content) {
             Ok(formatted) => formatted,
             Err(diag_json) => return CommandOutput::refused(diag_json),
         };

@@ -1,6 +1,5 @@
 //! Native Rust authoring subcommands (`compile`, `fmt`, `profile`, `question`, `dashboard`)
-//! and in-process `check --source` wiring both `norn-authoring` (`TypeScript`) and
-//! `norn-authoring-py` (Python) with zero Node/Bun/`tsc`/`CPython`.
+//! and in-process `check --source` wiring `norn-authoring` (`TypeScript`) with zero Node/Bun/`tsc`.
 
 mod atomic_io;
 pub(crate) mod base_packs;
@@ -10,7 +9,6 @@ mod fmt;
 mod fs_io;
 mod pack_json;
 mod pack_manifest;
-mod py;
 mod retained;
 #[cfg(test)]
 mod security_tests;
@@ -97,7 +95,7 @@ impl AuthoringFailure {
 /// Arguments for `norn compile`.
 #[derive(Debug, Args)]
 pub(crate) struct CompileArgs {
-    /// `TypeScript` (`.ts`) or Python (`.py`) authoring file or directory.
+    /// `TypeScript` (`.ts`, `.tsx`) authoring file or directory.
     pub(crate) path: PathBuf,
     /// Organization scope (`scope.orgId`; pair with `--env`, or omit both to use the enclosing `norn.json` scope).
     #[arg(long, requires = "env", conflicts_with = "registry")]
@@ -143,7 +141,7 @@ pub(crate) struct FmtArgs {
     /// Check formatting without modifying files (exit 1 if unformatted).
     #[arg(long)]
     pub(crate) check: bool,
-    /// `TypeScript` (`.ts`, `.tsx`) or Python (`.py`) file or directory.
+    /// `TypeScript` (`.ts`, `.tsx`) file or directory.
     pub(crate) path: PathBuf,
 }
 
@@ -354,7 +352,6 @@ fn compile_source_dir_entries(
         .scan_top_level(state.budget)
         .map_err(AuthoringFailure::Io)?;
     let mut typescript_files = Vec::new();
-    let mut python_files = Vec::new();
     let mut json_files = Vec::new();
     for file in top_scan.files {
         let name = file
@@ -369,15 +366,13 @@ fn compile_source_dir_entries(
             json_files.push(file);
             continue;
         }
-        match classify_source_file(&file.display_path) {
-            Some(SourceLang::TypeScript) => typescript_files.push(file),
-            Some(SourceLang::Python) => python_files.push(file),
-            None => {
-                return Err(AuthoringFailure::Io(format!(
-                    "{}: unsupported file in authoring source directory (expected .ts, .tsx, .py, or .json)",
-                    file.display_path.display()
-                )));
-            }
+        if classify_source_file(&file.display_path) == Some(SourceLang::TypeScript) {
+            typescript_files.push(file);
+        } else {
+            return Err(AuthoringFailure::Io(format!(
+                "{}: unsupported file in authoring source directory (expected .ts, .tsx, or .json)",
+                file.display_path.display()
+            )));
         }
     }
 
@@ -405,17 +400,6 @@ fn compile_source_dir_entries(
             state.budget,
         )?;
     }
-    if !python_files.is_empty() {
-        py::compile_python_files_into(
-            &python_files,
-            opts.org,
-            opts.env,
-            opts.provenance_root,
-            state.seen_ids,
-            state.out,
-            state.budget,
-        )?;
-    }
     for json_file in &json_files {
         match classify_json_source(json_file, state.seen_retained_ids)? {
             JsonSourceEntry::Artifact(val) => {
@@ -429,7 +413,7 @@ fn compile_source_dir_entries(
     }
     if state.out.len() == before_count && retained_count == 0 && !opts.allow_empty {
         return Err(AuthoringFailure::Io(format!(
-            "{}: no .ts, .py, or .json authoring artifacts found",
+            "{}: no .ts or .json authoring artifacts found",
             source_dir.display_path().display()
         )));
     }
@@ -490,50 +474,35 @@ pub(super) fn compile_single_file_pinned(
     opts: &CompileDirOptions<'_>,
     budget: &mut InvocationBudget,
 ) -> Result<String, AuthoringFailure> {
-    match classify_source_file(display_path) {
-        Some(SourceLang::Python) => {
-            budget
-                .charge_accepted_file(display_path)
-                .map_err(AuthoringFailure::Io)?;
-            let content = read_opened_file_budgeted(opened, display_path, budget)
-                .map_err(AuthoringFailure::Io)?;
-            let loaded = LoadedFile {
-                display_path: display_path.to_path_buf(),
-                rel_path: PathBuf::from(file_name),
-                content,
-            };
-            py::compile_python_files(&[loaded], opts.org, opts.env, opts.provenance_root, budget)
-        }
-        Some(SourceLang::TypeScript) => {
-            budget
-                .charge_accepted_file(display_path)
-                .map_err(AuthoringFailure::Io)?;
-            let content = read_opened_file_budgeted(opened, display_path, budget)
-                .map_err(AuthoringFailure::Io)?;
-            let ts_opts = TsCompileOptions {
-                org: opts.org,
-                env: opts.env,
-                forbid_unsafe_zen: opts.forbid_unsafe_zen,
-                tool_root: opts.tool_root,
-                boundary_root: opts.boundary_root,
-                provenance_root: opts.provenance_root,
-            };
-            ts::compile_ts_targets(
-                TsCompileTarget::SingleFile {
-                    parent_dir,
-                    file_name,
-                    display_path,
-                    content,
-                },
-                &ts_opts,
-                budget,
-            )
-        }
-        None => Err(AuthoringFailure::Io(format!(
-            "{}: expected a .ts or .py authoring source file",
+    if classify_source_file(display_path) != Some(SourceLang::TypeScript) {
+        return Err(AuthoringFailure::Io(format!(
+            "{}: expected a .ts or .tsx authoring source file",
             display_path.display()
-        ))),
+        )));
     }
+    budget
+        .charge_accepted_file(display_path)
+        .map_err(AuthoringFailure::Io)?;
+    let content =
+        read_opened_file_budgeted(opened, display_path, budget).map_err(AuthoringFailure::Io)?;
+    let ts_opts = TsCompileOptions {
+        org: opts.org,
+        env: opts.env,
+        forbid_unsafe_zen: opts.forbid_unsafe_zen,
+        tool_root: opts.tool_root,
+        boundary_root: opts.boundary_root,
+        provenance_root: opts.provenance_root,
+    };
+    ts::compile_ts_targets(
+        TsCompileTarget::SingleFile {
+            parent_dir,
+            file_name,
+            display_path,
+            content,
+        },
+        &ts_opts,
+        budget,
+    )
 }
 
 pub(super) fn compile_directory_pinned(
@@ -601,7 +570,7 @@ fn compile_path_to_json(
     }
 }
 
-/// Compiles a `.ts`/`.py` file, directory, or `norn.json` project into a canonical JSON artifact array.
+/// Compiles a `.ts` file, directory, or `norn.json` project into a canonical JSON artifact array.
 pub(crate) fn compile_source_artifacts(
     path: &Path,
     org: &str,
@@ -611,7 +580,7 @@ pub(crate) fn compile_source_artifacts(
     compile_path_to_json(path, org, env, false, None, None, &mut budget)
 }
 
-/// Compiles a `.ts`/`.py` authoring file or directory to a canonical JSON artifact array.
+/// Compiles a `.ts` authoring file or directory to a canonical JSON artifact array.
 pub(crate) fn compile_source_to_json(
     path: &Path,
     org: &str,

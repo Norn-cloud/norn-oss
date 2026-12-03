@@ -310,35 +310,4 @@ mod tests {
         );
         Ok(())
     }
-
-    #[test]
-    fn absolute_python_with_law_and_large_u64_compiles_with_relative_paths()
-    -> Result<(), Box<dyn Error>> {
-        let fixture =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/norn-py/examples/hr_pilot.py");
-        let (root, out) = compile_absolute_in_project("py-law", &fixture, "hr.py", |text| {
-            text.replace("mask_last_n(4)", "mask_last_n(18446744073709551615)")
-        })?;
-        assert_eq!(
-            out.exit_code, 0,
-            "stdout={} stderr={}",
-            out.stdout, out.stderr
-        );
-        assert!(
-            out.stdout.contains("18446744073709551615"),
-            "{}",
-            out.stdout
-        );
-        assert!(
-            out.stdout.contains("\"sourcePath\":\"src/hr.py\""),
-            "{}",
-            out.stdout
-        );
-        assert!(
-            !out.stdout.contains(&root.display().to_string()),
-            "{}",
-            out.stdout
-        );
-        Ok(())
-    }
 }

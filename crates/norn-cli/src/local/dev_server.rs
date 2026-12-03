@@ -44,13 +44,13 @@ const MAX_THREADS: usize = 64;
 /// Arguments for `norn dev`.
 #[derive(Debug, Args)]
 pub(crate) struct DevArgs {
-    /// Authoring source (`.ts`/`.py` file or directory) to compile and install on startup.
+    /// Authoring source (`.ts` file or directory) to compile and install on startup.
     #[arg(long, conflicts_with = "artifacts")]
     pub(crate) source: Option<PathBuf>,
     /// Compiled JSON artifact file or directory to install on startup.
     #[arg(long, conflicts_with = "source")]
     pub(crate) artifacts: Option<PathBuf>,
-    /// Base pack(s) (JSON or `TypeScript`/Python) installed before the app pack.
+    /// Base pack(s) (JSON or `TypeScript`) installed before the app pack.
     #[arg(long = "base")]
     pub(crate) base: Vec<PathBuf>,
     /// Explicit organization scope (`scope.orgId`).

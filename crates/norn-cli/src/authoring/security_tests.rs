@@ -217,7 +217,7 @@ fn zero_ci_fails_closed_on_github_symlinks_and_non_dir_workflows() -> TestResult
         })
         .to_string(),
     )?;
-    scratch.write("src/app.py", "x = 1\n")?;
+    scratch.write("src/app.ts", "export const x = 1\n")?;
 
     // Case 1: `.github` is a symlink -> must fail closed (exit 2), never treated as absent.
     let decoy = SecWorkspace::new("zero-ci-decoy")?;
@@ -524,7 +524,7 @@ fn norn_json_sources_refuse_symlink_and_parent_escape() -> TestResult {
 
     let scratch = SecWorkspace::new("manifest-symlink")?;
     let outside = SecWorkspace::new("manifest-outside")?;
-    outside.write("evil.py", "x = 1\n")?;
+    outside.write("evil.ts", "export const x = 1\n")?;
     symlink(outside.path(), scratch.path().join("src"))?;
     scratch.write(
         "norn.json",
@@ -596,9 +596,9 @@ fn manifest_source_dir_refuses_hidden_symlink_and_hidden_unsupported_file() -> T
     // Hidden symlink inside a manifest source directory must fail closed, never be skipped.
     let sym_ws = SecWorkspace::new("hidden-symlink")?;
     let outside = SecWorkspace::new("hidden-outside")?;
-    let target = outside.write("evil.py", "x = 1\n")?;
-    sym_ws.write("src/ok.py", "x = 1\n")?;
-    symlink(&target, sym_ws.path().join("src/.hidden.py"))?;
+    let target = outside.write("evil.ts", "export const x = 1\n")?;
+    sym_ws.write("src/ok.ts", "export const x = 1\n")?;
+    symlink(&target, sym_ws.path().join("src/.hidden.ts"))?;
     sym_ws.write(
         "norn.json",
         &json!({

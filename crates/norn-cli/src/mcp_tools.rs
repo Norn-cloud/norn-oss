@@ -86,7 +86,7 @@ pub(crate) const TOOL_SPECS: &[ToolSpec] = &[
             param(
                 "source",
                 ParamKind::Text,
-                "TS/Python file, or a norn.json app dir.",
+                "TS file, or a norn.json app dir.",
             ),
             ORG,
             ENV,
@@ -104,9 +104,9 @@ pub(crate) const TOOL_SPECS: &[ToolSpec] = &[
     },
     ToolSpec {
         op: "compile",
-        description: "Compile TS/Python authoring source to Norn IR artifacts.",
+        description: "Compile TS authoring source to Norn IR artifacts.",
         params: &[
-            param("path", ParamKind::Text, "TS/Python file or directory."),
+            param("path", ParamKind::Text, "TS file or directory."),
             ORG,
             ENV,
         ],
@@ -139,7 +139,7 @@ pub(crate) const TOOL_SPECS: &[ToolSpec] = &[
     },
     ToolSpec {
         op: "fmt",
-        description: "List TS/Python files that need formatting (read-only).",
+        description: "List TS files that need formatting (read-only).",
         params: &[param("path", ParamKind::Text, "File or directory.")],
         required: &["path"],
         detail: false,
