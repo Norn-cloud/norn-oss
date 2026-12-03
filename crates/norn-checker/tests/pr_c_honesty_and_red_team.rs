@@ -667,6 +667,119 @@ fn beta2_structural_primitives_and_datalog_governance_audit() {
 }
 
 #[test]
+#[allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    reason = "compiled fixture"
+)]
+fn ordered_fold_fingerprints_preserve_semantics_and_ignore_graph_ids() -> serde_json::Result<()> {
+    use norn_checker::structural::{IrSurface, analyze_structural};
+    use norn_checker::{EntityArtifactSetContext, check_artifact_set};
+
+    let mut baseline: Vec<Value> = serde_json::from_str(include_str!(
+        "../../norn-decisions/tests/fixtures/typed-ordered-fold.json"
+    ))?;
+    let fold = "/payload/graph/nodes/1/content/orderedFold";
+    let step = "/payload/graph/nodes/1/content";
+    for (artifact, pointer) in [
+        (1, "/payload/inputSchema/properties/item".to_owned()),
+        (2, format!("{fold}/itemSchema")),
+        (
+            2,
+            "/payload/inputSchema/properties/slice/properties/items/items".to_owned(),
+        ),
+    ] {
+        let item = baseline[artifact]
+            .pointer_mut(&pointer)
+            .expect("item schema");
+        for field in ["rank", "priority"] {
+            item["properties"][field] = json!({"type": "integer"});
+            item["required"]
+                .as_array_mut()
+                .expect("required fields")
+                .push(json!(field));
+        }
+    }
+    let slice = &mut baseline[2]["payload"]["inputSchema"]["properties"]["slice"];
+    slice["properties"]["alternate"] = slice["properties"]["initial"].clone();
+    slice["required"]
+        .as_array_mut()
+        .expect("slice fields")
+        .push(json!("alternate"));
+    let order = |first, second| {
+        json!([
+            {"property": first, "kind": "integer"},
+            {"property": second, "kind": "integer"},
+            {"property": "id", "kind": "string"}
+        ])
+    };
+    baseline[2].pointer_mut(fold).expect("fold")["order"] = order("rank", "priority");
+
+    let fingerprint = |values: Vec<Value>| -> serde_json::Result<String> {
+        let artifacts: Vec<ArtifactEnvelope> = serde_json::from_value(json!(values))?;
+        let context = EntityArtifactSetContext {
+            base: &[],
+            registry: &Default::default(),
+            tenant: None,
+        };
+        let findings = check_artifact_set(&artifacts, &context);
+        assert!(
+            findings.iter().all(|finding| !finding.is_error()),
+            "{findings:?}"
+        );
+        let report = analyze_structural(&artifacts);
+        assert!(report.is_complete());
+        Ok(report
+            .fingerprints
+            .into_iter()
+            .find(|(key, _)| {
+                key.surface == IrSurface::Decision && key.id == artifacts[2].artifact_id
+            })
+            .expect("fold fingerprint")
+            .1)
+    };
+
+    let original = fingerprint(baseline.clone())?;
+    let mut distinct = std::collections::BTreeSet::from([original.clone()]);
+    for (artifact, pointer, value) in [
+        (2, format!("{fold}/initial"), json!("slice.alternate")),
+        (2, format!("{fold}/order"), order("priority", "rank")),
+        (1, format!("{step}/rules/0/out_count"), json!("index + 1")),
+    ] {
+        let mut variant = baseline.clone();
+        *variant[artifact]
+            .pointer_mut(&pointer)
+            .expect("variant member") = value;
+        assert!(distinct.insert(fingerprint(variant)?), "{pointer}");
+    }
+
+    baseline[1]["artifactId"] = json!("example.fold.renamed.rule");
+    baseline[1]["payload"]["ruleId"] = json!("example.fold.renamed");
+    baseline[2]["dependencies"][0]["artifactId"] = baseline[1]["artifactId"].clone();
+    baseline[2].pointer_mut(step).expect("fold node")["key"] = baseline[1]["artifactId"].clone();
+    let table = baseline[1].pointer_mut(step).expect("step table");
+    table["outputs"][1]["id"] = json!("renamed_count");
+    let row = table["rules"][0].as_object_mut().expect("step row");
+    let count = row.remove("out_count").expect("count output");
+    row.insert("renamed_count".into(), count);
+    row.insert("_id".into(), json!("renamed_row"));
+    for artifact in &mut baseline[1..] {
+        let graph = &mut artifact["payload"]["graph"];
+        for node in graph["nodes"].as_array_mut().expect("nodes") {
+            node["id"] = json!(format!("renamed_{}", node["id"].as_str().expect("node id")));
+            node["name"] = node["id"].clone();
+        }
+        for edge in graph["edges"].as_array_mut().expect("edges") {
+            for key in ["id", "sourceId", "targetId"] {
+                edge[key] = json!(format!("renamed_{}", edge[key].as_str().expect("edge id")));
+            }
+        }
+    }
+    assert_eq!(fingerprint(baseline)?, original);
+    Ok(())
+}
+
+#[test]
 fn red_team_flags_governed_or_protected_entities_missing_read_policy() {
     let order = multi_lifecycle_order_entity();
     let pol = |id, act| {

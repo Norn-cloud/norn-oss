@@ -1289,12 +1289,12 @@ fn sub_decisions(graph: &JdmGraph) -> Vec<SubDecisionRef<'_>> {
 
 /// The artifacts of a resolved set, candidates first, by `(artifactId,
 /// version)`.
-struct Pool<'a> {
+pub(crate) struct Pool<'a> {
     by_identity: BTreeMap<(&'a str, &'a str), &'a ArtifactEnvelope>,
 }
 
 impl<'a> Pool<'a> {
-    fn new(artifacts: &'a [ArtifactEnvelope], base: &'a [ArtifactEnvelope]) -> Self {
+    pub(crate) fn new(artifacts: &'a [ArtifactEnvelope], base: &'a [ArtifactEnvelope]) -> Self {
         let mut by_identity = BTreeMap::new();
         for artifact in base.iter().chain(artifacts) {
             by_identity.insert(
@@ -1307,7 +1307,11 @@ impl<'a> Pool<'a> {
 
     /// The artifact a sub-decision key of `owner` resolves to: the pinned
     /// version of its declared `rule` dependency.
-    fn target(&self, owner: &ArtifactEnvelope, key: &str) -> Option<&'a ArtifactEnvelope> {
+    pub(crate) fn target(
+        &self,
+        owner: &ArtifactEnvelope,
+        key: &str,
+    ) -> Option<&'a ArtifactEnvelope> {
         let dependency = owner.dependencies.iter().find(|dependency| {
             dependency.artifact_id == key && dependency.kind == ArtifactKind::Rule
         })?;
