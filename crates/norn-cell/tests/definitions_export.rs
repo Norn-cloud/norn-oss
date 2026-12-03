@@ -510,7 +510,7 @@ async fn version_zero_then_two_installs_restore_through_typed_models_and_preserv
         vec!["@norn/core@1.2.4".to_owned(), "@norn/ui@0.9.0".to_owned(),]
     );
     let restored_path = directory.path().join("restored.sqlite");
-    let report = crate::common::restore_with_source_identity(
+    let report = super::common::restore_with_source_identity(
         &mut exporter,
         &restored_path,
         v2.clone(),
@@ -615,7 +615,7 @@ async fn readmission_export_restores_the_receipt_and_original_prefix_exactly() {
     }
 
     let target = directory.path().join("restored.sqlite");
-    crate::common::restore_with_source_identity(&mut exporter, &target, model.clone(), SCOPE)
+    super::common::restore_with_source_identity(&mut exporter, &target, model.clone(), SCOPE)
         .await
         .expect("restore readmission");
     let restored = CellStore::open(&target, model, StoreOptions::default()).expect("reopen");
@@ -708,7 +708,7 @@ async fn typed_install_tampering_version_jumps_and_untyped_schema_changes_fail_i
         .expect("unchanged typed install");
     let target = directory.path().join("wrong-model.sqlite");
     assert!(matches!(
-        crate::common::restore_with_source_identity(
+        super::common::restore_with_source_identity(
             &mut exporter,
             &target,
             definitions(false).0,

@@ -477,7 +477,7 @@ async fn property_lineage_keeps_exact_operands_unknowns_and_restore() {
         exporter.append(&record).await.expect("export");
     }
     let target = directory.path().join("restored.sqlite");
-    crate::common::restore_with_source_identity(&mut exporter, &target, definitions(), SCOPE)
+    super::common::restore_with_source_identity(&mut exporter, &target, definitions(), SCOPE)
         .await
         .expect("restore property operands");
     let restored =
@@ -615,7 +615,7 @@ async fn reference_lineage_preserves_occurrence_unknown_full_reads_and_restore()
             .expect("export");
     }
     let target = directory.path().join("restored.sqlite");
-    crate::common::restore_with_source_identity(&mut exporter, &target, reference_model(), SCOPE)
+    super::common::restore_with_source_identity(&mut exporter, &target, reference_model(), SCOPE)
         .await
         .expect("restore exact reference lineage");
     let restored =
@@ -2133,7 +2133,7 @@ async fn canonical_fact_provenance_survives_declassification_restart_and_restore
             .expect("export");
     }
     let target = directory.path().join("restored.sqlite");
-    crate::common::restore_with_source_identity(&mut exporter, &target, evidence_model(), SCOPE)
+    super::common::restore_with_source_identity(&mut exporter, &target, evidence_model(), SCOPE)
         .await
         .expect("typed replay restores");
     let restored = CellStore::open(&target, evidence_model(), StoreOptions::default())
@@ -2432,7 +2432,7 @@ async fn public_and_classified_delete_recreate_preserve_tombstone_lineage_after_
             .expect("export");
     }
     let target = directory.path().join("restored.sqlite");
-    crate::common::restore_with_source_identity(
+    super::common::restore_with_source_identity(
         &mut exporter,
         &target,
         reincarnation_model(),
@@ -3204,7 +3204,7 @@ async fn noop_put_occurrence_lineage_preserves_values_and_survives_restart_and_r
             .expect("export");
     }
     let target = directory.path().join("restored.sqlite");
-    crate::common::restore_with_source_identity(&mut exporter, &target, model.clone(), SCOPE)
+    super::common::restore_with_source_identity(&mut exporter, &target, model.clone(), SCOPE)
         .await
         .expect("restore");
     let restored = CellStore::open(&target, model, StoreOptions::default()).expect("restored");

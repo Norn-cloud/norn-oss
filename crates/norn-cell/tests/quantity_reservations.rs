@@ -1002,7 +1002,7 @@ async fn reopen_restore_replay_preserve_heads_holds_history_and_receipts() {
     );
     drop(reopened);
     let restored_path = dir.path().join("restored.sqlite");
-    crate::common::restore_with_source_identity(
+    super::common::restore_with_source_identity(
         &mut exporter,
         &restored_path,
         model(),
@@ -2599,7 +2599,7 @@ async fn post_atomic_partitions_refusal_retry_reopen_restore() {
         CommitOutcome::Replayed(_)
     ));
     let restored = dir.path().join("restore.sqlite");
-    crate::common::restore_with_source_identity(&mut exporter, &restored, model(), "tenant/dev")
+    super::common::restore_with_source_identity(&mut exporter, &restored, model(), "tenant/dev")
         .await
         .expect("POST-GROUP-REPLAY");
     let restored = CellStore::open(&restored, model(), StoreOptions::default()).expect("restored");

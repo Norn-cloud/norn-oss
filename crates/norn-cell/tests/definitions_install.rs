@@ -3226,7 +3226,7 @@ async fn quantity_retry_binds_first_definition_and_submitted_values_before_new_d
         exporter.append(&record).await.expect("export");
     }
     let restored_path = dir.path().join("restored.sqlite");
-    crate::common::restore_with_source_identity(
+    super::common::restore_with_source_identity(
         &mut exporter,
         &restored_path,
         candidate.clone(),
