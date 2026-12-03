@@ -2,7 +2,7 @@
 
 Norn is an embedded Rust core for typed definitions, checked decisions and transactional cells.
 The checker issues content-addressed admission receipts; the kernel admits effects;
-SQLite cells record ordered commits. TypeScript definitions compile to the same IR.
+SQLite cells record ordered commits (storage v13 with rebuildable link-claim frontier and source delete tombstones). TypeScript definitions compile to the same IR.
 
 Start with [the quickstart](QUICK_START.md) or, for coding agents authoring apps, the
 [CURRENT-only Agent Handbook](docs/authoring/agent-handbook.md). Run native Rust `norn`
