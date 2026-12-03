@@ -616,7 +616,6 @@ fn a_load_commits_nothing_while_a_read_is_pinned() {
 fn verified_upload_ingests_json_and_csv_into_admitted_mapping_with_real_clock_and_quarantine() {
     const REAL_MS: u64 = 1_796_294_400_000; // 2026-12-03T10:40:00Z
     let ((host, principals), mut connect) = (host(), connect());
-    let defs_before = host.active_definitions_version().unwrap();
     let mut call = |p: &str, b: &str, t: u64, f: Option<&[u8]>| {
         post_admin(&mut connect, &host, &principals, p, b, t, f)
     };
@@ -631,6 +630,7 @@ fn verified_upload_ingests_json_and_csv_into_admitted_mapping_with_real_clock_an
         Some(csv),
     );
     assert!(s == 200 && s2 == 200, "{begun} {done}");
+    let defs_before = host.active_definitions_version().unwrap();
     let csv_sha = done["sha256"].as_str().unwrap().to_owned();
     let ip = format!("/v1/uploads/{csv_id}:ingest");
     let req = json!({"mapping": "erpnext.three.mapping", "dataset": "Party", "sha256": csv_sha})
