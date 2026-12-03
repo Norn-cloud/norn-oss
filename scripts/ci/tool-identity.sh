@@ -18,7 +18,7 @@ set -euo pipefail
   node --version
   python3 --version
   wasm-bindgen --version
-  # The runner image pins system dependencies (including Chrome). Its
-  # absence on a standalone VM creates a separate cache namespace.
-  printf '%s\n' "${ImageOS:-}" "${ImageVersion:-}" "${RUNNER_ENVIRONMENT:-}"
+  # Separate GitHub-hosted and standalone runner environments without splitting
+  # the cache namespace mid-run when the hosted runner rolls patch versions.
+  printf '%s\n' "${ImageOS:-}" "${RUNNER_ENVIRONMENT:-}"
 } | sha256sum | cut -d' ' -f1

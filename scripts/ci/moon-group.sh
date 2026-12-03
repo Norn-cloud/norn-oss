@@ -30,4 +30,26 @@ if [[ ${targets[0]} == scripts:secrets && ${#targets[@]} -gt 1 ]]; then
   moon run scripts:secrets "$@"
   targets=("${targets[@]:1}")
 fi
+# Activate mbx remote compiler cache only when an R2/S3 remote is configured.
+# Without a remote store, ephemeral runners would only pay the cold-store overhead.
+if [[ -n ${NORN_MBX_BUCKET:-} && -n ${NORN_MBX_ENDPOINT:-} && -n ${AWS_ACCESS_KEY_ID:-} && -n ${AWS_SECRET_ACCESS_KEY:-} ]] \
+  && command -v mbx > /dev/null 2>&1; then
+  export MBX_REMOTE_URL="s3://${NORN_MBX_BUCKET}/mbx-oss"
+  export MBX_REMOTE_NAMESPACE="norn-oss"
+  export MBX_REMOTE_MODE="${NORN_MBX_MODE:-read-only}"
+  export MBX_REMOTE_S3_ENDPOINT="${NORN_MBX_ENDPOINT}"
+  export MBX_REMOTE_S3_REGION="auto"
+  export AWS_EC2_METADATA_DISABLED="true"
+  export MBX_TARGET_VIEWS="false"
+  export MBX_GC_MAX_SIZE="20GiB"
+  export MBX_DISPLAY="plain"
+  export MBX_SUMMARY="short"
+  mbx setup --yes > /dev/null
+  mbx_shim_dir="${XDG_DATA_HOME:-$HOME/.local/share}/mbx/bin"
+  if [[ -x "$mbx_shim_dir/cargo" ]]; then
+    export PATH="$mbx_shim_dir:$PATH"
+    export CARGO="$mbx_shim_dir/cargo"
+    echo "::notice title=mbx remote cache::enabled (mode=$MBX_REMOTE_MODE, namespace=$MBX_REMOTE_NAMESPACE)"
+  fi
+fi
 exec moon run "${targets[@]}" "$@"
