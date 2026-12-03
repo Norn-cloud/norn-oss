@@ -26,6 +26,12 @@ pub use lineage::{
     LineageError, LineageNode, LineageNodeKind, TechnicalAsset, TechnicalView, TwoViews, ViewLink,
     explain, explain_latest, project_views,
 };
+pub use optimization::{
+    ConflictEvidence, ContributionEffect, GoalConflictFinding, GoalConflictKind,
+    GoalConstraintDecl, GoalContributionDecl, GoalObjectiveDecl, GoalProgramInput,
+    LexicographicTier, OptimizationCompileError, OptimizationDirection, OptimizationProblemSpec,
+    PriorityTier, compile_optimization_problem,
+};
 pub use sqlite_ddl::{
     LinkTable, ObjectTable, PropertyColumn, SqliteDdlError, SqliteDdlInput, SqliteSchema,
     ValueEncoding, project_logical_sqlite_ddl, project_sqlite_ddl,
