@@ -140,34 +140,8 @@ fn supplemental_markings() -> Value {
 }
 
 fn markings_entity(markings: &[(&str, &str)]) -> Value {
-    let marking = |id: &str, label: &str| {
-        json!({
-            "id": id,
-            "label": label,
-            "severity": "high",
-            "category": id,
-            "mask": { "kind": "redacted" }
-        })
-    };
-    json!({
-        "irVersion": "0.1",
-        "artifactId": "corpus.markings.entity",
-        "kind": "entity",
-        "namespace": "corpus",
-        "name": "Corpus markings",
-        "version": "0.1.0",
-        "lifecycle": "active",
-        "scope": {},
-        "dependencies": [],
-        "provenance": { "source": "system" },
-        "payload": {
-            "entityVersion": "2.0",
-            "markings": markings
-                .iter()
-                .map(|(id, label)| marking(id, label))
-                .collect::<Vec<_>>()
-        }
-    })
+    let marking = |id: &str, label: &str| json!({ "id": id, "label": label, "severity": "high", "category": id, "mask": { "kind": "redacted" } });
+    json!({ "irVersion": "0.1", "artifactId": "corpus.markings.entity", "kind": "entity", "namespace": "corpus", "name": "Corpus markings", "version": "0.1.0", "lifecycle": "active", "scope": {}, "dependencies": [], "provenance": { "source": "system" }, "payload": { "entityVersion": "2.0", "markings": markings .iter() .map(|(id, label)| marking(id, label)) .collect::<Vec<_>>() } })
 }
 
 fn privacy_values() -> Vec<Value> {
@@ -380,11 +354,7 @@ fn core_link_rows() -> Vec<Scenario> {
     find_mut(&mut dangling, hold)["payload"]["objectType"]["links"]
         .as_array_mut()
         .expect("links array")
-        .push(json!({
-            "id": "phantom_core_ref",
-            "target": "core.NonExistentConcept",
-            "cardinality": { "to": "one", "from": "many", "required": false }
-        }));
+        .push(json!({ "id": "phantom_core_ref", "target": "core.NonExistentConcept", "cardinality": { "to": "one", "from": "many", "required": false } }));
 
     vec![
         Scenario::new("refuse/link/missing_required", base(), missing),
@@ -417,13 +387,7 @@ fn defeat_rows() -> Vec<Scenario> {
     except_core["namespace"] = json!("acme");
     except_core["payload"]["id"] = json!("acme.relax_hold");
     except_core["payload"]["owner"] = json!("acme");
-    except_core["payload"]["exceptions"] = json!([{
-        "id": "acme.allow_mismatch",
-        "overrides": "core.Hold.measure_matches_resource",
-        "condition": "true",
-        "rationale": "attempt to bypass core measure law",
-        "source": { "artifactId": "acme.relax_hold.law", "pointer": "/payload/exceptions/0" }
-    }]);
+    except_core["payload"]["exceptions"] = json!([{ "id": "acme.allow_mismatch", "overrides": "core.Hold.measure_matches_resource", "condition": "true", "rationale": "attempt to bypass core measure law", "source": { "artifactId": "acme.relax_hold.law", "pointer": "/payload/exceptions/0" } }]);
 
     let mut contradict = core_file("core.ReversibleEvent.reversal_flag_requires_link.law.json");
     contradict["artifactId"] = json!("acme.contradict_reversal.law");
@@ -526,10 +490,8 @@ fn binding_rows() -> Vec<Scenario> {
         .expect("createLinks array")
     {
         if binding["link"] == "resource" {
-            binding["source"] = json!({
-                "objectType": "compute.QuotaHold",
-                "idField": "other_hold_id"
-            });
+            binding["source"] =
+                json!({ "objectType": "compute.QuotaHold", "idField": "other_hold_id" });
         }
     }
 
@@ -677,22 +639,7 @@ fn lifecycle_rows() -> Vec<Scenario> {
 )]
 fn interface_entity(name: &str, extends: &[&str]) -> Value {
     let short = name.rsplit('.').next().expect("short name");
-    json!({
-        "irVersion": "0.1",
-        "kind": "entity",
-        "artifactId": format!("{name}.interface"),
-        "version": "0.1.0",
-        "namespace": "test",
-        "name": short,
-        "lifecycle": "active",
-        "scope": {},
-        "dependencies": [],
-        "provenance": { "source": "system", "sourcePath": "tests/ontology_corpus" },
-        "payload": {
-            "entityVersion": "2.0",
-            "interface": { "name": name, "extends": extends }
-        }
-    })
+    json!({ "irVersion": "0.1", "kind": "entity", "artifactId": format!("{name}.interface"), "version": "0.1.0", "namespace": "test", "name": short, "lifecycle": "active", "scope": {}, "dependencies": [], "provenance": { "source": "system", "sourcePath": "tests/ontology_corpus" }, "payload": { "entityVersion": "2.0", "interface": { "name": name, "extends": extends } } })
 }
 
 fn disjointness_rows() -> Vec<Scenario> {
@@ -736,42 +683,10 @@ fn data_base() -> Vec<Value> {
 )]
 fn data_rows() -> Vec<Scenario> {
     let mut trapped = load_pack_values("data");
-    find_mut(&mut trapped, "data.QualityCase.entity")["payload"]["objectType"]["lifecycles"][0]["transitions"] = json!([
-        { "id": "acknowledge", "from": ["open", "quarantined"], "to": "acknowledged" },
-        { "id": "quarantine", "from": ["open", "acknowledged"], "to": "quarantined" },
-        { "id": "resolve", "from": ["open"], "to": "resolved" }
-    ]);
+    find_mut(&mut trapped, "data.QualityCase.entity")["payload"]["objectType"]["lifecycles"][0]["transitions"] = json!([ { "id": "acknowledge", "from": ["open", "quarantined"], "to": "acknowledged" }, { "id": "quarantine", "from": ["open", "acknowledged"], "to": "quarantined" }, { "id": "resolve", "from": ["open"], "to": "resolved" } ]);
 
     let mut weaker = load_pack_values("data");
-    weaker.push(json!({
-        "irVersion": "0.1",
-        "artifactId": "data.CyclicSnapshotRecord.entity",
-        "kind": "entity",
-        "namespace": "data",
-        "name": "Cyclic snapshot record",
-        "version": "0.1.0",
-        "lifecycle": "active",
-        "scope": {},
-        "dependencies": [
-            { "artifactId": "data.SnapshotRecord.entity", "kind": "entity", "version": "0.1.0", "required": true }
-        ],
-        "provenance": { "source": "authoring_sdk", "sourcePath": "tests/ontology_corpus.rs" },
-        "payload": {
-            "entityVersion": "2.0",
-            "objectType": {
-                "name": "data.CyclicSnapshotRecord",
-                "extends": "data.SnapshotRecord",
-                "role": "thing",
-                "properties": [],
-                "links": [{
-                    "id": "supersedes",
-                    "target": "data.SnapshotRecord",
-                    "cardinality": { "to": "one", "from": "many" },
-                    "acyclic": false
-                }]
-            }
-        }
-    }));
+    weaker.push(json!({ "irVersion": "0.1", "artifactId": "data.CyclicSnapshotRecord.entity", "kind": "entity", "namespace": "data", "name": "Cyclic snapshot record", "version": "0.1.0", "lifecycle": "active", "scope": {}, "dependencies": [ { "artifactId": "data.SnapshotRecord.entity", "kind": "entity", "version": "0.1.0", "required": true } ], "provenance": { "source": "authoring_sdk", "sourcePath": "tests/ontology_corpus.rs" }, "payload": { "entityVersion": "2.0", "objectType": { "name": "data.CyclicSnapshotRecord", "extends": "data.SnapshotRecord", "role": "thing", "properties": [], "links": [{ "id": "supersedes", "target": "data.SnapshotRecord", "cardinality": { "to": "one", "from": "many" }, "acyclic": false }] } } }));
 
     let mut second_hop = load_pack_values("data");
     find_mut(&mut second_hop, "data.Derivation.distinct_snapshots.law")["payload"]["response"]["expression"] =
@@ -783,14 +698,9 @@ fn data_rows() -> Vec<Scenario> {
     )
     .clone();
     replacement["artifactId"] = json!("data.DerivationLink.input_known_before_activity_end.law");
-    replacement["dependencies"] = json!([
-        { "artifactId": "data.DerivationLink.entity", "kind": "entity", "version": "0.1.0", "required": true }
-    ]);
+    replacement["dependencies"] = json!([ { "artifactId": "data.DerivationLink.entity", "kind": "entity", "version": "0.1.0", "required": true } ]);
     replacement["payload"]["subject"] = json!("data.DerivationLink");
-    replacement["payload"]["scope"] = json!({
-        "root": { "kind": "entity", "id": "data.DerivationLink" },
-        "objectTypes": ["data.DerivationLink"]
-    });
+    replacement["payload"]["scope"] = json!({ "root": { "kind": "entity", "id": "data.DerivationLink" }, "objectTypes": ["data.DerivationLink"] });
     replacement["payload"]["condition"] = json!("self.derivation_id != 'exempt'");
     let mut installed = data_base();
     installed.extend(load_pack_values("data"));
@@ -1380,30 +1290,7 @@ fn an_installed_mapping_broken_through_an_indirect_pin_is_refused() {
 )]
 #[test]
 fn an_overlay_on_a_protected_type_fails_closed() {
-    let overlay = json!({
-        "irVersion": "0.1",
-        "artifactId": "acme.delivery.overlay",
-        "kind": "customization",
-        "namespace": "acme",
-        "name": "Delivery overlay",
-        "version": "0.1.0",
-        "lifecycle": "active",
-        "scope": {},
-        "dependencies": [],
-        "provenance": { "source": "system" },
-        "payload": {
-            "customizationVersion": "0.1",
-            "customizationId": "acme.delivery.overlay",
-            "intent": { "summary": "Relax delivery quantity", "requestedBy": "user" },
-            "targetArtifact": { "artifactId": "canon.Delivery.entity", "kind": "entity", "version": "0.1.0" },
-            "overlay": {
-                "kind": "field",
-                "operations": [{ "op": "update_field", "field": "quantity", "definition": {} }]
-            },
-            "approval": { "required": true },
-            "scopeRequired": []
-        }
-    });
+    let overlay = json!({ "irVersion": "0.1", "artifactId": "acme.delivery.overlay", "kind": "customization", "namespace": "acme", "name": "Delivery overlay", "version": "0.1.0", "lifecycle": "active", "scope": {}, "dependencies": [], "provenance": { "source": "system" }, "payload": { "customizationVersion": "0.1", "customizationId": "acme.delivery.overlay", "intent": { "summary": "Relax delivery quantity", "requestedBy": "user" }, "targetArtifact": { "artifactId": "canon.Delivery.entity", "kind": "entity", "version": "0.1.0" }, "overlay": { "kind": "field", "operations": [{ "op": "update_field", "field": "quantity", "definition": {} }] }, "approval": { "required": true }, "scopeRequired": [] } });
     let units = closure_units();
     let mut installed = installed_for("canon", &units);
     installed.extend(units["canon"].iter().cloned());
