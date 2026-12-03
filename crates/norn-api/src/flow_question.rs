@@ -1839,14 +1839,7 @@ mod tests {
             capability: ReadCapability,
             object_type: &str,
         ) -> Result<authz::AccessRequest, Refusal> {
-            let synthetic = ObjectRecord {
-                object_type: object_type.to_owned(),
-                id: object_type.to_owned(),
-                scope: scope.key(),
-                version: 0,
-                values: BTreeMap::new(),
-            };
-            self.access(scope, actor, object_type, capability, Some(&synthetic))
+            StubRuntime.collection_access(scope, actor, capability, object_type)
         }
 
         fn min_disclosed_bucket(&self) -> usize {
@@ -1857,8 +1850,8 @@ mod tests {
         }
     }
 
-    fn self_linked_order_plan() -> (norn_ir::ObjectTypeDef, QuestionPlan) {
-        let order_def: norn_ir::ObjectTypeDef = serde_json::from_value(serde_json::json!({
+    fn self_linked_order_plan(filtered: bool) -> (norn_ir::ObjectTypeDef, QuestionPlan) {
+        let mut order = serde_json::json!({
             "name": "demo.Order",
             "properties": [
                 {"id": "occurred_at", "type": {"kind": "timestamp", "timezone": "utc"}},
@@ -1867,8 +1860,18 @@ mod tests {
             "links": [
                 {"id": "parent_order", "target": "demo.Order", "cardinality": {"to": "one", "from": "many"}}
             ]
-        }))
-        .unwrap();
+        });
+        if filtered {
+            order
+                .get_mut("properties")
+                .and_then(serde_json::Value::as_array_mut)
+                .unwrap()
+                .insert(
+                    0,
+                    serde_json::json!({"id": "status", "type": {"kind": "text"}}),
+                );
+        }
+        let order_def = serde_json::from_value(order).unwrap();
         let env = entity_envelope("demo", &order_def);
         let catalog = norn_checker::entity_scopes::ScopedView::uniform(&[env], &BTreeSet::new())
             .into_catalog();
@@ -1897,16 +1900,22 @@ mod tests {
             }
         }))
         .unwrap();
-        let question: QuestionIR = serde_json::from_value(serde_json::json!({
+        let mut question = serde_json::json!({
             "irVersion": "0.1",
-            "name": "q.self_link",
+            "name": if filtered { "q.filtered_self_link" } else { "q.self_link" },
             "objectSet": "demo.Order",
             "aggregate": [{ "metric": "order_by_parent" }],
             "window": { "start": "2026-08-01T00:00:00Z", "end": "2026-08-10T00:00:00Z" },
             "groupBy": [{ "path": { "links": ["parent_order"], "property": "occurred_at" }, "grain": "day" }],
             "freshness": { "kind": "live", "maxAgeMs": 60000 }
-        }))
-        .unwrap();
+        });
+        if filtered {
+            question.as_object_mut().unwrap().insert(
+                "filter".to_owned(),
+                serde_json::json!([{"path": {"property": "status"}, "operator": "eq", "value": "active"}]),
+            );
+        }
+        let question: QuestionIR = serde_json::from_value(question).unwrap();
         let plan =
             norn_checker::metric::compute::admit(&[metric], &question, &catalog, 100).unwrap();
         (order_def, plan)
@@ -1915,6 +1924,8 @@ mod tests {
     fn seed_self_linked_order_host(
         order_def: &norn_ir::ObjectTypeDef,
         deny_values_only: bool,
+        rows: &[(&str, Option<&str>, i64)],
+        links: &[(&str, &str)],
     ) -> DevHost<NativeEngine> {
         use norn_kernel::{
             CellCommit, CellHost as _, FactKey, FactMutation, FactVersion, FactWrite, LinkKey,
@@ -1934,55 +1945,43 @@ mod tests {
             .with_authorizer(TargetRowAuthz {
                 deny_parent_values_only: deny_values_only,
             });
+        let fact_key = |id: &str| FactKey::new("demo.Order", id);
+        let writes = rows
+            .iter()
+            .map(|(id, status, amount)| {
+                let mut values = BTreeMap::from([
+                    (
+                        "occurred_at".to_owned(),
+                        RuntimeValue::from("2026-08-06T12:00:00Z"),
+                    ),
+                    ("amount".to_owned(), RuntimeValue::from(*amount)),
+                ]);
+                if let Some(status) = status {
+                    values.insert("status".to_owned(), RuntimeValue::from(*status));
+                }
+                FactWrite {
+                    key: fact_key(id),
+                    expected: FactVersion(0),
+                    mutation: FactMutation::Put { values },
+                }
+            })
+            .collect();
+        let links = links
+            .iter()
+            .map(|(child, parent)| LinkWrite {
+                key: LinkKey::new(fact_key(child), "parent_order", fact_key(parent)),
+                expected: FactVersion(0),
+                mutation: LinkMutation::Add {
+                    values: BTreeMap::new(),
+                },
+            })
+            .collect();
         {
             let mut cell = host.cell().unwrap();
             cell.advance_to(LogicalTime::from_millis(1_000));
             cell.commit(CellCommit {
-                writes: vec![
-                    FactWrite {
-                        key: FactKey::new("demo.Order", "ord-parent"),
-                        expected: FactVersion(0),
-                        mutation: FactMutation::Put {
-                            values: BTreeMap::from([
-                                (
-                                    "occurred_at".to_owned(),
-                                    RuntimeValue::from("2026-08-06T12:00:00Z"),
-                                ),
-                                (
-                                    "amount".to_owned(),
-                                    RuntimeValue::Number("1".parse::<Decimal>().unwrap()),
-                                ),
-                            ]),
-                        },
-                    },
-                    FactWrite {
-                        key: FactKey::new("demo.Order", "ord-child"),
-                        expected: FactVersion(0),
-                        mutation: FactMutation::Put {
-                            values: BTreeMap::from([
-                                (
-                                    "occurred_at".to_owned(),
-                                    RuntimeValue::from("2026-08-06T12:00:00Z"),
-                                ),
-                                (
-                                    "amount".to_owned(),
-                                    RuntimeValue::Number("25".parse::<Decimal>().unwrap()),
-                                ),
-                            ]),
-                        },
-                    },
-                ],
-                links: vec![LinkWrite {
-                    key: LinkKey::new(
-                        FactKey::new("demo.Order", "ord-child"),
-                        "parent_order",
-                        FactKey::new("demo.Order", "ord-parent"),
-                    ),
-                    expected: FactVersion(0),
-                    mutation: LinkMutation::Add {
-                        values: BTreeMap::new(),
-                    },
-                }],
+                writes,
+                links,
                 ..CellCommit::empty()
             })
             .unwrap();
@@ -1992,9 +1991,14 @@ mod tests {
 
     #[test]
     fn same_type_linked_target_denies_values_and_population_in_step_evaluation() {
-        let (order_def, plan) = self_linked_order_plan();
+        let (order_def, plan) = self_linked_order_plan(false);
         for deny_values_only in [true, false] {
-            let host = seed_self_linked_order_host(&order_def, deny_values_only);
+            let host = seed_self_linked_order_host(
+                &order_def,
+                deny_values_only,
+                &[("ord-parent", None, 1), ("ord-child", None, 25)],
+                &[("ord-child", "ord-parent")],
+            );
             let eval = answer_plan_inner(
                 &host,
                 &LiveOrderRuntime,
@@ -2018,135 +2022,23 @@ mod tests {
         }
     }
 
-    fn filtered_self_linked_order_plan() -> (norn_ir::ObjectTypeDef, QuestionPlan) {
-        let order_def: norn_ir::ObjectTypeDef = serde_json::from_value(serde_json::json!({
-            "name": "demo.Order",
-            "properties": [
-                {"id": "status", "type": {"kind": "text"}},
-                {"id": "occurred_at", "type": {"kind": "timestamp", "timezone": "utc"}},
-                {"id": "amount", "type": {"kind": "decimal", "scale": 2, "additivity": {"kind": "additive"}}}
-            ],
-            "links": [
-                {"id": "parent_order", "target": "demo.Order", "cardinality": {"to": "one", "from": "many"}}
-            ]
-        }))
-        .unwrap();
-        let env = entity_envelope("demo", &order_def);
-        let catalog = norn_checker::entity_scopes::ScopedView::uniform(&[env], &BTreeSet::new())
-            .into_catalog();
-        let time_dim: norn_ir::metric::DimensionPath = serde_json::from_value(
-            serde_json::json!({ "links": ["parent_order"], "property": "occurred_at" }),
-        )
-        .unwrap();
-        let metric: norn_ir::MetricDefinition = serde_json::from_value(serde_json::json!({
-            "name": "order_by_parent",
-            "label": "Order by parent",
-            "type": "simple",
-            "type_params": {
-                "expr": "amount",
-                "metric_aggregation_params": {
-                    "semantic_model": "demo.Order",
-                    "agg": "sum",
-                    "agg_time_dimension": norn_checker::metric::field_name(&time_dim)
-                }
-            },
-            "x-norn": {
-                "irVersion": "0.1",
-                "timeDimension": { "links": ["parent_order"], "property": "occurred_at" },
-                "additivity": { "kind": "additive" },
-                "owner": "demo",
-                "certified": false
-            }
-        }))
-        .unwrap();
-        let question: QuestionIR = serde_json::from_value(serde_json::json!({
-            "irVersion": "0.1",
-            "name": "q.filtered_self_link",
-            "objectSet": "demo.Order",
-            "aggregate": [{ "metric": "order_by_parent" }],
-            "filter": [{ "path": { "property": "status" }, "operator": "eq", "value": "active" }],
-            "window": { "start": "2026-08-01T00:00:00Z", "end": "2026-08-10T00:00:00Z" },
-            "groupBy": [{ "path": { "links": ["parent_order"], "property": "occurred_at" }, "grain": "day" }],
-            "freshness": { "kind": "live", "maxAgeMs": 60000 }
-        }))
-        .unwrap();
-        let plan =
-            norn_checker::metric::compute::admit(&[metric], &question, &catalog, 100).unwrap();
-        (order_def, plan)
-    }
-
-    fn seed_filtered_self_linked_host(order_def: &norn_ir::ObjectTypeDef) -> DevHost<NativeEngine> {
-        use norn_kernel::{
-            CellCommit, CellHost as _, FactKey, FactMutation, FactVersion, FactWrite, LinkKey,
-            LinkMutation, LinkWrite, LogicalTime,
-        };
-
-        let scope = CellScope {
-            org_id: "org_demo".to_owned(),
-            environment_id: "dev".to_owned(),
-        };
-        let store = CellStore::open_in_memory(
-            Model::from_definitions(std::slice::from_ref(order_def), &[]).unwrap(),
-        )
-        .unwrap();
-        let host = DevHost::from_store(store, scope, |cmd| cmd.payload.clone())
-            .unwrap()
-            .with_authorizer(TargetRowAuthz {
-                deny_parent_values_only: false,
-            });
-        let put_order = |id: &str, status: &str, amount: &str| FactWrite {
-            key: FactKey::new("demo.Order", id),
-            expected: FactVersion(0),
-            mutation: FactMutation::Put {
-                values: BTreeMap::from([
-                    ("status".to_owned(), RuntimeValue::from(status)),
-                    (
-                        "occurred_at".to_owned(),
-                        RuntimeValue::from("2026-08-06T12:00:00Z"),
-                    ),
-                    (
-                        "amount".to_owned(),
-                        RuntimeValue::Number(amount.parse::<Decimal>().unwrap()),
-                    ),
-                ]),
-            },
-        };
-        let link_parent = |child: &str, parent: &str| LinkWrite {
-            key: LinkKey::new(
-                FactKey::new("demo.Order", child),
-                "parent_order",
-                FactKey::new("demo.Order", parent),
-            ),
-            expected: FactVersion(0),
-            mutation: LinkMutation::Add {
-                values: BTreeMap::new(),
-            },
-        };
-        {
-            let mut cell = host.cell().unwrap();
-            cell.advance_to(LogicalTime::from_millis(1_000));
-            cell.commit(CellCommit {
-                writes: vec![
-                    put_order("ord-parent", "archived", "1"),
-                    put_order("ord-allowed-parent", "archived", "2"),
-                    put_order("ord-excluded-child", "archived", "99"),
-                    put_order("ord-active-child", "active", "25"),
-                ],
-                links: vec![
-                    link_parent("ord-excluded-child", "ord-parent"),
-                    link_parent("ord-active-child", "ord-allowed-parent"),
-                ],
-                ..CellCommit::empty()
-            })
-            .unwrap();
-        }
-        host
-    }
-
     #[test]
     fn filtered_out_grain_row_linking_to_denied_target_still_settles_answered() {
-        let (order_def, plan) = filtered_self_linked_order_plan();
-        let host = seed_filtered_self_linked_host(&order_def);
+        let (order_def, plan) = self_linked_order_plan(true);
+        let host = seed_self_linked_order_host(
+            &order_def,
+            false,
+            &[
+                ("ord-parent", Some("archived"), 1),
+                ("ord-allowed-parent", Some("archived"), 2),
+                ("ord-excluded-child", Some("archived"), 99),
+                ("ord-active-child", Some("active"), 25),
+            ],
+            &[
+                ("ord-excluded-child", "ord-parent"),
+                ("ord-active-child", "ord-allowed-parent"),
+            ],
+        );
         let eval = answer_plan_inner(
             &host,
             &LiveOrderRuntime,

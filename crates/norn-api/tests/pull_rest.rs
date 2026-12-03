@@ -16,72 +16,42 @@
     clippy::unwrap_in_result,
     reason = "recorded REST scenarios"
 )]
+use super::rest::{self, SYSTEMS, admit_and_model, admitted_input, cell_scope, root, secrets};
 use norn_api::host::{DevHost, Ingested};
 use norn_api::pull::{Limits, Pull, PullProfile, observation};
 use norn_api::scope::CellScope;
 use norn_api::sources::{ClaimError, HttpRequest, Sources, Step, Trigger};
 use norn_cell::mapping_bundle::MappingInput;
-use norn_cell::{CellStore, InstalledDefinitionInput, MappingOutcome, Model};
-use norn_checker::{EntityArtifactSetContext, receipt::ReceiptSources};
-use norn_ir::{ArtifactEnvelope, ArtifactKind, EntityRoot, ResourceLimitProfile, RuntimeValue};
-use norn_ui_checker::check_artifact_set_with_receipt;
+use norn_cell::{CellStore, MappingOutcome};
+use norn_ir::{ArtifactEnvelope, RuntimeValue};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
 
-const SYSTEMS: [&str; 2] = ["erpnext", "odoo"];
 const RECORDED_AT: &str = "2026-11-12T12:00:00Z";
 const EXTRACTED_AT_MS: u64 = 1_794_484_800_000;
 
-fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
 fn artifact(path: &str) -> ArtifactEnvelope {
-    serde_json::from_str(&std::fs::read_to_string(root().join(path)).expect(path)).expect(path)
+    rest::artifact(path).expect("fixture artifact")
 }
 
-/// The three-systems catalogue with the REST fixture source schemas and mappings.
 fn artifacts() -> Vec<ArtifactEnvelope> {
-    let mut set: Vec<ArtifactEnvelope> = serde_json::from_str(
-        &std::fs::read_to_string(
-            root().join("fixtures/demo/explorer/three-systems.definitions.json"),
-        )
-        .expect("retained catalog"),
-    )
-    .expect("artifacts");
-    for system in SYSTEMS {
-        for kind in ["source", "mapping", "connector"] {
-            set.push(artifact(&format!(
-                "fixtures/packs/{system}-rest/artifacts/{system}.rest.{kind}.json"
-            )));
-        }
-    }
-    for name in [
-        "source.Synced.interface",
-        "source.Connection.entity",
-        "source.SyncRun.entity",
-        "source.Upload.entity",
-        "norn.connect.source",
-        "norn.connect.mapping",
-    ] {
-        set.push(artifact(&format!(
-            "registry/packs/sources/artifacts/{name}.json"
-        )));
-    }
-    set
+    rest::artifacts().expect("REST catalog")
+}
+
+fn profile(system: &str) -> PullProfile {
+    rest::profile(system).expect("REST profile")
+}
+
+fn recorded(system: &str) -> rest::RecordedPages {
+    rest::recorded(system).expect("recorded REST pages")
+}
+
+fn empty_page(profile: &PullProfile, dataset: &str) -> Value {
+    rest::empty_page(profile, dataset).expect("feed for dataset")
 }
 
 fn host() -> DevHost<norn_cell::engine::NativeEngine> {
     host_with(&artifacts())
-}
-
-/// The scope every host here serves, unless a test names another.
-fn cell_scope() -> CellScope {
-    CellScope {
-        org_id: "org_demo".into(),
-        environment_id: "dev".into(),
-    }
 }
 
 fn host_with(artifacts: &[ArtifactEnvelope]) -> DevHost<norn_cell::engine::NativeEngine> {
@@ -92,129 +62,12 @@ fn host_in(
     artifacts: &[ArtifactEnvelope],
     scope: CellScope,
 ) -> DevHost<norn_cell::engine::NativeEngine> {
-    let (base, candidate): (Vec<_>, Vec<_>) = artifacts
-        .iter()
-        .cloned()
-        .partition(|a| a.artifact_id.starts_with("core.") || a.artifact_id.starts_with("std."));
-    let values = |set: &[ArtifactEnvelope]| -> Vec<RuntimeValue> {
-        set.iter()
-            .map(|a| {
-                RuntimeValue::from_json(serde_json::to_value(a).expect("wire")).expect("value")
-            })
-            .collect()
-    };
-    let sources = ReceiptSources::new(&values(&candidate), &values(&base)).expect("sources");
-    let checked = check_artifact_set_with_receipt(
-        &sources,
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &base,
-            tenant: None,
-        },
-        &ResourceLimitProfile::norn_limits_v1(),
-    )
-    .expect("checked");
-    assert!(checked.receipt.admitted, "{:#?}", checked.diagnostics);
-    let (mut objects, mut interfaces, mut properties) = (Vec::new(), Vec::new(), Vec::new());
-    for artifact in artifacts
-        .iter()
-        .filter(|a| a.kind() == ArtifactKind::Entity)
-    {
-        let root: EntityRoot = serde_json::from_value(
-            serde_json::to_value(artifact.payload.to_json_value()).expect("payload"),
-        )
-        .expect("entity root");
-        match root {
-            EntityRoot::V2(root) => objects.push(root.object_type),
-            EntityRoot::V2Interface(root) => interfaces.push(root.interface),
-            EntityRoot::V2PropertyTypes(root) => properties.extend(root.property_types),
-            EntityRoot::V2Markings(_) | EntityRoot::V2Extension(_) | EntityRoot::V1(_) => {
-                panic!("{} is outside this profile", artifact.artifact_id)
-            }
-        }
-    }
-    let model = Model::from_definitions_with_interfaces(&objects, &properties, &interfaces)
-        .expect("model")
-        .with_governing_laws(artifacts)
-        .expect("governing laws");
-    let input = InstalledDefinitionInput {
-        canonical_set: String::from_utf8(
-            RuntimeValue::from_json(serde_json::to_value(artifacts).expect("set"))
-                .expect("value")
-                .canonical_json()
-                .expect("canonical"),
-        )
-        .expect("UTF-8"),
-        registry: vec![],
-        receipt_sha256: checked.receipt.content_sha256().expect("receipt digest"),
-        admission_receipt: Some(
-            String::from_utf8(checked.receipt.canonical_json().expect("receipt")).expect("UTF-8"),
-        ),
-        readmission: None,
-        diff: json!({}),
-        installed_at: 1,
-        layout: None,
-    };
+    let (model, input) = admit_and_model(artifacts).expect("admitted REST catalog");
     let mut store = CellStore::open_in_memory(model.clone()).expect("store");
     store
         .install_definitions(model, input, Some(0), &scope.key())
         .expect("installed");
     DevHost::from_store(store, scope, |_| BTreeMap::new()).expect("host")
-}
-
-fn profile(system: &str) -> PullProfile {
-    let connector = artifact(&format!(
-        "fixtures/packs/{system}-rest/artifacts/{system}.rest.connector.json"
-    ));
-    let payload = serde_json::to_value(connector.payload.to_json_value()).expect("payload");
-    PullProfile::from_connector(&payload)
-        .expect("valid profile")
-        .expect("a pull profile")
-}
-
-/// The recorded first page per dataset, then empty pages.
-fn recorded(system: &str) -> BTreeMap<String, (u16, Value)> {
-    let document: Value = serde_json::from_str(
-        &std::fs::read_to_string(
-            root().join(format!("fixtures/connectors/rest/{system}.responses.json")),
-        )
-        .expect("recorded responses"),
-    )
-    .expect("JSON");
-    document["pages"]
-        .as_array()
-        .expect("pages")
-        .iter()
-        .map(|page| {
-            (
-                page["dataset"].as_str().expect("dataset").to_owned(),
-                (
-                    u16::try_from(page["status"].as_u64().expect("status")).expect("status"),
-                    page["body"].clone(),
-                ),
-            )
-        })
-        .collect()
-}
-
-fn empty_page(profile: &PullProfile, dataset: &str) -> Value {
-    let feed = profile
-        .feeds
-        .iter()
-        .find(|f| f.dataset == dataset)
-        .expect("feed");
-    let mut body = json!({});
-    let mut at = &mut body;
-    let parts: Vec<&str> = feed.items_path.trim_start_matches('/').split('/').collect();
-    for (i, part) in parts.iter().enumerate() {
-        at[*part] = if i + 1 == parts.len() {
-            json!([])
-        } else {
-            json!({})
-        };
-        at = &mut at[*part];
-    }
-    body
 }
 
 /// Pull every feed of `system` from its recordings; the rows as cell inputs.
@@ -370,19 +223,6 @@ const CONFIG: &str = r#"[
 /// The sandbox's single-label hosts, which a deployment admits by listing
 /// them (SYNC-URL-1, `NORN_SOURCE_ALLOWED_HOSTS`).
 const SANDBOX_HOSTS: &str = "erpnext.example,odoo.example";
-
-fn secrets() -> BTreeMap<String, String> {
-    BTreeMap::from([
-        (
-            "NORN_SECRET_ERPNEXT_REST_TOKEN".to_owned(),
-            "key:secret".to_owned(),
-        ),
-        (
-            "NORN_SECRET_ODOO_REST_API_KEY".to_owned(),
-            "odoo-key".to_owned(),
-        ),
-    ])
-}
 
 fn sources() -> Sources {
     sources_in(&cell_scope(), CONFIG)
@@ -1181,25 +1021,32 @@ fn items(upload: &str, key: Option<&str>) -> String {
     body.to_string()
 }
 
+fn load_items(
+    host: &DevHost<norn_cell::engine::NativeEngine>,
+    engine: &dyn norn_api::analytics_routes::Transport,
+    upload: &str,
+    key: Option<&str>,
+) -> Result<norn_api::analytics_routes::NornDatasetLoad, norn_api::refusal::Refusal> {
+    norn_api::analytics_routes::load_dataset(
+        host,
+        &scope(),
+        Some("loader"),
+        &items(upload, key),
+        &OneUpload,
+        engine,
+        EXTRACTED_AT_MS,
+    )
+}
+
 /// MANIFEST-COMMIT-1 / MANIFEST-CURRENT-1 / MANIFEST-CACHE-1: a dataset load
 /// lands two files, stores each at the object its digest names, and commits
 /// one manifest whose cache identity is made of those digests; the manifest
 /// becomes the type's current dataset.
 #[test]
 fn a_dataset_load_commits_one_manifest_of_its_stored_files() {
-    use norn_api::analytics_routes::load_dataset;
     let host = items_host(false);
     let engine = ThreeAndOne::default();
-    let loaded = load_dataset(
-        &host,
-        &scope(),
-        Some("loader"),
-        &items("u1", None),
-        &OneUpload,
-        &engine,
-        EXTRACTED_AT_MS,
-    )
-    .expect("loaded");
+    let loaded = load_items(&host, &engine, "u1", None).expect("loaded");
     let manifest = norn_api::analytics_routes::current_manifest(&host, "upload.Items")
         .expect("read")
         .expect("the current manifest");
@@ -1245,7 +1092,6 @@ fn a_dataset_load_commits_one_manifest_of_its_stored_files() {
 /// step, and the commit takes those pins, never the definitions read again.
 #[test]
 fn a_law_installed_between_landing_and_commit_refuses_the_commit() {
-    use norn_api::analytics_routes::load_dataset;
     let host = std::sync::Arc::new(items_host(false));
     let installer = std::sync::Arc::clone(&host);
     let engine = ThreeAndOne {
@@ -1268,16 +1114,7 @@ fn a_law_installed_between_landing_and_commit_refuses_the_commit() {
         })),
         ..ThreeAndOne::default()
     };
-    let refused = load_dataset(
-        &host,
-        &scope(),
-        Some("loader"),
-        &items("u1", None),
-        &OneUpload,
-        &engine,
-        EXTRACTED_AT_MS,
-    )
-    .expect_err("stale");
+    let refused = load_items(&host, &engine, "u1", None).expect_err("stale");
     assert_eq!(
         (refused.status, refused.code.as_str()),
         (409, "dataset.stale_pins")
@@ -1363,7 +1200,6 @@ fn a_mapping_pin_is_stable_under_key_reordering() {
 /// loads pause between them, so the edits are not starved of the cell.
 #[test]
 fn mapping_edits_racing_loads_never_commit_a_mixed_snapshot() {
-    use norn_api::analytics_routes::load_dataset;
     use std::sync::atomic::{AtomicBool, Ordering};
     /// Ends the loads however the edits end, a panic among them.
     struct Finished<'a>(&'a AtomicBool);
@@ -1394,15 +1230,7 @@ fn mapping_edits_racing_loads_never_commit_a_mixed_snapshot() {
         let mut committed = Vec::new();
         loop {
             let last = done.load(Ordering::SeqCst);
-            match load_dataset(
-                &host,
-                &scope(),
-                Some("loader"),
-                &items("u1", None),
-                &OneUpload,
-                &engine,
-                EXTRACTED_AT_MS,
-            ) {
+            match load_items(&host, &engine, "u1", None) {
                 Ok(_) => committed.push(
                     norn_api::analytics_routes::current_manifest(&host, "upload.Items")
                         .expect("read")
@@ -1435,60 +1263,12 @@ fn mapping_edits_racing_loads_never_commit_a_mixed_snapshot() {
     }
 }
 
-/// MANIFEST-04: a request is fingerprinted by what it asks, not by what the
-/// definitions resolve it to: an identical retry after a mapping edit keeps
-/// its first receipt and lands nothing.
-#[test]
-fn a_retry_after_a_mapping_edit_keeps_its_first_receipt() {
-    use norn_api::analytics_routes::load_dataset;
-    let host = items_host(false);
-    let engine = ThreeAndOne::default();
-    let load = || {
-        load_dataset(
-            &host,
-            &scope(),
-            Some("loader"),
-            &items("u1", Some("load-1")),
-            &OneUpload,
-            &engine,
-            EXTRACTED_AT_MS,
-        )
-    };
-    let first = load().expect("loaded");
-    let (before, _) = items_mapping_pin(&host);
-    host.install_artifacts(&[renamed_items_mapping(&host, 1)], EXTRACTED_AT_MS + 1)
-        .expect("the edit installs");
-    assert!(
-        items_mapping_pin(&host).0 > before,
-        "the mapping was edited"
-    );
-    let again = load().expect("the retry replays");
-    assert_eq!(
-        (
-            again.manifest.as_str(),
-            again.receipt.as_str(),
-            again.commit_seq
-        ),
-        (
-            first.manifest.as_str(),
-            first.receipt.as_str(),
-            first.commit_seq
-        ),
-        "the retry keeps its first receipt"
-    );
-    assert_eq!(
-        engine.landed.lock().expect("calls").len(),
-        1,
-        "a replay lands nothing"
-    );
-}
-
 /// MANIFEST-01: an answer resumes a landing only if it names that landing's
 /// whole identity; an answer of another landing of the same file (another
 /// typing) is never continued.
 #[test]
 fn an_answer_of_another_landing_is_not_continued() {
-    use norn_api::analytics_routes::{EngineAnswer, EngineCall, Transport, load_dataset};
+    use norn_api::analytics_routes::{EngineAnswer, EngineCall, Transport};
     struct Forged(ThreeAndOne, std::sync::Mutex<Option<EngineAnswer>>);
     impl Transport for Forged {
         fn capabilities(&self) -> norn_cell::analytics::EngineCapabilities {
@@ -1539,78 +1319,114 @@ fn an_answer_of_another_landing_is_not_continued() {
             body: serde_json::to_string(&forged).expect("body"),
         })),
     );
-    let loaded = load_dataset(
-        &host,
-        &scope(),
-        Some("loader"),
-        &items("u1", None),
-        &OneUpload,
-        &engine,
-        EXTRACTED_AT_MS,
-    )
-    .expect("loaded");
+    let loaded = load_items(&host, &engine, "u1", None).expect("loaded");
     assert_eq!((loaded.rows, loaded.data.sha256), (3, "cd".repeat(32)));
     assert_eq!(engine.0.landed.lock().expect("calls").len(), 1);
 }
 
-/// MANIFEST-04: a request key binds one request: a retry answers with the
-/// first receipt and lands nothing; the same key with another request is
-/// refused; a load without a key always commits, so loading an earlier file
-/// again makes it current again.
-#[test]
-fn a_request_key_binds_one_request_and_its_first_receipt() {
-    use norn_api::analytics_routes::load_dataset;
+/// MANIFEST-04: first receipt per request key, independent of later mapping
+/// revisions and of subsequent loads. Unkeyed requests always commit.
+#[derive(Clone, Copy, Debug)]
+enum LoadStep {
+    Load(&'static str, Option<&'static str>),
+    EditMapping,
+}
+
+fn assert_load_sequence(steps: &[LoadStep]) {
     let host = items_host(false);
     let engine = ThreeAndOne::default();
-    let load = |upload: &str, key: Option<&str>| {
-        load_dataset(
-            &host,
-            &scope(),
-            Some("loader"),
-            &items(upload, key),
-            &OneUpload,
-            &engine,
-            EXTRACTED_AT_MS,
-        )
-    };
-    let first = load("u1", Some("load-1")).expect("loaded");
-    let again = load("u1", Some("load-1")).expect("replayed");
-    assert_eq!(
-        (
-            again.manifest.as_str(),
-            again.receipt.as_str(),
-            again.commit_seq
-        ),
-        (
-            first.manifest.as_str(),
-            first.receipt.as_str(),
-            first.commit_seq
-        ),
-        "the same request keeps its first receipt"
-    );
-    assert_eq!(
-        engine.landed.lock().expect("calls").len(),
-        1,
-        "a replay lands nothing"
-    );
-    let other = load("u2", Some("load-1")).expect_err("another request");
-    assert_eq!(
-        (other.status, other.code.as_str()),
-        (409, "dataset.request_conflict")
-    );
-    let unkeyed = load("u1", None).expect("loaded");
-    let unkeyed_again = load("u1", None).expect("loaded");
-    assert!(
-        unkeyed_again.commit_seq > unkeyed.commit_seq,
-        "no key: every load commits"
-    );
-    assert_eq!(
-        norn_api::analytics_routes::current_manifest(&host, "upload.Items")
-            .expect("read")
-            .expect("current")
-            .commit_seq,
-        unkeyed_again.commit_seq
-    );
+    let mut bound = BTreeMap::new();
+    let mut commits = 0_usize;
+    let mut previous_seq = 0_u64;
+    for (revision, step) in (1_u64..).zip(steps) {
+        let LoadStep::Load(upload, key) = *step else {
+            let (before, _) = items_mapping_pin(&host);
+            host.install_artifacts(
+                &[renamed_items_mapping(&host, revision)],
+                EXTRACTED_AT_MS + revision,
+            )
+            .expect("install mapping edit");
+            assert!(items_mapping_pin(&host).0 > before);
+            continue;
+        };
+        let outcome = load_items(&host, &engine, upload, key);
+        match key.and_then(|key| bound.get(key)) {
+            Some((original, first)) if upload == *original => {
+                let replay = outcome.expect("identical request replays");
+                assert_eq!(
+                    (replay.manifest, replay.receipt, replay.commit_seq),
+                    *first,
+                    "the retry keeps its first receipt"
+                );
+            }
+            Some(_) => {
+                let refused = outcome.expect_err("the key names a different request");
+                assert_eq!(
+                    (refused.status, refused.code.as_str()),
+                    (409, "dataset.request_conflict")
+                );
+            }
+            None => {
+                let loaded = outcome.expect("new request commits");
+                assert!(loaded.commit_seq > previous_seq);
+                previous_seq = loaded.commit_seq;
+                let current = norn_api::analytics_routes::current_manifest(&host, "upload.Items")
+                    .expect("read")
+                    .expect("current manifest");
+                assert_eq!(current.commit_seq, loaded.commit_seq);
+                assert_eq!(current.hash, loaded.manifest);
+                commits = commits.saturating_add(1);
+                if let Some(key) = key {
+                    bound.insert(
+                        key,
+                        (upload, (loaded.manifest, loaded.receipt, loaded.commit_seq)),
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            engine.landed.lock().expect("calls").len(),
+            commits,
+            "{step:?}"
+        );
+    }
+}
+
+#[test]
+fn a_request_key_binds_one_request_and_its_first_receipt() {
+    use LoadStep::{EditMapping, Load};
+    for steps in [
+        &[
+            Load("u1", Some("load-1")),
+            EditMapping,
+            Load("u1", Some("load-1")),
+        ][..],
+        &[
+            Load("u1", Some("load-1")),
+            Load("u1", Some("load-1")),
+            Load("u2", Some("load-1")),
+            Load("u1", None),
+            Load("u1", None),
+        ],
+    ] {
+        assert_load_sequence(steps);
+    }
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(12))]
+    #[test]
+    fn dataset_requests_preserve_first_receipts_through_edits_and_reloads(
+        steps in proptest::collection::vec(proptest::sample::select(vec![
+            LoadStep::Load("u1", Some("load-1")),
+            LoadStep::Load("u2", Some("load-1")),
+            LoadStep::Load("u2", Some("load-2")),
+            LoadStep::Load("u1", None),
+            LoadStep::EditMapping,
+        ]), 1..=8),
+    ) {
+        assert_load_sequence(&steps);
+    }
 }
 
 /// MANIFEST-03 + SYNC-REPORT-1: a dataset load is decided as an observation
@@ -1676,16 +1492,7 @@ fn a_dataset_load_is_decided_as_an_observation_load_and_reported_as_its_run() {
         (422, "bulk.unsupported_marking")
     );
     assert_eq!(engine.landed.lock().expect("calls").len(), 0);
-    let loaded = load_dataset(
-        &host,
-        &scope(),
-        Some("loader"),
-        &items("u1", None),
-        &OneUpload,
-        &engine,
-        EXTRACTED_AT_MS,
-    )
-    .expect("loaded");
+    let loaded = load_items(&host, &engine, "u1", None).expect("loaded");
     assert_eq!(
         (loaded.connection_id.as_str(), loaded.rows, loaded.rejected),
         ("upload.items", 3, 1)
@@ -2207,48 +2014,8 @@ fn faultable_owning_host(
     injected_faults: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 ) -> DevHost<OneShotLedgerFaultEngine> {
     let arts = artifacts();
-    let (base, candidate): (Vec<_>, Vec<_>) = arts
-        .iter()
-        .cloned()
-        .partition(|a| a.artifact_id.starts_with("core.") || a.artifact_id.starts_with("std."));
-    let values = |set: &[ArtifactEnvelope]| -> Vec<RuntimeValue> {
-        set.iter()
-            .map(|a| {
-                RuntimeValue::from_json(serde_json::to_value(a).expect("wire")).expect("value")
-            })
-            .collect()
-    };
-    let srcs = ReceiptSources::new(&values(&candidate), &values(&base)).expect("sources");
-    let checked = check_artifact_set_with_receipt(
-        &srcs,
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &base,
-            tenant: None,
-        },
-        &ResourceLimitProfile::norn_limits_v1(),
-    )
-    .expect("checked");
-    assert!(checked.receipt.admitted, "{:#?}", checked.diagnostics);
+    let input = admitted_input(&arts).expect("admitted REST catalog");
     let model = norn_api::kernel_set::serving_model(&arts).expect("serving model");
-    let input = InstalledDefinitionInput {
-        canonical_set: String::from_utf8(
-            RuntimeValue::from_json(serde_json::to_value(&arts).expect("set"))
-                .expect("value")
-                .canonical_json()
-                .expect("canonical"),
-        )
-        .expect("UTF-8"),
-        registry: vec![],
-        receipt_sha256: checked.receipt.content_sha256().expect("digest"),
-        admission_receipt: Some(
-            String::from_utf8(checked.receipt.canonical_json().expect("receipt")).expect("UTF-8"),
-        ),
-        readmission: None,
-        diff: json!({}),
-        installed_at: 1,
-        layout: None,
-    };
     let engine = OneShotLedgerFaultEngine {
         inner: norn_cell::engine::NativeEngine::open_in_memory().expect("sqlite"),
         fail_next_ledger,

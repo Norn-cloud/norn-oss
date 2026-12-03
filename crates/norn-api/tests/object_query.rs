@@ -22,7 +22,7 @@ use norn_api::object_routes::{ObjectAccess, get_object_query, get_queried_object
 use norn_api::refusal::Refusal;
 use norn_api::scope::{CellScope, ScopeQuery};
 use norn_cell::engine::NativeEngine;
-use norn_cell::{CellStore, CommitBatch, FactWriteRow, MAIN_WORLD, ObjectRecord};
+use norn_cell::{CellStore, FactWriteRow, ObjectRecord};
 use norn_ir::{Decimal, RuntimeValue as V};
 use norn_kernel::authz::AccessRequest as PdpRequest;
 use serde_json::json;
@@ -122,28 +122,17 @@ fn host_of(rows: Vec<FactWriteRow>) -> (DevHost<NativeEngine>, tempfile::TempDir
         store
             .install_definitions(
                 model.clone(),
-                norn_cell::InstalledDefinitionInput {
-                    canonical_set: serde_json::to_string(&vec![artifact]).unwrap(),
-                    registry: vec![],
-                    receipt_sha256: "synthetic-query-v1".into(),
-                    admission_receipt: None,
-                    readmission: None,
-                    diff: json!({}),
-                    installed_at: CLOCK,
-                    layout: None,
-                },
+                crate::cell_fixture::retained(
+                    serde_json::to_string(&vec![artifact]).unwrap(),
+                    "synthetic-query-v1",
+                    CLOCK,
+                ),
                 Some(0),
                 &key,
             )
             .unwrap();
         store
-            .commit(&CommitBatch {
-                world: MAIN_WORLD.into(),
-                scope: key,
-                logical_time: CLOCK,
-                writes: rows,
-                ..CommitBatch::default()
-            })
+            .commit(&crate::cell_fixture::writes(key, CLOCK, rows))
             .unwrap();
     }
     let store = CellStore::open(&path, model, norn_cell::StoreOptions::default()).unwrap();
@@ -444,13 +433,11 @@ fn a_cursor_binds_its_query_caller_and_snapshot() {
     )
     .unwrap();
     store
-        .commit(&CommitBatch {
-            world: MAIN_WORLD.into(),
-            scope: physical().key(),
-            logical_time: CLOCK + 1_000,
-            writes: vec![row("R-09", Some("1"), Some("gold"))],
-            ..CommitBatch::default()
-        })
+        .commit(&crate::cell_fixture::writes(
+            physical().key(),
+            CLOCK + 1_000,
+            vec![row("R-09", Some("1"), Some("gold"))],
+        ))
         .unwrap();
     drop(store);
     for (base, after) in [
@@ -604,13 +591,11 @@ fn commit_elsewhere(path: &std::path::Path) {
         norn_cell::Model::from_definitions(std::slice::from_ref(&nullable_type()), &[]).unwrap();
     let mut store = CellStore::open(path, model, norn_cell::StoreOptions::default()).unwrap();
     store
-        .commit(&CommitBatch {
-            world: MAIN_WORLD.into(),
-            scope: physical().key(),
-            logical_time: CLOCK + 5_000,
-            writes: vec![row("R-99", Some("1"), Some("gold"))],
-            ..CommitBatch::default()
-        })
+        .commit(&crate::cell_fixture::writes(
+            physical().key(),
+            CLOCK + 5_000,
+            vec![row("R-99", Some("1"), Some("gold"))],
+        ))
         .unwrap();
 }
 
@@ -689,13 +674,11 @@ fn one_denied_row_before_the_batch_cutoff_does_not_change_visible_summaries() {
     )
     .unwrap();
     store
-        .commit(&CommitBatch {
-            world: MAIN_WORLD.into(),
-            scope: physical().key(),
-            logical_time: CLOCK + 1,
-            writes: vec![row("H-before-cutoff", Some("999"), Some("silver"))],
-            ..CommitBatch::default()
-        })
+        .commit(&crate::cell_fixture::writes(
+            physical().key(),
+            CLOCK + 1,
+            vec![row("H-before-cutoff", Some("999"), Some("silver"))],
+        ))
         .unwrap();
     assert_eq!(before, response());
 }

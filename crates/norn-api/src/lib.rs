@@ -115,3 +115,9 @@ pub mod principal;
 pub mod provision;
 /// Scoped PDP authority for complete refusal diagnostics.
 pub mod refusal_disclosure;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "../tests/support/action_cell.rs"]
+mod action_cell;
+#[cfg(test)]
+mod test_disclosure;
