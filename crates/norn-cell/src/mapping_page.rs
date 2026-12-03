@@ -701,27 +701,30 @@ impl<S: SqlEngine> SqliteCell<ObservationEvent, RuntimeObject, RuntimeObject, S>
         let mut commit = CellCommit::empty().consuming(page.consumed());
         let mut authorization = ObservationAuthorization::empty();
         let bundles: Vec<MappingBundle> = members.iter().map(|(_, b)| b.clone()).collect();
-        for bundle in &bundles {
-            self.store().read().prepare_mapping_records(
-                bundle,
-                &catalog,
-                &turn,
-                &mut commit,
-                &mut authorization,
-            )?;
-        }
-        if !bundles.is_empty() {
-            let reader = self.store().read();
-            reader.prepare_mapping_links(
-                &bundles,
-                &catalog,
-                &turn,
-                &mut commit,
-                &mut authorization,
-            )?;
-            authorization
-                .refresh_link_findings(&catalog, &mut commit, &crate::host::GuardView(&reader))
-                .map_err(|e| CellError::ObservationPreparation(Box::new(e)))?;
+        {
+            let _pinned = crate::mapping_bundle::PinnedPlans::open(&self.store().mapping_plans);
+            for bundle in &bundles {
+                self.store().read().prepare_mapping_records(
+                    bundle,
+                    &catalog,
+                    &turn,
+                    &mut commit,
+                    &mut authorization,
+                )?;
+            }
+            if !bundles.is_empty() {
+                let reader = self.store().read();
+                reader.prepare_mapping_links(
+                    &bundles,
+                    &catalog,
+                    &turn,
+                    &mut commit,
+                    &mut authorization,
+                )?;
+                authorization
+                    .refresh_link_findings(&catalog, &mut commit, &crate::host::GuardView(&reader))
+                    .map_err(|e| CellError::ObservationPreparation(Box::new(e)))?;
+            }
         }
         authorization
             .seal_snapshot_event_chunks(&commit)

@@ -3441,7 +3441,8 @@ impl<E: SqlEngine> CellStore<E> {
             );
             let mut writer = Writer::new(&self.conn, commit_model, effective_batch, commit_seq)
                 .with_legacy_outbox(legacy_outbox)
-                .with_legacy_dispute_resolution(legacy_dispute_resolution);
+                .with_legacy_dispute_resolution(legacy_dispute_resolution)
+                .with_mapping_plans(&self.mapping_plans);
 
             let install_record = if let (Some(install), Some(mut record)) =
                 (installation.as_ref(), install_record)
@@ -3534,7 +3535,10 @@ impl<E: SqlEngine> CellStore<E> {
             let watch = automation_outbox::capture_before(
                 &writer.reader(), effective_batch, automation_outbox::preimage_limit(retained),
             )?;
-            let mut written = writer.apply_writes()?;
+            let mut written = {
+                let _pinned = crate::mapping_bundle::PinnedPlans::open(&self.mapping_plans);
+                writer.apply_writes()?
+            };
             crate::fork_evidence::tag_written_for_fork(&mut written, self.fork.as_ref());
             crate::flow_run::apply(&writer.reader(), effective_batch, &written, commit_seq)?;
             crate::decision_ledger::apply(&writer.reader(), effective_batch, commit_seq)?;

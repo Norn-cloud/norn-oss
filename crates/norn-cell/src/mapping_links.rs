@@ -704,7 +704,8 @@ impl<S: SqlEngine> StoreReader<'_, S> {
                 .map(|t| fact(&t.object_type, &t.key))
         };
         let groups = group_entries_by_source_role(&entries, model);
-        let present = |key: &FactKey| self.present_after(model, commit, key);
+        let commit_writes = commit_write_types(model, commit);
+        let present = |key: &FactKey| self.present_after(model, &commit_writes, key);
         let mut live: BTreeMap<FactKey, BTreeSet<LinkKey>> = BTreeMap::new();
         let mut links = BTreeMap::new();
         let mut sealed = Vec::new();
@@ -787,20 +788,15 @@ impl<S: SqlEngine> StoreReader<'_, S> {
     }
 
     /// OBS-LINK-PENDING-1: endpoint presence as admission resolves it, after `commit`.
-    fn present_after<E, C, T>(
+    fn present_after(
         &self,
         model: CommitModel<'_, '_>,
-        commit: &CellCommit<E, C, T>,
+        commit_writes: &BTreeMap<FactKey, Option<&norn_ir::ObjectTypeName>>,
         key: &FactKey,
     ) -> Result<bool, CellError> {
         let canonical = model.canonical(key);
-        let concrete = match commit
-            .writes
-            .iter()
-            .find(|w| w.key.key == canonical.key && model.canonical(&w.key) == canonical)
-        {
-            Some(write) => matches!(write.mutation, FactMutation::Put { .. })
-                .then(|| write.key.object_type.clone()),
+        let concrete = match commit_writes.get(&canonical) {
+            Some(written) => written.cloned(),
             None => GuardView(self).concrete(&canonical)?,
         };
         Ok(concrete.is_some_and(|concrete| model.is_a(&concrete, &key.object_type)))
@@ -992,4 +988,19 @@ fn group_entries_by_source_role<'a>(
             .push(entry);
     }
     groups
+}
+
+fn commit_write_types<'a, E, C, T>(
+    model: CommitModel<'_, '_>,
+    commit: &'a CellCommit<E, C, T>,
+) -> BTreeMap<FactKey, Option<&'a norn_ir::ObjectTypeName>> {
+    let mut writes = BTreeMap::new();
+    for write in &commit.writes {
+        writes
+            .entry(model.canonical(&write.key))
+            .or_insert_with(|| {
+                matches!(write.mutation, FactMutation::Put { .. }).then_some(&write.key.object_type)
+            });
+    }
+    writes
 }

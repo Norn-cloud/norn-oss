@@ -228,15 +228,17 @@ pub(crate) fn record_claim_in_tx<E: SqlEngine>(
     claim_ordinal: u64,
     key: &str,
     values: &BTreeMap<String, Value>,
+    journal: &mut JournalPass,
 ) -> Result<(), CellError> {
     let claim = parse_claim_from_values(key, values)?;
-    let meta = claim_source_meta(
+    let meta = claim_source_meta_cached(
         reader.conn,
         Some(reader),
         commit_seq,
         None,
         &claim.observation_id,
         false,
+        journal,
     )?;
     insert_claim_row(
         reader.conn,

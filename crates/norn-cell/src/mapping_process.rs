@@ -44,7 +44,6 @@ impl<S: SqlEngine> SqliteCell<ObservationEvent, RuntimeObject, RuntimeObject, S>
         if observation_id != format!("mapping-bundle:{}", bundle.digest) {
             return Err(CellError::MappingBundleMismatch);
         }
-        self.store().read().check_mapping_bundle(&bundle)?;
         let model = self.store().model().clone();
         let catalog = TypeCatalog::new(model.object_types())
             .with_interfaces(model.interfaces())
@@ -59,20 +58,30 @@ impl<S: SqlEngine> SqliteCell<ObservationEvent, RuntimeObject, RuntimeObject, S>
         let mut commit = CellCommit::empty().consuming(observed.consumed());
         let mut authorization = ObservationAuthorization::empty();
         let bundles = [bundle];
-        let reader = self.store().read();
-        for bundle in &bundles {
-            reader.prepare_mapping_records(
-                bundle,
+        {
+            let _pinned = crate::mapping_bundle::PinnedPlans::open(&self.store().mapping_plans);
+            let reader = self.store().read();
+            for bundle in &bundles {
+                reader.check_mapping_bundle(bundle)?;
+                reader.prepare_mapping_records(
+                    bundle,
+                    &catalog,
+                    &turn,
+                    &mut commit,
+                    &mut authorization,
+                )?;
+            }
+            reader.prepare_mapping_links(
+                &bundles,
                 &catalog,
                 &turn,
                 &mut commit,
                 &mut authorization,
             )?;
+            authorization
+                .refresh_link_findings(&catalog, &mut commit, &crate::host::GuardView(&reader))
+                .map_err(|e| CellError::ObservationPreparation(Box::new(e)))?;
         }
-        reader.prepare_mapping_links(&bundles, &catalog, &turn, &mut commit, &mut authorization)?;
-        authorization
-            .refresh_link_findings(&catalog, &mut commit, &crate::host::GuardView(&reader))
-            .map_err(|e| CellError::ObservationPreparation(Box::new(e)))?;
         authorization
             .seal_snapshot_event_chunks(&commit)
             .map_err(|e| CellError::ObservationPreparation(Box::new(e)))?;

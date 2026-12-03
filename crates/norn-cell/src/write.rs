@@ -227,6 +227,9 @@ pub(crate) struct Writer<'a, E: SqlEngine> {
     legacy_outbox: bool,
     /// True only when replaying an already-committed pre-v13 export record.
     legacy_dispute_resolution: bool,
+    /// Optional store mapping-plan cache, enabling `MAPPING-PLAN-1` reuse inside
+    /// `apply_writes` when recording `norn.ObservedLinkClaim` frontier rows.
+    mapping_plans: Option<&'a std::cell::RefCell<crate::mapping_bundle::MappingPlanCache>>,
 }
 
 impl<'a, E: SqlEngine> Writer<'a, E> {
@@ -248,6 +251,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             link_read_markings: BTreeSet::new(),
             legacy_outbox: false,
             legacy_dispute_resolution: false,
+            mapping_plans: None,
         }
     }
 
@@ -261,9 +265,21 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         self
     }
 
+    pub(crate) const fn with_mapping_plans(
+        mut self,
+        plans: &'a std::cell::RefCell<crate::mapping_bundle::MappingPlanCache>,
+    ) -> Self {
+        self.mapping_plans = Some(plans);
+        self
+    }
+
     pub(crate) const fn reader(&self) -> StoreReader<'_, E> {
-        StoreReader::new(self.conn, self.model)
-            .with_pending_digests(self.commit_seq, &self.pending_snapshot_digests)
+        let reader = StoreReader::new(self.conn, self.model)
+            .with_pending_digests(self.commit_seq, &self.pending_snapshot_digests);
+        match self.mapping_plans {
+            Some(plans) => reader.with_mapping_plans(plans),
+            None => reader,
+        }
     }
 
     pub(crate) fn commit_seq_sql(&self) -> Result<i64, CellError> {
@@ -308,6 +324,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         let mut records = Vec::new();
         let mut changed_properties = BTreeMap::new();
         let mut claim_ordinal: u64 = 0;
+        let mut claim_journal: Option<crate::link_claim_frontier_verify::JournalPass> = None;
         for write in &self.batch.writes {
             let write_inherited = self.destination_value_lineage(
                 &inherited,
@@ -396,12 +413,19 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 } = write
                 && object_type == norn_ir::mapping::OBSERVED_LINK_CLAIM_TYPE
             {
+                let journal = match &mut claim_journal {
+                    Some(journal) => journal,
+                    None => claim_journal.insert(
+                        crate::link_claim_frontier_verify::JournalPass::new(self.conn)?,
+                    ),
+                };
                 crate::link_claim_frontier::record_claim_in_tx(
                     &self.reader(),
                     self.commit_seq,
                     claim_ordinal,
                     key,
                     values,
+                    journal,
                 )?;
                 claim_ordinal = claim_ordinal.saturating_add(1);
             }
