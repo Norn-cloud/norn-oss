@@ -615,13 +615,13 @@ fn parent_row_cas_loss_replays_the_winner_only_with_current_child_authority() {
     let catalog = entity_catalog(&definitions);
     let action = action();
     for revoke in [false, true] {
-        let authorized = Arc::new(AtomicBool::new(true));
-        let revocable = RevocableChild(Arc::clone(&authorized));
+        let child_grant = Arc::new(AtomicBool::new(true));
+        let revocable = RevocableChild(Arc::clone(&child_grant));
         let authorizer: &dyn ActionAuthorizer = if revoke { &revocable } else { &Allow };
         let mut host = RacingNative {
             cell: native_cell_for(&definitions),
             raced: false,
-            revoke_child_authorization: revoke.then_some(authorized),
+            revoke_child_authorization: revoke.then_some(child_grant),
         };
         let outcome = commit_action(
             &mut host,

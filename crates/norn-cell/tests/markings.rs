@@ -1673,7 +1673,10 @@ fn typed_declassification_is_ledgered_idempotent_and_reinherited_on_write() {
             ledger.iter().filter(|entry| entry.event == audit).count(),
             1
         );
-        assert!(effective_markings(&store, object_type, key, None)["email"].is_empty());
+        assert_eq!(
+            effective_markings(&store, object_type, key, None)["email"],
+            Vec::<String>::new()
+        );
         assert_eq!(
             effective_markings(&store, object_type, key, Some(1))["email"],
             [CONTACT]
