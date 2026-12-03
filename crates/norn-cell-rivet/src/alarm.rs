@@ -51,7 +51,9 @@ struct Row {
 /// The alarm of one actor. Reads and writes of the row are serialized here.
 #[derive(Debug, Default)]
 pub struct Alarm {
-    lock: Mutex<()>,
+    /// Serializes row and schedule mutations and tracks the last row generation
+    /// whose trigger was confirmed armed in this actor instance.
+    lock: Mutex<Option<i64>>,
     /// Serializes concurrent `fire` executions so two overlapping triggers
     /// never run `alarm_run` at the same time.
     run_lock: Mutex<()>,
@@ -143,10 +145,39 @@ impl Alarm {
     /// # Errors
     /// Storage or scheduling errors.
     pub async fn set<A: Actor>(&self, ctx: &Ctx<A>, at: i64) -> Result<()> {
-        let _held = self.lock.lock().await;
+        let mut armed = self.lock.lock().await;
         self.ensure(ctx.sql()).await?;
-        Self::write(ctx.sql(), at, 0).await?;
-        arm(ctx, at).await
+        let generation = Self::write(ctx.sql(), at, 0).await?;
+        *armed = None;
+        arm(ctx, at).await?;
+        *armed = Some(generation);
+        Ok(())
+    }
+
+    /// Move the alarm to `at` when none is set or the set one is later, and
+    /// ensure the trigger is armed for the stored generation.
+    ///
+    /// # Errors
+    /// Storage or scheduling errors.
+    pub async fn set_earliest<A: Actor>(&self, ctx: &Ctx<A>, at: i64) -> Result<()> {
+        let mut armed = self.lock.lock().await;
+        if let Some(row) = self.row(ctx.sql()).await?
+            && row.at <= at
+        {
+            if *armed == Some(row.generation) {
+                return Ok(());
+            }
+            *armed = None;
+            arm(ctx, row.at).await?;
+            *armed = Some(row.generation);
+            return Ok(());
+        }
+        self.ensure(ctx.sql()).await?;
+        let generation = Self::write(ctx.sql(), at, 0).await?;
+        *armed = None;
+        arm(ctx, at).await?;
+        *armed = Some(generation);
+        Ok(())
     }
 
     /// Create the alarm's tables before a transaction that sets it: statements
@@ -179,13 +210,15 @@ impl Alarm {
     /// # Errors
     /// Storage or scheduling errors.
     pub async fn delete<A: Actor>(&self, ctx: &Ctx<A>) -> Result<()> {
-        let _held = self.lock.lock().await;
+        let mut armed = self.lock.lock().await;
         if !self.exists(ctx.sql()).await? {
+            *armed = None;
             return Ok(());
         }
         ctx.sql()
             .run("DELETE FROM _norn_host_alarm WHERE id = 1", None)
             .await?;
+        *armed = None;
         disarm(ctx, None).await
     }
 
@@ -195,10 +228,18 @@ impl Alarm {
     /// # Errors
     /// Storage or scheduling errors.
     pub async fn resync<A: Actor>(&self, ctx: &Ctx<A>) -> Result<()> {
-        let _held = self.lock.lock().await;
+        let mut armed = self.lock.lock().await;
         match self.row(ctx.sql()).await? {
-            Some(row) => arm(ctx, row.at).await,
-            None => Ok(()),
+            Some(row) => {
+                *armed = None;
+                arm(ctx, row.at).await?;
+                *armed = Some(row.generation);
+                Ok(())
+            }
+            None => {
+                *armed = None;
+                Ok(())
+            }
         }
     }
 
@@ -214,13 +255,17 @@ impl Alarm {
     {
         let _running = self.run_lock.lock().await;
         let (claimed, delivery) = {
-            let _held = self.lock.lock().await;
+            let mut armed = self.lock.lock().await;
             let Some(row) = self.row(ctx.sql()).await? else {
+                *armed = None;
                 return Ok(());
             };
             if row.at > now.saturating_add(EARLY_MS) {
                 // An early or stale trigger: the row's time stands.
-                return arm(ctx, row.at).await;
+                *armed = None;
+                arm(ctx, row.at).await?;
+                *armed = Some(row.generation);
+                return Ok(());
             }
             let shift = u32::try_from(row.retries.clamp(0, 16)).unwrap_or(16);
             let backoff = RETRY_FIRST_MS
@@ -229,7 +274,9 @@ impl Alarm {
             let retry_at = now.saturating_add(backoff);
             let generation =
                 Self::write(ctx.sql(), retry_at, row.retries.saturating_add(1)).await?;
+            *armed = None;
             arm(ctx, retry_at).await?;
+            *armed = Some(generation);
             (
                 generation,
                 Delivery {
@@ -238,7 +285,7 @@ impl Alarm {
             )
         };
         handler(delivery).await?;
-        let _held = self.lock.lock().await;
+        let mut armed = self.lock.lock().await;
         if self
             .row(ctx.sql())
             .await?
@@ -247,6 +294,7 @@ impl Alarm {
             ctx.sql()
                 .run("DELETE FROM _norn_host_alarm WHERE id = 1", None)
                 .await?;
+            *armed = None;
             disarm(ctx, None).await?;
         }
         Ok(())
