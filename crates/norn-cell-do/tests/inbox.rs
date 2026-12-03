@@ -27,8 +27,9 @@
 )]
 
 use crate::hosted::request as http_request;
+use crate::hosted::root;
 use crate::hosted::{NOW, PROD_SCOPE as QUERY, bearer, file_tenant, prod_scope as scope};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use norn_api::provision::PROVISION_PATH;
 use norn_cell::engine::NativeEngine;
@@ -46,10 +47,6 @@ fn user(role: &str) -> String {
     bearer("user", "org_a", role, &format!("user-{role}"), false)
 }
 
-fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
 fn artifact(path: &Path) -> Value {
     serde_json::from_str(&std::fs::read_to_string(path).expect("artifact")).expect("JSON")
 }
@@ -58,58 +55,20 @@ fn artifact(path: &Path) -> Value {
 /// `held_back.rs` provisions it; with `marked`, the scanned document's vendor
 /// carries `pii.contact` and the cell declares the privacy set.
 fn documents(marked: bool) -> Vec<Value> {
-    let core = root().join("registry/core/artifacts");
-    let mut documents: Vec<Value> = [
-        "norn.SourceEvidence.interface.json",
-        "norn.SourceDocument.interface.json",
-        "norn.ObservedLinkClaim.entity.json",
-    ]
-    .iter()
-    .map(|name| artifact(&core.join(name)))
-    .collect();
-    let mut paths: Vec<PathBuf> = std::fs::read_dir(root().join("fixtures/packs/scans/artifacts"))
-        .expect("pack artifacts")
-        .map(|entry| entry.expect("entry").path())
-        .collect();
-    paths.sort();
-    paths.sort_by_key(|path| {
-        let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        if name.ends_with(".interface.json") {
-            0
-        } else if name.ends_with(".entity.json") {
-            1
-        } else {
-            2
-        }
-    });
-    let canon = root().join("registry/packs/canon/artifacts");
-    documents.splice(
-        3..3,
-        [
-            "canon.ItemizedDocument.interface.json",
-            "canon.LineItem.interface.json",
-        ]
-        .iter()
-        .map(|name| artifact(&canon.join(name))),
-    );
-    documents.extend(paths.iter().map(|path| {
-        let mut artifact = artifact(path);
-        if marked && artifact["artifactId"] == "docs.ScannedDocument.entity" {
-            for property in artifact["payload"]["objectType"]["properties"]
-                .as_array_mut()
-                .unwrap()
-            {
-                if property["id"] == "vendor" {
-                    property["markings"] = json!(["pii.contact"]);
-                }
+    let mut documents = super::held_back::documents();
+    if marked {
+        let scanned = documents
+            .iter_mut()
+            .find(|artifact| artifact["artifactId"] == "docs.ScannedDocument.entity")
+            .expect("scanned document fixture");
+        for property in scanned["payload"]["objectType"]["properties"]
+            .as_array_mut()
+            .unwrap()
+        {
+            if property["id"] == "vendor" {
+                property["markings"] = json!(["pii.contact"]);
             }
         }
-        artifact
-    }));
-    documents.push(artifact(
-        &canon.join("canon.ItemizedDocument.total_matches_lines.law.json"),
-    ));
-    if marked {
         let privacy = root().join("registry/privacy/artifacts");
         documents.insert(0, artifact(&privacy.join("privacy.markings.entity.json")));
         documents.push(artifact(&privacy.join("privacy.reveal.policy.json")));
@@ -232,17 +191,15 @@ fn held_back_records_are_grouped_by_law_with_the_fix_only_for_who_may_make_it() 
     );
     assert!(lines["count"].as_u64().unwrap() >= 1, "{lines}");
     let record = listed(lines, "SCAN-INV-1042").expect("INV-1042 is held by the lines law");
-    crate::hosted::assert_fields(
-        &record,
-        &[
-            (
-                "/target",
-                json!("/sources/docs.ScannedDocument/SCAN-INV-1042"),
-            ),
-            ("/finding/words", json!("total 720.00 ≠ lines 72.00")),
-            ("/values/total", json!(720)),
-        ],
+    assert_eq!(
+        record["target"],
+        "/sources/docs.ScannedDocument/SCAN-INV-1042"
     );
+    assert_eq!(
+        record["finding"]["words"], "total 720.00 ≠ lines 72.00",
+        "{record}"
+    );
+    assert_eq!(record["values"]["total"], json!(720), "{record}");
     let fix = &record["suggestedFix"];
     assert_eq!(fix["actionId"], "docs.scanned_document.correct", "{record}");
     assert_eq!(fix["label"], "Use 72.00", "{record}");
@@ -344,12 +301,13 @@ fn a_marked_name_is_a_pseudonym_for_every_caller_and_the_fix_stays() {
     );
     assert_eq!(record["masked"]["vendor"]["mode"], "pseudonym", "{record}");
     // The total and its lines are unmarked, so the fix is still derived.
-    crate::hosted::assert_fields(
-        &record,
-        &[
-            ("/finding/words", json!("total 720.00 ≠ lines 72.00")),
-            ("/suggestedFix/arguments/total", json!("72.00")),
-        ],
+    assert_eq!(
+        record["finding"]["words"], "total 720.00 ≠ lines 72.00",
+        "{record}"
+    );
+    assert_eq!(
+        record["suggestedFix"]["arguments"]["total"], "72.00",
+        "{record}"
     );
 }
 

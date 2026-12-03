@@ -236,18 +236,6 @@ impl<E: SqlEngine> AnalyticsCell<E> {
     }
 }
 
-/// Check fields on the wire document, using JSON pointers for nested values.
-#[track_caller]
-pub(crate) fn assert_fields(document: &Value, expected: &[(&str, Value)]) {
-    for (pointer, value) in expected {
-        assert_eq!(
-            document.pointer(pointer).unwrap_or(&Value::Null),
-            value,
-            "at {pointer} in {document}"
-        );
-    }
-}
-
 /// Live yield over the analytics fixture, with an optional metal filter.
 pub(crate) fn analytics_question(name: &str, metal: Option<&str>) -> serde_json::Result<Value> {
     let mut fields: serde_json::Map<String, Value> = serde_json::from_str(include_str!(

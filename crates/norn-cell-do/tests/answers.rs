@@ -10,7 +10,7 @@ use crate::hosted::request as http_request;
 use norn_api::host::DevHost;
 use norn_cell::engine::NativeEngine;
 use norn_cell_do::analytics::{self, DemoQuestions, QUESTION};
-use norn_cell_do::policy::{DEMO_GRANTS, ReadPolicy};
+use norn_cell_do::policy::DEMO_GRANTS;
 use norn_cell_do::principal::{DEMO_FIXTURES, FixturePrincipals};
 use norn_cell_do::server::{self, Response};
 use norn_cell_do::tenant::Tenant;
@@ -27,14 +27,8 @@ type Cell = (DevHost<NativeEngine>, DemoQuestions, FixturePrincipals);
 fn cell(engine: NativeEngine) -> Cell {
     let scope = analytics::analytics_scope();
     let opened = analytics::provision(engine, &scope).unwrap();
-    let policy =
-        ReadPolicy::compile(opened.store.model().object_types(), &scope, &DEMO_GRANTS).unwrap();
-    let principals = FixturePrincipals::new(DEMO_FIXTURES, policy.caller());
-    let host = DevHost::from_store(opened.store, scope.clone(), |command| {
-        command.payload.clone()
-    })
-    .unwrap()
-    .with_authorizer(policy);
+    let (host, principals) =
+        crate::hosted::fixture_host(opened.store, scope.clone(), DEMO_FIXTURES).unwrap();
     let runtime = DemoQuestions::new(opened.plan, scope)
         .with_handle_key(&SECRET)
         .with_metrics(opened.definitions, opened.catalog);

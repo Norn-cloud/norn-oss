@@ -15,8 +15,8 @@
 
 use super::step_cell;
 use super::step_cell::{
-    APPROVER, Cell, FLOW_ID, MELT_ACTION, MEMBER, NOW, OPERATOR, SCOPE, call, call_at, call_with,
-    cell, melt_body,
+    APPROVER, Cell, MELT_ACTION, MEMBER, NOW, OPERATOR, SCOPE, call, call_at, call_with, cell,
+    melt_body, not_executed,
 };
 use norn_cell::engine::SqlEngine;
 use serde_json::{Value, json};
@@ -79,43 +79,19 @@ fn decide<E: SqlEngine>(
     id: &str,
     choice: &str,
 ) -> (u16, Value) {
-    call(
-        cell,
-        "POST",
-        &format!("/v1/decisions/{id}:decide"),
-        auth,
-        &json!({ "choice": choice, "idempotencyKey": format!("{choice}-1") }).to_string(),
-    )
-}
-
-/// The answer's `call` while the approved call waits for its requester.
-fn not_executed() -> Value {
-    json!({ "committed": false, "state": "not_executed" })
+    crate::step_cell::decide_melt(cell, auth, id, choice, &format!("{choice}-1"))
 }
 
 /// The run's starter retries its start: the exact retry drives the run, and
 /// runs a step's approved call under the starter's own authority.
 fn restart(cell: &Cell, run: &str) -> Value {
-    let (status, run) = call(
-        cell,
-        "POST",
-        "/v1/runs",
-        OPERATOR,
-        &json!({ "flow": FLOW_ID, "runId": run }).to_string(),
-    );
+    let (status, run) = crate::step_cell::start_melt(cell, OPERATOR, run);
     assert_eq!(status, 200, "{run}");
     run
 }
 
 fn melt_status(cell: &Cell) -> u16 {
-    call(
-        cell,
-        "GET",
-        "/v1/objects/constitution.Melt/melt-7",
-        OPERATOR,
-        "",
-    )
-    .0
+    crate::step_cell::read_melt(cell, OPERATOR).0
 }
 
 /// APPROVAL-NO-RIGHT-NO-PARK: a caller who may not commit the call gets the
@@ -160,20 +136,15 @@ fn an_approved_call_commits_on_its_requesters_retry() {
     let page = pending(&cell, APPROVER);
     assert_eq!(page["total"], json!(1), "{page}");
     let listed = &page["items"][0];
-    crate::hosted::assert_fields(
-        &listed,
-        &[
-            ("/id", json!(id)),
-            ("/step/id", json!("approval")),
-            (
-                "/call",
-                json!({
-                    "action": MELT_ACTION,
-                    "definition": APPROVAL_ID,
-                    "input": { "id": "melt-7", "input_fine_g": "12", "output_fine_g": "10" },
-                }),
-            ),
-        ],
+    assert_eq!(listed["id"], json!(id));
+    assert_eq!(listed["step"]["id"], json!("approval"));
+    assert_eq!(
+        listed["call"],
+        json!({
+            "action": MELT_ACTION,
+            "definition": APPROVAL_ID,
+            "input": { "id": "melt-7", "input_fine_g": "12", "output_fine_g": "10" },
+        })
     );
 
     let (status, decided) = decide(&cell, APPROVER, &id, "approve");
@@ -225,26 +196,16 @@ fn the_requester_reads_and_runs_their_approved_call() {
     let page = requested(&cell, OPERATOR, None);
     assert_eq!(page["items"].as_array().unwrap().len(), 1, "{page}");
     let waiting = &page["items"][0];
-    crate::hosted::assert_fields(
-        &waiting,
-        &[
-            ("/id", json!(id)),
-            ("/status", json!("pending")),
-            ("/canRun", json!(false)),
-            ("/question", json!("Convert this melt?")),
-        ],
-    );
+    assert_eq!(waiting["id"], json!(id));
+    assert_eq!(waiting["status"], json!("pending"));
+    assert_eq!(waiting["canRun"], json!(false));
+    assert_eq!(waiting["question"], json!("Convert this melt?"));
     assert_eq!(waiting["expiresAtMs"], parked["decision"]["expiresAtMs"]);
-    crate::hosted::assert_fields(
-        &waiting,
-        &[
-            ("/call/action", json!(MELT_ACTION)),
-            ("/call/idempotencyKey", json!("operator-r1")),
-            (
-                "/call/encodedInput",
-                json!(r#"{"id":"melt-7","input_fine_g":"12","output_fine_g":"10"}"#),
-            ),
-        ],
+    assert_eq!(waiting["call"]["action"], json!(MELT_ACTION));
+    assert_eq!(waiting["call"]["idempotencyKey"], json!("operator-r1"));
+    assert_eq!(
+        waiting["call"]["encodedInput"],
+        json!(r#"{"id":"melt-7","input_fine_g":"12","output_fine_g":"10"}"#)
     );
     assert_eq!(waiting["call"].get("state"), None);
 
@@ -440,13 +401,7 @@ fn an_undecided_approval_expires() {
 /// Start the melt flow as the operator and approve its ask: its convert step
 /// calls the gated action as the operator, and parks.
 fn start_gated_run(cell: &Cell, run: &str) -> String {
-    let (status, opened) = call(
-        cell,
-        "POST",
-        "/v1/runs",
-        OPERATOR,
-        &json!({ "flow": FLOW_ID, "runId": run }).to_string(),
-    );
+    let (status, opened) = crate::step_cell::start_melt(cell, OPERATOR, run);
     assert_eq!(status, 201, "{opened}");
     let page = pending(cell, APPROVER);
     let ask = page["items"][0]["id"].as_str().unwrap().to_owned();
@@ -802,13 +757,12 @@ fn a_replayed_approval_of_a_committed_step_replays() {
     );
     let (status, replayed) = decide(&cell, APPROVER, &approval, "approve");
     assert_eq!(status, 200, "{replayed}");
-    crate::hosted::assert_fields(
-        &replayed,
-        &[
-            ("/outcome", json!("replayed")),
-            ("/run/state", json!("completed")),
-            ("/call", json!({ "committed": true, "state": "committed" })),
-        ],
+    assert_eq!(replayed["outcome"], json!("replayed"));
+    assert_eq!(replayed["run"]["state"], json!("completed"), "{replayed}");
+    assert_eq!(
+        replayed["call"],
+        json!({ "committed": true, "state": "committed" }),
+        "{replayed}"
     );
     assert_eq!(melt_status(&cell), 200);
 }
@@ -1272,14 +1226,9 @@ fn a_decision_list_charges_every_parked_command_it_reads() {
     // theirs: none is listed, yet each was read and charged, so the last
     // decision (open, and the approver's to decide) still lies past the budget.
     let page = list(NOW + 61);
-    crate::hosted::assert_fields(
-        &page,
-        &[
-            ("/items", json!([])),
-            ("/total", json!(0)),
-            ("/totalCapped", json!(true)),
-        ],
-    );
+    assert_eq!(page["items"], json!([]), "{page}");
+    assert_eq!(page["total"], json!(0), "{page}");
+    assert_eq!(page["totalCapped"], json!(true), "{page}");
     assert!(!page.to_string().contains(&newest.to_string()), "{page}");
 }
 

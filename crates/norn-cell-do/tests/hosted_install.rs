@@ -874,13 +874,11 @@ fn principal_inputs_survive_a_rollback_and_a_restart() {
     assert_eq!(cell.stored(DOCUMENT, "r2")["values"]["confirmed"], true);
     assert_eq!(cell.stored(DOCUMENT, "r3")["values"]["confirmed"], false);
     let recorded = cell.stored(calls, "a2")["values"]["principalInputs"].clone();
-    crate::hosted::assert_fields(
-        &recorded,
-        &[
-            ("/principal", json!("user:admin-of-org_a")),
-            ("/values", json!({ "isAdmin": true })),
-            ("/subject", json!({ "objectType": DOCUMENT, "key": "r2" })),
-        ],
+    assert_eq!(recorded["principal"], "user:admin-of-org_a", "{recorded}");
+    assert_eq!(recorded["values"], json!({ "isAdmin": true }));
+    assert_eq!(
+        recorded["subject"],
+        json!({ "objectType": DOCUMENT, "key": "r2" })
     );
     assert!(
         recorded["policyVersion"]

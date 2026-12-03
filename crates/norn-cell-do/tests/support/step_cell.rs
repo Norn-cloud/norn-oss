@@ -21,7 +21,7 @@ use norn_cell::flow_run::RunStarter;
 use norn_cell::{CellStore, ObjectRecord};
 use norn_cell_do::policy::CallerSlot;
 use norn_cell_do::principal::FixturePrincipals;
-use norn_cell_do::server::{self, Response};
+use norn_cell_do::server;
 use norn_checker::EffectiveCatalog;
 use norn_checker::metric::compute::QuestionPlan;
 use norn_ir::MetricDefinition;
@@ -453,22 +453,55 @@ pub(crate) fn call_at<E: SqlEngine>(
     body: &str,
     now: u64,
 ) -> (u16, Value) {
-    let request = server::Request {
-        method,
-        path,
-        query,
-        authorization: auth,
-        now,
-        body,
-    };
-    let Response { status, body } = server::handle_all(
+    let request = crate::hosted::request(method, path, query, auth, now, body);
+    crate::hosted::document(&server::handle_all(
         &cell.host,
         &cell.principals,
         Some(&cell.handles),
         &cell.kinds,
         &request,
-    );
-    (status, serde_json::from_str(&body).unwrap())
+    ))
+}
+
+pub(crate) fn read_melt<E: SqlEngine>(cell: &Cell<E>, auth: Option<&str>) -> (u16, Value) {
+    call(
+        cell,
+        "GET",
+        "/v1/objects/constitution.Melt/melt-7",
+        auth,
+        "",
+    )
+}
+
+pub(crate) fn start_melt<E: SqlEngine>(
+    cell: &Cell<E>,
+    auth: Option<&str>,
+    run_id: &str,
+) -> (u16, Value) {
+    let body = json!({ "flow": FLOW_ID, "runId": run_id });
+    call(cell, "POST", "/v1/runs", auth, &body.to_string())
+}
+
+pub(crate) fn decide_melt<E: SqlEngine>(
+    cell: &Cell<E>,
+    auth: Option<&str>,
+    id: &str,
+    choice: &str,
+    key: &str,
+) -> (u16, Value) {
+    let body = json!({ "choice": choice, "idempotencyKey": key });
+    call(
+        cell,
+        "POST",
+        &format!("/v1/decisions/{id}:decide"),
+        auth,
+        &body.to_string(),
+    )
+}
+
+/// The answer's `call` while the approved call waits for its requester.
+pub(crate) fn not_executed() -> Value {
+    json!({ "committed": false, "state": "not_executed" })
 }
 
 /// Admits definition `body` as the operator, signs the restatement the

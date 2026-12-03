@@ -14,8 +14,9 @@ use super::governed;
     reason = "QUERY-FRESH-1 end-to-end integration tests"
 )]
 pub(crate) mod tests {
+    use crate::hosted::root;
     use std::collections::{BTreeMap, BTreeSet};
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
     use super::governed::GovernedCommit as _;
 
@@ -65,15 +66,11 @@ pub(crate) mod tests {
    "headers": {"X-Frappe-Site-Name": "frontend"}}
 ]"#;
 
-    fn root() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
-    }
-
     fn load_artifact(path: &str) -> ArtifactEnvelope {
         serde_json::from_str(&std::fs::read_to_string(root().join(path)).expect(path)).expect(path)
     }
 
-    fn catalog_artifacts(systems: &[&str]) -> Vec<ArtifactEnvelope> {
+    pub(crate) fn catalog_artifacts(systems: &[&str]) -> Vec<ArtifactEnvelope> {
         let mut set: Vec<ArtifactEnvelope> = serde_json::from_str::<Vec<ArtifactEnvelope>>(
             &std::fs::read_to_string(
                 root().join("fixtures/demo/explorer/three-systems.definitions.json"),
@@ -258,31 +255,40 @@ pub(crate) mod tests {
     }
 
     fn order_line_question(metric: &str, max_age_ms: u64) -> Value {
-        json!({
-            "irVersion": "0.1",
-            "name": "freshness.order_line_qty",
-            "objectSet": "canon.OrderLine",
-            "calendar": "iso_utc",
-            "aggregate": [{"metric": metric}],
-            "groupBy": [
-                {"path": {"property": "due_at"}, "grain": "day"},
-                {"path": {"property": "unit"}},
-                {"path": {"property": "currency"}},
-            ],
-            "window": {"start": "2026-01-01T00:00:00Z", "end": "2027-01-01T00:00:00Z"},
-            "freshness": {"kind": "live", "maxAgeMs": max_age_ms},
-        })
+        quantity_question(
+            "freshness.order_line_qty",
+            "canon.OrderLine",
+            "due_at",
+            metric,
+            max_age_ms,
+        )
     }
 
     fn delivery_question(metric: &str, max_age_ms: u64) -> Value {
+        quantity_question(
+            "freshness.delivery_qty",
+            "canon.Delivery",
+            "occurred_at",
+            metric,
+            max_age_ms,
+        )
+    }
+
+    fn quantity_question(
+        name: &str,
+        object_set: &str,
+        date_property: &str,
+        metric: &str,
+        max_age_ms: u64,
+    ) -> Value {
         json!({
             "irVersion": "0.1",
-            "name": "freshness.delivery_qty",
-            "objectSet": "canon.Delivery",
+            "name": name,
+            "objectSet": object_set,
             "calendar": "iso_utc",
             "aggregate": [{"metric": metric}],
             "groupBy": [
-                {"path": {"property": "occurred_at"}, "grain": "day"},
+                {"path": {"property": date_property}, "grain": "day"},
                 {"path": {"property": "unit"}},
                 {"path": {"property": "currency"}},
             ],
@@ -330,14 +336,25 @@ pub(crate) mod tests {
         scope: &CellScope,
         config_json: &str,
         now_ms: u64,
+        pages: BTreeMap<String, (u16, Value)>,
+    ) {
+        drive_erpnext_sync(
+            host,
+            scope,
+            ("erpnext.rest", config_json, "ok"),
+            now_ms,
+            pages,
+        );
+    }
+
+    fn drive_erpnext_sync(
+        host: &DevHost<NativeEngine>,
+        scope: &CellScope,
+        (conn_id, config_json, expected_outcome): (&str, &str, &str),
+        now_ms: u64,
         mut pages: BTreeMap<String, (u16, Value)>,
     ) {
-        let connector =
-            load_artifact("fixtures/packs/erpnext-rest/artifacts/erpnext.rest.connector.json");
-        let payload = serde_json::to_value(connector.payload.to_json_value()).expect("payload");
-        let profile = PullProfile::from_connector(&payload)
-            .expect("valid")
-            .expect("profile");
+        let profile = erpnext_profile();
         let secrets = BTreeMap::from([(
             "NORN_SECRET_ERPNEXT_REST_TOKEN".to_owned(),
             "key:secret".to_owned(),
@@ -345,9 +362,9 @@ pub(crate) mod tests {
         let mut sources =
             Sources::with_allowed_hosts(scope, config_json, &secrets, SANDBOX_HOSTS).expect("src");
         sources
-            .claim("erpnext.rest", Trigger::Manual, "user:admin@demo", now_ms)
+            .claim(conn_id, Trigger::Manual, "user:admin@demo", now_ms)
             .expect("claim");
-        let mut step = sources.step(host, "erpnext.rest", None, now_ms);
+        let mut step = sources.step(host, conn_id, None, now_ms);
         let mut t = now_ms;
         loop {
             match step {
@@ -363,17 +380,17 @@ pub(crate) mod tests {
                     t = t.saturating_add(1);
                     step = sources.step(
                         host,
-                        "erpnext.rest",
+                        conn_id,
                         Some((status, body.to_string().as_bytes())),
                         t,
                     );
                 }
                 Step::Continue => {
                     t = t.saturating_add(1);
-                    step = sources.step(host, "erpnext.rest", None, t);
+                    step = sources.step(host, conn_id, None, t);
                 }
                 Step::Done(summary) => {
-                    assert_eq!(summary.outcome, "ok", "{summary:#?}");
+                    assert_eq!(summary.outcome, expected_outcome, "{summary:#?}");
                     break;
                 }
             }
@@ -459,14 +476,9 @@ pub(crate) mod tests {
         let metric = metric_name_for(&host, &principals, &rt0, "canon.OrderLine", "quantity");
         let q = order_line_question(&metric, 60_000);
         let body = eval_question_at(&host, &principals, &derived, ADMIN, T0, &q);
-        crate::hosted::assert_fields(
-            &body,
-            &[
-                ("/freshness", json!("exact")),
-                ("/complete", json!(true)),
-                ("/sourceCursors", json!({})),
-            ],
-        );
+        assert_eq!(body["freshness"], "exact");
+        assert_eq!(body["complete"], true);
+        assert_eq!(body["sourceCursors"], json!({}));
         let bucket = body["rows"]
             .as_object()
             .unwrap()
@@ -929,15 +941,9 @@ pub(crate) mod tests {
         scope: &CellScope,
         conn_id: &str,
         now_ms: u64,
-        mut pages: BTreeMap<String, (u16, Value)>,
+        pages: BTreeMap<String, (u16, Value)>,
         expected_outcome: &str,
     ) {
-        let connector =
-            load_artifact("fixtures/packs/erpnext-rest/artifacts/erpnext.rest.connector.json");
-        let payload = serde_json::to_value(connector.payload.to_json_value()).expect("payload");
-        let profile = PullProfile::from_connector(&payload)
-            .expect("valid")
-            .expect("profile");
         let config = json!([{
             "id": conn_id, "system": "erpnext", "label": conn_id,
             "connector": "erpnext.rest.connector", "mapping": "erpnext.rest.mapping",
@@ -946,46 +952,13 @@ pub(crate) mod tests {
             "secretRefs": ["erpnext_rest_token"],
         }])
         .to_string();
-        let secrets = BTreeMap::from([(
-            "NORN_SECRET_ERPNEXT_REST_TOKEN".to_owned(),
-            "key:secret".to_owned(),
-        )]);
-        let mut sources =
-            Sources::with_allowed_hosts(scope, &config, &secrets, SANDBOX_HOSTS).expect("src");
-        sources
-            .claim(conn_id, Trigger::Manual, "user:admin@demo", now_ms)
-            .expect("claim");
-        let mut step = sources.step(host, conn_id, None, now_ms);
-        let mut t = now_ms;
-        loop {
-            match step {
-                Step::Request(req) => {
-                    let feed = profile
-                        .feeds
-                        .iter()
-                        .find(|f| req.url.contains(f.request.path.as_str()))
-                        .expect("feed");
-                    let (status, body) = pages
-                        .remove(&feed.dataset)
-                        .unwrap_or_else(|| (200, json!({"data": []})));
-                    t = t.saturating_add(1);
-                    step = sources.step(
-                        host,
-                        conn_id,
-                        Some((status, body.to_string().as_bytes())),
-                        t,
-                    );
-                }
-                Step::Continue => {
-                    t = t.saturating_add(1);
-                    step = sources.step(host, conn_id, None, t);
-                }
-                Step::Done(summary) => {
-                    assert_eq!(summary.outcome, expected_outcome, "{summary:#?}");
-                    break;
-                }
-            }
-        }
+        drive_erpnext_sync(
+            host,
+            scope,
+            (conn_id, &config, expected_outcome),
+            now_ms,
+            pages,
+        );
     }
 
     fn capture_same_ms_order_quarantine(host: &DevHost<NativeEngine>, conn_id: &str, now_ms: u64) {

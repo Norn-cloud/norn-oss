@@ -33,6 +33,7 @@
 )]
 
 use crate::hosted::request as http_request;
+pub(crate) use crate::hosted::root;
 use crate::hosted::{NOW, PROD_SCOPE as QUERY, bearer, file_tenant, prod_scope as scope};
 use std::path::{Path, PathBuf};
 
@@ -60,17 +61,13 @@ pub(crate) fn user(role: &str) -> String {
     bearer("user", "org_a", role, &format!("user-{role}"), false)
 }
 
-pub(crate) fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
 fn artifact(path: &Path) -> Value {
     serde_json::from_str(&std::fs::read_to_string(path).expect("artifact")).expect("JSON")
 }
 
 /// The documents pack with the core and canon artifacts it names, interfaces
 /// and types before the artifacts that use them.
-fn documents() -> Vec<Value> {
+pub(crate) fn documents() -> Vec<Value> {
     let core = root().join("registry/core/artifacts");
     let mut documents: Vec<Value> = [
         "norn.SourceEvidence.interface.json",

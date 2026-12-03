@@ -8,6 +8,7 @@
 mod governed;
 
 use crate::hosted::request as http_request;
+use crate::hosted::root;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -46,8 +47,8 @@ use norn_cell_do::tenant::{Served, Tenant};
 use norn_checker::entity_scopes::ScopedView;
 use norn_checker::metric::compute::{QuestionPlan, admit as admit_question_plan};
 use norn_ir::{
-    ArtifactEnvelope, ArtifactKind, Decimal, MetricDefinition, ObjectTypeName, QuestionIR,
-    RuntimeValue, UtcTimestamp,
+    ArtifactEnvelope, Decimal, MetricDefinition, ObjectTypeName, QuestionIR, RuntimeValue,
+    UtcTimestamp,
 };
 use norn_kernel::authz::{
     self, ActorKind, AuthzSchema, CapabilityGrant, Pdp, PdpDecision, ResourceInput, ScopeKey,
@@ -131,10 +132,6 @@ const ERPNEXT_ALT_CONFIG: &str = r#"[
    "headers": {"X-Frappe-Site-Name": "frontend"}}
 ]"#;
 
-fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
 #[allow(
     clippy::expect_used,
     reason = "integration test fixture and assertions"
@@ -160,35 +157,8 @@ fn scope_key() -> ScopeKey {
     reason = "integration test fixture and assertions"
 )]
 fn catalog_artifacts(with_erpnext: bool, with_markings: bool) -> Vec<ArtifactEnvelope> {
-    let mut set: Vec<ArtifactEnvelope> = serde_json::from_str::<Vec<ArtifactEnvelope>>(
-        &std::fs::read_to_string(
-            root().join("fixtures/demo/explorer/three-systems.definitions.json"),
-        )
-        .expect("retained catalog"),
-    )
-    .expect("artifacts")
-    .into_iter()
-    .filter(|a| a.kind() != ArtifactKind::Mapping)
-    .collect();
-    if with_erpnext {
-        for kind in ["source", "mapping", "connector"] {
-            set.push(load_artifact(&format!(
-                "fixtures/packs/erpnext-rest/artifacts/erpnext.rest.{kind}.json"
-            )));
-        }
-        for name in [
-            "source.Synced.interface",
-            "source.Connection.entity",
-            "source.SyncRun.entity",
-            "source.Upload.entity",
-            "norn.connect.source",
-            "norn.connect.mapping",
-        ] {
-            set.push(load_artifact(&format!(
-                "registry/packs/sources/artifacts/{name}.json"
-            )));
-        }
-    }
+    let systems: &[&str] = if with_erpnext { &["erpnext"] } else { &[] };
+    let mut set = crate::source_freshness::tests::catalog_artifacts(systems);
     if with_markings {
         set.push(load_artifact(
             "registry/privacy/artifacts/privacy.markings.entity.json",
@@ -515,6 +485,12 @@ struct QuestionCell {
     scope: CellScope,
 }
 
+#[derive(Clone, Copy)]
+enum ConfiguredDrift {
+    AddConnection,
+    ReplaceConnector,
+}
+
 type PreCommitHook<'a> = &'a dyn Fn(&mut CellStore<NativeEngine>, &CellScope);
 
 #[allow(
@@ -634,6 +610,53 @@ impl QuestionCell {
     fn start_at(&self, flow: &str, run: &str, auth: Option<&str>, now: u64) -> (u16, Value) {
         let body = json!({ "flow": flow, "runId": run });
         self.call_at("POST", "/v1/runs", SCOPE, auth, &body.to_string(), now)
+    }
+
+    fn assert_configured_timer_drift(run_id: &str, change: ConfiguredDrift) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = dir.path().join("cell.sqlite");
+        {
+            let artifacts = match change {
+                ConfiguredDrift::AddConnection => vec![],
+                ConfiguredDrift::ReplaceConnector => vec![alt_connector()],
+            };
+            let seed = Self::open_with(true, false, Some(&db), &artifacts, None);
+            seed.install_order_line_question(60_000, None);
+            seed.install_timer_question_guard_flow();
+            if matches!(change, ConfiguredDrift::AddConnection) {
+                seed.sync_erpnext(T0);
+            }
+        }
+
+        let (scope, mut tenant, principals, vars) = open_hosted_tenant(db);
+        let mut initial = Connect::new(&scope, ERPNEXT_CONFIG, &vars).expect("initial connection");
+        let changed_config = match change {
+            ConfiguredDrift::AddConnection => TWO_ERPNEXT_CONNS,
+            ConfiguredDrift::ReplaceConnector => ERPNEXT_ALT_CONFIG,
+        };
+        let started = start_timer_run(&mut tenant, &mut initial, &principals, run_id);
+        assert_eq!(started.status, 201, "{}", started.body);
+        let mut changed = Connect::new(&scope, changed_config, &vars).expect("changed connection");
+        let due = tenant.next_due().expect("next_due").expect("timer due");
+        let work = tenant.run_due(Some(&changed), due).expect("run_due");
+        assert_eq!(work.timers, 1, "{work:#?}");
+        assert!(work.steps >= 1, "{work:#?}");
+
+        // The extra binding only was applied on wake. The replacement is
+        // also present at readback, and its wake must finish without errors.
+        let read_connect = match change {
+            ConfiguredDrift::AddConnection => &mut initial,
+            ConfiguredDrift::ReplaceConnector => {
+                assert!(work.failed.is_empty(), "{work:#?}");
+                &mut changed
+            }
+        };
+        let object = read_timer_run(&mut tenant, read_connect, &principals, run_id, due);
+        assert_eq!(
+            object["values"]["slots"]["failure"],
+            json!({ "_tag": "Refused", "code": question_step_codes::DEFINITION_CHANGED }),
+            "{run_id}: {object}"
+        );
     }
 
     fn assert_linked_target_gate(
@@ -2420,6 +2443,43 @@ fn row_conditional_policy_denied_on_persisted_run_and_inherited_object_reads() {
     );
 }
 
+/// The persisted report for a connection bound to the ERPNext mapping.
+fn connection_record(id: &str, label: &str, connector: &str) -> BTreeMap<String, RuntimeValue> {
+    BTreeMap::from([
+        ("id".into(), RuntimeValue::from(id)),
+        ("system".into(), RuntimeValue::from("erpnext")),
+        ("label".into(), RuntimeValue::from(label)),
+        (
+            "target".into(),
+            RuntimeValue::from("http://erpnext.example:8000"),
+        ),
+        ("auth".into(), RuntimeValue::from("api_key")),
+        ("status".into(), RuntimeValue::from("ok")),
+        (
+            "last_sync_started_at".into(),
+            RuntimeValue::from("2026-08-06T12:00:00Z"),
+        ),
+        ("last_sync_ended_at".into(), RuntimeValue::Null),
+        ("last_trigger".into(), RuntimeValue::from("manual")),
+        ("watermark".into(), RuntimeValue::from("{}")),
+        ("rows_read".into(), RuntimeValue::from(0_i64)),
+        ("rows_landed".into(), RuntimeValue::from(0_i64)),
+        ("rows_quarantined".into(), RuntimeValue::from(0_i64)),
+        ("quarantine_reasons".into(), RuntimeValue::from("{}")),
+        ("last_error_code".into(), RuntimeValue::Null),
+        ("last_error_message".into(), RuntimeValue::Null),
+        ("connector_id".into(), RuntimeValue::from(connector)),
+        (
+            "source_schema_id".into(),
+            RuntimeValue::from("erpnext.rest.source"),
+        ),
+        (
+            "mapping_id".into(),
+            RuntimeValue::from("erpnext.rest.mapping"),
+        ),
+    ])
+}
+
 #[allow(
     clippy::expect_used,
     reason = "integration test fixture and assertions"
@@ -2433,42 +2493,11 @@ fn commit_bound_connection(store: &mut CellStore<NativeEngine>, scope: &CellScop
             writes: vec![FactWriteRow::Put {
                 object_type: "source.Connection".into(),
                 key: "erpnext.bound".into(),
-                values: BTreeMap::from([
-                    ("id".into(), RuntimeValue::from("erpnext.bound")),
-                    ("system".into(), RuntimeValue::from("erpnext")),
-                    ("label".into(), RuntimeValue::from("Bound ERPNext")),
-                    (
-                        "target".into(),
-                        RuntimeValue::from("http://erpnext.example:8000"),
-                    ),
-                    ("auth".into(), RuntimeValue::from("api_key")),
-                    ("status".into(), RuntimeValue::from("ok")),
-                    (
-                        "last_sync_started_at".into(),
-                        RuntimeValue::from("2026-08-06T12:00:00Z"),
-                    ),
-                    ("last_sync_ended_at".into(), RuntimeValue::Null),
-                    ("last_trigger".into(), RuntimeValue::from("manual")),
-                    ("watermark".into(), RuntimeValue::from("{}")),
-                    ("rows_read".into(), RuntimeValue::from(0_i64)),
-                    ("rows_landed".into(), RuntimeValue::from(0_i64)),
-                    ("rows_quarantined".into(), RuntimeValue::from(0_i64)),
-                    ("quarantine_reasons".into(), RuntimeValue::from("{}")),
-                    ("last_error_code".into(), RuntimeValue::Null),
-                    ("last_error_message".into(), RuntimeValue::Null),
-                    (
-                        "connector_id".into(),
-                        RuntimeValue::from("erpnext.bound.connector"),
-                    ),
-                    (
-                        "source_schema_id".into(),
-                        RuntimeValue::from("erpnext.rest.source"),
-                    ),
-                    (
-                        "mapping_id".into(),
-                        RuntimeValue::from("erpnext.rest.mapping"),
-                    ),
-                ]),
+                values: connection_record(
+                    "erpnext.bound",
+                    "Bound ERPNext",
+                    "erpnext.bound.connector",
+                ),
             }],
             ..CommitBatch::default()
         })
@@ -3162,42 +3191,11 @@ fn commit_second_erpnext_connection_at(db_path: &std::path::Path) {
             key: FactKey::new("source.Connection", "erpnext.rest.second"),
             expected: FactVersion(0),
             mutation: FactMutation::Put {
-                values: BTreeMap::from([
-                    ("id".into(), RuntimeValue::from("erpnext.rest.second")),
-                    ("system".into(), RuntimeValue::from("erpnext")),
-                    ("label".into(), RuntimeValue::from("ERPNext Second")),
-                    (
-                        "target".into(),
-                        RuntimeValue::from("http://erpnext.example:8000"),
-                    ),
-                    ("auth".into(), RuntimeValue::from("api_key")),
-                    ("status".into(), RuntimeValue::from("ok")),
-                    (
-                        "last_sync_started_at".into(),
-                        RuntimeValue::from("2026-08-06T12:00:00Z"),
-                    ),
-                    ("last_sync_ended_at".into(), RuntimeValue::Null),
-                    ("last_trigger".into(), RuntimeValue::from("manual")),
-                    ("watermark".into(), RuntimeValue::from("{}")),
-                    ("rows_read".into(), RuntimeValue::from(0_i64)),
-                    ("rows_landed".into(), RuntimeValue::from(0_i64)),
-                    ("rows_quarantined".into(), RuntimeValue::from(0_i64)),
-                    ("quarantine_reasons".into(), RuntimeValue::from("{}")),
-                    ("last_error_code".into(), RuntimeValue::Null),
-                    ("last_error_message".into(), RuntimeValue::Null),
-                    (
-                        "connector_id".into(),
-                        RuntimeValue::from("erpnext.rest.connector"),
-                    ),
-                    (
-                        "source_schema_id".into(),
-                        RuntimeValue::from("erpnext.rest.source"),
-                    ),
-                    (
-                        "mapping_id".into(),
-                        RuntimeValue::from("erpnext.rest.mapping"),
-                    ),
-                ]),
+                values: connection_record(
+                    "erpnext.rest.second",
+                    "ERPNext Second",
+                    "erpnext.rest.connector",
+                ),
             },
         }],
         ..CellCommit::empty()
@@ -3241,45 +3239,8 @@ fn second_connection_to_same_connector_drifts_in_flight_question_step() {
 /// after adding a configured-only second connection (no persisted `source.Connection`
 /// row) refuses the `norn.question@1` step with `question_step.definition_changed`.
 #[test]
-#[allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    reason = "configured-only connection drift test"
-)]
 fn configured_only_connection_binding_change_drifts_in_flight_question_step() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let db = dir.path().join("cell.sqlite");
-    {
-        let seed = QuestionCell::open_with(true, false, Some(&db), &[], None);
-        seed.install_order_line_question(60_000, None);
-        seed.install_timer_question_guard_flow();
-        seed.sync_erpnext(T0);
-    }
-    let (scope, mut tenant, principals, vars) = open_hosted_tenant(db);
-    let mut connect_one = Connect::new(&scope, ERPNEXT_CONFIG, &vars).expect("connect one");
-    let connect_two = Connect::new(&scope, TWO_ERPNEXT_CONNS, &vars).expect("connect two");
-
-    let started_resp = start_timer_run(&mut tenant, &mut connect_one, &principals, "q-cfg-drift-1");
-    assert_eq!(started_resp.status, 201, "{}", started_resp.body);
-
-    let due = tenant.next_due().expect("next_due").expect("timer due");
-    let work = tenant.run_due(Some(&connect_two), due).expect("run_due");
-    assert_eq!(work.timers, 1, "{work:#?}");
-    assert!(work.steps >= 1, "{work:#?}");
-
-    let run_obj = read_timer_run(
-        &mut tenant,
-        &mut connect_one,
-        &principals,
-        "q-cfg-drift-1",
-        due,
-    );
-    assert_eq!(
-        run_obj["values"]["slots"]["failure"],
-        json!({ "_tag": "Refused", "code": question_step_codes::DEFINITION_CHANGED }),
-        "configured-only binding change must drift STEP-PIN-1: {run_obj}"
-    );
+    QuestionCell::assert_configured_timer_drift("q-cfg-drift-1", ConfiguredDrift::AddConnection);
 }
 
 #[allow(clippy::expect_used, reason = "base entity fixture")]
@@ -3453,14 +3414,9 @@ fn decider_exact_replay_gates_run_state_while_preserving_receipt() {
         T0_SECS.saturating_add(7),
     );
     assert_eq!(status, 200, "{replayed}");
-    crate::hosted::assert_fields(
-        &replayed,
-        &[
-            ("/outcome", json!("replayed")),
-            ("/decision/id", json!(decision_id)),
-            ("/decision/choice", json!("approve")),
-        ],
-    );
+    assert_eq!(replayed["outcome"], json!("replayed"), "{replayed}");
+    assert_eq!(replayed["decision"]["id"], json!(decision_id));
+    assert_eq!(replayed["decision"]["choice"], json!("approve"));
     assert!(
         replayed["receipt"]["receiptHash"]
             .as_str()
@@ -3810,58 +3766,8 @@ fn step_answer_keys_non_genesis_revision_hash_even_for_world_values_starter() {
 /// (with no persisted `source.Connection` row) refuses the parked step with
 /// `question_step.definition_changed`.
 #[test]
-#[allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    reason = "configured connector artifact ID drift test"
-)]
 fn configured_connector_id_replacement_drifts_in_flight_question_step() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let db = dir.path().join("cell.sqlite");
-    {
-        let seed = QuestionCell::open_with(
-            true,
-            false,
-            Some(&db),
-            std::slice::from_ref(&alt_connector()),
-            None,
-        );
-        seed.install_order_line_question(60_000, None);
-        seed.install_timer_question_guard_flow();
-    }
-    let (scope, mut tenant, principals, vars) = open_hosted_tenant(db);
-    let mut connect_initial = Connect::new(&scope, ERPNEXT_CONFIG, &vars).expect("connect v1");
-    let started_resp = start_timer_run(
-        &mut tenant,
-        &mut connect_initial,
-        &principals,
-        "q-cfg-conn-1",
-    );
-    assert_eq!(started_resp.status, 201, "{}", started_resp.body);
-
-    // Replace ONLY the configured connector artifact ID; connection id and mapping id stay identical.
-    let mut connect_replaced = Connect::new(&scope, ERPNEXT_ALT_CONFIG, &vars).expect("connect v2");
-    let due = tenant.next_due().expect("next_due").expect("timer due");
-    let work = tenant
-        .run_due(Some(&connect_replaced), due)
-        .expect("tenant run_due");
-    assert_eq!(work.timers, 1, "{work:#?}");
-    assert!(work.steps >= 1, "{work:#?}");
-    assert!(work.failed.is_empty(), "{work:#?}");
-
-    let run_obj = read_timer_run(
-        &mut tenant,
-        &mut connect_replaced,
-        &principals,
-        "q-cfg-conn-1",
-        due,
-    );
-    assert_eq!(
-        run_obj["values"]["slots"]["failure"],
-        json!({ "_tag": "Refused", "code": question_step_codes::DEFINITION_CHANGED }),
-        "replacing only configured connector artifact ID must drift STEP-PIN-1: {run_obj}"
-    );
+    QuestionCell::assert_configured_timer_drift("q-cfg-conn-1", ConfiguredDrift::ReplaceConnector);
 }
 
 #[allow(clippy::expect_used, reason = "concrete subtype settlement fixture")]

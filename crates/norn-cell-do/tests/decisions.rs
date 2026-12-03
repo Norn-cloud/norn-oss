@@ -125,20 +125,15 @@ fn a_decider_decides_once_and_the_run_moves_on() {
     let decision = &page["items"][0];
     let id = decision["id"].as_str().unwrap().to_owned();
     assert!(id.starts_with("dec_"), "{id}");
-    crate::hosted::assert_fields(
-        &decision,
-        &[
-            ("/question", json!("Refund order 1042 in full?")),
-            ("/risk", json!("high")),
-            ("/agentPick", json!("approve")),
-            (
-                "/step",
-                json!({ "id": "ask_review", "label": "Review the refund" }),
-            ),
-            ("/run/id", json!("refund-1")),
-            ("/flow/title", json!("Approve a refund")),
-        ],
+    assert_eq!(decision["question"], json!("Refund order 1042 in full?"));
+    assert_eq!(decision["risk"], json!("high"));
+    assert_eq!(decision["agentPick"], json!("approve"));
+    assert_eq!(
+        decision["step"],
+        json!({ "id": "ask_review", "label": "Review the refund" })
     );
+    assert_eq!(decision["run"]["id"], json!("refund-1"));
+    assert_eq!(decision["flow"]["title"], json!("Approve a refund"));
     assert_eq!(
         decision["expiresAtMs"].as_u64().unwrap() - decision["requestedAtMs"].as_u64().unwrap(),
         86_400_000
@@ -172,14 +167,12 @@ fn a_decider_decides_once_and_the_run_moves_on() {
 
     let (status, decided) = decide(&cell, &id, ADMIN, &answer, NOW);
     assert_eq!(status, 200, "{decided}");
-    crate::hosted::assert_fields(
-        &decided,
-        &[
-            ("/outcome", json!("decided")),
-            ("/decision/choice", json!("approve")),
-            ("/decision/decidedBy", json!("you")),
-            ("/run", json!({ "id": "refund-1", "state": "completed" })),
-        ],
+    assert_eq!(decided["outcome"], json!("decided"));
+    assert_eq!(decided["decision"]["choice"], json!("approve"));
+    assert_eq!(decided["decision"]["decidedBy"], json!("you"));
+    assert_eq!(
+        decided["run"],
+        json!({ "id": "refund-1", "state": "completed" })
     );
 
     // The same key and body replays the same commit; another body conflicts.
@@ -197,15 +190,10 @@ fn a_decider_decides_once_and_the_run_moves_on() {
     // A second decider learns who was first, and what, since it reads the run.
     let (status, resolved) = decide(&cell, &id, OWNER, &other, NOW);
     assert_eq!(status, 409, "{resolved}");
-    crate::hosted::assert_fields(
-        &resolved,
-        &[
-            ("/code", json!("decision.resolved")),
-            ("/resolution/resolution", json!("decided")),
-            ("/resolution/by", json!("another decider")),
-            ("/resolution/choice", json!("approve")),
-        ],
-    );
+    assert_eq!(resolved["code"], json!("decision.resolved"));
+    assert_eq!(resolved["resolution"]["resolution"], json!("decided"));
+    assert_eq!(resolved["resolution"]["by"], json!("another decider"));
+    assert_eq!(resolved["resolution"]["choice"], json!("approve"));
 
     let (_, done) = cell.get("/v1/runs/refund-1", "", MEMBER);
     assert_eq!(done["terminal"], json!(true));
@@ -332,16 +320,17 @@ fn decision_law_refusal_discloses_reason_by_policy_and_stamps_decided_at() {
     // evaluated values, since the decider law could not be evaluated) and `decidedAt`.
     let (status, admin_refusal) = decide(&cell, &id, ADMIN, &answer, NOW);
     assert_eq!(status, 403, "{admin_refusal}");
-    crate::hosted::assert_fields(
-        &admin_refusal,
-        &[
-            ("/code", json!("decision.law_not_satisfied")),
-            ("/decidedAt", json!("2027-01-15T08:00:00Z")),
-            ("/reason/law", json!("ops.refund.finance_limit")),
-            ("/reason/subject", json!(format!("decision/{id}"))),
-            ("/reason/values", json!({})),
-        ],
+    assert_eq!(admin_refusal["code"], json!("decision.law_not_satisfied"));
+    assert_eq!(admin_refusal["decidedAt"], json!("2027-01-15T08:00:00Z"));
+    assert_eq!(
+        admin_refusal["reason"]["law"],
+        json!("ops.refund.finance_limit")
     );
+    assert_eq!(
+        admin_refusal["reason"]["subject"],
+        json!(format!("decision/{id}"))
+    );
+    assert_eq!(admin_refusal["reason"]["values"], json!({}));
 
     // Member lacks refusal-detail disclosure: `reason` is redacted (`null`),
     // explanation is replaced with the unproven-detail message, `decidedAt` stays.

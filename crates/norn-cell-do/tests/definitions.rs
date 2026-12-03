@@ -281,14 +281,12 @@ fn install_versions_compare_and_set_and_read_back() {
     let id = "studio.dashboard.refinery";
     let (status, first) = install(&cell, id, &dashboard("Refinery"), None);
     assert_eq!(status, 200, "{first}");
-    crate::hosted::assert_fields(
-        &first,
-        &[
-            ("/installed", json!(true)),
-            ("/id", json!(id)),
-            ("/version", json!(1)),
-            ("/receipt/recordedAtMs", json!(1_800_000_000_000_u64)),
-        ],
+    assert_eq!(first["installed"], json!(true));
+    assert_eq!(first["id"], json!(id));
+    assert_eq!(first["version"], json!(1));
+    assert_eq!(
+        first["receipt"]["recordedAtMs"],
+        json!(1_800_000_000_000_u64)
     );
     assert_eq!(first["receipt"]["receiptHash"].as_str().unwrap().len(), 64);
     let commit = first["receipt"]["commitSeq"].as_u64().unwrap();
@@ -318,14 +316,9 @@ fn install_versions_compare_and_set_and_read_back() {
 
     let (status, current) = cell.get(&format!("/v1/definitions/{id}"), "", VIEWER);
     assert_eq!(status, 200, "{current}");
-    crate::hosted::assert_fields(
-        &current,
-        &[
-            ("/kind", json!("dashboard")),
-            ("/version", json!(2)),
-            ("/lifecycle", json!("active")),
-        ],
-    );
+    assert_eq!(current["kind"], json!("dashboard"));
+    assert_eq!(current["version"], json!(2));
+    assert_eq!(current["lifecycle"], json!("active"));
     assert_eq!(current["payload"], dashboard("Refinery v2"));
     let handle = |receipt: &Value| {
         let mut receipt = receipt.clone();
@@ -2075,14 +2068,12 @@ fn a_flow_is_installed_by_signing_the_servers_words_for_it() {
     let (status, installed) = install_flow(&cell, &signed);
     assert_eq!(status, 200, "{installed}");
     let (_, document) = cell.get(&format!("/v1/definitions/{FLOW_ID}"), "", VIEWER);
-    crate::hosted::assert_fields(
-        &document,
-        &[
-            ("/restatement", json!(words)),
-            ("/signoff/restatementSha256", json!(sha256(&words))),
-            ("/signoff/signer", json!("admin@demo")),
-        ],
+    assert_eq!(document["restatement"], json!(words));
+    assert_eq!(
+        document["signoff"]["restatementSha256"],
+        json!(sha256(&words))
     );
+    assert_eq!(document["signoff"]["signer"], json!("admin@demo"));
 
     // A cell that cannot restate a flow cannot install one: fail closed.
     let bare = crate::definitions::cell(DefinitionKinds::default().with_roles(ROLES));

@@ -22,8 +22,9 @@
 )]
 
 use crate::hosted::request as http_request;
+use crate::hosted::root;
 use crate::hosted::{NOW, PROD_SCOPE as QUERY, bearer, file_tenant, prod_scope as scope};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use norn_api::provision::PROVISION_PATH;
 use norn_cell::engine::NativeEngine;
@@ -38,10 +39,6 @@ const HANDLE_KEY: [u8; 32] = [7; 32];
 
 fn user(role: &str) -> String {
     bearer("user", "org_a", role, &format!("user-{role}"), false)
-}
-
-fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
 fn read(path: &str) -> Value {

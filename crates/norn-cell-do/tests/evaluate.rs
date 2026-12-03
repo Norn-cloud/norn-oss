@@ -18,7 +18,6 @@ use norn_api::scope::CellScope;
 use norn_cell::engine::NativeEngine;
 use norn_cell::{CellStore, ObjectRecord};
 use norn_cell_do::analytics::{self, DemoQuestions};
-use norn_cell_do::policy::{DEMO_GRANTS, ReadPolicy};
 use norn_cell_do::principal::{DEMO_FIXTURES, FixturePrincipals};
 use norn_cell_do::server::{self, Response};
 use norn_checker::EffectiveCatalog;
@@ -122,14 +121,8 @@ struct Cell {
 fn cell() -> Cell {
     let scope = analytics::analytics_scope();
     let opened = analytics::provision(NativeEngine::open_in_memory().unwrap(), &scope).unwrap();
-    let policy =
-        ReadPolicy::compile(opened.store.model().object_types(), &scope, &DEMO_GRANTS).unwrap();
-    let principals = FixturePrincipals::new(DEMO_FIXTURES, policy.caller());
-    let host = DevHost::from_store(opened.store, scope.clone(), |command| {
-        command.payload.clone()
-    })
-    .unwrap()
-    .with_authorizer(policy);
+    let (host, principals) =
+        crate::hosted::fixture_host(opened.store, scope.clone(), DEMO_FIXTURES).unwrap();
     let inner = DemoQuestions::new(opened.plan, scope)
         .with_handle_key(&[5; 32])
         .with_metrics(opened.definitions, opened.catalog);
@@ -495,18 +488,13 @@ fn the_question_catalog_lists_only_what_the_caller_may_read() {
             .any(|p| p["id"] == "recovered" && p["type"]["unit"]["code"] == "g"),
         "{properties:?}"
     );
-    crate::hosted::assert_fields(
-        &catalog,
-        &[
-            (
-                "/grains",
-                json!(["day", "week", "month", "quarter", "year"]),
-            ),
-            ("/operators", json!(["eq", "ne"])),
-            ("/maxGroupBy", json!(4)),
-            ("/maxBuckets", json!(analytics::AD_HOC_MAX_BUCKETS)),
-        ],
+    assert_eq!(
+        catalog["grains"],
+        json!(["day", "week", "month", "quarter", "year"])
     );
+    assert_eq!(catalog["operators"], json!(["eq", "ne"]));
+    assert_eq!(catalog["maxGroupBy"], json!(4));
+    assert_eq!(catalog["maxBuckets"], json!(analytics::AD_HOC_MAX_BUCKETS));
     // An ungranted operand is not listed, nor is any ratio over it.
     cell.runtime.ungranted = Some("demo.recovered");
     let narrowed = call(&cell, "GET", "/v1/questions:catalog", ADMIN, "");

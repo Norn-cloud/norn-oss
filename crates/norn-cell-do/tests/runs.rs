@@ -97,21 +97,16 @@ fn a_run_starts_once_and_reads_back_with_its_timeline() {
     install(&cell, "norn.decision");
     let (status, run) = start(&cell, MEMBER, FLOW_ID, "run-1");
     assert_eq!(status, 201, "{run}");
-    crate::hosted::assert_fields(
-        &run,
-        &[
-            ("/id", json!("run-1")),
-            (
-                "/flow",
-                json!({ "id": FLOW_ID, "ruleId": "crm.route_message.flow.rule", "version": "1.0.0",
-            "title": "Route a message" }),
-            ),
-            ("/objectType", json!("crm.RouteMessageRun")),
-            ("/generation", json!(1)),
-            ("/state", json!("awaiting_retry_classify_attempt_1")),
-            ("/terminal", json!(false)),
-        ],
+    assert_eq!(run["id"], json!("run-1"));
+    assert_eq!(
+        run["flow"],
+        json!({ "id": FLOW_ID, "ruleId": "crm.route_message.flow.rule", "version": "1.0.0",
+            "title": "Route a message" })
     );
+    assert_eq!(run["objectType"], json!("crm.RouteMessageRun"));
+    assert_eq!(run["generation"], json!(1));
+    assert_eq!(run["state"], json!("awaiting_retry_classify_attempt_1"));
+    assert_eq!(run["terminal"], json!(false));
     // The ask waits on a person: a state, not an error.
     assert_eq!(
         run["steps"],

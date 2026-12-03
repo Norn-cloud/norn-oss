@@ -11,8 +11,8 @@
     reason = "engine correspondence over reported connections"
 )]
 
+use crate::hosted::root;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
 
 use super::analytics_backend::{Engine, Settings};
 use norn_api::host::DevHost;
@@ -32,10 +32,6 @@ use serde_json::{Value, json};
 const MEMBER: Option<&str> = Some("Bearer fixture:admin@demo");
 const SCOPE: &str = "orgId=org_demo&environmentId=dev";
 const AT_MS: u64 = 1_794_484_800_000;
-
-fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
 
 fn artifact(path: &str) -> ArtifactEnvelope {
     serde_json::from_str(&std::fs::read_to_string(root().join(path)).expect(path)).expect(path)
