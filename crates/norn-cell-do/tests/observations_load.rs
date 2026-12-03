@@ -652,7 +652,7 @@ fn verified_upload_ingests_json_and_csv_into_admitted_mapping_with_real_clock_an
         "{res}"
     );
     assert!(
-        res["capturedAt"] == "2026-12-03T10:40:00Z"
+        res["capturedAt"] == "2026-12-03T10:40:00.000Z"
             && res["landed"] == 1
             && res["quarantined"] == 1,
         "{res}"
@@ -682,7 +682,7 @@ fn verified_upload_ingests_json_and_csv_into_admitted_mapping_with_real_clock_an
         s == 200
             && jr["landed"] == 1
             && jr["quarantined"] == 0
-            && jr["capturedAt"] == "2026-12-03T10:41:00Z",
+            && jr["capturedAt"] == "2026-12-03T10:41:00.000Z",
         "{jr}"
     );
     let (s, ub) = call("/v1/uploads:begin", &b, REAL_MS, None);
