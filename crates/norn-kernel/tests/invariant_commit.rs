@@ -31,13 +31,16 @@ use norn_kernel::snapshot_observe::{
 use norn_kernel::{
     ActionCall, ActionRefusal, CellCommit, CellHost, CommitError, CommitView, Consumed,
     DecisionRefusal, DecisionTurn, FactEvent, FactExpectation, FactKey, FactMutation, FactVersion,
-    FactWrite, LinkKey, LinkMutation, LinkWrite, LogicalTime, ObservationId, Observed, Provenance,
-    TypeCatalog, World, commit_action, commit_decision, load_slice,
+    FactWrite, LinkKey, LinkWrite, LogicalTime, ObservationId, Observed, Provenance, TypeCatalog,
+    commit_action, commit_decision, load_slice,
 };
 use norn_testkit::cell_host::MemoryCell;
 use serde_json::{Value, json};
 
-use super::support::{AllowAction, Cell as CommandCell, new_cell};
+use crate::support::{
+    AllowAction, Cell as CommandCell, commit_links, commit_writes, commit_writes_and_links,
+    delete_fact, main_turn, new_cell, put_fact, remove_link,
+};
 
 const ITEM: &str = "invariant.Item";
 
@@ -114,21 +117,18 @@ fn decimal_and_record_link_values_and_defaults_refuse_atomically() {
                 } else {
                     object(json!({"reading":value}))
                 };
-                let result = cell.commit(CellCommit {
-                    writes: vec![FactWrite {
-                        key: side.clone(),
-                        expected: FactVersion::ABSENT,
-                        mutation: FactMutation::Put {
-                            values: JsonObject::new(),
-                        },
-                    }],
-                    links: vec![LinkWrite {
-                        key: link.clone(),
-                        expected: FactVersion::ABSENT,
-                        mutation: LinkMutation::Add { values },
-                    }],
-                    ..CellCommit::empty()
-                });
+                let result = cell.commit(commit_writes_and_links(
+                    vec![put_fact(
+                        side.clone(),
+                        FactVersion::ABSENT,
+                        JsonObject::new(),
+                    )],
+                    vec![crate::support::add_link(
+                        link.clone(),
+                        FactVersion::ABSENT,
+                        values,
+                    )],
+                ));
                 if valid {
                     result.expect("representable link domain admits");
                     assert!(cell.load_link(&link).unwrap().exists());
@@ -310,16 +310,11 @@ fn raw_reference_host_validates_and_normalizes_temporal_link_defaults() {
             cell.load(&target).unwrap(),
             cell.ledger().len(),
         );
-        let result = cell.commit(CellCommit {
-            links: vec![LinkWrite {
-                key: key.clone(),
-                expected: FactVersion::ABSENT,
-                mutation: LinkMutation::Add {
-                    values: JsonObject::new(),
-                },
-            }],
-            ..CellCommit::empty()
-        });
+        let result = cell.commit(commit_links(vec![crate::support::add_link(
+            key.clone(),
+            FactVersion::ABSENT,
+            JsonObject::new(),
+        )]));
         if valid {
             result.expect("valid temporal defaults are admitted");
             let values = cell.load_link(&key).unwrap().values.unwrap();
@@ -361,14 +356,7 @@ fn put_commit<E, C, T>(
     expected: FactVersion,
     values: JsonObject,
 ) -> CellCommit<E, C, T> {
-    CellCommit {
-        writes: vec![FactWrite {
-            key,
-            expected,
-            mutation: FactMutation::Put { values },
-        }],
-        ..CellCommit::empty()
-    }
+    commit_writes(vec![put_fact(key, expected, values)])
 }
 
 /// A commit whose only change creates `key` with `values`.
@@ -378,19 +366,11 @@ fn create_commit<E, C, T>(key: FactKey, values: JsonObject) -> CellCommit<E, C, 
 
 /// A commit whose only changes create each of `keys` with no values.
 fn create_empty_commit<E, C, T>(keys: impl IntoIterator<Item = FactKey>) -> CellCommit<E, C, T> {
-    CellCommit {
-        writes: keys
-            .into_iter()
-            .map(|key| FactWrite {
-                key,
-                expected: FactVersion::ABSENT,
-                mutation: FactMutation::Put {
-                    values: JsonObject::new(),
-                },
-            })
+    commit_writes(
+        keys.into_iter()
+            .map(|key| put_fact(key, FactVersion::ABSENT, JsonObject::new()))
             .collect(),
-        ..CellCommit::empty()
-    }
+    )
 }
 
 fn slice_with_values(
@@ -419,12 +399,7 @@ fn observation_cell() -> ObservationCell {
 }
 
 fn turn(id: &str) -> DecisionTurn {
-    DecisionTurn {
-        id: id.to_owned(),
-        now: LogicalTime::from_millis(1_000),
-        world: World::Main,
-        consumes: None,
-    }
+    main_turn(id.to_owned(), 1_000)
 }
 
 fn seed(cell: &mut CommandCell, object_type: &str, key: &str, amount: i64) -> FactKey {
@@ -666,15 +641,11 @@ fn raw_shared_commit_refuses_invalid_final_state_before_events_or_effects() {
     .expect("unified finding encodes canonically");
     let error = cell
         .commit(CellCommit {
-            writes: vec![FactWrite {
-                key: key.clone(),
-                expected: FactVersion::ABSENT,
-                mutation: FactMutation::Put {
-                    values: object(
-                        json!({"item_id": "raw-invalid", "amount": 0, "status": "draft"}),
-                    ),
-                },
-            }],
+            writes: vec![put_fact(
+                key.clone(),
+                FactVersion::ABSENT,
+                object(json!({"item_id": "raw-invalid", "amount": 0, "status": "draft"})),
+            )],
             events: vec![ObservationEvent::DataQualityFinding { fact: finding }],
             ..CellCommit::empty()
         })
@@ -1040,19 +1011,14 @@ fn seed_observed_cell(
 ) -> ObservationCell {
     let mut observed: ObservationCell = MemoryCell::new(|_| JsonObject::new()).with_types(types);
     observed
-        .commit(CellCommit {
-            writes: entries
+        .commit(commit_writes(
+            entries
                 .iter()
-                .map(|(key, values)| FactWrite {
-                    key: (*key).clone(),
-                    expected: FactVersion::ABSENT,
-                    mutation: FactMutation::Put {
-                        values: (*values).clone(),
-                    },
+                .map(|(key, values)| {
+                    put_fact((*key).clone(), FactVersion::ABSENT, (*values).clone())
                 })
                 .collect(),
-            ..CellCommit::empty()
-        })
+        ))
         .expect("fixture retains seeded observed state");
     observed
 }
@@ -2219,13 +2185,7 @@ fn raw_commit_uses_one_cumulative_invariant_fuel_budget() {
             writes: keys
                 .iter()
                 .cloned()
-                .map(|key| FactWrite {
-                    key,
-                    expected: FactVersion::ABSENT,
-                    mutation: FactMutation::Put {
-                        values: values.clone(),
-                    },
-                })
+                .map(|key| put_fact(key, FactVersion::ABSENT, values.clone()))
                 .collect(),
             events: vec![FactEvent::Created {
                 key: keys[0].clone(),
@@ -2271,20 +2231,13 @@ fn quality_invariants_consume_no_command_fuel_across_raw_decision_and_action_wri
     let raw_keys: Vec<_> = (0..BATCH_SIZE)
         .map(|index| FactKey::new(FUEL_ITEM, format!("quality-raw-{index}")))
         .collect();
-    cell.commit(CellCommit {
-        writes: raw_keys
+    cell.commit(commit_writes(
+        raw_keys
             .iter()
             .cloned()
-            .map(|key| FactWrite {
-                key,
-                expected: FactVersion::ABSENT,
-                mutation: FactMutation::Put {
-                    values: values.clone(),
-                },
-            })
+            .map(|key| put_fact(key, FactVersion::ABSENT, values.clone()))
             .collect(),
-        ..CellCommit::empty()
-    })
+    ))
     .expect("raw command admits quality-invalid data without quality fuel");
     for key in &raw_keys {
         assert_eq!(cell.load(key).unwrap().values, Some(values.clone()));
@@ -2700,15 +2653,13 @@ fn observation_authorization_binds_its_write_and_does_not_exempt_other_writes() 
                     RuntimeValue::String("made-valid".to_owned()),
                 );
             }
-            "extra_write" => commit.writes.push(FactWrite {
-                key: FactKey::new(ITEM, "unauthorized-extra"),
-                expected: FactVersion::ABSENT,
-                mutation: FactMutation::Put {
-                    values: object(json!({
-                        "item_id": "unauthorized-extra", "amount": 0, "status": "draft"
-                    })),
-                },
-            }),
+            "extra_write" => commit.writes.push(put_fact(
+                FactKey::new(ITEM, "unauthorized-extra"),
+                FactVersion::ABSENT,
+                object(json!({
+                    "item_id": "unauthorized-extra", "amount": 0, "status": "draft"
+                })),
+            )),
             "provenance" => {
                 let Some(ObservationEvent::ObservedFact { provenance, .. }) =
                     commit.events.first_mut()
@@ -2807,16 +2758,11 @@ fn concrete_implementers_of_child_interfaces_are_valid_parent_link_targets() {
     cell.commit(create_empty_commit([source.clone(), target.clone()]))
         .expect("objects commit");
     let key = LinkKey::new(source, "owner", target);
-    cell.commit(CellCommit {
-        links: vec![LinkWrite {
-            key: key.clone(),
-            expected: FactVersion::ABSENT,
-            mutation: LinkMutation::Add {
-                values: JsonObject::new(),
-            },
-        }],
-        ..CellCommit::empty()
-    })
+    cell.commit(commit_links(vec![crate::support::add_link(
+        key.clone(),
+        FactVersion::ABSENT,
+        JsonObject::new(),
+    )]))
     .expect("inherited parent membership admits link");
     assert!(cell.load_link(&key).unwrap().values.is_some());
 }
@@ -3058,23 +3004,14 @@ fn law_invariant_runtime_violation_refuses_atomically_with_the_retained_law_pin(
     let mut native = cell().with_types(types).with_governing_laws(laws);
     let other = FactKey::new(ITEM, "also-refused");
     let refusal = native
-        .commit(CellCommit {
-            writes: vec![
-                FactWrite {
-                    key: key.clone(),
-                    expected: FactVersion::ABSENT,
-                    mutation: FactMutation::Put { values },
-                },
-                FactWrite {
-                    key: other.clone(),
-                    expected: FactVersion::ABSENT,
-                    mutation: FactMutation::Put {
-                        values: object(json!({"item_id":"other", "amount":1})),
-                    },
-                },
-            ],
-            ..CellCommit::empty()
-        })
+        .commit(commit_writes(vec![
+            put_fact(key.clone(), FactVersion::ABSENT, values),
+            put_fact(
+                other.clone(),
+                FactVersion::ABSENT,
+                object(json!({"item_id":"other", "amount":1})),
+            ),
+        ]))
         .expect_err("retained law pin survives the integrity evaluator's refusal");
     assert!(
         matches!(refusal, CommitError::Law {reason: norn_kernel::governing_laws::LawEvaluationError::Violated(ref retained), ..}
@@ -4035,13 +3972,11 @@ fn law_exception_audit_attribution_records_applied_exception_ids() {
     // Real CellCommit through check_commit_with_audit preserves the same §8.1 attribution.
     let model = norn_kernel::CommitModel::new(&nested_catalog);
     let commit = CellCommit::<FactEvent, JsonObject, JsonObject> {
-        writes: vec![FactWrite {
-            key: FactKey::new(ITEM, "vip"),
-            expected: FactVersion::ABSENT,
-            mutation: FactMutation::Put {
-                values: object(json!({"item_id": "vip", "amount": 500})),
-            },
-        }],
+        writes: vec![put_fact(
+            FactKey::new(ITEM, "vip"),
+            FactVersion::ABSENT,
+            object(json!({"item_id": "vip", "amount": 500})),
+        )],
         ..CellCommit::empty()
     };
     let audit = norn_kernel::check_commit_with_audit(&commit, &model, &EmptyCommitView)
@@ -4081,20 +4016,20 @@ fn law_exception_reading_links_rechecks_on_target_mutation_and_supports_observat
     let line = FactKey::new(SPECIAL_LINE, "l");
 
     // Unlinked line: `when: self.doc != null` is false, so exception link read is skipped.
-    cell.commit(CellCommit {
-        writes: vec![put_new(SPECIAL_LINE, "unlinked", json!({"amount": 500}))?],
-        ..CellCommit::empty()
-    })?;
+    cell.commit(commit_writes(vec![put_new(
+        SPECIAL_LINE,
+        "unlinked",
+        json!({"amount": 500}),
+    )?]))?;
 
     // Linked line: `doc.limit == 1000` satisfies `high_limit_doc` exception, lifting the cap.
-    cell.commit(CellCommit {
-        writes: vec![
+    cell.commit(commit_writes_and_links(
+        vec![
             put_new(DOC, "d", json!({"limit": 1000}))?,
             put_new(SPECIAL_LINE, "l", json!({"amount": 500}))?,
         ],
-        links: vec![add_link(&line, "doc", &doc)],
-        ..CellCommit::empty()
-    })?;
+        vec![add_link(&line, "doc", &doc)],
+    ))?;
 
     // Lowering `doc.limit` revokes the exception and refuses the target mutation with link + operand evidence.
     let lowered = cell.commit(put_commit(
@@ -4324,23 +4259,19 @@ fn link_law(
 }
 
 fn put_new(object_type: &str, key: &str, values: Value) -> Result<FactWrite, serde_json::Error> {
-    Ok(FactWrite {
-        key: FactKey::new(object_type, key),
-        expected: FactVersion::ABSENT,
-        mutation: FactMutation::Put {
-            values: serde_json::from_value(values)?,
-        },
-    })
+    Ok(put_fact(
+        FactKey::new(object_type, key),
+        FactVersion::ABSENT,
+        serde_json::from_value(values)?,
+    ))
 }
 
 fn add_link(source: &FactKey, link: &str, target: &FactKey) -> LinkWrite {
-    LinkWrite {
-        key: LinkKey::new(source.clone(), link, target.clone()),
-        expected: FactVersion::ABSENT,
-        mutation: LinkMutation::Add {
-            values: JsonObject::new(),
-        },
-    }
+    crate::support::add_link(
+        LinkKey::new(source.clone(), link, target.clone()),
+        FactVersion::ABSENT,
+        JsonObject::new(),
+    )
 }
 
 /// The refusal code of `result`, if it refused.
@@ -4380,18 +4311,18 @@ fn inverse_role_law_counts_subtype_lines_for_new_and_stored_documents() -> Check
             let line = FactKey::new(SPECIAL_LINE, "l");
             let mut writes = vec![put_new(SPECIAL_LINE, "l", json!({"amount": 1}))?];
             if preseed_doc {
-                cell.commit(CellCommit {
-                    writes: vec![put_new(doc_type, "d", json!({"limit": limit}))?],
-                    ..CellCommit::empty()
-                })?;
+                cell.commit(commit_writes(vec![put_new(
+                    doc_type,
+                    "d",
+                    json!({"limit": limit}),
+                )?]))?;
             } else {
                 writes.insert(0, put_new(doc_type, "d", json!({"limit": limit}))?);
             }
-            let result = cell.commit(CellCommit {
+            let result = cell.commit(commit_writes_and_links(
                 writes,
-                links: vec![add_link(&line, "doc", &doc)],
-                ..CellCommit::empty()
-            });
+                vec![add_link(&line, "doc", &doc)],
+            ));
             let expected = (!admitted).then_some("core.laws.violated");
             assert_eq!(
                 refusal(&result),
@@ -4435,30 +4366,20 @@ fn deleting_and_unlinking_law_governed_subjects_and_absent_links() -> Checked {
         let mut cell = owner_cell()?;
         let owner = FactKey::new(OWNER, "o");
         let task = FactKey::new(TASK, "t");
-        cell.commit(CellCommit {
-            writes: vec![
+        cell.commit(commit_writes_and_links(
+            vec![
                 put_new(OWNER, "o", json!({"capacity": 10, "minimum": minimum}))?,
                 put_new(TASK, "t", json!({"size": 1}))?,
             ],
-            links: vec![add_link(&task, "owner", &owner)],
-            ..CellCommit::empty()
-        })?;
+            vec![add_link(&task, "owner", &owner)],
+        ))?;
         let link = LinkKey::new(task.clone(), "owner", owner);
         let task_version = cell.load(&task)?.version;
         let link_version = cell.load_link(&link)?.version;
-        let result = cell.commit(CellCommit {
-            writes: vec![FactWrite {
-                key: task.clone(),
-                expected: task_version,
-                mutation: FactMutation::Delete,
-            }],
-            links: vec![LinkWrite {
-                key: link.clone(),
-                expected: link_version,
-                mutation: LinkMutation::Remove,
-            }],
-            ..CellCommit::empty()
-        });
+        let result = cell.commit(commit_writes_and_links(
+            vec![delete_fact(task.clone(), task_version)],
+            vec![remove_link(link.clone(), link_version)],
+        ));
         let expected = (!admitted).then_some("core.laws.violated");
         assert_eq!(refusal(&result), expected, "minimum {minimum}");
         assert_eq!(cell.load(&task)?.exists(), !admitted);
@@ -4467,19 +4388,16 @@ fn deleting_and_unlinking_law_governed_subjects_and_absent_links() -> Checked {
 
     let mut cell = owner_cell()?;
     let owner = FactKey::new(OWNER, "o");
-    cell.commit(CellCommit {
-        writes: vec![put_new(OWNER, "o", json!({"capacity": 10, "minimum": 0}))?],
-        ..CellCommit::empty()
-    })?;
+    cell.commit(commit_writes(vec![put_new(
+        OWNER,
+        "o",
+        json!({"capacity": 10, "minimum": 0}),
+    )?]))?;
     let ghost = FactKey::new(TASK, "ghost");
-    let result = cell.commit(CellCommit {
-        links: vec![LinkWrite {
-            key: LinkKey::new(ghost.clone(), "owner", owner.clone()),
-            expected: FactVersion::ABSENT,
-            mutation: LinkMutation::Remove,
-        }],
-        ..CellCommit::empty()
-    });
+    let result = cell.commit(commit_links(vec![remove_link(
+        LinkKey::new(ghost.clone(), "owner", owner.clone()),
+        FactVersion::ABSENT,
+    )]));
     assert_eq!(refusal(&result), None);
     assert!(!cell.load(&ghost)?.exists());
     assert!(cell.load(&owner)?.exists());
@@ -4606,11 +4524,10 @@ fn observed_line_finding_alias_pin_admission_and_mismatched_catalog_refusal() ->
         if !shared_alias {
             writes.insert(0, put_new(DOC, "d", json!({}))?);
         }
-        cell.commit(CellCommit {
+        cell.commit(commit_writes_and_links(
             writes,
-            links: vec![add_link(&line, "doc", &doc)],
-            ..CellCommit::empty()
-        })?;
+            vec![add_link(&line, "doc", &doc)],
+        ))?;
 
         let slice = load_slice(&cell, [line.clone()])?;
         let (mut commit, mut authorization) = prepare_observed_parts(
@@ -4665,11 +4582,10 @@ fn exhausted_link_version_refuses_before_post_state_evaluation() -> Checked {
     write.expected = FactVersion(1);
     let mut other = put_new(SPECIAL_LINE, "l", json!({"amount":1}))?;
     other.expected = FactVersion(1);
-    let edge = LinkWrite {
-        key: LinkKey::new(other.key.clone(), "doc", write.key.clone()),
-        expected: FactVersion(u64::MAX),
-        mutation: LinkMutation::Remove,
-    };
+    let edge = remove_link(
+        LinkKey::new(other.key.clone(), "doc", write.key.clone()),
+        FactVersion(u64::MAX),
+    );
     let commit = CellCommit::<(), (), ()> {
         writes: vec![write, other],
         links: vec![edge],
@@ -4693,14 +4609,13 @@ fn forward_law_pins_the_created_targets_concrete_type_and_checked_version() -> C
     let mut cell = new_cell().with_types(types).with_governing_laws(vec![law]);
     let doc = FactKey::new(DOC, "d");
     let line = FactKey::new(LINE, "l");
-    let result = cell.commit(CellCommit {
-        writes: vec![
+    let result = cell.commit(commit_writes_and_links(
+        vec![
             put_new(DOC, "d", json!({}))?,
             put_new(SPECIAL_LINE, "l", json!({"amount":-1}))?,
         ],
-        links: vec![add_link(&doc, "line", &line)],
-        ..CellCommit::empty()
-    });
+        vec![add_link(&doc, "line", &line)],
+    ));
     let Err(CommitError::Law {
         reason: norn_kernel::governing_laws::LawEvaluationError::Violated(failure),
         ..
@@ -4793,14 +4708,13 @@ fn link_reads_bind_for_their_own_law_among_the_subjects_other_laws() -> Checked 
             let mut cell = CommandCell::new(|command| command.payload.clone())
                 .with_types(document_types()?)
                 .with_governing_laws(laws.clone());
-            let result = cell.commit(CellCommit {
-                writes: vec![
+            let result = cell.commit(commit_writes_and_links(
+                vec![
                     put_new(DOC, "d", json!({"limit": limit}))?,
                     put_new(SPECIAL_LINE, "l", json!({"amount": 1}))?,
                 ],
-                links: vec![add_link(&line, "doc", &doc)],
-                ..CellCommit::empty()
-            });
+                vec![add_link(&line, "doc", &doc)],
+            ));
             let refused = if let Err(CommitError::Law {
                 reason: norn_kernel::governing_laws::LawEvaluationError::Violated(failure),
                 ..

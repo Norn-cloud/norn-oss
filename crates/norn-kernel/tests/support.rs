@@ -8,8 +8,9 @@ use norn_kernel::cell_host::{BoundedFact, JsonObject};
 use norn_kernel::{
     ActionAuthorizer, ActionAuthzRequest, ActionDenial, ActionReadAuthzRequest,
     ActionReadTypeAuthzRequest, CellCommit, CellHost, Command, CommitError, CommitReceipt,
-    DueTimer, FactEvent, FactKey, FactState, LinkKey, LinkReadTarget, LinkState,
-    NamingSeriesInspectionRequest, Observed, Performed, PredicateObject, PredicateQuery,
+    DecisionTurn, DueTimer, FactEvent, FactKey, FactMutation, FactState, FactVersion, FactWrite,
+    LinkKey, LinkMutation, LinkReadTarget, LinkState, LinkWrite, LogicalTime,
+    NamingSeriesInspectionRequest, Observed, Performed, PredicateObject, PredicateQuery, World,
 };
 use norn_testkit::cell_host::MemoryCell;
 
@@ -24,6 +25,72 @@ pub(crate) fn demo_scope() -> BTreeMap<String, String> {
         ("orgId".to_owned(), "org_demo".to_owned()),
         ("environmentId".to_owned(), "dev".to_owned()),
     ])
+}
+
+pub(crate) fn main_turn(id: impl Into<String>, now_ms: u64) -> DecisionTurn {
+    DecisionTurn {
+        id: id.into(),
+        now: LogicalTime::from_millis(now_ms),
+        world: World::Main,
+        consumes: None,
+    }
+}
+
+pub(crate) const fn put_fact(key: FactKey, expected: FactVersion, values: JsonObject) -> FactWrite {
+    FactWrite {
+        key,
+        expected,
+        mutation: FactMutation::Put { values },
+    }
+}
+
+pub(crate) const fn delete_fact(key: FactKey, expected: FactVersion) -> FactWrite {
+    FactWrite {
+        key,
+        expected,
+        mutation: FactMutation::Delete,
+    }
+}
+
+pub(crate) const fn add_link(key: LinkKey, expected: FactVersion, values: JsonObject) -> LinkWrite {
+    LinkWrite {
+        key,
+        expected,
+        mutation: LinkMutation::Add { values },
+    }
+}
+
+pub(crate) const fn remove_link(key: LinkKey, expected: FactVersion) -> LinkWrite {
+    LinkWrite {
+        key,
+        expected,
+        mutation: LinkMutation::Remove,
+    }
+}
+
+pub(crate) fn commit_writes<E, C, I>(writes: Vec<FactWrite>) -> CellCommit<E, C, I> {
+    CellCommit {
+        writes,
+        ..CellCommit::empty()
+    }
+}
+
+pub(crate) fn commit_links<E, C, I>(links: Vec<LinkWrite>) -> CellCommit<E, C, I> {
+    CellCommit {
+        links,
+        ..CellCommit::empty()
+    }
+}
+
+pub(crate) fn commit_writes_and_links<E, C, I>(
+    writes: Vec<FactWrite>,
+    links: Vec<LinkWrite>,
+) -> CellCommit<E, C, I> {
+    CellCommit {
+        writes,
+        links,
+        ..CellCommit::empty()
+    }
 }
 
 /// Authorizes every action call while keeping default fail-closed read and naming-series inspection.

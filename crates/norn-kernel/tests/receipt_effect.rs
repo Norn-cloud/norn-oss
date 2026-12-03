@@ -15,7 +15,9 @@
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 
-use super::support::{AllowAction as Allow, demo_scope as scope};
+use crate::support::{
+    AllowAction as Allow, add_link, commit_writes, demo_scope as scope, main_turn, put_fact,
+};
 use norn_ir::function::{
     CacheOrigin, Digest, ExecutionProvenance, FunctionOutcome, FunctionReceipt, ResourceUse,
     RunRef, SuccessOutcome,
@@ -29,9 +31,9 @@ use norn_kernel::receipt_binding::{
 use norn_kernel::result_reconciliation::{Acceptance, AcceptedResult, CommandState, ResultRecord};
 use norn_kernel::{
     ActionCall, ActionOutcome, CellCommit, CellHost, Command, CommandId, CommitError,
-    CommitReceipt, Consumed, DecisionTurn, DueTimer, Effect, FactEvent, FactKey, FactMutation,
-    FactState, FactVersion, FactWrite, FreshnessPolicy, Generation, IdempotencyKey, LinkKey,
-    LinkState, LogicalTime, Observed, Performed, TypeCatalog, World, commit_action,
+    CommitReceipt, Consumed, DueTimer, Effect, FactEvent, FactKey, FactState, FactVersion,
+    FreshnessPolicy, Generation, IdempotencyKey, LinkKey, LinkState, Observed, Performed,
+    TypeCatalog, commit_action,
 };
 use norn_testkit::cell_host::MemoryCell;
 use serde_json::json;
@@ -172,12 +174,7 @@ fn decide<'a>(action: &'a ActionRoot, run: &str, receipt: &str, key: &str) -> Ac
         ]),
         idempotency_key: key.to_owned(),
         object_type: None,
-        turn: DecisionTurn {
-            id: format!("turn-{key}"),
-            now: LogicalTime::from_millis(1_000),
-            world: World::Main,
-            consumes: None,
-        },
+        turn: main_turn(format!("turn-{key}"), 1_000),
         trace: None,
     }
 }
@@ -187,19 +184,17 @@ fn decide<'a>(action: &'a ActionRoot, run: &str, receipt: &str, key: &str) -> Ac
 fn waiting_run(cell: &mut ReceiptCell, run: &str, generation: u64) {
     cell.cell
         .commit(CellCommit {
-            writes: vec![FactWrite {
-                key: FactKey::new(RUN, run),
-                expected: FactVersion::ABSENT,
-                mutation: FactMutation::Put {
-                    values: JsonObject::from([
-                        ("run_id".to_owned(), JsonValue::String(run.to_owned())),
-                        (
-                            "status".to_owned(),
-                            JsonValue::String("awaiting_perform_ask".to_owned()),
-                        ),
-                    ]),
-                },
-            }],
+            writes: vec![put_fact(
+                FactKey::new(RUN, run),
+                FactVersion::ABSENT,
+                JsonObject::from([
+                    ("run_id".to_owned(), JsonValue::String(run.to_owned())),
+                    (
+                        "status".to_owned(),
+                        JsonValue::String("awaiting_perform_ask".to_owned()),
+                    ),
+                ]),
+            )],
             effects: vec![Effect::Perform(Command {
                 id: CommandId(format!("{run}/ask")),
                 generation: Generation(generation),
@@ -301,19 +296,14 @@ fn issue_summary(
 fn set_status(cell: &mut ReceiptCell, run: &str, status: &str) {
     let version = cell.load(&FactKey::new(RUN, run)).unwrap().version;
     cell.cell
-        .commit(CellCommit {
-            writes: vec![FactWrite {
-                key: FactKey::new(RUN, run),
-                expected: version,
-                mutation: FactMutation::Put {
-                    values: JsonObject::from([
-                        ("run_id".to_owned(), JsonValue::String(run.to_owned())),
-                        ("status".to_owned(), JsonValue::String(status.to_owned())),
-                    ]),
-                },
-            }],
-            ..CellCommit::empty()
-        })
+        .commit(commit_writes(vec![put_fact(
+            FactKey::new(RUN, run),
+            version,
+            JsonObject::from([
+                ("run_id".to_owned(), JsonValue::String(run.to_owned())),
+                ("status".to_owned(), JsonValue::String(status.to_owned())),
+            ]),
+        )]))
         .unwrap();
 }
 
@@ -673,7 +663,7 @@ fn evidence_never_consumes_a_delivery_other_than_its_own_command_and_generation(
 #[test]
 fn analytics_study_accept_receipt_evaluates_and_enables_publication() {
     use norn_ir::{InterfaceDef, PropertyTypeDef};
-    use norn_kernel::cell_host::{ArtifactEnvelope, LinkMutation, LinkWrite};
+    use norn_kernel::cell_host::ArtifactEnvelope;
 
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let read_json = |rel: &str| -> serde_json::Value {
@@ -754,70 +744,64 @@ fn analytics_study_accept_receipt_evaluates_and_enables_publication() {
     cell.cell
         .commit(CellCommit {
             writes: vec![
-                FactWrite {
-                    key: FactKey::new("analytics.Analyst", analyst_id),
-                    expected: FactVersion::ABSENT,
-                    mutation: FactMutation::Put {
-                        values: JsonObject::from([
-                            ("id".to_owned(), JsonValue::String(analyst_id.to_owned())),
-                            (
-                                "display_name".to_owned(),
-                                JsonValue::String("Ada Lovelace".to_owned()),
-                            ),
-                            ("kind".to_owned(), JsonValue::String("person".to_owned())),
-                        ]),
-                    },
-                },
-                FactWrite {
-                    key: FactKey::new("analytics.Study", study_id),
-                    expected: FactVersion::ABSENT,
-                    mutation: FactMutation::Put {
-                        values: JsonObject::from([
-                            ("id".to_owned(), JsonValue::String(study_id.to_owned())),
-                            (
-                                "study_code".to_owned(),
-                                JsonValue::String("SCRAP-OLS-K1".to_owned()),
-                            ),
-                            (
-                                "population_digest".to_owned(),
-                                JsonValue::String("22cee202".to_owned()),
-                            ),
-                            (
-                                "method_digest".to_owned(),
-                                JsonValue::String("ols-v1".to_owned()),
-                            ),
-                            (
-                                "receipt_digest".to_owned(),
-                                JsonValue::String("pending".to_owned()),
-                            ),
-                            (
-                                "train_cutoff_at".to_owned(),
-                                JsonValue::String("2026-09-28T00:00:00Z".to_owned()),
-                            ),
-                            (
-                                "holdout_start_at".to_owned(),
-                                JsonValue::String("2026-09-28T00:00:00Z".to_owned()),
-                            ),
-                            ("diagnostics_passed".to_owned(), JsonValue::Bool(false)),
-                            (
-                                "publication_status".to_owned(),
-                                JsonValue::String("preregistered".to_owned()),
-                            ),
-                        ]),
-                    },
-                },
+                put_fact(
+                    FactKey::new("analytics.Analyst", analyst_id),
+                    FactVersion::ABSENT,
+                    JsonObject::from([
+                        ("id".to_owned(), JsonValue::String(analyst_id.to_owned())),
+                        (
+                            "display_name".to_owned(),
+                            JsonValue::String("Ada Lovelace".to_owned()),
+                        ),
+                        ("kind".to_owned(), JsonValue::String("person".to_owned())),
+                    ]),
+                ),
+                put_fact(
+                    FactKey::new("analytics.Study", study_id),
+                    FactVersion::ABSENT,
+                    JsonObject::from([
+                        ("id".to_owned(), JsonValue::String(study_id.to_owned())),
+                        (
+                            "study_code".to_owned(),
+                            JsonValue::String("SCRAP-OLS-K1".to_owned()),
+                        ),
+                        (
+                            "population_digest".to_owned(),
+                            JsonValue::String("22cee202".to_owned()),
+                        ),
+                        (
+                            "method_digest".to_owned(),
+                            JsonValue::String("ols-v1".to_owned()),
+                        ),
+                        (
+                            "receipt_digest".to_owned(),
+                            JsonValue::String("pending".to_owned()),
+                        ),
+                        (
+                            "train_cutoff_at".to_owned(),
+                            JsonValue::String("2026-09-28T00:00:00Z".to_owned()),
+                        ),
+                        (
+                            "holdout_start_at".to_owned(),
+                            JsonValue::String("2026-09-28T00:00:00Z".to_owned()),
+                        ),
+                        ("diagnostics_passed".to_owned(), JsonValue::Bool(false)),
+                        (
+                            "publication_status".to_owned(),
+                            JsonValue::String("preregistered".to_owned()),
+                        ),
+                    ]),
+                ),
             ],
-            links: vec![LinkWrite {
-                key: LinkKey::new(
+            links: vec![add_link(
+                LinkKey::new(
                     FactKey::new("analytics.Study", study_id),
                     "owner",
                     FactKey::new("analytics.Analyst", analyst_id),
                 ),
-                expected: FactVersion::ABSENT,
-                mutation: LinkMutation::Add {
-                    values: JsonObject::new(),
-                },
-            }],
+                FactVersion::ABSENT,
+                JsonObject::new(),
+            )],
             effects: vec![Effect::Perform(Command {
                 id: CommandId(cmd_id.clone()),
                 generation: Generation(1),
@@ -917,12 +901,7 @@ fn analytics_study_accept_receipt_evaluates_and_enables_publication() {
         ]),
         idempotency_key: "k-eval-study-1".to_owned(),
         object_type: None,
-        turn: DecisionTurn {
-            id: "turn-eval-1".to_owned(),
-            now: LogicalTime::from_millis(1_000),
-            world: World::Main,
-            consumes: None,
-        },
+        turn: main_turn("turn-eval-1".to_owned(), 1_000),
         trace: None,
     };
     assert!(matches!(
@@ -959,12 +938,7 @@ fn analytics_study_accept_receipt_evaluates_and_enables_publication() {
         input: JsonObject::from([("id".to_owned(), JsonValue::String(study_id.to_owned()))]),
         idempotency_key: "k-publish-study-1".to_owned(),
         object_type: None,
-        turn: DecisionTurn {
-            id: "turn-publish-1".to_owned(),
-            now: LogicalTime::from_millis(1_100),
-            world: World::Main,
-            consumes: None,
-        },
+        turn: main_turn("turn-publish-1".to_owned(), 1_100),
         trace: None,
     };
     assert!(matches!(

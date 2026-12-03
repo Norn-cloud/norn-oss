@@ -7,15 +7,14 @@
 
 //! Prepared derivations are opaque, single-use tokens bound to one call.
 
-use std::collections::BTreeMap;
+use crate::support::{commit_writes, demo_scope, main_turn, put_fact};
 use std::convert::Infallible;
 
 use norn_ir::{ActionRoot, ObjectTypeDef, ZenExpression};
 use norn_kernel::cell_host::JsonObject;
 use norn_kernel::{
-    ActionAuthzRequest, ActionCall, ActionDenial, ActionInputPreparation, ActionOutcome,
-    CellCommit, CellHost, DecisionTurn, FactEvent, FactKey, FactMutation, FactVersion, FactWrite,
-    LogicalTime, TypeCatalog, World, commit_action, commit_action_with_preparation,
+    ActionAuthzRequest, ActionCall, ActionDenial, ActionInputPreparation, ActionOutcome, CellHost,
+    FactEvent, FactKey, FactVersion, TypeCatalog, commit_action, commit_action_with_preparation,
     prepare_action_input, prepare_action_input_for_call,
 };
 use norn_testkit::cell_host::MemoryCell;
@@ -80,21 +79,13 @@ fn call<'a>(action: &'a ActionRoot, input: JsonObject, action_version: &'a str) 
         action,
         action_artifact_id: "test.target.create.action",
         action_version,
-        scope: BTreeMap::from([
-            ("orgId".to_owned(), "org_demo".to_owned()),
-            ("environmentId".to_owned(), "dev".to_owned()),
-        ]),
+        scope: demo_scope(),
         actor: "test:caller".to_owned(),
         approved_intent: None,
         input,
         idempotency_key: "prepared-token".to_owned(),
         object_type: None,
-        turn: DecisionTurn {
-            id: "prepared-token-turn".to_owned(),
-            now: LogicalTime::from_millis(1_000),
-            world: World::Main,
-            consumes: None,
-        },
+        turn: main_turn("prepared-token-turn".to_owned(), 1_000),
         trace: None,
     }
 }
@@ -577,17 +568,11 @@ fn underived_twenty_kib_input_is_retained_once_and_commits_a_small_transition() 
     let mut storage: Cell = MemoryCell::new(|_| JsonObject::new()).with_types(types.clone());
     let target = FactKey::new("test.Target", "C26");
     storage
-        .commit(CellCommit {
-            writes: vec![FactWrite {
-                key: target.clone(),
-                expected: FactVersion::ABSENT,
-                mutation: FactMutation::Put {
-                    values: serde_json::from_value(json!({"code":"C26", "status":"draft"}))
-                        .expect("target values"),
-                },
-            }],
-            ..CellCommit::empty()
-        })
+        .commit(commit_writes(vec![put_fact(
+            target.clone(),
+            FactVersion::ABSENT,
+            serde_json::from_value(json!({"code":"C26", "status":"draft"})).expect("target values"),
+        )]))
         .expect("seed target");
     let outcome =
         commit_action_with_preparation(&mut storage, &catalog, &invocation, &Allow, preparation)

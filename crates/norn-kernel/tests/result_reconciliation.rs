@@ -19,6 +19,7 @@
 //! and provenance, bounded rescheduling, CAS in the accepting commit on the
 //! in-memory reference host, and fan-in under all/any/quorum.
 
+use crate::support::put_fact;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::path::Path;
@@ -36,8 +37,8 @@ use norn_kernel::result_reconciliation::{
     ResultAuthzRequest, ResultChecks, ResultDenial, StateView, reconcile,
 };
 use norn_kernel::{
-    CellHost, Command, CommandId, CommitError, Effect, FactKey, FactMutation, FactVersion,
-    FactWrite, Generation, IdempotencyKey, LogicalTime,
+    CellHost, Command, CommandId, CommitError, Effect, FactKey, FactVersion, FactWrite, Generation,
+    IdempotencyKey, LogicalTime,
 };
 use norn_testkit::cell_host::MemoryCell;
 
@@ -604,12 +605,12 @@ fn result_reconciliation_applies_destination_cas_in_the_accepting_commit() {
     assert_eq!(acceptance.reads, []);
     assert!(!acceptance.requires_cell_lane);
 
-    let thumbnail = |expected: u64| FactWrite {
-        key: FactKey::new("dam.Document", "doc-9"),
-        expected: FactVersion(expected),
-        mutation: FactMutation::Put {
-            values: RuntimeObject::new(),
-        },
+    let thumbnail = |expected: u64| {
+        put_fact(
+            FactKey::new("dam.Document", "doc-9"),
+            FactVersion(expected),
+            RuntimeObject::new(),
+        )
     };
     let commit = acceptance
         .commit::<(), (), ()>(vec![thumbnail(5)], Vec::new(), Vec::new())
@@ -795,11 +796,11 @@ impl StateView for HostView<'_> {
 fn put(object_type: &str, key: &str, expected: u64, label: &str) -> FactWrite {
     let mut values = RuntimeObject::new();
     values.insert("label".to_owned(), RuntimeValue::String(label.to_owned()));
-    FactWrite {
-        key: FactKey::new(object_type, key),
-        expected: FactVersion(expected),
-        mutation: FactMutation::Put { values },
-    }
+    put_fact(
+        FactKey::new(object_type, key),
+        FactVersion(expected),
+        values,
+    )
 }
 
 /// A cell holding the conversation and message at version 1, with the

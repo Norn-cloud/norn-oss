@@ -3,6 +3,7 @@
 //! - Checked `DecisionOutput.links: Vec<LinkChange>` for atomic multi-object
 //!   `synchronousRule` writers (lifting the static 16-link cap)
 
+use crate::support::{add_link, demo_scope, main_turn};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -14,11 +15,10 @@ use norn_kernel::cell_host::JsonObject;
 use norn_kernel::{
     ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionDenial, ActionOutcome,
     ActionReadAuthzRequest, ActionReadTypeAuthzRequest, ActionRefusal, CellCommit, CellHost,
-    Command, CommitError, CommitReceipt, DecisionBinding, DecisionRefusal, DecisionTurn, DueTimer,
-    EnvelopeKind, EnvelopeLimits, FactEvent, FactKey, FactMutation, FactSlice, FactState,
-    FactWrite, LinkKey, LinkMutation, LinkState, LinkWrite, LogicalTime, Observed, Performed,
-    PredicateObject, PredicateQuery, SynchronousRule, TurnEnvelopeLimits, TurnEnvelopeMeter,
-    TypeCatalog, World, commit_action, commit_action_with_meter, commit_decision,
+    Command, CommitError, CommitReceipt, DecisionBinding, DecisionRefusal, DueTimer, EnvelopeKind,
+    EnvelopeLimits, FactEvent, FactKey, FactSlice, FactState, LinkKey, LinkState, Observed,
+    Performed, PredicateObject, PredicateQuery, SynchronousRule, TurnEnvelopeLimits,
+    TurnEnvelopeMeter, TypeCatalog, commit_action, commit_action_with_meter, commit_decision,
     commit_decision_with_meter, decision_cell_commit, decision_cell_commit_with_host,
     decision_cell_commit_with_host_and_meter, load_partition_slice, prepare_decision,
     prepare_decision_with_limits, prepare_decision_with_source_owned_targets,
@@ -419,10 +419,7 @@ fn schedule_call<'a>(
         action,
         action_artifact_id: "schedule.plan.commit.action",
         action_version: "1.0.0",
-        scope: BTreeMap::from([
-            ("orgId".to_owned(), "org_demo".to_owned()),
-            ("environmentId".to_owned(), "dev".to_owned()),
-        ]),
+        scope: demo_scope(),
         actor: "scheduler:lead".to_owned(),
         approved_intent: None,
         input: object(json!({
@@ -437,12 +434,7 @@ fn schedule_call<'a>(
         }))?,
         idempotency_key: format!("commit-{plan_id}"),
         object_type: None,
-        turn: DecisionTurn {
-            id: format!("turn-{plan_id}"),
-            now: LogicalTime::from_millis(2_000),
-            world: World::Main,
-            consumes: None,
-        },
+        turn: main_turn(format!("turn-{plan_id}"), 2_000),
         trace: None,
     })
 }
@@ -472,13 +464,9 @@ fn put_fact(cell: &mut Cell, object_type: &str, id: &str, values: Value) -> Test
     let key = FactKey::new(object_type, id);
     let expected = cell.load(&key)?.version;
     let mut commit = CellCommit::empty();
-    commit.writes.push(FactWrite {
-        key,
-        expected,
-        mutation: FactMutation::Put {
-            values: object(values)?,
-        },
-    });
+    commit
+        .writes
+        .push(crate::support::put_fact(key, expected, object(values)?));
     cell.commit(commit)
         .map_err(|err| format!("seed commit failed: {err:?}"))?;
     Ok(())
@@ -954,13 +942,9 @@ fn put_link(
     );
     let expected = cell.load_link(&key)?.version;
     let mut commit = CellCommit::empty();
-    commit.links.push(LinkWrite {
-        key,
-        expected,
-        mutation: LinkMutation::Add {
-            values: JsonObject::new(),
-        },
-    });
+    commit
+        .links
+        .push(add_link(key, expected, JsonObject::new()));
     cell.commit(commit)
         .map_err(|err| format!("seed link failed: {err:?}"))?;
     Ok(())
@@ -1169,12 +1153,7 @@ fn blocker3_decision_links_enforce_max_output_bytes_and_charge_turn_envelope_met
         "commands": [],
         "timers": []
     }))?;
-    let turn = DecisionTurn {
-        id: "turn-oversized".to_owned(),
-        now: LogicalTime::from_millis(1_000),
-        world: World::Main,
-        consumes: None,
-    };
+    let turn = main_turn("turn-oversized".to_owned(), 1_000);
     let refusal = commit_decision(&mut cell, &catalog, &slice, &turn, &oversized)
         .expect_err("oversized link values must refuse");
     assert_eq!(refusal.code(), "decision.invalid_output");
@@ -1209,12 +1188,7 @@ fn blocker3_decision_links_enforce_max_output_bytes_and_charge_turn_envelope_met
         "commands": [],
         "timers": []
     }))?;
-    let turn2 = DecisionTurn {
-        id: "turn-link-exhausted".to_owned(),
-        now: LogicalTime::from_millis(2_000),
-        world: World::Main,
-        consumes: None,
-    };
+    let turn2 = main_turn("turn-link-exhausted".to_owned(), 2_000);
     let refusal =
         commit_decision_with_meter(&mut cell, &catalog, &slice, &turn2, &third_link, &mut meter)
             .expect_err("link-only commit past turn meter must refuse");
@@ -1270,12 +1244,7 @@ fn blocker4_rejects_unknown_and_forged_computed_keys_in_link_values() -> TestRes
             (key, state)
         })
         .collect();
-    let turn = DecisionTurn {
-        id: "turn-bad-values".to_owned(),
-        now: LogicalTime::from_millis(1_000),
-        world: World::Main,
-        consumes: None,
-    };
+    let turn = main_turn("turn-bad-values".to_owned(), 1_000);
 
     for (label, link, values) in [
         (
@@ -1339,12 +1308,7 @@ fn blocker6_decision_cell_commit_never_silently_drops_links() -> TestResult {
         "commands": [],
         "timers": []
     }))?;
-    let turn = DecisionTurn {
-        id: "turn-cell-commit".to_owned(),
-        now: LogicalTime::from_millis(1_000),
-        world: World::Main,
-        consumes: None,
-    };
+    let turn = main_turn("turn-cell-commit".to_owned(), 1_000);
 
     // Hostless `decision_cell_commit` must fail closed instead of silently returning empty links.
     let refusal = decision_cell_commit::<FactEvent, JsonObject, JsonObject, Infallible>(
@@ -1489,12 +1453,7 @@ fn blocker7_remove_validates_capture_subtypes_and_concrete_protected_and_owned_l
     let (types, base_cell, slice) = hierarchy_fixture()?;
     let catalog = TypeCatalog::new(&types);
 
-    let turn = DecisionTurn {
-        id: "turn-b7".to_owned(),
-        now: LogicalTime::from_millis(1_000),
-        world: World::Main,
-        consumes: None,
-    };
+    let turn = main_turn("turn-b7".to_owned(), 1_000);
 
     let mut spy = SpyLoadLinkCell {
         cell: RefCell::new(base_cell),
@@ -1624,10 +1583,7 @@ fn r2_blocker3b_fresh_aggregate_authorizes_before_bound_and_byte_overflow() -> T
         action: &action,
         action_artifact_id: "schedule.plan.agg_only.action",
         action_version: "1.0.0",
-        scope: BTreeMap::from([
-            ("orgId".to_owned(), "org_demo".to_owned()),
-            ("environmentId".to_owned(), "dev".to_owned()),
-        ]),
+        scope: demo_scope(),
         actor: "scheduler:lead".to_owned(),
         approved_intent: None,
         input: object(json!({
@@ -1636,12 +1592,7 @@ fn r2_blocker3b_fresh_aggregate_authorizes_before_bound_and_byte_overflow() -> T
         }))?,
         idempotency_key: "agg-only-1".to_owned(),
         object_type: None,
-        turn: DecisionTurn {
-            id: "turn-agg-only".to_owned(),
-            now: LogicalTime::from_millis(2_000),
-            world: World::Main,
-            consumes: None,
-        },
+        turn: main_turn("turn-agg-only".to_owned(), 2_000),
         trace: None,
     };
     let hide_c1 = Authorizer {
@@ -1704,12 +1655,7 @@ fn r2_blocker6_hostless_prepare_decision_and_partition_slice_refuse_non_empty_li
         }],
         "commands": [], "timers": []
     }))?;
-    let turn = DecisionTurn {
-        id: "turn-hostless-prepare".to_owned(),
-        now: LogicalTime::from_millis(1_000),
-        world: World::Main,
-        consumes: None,
-    };
+    let turn = main_turn("turn-hostless-prepare".to_owned(), 1_000);
 
     let err1 = prepare_decision::<Infallible>(&catalog, &slice, &turn, &output)
         .expect_err("prepare_decision must refuse non-empty output.links");
@@ -1801,12 +1747,7 @@ fn r2_blocker7a_omitted_link_values_default_overhead_charges_materialized_bytes(
     }))?;
     let exact_materialized_bytes =
         u64::try_from(norn_ir::canonical::canonical_json_of(&materialized)?.len())?;
-    let turn = DecisionTurn {
-        id: "turn-default-overhead".to_owned(),
-        now: LogicalTime::from_millis(1_000),
-        world: World::Main,
-        consumes: None,
-    };
+    let turn = main_turn("turn-default-overhead".to_owned(), 1_000);
     let too_tight = EnvelopeLimits {
         max_output_bytes: exact_materialized_bytes.saturating_sub(1),
         ..EnvelopeLimits::V1
@@ -1831,12 +1772,7 @@ fn r2_blocker7a_omitted_link_values_default_overhead_charges_materialized_bytes(
 fn r2_blocker7b_metered_host_commit_charges_turn_envelope() -> TestResult {
     let (types, cell, slice) = r2_default_link_node_fixture("ok")?;
     let catalog = TypeCatalog::new(&types);
-    let turn = DecisionTurn {
-        id: "turn-metered-host".to_owned(),
-        now: LogicalTime::from_millis(1_000),
-        world: World::Main,
-        consumes: None,
-    };
+    let turn = main_turn("turn-metered-host".to_owned(), 1_000);
     let mut meter = TurnEnvelopeMeter::new(TurnEnvelopeLimits {
         max_events: 2,
         max_commands: 4,
@@ -1961,21 +1897,13 @@ fn r3_blocker4_hidden_row_past_max_items_plus_one_conceals_as_target_not_found()
                 "doc.item.agg_check.action"
             },
             action_version: "1.0.0",
-            scope: BTreeMap::from([
-                ("orgId".to_owned(), "org_demo".to_owned()),
-                ("environmentId".to_owned(), "dev".to_owned()),
-            ]),
+            scope: demo_scope(),
             actor: "operator".to_owned(),
             approved_intent: None,
             input: serde_json::from_value(json!({"item_id": format!("W{idx}"), "grp": "g"}))?,
             idempotency_key: format!("r3-b4-mem-{idx}"),
             object_type: None,
-            turn: DecisionTurn {
-                id: format!("t-b4-mem-{idx}"),
-                now: LogicalTime::from_millis(1_000),
-                world: World::Main,
-                consumes: None,
-            },
+            turn: main_turn(format!("t-b4-mem-{idx}"), 1_000),
             trace: None,
         };
         let refusal = commit_action(&mut cell, &catalog, &request, &authorizer)

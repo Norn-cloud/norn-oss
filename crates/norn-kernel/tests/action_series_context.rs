@@ -8,16 +8,15 @@
 
 //! Generated keys use prepared input and declared reads for both commit and replay.
 
-use std::collections::BTreeMap;
+use crate::support::{demo_scope, main_turn, put_fact};
 
 use super::support::HookCell;
 use norn_ir::{ActionRoot, ObjectTypeDef, RuntimeValue};
 use norn_kernel::cell_host::JsonObject;
 use norn_kernel::{
     ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionDenial, ActionOutcome,
-    ActionReadAuthzRequest, ActionReadTypeAuthzRequest, CellCommit, CellHost, Command,
-    DecisionTurn, FactEvent, FactKey, FactMutation, FactWrite, LogicalTime,
-    NamingSeriesInspectionRequest, TypeCatalog, World, commit_action,
+    ActionReadAuthzRequest, ActionReadTypeAuthzRequest, CellCommit, CellHost, Command, FactEvent,
+    FactKey, NamingSeriesInspectionRequest, TypeCatalog, commit_action,
 };
 use norn_testkit::cell_host::MemoryCell;
 use serde_json::json;
@@ -88,21 +87,13 @@ fn call(action: &ActionRoot) -> ActionCall<'_> {
         action,
         action_artifact_id: "test.named_order.create.action",
         action_version: "0.1.0",
-        scope: BTreeMap::from([
-            ("orgId".to_owned(), "org_demo".to_owned()),
-            ("environmentId".to_owned(), "dev".to_owned()),
-        ]),
+        scope: demo_scope(),
         actor: "test:manager".to_owned(),
         approved_intent: None,
         input: values(json!({"company": " acme "})),
         idempotency_key: "create-1".to_owned(),
         object_type: None,
-        turn: DecisionTurn {
-            id: "create-1-turn".to_owned(),
-            now: LogicalTime::from_millis(1_767_225_600_000),
-            world: World::Main,
-            consumes: None,
-        },
+        turn: main_turn("create-1-turn".to_owned(), 1_767_225_600_000),
         trace: None,
     }
 }
@@ -143,13 +134,11 @@ fn set_company(cell: &mut Cell, active: bool) {
     let key = FactKey::new("test.Company", "ACME");
     let expected = cell.load(&key).expect("company state").version;
     let mut commit = CellCommit::empty();
-    commit.writes.push(FactWrite {
+    commit.writes.push(put_fact(
         key,
         expected,
-        mutation: FactMutation::Put {
-            values: values(json!({"code": "ACME", "active": active})),
-        },
-    });
+        values(json!({"code": "ACME", "active": active})),
+    ));
     cell.commit(commit).expect("company update");
 }
 

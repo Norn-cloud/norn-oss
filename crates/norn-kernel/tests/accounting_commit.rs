@@ -18,6 +18,7 @@
 
 //! Shared commit admission keeps declared accounting legs balanced and immutable.
 
+use crate::support::{commit_writes, delete_fact, put_fact};
 use norn_ir::ObjectTypeDef;
 use norn_kernel::cell_host::JsonObject;
 use norn_kernel::{
@@ -78,11 +79,7 @@ fn write(key: &str, book: &str, unit: &str, amount: &str, journal: &str) -> Fact
         }
     }))
     .expect("runtime leg values decode");
-    FactWrite {
-        key: FactKey::new(LEG_TYPE, key),
-        expected: FactVersion::ABSENT,
-        mutation: FactMutation::Put { values: record },
-    }
+    put_fact(FactKey::new(LEG_TYPE, key), FactVersion::ABSENT, record)
 }
 
 fn subtype_write(key: &str, amount: &str) -> FactWrite {
@@ -96,13 +93,10 @@ fn cell() -> Cell {
 }
 
 fn commit_balanced_legs(cell: &mut Cell) {
-    cell.commit(CellCommit {
-        writes: vec![
-            write("debit", "book-1", "USD", "100", "journal-immutable"),
-            write("credit", "book-1", "USD", "-100", "journal-immutable"),
-        ],
-        ..CellCommit::empty()
-    })
+    cell.commit(commit_writes(vec![
+        write("debit", "book-1", "USD", "100", "journal-immutable"),
+        write("credit", "book-1", "USD", "-100", "journal-immutable"),
+    ]))
     .expect("balanced posting commits");
 }
 
@@ -120,19 +114,16 @@ fn perform_effect() -> Effect<JsonObject, JsonObject> {
 #[test]
 fn balanced_exact_posting_group_commits_including_inherited_marker() {
     let mut cell = cell();
-    let commit = CellCommit {
-        writes: vec![
-            subtype_write("leg-debit", "9007199254740993"),
-            write(
-                "leg-credit",
-                "book-1",
-                "USD",
-                "-9007199254740993",
-                "journal-1",
-            ),
-        ],
-        ..CellCommit::empty()
-    };
+    let commit = commit_writes(vec![
+        subtype_write("leg-debit", "9007199254740993"),
+        write(
+            "leg-credit",
+            "book-1",
+            "USD",
+            "-9007199254740993",
+            "journal-1",
+        ),
+    ]);
 
     cell.commit(commit).expect("exactly balanced group commits");
     assert!(
@@ -171,27 +162,21 @@ fn unbalanced_group_refusal_has_no_fact_ledger_or_outbox_effects() {
 #[test]
 fn multiple_currencies_balance_independently_and_cannot_cancel_across_units() {
     let mut balanced_cell = cell();
-    let balanced = CellCommit {
-        writes: vec![
-            write("usd-debit", "book-1", "USD", "100", "journal-fx"),
-            write("usd-credit", "book-1", "USD", "-100", "journal-fx"),
-            write("eur-debit", "book-1", "EUR", "250", "journal-fx"),
-            write("eur-credit", "book-1", "EUR", "-250", "journal-fx"),
-        ],
-        ..CellCommit::empty()
-    };
+    let balanced = commit_writes(vec![
+        write("usd-debit", "book-1", "USD", "100", "journal-fx"),
+        write("usd-credit", "book-1", "USD", "-100", "journal-fx"),
+        write("eur-debit", "book-1", "EUR", "250", "journal-fx"),
+        write("eur-credit", "book-1", "EUR", "-250", "journal-fx"),
+    ]);
     balanced_cell
         .commit(balanced)
         .expect("each currency balances");
 
     let mut unbalanced = cell();
-    let cross_currency = CellCommit {
-        writes: vec![
-            write("usd-debit", "book-1", "USD", "100", "journal-fx"),
-            write("eur-credit", "book-1", "EUR", "-100", "journal-fx"),
-        ],
-        ..CellCommit::empty()
-    };
+    let cross_currency = commit_writes(vec![
+        write("usd-debit", "book-1", "USD", "100", "journal-fx"),
+        write("eur-credit", "book-1", "EUR", "-100", "journal-fx"),
+    ]);
     let refusal = unbalanced
         .commit(cross_currency)
         .expect_err("a net-zero total across currencies is not balanced");
@@ -202,13 +187,10 @@ fn multiple_currencies_balance_independently_and_cannot_cancel_across_units() {
 #[test]
 fn a_journal_id_cannot_balance_across_books() {
     let mut cell = cell();
-    let cross_book = CellCommit {
-        writes: vec![
-            write("debit", "book-1", "USD", "100", "journal-shared"),
-            write("credit", "book-2", "USD", "-100", "journal-shared"),
-        ],
-        ..CellCommit::empty()
-    };
+    let cross_book = commit_writes(vec![
+        write("debit", "book-1", "USD", "100", "journal-shared"),
+        write("credit", "book-2", "USD", "-100", "journal-shared"),
+    ]);
     let refusal = cell
         .commit(cross_book)
         .expect_err("books are independent accounting groups");
@@ -223,32 +205,14 @@ fn committed_leg_records_are_create_only_and_cannot_be_deleted() {
 
     let key = FactKey::new(LEG_TYPE, "debit");
     let values = cell.load(&key).unwrap().values.unwrap();
-    let update = FactWrite {
-        key: key.clone(),
-        expected: FactVersion(1),
-        mutation: FactMutation::Put { values },
-    };
+    let update = put_fact(key.clone(), FactVersion(1), values);
     assert_eq!(
-        cell.commit(CellCommit {
-            writes: vec![update],
-            ..CellCommit::empty()
-        })
-        .unwrap_err()
-        .code(),
+        cell.commit(commit_writes(vec![update])).unwrap_err().code(),
         "journal.posted_immutable"
     );
-    let delete = FactWrite {
-        key,
-        expected: FactVersion(1),
-        mutation: FactMutation::Delete,
-    };
+    let delete = delete_fact(key, FactVersion(1));
     assert_eq!(
-        cell.commit(CellCommit {
-            writes: vec![delete],
-            ..CellCommit::empty()
-        })
-        .unwrap_err()
-        .code(),
+        cell.commit(commit_writes(vec![delete])).unwrap_err().code(),
         "journal.delete_forbidden"
     );
     assert_eq!(cell.ledger().len(), 1);
@@ -265,11 +229,7 @@ fn deleting_a_posted_leg_through_its_unmarked_ancestor_is_refused_atomically() {
 
     let refusal = cell
         .commit(CellCommit {
-            writes: vec![FactWrite {
-                key,
-                expected: FactVersion(1),
-                mutation: FactMutation::Delete,
-            }],
+            writes: vec![delete_fact(key, FactVersion(1))],
             effects: vec![perform_effect()],
             ..CellCommit::empty()
         })
@@ -292,13 +252,11 @@ fn updating_a_posted_leg_through_its_unmarked_ancestor_is_refused_atomically() {
 
     let refusal = cell
         .commit(CellCommit {
-            writes: vec![FactWrite {
-                key: FactKey::new(BASE_TYPE, "debit"),
-                expected: live.version,
-                mutation: FactMutation::Put {
-                    values: live.values.expect("posted leg has values"),
-                },
-            }],
+            writes: vec![put_fact(
+                FactKey::new(BASE_TYPE, "debit"),
+                live.version,
+                live.values.expect("posted leg has values"),
+            )],
             effects: vec![perform_effect()],
             ..CellCommit::empty()
         })
@@ -341,10 +299,7 @@ fn balanced_journals_must_agree_on_unit_precision_in_one_commit() {
         }
     }
     let mut cell = cell();
-    let result = cell.commit(CellCommit {
-        writes,
-        ..CellCommit::empty()
-    });
+    let result = cell.commit(commit_writes(writes));
     assert_eq!(
         result.unwrap_err().code(),
         "journal.unit_precision_mismatch"

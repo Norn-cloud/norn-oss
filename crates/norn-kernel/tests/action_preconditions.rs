@@ -9,8 +9,8 @@
 //! Pilot contracts: derive before reading/validating/writing, synchronous
 //! cross-object validation, CAS, and original-evidence replay.
 
+use crate::support::{demo_scope, main_turn, put_fact};
 use std::cell::RefCell;
-use std::collections::BTreeMap;
 use std::convert::Infallible;
 
 use norn_ir::{ActionRoot, ObjectTypeDef};
@@ -18,9 +18,9 @@ use norn_kernel::cell_host::{BoundedFact, JsonObject};
 use norn_kernel::{
     ACTION_CALL_TYPE, ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionDenial,
     ActionOutcome, ActionReadAuthzRequest, ActionReadTypeAuthzRequest, ActionRefusal, CellCommit,
-    CellHost, Command, CommitError, CommitReceipt, DecisionTurn, DueTimer, FactEvent,
-    FactExpectation, FactKey, FactMutation, FactState, FactVersion, FactWrite, LinkKey,
-    LinkReadTarget, LinkState, LogicalTime, Observed, Performed, TypeCatalog, World, commit_action,
+    CellHost, Command, CommitError, CommitReceipt, DueTimer, FactEvent, FactExpectation, FactKey,
+    FactState, FactVersion, LinkKey, LinkReadTarget, LinkState, Observed, Performed, TypeCatalog,
+    commit_action,
 };
 use norn_testkit::cell_host::MemoryCell;
 use serde_json::json;
@@ -88,21 +88,13 @@ fn invocation(action: &ActionRoot) -> ActionCall<'_> {
         action,
         action_artifact_id: "fashion.collection.create.action",
         action_version: "0.1.0",
-        scope: BTreeMap::from([
-            ("orgId".to_owned(), "org_demo".to_owned()),
-            ("environmentId".to_owned(), "dev".to_owned()),
-        ]),
+        scope: demo_scope(),
         actor: "fashion:manager".to_owned(),
         approved_intent: None,
         input: object(json!({"code": " c26 ", "season_code": " ss26 ", "brand": "NORN"})),
         idempotency_key: "create-c26".to_owned(),
         object_type: None,
-        turn: DecisionTurn {
-            id: "create-c26-turn".to_owned(),
-            now: LogicalTime::from_millis(1000),
-            world: World::Main,
-            consumes: None,
-        },
+        turn: main_turn("create-c26-turn".to_owned(), 1000),
         trace: None,
     }
 }
@@ -110,11 +102,7 @@ fn invocation(action: &ActionRoot) -> ActionCall<'_> {
 fn put(cell: &mut Cell, key: FactKey, values: JsonObject) {
     let expected = cell.load(&key).expect("current version").version;
     let mut commit = CellCommit::empty();
-    commit.writes.push(FactWrite {
-        key,
-        expected,
-        mutation: FactMutation::Put { values },
-    });
+    commit.writes.push(put_fact(key, expected, values));
     cell.commit(commit).expect("seed/update commit");
 }
 
@@ -969,13 +957,9 @@ fn action_guard_admits_and_evaluates_exact_decimal_with_temporal_builtins()
                 "end_date": end_date
             }))?;
             let mut commit = CellCommit::empty();
-            commit.writes.push(FactWrite {
-                key: shift_key,
-                expected,
-                mutation: FactMutation::Put {
-                    values: shift_values,
-                },
-            });
+            commit
+                .writes
+                .push(put_fact(shift_key, expected, shift_values));
             host.commit(commit)
                 .map_err(|err| format!("seed shift commit: {err:?}"))?;
             Ok(host)
@@ -993,21 +977,13 @@ fn action_guard_admits_and_evaluates_exact_decimal_with_temporal_builtins()
             action: &guard_action,
             action_artifact_id: "time.shift_log.create.action",
             action_version: "0.1.0",
-            scope: BTreeMap::from([
-                ("orgId".to_owned(), "org_demo".to_owned()),
-                ("environmentId".to_owned(), "dev".to_owned()),
-            ]),
+            scope: demo_scope(),
             actor: "time:manager".to_owned(),
             approved_intent: None,
             input,
             idempotency_key: idempotency_key.to_owned(),
             object_type: None,
-            turn: DecisionTurn {
-                id: format!("{idempotency_key}-turn"),
-                now: LogicalTime::from_millis(1000),
-                world: World::Main,
-                consumes: None,
-            },
+            turn: main_turn(format!("{idempotency_key}-turn"), 1000),
             trace: None,
         })
     };
@@ -1125,21 +1101,19 @@ impl TimeMaterializeFixture {
             .with_property_types(self.property_types.clone())
             .with_governing_laws(self.laws.clone());
         let mut seed = CellCommit::empty();
-        seed.writes.push(FactWrite {
-            key: FactKey::new("time.Calendar", "cal-ny"),
-            expected: FactVersion::ABSENT,
-            mutation: FactMutation::Put {
-                values: object(json!({
-                    "id": "cal-ny",
-                    "code": "US-NY",
-                    "label": "New York",
-                    "iana_timezone": "America/New_York",
-                    "dst_policy": "reject",
-                    "tzdb_version": "2025b",
-                    "workweek_start": "monday"
-                })),
-            },
-        });
+        seed.writes.push(put_fact(
+            FactKey::new("time.Calendar", "cal-ny"),
+            FactVersion::ABSENT,
+            object(json!({
+                "id": "cal-ny",
+                "code": "US-NY",
+                "label": "New York",
+                "iana_timezone": "America/New_York",
+                "dst_policy": "reject",
+                "tzdb_version": "2025b",
+                "workweek_start": "monday"
+            })),
+        ));
         // A same-day window written without `end_day_offset` takes its default 0.
         push_working_window(&mut seed, "ww-mon", "monday", "09:00", "17:00", None);
         push_working_window(
@@ -1208,10 +1182,7 @@ impl TimeMaterializeFixture {
             action: &self.action,
             action_artifact_id: "time.window.materialize_interval.action",
             action_version: "0.2.0",
-            scope: BTreeMap::from([
-                ("orgId".to_owned(), "org_demo".to_owned()),
-                ("environmentId".to_owned(), "dev".to_owned()),
-            ]),
+            scope: demo_scope(),
             actor: "time:scheduler".to_owned(),
             approved_intent: None,
             input: object(json!({
@@ -1229,12 +1200,7 @@ impl TimeMaterializeFixture {
             })),
             idempotency_key: format!("materialize-{id}"),
             object_type: None,
-            turn: DecisionTurn {
-                id: format!("turn-{id}"),
-                now: LogicalTime::from_millis(2000),
-                world: World::Main,
-                consumes: None,
-            },
+            turn: main_turn(format!("turn-{id}"), 2000),
             trace: None,
         }
     }
@@ -1257,13 +1223,11 @@ fn push_working_window(
     if let Some(offset) = end_day_offset {
         values["end_day_offset"] = offset;
     }
-    seed.writes.push(FactWrite {
-        key: FactKey::new("time.WorkingWindow", id),
-        expected: FactVersion::ABSENT,
-        mutation: FactMutation::Put {
-            values: object(values),
-        },
-    });
+    seed.writes.push(put_fact(
+        FactKey::new("time.WorkingWindow", id),
+        FactVersion::ABSENT,
+        object(values),
+    ));
     seed.links.push(norn_kernel::LinkWrite {
         key: LinkKey::new(
             FactKey::new("time.WorkingWindow", id),

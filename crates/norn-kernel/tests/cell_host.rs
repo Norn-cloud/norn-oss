@@ -8,6 +8,9 @@
 //!   events, command enqueue, and timer enqueue; a refused commit applies
 //!   none of them; `check_commit`'s refusal order; the wire shape.
 
+use crate::support::{
+    add_link, commit_links, commit_writes_and_links, delete_fact, put_fact, remove_link,
+};
 use std::convert::Infallible;
 
 use norn_ir::identifier_limits::{
@@ -16,10 +19,10 @@ use norn_ir::identifier_limits::{
 use norn_kernel::cell_host::ObjectTypeName;
 use norn_kernel::{
     CellCommit, CellHost, Command, CommitError, CommitModel, CommitReceipt, CommitVersions,
-    CommitView, Consumed, DueTimer, Effect, FactExpectation, FactKey, FactMutation, FactState,
-    FactVersion, FactWrite, LedgerSeq, LinkKey, LinkMutation, LinkReadExpectation, LinkState,
-    LinkWrite, LogicalTime, Observed, OwnedRowsCommitProof, Performed, SerializationLane, Timer,
-    TypeCatalog, WrittenLinkVersion, WrittenVersion, check_commit,
+    CommitView, Consumed, DueTimer, Effect, FactExpectation, FactKey, FactState, FactVersion,
+    FactWrite, LedgerSeq, LinkKey, LinkMutation, LinkReadExpectation, LinkState, LinkWrite,
+    LogicalTime, Observed, OwnedRowsCommitProof, Performed, SerializationLane, Timer, TypeCatalog,
+    WrittenLinkVersion, WrittenVersion, check_commit,
 };
 use norn_testkit::Settings;
 use norn_testkit::cell_host::{
@@ -184,13 +187,7 @@ fn cell_host_mutant_dropping_events_is_caught() {
 // ------------------------------------------------------------------ fixtures
 
 fn put(n: u8, expected: u64, value: u8) -> FactWrite {
-    FactWrite {
-        key: law_key(n),
-        expected: FactVersion(expected),
-        mutation: FactMutation::Put {
-            values: law_values(value),
-        },
-    }
+    put_fact(law_key(n), FactVersion(expected), law_values(value))
 }
 
 fn schedule(n: u8, due: u64, payload: u8) -> Effect<LawCommand, LawInput> {
@@ -406,11 +403,10 @@ fn cell_host_bounds_write_identities_and_allows_maximum_admitted_lengths() {
     assert!(fixed(&max_key).is_ok());
 
     let over_limit_write = CellCommit::<(), (), ()> {
-        writes: vec![FactWrite {
-            key: FactKey::new(LAW_THING, "é".repeat(MAX_OBJECT_KEY_BYTES / 2 + 1)),
-            expected: FactVersion(0),
-            mutation: FactMutation::Delete,
-        }],
+        writes: vec![delete_fact(
+            FactKey::new(LAW_THING, "é".repeat(MAX_OBJECT_KEY_BYTES / 2 + 1)),
+            FactVersion(0),
+        )],
         ..CellCommit::empty()
     };
     assert!(matches!(
@@ -506,11 +502,10 @@ fn memory_cell_rejects_undeclared_empty_link_read() {
 #[test]
 fn memory_cell_link_read_preserves_concrete_subtype_source_and_cas() {
     let mut cell = LawCell::sim_new();
-    cell.commit(CellCommit {
-        writes: vec![put(0, 0, 0), put(2, 0, 0)],
-        links: vec![link(2, 0, true)],
-        ..CellCommit::empty()
-    })
+    cell.commit(commit_writes_and_links(
+        vec![put(0, 0, 0), put(2, 0, 0)],
+        vec![link(2, 0, true)],
+    ))
     .expect("creates a child source and its declared relation");
 
     let source = law_key(2);
@@ -577,22 +572,14 @@ fn cell_host_check_commit_link_refusal_order() {
         Err(CommitError::IdentityReuse)
     );
     // Deleting an endpoint in the same commit makes the add dangle.
-    let delete = FactWrite {
-        key: law_key(0),
-        expected: FactVersion(1),
-        mutation: FactMutation::Delete,
-    };
+    let delete = delete_fact(law_key(0), FactVersion(1));
     assert_eq!(
         fixed(&commit(vec![delete], vec![link(0, 1, true)])).map_err(|error| error.code()),
         Err("commit.dangling_link")
     );
     // Deleting an object with a live link dangles it, unless the same
     // commit removes the link.
-    let delete_k1 = || FactWrite {
-        key: law_key(1),
-        expected: FactVersion(1),
-        mutation: FactMutation::Delete,
-    };
+    let delete_k1 = || delete_fact(law_key(1), FactVersion(1));
     assert_eq!(
         fixed(&commit(vec![delete_k1()], vec![])),
         Err(CommitError::DanglingLink {
@@ -627,13 +614,7 @@ fn cell_host_check_commit_link_refusal_order() {
         Err(CommitError::DuplicateKey { key: law_key(2) })
     );
     // k1 is a live `law.Thing`: it is not written as a `law.Child`.
-    let child = FactWrite {
-        key: FactKey::new(LAW_CHILD, "k1"),
-        expected: FactVersion(1),
-        mutation: FactMutation::Put {
-            values: law_values(1),
-        },
-    };
+    let child = put_fact(FactKey::new(LAW_CHILD, "k1"), FactVersion(1), law_values(1));
     assert_eq!(
         fixed(&commit(vec![child], vec![])).map_err(|error| error.code()),
         Err("commit.type_mismatch")
@@ -668,11 +649,7 @@ fn cell_host_links_commit_with_the_turn_and_keep_their_version() {
     assert!(cell.load_link(&law_link_key(3)).unwrap().exists());
     // Removed, the link keeps its version; a stale re-add is refused and
     // changes nothing.
-    cell.commit(CellCommit {
-        links: vec![link(3, 1, false)],
-        ..CellCommit::empty()
-    })
-    .unwrap();
+    cell.commit(commit_links(vec![link(3, 1, false)])).unwrap();
     assert_eq!(
         cell.load_link(&law_link_key(3)).unwrap(),
         LinkState {
@@ -754,11 +731,10 @@ fn cell_host_wire_shape_and_default_lane() {
             incarnation: LedgerSeq(5),
         }),
         reads: vec![],
-        writes: vec![FactWrite {
-            key: FactKey::new("hr.Employee", "EMP-1"),
-            expected: FactVersion::ABSENT,
-            mutation: FactMutation::Delete,
-        }],
+        writes: vec![delete_fact(
+            FactKey::new("hr.Employee", "EMP-1"),
+            FactVersion::ABSENT,
+        )],
         events: vec![1],
         effects: vec![Effect::CancelTimer(law_timer_id(0))],
         links: vec![],
@@ -976,13 +952,11 @@ fn scalar_put_still_checks_required_inherited_owned_links() {
     );
     let catalog = TypeCatalog::new(&types);
     let commit = |key: &str| CellCommit::<(), (), ()> {
-        writes: vec![FactWrite {
-            key: FactKey::new("law.ParentSubtype", key),
-            expected: FactVersion(1),
-            mutation: FactMutation::Put {
-                values: law_values(7),
-            },
-        }],
+        writes: vec![put_fact(
+            FactKey::new("law.ParentSubtype", key),
+            FactVersion(1),
+            law_values(7),
+        )],
         ..CellCommit::empty()
     };
     assert!(matches!(
@@ -1141,13 +1115,7 @@ fn required_extension_links_refuse_missing_or_removed_last_targets()
     for source_type in [LAW_THING, LAW_CHILD] {
         let source = FactKey::new(source_type, "source");
         let missing = CellCommit::<(), (), ()> {
-            writes: vec![FactWrite {
-                key: source.clone(),
-                expected: FactVersion::ABSENT,
-                mutation: FactMutation::Put {
-                    values: law_values(7),
-                },
-            }],
+            writes: vec![put_fact(source.clone(), FactVersion::ABSENT, law_values(7))],
             ..CellCommit::empty()
         };
         let checked = check_commit(&missing, &required_model, &ExtensionView(None));
@@ -1156,11 +1124,10 @@ fn required_extension_links_refuse_missing_or_removed_last_targets()
             "POST-LINK-REQUIRED: missing on create: {checked:?}"
         );
         let remove = CellCommit::<(), (), ()> {
-            links: vec![LinkWrite {
-                key: LinkKey::new(source, "demo__peer", FactKey::new(LAW_THING, "target")),
-                expected: FactVersion(1),
-                mutation: LinkMutation::Remove,
-            }],
+            links: vec![remove_link(
+                LinkKey::new(source, "demo__peer", FactKey::new(LAW_THING, "target")),
+                FactVersion(1),
+            )],
             ..CellCommit::empty()
         };
         assert!(
@@ -1225,19 +1192,13 @@ fn incoming_cardinality_probe_scopes_by_declaring_source_type()
 -> Result<(), Box<dyn std::error::Error>> {
     use norn_kernel::cell_host::JsonObject;
 
-    let put = |key: &FactKey| FactWrite {
-        key: key.clone(),
-        expected: FactVersion::ABSENT,
-        mutation: FactMutation::Put {
-            values: JsonObject::new(),
-        },
-    };
-    let add_sku = |src: &FactKey, dst: &FactKey| LinkWrite {
-        key: LinkKey::new(src.clone(), "sku", dst.clone()),
-        expected: FactVersion::ABSENT,
-        mutation: LinkMutation::Add {
-            values: JsonObject::new(),
-        },
+    let put = |key: &FactKey| put_fact(key.clone(), FactVersion::ABSENT, JsonObject::new());
+    let add_sku = |src: &FactKey, dst: &FactKey| {
+        add_link(
+            LinkKey::new(src.clone(), "sku", dst.clone()),
+            FactVersion::ABSENT,
+            JsonObject::new(),
+        )
     };
     let mut cell = scoped_sku_cardinality_cell();
     let sku = FactKey::new("supply.Sku", "SKU-1");
@@ -1247,26 +1208,23 @@ fn incoming_cardinality_probe_scopes_by_declaring_source_type()
     let profile2 = FactKey::new("plan.SkuProfile", "SKU-1-DUP");
 
     // 1. Seed a stored `OrderLine.sku -> SKU-1` link (`from: many`).
-    cell.commit(CellCommit {
-        writes: vec![put(&sku), put(&line1)],
-        links: vec![add_sku(&line1, &sku)],
-        ..CellCommit::empty()
-    })?;
+    cell.commit(commit_writes_and_links(
+        vec![put(&sku), put(&line1)],
+        vec![add_sku(&line1, &sku)],
+    ))?;
 
     // 2. Adding BOTH another staged `OrderLine.sku -> SKU-1` AND `SkuProfile.sku -> SKU-1`
     // (`from: one`) MUST succeed: unrelated source types sharing link id `sku` do not collide.
-    cell.commit(CellCommit {
-        writes: vec![put(&line2), put(&profile1)],
-        links: vec![add_sku(&line2, &sku), add_sku(&profile1, &sku)],
-        ..CellCommit::empty()
-    })?;
+    cell.commit(commit_writes_and_links(
+        vec![put(&line2), put(&profile1)],
+        vec![add_sku(&line2, &sku), add_sku(&profile1, &sku)],
+    ))?;
 
     // 3. A second `plan.SkuProfile` linking `sku` to the SAME `supply.Sku` MUST still refuse.
-    let duplicate = cell.commit(CellCommit {
-        writes: vec![put(&profile2)],
-        links: vec![add_sku(&profile2, &sku)],
-        ..CellCommit::empty()
-    });
+    let duplicate = cell.commit(commit_writes_and_links(
+        vec![put(&profile2)],
+        vec![add_sku(&profile2, &sku)],
+    ));
     assert!(
         matches!(duplicate, Err(CommitError::LinkCardinality { .. })),
         "second SkuProfile.sku on same Sku must refuse with LinkCardinality, got {duplicate:?}"
