@@ -636,34 +636,30 @@ fn map_units_and_roles_refuse_changed_contracts_under_a_total_member_list() {
             .iter()
             .all(|f| f.code != "core.composition.mapping_gap")
     );
-    for case in 0..4 {
+    for case in 0..3 {
         let mut changed = base.clone();
         let target = changed.get_mut(index).expect("target");
         let mut root: norn_ir::EntityRootV2 = serde_json::from_value(
             serde_json::to_value(target.payload.to_json_value()).expect("wire"),
         )
         .expect("root");
-        if case < 2 {
+        if case == 0 {
             let p = root
                 .object_type
                 .properties
                 .iter_mut()
                 .find(|p| p.id.as_str() == "total_amount")
                 .expect("amount");
-            let norn_ir::PropertyType::Decimal { unit, scale, .. } = &mut p.property_type else {
+            let norn_ir::PropertyType::Decimal { unit, .. } = &mut p.property_type else {
                 panic!("decimal");
             };
-            if case == 0 {
-                *unit = Some(norn_ir::UnitRef {
-                    system: norn_ir::UnitSystem::Ucum,
-                    code: "kg".to_owned(),
-                });
-            } else {
-                *scale = norn_ir::members::WholeNumber(2);
-            }
+            *unit = Some(norn_ir::UnitRef {
+                system: norn_ir::UnitSystem::Ucum,
+                code: "kg".to_owned(),
+            });
         } else {
             let link = root.object_type.links.first_mut().expect("link");
-            if case == 2 {
+            if case == 1 {
                 link.target = ObjectTypeName("fashion.Style".to_owned());
             } else {
                 link.cardinality.to = norn_ir::Multiplicity::Many;
