@@ -112,34 +112,24 @@ fn naming_counter_attribution(
 
 fn valid_naming_counter_period(policy: norn_ir::NamingResetPolicy, period: &str) -> bool {
     let bytes = period.as_bytes();
+    let digits = |range: std::ops::Range<usize>| {
+        bytes
+            .get(range)
+            .is_some_and(|s| s.iter().all(u8::is_ascii_digit))
+    };
     match policy {
         norn_ir::NamingResetPolicy::Never => period.is_empty(),
-        norn_ir::NamingResetPolicy::Year => {
-            bytes.len() == 4 && bytes.iter().all(u8::is_ascii_digit)
-        }
+        norn_ir::NamingResetPolicy::Year => bytes.len() == 4 && digits(0..4),
         norn_ir::NamingResetPolicy::Month => {
-            bytes.len() == 7
-                && bytes.get(4) == Some(&b'-')
-                && bytes
-                    .get(0..4)
-                    .is_some_and(|year| year.iter().all(u8::is_ascii_digit))
-                && bytes
-                    .get(5..7)
-                    .is_some_and(|month| month.iter().all(u8::is_ascii_digit))
+            bytes.len() == 7 && bytes.get(4) == Some(&b'-') && digits(0..4) && digits(5..7)
         }
         norn_ir::NamingResetPolicy::Day => {
             bytes.len() == 10
                 && bytes.get(4) == Some(&b'-')
                 && bytes.get(7) == Some(&b'-')
-                && bytes
-                    .get(0..4)
-                    .is_some_and(|year| year.iter().all(u8::is_ascii_digit))
-                && bytes
-                    .get(5..7)
-                    .is_some_and(|month| month.iter().all(u8::is_ascii_digit))
-                && bytes
-                    .get(8..10)
-                    .is_some_and(|day| day.iter().all(u8::is_ascii_digit))
+                && digits(0..4)
+                && digits(5..7)
+                && digits(8..10)
         }
     }
 }
@@ -227,9 +217,8 @@ pub(crate) struct Writer<'a, E: SqlEngine> {
     legacy_outbox: bool,
     /// True only when replaying an already-committed pre-v13 export record.
     legacy_dispute_resolution: bool,
-    /// Optional store mapping-plan cache, enabling `MAPPING-PLAN-1` reuse inside
-    /// `apply_writes` when recording `norn.ObservedLinkClaim` frontier rows.
-    mapping_plans: Option<&'a std::cell::RefCell<crate::mapping_bundle::MappingPlanCache>>,
+    pub(crate) mapping_plans:
+        Option<&'a std::cell::RefCell<crate::mapping_bundle::MappingPlanCache>>,
 }
 
 impl<'a, E: SqlEngine> Writer<'a, E> {
@@ -262,14 +251,6 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
 
     pub(crate) const fn with_legacy_dispute_resolution(mut self, legacy: bool) -> Self {
         self.legacy_dispute_resolution = legacy;
-        self
-    }
-
-    pub(crate) const fn with_mapping_plans(
-        mut self,
-        plans: &'a std::cell::RefCell<crate::mapping_bundle::MappingPlanCache>,
-    ) -> Self {
-        self.mapping_plans = Some(plans);
         self
     }
 
@@ -413,19 +394,13 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 } = write
                 && object_type == norn_ir::mapping::OBSERVED_LINK_CLAIM_TYPE
             {
-                let journal = match &mut claim_journal {
-                    Some(journal) => journal,
-                    None => claim_journal.insert(
-                        crate::link_claim_frontier_verify::JournalPass::new(self.conn)?,
-                    ),
-                };
                 crate::link_claim_frontier::record_claim_in_tx(
                     &self.reader(),
                     self.commit_seq,
                     claim_ordinal,
                     key,
                     values,
-                    journal,
+                    &mut claim_journal,
                 )?;
                 claim_ordinal = claim_ordinal.saturating_add(1);
             }

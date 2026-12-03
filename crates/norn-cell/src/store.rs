@@ -3441,8 +3441,8 @@ impl<E: SqlEngine> CellStore<E> {
             );
             let mut writer = Writer::new(&self.conn, commit_model, effective_batch, commit_seq)
                 .with_legacy_outbox(legacy_outbox)
-                .with_legacy_dispute_resolution(legacy_dispute_resolution)
-                .with_mapping_plans(&self.mapping_plans);
+                .with_legacy_dispute_resolution(legacy_dispute_resolution);
+            writer.mapping_plans = Some(&self.mapping_plans);
 
             let install_record = if let (Some(install), Some(mut record)) =
                 (installation.as_ref(), install_record)
