@@ -304,7 +304,7 @@ fn observed_link_authority_seals_changed_and_unchanged_sources_and_both_ownershi
         ObservationEvent, ObservedSnapshot, ObservedSourceOwner, SOURCE_OWNERSHIP_TYPE,
         prepare_observed_snapshot, tombstone_key,
     };
-    use norn_kernel::{DecisionTurn, LogicalTime, TypeCatalog, World, load_slice};
+    use norn_kernel::{TypeCatalog, load_slice};
     let types: Vec<ObjectTypeDef> = serde_json::from_value(serde_json::json!([
         {"name":"party.Brand", "properties":[{"id":"name","type":{"kind":"text"}}],
          "links":[{"id":"legal_entity","target":"party.Organization","cardinality":{"to":"one","from":"many","required":true}}]},
@@ -1226,13 +1226,10 @@ fn sealed_stale_addition(
 ) {
     let read = source_read(cell, claim);
     let stale = claim_edge(claim, "two");
+    let stale_version = cell.load_link(&stale).expect("stale").version;
     let mut commit = CellCommit {
         reads: vec![read.clone()],
-        links: vec![add_link(
-            stale,
-            cell.load_link(&stale).expect("stale").version,
-            JsonObject::new(),
-        )],
+        links: vec![add_link(stale, stale_version, JsonObject::new())],
         ..CellCommit::empty()
     };
     let mut authority = norn_kernel::ObservationAuthorization::empty();
