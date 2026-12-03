@@ -187,6 +187,7 @@ jobs:
           AWS_ACCESS_KEY_ID: ${{ steps.cache-creds.outputs.norn_sccache_key_id }}
           AWS_SECRET_ACCESS_KEY: ${{ steps.cache-creds.outputs.norn_sccache_secret }}
           NORN_MBX_MODE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'read-write' || 'read-only' }}
+          MBX_REMOTE_TRUST_WRITES: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'true' || 'false' }}
         run: bash scripts/ci/moon-group.sh "$NORN_CI_TASK" --summary detailed
       - name: Pack the Moon task cache for the cache job
         if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}

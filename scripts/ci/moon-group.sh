@@ -39,6 +39,7 @@ if [[ -n ${NORN_MBX_BUCKET:-} && -n ${NORN_MBX_ENDPOINT:-} && -n ${AWS_ACCESS_KE
   export MBX_REMOTE_MODE="${NORN_MBX_MODE:-read-only}"
   export MBX_REMOTE_S3_ENDPOINT="${NORN_MBX_ENDPOINT}"
   export MBX_REMOTE_S3_REGION="auto"
+  export MBX_REMOTE_S3_FORCE_PATH_STYLE="true"
   export AWS_EC2_METADATA_DISABLED="true"
   export MBX_TARGET_VIEWS="false"
   export MBX_GC_MAX_SIZE="20GiB"
