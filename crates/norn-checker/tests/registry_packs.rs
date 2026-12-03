@@ -34,15 +34,15 @@ fn artifacts() -> Vec<ArtifactEnvelope> {
     paths
         .iter()
         .map(|path| {
-            let artifact: ArtifactEnvelope =
-                serde_json::from_str(&fs::read_to_string(path).expect("read")).expect("env");
+            let a: ArtifactEnvelope =
+                serde_json::from_str(&fs::read_to_string(path).expect("r")).expect("e");
             assert!(
-                artifact.validate().is_ok(),
-                "{}: {:#?}",
+                a.validate().is_ok(),
+                "{}: {:?}",
                 path.display(),
-                artifact.validate()
+                a.validate()
             );
-            artifact
+            a
         })
         .collect()
 }
