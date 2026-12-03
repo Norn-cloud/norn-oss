@@ -145,31 +145,28 @@ fn projection_report_is_current() {
     let rendered = render(&coverages);
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../registry/packs/PROJECTION.md");
     if std::env::var_os("NORN_PACKS_UPDATE").is_some() {
-        fs::write(&path, &rendered).expect("write the projection report");
+        fs::write(&path, &rendered).expect("write");
     }
-    let committed = fs::read_to_string(&path).unwrap_or_default();
-    assert!(
-        committed == rendered,
-        "registry/packs/PROJECTION.md is stale; regenerate with NORN_PACKS_UPDATE=1\n---BEGIN---\n{rendered}---END---"
+    assert_eq!(
+        fs::read_to_string(&path).unwrap_or_default(),
+        rendered,
+        "PROJECTION.md is stale"
     );
 }
 
 #[test]
 fn shopify_order_is_a_commitment_and_its_receivable_the_claim() {
-    let coverage = coverage("norn.link.shopify.canon");
-    let targets = |term: &str| -> Vec<String> {
-        coverage.mapped[term]
+    let c = coverage("norn.link.shopify.canon");
+    let t = |k: &str| {
+        c.mapped[k]
             .iter()
             .flat_map(|(_, to)| to.iter().cloned())
-            .collect()
+            .collect::<Vec<_>>()
     };
-    assert_eq!(targets("norn.shopify.order"), ["norn.commerce.order"]);
+    assert_eq!(t("norn.shopify.order"), ["norn.commerce.order"]);
+    assert_eq!(t("norn.shopify.order.receivable"), ["norn.core.claim"]);
     assert_eq!(
-        targets("norn.shopify.order.receivable"),
-        ["norn.core.claim"]
-    );
-    assert_eq!(
-        targets("norn.shopify.order.gives.rise.to"),
+        t("norn.shopify.order.gives.rise.to"),
         ["norn.core.commitment.gives.rise.to"]
     );
 }
