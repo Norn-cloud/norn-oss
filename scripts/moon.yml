@@ -37,9 +37,11 @@ tasks:
   clients:
     command: "bash scripts/ci/clients.sh"
     inputs:
-      - "group://rust"
+      - "group://rust-shared"
+      - "group://crates-native"
       - "/sdks/python/**/*"
       - "/packages/norn-sdk/src/generated/**/*"
+      - "/scripts/ci/clients.sh"
     deps:
       - "rust:native"
       - "sdk:install"
@@ -76,37 +78,75 @@ tasks:
       - "react:test"
     options:
       cache: false
-  native-a:
+  native-1:
     command: "noop"
     deps:
-      - "rust:tests-a"
-      - "rust:doctest"
-      - "guard:doctest"
+      - "rust:tests-1"
     options:
       cache: false
-  native-b:
+  native-2:
     command: "noop"
     deps:
-      - "rust:tests-b"
+      - "rust:tests-2"
+    options:
+      cache: false
+  native-3:
+    command: "noop"
+    deps:
+      - "rust:tests-3"
+    options:
+      cache: false
+  native-4:
+    command: "noop"
+    deps:
+      - "rust:tests-4"
+    options:
+      cache: false
+  native-5:
+    command: "noop"
+    deps:
+      - "rust:tests-5"
+    options:
+      cache: false
+  native-6:
+    command: "noop"
+    deps:
+      - "rust:tests-6"
+    options:
+      cache: false
+  features:
+    command: "noop"
+    deps:
       - "rust:features"
     options:
       cache: false
-  native-c:
+  duckdb:
     command: "noop"
     deps:
-      - "rust:tests-c"
+      - "rust:duckdb"
     options:
       cache: false
-  lint-backend:
+  wasm-target:
+    command: "noop"
+    deps:
+      - "wasm:target"
+    options:
+      cache: false
+  rivet:
+    command: "noop"
+    deps:
+      - "rivet-rust:check"
+    options:
+      cache: false
+  lint:
     command: "noop"
     deps:
       - "rust:clippy"
       - "guard:clippy"
       - "rust:doc"
       - "guard:doc"
-      - "wasm:target"
-      - "rust:duckdb"
-      - "rivet-rust:check"
+      - "rust:doctest"
+      - "guard:doctest"
     options:
       cache: false
   authoring-wasm:
@@ -121,10 +161,17 @@ tasks:
     command: "noop"
     deps:
       - "~:core"
-      - "~:native-a"
-      - "~:native-b"
-      - "~:native-c"
-      - "~:lint-backend"
+      - "~:native-1"
+      - "~:native-2"
+      - "~:native-3"
+      - "~:native-4"
+      - "~:native-5"
+      - "~:native-6"
+      - "~:features"
+      - "~:duckdb"
+      - "~:wasm-target"
+      - "~:rivet"
+      - "~:lint"
       - "~:authoring-wasm"
     options:
       cache: false

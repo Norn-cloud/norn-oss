@@ -37,13 +37,17 @@ import tomllib
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-GROUPS = ("native-a", "native-b", "native-c", "lint-backend", "authoring-wasm")
+GROUPS = (
+    "native-1", "native-2", "native-3", "native-4", "native-5", "native-6",
+    "features", "duckdb", "wasm-target", "rivet", "lint", "authoring-wasm",
+)
 ALWAYS = {"core": ("scripts:secrets", "scripts:guards")}
 CORE_GROUP = "scripts:core-checks"
 SHARED = "rust:shared"
 CRATE_TAG = "rust-crate"
 CRATE_SCOPED = frozenset({
-    "rust:tests-a", "rust:tests-b", "rust:tests-c",
+    "rust:tests-1", "rust:tests-2", "rust:tests-3",
+    "rust:tests-4", "rust:tests-5", "rust:tests-6",
     "rust:doctest", "rust:clippy", "rust:doc",
 })
 

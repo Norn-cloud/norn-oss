@@ -523,9 +523,7 @@ impl NoIdentityFunctions {
 }
 
 impl norn_cell::engine::SqlEngine for NoIdentityFunctions {
-    fn read_isolation(&self) -> norn_cell::engine::ReadIsolation {
-        self.inner.read_isolation()
-    }
+    norn_cell::forward_sql_read_isolation!(inner);
     fn definition_writes<T>(
         &self,
         f: impl FnOnce() -> Result<T, CellError>,

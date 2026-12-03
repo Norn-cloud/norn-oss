@@ -206,6 +206,21 @@ pub trait SqlEngine {
     /// The closure's error, or a backend begin/commit/rollback error.
     fn transaction<T, X: From<CellError>>(&self, f: impl FnOnce() -> Result<T, X>) -> Result<T, X>;
 
+    /// Run a read-only closure against one snapshot, reusing an active transaction.
+    /// Engines with concurrent writers must pin a read transaction. Wrappers
+    /// forward this operation to their backing engine.
+    ///
+    /// # Errors
+    /// The closure's error, a backend error, or an unsupported snapshot.
+    fn read_snapshot<T>(&self, f: impl FnOnce() -> Result<T, CellError>) -> Result<T, CellError> {
+        match self.read_isolation() {
+            ReadIsolation::ExclusiveSynchronous => f(),
+            ReadIsolation::Revisioned => {
+                Err(CellError::ComputeRefused("object.snapshot_unavailable"))
+            }
+        }
+    }
+
     /// SQLite `GLOB` patterns of tables the host platform keeps in the same
     /// database (Durable Object metadata, replication state). They are never
     /// cell state: a database holding only them is fresh. Native SQLite has none.
@@ -317,6 +332,23 @@ pub trait SqlEngine {
             .map(|values| decode(&SqlRow(values)))
             .transpose()
     }
+}
+
+/// Forward the read-isolation contract and its snapshot operation to a wrapped engine.
+#[macro_export]
+macro_rules! forward_sql_read_isolation {
+    ($field:tt) => {
+        fn read_isolation(&self) -> $crate::engine::ReadIsolation {
+            self.$field.read_isolation()
+        }
+
+        fn read_snapshot<T>(
+            &self,
+            f: impl FnOnce() -> Result<T, $crate::CellError>,
+        ) -> Result<T, $crate::CellError> {
+            self.$field.read_snapshot(f)
+        }
+    };
 }
 
 /// An owned row with checked, typed column access.
@@ -515,30 +547,6 @@ impl NativeEngine {
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
         Self::configured(conn)
-    }
-
-    /// Run `f` in one deferred read transaction, then end it without
-    /// committing anything: one snapshot for a read-only pass.
-    ///
-    /// # Errors
-    /// A nested call, SQLite errors, or `f`'s own.
-    pub(crate) fn read_transaction<T>(
-        &self,
-        f: impl FnOnce() -> Result<T, CellError>,
-    ) -> Result<T, CellError> {
-        if !self.conn.is_autocommit() {
-            return Err(CellError::Engine("nested transaction refused".to_owned()));
-        }
-        let tx = rusqlite::Transaction::new_unchecked(
-            &self.conn,
-            rusqlite::TransactionBehavior::Deferred,
-        )?;
-        let out = f();
-        let ended = tx.rollback();
-        // `f`'s own error wins over a failure to end the read.
-        let value = out?;
-        ended?;
-        Ok(value)
     }
 
     /// Open an in-memory database with foreign keys enforced.
@@ -855,6 +863,22 @@ impl Drop for StatementCount<'_> {
 impl SqlEngine for NativeEngine {
     fn read_isolation(&self) -> ReadIsolation {
         ReadIsolation::Revisioned
+    }
+
+    fn read_snapshot<T>(&self, f: impl FnOnce() -> Result<T, CellError>) -> Result<T, CellError> {
+        if !self.conn.is_autocommit() {
+            return f();
+        }
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Deferred,
+        )?;
+        let out = f();
+        let ended = tx.rollback();
+        // `f`'s own error wins over a failure to end the read.
+        let value = out?;
+        ended?;
+        Ok(value)
     }
 
     fn checkpoint_key(&self) -> Option<crate::open_checkpoint::CheckpointKey> {

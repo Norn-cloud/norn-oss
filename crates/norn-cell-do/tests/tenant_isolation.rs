@@ -48,7 +48,7 @@ use norn_api::scope::CellScope;
 use norn_cell::dataset_manifest::{
     DatasetManifest, MANIFEST_VERSION, ManifestCounts, ManifestFile, ManifestSource,
 };
-use norn_cell::engine::{NativeEngine, ReadIsolation, SqlEngine, SqlValue};
+use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
 use norn_cell::{CellError, CommitBatch, FactWriteRow, MAIN_WORLD};
 use norn_cell_do::analytics::{self, DemoQuestions};
 use norn_cell_do::connect::Connect;
@@ -113,9 +113,7 @@ impl SqlEngine for Counting {
     fn platform_table_globs(&self) -> &'static [&'static str] {
         self.inner.platform_table_globs()
     }
-    fn read_isolation(&self) -> ReadIsolation {
-        self.inner.read_isolation()
-    }
+    norn_cell::forward_sql_read_isolation!(inner);
     fn read_cache_revision(&self) -> Result<Option<(u64, u64)>, CellError> {
         self.tick();
         self.inner.read_cache_revision()

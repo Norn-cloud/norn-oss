@@ -194,9 +194,7 @@ fn cache_read_failure_cannot_turn_a_durable_commit_into_an_error() {
     use std::{cell::Cell, rc::Rc};
     struct FaultEngine(NativeEngine, Rc<Cell<bool>>);
     impl SqlEngine for FaultEngine {
-        fn read_isolation(&self) -> norn_cell::engine::ReadIsolation {
-            self.0.read_isolation()
-        }
+        norn_cell::forward_sql_read_isolation!(0);
         fn definition_writes<T>(
             &self,
             f: impl FnOnce() -> Result<T, CellError>,
