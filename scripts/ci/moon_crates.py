@@ -70,6 +70,11 @@ CRATE_FILE_GROUPS: dict[str, tuple[tuple[str, ...], bool, tuple[str, ...]]] = {
         False,
         (),
     ),
+    "crates-cli": (
+        ("norn-cli",),
+        False,
+        (),
+    ),
     "crates-native": (
         ("norn-cli", "norn-cell-do"),
         False,

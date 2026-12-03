@@ -8,4 +8,4 @@ source scripts/ci/task-env.sh
 export NORN_UPSTREAM_FIXTURE_DIR="${NORN_UPSTREAM_FIXTURE_DIR:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/norn-upstream-fixtures}"
 mkdir -p "$NORN_UPSTREAM_FIXTURE_DIR"
 python3 scripts/importers/erpnext_runtime.py --output "$NORN_UPSTREAM_FIXTURE_DIR" --interop-only
-target/moon/native/norn compile tools/norn-ts/fixtures/core --org org_demo --env dev --out "$NORN_UPSTREAM_FIXTURE_DIR/core-artifacts.json"
+target/moon/cli/norn compile tools/norn-ts/fixtures/core --org org_demo --env dev --out "$NORN_UPSTREAM_FIXTURE_DIR/core-artifacts.json"

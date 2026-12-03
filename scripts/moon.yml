@@ -29,7 +29,7 @@ tasks:
     command: "bash scripts/ci/fixtures.sh"
     inputs: []
     deps:
-      - "rust:native"
+      - "rust:cli"
       - "authoring:install"
     options:
       cache: false
