@@ -49,18 +49,23 @@ pub struct ProbeWitness {
     pub right: ProbeValue,
 }
 
-/// Threshold-cliff witness where `threshold - 1` flips the guard outcome
-/// relative to `threshold` (classic structuring / smurfing boundary).
+/// Threshold-cliff witness where adjacent integer inputs (`low_input` vs
+/// `high_input`, either `(T - 1, T)` or `(T, T + 1)`) flip the guard outcome
+/// around literal threshold `T` (classic structuring / smurfing boundary).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThresholdCliff {
     /// Source variable path (e.g. `order.total`).
     pub variable: String,
     /// Threshold constant `T`.
     pub threshold: i128,
-    /// Guard result at `T - 1`.
-    pub below_result: ProbeValue,
-    /// Guard result at `T`.
-    pub at_result: ProbeValue,
+    /// Lower probed integer (`T - 1` for lower bounds, `T` for upper bounds).
+    pub low_input: i128,
+    /// Upper probed integer (`T` for lower bounds, `T + 1` for upper bounds).
+    pub high_input: i128,
+    /// Guard result at `low_input`.
+    pub low_result: ProbeValue,
+    /// Guard result at `high_input`.
+    pub high_result: ProbeValue,
 }
 
 /// Pure, deterministic boundary prober over [`NormalizedExpr`].
@@ -147,13 +152,15 @@ impl BoundaryProbe {
                 .checked_sub(1)
                 .and_then(|below| {
                     find_threshold_flip(&expr.expr, &base_probes, slot, below, threshold)
+                        .map(|(r_low, r_high)| (below, threshold, r_low, r_high))
                 })
                 .or_else(|| {
                     threshold.checked_add(1).and_then(|above| {
                         find_threshold_flip(&expr.expr, &base_probes, slot, threshold, above)
+                            .map(|(r_low, r_high)| (threshold, above, r_low, r_high))
                     })
                 });
-            if let Some((r_low, r_high)) = found {
+            if let Some((low_input, high_input, low_result, high_result)) = found {
                 let variable = slot_names
                     .get(&slot)
                     .cloned()
@@ -161,8 +168,10 @@ impl BoundaryProbe {
                 cliffs.push(ThresholdCliff {
                     variable,
                     threshold,
-                    below_result: r_low,
-                    at_result: r_high,
+                    low_input,
+                    high_input,
+                    low_result,
+                    high_result,
                 });
             }
         }

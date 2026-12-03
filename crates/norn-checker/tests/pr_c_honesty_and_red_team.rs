@@ -592,13 +592,13 @@ fn beta2_structural_primitives_and_datalog_governance_audit() {
         BoundaryProbe::detect_threshold_cliffs(&N::normalize("amount < 10000")).len(),
         0
     );
-    let week_cliffs: Vec<i128> = BoundaryProbe::detect_threshold_cliffs(&N::normalize(
-        "((input.week >= 0) and (input.week <= 13))",
-    ))
+    let week_cliffs: Vec<(i128, i128, i128)> = BoundaryProbe::detect_threshold_cliffs(
+        &N::normalize("((input.week >= 0) and (input.week <= 13))"),
+    )
     .into_iter()
-    .map(|c| c.threshold)
+    .map(|c| (c.threshold, c.low_input, c.high_input))
     .collect();
-    assert_eq!(week_cliffs, vec![0, 13]);
+    assert_eq!(week_cliffs, vec![(0, -1, 0), (13, 13, 14)]);
 
     let ent = |id, name| {
         let p = json!({"entityVersion": "2.0", "objectType": {"name": name, "properties": [{"id": "amt", "type": {"kind": "integer"}}]}});

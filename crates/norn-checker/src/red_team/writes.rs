@@ -60,6 +60,26 @@ fn collect_governed_properties(set: &ExtractedSet) -> BTreeMap<String, BTreeSet<
     resolved
 }
 
+fn is_boolean_schema_type(ty: Option<&norn_ir::JsonValue>) -> bool {
+    let Some(ty) = ty else {
+        return false;
+    };
+    if ty.as_string() == Some("boolean") {
+        return true;
+    }
+    ty.as_array().is_some_and(|items| {
+        let mut saw_bool = false;
+        for item in items {
+            match item.as_string() {
+                Some("boolean") => saw_bool = true,
+                Some("null") => {}
+                _ => return false,
+            }
+        }
+        saw_bool
+    })
+}
+
 fn is_inherently_bounded(prop_type: &PropertyType, field_schema: &norn_ir::JsonValue) -> bool {
     if matches!(prop_type, PropertyType::Boolean {}) {
         return true;
@@ -73,7 +93,7 @@ fn is_inherently_bounded(prop_type: &PropertyType, field_schema: &norn_ir::JsonV
         if obj.get("const").is_some() {
             return true;
         }
-        if obj.get("type").and_then(norn_ir::JsonValue::as_string) == Some("boolean") {
+        if is_boolean_schema_type(obj.get("type")) {
             return true;
         }
         if obj

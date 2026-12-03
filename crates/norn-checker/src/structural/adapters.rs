@@ -363,10 +363,14 @@ fn json_str<'a>(val: &'a JsonValue, key: &str, default: &'a str) -> &'a str {
     val.get(key).and_then(JsonValue::as_str).unwrap_or(default)
 }
 
-fn json_arr_len(val: &JsonValue, key: &str) -> usize {
+fn json_arr<'a>(val: &'a JsonValue, key: &str) -> &'a [JsonValue] {
     val.get(key)
         .and_then(JsonValue::as_array)
-        .map_or(0, Vec::len)
+        .map_or(&[], Vec::as_slice)
+}
+
+fn json_arr_len(val: &JsonValue, key: &str) -> usize {
+    json_arr(val, key).len()
 }
 
 /// Attach alpha-independent property shape nodes for a JSON Schema object.
@@ -377,31 +381,26 @@ fn attach_schema_shape(
     edge: &str,
     schema: Option<&JsonValue>,
 ) {
-    let Some(props) = schema
-        .and_then(|s| s.get("properties"))
-        .and_then(JsonValue::as_object)
-    else {
+    let Some(schema) = schema else { return };
+    let Some(props) = schema.get("properties").and_then(JsonValue::as_object) else {
         return;
     };
-    let required: BTreeSet<&str> = schema
-        .and_then(|s| s.get("required"))
-        .and_then(JsonValue::as_array)
-        .into_iter()
-        .flatten()
+    let required: BTreeSet<&str> = json_arr(schema, "required")
+        .iter()
         .filter_map(JsonValue::as_str)
         .collect();
     for (name, prop) in props {
-        let ty = json_str(prop, "type", "any");
-        let norn = json_str(prop, "nornType", "");
-        let scale = prop.get("scale").and_then(JsonValue::as_u64).unwrap_or(0);
-        let fmt = json_str(prop, "format", "");
-        let enum_len = json_arr_len(prop, "enum");
-        let has_const = prop.get("const").is_some();
-        let req = required.contains(name.as_str());
-        let p_node = g.add_node(format!(
-            "{prefix}:type={ty}:norn={norn}:scale={scale}:fmt={fmt}:enum={enum_len}:const={has_const}:req={req}"
-        ));
-        g.add_edge(parent, p_node, edge);
+        let label = format!(
+            "{prefix}:type={}:norn={}:scale={}:fmt={}:enum={}:const={}:req={}",
+            json_str(prop, "type", "any"),
+            json_str(prop, "nornType", ""),
+            prop.get("scale").and_then(JsonValue::as_u64).unwrap_or(0),
+            json_str(prop, "format", ""),
+            json_arr_len(prop, "enum"),
+            prop.get("const").is_some(),
+            required.contains(name.as_str()),
+        );
+        attach_child(g, parent, label, edge);
     }
 }
 
@@ -435,6 +434,7 @@ fn adapt_decision(
 
     if let Some(nodes) = nodes {
         let mut node_indices: BTreeMap<&str, usize> = BTreeMap::new();
+        let mut switch_branches: BTreeMap<(&str, &str), usize> = BTreeMap::new();
         for node in nodes {
             let kind = json_str(node, "type", "node");
             let n_idx = match kind {
@@ -442,7 +442,9 @@ fn adapt_decision(
                     attach_decision_table_node(env, node, &mut g, root, predicates)
                 }
                 "expressionNode" => attach_expression_node(node, &mut g, root),
-                "switchNode" => attach_switch_node(env, node, &mut g, root, predicates),
+                "switchNode" => {
+                    attach_switch_node(env, node, &mut g, root, predicates, &mut switch_branches)
+                }
                 _ => attach_child(&mut g, root, format!("jdm:{kind}"), "has_node"),
             };
             if let Some(id) = node.get("id").and_then(JsonValue::as_str) {
@@ -453,10 +455,16 @@ fn adapt_decision(
             if let (Some(src), Some(dst)) = (
                 edge.get("sourceId").and_then(JsonValue::as_str),
                 edge.get("targetId").and_then(JsonValue::as_str),
-            ) && let (Some(&s_idx), Some(&d_idx)) =
-                (node_indices.get(src), node_indices.get(dst))
+            ) && let Some(&d_idx) = node_indices.get(dst)
             {
-                g.add_edge(s_idx, d_idx, "jdm_edge");
+                let s_idx = edge
+                    .get("sourceHandle")
+                    .and_then(JsonValue::as_str)
+                    .and_then(|h| switch_branches.get(&(src, h)).copied())
+                    .or_else(|| node_indices.get(src).copied());
+                if let Some(s_idx) = s_idx {
+                    g.add_edge(s_idx, d_idx, "jdm_edge");
+                }
             }
         }
     } else if let Some(v1) = json_val.get("decision") {
@@ -479,58 +487,44 @@ fn attach_decision_table_node(
         .and_then(|c| c.get("passThrough"))
         .and_then(JsonValue::as_bool)
         .unwrap_or(false);
-    let n_idx = attach_child(
-        g,
-        root,
-        format!("jdm:decisionTableNode:hit={hit}:pt={pt}"),
-        "has_node",
-    );
-    let Some(obj) = content.and_then(JsonValue::as_object) else {
+    let label = format!("jdm:decisionTableNode:hit={hit}:pt={pt}");
+    let n_idx = attach_child(g, root, label, "has_node");
+    let Some(content) = content.filter(|c| c.is_object()) else {
         return n_idx;
     };
     let table_id = json_str(node, "id", "table");
-    let inputs: Vec<(String, Option<String>)> = obj
-        .get("inputs")
-        .and_then(JsonValue::as_array)
-        .into_iter()
-        .flatten()
+    let inputs: Vec<(&str, Option<&str>)> = json_arr(content, "inputs")
+        .iter()
         .filter_map(|i| {
-            let id = i.get("id")?.as_str()?.to_owned();
+            let id = i.get("id")?.as_str()?;
             let f = i
                 .get("field")
                 .and_then(JsonValue::as_str)
                 .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned);
+                .filter(|s| !s.is_empty());
             Some((id, f))
         })
         .collect();
-    let outputs: Vec<&str> = obj
-        .get("outputs")
-        .and_then(JsonValue::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|o| o.get("id")?.as_str())
+    let outputs: Vec<(&str, usize)> = json_arr(content, "outputs")
+        .iter()
+        .filter_map(|o| {
+            let id = o.get("id")?.as_str()?;
+            Some((
+                id,
+                attach_child(g, n_idx, "table_out_col".to_owned(), "has_out_col"),
+            ))
+        })
         .collect();
-    for (row_idx, row) in obj
-        .get("rules")
-        .and_then(JsonValue::as_array)
-        .into_iter()
-        .flatten()
-        .enumerate()
-    {
+    for (row_idx, row) in json_arr(content, "rules").iter().enumerate() {
         let Some(row_obj) = row.as_object() else {
             continue;
         };
         let terms: Vec<String> = inputs
             .iter()
-            .filter_map(|(col, field)| {
+            .filter_map(|&(col, field)| {
                 let t = row_obj.get(col)?.as_str()?.trim();
-                (!t.is_empty()).then(|| {
-                    field
-                        .as_deref()
-                        .map_or_else(|| format!("({t})"), |f| unary_cell_to_expr(f, t))
-                })
+                (!t.is_empty())
+                    .then(|| field.map_or_else(|| format!("({t})"), |f| unary_cell_to_expr(f, t)))
             })
             .collect();
         let expr_str = if terms.is_empty() {
@@ -540,15 +534,16 @@ fn attach_decision_table_node(
         };
         let norm = CanonicalNormalizer::normalize(&expr_str);
         let r_node = attach_child(g, n_idx, format!("row:{}", norm.digest), "has_row");
-        for out_id in &outputs {
-            if let Some(val) = row_obj.get(*out_id) {
+        for &(out_id, col_node) in &outputs {
+            if let Some(val) = row_obj.get(out_id) {
                 let text = val
                     .as_str()
                     .map(str::trim)
                     .map_or_else(|| val.to_string(), str::to_owned);
                 if !text.is_empty() {
                     let d = CanonicalNormalizer::normalize(&text).digest;
-                    attach_child(g, r_node, format!("row_out:{d}"), "row_output");
+                    let o_node = attach_child(g, r_node, format!("row_out:{d}"), "row_output");
+                    g.add_edge(o_node, col_node, "binds_col");
                 }
             }
         }
@@ -564,12 +559,10 @@ fn attach_decision_table_node(
 
 fn attach_expression_node(node: &JsonValue, g: &mut StructuralGraph, root: usize) -> usize {
     let n_idx = attach_child(g, root, "jdm:expressionNode".to_owned(), "has_node");
-    for item in node
-        .pointer("/content/expressions")
-        .and_then(JsonValue::as_array)
-        .into_iter()
-        .flatten()
-    {
+    let exprs: &[JsonValue] = node
+        .get("content")
+        .map_or(&[], |c| json_arr(c, "expressions"));
+    for item in exprs {
         if let Some(val) = item.get("value").and_then(JsonValue::as_str) {
             let d = CanonicalNormalizer::normalize(val).digest;
             attach_child(g, n_idx, format!("expr:{d}"), "has_expr");
@@ -578,30 +571,26 @@ fn attach_expression_node(node: &JsonValue, g: &mut StructuralGraph, root: usize
     n_idx
 }
 
-fn attach_switch_node(
+fn attach_switch_node<'a>(
     env: &ArtifactEnvelope,
-    node: &JsonValue,
+    node: &'a JsonValue,
     g: &mut StructuralGraph,
     root: usize,
     predicates: &mut Vec<ExtractedPredicate>,
+    switch_branches: &mut BTreeMap<(&'a str, &'a str), usize>,
 ) -> usize {
     let n_idx = attach_child(g, root, "jdm:switchNode".to_owned(), "has_node");
     let switch_id = json_str(node, "id", "switch");
-    for (idx, stmt) in node
-        .pointer("/content/statements")
-        .and_then(JsonValue::as_array)
-        .into_iter()
-        .flatten()
-        .enumerate()
-    {
-        if let Some(t) = stmt
-            .get("condition")
-            .and_then(JsonValue::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            let norm = CanonicalNormalizer::normalize(t);
-            attach_child(
+    let stmts: &[JsonValue] = node
+        .get("content")
+        .map_or(&[], |c| json_arr(c, "statements"));
+    for (idx, stmt) in stmts.iter().enumerate() {
+        let cond = json_str(stmt, "condition", "").trim();
+        let b_node = if cond.is_empty() {
+            attach_child(g, n_idx, "switch_cond:default".to_owned(), "has_branch")
+        } else {
+            let norm = CanonicalNormalizer::normalize(cond);
+            let b = attach_child(
                 g,
                 n_idx,
                 format!("switch_cond:{}", norm.digest),
@@ -613,6 +602,13 @@ fn attach_switch_node(
                 unit_id: format!("{}#{switch_id}#branch:{idx}", env.artifact_id),
                 normalized: norm,
             });
+            b
+        };
+        if let (Some(nid), Some(sid)) = (
+            node.get("id").and_then(JsonValue::as_str),
+            stmt.get("id").and_then(JsonValue::as_str),
+        ) {
+            switch_branches.insert((nid, sid), b_node);
         }
     }
     n_idx
