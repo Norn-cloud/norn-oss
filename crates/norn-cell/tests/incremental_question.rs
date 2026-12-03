@@ -20,9 +20,7 @@ use std::{cell::Cell, rc::Rc, time::Instant};
 
 struct CountedEngine(NativeEngine, Rc<Cell<(usize, usize)>>);
 impl SqlEngine for CountedEngine {
-    fn read_isolation(&self) -> norn_cell::engine::ReadIsolation {
-        self.0.read_isolation()
-    }
+    norn_cell::forward_sql_read_isolation!(0);
     fn definition_writes<T>(
         &self,
         f: impl FnOnce() -> Result<T, CellError>,

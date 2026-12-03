@@ -237,6 +237,10 @@ impl<S: SqlEngine> SqlEngine for FaultEngine<S> {
     fn read_isolation(&self) -> ReadIsolation {
         self.inner.read_isolation()
     }
+    fn read_snapshot<T>(&self, f: impl FnOnce() -> Result<T, CellError>) -> Result<T, CellError> {
+        self.live()?;
+        self.inner.read_snapshot(f)
+    }
 
     fn read_cache_revision(&self) -> Result<Option<(u64, u64)>, CellError> {
         self.live()?;

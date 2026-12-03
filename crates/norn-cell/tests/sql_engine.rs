@@ -189,9 +189,7 @@ impl MeasuredEngine {
 }
 
 impl SqlEngine for MeasuredEngine {
-    fn read_isolation(&self) -> norn_cell::engine::ReadIsolation {
-        self.native.read_isolation()
-    }
+    norn_cell::forward_sql_read_isolation!(native);
     fn external_data_version(&self) -> Result<Option<u64>, CellError> {
         self.native.external_data_version()
     }
@@ -1256,9 +1254,7 @@ impl SqlEngine for PlatformTables {
     fn platform_table_globs(&self) -> &'static [&'static str] {
         &["_cf_*", "__cf_*"]
     }
-    fn read_isolation(&self) -> norn_cell::engine::ReadIsolation {
-        self.0.read_isolation()
-    }
+    norn_cell::forward_sql_read_isolation!(0);
     fn definition_writes<T>(
         &self,
         f: impl FnOnce() -> Result<T, CellError>,

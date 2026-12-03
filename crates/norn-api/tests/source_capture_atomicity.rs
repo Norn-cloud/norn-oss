@@ -39,7 +39,7 @@ mod tests {
     use norn_api::pull::{Limits, Pull, PullProfile, Watermark, observation};
     use norn_api::scope::CellScope;
     use norn_api::sources::{RUN_LEASE_MS, Sources, Step, Trigger};
-    use norn_cell::engine::{NativeEngine, ReadIsolation, SqlEngine, SqlValue};
+    use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
     use norn_cell::mapping_bundle::MappingInput;
     use norn_cell::source_cursor::CursorAdvanceSpec;
     use norn_cell::{
@@ -101,9 +101,7 @@ mod tests {
             self.inner.platform_table_globs()
         }
 
-        fn read_isolation(&self) -> ReadIsolation {
-            self.inner.read_isolation()
-        }
+        norn_cell::forward_sql_read_isolation!(inner);
 
         fn read_cache_revision(&self) -> Result<Option<(u64, u64)>, CellError> {
             self.inner.read_cache_revision()
