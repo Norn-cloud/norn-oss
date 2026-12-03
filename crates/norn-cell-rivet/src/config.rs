@@ -286,16 +286,17 @@ fn resolve_host_profile(raw: Result<&str, &std::env::VarError>) -> (HostProfile,
             tracing::error!("NORN_HOST_PROFILE is not valid UTF-8; host will fail closed");
             (HostProfile::Standard, true)
         }
-        Ok(raw) => match HostProfile::parse(raw) {
-            Some(profile) => (profile, false),
-            None => {
+        Ok(raw) => {
+            if let Some(profile) = HostProfile::parse(raw) {
+                (profile, false)
+            } else {
                 tracing::error!(
                     value = %raw,
                     "NORN_HOST_PROFILE is not recognized; host will fail closed"
                 );
                 (HostProfile::Standard, true)
             }
-        },
+        }
     }
 }
 

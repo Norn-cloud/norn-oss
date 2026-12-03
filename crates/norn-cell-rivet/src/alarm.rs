@@ -229,18 +229,12 @@ impl Alarm {
     /// Storage or scheduling errors.
     pub async fn resync<A: Actor>(&self, ctx: &Ctx<A>) -> Result<()> {
         let mut armed = self.lock.lock().await;
-        match self.row(ctx.sql()).await? {
-            Some(row) => {
-                *armed = None;
-                arm(ctx, row.at).await?;
-                *armed = Some(row.generation);
-                Ok(())
-            }
-            None => {
-                *armed = None;
-                Ok(())
-            }
+        *armed = None;
+        if let Some(row) = self.row(ctx.sql()).await? {
+            arm(ctx, row.at).await?;
+            *armed = Some(row.generation);
         }
+        Ok(())
     }
 
     /// The trigger fired at `now`: run `handler` when the alarm is due.
