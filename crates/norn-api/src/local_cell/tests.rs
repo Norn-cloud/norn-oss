@@ -1922,14 +1922,23 @@ fn only_sets_that_accept_function_receipts_change_their_served_model() -> TestRe
         let accepts = artifacts
             .as_ref()
             .is_ok_and(|set| crate::action_admission::accepts_function_receipts(set));
-        let (Some(recorded), true, Ok(artifacts)) = (recorded, accepts, artifacts) else {
+        let has_mapping = artifacts.as_ref().is_ok_and(|set| {
+            set.iter()
+                .any(|env| env.kind() == norn_ir::ArtifactKind::Mapping)
+        });
+        let (Some(recorded), true, Ok(artifacts)) = (recorded, accepts || has_mapping, artifacts)
+        else {
             assert_eq!(now, then, "{name} changed its served model");
             continue;
         };
-        receipt_rows.push(name.as_str());
         let served = crate::kernel_set::serving_model(artifacts)?;
+        let serving = crate::action_admission::Serving::of(&served);
+        if accepts {
+            receipt_rows.push(name.as_str());
+            assert!(serving.function_commands, "{name}");
+        }
         assert!(
-            crate::action_admission::Serving::of(&served).function_commands,
+            !has_mapping || serving.serves_observed_tombstone(),
             "{name}"
         );
         assert_ne!(served.model_hash(), recorded, "{name}");

@@ -42,6 +42,18 @@ fn batch(writes: Vec<FactWriteRow>) -> CommitBatch {
         ..CommitBatch::default()
     }
 }
+fn at_batch(logical_time: u64, writes: Vec<FactWriteRow>) -> CommitBatch {
+    CommitBatch {
+        logical_time,
+        ..batch(writes)
+    }
+}
+fn ev_batch(events: Vec<Value>, writes: Vec<FactWriteRow>) -> CommitBatch {
+    CommitBatch {
+        events,
+        ..batch(writes)
+    }
+}
 fn put(ty: &str, key: &str, value: &str) -> FactWriteRow {
     FactWriteRow::Put {
         object_type: ty.to_owned(),
@@ -144,10 +156,10 @@ fn knowledge_cutoff_retains_old_inputs_after_correction_and_restart() {
     let mut store = CellStore::open(&path, model(), StoreOptions::default()).expect("store");
     for (time, value) in [(100, "73.5"), (300, "72")] {
         store
-            .commit(&CommitBatch {
-                logical_time: time,
-                ..batch(vec![put("proof.Item", "measurement", value)])
-            })
+            .commit(&at_batch(
+                time,
+                vec![put("proof.Item", "measurement", value)],
+            ))
             .expect("append measurement incarnation");
     }
     drop(store);
@@ -190,19 +202,16 @@ fn knowledge_cutoff_authenticates_deletions_and_refuses_cross_world_inputs() {
 
     let mut store = CellStore::open_in_memory(model()).expect("store");
     store
-        .commit(&CommitBatch {
-            logical_time: 100,
-            ..batch(vec![put("proof.Item", "item", "known")])
-        })
+        .commit(&at_batch(100, vec![put("proof.Item", "item", "known")]))
         .expect("seed");
     store
-        .commit(&CommitBatch {
-            logical_time: 300,
-            ..batch(vec![FactWriteRow::Delete {
+        .commit(&at_batch(
+            300,
+            vec![FactWriteRow::Delete {
                 object_type: "proof.Item".into(),
                 key: "item".into(),
-            }])
-        })
+            }],
+        ))
         .expect("delete");
     let limits = ReactiveLimits::from_profile(&norn_ir::ResourceLimitProfile::norn_limits_v1());
     let fact = FactKey::new("proof.Item", "item");
@@ -235,17 +244,9 @@ fn knowledge_cutoff_budgets_proofs_before_decoding_and_rejects_corrupt_receipts(
     let path = directory.path().join("cell.sqlite");
     let mut store = CellStore::open(&path, model(), StoreOptions::default()).expect("store");
     let original = store
-        .commit(&CommitBatch {
-            logical_time: 300,
-            ..batch(vec![put("proof.Item", "item", "late")])
-        })
+        .commit(&at_batch(300, vec![put("proof.Item", "item", "late")]))
         .expect("seed");
-    store
-        .commit(&CommitBatch {
-            logical_time: 301,
-            ..batch(vec![])
-        })
-        .expect("frontier");
+    store.commit(&at_batch(301, vec![])).expect("frontier");
     let connection = rusqlite::Connection::open(path).expect("corruption fixture");
     connection
         .execute(
@@ -338,10 +339,7 @@ proptest! {
         use norn_kernel::{FactKey, LogicalTime};
 
         let mut store = CellStore::open_in_memory(model()).expect("store");
-        store.commit(&CommitBatch {
-            logical_time: first_recorded_at,
-            ..batch(vec![put("proof.Item", "item", &original.to_string())])
-        }).expect("original input");
+        store.commit(&at_batch(first_recorded_at, vec![put("proof.Item", "item", &original.to_string())])).expect("original input");
         let limits = ReactiveLimits::from_profile(&norn_ir::ResourceLimitProfile::norn_limits_v1());
         let fact = FactKey::new("proof.Item", "item");
         let mut recorded_at = first_recorded_at;
@@ -349,10 +347,7 @@ proptest! {
         for correction in corrections {
             recorded_at = recorded_at.checked_add(1).expect("bounded clock");
             version = version.checked_add(1).expect("bounded history");
-            store.commit(&CommitBatch {
-                logical_time: recorded_at,
-                ..batch(vec![put("proof.Item", "item", &correction.to_string())])
-            }).expect("append correction");
+            store.commit(&at_batch(recorded_at, vec![put("proof.Item", "item", &correction.to_string())])).expect("append correction");
             let read = |version, at| store.read().object_at_version_known_at_with_budget(
                 MAIN_WORLD, &fact, version, LogicalTime::from_millis(at),
                 &mut DecodeBudget::new(&limits),
@@ -430,10 +425,7 @@ fn direct_modified_snapshot_substitution_refuses_atomically() {
         } else {
             event
         };
-        let forged = CommitBatch {
-            events: vec![event],
-            ..batch(vec![put("proof.Item", "item", "two")])
-        };
+        let forged = ev_batch(vec![event], vec![put("proof.Item", "item", "two")]);
         assert!(matches!(
             store.commit(&forged),
             Err(CellError::HistoricalValueUnproven(_))
@@ -447,10 +439,10 @@ fn direct_modified_snapshot_substitution_refuses_atomically() {
         ));
     }
     store
-        .commit(&CommitBatch {
-            events: vec![modified("one", "two", 1, 2)],
-            ..batch(vec![put("proof.Item", "item", "two")])
-        })
+        .commit(&ev_batch(
+            vec![modified("one", "two", 1, 2)],
+            vec![put("proof.Item", "item", "two")],
+        ))
         .expect("authentic snapshots");
 }
 
@@ -535,10 +527,10 @@ fn authentic_trigger_does_not_authenticate_unrelated_rule_detail() {
         json!({"op":"created","key":{"objectType":"proof.Item","key":"item"},"values":{"value":"public"}}),
     );
     store
-        .commit(&CommitBatch {
-            events: vec![trigger.clone()],
-            ..batch(vec![put("proof.Item", "item", "public")])
-        })
+        .commit(&ev_batch(
+            vec![trigger.clone()],
+            vec![put("proof.Item", "item", "public")],
+        ))
         .expect("public trigger");
     let rule = |key: &str, event: Value| FactWriteRow::Put {
         object_type: "norn.RuleRun".to_owned(),
@@ -693,10 +685,10 @@ fn export_envelope_hash_does_not_authenticate_substituted_snapshots() {
         .commit(&batch(vec![put("proof.Item", "item", "one")]))
         .expect("seed");
     store
-        .commit(&CommitBatch {
-            events: vec![modified("one", "two", 1, 2)],
-            ..batch(vec![put("proof.Item", "item", "two")])
-        })
+        .commit(&ev_batch(
+            vec![modified("one", "two", 1, 2)],
+            vec![put("proof.Item", "item", "two")],
+        ))
         .expect("authentic change");
     let mut record = store.export_record(2).expect("journal").expect("record");
     record.entries[0]
@@ -751,10 +743,10 @@ fn all_value_event_kinds_require_the_emitting_commit_before_disclosure() {
             } else {
                 event
             };
-            let outcome = store.commit(&CommitBatch {
-                events: vec![event],
-                ..batch(vec![put("proof.Item", "item", "two")])
-            });
+            let outcome = store.commit(&ev_batch(
+                vec![event],
+                vec![put("proof.Item", "item", "two")],
+            ));
             if matches!(op, "created" | "modified") {
                 assert!(matches!(
                     outcome,
@@ -791,10 +783,10 @@ fn all_value_event_kinds_require_the_emitting_commit_before_disclosure() {
                 event
             };
             store
-                .commit(&CommitBatch {
-                    events: vec![event],
-                    ..batch(vec![put("proof.Item", "item", "two")])
-                })
+                .commit(&ev_batch(
+                    vec![event],
+                    vec![put("proof.Item", "item", "two")],
+                ))
                 .expect("authentic proof");
             let entry = store
                 .read()
@@ -826,10 +818,10 @@ fn created_proofs_use_the_writer_contract_for_defaults_and_nullable_fields() {
             event
         };
         store
-            .commit(&CommitBatch {
-                events: vec![event.clone()],
-                ..batch(vec![put("proof.Defaulted", "item", "public")])
-            })
+            .commit(&ev_batch(
+                vec![event.clone()],
+                vec![put("proof.Defaulted", "item", "public")],
+            ))
             .expect("created");
         let reader = store.read();
         let mut entry = reader.ledger(0).expect("ledger").pop().expect("entry");
@@ -896,10 +888,10 @@ fn shared_history_accessor_refuses_each_forged_fact_and_masks_opaque_text() {
                 event
             };
             store
-                .commit(&CommitBatch {
-                    events: vec![event],
-                    ..batch(vec![put("proof.Item", "item", "two")])
-                })
+                .commit(&ev_batch(
+                    vec![event],
+                    vec![put("proof.Item", "item", "two")],
+                ))
                 .expect("authentic");
             let reader = store.read();
             let mut entry = reader.ledger(0).expect("entries").pop().expect("entry");
@@ -931,12 +923,12 @@ fn shared_history_accessor_refuses_each_forged_fact_and_masks_opaque_text() {
     }
     let mut store = CellStore::open_in_memory(model()).expect("store");
     store
-        .commit(&CommitBatch {
-            events: vec![runtime(
+        .commit(&ev_batch(
+            vec![runtime(
                 json!({"type":"command.result","message":"unrelated classified scalar"}),
             )],
-            ..batch(vec![put("proof.Item", "item", "public")])
-        })
+            vec![put("proof.Item", "item", "public")],
+        ))
         .expect("opaque durability record");
     let entry = store
         .read()
@@ -983,13 +975,13 @@ fn seed_summary_preserves_creation_proofs_and_markings_after_replay() {
         .expect("object")
         .insert("message".to_owned(), Value::from("unproven free text"));
     store
-        .commit(&CommitBatch {
-            events: vec![event],
-            ..batch(vec![
+        .commit(&ev_batch(
+            vec![event],
+            vec![
                 put("proof.Item", "public", "public value"),
                 put("proof.Input", "private", "private value"),
-            ])
-        })
+            ],
+        ))
         .expect("seed");
     let record = store.export_record(1).expect("export").expect("record");
     let rebuilt = CellStore::rebuild_export_history(
@@ -1035,9 +1027,9 @@ fn seed_summary_uses_receipt_snapshots_not_decoded_observation_payloads() {
             {"objectType":"proof.Item","key":claimed_key}
         ]}));
         store
-            .commit(&CommitBatch {
-                events: vec![summary.clone()],
-                ..batch(vec![
+            .commit(&ev_batch(
+                vec![summary.clone()],
+                vec![
                     FactWriteRow::Put {
                         object_type: "proof.Observed".to_owned(),
                         key: "source".to_owned(),
@@ -1047,8 +1039,8 @@ fn seed_summary_uses_receipt_snapshots_not_decoded_observation_payloads() {
                         )]),
                     },
                     put("proof.Item", "item", "actual committed value"),
-                ])
-            })
+                ],
+            ))
             .expect("durability record");
         let reader = store.read();
         let entry = reader.ledger(0).expect("entries").pop().expect("entry");
@@ -1075,13 +1067,13 @@ fn seed_summary_cannot_substitute_omit_duplicate_or_reorder_creations() {
     for objects in claims {
         let mut store = CellStore::open_in_memory(model()).expect("store");
         store
-            .commit(&CommitBatch {
-                events: vec![runtime(json!({"type":"seed.loaded","objects":objects}))],
-                ..batch(vec![
+            .commit(&ev_batch(
+                vec![runtime(json!({"type":"seed.loaded","objects":objects}))],
+                vec![
                     put("proof.Item", "one", "first"),
                     put("proof.Item", "two", "second"),
-                ])
-            })
+                ],
+            ))
             .expect("durability record");
         let reader = store.read();
         let entry = reader.ledger(0).expect("entries").pop().expect("entry");
@@ -1103,16 +1095,16 @@ fn seed_summary_requires_new_creations_in_its_own_receipt() {
             .commit(&batch(vec![put("proof.Item", "item", "original")]))
             .expect("existing object");
         store
-            .commit(&CommitBatch {
-                events: vec![runtime(json!({"type":"seed.loaded","objects":[
+            .commit(&ev_batch(
+                vec![runtime(json!({"type":"seed.loaded","objects":[
                     {"objectType":"proof.Item","key":"item"}
                 ]}))],
-                ..batch(if updating {
+                if updating {
                     vec![put("proof.Item", "item", "updated")]
                 } else {
                     Vec::new()
-                })
-            })
+                },
+            ))
             .expect("durability record");
         let reader = store.read();
         let entry = reader.ledger(0).expect("entries").pop().expect("entry");
@@ -1129,12 +1121,12 @@ fn seed_summary_requires_new_creations_in_its_own_receipt() {
 fn seed_summary_keeps_the_existing_history_proof_byte_budget() {
     let mut store = CellStore::open_in_memory(model()).expect("store");
     store
-        .commit(&CommitBatch {
-            events: vec![runtime(json!({"type":"seed.loaded","objects":[
+        .commit(&ev_batch(
+            vec![runtime(json!({"type":"seed.loaded","objects":[
                 {"objectType":"proof.Item","key":"large"}
             ]}))],
-            ..batch(vec![put("proof.Item", "large", &"x".repeat(1024 * 1024))])
-        })
+            vec![put("proof.Item", "large", &"x".repeat(1024 * 1024))],
+        ))
         .expect("large creation");
     let reader = store.read();
     let entry = reader.ledger(0).expect("entries").pop().expect("entry");
@@ -1156,10 +1148,10 @@ fn created_and_set_replay_cannot_authorize_a_substituted_export_payload() {
                 .expect("seed");
         }
         store
-            .commit(&CommitBatch {
-                events: vec![granular(op, "two")],
-                ..batch(vec![put("proof.Item", "item", "two")])
-            })
+            .commit(&ev_batch(
+                vec![granular(op, "two")],
+                vec![put("proof.Item", "item", "two")],
+            ))
             .expect("authentic");
         let count = store.export_commit_count().expect("head");
         let mut records = (1..=count)
@@ -1206,10 +1198,7 @@ fn untyped_finding_payload_is_masked_by_the_shared_accessor_after_verified_repla
         norn_ir::DataQualityFindingStatus::Open,
     )
     .expect("canonical finding");
-    store.commit(&CommitBatch {
-        events: vec![norn_ir::runtime_object! { "op" => "data_quality_finding", "fact" => norn_ir::runtime::encode(&finding).expect("finding encodes") }],
-        ..batch(vec![put("proof.Item", "item", "public")])
-    }).expect("durability record");
+    store.commit(&ev_batch(vec![norn_ir::runtime_object! { "op" => "data_quality_finding", "fact" => norn_ir::runtime::encode(&finding).expect("finding encodes") }], vec![put("proof.Item", "item", "public")])).expect("durability record");
     let record = store.export_record(1).expect("export").expect("present");
     let rebuilt = CellStore::rebuild_export_history(
         NativeEngine::open_in_memory().expect("engine"),
@@ -1248,10 +1237,10 @@ fn other_value_bearing_history_kinds_cannot_borrow_public_receipt_labels() {
     for payload in payloads {
         let mut store = CellStore::open_in_memory(model()).expect("store");
         store
-            .commit(&CommitBatch {
-                events: vec![runtime(payload)],
-                ..batch(vec![put("proof.Item", "item", "public")])
-            })
+            .commit(&ev_batch(
+                vec![runtime(payload)],
+                vec![put("proof.Item", "item", "public")],
+            ))
             .expect("durability record");
         let reader = store.read();
         let entry = reader.ledger(0).expect("entry").pop().expect("present");
@@ -1399,14 +1388,14 @@ fn transition_and_deletion_require_actual_adjacent_mutations() {
         runtime(json!({"op":"deleted","key":{"objectType":"proof.State","key":"state"}})),
     ] {
         store
-            .commit(&CommitBatch {
-                events: vec![event],
-                ..batch(vec![FactWriteRow::Put {
+            .commit(&ev_batch(
+                vec![event],
+                vec![FactWriteRow::Put {
                     object_type: "proof.State".to_owned(),
                     key: "state".to_owned(),
                     values: approved.values.clone(),
-                }])
-            })
+                }],
+            ))
             .expect("untrusted event retained");
         let forged = store
             .read()
@@ -1599,10 +1588,10 @@ fn duplicate_fact_events_refuse_atomically_including_observed_wrappers() {
         let event = granular(op, "two");
         let duplicate = runtime(json!({"op":"observed_fact","event":event}));
         assert!(matches!(
-            store.commit(&CommitBatch {
-                events: vec![event, duplicate],
-                ..batch(vec![put("proof.Item", "item", "two")])
-            }),
+            store.commit(&ev_batch(
+                vec![event, duplicate],
+                vec![put("proof.Item", "item", "two")]
+            )),
             Err(CellError::HistoricalValueUnproven(_))
         ));
         assert_eq!(
@@ -1613,10 +1602,10 @@ fn duplicate_fact_events_refuse_atomically_including_observed_wrappers() {
                 .expect("no partial writes, proofs, events or receipts")
         );
         store
-            .commit(&CommitBatch {
-                events: vec![granular(op, "two")],
-                ..batch(vec![put("proof.Item", "item", "two")])
-            })
+            .commit(&ev_batch(
+                vec![granular(op, "two")],
+                vec![put("proof.Item", "item", "two")],
+            ))
             .expect("one matching event");
     }
 }
@@ -1637,10 +1626,10 @@ fn created_requires_absence_and_accepts_tombstone_recreation_after_replay() {
                 event
             };
             assert!(matches!(
-                store.commit(&CommitBatch {
-                    events: vec![event],
-                    ..batch(vec![put("proof.Item", "item", value)])
-                }),
+                store.commit(&ev_batch(
+                    vec![event],
+                    vec![put("proof.Item", "item", value)]
+                )),
                 Err(CellError::HistoricalValueUnproven(_))
             ));
             assert_eq!(before, store.read().dump().expect("unchanged"));
@@ -1652,10 +1641,10 @@ fn created_requires_absence_and_accepts_tombstone_recreation_after_replay() {
             }]))
             .expect("delete");
         store
-            .commit(&CommitBatch {
-                events: vec![granular("created", "two")],
-                ..batch(vec![put("proof.Item", "item", "two")])
-            })
+            .commit(&ev_batch(
+                vec![granular("created", "two")],
+                vec![put("proof.Item", "item", "two")],
+            ))
             .expect("genuine recreation");
         let records = (1..=3)
             .map(|seq| store.export_record(seq).expect("export").expect("record"))
@@ -1983,12 +1972,7 @@ fn knowledge_selection_retains_tombstones_absence_and_budget_refusal() {
             },
         ),
     ] {
-        store
-            .commit(&CommitBatch {
-                logical_time: time,
-                ..batch(vec![write])
-            })
-            .expect("append");
+        store.commit(&at_batch(time, vec![write])).expect("append");
     }
     let limits = ReactiveLimits::from_profile(&norn_ir::ResourceLimitProfile::norn_limits_v1());
     let read = |at, budget: &mut DecodeBudget| {
@@ -2051,10 +2035,7 @@ fn historical_revision_reproduces_real_prefixes_and_refuses_future_or_unbudgeted
     use norn_kernel::LogicalTime;
     let mut store = CellStore::open_in_memory(model()).expect("store");
     store
-        .commit(&CommitBatch {
-            logical_time: 10,
-            ..batch(vec![])
-        })
+        .commit(&at_batch(10, vec![]))
         .expect("event-free commit");
     let old = store.verified_head().expect("actual old prefix");
     store
@@ -2117,13 +2098,13 @@ proptest! {
         use norn_cell::{HistoricalEvidence, KnowledgeCutoff};
         use norn_kernel::LogicalTime;
         let mut store=CellStore::open_in_memory(model()).expect("store");
-        store.commit(&CommitBatch{logical_time:10,..batch(vec![put("proof.Item","item",&original.to_string())])}).expect("original");
+        store.commit(&at_batch(10, vec![put("proof.Item","item",&original.to_string())])).expect("original");
         let limits=ReactiveLimits::from_profile(&norn_ir::ResourceLimitProfile::norn_limits_v1());
         let HistoricalEvidence::Found(initial)=store.read().fact_evidence_known_at_with_budget(MAIN_WORLD,"proof.Item","item",KnowledgeCutoff{recorded_at:LogicalTime::from_millis(10),frontier:1},&mut DecodeBudget::new(&limits)).expect("initial proof") else {return Err(TestCaseError::fail("initial proof lost"))};
         let initial=serde_json::to_vec(&*initial).expect("initial evidence bytes");
         for (time,correction) in (11u64..).zip(corrections) {
             let recorded=if same_clock {10} else {time};
-            store.commit(&CommitBatch{logical_time:recorded,..batch(vec![put("proof.Item","item",&correction.to_string())])}).expect("correction");
+            store.commit(&at_batch(recorded, vec![put("proof.Item","item",&correction.to_string())])).expect("correction");
             let HistoricalEvidence::Found(old)=store.read().fact_evidence_known_at_with_budget(MAIN_WORLD,"proof.Item","item",KnowledgeCutoff{recorded_at:LogicalTime::from_millis(10),frontier:1},&mut DecodeBudget::new(&limits)).expect("old answer") else {return Err(TestCaseError::fail("old answer lost"))};
             prop_assert_eq!(serde_json::to_vec(&*old).expect("reproduced evidence bytes"),initial.clone());
             prop_assert_eq!(old.snapshot().version,1);

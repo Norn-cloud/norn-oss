@@ -2268,11 +2268,12 @@ impl<E: SqlEngine> CellStore<E> {
                     record,
                     &install.installed.canonical_set,
                 )?;
-                crate::export_journal::restore_late_source_evidence(
+                crate::export_journal::restore_late_source_evidence_with_events(
                     &store.read(),
                     seq,
                     &record.pending_observations,
                     &record.source_evidence,
+                    &record.batch.events,
                 )?;
                 if store.install_retained_definitions(record)? != install.installed {
                     return Err(refused());
@@ -2287,11 +2288,12 @@ impl<E: SqlEngine> CellStore<E> {
                 }
                 Span::check_non_install(pending_atomic.as_ref(), record)?;
                 restore_input(&mut store, record)?;
-                crate::export_journal::restore_late_source_evidence(
+                crate::export_journal::restore_late_source_evidence_with_events(
                     &store.read(),
                     seq,
                     &record.pending_observations,
                     &record.source_evidence,
+                    &record.batch.events,
                 )?;
                 let outcome = store.commit_retained_batch(record)?;
                 if !matches!(outcome, CommitOutcome::Committed(_))
@@ -2374,9 +2376,9 @@ pub(crate) fn restore_input<E: SqlEngine>(
             )?;
         }
     }
-    // This compares the kind, consumption reference, full payload, order and
-    // run history using the same preimage codec as the normal commit journal.
-    if crate::export_journal::consumed_input(&store.read(), record.batch.consumes.as_ref())?
+    let legacy =
+        record.storage_version.unwrap_or(1) < crate::link_claim_frontier::FRONTIER_STORAGE_VERSION;
+    if crate::export_journal::consumed_input_for_commit(&store.read(), &record.batch, legacy)?
         .as_ref()
         != record.consumed_input.as_ref()
     {

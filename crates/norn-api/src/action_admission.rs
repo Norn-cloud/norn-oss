@@ -11,7 +11,16 @@ use std::collections::{BTreeMap, BTreeSet};
 /// # Errors
 /// Tenant declarations using SQLite-equivalent reserved names or invalid models refuse.
 pub fn prepare_action_model(model: &norn_cell::Model) -> Result<norn_cell::Model, Refusal> {
-    prepare(model, false, false)
+    prepare(model, false, false, false)
+}
+
+/// Whether a cell's stored model serves `norn.ObservedTombstone` records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObservedTombstone {
+    /// No tombstone record type is registered in the stored model.
+    Absent,
+    /// `norn.ObservedTombstone` is registered for mapping deletes.
+    Served,
 }
 
 /// What a cell's stored model serves, which the model of every later
@@ -25,6 +34,8 @@ pub struct Serving {
     /// inputs, so a rollback never orphans stored values.
     pub principal_inputs: bool,
     pub function_commands: bool,
+    /// The kernel's `norn.ObservedTombstone` record type for mapping deletes.
+    pub observed_tombstone: ObservedTombstone,
 }
 
 impl Serving {
@@ -33,7 +44,14 @@ impl Serving {
         actions: true,
         principal_inputs: false,
         function_commands: false,
+        observed_tombstone: ObservedTombstone::Absent,
     };
+
+    /// Whether this model serves `norn.ObservedTombstone`.
+    #[must_use]
+    pub const fn serves_observed_tombstone(self) -> bool {
+        matches!(self.observed_tombstone, ObservedTombstone::Served)
+    }
 
     /// What `model` serves.
     #[must_use]
@@ -41,6 +59,9 @@ impl Serving {
         let call_record = model
             .object_types()
             .find(|declared| declared.name.as_str() == norn_kernel::ACTION_CALL_TYPE);
+        let has_tombstone = model.object_types().any(|declared| {
+            declared.name.as_str() == norn_kernel::snapshot_observe::OBSERVED_TOMBSTONE_TYPE
+        });
         Self {
             actions: call_record.is_some(),
             principal_inputs: call_record.is_some_and(|record| {
@@ -52,6 +73,11 @@ impl Serving {
             function_commands: model.object_types().any(|declared| {
                 declared.name.as_str() == norn_cell::function_receipt::FUNCTION_COMMAND_TYPE
             }),
+            observed_tombstone: if has_tombstone {
+                ObservedTombstone::Served
+            } else {
+                ObservedTombstone::Absent
+            },
         }
     }
 }
@@ -94,6 +120,7 @@ pub fn prepare_action_model_keeping(
         model,
         declares_principal_inputs(artifacts) || kept.principal_inputs,
         accepts_function_receipts(artifacts) || kept.function_commands,
+        declares_mappings(artifacts) || kept.serves_observed_tombstone(),
     )
 }
 
@@ -104,17 +131,20 @@ pub fn prepare_action_model_installed(
 ) -> Result<norn_cell::Model, Refusal> {
     let principal = declares_principal_inputs(artifacts);
     let function = accepts_function_receipts(artifacts);
-    for (principal, function) in [
-        (principal, function),
-        (true, function),
-        (principal, true),
-        (true, true),
-        (principal, false),
-        (true, false),
-    ] {
-        let candidate = prepare(model, principal, function)?;
-        if candidate.model_hash() == model_hash {
-            return Ok(candidate);
+    let tombstone = declares_mappings(artifacts);
+    for observed_tombstone in [tombstone, !tombstone] {
+        for (principal, function) in [
+            (principal, function),
+            (true, function),
+            (principal, true),
+            (true, true),
+            (principal, false),
+            (true, false),
+        ] {
+            let candidate = prepare(model, principal, function, observed_tombstone)?;
+            if candidate.model_hash() == model_hash {
+                return Ok(candidate);
+            }
         }
     }
     Err(Refusal::host(format!(
@@ -147,6 +177,12 @@ pub fn accepts_function_receipts(artifacts: &[ArtifactEnvelope]) -> bool {
     })
 }
 
+fn declares_mappings(artifacts: &[ArtifactEnvelope]) -> bool {
+    artifacts
+        .iter()
+        .any(|artifact| artifact.kind() == ArtifactKind::Mapping)
+}
+
 fn declares_principal_inputs(artifacts: &[ArtifactEnvelope]) -> bool {
     artifacts.iter().any(|artifact| {
         artifact.kind() == ArtifactKind::Rule
@@ -161,6 +197,7 @@ fn prepare(
     model: &norn_cell::Model,
     principal_inputs: bool,
     function_commands: bool,
+    observed_tombstone: bool,
 ) -> Result<norn_cell::Model, Refusal> {
     let mut snapshot = model.definitions_snapshot();
     let declared = snapshot.object_types.iter().map(|ty| ty.name.as_str());
@@ -170,8 +207,6 @@ fn prepare(
     {
         return Err(Refusal::invalid("reserved kernel object type"));
     }
-    // The call record's `principalInputs`, only for a set that declares
-    // principal inputs or a cell that already records them.
     snapshot.object_types.extend(if principal_inputs {
         norn_cell::kernel_record_types_recording_principal_inputs()
     } else {
@@ -181,6 +216,11 @@ fn prepare(
         snapshot
             .object_types
             .push(norn_cell::function_command_record_type());
+    }
+    if observed_tombstone {
+        snapshot
+            .object_types
+            .push(norn_cell::observed_tombstone_record_type());
     }
     norn_cell::Model::from_snapshot(&snapshot).map_err(Refusal::host)
 }
@@ -486,83 +526,75 @@ pub(crate) fn target_version<E: norn_cell::engine::SqlEngine>(
 
 #[cfg(test)]
 mod tests {
-    use super::RetainedActions;
-    use crate::scope::CellScope;
+    use super::*;
     use norn_checker::entity_scopes::ScopedView;
     use norn_checker::{
-        CheckReceipt, EntityArtifactSetContext, ReceiptSources, check_artifact_set_with_receipt,
+        CheckReceipt, CheckedArtifactSet, EntityArtifactSetContext, ReceiptSources,
+        check_artifact_set_with_receipt,
     };
-    use norn_ir::{ArtifactEnvelope, ResourceLimitProfile, RuntimeValue};
+    use norn_ir::ResourceLimitProfile;
     use serde_json::{Value, json};
-    use std::collections::BTreeSet;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-    fn envelope(
-        id: &str,
-        kind: &str,
-        scope: &Value,
-        payload: &Value,
-    ) -> serde_json::Result<ArtifactEnvelope> {
+    fn envelope(id: &str, kind: &str, scope: &Value, payload: &Value) -> ArtifactEnvelope {
         serde_json::from_value(json!({
             "irVersion": "0.1", "artifactId": id, "kind": kind, "namespace": "retail", "name": id,
             "version": "1.0.0", "lifecycle": "draft", "scope": scope, "dependencies": [],
             "provenance": { "source": "authoring_sdk" }, "payload": payload
         }))
+        .expect("artifact envelope")
     }
 
     /// A broader writer of a narrower extension's property, as a set admitted
     /// before scoped admission retains it.
-    fn legacy_set() -> serde_json::Result<Vec<ArtifactEnvelope>> {
-        let sku = json!({ "entityVersion": "2.0", "objectType": {
-            "name": "retail.Sku",
-            "properties": [{ "id": "sku_code", "type": { "kind": "text" } }],
-            "identity": [{ "name": "primary", "properties": ["sku_code"] }]
-        } });
-        let extension = json!({ "entityVersion": "2.0", "objectTypeExtension": {
-            "namespace": "acme",
-            "target": "retail.Sku",
-            "properties": [{ "id": "acme__secret_tag", "type": { "kind": "text" }, "constraints": { "nullable": true } }]
-        } });
+    fn legacy_set() -> Vec<ArtifactEnvelope> {
+        let sku = json!({
+            "entityVersion": "2.0",
+            "objectType": {
+                "name": "retail.Sku",
+                "properties": [{ "id": "sku_code", "type": { "kind": "text" } }],
+                "identity": [{ "name": "primary", "properties": ["sku_code"] }]
+            }
+        });
+        let extension = json!({
+            "entityVersion": "2.0",
+            "objectTypeExtension": {
+                "namespace": "acme",
+                "target": "retail.Sku",
+                "properties": [{ "id": "acme__secret_tag", "type": { "kind": "text" }, "constraints": { "nullable": true } }]
+            }
+        });
         let writer = json!({
-            "actionId": "retail.write_secret",
-            "scopeRequired": ["orgId", "environmentId"],
-            "idempotent": true,
-            "ledgered": true,
+            "actionId": "retail.write_secret", "scopeRequired": ["orgId", "environmentId"],
+            "idempotent": true, "ledgered": true,
             "inputSchema": {
                 "type": "object",
                 "properties": { "sku_code": { "type": "string" }, "acme__secret_tag": { "type": "string" } },
-                "required": ["sku_code"],
-                "additionalProperties": false
+                "required": ["sku_code"], "additionalProperties": false
             },
             "outputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
             "effectProgram": {
-                "kind": "upsert_input_object",
-                "objectKind": "retail.Sku",
-                "objectIdField": "sku_code",
-                "entityArtifactId": "retail.Sku.entity",
-                "entityArtifactVersion": "1.0.0"
+                "kind": "upsert_input_object", "objectKind": "retail.Sku",
+                "objectIdField": "sku_code", "entityArtifactId": "retail.Sku.entity", "entityArtifactVersion": "1.0.0"
             },
-            "writes": [
-                { "entityKind": "retail.Sku", "change": "created" },
-                { "entityKind": "retail.Sku", "change": "modified" }
-            ]
+            "writes": [{ "entityKind": "retail.Sku", "change": "created" }, { "entityKind": "retail.Sku", "change": "modified" }]
         });
-        Ok(vec![
-            envelope("retail.Sku.entity", "entity", &json!({}), &sku)?,
+        vec![
+            envelope("retail.Sku.entity", "entity", &json!({}), &sku),
             envelope(
                 "acme.SkuExt.entity",
                 "entity",
                 &json!({ "orgId": "org_demo", "environmentId": "dev" }),
                 &extension,
-            )?,
+            ),
             envelope(
                 "retail.write_secret",
                 "action",
                 &json!({ "orgId": "org_demo" }),
                 &writer,
-            )?,
-        ])
+            ),
+        ]
     }
 
     fn values(
@@ -570,9 +602,7 @@ mod tests {
     ) -> Result<Vec<RuntimeValue>, Box<dyn std::error::Error>> {
         artifacts
             .iter()
-            .map(|artifact| {
-                RuntimeValue::from_json(serde_json::to_value(artifact)?).map_err(Into::into)
-            })
+            .map(|a| RuntimeValue::from_json(serde_json::to_value(a)?).map_err(Into::into))
             .collect()
     }
 
@@ -610,27 +640,39 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn a_retained_candidate_the_scoped_checks_refuse_supplies_no_actions() -> TestResult {
-        let artifacts = legacy_set()?;
-        let candidates = [artifacts[1].clone(), artifacts[2].clone()];
-        let base = [artifacts[0].clone()];
-        let limits = ResourceLimitProfile::norn_limits_v1();
+    fn check_split(
+        candidates: &[ArtifactEnvelope],
+        base: &[ArtifactEnvelope],
+    ) -> Result<CheckedArtifactSet, Box<dyn std::error::Error>> {
         let registry = BTreeSet::new();
         let context = EntityArtifactSetContext {
             registry: &registry,
-            base: &base,
+            base,
             tenant: None,
         };
-        let sources = ReceiptSources::new(&values(&candidates)?, &values(&base)?)?;
-        let checked = check_artifact_set_with_receipt(&sources, &context, &limits)?;
+        let sources = ReceiptSources::new(&values(candidates)?, &values(base)?)?;
+        Ok(check_artifact_set_with_receipt(
+            &sources,
+            &context,
+            &ResourceLimitProfile::norn_limits_v1(),
+        )?)
+    }
+
+    #[test]
+    fn a_retained_candidate_the_scoped_checks_refuse_supplies_no_actions() -> TestResult {
+        let artifacts = legacy_set();
+        let (candidates, base) = (
+            [artifacts[1].clone(), artifacts[2].clone()],
+            [artifacts[0].clone()],
+        );
+        let checked = check_split(&candidates, &base)?;
         assert!(!checked.receipt.admitted, "{:#?}", checked.diagnostics);
         let mut legacy = checked.receipt;
         legacy.admitted = true;
         legacy.diagnostics.count = 0;
         legacy.diagnostics.errors = 0;
-        let whole_set = ScopedView::of(&artifacts[1], &candidates, &base, &registry)
-            .receipt_env(&limits)
+        let whole_set = ScopedView::of(&artifacts[1], &candidates, &base, &BTreeSet::new())
+            .receipt_env(&ResourceLimitProfile::norn_limits_v1())
             .map_err(|errors| format!("{errors:?}"))?;
         legacy.type_env = Some(whole_set.reference()?);
         assert_no_actions(&legacy, &artifacts)
@@ -638,74 +680,49 @@ mod tests {
 
     #[test]
     fn a_retained_base_action_the_scoped_checks_refuse_supplies_no_actions() -> TestResult {
-        let artifacts = legacy_set()?;
-        let candidates = [artifacts[1].clone()];
-        let base = [artifacts[0].clone(), artifacts[2].clone()];
-        let registry = BTreeSet::new();
-        let context = EntityArtifactSetContext {
-            registry: &registry,
-            base: &base,
-            tenant: None,
-        };
-        let sources = ReceiptSources::new(&values(&candidates)?, &values(&base)?)?;
-        let limits = ResourceLimitProfile::norn_limits_v1();
-        let checked = check_artifact_set_with_receipt(&sources, &context, &limits)?;
+        let artifacts = legacy_set();
+        let checked = check_split(
+            &[artifacts[1].clone()],
+            &[artifacts[0].clone(), artifacts[2].clone()],
+        )?;
         assert!(checked.receipt.admitted, "{:#?}", checked.diagnostics);
         assert_no_actions(&checked.receipt, &artifacts)
     }
-}
-
-#[cfg(test)]
-mod serving_tests {
-    use super::*;
-    use serde_json::json;
 
     fn call_record_properties(model: &norn_cell::Model) -> Vec<String> {
         model
             .object_types()
-            .find(|object_type| object_type.name.as_str() == norn_kernel::ACTION_CALL_TYPE)
-            .map_or_default(|object_type| {
-                object_type
-                    .properties
-                    .iter()
-                    .map(|property| property.id.0.clone())
-                    .collect()
-            })
+            .find(|ty| ty.name.as_str() == norn_kernel::ACTION_CALL_TYPE)
+            .map_or_default(|ty| ty.properties.iter().map(|p| p.id.0.clone()).collect())
     }
 
-    fn rule(payload: &serde_json::Value) -> ArtifactEnvelope {
-        serde_json::from_value(json!({
-            "irVersion": "0.1",
-            "artifactId": "document.review.rule",
-            "kind": "rule",
-            "namespace": "document",
-            "name": "Review",
-            "version": "1.0.0",
-            "lifecycle": "draft",
-            "scope": {"orgId": "org_demo", "environmentId": "dev"},
-            "dependencies": [],
-            "provenance": {"source": "authoring_sdk", "sourcePath": "test.ts"},
-            "payload": payload
-        }))
-        .expect("rule artifact")
+    fn rule(payload: &Value) -> ArtifactEnvelope {
+        envelope(
+            "document.review.rule",
+            "rule",
+            &json!({"orgId": "org_demo", "environmentId": "dev"}),
+            payload,
+        )
     }
 
-    /// PRINCIPAL-INPUT-1: the call record gains `principalInputs` only for a
-    /// set that declares principal inputs; every other set is served the
-    /// model it was served before, so its ledger does not change.
+    /// PRINCIPAL-INPUT-1 & DEFS-REOPEN-1: principal inputs, installed-hash reopen, and observed tombstone.
     #[test]
-    fn only_a_set_that_declares_principal_inputs_records_them() {
+    fn serving_model_variants_preserve_principal_inputs_and_observed_tombstone() {
         let model = norn_cell::Model::from_definitions(&[], &[]).expect("model");
-        let plain = call_record_properties(&prepare_action_model(&model).expect("served model"));
+        let plain_model = prepare_action_model(&model).expect("served model");
+        let plain = call_record_properties(&plain_model);
+        assert!(!Serving::of(&model).actions);
+        assert_eq!(Serving::of(&plain_model), Serving::ACTIONS);
         assert!(!plain.iter().any(|id| id == "principalInputs"));
-        let undeclared = rule(&json!({"ruleId": "document.review"}));
-        let same = prepare_action_model_for(&model, &[undeclared]).expect("served model");
+        assert!(!plain_model.has_type(norn_kernel::snapshot_observe::OBSERVED_TOMBSTONE_TYPE));
+
+        let undeclared = [rule(&json!({"ruleId": "document.review"}))];
+        let same = prepare_action_model_for(&model, &undeclared).expect("served model");
         assert_eq!(call_record_properties(&same), plain);
+
         let declared = rule(&json!({
             "ruleId": "document.review",
-            "principalInputs": [
-                {"name": "isReviewer", "kind": {"holdsRole": {"role": "reviewer", "at": "resource"}}}
-            ]
+            "principalInputs": [{"name": "isReviewer", "kind": {"holdsRole": {"role": "reviewer", "at": "resource"}}}]
         }));
         let recorded = prepare_action_model_for(&model, &[declared]).expect("served model");
         assert_eq!(
@@ -713,40 +730,22 @@ mod serving_tests {
             Serving {
                 actions: true,
                 principal_inputs: true,
-                function_commands: false
+                function_commands: false,
+                observed_tombstone: ObservedTombstone::Absent,
             }
         );
-        let recorded = call_record_properties(&recorded);
-        assert_eq!(recorded.last().map(String::as_str), Some("principalInputs"));
-        assert_eq!(
-            recorded.split_last().map(|(_, rest)| rest),
-            Some(plain.as_slice())
-        );
-    }
+        let props = call_record_properties(&recorded);
+        assert_eq!(props.last().map(String::as_str), Some("principalInputs"));
+        assert_eq!(props.split_last().map(|(_, r)| r), Some(plain.as_slice()));
 
-    #[test]
-    fn an_installed_hash_no_served_variant_reproduces_is_refused() {
-        let model = norn_cell::Model::from_definitions(&[], &[]).expect("model");
-        let served = prepare_action_model(&model).expect("served model");
         assert_eq!(
-            prepare_action_model_installed(&model, &[], served.model_hash())
+            prepare_action_model_installed(&model, &[], plain_model.model_hash())
                 .expect("recorded")
                 .model_hash(),
-            served.model_hash()
+            plain_model.model_hash()
         );
         assert!(prepare_action_model_installed(&model, &[], "unrecorded").is_err());
-    }
 
-    /// DEFS-REOPEN-1: a cell that recorded principal inputs keeps the column
-    /// under a later set that declares none, so its stored values are never
-    /// orphaned; a cell that never recorded any is unchanged.
-    #[test]
-    fn a_cell_that_records_principal_inputs_keeps_the_column_under_any_later_set() {
-        let model = norn_cell::Model::from_definitions(&[], &[]).expect("model");
-        let undeclared = [rule(&json!({"ruleId": "document.review"}))];
-        let plain = prepare_action_model(&model).expect("served model");
-        assert!(!Serving::of(&model).actions);
-        assert_eq!(Serving::of(&plain), Serving::ACTIONS);
         let kept = prepare_action_model_keeping(
             &model,
             &undeclared,
@@ -757,9 +756,33 @@ mod serving_tests {
         )
         .expect("served model");
         assert!(Serving::of(&kept).principal_inputs);
-        let dropped = prepare_action_model_keeping(&model, &undeclared, Serving::ACTIONS)
-            .expect("served model");
-        assert_eq!(dropped.model_hash(), plain.model_hash());
-        assert_ne!(kept.model_hash(), plain.model_hash());
+        let dropped =
+            prepare_action_model_keeping(&model, &undeclared, Serving::ACTIONS).expect("served");
+        assert_eq!(dropped.model_hash(), plain_model.model_hash());
+        assert_ne!(kept.model_hash(), plain_model.model_hash());
+
+        let mapping = envelope(
+            "demo.items.mapping",
+            "mapping",
+            &json!({}),
+            &json!({
+                "mappingVersion": "1.0",
+                "source": {"schemaId": "demo.source", "version": "1.0.0", "sha256": "0000000000000000000000000000000000000000000000000000000000000000"},
+                "maps": []
+            }),
+        );
+        let with_mapping =
+            prepare_action_model_for(&model, std::slice::from_ref(&mapping)).expect("mapped");
+        assert!(with_mapping.has_type(norn_kernel::snapshot_observe::OBSERVED_TOMBSTONE_TYPE));
+        assert!(Serving::of(&with_mapping).serves_observed_tombstone());
+        for expected in [&plain_model, &with_mapping] {
+            let reopened = prepare_action_model_installed(
+                &model,
+                std::slice::from_ref(&mapping),
+                expected.model_hash(),
+            )
+            .expect("reopen");
+            assert_eq!(reopened.model_hash(), expected.model_hash());
+        }
     }
 }

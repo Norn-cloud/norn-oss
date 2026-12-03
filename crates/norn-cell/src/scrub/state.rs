@@ -210,6 +210,8 @@ pub(crate) struct Scrub {
     state: ScrubState,
     /// Last `PRAGMA data_version` at which no sibling durable fence existed.
     fence_checked_dv: Option<u64>,
+    /// Last `PRAGMA data_version` at which `_norn_link_claim_frontier` verified clean.
+    frontier_checked_dv: Option<u64>,
     /// `PRAGMA data_version` at open or last verified checkpoint (S10 catch-up baseline).
     baseline_dv: Option<u64>,
 }
@@ -219,6 +221,7 @@ impl Default for Scrub {
         Self {
             state: ScrubState::Idle { validated: None },
             fence_checked_dv: None,
+            frontier_checked_dv: None,
             baseline_dv: None,
         }
     }
@@ -286,6 +289,7 @@ impl Scrub {
         Self {
             state,
             fence_checked_dv: data_version,
+            frontier_checked_dv: data_version,
             baseline_dv: data_version,
         }
     }
@@ -309,6 +313,7 @@ impl Scrub {
         Self {
             state,
             fence_checked_dv: None,
+            frontier_checked_dv: None,
             baseline_dv: None,
         }
     }
@@ -356,6 +361,14 @@ impl Scrub {
 
     pub(crate) const fn set_fence_checked_dv(&mut self, dv: u64) {
         self.fence_checked_dv = Some(dv);
+    }
+
+    pub(crate) const fn frontier_checked_dv(&self) -> Option<u64> {
+        self.frontier_checked_dv
+    }
+
+    pub(crate) const fn set_frontier_checked_dv(&mut self, dv: u64) {
+        self.frontier_checked_dv = Some(dv);
     }
 
     pub(crate) fn record_durable_fence(&mut self, finding: String) {

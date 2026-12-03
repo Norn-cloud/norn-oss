@@ -121,6 +121,36 @@ fn law_model() -> Model {
     ])
 }
 
+fn fw_put(key: FactKey, expected: FactVersion, values: JsonObject) -> FactWrite {
+    FactWrite {
+        key,
+        expected,
+        mutation: FactMutation::Put { values },
+    }
+}
+
+fn lw_add(key: LinkKey, expected: FactVersion, values: JsonObject) -> LinkWrite {
+    LinkWrite {
+        key,
+        expected,
+        mutation: LinkMutation::Add { values },
+    }
+}
+
+fn w_commit<E, C, I>(writes: Vec<FactWrite>) -> CellCommit<E, C, I> {
+    CellCommit {
+        writes,
+        ..CellCommit::empty()
+    }
+}
+
+fn lw_commit<E, C, I>(links: Vec<LinkWrite>) -> CellCommit<E, C, I> {
+    CellCommit {
+        links,
+        ..CellCommit::empty()
+    }
+}
+
 type LawCell<S> = SqliteCell<LawEvent, LawCommand, WireInput, S>;
 
 fn law_cell_responder(command: &Command<LawCommand>) -> WireInput {
@@ -1589,13 +1619,7 @@ fn order(status: &str) -> JsonObject {
 /// commit.
 fn place() -> OrderCommit {
     CellCommit {
-        writes: vec![FactWrite {
-            key: order_key(),
-            expected: FactVersion::ABSENT,
-            mutation: FactMutation::Put {
-                values: order("placed"),
-            },
-        }],
+        writes: vec![fw_put(order_key(), FactVersion::ABSENT, order("placed"))],
         events: vec![OrderEvent::Placed {
             order: "O-1".to_owned(),
         }],
@@ -1639,16 +1663,11 @@ fn sqlite_cell_persists_the_effective_default_from_a_whole_object_put() {
     let mut cell: OrderCell =
         SqliteCell::open_in_memory(model, "org_demo/dev", charge_responder).expect("opens");
     let key = FactKey::new("test.EffectiveDefault", "negative");
-    cell.commit(CellCommit {
-        writes: vec![FactWrite {
-            key: key.clone(),
-            expected: FactVersion::ABSENT,
-            mutation: FactMutation::Put {
-                values: JsonObject::new(),
-            },
-        }],
-        ..CellCommit::empty()
-    })
+    cell.commit(w_commit(vec![fw_put(
+        key.clone(),
+        FactVersion::ABSENT,
+        JsonObject::new(),
+    )]))
     .expect("persists a put with its effective default");
     assert_eq!(
         cell.load(&key).expect("loads").values,
@@ -1683,16 +1702,11 @@ fn sqlite_cell_evaluates_referenced_numeric_defaults_in_storage_encoding() {
         let mut cell: OrderCell =
             SqliteCell::open_in_memory(model, "org_demo/dev", charge_responder).expect("opens");
         let key = FactKey::new("test.ReferencedDefault", "defaulted");
-        let result = cell.commit(CellCommit {
-            writes: vec![FactWrite {
-                key: key.clone(),
-                expected: FactVersion::ABSENT,
-                mutation: FactMutation::Put {
-                    values: JsonObject::new(),
-                },
-            }],
-            ..CellCommit::empty()
-        });
+        let result = cell.commit(w_commit(vec![fw_put(
+            key.clone(),
+            FactVersion::ABSENT,
+            JsonObject::new(),
+        )]));
         if default == -1 {
             let error = result.expect_err("numeric equality must reject the negative default");
             assert_eq!(error.code(), "commit.invariant_violation");
@@ -1737,16 +1751,11 @@ fn sqlite_cell_checks_and_persists_the_same_effective_default_values() {
     let key = FactKey::new("test.EffectiveDefaultInvariant", "negative");
 
     let omitted = cell
-        .commit(CellCommit {
-            writes: vec![FactWrite {
-                key: key.clone(),
-                expected: FactVersion::ABSENT,
-                mutation: FactMutation::Put {
-                    values: JsonObject::new(),
-                },
-            }],
-            ..CellCommit::empty()
-        })
+        .commit(w_commit(vec![fw_put(
+            key.clone(),
+            FactVersion::ABSENT,
+            JsonObject::new(),
+        )]))
         .expect_err("the materialized -1 default violates the invariant");
     assert_eq!(omitted.code(), "commit.invariant_violation");
     assert!(
@@ -1756,17 +1765,11 @@ fn sqlite_cell_checks_and_persists_the_same_effective_default_values() {
             .is_none()
     );
 
-    cell.commit(CellCommit {
-        writes: vec![FactWrite {
-            key: key.clone(),
-            expected: FactVersion::ABSENT,
-            mutation: FactMutation::Put {
-                values: serde_json::from_value(json!({ "amount": null }))
-                    .expect("explicit null runtime value"),
-            },
-        }],
-        ..CellCommit::empty()
-    })
+    cell.commit(w_commit(vec![fw_put(
+        key.clone(),
+        FactVersion::ABSENT,
+        serde_json::from_value(json!({ "amount": null })).expect("explicit null runtime value"),
+    )]))
     .expect("explicit null satisfies the coalesce invariant");
     assert_eq!(
         cell.load(&key).expect("loads explicit null").values,
@@ -1783,15 +1786,8 @@ fn sqlite_cell_checks_and_persists_the_same_effective_default_values() {
         "label".to_owned(),
         norn_ir::RuntimeValue::String("updated".to_owned()),
     );
-    cell.commit(CellCommit {
-        writes: vec![FactWrite {
-            key: key.clone(),
-            expected: state.version,
-            mutation: FactMutation::Put { values },
-        }],
-        ..CellCommit::empty()
-    })
-    .expect("updating another property preserves the explicit null");
+    cell.commit(w_commit(vec![fw_put(key.clone(), state.version, values)]))
+        .expect("updating another property preserves the explicit null");
     assert_eq!(
         cell.load(&key).expect("loads updated object").values,
         Some(
@@ -1843,16 +1839,11 @@ fn sqlite_cell_canonicalizes_raw_numeric_strings_before_invariants_and_storage()
         let key = FactKey::new("test.RawNumericStrings", key);
         let before = cell.store().read().dump().expect("dumps before refusal");
         let refused = cell
-            .commit(CellCommit {
-                writes: vec![FactWrite {
-                    key: key.clone(),
-                    expected: FactVersion::ABSENT,
-                    mutation: FactMutation::Put {
-                        values: serde_json::from_value(values).expect("runtime input values"),
-                    },
-                }],
-                ..CellCommit::empty()
-            })
+            .commit(w_commit(vec![fw_put(
+                key.clone(),
+                FactVersion::ABSENT,
+                serde_json::from_value(values).expect("runtime input values"),
+            )]))
             .expect_err("invariant sees the number represented by the input string");
         assert!(matches!(
             refused,
@@ -1876,21 +1867,16 @@ fn sqlite_cell_canonicalizes_raw_numeric_strings_before_invariants_and_storage()
     }
 
     let key = FactKey::new("test.RawNumericStrings", "positive-numeric-strings");
-    cell.commit(CellCommit {
-        writes: vec![FactWrite {
-            key: key.clone(),
-            expected: FactVersion::ABSENT,
-            mutation: FactMutation::Put {
-                values: serde_json::from_value(json!({
-                    "item_id": "positive-numeric-strings",
-                    "amount": "7",
-                    "rate": "12.50"
-                }))
-                .expect("raw numeric string values"),
-            },
-        }],
-        ..CellCommit::empty()
-    })
+    cell.commit(w_commit(vec![fw_put(
+        key.clone(),
+        FactVersion::ABSENT,
+        serde_json::from_value(json!({
+            "item_id": "positive-numeric-strings",
+            "amount": "7",
+            "rate": "12.50"
+        }))
+        .expect("raw numeric string values"),
+    )]))
     .expect("valid numeric strings are accepted");
     assert_eq!(
         cell.load(&key).expect("loads canonical values").values,
@@ -1959,13 +1945,7 @@ fn a_timer_fires_when_due_once_and_a_stale_incarnation_is_refused() {
     let due = cell.clock().expect("clock").expect("due");
     assert_eq!(due.incarnation, LedgerSeq(2));
     let expire = CellCommit {
-        writes: vec![FactWrite {
-            key: order_key(),
-            expected: FactVersion(1),
-            mutation: FactMutation::Put {
-                values: order("expired"),
-            },
-        }],
+        writes: vec![fw_put(order_key(), FactVersion(1), order("expired"))],
         events: vec![OrderEvent::Expired {
             order: "O-1".to_owned(),
         }],
@@ -2000,13 +1980,7 @@ fn a_due_timer_peek_survives_reopen_and_consumes_once() {
     assert_eq!(due, peeked, "the peeked timer remains the same incarnation");
     cell.commit(
         CellCommit {
-            writes: vec![FactWrite {
-                key: order_key(),
-                expected: FactVersion(1),
-                mutation: FactMutation::Put {
-                    values: order("expired"),
-                },
-            }],
+            writes: vec![fw_put(order_key(), FactVersion(1), order("expired"))],
             events: vec![OrderEvent::Expired {
                 order: "O-1".to_owned(),
             }],
@@ -2059,13 +2033,7 @@ fn a_performed_result_is_recorded_once_and_survives_reopen() {
     assert_eq!(cell.executions().expect("runs"), 1);
 
     let settle = CellCommit {
-        writes: vec![FactWrite {
-            key: order_key(),
-            expected: FactVersion(1),
-            mutation: FactMutation::Put {
-                values: order("paid"),
-            },
-        }],
+        writes: vec![fw_put(order_key(), FactVersion(1), order("paid"))],
         events: vec![OrderEvent::Charged {
             order: "O-1".to_owned(),
             ok: true,
@@ -2225,13 +2193,7 @@ fn scenario(path: &Path) {
     let performed = cell.perform().expect("performs").expect("a command");
     cell.commit(
         CellCommit {
-            writes: vec![FactWrite {
-                key: order_key(),
-                expected: FactVersion(1),
-                mutation: FactMutation::Put {
-                    values: order("paid"),
-                },
-            }],
+            writes: vec![fw_put(order_key(), FactVersion(1), order("paid"))],
             events: vec![OrderEvent::Charged {
                 order: "O-1".to_owned(),
                 ok: true,
@@ -2315,22 +2277,17 @@ fn hierarchy_aliases_in_one_commit_are_refused() {
         };
         let before = cell.store().read().dump().expect("dumps");
         let refused = cell
-            .commit(CellCommit {
-                writes: vec![delete(&cell, "acme.Base"), delete(&cell, "acme.Child")],
-                ..CellCommit::empty()
-            })
+            .commit(w_commit(vec![
+                delete(&cell, "acme.Base"),
+                delete(&cell, "acme.Child"),
+            ]))
             .expect_err("aliases");
         assert_eq!(refused.code(), "commit.duplicate_key");
         assert_eq!(cell.store().read().dump().expect("dumps"), before);
 
         for object_type in ["acme.Base", "acme.Child", "acme.Base"] {
             let write = delete(&cell, object_type);
-            let receipt = cell
-                .commit(CellCommit {
-                    writes: vec![write],
-                    ..CellCommit::empty()
-                })
-                .expect("commits");
+            let receipt = cell.commit(w_commit(vec![write])).expect("commits");
             if reopen {
                 cell = open_hierarchy(&path);
             }
@@ -2459,34 +2416,33 @@ fn temporal_link_cell() -> OrderCell {
 #[test]
 fn raw_link_writes_admit_and_normalize_temporal_properties() {
     let mut cell = temporal_link_cell();
-    let put = |object_type: &str, key: &str| FactWrite {
-        key: FactKey::new(object_type, key),
-        expected: FactVersion::ABSENT,
-        mutation: FactMutation::Put {
-            values: JsonObject::new(),
-        },
+    let put = |object_type: &str, key: &str| {
+        fw_put(
+            FactKey::new(object_type, key),
+            FactVersion::ABSENT,
+            JsonObject::new(),
+        )
     };
-    cell.commit(CellCommit {
-        writes: vec![
-            put("acme.TemporalChild", "S1"),
-            put("acme.TemporalChild", "T1"),
-            put("acme.TemporalChild", "S2"),
-            put("acme.TemporalChild", "T2"),
-            put("acme.TemporalChild", "S3"),
-            put("acme.TemporalBase", "B"),
-        ],
-        ..CellCommit::empty()
-    })
+    cell.commit(w_commit(vec![
+        put("acme.TemporalChild", "S1"),
+        put("acme.TemporalChild", "T1"),
+        put("acme.TemporalChild", "S2"),
+        put("acme.TemporalChild", "T2"),
+        put("acme.TemporalChild", "S3"),
+        put("acme.TemporalBase", "B"),
+    ]))
     .expect("creates endpoints");
 
-    let add = |source: &str, target: &str, values: JsonObject| LinkWrite {
-        key: LinkKey::new(
-            FactKey::new("acme.TemporalBase", source),
-            "rel",
-            FactKey::new("acme.TemporalBase", target),
-        ),
-        expected: FactVersion::ABSENT,
-        mutation: LinkMutation::Add { values },
+    let add = |source: &str, target: &str, values: JsonObject| {
+        lw_add(
+            LinkKey::new(
+                FactKey::new("acme.TemporalBase", source),
+                "rel",
+                FactKey::new("acme.TemporalBase", target),
+            ),
+            FactVersion::ABSENT,
+            values,
+        )
     };
     let before = cell.store().read().dump().expect("dumps");
     for (property, value) in [
@@ -2500,10 +2456,7 @@ fn raw_link_writes_admit_and_normalize_temporal_properties() {
         };
         let values = serde_json::from_value(submitted).expect("link property values decode");
         let refused = cell
-            .commit(CellCommit {
-                links: vec![add("S1", "T1", values)],
-                ..CellCommit::empty()
-            })
+            .commit(lw_commit(vec![add("S1", "T1", values)]))
             .expect_err("invalid temporal link property is refused");
         assert!(
             matches!(&refused, CommitError::EffectiveValues { .. }),
@@ -2516,10 +2469,7 @@ fn raw_link_writes_admit_and_normalize_temporal_properties() {
     // raw host call names both through TemporalBase. The child's narrowed
     // link contract is still used by admission.
     let narrowed = cell
-        .commit(CellCommit {
-            links: vec![add("S3", "B", JsonObject::new())],
-            ..CellCommit::empty()
-        })
+        .commit(lw_commit(vec![add("S3", "B", JsonObject::new())]))
         .expect_err("the concrete child link only targets TemporalChild");
     assert_eq!(narrowed.code(), "commit.link_target", "{narrowed:?}");
     assert_eq!(cell.store().read().dump().expect("dumps"), before);
@@ -2529,16 +2479,10 @@ fn raw_link_writes_admit_and_normalize_temporal_properties() {
         "occurred_at": "2024-02-29T12:30:00+02:30"
     }))
     .expect("explicit temporal properties decode");
-    cell.commit(CellCommit {
-        links: vec![add("S1", "T1", explicit_values)],
-        ..CellCommit::empty()
-    })
-    .expect("valid temporal link properties are admitted");
-    cell.commit(CellCommit {
-        links: vec![add("S2", "T2", JsonObject::new())],
-        ..CellCommit::empty()
-    })
-    .expect("link defaults are admitted");
+    cell.commit(lw_commit(vec![add("S1", "T1", explicit_values)]))
+        .expect("valid temporal link properties are admitted");
+    cell.commit(lw_commit(vec![add("S2", "T2", JsonObject::new())]))
+        .expect("link defaults are admitted");
 
     for (source, target) in [("S1", "T1"), ("S2", "T2")] {
         let key = LinkKey::new(
@@ -2566,40 +2510,34 @@ fn raw_link_writes_admit_and_normalize_temporal_properties() {
 fn link_targets_are_typed_and_hierarchy_deletes_cannot_dangle_them() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut cell = open_linked_hierarchy(&dir.path().join("cell.sqlite"));
-    let put = |object_type: &str, key: &str| FactWrite {
-        key: FactKey::new(object_type, key),
-        expected: FactVersion::ABSENT,
-        mutation: FactMutation::Put {
-            values: JsonObject::new(),
-        },
+    let put = |object_type: &str, key: &str| {
+        fw_put(
+            FactKey::new(object_type, key),
+            FactVersion::ABSENT,
+            JsonObject::new(),
+        )
     };
-    cell.commit(CellCommit {
-        writes: vec![
-            put("acme.Base", "S"),
-            put("acme.Child", "T"),
-            put("acme.Other", "T"),
-        ],
-        ..CellCommit::empty()
-    })
+    cell.commit(w_commit(vec![
+        put("acme.Base", "S"),
+        put("acme.Child", "T"),
+        put("acme.Other", "T"),
+    ]))
     .expect("creates");
-    let add = |target_type: &str| LinkWrite {
-        key: LinkKey::new(
-            FactKey::new("acme.Base", "S"),
-            "rel",
-            FactKey::new(target_type, "T"),
-        ),
-        expected: FactVersion::ABSENT,
-        mutation: LinkMutation::Add {
-            values: JsonObject::new(),
-        },
+    let add = |target_type: &str| {
+        lw_add(
+            LinkKey::new(
+                FactKey::new("acme.Base", "S"),
+                "rel",
+                FactKey::new(target_type, "T"),
+            ),
+            FactVersion::ABSENT,
+            JsonObject::new(),
+        )
     };
     let before = cell.store().read().dump().expect("dumps");
     // `rel` targets acme.Base: an unrelated type sharing the id is refused.
     let refused = cell
-        .commit(CellCommit {
-            links: vec![add("acme.Other")],
-            ..CellCommit::empty()
-        })
+        .commit(lw_commit(vec![add("acme.Other")]))
         .expect_err("unrelated target type");
     assert_eq!(refused.code(), "commit.link_target", "{refused:?}");
     // Deleting acme.Base/T while adding a link to acme.Child/T: one row.
@@ -2623,19 +2561,11 @@ fn link_targets_are_typed_and_hierarchy_deletes_cannot_dangle_them() {
 }
 
 fn create_link_read_objects(cell: &mut OrderCell, keys: &[FactKey]) {
-    cell.commit(CellCommit {
-        writes: keys
-            .iter()
-            .map(|key| FactWrite {
-                key: key.clone(),
-                expected: FactVersion::ABSENT,
-                mutation: FactMutation::Put {
-                    values: JsonObject::new(),
-                },
-            })
+    cell.commit(w_commit(
+        keys.iter()
+            .map(|key| fw_put(key.clone(), FactVersion::ABSENT, JsonObject::new()))
             .collect(),
-        ..CellCommit::empty()
-    })
+    ))
     .expect("objects created");
 }
 
@@ -2659,26 +2589,15 @@ fn bounded_link_reads_refuse_phantoms_and_version_changes() {
         .expect("host supports bounded adjacency");
     assert_eq!(empty, []);
     let link = LinkKey::new(source.clone(), "rel", target);
-    let add = |expected| LinkWrite {
-        key: link.clone(),
-        expected: FactVersion(expected),
-        mutation: LinkMutation::Add {
-            values: JsonObject::new(),
-        },
-    };
-    cell.commit(CellCommit {
-        links: vec![
-            add(0),
-            LinkWrite {
-                key: LinkKey::new(source.clone(), "rel", other_target),
-                expected: FactVersion::ABSENT,
-                mutation: LinkMutation::Add {
-                    values: JsonObject::new(),
-                },
-            },
-        ],
-        ..CellCommit::empty()
-    })
+    let add = |expected| lw_add(link.clone(), FactVersion(expected), JsonObject::new());
+    cell.commit(lw_commit(vec![
+        add(0),
+        lw_add(
+            LinkKey::new(source.clone(), "rel", other_target),
+            FactVersion::ABSENT,
+            JsonObject::new(),
+        ),
+    ]))
     .expect("link added after empty snapshot");
     let phantom = cell
         .commit(CellCommit {
@@ -2710,20 +2629,17 @@ fn bounded_link_reads_refuse_phantoms_and_version_changes() {
     })
     .expect("unchanged adjacency commits");
 
-    cell.commit(CellCommit {
-        links: vec![LinkWrite {
-            key: link.clone(),
-            expected: observed[0].version,
-            mutation: LinkMutation::Remove,
-        }],
-        ..CellCommit::empty()
-    })
+    cell.commit(lw_commit(vec![LinkWrite {
+        key: link.clone(),
+        expected: observed[0].version,
+        mutation: LinkMutation::Remove,
+    }]))
     .expect("link removed");
-    cell.commit(CellCommit {
-        links: vec![add(observed[0].version.0 + 1)],
-        ..CellCommit::empty()
-    })
-    .expect("same target re-added with a new version");
+    cell.commit(lw_commit(vec![add(observed[0]
+        .version
+        .0
+        .saturating_add(1))]))
+        .expect("same target re-added with a new version");
     let aba = cell
         .commit(CellCommit {
             link_reads: vec![LinkReadExpectation {
@@ -2747,16 +2663,11 @@ fn bounded_link_reads_keep_subtype_owned_declarations_and_targets() {
     let target = FactKey::new("acme.TargetBrand", "T");
     create_link_read_objects(&mut cell, &[source.clone(), target.clone()]);
     let link = LinkKey::new(source.clone(), "featured", target);
-    cell.commit(CellCommit {
-        links: vec![LinkWrite {
-            key: link,
-            expected: FactVersion::ABSENT,
-            mutation: LinkMutation::Add {
-                values: JsonObject::new(),
-            },
-        }],
-        ..CellCommit::empty()
-    })
+    cell.commit(lw_commit(vec![lw_add(
+        link,
+        FactVersion::ABSENT,
+        JsonObject::new(),
+    )]))
     .expect("narrowed target is admitted");
 
     let observed = cell
@@ -2792,12 +2703,12 @@ fn bounded_link_reads_keep_subtype_owned_declarations_and_targets() {
 fn link_aliases_are_refused_and_deletes_find_typed_links() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut cell = open_linked_hierarchy(&dir.path().join("cell.sqlite"));
-    let put = |object_type: &str, key: &str| FactWrite {
-        key: FactKey::new(object_type, key),
-        expected: FactVersion::ABSENT,
-        mutation: FactMutation::Put {
-            values: JsonObject::new(),
-        },
+    let put = |object_type: &str, key: &str| {
+        fw_put(
+            FactKey::new(object_type, key),
+            FactVersion::ABSENT,
+            JsonObject::new(),
+        )
     };
     let rel = |source_type: &str| {
         LinkKey::new(
@@ -2806,33 +2717,23 @@ fn link_aliases_are_refused_and_deletes_find_typed_links() {
             FactKey::new("acme.Base", "T"),
         )
     };
-    let add = |source_type: &str, expected: u64| LinkWrite {
-        key: rel(source_type),
-        expected: FactVersion(expected),
-        mutation: LinkMutation::Add {
-            values: JsonObject::new(),
-        },
+    let add = |source_type: &str, expected: u64| {
+        lw_add(rel(source_type), FactVersion(expected), JsonObject::new())
     };
-    cell.commit(CellCommit {
-        writes: vec![put("acme.Child", "S"), put("acme.Base", "T")],
-        ..CellCommit::empty()
-    })
+    cell.commit(w_commit(vec![
+        put("acme.Child", "S"),
+        put("acme.Base", "T"),
+    ]))
     .expect("creates");
     let before = cell.store().read().dump().expect("dumps");
     let refused = cell
-        .commit(CellCommit {
-            links: vec![add("acme.Base", 0), add("acme.Child", 0)],
-            ..CellCommit::empty()
-        })
+        .commit(lw_commit(vec![add("acme.Base", 0), add("acme.Child", 0)]))
         .expect_err("aliases");
     assert_eq!(refused.code(), "commit.duplicate_link");
     assert_eq!(cell.store().read().dump().expect("dumps"), before);
 
     let receipt = cell
-        .commit(CellCommit {
-            links: vec![add("acme.Child", 0)],
-            ..CellCommit::empty()
-        })
+        .commit(lw_commit(vec![add("acme.Child", 0)]))
         .expect("links");
     assert_eq!(receipt.linked[0].version, FactVersion(1));
     // Either alias reads the one row.
@@ -2851,10 +2752,7 @@ fn link_aliases_are_refused_and_deletes_find_typed_links() {
         mutation: FactMutation::Delete,
     };
     let dangling = cell
-        .commit(CellCommit {
-            writes: vec![delete.clone()],
-            ..CellCommit::empty()
-        })
+        .commit(w_commit(vec![delete.clone()]))
         .expect_err("a live link would dangle");
     assert_eq!(dangling.code(), "commit.dangling_link");
     cell.commit(CellCommit {
@@ -2915,19 +2813,18 @@ fn sibling_link_tables_keep_one_canonical_version() {
         charge_responder,
     )
     .expect("opens");
-    cell.commit(CellCommit {
-        writes: ["s", "t"]
+    cell.commit(w_commit(
+        ["s", "t"]
             .into_iter()
-            .map(|key| FactWrite {
-                key: FactKey::new("acme.B", key),
-                expected: FactVersion::ABSENT,
-                mutation: FactMutation::Put {
-                    values: JsonObject::new(),
-                },
+            .map(|key| {
+                fw_put(
+                    FactKey::new("acme.B", key),
+                    FactVersion::ABSENT,
+                    JsonObject::new(),
+                )
             })
             .collect(),
-        ..CellCommit::empty()
-    })
+    ))
     .expect("creates");
     let key = LinkKey::new(
         FactKey::new("acme.B", "s"),
@@ -2935,20 +2832,17 @@ fn sibling_link_tables_keep_one_canonical_version() {
         FactKey::new("acme.B", "t"),
     );
     let mut change = |expected: u64, add: bool| {
-        cell.commit(CellCommit {
-            links: vec![LinkWrite {
-                key: key.clone(),
-                expected: FactVersion(expected),
-                mutation: if add {
-                    LinkMutation::Add {
-                        values: JsonObject::new(),
-                    }
-                } else {
-                    LinkMutation::Remove
-                },
-            }],
-            ..CellCommit::empty()
-        })
+        cell.commit(lw_commit(vec![LinkWrite {
+            key: key.clone(),
+            expected: FactVersion(expected),
+            mutation: if add {
+                LinkMutation::Add {
+                    values: JsonObject::new(),
+                }
+            } else {
+                LinkMutation::Remove
+            },
+        }]))
         .map(|receipt| receipt.linked[0].version.0)
         .map_err(|error| error.code())
     };
@@ -2988,18 +2882,15 @@ fn sibling_links_to_unrelated_targets_keep_separate_versions() {
         charge_responder,
     )
     .expect("opens");
-    let put = |object_type: &str| FactWrite {
-        key: FactKey::new(object_type, if object_type == "acme.B" { "s" } else { "t" }),
-        expected: FactVersion::ABSENT,
-        mutation: FactMutation::Put {
-            values: JsonObject::new(),
-        },
+    let put = |object_type: &str| {
+        fw_put(
+            FactKey::new(object_type, if object_type == "acme.B" { "s" } else { "t" }),
+            FactVersion::ABSENT,
+            JsonObject::new(),
+        )
     };
-    cell.commit(CellCommit {
-        writes: vec![put("acme.B"), put("acme.Y")],
-        ..CellCommit::empty()
-    })
-    .expect("creates");
+    cell.commit(w_commit(vec![put("acme.B"), put("acme.Y")]))
+        .expect("creates");
     let link = |source: &str, target: &str, add: bool| LinkWrite {
         key: LinkKey::new(FactKey::new(source, "s"), "rel", FactKey::new(target, "t")),
         expected: FactVersion::ABSENT,
@@ -3012,17 +2903,11 @@ fn sibling_links_to_unrelated_targets_keep_separate_versions() {
         },
     };
     let removed = cell
-        .commit(CellCommit {
-            links: vec![link("acme.A", "acme.X", false)],
-            ..CellCommit::empty()
-        })
+        .commit(lw_commit(vec![link("acme.A", "acme.X", false)]))
         .expect("removing an absent link bumps its version");
     assert_eq!(removed.linked[0].version, FactVersion(1));
     let added = cell
-        .commit(CellCommit {
-            links: vec![link("acme.B", "acme.Y", true)],
-            ..CellCommit::empty()
-        })
+        .commit(lw_commit(vec![link("acme.B", "acme.Y", true)]))
         .expect("a different link is still at version 0");
     assert_eq!(added.linked[0].version, FactVersion(1));
     let key = LinkKey::new(
@@ -3058,12 +2943,12 @@ fn a_link_add_refuses_when_an_end_adjacency_read_fails() {
         )
         .expect("opens")
     };
-    let put = |key: &str| FactWrite {
-        key: FactKey::new("acme.Thing", key),
-        expected: FactVersion::ABSENT,
-        mutation: FactMutation::Put {
-            values: JsonObject::new(),
-        },
+    let put = |key: &str| {
+        fw_put(
+            FactKey::new("acme.Thing", key),
+            FactVersion::ABSENT,
+            JsonObject::new(),
+        )
     };
     let rel = |source: &str, target: &str| {
         LinkKey::new(
@@ -3072,22 +2957,16 @@ fn a_link_add_refuses_when_an_end_adjacency_read_fails() {
             FactKey::new("acme.Thing", target),
         )
     };
-    let add = |source: &str, target: &str| CellCommit {
-        links: vec![LinkWrite {
-            key: rel(source, target),
-            expected: FactVersion::ABSENT,
-            mutation: LinkMutation::Add {
-                values: JsonObject::new(),
-            },
-        }],
-        ..CellCommit::empty()
+    let add = |source: &str, target: &str| {
+        lw_commit(vec![lw_add(
+            rel(source, target),
+            FactVersion::ABSENT,
+            JsonObject::new(),
+        )])
     };
     let mut cell = open();
-    cell.commit(CellCommit {
-        writes: vec![put("A"), put("B"), put("C")],
-        ..CellCommit::empty()
-    })
-    .expect("creates");
+    cell.commit(w_commit(vec![put("A"), put("B"), put("C")]))
+        .expect("creates");
     cell.commit(add("A", "C")).expect("links A to C");
     drop(cell);
     let raw = rusqlite::Connection::open(&path).expect("corruption fixture");
@@ -3136,48 +3015,42 @@ fn a_narrowed_link_target_is_enforced() {
         charge_responder,
     )
     .expect("opens");
-    let put = |object_type: &str, key: &str| FactWrite {
-        key: FactKey::new(object_type, key),
-        expected: FactVersion::ABSENT,
-        mutation: FactMutation::Put {
-            values: JsonObject::new(),
-        },
+    let put = |object_type: &str, key: &str| {
+        fw_put(
+            FactKey::new(object_type, key),
+            FactVersion::ABSENT,
+            JsonObject::new(),
+        )
     };
-    cell.commit(CellCommit {
-        writes: vec![
-            put("acme.Base", "B"),
-            put("acme.Child", "S"),
-            put("acme.Base", "T"),
-            put("acme.Child", "U"),
-        ],
-        ..CellCommit::empty()
-    })
+    cell.commit(w_commit(vec![
+        put("acme.Base", "B"),
+        put("acme.Child", "S"),
+        put("acme.Base", "T"),
+        put("acme.Child", "U"),
+    ]))
     .expect("creates");
-    let add = |source: (&str, &str), target: (&str, &str)| LinkWrite {
-        key: LinkKey::new(
-            FactKey::new(source.0, source.1),
-            "rel",
-            FactKey::new(target.0, target.1),
-        ),
-        expected: FactVersion::ABSENT,
-        mutation: LinkMutation::Add {
-            values: JsonObject::new(),
-        },
+    let add = |source: (&str, &str), target: (&str, &str)| {
+        lw_add(
+            LinkKey::new(
+                FactKey::new(source.0, source.1),
+                "rel",
+                FactKey::new(target.0, target.1),
+            ),
+            FactVersion::ABSENT,
+            JsonObject::new(),
+        )
     };
     let refused = cell
-        .commit(CellCommit {
-            links: vec![add(("acme.Child", "S"), ("acme.Base", "T"))],
-            ..CellCommit::empty()
-        })
+        .commit(lw_commit(vec![add(
+            ("acme.Child", "S"),
+            ("acme.Base", "T"),
+        )]))
         .expect_err("Child.rel targets acme.Child only");
     assert_eq!(refused.code(), "commit.link_target", "{refused:?}");
-    cell.commit(CellCommit {
-        links: vec![
-            add(("acme.Base", "B"), ("acme.Base", "T")),
-            add(("acme.Child", "S"), ("acme.Child", "U")),
-        ],
-        ..CellCommit::empty()
-    })
+    cell.commit(lw_commit(vec![
+        add(("acme.Base", "B"), ("acme.Base", "T")),
+        add(("acme.Child", "S"), ("acme.Child", "U")),
+    ]))
     .expect("admitted targets commit");
 }
 
@@ -3206,16 +3079,11 @@ fn open_entries(path: &Path) -> OrderCell {
 fn put_entry(cell: &mut OrderCell, id: &str, values: serde_json::Value) {
     let key = FactKey::new("books.Entry", id);
     let expected = cell.load(&key).expect("loads").version;
-    cell.commit(CellCommit {
-        writes: vec![FactWrite {
-            key,
-            expected,
-            mutation: FactMutation::Put {
-                values: serde_json::from_value(values).expect("values"),
-            },
-        }],
-        ..CellCommit::empty()
-    })
+    cell.commit(w_commit(vec![fw_put(
+        key,
+        expected,
+        serde_json::from_value(values).expect("values"),
+    )]))
     .expect("entry written");
 }
 
@@ -3375,14 +3243,11 @@ fn predicate_reads_conflict_when_a_member_leaves_or_changes_version() {
     let members = read_members(&cell, &predicate);
     let key = FactKey::new("books.Entry", "E2");
     let expected = cell.load(&key).expect("loads").version;
-    cell.commit(CellCommit {
-        writes: vec![FactWrite {
-            key,
-            expected,
-            mutation: FactMutation::Delete,
-        }],
-        ..CellCommit::empty()
-    })
+    cell.commit(w_commit(vec![FactWrite {
+        key,
+        expected,
+        mutation: FactMutation::Delete,
+    }]))
     .expect("member deleted");
     assert_eq!(
         commit_read(&mut cell, &predicate, &members),
@@ -3526,16 +3391,13 @@ fn predicate_reads_agree_across_hosts_and_refuse_interfaces_on_both() {
         ("E3", "B", "2026-11-05"),
         ("E4", "A", "2026-12-01"),
     ] {
-        let write = || CellCommit {
-            writes: vec![FactWrite {
-                key: FactKey::new("books.Entry", id),
-                expected: FactVersion::ABSENT,
-                mutation: FactMutation::Put {
-                    values: serde_json::from_value(json!({ "account": account, "booked_on": on }))
-                        .expect("values"),
-                },
-            }],
-            ..CellCommit::empty()
+        let write = || {
+            w_commit(vec![fw_put(
+                FactKey::new("books.Entry", id),
+                FactVersion::ABSENT,
+                serde_json::from_value(json!({ "account": account, "booked_on": on }))
+                    .expect("values"),
+            )])
         };
         native.commit(write()).expect("native write");
         memory.commit(write()).expect("memory write");
@@ -3763,13 +3625,7 @@ fn put(cell: &mut LawNative, write: ForkPut) -> String {
         Vec::new()
     };
     let outcome = cell.commit(CellCommit {
-        writes: vec![FactWrite {
-            key,
-            expected,
-            mutation: FactMutation::Put {
-                values: law_values(write.value),
-            },
-        }],
+        writes: vec![fw_put(key, expected, law_values(write.value))],
         events: vec![write.value],
         effects,
         ..CellCommit::empty()
@@ -4141,13 +3997,11 @@ fn r2_put_fact<S: SqlEngine>(
     let fact_key = FactKey::new(object_type, key);
     let expected = cell.load(&fact_key).expect("load").version;
     let mut commit = CellCommit::empty();
-    commit.writes.push(FactWrite {
-        key: fact_key,
+    commit.writes.push(fw_put(
+        fact_key,
         expected,
-        mutation: FactMutation::Put {
-            values: serde_json::from_value(values).expect("values"),
-        },
-    });
+        serde_json::from_value(values).expect("values"),
+    ));
     cell.commit(commit).expect("seed fact");
 }
 
@@ -4853,17 +4707,15 @@ fn r2_blocker4_load_link_uses_point_sql_lookup_without_scanning_unrelated_target
     for idx in 0..40 {
         let tid = format!("T{idx:02}");
         r2_put_fact(&mut cell, "law.Thing", &tid, json!({"v": idx}));
-        link_commit.links.push(LinkWrite {
-            key: LinkKey::new(
+        link_commit.links.push(lw_add(
+            LinkKey::new(
                 FactKey::new("law.Thing", "S"),
                 "rel",
                 FactKey::new("law.Thing", tid),
             ),
-            expected: FactVersion(0),
-            mutation: LinkMutation::Add {
-                values: JsonObject::new(),
-            },
-        });
+            FactVersion(0),
+            JsonObject::new(),
+        ));
     }
     cell.commit(link_commit).expect("40 links");
 
@@ -5096,14 +4948,11 @@ fn r3_blocker1_legacy_link_row_without_version_metadata_is_isolated_across_inter
         },
         LinkMutation::Remove,
     ] {
-        let commit = CellCommit {
-            links: vec![LinkWrite {
-                key: beta_edge.clone(),
-                expected: FactVersion(0),
-                mutation,
-            }],
-            ..CellCommit::empty()
-        };
+        let commit = lw_commit(vec![LinkWrite {
+            key: beta_edge.clone(),
+            expected: FactVersion(0),
+            mutation,
+        }]);
         assert!(matches!(
             cell.commit(commit),
             Err(CommitError::EffectiveValues { .. })
@@ -5306,19 +5155,16 @@ fn r3_blocker5_from_one_cardinality_uses_bounded_sql_proof() {
     r2_put_fact(&mut cell, "cap.Owner", "O2", json!({"id": "O2"}));
     r2_put_fact(&mut cell, "cap.Slot", "T1", json!({"id": "T1"}));
 
-    let add_link = |owner: &str| CellCommit {
-        links: vec![LinkWrite {
-            key: LinkKey::new(
+    let add_link = |owner: &str| {
+        lw_commit(vec![lw_add(
+            LinkKey::new(
                 FactKey::new("cap.Owner", owner),
                 "owns",
                 FactKey::new("cap.Slot", "T1"),
             ),
-            expected: FactVersion(0),
-            mutation: LinkMutation::Add {
-                values: JsonObject::new(),
-            },
-        }],
-        ..CellCommit::empty()
+            FactVersion(0),
+            JsonObject::new(),
+        )])
     };
     cell.commit(add_link("O1")).expect("first owner succeeds");
 
@@ -5414,17 +5260,15 @@ fn r4_blocker1_decision_spoofing_mapping_bundle_observation_still_refuses_classi
                 version: FactVersion(1),
             }],
         }],
-        links: vec![LinkWrite {
-            key: LinkKey::new(
+        links: vec![lw_add(
+            LinkKey::new(
                 FactKey::new("ifc.Public", "P1"),
                 "linked",
                 FactKey::new("ifc.Public", "P2"),
             ),
-            expected: FactVersion(0),
-            mutation: LinkMutation::Add {
-                values: JsonObject::new(),
-            },
-        }],
+            FactVersion(0),
+            JsonObject::new(),
+        )],
         ..CellCommit::empty()
     };
     assert!(matches!(
@@ -5458,13 +5302,12 @@ fn r4_blocker2_tombstoned_physical_slot_rejects_cross_root_reuse_and_prevents_ve
         FactKey::new("iface.TargetB", "K1"),
     );
 
-    let link_commit = |key: &LinkKey, expected: u64, mutation: LinkMutation| CellCommit {
-        links: vec![LinkWrite {
+    let link_commit = |key: &LinkKey, expected: u64, mutation: LinkMutation| {
+        lw_commit(vec![LinkWrite {
             key: key.clone(),
             expected: FactVersion(expected),
             mutation,
-        }],
-        ..CellCommit::empty()
+        }])
     };
     let add = || LinkMutation::Add {
         values: serde_json::from_value(json!({"note": "v"})).expect("note"),
@@ -5638,16 +5481,11 @@ fn r7_predicate_ifc_fixture()
         |cmd: &norn_kernel::Command<JsonObject>| cmd.payload.clone(),
     )?;
     for id in ["P1", "P2"] {
-        cell.commit(CellCommit {
-            writes: vec![FactWrite {
-                key: FactKey::new("pifc.Public", id),
-                expected: FactVersion(0),
-                mutation: FactMutation::Put {
-                    values: serde_json::from_value(json!({"id": id, "note": "init"}))?,
-                },
-            }],
-            ..CellCommit::empty()
-        })?;
+        cell.commit(w_commit(vec![fw_put(
+            FactKey::new("pifc.Public", id),
+            FactVersion(0),
+            serde_json::from_value(json!({"id": id, "note": "init"}))?,
+        )]))?;
     }
     Ok(cell)
 }
@@ -5689,13 +5527,11 @@ fn r7_empty_pred_fact_commit(
             predicate,
             members: Vec::new(),
         }],
-        writes: vec![FactWrite {
-            key: FactKey::new("pifc.Public", out_id),
-            expected: FactVersion(0),
-            mutation: FactMutation::Put {
-                values: serde_json::from_value(json!({"id": out_id, "note": "derived"}))?,
-            },
-        }],
+        writes: vec![fw_put(
+            FactKey::new("pifc.Public", out_id),
+            FactVersion(0),
+            serde_json::from_value(json!({"id": out_id, "note": "derived"}))?,
+        )],
         ..CellCommit::empty()
     })
 }
@@ -5710,16 +5546,14 @@ fn r7_put_record(
 ) -> R7TestResult {
     cell.commit(CellCommit {
         reads,
-        writes: vec![FactWrite {
-            key: FactKey::new("pifc.Record", id),
-            expected: FactVersion(expected),
-            mutation: FactMutation::Put {
-                values: serde_json::from_value(json!({
-                    "id": id, "status": "open", "tag": tag,
-                    "ssn": ssn, "booked_on": "2026-01-15", "salary": "900"
-                }))?,
-            },
-        }],
+        writes: vec![fw_put(
+            FactKey::new("pifc.Record", id),
+            FactVersion(expected),
+            serde_json::from_value(json!({
+                "id": id, "status": "open", "tag": tag,
+                "ssn": ssn, "booked_on": "2026-01-15", "salary": "900"
+            }))?,
+        )],
         ..CellCommit::empty()
     })?;
     Ok(())
@@ -5950,21 +5784,16 @@ fn create_ifc_fixture(
         |cmd: &norn_kernel::Command<JsonObject>| cmd.payload.clone(),
     )
     .expect("cell");
-    cell.commit(CellCommit {
-        writes: vec![FactWrite {
-            key: FactKey::new("hr.Employee", "E1"),
-            expected: FactVersion(0),
-            mutation: FactMutation::Put {
-                values: serde_json::from_value(json!({
-                    "id": "E1",
-                    "status": "active",
-                    "national_id": "123-45-6789"
-                }))
-                .expect("employee values"),
-            },
-        }],
-        ..CellCommit::empty()
-    })
+    cell.commit(w_commit(vec![fw_put(
+        FactKey::new("hr.Employee", "E1"),
+        FactVersion(0),
+        serde_json::from_value(json!({
+            "id": "E1",
+            "status": "active",
+            "national_id": "123-45-6789"
+        }))
+        .expect("employee values"),
+    )]))
     .expect("seed employee");
     (model, cell)
 }
@@ -6168,21 +5997,16 @@ fn create_only_projected_slice_read_does_not_meter_unread_classified_field_size(
     let (model, mut cell) = create_ifc_fixture(&[]);
     let catalog = model.type_catalog();
     let oversized_secret = "S".repeat(300_000);
-    cell.commit(CellCommit {
-        writes: vec![FactWrite {
-            key: FactKey::new("hr.Employee", "E-BIG"),
-            expected: FactVersion(0),
-            mutation: FactMutation::Put {
-                values: serde_json::from_value(json!({
-                    "id": "E-BIG",
-                    "status": "active",
-                    "national_id": oversized_secret
-                }))
-                .expect("oversized employee"),
-            },
-        }],
-        ..CellCommit::empty()
-    })
+    cell.commit(w_commit(vec![fw_put(
+        FactKey::new("hr.Employee", "E-BIG"),
+        FactVersion(0),
+        serde_json::from_value(json!({
+            "id": "E-BIG",
+            "status": "active",
+            "national_id": oversized_secret
+        }))
+        .expect("oversized employee"),
+    )]))
     .expect("seed oversized employee");
     let clean_action = create_ifc_action(
         "hr.submit_leave",
@@ -6327,21 +6151,16 @@ fn stamped_ifc_fixture(
         |cmd: &norn_kernel::Command<JsonObject>| cmd.payload.clone(),
     )
     .expect("cell");
-    cell.commit(CellCommit {
-        writes: vec![FactWrite {
-            key: FactKey::new("hr.Employee", "E1"),
-            expected: FactVersion(0),
-            mutation: FactMutation::Put {
-                values: serde_json::from_value(json!({
-                    "id": "E1",
-                    "status": "active",
-                    "national_id": "123-45-6789"
-                }))
-                .expect("employee values"),
-            },
-        }],
-        ..CellCommit::empty()
-    })
+    cell.commit(w_commit(vec![fw_put(
+        FactKey::new("hr.Employee", "E1"),
+        FactVersion(0),
+        serde_json::from_value(json!({
+            "id": "E1",
+            "status": "active",
+            "national_id": "123-45-6789"
+        }))
+        .expect("employee values"),
+    )]))
     .expect("seed employee");
     (model, cell)
 }

@@ -10,8 +10,11 @@ use norn_kernel::Observed;
 use crate::engine::{SqlEngine, params};
 use crate::mapping_bundle::MappingBundle;
 use crate::mapping_conflict::{
-    DisputeVerifyCache, EventDispute, MappingConflict, SourceDisputeIndex, SourceEventCapture,
+    DisputeVerifyCache, MappingConflict, SourceDisputeIndex, SourceEventCapture,
     classify_source_event_with,
+};
+pub(crate) use crate::mapping_dispute_verify::{
+    decode_dispute_resolution_row, record_commit_dispute_resolutions,
 };
 use crate::system::INBOX;
 use crate::{CellError, StoreReader};
@@ -33,15 +36,6 @@ impl SourceDisputeIndex {
             .get(root)
             .and_then(|by_key| by_key.get(key))
             .map(Vec::as_slice)
-    }
-
-    pub(crate) fn event_dispute(
-        &self,
-        bundle: &MappingBundle,
-    ) -> Result<Option<EventDispute>, CellError> {
-        let keys = crate::mapping_identity::keys(&bundle.raw, &bundle.input)?
-            .map(|key| norn_ir::canonical::nfc(&key));
-        Ok(self.events.get(&keys).cloned())
     }
 
     fn open_findings_for(&self, roots: Option<&[String]>, key: &str, identity: bool) -> usize {
@@ -88,6 +82,16 @@ impl<E: SqlEngine> StoreReader<'_, E> {
                     )?
                     .to_owned();
                 subjects.insert((root, record.key.clone()));
+            }
+            for delete in &bundle.deletes {
+                let root = self
+                    .cached_retained_root(
+                        bundle.definitions_version,
+                        delete.object_type.as_str(),
+                        retained_roots,
+                    )?
+                    .to_owned();
+                subjects.insert((root, delete.key.clone()));
             }
         }
         for (root, key) in subjects {
@@ -422,6 +426,14 @@ impl<E: SqlEngine> StoreReader<'_, E> {
                     readable_map,
                     retained_roots,
                 )
+            }) || bundle.deletes.iter().any(|d| {
+                self.subject_matches_readable(
+                    bundle.definitions_version,
+                    d.object_type.as_str(),
+                    &d.key,
+                    readable_map,
+                    retained_roots,
+                )
             });
             if !touches
                 || observed.id.0 != stored_id
@@ -489,7 +501,11 @@ impl<E: SqlEngine> StoreReader<'_, E> {
                     }
                     None => false,
                 };
-            if !relevant {
+            if !relevant
+                || self
+                    .verified_dispute_resolution_seq(&stored_id, None)?
+                    .is_some()
+            {
                 continue;
             }
             if let Err(err) = self.recheck_mapping_bundle(&conflict.incoming) {
@@ -572,7 +588,11 @@ impl<E: SqlEngine> StoreReader<'_, E> {
                     }
                     None => false,
                 };
-            if !relevant {
+            if !relevant
+                || self
+                    .verified_dispute_resolution_seq(&stored_id, None)?
+                    .is_some()
+            {
                 continue;
             }
             if let Err(err) = self.recheck_identity_evidence(&guard, &stored_id) {

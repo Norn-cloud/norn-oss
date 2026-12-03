@@ -296,6 +296,10 @@ fn call<'a>(action: &'a ActionRoot, key: &str, input: Value) -> ActionCall<'a> {
     }
 }
 
+fn inp(parent_version: &str, title: &str, row_ops: &Value) -> Value {
+    action_input(parent_version, &json!({ "title": title }), row_ops)
+}
+
 fn action_input(parent_version: &str, parent_values: &Value, row_ops: &Value) -> Value {
     json!({
         "parentId": "order-1",
@@ -361,11 +365,7 @@ fn owned_row_finalization_and_quantity_intent_share_one_commit() {
             .read()
             .quantity_balance_versions("main", &request)
             .expect("quantity fences");
-        let mut input = action_input(
-            "0",
-            &json!({"title": "with hold"}),
-            &json!([add("row-a", "first", 5)]),
-        );
+        let mut input = inp("0", "with hold", &json!([add("row-a", "first", 5)]));
         input["versions"] = serde_json::to_value(versions).expect("versions");
         input["reservation"] = json!("hold");
         input["amount"] = json!(amount.to_string());
@@ -498,22 +498,51 @@ fn assert_manifest(cell: &NativeCell, row_ids: &[&str]) {
     );
 }
 
+fn try_act<H>(
+    host: &mut H,
+    catalog: &TypeCatalog<'_>,
+    action: &ActionRoot,
+    key: &str,
+    input: Value,
+) -> Result<ActionOutcome, ActionRefusal<H::Error>>
+where
+    H: CellHost + ?Sized,
+    H::Event: From<FactEvent>,
+    H::Command: From<JsonObject>,
+    H::Input: From<JsonObject>,
+{
+    commit_action(host, catalog, &call(action, key, input), &Allow)
+}
+
+fn act<H>(
+    host: &mut H,
+    catalog: &TypeCatalog<'_>,
+    action: &ActionRoot,
+    key: &str,
+    input: Value,
+) -> ActionOutcome
+where
+    H: CellHost + ?Sized,
+    H::Event: From<FactEvent>,
+    H::Command: From<JsonObject>,
+    H::Input: From<JsonObject>,
+    H::Error: std::fmt::Debug,
+{
+    try_act(host, catalog, action, key, input).expect("action commits")
+}
+
 fn seed_rows(cell: &mut NativeCell, catalog: &TypeCatalog<'_>, action: &ActionRoot) {
-    commit_action(
+    act(
         cell,
         catalog,
-        &call(
-            action,
-            "seed",
-            action_input(
-                "0",
-                &json!({ "title": "initial" }),
-                &json!([add("row-a", "A", 1), add("row-b", "B", 2)]),
-            ),
+        action,
+        "seed",
+        inp(
+            "0",
+            "initial",
+            &json!([add("row-a", "A", 1), add("row-b", "B", 2)]),
         ),
-        &Allow,
-    )
-    .expect("creates parent and two rows");
+    );
 }
 
 #[test]
@@ -523,21 +552,17 @@ fn parent_and_rows_commit_once_then_reorder_keeps_stable_ids() {
     let mut cell = native_cell();
     let action = action();
 
-    let committed = commit_action(
+    let committed = act(
         &mut cell,
         &catalog,
-        &call(
-            &action,
-            "create-and-add",
-            action_input(
-                "0",
-                &json!({ "title": "initial" }),
-                &json!([add("row-a", "A", 1), add("row-b", "B", 2)]),
-            ),
+        &action,
+        "create-and-add",
+        inp(
+            "0",
+            "initial",
+            &json!([add("row-a", "A", 1), add("row-b", "B", 2)]),
         ),
-        &Allow,
-    )
-    .expect("commits parent and rows");
+    );
     let ActionOutcome::Committed {
         receipt, record, ..
     } = committed
@@ -599,17 +624,13 @@ fn parent_and_rows_commit_once_then_reorder_keeps_stable_ids() {
             { "rowId": "row-a", "expectedVersion": "1" }
         ]
     }]);
-    commit_action(
+    act(
         &mut cell,
         &catalog,
-        &call(
-            &action,
-            "reorder",
-            action_input("1", &json!({ "title": "reordered" }), &reorder),
-        ),
-        &Allow,
-    )
-    .expect("reorders all current rows");
+        &action,
+        "reorder",
+        inp("1", "reordered", &reorder),
+    );
 
     assert_eq!(cell.commits().expect("reads ledger").len(), 2);
     assert_parent(&cell, 2, "reordered");
@@ -717,21 +738,13 @@ fn concurrent_identical_parent_row_call_replays_winner_after_cas_loss() {
         revoke_child_authorization: None,
     };
     let action = action();
-    let outcome = commit_action(
+    let outcome = act(
         &mut host,
         &catalog,
-        &call(
-            &action,
-            "same-race-key",
-            action_input(
-                "0",
-                &json!({ "title": "created once" }),
-                &json!([add("race-row", "R", 3)]),
-            ),
-        ),
-        &Allow,
-    )
-    .expect("the CAS loser replays the committed winner");
+        &action,
+        "same-race-key",
+        inp("0", "created once", &json!([add("race-row", "R", 3)])),
+    );
 
     assert!(
         matches!(outcome, ActionOutcome::Replayed { .. }),
@@ -774,11 +787,7 @@ fn concurrent_parent_row_replay_rechecks_current_child_authorization() {
         &call(
             &action,
             "revoked-race-key",
-            action_input(
-                "0",
-                &json!({ "title": "created once" }),
-                &json!([add("race-row", "R", 3)]),
-            ),
+            inp("0", "created once", &json!([add("race-row", "R", 3)])),
         ),
         &RevocableChild(authorized),
     )
@@ -798,21 +807,13 @@ fn add_derivation_observes_the_assigned_dense_order() {
     let mut cell = native_cell_for(&definitions);
     let action = action_with_derived_idx();
 
-    commit_action(
+    act(
         &mut cell,
         &catalog,
-        &call(
-            &action,
-            "derive-added-index",
-            action_input(
-                "0",
-                &json!({ "title": "initial" }),
-                &json!([add("row-a", "A", 1)]),
-            ),
-        ),
-        &Allow,
-    )
-    .expect("creates a row whose derive reads its assigned index");
+        &action,
+        "derive-added-index",
+        inp("0", "initial", &json!([add("row-a", "A", 1)])),
+    );
 
     assert_row(&cell, "row-a", 1, 1, "A", 1);
     assert_derived_idx(&cell, "row-a", 1);
@@ -825,27 +826,23 @@ fn add_derivation_observes_exact_integer_property_default_before_final_validatio
     let mut cell = native_cell_for(&definitions);
     let action = action_with_derived_idx();
 
-    commit_action(
+    act(
         &mut cell,
         &catalog,
-        &call(
-            &action,
-            "derive-from-defaulted-integer",
-            action_input(
-                "0",
-                &json!({ "title": "defaulted" }),
-                &json!([{
-                    "collection": COLLECTION,
-                    "op": "add",
-                    "rowId": "row-default",
-                    "expectedVersion": "0",
-                    "values": { "label": "default quantity" }
-                }]),
-            ),
+        &action,
+        "derive-from-defaulted-integer",
+        inp(
+            "0",
+            "defaulted",
+            &json!([{
+                "collection": COLLECTION,
+                "op": "add",
+                "rowId": "row-default",
+                "expectedVersion": "0",
+                "values": { "label": "default quantity" }
+            }]),
         ),
-        &Allow,
-    )
-    .expect("materializes defaults before expressions, then validates final row");
+    );
 
     assert_row(&cell, "row-default", 1, 1, "default quantity", 5);
     assert_derived_idx(&cell, "row-default", 1);
@@ -858,27 +855,23 @@ fn row_guard_observes_defaulted_initial_lifecycle_with_derived_fields_omitted() 
     let mut cell = native_cell_for(&definitions);
     let action = action_with_lifecycle_default_guard();
 
-    commit_action(
+    act(
         &mut cell,
         &catalog,
-        &call(
-            &action,
-            "guard-defaulted-initial-lifecycle",
-            action_input(
-                "0",
-                &json!({ "title": "initial lifecycle" }),
-                &json!([{
-                    "collection": COLLECTION,
-                    "op": "add",
-                    "rowId": "row-lifecycle-default",
-                    "expectedVersion": "0",
-                    "values": { "label": "draft row", "quantity": 3 }
-                }]),
-            ),
+        &action,
+        "guard-defaulted-initial-lifecycle",
+        inp(
+            "0",
+            "initial lifecycle",
+            &json!([{
+                "collection": COLLECTION,
+                "op": "add",
+                "rowId": "row-lifecycle-default",
+                "expectedVersion": "0",
+                "values": { "label": "draft row", "quantity": 3 }
+            }]),
         ),
-        &Allow,
-    )
-    .expect("guard sees lifecycle default and final validation sees derived values");
+    );
 
     let row = cell
         .load(&row_key("row-lifecycle-default"))
@@ -917,17 +910,13 @@ fn update_and_reorder_derivation_observe_the_final_index_once() {
             ]
         }
     ]);
-    commit_action(
+    act(
         &mut cell,
         &catalog,
-        &call(
-            &action,
-            "derive-updated-reordered-index",
-            action_input("1", &json!({ "title": "reordered" }), &operations),
-        ),
-        &Allow,
-    )
-    .expect("updates and reorders with final-index derivations");
+        &action,
+        "derive-updated-reordered-index",
+        inp("1", "reordered", &operations),
+    );
 
     assert_row(&cell, "row-a", 2, 2, "A", 5);
     assert_derived_idx(&cell, "row-a", 2);
@@ -949,17 +938,13 @@ fn untouched_row_derives_again_when_another_operation_changes_its_index() {
         "rowId": "row-a",
         "expectedVersion": "1"
     }]);
-    commit_action(
+    act(
         &mut cell,
         &catalog,
-        &call(
-            &action,
-            "derive-shifted-untouched-index",
-            action_input("1", &json!({ "title": "removed first" }), &remove_first),
-        ),
-        &Allow,
-    )
-    .expect("removes the first row and re-derives the shifted untouched row");
+        &action,
+        "derive-shifted-untouched-index",
+        inp("1", "removed first", &remove_first),
+    );
 
     assert_eq!(
         cell.load(&row_key("row-a"))
@@ -983,19 +968,13 @@ fn maximum_valid_parent_key_uses_a_bounded_manifest_key() {
     let manifest = owned_rows_manifest_key(&parent, COLLECTION).expect("manifest key derives");
     assert!(manifest.key.len() <= norn_ir::identifier_limits::MAX_OBJECT_KEY_BYTES);
 
-    let mut input = action_input(
+    let mut input = inp(
         "0",
-        &json!({ "title": "large identity" }),
+        "large identity",
         &json!([add("row-large-parent", "line", 1)]),
     );
     input["parentId"] = json!(parent_id);
-    commit_action(
-        &mut cell,
-        &catalog,
-        &call(&action, "large-parent-key", input),
-        &Allow,
-    )
-    .expect("maximum valid parent identity commits with its manifest");
+    act(&mut cell, &catalog, &action, "large-parent-key", input);
 
     let stored_manifest = cell
         .load(&manifest)
@@ -1025,11 +1004,7 @@ fn byte_budget_includes_loaded_parent_and_child_value_snapshots() {
         &call(
             &action,
             "large-state-seed",
-            action_input(
-                "0",
-                &json!({ "title": initial }),
-                &json!([add("large-row", &initial, 1)]),
-            ),
+            inp("0", &initial, &json!([add("large-row", &initial, 1)])),
         ),
         &Allow,
         &output_limits,
@@ -1091,11 +1066,7 @@ fn byte_budget_includes_loaded_owned_row_link_values() {
             &call(
                 &action,
                 &format!("link-budget-seed-{payload_size}"),
-                action_input(
-                    "0",
-                    &json!({ "title": "initial" }),
-                    &json!([add("row-a", "initial", 1)]),
-                ),
+                inp("0", "initial", &json!([add("row-a", "initial", 1)])),
             ),
             &Allow,
             &output_limits,
@@ -1183,19 +1154,16 @@ fn failed_row_guard_aborts_parent_rows_links_and_ledger_together() {
         "values": { "label": "blocked", "quantity": 0 }
     });
 
-    let refusal = commit_action(
+    let refusal = try_act(
         &mut cell,
         &catalog,
-        &call(
-            &action,
-            "guard-failure",
-            action_input(
-                "0",
-                &json!({ "title": "must roll back" }),
-                &json!([add("good-row", "valid", 1), blocked]),
-            ),
+        &action,
+        "guard-failure",
+        inp(
+            "0",
+            "must roll back",
+            &json!([add("good-row", "valid", 1), blocked]),
         ),
-        &Allow,
     )
     .expect_err("the second row fails its trusted guard");
     assert_ne!(refusal.code().len(), 0);
@@ -1270,9 +1238,9 @@ fn authorization_denial_on_one_proposed_child_aborts_the_whole_commit() {
             &call(
                 &action,
                 "child-policy-denial",
-                action_input(
+                inp(
                     "0",
-                    &json!({ "title": "must roll back" }),
+                    "must roll back",
                     &json!([add("allowed-row", "allowed", 1), denied]),
                 ),
             ),
@@ -1326,30 +1294,23 @@ fn stale_parent_and_row_versions_refuse_without_partial_writes() {
         "expectedVersion": "1",
         "values": { "label": "A updated", "quantity": 3 }
     }]);
-    commit_action(
+    act(
         &mut cell,
         &catalog,
-        &call(
-            &action,
-            "update-row",
-            action_input("1", &json!({ "title": "updated" }), &update),
-        ),
-        &Allow,
-    )
-    .expect("updates parent and row");
+        &action,
+        "update-row",
+        inp("1", "updated", &update),
+    );
     assert_parent(&cell, 2, "updated");
     assert_row(&cell, "row-a", 2, 1, "A updated", 3);
 
     let before = cell.commits().expect("reads ledger").len();
-    let stale_parent = commit_action(
+    let stale_parent = try_act(
         &mut cell,
         &catalog,
-        &call(
-            &action,
-            "stale-parent",
-            action_input("1", &json!({ "title": "stale parent" }), &json!([])),
-        ),
-        &Allow,
+        &action,
+        "stale-parent",
+        inp("1", "stale parent", &json!([])),
     )
     .expect_err("the parent CAS is stale");
     assert_ne!(stale_parent.code().len(), 0);
@@ -1363,15 +1324,12 @@ fn stale_parent_and_row_versions_refuse_without_partial_writes() {
         "expectedVersion": "1",
         "values": { "label": "must not land", "quantity": 4 }
     }]);
-    let refusal = commit_action(
+    let refusal = try_act(
         &mut cell,
         &catalog,
-        &call(
-            &action,
-            "stale-row",
-            action_input("2", &json!({ "title": "row CAS refused" }), &stale_row),
-        ),
-        &Allow,
+        &action,
+        "stale-row",
+        inp("2", "row CAS refused", &stale_row),
     )
     .expect_err("the row CAS is stale");
     assert_ne!(refusal.code().len(), 0);
@@ -1399,13 +1357,13 @@ fn row_only_edit_advances_parent_cas_and_exact_retry_replays_its_receipt() {
             "values": { "label": "A row-only", "quantity": 1 }
         }]),
     );
-    let first = commit_action(
+    let first = act(
         &mut cell,
         &catalog,
-        &call(&action, "row-only-edit", first_input.clone()),
-        &Allow,
-    )
-    .expect("row-only edit commits with its parent CAS");
+        &action,
+        "row-only-edit",
+        first_input.clone(),
+    );
     let ActionOutcome::Committed { record, .. } = first else {
         panic!("expected initial row-only commit, got {first:?}");
     };
@@ -1424,15 +1382,12 @@ fn row_only_edit_advances_parent_cas_and_exact_retry_replays_its_receipt() {
         "expectedVersion": "1",
         "values": { "label": "B from stale snapshot", "quantity": 2 }
     }]);
-    let refusal = commit_action(
+    let refusal = try_act(
         &mut cell,
         &catalog,
-        &call(
-            &action,
-            "other-editor-old-parent",
-            action_input("1", &json!({}), &stale_other_row),
-        ),
-        &Allow,
+        &action,
+        "other-editor-old-parent",
+        action_input("1", &json!({}), &stale_other_row),
     )
     .expect_err("the row-only commit advanced the parent version");
     assert_ne!(refusal.code().len(), 0);
@@ -1440,13 +1395,7 @@ fn row_only_edit_advances_parent_cas_and_exact_retry_replays_its_receipt() {
     assert_parent(&cell, 2, "initial");
     assert_row(&cell, "row-b", 1, 2, "B", 2);
 
-    let replayed = commit_action(
-        &mut cell,
-        &catalog,
-        &call(&action, "row-only-edit", first_input),
-        &Allow,
-    )
-    .expect("the exact row-only call replays");
+    let replayed = act(&mut cell, &catalog, &action, "row-only-edit", first_input);
     let ActionOutcome::Replayed { record } = replayed else {
         panic!("expected exact retry to replay, got {replayed:?}");
     };
@@ -1476,15 +1425,12 @@ fn update_guard_checks_derived_proposed_row_and_refuses_zero_quantity() {
         "expectedVersion": "1",
         "values": { "label": "must roll back", "quantity": 0 }
     }]);
-    let refusal = commit_action(
+    let refusal = try_act(
         &mut cell,
         &catalog,
-        &call(
-            &action,
-            "zero-quantity-update",
-            action_input("1", &json!({ "title": "must roll back" }), &invalid_update),
-        ),
-        &Allow,
+        &action,
+        "zero-quantity-update",
+        inp("1", "must roll back", &invalid_update),
     )
     .expect_err("the trusted row guard sees the proposed zero quantity");
     assert_ne!(refusal.code().len(), 0);
@@ -1528,21 +1474,18 @@ fn failed_row_guard_during_parent_cascade_delete_rolls_back_everything() {
 
     let restrictive_delete =
         action_with_row_guard("test.order.restrictive_delete", "self.quantity < 0");
-    let refusal = commit_action(
+    let refusal = try_act(
         &mut cell,
         &catalog,
-        &call(
-            &restrictive_delete,
-            "cascade-row-guard-failure",
-            json!({
-                "parentId": "order-1",
-                "parentValues": {},
-                "parentVersion": "1",
-                "rowOps": [],
-                "deleteParent": true
-            }),
-        ),
-        &Allow,
+        &restrictive_delete,
+        "cascade-row-guard-failure",
+        json!({
+            "parentId": "order-1",
+            "parentValues": {},
+            "parentVersion": "1",
+            "rowOps": [],
+            "deleteParent": true
+        }),
     )
     .expect_err("the trusted row condition rejects the rows being cascaded");
     assert!(
@@ -1591,23 +1534,20 @@ fn collection_bound_and_cascade_delete_apply_to_all_rows() {
     let catalog = entity_catalog(&definitions);
     let mut cell = native_cell();
     let action = action();
-    let too_many = commit_action(
+    let too_many = try_act(
         &mut cell,
         &catalog,
-        &call(
-            &action,
-            "over-bound",
-            action_input(
-                "0",
-                &json!({ "title": "too many" }),
-                &json!([
-                    add("row-a", "A", 1),
-                    add("row-b", "B", 2),
-                    add("row-c", "C", 3)
-                ]),
-            ),
+        &action,
+        "over-bound",
+        inp(
+            "0",
+            "too many",
+            &json!([
+                add("row-a", "A", 1),
+                add("row-b", "B", 2),
+                add("row-c", "C", 3)
+            ]),
         ),
-        &Allow,
     )
     .expect_err("maxRows rejects a third child");
     assert_ne!(too_many.code().len(), 0);
@@ -1622,23 +1562,19 @@ fn collection_bound_and_cascade_delete_apply_to_all_rows() {
     );
 
     seed_rows(&mut cell, &catalog, &action);
-    let deleted = commit_action(
+    let deleted = act(
         &mut cell,
         &catalog,
-        &call(
-            &action,
-            "cascade-delete",
-            json!({
-                "parentId": "order-1",
-                "parentValues": {},
-                "parentVersion": "1",
-                "rowOps": [],
-                "deleteParent": true
-            }),
-        ),
-        &Allow,
-    )
-    .expect("deletes parent and all declared owned rows");
+        &action,
+        "cascade-delete",
+        json!({
+            "parentId": "order-1",
+            "parentValues": {},
+            "parentVersion": "1",
+            "rowOps": [],
+            "deleteParent": true
+        }),
+    );
     assert!(matches!(deleted, ActionOutcome::Committed { .. }));
     assert_eq!(cell.commits().expect("reads ledger").len(), 2);
     assert_eq!(
@@ -1668,35 +1604,27 @@ fn cascade_event_envelope_counts_ledger_events_not_physical_writes() {
     let additions = (0..15)
         .map(|index| add(&format!("row-{index}"), "child", 1))
         .collect::<Vec<_>>();
-    commit_action(
+    act(
         &mut cell,
         &catalog,
-        &call(
-            &action,
-            "seed-fifteen-rows",
-            action_input("0", &json!({ "title": "fifteen" }), &json!(additions)),
-        ),
-        &Allow,
-    )
-    .expect("parent plus fifteen rows fits the default event envelope");
+        &action,
+        "seed-fifteen-rows",
+        inp("0", "fifteen", &json!(additions)),
+    );
 
-    let outcome = commit_action(
+    let outcome = act(
         &mut cell,
         &catalog,
-        &call(
-            &action,
-            "delete-fifteen-rows",
-            json!({
-                "parentId": "order-1",
-                "parentValues": {},
-                "parentVersion": "1",
-                "rowOps": [],
-                "deleteParent": true
-            }),
-        ),
-        &Allow,
-    )
-    .expect("the 16 fact events fit the default max_events of 32");
+        &action,
+        "delete-fifteen-rows",
+        json!({
+            "parentId": "order-1",
+            "parentValues": {},
+            "parentVersion": "1",
+            "rowOps": [],
+            "deleteParent": true
+        }),
+    );
     assert!(matches!(outcome, ActionOutcome::Committed { .. }));
     assert_eq!(cell.commits().expect("reads ledger").len(), 2);
     for index in 0..15 {
@@ -1717,39 +1645,31 @@ fn large_owned_snapshot_does_not_consume_the_event_envelope() {
         .map(|index| add(&format!("row-{index}"), "child", 1))
         .collect::<Vec<_>>();
 
-    commit_action(
+    act(
         &mut cell,
         &catalog,
-        &call(
-            &action,
-            "seed-thirty-one-rows",
-            action_input("0", &json!({ "title": "large" }), &json!(additions)),
-        ),
-        &Allow,
-    )
-    .expect("parent and 31 rows fit 32 output events");
+        &action,
+        "seed-thirty-one-rows",
+        inp("0", "large", &json!(additions)),
+    );
 
-    commit_action(
+    act(
         &mut cell,
         &catalog,
-        &call(
-            &action,
-            "update-one-of-thirty-one-rows",
-            action_input(
-                "1",
-                &json!({}),
-                &json!([{
-                    "collection": COLLECTION,
-                    "op": "update",
-                    "rowId": "row-0",
-                    "expectedVersion": "1",
-                    "values": { "label": "updated" }
-                }]),
-            ),
+        &action,
+        "update-one-of-thirty-one-rows",
+        action_input(
+            "1",
+            &json!({}),
+            &json!([{
+                "collection": COLLECTION,
+                "op": "update",
+                "rowId": "row-0",
+                "expectedVersion": "1",
+                "values": { "label": "updated" }
+            }]),
         ),
-        &Allow,
-    )
-    .expect("one-row edit fits 32 output events");
+    );
     assert_eq!(cell.commits().expect("reads ledger").len(), 2);
     assert_parent(&cell, 2, "large");
     assert_row(&cell, "row-0", 2, 1, "updated", 1);
@@ -1778,34 +1698,30 @@ fn full_reorder_snapshot_can_exceed_event_limit_when_only_two_rows_move() {
         &call(
             &action,
             "seed-forty-one-rows",
-            action_input("0", &json!({ "title": "large" }), &json!(additions)),
+            inp("0", "large", &json!(additions)),
         ),
         &Allow,
         &seed_limits,
     )
     .expect("the wider seed envelope admits 41 rows");
 
-    commit_action(
+    act(
         &mut cell,
         &catalog,
-        &call(
-            &action,
-            "update-one-of-forty-one-rows",
-            action_input(
-                "1",
-                &json!({}),
-                &json!([{
-                    "collection": COLLECTION,
-                    "op": "update",
-                    "rowId": "row-0",
-                    "expectedVersion": "1",
-                    "values": { "label": "updated" }
-                }]),
-            ),
+        &action,
+        "update-one-of-forty-one-rows",
+        action_input(
+            "1",
+            &json!({}),
+            &json!([{
+                "collection": COLLECTION,
+                "op": "update",
+                "rowId": "row-0",
+                "expectedVersion": "1",
+                "values": { "label": "updated" }
+            }]),
         ),
-        &Allow,
-    )
-    .expect("one-row update fits default event limits over a 41-row snapshot");
+    );
 
     let mut current_order = (0..41)
         .map(|index| format!("row-{index}"))
@@ -1819,25 +1735,21 @@ fn full_reorder_snapshot_can_exceed_event_limit_when_only_two_rows_move() {
         .iter()
         .map(|row_id| json!({ "rowId": row_id, "expectedVersion": version_for(row_id) }))
         .collect::<Vec<_>>();
-    commit_action(
+    act(
         &mut cell,
         &catalog,
-        &call(
-            &action,
-            "swap-two-of-forty-one-rows",
-            action_input(
-                "2",
-                &json!({}),
-                &json!([{
-                    "collection": COLLECTION,
-                    "op": "reorder",
-                    "rowIds": two_position_reorder
-                }]),
-            ),
+        &action,
+        "swap-two-of-forty-one-rows",
+        action_input(
+            "2",
+            &json!({}),
+            &json!([{
+                "collection": COLLECTION,
+                "op": "reorder",
+                "rowIds": two_position_reorder
+            }]),
         ),
-        &Allow,
-    )
-    .expect("the full 41-row order is valid when only two rows change position");
+    );
 
     let swapped_versions = |row_id: &str| match row_id {
         "row-0" => "3",
@@ -1851,23 +1763,20 @@ fn full_reorder_snapshot_can_exceed_event_limit_when_only_two_rows_move() {
         .map(|row_id| json!({ "rowId": row_id, "expectedVersion": swapped_versions(row_id) }))
         .collect::<Vec<_>>();
     let before_failed_reorder = cell.commits().expect("reads ledger");
-    let refusal = commit_action(
+    let refusal = try_act(
         &mut cell,
         &catalog,
-        &call(
-            &action,
-            "shift-all-forty-one-rows",
-            action_input(
-                "3",
-                &json!({}),
-                &json!([{
-                    "collection": COLLECTION,
-                    "op": "reorder",
-                    "rowIds": full_shift
-                }]),
-            ),
+        &action,
+        "shift-all-forty-one-rows",
+        action_input(
+            "3",
+            &json!({}),
+            &json!([{
+                "collection": COLLECTION,
+                "op": "reorder",
+                "rowIds": full_shift
+            }]),
         ),
-        &Allow,
     )
     .expect_err("a reorder that emits over 32 fact events is refused");
     assert_eq!(
@@ -1939,17 +1848,13 @@ fn mixed_row_operations_apply_original_versions_once_and_commit_final_order() {
             ]
         }
     ]);
-    let committed = commit_action(
+    let committed = act(
         &mut cell,
         &catalog,
-        &call(
-            &action,
-            "mixed-row-ops",
-            action_input("1", &json!({ "title": "mixed update" }), &operations),
-        ),
-        &Allow,
-    )
-    .expect("updates, removes, adds, and reorders in one parent commit");
+        &action,
+        "mixed-row-ops",
+        inp("1", "mixed update", &operations),
+    );
     let ActionOutcome::Committed {
         receipt, record, ..
     } = committed
@@ -2054,11 +1959,7 @@ fn prepared_rows_action() -> ActionRoot {
 }
 
 fn prepared_rows_input() -> Value {
-    let mut input = action_input(
-        "0",
-        &json!({"title": "prepared"}),
-        &json!([add("row-a", "A", 2)]),
-    );
+    let mut input = inp("0", "prepared", &json!([add("row-a", "A", 2)]));
     input["parentId"] = json!(" order-1 ");
     input
 }
@@ -2440,40 +2341,21 @@ fn optional_parent_delete_marker_accepts_omission_or_false_and_rejects_malformed
     let action = action();
     for marker in [None, Some(json!(false))] {
         let mut cell = native_cell_for(&definitions);
-        let mut input = action_input(
-            "0",
-            &json!({"title": "retained"}),
-            &json!([add("row-a", "A", 2)]),
-        );
+        let mut input = inp("0", "retained", &json!([add("row-a", "A", 2)]));
         if let Some(marker) = marker {
             input["deleteParent"] = marker;
         }
-        commit_action(
-            &mut cell,
-            &catalog,
-            &call(&action, "optional-delete", input),
-            &Allow,
-        )
-        .expect("omission and false both retain the parent");
+        act(&mut cell, &catalog, &action, "optional-delete", input);
         assert_parent(&cell, 1, "retained");
         assert_row(&cell, "row-a", 1, 1, "A", 2);
         assert_eq!(cell.commits().expect("ledger").len(), 1);
     }
     for marker in [Value::Null, json!("false"), json!(0), json!([]), json!({})] {
         let mut cell = native_cell_for(&definitions);
-        let mut input = action_input(
-            "0",
-            &json!({"title": "refused"}),
-            &json!([add("row-a", "A", 2)]),
-        );
+        let mut input = inp("0", "refused", &json!([add("row-a", "A", 2)]));
         input["deleteParent"] = marker;
-        let refusal = commit_action(
-            &mut cell,
-            &catalog,
-            &call(&action, "malformed-delete", input),
-            &Allow,
-        )
-        .expect_err("present non-Boolean delete markers are refused");
+        let refusal = try_act(&mut cell, &catalog, &action, "malformed-delete", input)
+            .expect_err("present non-Boolean delete markers are refused");
         assert!(matches!(refusal, ActionRefusal::InvalidInput { .. }));
         assert!(!cell.load(&parent_key()).expect("load parent").exists());
         assert!(!cell.load(&row_key("row-a")).expect("load row").exists());
@@ -2522,11 +2404,7 @@ fn seed_budget_parent(cell: &mut NativeCell, catalog: &TypeCatalog<'_>, title: &
         &call(
             &action(),
             "budget-parent-seed",
-            action_input(
-                "0",
-                &json!({"title": title}),
-                &json!([add("row-a", "A", 2)]),
-            ),
+            inp("0", title, &json!([add("row-a", "A", 2)])),
         ),
         &Allow,
         &EnvelopeLimits {
@@ -2589,11 +2467,7 @@ fn owned_rows_and_declared_dependencies_share_the_canonical_byte_budget() {
         let outcome = commit_action(
             &mut cell,
             &catalog,
-            &call(
-                &action,
-                "shared-budget",
-                action_input("1", &json!({"title": "updated"}), &json!([])),
-            ),
+            &call(&action, "shared-budget", inp("1", "updated", &json!([]))),
             &authorizer,
         );
         if accepted {
@@ -2663,11 +2537,7 @@ fn owned_rows_and_declared_dependencies_share_the_record_budget() {
         let outcome = commit_action(
             &mut cell,
             &catalog,
-            &call(
-                &action,
-                "shared-budget",
-                action_input("1", &json!({"title": "updated"}), &json!([])),
-            ),
+            &call(&action, "shared-budget", inp("1", "updated", &json!([]))),
             &authorizer,
         );
         assert_eq!(authorizer.guard_reads.get(), 1);
@@ -2699,16 +2569,13 @@ fn required_stored_row_field_must_be_supplied_or_derived_by_the_action() {
     let catalog = entity_catalog(&definitions);
     let mut cell = native_cell_for(&definitions);
     let ordinary = action();
-    let input = action_input(
-        "0",
-        &json!({"title": "required derivation"}),
-        &json!([add("row-a", "A", 2)]),
-    );
-    let refusal = commit_action(
+    let input = inp("0", "required derivation", &json!([add("row-a", "A", 2)]));
+    let refusal = try_act(
         &mut cell,
         &catalog,
-        &call(&ordinary, "missing-required-derivation", input.clone()),
-        &Allow,
+        &ordinary,
+        "missing-required-derivation",
+        input.clone(),
     )
     .expect_err("a required stored property cannot be omitted without a derivation");
     assert!(
@@ -2735,13 +2602,13 @@ fn required_stored_row_field_must_be_supplied_or_derived_by_the_action() {
     assert_eq!(cell.commits().expect("ledger"), []);
 
     let derived = action_with_derived_idx();
-    commit_action(
+    act(
         &mut cell,
         &catalog,
-        &call(&derived, "supplied-required-derivation", input),
-        &Allow,
-    )
-    .expect("the action supplies the required stored property before storage validation");
+        &derived,
+        "supplied-required-derivation",
+        input,
+    );
     assert_parent(&cell, 1, "required derivation");
     assert_row(&cell, "row-a", 1, 1, "A", 2);
     assert_derived_idx(&cell, "row-a", 1);
@@ -2770,11 +2637,7 @@ fn unprepared_parent_row_receipts_obey_default_and_custom_output_limits() {
             &call(
                 &action,
                 "oversized-receipt",
-                action_input(
-                    "0",
-                    &json!({ "title": "new" }),
-                    &json!([add("row-a", &label, 1)]),
-                ),
+                inp("0", "new", &json!([add("row-a", &label, 1)])),
             ),
             &Allow,
             &EnvelopeLimits {
@@ -2825,7 +2688,7 @@ fn perimeter_events_obey_the_sealed_owned_row_envelope() {
         let request = call(
             &action,
             "audited-rows",
-            action_input("0", &json!({"title": "audited"}), &json!(additions)),
+            inp("0", "audited", &json!(additions)),
         );
         let outcome = commit_action_with_limits(
             &mut host,
@@ -2895,15 +2758,12 @@ fn caller_cannot_choose_an_owned_child_lifecycle_initial_state() {
         let mut cell = native_cell_for(&definitions);
         let mut operation = add("row-a", "child", 1);
         operation["values"]["status"] = json!(state);
-        let outcome = commit_action(
+        let outcome = try_act(
             &mut cell,
             &catalog,
-            &call(
-                &action,
-                "raw-lifecycle",
-                action_input("0", &json!({"title": "refused"}), &json!([operation])),
-            ),
-            &Allow,
+            &action,
+            "raw-lifecycle",
+            inp("0", "refused", &json!([operation])),
         );
         assert!(matches!(outcome, Err(ActionRefusal::InvalidInput { field }) if field == "rowOps"));
         assert_eq!(cell.commits().expect("ledger"), []);
@@ -2912,21 +2772,13 @@ fn caller_cannot_choose_an_owned_child_lifecycle_initial_state() {
         assert!(!cell.load(&manifest_key()).expect("manifest").exists());
     }
     let mut cell = native_cell_for(&definitions);
-    commit_action(
+    act(
         &mut cell,
         &catalog,
-        &call(
-            &action,
-            "default-lifecycle",
-            action_input(
-                "0",
-                &json!({"title": "defaulted"}),
-                &json!([add("row-a", "child", 1)]),
-            ),
-        ),
-        &Allow,
-    )
-    .expect("omitting lifecycle state uses its default");
+        &action,
+        "default-lifecycle",
+        inp("0", "defaulted", &json!([add("row-a", "child", 1)])),
+    );
     assert_eq!(
         cell.load(&row_key("row-a"))
             .expect("row")
@@ -2965,19 +2817,12 @@ fn val_exact_row_derivation_refuses_another_derived_target_without_writes() {
         "true",
         &json!({"derived_idx":"self.idx","double_quantity":"self.derived_idx * 2"}),
     );
-    let refusal = commit_action(
+    let refusal = try_act(
         &mut cell,
         &catalog,
-        &call(
-            &action,
-            "exact-derived-chain",
-            action_input(
-                "0",
-                &json!({"title":"initial"}),
-                &json!([add("row-a", "A", 1)]),
-            ),
-        ),
-        &Allow,
+        &action,
+        "exact-derived-chain",
+        inp("0", "initial", &json!([add("row-a", "A", 1)])),
     )
     .expect_err("row derivation targets remain excluded from the shared scope");
     assert_eq!(refusal.code(), "decision.invalid_output");
