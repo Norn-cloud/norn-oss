@@ -423,6 +423,7 @@ pub(crate) fn rebuild<E: SqlEngine>(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FrontierRevision {
     Exclusive,
+    InTransaction,
     External(u64),
     Database((u64, u64)),
 }
@@ -435,10 +436,13 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         if let Some(revision) = self.conn.external_data_version()? {
             return Ok(FrontierRevision::External(revision));
         }
-        self.conn
-            .read_cache_revision()?
-            .map(FrontierRevision::Database)
-            .ok_or(CellError::ComputeRefused("object.snapshot_unavailable"))
+        if let Some(revision) = self.conn.read_cache_revision()? {
+            return Ok(FrontierRevision::Database(revision));
+        }
+        if self.source_disputes.is_in_transaction() || self.verified_receipts.is_in_transaction() {
+            return Ok(FrontierRevision::InTransaction);
+        }
+        Err(CellError::ComputeRefused("object.snapshot_unavailable"))
     }
 
     fn ensure_frontier_consistent(&self, revision: FrontierRevision) -> Result<(), CellError> {
@@ -451,7 +455,9 @@ impl<E: SqlEngine> StoreReader<'_, E> {
             FrontierRevision::External(dv) if scrub.borrow().frontier_checked_dv() == Some(dv) => {
                 return Ok(());
             }
-            FrontierRevision::External(_) | FrontierRevision::Database(_) => {}
+            FrontierRevision::InTransaction
+            | FrontierRevision::External(_)
+            | FrontierRevision::Database(_) => {}
         }
         if frontier_has_drift(self)? {
             return Err(CellError::LedgerCorrupt {
