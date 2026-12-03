@@ -1,7 +1,5 @@
-//! `norn-testkit`: shared property-test harness for Norn Deciders.
-//!
-//! Test support only — take it as a `[dev-dependencies]` entry; the skeleton
-//! guard rejects it as a normal or build dependency (see `AGENTS.md`).
+//! `norn-testkit`: shared property-test harness for Norn Deciders (dev-only;
+//! skeleton guard rejects it as a normal or build dependency — see `AGENTS.md`).
 //!
 //! The harness is a thin adapter over [`proptest_state_machine`]: a
 //! [`DeciderModel`] (an independent reference model of one
@@ -66,6 +64,8 @@ pub use runner::{
     run, run_property,
 };
 
+/// Re-exported so dependents need only `norn-testkit` in `[dev-dependencies]`.
+pub use hegel;
 /// Re-exported so dependents need only `norn-testkit` in `[dev-dependencies]`.
 pub use proptest;
 /// Re-exported so dependents need only `norn-testkit` in `[dev-dependencies]`.
