@@ -571,84 +571,55 @@ fn red_team_counts_only_protected_fields_as_sod() {
 fn beta2_structural_primitives_and_datalog_governance_audit() {
     use norn_checker::red_team::{GovernanceGraphFacts, analyze_governance_graph};
     use norn_checker::structural::{
-        BoundaryProbe, CanonicalNormalizer, RelationProver, SemanticRelation,
-        StructuralEvidenceLevel, TraceStep, TraceUnit, analyze_structural_with_traces,
+        BoundaryProbe, CanonicalNormalizer as N, RelationProver as P, SemanticRelation as R,
+        StructuralEvidenceLevel as E, TraceStep, TraceUnit, analyze_structural_with_traces,
     };
-    let a = CanonicalNormalizer::normalize("order.total > 100 && order.total <= 500");
-    let b = CanonicalNormalizer::normalize("invoice.amount <= 500 && invoice.amount > 100");
-    assert_eq!(a.digest, b.digest);
+    let (a, b) = (
+        N::normalize("order.total > 100 && order.total <= 500"),
+        N::normalize("invoice.amount <= 500 && invoice.amount > 100"),
+    );
     assert_eq!(
-        RelationProver::prove(&a, &b).relation,
-        SemanticRelation::Equivalent
+        (&a.digest, P::prove(&a, &b).relation),
+        (&b.digest, R::Equivalent)
     );
-    let strict = CanonicalNormalizer::normalize("x >= 200 && x <= 400");
-    let p_sub = RelationProver::prove(&strict, &a);
+    let sub = P::prove(&N::normalize("x >= 200 && x <= 400"), &a);
+    assert_eq!((sub.relation, sub.evidence), (R::Subsumes, E::CheckedProof));
     assert_eq!(
-        (p_sub.relation, p_sub.evidence),
-        (
-            SemanticRelation::Subsumes,
-            StructuralEvidenceLevel::CheckedProof
-        )
+        P::prove(&N::normalize("x > 500"), &N::normalize("x <= 100")).relation,
+        R::Contradictory
     );
-    let unsat = RelationProver::prove(
-        &CanonicalNormalizer::normalize("x > 500"),
-        &CanonicalNormalizer::normalize("x <= 100"),
-    );
-    assert_eq!(unsat.relation, SemanticRelation::Contradictory);
     assert_ne!(
-        BoundaryProbe::detect_threshold_cliffs(&CanonicalNormalizer::normalize("amount < 10000"))
-            .len(),
+        BoundaryProbe::detect_threshold_cliffs(&N::normalize("amount < 10000")).len(),
         0
     );
 
-    let ent = |id: &str, name: &str| {
-        envelope(
-            "entity",
-            id,
-            name,
-            &json!({
-                "entityVersion": "2.0",
-                "objectType": { "name": name, "properties": [{ "id": "amt", "type": { "kind": "integer" } }] }
-            }),
-        )
+    let ent = |id, name| {
+        let p = json!({"entityVersion": "2.0", "objectType": {"name": name, "properties": [{"id": "amt", "type": {"kind": "integer"}}]}});
+        envelope("entity", id, name, &p)
     };
-    let traces = vec![
-        TraceUnit {
-            id: "t1".into(),
-            steps: vec![TraceStep {
-                kind: "action".into(),
-                target: "a".into(),
-                outcome: "ok".into(),
-            }],
-        },
-        TraceUnit {
-            id: "t2".into(),
-            steps: vec![TraceStep {
-                kind: "action".into(),
-                target: "b".into(),
-                outcome: "ok".into(),
-            }],
-        },
-    ];
-    let srep =
-        analyze_structural_with_traces(&[ent("e.1", "a.Inv"), ent("e.2", "b.Bill")], &traces);
+    let tr = |id: &str, t: &str| TraceUnit {
+        id: id.into(),
+        steps: vec![TraceStep {
+            kind: "action".into(),
+            target: t.into(),
+            outcome: "ok".into(),
+        }],
+    };
+    let srep = analyze_structural_with_traces(
+        &[ent("e.1", "a.Inv"), ent("e.2", "b.Bill")],
+        &[tr("t1", "a"), tr("t2", "b")],
+    );
     assert!(srep.is_complete() && srep.exact_clusters.len() == 2);
 
+    let p = |x: &str, y: &str| (x.into(), y.into());
     let g = GovernanceGraphFacts {
-        reports_to: vec![
-            ("bob".into(), "alice".into()),
-            ("carol".into(), "bob".into()),
-        ],
-        delegated_from: vec![("agent_1".into(), "alice".into())],
-        approves: vec![
-            ("carol".into(), "alice".into()),
-            ("alice".into(), "agent_1".into()),
-            ("x".into(), "y".into()),
-        ],
-        audits: vec![("y".into(), "x".into())],
-        goal_supports: vec![("g.dept".into(), "g.mid".into())],
-        goal_hurts: vec![("g.mid".into(), "g.safety".into())],
-        strictly_higher_tier: vec![("g.safety".into(), "g.dept".into())],
+        reports_to: vec![p("bob", "alice"), p("carol", "bob")],
+        delegated_from: vec![p("agent_1", "alice")],
+        approves: vec![p("carol", "alice"), p("alice", "agent_1"), p("x", "y")],
+        audits: vec![p("y", "x")],
+        goal_supports: vec![p("g.dept", "g.mid")],
+        goal_hurts: vec![p("g.mid", "g.safety")],
+        strictly_higher_tier: vec![p("g.safety", "g.dept")],
     };
     let grep = analyze_governance_graph(&g);
     assert!(
