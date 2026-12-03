@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use std::fmt::{self, Write as _};
 
 use norn_ir::{
-    KeySpec, LinkCardinality, LinkId, Multiplicity, ObjectTypeDef, ObjectTypeName, Property,
-    PropertyId, PropertyKind, PropertyType, PropertyTypeDef, PropertyTypeName,
+    KeyName, KeySpec, LinkCardinality, LinkId, Multiplicity, ObjectTypeDef, ObjectTypeName,
+    Property, PropertyId, PropertyKind, PropertyType, PropertyTypeDef, PropertyTypeName,
 };
 
 pub const ADMITTED_SQLITE_SUBSET: &str = "CREATE TABLE IF NOT EXISTS (TEXT/INTEGER, NOT NULL, \
@@ -83,6 +83,8 @@ pub struct ObjectTable {
     pub parent: Option<ObjectTypeName>,
     pub columns: Vec<PropertyColumn>,
     pub has_overflow: bool,
+    /// Key tables owned by this subtype for keys with inherited components.
+    pub subtype_keys: Vec<SubtypeKeyTable>,
     pub statements: Vec<String>,
 }
 
@@ -91,6 +93,14 @@ impl ObjectTable {
     pub const fn is_root(&self) -> bool {
         self.parent.is_none()
     }
+}
+
+/// A subtype's scoped identity key spanning its physical inheritance tables.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubtypeKeyTable {
+    pub key: KeyName,
+    pub table: String,
+    pub columns: Vec<PropertyColumn>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -212,7 +222,7 @@ impl fmt::Display for SqliteDdlError {
                 property,
             } => write!(
                 f,
-                "key `{object_type}.{key}` component `{property}` is not a column of the declaring table"
+                "key `{object_type}.{key}` component `{property}` has no physical column in the type's lineage"
             ),
             Self::TooManyColumns(table) => {
                 write!(f, "table `{table}` exceeds {MAX_COLUMNS_PER_TABLE} columns")
@@ -315,13 +325,15 @@ fn project(
             continue;
         };
         let chain = ancestors.get(name).map_or(&[][..], Vec::as_slice);
-        schema.object_tables.push(object_table(
+        let table = object_table(
             def,
             chain,
             &property_types,
             naming,
             &mut names,
-        )?);
+            &schema.object_tables,
+        )?;
+        schema.object_tables.push(table);
     }
 
     let mut links = Vec::new();
@@ -568,6 +580,7 @@ fn object_table(
     property_types: &BTreeMap<&str, &PropertyTypeDef>,
     naming: ColumnNaming,
     names: &mut PhysicalNames,
+    projected: &[ObjectTable],
 ) -> Result<ObjectTable, SqliteDdlError> {
     let name = def.name.as_str();
     let table = object_table_name(name);
@@ -626,8 +639,26 @@ fn object_table(
         ));
     }
     let mut statements = vec![create_table(&table, &definitions)];
+    let mut subtype_keys = Vec::new();
     for key in &def.identity {
-        statements.push(key_index(name, &table, key, &columns, names)?);
+        match key_index(name, &table, key, &columns, names) {
+            Ok(index) => statements.push(index),
+            Err(SqliteDdlError::KeyNotLocal { .. }) if !root => {
+                let lineage = ancestors
+                    .iter()
+                    .filter_map(|ancestor| {
+                        projected
+                            .iter()
+                            .find(|table| table.object_type == ancestor.name)
+                    })
+                    .flat_map(|table| &table.columns)
+                    .chain(&columns);
+                let (metadata, ddl) = subtype_key_table(name, &table, key, &lineage, names)?;
+                subtype_keys.push(metadata);
+                statements.extend(ddl);
+            }
+            Err(error) => return Err(error),
+        }
     }
     check_statements(&table, &statements)?;
     Ok(ObjectTable {
@@ -636,8 +667,69 @@ fn object_table(
         parent,
         columns,
         has_overflow,
+        subtype_keys,
         statements,
     })
+}
+
+fn subtype_key_table<'a>(
+    object_type: &str,
+    owner: &str,
+    key: &KeySpec,
+    lineage: &(impl Iterator<Item = &'a PropertyColumn> + Clone),
+    names: &mut PhysicalNames,
+) -> Result<(SubtypeKeyTable, [String; 2]), SqliteDdlError> {
+    let columns = key
+        .properties
+        .iter()
+        .map(|property| {
+            lineage
+                .clone()
+                .find(|column| column.property == *property && column.column.is_some())
+                .cloned()
+                .ok_or_else(|| SqliteDdlError::KeyNotLocal {
+                    object_type: object_type.to_owned(),
+                    key: key.name.as_str().to_owned(),
+                    property: property.as_str().to_owned(),
+                })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let table = format!("{owner}/key:{}", key.name.as_str());
+    let index = format!("{table}/uniq");
+    let system = [WORLD_COLUMN, ID_COLUMN, SCOPE_COLUMN];
+    if columns.len().saturating_add(system.len()) > MAX_COLUMNS_PER_TABLE {
+        return Err(SqliteDdlError::TooManyColumns(table));
+    }
+    check_table_columns(&system, &columns, false, ColumnNaming::Physical)?;
+    let mut definitions: Vec<_> = system
+        .iter()
+        .map(|column| format!("{} TEXT NOT NULL", quote_identifier(column)))
+        .collect();
+    column_definitions(&mut definitions, &columns, false);
+    let pk = key_list(&[WORLD_COLUMN, ID_COLUMN]);
+    definitions.push(format!("PRIMARY KEY ({pk})"));
+    definitions.push(format!(
+        "FOREIGN KEY ({pk}) REFERENCES {} ({pk}) ON DELETE CASCADE",
+        quote_identifier(owner)
+    ));
+    let index_columns: Vec<_> = [SCOPE_COLUMN, WORLD_COLUMN]
+        .into_iter()
+        .chain(columns.iter().filter_map(|column| column.column.as_deref()))
+        .collect();
+    names.claim(&table)?;
+    names.claim(&index)?;
+    let ddl = [
+        create_table(&table, &definitions),
+        create_index(true, &index, &table, &index_columns),
+    ];
+    Ok((
+        SubtypeKeyTable {
+            key: key.name.clone(),
+            table,
+            columns,
+        },
+        ddl,
+    ))
 }
 
 fn key_index(

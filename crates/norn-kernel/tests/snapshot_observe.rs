@@ -472,6 +472,7 @@ fn mapped_core_order_catches_up_and_same_state_reimport_is_a_consuming_noop() {
             ObservationEvent::ObservedFact { .. }
             | ObservationEvent::DataQualityFinding { .. }
             | ObservationEvent::ObservedDeleted { .. }
+            | ObservationEvent::ObservedDeleteSuperseded { .. }
             | ObservationEvent::ObservedRecreated { .. }
             | ObservationEvent::DisputeResolved { .. } => None,
         })
@@ -640,6 +641,7 @@ fn assert_cancel_observation_events(events: &[ObservationEvent], provenance: &In
             | ObservationEvent::ObservedTransition { .. }
             | ObservationEvent::DataQualityFinding { .. }
             | ObservationEvent::ObservedDeleted { .. }
+            | ObservationEvent::ObservedDeleteSuperseded { .. }
             | ObservationEvent::ObservedRecreated { .. }
             | ObservationEvent::DisputeResolved { .. } => None,
         })
@@ -1435,13 +1437,10 @@ norn_testkit::proptest::proptest! {
             &mut cell, &catalog, &slice, &turn("original", delivery.consumed()),
             ObservedSnapshot { key: &key, values: &values, lifecycles: &[], provenance: &provenance },
         ).unwrap();
-        let finding = cell.ledger()[0].events.iter().find_map(|event| match event {
-            ObservationEvent::DataQualityFinding { fact } => Some(fact),
-            ObservationEvent::ObservedFact { .. }
-            | ObservationEvent::ObservedTransition { .. }
-            | ObservationEvent::ObservedDeleted { .. }
-            | ObservationEvent::ObservedRecreated { .. }
-            | ObservationEvent::DisputeResolved { .. } => None,
+        let finding = cell.ledger()[0].events.iter().find_map(|event| if let ObservationEvent::DataQualityFinding { fact } = event {
+            Some(fact)
+        } else {
+            None
         }).unwrap();
         let changed: JsonObject = serde_json::from_value(json!({"amount": amount})).unwrap();
         norn_testkit::proptest::prop_assert!(

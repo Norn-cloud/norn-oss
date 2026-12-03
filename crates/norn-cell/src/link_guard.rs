@@ -18,6 +18,7 @@ use crate::MAIN_WORLD;
 use crate::codec::{DecodeContext, ValueOwner};
 use crate::engine::{SqlEngine, SqlRow, params};
 use crate::error::CellError;
+use crate::link_claim_frontier::fresh_claim_writes_match;
 use crate::reactive::{DecodeBudget, ReactiveLimits};
 use crate::read::{LinkRecord, StoreReader, decode_row, query_projected};
 use crate::store::LinkChange;
@@ -108,12 +109,30 @@ pub(crate) fn verify_links<E: 'static, C, I, S: SqlEngine>(
     mapped: &[crate::mapping_bundle::MappingBundle],
     dispute_resolve: Option<crate::mapping_dispute_resolve::DisputeResolveProof<'_>>,
 ) -> Result<Option<VerifiedMappingProof>, CommitError<CellError>> {
-    let dispute_events: Vec<&norn_ir::RuntimeValue> = batch
+    let mut dispute_events = Vec::new();
+    let mut delete_audits = 0usize;
+    for event in &batch.events {
+        match event.get("op").and_then(norn_ir::RuntimeValue::as_str) {
+            Some("dispute_resolved") => dispute_events.push(event),
+            Some("observed_delete_superseded") => delete_audits = delete_audits.saturating_add(1),
+            _ => {}
+        }
+    }
+    let prepared_audits = commit
         .events
         .iter()
-        .filter(|e| e.get("op").and_then(norn_ir::RuntimeValue::as_str) == Some("dispute_resolved"))
-        .collect();
-    if !dispute_events.is_empty() && dispute_resolve.is_none() {
+        .filter(|event| {
+            let any: &dyn std::any::Any = *event;
+            matches!(
+                any.downcast_ref::<norn_kernel::ObservationEvent>(),
+                Some(norn_kernel::ObservationEvent::ObservedDeleteSuperseded { .. })
+            )
+        })
+        .count();
+    if (dispute_resolve.is_none()
+        && (!dispute_events.is_empty() || (delete_audits != 0 && mapped.is_empty())))
+        || delete_audits != prepared_audits
+    {
         return Err(CommitError::Host(CellError::UnsupportedMappingProfile));
     }
     for bundle in mapped {
@@ -172,39 +191,6 @@ pub(crate) fn verify_links<E: 'static, C, I, S: SqlEngine>(
     Ok(Some(VerifiedMappingProof {
         dispute_resolved: false,
     }))
-}
-
-fn fresh_claim_writes_match<E, C, I, S: SqlEngine>(
-    reader: &StoreReader<'_, S>,
-    expected_fresh: &[norn_ir::mapping::ObservedLinkClaim],
-    commit: &CellCommit<E, C, I>,
-) -> Result<bool, CommitError<CellError>> {
-    let catalog = reader.model().type_catalog();
-    let claim_type = ObjectTypeName(norn_ir::mapping::OBSERVED_LINK_CLAIM_TYPE.to_owned());
-    let mut expected = BTreeMap::new();
-    for claim in expected_fresh {
-        let id = claim
-            .id()
-            .map_err(|e| CommitError::Host(CellError::Encoding(e.to_string())))?;
-        let raw_values = claim
-            .values()
-            .map_err(|e| CommitError::Host(CellError::Encoding(e.to_string())))?;
-        let values = catalog
-            .effective_object_values(&claim_type, &raw_values)
-            .map_err(|e| CommitError::Host(CellError::Encoding(e.to_string())))?;
-        expected.insert(id, values);
-    }
-    let mut actual = BTreeMap::new();
-    for write in &commit.writes {
-        if write.key.object_type.as_str() != norn_ir::mapping::OBSERVED_LINK_CLAIM_TYPE {
-            continue;
-        }
-        let norn_kernel::FactMutation::Put { values } = &write.mutation else {
-            return Ok(false);
-        };
-        actual.insert(write.key.key.clone(), values.clone());
-    }
-    Ok(actual == expected)
 }
 
 fn verify_dispute_resolution_links<E: 'static, C, I, S: SqlEngine>(

@@ -1,6 +1,12 @@
-//! Recorded source exports: the snapshot shape of
-//! `registry/packs/*/synthetic.json`, loaded through the cell's own mapping
-//! path by `norn dev --load` and by `POST /v1/observations:load`.
+//! Deterministic fixture replay of recorded source exports (`registry/packs/*/synthetic.json`),
+//! loaded through the cell's own mapping path by `norn dev --load` and by
+//! `POST /v1/observations:load`.
+//!
+//! This loader uses a fixed deterministic fixture clock (`EXTRACTED_AT_MS`) and
+//! is scoped strictly to deterministic fixture replay. Production verified
+//! byte-upload intake into an already-admitted pinned typed mapping uses
+//! `POST /v1/uploads/{id}:ingest` (real host capture clock + verified byte
+//! digest and engine-bound provenance).
 //!
 //! `{ "profile": "...", "snapshot": [{ "dataset", "record", "sourceVersion"? }] }`,
 //! plus optional `"incremental"` changes, `"source"`, `"mapping"` and

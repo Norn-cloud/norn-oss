@@ -703,70 +703,51 @@ pub(crate) fn authenticated_claim_observed<E: SqlEngine>(
     claim_id: Option<&str>,
     observation_id: &str,
     committed: bool,
+    journal: &mut crate::link_claim_frontier_verify::JournalPass,
 ) -> Result<Option<Value>, CellError> {
     let corrupt = |msg: &str| CellError::LedgerCorrupt {
         seq: commit_seq,
         reason: format!("unverified claim metadata for {observation_id}: {msg}"),
     };
-    let has_journal = conn
-        .query_optional(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '_norn_export_journal'",
-            params![],
-            |_row| Ok(()),
-        )?
-        .is_some();
-    if committed && !has_journal {
-        return Err(corrupt("missing export journal table"));
-    }
-    if has_journal {
-        if let Some(export) = read_record(conn, commit_seq)? {
-            if let Some(reader) = reader {
-                let Some(receipt) = reader.receipt_at(commit_seq)? else {
-                    return Err(corrupt("missing receipt"));
-                };
-                if export.receipt != receipt {
-                    return Err(corrupt("export journal receipt mismatch"));
-                }
+    if let Some(export) = journal.get(conn, reader, commit_seq)? {
+        if let Some(cid) = claim_id
+            && !export.receipt.body.written.iter().any(|w| {
+                w.object_type == norn_ir::mapping::OBSERVED_LINK_CLAIM_TYPE && w.key == cid
+            })
+        {
+            return Err(corrupt("receipt did not write this link claim"));
+        }
+        if let Some(consumed_val) = export.consumed_input.as_ref() {
+            let ConsumedInput::Observation {
+                observation_id: ci_id,
+                observed,
+                members,
+                ..
+            } = decode_observation_input(consumed_val)
+                .map_err(|err| corrupt(&format!("invalid consumed_input: {err}")))?
+            else {
+                return Ok(None);
+            };
+            if ci_id == observation_id {
+                return Ok(Some(observed));
             }
-            if let Some(cid) = claim_id
-                && !export.receipt.body.written.iter().any(|w| {
-                    w.object_type == norn_ir::mapping::OBSERVED_LINK_CLAIM_TYPE && w.key == cid
-                })
+            if let Some(member) = members
+                .into_iter()
+                .find(|m| m.observation_id == observation_id)
             {
-                return Err(corrupt("receipt did not write this link claim"));
+                return Ok(Some(member.observed));
             }
-            if let Some(consumed_val) = export.consumed_input.as_ref() {
-                let ConsumedInput::Observation {
-                    observation_id: ci_id,
-                    observed,
-                    members,
-                    ..
-                } = decode_observation_input(consumed_val)
-                    .map_err(|err| corrupt(&format!("invalid consumed_input: {err}")))?
-                else {
-                    return Ok(None);
-                };
-                if ci_id == observation_id {
-                    return Ok(Some(observed));
-                }
-                if let Some(member) = members
-                    .into_iter()
-                    .find(|m| m.observation_id == observation_id)
-                {
-                    return Ok(Some(member.observed));
-                }
-                return Err(corrupt(
-                    "claim observation_id missing from consuming commit consumed_input",
-                ));
-            }
-            // Legacy pre-v13 generically-consumed dispute resolved at v13
-            // `commit_seq` without re-consuming: authenticate from its prior
-            // consuming commit's journal record.
-            return authenticated_legacy_claim_observed(conn, reader, observation_id, &corrupt);
+            return Err(corrupt(
+                "claim observation_id missing from consuming commit consumed_input",
+            ));
         }
-        if committed {
-            return Err(corrupt("missing export journal record for committed claim"));
-        }
+        // Legacy pre-v13 generically-consumed dispute resolved at v13
+        // `commit_seq` without re-consuming: authenticate from its prior
+        // consuming commit's journal record.
+        return authenticated_legacy_claim_observed(conn, reader, observation_id, &corrupt);
+    }
+    if committed {
+        return Err(corrupt("missing export journal record for committed claim"));
     }
     let Some((consumed_seq, encoded)) = conn.query_optional(
         &format!(
@@ -779,7 +760,7 @@ pub(crate) fn authenticated_claim_observed<E: SqlEngine>(
     else {
         return Ok(None);
     };
-    if has_journal
+    if journal.has_table()
         && let Some(prev_i64) = consumed_seq
         && let Ok(prev_seq) = u64::try_from(prev_i64)
         && prev_seq < commit_seq

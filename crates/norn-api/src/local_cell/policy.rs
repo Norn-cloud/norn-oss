@@ -287,7 +287,7 @@ impl Authorizer for LocalPolicy {
         }
         let declared = self
             .snapshot()
-            .authorize_read(
+            .authorize_slice_read(
                 &actor,
                 request.target.object_type.as_str(),
                 &EvalStage::Kernel {
@@ -335,12 +335,16 @@ impl Authorizer for LocalPolicy {
                 .iter()
                 .any(|entry| entry.is_list() && entry.object_type == *request.object_type);
         if multi_row
-            && !snapshot.authorize_full_read(&actor, request.object_type.as_str(), &self.scope)
+            && !snapshot.authorize_full_slice_read(
+                &actor,
+                request.object_type.as_str(),
+                &self.scope,
+            )
         {
             return Err(ActionDenial::Invisible);
         }
         let declared = snapshot
-            .authorize_read(
+            .authorize_slice_read(
                 &actor,
                 request.object_type.as_str(),
                 &EvalStage::ReadCollection {
@@ -400,7 +404,7 @@ const fn read_capability_name(capability: ReadCapability) -> &'static str {
     }
 }
 
-fn build_read_access(
+pub(super) fn build_read_access(
     scope: &CellScope,
     actor: &str,
     capability: ReadCapability,

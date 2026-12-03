@@ -47,66 +47,13 @@ impl ActionAuthorizer for Allow {
 
 fn types() -> Vec<norn_ir::ObjectTypeDef> {
     vec![
-        serde_json::from_value(json!({
-            "name": PARENT,
-            "properties": [{ "id": "title", "type": { "kind": "text" } }],
-            "links": [{
-                "id": COLLECTION,
-                "target": CHILD,
-                "cardinality": { "to": "many", "from": "one" },
-                "inverse": "parent"
-            }],
-            "ownedCollections": [{
-                "id": COLLECTION,
-                "childType": CHILD,
-                "rowIdProperty": "row_id",
-                "orderingKey": "idx",
-                "cascadeOnParentDelete": true,
-                "maxRows": 2
-            }]
-        }))
+        serde_json::from_value(json!({"name": PARENT, "properties": [{ "id": "title", "type": { "kind": "text" } }], "links": [{"id": COLLECTION, "target": CHILD, "cardinality": { "to": "many", "from": "one" }, "inverse": "parent"}], "ownedCollections": [{"id": COLLECTION, "childType": CHILD, "rowIdProperty": "row_id", "orderingKey": "idx", "cascadeOnParentDelete": true, "maxRows": 2}]}))
         .expect("parent definition decodes"),
-        serde_json::from_value(json!({
-            "name": CHILD,
-            "properties": [
-                { "id": "row_id", "type": { "kind": "text" } },
-                { "id": "idx", "type": { "kind": "integer" } },
-                { "id": "label", "type": { "kind": "text" } },
-                { "id": "quantity", "type": { "kind": "integer" } },
-                { "id": "double_quantity", "type": { "kind": "integer" } }
-            ]
-        }))
+        serde_json::from_value(json!({"name": CHILD, "properties": [{ "id": "row_id", "type": { "kind": "text" } }, { "id": "idx", "type": { "kind": "integer" } }, { "id": "label", "type": { "kind": "text" } }, { "id": "quantity", "type": { "kind": "integer" } }, { "id": "double_quantity", "type": { "kind": "integer" } }]}))
         .expect("child definition decodes"),
-        serde_json::from_value(json!({
-            "name": ACTION_CALL_TYPE,
-            "properties": [
-                { "id": "actionId", "type": { "kind": "text" } },
-                { "id": "actionArtifactId", "type": { "kind": "text" }, "constraints": { "nullable": true } },
-                { "id": "actionVersion", "type": { "kind": "text" }, "constraints": { "nullable": true } },
-                { "id": "effectKind", "type": { "kind": "text" }, "constraints": { "nullable": true } },
-                { "id": "object", "type": { "kind": "json-ext" } },
-                { "id": "input", "type": { "kind": "json-ext" } },
-                { "id": "effectiveInput", "type": { "kind": "json-ext" }, "constraints": { "nullable": true } },
-                { "id": "derivedValues", "type": { "kind": "json-ext" }, "default": [] },
-                { "id": "preconditionOutcomes", "type": { "kind": "json-ext" }, "default": [] },
-                { "id": "actor", "type": { "kind": "text" } },
-                { "id": "turn", "type": { "kind": "text" } },
-                { "id": "transition", "type": { "kind": "text" } },
-                { "id": "from", "type": { "kind": "text" } },
-                { "id": "to", "type": { "kind": "text" } },
-                { "id": "rowOperations", "type": { "kind": "json-ext" }, "constraints": { "nullable": true } }
-            ]
-        }))
+        serde_json::from_value(json!({"name": ACTION_CALL_TYPE, "properties": [{ "id": "actionId", "type": { "kind": "text" } }, { "id": "actionArtifactId", "type": { "kind": "text" }, "constraints": { "nullable": true } }, { "id": "actionVersion", "type": { "kind": "text" }, "constraints": { "nullable": true } }, { "id": "effectKind", "type": { "kind": "text" }, "constraints": { "nullable": true } }, { "id": "object", "type": { "kind": "json-ext" } }, { "id": "input", "type": { "kind": "json-ext" } }, { "id": "effectiveInput", "type": { "kind": "json-ext" }, "constraints": { "nullable": true } }, { "id": "derivedValues", "type": { "kind": "json-ext" }, "default": [] }, { "id": "preconditionOutcomes", "type": { "kind": "json-ext" }, "default": [] }, { "id": "actor", "type": { "kind": "text" } }, { "id": "turn", "type": { "kind": "text" } }, { "id": "transition", "type": { "kind": "text" } }, { "id": "from", "type": { "kind": "text" } }, { "id": "to", "type": { "kind": "text" } }, { "id": "rowOperations", "type": { "kind": "json-ext" }, "constraints": { "nullable": true } }]}))
         .expect("action-call definition decodes"),
-        serde_json::from_value(json!({
-            "name": OWNED_ROWS_TYPE,
-            "properties": [
-                { "id": "parentType", "type": { "kind": "text" } },
-                { "id": "parentKey", "type": { "kind": "text" } },
-                { "id": "collectionId", "type": { "kind": "text" } },
-                { "id": "rowIds", "type": { "kind": "json-ext" } }
-            ]
-        }))
+        serde_json::from_value(json!({"name": OWNED_ROWS_TYPE, "properties": [{ "id": "parentType", "type": { "kind": "text" } }, { "id": "parentKey", "type": { "kind": "text" } }, { "id": "collectionId", "type": { "kind": "text" } }, { "id": "rowIds", "type": { "kind": "json-ext" } }]}))
         .expect("owned-row manifest definition decodes"),
     ]
 }
@@ -143,11 +90,8 @@ fn types_with_max_rows(max_rows: u64) -> Vec<norn_ir::ObjectTypeDef> {
 fn types_with_link_payload(payload: &str) -> Vec<norn_ir::ObjectTypeDef> {
     let mut definitions = types();
     let mut parent = serde_json::to_value(definitions.remove(0)).expect("parent serializes");
-    parent["links"][0]["properties"] = json!([{
-        "id": "tracking",
-        "type": { "kind": "text" },
-        "default": payload
-    }]);
+    parent["links"][0]["properties"] =
+        json!([{"id": "tracking", "type": { "kind": "text" }, "default": payload}]);
     definitions.insert(
         0,
         serde_json::from_value(parent).expect("parent with link payload decodes"),
@@ -167,17 +111,8 @@ fn types_with_row_defaults(include_lifecycle: bool) -> Vec<norn_ir::ObjectTypeDe
         .expect("quantity property exists");
     quantity["default"] = json!("5");
     if include_lifecycle {
-        properties.push(json!({
-            "id": "status",
-            "type": { "kind": "enum", "values": [{ "value": "draft" }, { "value": "done" }] },
-            "default": "draft"
-        }));
-        child["lifecycles"] = json!([{
-            "property": "status",
-            "initial": ["draft"],
-            "terminal": ["done"],
-            "transitions": [{ "id": "finish", "from": ["draft"], "to": "done" }]
-        }]);
+        properties.push(json!({"id": "status", "type": { "kind": "enum", "values": [{ "value": "draft" }, { "value": "done" }] }, "default": "draft"}));
+        child["lifecycles"] = json!([{"property": "status", "initial": ["draft"], "terminal": ["done"], "transitions": [{ "id": "finish", "from": ["draft"], "to": "done" }]}]);
     }
     definitions.insert(
         1,
@@ -230,46 +165,13 @@ fn action_with_derivations(action_id: &str, row_guard: &str, derive: &Value) -> 
     payload["actionId"] = json!(action_id);
     payload["inputSchema"] = input_schema();
     payload["preconditions"] = json!([]);
-    payload["writes"] = json!([
-        { "entityKind": PARENT, "change": "created" },
-        { "entityKind": PARENT, "change": "modified" },
-        { "entityKind": PARENT, "change": "deleted" },
-        { "entityKind": CHILD, "change": "created" },
-        { "entityKind": CHILD, "change": "modified" },
-        { "entityKind": CHILD, "change": "deleted" }
-    ]);
-    payload["effectProgram"] = json!({
-        "kind": "mutate_parent_with_rows",
-        "objectIdField": "parentId",
-        "objectKind": PARENT,
-        "entityArtifactId": "test.Order.entity",
-        "entityArtifactVersion": "1.0.0",
-        "parentValuesField": "parentValues",
-        "parentVersionField": "parentVersion",
-        "rowOpsField": "rowOps",
-        "parentDeleteField": "deleteParent",
-        "collections": [{
-            "id": COLLECTION,
-            "preconditions": [row_guard],
-            "derive": derive
-        }]
-    });
+    payload["writes"] = json!([{ "entityKind": PARENT, "change": "created" }, { "entityKind": PARENT, "change": "modified" }, { "entityKind": PARENT, "change": "deleted" }, { "entityKind": CHILD, "change": "created" }, { "entityKind": CHILD, "change": "modified" }, { "entityKind": CHILD, "change": "deleted" }]);
+    payload["effectProgram"] = json!({"kind": "mutate_parent_with_rows", "objectIdField": "parentId", "objectKind": PARENT, "entityArtifactId": "test.Order.entity", "entityArtifactVersion": "1.0.0", "parentValuesField": "parentValues", "parentVersionField": "parentVersion", "rowOpsField": "rowOps", "parentDeleteField": "deleteParent", "collections": [{"id": COLLECTION, "preconditions": [row_guard], "derive": derive}]});
     serde_json::from_value(payload).expect("typed action decodes")
 }
 
 fn input_schema() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "parentId": { "type": "string" },
-            "parentValues": { "type": ["null", "boolean", "number", "string", "array", "object"] },
-            "parentVersion": { "type": "string" },
-            "rowOps": { "type": ["null", "boolean", "number", "string", "array", "object"] },
-            "deleteParent": { "type": "boolean" }
-        },
-        "required": ["parentId", "parentValues", "parentVersion", "rowOps"],
-        "additionalProperties": false
-    })
+    json!({"type": "object", "properties": {"parentId": { "type": "string" }, "parentValues": { "type": ["null", "boolean", "number", "string", "array", "object"] }, "parentVersion": { "type": "string" }, "rowOps": { "type": ["null", "boolean", "number", "string", "array", "object"] }, "deleteParent": { "type": "boolean" }}, "required": ["parentId", "parentValues", "parentVersion", "rowOps"], "additionalProperties": false})
 }
 
 fn call<'a>(action: &'a ActionRoot, key: &str, input: Value) -> ActionCall<'a> {
@@ -301,22 +203,11 @@ fn inp(parent_version: &str, title: &str, row_ops: &Value) -> Value {
 }
 
 fn action_input(parent_version: &str, parent_values: &Value, row_ops: &Value) -> Value {
-    json!({
-        "parentId": "order-1",
-        "parentValues": parent_values,
-        "parentVersion": parent_version,
-        "rowOps": row_ops
-    })
+    json!({"parentId": "order-1", "parentValues": parent_values, "parentVersion": parent_version, "rowOps": row_ops})
 }
 
 fn add(row_id: &str, label: &str, quantity: i64) -> Value {
-    json!({
-        "collection": COLLECTION,
-        "op": "add",
-        "rowId": row_id,
-        "expectedVersion": "0",
-        "values": { "label": label, "quantity": quantity }
-    })
+    json!({"collection": COLLECTION, "op": "add", "rowId": row_id, "expectedVersion": "0", "values": { "label": label, "quantity": quantity }})
 }
 
 fn native_cell() -> NativeCell {
@@ -330,22 +221,12 @@ fn owned_row_finalization_and_quantity_intent_share_one_commit() {
     let catalog = entity_catalog(&definitions);
     let mut declared = action();
     let mut schema = input_schema();
-    schema["properties"]["versions"] = json!({"type": "array", "items": {
-        "type": "object", "properties": {
-            "account": {"type": "string"}, "unit": {"type": "string"},
-            "layer": {"type": "string"}, "version": {"type": "integer"}
-        }, "required": ["account", "unit", "layer", "version"], "additionalProperties": false
-    }});
+    schema["properties"]["versions"] = json!({"type": "array", "items": {"type": "object", "properties": {"account": {"type": "string"}, "unit": {"type": "string"}, "layer": {"type": "string"}, "version": {"type": "integer"}}, "required": ["account", "unit", "layer", "version"], "additionalProperties": false}});
     schema["properties"]["reservation"] = json!({"type": "string"});
     schema["properties"]["amount"] = json!({"type": "string"});
     declared.input_schema = serde_json::from_value(schema).expect("quantity input schema");
     declared.quantity_effect = Some(
-        serde_json::from_value(json!({
-            "ledgerId": "stock", "balanceVersionsField": "versions",
-            "operation": {"kind": "reserve", "reservationIdField": "reservation",
-                "templateId": "ship", "parameters": {"q": {"field": "amount", "scale": 0}},
-                "ttlMs": 10000}
-        }))
+        serde_json::from_value(json!({"ledgerId": "stock", "balanceVersionsField": "versions", "operation": {"kind": "reserve", "reservationIdField": "reservation", "templateId": "ship", "parameters": {"q": {"field": "amount", "scale": 0}}, "ttlMs": 10000}}))
         .expect("existing reserve operation"),
     );
     for amount in [5, 150] {
@@ -616,14 +497,7 @@ fn parent_and_rows_commit_once_then_reorder_keeps_stable_ids() {
         assert!(cell.load_link(&link).expect("loads row link").exists());
     }
 
-    let reorder = json!([{
-        "collection": COLLECTION,
-        "op": "reorder",
-        "rowIds": [
-            { "rowId": "row-b", "expectedVersion": "1" },
-            { "rowId": "row-a", "expectedVersion": "1" }
-        ]
-    }]);
+    let reorder = json!([{"collection": COLLECTION, "op": "reorder", "rowIds": [{ "rowId": "row-b", "expectedVersion": "1" }, { "rowId": "row-a", "expectedVersion": "1" }]}]);
     act(
         &mut cell,
         &catalog,
@@ -834,13 +708,7 @@ fn add_derivation_observes_exact_integer_property_default_before_final_validatio
         inp(
             "0",
             "defaulted",
-            &json!([{
-                "collection": COLLECTION,
-                "op": "add",
-                "rowId": "row-default",
-                "expectedVersion": "0",
-                "values": { "label": "default quantity" }
-            }]),
+            &json!([{"collection": COLLECTION, "op": "add", "rowId": "row-default", "expectedVersion": "0", "values": { "label": "default quantity" }}]),
         ),
     );
 
@@ -863,13 +731,7 @@ fn row_guard_observes_defaulted_initial_lifecycle_with_derived_fields_omitted() 
         inp(
             "0",
             "initial lifecycle",
-            &json!([{
-                "collection": COLLECTION,
-                "op": "add",
-                "rowId": "row-lifecycle-default",
-                "expectedVersion": "0",
-                "values": { "label": "draft row", "quantity": 3 }
-            }]),
+            &json!([{"collection": COLLECTION, "op": "add", "rowId": "row-lifecycle-default", "expectedVersion": "0", "values": { "label": "draft row", "quantity": 3 }}]),
         ),
     );
 
@@ -893,23 +755,7 @@ fn update_and_reorder_derivation_observe_the_final_index_once() {
     let action = action_with_derived_idx();
     seed_rows(&mut cell, &catalog, &action);
 
-    let operations = json!([
-        {
-            "collection": COLLECTION,
-            "op": "update",
-            "rowId": "row-a",
-            "expectedVersion": "1",
-            "values": { "quantity": 5 }
-        },
-        {
-            "collection": COLLECTION,
-            "op": "reorder",
-            "rowIds": [
-                { "rowId": "row-b", "expectedVersion": "1" },
-                { "rowId": "row-a", "expectedVersion": "1" }
-            ]
-        }
-    ]);
+    let operations = json!([{"collection": COLLECTION, "op": "update", "rowId": "row-a", "expectedVersion": "1", "values": { "quantity": 5 }}, {"collection": COLLECTION, "op": "reorder", "rowIds": [{ "rowId": "row-b", "expectedVersion": "1" }, { "rowId": "row-a", "expectedVersion": "1" }]}]);
     act(
         &mut cell,
         &catalog,
@@ -932,12 +778,7 @@ fn untouched_row_derives_again_when_another_operation_changes_its_index() {
     let action = action_with_derived_idx();
     seed_rows(&mut cell, &catalog, &action);
 
-    let remove_first = json!([{
-        "collection": COLLECTION,
-        "op": "remove",
-        "rowId": "row-a",
-        "expectedVersion": "1"
-    }]);
+    let remove_first = json!([{"collection": COLLECTION, "op": "remove", "rowId": "row-a", "expectedVersion": "1"}]);
     act(
         &mut cell,
         &catalog,
@@ -1012,13 +853,7 @@ fn byte_budget_includes_loaded_parent_and_child_value_snapshots() {
     .expect("explicit output limit admits the large seed fixtures");
 
     let replacement = "q".repeat(110 * 1024);
-    let update = json!([{
-        "collection": COLLECTION,
-        "op": "update",
-        "rowId": "large-row",
-        "expectedVersion": "1",
-        "values": { "label": replacement }
-    }]);
+    let update = json!([{"collection": COLLECTION, "op": "update", "rowId": "large-row", "expectedVersion": "1", "values": { "label": replacement }}]);
     let refusal = commit_action_with_limits(
         &mut cell,
         &catalog,
@@ -1083,13 +918,7 @@ fn byte_budget_includes_loaded_owned_row_link_values() {
             Some(&JsonValue::String(payload))
         );
 
-        let update = json!([{
-            "collection": COLLECTION,
-            "op": "update",
-            "rowId": "row-a",
-            "expectedVersion": "1",
-            "values": { "label": "updated" }
-        }]);
+        let update = json!([{"collection": COLLECTION, "op": "update", "rowId": "row-a", "expectedVersion": "1", "values": { "label": "updated" }}]);
         let update_result = commit_action_with_limits(
             &mut cell,
             &catalog,
@@ -1146,13 +975,7 @@ fn failed_row_guard_aborts_parent_rows_links_and_ledger_together() {
     let catalog = entity_catalog(&definitions);
     let mut cell = native_cell();
     let action = action();
-    let blocked = json!({
-        "collection": COLLECTION,
-        "op": "add",
-        "rowId": "blocked-row",
-        "expectedVersion": "0",
-        "values": { "label": "blocked", "quantity": 0 }
-    });
+    let blocked = json!({"collection": COLLECTION, "op": "add", "rowId": "blocked-row", "expectedVersion": "0", "values": { "label": "blocked", "quantity": 0 }});
 
     let refusal = try_act(
         &mut cell,
@@ -1224,13 +1047,7 @@ fn authorization_denial_on_one_proposed_child_aborts_the_whole_commit() {
         let catalog = entity_catalog(&definitions);
         let mut cell = native_cell();
         let action = action();
-        let denied = json!({
-            "collection": COLLECTION,
-            "op": "add",
-            "rowId": "denied-row",
-            "expectedVersion": "0",
-            "values": { "label": "denied", "quantity": quantity }
-        });
+        let denied = json!({"collection": COLLECTION, "op": "add", "rowId": "denied-row", "expectedVersion": "0", "values": { "label": "denied", "quantity": quantity }});
 
         let refusal = commit_action(
             &mut cell,
@@ -1287,13 +1104,7 @@ fn stale_parent_and_row_versions_refuse_without_partial_writes() {
     let action = action();
     seed_rows(&mut cell, &catalog, &action);
 
-    let update = json!([{
-        "collection": COLLECTION,
-        "op": "update",
-        "rowId": "row-a",
-        "expectedVersion": "1",
-        "values": { "label": "A updated", "quantity": 3 }
-    }]);
+    let update = json!([{"collection": COLLECTION, "op": "update", "rowId": "row-a", "expectedVersion": "1", "values": { "label": "A updated", "quantity": 3 }}]);
     act(
         &mut cell,
         &catalog,
@@ -1317,13 +1128,7 @@ fn stale_parent_and_row_versions_refuse_without_partial_writes() {
     assert_eq!(cell.commits().expect("reads ledger").len(), before);
     assert_parent(&cell, 2, "updated");
 
-    let stale_row = json!([{
-        "collection": COLLECTION,
-        "op": "update",
-        "rowId": "row-a",
-        "expectedVersion": "1",
-        "values": { "label": "must not land", "quantity": 4 }
-    }]);
+    let stale_row = json!([{"collection": COLLECTION, "op": "update", "rowId": "row-a", "expectedVersion": "1", "values": { "label": "must not land", "quantity": 4 }}]);
     let refusal = try_act(
         &mut cell,
         &catalog,
@@ -1349,13 +1154,7 @@ fn row_only_edit_advances_parent_cas_and_exact_retry_replays_its_receipt() {
     let first_input = action_input(
         "1",
         &json!({}),
-        &json!([{
-            "collection": COLLECTION,
-            "op": "update",
-            "rowId": "row-a",
-            "expectedVersion": "1",
-            "values": { "label": "A row-only", "quantity": 1 }
-        }]),
+        &json!([{"collection": COLLECTION, "op": "update", "rowId": "row-a", "expectedVersion": "1", "values": { "label": "A row-only", "quantity": 1 }}]),
     );
     let first = act(
         &mut cell,
@@ -1375,13 +1174,7 @@ fn row_only_edit_advances_parent_cas_and_exact_retry_replays_its_receipt() {
     assert_parent(&cell, 2, "initial");
     assert_row(&cell, "row-a", 2, 1, "A row-only", 1);
 
-    let stale_other_row = json!([{
-        "collection": COLLECTION,
-        "op": "update",
-        "rowId": "row-b",
-        "expectedVersion": "1",
-        "values": { "label": "B from stale snapshot", "quantity": 2 }
-    }]);
+    let stale_other_row = json!([{"collection": COLLECTION, "op": "update", "rowId": "row-b", "expectedVersion": "1", "values": { "label": "B from stale snapshot", "quantity": 2 }}]);
     let refusal = try_act(
         &mut cell,
         &catalog,
@@ -1418,13 +1211,7 @@ fn update_guard_checks_derived_proposed_row_and_refuses_zero_quantity() {
     let action = action();
     seed_rows(&mut cell, &catalog, &action);
 
-    let invalid_update = json!([{
-        "collection": COLLECTION,
-        "op": "update",
-        "rowId": "row-a",
-        "expectedVersion": "1",
-        "values": { "label": "must roll back", "quantity": 0 }
-    }]);
+    let invalid_update = json!([{"collection": COLLECTION, "op": "update", "rowId": "row-a", "expectedVersion": "1", "values": { "label": "must roll back", "quantity": 0 }}]);
     let refusal = try_act(
         &mut cell,
         &catalog,
@@ -1479,13 +1266,7 @@ fn failed_row_guard_during_parent_cascade_delete_rolls_back_everything() {
         &catalog,
         &restrictive_delete,
         "cascade-row-guard-failure",
-        json!({
-            "parentId": "order-1",
-            "parentValues": {},
-            "parentVersion": "1",
-            "rowOps": [],
-            "deleteParent": true
-        }),
+        json!({"parentId": "order-1", "parentValues": {}, "parentVersion": "1", "rowOps": [], "deleteParent": true}),
     )
     .expect_err("the trusted row condition rejects the rows being cascaded");
     assert!(
@@ -1567,13 +1348,7 @@ fn collection_bound_and_cascade_delete_apply_to_all_rows() {
         &catalog,
         &action,
         "cascade-delete",
-        json!({
-            "parentId": "order-1",
-            "parentValues": {},
-            "parentVersion": "1",
-            "rowOps": [],
-            "deleteParent": true
-        }),
+        json!({"parentId": "order-1", "parentValues": {}, "parentVersion": "1", "rowOps": [], "deleteParent": true}),
     );
     assert!(matches!(deleted, ActionOutcome::Committed { .. }));
     assert_eq!(cell.commits().expect("reads ledger").len(), 2);
@@ -1617,13 +1392,7 @@ fn cascade_event_envelope_counts_ledger_events_not_physical_writes() {
         &catalog,
         &action,
         "delete-fifteen-rows",
-        json!({
-            "parentId": "order-1",
-            "parentValues": {},
-            "parentVersion": "1",
-            "rowOps": [],
-            "deleteParent": true
-        }),
+        json!({"parentId": "order-1", "parentValues": {}, "parentVersion": "1", "rowOps": [], "deleteParent": true}),
     );
     assert!(matches!(outcome, ActionOutcome::Committed { .. }));
     assert_eq!(cell.commits().expect("reads ledger").len(), 2);
@@ -1661,13 +1430,7 @@ fn large_owned_snapshot_does_not_consume_the_event_envelope() {
         action_input(
             "1",
             &json!({}),
-            &json!([{
-                "collection": COLLECTION,
-                "op": "update",
-                "rowId": "row-0",
-                "expectedVersion": "1",
-                "values": { "label": "updated" }
-            }]),
+            &json!([{"collection": COLLECTION, "op": "update", "rowId": "row-0", "expectedVersion": "1", "values": { "label": "updated" }}]),
         ),
     );
     assert_eq!(cell.commits().expect("reads ledger").len(), 2);
@@ -1713,13 +1476,7 @@ fn full_reorder_snapshot_can_exceed_event_limit_when_only_two_rows_move() {
         action_input(
             "1",
             &json!({}),
-            &json!([{
-                "collection": COLLECTION,
-                "op": "update",
-                "rowId": "row-0",
-                "expectedVersion": "1",
-                "values": { "label": "updated" }
-            }]),
+            &json!([{"collection": COLLECTION, "op": "update", "rowId": "row-0", "expectedVersion": "1", "values": { "label": "updated" }}]),
         ),
     );
 
@@ -1743,11 +1500,7 @@ fn full_reorder_snapshot_can_exceed_event_limit_when_only_two_rows_move() {
         action_input(
             "2",
             &json!({}),
-            &json!([{
-                "collection": COLLECTION,
-                "op": "reorder",
-                "rowIds": two_position_reorder
-            }]),
+            &json!([{"collection": COLLECTION, "op": "reorder", "rowIds": two_position_reorder}]),
         ),
     );
 
@@ -1771,11 +1524,7 @@ fn full_reorder_snapshot_can_exceed_event_limit_when_only_two_rows_move() {
         action_input(
             "3",
             &json!({}),
-            &json!([{
-                "collection": COLLECTION,
-                "op": "reorder",
-                "rowIds": full_shift
-            }]),
+            &json!([{"collection": COLLECTION, "op": "reorder", "rowIds": full_shift}]),
         ),
     )
     .expect_err("a reorder that emits over 32 fact events is refused");
@@ -1824,30 +1573,7 @@ fn mixed_row_operations_apply_original_versions_once_and_commit_final_order() {
     let action = action();
     seed_rows(&mut cell, &catalog, &action);
 
-    let operations = json!([
-        {
-            "collection": COLLECTION,
-            "op": "update",
-            "rowId": "row-a",
-            "expectedVersion": "1",
-            "values": { "label": "A updated", "quantity": 3 }
-        },
-        {
-            "collection": COLLECTION,
-            "op": "remove",
-            "rowId": "row-b",
-            "expectedVersion": "1"
-        },
-        add("row-c", "C", 4),
-        {
-            "collection": COLLECTION,
-            "op": "reorder",
-            "rowIds": [
-                { "rowId": "row-c", "expectedVersion": "0" },
-                { "rowId": "row-a", "expectedVersion": "1" }
-            ]
-        }
-    ]);
+    let operations = json!([{"collection": COLLECTION, "op": "update", "rowId": "row-a", "expectedVersion": "1", "values": { "label": "A updated", "quantity": 3 }}, {"collection": COLLECTION, "op": "remove", "rowId": "row-b", "expectedVersion": "1"}, add("row-c", "C", 4), {"collection": COLLECTION, "op": "reorder", "rowIds": [{ "rowId": "row-c", "expectedVersion": "0" }, { "rowId": "row-a", "expectedVersion": "1" }]}]);
     let committed = act(
         &mut cell,
         &catalog,
@@ -1925,15 +1651,7 @@ const FLAG: &str = "test.RowFlag";
 fn preparation_types() -> Vec<norn_ir::ObjectTypeDef> {
     let mut definitions = types();
     definitions.extend(
-        serde_json::from_value::<Vec<norn_ir::ObjectTypeDef>>(json!([
-            {
-                "name": GUARD,
-                "properties": [{"id": "active", "type": {"kind": "boolean"}}],
-                "links": [{"id": "flags", "target": FLAG,
-                    "cardinality": {"to": "many", "from": "one"}}]
-            },
-            {"name": FLAG, "properties": [{"id": "label", "type": {"kind": "text"}}]}
-        ]))
+        serde_json::from_value::<Vec<norn_ir::ObjectTypeDef>>(json!([{"name": GUARD, "properties": [{"id": "active", "type": {"kind": "boolean"}}], "links": [{"id": "flags", "target": FLAG, "cardinality": {"to": "many", "from": "one"}}]}, {"name": FLAG, "properties": [{"id": "label", "type": {"kind": "text"}}]}]))
         .expect("precondition dependencies decode"),
     );
     definitions
@@ -1946,12 +1664,7 @@ fn prepared_rows_action() -> ActionRoot {
         {"field": "parentId", "expression": "trim(input.parentId)"},
         {"field": "guardId", "expression": "\"guard-1\"", "inputRequired": false}
     ]);
-    payload["slice"] = json!([
-        {"name": "guard", "objectType": GUARD,
-            "key": {"property": {"from": "input", "property": "guardId"}}},
-        {"name": "flags", "objectType": FLAG,
-            "key": {"link": {"from": "guard", "link": "flags"}}}
-    ]);
+    payload["slice"] = json!([{"name": "guard", "objectType": GUARD, "key": {"property": {"from": "input", "property": "guardId"}}}, {"name": "flags", "objectType": FLAG, "key": {"link": {"from": "guard", "link": "flags"}}}]);
     payload["preconditions"] = json!(["slice.guard.active", "len(slice.flags) == 0"]);
     payload["effectProgram"]["collections"][0]["derive"]["double_quantity"] =
         json!("input.parentId == \"order-1\" ? self.quantity * 2 : 0");

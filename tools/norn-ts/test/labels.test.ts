@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
+import { BI, DL, G, LB } from "../src/builder/index.ts"
 import { compileModule } from "../src/native-compiler.ts"
 import { TOOL_ROOT } from "../src/profile.ts"
 import { checker } from "./checker.ts"
@@ -8,8 +9,7 @@ import { checker } from "./checker.ts"
 const file = join(TOOL_ROOT, "fixtures/definitions/labels.source.ts")
 const scope = { orgId: "org_demo", environmentId: "dev" }
 const LABEL_MEMBER = /^\s*(label|localizedDescription|needsReview|propertyLabels|valueLabels): .*\n/gm
-
-function compile(source: string): any[] {
+const compile = (source: string): any[] => {
   const result = compileModule(source, scope)
   if (!result.ok) throw new Error(JSON.stringify(result.diagnostics))
   return result.artifacts as any[]
@@ -24,21 +24,20 @@ test("labels lower to their own artifact and leave every definition artifact byt
   const invoice = labelled.find(a => a.artifactId === "sales.Invoice.entity.labels")
   expect(invoice.kind).toBe("labels")
   expect(invoice.payload.labelsVersion).toBe("0.1")
-  expect(invoice.payload.entries).toContainEqual({
-    target: { kind: "objectType", objectType: "sales.Invoice" },
-    label: { ar: "فاتورة", "ar-EG": "فاتورة بيع", en: "Invoice" },
-    description: { ar: "فاتورة بيع صادرة لعميل.", en: "A sales invoice issued to a customer." },
-    review: { "ar-EG": "needs_review" },
-  })
-  expect(invoice.payload.entries).toContainEqual({
-    target: { kind: "enumValue", objectType: "sales.Invoice", property: "status", value: "posted" },
-    label: { ar: "مُرحّلة", en: "Posted" },
-  })
-  expect(labelled.find(a => a.artifactId === "sales.Party.interface.labels").payload.entries).toContainEqual({
-    target: { kind: "property", objectType: "sales.Party", property: "id" },
-    label: { ar: "الكود", en: "Code" },
-  })
+  expect(invoice.payload.entries).toContainEqual({ target: { kind: "objectType", objectType: "sales.Invoice" }, label: { ar: "فاتورة", "ar-EG": "فاتورة بيع", en: "Invoice" }, description: { ar: "فاتورة بيع صادرة لعميل.", en: "A sales invoice issued to a customer." }, review: { "ar-EG": "needs_review" } })
+  expect(invoice.payload.entries).toContainEqual({ target: { kind: "enumValue", objectType: "sales.Invoice", property: "status", value: "posted" }, label: { ar: "مُرحّلة", en: "Posted" } })
+  expect(labelled.find(a => a.artifactId === "sales.Party.interface.labels").payload.entries).toContainEqual({ target: { kind: "property", objectType: "sales.Party", property: "id" }, label: { ar: "الكود", en: "Code" } })
 }, 30_000)
+
+test("typed LEXICON-1, BI/forecast/scenario, goals/optimize, and norn.datalog.v1 builders lower cleanly", () => {
+  const lex = LB.lowerCatalog(LB.lexicon({ id: "sales.lexicon", title: "Sales Lexicon", version: "0.1.0", glossary: [{ term: "Norn", mode: { kind: "do_not_translate" } }], uiStrings: [{ namespace: "sales", contentHash: "abc", label: { en: "{n} bills" }, aliases: { en: ["Invoice"] }, plural: { en: { one: "{n} bill", other: "{n} bills" } } }] }), { scope, sourcePath: "sales.ts" })
+  expect((lex.artifact as any).payload.glossary[0].term === "Norn" && (lex.artifact as any).payload.entries[0].plural.en.one === "{n} bill").toBe(true)
+  const harmKpi = BI.kpi({ id: "kpi.harm", title: "ER Harm", questionId: "q.harm", metricExpr: "er.harm", unitCode: "1", grain: "day" })
+  const biSpec = BI.lowerBiSpec({ kpis: [harmKpi], forecasts: [BI.forecast({ id: "f.harm", targetKpiId: "kpi.harm", horizonSteps: 14, grain: "day", quantiles: [0.1, 0.5, 0.9] })], scenarios: [BI.scenario({ id: "s.1", title: "Staffing", goalProgramId: "gp.moh", levers: [{ variableExpr: "er.nurses", unitCode: "1", minValue: 5, maxValue: 50, baselineValue: 20 }], trackedKpiIds: ["kpi.harm"] })] }) as any
+  const gp = G.lowerGoalProgram(G.goalProgram({ goals: [G.goal({ id: "g.safe", title: "Safety", scopeOwner: "moh", priorityTier: "safety_harm_floor" })], objectives: [BI.kpiToObjective(harmKpi, { id: "o.1", goalId: "g.safe", scopeOwner: "moh", direction: "minimize", priorityTier: "safety_harm_floor" })], constraints: [G.constraint({ id: "c.1", goalId: "g.safe", scopeOwner: "moh", predicateExpr: "er.harm <= 0", priorityTier: "safety_harm_floor", nonCompensatory: true, sourceArtifactId: "law.safe" })], contributions: [] })) as any
+  const dl = DL.lowerDatalogProgram(DL.coiHierarchyAndCycleProgram()) as any
+  expect(biSpec.forecasts[0].horizonSteps === 14 && gp.goalTiers["g.safe"] === "safety_harm_floor" && dl.version === "norn.datalog.v1" && dl.rules.some((r: any) => r.id === "coi_cycle_rule")).toBe(true)
+})
 
 test("a label for an undeclared property is refused at compile time", () => {
   const result = compileModule(readFileSync(file, "utf8").replace('propertyLabels: { id: { en: "Invoice number"', 'propertyLabels: { total: { en: "Total" }, id: { en: "Invoice number"'), scope)
@@ -63,9 +62,7 @@ export const Arabic = Norn.labels({
 })
 `
   const [catalog] = compile(source)
-  expect(catalog.kind).toBe("labels")
-  expect(catalog.artifactId).toBe("locale.ar_eg.labels")
-  expect(catalog.payload.requiredLocales).toEqual(["ar"])
+  expect([catalog.kind, catalog.artifactId, catalog.payload.requiredLocales]).toEqual(["labels", "locale.ar_eg.labels", ["ar"]])
   expect(catalog.payload.entries).toEqual([
     { target: { kind: "objectType", objectType: "sales.Invoice" }, label: { ar: "فاتورة" }, review: { ar: "needs_review" } },
     { target: { kind: "property", objectType: "sales.Invoice", property: "status" }, label: { ar: "الحالة" }, review: { ar: "needs_review" } },

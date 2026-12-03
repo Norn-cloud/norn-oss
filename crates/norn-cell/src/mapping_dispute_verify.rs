@@ -15,6 +15,21 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         &self,
         rec: &crate::link_claim_frontier::DisputeResolutionRecord,
     ) -> Result<crate::export::ExportRecord, CellError> {
+        let Some(record) = crate::export_journal::read_record(self.conn, rec.commit_seq)? else {
+            return Err(CellError::LedgerCorrupt {
+                seq: rec.commit_seq,
+                reason: format!("missing export journal record for {}", rec.dispute_id),
+            });
+        };
+        self.verify_dispute_resolution_against_export(rec, &record)?;
+        Ok(record)
+    }
+
+    pub(crate) fn verify_dispute_resolution_against_export(
+        &self,
+        rec: &crate::link_claim_frontier::DisputeResolutionRecord,
+        record: &crate::export::ExportRecord,
+    ) -> Result<(), CellError> {
         let corrupt = |msg: &str| CellError::LedgerCorrupt {
             seq: rec.commit_seq,
             reason: format!(
@@ -49,20 +64,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         {
             return Err(corrupt("missing authenticated dispute_resolved event"));
         }
-        let has_journal = self
-            .conn
-            .query_optional(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '_norn_export_journal'",
-                params![],
-                |_row| Ok(()),
-            )?
-            .is_some();
-        if !has_journal {
-            return Err(corrupt("missing export journal table"));
-        }
-        let Some(record) = crate::export_journal::read_record(self.conn, rec.commit_seq)? else {
-            return Err(corrupt("missing export journal record"));
-        };
         if record.storage_version.unwrap_or(1)
             < crate::link_claim_frontier::FRONTIER_STORAGE_VERSION
             || record.receipt != receipt
@@ -96,7 +97,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
             }
             self.authenticated_prior_consumed_observed(&rec.dispute_id, prev_seq)?;
         }
-        Ok(record)
+        Ok(())
     }
 
     /// Authenticate a `_norn_dispute_resolution` row and return the dispute's
@@ -142,6 +143,81 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         } else {
             Err(corrupt("unknown dispute observation prefix"))
         }
+    }
+
+    /// The scoped query uses these inbox bytes to find candidates. On a
+    /// scrub, verify that a missing or edited row cannot hide a resolution.
+    pub(crate) fn verify_dispute_resolution_scope(
+        &self,
+        rec: &crate::link_claim_frontier::DisputeResolutionRecord,
+        export: &crate::export::ExportRecord,
+    ) -> Result<(), CellError> {
+        if rec.decision == "accept-first" {
+            return Ok(());
+        }
+        let corrupt = |msg: &str| CellError::LedgerCorrupt {
+            seq: rec.commit_seq,
+            reason: format!("unverified resolution scope for {}: {msg}", rec.dispute_id),
+        };
+        let observed = self.authenticated_dispute_observed(rec, export, &corrupt)?;
+        let inbox: Option<String> = self.conn.query_optional(
+            &format!(
+                "SELECT \"observed\" FROM \"{}\" WHERE \"observation_id\" = ?1",
+                crate::system::INBOX
+            ),
+            params![&rec.dispute_id],
+            |row| row.get(0),
+        )?;
+        let expected = crate::codec::canonical_json(&observed)?;
+        if inbox.as_deref() != Some(expected.as_str()) {
+            return Err(corrupt(
+                "inbox disagrees with authenticated dispute evidence",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Resolve one exact event across definition pins, or one source record
+    /// in a mapping and dataset. The frontier scrub authenticates the inbox
+    /// fields before this query uses them to exclude unrelated resolutions.
+    pub(crate) fn resolved_bundles_for_source(
+        &self,
+        keys: &[String; 5],
+        scope: Option<&crate::mapping_bundle::MappingInput>,
+    ) -> Result<Vec<crate::mapping_bundle::MappingBundle>, CellError> {
+        let [connector, partition, source, source_id, event_id] = keys;
+        let mapping = scope.map(|input| norn_ir::canonical::nfc(&input.mapping));
+        let dataset = scope.map(|input| norn_ir::canonical::nfc(&input.dataset));
+        self.read_frontier_consistent(|| {
+            let rows = self.conn.query(
+                &format!(
+                    "WITH candidates AS ( \
+                       SELECT r.*, json_extract(i.\"observed\", \
+                         CASE WHEN r.\"dispute_id\" LIKE 'mapping-conflict:%' \
+                              THEN '$.input.incoming' ELSE '$.input.bundle' END) AS evidence \
+                       FROM \"{res}\" r JOIN \"{inbox}\" i ON i.\"observation_id\" = r.\"dispute_id\" \
+                       WHERE r.\"decision\" IN ('accept-second-as-correction', 'reject') \
+                     ) \
+                     SELECT \"dispute_id\", \"decision\", \"actor\", \"reason\", \
+                            \"commit_seq\", \"receipt_hash\" FROM candidates \
+                     WHERE json_extract(evidence, '$.input.connectorInstance') = ?1 \
+                       AND json_extract(evidence, '$.input.partition') = ?2 \
+                       AND json_extract(evidence, '$.raw.source') = ?3 \
+                       AND json_extract(evidence, '$.raw.source_id') = ?4 \
+                       AND ((?6 IS NULL AND json_extract(evidence, '$.raw.event_id') = ?5) \
+                         OR (\"decision\" = 'accept-second-as-correction' \
+                             AND json_extract(evidence, '$.input.mapping') = ?6 \
+                             AND json_extract(evidence, '$.input.dataset') = ?7)) \
+                     ORDER BY \"commit_seq\", \"dispute_id\"",
+                    res = crate::link_claim_frontier::DISPUTE_RESOLUTION,
+                    inbox = crate::system::INBOX,
+                ),
+                params![connector, partition, source, source_id, event_id, mapping.as_deref(), dataset.as_deref()],
+            )?;
+            rows.into_iter()
+                .map(|row| self.verified_dispute_resolution_bundle(&decode_dispute_resolution_row(&SqlRow(row))?))
+                .collect()
+        })
     }
 
     fn authenticated_dispute_observed(
@@ -333,33 +409,20 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         if rows.is_empty() {
             return Ok(());
         }
-        let has_journal = self
-            .conn
-            .query_optional(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '_norn_export_journal'",
-                params![],
-                |_row| Ok(()),
-            )?
-            .is_some();
-        if !has_journal {
-            return Err(CellError::LedgerCorrupt {
-                seq: 0,
-                reason: format!(
-                    "missing export journal table while verifying resolved dispute {dispute_id}"
-                ),
-            });
-        }
+        let mut journal = crate::link_claim_frontier_verify::JournalPass::new(self.conn)?;
         for raw in rows {
             let seq_i64: i64 = crate::engine::SqlRow(raw).get(0)?;
             let commit_seq = u64::try_from(seq_i64).map_err(|err| CellError::LedgerCorrupt {
                 seq: 0,
                 reason: format!("invalid ledger commit_seq for {dispute_id}: {err}"),
             })?;
-            let is_pre_v13 = crate::export_journal::read_record(self.conn, commit_seq)?
-                .is_some_and(|rec| {
+            let is_pre_v13 = match journal.get(self.conn, Some(self), commit_seq)? {
+                Some(rec) => {
                     rec.storage_version.unwrap_or(1)
                         < crate::link_claim_frontier::FRONTIER_STORAGE_VERSION
-                });
+                }
+                None => journal.precedes_journal(self.conn, Some(self), commit_seq, true)?,
+            };
             if !is_pre_v13 {
                 return Err(CellError::LedgerCorrupt {
                     seq: commit_seq,
@@ -488,4 +551,40 @@ impl<E: SqlEngine> StoreReader<'_, E> {
             })
             .collect()
     }
+}
+
+pub(crate) fn has_newer_landed_correction<E: SqlEngine>(
+    reader: &StoreReader<'_, E>,
+    bundle: &crate::mapping_bundle::MappingBundle,
+    source: &str,
+    source_id: &str,
+    incoming_version: &norn_ir::SourceVersion,
+    deletes_only: bool,
+) -> Result<bool, CellError> {
+    use crate::mapping_delete::{bundle_is_delete, landed_bundle_is_newer};
+
+    let keys = crate::mapping_identity::keys(&bundle.raw, &bundle.input)?
+        .map(|key| norn_ir::canonical::nfc(&key));
+    for landed in reader.resolved_bundles_for_source(&keys, Some(&bundle.input))? {
+        if landed.input.mapping == bundle.input.mapping
+            && landed.input.dataset == bundle.input.dataset
+            && landed.input.connector_instance == bundle.input.connector_instance
+            && landed.input.partition == bundle.input.partition
+            && landed
+                .raw
+                .get("source")
+                .and_then(norn_ir::RuntimeValue::as_str)
+                == Some(source)
+            && landed
+                .raw
+                .get("source_id")
+                .and_then(norn_ir::RuntimeValue::as_str)
+                == Some(source_id)
+            && (!deletes_only || bundle_is_delete(&landed))
+            && landed_bundle_is_newer(reader, &landed, incoming_version)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }

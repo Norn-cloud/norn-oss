@@ -307,7 +307,7 @@ impl LocalDeveloper {
             return false;
         };
         let attributes = values.map_or_else(BTreeMap::new, crate::reads::row_attributes);
-        reads.permits(
+        reads.permits_slice(
             &self.caller(actor),
             Some(&key),
             (object_type, id, &key),

@@ -289,6 +289,7 @@ fn recorded_fact_events<'c, E: 'static, C, T>(
                 }
                 Some(
                     ObservationEvent::DataQualityFinding { .. }
+                    | ObservationEvent::ObservedDeleteSuperseded { .. }
                     | ObservationEvent::ObservedRecreated { .. }
                     | ObservationEvent::DisputeResolved { .. },
                 )

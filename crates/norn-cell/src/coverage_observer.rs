@@ -494,6 +494,7 @@ impl<E, C, I, S: SqlEngine> ObservedSqliteCell<E, C, I, S> {
                 }
                 ObservationEvent::ObservedFact { .. }
                 | ObservationEvent::ObservedDeleted { .. }
+                | ObservationEvent::ObservedDeleteSuperseded { .. }
                 | ObservationEvent::ObservedRecreated { .. }
                 | ObservationEvent::DisputeResolved { .. } => {}
             }

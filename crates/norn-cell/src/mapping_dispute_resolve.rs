@@ -329,37 +329,14 @@ impl<S: SqlEngine> StoreReader<'_, S> {
     ) -> Result<bool, CellError> {
         let target_keys = crate::mapping_identity::keys(&bundle.raw, &bundle.input)?
             .map(|k| norn_ir::canonical::nfc(&k));
-        let rows = self.conn.query(
-            &format!(
-                "SELECT \"dispute_id\", \"decision\", \"actor\", \"reason\", \
-                        \"commit_seq\", \"receipt_hash\" \
-                 FROM \"{}\" ORDER BY \"commit_seq\", \"dispute_id\"",
-                crate::link_claim_frontier::DISPUTE_RESOLUTION,
-            ),
-            crate::engine::params![],
-        )?;
-        let mut superseded = false;
-        for values in rows {
-            let row = crate::engine::SqlRow(values);
-            let rec = crate::mapping_conflict_scoped::decode_dispute_resolution_row(&row)?;
-            if !matches!(
-                rec.decision.as_str(),
-                "accept-second-as-correction" | "reject"
-            ) {
-                self.verify_dispute_resolution_record(&rec)?;
-                continue;
-            }
-            let resolved_bundle = self.verified_dispute_resolution_bundle(&rec)?;
-            if !superseded {
-                let resolved_keys =
-                    crate::mapping_identity::keys(&resolved_bundle.raw, &resolved_bundle.input)?
-                        .map(|k| norn_ir::canonical::nfc(&k));
-                if resolved_keys == target_keys {
-                    superseded = true;
-                }
+        for resolved in self.resolved_bundles_for_source(&target_keys, None)? {
+            let keys = crate::mapping_identity::keys(&resolved.raw, &resolved.input)?
+                .map(|key| norn_ir::canonical::nfc(&key));
+            if keys == target_keys {
+                return Ok(true);
             }
         }
-        Ok(superseded)
+        Ok(false)
     }
 
     /// Load and cryptographically recheck an unresolved dispute row from

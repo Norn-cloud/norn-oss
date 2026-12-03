@@ -65,7 +65,9 @@ use crate::principal::{PrincipalResolver, RequestScope};
 use crate::server::{self, Request, Response};
 
 mod held;
+mod ingest;
 use held::{Held, Upload};
+pub use ingest::PinnedIngestRequest;
 
 /// One routed request's answer, and what the host does next.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,6 +121,12 @@ enum Waiting {
         started_ms: u64,
         /// `false` for `:define`: install the definitions, write no rows.
         rows: bool,
+    },
+    Ingest {
+        upload: String,
+        request: PinnedIngestRequest,
+        actor: String,
+        started_ms: u64,
     },
 }
 
@@ -225,6 +233,7 @@ enum Route<'a> {
     Complete(&'a str),
     Define(&'a str),
     Load(&'a str),
+    Ingest(&'a str),
     Read,
     Observations,
 }
@@ -259,6 +268,7 @@ fn route_of(path: &str) -> Option<Route<'_>> {
         "complete" => Some(Route::Complete(id)),
         "define" => Some(Route::Define(id)),
         "load" => Some(Route::Load(id)),
+        "ingest" => Some(Route::Ingest(id)),
         _ => None,
     }
 }
@@ -539,9 +549,12 @@ impl Connect {
         let actor = principals.resolve(request.authorization, request.now);
         let target = match &route {
             Route::Sync(id) => (*id).to_owned(),
-            Route::Begin | Route::Complete(_) | Route::Define(_) | Route::Load(_) | Route::Read => {
-                "upload".to_owned()
-            }
+            Route::Begin
+            | Route::Complete(_)
+            | Route::Define(_)
+            | Route::Load(_)
+            | Route::Ingest(_)
+            | Route::Read => "upload".to_owned(),
             Route::Observations => "observations".to_owned(),
         };
         let allowed = host.filter(|host| {
@@ -609,10 +622,26 @@ impl Connect {
                     Err(e) => Routed::reply(refused(400, "upload.invalid_request", &e.to_string())),
                 }
             }
+            Route::Ingest(id) => match serde_json::from_str::<PinnedIngestRequest>(request.body) {
+                Ok(ingest) => {
+                    let actor = actor.clone();
+                    self.fetch_object((id, &host.scope().key()), now_ms, |upload| {
+                        Waiting::Ingest {
+                            upload,
+                            request: ingest,
+                            actor,
+                            started_ms: now_ms,
+                        }
+                    })
+                }
+                Err(e) => Routed::reply(refused(400, "upload.invalid_request", &e.to_string())),
+            },
             Route::Read => Routed::reply(self.read(&host.scope().key(), request.body, now_ms)),
-            Route::Observations => {
-                Routed::reply(load_observations(host, request.body, &HOSTED_LOAD))
-            }
+            Route::Observations => Routed::reply(ingest::load_observations(
+                host,
+                request.body,
+                &ingest::HOSTED_LOAD,
+            )),
         })
     }
 
@@ -804,6 +833,25 @@ impl Connect {
                 &sha256,
                 (started_ms, now_ms),
             ),
+            Waiting::Ingest {
+                upload,
+                request,
+                actor,
+                started_ms,
+            } => match self.resolve_kept(host, &upload) {
+                Ok(Some(resolved)) => ingest::ingest_verified(
+                    host,
+                    &upload,
+                    &resolved,
+                    &request,
+                    &actor,
+                    body,
+                    &sha256,
+                    (started_ms, now_ms),
+                ),
+                Ok(None) => refused(404, "upload.not_found", "no such upload"),
+                Err(reason) => refused(500, "host.error", &reason),
+            },
         }
     }
 
@@ -988,145 +1036,10 @@ pub fn observations<E: SqlEngine>(
         )
         .is_ok();
     Some(if allowed {
-        load_observations(host, request.body, &DEV_LOAD)
+        ingest::load_observations(host, request.body, &ingest::DEV_LOAD)
     } else {
         server::outside::<E>(request)
     })
-}
-
-/// What one load may carry (INGEST-BATCH-1): its rows, and, on a host that
-/// runs a load inside one bounded call, a work budget charged for every row
-/// captured and every commit the cell actually attempts. A load that reaches
-/// the budget stops at a page boundary and answers `next`, the row the
-/// caller resumes from.
-struct LoadBound {
-    /// The most rows one load carries.
-    rows: usize,
-    /// The work one load may take; `None` when the host releases the cell
-    /// between commits and serves reads in between (INGEST-YIELD-1), so a
-    /// load's length never holds a read.
-    budget: Option<norn_api::host::WorkBudget>,
-}
-
-/// A hosted cell runs a load inside one cell call: a commit costs about
-/// 0.8 s and a row about 0.1 s there, so a load stops at the work of 100
-/// rows and 8 commits (about 16 s), however the cell splits its pages.
-const HOSTED_LOAD: LoadBound = LoadBound {
-    rows: 100,
-    budget: Some(norn_api::host::WorkBudget {
-        row_ms: 100,
-        commit_ms: 800,
-        total_ms: 100 * 100 + 8 * 800,
-    }),
-};
-
-/// The dev host commits a page at a time and serves waiting reads between
-/// commits, so one load carries up to one OBS-PAGE-1 page bound of rows.
-const DEV_LOAD: LoadBound = LoadBound {
-    rows: norn_cell::mapping_page::MAX_PAGE_RECORDS,
-    budget: None,
-};
-
-/// `POST /v1/observations:load`: rows of a recorded export, captured and
-/// mapped through the cell's admitted mappings exactly as a source sync's
-/// rows are (OBS-PAGE-1). No caller supplies facts: a row the mapping
-/// refuses stays in the inbox as quarantined evidence, with its reasons,
-/// and the answer explains each one (MAP-EXPLAIN-1): the record, its
-/// dataset, the code, the mapping rule and, for a nonconforming field, the
-/// field, its value and the declared type.
-fn load_observations<E: SqlEngine>(host: &DevHost<E>, body: &str, bound: &LoadBound) -> Response {
-    let answer = |refusal: &Refusal| crate::incident::respond(refusal.clone());
-    let recorded = match serde_json::from_str::<Value>(body)
-        .map_err(|error| error.to_string())
-        .and_then(|document| crate::recorded::Recorded::parse(&document))
-    {
-        Ok(recorded) => recorded,
-        Err(error) => return answer(&Refusal::invalid(error)),
-    };
-    if recorded.rows.is_empty() {
-        return answer(&Refusal::invalid("a load carries at least one row"));
-    }
-    if recorded.source == norn_api::sources::REPORT_SOURCE
-        || recorded.mapping == norn_api::sources::REPORT_MAPPING
-        || recorded.instance == norn_api::sources::CELL_INSTANCE
-    {
-        return refused(
-            403,
-            norn_api::refusal::codes::AUTHZ_DENIED,
-            "the cell's own records are written by the cell, never loaded",
-        );
-    }
-    // A mapping this cell has not admitted refuses before anything is
-    // captured, naming the mapping (not a host failure).
-    match host.installed_artifact(&recorded.mapping) {
-        Ok(Some(_)) => {}
-        Ok(None) => {
-            return answer(&Refusal::invalid(format!(
-                "the mapping {} is not admitted in this cell",
-                recorded.mapping
-            )));
-        }
-        Err(refusal) => return answer(&refusal),
-    }
-    let rows = match recorded.observations() {
-        Ok(rows) => rows,
-        Err(error) => return answer(&Refusal::invalid(error)),
-    };
-    if rows.len() > bound.rows {
-        return refused(
-            413,
-            "observations.too_large",
-            &format!(
-                "a load carries at most {} rows (this one: {}); send it in smaller slices",
-                bound.rows,
-                rows.len()
-            ),
-        );
-    }
-    let report = match host.ingest_within(&rows, bound.budget) {
-        Ok(report) => report,
-        Err(refusal) => return answer(&refusal),
-    };
-    let ingested = &report.outcomes;
-    let (mut landed, mut already, mut quarantined) = (0_usize, 0_usize, 0_usize);
-    let mut reasons: BTreeMap<String, usize> = BTreeMap::new();
-    let mut explained = Vec::new();
-    for (row, (raw, input)) in ingested.iter().zip(&rows) {
-        match &row.outcome {
-            norn_cell::MappingOutcome::Landed => landed = landed.saturating_add(1),
-            norn_cell::MappingOutcome::AlreadyLanded => already = already.saturating_add(1),
-            norn_cell::MappingOutcome::Quarantined(why) => {
-                quarantined = quarantined.saturating_add(1);
-                for code in row.outcome.codes() {
-                    let n = reasons.entry(code).or_insert(0);
-                    *n = n.saturating_add(1);
-                }
-                explained.extend(why.iter().map(|reason| {
-                    json!({
-                        "record": raw.provenance.source_id,
-                        "dataset": input.dataset,
-                        "code": reason.code,
-                        "map": reason.map,
-                        "field": reason.field,
-                        "value": reason.value,
-                        "expected": reason.expected,
-                        "reason": reason.reason,
-                    })
-                }));
-            }
-        }
-    }
-    json_response(
-        200,
-        &json!({
-            "source": recorded.source, "mapping": recorded.mapping, "rows": ingested.len(),
-            "landed": landed, "alreadyLanded": already, "quarantined": quarantined,
-            "quarantineReasons": reasons, "quarantine": explained,
-            "pages": report.pages, "commits": report.commits,
-            // Resume with `snapshot[next..]` when the work budget stopped; null when done.
-            "next": report.next,
-        }),
-    )
 }
 
 #[cfg(test)]
@@ -1158,6 +1071,10 @@ mod tests {
         assert!(matches!(
             route_of("/v1/uploads/abc:define"),
             Some(Route::Define("abc"))
+        ));
+        assert!(matches!(
+            route_of("/v1/uploads/abc:ingest"),
+            Some(Route::Ingest("abc"))
         ));
         for other in [
             "/v1/sources/a/b:sync",
