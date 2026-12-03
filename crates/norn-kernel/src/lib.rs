@@ -54,6 +54,7 @@
 pub mod action;
 mod action_aggregate;
 pub mod action_commit;
+pub mod agreement_replay;
 pub mod authz;
 mod authz_action;
 pub mod cell_host;

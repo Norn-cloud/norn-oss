@@ -33,9 +33,9 @@ use norn_kernel::{
     ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionDenial, ActionOutcome, ActionRefusal,
     CellCommit, CellHost, CommitError, CommitModel, CommitReceipt, CommitVersions, CommitView,
     DecisionTurn, DueTimer, FactEvent, FactKey, FactMutation, FactSlice, FactState, FactVersion,
-    LinkKey, LinkState, LogicalTime, Observed, OwnedRowsCommitProof, Performed, TurnEnvelopeLimits,
-    TurnEnvelopeMeter, TypeCatalog, check_commit, commit_action, commit_action_with_limits,
-    commit_action_with_meter, commit_decision_with_meter,
+    LinkKey, LinkState, LogicalTime, Observed, Performed, TurnEnvelopeLimits, TurnEnvelopeMeter,
+    TypeCatalog, check_commit, commit_action, commit_action_with_limits, commit_action_with_meter,
+    commit_decision_with_meter,
 };
 use serde_json::{Value, json};
 
@@ -1480,151 +1480,59 @@ fn turn_envelope_meter_shared_across_decision_action_and_retry() {
     assert_eq!(replay_meter.used().events, 2);
 }
 
-/// A host on which another commit of the same call lands first.
-struct Racing {
-    cell: Cell,
-    raced: bool,
-    revoke_authorization_after_race: Option<Arc<AtomicBool>>,
-}
-
-impl CellHost for Racing {
-    type Event = FactEvent;
-    type Command = JsonObject;
-    type Input = JsonObject;
-    type Error = Infallible;
-
-    fn load(&self, key: &FactKey) -> Result<FactState, Infallible> {
-        self.cell.load(key)
-    }
-
-    fn load_link(&self, key: &norn_kernel::LinkKey) -> Result<norn_kernel::LinkState, Infallible> {
-        self.cell.load_link(key)
-    }
-
-    #[expect(
-        clippy::unwrap_in_result,
-        reason = "This test fixture must panic on failed prerequisites rather than simulate a recoverable domain refusal"
-    )]
-    fn commit(
-        &mut self,
-        commit: CellCommit<FactEvent, JsonObject, JsonObject>,
-    ) -> Result<CommitReceipt, CommitError<Infallible>> {
-        if !self.raced {
-            self.raced = true;
-            self.cell.commit(commit.clone()).unwrap();
-            if let Some(authorized) = &self.revoke_authorization_after_race {
-                authorized.store(false, Ordering::SeqCst);
-            }
-        }
-        self.cell.commit(commit)
-    }
-
-    fn commit_owned_rows(
-        &mut self,
-        commit: CellCommit<FactEvent, JsonObject, JsonObject>,
-        proof: OwnedRowsCommitProof,
-    ) -> Result<CommitReceipt, CommitError<Infallible>> {
-        let Some(parent_write) = commit.writes.first() else {
-            panic!("owned-row action commits have a parent write");
-        };
-        let key = parent_write.key.clone();
-        let expected = parent_write.expected;
-        let simulate_race = !self.raced;
-        if simulate_race {
-            self.raced = true;
-        }
-        let receipt = self.cell.commit_owned_rows(commit, proof)?;
-        if simulate_race {
-            if let Some(authorized) = &self.revoke_authorization_after_race {
-                authorized.store(false, Ordering::SeqCst);
-            }
-            return Err(CommitError::Conflict {
-                key,
-                expected,
-                current: FactVersion(expected.0.saturating_add(1)),
-            });
-        }
-        Ok(receipt)
-    }
-
-    fn perform(&mut self) -> Result<Option<Performed<JsonObject>>, Infallible> {
-        self.cell.perform()
-    }
-
-    fn observe(&mut self) -> Result<Option<Observed<JsonObject>>, Infallible> {
-        self.cell.observe()
-    }
-
-    fn clock(&mut self) -> Result<Option<DueTimer<JsonObject>>, Infallible> {
-        self.cell.clock()
-    }
-
-    fn publish(&mut self, receipt: &CommitReceipt) -> Result<(), Infallible> {
-        self.cell.publish(receipt)
-    }
-}
-
 #[test]
-fn action_race_on_the_same_key_replays() {
+fn action_race_replays_and_rechecks_authorization_against_the_winning_state() {
     let types = order_types();
     let catalog = TypeCatalog::new(&types);
-    let mut host = Racing {
-        cell: new_cell(),
-        raced: true,
-        revoke_authorization_after_race: None,
-    };
-    let order = seed(&mut host.cell, ORDER, "SO-1", "draft");
-    host.raced = false;
     let approve = approve();
-    let outcome =
-        commit_action(&mut host, &catalog, &call(&approve, "SO-1", "k1"), &Allow).unwrap();
-    assert!(
-        matches!(outcome, ActionOutcome::Replayed { .. }),
-        "{outcome:?}"
-    );
-    assert_eq!(
-        status(&host.cell, &order),
-        Some(JsonValue::String("approved".into()))
-    );
-    // The racing commit landed once; this call added nothing.
-    assert_eq!(host.cell.ledger().len(), 2);
-}
-
-#[test]
-fn action_race_on_a_consumed_delivery_replays() {
-    let types = order_types();
-    let catalog = TypeCatalog::new(&types);
-    let mut host = Racing {
-        cell: new_cell(),
-        raced: true,
-        revoke_authorization_after_race: None,
-    };
-    seed(&mut host.cell, ORDER, "SO-1", "draft");
-    // A due timer whose delivery the call consumes.
-    host.cell
-        .commit(CellCommit {
-            effects: vec![norn_kernel::Effect::Schedule(norn_kernel::Timer {
-                id: norn_kernel::TimerId("approve-later".to_owned()),
-                due: LogicalTime::from_millis(0),
-                payload: JsonObject::new(),
-            })],
-            ..CellCommit::empty()
-        })
-        .unwrap();
-    let due = host.cell.clock().unwrap().unwrap();
-    host.raced = false;
-    let approve = approve();
-    let mut fired = call(&approve, "SO-1", "k1");
-    fired.turn.consumes = Some(due.consumed());
-    // The racing commit consumes the delivery first; this call then sees
-    // the delivery as no longer pending and replays the committed call.
-    let outcome = commit_action(&mut host, &catalog, &fired, &Allow).unwrap();
-    assert!(
-        matches!(outcome, ActionOutcome::Replayed { .. }),
-        "{outcome:?}"
-    );
-    assert_eq!(host.cell.ledger().len(), 3);
-    assert_eq!(host.cell.clock().unwrap(), None);
+    for (consumes, revoke) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut cell = new_cell();
+        let order = seed(&mut cell, ORDER, "SO-1", "draft");
+        let mut fired = call(&approve, "SO-1", "k1");
+        if consumes {
+            cell.commit(CellCommit {
+                effects: vec![norn_kernel::Effect::Schedule(norn_kernel::Timer {
+                    id: norn_kernel::TimerId("approve-later".into()),
+                    due: LogicalTime::from_millis(0),
+                    payload: JsonObject::new(),
+                })],
+                ..CellCommit::empty()
+            })
+            .unwrap();
+            fired.turn.consumes = Some(cell.clock().unwrap().unwrap().consumed());
+        }
+        let ledger = cell.ledger().len();
+        let authorized = Arc::new(AtomicBool::new(true));
+        let winner = Arc::clone(&authorized);
+        let mut raced = false;
+        let mut host = HookCell::on_commit_with_commit(cell, move |inner, proposal| {
+            if !raced {
+                inner.commit(proposal.clone())?;
+                winner.store(!revoke, Ordering::SeqCst);
+                raced = true;
+            }
+            Ok(())
+        });
+        let result = commit_action(&mut host, &catalog, &fired, &Revocable(authorized));
+        if revoke {
+            let refusal = result.unwrap_err();
+            assert_eq!(refusal.code(), "action.permission_denied");
+            assert!(refusal.to_string().contains("authz.no_longer_authorized"));
+        } else {
+            assert!(
+                matches!(result, Ok(ActionOutcome::Replayed { .. })),
+                "{result:?}"
+            );
+        }
+        assert_eq!(
+            status(&host.cell(), &order),
+            Some(JsonValue::String("approved".into()))
+        );
+        assert_eq!(host.cell().ledger().len(), ledger + 1);
+        if consumes {
+            assert_eq!(host.cell_mut().clock().unwrap(), None);
+        }
+    }
 }
 
 #[test]
@@ -1914,49 +1822,6 @@ fn action_subtype_uses_effective_lifecycle_guards() {
         status(&cell, &accepted),
         Some(JsonValue::String("approved".into()))
     );
-}
-
-#[test]
-fn action_race_rechecks_authorization_against_the_winning_state() {
-    for consumes_delivery in [false, true] {
-        let types = order_types();
-        let catalog = TypeCatalog::new(&types);
-        let authorized = Arc::new(AtomicBool::new(true));
-        let mut host = Racing {
-            cell: new_cell(),
-            raced: true,
-            revoke_authorization_after_race: Some(Arc::clone(&authorized)),
-        };
-        let order = seed(&mut host.cell, ORDER, "SO-1", "draft");
-        let approve = approve();
-        let mut fired = call(&approve, "SO-1", "k1");
-        if consumes_delivery {
-            host.cell
-                .commit(CellCommit {
-                    effects: vec![norn_kernel::Effect::Schedule(norn_kernel::Timer {
-                        id: norn_kernel::TimerId("approve-later".to_owned()),
-                        due: LogicalTime::from_millis(0),
-                        payload: JsonObject::new(),
-                    })],
-                    ..CellCommit::empty()
-                })
-                .unwrap();
-            fired.turn.consumes = Some(host.cell.clock().unwrap().unwrap().consumed());
-        }
-        let ledger = host.cell.ledger().len();
-        host.raced = false;
-        let refusal =
-            commit_action(&mut host, &catalog, &fired, &Revocable(authorized)).unwrap_err();
-        assert_eq!(refusal.code(), "action.permission_denied");
-        assert!(refusal.to_string().contains("authz.no_longer_authorized"));
-        // Only the winner committed; the losing caller rechecked current
-        // authorization before disclosing the replay.
-        assert_eq!(host.cell.ledger().len(), ledger + 1);
-        assert_eq!(
-            status(&host.cell, &order),
-            Some(JsonValue::String("approved".into()))
-        );
-    }
 }
 
 #[test]
@@ -4112,6 +3977,174 @@ fn synchronous_writer() -> norn_kernel::SynchronousRule {
         },
     )
     .unwrap()
+}
+
+#[test]
+fn agreement_replays_a_two_account_ledger() {
+    use crate::support::AllowAll;
+    use norn_checker::obligations::conservation::{
+        self as cons, CellKey, Delta, Failure, Rational,
+    };
+    use norn_kernel::agreement_replay::{
+        Actual, Agreement, CandidateWriter, CheckedLaw, EvidenceKind,
+    };
+
+    let fixture: Value =
+        serde_json::from_str(include_str!("fixtures/conservation-replay.json")).unwrap();
+    let action: ActionRoot = serde_json::from_value(fixture["action"].clone()).unwrap();
+    let types: Vec<ObjectTypeDef> =
+        vec![serde_json::from_value(fixture["account"].clone()).unwrap()];
+    let account = types[0].name.as_str();
+    let q = |n| Rational::new(n, 1).unwrap();
+    let coordinates = ["from", "to"].map(|id| cons::Coordinate {
+        id: id.into(),
+        scope: BTreeMap::from([("book".into(), "demo".into())]),
+        unit: norn_ir::UnitRef {
+            system: norn_ir::UnitSystem::Ucum,
+            code: "1".into(),
+        },
+        weight: q(1),
+        cell: Some(cons::Cell {
+            object_type: account.into(),
+            root: account.into(),
+            member: "balance".into(),
+            key: CellKey::Fixed(id.into()),
+        }),
+    });
+    let writer = |delta| CandidateWriter {
+        writer: cons::Writer {
+            id: action.action_id.clone(),
+            delta,
+            assigns: vec!["from".into(), "to".into()],
+            source: cons::WriterSource::Action(cons::BoundAction::of(&action)),
+        },
+        parameters: vec!["amount".into()],
+    };
+    let total = |values: &BTreeMap<String, Rational>| values["from"].checked_add(values["to"]);
+    let credit = "slice.credit.balance + event.input.amount";
+    let run = |model_offset: i64, runtime_offset: i64, expected: EvidenceKind| {
+        let mut rule = fixture["rule"].clone();
+        if runtime_offset != 0 {
+            let facts = &mut rule["graph"]["nodes"][1]["content"]["rules"][0]["out_facts"];
+            *facts = json!(
+                facts
+                    .as_str()
+                    .unwrap()
+                    .replace(credit, &format!("{credit} + ({runtime_offset})"))
+            );
+        }
+        let rules = [norn_kernel::SynchronousRule::admit(
+            action.synchronous_rule.clone().unwrap(),
+            &serde_json::from_value(rule).unwrap(),
+            &BTreeMap::new(),
+            norn_kernel::DecisionBinding {
+                profile_id: norn_expr::check::CHECKER_PROFILE.into(),
+                environment_hash: "ledger-replay".into(),
+            },
+        )
+        .unwrap()];
+        let catalog = TypeCatalog::new(&types).with_action_rules(&rules);
+        let writers = [writer(Delta::Affine(vec![
+            vec![q(-1), q(0)],
+            vec![q(1), q(model_offset)],
+        ]))];
+        let cases = [4, 10, 0, 11].map(|amount| {
+            let mut cell = new_cell().with_types(types.clone());
+            cell.commit(commit_writes(
+                [("from", 10), ("to", 5)]
+                    .map(|(key, balance)| {
+                        put_fact(
+                            FactKey::new(account, key),
+                            FactVersion::ABSENT,
+                            serde_json::from_value(json!({"balance":balance,"status":"ready"}))
+                                .unwrap(),
+                        )
+                    })
+                    .to_vec(),
+            ))
+            .unwrap();
+            let mut request = call(&action, "from", "transfer");
+            request.input =
+                serde_json::from_value(json!({"from":"from","to":"to","amount":amount})).unwrap();
+            (cell, request)
+        });
+        let report =
+            CheckedLaw::check(&coordinates, &writers, &cons::InstalledActions::none(), &[])
+                .replay(&catalog, &AllowAll, cases);
+        assert_eq!(report.evidence_kind, expected, "{report:?}");
+        assert_eq!(report.compared_writers, ["ledger.transfer"]);
+        assert!(report.open_boundaries.is_empty() && report.unsupported_cases.is_empty());
+        assert_eq!(report.replay_outcomes.len(), 4);
+        for (outcome, amount) in report.replay_outcomes.iter().zip([4_i64, 10, 0, 11]) {
+            assert_eq!(outcome.input["amount"].as_i64(), Some(amount));
+            if let Actual::Committed {
+                rule_binding: Some(_),
+                change: Ok(change),
+            } = &outcome.actual
+            {
+                assert!((1..=10).contains(&amount), "{outcome:?}");
+                assert_eq!(total(&change.before), Some(q(15)));
+                assert_eq!(
+                    total(&change.after),
+                    Some(q(15_i64.saturating_add(runtime_offset)))
+                );
+                assert_eq!(change.conserved(), runtime_offset == 0);
+                assert_eq!(outcome.checker_witness, model_offset != 0);
+                assert_eq!(
+                    outcome.agreement,
+                    if model_offset != runtime_offset {
+                        Agreement::Misread
+                    } else {
+                        Agreement::Matches
+                    }
+                );
+            } else {
+                assert!(amount == 0 || amount == 11, "{outcome:?}");
+                let Actual::Refused {
+                    code, unchanged, ..
+                } = &outcome.actual
+                else {
+                    panic!("{outcome:?}")
+                };
+                assert_eq!(
+                    (*code, unchanged),
+                    ("action.precondition_failed", &Ok(true))
+                );
+                assert_eq!(outcome.agreement, Agreement::Matches);
+                assert!(!outcome.checker_witness);
+            }
+        }
+        report.checker_verdict
+    };
+    assert_eq!(run(0, 0, EvidenceKind::CheckedProof), Ok(()));
+    assert_eq!(run(0, -1, EvidenceKind::Unknown), Ok(()));
+    assert!(
+        matches!(run(-1, -1, EvidenceKind::Refuted), Err(Failure::Unbalanced { column: 1, residual, .. }) if residual == q(-1))
+    );
+
+    let open = ["external posting service".into()];
+    let opaque = [writer(Delta::Unknown("nonlinear credit formula".into()))];
+    let unresolved = CheckedLaw::check(
+        &coordinates,
+        &opaque,
+        &cons::InstalledActions::none(),
+        &open,
+    )
+    .replay::<Cell>(&TypeCatalog::new(&types), &AllowAll, []);
+    assert_eq!(unresolved.evidence_kind, EvidenceKind::Unknown);
+    assert!(matches!(
+        unresolved.checker_verdict,
+        Err(Failure::Unknown(_))
+    ));
+    assert_eq!(unresolved.compared_writers, ["ledger.transfer"]);
+    assert_eq!(unresolved.open_boundaries, open);
+    assert_eq!(
+        unresolved.unsupported_cases,
+        [(
+            "ledger.transfer".to_owned(),
+            "nonlinear credit formula".to_owned()
+        )]
+    );
 }
 
 norn_testkit::proptest::proptest! {
