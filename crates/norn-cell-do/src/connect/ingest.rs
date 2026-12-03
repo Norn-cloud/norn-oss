@@ -621,9 +621,8 @@ pub(super) fn ingest_verified<E: SqlEngine>(
         Ok(target) => target,
         Err(response) => return response,
     };
-    let text = match std::str::from_utf8(body) {
-        Ok(text) => text,
-        Err(_) => return refused(422, "upload.invalid_utf8", "uploaded export must be UTF-8"),
+    let Ok(text) = std::str::from_utf8(body) else {
+        return refused(422, "upload.invalid_utf8", "uploaded export must be UTF-8");
     };
     let default_version = request
         .source_version
