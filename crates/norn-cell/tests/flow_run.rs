@@ -2,14 +2,13 @@
 //! cell's own commits, and survive reopen.
 #![allow(clippy::expect_used, missing_docs, reason = "integration assertions")]
 
+use super::builders::{delete_row, install_input, put_row};
 use norn_cell::test_door::TestCommit as _;
 use std::collections::BTreeMap;
 
 use norn_cell::engine::{NativeEngine, SqlEngine};
 use norn_cell::flow_run::{FlowRef, RunFilter, RunStart};
-use norn_cell::{
-    CellError, CellStore, CommitBatch, FactWriteRow, InstalledDefinitionInput, Model, StoreOptions,
-};
+use norn_cell::{CellError, CellStore, CommitBatch, FactWriteRow, Model, StoreOptions};
 use norn_ir::{ObjectTypeDef, RuntimeValue};
 
 const RUN: &str = "billing.RouteRun";
@@ -50,14 +49,14 @@ fn start(run_id: &str, flow: &str) -> RunStart {
 }
 
 fn put(run_id: &str, status: &str) -> FactWriteRow {
-    FactWriteRow::Put {
-        object_type: RUN.to_owned(),
-        key: run_id.to_owned(),
-        values: BTreeMap::from([
+    put_row(
+        RUN.to_owned(),
+        run_id.to_owned(),
+        BTreeMap::from([
             ("run_id".to_owned(), RuntimeValue::String(run_id.to_owned())),
             ("status".to_owned(), RuntimeValue::String(status.to_owned())),
         ]),
-    }
+    )
 }
 
 fn batch(time: u64, writes: Vec<FactWriteRow>, starts: &[RunStart]) -> CommitBatch {
@@ -127,14 +126,7 @@ fn a_start_records_the_run_and_later_writes_refresh_it_in_the_same_commit() {
     assert!(row.updated_commit_seq > started);
 
     store
-        .commit(&batch(
-            30,
-            vec![FactWriteRow::Delete {
-                object_type: RUN.to_owned(),
-                key: "run-1".to_owned(),
-            }],
-            &[],
-        ))
+        .commit(&batch(30, vec![delete_row(RUN.to_owned(), "run-1")], &[]))
         .expect("delete");
     let row = store
         .read()
@@ -326,14 +318,7 @@ fn live_runs_count_only_non_terminal_existing_runs_of_one_flow() {
         .commit(&batch(20, vec![put("run-2", "completed")], &[]))
         .expect("complete");
     store
-        .commit(&batch(
-            30,
-            vec![FactWriteRow::Delete {
-                object_type: RUN.to_owned(),
-                key: "run-3".to_owned(),
-            }],
-            &[],
-        ))
+        .commit(&batch(30, vec![delete_row(RUN.to_owned(), "run-3")], &[]))
         .expect("delete");
     let reader = store.read();
     assert_eq!(
@@ -522,16 +507,12 @@ fn several_writes_to_the_run_in_one_start_record_the_final_version_and_state() {
 fn provisioning_replay_adds_a_system_table_an_older_file_lacks() {
     let dir = tempfile::tempdir().expect("dir");
     let path = dir.path().join("tenant.sqlite");
-    let input = InstalledDefinitionInput {
-        canonical_set: super::definitions_install::model_set(&model(), &serde_json::json!({})),
-        registry: Vec::new(),
-        receipt_sha256: "synthetic".to_owned(),
-        admission_receipt: None,
-        readmission: None,
-        diff: serde_json::json!({}),
-        installed_at: 1,
-        layout: None,
-    };
+    let input = install_input(
+        super::definitions_install::model_set(&model(), &serde_json::json!({})),
+        "synthetic".to_owned(),
+        serde_json::json!({}),
+        1,
+    );
     let provision = || {
         CellStore::provision_definitions(
             NativeEngine::open(&path, StoreOptions::default()).expect("engine"),
@@ -699,14 +680,14 @@ fn base_type_bulk_and_point_question_source_clearance_includes_run_subtypes() {
         world: "main".into(),
         scope: "s".into(),
         logical_time: 10,
-        writes: vec![FactWriteRow::Put {
-            object_type: "ops.SubRun".into(),
-            key: "sub-1".into(),
-            values: BTreeMap::from([
+        writes: vec![put_row(
+            "ops.SubRun",
+            "sub-1",
+            BTreeMap::from([
                 ("status".into(), RuntimeValue::String("started".into())),
                 ("extra".into(), RuntimeValue::String("ok".into())),
             ]),
-        }],
+        )],
         events: vec![
             run_start.event().expect("start event"),
             read.event().expect("question read event"),

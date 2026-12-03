@@ -11,6 +11,7 @@
 //! stage, so an unsealed write riding an observed commit can neither move a
 //! lifecycle nor carry a protected value.
 
+use super::builders::install_input;
 use super::common;
 
 use norn_cell::export::Exporter;
@@ -1006,16 +1007,12 @@ fn installable(definitions: &[serde_json::Value]) -> (Model, String) {
 }
 
 fn input(canonical_set: &str, at: u64) -> InstalledDefinitionInput {
-    InstalledDefinitionInput {
-        canonical_set: canonical_set.to_owned(),
-        registry: Vec::new(),
-        receipt_sha256: "a".repeat(64),
-        admission_receipt: None,
-        readmission: None,
-        installed_at: at,
-        diff: json!({ "added": [], "removed": [], "changed": [], "narrowing": [] }),
-        layout: None,
-    }
+    install_input(
+        canonical_set.to_owned(),
+        "a".repeat(64),
+        json!({ "added": [], "removed": [], "changed": [], "narrowing": [] }),
+        at,
+    )
 }
 
 #[allow(

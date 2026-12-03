@@ -6,6 +6,7 @@
     reason = "integration-test assertions"
 )]
 
+use super::builders::{delete_row, put_row};
 use norn_cell::test_door::TestCommit as _;
 use std::collections::BTreeMap;
 
@@ -55,18 +56,14 @@ fn ev_batch(events: Vec<Value>, writes: Vec<FactWriteRow>) -> CommitBatch {
     }
 }
 fn put(ty: &str, key: &str, value: &str) -> FactWriteRow {
-    FactWriteRow::Put {
-        object_type: ty.to_owned(),
-        key: key.to_owned(),
-        values: BTreeMap::from([("value".to_owned(), Value::from(value))]),
-    }
+    put_row(
+        ty.to_owned(),
+        key.to_owned(),
+        BTreeMap::from([("value".to_owned(), Value::from(value))]),
+    )
 }
 fn empty(ty: &str, key: &str) -> FactWriteRow {
-    FactWriteRow::Put {
-        object_type: ty.to_owned(),
-        key: key.to_owned(),
-        values: BTreeMap::new(),
-    }
+    put_row(ty.to_owned(), key.to_owned(), BTreeMap::new())
 }
 fn modified(before: &str, after: &str, before_version: u64, after_version: u64) -> Value {
     runtime(
@@ -205,13 +202,7 @@ fn knowledge_cutoff_authenticates_deletions_and_refuses_cross_world_inputs() {
         .commit(&at_batch(100, vec![put("proof.Item", "item", "known")]))
         .expect("seed");
     store
-        .commit(&at_batch(
-            300,
-            vec![FactWriteRow::Delete {
-                object_type: "proof.Item".into(),
-                key: "item".into(),
-            }],
-        ))
+        .commit(&at_batch(300, vec![delete_row("proof.Item", "item")]))
         .expect("delete");
     let limits = ReactiveLimits::from_profile(&norn_ir::ResourceLimitProfile::norn_limits_v1());
     let fact = FactKey::new("proof.Item", "item");
@@ -532,19 +523,21 @@ fn authentic_trigger_does_not_authenticate_unrelated_rule_detail() {
             vec![put("proof.Item", "item", "public")],
         ))
         .expect("public trigger");
-    let rule = |key: &str, event: Value| FactWriteRow::Put {
-        object_type: "norn.RuleRun".to_owned(),
-        key: key.to_owned(),
-        values: BTreeMap::from([
-            ("outcome".to_owned(), Value::from("decided")),
-            ("triggerSeq".to_owned(), Value::from(1_i64)),
-            (
-                "detail".to_owned(),
-                runtime(
-                    json!({"inputs":{"event":event,"unrelated":"classified scalar"},"explanation":"classified explanation"}),
+    let rule = |key: &str, event: Value| {
+        put_row(
+            "norn.RuleRun",
+            key.to_owned(),
+            BTreeMap::from([
+                ("outcome".to_owned(), Value::from("decided")),
+                ("triggerSeq".to_owned(), Value::from(1_i64)),
+                (
+                    "detail".to_owned(),
+                    runtime(
+                        json!({"inputs":{"event":event,"unrelated":"classified scalar"},"explanation":"classified explanation"}),
+                    ),
                 ),
-            ),
-        ]),
+            ]),
+        )
     };
     store
         .commit(&CommitBatch {
@@ -635,11 +628,11 @@ fn canonical_noop_set_compares_engine_normalized_values() {
     store
         .commit(&batch(vec![
             put("proof.Input", "input", "secret"),
-            FactWriteRow::Put {
-                object_type: "proof.Number".to_owned(),
-                key: "number".to_owned(),
-                values: BTreeMap::from([("value".to_owned(), Value::from(1_i64))]),
-            },
+            put_row(
+                "proof.Number",
+                "number",
+                BTreeMap::from([("value".to_owned(), Value::from(1_i64))]),
+            ),
         ]))
         .expect("seed");
     store
@@ -1030,14 +1023,14 @@ fn seed_summary_uses_receipt_snapshots_not_decoded_observation_payloads() {
             .commit(&ev_batch(
                 vec![summary.clone()],
                 vec![
-                    FactWriteRow::Put {
-                        object_type: "proof.Observed".to_owned(),
-                        key: "source".to_owned(),
-                        values: BTreeMap::from([(
+                    put_row(
+                        "proof.Observed",
+                        "source",
+                        BTreeMap::from([(
                             "observationJson".to_owned(),
                             Value::from(payload.to_string()),
                         )]),
-                    },
+                    ),
                     put("proof.Item", "item", "actual committed value"),
                 ],
             ))
@@ -1330,10 +1323,12 @@ fn empty_occurrence_override_cannot_drop_classified_noop_lineage_after_restore()
 )]
 fn transition_and_deletion_require_actual_adjacent_mutations() {
     let mut store = CellStore::open_in_memory(model()).expect("store");
-    let state = || FactWriteRow::Put {
-        object_type: "proof.State".to_owned(),
-        key: "state".to_owned(),
-        values: BTreeMap::from([("status".to_owned(), Value::from("draft"))]),
+    let state = || {
+        put_row(
+            "proof.State",
+            "state",
+            BTreeMap::from([("status".to_owned(), Value::from("draft"))]),
+        )
     };
     store.commit(&batch(vec![state()])).expect("draft");
     let transition = runtime(
@@ -1390,11 +1385,7 @@ fn transition_and_deletion_require_actual_adjacent_mutations() {
         store
             .commit(&ev_batch(
                 vec![event],
-                vec![FactWriteRow::Put {
-                    object_type: "proof.State".to_owned(),
-                    key: "state".to_owned(),
-                    values: approved.values.clone(),
-                }],
+                vec![put_row("proof.State", "state", approved.values.clone())],
             ))
             .expect("untrusted event retained");
         let forged = store
@@ -1524,10 +1515,7 @@ fn bound_cell_scope_refuses_new_facts_and_first_absent_tombstones_atomically() {
     let before = store.read().dump().expect("before");
     for write in [
         put("proof.Item", "new", "value"),
-        FactWriteRow::Delete {
-            object_type: "proof.Item".to_owned(),
-            key: "absent".to_owned(),
-        },
+        delete_row("proof.Item", "absent"),
     ] {
         let mut request = batch(vec![write]);
         request.scope = "other/dev".to_owned();
@@ -1537,10 +1525,7 @@ fn bound_cell_scope_refuses_new_facts_and_first_absent_tombstones_atomically() {
         assert_eq!(before, store.read().dump().expect("atomic scope refusal"));
     }
     store
-        .commit(&batch(vec![FactWriteRow::Delete {
-            object_type: "proof.Item".to_owned(),
-            key: "absent".to_owned(),
-        }]))
+        .commit(&batch(vec![delete_row("proof.Item", "absent")]))
         .expect("admitted first tombstone");
     assert!(
         store
@@ -1635,10 +1620,7 @@ fn created_requires_absence_and_accepts_tombstone_recreation_after_replay() {
             assert_eq!(before, store.read().dump().expect("unchanged"));
         }
         store
-            .commit(&batch(vec![FactWriteRow::Delete {
-                object_type: "proof.Item".to_owned(),
-                key: "item".to_owned(),
-            }]))
+            .commit(&batch(vec![delete_row("proof.Item", "item")]))
             .expect("delete");
         store
             .commit(&ev_batch(
@@ -1964,13 +1946,7 @@ fn knowledge_selection_retains_tombstones_absence_and_budget_refusal() {
     for (time, write) in [
         (10, put("proof.Item", "item", "old")),
         (20, put("proof.Item", "item", "corrected")),
-        (
-            30,
-            FactWriteRow::Delete {
-                object_type: "proof.Item".into(),
-                key: "item".into(),
-            },
-        ),
+        (30, delete_row("proof.Item", "item")),
     ] {
         store.commit(&at_batch(time, vec![write])).expect("append");
     }
@@ -2125,7 +2101,7 @@ proptest! {
         let directory=tempfile::tempdir().expect("directory"); let path=directory.path().join("cell.sqlite");
         let mut store=CellStore::open(&path,model(),StoreOptions::default()).expect("store");
         store.commit(&batch(vec![put("proof.Item","item",&original.to_string())])).expect("create");
-        if tombstone {store.commit(&batch(vec![FactWriteRow::Delete{object_type:"proof.Item".into(),key:"item".into()}])).expect("tombstone");}
+        if tombstone {store.commit(&batch(vec![delete_row("proof.Item", "item")])).expect("tombstone");}
         let version=if tombstone {2} else {1};
         let limits=ReactiveLimits::from_profile(&norn_ir::ResourceLimitProfile::norn_limits_v1());
         let evidence=store.read().fact_version_evidence_with_budget(MAIN_WORLD,"proof.Item","item",version,&mut DecodeBudget::new(&limits)).expect("bound proof").expect("budget");
@@ -2200,14 +2176,8 @@ fn each_intermediate_incarnation_and_tombstone_is_bound_before_receipt_hashing()
         .commit(&batch(vec![
             put("proof.Item", "item", "first"),
             put("proof.Item", "item", "second"),
-            FactWriteRow::Delete {
-                object_type: "proof.Item".into(),
-                key: "item".into(),
-            },
-            FactWriteRow::Delete {
-                object_type: "proof.Item".into(),
-                key: "item".into(),
-            },
+            delete_row("proof.Item", "item"),
+            delete_row("proof.Item", "item"),
         ]))
         .expect("atomic versions");
     let receipt = outcome.receipt();

@@ -13,6 +13,7 @@
 //! commit pins, never only under today's model. (Writes before the first
 //! install, deletes, type removal and transitions are .)
 
+use super::builders::{install_input, put_row};
 use norn_cell::test_door::TestCommit as _;
 use std::collections::BTreeMap;
 
@@ -53,16 +54,12 @@ fn definitions(definition: &serde_json::Value) -> (Model, String) {
 }
 
 fn input(canonical_set: &str, at: u64) -> InstalledDefinitionInput {
-    InstalledDefinitionInput {
-        canonical_set: canonical_set.to_owned(),
-        registry: Vec::new(),
-        receipt_sha256: "a".repeat(64),
-        admission_receipt: None,
-        readmission: None,
-        installed_at: at,
-        diff: json!({ "added": [], "removed": [], "changed": [], "narrowing": [] }),
-        layout: None,
-    }
+    install_input(
+        canonical_set.to_owned(),
+        "a".repeat(64),
+        json!({ "added": [], "removed": [], "changed": [], "narrowing": [] }),
+        at,
+    )
 }
 
 /// A creation that names only `code`: the writer fills `note` (null) and
@@ -78,11 +75,11 @@ fn create(key: &str, at: u64) -> CommitBatch {
         scope: SCOPE.to_owned(),
         logical_time: at,
         events: vec![event],
-        writes: vec![FactWriteRow::Put {
-            object_type: "install.Item".to_owned(),
-            key: key.to_owned(),
-            values: BTreeMap::from([("code".to_owned(), Value::from(key))]),
-        }],
+        writes: vec![put_row(
+            "install.Item",
+            key.to_owned(),
+            BTreeMap::from([("code".to_owned(), Value::from(key))]),
+        )],
         ..CommitBatch::default()
     }
 }
@@ -887,11 +884,7 @@ proptest! {
                     let mut after = before.clone();
                     after.insert("code".to_owned(), Value::from(code.as_str()));
                     let mut batch = create(&key, clock);
-                    batch.writes = vec![FactWriteRow::Put {
-                        object_type: "install.Item".to_owned(),
-                        key: key.clone(),
-                        values: BTreeMap::from([("code".to_owned(), Value::from(code.as_str()))]),
-                    }];
+                    batch.writes = vec![put_row("install.Item", key.clone(), BTreeMap::from([("code".to_owned(), Value::from(code.as_str()))]))];
                     let mut modified = event(&json!({ "op": "modified",
                         "key": { "objectType": "install.Item", "key": key },
                         "beforeVersion": record.version, "afterVersion": record.version + 1,

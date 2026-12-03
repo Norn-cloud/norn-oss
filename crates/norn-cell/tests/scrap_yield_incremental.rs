@@ -8,6 +8,7 @@
     reason = "native acceptance assertions"
 )]
 
+use super::builders::delete_row;
 use super::query_support::*;
 use norn_cell::compute::{Engine, QueryContext, QueryResult, ivm::IncrementalQuestion};
 use norn_cell::test_door::TestCommit as _;
@@ -406,10 +407,7 @@ fn reordered_sequence(changes: Vec<(u8, u8, i64, i64, bool, bool)>) {
             .map(|id| {
                 let key = format!("independent/{id}");
                 if kind == 1 {
-                    FactWriteRow::Delete {
-                        object_type: TYPE.into(),
-                        key,
-                    }
+                    delete_row(TYPE.into(), key)
                 } else {
                     put(
                         &key,

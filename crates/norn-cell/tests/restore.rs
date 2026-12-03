@@ -8,13 +8,14 @@
 
 //! Verified export → wipe → typed replay, and fail-closed tamper cases.
 
+use super::builders::{add_link, put_row};
 use norn_cell::test_door::TestCommit as _;
 use std::collections::BTreeMap;
 
 use norn_cell::export::{ExportError, ExportRecord, Exporter, MANIFEST_PATH, object_path};
 use norn_cell::{
-    CellStore, CommitBatch, Consumption, EffectRow, FactWriteRow, JournalMode, LinkChange, Model,
-    OutboxCommand, RestoreError, StoreOptions, TimerEntry,
+    CellStore, CommitBatch, Consumption, EffectRow, JournalMode, LinkChange, Model, OutboxCommand,
+    RestoreError, StoreOptions, TimerEntry,
 };
 use norn_ir::RuntimeValue as Value;
 use serde_json::json;
@@ -68,11 +69,7 @@ async fn refuse_semantic_change(changed: Model, transition: bool) {
     let mut store = CellStore::open_in_memory(original.clone()).expect("store");
     store.bind("scope", "org_demo/dev").expect("bind");
     let mut inputs = vec![CommitBatch {
-        writes: vec![FactWriteRow::Put {
-            object_type: "restore.Item".to_owned(),
-            key: "a".to_owned(),
-            values: BTreeMap::new(),
-        }],
+        writes: vec![put_row("restore.Item", "a", BTreeMap::new())],
         ..batch(1)
     }];
     if transition {
@@ -270,20 +267,15 @@ fn initial_batch() -> CommitBatch {
     CommitBatch {
         writes: ["a", "b"]
             .into_iter()
-            .map(|key| FactWriteRow::Put {
-                object_type: "restore.Item".to_owned(),
-                key: key.to_owned(),
-                values: BTreeMap::from([("name".to_owned(), rv(json!(key)))]),
+            .map(|key| {
+                put_row(
+                    "restore.Item",
+                    key.to_owned(),
+                    BTreeMap::from([("name".to_owned(), rv(json!(key)))]),
+                )
             })
             .collect(),
-        links: vec![LinkChange::Add {
-            object_type: "restore.Item".to_owned(),
-            link: "next".to_owned(),
-            source: "a".to_owned(),
-            target: "b".to_owned(),
-            values: BTreeMap::new(),
-            target_type: None,
-        }],
+        links: vec![add_link("restore.Item", "next", "a", "b")],
         effects: vec![
             EffectRow::Enqueue {
                 command: command(0),
@@ -458,11 +450,11 @@ async fn fixture(dir: &std::path::Path) -> ExportRecord {
     store.bind("scope", "org_demo/dev").expect("bind");
     store
         .commit(&CommitBatch {
-            writes: vec![FactWriteRow::Put {
-                object_type: "restore.Item".to_owned(),
-                key: "a".to_owned(),
-                values: BTreeMap::from([("name".to_owned(), rv(json!("a")))]),
-            }],
+            writes: vec![put_row(
+                "restore.Item",
+                "a",
+                BTreeMap::from([("name".to_owned(), rv(json!("a")))]),
+            )],
             ..batch(1)
         })
         .expect("commit");
@@ -943,21 +935,21 @@ async fn r3_blocker3_restore_replays_verified_historical_classified_link_batch()
     store
         .commit(&CommitBatch {
             writes: vec![
-                FactWriteRow::Put {
-                    object_type: "restore.Secret".to_owned(),
-                    key: "S1".to_owned(),
-                    values: BTreeMap::from([("ssn".to_owned(), rv(json!("999-00-1111")))]),
-                },
-                FactWriteRow::Put {
-                    object_type: "restore.Public".to_owned(),
-                    key: "P1".to_owned(),
-                    values: BTreeMap::from([("name".to_owned(), rv(json!("p1")))]),
-                },
-                FactWriteRow::Put {
-                    object_type: "restore.Public".to_owned(),
-                    key: "P2".to_owned(),
-                    values: BTreeMap::from([("name".to_owned(), rv(json!("p2")))]),
-                },
+                put_row(
+                    "restore.Secret",
+                    "S1",
+                    BTreeMap::from([("ssn".to_owned(), rv(json!("999-00-1111")))]),
+                ),
+                put_row(
+                    "restore.Public",
+                    "P1",
+                    BTreeMap::from([("name".to_owned(), rv(json!("p1")))]),
+                ),
+                put_row(
+                    "restore.Public",
+                    "P2",
+                    BTreeMap::from([("name".to_owned(), rv(json!("p2")))]),
+                ),
             ],
             ..batch(1)
         })

@@ -5,14 +5,14 @@
 //! `norn_kernel::commit_action`, and a real `ActionAuthorizer` — never copying
 //! fork rows, pages, or receipts into `main`.
 
+use super::builders::install_input;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use norn_cell::{
     AdmittedDefinitions, CellError, CellStore, ForkActionCall, ForkMergeRefusalReason,
-    ForkScenario, ForkState, InstalledDefinitionInput, MAIN_WORLD, SqliteCell,
-    execute_action_in_fork, promote_decision_fork,
+    ForkScenario, ForkState, MAIN_WORLD, SqliteCell, execute_action_in_fork, promote_decision_fork,
 };
 use norn_ir::{ArtifactEnvelope, RuntimeValue};
 use norn_kernel::cell_host::{FactKey, JsonObject};
@@ -612,16 +612,12 @@ fn open_installed_cloud_main(
     store
         .install_definitions(
             defs.model().clone(),
-            InstalledDefinitionInput {
-                canonical_set: canonical_envelopes_json(envelopes)?,
-                registry: Vec::new(),
-                receipt_sha256: "a".repeat(64),
-                admission_receipt: None,
-                readmission: None,
-                installed_at: BASE_CLOCK_MS,
-                diff: json!({"added": [], "removed": [], "changed": [], "narrowing": []}),
-                layout: None,
-            },
+            install_input(
+                canonical_envelopes_json(envelopes)?,
+                "a".repeat(64),
+                json!({"added": [], "removed": [], "changed": [], "narrowing": []}),
+                BASE_CLOCK_MS,
+            ),
             Some(0),
             SCOPE_STR,
         )
@@ -693,16 +689,7 @@ fn promote_refuses_stale_installed_definitions_and_retired_actions() -> Result<(
 
     main.install_definitions(
         retired_defs.model().clone(),
-        InstalledDefinitionInput {
-            canonical_set: canonical_envelopes_json(&without_org_create)?,
-            registry: Vec::new(),
-            receipt_sha256: "b".repeat(64),
-            admission_receipt: None,
-            readmission: None,
-            installed_at: BASE_CLOCK_MS.saturating_add(3_000),
-            diff: json!({"added": [], "removed": ["cloud.org.create.action"], "changed": [], "narrowing": []}),
-            layout: None,
-        },
+        install_input(canonical_envelopes_json(&without_org_create)?, "b".repeat(64), json!({"added": [], "removed": ["cloud.org.create.action"], "changed": [], "narrowing": []}), BASE_CLOCK_MS.saturating_add(3_000)),
         Some(1),
     )
     .map_err(|error| format!("install v2: {error}"))?;

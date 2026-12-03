@@ -25,6 +25,7 @@
     reason = "adversarial multi-source dirty-data and reconciliation stress wedge"
 )]
 mod wedge {
+    use super::super::builders::install_input;
     use std::collections::{BTreeMap, BTreeSet};
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -34,8 +35,8 @@ mod wedge {
     use norn_cell::mapping_bundle::MappingInput;
     use norn_cell::source_agreement::{SourceDisagreementCount, SourceDisagreementCounts};
     use norn_cell::{
-        AdmittedDefinitions, CellError, CellStore, InstalledDefinitionInput, KnowledgeCutoff,
-        MAIN_WORLD, MappingOutcome, Model, SqliteCell, StoreOptions,
+        AdmittedDefinitions, CellError, CellStore, KnowledgeCutoff, MAIN_WORLD, MappingOutcome,
+        Model, SqliteCell, StoreOptions,
     };
     use norn_checker::entity_scopes::ScopedView;
     use norn_checker::metric::compute::QuestionPlan;
@@ -136,23 +137,16 @@ mod wedge {
         store
             .install_definitions(
                 model,
-                InstalledDefinitionInput {
-                    canonical_set: String::from_utf8(
+                install_input(
+                    String::from_utf8(
                         norn_ir::canonical::canonical_json_of(&artifacts).expect("canonical set"),
                     )
                     .expect("utf8"),
-                    registry: vec![],
-                    receipt_sha256: norn_ir::canonical::domain_hash_hex(
-                        b"norn.test.receipt\0",
-                        &label,
-                    )
-                    .expect("receipt digest"),
-                    admission_receipt: None,
-                    readmission: None,
-                    diff: json!({}),
-                    installed_at: CLOCK,
-                    layout: None,
-                },
+                    norn_ir::canonical::domain_hash_hex(b"norn.test.receipt\0", &label)
+                        .expect("receipt digest"),
+                    json!({}),
+                    CLOCK,
+                ),
                 None,
                 SCOPE,
             )
@@ -1703,23 +1697,16 @@ mod wedge {
     fn upgrade_and_delete_base_account(cell: &mut ObsCell, v2: &[ArtifactEnvelope], id: &str) {
         cell.install_definitions(
             build_model(v2),
-            InstalledDefinitionInput {
-                canonical_set: String::from_utf8(
+            install_input(
+                String::from_utf8(
                     norn_ir::canonical::canonical_json_of(&v2).expect("v2 canonical"),
                 )
                 .expect("utf8"),
-                registry: vec![],
-                receipt_sha256: norn_ir::canonical::domain_hash_hex(
-                    b"norn.test.receipt\0",
-                    &"wedge7c-v2",
-                )
-                .expect("v2 receipt"),
-                admission_receipt: None,
-                readmission: None,
-                diff: json!({}),
-                installed_at: CLOCK + 10_000,
-                layout: None,
-            },
+                norn_ir::canonical::domain_hash_hex(b"norn.test.receipt\0", &"wedge7c-v2")
+                    .expect("v2 receipt"),
+                json!({}),
+                CLOCK + 10_000,
+            ),
             Some(1),
         )
         .expect("install v2");

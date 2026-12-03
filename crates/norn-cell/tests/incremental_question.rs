@@ -5,11 +5,12 @@
     reason = "native query correspondence"
 )]
 
+use super::builders::delete_row;
 use super::query_support::*;
 use norn_cell::compute::{Engine, ivm::IncrementalQuestion};
 use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
 use norn_cell::test_door::TestCommit as _;
-use norn_cell::{CellError, CellStore, CommitBatch, CommitOutcome, FactWriteRow, StoreOptions};
+use norn_cell::{CellError, CellStore, CommitBatch, CommitOutcome, StoreOptions};
 
 /// [`query_support::load_batch`], committed raw (this suite is compiled in
 /// the crate).
@@ -210,7 +211,7 @@ proptest::proptest! {
             let key = format!("SYN-MELT-15-{id}");
             if kind <= 3 {
                 let write = if kind == 3 {
-                    FactWriteRow::Delete { object_type: TYPE.into(), key }
+                    delete_row(TYPE.into(), key)
                 } else {
                     put(&key, 75_000, amount, &format!("2026-10-{day:02}T12:00:00Z"), if kind == 2 { "silver" } else { "gold" })
                 };

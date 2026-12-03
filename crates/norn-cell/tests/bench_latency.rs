@@ -22,8 +22,9 @@
 )]
 #[path = "stress_purchase.rs"]
 mod stress;
+use super::builders::put_row;
 use norn_cell::test_door::TestCommit as _;
-use norn_cell::{CellStore, CommitBatch, FactWriteRow, Model, StoreOptions};
+use norn_cell::{CellStore, CommitBatch, Model, StoreOptions};
 use norn_ir::{
     ArtifactEnvelope, ArtifactPayload, Decimal, EntityRootV2, ObjectTypeDef, RuntimeValue as V,
 };
@@ -126,21 +127,23 @@ fn governed_commit_and_law_check_latency_by_history_size() {
         while seeded < history {
             let end = history.min(seeded + 2_000);
             let writes = (seeded..end)
-                .map(|record| FactWriteRow::Put {
-                    object_type: "stress.Purchase".into(),
-                    key: format!("h{record}"),
-                    values: BTreeMap::from([
-                        ("id".into(), V::from(format!("h{record}"))),
-                        ("status".into(), V::from("draft")),
-                        (
-                            "ordered".into(),
-                            V::from(Decimal::parse("7").expect("quantity")),
-                        ),
-                        (
-                            "received".into(),
-                            V::from(Decimal::parse("0").expect("quantity")),
-                        ),
-                    ]),
+                .map(|record| {
+                    put_row(
+                        "stress.Purchase",
+                        format!("h{record}"),
+                        BTreeMap::from([
+                            ("id".into(), V::from(format!("h{record}"))),
+                            ("status".into(), V::from("draft")),
+                            (
+                                "ordered".into(),
+                                V::from(Decimal::parse("7").expect("quantity")),
+                            ),
+                            (
+                                "received".into(),
+                                V::from(Decimal::parse("0").expect("quantity")),
+                            ),
+                        ]),
+                    )
                 })
                 .collect();
             store

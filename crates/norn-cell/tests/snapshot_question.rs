@@ -11,11 +11,12 @@
 //! carried forward and summed across subjects, never over time. The generated
 //! histories are the oracle vectors every other engine's lowering must match.
 
+use super::builders::put_row;
 use norn_cell::test_door::TestCommit as _;
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_cell::compute::{QueryContext, QueryResult};
-use norn_cell::{CellStore, CommitBatch, FactWriteRow, KnowledgeCutoff, Model};
+use norn_cell::{CellStore, CommitBatch, KnowledgeCutoff, Model};
 use norn_checker::entity_scopes::ScopedView;
 use norn_checker::metric::derive::derive_metric_space;
 use norn_ir::{ArtifactEnvelope, Decimal, LawRoot, ObjectTypeDef, QuestionIR, RuntimeValue as V};
@@ -129,15 +130,15 @@ fn commit(
             world: WORLD.into(),
             scope: "synthetic".into(),
             logical_time: CLOCK.checked_add(tick).expect("clock"),
-            writes: vec![FactWriteRow::Put {
-                object_type: TYPE.into(),
-                key: key.into(),
-                values: BTreeMap::from([
+            writes: vec![put_row(
+                TYPE.into(),
+                key.into(),
+                BTreeMap::from([
                     ("quantity".into(), quantity),
                     ("observed_at".into(), V::from(at)),
                     ("location".into(), V::from(location)),
                 ]),
-            }],
+            )],
             ..CommitBatch::default()
         })
         .expect("version commits");

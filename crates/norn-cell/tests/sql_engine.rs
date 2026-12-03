@@ -6,6 +6,7 @@
 )]
 #![cfg(feature = "native")]
 
+use super::builders::{add_link, put_row};
 use super::common;
 
 use norn_cell::CellError;
@@ -254,7 +255,7 @@ fn inverse_link_candidates_are_target_scoped_and_budgeted() {
     use norn_cell::reactive::{
         BudgetedIdentityRead, BudgetedLinksRead, DecodeBudget, ReactiveLimits,
     };
-    use norn_cell::{CellStore, CommitBatch, FactWriteRow, LinkChange, MAIN_WORLD};
+    use norn_cell::{CellStore, CommitBatch, LinkChange, MAIN_WORLD};
     use norn_ir::ResourceLimitProfile;
     use serde_json::json;
     use std::collections::BTreeMap;
@@ -287,73 +288,21 @@ fn inverse_link_candidates_are_target_scoped_and_budgeted() {
     let huge_source = format!("source-{}", "s".repeat(4_096));
     let huge_target = format!("target-{}", "t".repeat(4_096));
     let mut writes = vec![
-        FactWriteRow::Put {
-            object_type: "test.Source".to_owned(),
-            key: "source".to_owned(),
-            values: BTreeMap::new(),
-        },
-        FactWriteRow::Put {
-            object_type: "test.Source".to_owned(),
-            key: huge_source.clone(),
-            values: BTreeMap::new(),
-        },
-        FactWriteRow::Put {
-            object_type: "test.Target".to_owned(),
-            key: "wanted".to_owned(),
-            values: BTreeMap::new(),
-        },
-        FactWriteRow::Put {
-            object_type: "test.Target".to_owned(),
-            key: "other".to_owned(),
-            values: BTreeMap::new(),
-        },
-        FactWriteRow::Put {
-            object_type: "test.Target".to_owned(),
-            key: huge_target.clone(),
-            values: BTreeMap::new(),
-        },
+        put_row("test.Source", "source", BTreeMap::new()),
+        put_row("test.Source", huge_source.clone(), BTreeMap::new()),
+        put_row("test.Target", "wanted", BTreeMap::new()),
+        put_row("test.Target", "other", BTreeMap::new()),
+        put_row("test.Target", huge_target.clone(), BTreeMap::new()),
     ];
-    let mut links = vec![LinkChange::Add {
-        object_type: "test.Source".to_owned(),
-        link: "targets".to_owned(),
-        source: "source".to_owned(),
-        target: "wanted".to_owned(),
-        values: BTreeMap::new(),
-        target_type: None,
-    }];
+    let mut links = vec![add_link("test.Source", "targets", "source", "wanted")];
     for index in 0..1_300 {
         let target = format!("unrelated-{index:04}");
-        writes.push(FactWriteRow::Put {
-            object_type: "test.Target".to_owned(),
-            key: target.clone(),
-            values: BTreeMap::new(),
-        });
-        links.push(LinkChange::Add {
-            object_type: "test.Source".to_owned(),
-            link: "targets".to_owned(),
-            source: "source".to_owned(),
-            target,
-            values: BTreeMap::new(),
-            target_type: None,
-        });
+        writes.push(put_row("test.Target", target.clone(), BTreeMap::new()));
+        links.push(add_link("test.Source", "targets", "source", target));
     }
     links.extend([
-        LinkChange::Add {
-            object_type: "test.Source".to_owned(),
-            link: "targets".to_owned(),
-            source: huge_source,
-            target: "other".to_owned(),
-            values: BTreeMap::new(),
-            target_type: None,
-        },
-        LinkChange::Add {
-            object_type: "test.Source".to_owned(),
-            link: "targets".to_owned(),
-            source: "source".to_owned(),
-            target: huge_target.clone(),
-            values: BTreeMap::new(),
-            target_type: None,
-        },
+        add_link("test.Source", "targets", huge_source, "other"),
+        add_link("test.Source", "targets", "source", huge_target.clone()),
     ]);
     store
         .commit(&CommitBatch {
@@ -423,7 +372,7 @@ fn inverse_link_candidates_are_target_scoped_and_budgeted() {
 
 #[test]
 fn small_subtype_lists_exclude_siblings_in_bounded_queries() {
-    use norn_cell::{CellStore, CommitBatch, FactWriteRow, MAIN_WORLD};
+    use norn_cell::{CellStore, CommitBatch, MAIN_WORLD};
     use serde_json::json;
 
     let model = common::model_of(&[
@@ -442,18 +391,20 @@ fn small_subtype_lists_exclude_siblings_in_bounded_queries() {
     };
     let mut store = CellStore::from_engine(engine, model).expect("store");
     let mut writes: Vec<_> = (0..260)
-        .map(|id| FactWriteRow::Put {
-            object_type: "test.Root".to_owned(),
-            key: format!("sibling-{id:03}"),
-            values: std::collections::BTreeMap::new(),
+        .map(|id| {
+            put_row(
+                "test.Root",
+                format!("sibling-{id:03}"),
+                std::collections::BTreeMap::new(),
+            )
         })
         .collect();
     for key in ["z-child-1", "z-child-2", "z-child-3"] {
-        writes.push(FactWriteRow::Put {
-            object_type: "test.Child".to_owned(),
-            key: key.to_owned(),
-            values: std::collections::BTreeMap::new(),
-        });
+        writes.push(put_row(
+            "test.Child",
+            key.to_owned(),
+            std::collections::BTreeMap::new(),
+        ));
     }
     store
         .commit(&CommitBatch {
@@ -486,7 +437,7 @@ fn small_subtype_lists_exclude_siblings_in_bounded_queries() {
 
 #[test]
 fn subtype_list_chunks_large_descendant_sets_and_merges_ids_in_order() {
-    use norn_cell::{CellStore, CommitBatch, FactWriteRow, MAIN_WORLD};
+    use norn_cell::{CellStore, CommitBatch, MAIN_WORLD};
     use norn_ir::ObjectTypeDef;
     use serde_json::json;
 
@@ -517,21 +468,21 @@ fn subtype_list_chunks_large_descendant_sets_and_merges_ids_in_order() {
             world: MAIN_WORLD.to_owned(),
             scope: "test".to_owned(),
             writes: vec![
-                FactWriteRow::Put {
-                    object_type: "test.Child000".to_owned(),
-                    key: "z-first-chunk".to_owned(),
-                    values: std::collections::BTreeMap::new(),
-                },
-                FactWriteRow::Put {
-                    object_type: "test.Child098".to_owned(),
-                    key: "b-second-chunk".to_owned(),
-                    values: std::collections::BTreeMap::new(),
-                },
-                FactWriteRow::Put {
-                    object_type: "test.Child099".to_owned(),
-                    key: "a-second-chunk".to_owned(),
-                    values: std::collections::BTreeMap::new(),
-                },
+                put_row(
+                    "test.Child000",
+                    "z-first-chunk",
+                    std::collections::BTreeMap::new(),
+                ),
+                put_row(
+                    "test.Child098",
+                    "b-second-chunk",
+                    std::collections::BTreeMap::new(),
+                ),
+                put_row(
+                    "test.Child099",
+                    "a-second-chunk",
+                    std::collections::BTreeMap::new(),
+                ),
             ],
             ..CommitBatch::default()
         })
@@ -567,7 +518,7 @@ fn subtype_list_chunks_large_descendant_sets_and_merges_ids_in_order() {
     reason = "keeps full-range storage, read, dump, and corruption checks in one scenario"
 )]
 fn full_range_integers_round_trip_without_crossing_the_seam_as_integers() {
-    use norn_cell::{CellStore, CommitBatch, FactWriteRow, LinkChange, MAIN_WORLD, StoreOptions};
+    use norn_cell::{CellStore, CommitBatch, LinkChange, MAIN_WORLD, StoreOptions};
     use norn_ir::RuntimeValue as Value;
     use norn_projections::sqlite_ddl::{
         ID_COLUMN, SOURCE_COLUMN, TARGET_COLUMN, WORLD_COLUMN, quote_identifier,
@@ -618,21 +569,9 @@ fn full_range_integers_round_trip_without_crossing_the_seam_as_integers() {
             world: MAIN_WORLD.to_owned(),
             scope: "test".to_owned(),
             writes: vec![
-                FactWriteRow::Put {
-                    object_type: "test.Item".to_owned(),
-                    key: "source".to_owned(),
-                    values: values(&maximum),
-                },
-                FactWriteRow::Put {
-                    object_type: "test.Item".to_owned(),
-                    key: "target".to_owned(),
-                    values: values(&minimum),
-                },
-                FactWriteRow::Put {
-                    object_type: "test.Item".to_owned(),
-                    key: "middle".to_owned(),
-                    values: values(&beyond_safe),
-                },
+                put_row("test.Item", "source", values(&maximum)),
+                put_row("test.Item", "target", values(&minimum)),
+                put_row("test.Item", "middle", values(&beyond_safe)),
             ],
             links: vec![LinkChange::Add {
                 object_type: "test.Item".to_owned(),
@@ -799,7 +738,7 @@ fn full_range_integers_round_trip_without_crossing_the_seam_as_integers() {
     reason = "keeps long-identifier object, link, and dump reads together"
 )]
 fn long_integer_columns_remain_readable_in_objects_links_and_dump() {
-    use norn_cell::{CellStore, CommitBatch, FactWriteRow, LinkChange, MAIN_WORLD};
+    use norn_cell::{CellStore, CommitBatch, LinkChange, MAIN_WORLD};
     use norn_ir::RuntimeValue as Value;
     use serde_json::json;
     use std::collections::BTreeMap;
@@ -836,16 +775,8 @@ fn long_integer_columns_remain_readable_in_objects_links_and_dump() {
             world: MAIN_WORLD.to_owned(),
             scope: "test".to_owned(),
             writes: vec![
-                FactWriteRow::Put {
-                    object_type: "test.Item".to_owned(),
-                    key: "source".to_owned(),
-                    values: values(&value),
-                },
-                FactWriteRow::Put {
-                    object_type: "test.Item".to_owned(),
-                    key: "target".to_owned(),
-                    values: values(&value),
-                },
+                put_row("test.Item", "source", values(&value)),
+                put_row("test.Item", "target", values(&value)),
             ],
             links: vec![LinkChange::Add {
                 object_type: "test.Item".to_owned(),
@@ -908,7 +839,7 @@ fn long_integer_columns_remain_readable_in_objects_links_and_dump() {
 )]
 fn wide_integer_projections_split_before_the_statement_limit() {
     use norn_cell::reactive::{BudgetedRead, DecodeBudget, ReactiveLimits};
-    use norn_cell::{CellStore, CommitBatch, FactWriteRow, MAIN_WORLD};
+    use norn_cell::{CellStore, CommitBatch, MAIN_WORLD};
     use norn_ir::RuntimeValue as Value;
     use norn_projections::sqlite_ddl::{
         ID_COLUMN, WORLD_COLUMN, property_column_name, quote_identifier,
@@ -975,11 +906,7 @@ fn wide_integer_projections_split_before_the_statement_limit() {
         .commit(&CommitBatch {
             world: MAIN_WORLD.to_owned(),
             scope: "test".to_owned(),
-            writes: vec![FactWriteRow::Put {
-                object_type: "test.Wide".to_owned(),
-                key: "wide".to_owned(),
-                values,
-            }],
+            writes: vec![put_row("test.Wide", "wide", values)],
             ..CommitBatch::default()
         })
         .expect("commit");
@@ -1044,7 +971,7 @@ fn dump_row_has_integer(row: &serde_json::Value, id: &str, index: usize, value: 
     reason = "one scenario proves exact versions, inherited identities, links and indexed work"
 )]
 fn fact_version_receipt_uses_indexed_bounded_lookup_after_unrelated_commits() {
-    use norn_cell::{CellStore, CommitBatch, FactWriteRow, LinkChange, MAIN_WORLD};
+    use norn_cell::{CellStore, CommitBatch, LinkChange, MAIN_WORLD};
     use serde_json::json;
     use std::collections::BTreeMap;
     use std::rc::Rc;
@@ -1068,24 +995,14 @@ fn fact_version_receipt_uses_indexed_bounded_lookup_after_unrelated_commits() {
         target_query_plans: Some(Rc::clone(&plans)),
     };
     let mut store = CellStore::from_engine(engine, model).expect("store");
-    let put = |object_type: &str, key: &str| FactWriteRow::Put {
-        object_type: object_type.into(),
-        key: key.into(),
-        values: BTreeMap::new(),
-    };
+    let put =
+        |object_type: &str, key: &str| put_row(object_type.into(), key.into(), BTreeMap::new());
     let first = store
         .commit(&CommitBatch {
             world: MAIN_WORLD.into(),
             scope: "test".into(),
             writes: vec![put("test.Child", "source"), put("test.Root", "target")],
-            links: vec![LinkChange::Add {
-                object_type: "test.Root".into(),
-                link: "next".into(),
-                source: "source".into(),
-                target: "target".into(),
-                target_type: None,
-                values: BTreeMap::new(),
-            }],
+            links: vec![add_link("test.Root", "next", "source", "target")],
             ..CommitBatch::default()
         })
         .expect("linked commit");

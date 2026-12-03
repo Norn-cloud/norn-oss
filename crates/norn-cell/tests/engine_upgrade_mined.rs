@@ -31,6 +31,7 @@
     reason = "integration-test crate"
 )]
 
+use super::builders::install_input;
 use super::engine_fixture;
 
 use std::cell::{Cell, RefCell};
@@ -248,16 +249,12 @@ fn mode_of(wal: bool) -> JournalMode {
 }
 
 fn provision_input() -> InstalledDefinitionInput {
-    InstalledDefinitionInput {
-        canonical_set: "[]".to_owned(),
-        registry: Vec::new(),
-        receipt_sha256: "synthetic".to_owned(),
-        admission_receipt: None,
-        readmission: None,
-        diff: serde_json::json!({}),
-        installed_at: 1,
-        layout: None,
-    }
+    install_input(
+        "[]".to_owned(),
+        "synthetic".to_owned(),
+        serde_json::json!({}),
+        1,
+    )
 }
 
 fn provision<E: SqlEngine>(engine: E) -> Result<CellStore<E>, CellError> {

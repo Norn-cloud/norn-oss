@@ -4,6 +4,7 @@
     reason = "integration-test assertions and fixtures"
 )]
 //! Current normalized cell quantity authority, not the legacy engine shell.
+use super::builders::put_row;
 use super::quantity_support;
 
 use norn_cell::test_door::TestCommit as _;
@@ -773,11 +774,11 @@ fn caller_quantity_intent_cannot_hide_changed_combined_inputs() {
         idempotency_key: Some("combined".into()),
         quantity: Some((define()).into()),
         quantity_intent: Some("caller-controlled".into()),
-        writes: vec![FactWriteRow::Put {
-            object_type: "fixture.Marker".into(),
-            key: "a".into(),
-            values: BTreeMap::from([("label".into(), Value::String("first".into()))]),
-        }],
+        writes: vec![put_row(
+            "fixture.Marker",
+            "a",
+            BTreeMap::from([("label".into(), Value::String("first".into()))]),
+        )],
         ..CommitBatch::default()
     };
     // Exercise the public wire boundary, including the caller-supplied intent.

@@ -9,6 +9,7 @@
 //! one revision per commit, compare-and-set per id, history kept, and the
 //! revision travels in the export record so a restore rebuilds it.
 
+use super::builders::install_input;
 use std::collections::BTreeMap;
 
 use norn_cell::export::Exporter;
@@ -40,16 +41,12 @@ fn definitions() -> (Model, String) {
 }
 
 fn input(canonical_set: &str, at: u64) -> InstalledDefinitionInput {
-    InstalledDefinitionInput {
-        canonical_set: canonical_set.to_owned(),
-        registry: Vec::new(),
-        receipt_sha256: "a".repeat(64),
-        admission_receipt: None,
-        readmission: None,
-        installed_at: at,
-        diff: json!({ "added": [], "removed": [], "changed": [], "narrowing": [] }),
-        layout: None,
-    }
+    install_input(
+        canonical_set.to_owned(),
+        "a".repeat(64),
+        json!({ "added": [], "removed": [], "changed": [], "narrowing": [] }),
+        at,
+    )
 }
 
 fn change(

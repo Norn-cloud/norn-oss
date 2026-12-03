@@ -7,11 +7,12 @@
     reason = "synthetic historical-world correspondence"
 )]
 
+use super::builders::put_row;
 use norn_cell::test_door::TestCommit as _;
 use std::collections::BTreeMap;
 
 use norn_cell::reactive::{DecodeBudget, ReactiveLimits};
-use norn_cell::{CellStore, CommitBatch, FactWriteRow, Model};
+use norn_cell::{CellStore, CommitBatch, Model};
 use norn_ir::RuntimeValue as Value;
 use norn_testkit::proptest::prelude::*;
 use sha2::{Digest, Sha256};
@@ -88,11 +89,7 @@ fn world(bulk: bool) -> CellStore {
                 .into(),
                 scope: "org_demo/dev".into(),
                 logical_time,
-                writes: vec![FactWriteRow::Put {
-                    object_type: "demo.Measurement".into(),
-                    key,
-                    values,
-                }],
+                writes: vec![put_row("demo.Measurement", key, values)],
                 ..CommitBatch::default()
             })
             .expect("advance synthetic clock and commit source incarnation");
@@ -203,16 +200,13 @@ proptest! {
         let mut store = CellStore::open_in_memory(model()).expect("world");
         store.commit(&CommitBatch {
             world: "synthetic-temporal".into(), scope: "org_demo/dev".into(), logical_time: recorded_at,
-            writes: vec![FactWriteRow::Put {
-                object_type: "demo.Measurement".into(), key: "input".into(),
-                values: BTreeMap::from([
+            writes: vec![put_row("demo.Measurement", "input", BTreeMap::from([
                     ("mass_mg".into(), Value::from(1_i64)),
                     ("effective_at".into(), Value::from(claimed.to_string())),
                     ("source_document".into(), Value::from("synthetic")),
                     ("source_sha256".into(), Value::from(TABLE_SHA)),
                     ("table_sha256".into(), Value::from(TABLE_SHA)),
-                ]),
-            }], ..CommitBatch::default()
+                ]))], ..CommitBatch::default()
         }).expect("commit");
         let limits = ReactiveLimits::from_profile(&norn_ir::ResourceLimitProfile::norn_limits_v1());
         let evidence = store.read().fact_version_evidence_with_budget(

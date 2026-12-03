@@ -1,6 +1,7 @@
 //! Security regression suite: shared cell-scope and model binding
 //! enforcement at install, check, reopen and the cell's scope binding.
 
+use super::builders::install_input;
 use norn_cell::engine::{NativeEngine, SqlEngine};
 use norn_cell::{CellError, CellStore, InstalledDefinitionInput, Model, StoreOptions};
 use norn_ir::{ArtifactEnvelope, ObjectTypeDef};
@@ -46,16 +47,7 @@ fn input_for(
     artifacts: &[ArtifactEnvelope],
 ) -> Result<InstalledDefinitionInput, Box<dyn std::error::Error>> {
     let canonical_set = String::from_utf8(norn_ir::canonical::canonical_json_of(artifacts)?)?;
-    Ok(InstalledDefinitionInput {
-        canonical_set,
-        registry: vec![],
-        receipt_sha256: "a".repeat(64),
-        admission_receipt: None,
-        readmission: None,
-        diff: json!({}),
-        installed_at: 1,
-        layout: None,
-    })
+    Ok(install_input(canonical_set, "a".repeat(64), json!({}), 1))
 }
 
 fn item_model() -> Result<Model, Box<dyn std::error::Error>> {

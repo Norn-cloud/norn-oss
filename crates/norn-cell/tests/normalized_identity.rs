@@ -6,6 +6,7 @@
     missing_docs,
     reason = "native identity conformance fixtures"
 )]
+use super::builders::put_row;
 use super::common;
 use norn_cell::test_door::TestCommit as _;
 use norn_cell::{CellError, CellStore, CommitBatch, FactWriteRow, Model, SqliteCell, StoreOptions};
@@ -63,11 +64,11 @@ fn model() -> Model {
     Model::from_definitions(&definitions(), &[]).expect("identity model")
 }
 fn put(ty: &str, id: &str, code: &str) -> FactWriteRow {
-    FactWriteRow::Put {
-        object_type: ty.into(),
-        key: id.into(),
-        values: BTreeMap::from([("code".into(), RuntimeValue::from(code))]),
-    }
+    put_row(
+        ty.into(),
+        id.into(),
+        BTreeMap::from([("code".into(), RuntimeValue::from(code))]),
+    )
 }
 fn batch(scope: &str, world: &str, writes: Vec<FactWriteRow>) -> CommitBatch {
     CommitBatch {
