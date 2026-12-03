@@ -20,11 +20,10 @@ use norn_api::definition_routes::DefinitionKinds;
 use norn_api::flow_question::question_step_codes;
 use norn_api::host::DevHost;
 use norn_api::object_routes::ObjectAccess;
-use norn_api::pull::PullProfile;
 use norn_api::question_routes::{QuestionRuntime, QuestionSnapshot, get_answer};
 use norn_api::refusal::Refusal;
 use norn_api::scope::{CellScope, ScopeQuery};
-use norn_api::sources::{Sources, Step, Trigger};
+use norn_api::sources::Sources;
 use norn_api::timers::{DueWork, next_due};
 use norn_cell::analytics::{
     AnalyticalEngineId, EngineCapabilities, FrontierResponse, ProfileRequest, ProfileResponse,
@@ -44,13 +43,11 @@ use norn_cell_do::questions::DerivedQuestions;
 use norn_cell_do::run_due_with_runtime;
 use norn_cell_do::server::{self, Response};
 use norn_cell_do::tenant::{Served, Tenant};
-use norn_checker::EntityArtifactSetContext;
 use norn_checker::entity_scopes::ScopedView;
 use norn_checker::metric::compute::{QuestionPlan, admit as admit_question_plan};
-use norn_checker::receipt::ReceiptSources;
 use norn_ir::{
     ArtifactEnvelope, ArtifactKind, Decimal, MetricDefinition, ObjectTypeName, QuestionIR,
-    ResourceLimitProfile, RuntimeValue, UtcTimestamp,
+    RuntimeValue, UtcTimestamp,
 };
 use norn_kernel::authz::{
     self, ActorKind, AuthzSchema, CapabilityGrant, Pdp, PdpDecision, ResourceInput, ScopeKey,
@@ -58,7 +55,6 @@ use norn_kernel::authz::{
 use norn_kernel::{
     ActionAuthzRequest, ActionDenial, ActionReadAuthzRequest, ActionReadTypeAuthzRequest, FactKey,
 };
-use norn_ui_checker::check_artifact_set_with_receipt;
 use serde_json::{Value, json};
 
 const SCOPE: &str = "orgId=org_demo&environmentId=dev";
@@ -430,65 +426,26 @@ fn commit_marked_order_line(
     scope: &CellScope,
     logical_time: u64,
 ) {
-    let party = |key: &str, name: &str| FactWriteRow::Put {
-        object_type: "canon.Party".into(),
-        key: key.into(),
-        values: BTreeMap::from([
-            ("display_name".into(), RuntimeValue::from(name)),
-            ("kind".into(), RuntimeValue::from("organization")),
-        ]),
-    };
-    let link = |role: &str, target: &str| LinkChange::Add {
-        object_type: "canon.OrderLine".into(),
-        link: role.into(),
-        source: "order-marked-1".into(),
-        target: target.into(),
-        values: BTreeMap::new(),
-        target_type: Some("canon.Party".into()),
-    };
-    store
-        .commit(&CommitBatch {
-            world: MAIN_WORLD.into(),
-            scope: scope.key(),
-            logical_time,
-            writes: vec![
-                party("party-provider", "Provider"),
-                party("party-receiver", "Receiver"),
-                FactWriteRow::Put {
-                    object_type: "canon.OrderLine".into(),
-                    key: "order-marked-1".into(),
-                    values: BTreeMap::from([
-                        ("status".into(), RuntimeValue::from("promised")),
-                        ("due_at".into(), RuntimeValue::from("2026-08-06T12:00:00Z")),
-                        (
-                            "quantity".into(),
-                            RuntimeValue::Number("42".parse::<Decimal>().unwrap()),
-                        ),
-                        ("unit".into(), RuntimeValue::from("g")),
-                        ("currency".into(), RuntimeValue::Null),
-                    ]),
-                },
-            ],
-            links: vec![
-                link("provider", "party-provider"),
-                link("receiver", "party-receiver"),
-            ],
-            events: vec![
-                RuntimeValue::from_json(json!({
-                    "type": "observation.recorded",
-                    "mapped": [{
-                        "objectType": "canon.OrderLine",
-                        "key": "order-marked-1",
-                        "propertyProvenance": {
-                            "quantity": { "markings": ["pii.contact"] }
-                        }
-                    }]
-                }))
-                .unwrap(),
-            ],
-            ..CommitBatch::default()
-        })
-        .expect("commit marked order line");
+    crate::source_freshness::tests::commit_order_line(
+        store,
+        scope,
+        logical_time,
+        "order-marked-1",
+        "42",
+        vec![
+            RuntimeValue::from_json(json!({
+                "type": "observation.recorded",
+                "mapped": [{
+                    "objectType": "canon.OrderLine",
+                    "key": "order-marked-1",
+                    "propertyProvenance": {
+                        "quantity": { "markings": ["pii.contact"] }
+                    }
+                }]
+            }))
+            .unwrap(),
+        ],
+    );
 }
 
 #[allow(
@@ -580,53 +537,10 @@ impl QuestionCell {
     ) -> Self {
         let mut artifacts = catalog_artifacts(with_erpnext, with_markings);
         artifacts.extend(extra_artifacts.iter().cloned());
-        let (base, candidate): (Vec<_>, Vec<_>) = artifacts
-            .iter()
-            .cloned()
-            .partition(|a| a.artifact_id.starts_with("core.") || a.artifact_id.starts_with("std."));
-        let to_rv = |items: &[ArtifactEnvelope]| -> Vec<RuntimeValue> {
-            items
-                .iter()
-                .map(|a| {
-                    RuntimeValue::from_json(serde_json::to_value(a).expect("wire")).expect("rv")
-                })
-                .collect()
-        };
-        let sources = ReceiptSources::new(&to_rv(&candidate), &to_rv(&base)).expect("sources");
-        let checked = check_artifact_set_with_receipt(
-            &sources,
-            &EntityArtifactSetContext {
-                registry: &BTreeSet::new(),
-                base: &base,
-                tenant: None,
-            },
-            &ResourceLimitProfile::norn_limits_v1(),
-        )
-        .expect("checked");
-        assert!(checked.receipt.admitted, "{:#?}", checked.diagnostics);
-        let model = norn_api::kernel_set::serving_model(&artifacts).expect("serving model");
+        let (model, input) = crate::source_freshness::tests::admit_and_build_install(&artifacts, 1);
         let scope = CellScope {
             org_id: "org_demo".into(),
             environment_id: "dev".into(),
-        };
-        let input = InstalledDefinitionInput {
-            canonical_set: String::from_utf8(
-                RuntimeValue::from_json(serde_json::to_value(&artifacts).expect("set"))
-                    .expect("rv")
-                    .canonical_json()
-                    .expect("canonical"),
-            )
-            .expect("utf8"),
-            registry: vec![],
-            receipt_sha256: checked.receipt.content_sha256().expect("digest"),
-            admission_receipt: Some(
-                String::from_utf8(checked.receipt.canonical_json().expect("receipt"))
-                    .expect("utf8"),
-            ),
-            readmission: None,
-            diff: json!({}),
-            installed_at: 1,
-            layout: None,
         };
         let mut store = match db_path {
             Some(path) => {
@@ -643,6 +557,10 @@ impl QuestionCell {
         if let Some(hook) = pre_commit {
             hook(&mut store, &scope);
         }
+        Self::from_store(store, scope)
+    }
+
+    fn from_store(store: CellStore<NativeEngine>, scope: CellScope) -> Self {
         let policy = QuestionTestPolicy::compile(&store, &scope);
         let caller = Arc::clone(&policy.caller);
         let principals = FixturePrincipals::new(TEST_FIXTURES, Arc::clone(&caller));
@@ -670,25 +588,7 @@ impl QuestionCell {
             environment_id: "dev".into(),
         };
         let store = open_store_with_active_model(db_path);
-        let policy = QuestionTestPolicy::compile(&store, &scope);
-        let caller = Arc::clone(&policy.caller);
-        let principals = FixturePrincipals::new(TEST_FIXTURES, Arc::clone(&caller));
-        let host = DevHost::from_store(store, scope.clone(), |cmd| cmd.payload.clone())
-            .expect("host")
-            .with_authorizer(policy);
-        let derived = DerivedQuestions::new([7; 32], scope.clone());
-        let kinds = DefinitionKinds::default()
-            .with_roles(["viewer", "member", "admin", "owner"])
-            .with_restater(norn_api::definition_routes::checker_restatement)
-            .with_builtins(norn_cell::builtin_registered);
-        Self {
-            host,
-            principals,
-            caller,
-            derived,
-            kinds,
-            scope,
-        }
+        Self::from_store(store, scope)
     }
 
     fn call_at(
@@ -880,50 +780,10 @@ impl QuestionCell {
             .expect("target artifact");
         new_version.clone_into(&mut target.version);
 
-        let (base, candidate): (Vec<_>, Vec<_>) = artifacts
-            .iter()
-            .cloned()
-            .partition(|a| a.artifact_id.starts_with("core.") || a.artifact_id.starts_with("std."));
-        let to_rv = |items: &[ArtifactEnvelope]| -> Vec<RuntimeValue> {
-            items
-                .iter()
-                .map(|a| {
-                    RuntimeValue::from_json(serde_json::to_value(a).expect("wire")).expect("rv")
-                })
-                .collect()
-        };
-        let sources = ReceiptSources::new(&to_rv(&candidate), &to_rv(&base)).expect("sources");
-        let checked = check_artifact_set_with_receipt(
-            &sources,
-            &EntityArtifactSetContext {
-                registry: &BTreeSet::new(),
-                base: &base,
-                tenant: None,
-            },
-            &ResourceLimitProfile::norn_limits_v1(),
-        )
-        .expect("checked");
-        assert!(checked.receipt.admitted, "{:#?}", checked.diagnostics);
-        let model = norn_api::kernel_set::serving_model(&artifacts).expect("serving model");
-        let input = InstalledDefinitionInput {
-            canonical_set: String::from_utf8(
-                RuntimeValue::from_json(serde_json::to_value(&artifacts).expect("set"))
-                    .expect("rv")
-                    .canonical_json()
-                    .expect("canonical"),
-            )
-            .expect("utf8"),
-            registry: vec![],
-            receipt_sha256: checked.receipt.content_sha256().expect("digest"),
-            admission_receipt: Some(
-                String::from_utf8(checked.receipt.canonical_json().expect("receipt"))
-                    .expect("utf8"),
-            ),
-            readmission: None,
-            diff: json!({}),
-            installed_at: T0.saturating_add(5_000).saturating_add(active.version),
-            layout: None,
-        };
+        let (model, input) = crate::source_freshness::tests::admit_and_build_install(
+            &artifacts,
+            T0.saturating_add(5_000).saturating_add(active.version),
+        );
         let upgraded = self
             .host
             .install_definitions(model, input, Some(active.version))
@@ -1113,53 +973,13 @@ impl QuestionCell {
                 )
             })
             .collect();
-        let connector =
-            load_artifact("fixtures/packs/erpnext-rest/artifacts/erpnext.rest.connector.json");
-        let payload = serde_json::to_value(connector.payload.to_json_value()).expect("payload");
-        let profile = PullProfile::from_connector(&payload)
-            .expect("valid")
-            .expect("profile");
-        let secrets = BTreeMap::from([(
-            "NORN_SECRET_ERPNEXT_REST_TOKEN".to_owned(),
-            "key:secret".to_owned(),
-        )]);
-        let mut sources =
-            Sources::with_allowed_hosts(&self.scope, config_json, &secrets, SANDBOX_HOSTS)
-                .expect("src");
-        sources
-            .claim("erpnext.rest", Trigger::Manual, "user:admin@demo", now_ms)
-            .expect("claim");
-        let mut step = sources.step(&self.host, "erpnext.rest", None, now_ms);
-        let mut t = now_ms;
-        loop {
-            match step {
-                Step::Request(req) => {
-                    let feed = profile
-                        .feeds
-                        .iter()
-                        .find(|f| req.url.contains(f.request.path.as_str()))
-                        .expect("feed");
-                    let (status, body) = pages
-                        .remove(&feed.dataset)
-                        .unwrap_or_else(|| (200, json!({"data": []})));
-                    t = t.saturating_add(1);
-                    step = sources.step(
-                        &self.host,
-                        "erpnext.rest",
-                        Some((status, body.to_string().as_bytes())),
-                        t,
-                    );
-                }
-                Step::Continue => {
-                    t = t.saturating_add(1);
-                    step = sources.step(&self.host, "erpnext.rest", None, t);
-                }
-                Step::Done(summary) => {
-                    assert_eq!(summary.outcome, "ok", "{summary:#?}");
-                    break;
-                }
-            }
-        }
+        crate::source_freshness::tests::sync_erpnext_host(
+            &self.host,
+            &self.scope,
+            config_json,
+            now_ms,
+            pages,
+        );
     }
 
     fn melt_status(&self) -> u16 {

@@ -13,7 +13,7 @@ use super::governed;
     clippy::unwrap_used,
     reason = "QUERY-FRESH-1 end-to-end integration tests"
 )]
-mod tests {
+pub(crate) mod tests {
     use std::collections::{BTreeMap, BTreeSet};
     use std::path::{Path, PathBuf};
 
@@ -108,11 +108,10 @@ mod tests {
         set
     }
 
-    fn open_store_at(
-        systems: &[&str],
-        path: Option<&Path>,
-    ) -> (CellStore<NativeEngine>, CellScope) {
-        let artifacts = catalog_artifacts(systems);
+    pub(crate) fn admit_and_build_install(
+        artifacts: &[ArtifactEnvelope],
+        installed_at: u64,
+    ) -> (norn_cell::Model, InstalledDefinitionInput) {
         let (base, candidate): (Vec<_>, Vec<_>) = artifacts
             .iter()
             .cloned()
@@ -137,14 +136,10 @@ mod tests {
         )
         .expect("checked");
         assert!(checked.receipt.admitted, "{:#?}", checked.diagnostics);
-        let model = norn_api::kernel_set::serving_model(&artifacts).expect("serving model");
-        let scope = CellScope {
-            org_id: "org_demo".into(),
-            environment_id: "dev".into(),
-        };
+        let model = norn_api::kernel_set::serving_model(artifacts).expect("serving model");
         let input = InstalledDefinitionInput {
             canonical_set: String::from_utf8(
-                RuntimeValue::from_json(serde_json::to_value(&artifacts).expect("set"))
+                RuntimeValue::from_json(serde_json::to_value(artifacts).expect("set"))
                     .expect("rv")
                     .canonical_json()
                     .expect("canonical"),
@@ -158,8 +153,21 @@ mod tests {
             ),
             readmission: None,
             diff: json!({}),
-            installed_at: 1,
+            installed_at,
             layout: None,
+        };
+        (model, input)
+    }
+
+    fn open_store_at(
+        systems: &[&str],
+        path: Option<&Path>,
+    ) -> (CellStore<NativeEngine>, CellScope) {
+        let artifacts = catalog_artifacts(systems);
+        let (model, input) = admit_and_build_install(&artifacts, 1);
+        let scope = CellScope {
+            org_id: "org_demo".into(),
+            environment_id: "dev".into(),
         };
         let mut store = match path {
             Some(db) => CellStore::open(db, model.clone(), StoreOptions::default()).expect("disk"),
@@ -324,9 +332,10 @@ mod tests {
             .collect()
     }
 
-    fn sync_erpnext_with(
+    pub(crate) fn sync_erpnext_host(
         host: &DevHost<NativeEngine>,
         scope: &CellScope,
+        config_json: &str,
         now_ms: u64,
         mut pages: BTreeMap<String, (u16, Value)>,
     ) {
@@ -341,8 +350,7 @@ mod tests {
             "key:secret".to_owned(),
         )]);
         let mut sources =
-            Sources::with_allowed_hosts(scope, ERPNEXT_CONFIG, &secrets, SANDBOX_HOSTS)
-                .expect("src");
+            Sources::with_allowed_hosts(scope, config_json, &secrets, SANDBOX_HOSTS).expect("src");
         sources
             .claim("erpnext.rest", Trigger::Manual, "user:admin@demo", now_ms)
             .expect("claim");
@@ -377,6 +385,15 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn sync_erpnext_with(
+        host: &DevHost<NativeEngine>,
+        scope: &CellScope,
+        now_ms: u64,
+        pages: BTreeMap<String, (u16, Value)>,
+    ) {
+        sync_erpnext_host(host, scope, ERPNEXT_CONFIG, now_ms, pages);
     }
 
     fn sync_erpnext(host: &DevHost<NativeEngine>, scope: &CellScope, now_ms: u64) {
@@ -1547,10 +1564,13 @@ mod tests {
         assert_eq!(ans["freshness"], "incomplete", "{ans}");
     }
 
-    fn commit_sample_order_line(
+    pub(crate) fn commit_order_line(
         store: &mut CellStore<NativeEngine>,
         scope: &CellScope,
         logical_time: u64,
+        key: &str,
+        quantity: &str,
+        events: Vec<RuntimeValue>,
     ) {
         let party = |key: &str, name: &str| FactWriteRow::Put {
             object_type: "canon.Party".into(),
@@ -1563,7 +1583,7 @@ mod tests {
         let link = |role: &str, target: &str| LinkChange::Add {
             object_type: "canon.OrderLine".into(),
             link: role.into(),
-            source: "order-poll-1".into(),
+            source: key.into(),
             target: target.into(),
             values: BTreeMap::new(),
             target_type: Some("canon.Party".into()),
@@ -1578,13 +1598,13 @@ mod tests {
                     party("party-receiver", "Receiver"),
                     FactWriteRow::Put {
                         object_type: "canon.OrderLine".into(),
-                        key: "order-poll-1".into(),
+                        key: key.into(),
                         values: BTreeMap::from([
                             ("status".into(), RuntimeValue::from("promised")),
                             ("due_at".into(), RuntimeValue::from("2026-08-06T12:00:00Z")),
                             (
                                 "quantity".into(),
-                                RuntimeValue::Number("5".parse::<Decimal>().unwrap()),
+                                RuntimeValue::Number(quantity.parse::<Decimal>().unwrap()),
                             ),
                             ("unit".into(), RuntimeValue::from("g")),
                             ("currency".into(), RuntimeValue::Null),
@@ -1595,9 +1615,18 @@ mod tests {
                     link("provider", "party-provider"),
                     link("receiver", "party-receiver"),
                 ],
+                events,
                 ..CommitBatch::default()
             })
             .expect("commit order line");
+    }
+
+    fn commit_sample_order_line(
+        store: &mut CellStore<NativeEngine>,
+        scope: &CellScope,
+        logical_time: u64,
+    ) {
+        commit_order_line(store, scope, logical_time, "order-poll-1", "5", vec![]);
     }
 
     fn connection_poll_batch(
