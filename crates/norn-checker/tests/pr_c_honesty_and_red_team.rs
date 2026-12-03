@@ -666,10 +666,11 @@ fn red_team_flags_governed_or_protected_entities_missing_read_policy() {
     assert!(has("protected_property:created_by"));
     for verb in ["norn.read", "norn.read.slice"] {
         let p = pol("hr.order.read", verb);
-        assert!(
+        assert_eq!(
             analyze_red_team(&[order.clone(), w.clone(), p])
                 .missing_read_policies
-                .is_empty()
+                .len(),
+            0
         );
     }
 }
