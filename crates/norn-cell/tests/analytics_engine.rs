@@ -12,7 +12,7 @@
     reason = "QUERY-ENGINE-1 engine correspondence"
 )]
 
-use crate::suites::builders::{add_link, delete_row, put_row};
+use crate::suites::builders::{delete_row, put_row};
 use norn_cell::test_door::TestCommit as _;
 use std::collections::BTreeMap;
 use std::io::Write as _;
@@ -1370,6 +1370,7 @@ fn bulk_path_measurements() {
 /// ungrouped.
 mod snapshot {
     use super::{Engine, compare, engine};
+    use crate::suites::builders::put_row;
     use norn_cell::compute::QueryContext;
     use norn_cell::test_door::TestCommit as _;
     use norn_cell::{CellStore, CommitBatch, FactWriteRow, Model};
@@ -1563,6 +1564,7 @@ mod scales {
         CellStore, Decimal, FactWriteRow, QueryContext, QuestionPlan, RuntimeValue, TYPE, commit,
         compare, declared, engine,
     };
+    use crate::suites::builders::{delete_row, put_row};
     use std::collections::BTreeMap;
 
     fn by_metal(scales: [u64; 2], sum: bool) -> (CellStore, QuestionPlan, QueryContext) {
@@ -1742,6 +1744,7 @@ mod scales {
 /// the exact engine's (`linked_time_question.rs` is the oracle scenario).
 mod linked_time {
     use super::{compare, engine};
+    use crate::suites::builders::{add_link, put_row};
     use norn_cell::compute::QueryContext;
     use norn_cell::test_door::TestCommit as _;
     use norn_cell::{CellStore, CommitBatch, FactWriteRow, LinkChange, Model};
@@ -1998,6 +2001,7 @@ mod linked_time {
 /// any other type.
 mod sources_pack {
     use super::{CLOCK, CellStore, CommitBatch, FactWriteRow, Model, RuntimeValue, engine, tenant};
+    use crate::suites::builders::put_row;
     use norn_cell::analytics::{ExportFormat, ExportRequest, PageRequest, ProfileRequest};
     use norn_cell::test_door::TestCommit as _;
     use norn_ir::{ArtifactEnvelope, EntityRoot};
