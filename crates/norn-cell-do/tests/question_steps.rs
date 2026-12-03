@@ -23,7 +23,6 @@ use norn_api::object_routes::ObjectAccess;
 use norn_api::question_routes::{QuestionRuntime, QuestionSnapshot, get_answer};
 use norn_api::refusal::Refusal;
 use norn_api::scope::{CellScope, ScopeQuery};
-use norn_api::sources::Sources;
 use norn_api::timers::{DueWork, next_due};
 use norn_cell::analytics::{
     AnalyticalEngineId, EngineCapabilities, FrontierResponse, ProfileRequest, ProfileResponse,
@@ -951,7 +950,7 @@ impl QuestionCell {
             .expect("responses"),
         )
         .expect("json");
-        let mut pages: BTreeMap<String, (u16, Value)> = doc["pages"]
+        let pages: BTreeMap<String, (u16, Value)> = doc["pages"]
             .as_array()
             .unwrap()
             .iter()
