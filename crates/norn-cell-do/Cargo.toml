@@ -19,7 +19,7 @@ required-features = ["native"]
 [[bin]]
 name = "norn-olapd"
 path = "src/bin/norn-olapd.rs"
-required-features = ["duckdb"]
+required-features = ["datafusion"]
 
 [[test]]
 name = "suites"

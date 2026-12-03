@@ -227,7 +227,7 @@ impl CellCore {
             olap.engine
                 .as_deref()
                 .filter(|name| !name.is_empty())
-                .unwrap_or("duckdb"),
+                .unwrap_or("datafusion"),
         )?;
         let issuer = norn_api::olap_credential::Issuer::parse(
             olap.signing_key

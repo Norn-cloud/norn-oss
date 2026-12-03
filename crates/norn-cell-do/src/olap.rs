@@ -2,12 +2,18 @@ use std::sync::{Mutex, PoisonError};
 
 use norn_api::analytics_routes::{EngineAnswer, EngineCall, Transport};
 use norn_api::olap_credential::Issuer;
-#[cfg(all(feature = "duckdb", not(target_arch = "wasm32")))]
+#[cfg(all(
+    any(feature = "datafusion", feature = "duckdb"),
+    not(target_arch = "wasm32")
+))]
 use norn_cell::analytics::{
     AnalyticalEngine, EngineOutcome, EngineRefusal, dispatch_evaluate, dispatch_members,
 };
 use norn_cell::analytics::{EngineCapabilities, TenantId};
-#[cfg(all(feature = "duckdb", not(target_arch = "wasm32")))]
+#[cfg(all(
+    any(feature = "datafusion", feature = "duckdb"),
+    not(target_arch = "wasm32")
+))]
 use serde::Serialize;
 
 /// The Durable Object transport: a call ends the request; the Worker performs
@@ -82,10 +88,16 @@ impl Transport for Exchange {
 }
 
 /// The engine linked into a native host: each call runs in place.
-#[cfg(all(feature = "duckdb", not(target_arch = "wasm32")))]
-pub struct InProcess<A: AnalyticalEngine = norn_cell::analytics::engine::Engine>(pub A);
+#[cfg(all(
+    any(feature = "datafusion", feature = "duckdb"),
+    not(target_arch = "wasm32")
+))]
+pub struct InProcess<A: AnalyticalEngine>(pub A);
 
-#[cfg(all(feature = "duckdb", not(target_arch = "wasm32")))]
+#[cfg(all(
+    any(feature = "datafusion", feature = "duckdb"),
+    not(target_arch = "wasm32")
+))]
 impl<A: AnalyticalEngine> InProcess<A> {
     fn run<T: serde::de::DeserializeOwned, R: Serialize>(
         body: &str,
@@ -121,7 +133,10 @@ impl<A: AnalyticalEngine> InProcess<A> {
     }
 }
 
-#[cfg(all(feature = "duckdb", not(target_arch = "wasm32")))]
+#[cfg(all(
+    any(feature = "datafusion", feature = "duckdb"),
+    not(target_arch = "wasm32")
+))]
 impl<A: AnalyticalEngine> Transport for InProcess<A> {
     fn capabilities(&self) -> EngineCapabilities {
         self.0.capabilities()

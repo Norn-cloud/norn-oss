@@ -40,14 +40,17 @@ mod connector_policy;
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
 pub mod dev;
 #[cfg(all(
-    any(feature = "native", feature = "duckdb"),
+    any(feature = "native", feature = "datafusion", feature = "duckdb"),
     not(target_arch = "wasm32")
 ))]
 mod http_head;
 pub mod incident;
 pub mod mcp;
 pub mod olap;
-#[cfg(all(feature = "duckdb", not(target_arch = "wasm32")))]
+#[cfg(all(
+    any(feature = "datafusion", feature = "duckdb"),
+    not(target_arch = "wasm32")
+))]
 pub mod olapd;
 pub mod policy;
 pub mod principal;

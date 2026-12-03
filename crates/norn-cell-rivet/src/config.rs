@@ -225,7 +225,7 @@ pub struct HostConfig {
     /// connector ever sees it.
     pub olap_signing_key: Option<String>,
     /// `NORN_OLAP_ENGINE`: the analytics engine the deployment runs
-    /// (`duckdb`, the default, or `datafusion`); only its answers count.
+    /// (`datafusion`, the default, or `duckdb`); only its answers count.
     pub olap_engine: Option<String>,
     /// `NORN_STAGE`.
     pub stage: Option<String>,
