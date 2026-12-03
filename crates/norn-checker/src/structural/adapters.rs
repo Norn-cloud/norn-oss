@@ -209,10 +209,10 @@ fn adapt_entity(
             let root_node = graph.add_node("interface:v2");
             for prop in &iface.interface.properties {
                 let ptype = serde_json::to_string(&prop.property_type).unwrap_or_default();
+                let cons = serde_json::to_string(&prop.constraints).unwrap_or_default();
                 let p_node = graph.add_node(format!(
-                    "prop:type={ptype}:marks={}:cons={}",
+                    "prop:type={ptype}:marks={}:cons={cons}",
                     prop.markings.len(),
-                    prop.constraints.len()
                 ));
                 graph.add_edge(root_node, p_node, "has_property");
             }

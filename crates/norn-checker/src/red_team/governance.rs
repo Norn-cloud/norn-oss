@@ -492,7 +492,7 @@ pub(super) fn run_rogue_blast_radius(
             };
             for role in effective {
                 for action_id in &rule.actions {
-                    if action_id == "norn.read" || action_id == "norn.read.slice" {
+                    if action_id == "norn.read" || action_id.starts_with("norn.read.") {
                         push_fact(
                             &mut facts,
                             "role_reads_type",
