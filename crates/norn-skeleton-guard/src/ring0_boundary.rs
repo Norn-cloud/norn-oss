@@ -20,7 +20,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use cargo_metadata::{DependencyKind, Metadata};
+use cargo_metadata::Metadata;
 use syn::visit::Visit;
 
 use crate::loc_cap::normalize;
@@ -279,60 +279,28 @@ fn check_ring0_transitive(
     resolve: &cargo_metadata::Resolve,
     out: &mut Vec<Violation>,
 ) {
-    let names: BTreeMap<&cargo_metadata::PackageId, &str> = metadata
-        .packages
-        .iter()
-        .map(|pkg| (&pkg.id, pkg.name.as_str()))
-        .collect();
-    let nodes: BTreeMap<&cargo_metadata::PackageId, &cargo_metadata::Node> =
-        resolve.nodes.iter().map(|node| (&node.id, node)).collect();
-
-    for root in metadata.workspace_packages() {
-        let root_name = root.name.as_str();
-        if !is_ring0(root_name) {
-            continue;
-        }
-        let mut seen: BTreeSet<&cargo_metadata::PackageId> = BTreeSet::new();
-        let mut stack = vec![(&root.id, Vec::<&str>::new())];
-        while let Some((id, path)) = stack.pop() {
-            if !seen.insert(id) {
-                continue;
-            }
-            let Some(node) = nodes.get(id) else {
-                continue;
+    crate::walk_ring0_transitive_deps(
+        metadata,
+        resolve,
+        is_ring0,
+        |root_name, dep_name, via| {
+            let (base_rule, category, prefix) = forbidden_ring0_category(dep_name, false)?;
+            let rule = match base_rule {
+                "ring0-host-adapter" => "ring0-host-adapter-transitive",
+                "ring0-olap-lake" => "ring0-olap-lake-transitive",
+                _ => "ring0-ui-crate-transitive",
             };
-            for dep in &node.deps {
-                let shipped = dep.dep_kinds.iter().any(|info| {
-                    matches!(info.kind, DependencyKind::Normal | DependencyKind::Build)
-                });
-                if !shipped {
-                    continue;
-                }
-                let dep_name = names.get(&dep.pkg).copied().unwrap_or(dep.name.as_str());
-                let mut via = path.clone();
-                via.push(dep_name);
-                if let Some((base_rule, category, prefix)) =
-                    forbidden_ring0_category(dep_name, false)
-                {
-                    let rule = match base_rule {
-                        "ring0-host-adapter" => "ring0-host-adapter-transitive",
-                        "ring0-olap-lake" => "ring0-olap-lake-transitive",
-                        _ => "ring0-ui-crate-transitive",
-                    };
-                    out.push(violation(
-                        rule,
-                        format!(
-                            "ring-0 crate `{root_name}` transitively reaches forbidden {category} \
-                             crate `{dep_name}` (matched `{prefix}`) via {}",
-                            via.join(" -> ")
-                        ),
-                    ));
-                    continue;
-                }
-                stack.push((&dep.pkg, via));
-            }
-        }
-    }
+            Some(violation(
+                rule,
+                format!(
+                    "ring-0 crate `{root_name}` transitively reaches forbidden {category} \
+                     crate `{dep_name}` (matched `{prefix}`) via {}",
+                    via.join(" -> ")
+                ),
+            ))
+        },
+        out,
+    );
 }
 
 /// Returns true if a Rust module or directory/file stem names a UI or widget

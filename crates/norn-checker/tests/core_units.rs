@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 
 use norn_checker::{ArtifactValidation, entity_instance::EffectiveProperty};
 use norn_ir::{
-    ArtifactPayload, Property, PropertyConstraints, PropertyId, PropertyType, PropertyTypeDef,
+    ArtifactPayload, PropertyConstraints, PropertyId, PropertyType, PropertyTypeDef,
     PropertyTypeName, RuntimeValue,
 };
 use proptest::prelude::*;
@@ -20,37 +20,11 @@ use proptest::prelude::*;
 const MISMATCH: &str = "core.values.unit_mismatch";
 
 fn catalog() -> Vec<PropertyTypeDef> {
-    let pack = units::pack().expect("typed unit pack");
-    pack.validate().expect("ordinary entity admission");
-    let ArtifactPayload::Entity(payload) = pack.payload else {
-        panic!("entity catalog")
-    };
-    let root: norn_ir::PropertyTypeCatalogRootV2 =
-        serde_json::from_str(&serde_json::to_string(&payload).expect("typed root"))
-            .expect("catalog root");
-    root.property_types
+    super::core_time::admitted_catalog(units::pack().expect("typed unit pack"))
 }
 
 fn property(name: &str) -> EffectiveProperty {
-    EffectiveProperty::from_declared_property(
-        &Property {
-            id: PropertyId("unit".to_owned()),
-            description: None,
-            property_type: PropertyType::Ref {
-                name: PropertyTypeName(format!("core.units.{name}")),
-                additivity: norn_ir::PropertyAdditivity::Undeclared {},
-                unit_source: Vec::new(),
-            },
-            constraints: PropertyConstraints::default(),
-            default: None,
-            markings: Vec::new(),
-            computed: None,
-            protected: false,
-            origin: None,
-            immutable_after_create: false,
-        },
-        &catalog(),
-    )
+    super::core_time::catalog_ref_property("unit", format!("core.units.{name}"), &catalog())
 }
 
 #[test]
