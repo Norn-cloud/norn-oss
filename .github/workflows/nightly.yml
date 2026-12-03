@@ -18,12 +18,14 @@ jobs:
       id-token: write # Exchange GitHub OIDC for read-only remote compiler cache credentials.
     strategy:
       fail-fast: false
-      max-parallel: 13
+      max-parallel: 10
       matrix:
-        task: [core, native-1, native-2, native-3, native-4, native-5, native-6, features, duckdb, wasm-target, rivet, lint, authoring-wasm]
+        task: [core, native-1, native-2, native-3, features, duckdb, wasm-target, rivet, lint, authoring-wasm]
     env:
       RUSTUP_TOOLCHAIN: 1.100.0
       CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_TERM_COLOR: never
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C linker-features=-lld -C link-arg=-fuse-ld=mold"
       NORN_CI_BASE: ${{ format('{0}^', github.sha) }}

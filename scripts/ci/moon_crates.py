@@ -47,7 +47,7 @@ DEPENDENCY_TABLES = (*PRODUCTION_TABLES, "dev-dependencies")
 # `.moon/tasks/all.yml`: (roots, include_root_dev, extra_globs).
 CRATE_FILE_GROUPS: dict[str, tuple[tuple[str, ...], bool, tuple[str, ...]]] = {
     "crates-features": (
-        ("norn-canonical", "norn-ir", "norn-checker", "norn-ui-checker"),
+        ("norn-canonical", "norn-ir", "norn-checker", "norn-ui-checker", "norn-cell", "norn-cell-do"),
         True,
         (),
     ),

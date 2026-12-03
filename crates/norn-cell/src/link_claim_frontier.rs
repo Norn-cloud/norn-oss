@@ -228,15 +228,21 @@ pub(crate) fn record_claim_in_tx<E: SqlEngine>(
     claim_ordinal: u64,
     key: &str,
     values: &BTreeMap<String, Value>,
+    journal: &mut Option<JournalPass>,
 ) -> Result<(), CellError> {
+    let journal = match journal {
+        Some(existing) => existing,
+        None => journal.insert(JournalPass::new(reader.conn)?),
+    };
     let claim = parse_claim_from_values(key, values)?;
-    let meta = claim_source_meta(
+    let meta = claim_source_meta_cached(
         reader.conn,
         Some(reader),
         commit_seq,
         None,
         &claim.observation_id,
         false,
+        journal,
     )?;
     insert_claim_row(
         reader.conn,
@@ -247,6 +253,23 @@ pub(crate) fn record_claim_in_tx<E: SqlEngine>(
         &meta,
         true,
     )
+}
+
+/// Index the first pending write per canonical [`norn_kernel::FactKey`] in `commit`.
+pub(crate) fn commit_write_types<'a, E, C, T>(
+    model: norn_kernel::CommitModel<'_, '_>,
+    commit: &'a norn_kernel::CellCommit<E, C, T>,
+) -> BTreeMap<norn_kernel::FactKey, Option<&'a norn_ir::ObjectTypeName>> {
+    let mut writes = BTreeMap::new();
+    for write in &commit.writes {
+        writes
+            .entry(model.canonical(&write.key))
+            .or_insert_with(|| {
+                matches!(write.mutation, norn_kernel::FactMutation::Put { .. })
+                    .then_some(&write.key.object_type)
+            });
+    }
+    writes
 }
 
 pub(crate) fn insert_claim_row<E: SqlEngine>(

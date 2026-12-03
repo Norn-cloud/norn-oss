@@ -37,16 +37,17 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 GROUPS = (
-    "native-1", "native-2", "native-3", "native-4", "native-5", "native-6",
-    "features", "duckdb", "wasm-target", "rivet", "lint", "authoring-wasm",
+    "native-1", "native-2", "native-3",
+    "features", "wasm-target", "rivet", "lint", "authoring-wasm",
 )
+# Task groups invoked explicitly (for example by nightly.yml) but excluded from PR matrices.
+EXPLICIT_GROUPS = ("duckdb",)
 ALWAYS = {"core": ("scripts:secrets", "scripts:guards")}
 CORE_GROUP = "scripts:core-checks"
 SHARED = "rust:shared"
 CRATE_TAG = "rust-crate"
 CRATE_SCOPED = frozenset({
     "rust:tests-1", "rust:tests-2", "rust:tests-3",
-    "rust:tests-4", "rust:tests-5", "rust:tests-6",
     "rust:doctest", "rust:clippy", "rust:doc",
 })
 
@@ -104,7 +105,7 @@ class Plan:
     def targets(self, group: str) -> list[str]:
         if group == "core":
             members = self.deps(CORE_GROUP)
-        elif group in GROUPS:
+        elif group in GROUPS or group in EXPLICIT_GROUPS:
             members = self.deps(f"scripts:{group}")
         else:
             raise SystemExit(f"unknown task group {group!r}")
