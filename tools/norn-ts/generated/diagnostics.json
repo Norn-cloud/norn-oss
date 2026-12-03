@@ -2009,6 +2009,14 @@
       "no_fix": null
     },
     {
+      "code": "labels.validation.limit_exceeded",
+      "fix": "Keep labels catalog entries, aliases per locale, glossary locks, and text byte lengths within the configured lexicon bounds.",
+      "message": "a labels catalog exceeds a lexicon entry, alias, glossary, or string byte limit",
+      "no_fix": null,
+      "severity": "error",
+      "tier": "T2"
+    },
+    {
       "code": "labels.validation.not_nfc",
       "tier": "T2",
       "severity": "error",
@@ -2775,6 +2783,30 @@
       "message": "ledger validation stopped at its diagnostic count or byte limit",
       "fix": null,
       "no_fix": "Ledger validation stopped at its diagnostic count or byte cap; fix the earlier reported ledger errors and rerun validation to inspect any remaining findings."
+    },
+    {
+      "code": "lexicon.lint.ambiguous_alias",
+      "fix": "Give each object type or property a distinct normalized alias within the reported locale.",
+      "message": "two targets share the same normalized alias in one locale",
+      "no_fix": null,
+      "severity": "warning",
+      "tier": "T2"
+    },
+    {
+      "code": "lexicon.lint.glossary_violation",
+      "fix": "Preserve the locked do_not_translate glossary term or use the fixed translation declared for the target locale.",
+      "message": "a translated label omits a locked glossary term or fixed locale translation",
+      "no_fix": null,
+      "severity": "warning",
+      "tier": "T2"
+    },
+    {
+      "code": "lexicon.validation.placeholder_mismatch",
+      "fix": "Use the exact same named placeholder set in every translated label and CLDR plural form as the reference locale.",
+      "message": "a translated UI string or plural form does not match the reference placeholder set",
+      "no_fix": null,
+      "severity": "error",
+      "tier": "T2"
     },
     {
       "code": "lifecycle.soundness.cancellation_dead_end",
