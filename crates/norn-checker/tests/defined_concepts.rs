@@ -4,40 +4,28 @@
     missing_docs,
     reason = "integration scenarios"
 )]
-use norn_checker::{EntityArtifactSetContext, check_artifact_set};
+use crate::ir_fixture as ir;
+use norn_checker::EntityArtifactSetContext;
 use norn_ir::{ArtifactEnvelope, ResourceLimitProfile};
 use serde_json::json;
 use std::collections::BTreeSet;
 
 fn declaration(id: &str, version: &str, dependencies: &[(&str, &str)]) -> ArtifactEnvelope {
-    serde_json::from_value(json!({
-        "irVersion":"0.1", "artifactId":id, "version":version, "kind":"defined_concept",
-        "namespace":"test", "name":"Class", "lifecycle":"draft", "scope":{},
-        "provenance":{"source":"system"},
-        "dependencies": dependencies.iter().map(|(id, version)| json!({
+    serde_json::from_value(ir::Envelope::draft(id, "defined_concept", "test", "Class", version).depending_on(json!(dependencies.iter().map(|(id, version)| json!({
             "artifactId":id, "version":version, "kind":"defined_concept", "required":true
-        })).collect::<Vec<_>>(),
-        "payload": {"id":id, "version":version,
+        })).collect::<Vec<_>>())).payload(json!({"id":id, "version":version,
             "base":{"artifactId":"test.Item.entity", "version":"1.0.0", "member":{"kind":"type", "typeName":"test.Item"}},
             "predicate":"true", "bounds":ResourceLimitProfile::norn_limits_v1(),
             "dependencies":dependencies.iter().map(|(id, version)| json!({
                 "artifactId":id, "version":version, "member":{"kind":"artifact"}
-            })).collect::<Vec<_>>()}
-    })).expect("wire declaration")
+            })).collect::<Vec<_>>()}))).expect("wire declaration")
 }
 fn cycles(candidates: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<String> {
-    check_artifact_set(
-        candidates,
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base,
-            tenant: None,
-        },
-    )
-    .into_iter()
-    .filter(|finding| finding.code.as_str() == "core.graph.cycle")
-    .filter_map(|finding| finding.artifact_id)
-    .collect()
+    crate::checker_fixture::check_set(candidates, base)
+        .into_iter()
+        .filter(|finding| finding.code.as_str() == "core.graph.cycle")
+        .filter_map(|finding| finding.artifact_id)
+        .collect()
 }
 #[test]
 fn forward_dependencies_are_acyclic() {
@@ -87,19 +75,19 @@ proptest::proptest! {
 }
 
 fn item() -> ArtifactEnvelope {
-    serde_json::from_value(json!({
-        "irVersion":"0.1", "artifactId":"test.Item.entity", "version":"1.0.0",
-        "kind":"entity", "namespace":"test", "name":"Item", "lifecycle":"draft",
-        "scope":{}, "provenance":{"source":"system"}, "dependencies":[],
-        "payload":{"entityVersion":"2.0", "objectType":{"name":"test.Item",
-            "properties":[{"id":"amount", "type":{"kind":"integer"}}]}}
-    }))
+    serde_json::from_value(
+        ir::Envelope::draft("test.Item.entity", "entity", "test", "Item", "1.0.0").payload(
+            ir::entity(ir::object_type(
+                "test.Item",
+                json!([ir::primitive_property("amount", "integer")]),
+            )),
+        ),
+    )
     .expect("base entity")
 }
 fn qualified() -> ArtifactEnvelope {
     let mut wire = serde_json::to_value(declaration("test.HighValue", "1.0.0", &[])).expect("wire");
-    wire["dependencies"] = json!([{"artifactId":"test.Item.entity", "version":"1.0.0",
-        "kind":"entity", "required":true}]);
+    wire["dependencies"] = json!([ir::dependency("test.Item.entity", "entity", "1.0.0")]);
     wire["payload"]["predicate"] = json!("self.amount > 100");
     serde_json::from_value(wire).expect("qualified declaration")
 }
@@ -107,14 +95,7 @@ fn findings(
     candidates: &[ArtifactEnvelope],
     base: &[ArtifactEnvelope],
 ) -> Vec<norn_checker::Diagnostic> {
-    check_artifact_set(
-        candidates,
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base,
-            tenant: None,
-        },
-    )
+    crate::checker_fixture::check_set(candidates, base)
 }
 #[test]
 fn cross_artifact_admission_types_a_pure_boolean_over_the_exact_base() {
@@ -198,8 +179,7 @@ fn missing_pins_members_types_and_unbounded_or_impure_predicates_refuse() {
     let base = item();
     assert_ne!(findings(&[qualified()], &[base.clone(), base]), []);
     let mut pinned = serde_json::to_value(item()).expect("wire");
-    pinned["dependencies"] =
-        json!([{"artifactId":"test.amounts", "version":"1.0.0", "kind":"entity", "required":true}]);
+    pinned["dependencies"] = json!([ir::dependency("test.amounts", "entity", "1.0.0")]);
     pinned["payload"]["objectType"]["properties"][0]["type"] =
         json!({"kind":"ref", "name":"test.amount"});
     let mut catalog = pinned.clone();

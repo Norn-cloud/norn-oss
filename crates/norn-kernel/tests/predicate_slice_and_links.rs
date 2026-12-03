@@ -4,29 +4,26 @@
 //!   `synchronousRule` writers (lifting the static 16-link cap)
 
 use crate::support::{add_link, demo_scope, main_turn};
-use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 
-use super::support::HookCell;
+use crate::support::{
+    Cell, HookCell, array_schema, closed_schema, fact_value, new_cell, put_commit, scalar_schema,
+};
 
 use norn_ir::{ActionRoot, ActionRuleRef, ObjectTypeDef, RuleRoot};
 use norn_kernel::cell_host::JsonObject;
 use norn_kernel::{
     ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionDenial, ActionOutcome,
-    ActionReadAuthzRequest, ActionReadTypeAuthzRequest, ActionRefusal, CellCommit, CellHost,
-    Command, CommitError, CommitReceipt, DecisionBinding, DecisionRefusal, DueTimer, EnvelopeKind,
-    EnvelopeLimits, FactEvent, FactKey, FactSlice, FactState, LinkKey, LinkState, Observed,
-    Performed, PredicateObject, PredicateQuery, SynchronousRule, TurnEnvelopeLimits,
-    TurnEnvelopeMeter, TypeCatalog, commit_action, commit_action_with_meter, commit_decision,
-    commit_decision_with_meter, decision_cell_commit, decision_cell_commit_with_host,
-    decision_cell_commit_with_host_and_meter, load_partition_slice, prepare_decision,
-    prepare_decision_with_limits, prepare_decision_with_source_owned_targets,
+    ActionReadAuthzRequest, ActionReadTypeAuthzRequest, ActionRefusal, CellHost, DecisionBinding,
+    DecisionRefusal, EnvelopeKind, EnvelopeLimits, FactEvent, FactKey, FactSlice, FactState,
+    LinkKey, SynchronousRule, TurnEnvelopeLimits, TurnEnvelopeMeter, TypeCatalog, commit_action,
+    commit_action_with_meter, commit_decision, commit_decision_with_meter, decision_cell_commit,
+    decision_cell_commit_with_host, decision_cell_commit_with_host_and_meter, load_partition_slice,
+    prepare_decision, prepare_decision_with_limits, prepare_decision_with_source_owned_targets,
 };
-use norn_testkit::cell_host::MemoryCell;
 use serde_json::{Value, json};
 
-type Cell = MemoryCell<FactEvent, JsonObject, JsonObject>;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 fn object(value: Value) -> TestResult<JsonObject> {
@@ -80,152 +77,96 @@ fn schedule_types() -> TestResult<Vec<ObjectTypeDef>> {
     ]))?)
 }
 
-fn writer_input_schema(include_all_agents: bool) -> Value {
-    let mut slice_props = serde_json::Map::from_iter([
-        (
-            "agent".to_owned(),
-            json!({
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {"agent_id": {"type": "string"}},
-                "required": ["agent_id"]
-            }),
-        ),
-        (
-            "existing".to_owned(),
-            json!({
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "properties": {
-                        "commitment_id": {"type": "string"},
-                        "agent_id": {"type": "string"},
-                        "starts_at": {"type": "string"},
-                        "ends_at": {"type": "string"},
-                        "start_min": {"type": "integer"},
-                        "end_min": {"type": "integer"},
-                        "hours": {"type": "number"}
-                    },
-                    "required": ["commitment_id", "agent_id", "starts_at", "ends_at", "start_min", "end_min", "hours"]
-                }
-            }),
-        ),
-    ]);
-    let mut slice_req = vec!["agent", "existing"];
-    if include_all_agents {
-        slice_props.insert(
-            "all_agents".to_owned(),
-            json!({
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "properties": {"agent_id": {"type": "string"}},
-                    "required": ["agent_id"]
-                }
-            }),
-        );
-        slice_req.push("all_agents");
+fn commitment_schema() -> Value {
+    scalar_schema(&[
+        ("commitment_id", "string"),
+        ("agent_id", "string"),
+        ("starts_at", "string"),
+        ("ends_at", "string"),
+        ("start_min", "integer"),
+        ("end_min", "integer"),
+        ("hours", "number"),
+    ])
+}
+
+fn plan_input_schema(with_slot: bool) -> Value {
+    let mut fields = vec![
+        ("plan_id", "string"),
+        ("agent_id", "string"),
+        ("window_start", "string"),
+        ("window_end", "string"),
+    ];
+    if with_slot {
+        fields.extend([
+            ("slot_start", "string"),
+            ("slot_end", "string"),
+            ("slot_start_min", "integer"),
+            ("slot_end_min", "integer"),
+        ]);
     }
-    json!({
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-            "slice": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": slice_props,
-                "required": slice_req
-            },
-            "event": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                    "input": {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "properties": {
-                            "plan_id": {"type": "string"},
-                            "agent_id": {"type": "string"},
-                            "window_start": {"type": "string"},
-                            "window_end": {"type": "string"},
-                            "slot_start": {"type": "string"},
-                            "slot_end": {"type": "string"},
-                            "slot_start_min": {"type": "integer"},
-                            "slot_end_min": {"type": "integer"}
-                        },
-                        "required": ["plan_id", "agent_id", "window_start", "window_end", "slot_start", "slot_end", "slot_start_min", "slot_end_min"]
-                    },
-                    "actor": {"type": "string"},
-                    "operationId": {"type": "string"}
-                },
-                "required": ["input", "actor", "operationId"]
-            }
-        },
-        "required": ["slice", "event"]
-    })
+    scalar_schema(&fields)
+}
+
+fn writer_input_schema(include_all_agents: bool) -> Value {
+    let agent = scalar_schema(&[("agent_id", "string")]);
+    let mut slice = serde_json::Map::from_iter([
+        ("agent".into(), agent.clone()),
+        ("existing".into(), array_schema(commitment_schema())),
+    ]);
+    let mut required = vec!["agent", "existing"];
+    if include_all_agents {
+        slice.insert("all_agents".into(), array_schema(agent));
+        required.push("all_agents");
+    }
+    closed_schema(
+        json!({
+            "slice": closed_schema(Value::Object(slice), &required),
+            "event": closed_schema(json!({
+                "input": plan_input_schema(true),
+                "actor": {"type": "string"},
+                "operationId": {"type": "string"}
+            }), &["input", "actor", "operationId"]),
+        }),
+        &["slice", "event"],
+    )
 }
 
 fn writer_output_schema(op_enum: &[&str], link_enum: &[&str], target_enum: &[&str]) -> Value {
-    json!({
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-            "facts": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "properties": {
-                        "op": {"type": "string", "enum": ["create"]},
-                        "objectType": {"type": "string", "enum": ["schedule.Commitment"]},
-                        "key": {"type": "string"},
-                        "values": {
-                            "type": "object",
-                            "additionalProperties": false,
-                            "properties": {
-                                "commitment_id": {"type": "string"},
-                                "agent_id": {"type": "string"},
-                                "starts_at": {"type": "string"},
-                                "ends_at": {"type": "string"},
-                                "start_min": {"type": "integer"},
-                                "end_min": {"type": "integer"},
-                                "hours": {"type": "number"}
-                            },
-                            "required": ["commitment_id", "agent_id", "starts_at", "ends_at", "start_min", "end_min", "hours"]
-                        }
-                    },
-                    "required": ["op", "objectType", "key", "values"]
-                }
-            },
-            "links": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "properties": {
-                        "op": {"type": "string", "enum": op_enum},
-                        "sourceType": {"type": "string", "enum": ["schedule.Commitment"]},
-                        "sourceKey": {"type": "string"},
-                        "link": {"type": "string", "enum": link_enum},
-                        "targetType": {"type": "string", "enum": target_enum},
-                        "targetKey": {"type": "string"}
-                    },
-                    "required": ["op", "sourceType", "sourceKey", "link", "targetType", "targetKey"]
-                }
-            },
-            "commands": {
-                "type": "array",
-                "items": {"type": "object", "additionalProperties": false, "properties": {}}
-            },
-            "timers": {
-                "type": "array",
-                "items": {"type": "object", "additionalProperties": false, "properties": {}}
-            }
-        },
-        "required": ["facts", "links", "commands", "timers"]
-    })
+    let facts = closed_schema(
+        json!({
+            "op": {"type": "string", "enum": ["create"]},
+            "objectType": {"type": "string", "enum": ["schedule.Commitment"]},
+            "key": {"type": "string"},
+            "values": commitment_schema(),
+        }),
+        &["op", "objectType", "key", "values"],
+    );
+    let links = closed_schema(
+        json!({
+            "op": {"type": "string", "enum": op_enum},
+            "sourceType": {"type": "string", "enum": ["schedule.Commitment"]},
+            "sourceKey": {"type": "string"},
+            "link": {"type": "string", "enum": link_enum},
+            "targetType": {"type": "string", "enum": target_enum},
+            "targetKey": {"type": "string"},
+        }),
+        &[
+            "op",
+            "sourceType",
+            "sourceKey",
+            "link",
+            "targetType",
+            "targetKey",
+        ],
+    );
+    let empty = json!({"type": "object", "additionalProperties": false, "properties": {}});
+    closed_schema(
+        json!({
+            "facts": array_schema(facts), "links": array_schema(links),
+            "commands": array_schema(empty.clone()), "timers": array_schema(empty)
+        }),
+        &["facts", "links", "commands", "timers"],
+    )
 }
 
 fn admit_writer_rule(
@@ -308,22 +249,20 @@ fn batch_writer_rule(
     )
 }
 
+fn commitment_window() -> Value {
+    json!({"property":"starts_at", "start":"window_start", "end":"window_end",
+           "startInclusive":true, "endInclusive":false})
+}
+
+fn commitment_count(max_items: u32) -> Value {
+    json!({"name":"existing_count", "objectType":"schedule.Commitment",
+           "filter":{"agent_id":"agent_id"}, "window":commitment_window(),
+           "aggregate":{"kind":"count"}, "maxItems":max_items})
+}
+
 fn schedule_action(max_items: u32, with_duplicate_aggregate: bool) -> TestResult<ActionRoot> {
     let aggregates = if with_duplicate_aggregate {
-        json!([{
-            "name": "existing_count",
-            "objectType": "schedule.Commitment",
-            "filter": {"agent_id": "agent_id"},
-            "window": {
-                "property": "starts_at",
-                "start": "window_start",
-                "end": "window_end",
-                "startInclusive": true,
-                "endInclusive": false
-            },
-            "aggregate": {"kind": "count"},
-            "maxItems": max_items
-        }])
+        json!([commitment_count(max_items)])
     } else {
         json!([])
     };
@@ -339,21 +278,7 @@ fn schedule_action(max_items: u32, with_duplicate_aggregate: bool) -> TestResult
         "scopeRequired": ["orgId", "environmentId"],
         "idempotent": true,
         "ledgered": true,
-        "inputSchema": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-                "plan_id": {"type": "string"},
-                "agent_id": {"type": "string"},
-                "window_start": {"type": "string"},
-                "window_end": {"type": "string"},
-                "slot_start": {"type": "string"},
-                "slot_end": {"type": "string"},
-                "slot_start_min": {"type": "integer"},
-                "slot_end_min": {"type": "integer"}
-            },
-            "required": ["plan_id", "agent_id", "window_start", "window_end", "slot_start", "slot_end", "slot_start_min", "slot_end_min"]
-        },
+        "inputSchema": plan_input_schema(true),
         "outputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
         "slice": [
             {
@@ -367,13 +292,7 @@ fn schedule_action(max_items: u32, with_duplicate_aggregate: bool) -> TestResult
                 "key": {
                     "predicate": {
                         "filter": {"agent_id": "agent_id"},
-                        "window": {
-                            "property": "starts_at",
-                            "start": "window_start",
-                            "end": "window_end",
-                            "startInclusive": true,
-                            "endInclusive": false
-                        },
+                        "window": commitment_window(),
                         "maxItems": max_items
                     }
                 }
@@ -439,6 +358,10 @@ fn schedule_call<'a>(
     })
 }
 
+fn plan_call(action: &ActionRoot) -> TestResult<ActionCall<'_>> {
+    schedule_call(action, "P1", "2026-11-23T11:00:00Z", "2026-11-23T12:00:00Z")
+}
+
 struct Authorizer {
     hidden_key: Option<&'static str>,
 }
@@ -463,18 +386,39 @@ const ALLOW: Authorizer = Authorizer { hidden_key: None };
 fn put_fact(cell: &mut Cell, object_type: &str, id: &str, values: Value) -> TestResult {
     let key = FactKey::new(object_type, id);
     let expected = cell.load(&key)?.version;
-    let mut commit = CellCommit::empty();
-    commit
-        .writes
-        .push(crate::support::put_fact(key, expected, object(values)?));
-    cell.commit(commit)
+    cell.commit(put_commit(key, expected, object(values)?))
         .map_err(|err| format!("seed commit failed: {err:?}"))?;
     Ok(())
 }
 
+fn put_commitment(
+    cell: &mut Cell,
+    id: &str,
+    start: &str,
+    end: &str,
+    note: Option<&str>,
+) -> TestResult {
+    let minutes = (hhmm_minutes(start)?, hhmm_minutes(end)?);
+    let hours = match minutes.1.saturating_sub(minutes.0) {
+        30 => 0.5,
+        60 => 1.0,
+        duration => return Err(format!("unexpected fixture duration {duration}").into()),
+    };
+    let mut values = json!({
+        "commitment_id": id, "agent_id": "A1", "starts_at": start, "ends_at": end,
+        "start_min": minutes.0, "end_min": minutes.1, "hours": hours,
+    });
+    if let Some(note) = note {
+        values
+            .as_object_mut()
+            .ok_or("commitment properties must be an object")?
+            .insert("note".into(), json!(note));
+    }
+    put_fact(cell, "schedule.Commitment", id, values)
+}
+
 fn seeded_cell() -> TestResult<Cell> {
-    let mut cell = Cell::new(|command: &Command<JsonObject>| command.payload.clone())
-        .with_types(schedule_types()?);
+    let mut cell = new_cell().with_types(schedule_types()?);
     put_fact(&mut cell, "schedule.Agent", "A1", json!({"agent_id": "A1"}))?;
     put_fact(
         &mut cell,
@@ -482,19 +426,12 @@ fn seeded_cell() -> TestResult<Cell> {
         "P1",
         json!({"plan_id": "P1", "status": "draft"}),
     )?;
-    put_fact(
+    put_commitment(
         &mut cell,
-        "schedule.Commitment",
         "C0",
-        json!({
-            "commitment_id": "C0",
-            "agent_id": "A1",
-            "starts_at": "2026-11-23T09:00:00Z",
-            "ends_at": "2026-11-23T10:00:00Z",
-            "start_min": 540,
-            "end_min": 600,
-            "hours": 1.00
-        }),
+        "2026-11-23T09:00:00Z",
+        "2026-11-23T10:00:00Z",
+        None,
     )?;
     Ok(cell)
 }
@@ -511,6 +448,11 @@ fn batch_expressions(count: usize) -> (String, String) {
         "map([{tags}], {{op: 'add', sourceType: 'schedule.Commitment', sourceKey: 'C-batch-' + #, link: 'for_agent', targetType: 'schedule.Agent', targetKey: event.input.agent_id}})"
     );
     (facts, links)
+}
+
+fn make_batch_rule(count: usize) -> TestResult<SynchronousRule> {
+    let (facts, links) = batch_expressions(count);
+    batch_writer_rule(&facts, &links, &["for_agent"])
 }
 
 #[test]
@@ -537,12 +479,7 @@ fn atomic_multi_object_rule_commits_above_16_links_under_v1_and_enforces_combine
     // Also verifies deduplication when both a predicate slice and an aggregate
     // read the exact same PredicateQuery.
     let action = schedule_action(50, true)?;
-    let request = schedule_call(
-        &action,
-        "P1",
-        "2026-11-23T11:00:00Z",
-        "2026-11-23T12:00:00Z",
-    )?;
+    let request = plan_call(&action)?;
     let outcome = commit_action(&mut cell, &catalog_20, &request, &ALLOW)?;
     assert!(matches!(outcome, ActionOutcome::Committed { .. }));
 
@@ -631,8 +568,7 @@ fn verify_combined_events_and_links_budget(
 #[test]
 fn overlapping_commitment_in_predicate_slice_refuses_with_zero_writes() -> TestResult {
     let types = schedule_types()?;
-    let (facts_expr, links_expr) = batch_expressions(2);
-    let rule = batch_writer_rule(&facts_expr, &links_expr, &["for_agent"])?;
+    let rule = make_batch_rule(2)?;
     let catalog = TypeCatalog::new(&types).with_action_rules(std::slice::from_ref(&rule));
     let mut cell = seeded_cell()?;
 
@@ -672,170 +608,88 @@ fn overlapping_commitment_in_predicate_slice_refuses_with_zero_writes() -> TestR
 #[test]
 fn concurrent_phantom_insertion_refuses_with_zero_partial_writes() -> TestResult {
     let types = schedule_types()?;
-    let (facts_expr, links_expr) = batch_expressions(3);
-    let rule = batch_writer_rule(&facts_expr, &links_expr, &["for_agent"])?;
+    let rule = make_batch_rule(3)?;
     let catalog = TypeCatalog::new(&types).with_action_rules(std::slice::from_ref(&rule));
     let action = schedule_action(50, false)?;
-
-    let mut inside = HookCell::on_commit_once(seeded_cell()?, |cell| {
-        assert!(
-            put_fact(
-                cell,
-                "schedule.Commitment",
-                "C-phantom",
-                json!({
-                    "commitment_id": "C-phantom",
-                    "agent_id": "A1",
-                    "starts_at": "2026-11-23T11:15:00Z",
-                    "ends_at": "2026-11-23T11:45:00Z",
-                    "start_min": 675,
-                    "end_min": 705,
-                    "hours": 0.50
-                }),
-            )
-            .is_ok()
+    let request = plan_call(&action)?;
+    for (date, start, end, stale) in [
+        ("2026-11-23", "11:15", "11:45", true),
+        ("2026-11-23", "14:00", "15:00", true),
+        ("2026-11-23", "00:00", "00:30", true),
+        ("2026-11-24", "00:00", "00:30", false),
+        ("2026-11-25", "11:15", "11:45", false),
+    ] {
+        let mut host = HookCell::on_commit_once(seeded_cell()?, move |cell| {
+            assert!(
+                put_commitment(
+                    cell,
+                    "C-phantom",
+                    &format!("{date}T{start}:00Z"),
+                    &format!("{date}T{end}:00Z"),
+                    None,
+                )
+                .is_ok()
+            );
+        });
+        let result = commit_action(&mut host, &catalog, &request, &ALLOW);
+        if stale {
+            assert_eq!(
+                result
+                    .expect_err("captured window must fence insertions")
+                    .code(),
+                "action.aggregate_stale_read"
+            );
+        } else {
+            assert!(matches!(result?, ActionOutcome::Committed { .. }));
+        }
+        let cell = host.cell();
+        let wanted = if stale { "draft" } else { "committed" };
+        assert_eq!(
+            fact_value(&*cell, &FactKey::new("schedule.Plan", "P1"), "status"),
+            Some(wanted.into())
         );
-    });
-    let request = schedule_call(
-        &action,
-        "P1",
-        "2026-11-23T11:00:00Z",
-        "2026-11-23T12:00:00Z",
-    )?;
-    let refusal = commit_action(&mut inside, &catalog, &request, &ALLOW)
-        .expect_err("phantom inside window must conflict");
-    assert_eq!(refusal.code(), "action.aggregate_stale_read");
-    // ZERO partial writes: plan stays draft, none of C-batch-1..3 or links exist.
-    let cell = inside.cell();
-    assert_eq!(
-        cell.load(&FactKey::new("schedule.Plan", "P1"))?
-            .values
-            .as_ref()
-            .and_then(|v| v.get("status"))
-            .and_then(norn_ir::RuntimeValue::as_str),
-        Some("draft")
-    );
-    for idx in 1..=3 {
-        let key = format!("C-batch-{idx:02}");
-        assert!(
-            !cell
-                .load(&FactKey::new("schedule.Commitment", &key))?
-                .exists()
-        );
-        assert!(
-            !cell
-                .load_link(&LinkKey::new(
-                    FactKey::new("schedule.Commitment", &key),
-                    "for_agent",
-                    FactKey::new("schedule.Agent", "A1"),
-                ))?
-                .exists()
-        );
+        for index in 1..=3 {
+            let key = FactKey::new("schedule.Commitment", format!("C-batch-{index:02}"));
+            assert_eq!(cell.load(&key)?.exists(), !stale);
+            let edge = LinkKey::new(key, "for_agent", FactKey::new("schedule.Agent", "A1"));
+            assert_eq!(cell.load_link(&edge)?.exists(), !stale);
+        }
     }
-
-    // Outside window does not conflict.
-    let mut outside = HookCell::on_commit_once(seeded_cell()?, |cell| {
-        assert!(
-            put_fact(
-                cell,
-                "schedule.Commitment",
-                "C-next-day",
-                json!({
-                    "commitment_id": "C-next-day",
-                    "agent_id": "A1",
-                    "starts_at": "2026-11-25T11:15:00Z",
-                    "ends_at": "2026-11-25T11:45:00Z",
-                    "start_min": 675,
-                    "end_min": 705,
-                    "hours": 0.50
-                }),
-            )
-            .is_ok()
-        );
-    });
-    commit_action(&mut outside, &catalog, &request, &ALLOW)?;
-    assert!(
-        outside
-            .cell()
-            .load(&FactKey::new("schedule.Commitment", "C-batch-01"))?
-            .exists()
-    );
     Ok(())
 }
 
 #[test]
 fn predicate_slice_bound_and_byte_overflow_refuse_fail_closed_never_truncate() -> TestResult {
     let types = schedule_types()?;
-    let (facts_expr, links_expr) = batch_expressions(1);
-    let rule = batch_writer_rule(&facts_expr, &links_expr, &["for_agent"])?;
+    let rule = make_batch_rule(1)?;
     let catalog = TypeCatalog::new(&types).with_action_rules(std::slice::from_ref(&rule));
-    let mut cell = seeded_cell()?;
-    for id in ["C1", "C2"] {
-        put_fact(
-            &mut cell,
-            "schedule.Commitment",
-            id,
-            json!({
-                "commitment_id": id,
-                "agent_id": "A1",
-                "starts_at": "2026-11-23T08:00:00Z",
-                "ends_at": "2026-11-23T08:30:00Z",
-                "start_min": 480,
-                "end_min": 510,
-                "hours": 0.50
-            }),
-        )?;
-    }
-    // 3 matching commitments in window, maxItems = 2 -> refuse fail-closed.
-    let action = schedule_action(2, false)?;
-    let request = schedule_call(
-        &action,
-        "P1",
-        "2026-11-23T11:00:00Z",
-        "2026-11-23T12:00:00Z",
-    )?;
-    let refusal = commit_action(&mut cell, &catalog, &request, &ALLOW)
-        .expect_err("3 matches exceed maxItems 2");
-    assert_eq!(refusal.code(), "action.slice_unavailable");
-    assert!(
-        !cell
-            .load(&FactKey::new("schedule.Commitment", "C-batch-01"))?
-            .exists()
-    );
-
-    // Byte bound overflow: 3 records with ~100 KiB payload > 256 KiB slice cap.
     let padding = "x".repeat(100_000);
-    for id in ["C0", "C1", "C2"] {
-        put_fact(
-            &mut cell,
-            "schedule.Commitment",
-            id,
-            json!({
-                "commitment_id": id,
-                "agent_id": "A1",
-                "starts_at": "2026-11-23T08:00:00Z",
-                "ends_at": "2026-11-23T08:30:00Z",
-                "start_min": 480,
-                "end_min": 510,
-                "hours": 0.50,
-                "note": padding
-            }),
-        )?;
+    for (ids, max_items, note) in [
+        (&["C1", "C2"][..], 2, None),
+        (&["C0", "C1", "C2"][..], 50, Some(padding.as_str())),
+    ] {
+        let mut cell = seeded_cell()?;
+        for id in ids {
+            put_commitment(
+                &mut cell,
+                id,
+                "2026-11-23T08:00:00Z",
+                "2026-11-23T08:30:00Z",
+                note,
+            )?;
+        }
+        let action = schedule_action(max_items, false)?;
+        let before = cell.ledger().len();
+        let refusal = commit_action(&mut cell, &catalog, &plan_call(&action)?, &ALLOW)
+            .expect_err("predicate count and bytes must be bounded");
+        assert_eq!(refusal.code(), "action.slice_unavailable");
+        assert_eq!(cell.ledger().len(), before);
+        assert!(
+            !cell
+                .load(&FactKey::new("schedule.Commitment", "C-batch-01"))?
+                .exists()
+        );
     }
-    let big_action = schedule_action(50, false)?;
-    let refusal = commit_action(
-        &mut cell,
-        &catalog,
-        &schedule_call(
-            &big_action,
-            "P1",
-            "2026-11-23T11:00:00Z",
-            "2026-11-23T12:00:00Z",
-        )?,
-        &ALLOW,
-    )
-    .expect_err("oversized predicate slice must refuse");
-    assert_eq!(refusal.code(), "action.slice_unavailable");
     Ok(())
 }
 
@@ -848,12 +702,7 @@ fn unauthorized_predicate_member_and_invalid_decision_links_refuse_with_zero_wri
     let catalog = TypeCatalog::new(&types).with_action_rules(std::slice::from_ref(&rule));
     let mut cell = seeded_cell()?;
     let action = schedule_action(50, false)?;
-    let request = schedule_call(
-        &action,
-        "P1",
-        "2026-11-23T11:00:00Z",
-        "2026-11-23T12:00:00Z",
-    )?;
+    let request = plan_call(&action)?;
 
     // 1. Unauthorized predicate member refuses as target_not_found with zero writes.
     let hidden = Authorizer {
@@ -898,12 +747,7 @@ fn unauthorized_predicate_member_and_invalid_decision_links_refuse_with_zero_wri
         true,
     )?;
     let card_catalog = TypeCatalog::new(&types).with_action_rules(std::slice::from_ref(&card_rule));
-    let card_call = schedule_call(
-        &two_agent_action,
-        "P1",
-        "2026-11-23T11:00:00Z",
-        "2026-11-23T12:00:00Z",
-    )?;
+    let card_call = plan_call(&two_agent_action)?;
     let refusal = commit_action(&mut cell, &card_catalog, &card_call, &ALLOW)
         .expect_err("to-one cardinality violation must refuse");
     assert_eq!(refusal.code(), "decision.invalid_output");
@@ -924,29 +768,6 @@ fn unauthorized_predicate_member_and_invalid_decision_links_refuse_with_zero_wri
             .and_then(norn_ir::RuntimeValue::as_str),
         Some("draft")
     );
-    Ok(())
-}
-
-fn put_link(
-    cell: &mut Cell,
-    source_type: &str,
-    source_id: &str,
-    link: &str,
-    target_type: &str,
-    target_id: &str,
-) -> TestResult {
-    let key = LinkKey::new(
-        FactKey::new(source_type, source_id),
-        link,
-        FactKey::new(target_type, target_id),
-    );
-    let expected = cell.load_link(&key)?.version;
-    let mut commit = CellCommit::empty();
-    commit
-        .links
-        .push(add_link(key, expected, JsonObject::new()));
-    cell.commit(commit)
-        .map_err(|err| format!("seed link failed: {err:?}"))?;
     Ok(())
 }
 
@@ -975,78 +796,52 @@ impl ActionAuthorizer for ReadOnlySourceAuthorizer {
 fn blocker1_read_only_actor_on_link_source_is_refused_for_add_and_remove() -> TestResult {
     let types = schedule_types()?;
     let action = schedule_action(50, false)?;
-    let request = schedule_call(
-        &action,
-        "P1",
-        "2026-11-23T11:00:00Z",
-        "2026-11-23T12:00:00Z",
-    )?;
+    let request = plan_call(&action)?;
     let authz = ReadOnlySourceAuthorizer {
         forbidden_write_key: "C0",
     };
-
-    // 1. LinkChange::Add with source C0 (in slice, not in prepared_writes): actor has
-    //    execute on P1 and read on C0, but Forbidden on write to C0.
-    let add_rule = batch_writer_rule(
-        "[]",
-        "[{op: 'add', sourceType: 'schedule.Commitment', sourceKey: 'C0', link: 'for_agent', targetType: 'schedule.Agent', targetKey: 'A1'}]",
-        &["for_agent"],
-    )?;
-    let add_catalog = TypeCatalog::new(&types).with_action_rules(std::slice::from_ref(&add_rule));
-    let mut cell = seeded_cell()?;
-    let refusal = commit_action(&mut cell, &add_catalog, &request, &authz)
-        .expect_err("read-only actor on link source must be refused for Add");
-    assert!(
-        matches!(refusal, ActionRefusal::PermissionDenied { .. }),
-        "expected PermissionDenied on Add, got {refusal:?}"
-    );
-    assert!(
-        !cell
-            .load_link(&LinkKey::new(
-                FactKey::new("schedule.Commitment", "C0"),
-                "for_agent",
-                FactKey::new("schedule.Agent", "A1"),
-            ))?
-            .exists()
-    );
-
-    // 2. LinkChange::Remove with source C0 (existing link seeded): same read-only actor
-    //    must be refused with PermissionDenied and zero writes.
-    let remove_rule = admit_writer_rule(
-        "[]",
-        "[{op: 'remove', sourceType: 'schedule.Commitment', sourceKey: 'C0', link: 'for_agent', targetType: 'schedule.Agent', targetKey: 'A1'}]",
-        &["remove"],
-        &["for_agent"],
-        &["schedule.Agent"],
-        false,
-    )?;
-    let remove_catalog =
-        TypeCatalog::new(&types).with_action_rules(std::slice::from_ref(&remove_rule));
-    let mut cell2 = seeded_cell()?;
-    put_link(
-        &mut cell2,
-        "schedule.Commitment",
-        "C0",
+    let edge = LinkKey::new(
+        FactKey::new("schedule.Commitment", "C0"),
         "for_agent",
-        "schedule.Agent",
-        "A1",
-    )?;
-    let refusal = commit_action(&mut cell2, &remove_catalog, &request, &authz)
-        .expect_err("read-only actor on link source must be refused for Remove");
-    assert!(
-        matches!(refusal, ActionRefusal::PermissionDenied { .. }),
-        "expected PermissionDenied on Remove, got {refusal:?}"
+        FactKey::new("schedule.Agent", "A1"),
     );
-    assert!(
-        cell2
-            .load_link(&LinkKey::new(
-                FactKey::new("schedule.Commitment", "C0"),
-                "for_agent",
-                FactKey::new("schedule.Agent", "A1"),
-            ))?
-            .exists(),
-        "seed link must remain intact after PermissionDenied"
-    );
+    for op in norn_ir::LinkChangeOp::ALL {
+        let operation = op.as_str();
+        let expression = format!(
+            "[{{op: '{operation}', sourceType: 'schedule.Commitment', sourceKey: 'C0', link: 'for_agent', targetType: 'schedule.Agent', targetKey: 'A1'}}]"
+        );
+        let rule = if op == norn_ir::LinkChangeOp::Add {
+            batch_writer_rule("[]", &expression, &["for_agent"])?
+        } else {
+            admit_writer_rule(
+                "[]",
+                &expression,
+                &[operation],
+                &["for_agent"],
+                &["schedule.Agent"],
+                false,
+            )?
+        };
+        let catalog = TypeCatalog::new(&types).with_action_rules(std::slice::from_ref(&rule));
+        let mut cell = seeded_cell()?;
+        if op == norn_ir::LinkChangeOp::Remove {
+            cell.commit(crate::support::commit_links(vec![add_link(
+                edge.clone(),
+                norn_kernel::FactVersion::ABSENT,
+                JsonObject::new(),
+            )]))?;
+        }
+        let before = cell.load_link(&edge)?;
+        let ledger = cell.ledger().len();
+        let refusal = commit_action(&mut cell, &catalog, &request, &authz)
+            .expect_err("read-only access must refuse link mutation");
+        assert!(
+            matches!(refusal, ActionRefusal::PermissionDenied { .. }),
+            "{operation}: {refusal:?}"
+        );
+        assert_eq!(cell.load_link(&edge)?, before, "{operation}");
+        assert_eq!(cell.ledger().len(), ledger, "{operation}");
+    }
     Ok(())
 }
 
@@ -1054,35 +849,22 @@ fn blocker1_read_only_actor_on_link_source_is_refused_for_add_and_remove() -> Te
 fn blocker2_hidden_row_over_max_items_and_unenumerable_scan_refuse_as_target_not_found()
 -> TestResult {
     let types = schedule_types()?;
-    let (facts_expr, links_expr) = batch_expressions(1);
-    let rule = batch_writer_rule(&facts_expr, &links_expr, &["for_agent"])?;
+    let rule = make_batch_rule(1)?;
     let catalog = TypeCatalog::new(&types).with_action_rules(std::slice::from_ref(&rule));
     let mut cell = seeded_cell()?;
     // Add a 2nd matching commitment C1 that is hidden from the actor.
-    put_fact(
+    put_commitment(
         &mut cell,
-        "schedule.Commitment",
         "C1",
-        json!({
-            "commitment_id": "C1",
-            "agent_id": "A1",
-            "starts_at": "2026-11-23T08:00:00Z",
-            "ends_at": "2026-11-23T08:30:00Z",
-            "start_min": 480,
-            "end_min": 510,
-            "hours": 0.50
-        }),
+        "2026-11-23T08:00:00Z",
+        "2026-11-23T08:30:00Z",
+        None,
     )?;
 
     // 1 readable row (C0) + 1 hidden row (C1) with maxItems = 1:
     // Must conceal as TargetNotFound, NEVER leak existence via SliceUnavailable.
     let action = schedule_action(1, false)?;
-    let request = schedule_call(
-        &action,
-        "P1",
-        "2026-11-23T11:00:00Z",
-        "2026-11-23T12:00:00Z",
-    )?;
+    let request = plan_call(&action)?;
     let hide_c1 = Authorizer {
         hidden_key: Some("C1"),
     };
@@ -1105,54 +887,57 @@ fn blocker2_hidden_row_over_max_items_and_unenumerable_scan_refuse_as_target_not
     Ok(())
 }
 
-fn doc_node_fixture() -> TestResult<(Vec<ObjectTypeDef>, Cell, FactSlice)> {
-    let types: Vec<ObjectTypeDef> = serde_json::from_value(json!([
-        {
-            "name": "doc.Node",
-            "properties": [{"id": "node_id", "type": {"kind": "text"}}],
-            "links": [{
-                "id": "rel",
-                "target": "doc.Node",
-                "cardinality": {"to": "many", "from": "many"},
-                "properties": [{"id": "note", "type": {"kind": "text"}}]
-            }]
-        }
-    ]))?;
-    let mut cell = Cell::new(|command: &Command<JsonObject>| command.payload.clone())
-        .with_types(types.clone());
-    for id in ["N1", "N2", "N3", "N4"] {
+fn doc_node_fixture(default: Option<&str>) -> TestResult<(Vec<ObjectTypeDef>, Cell, FactSlice)> {
+    let mut note = serde_json::Map::from_iter([
+        ("id".into(), json!("note")),
+        ("type".into(), json!({"kind":"text"})),
+    ]);
+    if let Some(value) = default {
+        note.insert("default".into(), json!(value));
+    }
+    let types: Vec<ObjectTypeDef> = serde_json::from_value(json!([{
+        "name":"doc.Node", "properties":[{"id":"node_id", "type":{"kind":"text"}}],
+        "links":[{"id":"rel","target":"doc.Node","cardinality":{"to":"many","from":"many"},
+                  "properties":[note]}]
+    }]))?;
+    let mut cell = new_cell().with_types(types.clone());
+    let keys = ["N1", "N2", "N3", "N4"];
+    for id in keys {
         put_fact(&mut cell, "doc.Node", id, json!({"node_id": id}))?;
     }
-    let mut slice = FactSlice::new();
-    for id in ["N1", "N2", "N3", "N4"] {
-        let key = FactKey::new("doc.Node", id);
-        let state = cell.load(&key)?;
-        slice.insert(key, state);
-    }
+    let slice = norn_kernel::load_slice(&cell, keys.map(|id| FactKey::new("doc.Node", id)))?;
     Ok((types, cell, slice))
+}
+
+fn linked_output(links: &[Value]) -> TestResult<norn_ir::DecisionOutput> {
+    Ok(serde_json::from_value(
+        json!({"facts": [], "links": links, "commands": [], "timers": []}),
+    )?)
+}
+
+fn doc_link(link: &str, target: &str, values: Option<Value>) -> Value {
+    let mut fields = serde_json::Map::from_iter([
+        ("op".into(), json!("add")),
+        ("sourceType".into(), json!("doc.Node")),
+        ("sourceKey".into(), json!("N1")),
+        ("link".into(), json!(link)),
+        ("targetType".into(), json!("doc.Node")),
+        ("targetKey".into(), json!(target)),
+    ]);
+    if let Some(values) = values {
+        fields.insert("values".into(), values);
+    }
+    Value::Object(fields)
 }
 
 #[test]
 fn blocker3_decision_links_enforce_max_output_bytes_and_charge_turn_envelope_meter() -> TestResult {
-    let (types, mut cell, slice) = doc_node_fixture()?;
+    let (types, mut cell, slice) = doc_node_fixture(None)?;
     let catalog = TypeCatalog::new(&types);
 
     // 1. Oversized LinkChange::Add.values (> 32 KiB EnvelopeLimits::V1.max_output_bytes) refuses.
     let huge_note = "x".repeat(40_000);
-    let oversized: norn_ir::DecisionOutput = serde_json::from_value(json!({
-        "facts": [],
-        "links": [{
-            "op": "add",
-            "sourceType": "doc.Node",
-            "sourceKey": "N1",
-            "link": "rel",
-            "targetType": "doc.Node",
-            "targetKey": "N2",
-            "values": {"note": huge_note}
-        }],
-        "commands": [],
-        "timers": []
-    }))?;
+    let oversized = linked_output(&[doc_link("rel", "N2", Some(json!({"note": huge_note})))])?;
     let turn = main_turn("turn-oversized".to_owned(), 1_000);
     let refusal = commit_decision(&mut cell, &catalog, &slice, &turn, &oversized)
         .expect_err("oversized link values must refuse");
@@ -1168,26 +953,14 @@ fn blocker3_decision_links_enforce_max_output_bytes_and_charge_turn_envelope_met
         max_commands: 4,
         max_timers: 4,
     });
-    let two_links: norn_ir::DecisionOutput = serde_json::from_value(json!({
-        "facts": [],
-        "links": [
-            {"op": "add", "sourceType": "doc.Node", "sourceKey": "N1", "link": "rel", "targetType": "doc.Node", "targetKey": "N2", "values": {"note": "a"}},
-            {"op": "add", "sourceType": "doc.Node", "sourceKey": "N1", "link": "rel", "targetType": "doc.Node", "targetKey": "N3", "values": {"note": "b"}}
-        ],
-        "commands": [],
-        "timers": []
-    }))?;
+    let two_links = linked_output(&[
+        doc_link("rel", "N2", Some(json!({"note": "a"}))),
+        doc_link("rel", "N3", Some(json!({"note": "b"}))),
+    ])?;
     commit_decision_with_meter(&mut cell, &catalog, &slice, &turn, &two_links, &mut meter)?;
     assert_eq!(meter.used().events, 2);
 
-    let third_link: norn_ir::DecisionOutput = serde_json::from_value(json!({
-        "facts": [],
-        "links": [
-            {"op": "add", "sourceType": "doc.Node", "sourceKey": "N1", "link": "rel", "targetType": "doc.Node", "targetKey": "N4", "values": {"note": "c"}}
-        ],
-        "commands": [],
-        "timers": []
-    }))?;
+    let third_link = linked_output(&[doc_link("rel", "N4", Some(json!({"note": "c"})))])?;
     let turn2 = main_turn("turn-link-exhausted".to_owned(), 2_000);
     let refusal =
         commit_decision_with_meter(&mut cell, &catalog, &slice, &turn2, &third_link, &mut meter)
@@ -1232,8 +1005,7 @@ fn blocker4_rejects_unknown_and_forged_computed_keys_in_link_values() -> TestRes
         }
     ]))?;
     let catalog = TypeCatalog::new(&types);
-    let mut cell = Cell::new(|command: &Command<JsonObject>| command.payload.clone())
-        .with_types(types.clone());
+    let mut cell = new_cell().with_types(types.clone());
     put_fact(&mut cell, "doc.Node", "N1", json!({"node_id": "N1"}))?;
     put_fact(&mut cell, "doc.Node", "N2", json!({"node_id": "N2"}))?;
     let slice: FactSlice = ["N1", "N2"]
@@ -1263,15 +1035,7 @@ fn blocker4_rejects_unknown_and_forged_computed_keys_in_link_values() -> TestRes
             json!({"unexpected": 1}),
         ),
     ] {
-        let output: norn_ir::DecisionOutput = serde_json::from_value(json!({
-            "facts": [],
-            "links": [{
-                "op": "add", "sourceType": "doc.Node", "sourceKey": "N1",
-                "link": link, "targetType": "doc.Node", "targetKey": "N2",
-                "values": values
-            }],
-            "commands": [], "timers": []
-        }))?;
+        let output = linked_output(&[doc_link(link, "N2", Some(values))])?;
         let Err(refusal) = commit_decision(&mut cell, &catalog, &slice, &turn, &output) else {
             return Err(format!("{label}: must refuse").into());
         };
@@ -1281,113 +1045,69 @@ fn blocker4_rejects_unknown_and_forged_computed_keys_in_link_values() -> TestRes
 }
 
 #[test]
-fn blocker6_decision_cell_commit_never_silently_drops_links() -> TestResult {
+fn hostless_decision_entry_points_refuse_links_and_host_backed_commit_preserves_them() -> TestResult
+{
     let types = schedule_types()?;
     let catalog = TypeCatalog::new(&types);
     let cell = seeded_cell()?;
-    let slice: FactSlice = [
+    let keys = [
         FactKey::new("schedule.Commitment", "C0"),
         FactKey::new("schedule.Agent", "A1"),
-    ]
-    .into_iter()
-    .map(|key| {
-        let state = cell.load(&key).expect("load");
-        (key, state)
-    })
-    .collect();
-    let output: norn_ir::DecisionOutput = serde_json::from_value(json!({
-        "facts": [],
-        "links": [{
-            "op": "add",
-            "sourceType": "schedule.Commitment",
-            "sourceKey": "C0",
-            "link": "for_agent",
-            "targetType": "schedule.Agent",
-            "targetKey": "A1"
-        }],
-        "commands": [],
-        "timers": []
-    }))?;
-    let turn = main_turn("turn-cell-commit".to_owned(), 1_000);
-
-    // Hostless `decision_cell_commit` must fail closed instead of silently returning empty links.
-    let refusal = decision_cell_commit::<FactEvent, JsonObject, JsonObject, Infallible>(
-        &catalog,
-        &slice,
-        &turn,
-        &output,
-        &EnvelopeLimits::V1,
-    )
-    .expect_err("decision_cell_commit must fail closed on non-empty links");
-    assert_eq!(refusal.code(), "decision.invalid_output");
-
-    // Host-backed `decision_cell_commit_with_host` materializes the link writes with CAS versions.
-    let commit = decision_cell_commit_with_host(
+    ];
+    let slice = norn_kernel::load_slice(&cell, keys.clone())?;
+    let output = linked_output(&[json!({
+        "op":"add", "sourceType":"schedule.Commitment", "sourceKey":"C0",
+        "link":"for_agent", "targetType":"schedule.Agent", "targetKey":"A1",
+    })])?;
+    let turn = main_turn("hostless-link-proposal", 1_000);
+    let limits = &EnvelopeLimits::V1;
+    let partition = load_partition_slice(
         &cell,
         &catalog,
-        &slice,
-        &turn,
-        &output,
-        &EnvelopeLimits::V1,
+        keys,
+        &[],
+        norn_ir::ResourceLimitProfile::norn_limits_v1().slice,
     )?;
+    for (entry, result) in [
+        (
+            "cell commit",
+            decision_cell_commit::<FactEvent, JsonObject, JsonObject, Infallible>(
+                &catalog, &slice, &turn, &output, limits,
+            ),
+        ),
+        (
+            "prepare",
+            prepare_decision::<Infallible>(&catalog, &slice, &turn, &output),
+        ),
+        (
+            "prepare with limits",
+            prepare_decision_with_limits::<Infallible>(&catalog, &slice, &turn, &output, limits),
+        ),
+        (
+            "prepare with source ownership",
+            prepare_decision_with_source_owned_targets::<Infallible>(
+                &catalog,
+                &slice,
+                &turn,
+                &output,
+                &std::collections::BTreeSet::new(),
+            ),
+        ),
+        (
+            "partition prepare",
+            partition.prepare::<Infallible>(&catalog, &turn, &output, limits),
+        ),
+    ] {
+        assert_eq!(
+            result.expect_err("hostless link proposal").code(),
+            "decision.invalid_output",
+            "{entry}"
+        );
+    }
+    let commit = decision_cell_commit_with_host(&cell, &catalog, &slice, &turn, &output, limits)?;
     assert_eq!(commit.links.len(), 1);
     assert_eq!(commit.links[0].key.link, "for_agent");
     Ok(())
-}
-
-struct SpyLoadLinkCell {
-    cell: RefCell<Cell>,
-    load_link_calls: RefCell<usize>,
-}
-
-impl CellHost for SpyLoadLinkCell {
-    type Event = FactEvent;
-    type Command = JsonObject;
-    type Input = JsonObject;
-    type Error = Infallible;
-    fn load(&self, key: &FactKey) -> Result<FactState, Self::Error> {
-        self.cell.borrow().load(key)
-    }
-    fn load_bounded(
-        &self,
-        key: &FactKey,
-        max_bytes: u64,
-    ) -> Result<Option<norn_kernel::BoundedFact>, Self::Error> {
-        self.cell.borrow().load_bounded(key, max_bytes)
-    }
-    fn load_link(&self, key: &LinkKey) -> Result<LinkState, Self::Error> {
-        let mut count = self.load_link_calls.borrow_mut();
-        *count = count.saturating_add(1);
-        self.cell.borrow().load_link(key)
-    }
-    fn read_predicate(
-        &self,
-        predicate: &PredicateQuery,
-        max_members: usize,
-        max_bytes: u64,
-    ) -> Result<Option<Vec<PredicateObject>>, Self::Error> {
-        self.cell
-            .borrow()
-            .read_predicate(predicate, max_members, max_bytes)
-    }
-    fn commit(
-        &mut self,
-        commit: CellCommit<FactEvent, JsonObject, JsonObject>,
-    ) -> Result<CommitReceipt, CommitError<Self::Error>> {
-        self.cell.get_mut().commit(commit)
-    }
-    fn perform(&mut self) -> Result<Option<Performed<Self::Input>>, Self::Error> {
-        self.cell.get_mut().perform()
-    }
-    fn observe(&mut self) -> Result<Option<Observed<Self::Input>>, Self::Error> {
-        self.cell.get_mut().observe()
-    }
-    fn clock(&mut self) -> Result<Option<DueTimer<Self::Input>>, Self::Error> {
-        self.cell.get_mut().clock()
-    }
-    fn publish(&mut self, receipt: &CommitReceipt) -> Result<(), Self::Error> {
-        self.cell.get_mut().publish(receipt)
-    }
 }
 
 fn hierarchy_fixture() -> TestResult<(Vec<ObjectTypeDef>, Cell, FactSlice)> {
@@ -1426,8 +1146,7 @@ fn hierarchy_fixture() -> TestResult<(Vec<ObjectTypeDef>, Cell, FactSlice)> {
             }]
         }
     ]))?;
-    let mut base_cell = Cell::new(|command: &Command<JsonObject>| command.payload.clone())
-        .with_types(types.clone());
+    let mut base_cell = new_cell().with_types(types.clone());
     put_fact(&mut base_cell, "hier.Base", "B1", json!({"id": "B1"}))?;
     put_fact(&mut base_cell, "hier.Base", "B2", json!({"id": "B2"}))?;
     put_fact(&mut base_cell, "hier.Parent", "P1", json!({"id": "P1"}))?;
@@ -1455,10 +1174,7 @@ fn blocker7_remove_validates_capture_subtypes_and_concrete_protected_and_owned_l
 
     let turn = main_turn("turn-b7".to_owned(), 1_000);
 
-    let mut spy = SpyLoadLinkCell {
-        cell: RefCell::new(base_cell),
-        load_link_calls: RefCell::new(0),
-    };
+    let mut spy = HookCell::new(base_cell);
     // Every case refuses as invalid output BEFORE host.load_link.
     for (label, change) in [
         // B2 is NOT in the slice.
@@ -1505,7 +1221,7 @@ fn blocker7_remove_validates_capture_subtypes_and_concrete_protected_and_owned_l
         };
         assert_eq!(refusal.code(), "decision.invalid_output", "{label}");
         assert_eq!(
-            *spy.load_link_calls.borrow(),
+            spy.link_loads(),
             0,
             "{label}: host.load_link must not be called"
         );
@@ -1523,32 +1239,9 @@ fn r2_agg_only_action(max_items: u32) -> TestResult<ActionRoot> {
         "scopeRequired": ["orgId", "environmentId"],
         "idempotent": true,
         "ledgered": true,
-        "inputSchema": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-                "plan_id": {"type": "string"},
-                "agent_id": {"type": "string"},
-                "window_start": {"type": "string"},
-                "window_end": {"type": "string"}
-            },
-            "required": ["plan_id", "agent_id", "window_start", "window_end"]
-        },
+        "inputSchema": plan_input_schema(false),
         "outputSchema": {"type": "object", "additionalProperties": false, "properties": {}},
-        "aggregates": [{
-            "name": "existing_count",
-            "objectType": "schedule.Commitment",
-            "filter": {"agent_id": "agent_id"},
-            "window": {
-                "property": "starts_at",
-                "start": "window_start",
-                "end": "window_end",
-                "startInclusive": true,
-                "endInclusive": false
-            },
-            "aggregate": {"kind": "count"},
-            "maxItems": max_items
-        }],
+        "aggregates": [commitment_count(max_items)],
         "preconditions": ["aggregates.existing_count >= 0"],
         "writes": [{"entityKind": "schedule.Plan", "change": "modified"}],
         "effectProgram": {
@@ -1568,15 +1261,12 @@ fn r2_blocker3b_fresh_aggregate_authorizes_before_bound_and_byte_overflow() -> T
     let types = schedule_types()?;
     let catalog = TypeCatalog::new(&types);
     let mut cell = seeded_cell()?;
-    put_fact(
+    put_commitment(
         &mut cell,
-        "schedule.Commitment",
         "C1",
-        json!({
-            "commitment_id": "C1", "agent_id": "A1",
-            "starts_at": "2026-11-23T08:00:00Z", "ends_at": "2026-11-23T08:30:00Z",
-            "start_min": 480, "end_min": 510, "hours": 0.50
-        }),
+        "2026-11-23T08:00:00Z",
+        "2026-11-23T08:30:00Z",
+        None,
     )?;
     let action = r2_agg_only_action(1)?;
     let request = ActionCall {
@@ -1613,16 +1303,12 @@ fn r2_blocker3b_fresh_aggregate_authorizes_before_bound_and_byte_overflow() -> T
         idempotency_key: "agg-only-bytes".to_owned(),
         ..request
     };
-    put_fact(
+    put_commitment(
         &mut cell,
-        "schedule.Commitment",
         "C1",
-        json!({
-            "commitment_id": "C1", "agent_id": "A1",
-            "starts_at": "2026-11-23T08:00:00Z", "ends_at": "2026-11-23T08:30:00Z",
-            "start_min": 480, "end_min": 510, "hours": 0.50,
-            "note": "z".repeat(300_000)
-        }),
+        "2026-11-23T08:00:00Z",
+        "2026-11-23T08:30:00Z",
+        Some(&"z".repeat(300_000)),
     )?;
     let refusal = commit_action(&mut cell, &catalog, &big_request, &hide_c1)
         .expect_err("hidden oversized aggregate row must conceal as TargetNotFound");
@@ -1634,117 +1320,12 @@ fn r2_blocker3b_fresh_aggregate_authorizes_before_bound_and_byte_overflow() -> T
 }
 
 #[test]
-fn r2_blocker6_hostless_prepare_decision_and_partition_slice_refuse_non_empty_links() -> TestResult
-{
-    let types = schedule_types()?;
-    let catalog = TypeCatalog::new(&types);
-    let cell = seeded_cell()?;
-    let mut slice = FactSlice::new();
-    for key in [
-        FactKey::new("schedule.Commitment", "C0"),
-        FactKey::new("schedule.Agent", "A1"),
-    ] {
-        let state = cell.load(&key)?;
-        slice.insert(key, state);
-    }
-    let output: norn_ir::DecisionOutput = serde_json::from_value(json!({
-        "facts": [],
-        "links": [{
-            "op": "add", "sourceType": "schedule.Commitment", "sourceKey": "C0",
-            "link": "for_agent", "targetType": "schedule.Agent", "targetKey": "A1"
-        }],
-        "commands": [], "timers": []
-    }))?;
-    let turn = main_turn("turn-hostless-prepare".to_owned(), 1_000);
-
-    let err1 = prepare_decision::<Infallible>(&catalog, &slice, &turn, &output)
-        .expect_err("prepare_decision must refuse non-empty output.links");
-    assert_eq!(err1.code(), "decision.invalid_output");
-
-    let err2 = prepare_decision_with_limits::<Infallible>(
-        &catalog,
-        &slice,
-        &turn,
-        &output,
-        &EnvelopeLimits::V1,
-    )
-    .expect_err("prepare_decision_with_limits must refuse non-empty output.links");
-    assert_eq!(err2.code(), "decision.invalid_output");
-
-    let err3 = prepare_decision_with_source_owned_targets::<Infallible>(
-        &catalog,
-        &slice,
-        &turn,
-        &output,
-        &std::collections::BTreeSet::new(),
-    )
-    .expect_err("prepare_decision_with_source_owned_targets must refuse non-empty output.links");
-    assert_eq!(err3.code(), "decision.invalid_output");
-
-    let partition = load_partition_slice(
-        &cell,
-        &catalog,
-        [
-            FactKey::new("schedule.Commitment", "C0"),
-            FactKey::new("schedule.Agent", "A1"),
-        ],
-        &[],
-        norn_ir::ResourceLimitProfile::norn_limits_v1().slice,
-    )?;
-    let err4 = partition
-        .prepare::<Infallible>(&catalog, &turn, &output, &EnvelopeLimits::V1)
-        .expect_err("PartitionSlice::prepare must refuse non-empty output.links");
-    assert_eq!(err4.code(), "decision.invalid_output");
-    Ok(())
-}
-
-fn r2_default_link_node_fixture(
-    default_val: &str,
-) -> TestResult<(Vec<ObjectTypeDef>, Cell, FactSlice)> {
-    let types: Vec<ObjectTypeDef> = serde_json::from_value(json!([{
-        "name": "doc.Node",
-        "properties": [{"id": "node_id", "type": {"kind": "text"}}],
-        "links": [{
-            "id": "rel",
-            "target": "doc.Node",
-            "cardinality": {"to": "many", "from": "many"},
-            "properties": [{"id": "note", "type": {"kind": "text"}, "default": default_val}]
-        }]
-    }]))?;
-    let mut cell = Cell::new(|command: &Command<JsonObject>| command.payload.clone())
-        .with_types(types.clone());
-    let mut slice = FactSlice::new();
-    for id in ["N1", "N2", "N3", "N4"] {
-        put_fact(&mut cell, "doc.Node", id, json!({"node_id": id}))?;
-        let key = FactKey::new("doc.Node", id);
-        let state = cell.load(&key)?;
-        slice.insert(key, state);
-    }
-    Ok((types, cell, slice))
-}
-
-#[test]
 fn r2_blocker7a_omitted_link_values_default_overhead_charges_materialized_bytes() -> TestResult {
     let default_val = "v".repeat(40);
-    let (types, cell, slice) = r2_default_link_node_fixture(&default_val)?;
+    let (types, cell, slice) = doc_node_fixture(Some(&default_val))?;
     let catalog = TypeCatalog::new(&types);
-    let omitted: norn_ir::DecisionOutput = serde_json::from_value(json!({
-        "facts": [],
-        "links": [{
-            "op": "add", "sourceType": "doc.Node", "sourceKey": "N1",
-            "link": "rel", "targetType": "doc.Node", "targetKey": "N2"
-        }],
-        "commands": [], "timers": []
-    }))?;
-    let materialized: norn_ir::DecisionOutput = serde_json::from_value(json!({
-        "facts": [],
-        "links": [{
-            "op": "add", "sourceType": "doc.Node", "sourceKey": "N1",
-            "link": "rel", "targetType": "doc.Node", "targetKey": "N2",
-            "values": {"note": default_val}
-        }],
-        "commands": [], "timers": []
-    }))?;
+    let omitted = linked_output(&[doc_link("rel", "N2", None)])?;
+    let materialized = linked_output(&[doc_link("rel", "N2", Some(json!({"note": default_val})))])?;
     let exact_materialized_bytes =
         u64::try_from(norn_ir::canonical::canonical_json_of(&materialized)?.len())?;
     let turn = main_turn("turn-default-overhead".to_owned(), 1_000);
@@ -1770,7 +1351,7 @@ fn r2_blocker7a_omitted_link_values_default_overhead_charges_materialized_bytes(
 
 #[test]
 fn r2_blocker7b_metered_host_commit_charges_turn_envelope() -> TestResult {
-    let (types, cell, slice) = r2_default_link_node_fixture("ok")?;
+    let (types, cell, slice) = doc_node_fixture(Some("ok"))?;
     let catalog = TypeCatalog::new(&types);
     let turn = main_turn("turn-metered-host".to_owned(), 1_000);
     let mut meter = TurnEnvelopeMeter::new(TurnEnvelopeLimits {
@@ -1778,27 +1359,14 @@ fn r2_blocker7b_metered_host_commit_charges_turn_envelope() -> TestResult {
         max_commands: 4,
         max_timers: 4,
     });
-    let two_links: norn_ir::DecisionOutput = serde_json::from_value(json!({
-        "facts": [],
-        "links": [
-            {"op": "add", "sourceType": "doc.Node", "sourceKey": "N1", "link": "rel", "targetType": "doc.Node", "targetKey": "N2"},
-            {"op": "add", "sourceType": "doc.Node", "sourceKey": "N1", "link": "rel", "targetType": "doc.Node", "targetKey": "N3"}
-        ],
-        "commands": [], "timers": []
-    }))?;
+    let two_links = linked_output(&[doc_link("rel", "N2", None), doc_link("rel", "N3", None)])?;
     let first = decision_cell_commit_with_host_and_meter(
         &cell, &catalog, &slice, &turn, &two_links, &mut meter,
     )?;
     assert_eq!(first.links.len(), 2);
     assert_eq!(meter.used().events, 2);
 
-    let third_link: norn_ir::DecisionOutput = serde_json::from_value(json!({
-        "facts": [],
-        "links": [
-            {"op": "add", "sourceType": "doc.Node", "sourceKey": "N1", "link": "rel", "targetType": "doc.Node", "targetKey": "N4"}
-        ],
-        "commands": [], "timers": []
-    }))?;
+    let third_link = linked_output(&[doc_link("rel", "N4", None)])?;
     let refusal = decision_cell_commit_with_host_and_meter(
         &cell,
         &catalog,
@@ -1877,8 +1445,7 @@ fn r3_blocker4_hidden_row_past_max_items_plus_one_conceals_as_target_not_found()
         ]
     }]))?;
     let catalog = TypeCatalog::new(&types);
-    let mut cell = Cell::new(|command: &Command<JsonObject>| command.payload.clone())
-        .with_types(types.clone());
+    let mut cell = new_cell().with_types(types.clone());
     for id in ["R1", "R2", "R3"] {
         put_fact(
             &mut cell,
@@ -1923,17 +1490,11 @@ fn r3_blocker4_hidden_row_past_max_items_plus_one_conceals_as_target_not_found()
 #[test]
 fn approved_intent_binds_predicate_membership() -> TestResult {
     let types = schedule_types()?;
-    let (facts_expr, links_expr) = batch_expressions(1);
-    let rule = batch_writer_rule(&facts_expr, &links_expr, &["for_agent"])?;
+    let rule = make_batch_rule(1)?;
     let catalog = TypeCatalog::new(&types).with_action_rules(std::slice::from_ref(&rule));
     let action = schedule_action(50, false)?;
     let mut cell = seeded_cell()?;
-    let request = schedule_call(
-        &action,
-        "P1",
-        "2026-11-23T11:00:00Z",
-        "2026-11-23T12:00:00Z",
-    )?;
+    let request = plan_call(&action)?;
     let norn_kernel::Prepared::Commit(granted) =
         norn_kernel::prepare_action_intent(&cell, &catalog, &request, &ALLOW)
             .map_err(|refusal| format!("{refusal:?}"))?

@@ -192,7 +192,7 @@ fn oversized_and_unsupported_declarations_refuse() {
 }
 
 fn assert_schema_refusal(schema: norn_ir::source_schema::SourceSchemaIr, expected: &str) {
-    use norn_checker::{ArtifactRef, EntityArtifactSetContext, check_artifact_set};
+    use norn_checker::ArtifactRef;
     use norn_ir::ArtifactEnvelope;
     let envelope = |id: &str, kind: &str, payload: Value| -> ArtifactEnvelope {
         serde_json::from_value(json!({
@@ -218,14 +218,7 @@ fn assert_schema_refusal(schema: norn_ir::source_schema::SourceSchemaIr, expecte
             serde_json::to_value(mapping).expect("mapping"),
         ),
     ];
-    let findings = check_artifact_set(
-        &artifacts,
-        &EntityArtifactSetContext {
-            registry: &std::collections::BTreeSet::new(),
-            base: &[],
-            tenant: None,
-        },
-    );
+    let findings = crate::checker_fixture::check_set(&artifacts, &[]);
     assert!(
         findings
             .iter()

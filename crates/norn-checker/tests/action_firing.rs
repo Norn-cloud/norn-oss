@@ -17,6 +17,8 @@
 //! `submit-invoice-before-approval`: `submit_invoice` on a sales order that is
 //! still `draft` is `lifecycle.validation.undeclared_write`.
 
+use crate::core_preservation_fixtures::read_json;
+use crate::ir_fixture as ir;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -28,11 +30,6 @@ use serde_json::Value;
 
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures")
-}
-
-fn read_json(path: &Path) -> Value {
-    serde_json::from_str(&fs::read_to_string(path).expect("fixture should be readable"))
-        .unwrap_or_else(|error| panic!("{} should parse: {error}", path.display()))
 }
 
 fn cases() -> Vec<(String, Value)> {
@@ -154,8 +151,8 @@ fn receipt_effect_admits_reference_and_writer_closure_but_refuses_invalid_bindin
         .as_array_mut()
         .expect("properties")
         .extend([
-            serde_json::json!({"id":"customer", "type":{"kind":"text"}}),
-            serde_json::json!({"id":"receipt_digest", "type":{"kind":"text"}}),
+            ir::primitive_property("customer", "text"),
+            ir::primitive_property("receipt_digest", "text"),
         ]);
     let mut action =
         read_json(&fixtures().join("ir/commerce-sales-order-submit-invoice.action.json"));
@@ -174,14 +171,7 @@ fn receipt_effect_admits_reference_and_writer_closure_but_refuses_invalid_bindin
             serde_json::from_value(entity.clone()).expect("entity"),
             serde_json::from_value(action.clone()).expect("action"),
         ];
-        check_artifact_set(
-            &artifacts,
-            &EntityArtifactSetContext {
-                registry: &BTreeSet::new(),
-                base: &[],
-                tenant: None,
-            },
-        )
+        crate::checker_fixture::check_set(&artifacts, &[])
     };
     assert_eq!(check(&action), [], "{:?}", check(&action));
     for target in [
@@ -218,8 +208,7 @@ fn receipt_effect_admits_reference_and_writer_closure_but_refuses_invalid_bindin
     null["payload"]["effectProgram"]["acceptReceipt"] = Value::Null;
     assert_ne!(check(&null), []);
     let mut body = action.clone();
-    body["payload"]["inputSchema"]["properties"]["receipt"] =
-        serde_json::json!({"type":"object", "properties":{}, "additionalProperties":false});
+    body["payload"]["inputSchema"]["properties"]["receipt"] = ir::empty_schema();
     assert_ne!(check(&body), []);
     let mut open = action.clone();
     open["payload"]["writes"] = serde_json::json!([]);

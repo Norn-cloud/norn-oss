@@ -1738,6 +1738,28 @@ mod tests {
         ]
     }
 
+    #[track_caller]
+    fn assert_customer_target_narrows(
+        previous: &[ArtifactEnvelope],
+        candidate: &[ArtifactEnvelope],
+    ) {
+        let diff = diff_definition_sets(previous, candidate);
+        assert!(diff.narrowing.iter().any(|item| {
+            item.kind == "link_target_narrowed"
+                && item.object_type.as_deref() == Some("commerce.Order")
+                && item.ids.len() == 1
+                && item.ids.first().is_some_and(|id| id == "customer")
+        }));
+
+        let widening = diff_definition_sets(candidate, previous);
+        assert!(
+            !widening
+                .narrowing
+                .iter()
+                .any(|item| item.kind == "link_target_narrowed")
+        );
+    }
+
     #[test]
     fn unchanged_interface_link_target_narrows_when_inherited_membership_is_removed() {
         let previous = party_interface_set(true, true);
@@ -1766,21 +1788,7 @@ mod tests {
             Some(BTreeSet::new())
         );
 
-        let diff = diff_definition_sets(&previous, &candidate);
-        assert!(diff.narrowing.iter().any(|item| {
-            item.kind == "link_target_narrowed"
-                && item.object_type.as_deref() == Some("commerce.Order")
-                && item.ids.len() == 1
-                && item.ids.first().is_some_and(|id| id == "customer")
-        }));
-
-        let widening = diff_definition_sets(&candidate, &previous);
-        assert!(
-            !widening
-                .narrowing
-                .iter()
-                .any(|item| item.kind == "link_target_narrowed")
-        );
+        assert_customer_target_narrows(&previous, &candidate);
     }
 
     #[test]
@@ -1805,21 +1813,7 @@ mod tests {
             candidate_targets,
             BTreeSet::from(["commerce.Party".to_owned()])
         );
-        let diff = diff_definition_sets(&previous, &candidate);
-        assert!(diff.narrowing.iter().any(|item| {
-            item.kind == "link_target_narrowed"
-                && item.object_type.as_deref() == Some("commerce.Order")
-                && item.ids.len() == 1
-                && item.ids.first().is_some_and(|id| id == "customer")
-        }));
-
-        let widening = diff_definition_sets(&candidate, &previous);
-        assert!(
-            !widening
-                .narrowing
-                .iter()
-                .any(|item| item.kind == "link_target_narrowed")
-        );
+        assert_customer_target_narrows(&previous, &candidate);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 #[path = "../../../registry/core/src/value_types.rs"]
 mod value_types;
 
+use crate::ir_fixture as ir;
 use std::collections::BTreeSet;
 
 use norn_checker::entity_scopes::ScopedView;
@@ -272,12 +273,9 @@ fn single_object_invariants_refuse_opaque_refs_and_cross_object_link_reads() -> 
         (
             "cross-object link read",
             json!([
-                {
-                    "name": "test.Owner",
-                    "properties": [
+                ir::object_type("test.Owner", json!([
                         { "id": "code", "type": { "kind": "ref", "name": "core.code" } }
-                    ]
-                },
+                    ])),
                 {
                     "name": "test.Item",
                     "properties": [
@@ -323,22 +321,12 @@ fn interface_envelope(
     name: &str,
     interface: &serde_json::Value,
 ) -> TestResult<ArtifactEnvelope> {
-    Ok(serde_json::from_value(json!({
-        "irVersion": "0.1",
-        "artifactId": artifact_id,
-        "kind": "entity",
-        "namespace": "toy",
-        "name": name,
-        "version": "0.1.0",
-        "lifecycle": "active",
-        "scope": {},
-        "dependencies": [],
-        "provenance": { "source": "authoring_sdk", "sourcePath": "test.ts" },
-        "payload": {
-            "entityVersion": "2.0",
-            "interface": interface
-        }
-    }))?)
+    Ok(serde_json::from_value(
+        ir::Envelope::draft(artifact_id, "entity", "toy", name, "0.1.0")
+            .active()
+            .authored(Some("test.ts"))
+            .payload(ir::interface(json!(interface))),
+    )?)
 }
 
 fn receipt_sources_for(artifacts: &[ArtifactEnvelope]) -> TestResult<ReceiptSources> {
@@ -386,11 +374,7 @@ fn retained_env_v2_decimal_binding_receipt_verifies_and_relabelling_to_v3_refuse
                 { "id": "loss", "type": { "kind": "decimal-binding", "group": "conversion" } }
             ],
             "invariants": [
-                {
-                    "id": "conserve",
-                    "expression": "self.input == self.output + self.loss",
-                    "message": "conversion balances"
-                }
+                ir::invariant("conserve", "self.input == self.output + self.loss", "conversion balances")
             ]
         }),
     )?;
@@ -476,13 +460,13 @@ fn new_env_v3_receipts_distinguish_inherited_vs_redeclared_decimal_binding_owner
     let parent = interface_envelope(
         "toy.Parent.interface",
         "Parent",
-        &json!({
-            "name": "toy.Parent",
-            "properties": [
+        &ir::object_type(
+            "toy.Parent",
+            json!([
                 { "id": "x", "type": { "kind": "decimal-binding", "group": "g" } },
                 { "id": "y", "type": { "kind": "decimal-binding", "group": "g" } }
-            ]
-        }),
+            ]),
+        ),
     )?;
     let child_inherited = interface_envelope(
         "toy.Child.interface",
@@ -567,44 +551,36 @@ fn core_commitment_and_claim_disjointness_is_enforced_by_checker() -> TestResult
         base.push(serde_json::from_str(raw)?);
     }
 
-    let promise_iface: ArtifactEnvelope = serde_json::from_value(json!({
-        "irVersion": "0.1",
-        "kind": "entity",
-        "artifactId": "test.Promise.interface",
-        "version": "0.1.0",
-        "namespace": "test",
-        "name": "Promise",
-        "lifecycle": "active",
-        "scope": {},
-        "dependencies": [],
-        "provenance": { "source": "system", "sourcePath": "tests/core_disjoint" },
-        "payload": {
-            "entityVersion": "2.0",
-            "interface": {
-                "name": "test.Promise",
-                "extends": ["core.Commitment"]
-            }
-        }
-    }))?;
-    let impossible_iface: ArtifactEnvelope = serde_json::from_value(json!({
-        "irVersion": "0.1",
-        "kind": "entity",
-        "artifactId": "test.PromiseAndClaim.interface",
-        "version": "0.1.0",
-        "namespace": "test",
-        "name": "PromiseAndClaim",
-        "lifecycle": "active",
-        "scope": {},
-        "dependencies": [],
-        "provenance": { "source": "system", "sourcePath": "tests/core_disjoint" },
-        "payload": {
-            "entityVersion": "2.0",
-            "interface": {
-                "name": "test.PromiseAndClaim",
-                "extends": ["test.Promise", "core.Claim"]
-            }
-        }
-    }))?;
+    let promise_iface: ArtifactEnvelope = serde_json::from_value(
+        ir::Envelope::draft(
+            "test.Promise.interface",
+            "entity",
+            "test",
+            "Promise",
+            "0.1.0",
+        )
+        .active()
+        .provenance(json!({ "source": "system", "sourcePath": "tests/core_disjoint" }))
+        .payload(ir::interface(json!({
+            "name": "test.Promise",
+            "extends": ["core.Commitment"]
+        }))),
+    )?;
+    let impossible_iface: ArtifactEnvelope = serde_json::from_value(
+        ir::Envelope::draft(
+            "test.PromiseAndClaim.interface",
+            "entity",
+            "test",
+            "PromiseAndClaim",
+            "0.1.0",
+        )
+        .active()
+        .provenance(json!({ "source": "system", "sourcePath": "tests/core_disjoint" }))
+        .payload(ir::interface(json!({
+            "name": "test.PromiseAndClaim",
+            "extends": ["test.Promise", "core.Claim"]
+        }))),
+    )?;
 
     let registry = BTreeSet::new();
     let findings = check_artifact_set(

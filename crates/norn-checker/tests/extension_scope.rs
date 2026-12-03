@@ -1,12 +1,12 @@
 //! Security regression suite: extension, supertype, interface, and shared
 //! property-type scope isolation across every admission consumer.
 
+use crate::checker_fixture::check_set;
+use crate::ir_fixture as ir;
 use std::collections::BTreeSet;
 
 use norn_checker::artifact_set::codes::INCOMPATIBLE_SCOPE;
-use norn_checker::{
-    Diagnostic, EntityArtifactSetContext, check_artifact_set, check_artifact_set_entity_model,
-};
+use norn_checker::{Diagnostic, EntityArtifactSetContext, check_artifact_set_entity_model};
 use norn_ir::{ArtifactEnvelope, PropertyTypeName};
 use serde_json::{Value, json};
 
@@ -32,19 +32,13 @@ pub(crate) fn envelope(
     payload: &Value,
 ) -> Result<ArtifactEnvelope, Box<dyn std::error::Error>> {
     let namespace = id.split('.').next().unwrap_or("shop");
-    decode(json!({
-        "irVersion": "0.1",
-        "artifactId": id,
-        "kind": kind,
-        "namespace": namespace,
-        "name": id,
-        "version": "1.0.0",
-        "lifecycle": "draft",
-        "scope": scope,
-        "dependencies": dependencies,
-        "provenance": { "source": "authoring_sdk" },
-        "payload": payload,
-    }))
+    decode(
+        ir::Envelope::draft(id, kind, namespace, id, "1.0.0")
+            .scoped(json!(scope))
+            .authored(None)
+            .depending_on(json!(dependencies))
+            .payload(json!(payload)),
+    )
 }
 
 pub(crate) fn base_sku(scope: &Value) -> Result<ArtifactEnvelope, Box<dyn std::error::Error>> {
@@ -53,46 +47,25 @@ pub(crate) fn base_sku(scope: &Value) -> Result<ArtifactEnvelope, Box<dyn std::e
         "entity",
         scope,
         &json!([]),
-        &json!({
-            "entityVersion": "2.0",
-            "objectType": {
-                "name": "retail.Sku",
-                "properties": [
-                    { "id": "sku_code", "type": { "kind": "text" } },
-                    { "id": "title", "type": { "kind": "text" } },
-                    {
-                        "id": "unit_price",
-                        "type": {
-                            "kind": "decimal",
-                            "scale": 2,
-                            "additivity": { "kind": "additive" }
-                        }
-                    },
-                    {
-                        "id": "status",
-                        "type": {
-                            "kind": "enum",
-                            "values": [
-                                { "value": "draft" },
-                                { "value": "active" }
-                            ]
-                        },
-                        "default": "draft"
-                    }
-                ],
-                "identity": [{ "name": "primary", "properties": ["sku_code"] }],
-                "lifecycles": [{
-                    "property": "status",
-                    "initial": ["draft"],
-                    "terminal": ["active"],
-                    "transitions": [{
-                        "id": "activate",
-                        "from": ["draft"],
-                        "to": "active"
-                    }]
-                }]
-            }
-        }),
+        &ir::entity(json!({
+            "name": "retail.Sku",
+            "properties": [
+                ir::primitive_property("sku_code", "text"),
+                ir::primitive_property("title", "text"),
+                ir::property("unit_price", json!({
+                        "kind": "decimal",
+                        "scale": 2,
+                        "additivity": { "kind": "additive" }
+                    })),
+                {
+                    "id": "status",
+                    "type": ir::enum_type(&["draft", "active"]),
+                    "default": "draft"
+                }
+            ],
+            "identity": [ir::object_type("primary", json!(["sku_code"]))],
+            "lifecycles": [ir::lifecycle("status", &["draft"], &["active"], json!([ir::transition("activate", &["draft"], "active")]))]
+        })),
     )
 }
 
@@ -104,14 +77,11 @@ pub(crate) fn partner_entity(
         "entity",
         scope,
         &json!([]),
-        &json!({
-            "entityVersion": "2.0",
-            "objectType": {
-                "name": "retail.Partner",
-                "properties": [{ "id": "code", "type": { "kind": "text" } }],
-                "identity": [{ "name": "primary", "properties": ["code"] }]
-            }
-        }),
+        &ir::entity(json!({
+            "name": "retail.Partner",
+            "properties": [ir::primitive_property("code", "text")],
+            "identity": [ir::object_type("primary", json!(["code"]))]
+        })),
     )
 }
 
@@ -124,61 +94,33 @@ pub(crate) fn sku_extension(
         "entity",
         scope,
         &json!([]),
-        &json!({
-            "entityVersion": "2.0",
-            "objectTypeExtension": {
-                "namespace": "acme",
-                "target": "retail.Sku",
-                "properties": [
-                    {
-                        "id": "acme__secret_tag",
-                        "type": { "kind": "text" },
-                        "constraints": { "nullable": true }
+        &ir::entity_extension(json!({
+            "namespace": "acme",
+            "target": "retail.Sku",
+            "properties": [
+                {
+                    "id": "acme__secret_tag",
+                    "type": { "kind": "text" },
+                    "constraints": { "nullable": true }
+                },
+                {
+                    "id": "acme__secret_amount",
+                    "type": {
+                        "kind": "decimal",
+                        "scale": 2,
+                        "additivity": { "kind": "additive" }
                     },
-                    {
-                        "id": "acme__secret_amount",
-                        "type": {
-                            "kind": "decimal",
-                            "scale": 2,
-                            "additivity": { "kind": "additive" }
-                        },
-                        "constraints": { "nullable": false },
-                        "default": "0.00"
-                    },
-                    {
-                        "id": "acme__secret_tier",
-                        "type": {
-                            "kind": "enum",
-                            "values": [
-                                { "value": "gold" },
-                                { "value": "silver" }
-                            ]
-                        },
-                        "default": "silver"
-                    }
-                ],
-                "links": [{
-                    "id": "acme__secret_partner",
-                    "target": "retail.Partner",
-                    "cardinality": { "to": "one", "from": "many" }
-                }]
-            }
-        }),
-    )
-}
-
-pub(crate) fn check_set(
-    candidates: &[ArtifactEnvelope],
-    base: &[ArtifactEnvelope],
-) -> Vec<Diagnostic> {
-    let registry = BTreeSet::<PropertyTypeName>::new();
-    check_artifact_set(
-        candidates,
-        &EntityArtifactSetContext {
-            registry: &registry,
-            base,
-            tenant: None,
-        },
+                    "constraints": { "nullable": false },
+                    "default": "0.00"
+                },
+                {
+                    "id": "acme__secret_tier",
+                    "type": ir::enum_type(&["gold", "silver"]),
+                    "default": "silver"
+                }
+            ],
+            "links": [ir::link("acme__secret_partner", "retail.Partner", "one", "many")]
+        })),
     )
 }
 
@@ -242,10 +184,7 @@ fn subtype(
         "entity",
         scope,
         &json!([]),
-        &json!({
-            "entityVersion": "2.0",
-            "objectType": { "name": name, "extends": "retail.Sku", "properties": [] }
-        }),
+        &ir::entity(json!({ "name": name, "extends": "retail.Sku", "properties": [] })),
     )
 }
 
@@ -260,16 +199,11 @@ fn reader_action(id: &str, scope: &Value) -> Result<ArtifactEnvelope, Box<dyn st
             "scopeRequired": ["orgId", "environmentId"],
             "idempotent": true,
             "ledgered": true,
-            "inputSchema": {
-                "type": "object",
-                "properties": {
+            "inputSchema": ir::closed_schema(json!({
                     "sku_code": { "type": "string" },
                     "partner_id": { "type": "string" }
-                },
-                "required": ["sku_code", "partner_id"],
-                "additionalProperties": false
-            },
-            "outputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+                }), &["sku_code", "partner_id"]),
+            "outputSchema": ir::empty_schema(),
             "effectProgram": {
                 "kind": "upsert_input_object",
                 "objectKind": "retail.Sku",
@@ -327,16 +261,11 @@ fn writer_action(id: &str, scope: &Value) -> Result<ArtifactEnvelope, Box<dyn st
             "scopeRequired": ["orgId", "environmentId"],
             "idempotent": true,
             "ledgered": true,
-            "inputSchema": {
-                "type": "object",
-                "properties": {
+            "inputSchema": ir::closed_schema(json!({
                     "sku_code": { "type": "string" },
                     "acme__secret_tag": { "type": "string" }
-                },
-                "required": ["sku_code"],
-                "additionalProperties": false
-            },
-            "outputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+                }), &["sku_code"]),
+            "outputSchema": ir::empty_schema(),
             "effectProgram": {
                 "kind": "upsert_input_object",
                 "objectKind": "retail.Sku",
@@ -353,49 +282,32 @@ fn writer_action(id: &str, scope: &Value) -> Result<ArtifactEnvelope, Box<dyn st
 }
 
 fn decide_output_schema() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
+    ir::closed_schema(
+        json!({
             "facts": {
                 "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": {
+                "items": ir::closed_schema(json!({
                         "op": { "type": "string", "enum": ["set"] },
                         "objectType": { "type": "string", "enum": ["retail.Sku"] },
                         "key": { "type": "string" },
                         "property": { "type": "string", "enum": ["acme__secret_tag"] },
                         "value": { "type": "string" }
-                    },
-                    "required": ["op", "objectType", "key", "property", "value"],
-                    "additionalProperties": false
-                }
+                    }), &["op", "objectType", "key", "property", "value"])
             },
             "commands": {
                 "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": { "actionId": { "type": "string" } },
-                    "required": ["actionId"],
-                    "additionalProperties": false
-                }
+                "items": ir::closed_schema(json!({ "actionId": { "type": "string" } }), &["actionId"])
             },
             "timers": {
                 "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": {
+                "items": ir::closed_schema(json!({
                         "timerId": { "type": "string" },
                         "dueIn": { "type": "string" }
-                    },
-                    "required": ["timerId", "dueIn"],
-                    "additionalProperties": false
-                }
+                    }), &["timerId", "dueIn"])
             }
-        },
-        "required": ["facts", "commands", "timers"],
-        "additionalProperties": false
-    })
+        }),
+        &["facts", "commands", "timers"],
+    )
 }
 
 fn decide_rule(id: &str, scope: &Value) -> Result<ArtifactEnvelope, Box<dyn std::error::Error>> {
@@ -426,41 +338,16 @@ fn decide_rule(id: &str, scope: &Value) -> Result<ArtifactEnvelope, Box<dyn std:
                     "key": { "link": { "from": "sku", "link": "acme__secret_partner" } }
                 }
             ],
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "slice": {
-                        "type": "object",
-                        "properties": {
-                            "sku": {
-                                "type": "object",
-                                "properties": { "sku_code": { "type": "string" } },
-                                "required": ["sku_code"],
-                                "additionalProperties": false
-                            },
+            "inputSchema": ir::closed_schema(json!({
+                    "slice": ir::closed_schema(json!({
+                            "sku": ir::closed_schema(json!({ "sku_code": { "type": "string" } }), &["sku_code"]),
                             "partner": {
                                 "type": "array",
-                                "items": {
-                                    "type": "object",
-                                    "properties": { "code": { "type": "string" } },
-                                    "required": ["code"],
-                                    "additionalProperties": false
-                                }
+                                "items": ir::closed_schema(json!({ "code": { "type": "string" } }), &["code"])
                             }
-                        },
-                        "required": ["sku", "partner"],
-                        "additionalProperties": false
-                    },
-                    "event": {
-                        "type": "object",
-                        "properties": { "kind": { "type": "string" } },
-                        "required": ["kind"],
-                        "additionalProperties": false
-                    }
-                },
-                "required": ["slice", "event"],
-                "additionalProperties": false
-            },
+                        }), &["sku", "partner"]),
+                    "event": ir::closed_schema(json!({ "kind": { "type": "string" } }), &["kind"])
+                }), &["slice", "event"]),
             "outputSchema": decide_output_schema(),
             "graph": {
                 "nodes": [
@@ -530,27 +417,21 @@ fn entity_model_refuses_cross_scope_interfaces_extensions_and_refs_across_all_di
             "entity",
             &narrow_a,
             &json!([]),
-            &json!({
-                "entityVersion": "2.0",
-                "interface": {
-                    "name": "retail.Auditable",
-                    "properties": [{ "id": "code", "type": { "kind": "text" } }]
-                }
-            }),
+            &ir::interface(ir::object_type(
+                "retail.Auditable",
+                json!([ir::primitive_property("code", "text")]),
+            )),
         )?;
         let impl_global = envelope(
             "retail.GlobalImpl.entity",
             "entity",
             &global,
             &json!([]),
-            &json!({
-                "entityVersion": "2.0",
-                "objectType": {
-                    "name": "retail.GlobalImpl",
-                    "implements": ["retail.Auditable"],
-                    "properties": [{ "id": "code", "type": { "kind": "text" } }]
-                }
-            }),
+            &ir::entity(json!({
+                "name": "retail.GlobalImpl",
+                "implements": ["retail.Auditable"],
+                "properties": [ir::primitive_property("code", "text")]
+            })),
         )?;
         assert!(has_scope_error(
             &check_entities(&[impl_global], &[iface_a]),
@@ -580,15 +461,12 @@ fn entity_model_refuses_cross_scope_interfaces_extensions_and_refs_across_all_di
             "entity",
             &global,
             &json!([]),
-            &json!({
-                "entityVersion": "2.0",
-                "objectType": {
-                    "name": "retail.GlobalRef",
-                    "properties": [
-                        { "id": "code", "type": { "kind": "ref", "name": "retail.secret_code" } }
-                    ]
-                }
-            }),
+            &ir::entity(ir::object_type(
+                "retail.GlobalRef",
+                json!([
+                    { "id": "code", "type": { "kind": "ref", "name": "retail.secret_code" } }
+                ]),
+            )),
         )?;
         assert!(has_scope_error(
             &check_entities(&[ref_global], &[shared_a]),
@@ -608,19 +486,12 @@ fn invariant_subtype(
         "entity",
         scope,
         &json!([]),
-        &json!({
-            "entityVersion": "2.0",
-            "objectType": {
-                "name": id,
-                "extends": "retail.Sku",
-                "properties": [],
-                "invariants": [{
-                    "id": "reads_ext",
-                    "expression": "self.acme__secret_amount >= 0",
-                    "message": "secret amount must be non-negative"
-                }]
-            }
-        }),
+        &ir::entity(json!({
+            "name": id,
+            "extends": "retail.Sku",
+            "properties": [],
+            "invariants": [ir::invariant("reads_ext", "self.acme__secret_amount >= 0", "secret amount must be non-negative")]
+        })),
     )
 }
 
@@ -782,19 +653,14 @@ fn decide_link_rule(
             "links".to_owned(),
             json!({
                 "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": {
+                "items": ir::closed_schema(json!({
                         "op": { "type": "string", "enum": ["add"] },
                         "sourceType": { "type": "string", "enum": ["retail.Sku"] },
                         "sourceKey": { "type": "string" },
                         "link": { "type": "string", "enum": ["acme__secret_partner"] },
                         "targetType": { "type": "string", "enum": ["retail.Partner"] },
                         "targetKey": { "type": "string" }
-                    },
-                    "required": ["op", "sourceType", "sourceKey", "link", "targetType", "targetKey"],
-                    "additionalProperties": false
-                }
+                    }), &["op", "sourceType", "sourceKey", "link", "targetType", "targetKey"])
             }),
         );
     }
@@ -816,32 +682,12 @@ fn decide_link_rule(
             "scopeRequired": ["orgId", "environmentId"],
             "triggers": [{ "on": "modified", "objectType": "retail.Sku" }],
             "slice": [{ "name": "sku", "objectType": "retail.Sku", "key": "triggerObject" }],
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "slice": {
-                        "type": "object",
-                        "properties": {
-                            "sku": {
-                                "type": "object",
-                                "properties": { "sku_code": { "type": "string" } },
-                                "required": ["sku_code"],
-                                "additionalProperties": false
-                            }
-                        },
-                        "required": ["sku"],
-                        "additionalProperties": false
-                    },
-                    "event": {
-                        "type": "object",
-                        "properties": { "kind": { "type": "string" } },
-                        "required": ["kind"],
-                        "additionalProperties": false
-                    }
-                },
-                "required": ["slice", "event"],
-                "additionalProperties": false
-            },
+            "inputSchema": ir::closed_schema(json!({
+                    "slice": ir::closed_schema(json!({
+                            "sku": ir::closed_schema(json!({ "sku_code": { "type": "string" } }), &["sku_code"])
+                        }), &["sku"]),
+                    "event": ir::closed_schema(json!({ "kind": { "type": "string" } }), &["kind"])
+                }), &["slice", "event"]),
             "outputSchema": output_schema,
             "graph": {
                 "nodes": [

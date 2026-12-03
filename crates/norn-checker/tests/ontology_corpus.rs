@@ -28,13 +28,9 @@
 //! To print the replayed verdicts (for review, never written into the tree):
 //! `NORN_ONTOLOGY_CORPUS_OUT=/abs/path.json cargo test -p norn-checker --test suites ontology_corpus::`.
 
-#[allow(
-    dead_code,
-    reason = "the corpus reuses a subset of the shared core-preservation fixtures"
-)]
-#[path = "support/core_preservation_fixtures.rs"]
-mod fixtures;
+use crate::core_preservation_fixtures as fixtures;
 
+use crate::ir_fixture as ir;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
@@ -141,7 +137,7 @@ fn supplemental_markings() -> Value {
 
 fn markings_entity(markings: &[(&str, &str)]) -> Value {
     let marking = |id: &str, label: &str| json!({ "id": id, "label": label, "severity": "high", "category": id, "mask": { "kind": "redacted" } });
-    json!({ "irVersion": "0.1", "artifactId": "corpus.markings.entity", "kind": "entity", "namespace": "corpus", "name": "Corpus markings", "version": "0.1.0", "lifecycle": "active", "scope": {}, "dependencies": [], "provenance": { "source": "system" }, "payload": { "entityVersion": "2.0", "markings": markings .iter() .map(|(id, label)| marking(id, label)) .collect::<Vec<_>>() } })
+    ir::Envelope::draft("corpus.markings.entity", "entity", "corpus", "Corpus markings", "0.1.0").active().payload(json!({ "entityVersion": "2.0", "markings": markings .iter() .map(|(id, label)| marking(id, label)) .collect::<Vec<_>>() }))
 }
 
 fn privacy_values() -> Vec<Value> {
@@ -639,7 +635,16 @@ fn lifecycle_rows() -> Vec<Scenario> {
 )]
 fn interface_entity(name: &str, extends: &[&str]) -> Value {
     let short = name.rsplit('.').next().expect("short name");
-    json!({ "irVersion": "0.1", "kind": "entity", "artifactId": format!("{name}.interface"), "version": "0.1.0", "namespace": "test", "name": short, "lifecycle": "active", "scope": {}, "dependencies": [], "provenance": { "source": "system", "sourcePath": "tests/ontology_corpus" }, "payload": { "entityVersion": "2.0", "interface": { "name": name, "extends": extends } } })
+    ir::Envelope::draft(
+        &format!("{name}.interface"),
+        "entity",
+        "test",
+        short,
+        "0.1.0",
+    )
+    .active()
+    .provenance(json!({ "source": "system", "sourcePath": "tests/ontology_corpus" }))
+    .payload(ir::interface(json!({ "name": name, "extends": extends })))
 }
 
 fn disjointness_rows() -> Vec<Scenario> {
@@ -683,10 +688,15 @@ fn data_base() -> Vec<Value> {
 )]
 fn data_rows() -> Vec<Scenario> {
     let mut trapped = load_pack_values("data");
-    find_mut(&mut trapped, "data.QualityCase.entity")["payload"]["objectType"]["lifecycles"][0]["transitions"] = json!([ { "id": "acknowledge", "from": ["open", "quarantined"], "to": "acknowledged" }, { "id": "quarantine", "from": ["open", "acknowledged"], "to": "quarantined" }, { "id": "resolve", "from": ["open"], "to": "resolved" } ]);
+    find_mut(&mut trapped, "data.QualityCase.entity")["payload"]["objectType"]["lifecycles"][0]["transitions"] =
+        json!([
+            ir::transition("acknowledge", &["open", "quarantined"], "acknowledged"),
+            ir::transition("quarantine", &["open", "acknowledged"], "quarantined"),
+            ir::transition("resolve", &["open"], "resolved")
+        ]);
 
     let mut weaker = load_pack_values("data");
-    weaker.push(json!({ "irVersion": "0.1", "artifactId": "data.CyclicSnapshotRecord.entity", "kind": "entity", "namespace": "data", "name": "Cyclic snapshot record", "version": "0.1.0", "lifecycle": "active", "scope": {}, "dependencies": [ { "artifactId": "data.SnapshotRecord.entity", "kind": "entity", "version": "0.1.0", "required": true } ], "provenance": { "source": "authoring_sdk", "sourcePath": "tests/ontology_corpus.rs" }, "payload": { "entityVersion": "2.0", "objectType": { "name": "data.CyclicSnapshotRecord", "extends": "data.SnapshotRecord", "role": "thing", "properties": [], "links": [{ "id": "supersedes", "target": "data.SnapshotRecord", "cardinality": { "to": "one", "from": "many" }, "acyclic": false }] } } }));
+    weaker.push(ir::Envelope::draft("data.CyclicSnapshotRecord.entity", "entity", "data", "Cyclic snapshot record", "0.1.0").active().authored(Some("tests/ontology_corpus.rs")).depending_on(json!([ ir::dependency("data.SnapshotRecord.entity", "entity", "0.1.0") ])).payload(ir::entity(json!({ "name": "data.CyclicSnapshotRecord", "extends": "data.SnapshotRecord", "role": "thing", "properties": [], "links": [{ "id": "supersedes", "target": "data.SnapshotRecord", "cardinality": { "to": "one", "from": "many" }, "acyclic": false }] }))));
 
     let mut second_hop = load_pack_values("data");
     find_mut(&mut second_hop, "data.Derivation.distinct_snapshots.law")["payload"]["response"]["expression"] =
@@ -698,7 +708,11 @@ fn data_rows() -> Vec<Scenario> {
     )
     .clone();
     replacement["artifactId"] = json!("data.DerivationLink.input_known_before_activity_end.law");
-    replacement["dependencies"] = json!([ { "artifactId": "data.DerivationLink.entity", "kind": "entity", "version": "0.1.0", "required": true } ]);
+    replacement["dependencies"] = json!([ir::dependency(
+        "data.DerivationLink.entity",
+        "entity",
+        "0.1.0"
+    )]);
     replacement["payload"]["subject"] = json!("data.DerivationLink");
     replacement["payload"]["scope"] = json!({ "root": { "kind": "entity", "id": "data.DerivationLink" }, "objectTypes": ["data.DerivationLink"] });
     replacement["payload"]["condition"] = json!("self.derivation_id != 'exempt'");
@@ -1290,7 +1304,7 @@ fn an_installed_mapping_broken_through_an_indirect_pin_is_refused() {
 )]
 #[test]
 fn an_overlay_on_a_protected_type_fails_closed() {
-    let overlay = json!({ "irVersion": "0.1", "artifactId": "acme.delivery.overlay", "kind": "customization", "namespace": "acme", "name": "Delivery overlay", "version": "0.1.0", "lifecycle": "active", "scope": {}, "dependencies": [], "provenance": { "source": "system" }, "payload": { "customizationVersion": "0.1", "customizationId": "acme.delivery.overlay", "intent": { "summary": "Relax delivery quantity", "requestedBy": "user" }, "targetArtifact": { "artifactId": "canon.Delivery.entity", "kind": "entity", "version": "0.1.0" }, "overlay": { "kind": "field", "operations": [{ "op": "update_field", "field": "quantity", "definition": {} }] }, "approval": { "required": true }, "scopeRequired": [] } });
+    let overlay = ir::Envelope::draft("acme.delivery.overlay", "customization", "acme", "Delivery overlay", "0.1.0").active().payload(json!({ "customizationVersion": "0.1", "customizationId": "acme.delivery.overlay", "intent": { "summary": "Relax delivery quantity", "requestedBy": "user" }, "targetArtifact": { "artifactId": "canon.Delivery.entity", "kind": "entity", "version": "0.1.0" }, "overlay": { "kind": "field", "operations": [{ "op": "update_field", "field": "quantity", "definition": {} }] }, "approval": { "required": true }, "scopeRequired": [] }));
     let units = closure_units();
     let mut installed = installed_for("canon", &units);
     installed.extend(units["canon"].iter().cloned());

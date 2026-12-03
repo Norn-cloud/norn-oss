@@ -1,6 +1,7 @@
 //! PRINCIPAL-INPUT-1: the admission matrix of a `decide` rule's
 //! declared principal inputs and the principal attribute catalog.
 
+use crate::ir_fixture as ir;
 use std::collections::BTreeSet;
 
 use norn_checker::{EntityArtifactSetContext, check_artifact_set};
@@ -17,35 +18,25 @@ const CONFLICT: &str = "artifact_set.policy.principal_catalog_conflict";
 const POLICY: &str = "policy.validation.invalid_payload";
 
 fn envelope(kind: &str, artifact_id: &str, payload: &Value) -> TestResult<ArtifactEnvelope> {
-    Ok(serde_json::from_value(json!({
-        "irVersion": "0.1",
-        "artifactId": artifact_id,
-        "kind": kind,
-        "namespace": "expense",
-        "name": artifact_id,
-        "version": "1.0.0",
-        "lifecycle": "draft",
-        "scope": {"orgId": "org_demo", "environmentId": "dev"},
-        "dependencies": [],
-        "provenance": {"source": "authoring_sdk", "sourcePath": "test.ts"},
-        "payload": payload
-    }))?)
+    Ok(serde_json::from_value(
+        ir::Envelope::draft(artifact_id, kind, "expense", artifact_id, "1.0.0")
+            .scoped(ir::demo_scope())
+            .authored(Some("test.ts"))
+            .payload(json!(payload)),
+    )?)
 }
 
 fn entity() -> TestResult<ArtifactEnvelope> {
     envelope(
         "entity",
         "expense.Expense.entity",
-        &json!({
-            "entityVersion": "2.0",
-            "objectType": {
-                "name": "expense.Expense",
-                "properties": [
-                    {"id": "expense_id", "type": {"kind": "text"}},
-                    {"id": "approver_confirmed", "type": {"kind": "boolean"}, "default": false}
-                ]
-            }
-        }),
+        &ir::entity(ir::object_type(
+            "expense.Expense",
+            json!([
+                ir::primitive_property("expense_id", "text"),
+                {"id": "approver_confirmed", "type": {"kind": "boolean"}, "default": false}
+            ]),
+        )),
     )
 }
 
@@ -73,7 +64,7 @@ fn policy(artifact_id: &str, entries: &Value) -> TestResult<ArtifactEnvelope> {
 }
 
 fn empty_list() -> Value {
-    json!({"type": "array", "items": {"type": "object", "additionalProperties": false, "properties": {}}})
+    json!({"type": "array", "items": ir::empty_schema()})
 }
 
 /// A decide rule that reads `principal.isApprover` and declares three inputs.
@@ -88,45 +79,26 @@ fn rule_payload() -> Value {
             {"name": "financeRoles", "kind": {"roleProfile": {"profile": "finance"}}},
             {"name": "actorId", "kind": {"attribute": {"name": "id"}}}
         ],
-        "inputSchema": {
-            "type": "object", "additionalProperties": false,
-            "required": ["slice", "event", "principal"],
-            "properties": {
-                "slice": {"type": "object", "additionalProperties": false, "properties": {}},
-                "event": {
-                    "type": "object", "additionalProperties": false, "required": ["expense_id"],
-                    "properties": {"expense_id": {"type": "string"}}
-                },
-                "principal": {
-                    "type": "object", "additionalProperties": false,
-                    "required": ["isApprover", "financeRoles", "actorId"],
-                    "properties": {
+        "inputSchema": ir::closed_schema(json!({
+                "slice": ir::empty_schema(),
+                "event": ir::closed_schema(json!({"expense_id": {"type": "string"}}), &["expense_id"]),
+                "principal": ir::closed_schema(json!({
                         "isApprover": {"type": "boolean"},
                         "financeRoles": {"type": "array", "items": {"type": "string"}},
                         "actorId": {"type": "string"}
-                    }
-                }
-            }
-        },
-        "outputSchema": {
-            "type": "object", "additionalProperties": false,
-            "required": ["facts", "commands", "timers"],
-            "properties": {
+                    }), &["isApprover", "financeRoles", "actorId"])
+            }), &["slice", "event", "principal"]),
+        "outputSchema": ir::closed_schema(json!({
                 "commands": empty_list(),
                 "timers": empty_list(),
-                "facts": {"type": "array", "items": {
-                    "type": "object", "additionalProperties": false,
-                    "required": ["op", "objectType", "key", "property", "value"],
-                    "properties": {
+                "facts": {"type": "array", "items": ir::closed_schema(json!({
                         "op": {"type": "string", "enum": ["set"]},
                         "objectType": {"type": "string", "enum": ["expense.Expense"]},
                         "key": {"type": "string"},
                         "property": {"type": "string", "enum": ["approver_confirmed"]},
                         "value": {"type": "boolean"}
-                    }
-                }}
-            }
-        },
+                    }), &["op", "objectType", "key", "property", "value"])}
+            }), &["facts", "commands", "timers"]),
         "graph": {
             "contentType": "application/vnd.gorules.decision",
             "nodes": [
@@ -376,14 +348,13 @@ fn table_rule(unary_cell: &str, standard_cell: &str) -> TestResult<Value> {
     rule_with(&[
         (
             "/inputSchema/properties/event",
-            json!({
-                "type": "object", "additionalProperties": false,
-                "required": ["expense_id", "principal_cap"],
-                "properties": {
+            ir::closed_schema(
+                json!({
                     "expense_id": {"type": "string"},
                     "principal_cap": {"type": "string"}
-                }
-            }),
+                }),
+                &["expense_id", "principal_cap"],
+            ),
         ),
         (
             "/graph/nodes/1/content/inputs",

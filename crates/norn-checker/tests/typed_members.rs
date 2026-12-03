@@ -23,6 +23,7 @@
 //! `crates/norn-ir/tests/typed_payload_roots_fixtures.rs` for the pinned
 //! hashes.
 
+use crate::ir_fixture as ir;
 use norn_checker::validate_artifact;
 use norn_ir::ArtifactEnvelope;
 use serde_json::{Value, json};
@@ -109,24 +110,21 @@ fn rule_side_effect_members_admit_only_their_empty_values() {
     const CODE: &str = "rule.validation.invalid_payload";
     const SIDE_EFFECTS: &str = "sideEffects is not allowed in deterministic RuleIR";
     const SERVICES: &str = "requiredServices are not allowed in deterministic RuleIR";
-    let legacy = json!({
-        "irVersion": "0.1",
-        "artifactId": "commerce.rule.discount_cap",
-        "kind": "rule",
-        "namespace": "commerce",
-        "name": "Discount cap",
-        "version": "0.1.0",
-        "lifecycle": "draft",
-        "scope": { "orgId": "org_demo" },
-        "dependencies": [],
-        "provenance": { "source": "authoring_sdk" },
-        "payload": {
-            "ruleId": "commerce.discount_cap",
-            "appliesTo": "order",
-            "expression": "discount <= 0.3",
-            "severity": "error"
-        }
-    });
+    let legacy = ir::Envelope::draft(
+        "commerce.rule.discount_cap",
+        "rule",
+        "commerce",
+        "Discount cap",
+        "0.1.0",
+    )
+    .scoped(json!({ "orgId": "org_demo" }))
+    .authored(None)
+    .payload(json!({
+        "ruleId": "commerce.discount_cap",
+        "appliesTo": "order",
+        "expression": "discount <= 0.3",
+        "severity": "error"
+    }));
     for (form, base) in [("modern", fixture(RULE_FIXTURE)), ("legacy", legacy)] {
         assert_eq!(findings(base.clone()), [], "{form}");
         let mut rule = base.clone();
