@@ -380,7 +380,8 @@ fn check_artifact_set_ring0_phases_using(
     let (resolved_ok, pre_ux_set, mut post_ux_set): (bool, Vec<Diagnostic>, Vec<Diagnostic>) =
         match resolve_artifact_set(&norm, &base) {
             Ok(_resolved) => {
-                let (pre_ux, post_ux) = resolved_set_findings(&norm, &base, &ctx);
+                let (pre_ux, post_ux) =
+                    resolved_set_findings(&norm, &base, &ctx, (context.base, artifacts));
                 (true, pre_ux, post_ux)
             }
             Err(resolution) => (
@@ -418,6 +419,7 @@ fn resolved_set_findings(
     norm: &[ArtifactEnvelope],
     base: &[ArtifactEnvelope],
     ctx: &EntityArtifactSetContext<'_>,
+    raw_pins: (&[ArtifactEnvelope], &[ArtifactEnvelope]),
 ) -> (Vec<Diagnostic>, Vec<Diagnostic>) {
     let mut views = AdmissionViews::new(norm, base, ctx.registry);
     (
@@ -459,6 +461,7 @@ fn resolved_set_findings(
             .chain(crate::core_preservation::check_core_preservation_set_in(
                 norm,
                 ctx,
+                raw_pins,
                 views.registered(),
             ))
             .chain(crate::labels::check_label_set(norm, base, views.plain()))
