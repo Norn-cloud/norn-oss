@@ -77,6 +77,7 @@ mod env_index;
 mod error;
 mod expression;
 mod fuel;
+mod fuel_core;
 pub mod graph;
 mod literals;
 mod reads;

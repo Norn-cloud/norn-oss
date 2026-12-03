@@ -7,6 +7,8 @@ use std::collections::BTreeMap;
 use norn_ir::ObjectTypeName;
 use norn_ir::entitlement::Entitlement;
 
+use crate::scope_core::{ScopeDimension, ScopeDimensions, collect_dimensions};
+
 /// The closed set of actor kinds ().
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ActorKind {
@@ -111,21 +113,30 @@ impl EntitlementCatalog {
 impl ScopeKey {
     /// `(attribute, value)` for every present dimension, `org` first.
     pub(crate) fn dimensions(&self) -> Vec<(&'static str, &str)> {
-        let mut out = vec![("org", self.org.as_str())];
-        for (name, value) in self.optional_dimensions() {
-            if let Some(value) = value {
-                out.push((name, value));
-            }
-        }
-        out
+        collect_dimensions(ScopeDimensions {
+            org: self.org.as_str(),
+            tenant: self.tenant.as_deref(),
+            workspace: self.workspace.as_deref(),
+            environment: self.environment.as_deref(),
+            business_unit: self.business_unit.as_deref(),
+        })
+        .into_iter()
+        .map(|(dimension, value)| (dimension.label(), value))
+        .collect()
     }
 
     pub(crate) fn optional_dimensions(&self) -> [(&'static str, Option<&str>); 4] {
         [
-            ("tenant", self.tenant.as_deref()),
-            ("workspace", self.workspace.as_deref()),
-            ("environment", self.environment.as_deref()),
-            ("businessUnit", self.business_unit.as_deref()),
+            (ScopeDimension::Tenant.label(), self.tenant.as_deref()),
+            (ScopeDimension::Workspace.label(), self.workspace.as_deref()),
+            (
+                ScopeDimension::Environment.label(),
+                self.environment.as_deref(),
+            ),
+            (
+                ScopeDimension::BusinessUnit.label(),
+                self.business_unit.as_deref(),
+            ),
         ]
     }
 

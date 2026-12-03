@@ -8,14 +8,13 @@
 
 use norn_ir::ResourceLimitProfile;
 
+use crate::fuel_core::FuelState;
 use crate::{EvaluationAttempt, EvaluationBudget, ExprError};
 
 /// The operation units one turn may spend across every evaluation it runs.
 #[derive(Debug, PartialEq, Eq)]
 pub struct TurnFuel {
-    limit: u64,
-    spent: u64,
-    exhausted: bool,
+    state: FuelState,
 }
 
 impl Default for TurnFuel {
@@ -31,9 +30,7 @@ impl TurnFuel {
     #[must_use]
     pub const fn new(limit: u64) -> Self {
         Self {
-            limit,
-            spent: 0,
-            exhausted: false,
+            state: FuelState::new(limit),
         }
     }
 
@@ -53,19 +50,19 @@ impl TurnFuel {
     /// The tank's fixed limit.
     #[must_use]
     pub const fn limit(&self) -> u64 {
-        self.limit
+        self.state.limit
     }
 
     /// Units spent so far (never above [`Self::limit`]).
     #[must_use]
     pub const fn spent(&self) -> u64 {
-        self.spent
+        self.state.spent
     }
 
     /// Units still available.
     #[must_use]
     pub const fn remaining(&self) -> u64 {
-        self.limit.saturating_sub(self.spent)
+        self.state.remaining()
     }
 
     /// The budget one evaluation may borrow: exactly the remainder.
@@ -84,9 +81,7 @@ impl TurnFuel {
     ) -> EvaluationAttempt {
         let budget = self.lend();
         let attempt = evaluate(budget);
-        self.spent = self
-            .spent
-            .saturating_add(attempt.units_used.min(budget.units()));
+        self.burn(attempt.units_used.min(budget.units()));
         attempt
     }
 
@@ -98,26 +93,18 @@ impl TurnFuel {
     /// Exhaustion is terminal: the tank is drained, so every later charge or
     /// evaluation in the turn refuses too.
     pub fn charge(&mut self, units: u64) -> Result<(), ExprError> {
-        if !self.exhausted
-            && let Some(needed) = self.spent.checked_add(units)
-            && needed <= self.limit
-        {
-            self.spent = needed;
-            return Ok(());
-        }
-        let used = self.spent.saturating_add(units);
-        self.exhausted = true;
-        self.spent = self.limit;
-        Err(ExprError::BudgetExhausted {
-            limit: self.limit,
-            used,
-        })
+        self.state
+            .charge(units)
+            .map_err(|used| ExprError::BudgetExhausted {
+                limit: self.limit(),
+                used,
+            })
     }
 
     /// Spends up to `units` for work already admitted against
     /// [`Self::remaining`], saturating at the limit (never refunds).
     pub fn burn(&mut self, units: u64) {
-        self.spent = self.spent.saturating_add(units).min(self.limit);
+        self.state.burn(units);
     }
 
     /// Charges a sort of `len` items up front at [`sort_cost`], so the
