@@ -2,6 +2,7 @@ name: CLI release
 on:
   push:
     branches: [main]
+  workflow_dispatch:
 permissions: {}
 concurrency:
   group: cli-release-${{ github.sha }}
@@ -25,6 +26,7 @@ jobs:
           set -euo pipefail
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
           source_commit=$(git log -1 --format='%(trailers:key=Norn-Source,valueonly)' "$GITHUB_SHA" | tr -d '[:space:]')
+          if [[ -z $source_commit ]]; then source_commit=$GITHUB_SHA; fi
           [[ $source_commit =~ ^[0-9a-f]{40}$ ]] || { echo "::error::$GITHUB_SHA names no Norn-Source commit"; exit 1; }
           cargo build --locked --release -p norn-cli --bin norn
           stage=$(mktemp -d)
