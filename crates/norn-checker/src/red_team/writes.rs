@@ -73,7 +73,7 @@ fn is_inherently_bounded(prop_type: &PropertyType, field_schema: &norn_ir::JsonV
         if obj.get("const").is_some() {
             return true;
         }
-        if obj.get("type").and_then(norn_ir::JsonValue::as_str) == Some("boolean") {
+        if obj.get("type").and_then(norn_ir::JsonValue::as_string) == Some("boolean") {
             return true;
         }
         if obj
