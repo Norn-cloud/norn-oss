@@ -301,35 +301,20 @@ fn a_load_the_cell_splits_is_charged_per_commit_and_resumes() {
     assert_eq!(item_label(&host, &principals), json!("L99"));
 }
 
-/// S3: a hosted load whose 100-row page starts with four one-member
-/// runs the cell refuses (each record's bundle is disputed by a conflicting
-/// capture of the same source event) spends a page attempt and a fallback
-/// on each, its whole budget, before the valid run. The continuation resumes
-/// after those runs, so it never re-attempts them: the load finishes, the
-/// four stay quarantined as evidence and the rest land.
 #[test]
-fn a_load_resumes_after_the_runs_it_refused() {
-    let (reported, quarantined, landed, calls) = load_past_disputes(&[0, 1, 2, 3], 96);
-    assert!(calls > 1, "the first load stopped at its budget");
-    assert_eq!((reported, quarantined, landed), (100, 4, 96));
+fn a_load_resumes_past_disputed_and_repeated_runs() {
+    for (disputed, valid, exp) in [
+        (&[0, 1, 2, 3][..], 96, (100, 4, 96)),
+        (&[0; 5][..], 87, (92, 5, 87)),
+    ] {
+        let (rep, quar, land, calls) = load_past_disputes(disputed, valid);
+        assert!(
+            calls > 1 && (rep, quar, land) == exp,
+            "{calls} {rep}/{quar}/{land}"
+        );
+    }
 }
 
-/// S3: the same disputed observation five times over and 87 valid
-/// rows, 92 in all, so a call's budget leaves an odd nine commits: four
-/// refused runs spend eight and the fifth's attempt the ninth. The stop
-/// resumes at that run's own row, not the first row repeating its
-/// observation id, so every continuation makes progress.
-#[test]
-fn a_load_resumes_past_a_repeated_refused_observation() {
-    let (reported, quarantined, landed, calls) = load_past_disputes(&[0; 5], 87);
-    assert!(calls > 1, "the first load stopped at its budget");
-    assert_eq!((reported, quarantined, landed), (92, 5, 87));
-}
-
-/// Load `disputed` (the disputed records' numbers, in batch order, each a
-/// run the cell refuses) then `valid` rows through the hosted route, each
-/// call resuming at the `next` the last answered, in at most nine calls;
-/// the rows reported, quarantined and landed, and the calls.
 #[allow(
     clippy::arithmetic_side_effects,
     reason = "bounded test counters, as in a #[test] body"
@@ -340,22 +325,21 @@ fn load_past_disputes(disputed: &[usize], valid: usize) -> (u64, u64, u64, u32) 
         .as_array()
         .unwrap()
         .iter()
-        .find(|row| row["dataset"] == "Warehouse Lot Balance")
+        .find(|r| r["dataset"] == "Warehouse Lot Balance")
         .unwrap()
         .clone();
-    let row = |name: String, key: String, quantity: i64| {
-        let mut row = holding.clone();
-        row["record"]["name"] = json!(name);
-        row["record"]["custom_norn_ref"] = json!(key);
-        row["record"]["quantity"] = json!(quantity);
-        row
+    let row = |name: String, key: String, qty: i64| {
+        let mut r = holding.clone();
+        r["record"]["name"] = json!(name);
+        r["record"]["custom_norn_ref"] = json!(key);
+        r["record"]["quantity"] = json!(qty);
+        r
     };
-    // The refused rows key one holding, so each is a run of its own.
-    let refused = |k: usize, quantity: i64| {
+    let refused = |k: usize, q: i64| {
         row(
             format!("SYN-disputed-{k}"),
             "demo/holding/disputed".into(),
-            quantity,
+            q,
         )
     };
     let mut snapshot: Vec<Value> = disputed.iter().map(|&k| refused(k, 1)).collect();
@@ -366,9 +350,9 @@ fn load_past_disputes(disputed: &[usize], valid: usize) -> (u64, u64, u64, u32) 
             2,
         )
     }));
-    let parse = |snapshot: &[Value]| {
+    let parse = |snap: &[Value]| {
         norn_cell_do::recorded::Recorded::parse(
-            &json!({ "profile": export["profile"], "snapshot": snapshot }),
+            &json!({"profile": export["profile"], "snapshot": snap}),
         )
         .unwrap()
         .observations()
@@ -380,35 +364,33 @@ fn load_past_disputes(disputed: &[usize], valid: usize) -> (u64, u64, u64, u32) 
     distinct.sort_unstable();
     distinct.dedup();
     let first: Vec<Value> = distinct.iter().map(|&k| refused(k, 1)).collect();
-    let conflicting: Vec<Value> = distinct.iter().map(|&k| refused(k, 9)).collect();
-    for ((raw, input), (other, _)) in parse(&first).iter().zip(parse(&conflicting)) {
-        store.inject_mapping_bundle(raw, input).unwrap();
-        store.inject_mapping_bundle(&other, input).unwrap();
+    let conflict: Vec<Value> = distinct.iter().map(|&k| refused(k, 9)).collect();
+    for ((raw, inp), (other, _)) in parse(&first).iter().zip(parse(&conflict)) {
+        store.inject_mapping_bundle(raw, inp).unwrap();
+        store.inject_mapping_bundle(&other, inp).unwrap();
     }
     let policy = ReadPolicy::compile(store.model().object_types(), &scope, &DEMO_GRANTS).unwrap();
     let principals = FixturePrincipals::new(DEMO_FIXTURES, policy.caller());
-    let host = DevHost::from_store(store, scope, |command| command.payload.clone())
+    let host = DevHost::from_store(store, scope, |c| c.payload.clone())
         .unwrap()
         .with_authorizer(policy);
-    let mut connect = connect();
-    let mut from = 0_usize;
-    let (mut reported, mut landed, mut quarantined, mut calls) = (0_u64, 0_u64, 0_u64, 0_u32);
+    let (mut connect, mut from) = (connect(), 0_usize);
+    let (mut rep, mut land, mut quar, mut calls) = (0_u64, 0_u64, 0_u64, 0_u32);
     while from < snapshot.len() {
-        let body =
-            json!({ "profile": export["profile"], "snapshot": snapshot[from..] }).to_string();
-        let (status, loaded) = load(&mut connect, &host, &principals, ADMIN, &body);
-        assert_eq!(status, 200, "{loaded}");
-        reported += loaded["rows"].as_u64().unwrap();
-        landed += loaded["landed"].as_u64().unwrap() + loaded["alreadyLanded"].as_u64().unwrap();
-        quarantined += loaded["quarantined"].as_u64().unwrap();
+        let body = json!({"profile": export["profile"], "snapshot": snapshot[from..]}).to_string();
+        let (s, l) = load(&mut connect, &host, &principals, ADMIN, &body);
+        assert_eq!(s, 200, "{l}");
+        rep += l["rows"].as_u64().unwrap();
+        land += l["landed"].as_u64().unwrap() + l["alreadyLanded"].as_u64().unwrap();
+        quar += l["quarantined"].as_u64().unwrap();
         calls += 1;
-        assert!(calls < 10, "a continuation always makes progress: {loaded}");
-        match loaded["next"].as_u64() {
-            Some(next) => from += usize::try_from(next).unwrap(),
+        assert!(calls < 10, "{l}");
+        match l["next"].as_u64() {
+            Some(n) => from += usize::try_from(n).unwrap(),
             None => from = snapshot.len(),
         }
     }
-    (reported, quarantined, landed, calls)
+    (rep, quar, land, calls)
 }
 
 /// S8: a malformed field nearly as large as a dev request is retained once
@@ -663,77 +645,38 @@ fn verified_upload_ingests_json_and_csv_into_admitted_mapping_with_real_clock_an
     const REAL_MS: u64 = 1_796_294_400_000; // 2026-12-03T10:40:00Z
     let ((host, principals), mut connect) = (host(), connect());
     let defs_before = host.active_definitions_version().unwrap();
-    let complete = |c: &mut Connect, name: &str, ct: &str, bytes: &[u8], now_ms: u64| {
-        let b = json!({"fileName": name, "contentType": ct, "size": bytes.len()}).to_string();
-        let (s1, begun) = post_admin(c, &host, &principals, "/v1/uploads:begin", &b, now_ms, None);
-        assert_eq!(s1, 200, "{begun}");
-        let id = begun["uploadId"].as_str().unwrap().to_owned();
-        let (s2, done) = post_admin(
-            c,
-            &host,
-            &principals,
-            &format!("/v1/uploads/{id}:complete"),
-            "{}",
-            now_ms,
-            Some(bytes),
-        );
-        assert_eq!(s2, 200, "{done}");
-        (id, done["sha256"].as_str().unwrap().to_owned())
+    let mut call = |p: &str, b: &str, t: u64, f: Option<&[u8]>| {
+        post_admin(&mut connect, &host, &principals, p, b, t, f)
     };
     let csv = b"name,custom_norn_ref,label,role\nUPLOAD-PARTY-1,demo/party/upload-1,Uploaded Owner,owner\nUPLOAD-PARTY-BAD,demo/party/upload-bad,,\n";
-    let (csv_id, csv_sha) = complete(&mut connect, "parties.csv", "text/csv", csv, REAL_MS);
-    let ingest_path = format!("/v1/uploads/{csv_id}:ingest");
+    let b = json!({"fileName": "p.csv", "contentType": "text/csv", "size": csv.len()}).to_string();
+    let (s, begun) = call("/v1/uploads:begin", &b, REAL_MS, None);
+    let csv_id = begun["uploadId"].as_str().unwrap().to_owned();
+    let (s2, done) = call(
+        &format!("/v1/uploads/{csv_id}:complete"),
+        "{}",
+        REAL_MS,
+        Some(csv),
+    );
+    assert!(s == 200 && s2 == 200, "{begun} {done}");
+    let csv_sha = done["sha256"].as_str().unwrap().to_owned();
+    let ip = format!("/v1/uploads/{csv_id}:ingest");
     let req = json!({"mapping": "erpnext.three.mapping", "dataset": "Party", "sha256": csv_sha})
         .to_string();
-    let (s, tam) = post_admin(
-        &mut connect,
-        &host,
-        &principals,
-        &ingest_path,
-        &req,
-        REAL_MS,
-        Some(b"name,custom_norn_ref,label,role\nTAMPERED,x,y,owner\n"),
-    );
-    assert!(s == 409 && tam["code"] == "upload.changed", "{tam}");
+    let bad_bytes = b"name,custom_norn_ref,label,role\nTAMPERED,x,y,owner\n";
     let bad_pin = json!({"mapping": "erpnext.three.mapping", "mappingSha256": "0".repeat(64), "dataset": "Party"}).to_string();
-    let (s, mis) = post_admin(
-        &mut connect,
-        &host,
-        &principals,
-        &ingest_path,
-        &bad_pin,
-        REAL_MS,
-        Some(csv),
-    );
-    assert!(
-        s == 409 && mis["code"] == "upload.mapping_mismatch",
-        "{mis}"
-    );
     let missing = json!({"mapping": "unknown.mapping", "dataset": "Party"}).to_string();
-    let (s, un) = post_admin(
-        &mut connect,
-        &host,
-        &principals,
-        &ingest_path,
-        &missing,
-        REAL_MS,
-        Some(csv),
-    );
+    for (body, bytes, exp_s, exp_c) in [
+        (&req, bad_bytes.as_slice(), 409, "upload.changed"),
+        (&bad_pin, csv.as_slice(), 409, "upload.mapping_mismatch"),
+        (&missing, csv.as_slice(), 422, "upload.mapping_not_admitted"),
+    ] {
+        let (st, v) = call(&ip, body, REAL_MS, Some(bytes));
+        assert!(st == exp_s && v["code"] == exp_c, "{v}");
+    }
+    let (st, res) = call(&ip, &req, REAL_MS, Some(csv));
     assert!(
-        s == 422 && un["code"] == "upload.mapping_not_admitted",
-        "{un}"
-    );
-    let (s, res) = post_admin(
-        &mut connect,
-        &host,
-        &principals,
-        &ingest_path,
-        &req,
-        REAL_MS,
-        Some(csv),
-    );
-    assert!(
-        s == 200 && res["mapping"] == "erpnext.three.mapping" && res["sha256"] == csv_sha,
+        st == 200 && res["mapping"] == "erpnext.three.mapping" && res["sha256"] == csv_sha,
         "{res}"
     );
     assert!(
@@ -744,53 +687,42 @@ fn verified_upload_ingests_json_and_csv_into_admitted_mapping_with_real_clock_an
     );
     assert_eq!(host.active_definitions_version().unwrap(), defs_before);
     let map_sha = res["mappingSha256"].as_str().unwrap().to_owned();
-    let jbytes = json!({"snapshot": [{"dataset": "Party", "record": {"name": "UPLOAD-PARTY-2", "custom_norn_ref": "demo/party/upload-2", "label": "JSON Custodian", "role": "custodian"}}]}).to_string();
-    let (jid, jsha) = complete(
-        &mut connect,
-        "parties.json",
-        "application/json",
-        jbytes.as_bytes(),
+    let jb = json!({"snapshot": [{"dataset": "Party", "record": {"name": "UPLOAD-PARTY-2", "custom_norn_ref": "demo/party/upload-2", "label": "JSON Custodian", "role": "custodian"}}]}).to_string();
+    let b2 = json!({"fileName": "p.json", "contentType": "application/json", "size": jb.len()})
+        .to_string();
+    let (s, jb1) = call("/v1/uploads:begin", &b2, REAL_MS + 60_000, None);
+    let jid = jb1["uploadId"].as_str().unwrap().to_owned();
+    let (s2, jd) = call(
+        &format!("/v1/uploads/{jid}:complete"),
+        "{}",
         REAL_MS + 60_000,
+        Some(jb.as_bytes()),
     );
-    let jreq =
-        json!({"mapping": "erpnext.three.mapping", "mappingSha256": map_sha, "sha256": jsha})
-            .to_string();
-    let (s, jres) = post_admin(
-        &mut connect,
-        &host,
-        &principals,
+    assert!(s == 200 && s2 == 200, "{jb1} {jd}");
+    let jreq = json!({"mapping": "erpnext.three.mapping", "mappingSha256": map_sha, "sha256": jd["sha256"]}).to_string();
+    let (s, jr) = call(
         &format!("/v1/uploads/{jid}:ingest"),
         &jreq,
         REAL_MS + 60_000,
-        Some(jbytes.as_bytes()),
+        Some(jb.as_bytes()),
     );
     assert!(
         s == 200
-            && jres["landed"] == 1
-            && jres["quarantined"] == 0
-            && jres["capturedAt"] == "2026-12-03T10:41:00Z",
-        "{jres}"
+            && jr["landed"] == 1
+            && jr["quarantined"] == 0
+            && jr["capturedAt"] == "2026-12-03T10:41:00Z",
+        "{jr}"
     );
-    let b = json!({"fileName": "u.csv", "contentType": "text/csv", "size": csv.len()}).to_string();
-    let (s, begun) = post_admin(
-        &mut connect,
-        &host,
-        &principals,
-        "/v1/uploads:begin",
-        &b,
-        REAL_MS,
-        None,
-    );
-    assert_eq!(s, 200);
-    let uid = begun["uploadId"].as_str().unwrap();
-    let (s, uc) = post_admin(
-        &mut connect,
-        &host,
-        &principals,
+    let (s, ub) = call("/v1/uploads:begin", &b, REAL_MS, None);
+    let uid = ub["uploadId"].as_str().unwrap();
+    let (s2, uc) = call(
         &format!("/v1/uploads/{uid}:ingest"),
         &json!({"mapping": "erpnext.three.mapping", "dataset": "Party"}).to_string(),
         REAL_MS,
         Some(csv),
     );
-    assert!(s == 409 && uc["code"] == "upload.not_completed", "{uc}");
+    assert!(
+        s == 200 && s2 == 409 && uc["code"] == "upload.not_completed",
+        "{uc}"
+    );
 }
