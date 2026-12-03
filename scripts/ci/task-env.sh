@@ -11,7 +11,7 @@ ensure_tool() {
 ensure_nextest() {
   local found
   found=$(cargo nextest --version 2> /dev/null | head -n 1 || true)
-  [[ $found == 'cargo-nextest 0.9.150 '* ]] || missing_tool cargo-nextest 0.9.150 "${found:-none}"
+  [[ $found == 'cargo-nextest 0.9.152 '* ]] || missing_tool cargo-nextest 0.9.152 "${found:-none}"
 }
 upstream=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/norn-moon.XXXXXX")
 trap 'rm -rf -- "$upstream" "$PYTHONPYCACHEPREFIX"' EXIT
@@ -20,7 +20,7 @@ guard=(--manifest-path crates/norn-skeleton-guard/Cargo.toml)
 nextest=(cargo nextest --profile ci)
 
 use_jsonschema() {
-  command -v uv > /dev/null 2>&1 || missing_tool uv 0.13.7
+  command -v uv > /dev/null 2>&1 || missing_tool uv 0.13.10
   [[ -x $upstream/venv/bin/python3 ]] || uv venv --quiet --python python3 "$upstream/venv"
   export PATH="$upstream/venv/bin:$PATH"
   uv pip install --quiet --python "$upstream/venv/bin/python3" jsonschema==4.25.1 PyYAML==6.0.3

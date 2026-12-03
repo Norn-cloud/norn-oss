@@ -7,14 +7,8 @@ set -euo pipefail
 source scripts/ci/task-env.sh
 use_jsonschema
 bash scripts/ci/install-python-tools.sh "$upstream/py-tools"
-"$upstream/py-tools/ruff" check --isolated --select E9,F,B \
-  scripts/ci/name_gate.py scripts/ci/test_name_gate.py \
-  scripts/ci/rust_shards.py scripts/ci/test_rust_shards.py \
-  scripts/ci/rivetkit_channel.py scripts/ci/test_rivetkit_channel.py
-"$upstream/py-tools/ty" check \
-  scripts/ci/name_gate.py scripts/ci/test_name_gate.py \
-  scripts/ci/rust_shards.py scripts/ci/test_rust_shards.py \
-  scripts/ci/rivetkit_channel.py scripts/ci/test_rivetkit_channel.py
+"$upstream/py-tools/ruff" check --isolated --select E9,F,B scripts/ci/*.py
+"$upstream/py-tools/ty" check scripts/ci/*.py
 python3 -I scripts/ci/test_name_gate.py
 python3 -I scripts/ci/name_gate.py tree
 python3 -I scripts/ci/moon_crates.py --check

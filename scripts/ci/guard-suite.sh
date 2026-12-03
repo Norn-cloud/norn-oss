@@ -26,7 +26,7 @@ crates/norn-checker/scripts/non-code-literals-shrink-only.sh "$base_sha"
 rustup toolchain install nightly-2026-08-18 --profile minimal --no-self-update
 ensure_tool cargo-public-api 0.52.0 cargo-public-api
 crates/norn-skeleton-guard/scripts/public-api-boundary.sh nightly-2026-08-18
-ensure_tool cargo-deny 0.19.0 cargo-deny
+ensure_tool cargo-deny 0.22.2 cargo-deny
 cargo deny --locked check
 cargo deny --locked "${guard[@]}" check --config deny.toml
 ensure_nextest

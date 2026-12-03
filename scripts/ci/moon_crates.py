@@ -187,7 +187,7 @@ def plan(root: Path) -> dict[str, str]:
     existing = {source: project for project, source in _hand_written_projects(workspace).items()}
     ids = {name: existing.get(member, name) for name, (member, _) in graph.items()}
     taken = set(existing.values())
-    for name, project in ids.items():
+    for _name, project in ids.items():
         if project not in existing.values() and project in taken:
             raise Drift(f"{WORKSPACE}: project id {project} is already used for another source")
     entries = [f'  {ids[name]}: "{member}"' for name, (member, _) in sorted(graph.items())
