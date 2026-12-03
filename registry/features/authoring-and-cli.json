@@ -6,11 +6,11 @@
   },
   "domain": "authoring-and-cli",
   "title": "Native Authoring & CLI Surface",
-  "summary": "All native Rust `norn` CLI subcommands (`crates/norn-cli/src/`) and TypeScript authoring CLI subcommands (`tools/norn-ts/src/cli.ts`): in-process TypeScript/Python authoring compilation, formatting, profiling, checker admission, explain, dev/init/seed/setup/codegen, offline eval, OpenAPI/source-digest contracts, hosted cell plan/apply, source pull, and MCP.",
+  "summary": "All native Rust `norn` CLI subcommands (`crates/norn-cli/src/`) and TypeScript authoring CLI subcommands (`tools/norn-ts/src/cli.ts`): in-process TypeScript authoring compilation, formatting, profiling, checker admission, explain, dev/init/seed/setup/codegen, offline eval, OpenAPI/source-digest contracts, hosted cell plan/apply, source pull, and MCP.",
   "features": [
     {
       "id": "cli-authoring-compile-and-format",
-      "title": "Native TypeScript/Python authoring compile, format, profile, question, and dashboard CLI",
+      "title": "Native TypeScript authoring compile, format, profile, question, and dashboard CLI",
       "domain": "authoring-and-cli",
       "specContracts": [
         "docs/authoring/README.md",
@@ -34,10 +34,8 @@
         "crates/norn-cli/src/main.rs",
         "crates/norn-cli/src/authoring/mod.rs",
         "crates/norn-cli/src/authoring/ts.rs",
-        "crates/norn-cli/src/authoring/py.rs",
         "crates/norn-cli/src/authoring/fmt.rs",
         "crates/norn-authoring/src/lib.rs",
-        "crates/norn-authoring-py/src/lib.rs",
         "tools/norn-ts/src"
       ],
       "invariants": [

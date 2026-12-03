@@ -43,10 +43,10 @@ pub(crate) struct CheckArgs {
     /// Checker context JSON (registry, base and tenant layers); optional when `--org`/`--env` or `norn.json` scope is known.
     #[arg(long)]
     pub(crate) context: Option<PathBuf>,
-    /// Repeatable base pack path (artifact JSON file, JSON artifact directory, or `.ts`/`.py` authoring source) merged into `context.base`.
+    /// Repeatable base pack path (artifact JSON file, JSON artifact directory, or `.ts` authoring source) merged into `context.base`.
     #[arg(long)]
     pub(crate) base: Vec<PathBuf>,
-    /// `TypeScript` (`.ts`) or Python (`.py`) authoring file or directory to compile and check in-process.
+    /// `TypeScript` (`.ts`, `.tsx`) authoring file or directory to compile and check in-process.
     #[arg(
         long,
         conflicts_with = "artifacts",
@@ -96,9 +96,9 @@ pub(crate) enum Command {
     Cell(cell::CellArgs),
     /// Read a configured source and print sealed raw observations.
     Source(source::SourceArgs),
-    /// Compile typed `TypeScript` (`.ts`) or Python (`.py`) authoring sources to canonical JSON IR.
+    /// Compile typed `TypeScript` (`.ts`, `.tsx`) authoring sources to canonical JSON IR.
     Compile(authoring::CompileArgs),
-    /// Format typed `TypeScript` (`.ts`, `.tsx`) and Python (`.py`) authoring sources in-process.
+    /// Format typed `TypeScript` (`.ts`, `.tsx`) authoring sources in-process.
     Fmt(authoring::FmtArgs),
     /// Check a `TypeScript` authoring file against the `norn-effect` profile.
     Profile(authoring::ProfileArgs),
@@ -129,7 +129,7 @@ pub(crate) enum Command {
     },
     /// Check a JSON artifact array or native authoring source using the shared checker and resource limits.
     #[command(
-        long_about = "Check a JSON artifact array or native TypeScript/Python authoring source using the shared checker and resource limits. Pass --artifacts <FILE|DIR> with --org <ID> --env <ID> (or norn.json scope, or --context <FILE>) for compiled IR, or --source <PATH> [--org <ID> --env <ID>] to compile and check in-process (supply both --org and --env, or omit both to read scope from norn.json). Output is concise text by default; --format compact prints minimal JSON and --format json (or --json) the lossless checker report. A refused report retains diagnostic codes, source locations, remediation and receipt/profile pins. Checking never installs definitions."
+        long_about = "Check a JSON artifact array or native TypeScript authoring source using the shared checker and resource limits. Pass --artifacts <FILE|DIR> with --org <ID> --env <ID> (or norn.json scope, or --context <FILE>) for compiled IR, or --source <PATH> [--org <ID> --env <ID>] to compile and check in-process (supply both --org and --env, or omit both to read scope from norn.json). Output is concise text by default; --format compact prints minimal JSON and --format json (or --json) the lossless checker report. A refused report retains diagnostic codes, source locations, remediation and receipt/profile pins. Checking never installs definitions."
     )]
     Check(CheckArgs),
     /// Evaluate an admitted decision, with its sub-decision closure, over

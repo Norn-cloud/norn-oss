@@ -198,13 +198,13 @@ pub(crate) struct TestArgs {
     /// Print the canonical JSON Schema for `norn test` scenario files and exit.
     #[arg(long)]
     pub(crate) schema: bool,
-    /// Default authoring source (`.ts`/`.py` file or directory) when a scenario omits `pack`.
+    /// Default authoring source (`.ts` file or directory) when a scenario omits `pack`.
     #[arg(long, conflicts_with = "artifacts")]
     pub(crate) source: Option<PathBuf>,
     /// Default compiled JSON artifact file or directory when a scenario omits `pack`.
     #[arg(long, conflicts_with = "source")]
     pub(crate) artifacts: Option<PathBuf>,
-    /// Base pack(s) (JSON or `TypeScript`/Python) installed before the app pack.
+    /// Base pack(s) (JSON or `TypeScript`) installed before the app pack.
     #[arg(long = "base")]
     pub(crate) base: Vec<PathBuf>,
     /// Default organization scope when a scenario omits `org`.

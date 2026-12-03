@@ -41,4 +41,3 @@ while IFS=$'\t' read -r pkg flag target; do
     cargo test --locked --no-run -p "$pkg" "$flag"
   fi
 done <<< "$runnable_docs_raw"
-python3 tools/norn-py/run_tests.py

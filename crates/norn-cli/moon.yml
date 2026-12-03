@@ -3,7 +3,6 @@ tags: [rust-crate]
 dependsOn:
   - norn-api
   - norn-authoring
-  - norn-authoring-py
   - wasm
   - norn-decisions
   - norn-expr

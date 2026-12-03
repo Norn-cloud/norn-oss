@@ -591,56 +591,29 @@ mod tests {
     }
 
     #[test]
-    fn compiles_python_and_ts_source_into_raw_artifacts_for_cell_push() -> TestResult {
-        let scratch = Scratch::new("compile-source")?;
-        let py_file = scratch.write(
-            "item.py",
-            r#"from __future__ import annotations
-
-from norn_py import Concept, Field, KeySpec
-
-
-class Item(
-    Concept,
-    name="demo.Item",
-    title="Item",
-    version="0.1.0",
-    identity=(KeySpec("primary", ("id",)),),
-):
-    id: Field[str]
-    label: Field[str]
-"#,
-        )?;
-
+    fn compiles_ts_source_into_raw_artifacts_for_cell_push() -> TestResult {
         let mut req = base_target();
         req.url = Some("http://127.0.0.1:8787".to_owned());
         req.org = Some("org_push".to_owned());
         req.env = Some("staging".to_owned());
-        req.source = Some(py_file.clone());
+        let ts_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/norn-ts");
+        let crm_ts = ts_root.join("fixtures/definitions/crm.source.ts");
+        req.source = Some(crm_ts.clone());
         let resolved = resolve_target(&req)?;
-        let py_artifacts = compile_source_artifacts(&py_file, &resolved, false, None)?;
-        assert_eq!(py_artifacts.len(), 1);
-        let first_py: Value =
-            serde_json::from_str(py_artifacts.first().ok_or("expected artifact")?.get())?;
+        let ts_artifacts = compile_source_artifacts(&crm_ts, &resolved, false, Some(&ts_root))?;
+        assert!(ts_artifacts.len() >= 2);
+        let first: Value =
+            serde_json::from_str(ts_artifacts.first().ok_or("expected artifact")?.get())?;
         assert_eq!(
-            first_py.get("artifactId").and_then(Value::as_str),
-            Some("demo.Item.entity")
-        );
-        assert_eq!(
-            first_py.pointer("/scope/orgId").and_then(Value::as_str),
+            first.pointer("/scope/orgId").and_then(Value::as_str),
             Some("org_push")
         );
         assert_eq!(
-            first_py
+            first
                 .pointer("/scope/environmentId")
                 .and_then(Value::as_str),
             Some("staging")
         );
-
-        let ts_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/norn-ts");
-        let crm_ts = ts_root.join("fixtures/definitions/crm.source.ts");
-        let ts_artifacts = compile_source_artifacts(&crm_ts, &resolved, false, Some(&ts_root))?;
-        assert!(ts_artifacts.len() >= 2);
         Ok(())
     }
 

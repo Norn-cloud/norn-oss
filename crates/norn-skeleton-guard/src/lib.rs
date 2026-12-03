@@ -207,7 +207,6 @@ pub const CRATES: &[CrateRule] = &[
         &[
             "norn-api",
             "norn-authoring",
-            "norn-authoring-py",
             "norn-checker-wasm",
             "norn-ir",
             "norn-expr",
@@ -230,13 +229,6 @@ pub const CRATES: &[CrateRule] = &[
         ring: Ring::One,
         allowed_norn: &["norn-ir", "norn-decisions", "norn-expr"],
         dev_only_norn: &["norn-checker"],
-        third_party: &[],
-    },
-    CrateRule {
-        name: "norn-authoring-py",
-        ring: Ring::One,
-        allowed_norn: &["norn-canonical", "norn-ir"],
-        dev_only_norn: &[],
         third_party: &[],
     },
     CrateRule {

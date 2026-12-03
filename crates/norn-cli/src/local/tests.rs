@@ -452,37 +452,13 @@ fn norn_test_runs_crm_ts_pack_actions_clock_authz_reads_and_plan_apply() -> Test
 }
 
 #[test]
-fn norn_test_runs_example_scenarios() -> TestResult {
-    let scratch = TempWorkspace::new("py-hr")?;
-    let hr_path = scratch.write(
-        "hr.scenario.json",
-        &json!({
-            "name": "hr-pilot-python",
-            "steps": [
-                {
-                    "op": "defs",
-                    "actor": { "userId": "u1", "roles": ["viewer"] },
-                    "expect": { "ok": true, "minDefinitions": 7, "version": 2 }
-                }
-            ]
-        })
-        .to_string(),
-    )?;
-    let rows = [
-        (
-            "hr-pilot-python",
-            hr_path,
-            Some(repo_root().join("tools/norn-py/examples/hr_pilot.py")),
-            vec![repo_root().join("registry/core/artifacts/core.units.json")],
-        ),
-        (
-            "shift roster: solver receipt retained, refused when forged, published once",
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("examples/shift-roster/roster.scenario.json"),
-            None,
-            Vec::new(),
-        ),
-    ];
+fn norn_test_runs_example_scenarios() {
+    let rows = [(
+        "shift roster: solver receipt retained, refused when forged, published once",
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/shift-roster/roster.scenario.json"),
+        None,
+        Vec::new(),
+    )];
     for (name, scenario, source, base) in rows {
         let output = execute_test(&TestArgs {
             scenarios: vec![scenario],
@@ -505,7 +481,6 @@ fn norn_test_runs_example_scenarios() -> TestResult {
             output.stdout
         );
     }
-    Ok(())
 }
 
 #[test]

@@ -1,8 +1,7 @@
 //! Pack loading for local cell runtimes (`norn test` and `norn dev`).
 //!
 //! Loads compiled JSON artifact files/directories (bounded, no symlinks) or
-//! compiles `.ts`/`.py` authoring sources in-process via `norn-authoring` /
-//! `norn-authoring-py`, keeping `--base` layers strictly separate from tenant
+//! compiles `.ts` authoring sources in-process via `norn-authoring`, keeping `--base` layers strictly separate from tenant
 //! app artifacts and enforcing one aggregate byte budget across all packs.
 
 use std::collections::BTreeSet;
@@ -230,7 +229,7 @@ pub(crate) fn load_pack_input(
     }
 }
 
-/// Compile `.ts`/`.py` sources through the real `norn compile` handler confined inside
+/// Compile `.ts` sources through the real `norn compile` handler confined inside
 /// `boundary_root`: TypeScript imports, `tools/norn-ts` discovery and the zero-CI walk never
 /// look outside it.
 fn compile_source_confined(

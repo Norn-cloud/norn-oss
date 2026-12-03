@@ -13,5 +13,3 @@ python3 -I scripts/ci/test_affected.py
 python3 -I scripts/ci/test_rust_shards.py
 bash scripts/ci/ascent-no-clock-dependency-tree.sh --self-test
 PYTHONPATH="$PWD/sdks/python/regression" python3 sdks/python/regression/test_receipt.py
-PYTHONPATH="$PWD/tools/norn-py" python3 -m unittest discover -s tools/norn-py/tests -t tools/norn-py/tests
-python3 tools/norn-py/run_tests.py
