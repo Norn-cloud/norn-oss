@@ -689,14 +689,14 @@ fn implementing(name: &str, interfaces: &[&str], properties: &Value) -> Value {
 #[test]
 fn c1_observation_is_never_a_change() {
     let text = json!({ "kind": "text" });
-    let null = json!({ "nullable": true });
+    let nullable = json!({ "nullable": true });
     let observation_props = json!([
         { "id": "observation_id", "type": text },
         { "id": "source_system", "type": text },
         { "id": "source_record", "type": text },
-        { "id": "phenomenon_time", "type": { "kind": "json-ext" }, "constraints": null },
-        { "id": "result_time", "type": { "kind": "integer" }, "constraints": null },
-        { "id": "knowledge_frontier", "type": { "kind": "integer" }, "constraints": null },
+        { "id": "phenomenon_time", "type": { "kind": "json-ext" }, "constraints": nullable },
+        { "id": "result_time", "type": { "kind": "integer" }, "constraints": nullable },
+        { "id": "knowledge_frontier", "type": { "kind": "integer" }, "constraints": nullable },
     ]);
     assert_eq!(
         check(

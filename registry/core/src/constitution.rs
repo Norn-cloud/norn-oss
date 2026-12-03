@@ -406,7 +406,7 @@ fn actor_kinds() -> Vec<&'static str> {
 /// from [`CommitAttributionProjection`], [`ActorKind`] and [`VerifiedDelegation`].
 fn principal() -> Value {
     #[allow(dead_code, reason = "compile-time shape check only")]
-    fn delegation_shape(delegation: &VerifiedDelegation) {
+    fn delegation_shape(delegation: VerifiedDelegation) {
         match delegation {
             VerifiedDelegation::Direct => {}
         }
