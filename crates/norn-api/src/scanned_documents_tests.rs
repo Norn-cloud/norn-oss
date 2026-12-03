@@ -331,7 +331,13 @@ impl crate::object_routes::ObjectAccess for ScanAccess {
         if denied {
             return Err(read_denied());
         }
-        let mut request = Disclosure.collection_access(scope, actor, capability, object_type)?;
+        let mut request = <Disclosure as QuestionRuntime<NativeEngine>>::collection_access(
+            &Disclosure,
+            scope,
+            actor,
+            capability,
+            object_type,
+        )?;
         if let Some(row) = row {
             let resource = request.resource_mut();
             resource.object_type.clone_from(&row.object_type);
