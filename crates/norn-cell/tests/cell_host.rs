@@ -2635,7 +2635,10 @@ fn bounded_link_reads_refuse_phantoms_and_version_changes() {
         mutation: LinkMutation::Remove,
     }]))
     .expect("link removed");
-    cell.commit(lw_commit(vec![add(observed[0].version.0 + 1)]))
+    cell.commit(lw_commit(vec![add(observed[0]
+        .version
+        .0
+        .saturating_add(1))]))
         .expect("same target re-added with a new version");
     let aba = cell
         .commit(CellCommit {

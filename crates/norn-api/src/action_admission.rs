@@ -14,6 +14,15 @@ pub fn prepare_action_model(model: &norn_cell::Model) -> Result<norn_cell::Model
     prepare(model, false, false, false)
 }
 
+/// Whether a cell's stored model serves `norn.ObservedTombstone` records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObservedTombstone {
+    /// No tombstone record type is registered in the stored model.
+    Absent,
+    /// `norn.ObservedTombstone` is registered for mapping deletes.
+    Served,
+}
+
 /// What a cell's stored model serves, which the model of every later
 /// revision keeps (DEFS-REOPEN-1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,7 +35,7 @@ pub struct Serving {
     pub principal_inputs: bool,
     pub function_commands: bool,
     /// The kernel's `norn.ObservedTombstone` record type for mapping deletes.
-    pub observed_tombstone: bool,
+    pub observed_tombstone: ObservedTombstone,
 }
 
 impl Serving {
@@ -35,8 +44,14 @@ impl Serving {
         actions: true,
         principal_inputs: false,
         function_commands: false,
-        observed_tombstone: false,
+        observed_tombstone: ObservedTombstone::Absent,
     };
+
+    /// Whether this model serves `norn.ObservedTombstone`.
+    #[must_use]
+    pub const fn serves_observed_tombstone(self) -> bool {
+        matches!(self.observed_tombstone, ObservedTombstone::Served)
+    }
 
     /// What `model` serves.
     #[must_use]
@@ -44,6 +59,9 @@ impl Serving {
         let call_record = model
             .object_types()
             .find(|declared| declared.name.as_str() == norn_kernel::ACTION_CALL_TYPE);
+        let has_tombstone = model.object_types().any(|declared| {
+            declared.name.as_str() == norn_kernel::snapshot_observe::OBSERVED_TOMBSTONE_TYPE
+        });
         Self {
             actions: call_record.is_some(),
             principal_inputs: call_record.is_some_and(|record| {
@@ -55,9 +73,11 @@ impl Serving {
             function_commands: model.object_types().any(|declared| {
                 declared.name.as_str() == norn_cell::function_receipt::FUNCTION_COMMAND_TYPE
             }),
-            observed_tombstone: model.object_types().any(|declared| {
-                declared.name.as_str() == norn_kernel::snapshot_observe::OBSERVED_TOMBSTONE_TYPE
-            }),
+            observed_tombstone: if has_tombstone {
+                ObservedTombstone::Served
+            } else {
+                ObservedTombstone::Absent
+            },
         }
     }
 }
@@ -100,7 +120,7 @@ pub fn prepare_action_model_keeping(
         model,
         declares_principal_inputs(artifacts) || kept.principal_inputs,
         accepts_function_receipts(artifacts) || kept.function_commands,
-        declares_mappings(artifacts) || kept.observed_tombstone,
+        declares_mappings(artifacts) || kept.serves_observed_tombstone(),
     )
 }
 
@@ -711,7 +731,7 @@ mod tests {
                 actions: true,
                 principal_inputs: true,
                 function_commands: false,
-                observed_tombstone: false,
+                observed_tombstone: ObservedTombstone::Absent,
             }
         );
         let props = call_record_properties(&recorded);
@@ -754,7 +774,7 @@ mod tests {
         let with_mapping =
             prepare_action_model_for(&model, std::slice::from_ref(&mapping)).expect("mapped");
         assert!(with_mapping.has_type(norn_kernel::snapshot_observe::OBSERVED_TOMBSTONE_TYPE));
-        assert!(Serving::of(&with_mapping).observed_tombstone);
+        assert!(Serving::of(&with_mapping).serves_observed_tombstone());
         for expected in [&plain_model, &with_mapping] {
             let reopened = prepare_action_model_installed(
                 &model,

@@ -30,37 +30,13 @@ pub(crate) const DISPUTE_RESOLUTION: &str = "_norn_dispute_resolution";
 
 /// DDL statements for storage version 13's frontier and resolution indexes.
 pub(crate) const DDL: &[&str] = &[
-    r#"CREATE TABLE IF NOT EXISTS "_norn_link_claim_frontier" (
-  "claim_id" TEXT NOT NULL PRIMARY KEY,
-  "contribution_id" TEXT NOT NULL,
-  "source_scope" TEXT NOT NULL,
-  "source_type" TEXT NOT NULL,
-  "source_key" TEXT NOT NULL,
-  "role" TEXT NOT NULL,
-  "target_type" TEXT,
-  "target_key" TEXT,
-  "observation_id" TEXT NOT NULL,
-  "commit_seq" INTEGER NOT NULL,
-  "claim_ordinal" INTEGER NOT NULL,
-  "source_version" TEXT NOT NULL,
-  "version_kind" TEXT NOT NULL,
-  "event_keys_json" TEXT NOT NULL,
-  "active" INTEGER NOT NULL DEFAULT 1,
-  "claim_json" TEXT NOT NULL
-)"#,
+    r#"CREATE TABLE IF NOT EXISTS "_norn_link_claim_frontier" ("claim_id" TEXT NOT NULL PRIMARY KEY, "contribution_id" TEXT NOT NULL, "source_scope" TEXT NOT NULL, "source_type" TEXT NOT NULL, "source_key" TEXT NOT NULL, "role" TEXT NOT NULL, "target_type" TEXT, "target_key" TEXT, "observation_id" TEXT NOT NULL, "commit_seq" INTEGER NOT NULL, "claim_ordinal" INTEGER NOT NULL, "source_version" TEXT NOT NULL, "version_kind" TEXT NOT NULL, "event_keys_json" TEXT NOT NULL, "active" INTEGER NOT NULL DEFAULT 1, "claim_json" TEXT NOT NULL)"#,
     r#"CREATE INDEX IF NOT EXISTS "_norn_link_claim_frontier/contribution" ON "_norn_link_claim_frontier" ("contribution_id", "active", "commit_seq", "claim_ordinal")"#,
     r#"CREATE INDEX IF NOT EXISTS "_norn_link_claim_frontier/source_role" ON "_norn_link_claim_frontier" ("source_key", "role", "commit_seq", "claim_ordinal") WHERE "active" = 1"#,
     r#"CREATE INDEX IF NOT EXISTS "_norn_link_claim_frontier/target" ON "_norn_link_claim_frontier" ("target_key", "source_key", "role") WHERE "active" = 1 AND "target_key" IS NOT NULL"#,
     r#"CREATE INDEX IF NOT EXISTS "_norn_link_claim_frontier/observation" ON "_norn_link_claim_frontier" ("observation_id")"#,
     r#"CREATE INDEX IF NOT EXISTS "_norn_link_claim_frontier/delete_withdrawal" ON "_norn_link_claim_frontier" ("source_scope", "source_type", "source_key", "commit_seq") WHERE "target_key" IS NULL AND json_extract("claim_json", '$.provenance.transform') LIKE '%#delete'"#,
-    r#"CREATE TABLE IF NOT EXISTS "_norn_dispute_resolution" (
-  "dispute_id" TEXT NOT NULL PRIMARY KEY,
-  "decision" TEXT NOT NULL CHECK ("decision" IN ('accept-first', 'accept-second-as-correction', 'reject')),
-  "actor" TEXT NOT NULL,
-  "reason" TEXT NOT NULL,
-  "commit_seq" INTEGER NOT NULL,
-  "receipt_hash" TEXT NOT NULL
-)"#,
+    r#"CREATE TABLE IF NOT EXISTS "_norn_dispute_resolution" ("dispute_id" TEXT NOT NULL PRIMARY KEY, "decision" TEXT NOT NULL CHECK ("decision" IN ('accept-first', 'accept-second-as-correction', 'reject')), "actor" TEXT NOT NULL, "reason" TEXT NOT NULL, "commit_seq" INTEGER NOT NULL, "receipt_hash" TEXT NOT NULL)"#,
     r#"CREATE INDEX IF NOT EXISTS "_norn_ledger/dispute_resolved" ON "_norn_ledger" ("world", json_extract("event", '$.disputeId'), "commit_seq") WHERE json_extract("event", '$.op') = 'dispute_resolved'"#,
     r#"CREATE INDEX IF NOT EXISTS "_norn_ledger/observed_deleted" ON "_norn_ledger" ("world", json_extract("event", '$.key.objectType'), json_extract("event", '$.key.key'), "commit_seq") WHERE json_extract("event", '$.op') = 'observed_deleted'"#,
     r#"CREATE INDEX IF NOT EXISTS "_norn_receipt/noop_observation" ON "_norn_receipt" ("world", "commit_seq") WHERE json_extract("receipt", '$.consumed.kind') = 'observation' AND (json_array_length(json_extract("receipt", '$.written')) = 0 OR json_extract("receipt", '$.consumed.observationId') LIKE 'mapping-page:%')"#,
@@ -800,6 +776,20 @@ const SELECT_FRONTIER_COLS: &str = "\"claim_id\", \"contribution_id\", \"commit_
      \"source_version\", \"version_kind\", \"event_keys_json\", \"active\", \"claim_json\"";
 
 impl<E: SqlEngine> StoreReader<'_, E> {
+    fn frontier_corrupt(reason: &str) -> CellError {
+        CellError::LedgerCorrupt {
+            seq: 0,
+            reason: reason.to_owned(),
+        }
+    }
+
+    fn data_version_changed(&self, before: Option<u64>) -> Result<bool, CellError> {
+        Ok(match before {
+            Some(dv) => self.conn.external_data_version()? != Some(dv),
+            None => false,
+        })
+    }
+
     pub(crate) fn ensure_frontier_consistent(&self) -> Result<Option<u64>, CellError> {
         self.check_live()?;
         let Some(scrub) = self.live_scrub.filter(|_| {
@@ -813,28 +803,22 @@ impl<E: SqlEngine> StoreReader<'_, E> {
                 return Ok(dv_before);
             }
             let check = frontier_has_drift(self);
-            let dv_after = dv_before
-                .map(|_| self.conn.external_data_version())
-                .transpose()?
-                .flatten();
-            if dv_after != dv_before {
+            if self.data_version_changed(dv_before)? {
                 continue;
             }
             if check? {
-                return Err(CellError::LedgerCorrupt {
-                    seq: 0,
-                    reason: "link claim frontier drifted on open cell".to_owned(),
-                });
+                return Err(Self::frontier_corrupt(
+                    "link claim frontier drifted on open cell",
+                ));
             }
             if let Some(dv) = dv_before {
                 scrub.borrow_mut().set_frontier_checked_dv(dv);
             }
             return Ok(dv_before);
         }
-        Err(CellError::LedgerCorrupt {
-            seq: 0,
-            reason: "concurrent external writes prevented consistent frontier check".to_owned(),
-        })
+        Err(Self::frontier_corrupt(
+            "concurrent external writes prevented consistent frontier check",
+        ))
     }
 
     pub(crate) fn read_frontier_consistent<T>(
@@ -844,18 +828,13 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         for _ in 0..8 {
             let dv_before = self.ensure_frontier_consistent()?;
             let result = query()?;
-            let dv_after = dv_before
-                .map(|_| self.conn.external_data_version())
-                .transpose()?
-                .flatten();
-            if dv_after == dv_before {
+            if !self.data_version_changed(dv_before)? {
                 return Ok(result);
             }
         }
-        Err(CellError::LedgerCorrupt {
-            seq: 0,
-            reason: "concurrent external writes prevented consistent frontier read".to_owned(),
-        })
+        Err(Self::frontier_corrupt(
+            "concurrent external writes prevented consistent frontier read",
+        ))
     }
 
     fn query_frontier_raw(

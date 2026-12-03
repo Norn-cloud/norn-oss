@@ -1363,25 +1363,25 @@ fn pre_v13_accept_first_export_replay_variants() {
         dir.path().join("v1_s.sqlite"),
         dir.path().join("v1_u.sqlite"),
     );
-    let mut c = setup_with(&src, referring);
-    seed(&mut c, &["b"]);
-    let (fid, _) = inj(&mut c, &a1, "e1", "1", "upsert");
+    let mut cell = setup_with(&src, referring);
+    seed(&mut cell, &["b"]);
+    let (fid, _) = inj(&mut cell, &a1, "e1", "1", "upsert");
     let (c1, c2, c3) = (
-        bad(&mut c, "a", "C1", None, "e1", "1"),
-        bad(&mut c, "a", "C2", None, "e1", "1"),
-        bad(&mut c, "a", "C3", None, "e1", "1"),
+        bad(&mut cell, "a", "C1", None, "e1", "1"),
+        bad(&mut cell, "a", "C2", None, "e1", "1"),
+        bad(&mut cell, "a", "C3", None, "e1", "1"),
     );
-    let m = c.store().model().clone();
-    drop(c);
+    let model = cell.store().model().clone();
+    drop(cell);
     let pre = replay_pre_v13(
         &src,
         &up_p,
-        &m,
+        &model,
         &[&fid, &c1, &c2, &c3],
         &[&fid, &c2, &c3],
         &c1,
     );
-    let mut uc = open_cell(&up_p, m);
+    let mut uc = open_cell(&up_p, model);
     let (r2, r3, r1) = (
         res(&mut uc, &c2, AcceptFirst),
         res(&mut uc, &c3, AcceptFirst),
@@ -1408,32 +1408,32 @@ fn pre_v13_accept_first_export_replay_variants() {
     );
 
     for (tag, keep_c1, with_c2) in [("v2", false, false), ("v3", true, true)] {
-        let (s, u) = (
+        let (src_p, up_path) = (
             dir.path().join(format!("{tag}s.sqlite")),
             dir.path().join(format!("{tag}u.sqlite")),
         );
-        let mut c = setup_with(&s, referring);
-        seed(&mut c, &["b"]);
-        let (f, _) = inj(&mut c, &a1, "e1", "1", "upsert");
-        let x1 = bad(&mut c, "a", "C1", None, "e1", "1");
-        let x2 = with_c2.then(|| bad(&mut c, "a", "C2", None, "e1", "1"));
-        let m = c.store().model().clone();
-        drop(c);
-        let mut strip = vec![f.as_str()];
+        let mut cell = setup_with(&src_p, referring);
+        seed(&mut cell, &["b"]);
+        let (first_id, _) = inj(&mut cell, &a1, "e1", "1", "upsert");
+        let x1 = bad(&mut cell, "a", "C1", None, "e1", "1");
+        let x2 = with_c2.then(|| bad(&mut cell, "a", "C2", None, "e1", "1"));
+        let model = cell.store().model().clone();
+        drop(cell);
+        let mut strip = vec![first_id.as_str()];
         if !keep_c1 {
             strip.push(x1.as_str());
         }
-        let mut rest = vec![f.as_str()];
+        let mut rest = vec![first_id.as_str()];
         if let Some(ref id2) = x2 {
             strip.push(id2.as_str());
             rest.push(id2.as_str());
         }
-        replay_pre_v13(&s, &u, &m, &strip, &rest, &x1);
-        let mut uc = open_cell(&u, m);
-        let r = res(&mut uc, x2.as_deref().unwrap_or(&x1), AcceptFirst);
+        replay_pre_v13(&src_p, &up_path, &model, &strip, &rest, &x1);
+        let mut uc = open_cell(&up_path, model);
+        let out = res(&mut uc, x2.as_deref().unwrap_or(&x1), AcceptFirst);
         let (recs, head) = export_all(&uc);
-        assert_eq!(pend_count(&recs, r.commit_seq, &f), 1);
-        assert!(is_pend(&rebuild_mem(&recs, &head), &f));
+        assert_eq!(pend_count(&recs, out.commit_seq, &first_id), 1);
+        assert!(is_pend(&rebuild_mem(&recs, &head), &first_id));
     }
 }
 
@@ -1680,8 +1680,10 @@ fn hidden_inbox_rows_and_open_cell_frontier_tampering_fail_closed() {
     );
     let conn3 = sq(&p3);
     for sql in [
-        "UPDATE \"_norn_link_claim_frontier\" SET \"active\" = 0 WHERE \"observation_id\" = ?1",
-        "DELETE FROM \"_norn_link_claim_frontier\" WHERE \"observation_id\" = ?1",
+        "UPDATE \"_norn_link_claim_frontier\" SET \"active\" = 0 \
+         WHERE \"observation_id\" = ?1 AND \"role\" = 'refers'",
+        "DELETE FROM \"_norn_link_claim_frontier\" \
+         WHERE \"observation_id\" = ?1 AND \"role\" = 'refers'",
     ] {
         assert_eq!(conn3.execute(sql, params![&obs_p2]).expect("t"), 1);
         assert_corrupt(c3.process_mapping_bundle(&ret_id));

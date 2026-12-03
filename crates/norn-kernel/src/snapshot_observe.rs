@@ -803,9 +803,9 @@ impl ObservationAuthorization {
                 ObservedSourceOwner::from_provenance(&claim.provenance),
             ));
             self.prepared_items = self.prepared_items.saturating_add(1);
-            if !commit.writes.iter().any(|w| w.key == key) {
-                self.observed_reads.push(source);
-            }
+        }
+        if !commit.writes.iter().any(|w| w.key == key) && !self.observed_reads.contains(&source) {
+            self.observed_reads.push(source);
         }
         if let Some(target) = &target {
             self.reference_targets.insert(target.clone());
@@ -2274,8 +2274,14 @@ pub fn prepare_observed_delete(
         .ok_or_else(|| ObservationRefusal::NotInSlice {
             key: tombstone.clone(),
         })?;
+    let source_read = || FactExpectation {
+        key: key.clone(),
+        expected: original.version,
+    };
     let unchanged = || -> Result<PreparedObservation, ObservationRefusal> {
-        let authorization = ObservationAuthorization::for_source(key, original.version, provenance);
+        let mut authorization =
+            ObservationAuthorization::for_source(key, original.version, provenance);
+        authorization.observed_reads.push(source_read());
         Ok(PreparedObservation {
             commit: CellCommit {
                 consumes: turn.consumes.clone(),
@@ -2341,6 +2347,8 @@ pub fn prepare_observed_delete(
         };
         let failures = evaluate_observed_invariants(catalog, key, values)?;
         authorization.authorize(catalog, write, provenance, &turn.id, &failures)?;
+    } else {
+        authorization.observed_reads.push(source_read());
     }
     if !reachable && let Some(write) = writes.first() {
         authorization.authorize(catalog, write, provenance, &turn.id, &[])?;

@@ -222,29 +222,27 @@ fn verify_dispute_resolution_links<E: 'static, C, I, S: SqlEngine>(
         None => !is_pending,
         _ => false,
     };
-    if !consumes_ok {
-        return Err(CommitError::Host(CellError::MappingBundleMismatch));
-    }
+    let mismatch = || CommitError::Host(CellError::MappingBundleMismatch);
     let [event] = dispute_events else {
-        return Err(CommitError::Host(CellError::MappingBundleMismatch));
+        return Err(mismatch());
     };
     let field = |k| event.get(k).and_then(norn_ir::RuntimeValue::as_str);
-    if field("disputeId") != Some(dispute_id)
+    if !consumes_ok
+        || field("disputeId") != Some(dispute_id)
         || field("decision") != Some(proof.decision().as_str())
         || field("actor") != Some(proof.actor())
         || field("reason") != Some(proof.reason())
     {
-        return Err(CommitError::Host(CellError::MappingBundleMismatch));
+        return Err(mismatch());
     }
     if proof.decision() == crate::mapping_dispute_resolve::DisputeDecision::AcceptSecondAsCorrection
     {
         let incoming = dispute.incoming_bundle();
-        if reader
+        let active = reader
             .active_definitions_version()
-            .map_err(CommitError::Host)?
-            != Some(incoming.definitions_version)
-        {
-            return Err(CommitError::Host(CellError::MappingBundleMismatch));
+            .map_err(CommitError::Host)?;
+        if active != Some(incoming.definitions_version) {
+            return Err(mismatch());
         }
         if !incoming.diagnostics.is_empty() {
             return Err(CommitError::Host(CellError::UnsupportedMappingProfile));
