@@ -2146,6 +2146,25 @@ pub struct ObservedDelete<'a> {
     pub provenance: &'a InstanceProvenance,
 }
 
+/// Prepare an audit-only superseded delete item that emits
+/// [`ObservationEvent::ObservedDeleteSuperseded`] without mutating state while
+/// counting toward the observation snapshot's bounded prepared-item envelope.
+#[must_use]
+pub fn prepare_observed_delete_superseded(
+    key: FactKey,
+    provenance: InstanceProvenance,
+    turn: &DecisionTurn,
+) -> PreparedObservation {
+    PreparedObservation {
+        commit: CellCommit {
+            consumes: turn.consumes.clone(),
+            events: vec![ObservationEvent::ObservedDeleteSuperseded { key, provenance }],
+            ..CellCommit::empty()
+        },
+        authorization: ObservationAuthorization::empty(),
+    }
+}
+
 /// Prepare a source delete against the read slice, which must hold the
 /// object and its [`tombstone_key`].
 ///

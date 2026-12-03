@@ -14,7 +14,8 @@ use norn_ir::mapping::{MappedDelete, ObservedLinkClaim};
 use norn_ir::provenance::UtcTimestamp;
 use norn_ir::{RuntimeObject, RuntimeValue};
 use norn_kernel::snapshot_observe::{
-    OBSERVED_TOMBSTONE_TYPE, ObservedDelete, prepare_observed_delete, tombstone_key,
+    OBSERVED_TOMBSTONE_TYPE, ObservedDelete, prepare_observed_delete,
+    prepare_observed_delete_superseded, tombstone_key,
 };
 use norn_kernel::{
     CellCommit, DecisionTurn, FactKey, FactSlice, FactState, FactVersion, ObservationAuthorization,
@@ -80,12 +81,15 @@ pub(crate) fn prepare_mapping_deletes<E: SqlEngine>(
         return Ok(());
     }
     if has_newer_or_incomparable_landed_source_version(reader, bundle)? {
-        commit.events.extend(bundle.deletes.iter().map(|delete| {
-            ObservationEvent::ObservedDeleteSuperseded {
-                key: FactKey::new(delete.object_type.as_str(), &delete.key),
-                provenance: delete.provenance.clone(),
-            }
-        }));
+        for delete in &bundle.deletes {
+            prepare_observed_delete_superseded(
+                FactKey::new(delete.object_type.as_str(), &delete.key),
+                delete.provenance.clone(),
+                turn,
+            )
+            .append_to(commit, authorization)
+            .map_err(|e| CellError::ObservationPreparation(Box::new(e)))?;
+        }
         return Ok(());
     }
     let has_tombstone = reader.model().has_type(OBSERVED_TOMBSTONE_TYPE);
