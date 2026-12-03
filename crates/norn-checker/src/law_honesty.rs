@@ -41,7 +41,7 @@ pub enum LawProofStatus {
     FrameProved,
     /// Discharged by exhaustive finite-state checking (`LIFE-SOUND` / `finite.rs`).
     ExhaustiveFinite,
-    /// Discharged by bounded model checking (e.g. Quint / Apalache).
+    /// Discharged by bounded model checking (Quint checked by Veil).
     BoundedChecked,
     /// Discharged by a checked proof (`CONS-LINEAR-1` / Aeneas / Lean).
     CheckedProof,

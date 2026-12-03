@@ -2142,6 +2142,7 @@ const CAPABILITIES: [(ReadCapability, &str); 3] = [
 /// The caller's decision per read capability, with the grant-table role that
 /// grants each permitted one.
 fn caller_decisions(
+    table: &'static crate::policy::GrantTable,
     roles: &[String],
     decisions: &[(ReadCapability, Result<(), Refusal>)],
 ) -> BTreeMap<&'static str, AccessDecision> {
@@ -2149,13 +2150,13 @@ fn caller_decisions(
         .iter()
         .zip(CAPABILITIES)
         .map(|((capability, decided), (_, name))| {
-            let rule = DEMO_GRANTS
+            let rule = table
                 .entries
                 .iter()
                 .find(|(role, granted)| {
                     roles.iter().any(|held| held == role) && granted.contains(capability)
                 })
-                .map(|(role, _)| format!("{}:{role}", DEMO_GRANTS.version));
+                .map(|(role, _)| format!("{}:{role}", table.version));
             let decision = if decided.is_ok() { "permit" } else { "deny" };
             (
                 name,
@@ -2280,7 +2281,8 @@ fn access_document<E: SqlEngine>(
             .find_map(|(_, decided)| decided.err())
             .unwrap_or_else(|| Refusal::invalid("the cell publishes no collection")));
     };
-    let capabilities = caller_decisions(&caller.roles, &decisions);
+    let table = explainer.map_or(&DEMO_GRANTS, |explainer| explainer.reads.grant_table());
+    let capabilities = caller_decisions(table, &caller.roles, &decisions);
     let roles = match asked.as_deref() {
         None => None,
         // The caller must read the collection's population to be told who
@@ -2304,7 +2306,7 @@ fn access_document<E: SqlEngine>(
             role_table: caller.role_table,
         },
         policy: READ_POLICY_ID,
-        grant_table: DEMO_GRANTS.version,
+        grant_table: table.version,
         capabilities,
         object_type: asked,
         roles,

@@ -406,6 +406,7 @@ pub struct Tenant<E: SqlEngine> {
     scope: CellScope,
     base: TrustedBase,
     table: &'static GrantTable,
+    role_table: Option<&'static str>,
     caller: Arc<CallerSlot>,
     kinds: DefinitionKinds,
     open: OpenEngine<E>,
@@ -452,6 +453,7 @@ impl<E: SqlEngine> Tenant<E> {
             kinds: host_kinds(table),
             scope,
             table,
+            role_table: None,
             caller,
             open,
             state,
@@ -469,6 +471,15 @@ impl<E: SqlEngine> Tenant<E> {
     #[must_use]
     pub fn with_base(mut self, base: TrustedBase) -> Self {
         self.base = base;
+        self
+    }
+
+    /// Record the declared token role-table version (`RoleTable::version`)
+    /// issued by this host profile, so background alarm wakes can reconstruct
+    /// runs started under that table.
+    #[must_use]
+    pub fn with_role_table(mut self, role_table: &'static str) -> Self {
+        self.role_table = Some(role_table);
         self
     }
 
@@ -491,6 +502,7 @@ impl<E: SqlEngine> Tenant<E> {
             kinds: host_kinds(table),
             scope,
             table,
+            role_table: None,
             caller,
             open: Box::new(|| Err("a seeded cell is never provisioned again".to_owned())),
             state: State::Serving(Box::new(serving)),
@@ -570,7 +582,7 @@ impl<E: SqlEngine> Tenant<E> {
             crate::runs::run_due_with_runtime(
                 &serving.host,
                 &self.caller,
-                self.table.version,
+                self.role_table.unwrap_or(self.table.version),
                 questions,
                 now_ms,
             )

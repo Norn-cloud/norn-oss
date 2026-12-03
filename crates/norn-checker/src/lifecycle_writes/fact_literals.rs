@@ -24,9 +24,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_ir::jdm::{JdmDecisionTableContent, JdmExecutionMode, JdmExpressionContent, JdmHitPolicy};
 use norn_ir::{
-    ArtifactEnvelope, DiagnosticRemediation, FactChangeOp, JdmNode, JsonValue, PropertyType,
-    RuntimeValue,
+    ArtifactEnvelope, DiagnosticRemediation, FACT_CHANGE_MEMBERS, FactChangeOp, JdmNode, JsonValue,
+    PropertyType, RuntimeValue,
 };
 
 use super::literals::{self, Record, Value};
@@ -165,7 +166,10 @@ fn table_member(records: &mut BTreeMap<String, Record>, field: &str, source: &st
         patch.insert_path(property, literals::whole_value(source));
         record.insert("patch", Value::Object(patch));
     } else if let Some((fact, name)) = field.rsplit_once('.')
-        && matches!(name, "op" | "objectType" | "property" | "value" | "patch")
+        && matches!(
+            name,
+            "op" | "objectType" | "property" | "value" | "patch" | "lifecycle" | "transition"
+        )
     {
         records
             .entry(fact.to_owned())
@@ -186,20 +190,41 @@ pub(super) fn literal_findings(
     for (pointer, site) in sites(artifact) {
         match site {
             Site::StoredRecord(record) => {
+                let ops = record.literal("op").map_or_else(
+                    || schema.ops(),
+                    |op| FactChangeOp::parse(op).into_iter().collect(),
+                );
+                let types = resolved
+                    .iter()
+                    .filter(|target| {
+                        record
+                            .literal("objectType")
+                            .is_none_or(|kind| target.kind == kind)
+                    })
+                    .collect::<Vec<_>>();
+                if ops.contains(&FactChangeOp::Transition)
+                    && let Some(id) = record.literal("transition")
+                {
+                    let lifecycles: Vec<&str> = match record.literal("lifecycle") {
+                        Some(lifecycle) => vec![lifecycle],
+                        None => schema.values("lifecycle").unwrap_or_default(),
+                    };
+                    let literal_type = record.literal("objectType").is_some();
+                    let all_resolved =
+                        resolved.len() == schema.values("objectType").unwrap_or_default().len();
+                    if let Some(reason) =
+                        undeclared_transition(&types, &lifecycles, id, literal_type, all_resolved)
+                    {
+                        findings.push(finding(
+                            codes::UNDECLARED_TRANSITION_LITERAL,
+                            format!("the expression fires transition {id:?}, but {reason}"),
+                            artifact,
+                            &pointer,
+                        ));
+                    }
+                }
                 if record.get("patch").is_some() || record.get("value").is_some() {
-                    let ops = record.literal("op").map_or_else(
-                        || schema.ops(),
-                        |op| FactChangeOp::parse(op).into_iter().collect(),
-                    );
                     covered_ops.extend(ops.iter().copied());
-                    let types = resolved
-                        .iter()
-                        .filter(|target| {
-                            record
-                                .literal("objectType")
-                                .is_none_or(|kind| target.kind == kind)
-                        })
-                        .collect::<Vec<_>>();
                     findings.extend(stored_property_findings(
                         artifact, schema, resolved, &types, &record, &pointer, &ops,
                     ));
@@ -753,6 +778,210 @@ fn record_literal_map(record: &Record, field: &str) -> BTreeMap<String, RuntimeV
         }
     }
     out
+}
+
+/// Static scoping evidence for a decide graph's `transition` fact changes.
+///
+/// When every fact-producing site of the graph is statically closed over
+/// literal fact records and every potential transition record fixes literal
+/// `objectType`, `lifecycle`, and `transition` strings, `targets_by_transition`
+/// maps each `(lifecycle, transition)` pair to the exact `objectType`s that
+/// fire it. Otherwise `closed` is `false` and the checker fails closed against
+/// every written type that declares the lifecycle.
+#[derive(Debug, Default)]
+pub(super) struct TransitionScope {
+    closed: bool,
+    targets_by_transition: BTreeMap<(String, String), BTreeSet<String>>,
+}
+
+impl TransitionScope {
+    fn unscoped() -> Self {
+        Self::default()
+    }
+
+    pub(super) fn targets_for(
+        &self,
+        lifecycle: &str,
+        transition: &str,
+    ) -> Option<&BTreeSet<String>> {
+        if !self.closed {
+            return None;
+        }
+        self.targets_by_transition
+            .get(&(lifecycle.to_owned(), transition.to_owned()))
+    }
+
+    pub(super) fn fires_transition_anywhere(&self, transition: &str) -> bool {
+        self.closed
+            && self
+                .targets_by_transition
+                .keys()
+                .any(|(_, id)| id == transition)
+    }
+}
+
+pub(super) fn transition_scope(artifact: &ArtifactEnvelope) -> TransitionScope {
+    let Some(graph) = crate::jdm_profile::decode_graph(artifact) else {
+        return TransitionScope::unscoped();
+    };
+    let mut closed = true;
+    let mut saw_facts_producer = false;
+    let mut records = Vec::new();
+    for node in &graph.nodes {
+        match node {
+            JdmNode::InputNode { .. } | JdmNode::OutputNode { .. } | JdmNode::SwitchNode { .. } => {
+            }
+            JdmNode::DecisionNode { .. }
+            | JdmNode::FunctionNode { .. }
+            | JdmNode::CustomNode { .. } => {
+                closed = false;
+            }
+            JdmNode::ExpressionNode { content, .. } => {
+                if !collect_expression_fact_records(content, &mut saw_facts_producer, &mut records)
+                {
+                    closed = false;
+                }
+            }
+            JdmNode::DecisionTableNode { content, .. } => {
+                if !collect_table_fact_records(content, &mut saw_facts_producer, &mut records) {
+                    closed = false;
+                }
+            }
+        }
+    }
+    if !closed || !saw_facts_producer {
+        return TransitionScope::unscoped();
+    }
+    let mut targets_by_transition: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
+    for record in &records {
+        let Some(op) = record.literal("op").and_then(FactChangeOp::parse) else {
+            return TransitionScope::unscoped();
+        };
+        if op != FactChangeOp::Transition {
+            continue;
+        }
+        let (Some(kind), Some(lifecycle), Some(transition)) = (
+            record.literal("objectType"),
+            record.literal("lifecycle"),
+            record.literal("transition"),
+        ) else {
+            return TransitionScope::unscoped();
+        };
+        targets_by_transition
+            .entry((lifecycle.to_owned(), transition.to_owned()))
+            .or_default()
+            .insert(kind.to_owned());
+    }
+    TransitionScope {
+        closed: true,
+        targets_by_transition,
+    }
+}
+
+fn collect_expression_fact_records(
+    content: &JdmExpressionContent,
+    saw_facts_producer: &mut bool,
+    records: &mut Vec<Record>,
+) -> bool {
+    let mut closed = true;
+    for expression in &content.expressions {
+        let field = content.output_path.as_ref().map_or_else(
+            || expression.key.clone(),
+            |path| format!("{path}.{}", expression.key),
+        );
+        if field.split(['.', '[']).next() != Some("facts") {
+            continue;
+        }
+        *saw_facts_producer = true;
+        if content.execution_mode == Some(JdmExecutionMode::Loop) || field != "facts" {
+            closed = false;
+            continue;
+        }
+        match literals::closed_fact_records(expression.value.as_str()) {
+            Some(found) => records.extend(found),
+            None => closed = false,
+        }
+    }
+    closed
+}
+
+fn is_scalar_fact_member(field: &str) -> bool {
+    if field.split_once(".patch.").is_some() || field.split_once(".values.").is_some() {
+        return true;
+    }
+    field
+        .rsplit_once('.')
+        .is_some_and(|(_, name)| FACT_CHANGE_MEMBERS.contains(&name))
+}
+
+fn collect_table_fact_records(
+    content: &JdmDecisionTableContent,
+    saw_facts_producer: &mut bool,
+    records: &mut Vec<Record>,
+) -> bool {
+    let fact_outputs: Vec<(&str, String)> = content
+        .outputs
+        .iter()
+        .filter_map(|output| {
+            let field = content.output_path.as_ref().map_or_else(
+                || output.field.clone(),
+                |path| format!("{path}.{}", output.field),
+            );
+            (field.split(['.', '[']).next() == Some("facts")).then_some((output.id.as_str(), field))
+        })
+        .collect();
+    if fact_outputs.is_empty() {
+        return true;
+    }
+    *saw_facts_producer = true;
+    if content.execution_mode == Some(JdmExecutionMode::Loop) {
+        return false;
+    }
+    let has_whole = fact_outputs.iter().any(|(_, field)| field == "facts");
+    let has_member = fact_outputs.iter().any(|(_, field)| field != "facts");
+    if has_whole && has_member {
+        return false;
+    }
+    if has_whole {
+        if content.hit_policy == JdmHitPolicy::Collect {
+            return false;
+        }
+        for row in &content.rules {
+            for (output_id, _) in &fact_outputs {
+                let Some(cell) = row.cells.get(*output_id) else {
+                    continue;
+                };
+                if cell.as_str().trim().is_empty() {
+                    continue;
+                }
+                let Some(found) = literals::closed_fact_records(cell.as_str()) else {
+                    return false;
+                };
+                records.extend(found);
+            }
+        }
+        return true;
+    }
+    if !fact_outputs
+        .iter()
+        .all(|(_, field)| is_scalar_fact_member(field))
+    {
+        return false;
+    }
+    for row in &content.rules {
+        let mut row_records = BTreeMap::<String, Record>::new();
+        for (output_id, field) in &fact_outputs {
+            let Some(cell) = row.cells.get(*output_id) else {
+                continue;
+            };
+            if cell.as_str().trim().is_empty() {
+                continue;
+            }
+            table_member(&mut row_records, field, cell.as_str());
+        }
+        records.extend(row_records.into_values());
+    }
+    true
 }
 
 /// The effective lifecycle of `property` among `machines`, if declared.

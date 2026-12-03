@@ -1,7 +1,7 @@
 {
   "schemaVersion": "norn.verification.kernel-v2/1",
-  "quint": "0.32.0",
-  "apalache": "0.56.1",
+  "quint": "0.35.0",
+  "backend": "veil",
   "baseline": "baff794c75dabd2eb908854d072d90ce67da1c37",
   "quantityPrerequisite": {
     "pr": 3356,
@@ -30,7 +30,8 @@
         ],
         "failureSeams": 6
       },
-      "obligationId": "KERNEL-V2-COMMIT"
+      "obligationId": "KERNEL-V2-COMMIT",
+      "checkMode": "explicit"
     },
     {
       "path": "models/quantity-ledger.qnt",
@@ -101,7 +102,7 @@
       "checkCommand": "quint test verification/kernel-v2/models/quantity-ledger.qnt --backend rust --match conservation.*Test --max-samples 1 --seed 1",
       "generalStepVerdict": "sampled only; prior bounded attempts had no verdict",
       "sampleCommand": "quint run verification/kernel-v2/models/quantity-ledger.qnt --backend rust --n-threads 1 --max-samples 1 --max-steps 80 --seed 1 --step scenario_step --invariant invariant",
-      "boundedScope": "Exact deterministic enumeration, not Apalache BMC: all four terminal post/void \u00d7 retry post/void paths of conservation_step through 4 semantic transitions, plus both expiry alternatives of scenario_path through 15. Original submit and full invariant reused; init/every prefix and exact outcomes checked. Finite domains/schedules only; unrestricted step remains sampled.",
+      "boundedScope": "Exact deterministic enumeration, not a bounded model check: all four terminal post/void \u00d7 retry post/void paths of conservation_step through 4 semantic transitions, plus both expiry alternatives of scenario_path through 15. Original submit and full invariant reused; init/every prefix and exact outcomes checked. Finite domains/schedules only; unrestricted step remains sampled.",
       "boundedModelVerdict": "no-verdict",
       "enumeration": {
         "tests": 6,
@@ -132,7 +133,11 @@
         ],
         "tamper": "balance and history together, or chain"
       },
-      "obligationId": "KERNEL-V2-PROJECTION"
+      "obligationId": "KERNEL-V2-PROJECTION",
+      "checkMode": "explicit",
+      "stateConstraints": [
+        "projectionBound"
+      ]
     }
   ],
   "traceProfile": {
@@ -181,7 +186,7 @@
     "Finite models and sampled traces are not unbounded Rust refinement.",
     "No OS/fs durability, host scheduler fairness, external delivery, authorization noninterference, or i128 overflow theorem.",
     "Quantity reservation vectors have three legs in one unit/layer partition; multi-partition vectors, reversal, account-limit admission, and growing-net-hold remainders are outside this bounded model. Existing quantity v2 regressions cover additional cases.",
-    "Quantity has no Apalache BMC verdict. Exhaustive enumeration covers only the six named deterministic paths (four 4-step resolution paths and two 15-step expiry paths); unrestricted step remains sampled."
+    "Quantity has no bounded model-check verdict. Exhaustive enumeration covers only the six named deterministic paths (four 4-step resolution paths and two 15-step expiry paths); unrestricted step remains sampled."
   ],
   "obligations": [
     {

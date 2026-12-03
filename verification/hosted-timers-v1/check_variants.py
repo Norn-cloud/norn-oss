@@ -2,15 +2,15 @@
 """Negative canaries for the hosted timers and approval fencing models.
 
 Each variant removes one mechanism of the design and must
-be refuted: Apalache must report a violation of the named invariant. Each witness is a
+be refuted: Veil must report a violation of the named invariant. Each witness is a
 reachability probe written as an invariant that must also be violated, so the checked
-invariants are not vacuous. A timeout, a type error or any other non-violation outcome
-fails the canary.
+invariants are not vacuous.
 
-Every run goes through scripts/quint_apalache.py (pinned server, watchdogs, verdict-first
-classification). `--static` checks only that manifest.json, the model sources and
-promoted-gates.json agree, and that the committed conformance traces were generated from the
-current models (generate_traces.py) and are replayed by the conformance gate.
+This script checks that manifest.json, the model sources, promoted-gates.json and
+coverage-v1/model-mutants.json agree, and that the committed conformance traces were
+generated from the current models (generate_traces.py) and are replayed by the conformance
+gate. scripts/check_models.py runs every variant and witness on Veil in the
+`verification:models` lane (verification group) of every ready pull request and merge-queue plan.
 """
 
 from __future__ import annotations
@@ -27,10 +27,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-HARNESS = ROOT / "scripts/quint_apalache.py"
 GATES = ROOT / "verification/coverage-v1/promoted-gates.json"
-TIMEOUT_SECONDS = 300
-VARIANT_DIRECTORY = "hosted-timers-variants"
+MUTANTS = ROOT / "verification/coverage-v1/model-mutants.json"
 
 
 class CanaryError(Exception):
@@ -54,16 +52,27 @@ def check_command(model: dict, check: dict) -> str:
             f"--invariant {' '.join(check['invariants'])} --max-steps {check['maxSteps']} "
             f"--max-samples {check['samples']} --seed {check['seed']}"
         )
+    if "proofs" in check:
+        return (
+            f"quint verify --backend veil verification/hosted-timers-v1/{model['path']} "
+            f"{step}--invariants {' '.join(check['invariants'])} --proofs verification/hosted-timers-v1/{check['proofs']}"
+        )
     return (
-        f"quint verify verification/hosted-timers-v1/{model['path']} --backend apalache "
-        f"{step}--invariants {' '.join(check['invariants'])} --max-steps {check['maxSteps']}"
+        f"quint verify --backend veil verification/hosted-timers-v1/{model['path']} "
+        f"{step}--invariants {' '.join(check['invariants'])} --symbolic --max-steps {check['maxSteps']}"
     )
+
+
+def action_line(source: str, name: str) -> str:
+    found = re.findall(rf"^\s*(action {re.escape(name)} = .+)$", source, re.MULTILINE)
+    require(len(found) == 1, f"action {name} must be defined on one line")
+    return found[0].strip()
 
 
 def check_static(manifest: dict) -> list[tuple[str, list[str]]]:
     """Check the manifest against the models and gates; return the runs to refute."""
     require(manifest.get("schemaVersion") == "norn.verification.hosted-timers-v1/1", "unknown manifest schema")
-    require(manifest.get("quint") == "0.32.0" and manifest.get("apalache") == "0.56.1", "unpinned tool versions")
+    require(manifest.get("quint") == "0.35.0" and manifest.get("backend") == "veil", "unpinned tool versions")
     gates = {gate["id"]: gate for gate in json.loads(GATES.read_text(encoding="utf-8"))["gates"]}
     runs: list[tuple[str, list[str]]] = []
     conformance = gates.get(manifest.get("conformanceGate", ""))
@@ -91,6 +100,7 @@ def check_static(manifest: dict) -> list[tuple[str, list[str]]]:
         require(typecheck is not None and typecheck["command"] == f"quint typecheck verification/hosted-timers-v1/{model['path']}",
                 f"{path.stem}-quint-typecheck: missing or disagrees with the manifest")
         checked = []
+        proved: dict[str, dict] = {}
         for check in model["checks"]:
             gate = gates.get(check["gate"])
             require(gate is not None, f"{check['gate']}: no promoted gate")
@@ -102,6 +112,9 @@ def check_static(manifest: dict) -> list[tuple[str, list[str]]]:
             require("init" not in check or defined("action", check["init"]), f"{check['gate']}: init not defined")
             if check.get("mode") != "simulate":
                 checked += check["invariants"]
+            if "proofs" in check:
+                require((HERE / check["proofs"]).is_file(), f"{check['gate']}: proof file missing")
+                proved.update({name: check for name in check["invariants"]})
         require(sorted(set(checked) - {"typeOk"}) == sorted(set(invariants) - {"typeOk"}),
                 f"{relative}: every invariant must be gated exactly as declared")
         refuted = set()
@@ -114,11 +127,18 @@ def check_static(manifest: dict) -> list[tuple[str, list[str]]]:
             require(variant.get("meaning", "").strip() != "", f"{relative}: variant needs a meaning")
             refuted.add(variant["invariant"])
             label = f"{path.stem}-{variant['step']}-{init}-{variant['invariant']}"
-            runs.append((label, [
-                "quint", "verify", f"verification/hosted-timers-v1/{model['path']}", "--backend", "apalache",
-                "--init", init, "--step", variant["step"], "--invariant", variant["invariant"],
-                "--max-steps", str(variant["maxSteps"]),
-            ]))
+            check = proved.get(variant["invariant"])
+            if check is not None:
+                require(init == check.get("init", "init"), f"{relative}: a proved variant keeps its check's init")
+                base = check.get("step", "step")
+                original, mutant = action_line(source, base), action_line(source, variant["step"])
+                require(source.count(original) == 1, f"{relative}: action {base} must occur once")
+                replaced = f"action {base} = " + mutant.split(" = ", 1)[1]
+                runs.append((label, {"id": variant["step"], "invariant": variant["invariant"],
+                                     "replace": {"from": original, "to": replaced}}))
+            else:
+                runs.append((label, {"id": variant["step"], "invariant": variant["invariant"], "init": init,
+                                     "step": variant["step"], "maxSteps": variant["maxSteps"]}))
         missing = sorted(set(invariants) - {"typeOk"} - refuted)
         require(not missing, f"{relative}: invariants without a refuted variant: {missing}")
         for witness in model["witnesses"]:
@@ -127,10 +147,9 @@ def check_static(manifest: dict) -> list[tuple[str, list[str]]]:
             init, step = witness.get("init", "init"), witness.get("step", "step")
             require(defined("action", init) and defined("action", step), f"{relative}: witness {name} init/step")
             label = f"{path.stem}-witness-{name}"
-            runs.append((label, [
-                "quint", "verify", f"verification/hosted-timers-v1/{model['path']}", "--backend", "apalache",
-                "--init", init, "--step", step, "--invariant", name, "--max-steps", str(witness["maxSteps"]),
-            ]))
+            simulated = {key: witness[key] for key in ("samples", "seed") if key in witness}
+            runs.append((label, {"id": name, "witness": name, "init": init, "step": step,
+                                 "maxSteps": witness["maxSteps"], **simulated}))
         # The conformance traces are this model's, as it is now.
         profile = model["conformance"]
         for key in ("init", "step"):
@@ -150,45 +169,34 @@ def check_static(manifest: dict) -> list[tuple[str, list[str]]]:
     return runs
 
 
-def refute(label: str, command: list[str], result_root: Path) -> float:
-    out = result_root / VARIANT_DIRECTORY / f"{label}.json"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.unlink(missing_ok=True)
-    started = time.monotonic()
-    completed = subprocess.run(
-        [sys.executable, str(HARNESS), "--label", label, "--timeout", str(TIMEOUT_SECONDS),
-         "--result-root", str(result_root), "--", *command, "--out", str(out)],
-        cwd=ROOT, capture_output=True, text=True,
-    )
-    seconds = time.monotonic() - started
-    try:
-        status = json.loads(out.read_text(encoding="utf-8")).get("status")
-    except (OSError, ValueError):
-        status = None
-    if completed.returncode == 0 or status != "violation":
-        tail = "\n".join((completed.stdout + completed.stderr).splitlines()[-40:])
-        raise CanaryError(f"{label}: expected a violation, got exit {completed.returncode}, status {status!r}\n{tail}")
-    return seconds
+def check_mutants(manifest: dict, runs: list[tuple[str, dict]]) -> None:
+    """Every declared variant and witness is run by check_models.py with the same step and bound."""
+    declared = json.loads(MUTANTS.read_text(encoding="utf-8"))["gates"]
+    entries = []
+    for model in manifest["models"]:
+        for check in model["checks"]:
+            if check.get("mode") != "simulate":
+                entries += [
+                    {key: entry[key] for key in ("id", "invariant", "witness", "init", "step", "maxSteps", "replace", "samples", "seed")
+                     if key in entry}
+                    for entry in declared.get(check["gate"], [])
+                ]
+    for label, run in runs:
+        require(run in entries, f"{label}: not in model-mutants.json as declared here")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--static", action="store_true", help="check manifest, models and gates only")
-    arguments = parser.parse_args()
+    parser.add_argument("--static", action="store_true", help="accepted for compatibility; every run is static")
+    parser.parse_args()
     try:
         manifest = json.loads((HERE / "manifest.json").read_text(encoding="utf-8"))
         runs = check_static(manifest)
-        if arguments.static:
-            print(f"hosted-timers-v1: {len(runs)} canaries declared and consistent")
-            return 0
-        result_root = Path(os.environ.get("NORN_VERIFICATION_RESULT_ROOT", ROOT / "target/verification-results"))
-        for label, command in runs:
-            seconds = refute(label, command, result_root)
-            print(f"[refuted] {label} ({seconds:.1f}s)", flush=True)
+        check_mutants(manifest, runs)
     except CanaryError as error:
         print(f"[fail] {error}", file=sys.stderr)
         return 1
-    print(f"hosted-timers-v1: all {len(runs)} variants and witnesses refuted")
+    print(f"hosted-timers-v1: {len(runs)} canaries declared, consistent, and run by scripts/check_models.py")
     return 0
 
 

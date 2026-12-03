@@ -5,11 +5,11 @@
 
 use norn_api::scope::CellScope;
 use norn_cell_do::analytics::{self, DemoQuestions};
-use norn_cell_do::policy::DEMO_GRANTS;
 use norn_cell_do::principal::{PrincipalResolver, TokenPrincipals};
 use norn_cell_do::tenant::Tenant;
 use norn_cell_do::{connect, seed, server};
 
+use crate::config::HostProfile;
 use crate::engine::RivetEngine;
 
 enum Principals {
@@ -32,10 +32,12 @@ impl Principals {
     }
 }
 
-/// How a cell is opened: its scope, the pinned token issuer and the JWKS
-/// fetched at `jwks_at_ms`, and the stage's lineage key.
+/// How a cell is opened: its host profile, scope, the pinned token issuer
+/// and the JWKS fetched at `jwks_at_ms`, and the stage's lineage key.
 #[derive(Clone)]
 pub struct OpenArgs {
+    /// The host's identity and grant profile.
+    pub profile: HostProfile,
     /// The scope the router named.
     pub scope: CellScope,
     /// `NORN_HOST_ISSUER`.
@@ -51,6 +53,7 @@ pub struct OpenArgs {
 impl std::fmt::Debug for OpenArgs {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("OpenArgs")
+            .field("profile", &self.profile)
             .field("scope", &self.scope)
             .field("issuer", &self.issuer)
             .finish_non_exhaustive()
@@ -146,13 +149,22 @@ impl CellCore {
         args: OpenArgs,
     ) -> Result<Self, String> {
         norn_cell_do::incident::install_panic_log();
+        let profile = args.profile;
         let lineage_key = args.lineage_key.map(String::into_bytes);
         let scope = args.scope;
-        let tenant = (if scope == seed::demo_scope() {
+        if !profile.admits_scope(&scope) {
+            return Err(format!(
+                "host profile {profile:?} does not serve scope {}/{}",
+                scope.org_id, scope.environment_id
+            ));
+        }
+        let grants = profile.grant_table();
+        let roles = profile.role_table();
+        let tenant = (if profile == HostProfile::Standard && scope == seed::demo_scope() {
             let store = seed::provision(engine(), &scope).map_err(|e| e.to_string())?;
-            Tenant::seeded(scope.clone(), &DEMO_GRANTS, store, None)
+            Tenant::seeded(scope.clone(), grants, store, None)
                 .and_then(|tenant| tenant.with_receipt_handles(lineage_key.as_deref()))
-        } else if scope == analytics::analytics_scope() {
+        } else if profile == HostProfile::Standard && scope == analytics::analytics_scope() {
             let analytics::Analytics {
                 store,
                 plan,
@@ -163,24 +175,32 @@ impl CellCore {
                 .try_with_handle_key(lineage_key.as_deref())
                 .map_err(|e| e.to_string())?
                 .with_metrics(definitions, catalog);
-            Tenant::seeded(scope.clone(), &DEMO_GRANTS, store, Some(questions))
+            Tenant::seeded(scope.clone(), grants, store, Some(questions))
         } else {
             Tenant::open(
                 scope.clone(),
-                &DEMO_GRANTS,
+                grants,
                 Box::new(move || Ok(engine())),
                 lineage_key.as_deref(),
             )
+            .map(|tenant| tenant.with_role_table(roles.version))
         })
         .map_err(|e| e.to_string())?;
         let slot = tenant.caller();
         let principals = match (args.issuer, args.jwks) {
             (Some(issuer), Some(jwks)) => Principals::Tokens(
-                TokenPrincipals::new(&issuer, &jwks, scope, slot, args.jwks_at_ms / 1000)
-                    .map_err(|refusal| refusal.code)?,
+                TokenPrincipals::with_roles(
+                    &issuer,
+                    &jwks,
+                    roles,
+                    scope,
+                    slot,
+                    args.jwks_at_ms / 1000,
+                )
+                .map_err(|refusal| refusal.code)?,
             ),
             #[cfg(feature = "fixtures")]
-            (None, None) => Principals::Fixtures(
+            (None, None) if profile == HostProfile::Standard => Principals::Fixtures(
                 norn_cell_do::principal::FixturePrincipals::new(
                     norn_cell_do::principal::DEMO_FIXTURES,
                     slot,

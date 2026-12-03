@@ -138,8 +138,8 @@ module hosted_timers {
     dl.get(j) < dl.get(i)
       or (dl.get(j) == dl.get(i) and (kindRank(kind.get(j)) < kindRank(kind.get(i))
         or (kindRank(kind.get(j)) == kindRank(kind.get(i)) and j < i)))
-  // Counted by hand over the three slots: Apalache encodes Cardinality and
-  // fold far more slowly than this arithmetic.
+  // Counted by hand over the three slots: an SMT encoding of Cardinality and
+  // fold is far slower than this arithmetic.
   pure def b2i(b: bool): int = if (b) 1 else 0
   def inCand(i: int): bool = live.get(i) and eligible(i) <= now
   def rank(i: int): int =

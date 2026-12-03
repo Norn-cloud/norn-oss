@@ -211,3 +211,122 @@ pub fn condition_null_guards(condition: &Expression) -> Vec<Vec<String>> {
         .with_ast(condition.source(), false, |ast, _| null_guards(ast, true))
         .unwrap_or_default()
 }
+
+/// A currency equality constraint proved by a guarding boolean condition.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CurrencyGuard {
+    /// `path == "EGP"` (where `"EGP"` is a 3-letter uppercase ISO-4217 code).
+    EqualsCode { path: Vec<String>, code: String },
+    /// `left == right` (two distinct instance paths).
+    EqualPaths {
+        left: Vec<String>,
+        right: Vec<String>,
+    },
+}
+
+/// Currency equality constraints `node` proves when it evaluates to `holds`:
+/// `p == "EGP"` or `p == q` (`!=` when false), a conjunction when true, a
+/// disjunction when false, and negation. Nothing else narrows currency.
+pub(super) fn currency_guards(
+    node: &Node<'_>,
+    holds: bool,
+    resolve_alias: &impl Fn(&str) -> Option<usize>,
+    innermost_scope: Option<usize>,
+) -> Vec<CurrencyGuard> {
+    match node {
+        Node::Parenthesized(inner) => currency_guards(inner, holds, resolve_alias, innermost_scope),
+        Node::Unary {
+            node: operand,
+            operator: Operator::Logical(LogicalOperator::Not),
+        } => currency_guards(operand, !holds, resolve_alias, innermost_scope),
+        Node::Binary {
+            left,
+            operator:
+                Operator::Comparison(
+                    comparison @ (ComparisonOperator::Equal | ComparisonOperator::NotEqual),
+                ),
+            right,
+        } => {
+            let proves = holds == matches!(comparison, ComparisonOperator::Equal);
+            if !proves {
+                return Vec::new();
+            }
+            match (unparenthesized(left), unparenthesized(right)) {
+                (Node::String(code), other) | (other, Node::String(code)) => {
+                    if !super::units::is_iso_currency_code(code) {
+                        return Vec::new();
+                    }
+                    super::units::instance_path(other, resolve_alias, innermost_scope)
+                        .map(|path| CurrencyGuard::EqualsCode {
+                            path,
+                            code: (*code).to_owned(),
+                        })
+                        .into_iter()
+                        .collect()
+                }
+                (left_node, right_node) => {
+                    let Some(left_path) =
+                        super::units::instance_path(left_node, resolve_alias, innermost_scope)
+                    else {
+                        return Vec::new();
+                    };
+                    let Some(right_path) =
+                        super::units::instance_path(right_node, resolve_alias, innermost_scope)
+                    else {
+                        return Vec::new();
+                    };
+                    if left_path == right_path {
+                        return Vec::new();
+                    }
+                    vec![CurrencyGuard::EqualPaths {
+                        left: left_path,
+                        right: right_path,
+                    }]
+                }
+            }
+        }
+        Node::Binary {
+            left,
+            operator: Operator::Logical(logical @ (LogicalOperator::And | LogicalOperator::Or)),
+            right,
+        } if holds == matches!(logical, LogicalOperator::And) => {
+            let mut guards = currency_guards(left, holds, resolve_alias, innermost_scope);
+            guards.extend(currency_guards(
+                right,
+                holds,
+                resolve_alias,
+                innermost_scope,
+            ));
+            guards
+        }
+        Node::Null
+        | Node::Bool(_)
+        | Node::Number(_)
+        | Node::String(_)
+        | Node::TemplateString(_)
+        | Node::Pointer
+        | Node::Array(_)
+        | Node::Object(_)
+        | Node::Assignments { .. }
+        | Node::Identifier(_)
+        | Node::Closure { .. }
+        | Node::Root
+        | Node::Member { .. }
+        | Node::Slice { .. }
+        | Node::Interval { .. }
+        | Node::Conditional { .. }
+        | Node::Unary { .. }
+        | Node::Binary { .. }
+        | Node::FunctionCall { .. }
+        | Node::MethodCall { .. }
+        | Node::Error { .. } => Vec::new(),
+    }
+}
+
+pub(super) fn condition_currency_guards(condition: &Expression) -> Vec<CurrencyGuard> {
+    IntelliSense::new()
+        .with_ast(condition.source(), false, |ast, _| {
+            currency_guards(ast, true, &|_| None, None)
+        })
+        .unwrap_or_default()
+}

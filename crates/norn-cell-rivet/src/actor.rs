@@ -42,7 +42,7 @@ use serde_json::{Value, json};
 use tokio::sync::{Mutex, MutexGuard};
 
 use crate::alarm::{Alarm, WAKE_ACTION};
-use crate::config::{FIXTURE_STAGES, HostConfig};
+use crate::config::{FIXTURE_STAGES, HostConfig, HostProfile};
 use crate::core::{Call, CellCore, OpenArgs, Reply};
 use crate::egress::{perform, read_bounded};
 use crate::thread::{CellGone, CellThread};
@@ -644,7 +644,13 @@ impl CellActor {
         scope: &CellScope,
         worlds: Option<Arc<crate::fork::RivetWorlds>>,
     ) -> Result<bool> {
-        let fixtures = norn_cell_do::fixtures_enabled();
+        if self.config.profile_invalid {
+            return Err(anyhow!(
+                "NORN_HOST_PROFILE is not recognized; refusing to open cell"
+            ));
+        }
+        let fixtures =
+            self.config.profile == HostProfile::Standard && norn_cell_do::fixtures_enabled();
         if fixtures
             && !self
                 .config
@@ -661,6 +667,7 @@ impl CellActor {
             None => None,
         };
         let args = OpenArgs {
+            profile: self.config.profile,
             scope: scope.clone(),
             issuer: self.config.issuer.clone(),
             jwks_at_ms: jwks.as_ref().map_or_else(now_ms, |jwks| jwks.at),
@@ -1225,35 +1232,26 @@ fn admit(stored: &engine_release::StoredVersion) -> Result<engine_release::Admis
 
 #[cfg(test)]
 mod tests {
-    use norn_cell::CellError;
     use norn_cell::engine_release::{
-        self, Admission, EngineStamp, EngineVersion, STAMP_FORMAT, STORAGE_VERSION, StoredVersion,
+        Admission, EngineStamp, EngineVersion, STAMP_FORMAT, STORAGE_VERSION, StoredVersion,
     };
 
-    use super::admit;
+    use super::*;
     use crate::config::{
         ADMISSION_FLOOR, RIVET_ENGINE, RIVETKIT_CHANNEL, RivetkitRelease, admission_floor,
     };
 
     fn stamped(storage: u32) -> StoredVersion {
-        StoredVersion::Stamped(
-            serde_json::to_string(&EngineStamp {
-                format: STAMP_FORMAT.to_owned(),
-                storage,
-                writer: "drop-1".to_owned(),
-            })
-            .expect("a stamp serializes"),
-        )
+        let stamp = EngineStamp {
+            format: STAMP_FORMAT.to_owned(),
+            storage,
+            writer: "drop-1".to_owned(),
+        };
+        StoredVersion::Stamped(serde_json::to_string(&stamp).expect("stamp"))
     }
 
-    /// The host's floor is the retained channel's (or the engine's own, when
-    /// higher), read from [`RIVET_ENGINE`] rather than restated: a cell
-    /// stamped one below it is refused at startup, though the shared engine
-    /// (`THIS_ENGINE`, floor `UPGRADES_FROM`) would upgrade it whenever the
-    /// channel's floor is the higher one. The floor itself and every stamp up
-    /// to `STORAGE_VERSION` are admitted.
     #[test]
-    fn startup_refuses_a_stamp_below_the_retained_channel() {
+    fn startup_and_retired_channel_admission() {
         let floor = RIVET_ENGINE.upgrades_from;
         assert_eq!(floor, ADMISSION_FLOOR.max(engine_release::UPGRADES_FROM));
         assert_eq!(RIVET_ENGINE.storage, STORAGE_VERSION);
@@ -1264,34 +1262,21 @@ mod tests {
                 Ok(Admission::Upgrade { .. })
             ));
         }
-        assert!(matches!(
-            admit(&stamped(retired)),
-            Err(CellError::EngineUpgradeUnsupported { cell, .. }) if cell == retired
-        ));
+        assert!(
+            matches!(admit(&stamped(retired)), Err(CellError::EngineUpgradeUnsupported { cell, .. }) if cell == retired)
+        );
         if floor > 1 {
             assert!(matches!(
                 admit(&StoredVersion::Unstamped),
                 Err(CellError::EngineUpgradeUnsupported { cell: 1, .. })
             ));
         }
-        for retained in floor..=STORAGE_VERSION {
-            assert!(
-                admit(&stamped(retained)).is_ok(),
-                "storage version {retained} is admitted"
-            );
-        }
+        assert!((floor..=STORAGE_VERSION).all(|v| admit(&stamped(v)).is_ok()));
         assert_eq!(admit(&StoredVersion::Fresh).ok(), Some(Admission::Fresh));
         assert!(matches!(
             admit(&stamped(STORAGE_VERSION.saturating_add(1))),
             Err(CellError::EngineDowngrade { .. })
         ));
-    }
-
-    /// Retiring the oldest release raises the floor past its interval: with
-    /// a channel of 3.1.1 from 4 and 3.2.0 from 5, a stamp at 4 is admitted;
-    /// once 3.1.1 is dropped, it is refused and 5 is still admitted.
-    #[test]
-    fn retiring_a_release_refuses_its_interval() {
         let both = [
             RivetkitRelease {
                 rivetkit: "3.1.1",
@@ -1302,25 +1287,26 @@ mod tests {
                 from_storage: 5,
             },
         ];
-        let window = |channel: &[RivetkitRelease]| EngineVersion {
+        let win = |ch: &[RivetkitRelease]| EngineVersion {
             storage: 5,
-            upgrades_from: admission_floor(channel),
+            upgrades_from: admission_floor(ch),
         };
-        let (_retired, retained) = both.split_at(1);
-        assert_eq!(admission_floor(&both), 4);
-        assert_eq!(admission_floor(retained), 5);
+        let (_, retained) = both.split_at(1);
         assert_eq!(
-            admission_floor(&[]),
-            u32::MAX,
-            "an empty channel admits nothing"
+            (
+                admission_floor(&both),
+                admission_floor(retained),
+                admission_floor(&[])
+            ),
+            (4, 5, u32::MAX)
         );
-        assert!(engine_release::admit(&stamped(4), window(&both)).is_ok());
+        assert!(engine_release::admit(&stamped(4), win(&both)).is_ok());
         assert!(matches!(
-            engine_release::admit(&stamped(4), window(retained)),
+            engine_release::admit(&stamped(4), win(retained)),
             Err(CellError::EngineUpgradeUnsupported { cell: 4, .. })
         ));
         assert_eq!(
-            engine_release::admit(&stamped(5), window(retained)).ok(),
+            engine_release::admit(&stamped(5), win(retained)).ok(),
             Some(Admission::Current)
         );
         assert_eq!(admission_floor(RIVETKIT_CHANNEL), ADMISSION_FLOOR);

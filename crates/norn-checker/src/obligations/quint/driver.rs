@@ -320,7 +320,7 @@ pub fn run(request: &DriverRequest<'_>) -> Result<()> {
     let mut jobs = Vec::new();
     let tool = EvidenceTool {
         id: "norn.generated-quint".into(),
-        version: "quint-0.32.0/tla-ts-0.0.7/apalache-0.56.1".into(),
+        version: "quint-0.35.0/veil".into(),
         implementation_sha256: format!(
             "{:x}",
             Sha256::digest(norn_canonical::canonical_json_exact_of(&implementation)?)
@@ -909,8 +909,8 @@ mod tests {
                 assert!(!trace.states[0].exists);
                 assert_eq!(trace.states[0].values.len(), 0);
                 for (name, expected) in [
-                    ("input_fine_g", 2),
-                    ("output_fine_g", 1),
+                    ("input_fine_g", 6),
+                    ("output_fine_g", 5),
                     ("loss_fine_g", 0),
                 ] {
                     let value = &trace.states[1].values[name];
