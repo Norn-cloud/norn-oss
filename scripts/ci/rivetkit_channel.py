@@ -118,7 +118,7 @@ def check_tree(lock: dict, version: str, entries: list, storage: int, where: str
         raise Refused(f"{where}: the last RIVETKIT_CHANNEL entry is {entries[-1][0]}, not RIVETKIT_VERSION {version}")
     if entries[-1][1] > storage:
         raise Refused(f"{where}: RIVETKIT_CHANNEL names storage version {entries[-1][1]}, above STORAGE_VERSION {storage}")
-    for (old, old_from), (new, new_from) in zip(entries, entries[1:]):
+    for (old, old_from), (new, new_from) in zip(entries, entries[1:], strict=False):
         if new_from <= old_from or semver(new, where) <= semver(old, where):
             raise Refused(f"{where}: RivetKit {new} at storage version {new_from} does not start above {old} at {old_from}")
 

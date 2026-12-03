@@ -38,10 +38,10 @@ export const SETTING_VALUE_TYPES: ReadonlySet<string> = new Set(["text", "number
 export const SETTING_REVIEW_STATES: ReadonlySet<string> = new Set(["draft", "proposed", "approved", "active", "rejected", "superseded"])
 export const SETTING_SCOPE_DIMENSIONS: ReadonlySet<string> = new Set(["orgId", "tenantId", "workspaceId", "environmentId", "businessUnitId"])
 
-const DECIMAL_LITERAL_PATTERN = /^-?(0|[1-9][0-9]*)(\.[0-9]+)?$/
+const DECIMAL_LITERAL_PATTERN = /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/
 const MAX_DECIMAL_SCALE = 28
 const MAX_DECIMAL_MANTISSA = (1n << 96n) - 1n
-const RFC3339_PATTERN = /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?([Zz]|[+-](\d{2}):(\d{2}))$/
+const RFC3339_PATTERN = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|[+-](\d{2}):(\d{2}))$/i
 
 export function isValidDecimalLiteral(text: string): boolean {
   if (!DECIMAL_LITERAL_PATTERN.test(text)) return false

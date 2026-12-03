@@ -99,7 +99,7 @@ export type DecisionBuildResult =
   | { readonly ok: true; readonly artifact: Json }
   | { readonly ok: false; readonly diagnostics: ReadonlyArray<BuildDiagnostic> }
 
-const RULE_ID = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/
+const RULE_ID = /^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+$/
 const omitEmpty = <T>(list: ReadonlyArray<T>): ReadonlyArray<T> | undefined => (list.length === 0 ? undefined : list)
 
 /** Lower one decision to its RuleIR v2 `rule` artifact. */

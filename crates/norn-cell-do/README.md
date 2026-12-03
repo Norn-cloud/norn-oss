@@ -103,5 +103,5 @@ binaries.
   rename; a request that read the keyring before it completes as it began.
 
 ```sh
-cargo build --locked --release -p norn-cell-do --features duckdb --bin norn-olapd
+cargo build --locked --release -p norn-cell-do --features datafusion --bin norn-olapd
 ```

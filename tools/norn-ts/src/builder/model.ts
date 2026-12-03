@@ -54,7 +54,7 @@ export type ModelBuildResult =
   | { readonly ok: false; readonly diagnostics: ReadonlyArray<BuildDiagnostic> }
 
 /** `MODEL_ID_PATTERN`: two or more dotted snake_case segments. */
-const MODEL_ID = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/
+const MODEL_ID = /^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+$/
 
 /** Lower a model to its `model` artifact, `<id>.model`. */
 export function lowerModel(def: ModelDef, options: EnvelopeOptions): ModelBuildResult {

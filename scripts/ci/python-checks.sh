@@ -6,6 +6,9 @@ python3 -c 'import sys; sys.exit(0 if sys.flags.safe_path and sys.dont_write_byt
 set -euo pipefail
 source scripts/ci/task-env.sh
 use_jsonschema
+bash scripts/ci/install-python-tools.sh "$upstream/py-tools"
+"$upstream/py-tools/ruff" check --isolated --select E9,F,B scripts/ci/*.py
+"$upstream/py-tools/ty" check scripts/ci/*.py
 python3 -I scripts/ci/test_name_gate.py
 python3 -I scripts/ci/name_gate.py tree
 python3 -I scripts/ci/moon_crates.py --check

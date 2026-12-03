@@ -26,7 +26,7 @@ const BRACKET = new Set(["(", ")", "[", "]", "{", "}"])
 const CMP = new Set([">", "<", "!"])
 const OPERATOR = new Set([",", ":", "+", "-", "/", "*", "^", "%"])
 const isDigit = (c: string | undefined): boolean => c !== undefined && c >= "0" && c <= "9"
-const isAlpha = (c: string | undefined): boolean => c !== undefined && (/[A-Za-z]/.test(c) || c === "$" || c === "_" || c === "#")
+const isAlpha = (c: string | undefined): boolean => c !== undefined && (/[A-Z]/i.test(c) || c === "$" || c === "_" || c === "#")
 const isAlphanumeric = (c: string | undefined): boolean => isAlpha(c) || isDigit(c)
 /** `Identifier` in the lexer's token set: the context and root references, the callback pointer, null. */
 const IDENTIFIERS = new Set(["$", "$root", "#", "null"])
@@ -528,7 +528,7 @@ export function lexicalBounds(source: string): boolean {
  * decimal with no exponent).
  */
 function exactNumber(text: string): boolean {
-  const match = /^-?(0|[1-9][0-9]*)(?:\.([0-9]+))?$/.exec(text)
+  const match = /^-?(0|[1-9]\d*)(?:\.(\d+))?$/.exec(text)
   if (match === null) return false
   const fraction = match[2] ?? ""
   if (fraction.length > 28) return false

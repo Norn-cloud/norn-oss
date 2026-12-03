@@ -70,17 +70,19 @@ task with the version it needs (`scripts/ci/task-env.sh`).
 | Tool | Version | Installed by |
 |---|---|---|
 | Rust | 1.100.0 (rustfmt, clippy, wasm32-unknown-unknown) and nightly-2026-08-18 | `rustup` |
-| cargo-nextest | 0.9.150 | `taiki-e/install-action`, no fallback |
-| cargo-deny | 0.19.0 | `taiki-e/install-action`, no fallback |
+| cargo-nextest | 0.9.152 | `taiki-e/install-action`, no fallback |
+| cargo-deny | 0.22.2 | `taiki-e/install-action`, no fallback |
 | wasm-bindgen | 0.2.129 | `taiki-e/install-action`, no fallback |
-| uv | 0.13.7 | `taiki-e/install-action`, no fallback |
+| uv | 0.13.10 | `taiki-e/install-action`, no fallback |
 | mold | 3.0.0 | `taiki-e/install-action`, no fallback |
 | cargo-public-api | 0.52.0 | `scripts/ci/install-public-api.sh`, sha256-pinned |
 | Moon | 2.6.8 | `scripts/ci/install-moon.sh`, sha256-pinned |
 | mbx | 1.32.0 | `scripts/ci/install-mbx.sh`, sha256-pinned |
+| ruff, ty | 0.17.6, 1.0.0 | `scripts/ci/install-python-tools.sh`, sha256-pinned |
+| libduckdb | 2.0.1 | `scripts/ci/install-libduckdb.sh`, sha256-pinned |
 | Bun | 1.4.5 | `oven-sh/setup-bun` |
-| actionlint, zizmor | 1.7.12, 1.32.0 | `scripts/ci/workflow-checks.sh`, sha256-pinned |
-| gitleaks | 8.28.0 | `scripts/ci/secret-scan.sh`, sha256-pinned |
+| actionlint, zizmor | 1.7.12, 1.33.1 | `scripts/ci/workflow-checks.sh`, sha256-pinned |
+| gitleaks | 8.30.1 | `scripts/ci/secret-scan.sh`, sha256-pinned |
 
 `taiki-e/install-action` does not ship cargo-public-api, and its
 `cargo-binstall` fallback may compile from source, so cargo-public-api comes

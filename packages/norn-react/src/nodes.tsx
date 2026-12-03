@@ -70,8 +70,8 @@ const useIsomorphicLayoutEffect = typeof document !== "undefined" ? useLayoutEff
 const escapeSelector = (value: string): string =>
   typeof CSS !== "undefined" && typeof CSS.escape === "function"
     ? CSS.escape(value)
-    : value.replace(/["\\\]\[]/g, "\\$&")
-const safeDomId = (value: string): string => value.replace(/[^A-Za-z0-9_-]/g, "_")
+    : value.replace(/["\\\][]/g, "\\$&")
+const safeDomId = (value: string): string => value.replace(/[^\w-]/g, "_")
 
 /** A value as the cell sent it: text (an exact number's text included) as is, anything else as JSON. */
 const shown = (value: unknown): string => (value === null || value === undefined ? "—" : typeof value === "string" ? value : JSON.stringify(value))
@@ -832,7 +832,7 @@ export function validateExactNumber(value: string, format?: FieldFormat): string
     const parsed = parseExactInteger(trimmed)
     return parsed.ok ? null : parsed.message
   }
-  return /^-?\d+(\.\d+)?$/.test(trimmed) ? null : "Enter a valid decimal number."
+  return /^-?\d+(?:\.\d+)?$/.test(trimmed) ? null : "Enter a valid decimal number."
 }
 
 export type ConfirmationDecision =
@@ -897,7 +897,7 @@ export function buildFormDraftPayload(fields: readonly FieldPresentation[], draf
       typeof target.propertyId === "string"
     ) {
       const group = asDoc(out[target.inputName])
-      out[target.inputName] = { ...(group ?? {}), [target.propertyId]: value }
+      out[target.inputName] = { ...group, [target.propertyId]: value }
     } else if (target.kind === "property" && target.property !== undefined) {
       out[target.property.propertyId] = value
     } else {

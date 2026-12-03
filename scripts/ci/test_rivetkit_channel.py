@@ -22,7 +22,7 @@ def _sibling(name, directory=None):
         return loaded
     module = types.ModuleType(name)
     module.__file__ = str(path)
-    module.__norn_sibling__ = str(path)
+    module.__dict__["__norn_sibling__"] = str(path)
     sys.modules[name] = module
     try:
         exec(compile(path.read_bytes(), str(path), "exec", dont_inherit=True), module.__dict__)

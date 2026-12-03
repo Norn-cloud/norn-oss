@@ -166,12 +166,24 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 
+# Basic optimization for workspace crates under `test`: preserves
+# debug-assertions, overflow-checks, and line-tables-only backtraces while
+# cutting CPU-bound integration test runtime (500-record page ingest, pack
+# admission, Cedar evaluation) by ~5x.
+[profile.test]
+opt-level = 1
+
 [profile.test.package.norn-canonical]
 opt-level = 3
 
-# Hot test-runtime dependencies: optimizing these small inner-loop crates cuts
-# heavy SQLite/crypto/JSON/ZEN test execution time without bloating compile time
-# or touching `dev` / `clippy` / `doc` builds.
+# Hot test-runtime dependencies: optimizing these inner-loop crates cuts
+# heavy SQLite/crypto/JSON/ZEN/Cedar test execution time without touching
+# `dev` / `clippy` / `doc` builds (cached in remote mbx across CI runs).
+[profile.test.package.cedar-policy]
+opt-level = 2
+
+[profile.test.package.cedar-policy-core]
+opt-level = 2
 [profile.test.package.libsqlite3-sys]
 opt-level = 2
 

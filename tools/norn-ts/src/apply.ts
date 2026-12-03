@@ -101,8 +101,9 @@ const COOKIE_MONTHS: Readonly<Record<string, number>> = {
  */
 export function parseCookieDate(input: string): number | undefined {
   // RFC 6265 §5.1.1 defines delimiter and non-delimiter strictly over OCTET (%x00-FF).
+  // oxlint-disable-next-line no-control-regex -- RFC 6265 §5.1.1 OCTET range (%x00-FF).
   if (/[^\x00-\xff]/.test(input)) return undefined
-  const tokens = input.split(/[\x09\x20-\x2f\x3b-\x40\x5b-\x60\x7b-\x7e]+/).filter(Boolean)
+  const tokens = input.split(/[\t\x20-\x2f\x3b-\x40\x5b-\x60\x7b-\x7e]+/).filter(Boolean)
   let hour: number | undefined
   let minute: number | undefined
   let second: number | undefined
@@ -112,7 +113,8 @@ export function parseCookieDate(input: string): number | undefined {
 
   for (const token of tokens) {
     if (hour === undefined) {
-      const m = /^(\d{1,2}):(\d{1,2}):(\d{1,2})(?:[^\d][\x00-\xff]*)?$/.exec(token)
+      // oxlint-disable-next-line no-control-regex -- RFC 6265 §5.1.1 OCTET trailing match.
+      const m = /^(\d{1,2}):(\d{1,2}):(\d{1,2})(?:\D[\x00-\xff]*)?$/.exec(token)
       if (m) {
         hour = Number(m[1])
         minute = Number(m[2])
@@ -121,7 +123,8 @@ export function parseCookieDate(input: string): number | undefined {
       }
     }
     if (dayOfMonth === undefined) {
-      const m = /^(\d{1,2})(?:[^\d][\x00-\xff]*)?$/.exec(token)
+      // oxlint-disable-next-line no-control-regex -- RFC 6265 §5.1.1 OCTET trailing match.
+      const m = /^(\d{1,2})(?:\D[\x00-\xff]*)?$/.exec(token)
       if (m) {
         dayOfMonth = Number(m[1])
         continue
@@ -136,7 +139,8 @@ export function parseCookieDate(input: string): number | undefined {
       }
     }
     if (year === undefined) {
-      const m = /^(\d{2,4})(?:[^\d][\x00-\xff]*)?$/.exec(token)
+      // oxlint-disable-next-line no-control-regex -- RFC 6265 §5.1.1 OCTET trailing match.
+      const m = /^(\d{2,4})(?:\D[\x00-\xff]*)?$/.exec(token)
       if (m) {
         year = Number(m[1])
         continue

@@ -103,7 +103,7 @@ export function lowerConnector(def: ConnectorDef, options: EnvelopeOptions):
       if (feed.fanout) closed(feed.fanout, ["parentResourceId", "pathBinding", "keyPath"], "poll.feed.fanout")
     }
   }
-  if (!/^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/.test(def.id)) diagnostics.report("NORN-FLOW-LITERAL", "connector id must be dotted lower-case segments", def.at)
+  if (!/^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+$/.test(def.id)) diagnostics.report("NORN-FLOW-LITERAL", "connector id must be dotted lower-case segments", def.at)
   if (!diagnostics.empty) return { ok: false, diagnostics: diagnostics.items }
   return { ok: true, artifact: envelope(
     { kind: "connector", artifactId: def.id, namespace: def.id.slice(0, def.id.indexOf(".")), name: def.title, version: def.version },

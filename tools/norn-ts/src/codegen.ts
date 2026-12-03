@@ -463,7 +463,7 @@ export function generateTypes(artifacts: readonly unknown[], options: GenerateOp
   // The digest covers what the types were made from: the set's typed definitions and every base
   // definition they resolved through.
   const typed = [
-    ...[...found.actions.values()],
+    ...found.actions.values(),
     ...[...found.objects.values()].filter((o) => !o.base || o.used),
     ...found.extensions.filter((e) => !e.base || e.used),
     ...[...found.catalog.values()].filter((c) => !c.base || c.used),
@@ -562,7 +562,7 @@ async function loadSet(input: string, base: readonly unknown[], orgId: string | 
   if (!isPack) return { artifacts: readArtifactSet(input), base }
   if (!project && (orgId === undefined || environmentId === undefined)) throw new AdmissionRefused({ ok: false, message: "--org and --env are required to compile a pack" }, 2)
   const { compileInputPack } = await import("./worker.ts")
-  const pack = compileInputPack(input, { ...(orgId && environmentId ? { scope: { orgId, environmentId } } : {}) })
+  const pack = compileInputPack(input, (orgId && environmentId ? { scope: { orgId, environmentId } } : {}))
   if (!pack.ok) throw new AdmissionRefused(pack, 1)
   const { loadChecker } = await import("./checker-abi.ts")
   const checker = await loadChecker()

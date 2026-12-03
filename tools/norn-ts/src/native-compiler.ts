@@ -466,10 +466,10 @@ function hasDisallowedInlineImports(source: string): boolean {
     .replace(/\/\*[\s\S]*?\*\//g, " ")
     .replace(/\/\/[^\n]*/g, " ")
   const specifiers = [
-    ...stripped.matchAll(/\b(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?["']([^"']+)["']/g),
+    ...stripped.matchAll(/\b(?:import|export)(?:\s+type)?(?:\s[^;"']*\bfrom)?\s*["']([^"']+)["']/g),
   ].map((m) => m[1]!)
   return specifiers.some(
-    (spec) => spec !== "@norn/authoring" && !/^effect(?:\/[A-Za-z0-9_-]+)*$/.test(spec),
+    (spec) => spec !== "@norn/authoring" && !/^effect(?:\/[\w-]+)*$/.test(spec),
   )
 }
 

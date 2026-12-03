@@ -19,7 +19,7 @@ required-features = ["native"]
 [[bin]]
 name = "norn-olapd"
 path = "src/bin/norn-olapd.rs"
-required-features = ["duckdb"]
+required-features = ["olapd"]
 
 [[test]]
 name = "suites"
@@ -88,8 +88,10 @@ default = ["native"]
 native = ["dep:norn-cell", "dep:clap", "dep:libc"]
 # Local smoke builds only: lets the Worker accept fixture principals.
 fixtures = []
-duckdb = ["norn-cell/duckdb"]
-datafusion = ["norn-cell/datafusion"]
+# Shared marker enabling the `norn-olapd` binary for either analytics engine.
+olapd = []
+duckdb = ["olapd", "norn-cell/duckdb"]
+datafusion = ["olapd", "norn-cell/datafusion"]
 
 [lints]
 workspace = true

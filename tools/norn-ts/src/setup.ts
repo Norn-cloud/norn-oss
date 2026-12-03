@@ -59,7 +59,7 @@ const MAX_ARCHIVE_BYTES = 256 * 1024 * 1024
 const MAX_PAX_HEADER_BYTES = 1024 * 1024
 const MAX_GNU_LONGNAME_BYTES = 64 * 1024
 const UTF8_DECODER = new TextDecoder()
-const VALID_REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/
+const VALID_REPO = /^[\w.-]+\/[\w.-]+$/
 
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
 
@@ -308,7 +308,7 @@ function assertSafeArchiveEntryPath(entryPath: string, isDirectory: boolean, ass
   if (!entryPath || entryPath.includes("\0")) {
     throw new Error(`refusing unsafe archive entry '${entryPath}' in ${assetName}`)
   }
-  if (entryPath.startsWith("/") || entryPath.includes("\\") || /^[A-Za-z]:/.test(entryPath)) {
+  if (entryPath.startsWith("/") || entryPath.includes("\\") || /^[A-Z]:/i.test(entryPath)) {
     throw new Error(`refusing unsafe archive entry '${entryPath}' in ${assetName}`)
   }
   const segments = entryPath.split("/")

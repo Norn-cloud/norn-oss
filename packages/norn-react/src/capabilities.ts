@@ -161,7 +161,7 @@ function tokenizeZen(expression: string): ZenToken[] {
       tokens.push({ kind: "template", parts })
       continue
     }
-    if (/[0-9]/.test(ch)) {
+    if (/\d/.test(ch)) {
       // Match vendor/zen lexer.rs:221 — consume digits, `_`, and at most one `.` (including trailing `10.`,
       // stopping before `..` range operator), followed by optional lowercase `e[+-]?digits`.
       let end = i + 1
@@ -184,16 +184,16 @@ function tokenizeZen(expression: string): ZenToken[] {
         let expEnd = end + 1
         if (expression[expEnd] === "+" || expression[expEnd] === "-") expEnd += 1
         const digitsStart = expEnd
-        while (expEnd < expression.length && /[0-9]/.test(expression[expEnd]!)) expEnd += 1
+        while (expEnd < expression.length && /\d/.test(expression[expEnd]!)) expEnd += 1
         if (expEnd > digitsStart) end = expEnd
       }
       tokens.push({ kind: "number", value: expression.slice(i, end) })
       i = end
       continue
     }
-    if (/[A-Za-z_$]/.test(ch)) {
+    if (/[A-Z_$]/i.test(ch)) {
       let end = i + 1
-      while (end < expression.length && /[A-Za-z0-9_$]/.test(expression[end]!)) end += 1
+      while (end < expression.length && /[\w$]/.test(expression[end]!)) end += 1
       tokens.push({ kind: "ident", value: expression.slice(i, end) })
       i = end
       continue

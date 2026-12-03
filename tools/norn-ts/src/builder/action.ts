@@ -243,13 +243,13 @@ export type ActionBuildResult =
   | { readonly ok: true; readonly artifact: Json }
   | { readonly ok: false; readonly diagnostics: ReadonlyArray<BuildDiagnostic> }
 
-const ACTION_ID = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/
+const ACTION_ID = /^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+$/
 const omitEmpty = <T>(list: ReadonlyArray<T>): ReadonlyArray<T> | undefined => (list.length === 0 ? undefined : list)
 
 function labelledInput(def: ActionDef): ObjectSchema {
   const labels = def.inputLabels ?? {}
   const properties = Object.fromEntries(
-    Object.entries(def.input.properties).map(([field, schema]) => [field, { ...schema, ...(labels[field] ?? {}) }]),
+    Object.entries(def.input.properties).map(([field, schema]) => [field, { ...schema, ...labels[field] }]),
   )
   const groups = def.inputGroups ?? []
   return { ...def.input, properties, ...(groups.length > 0 ? { "x-norn": { groups: groups.map((group) => ({ ...group, fields: [...group.fields] })) } } : {}) }

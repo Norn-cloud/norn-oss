@@ -78,7 +78,7 @@ export type MappingBuildResult =
   | { readonly ok: true; readonly artifact: Json }
   | { readonly ok: false; readonly diagnostics: ReadonlyArray<BuildDiagnostic> }
 
-const MAPPING_ID = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/
+const MAPPING_ID = /^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+$/
 const omitEmpty = <T>(list: ReadonlyArray<T> | undefined): ReadonlyArray<T> | undefined => (list === undefined || list.length === 0 ? undefined : list)
 
 /**

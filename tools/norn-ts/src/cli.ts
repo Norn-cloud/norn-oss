@@ -141,7 +141,8 @@ if (command === "compile") {
     const { cliDiagnostic, formatCliDiagnostic, registeredCodes } = await import("./cli-diagnostic.ts")
     const { ProjectError } = await import("./project.ts")
     const detail = (error instanceof Error ? error.message : String(error))
-      .split(/\r\n|\r|\n|\u0085|\u2028|\u2029/)
+      .split(/\r\n|[\r\n\u0085\u2028\u2029]/)
+      // oxlint-disable-next-line no-control-regex -- Strips control characters from terminal error output.
       .map((line) => line.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").trim())
       .filter((line) => line.length > 0 && !/^at\s/.test(line))
       .join(" ")

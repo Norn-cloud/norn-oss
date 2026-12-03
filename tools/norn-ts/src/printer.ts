@@ -6,9 +6,9 @@ const isObject = (v: unknown): v is Obj => typeof v === "object" && v !== null &
 
 export class UnprintableArtifact extends Error {}
 
-const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/
+const IDENTIFIER = /^[A-Z_$][\w$]*$/i
 /** Array-index-like names: JavaScript orders them numerically in every object, so declaration order is lost. */
-const INDEX_LIKE = /^(0|[1-9][0-9]*)$/
+const INDEX_LIKE = /^(?:0|[1-9]\d*)$/
 const key = (name: string): string => (IDENTIFIER.test(name) ? name : JSON.stringify(name))
 const pad = (depth: number): string => "  ".repeat(depth)
 

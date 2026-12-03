@@ -182,6 +182,7 @@ export function route(
   otherwise: ReadonlyArray<Step> = [],
   options: At = {},
 ): Route {
+  // oxlint-disable-next-line unicorn/no-thenable -- Route AST node field (`when`/`then`), not a Promise.
   return located({ _tag: "Route" as const, branches: branches.map((b) => ({ when: b.when, then: [...b.then] })), otherwise: [...otherwise] }, options.at)
 }
 

@@ -25,7 +25,7 @@ def _sibling(name, directory=None):
         return loaded
     module = types.ModuleType(name)
     module.__file__ = str(path)
-    module.__norn_sibling__ = str(path)
+    module.__dict__["__norn_sibling__"] = str(path)
     sys.modules[name] = module
     try:
         exec(compile(path.read_bytes(), str(path), "exec", dont_inherit=True), module.__dict__)
@@ -63,7 +63,7 @@ class AffectedTests(unittest.TestCase):
         self.root = Path(self.temporary.name)
         self.crates = {"base": [], "mid": ["base"], "leaf": ["mid"], "tester": []}
         self.projects = []
-        for name, deps in self.crates.items():
+        for name, _deps in self.crates.items():
             (self.root / "crates" / name).mkdir(parents=True)
             (self.root / "crates" / name / "Cargo.toml").write_text(f'[package]\nname = "pkg-{name}"\n')
             metadata = {"devDependsOn": ["mid"]} if name == "tester" else {}

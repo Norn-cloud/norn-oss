@@ -72,9 +72,9 @@ function scanTokens(source: string): Token[] {
       continue
     }
     // Identifier
-    if (/[A-Za-z_$]/.test(ch)) {
+    if (/[A-Z_$]/i.test(ch)) {
       let end = i + 1
-      while (end < len && /[A-Za-z0-9_$]/.test(source[end]!)) end++
+      while (end < len && /[\w$]/.test(source[end]!)) end++
       tokens.push({ kind: "ident", value: source.slice(i, end) })
       i = end
       continue

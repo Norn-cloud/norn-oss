@@ -68,7 +68,7 @@ function unavailable(detail: string, build: BuildInfo | undefined): ProjectError
 }
 
 function normalizeReleaseVersion(version: string): string {
-  const numericDrop = /^drop-([0-9]+)$/.exec(version)
+  const numericDrop = /^drop-(\d+)$/.exec(version)
   if (numericDrop) return `0.0.${numericDrop[1]}`
   const suffixDrop = /^drop-([A-Za-z0-9.-]+)$/.exec(version)
   if (suffixDrop) return `0.0.0-${suffixDrop[1]}`

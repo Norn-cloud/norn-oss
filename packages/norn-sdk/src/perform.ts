@@ -156,7 +156,7 @@ export interface Performer<I extends RuntimeObject = RuntimeObject, O extends Ru
 }
 
 /** Structural Effect v4 Exit shape (zero runtime dependency on `effect`). */
-export type EffectExitLike<A, E = unknown> =
+export type EffectExitLike<A, _E = unknown> =
   | { readonly _tag: "Success"; readonly value: A }
   | { readonly _tag: "Failure"; readonly cause: unknown }
 

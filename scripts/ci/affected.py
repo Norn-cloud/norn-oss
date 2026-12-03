@@ -32,7 +32,6 @@ import argparse
 import json
 import os
 import subprocess
-import sys
 import tomllib
 from pathlib import Path
 
@@ -85,13 +84,16 @@ class Plan:
         """The selected Cargo packages, or None for the whole workspace."""
         if self.full:
             return None
+        affected_tasks = self.affected_tasks
+        affected_projects = self.affected_projects
+        assert affected_tasks is not None and affected_projects is not None
         project, task = SHARED.split(":")
         if not self.tasks.get(project, {}).get(task, {}).get("options", {}).get("runInCI", True):
             raise SystemExit(f"{SHARED} must be runInCI, or a shared change could select no crate")
-        if SHARED in self.affected_tasks:
+        if SHARED in affected_tasks:
             return None
         crates = self.crate_projects()
-        reached = {project for project in self.affected_projects if project in crates}
+        reached = {project for project in affected_projects if project in crates}
         tested = set(reached)
         for project_id in crates:
             metadata = (self.projects[project_id]["config"].get("project") or {}).get("metadata") or {}
@@ -108,10 +110,12 @@ class Plan:
             raise SystemExit(f"unknown task group {group!r}")
         if self.full:
             return [f"scripts:{group}"]
+        affected_tasks = self.affected_tasks
+        assert affected_tasks is not None
         fixed = list(ALWAYS.get(group, ()))
         crates = self.crates()
         chosen = [target for target in members if target not in fixed
-                  and (target in self.affected_tasks or not self.has_file_inputs(target))
+                  and (target in affected_tasks or not self.has_file_inputs(target))
                   and not (target in CRATE_SCOPED and crates == [])]
         return fixed + chosen
 

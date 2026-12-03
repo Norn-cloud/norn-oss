@@ -8,13 +8,13 @@ source scripts/ci/task-env.sh
 export NORN_UPSTREAM_FIXTURE_DIR="${NORN_UPSTREAM_FIXTURE_DIR:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/norn-upstream-fixtures}"
 python3 scripts/ci/test_rivetkit_channel.py
 python3 scripts/ci/rivetkit_channel.py --base "${NORN_CI_BASE:-origin/main}" --require-lock
-ensure_tool cargo-deny 0.19.0 cargo-deny
+ensure_tool cargo-deny 0.22.2 cargo-deny
 (
   cd crates/norn-cell-rivet
   export CARGO_TARGET_DIR="$CARGO_TARGET_DIR/rivet"
   # This workspace has its own lockfile, so the root `cargo deny` never reads it: the
   # crate and feature bans (GEO-1: `h3o/std`) are checked against this graph too.
-  cargo deny --locked check bans --config ../../deny.toml
+  cargo deny --locked --config ../../deny.toml check bans
   cargo fmt --check
   cargo clippy --locked --all-targets -- -D warnings
   cargo clippy --locked --all-targets --features conformance -- -D warnings
