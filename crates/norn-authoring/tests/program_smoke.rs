@@ -668,28 +668,27 @@ fn embedded_effect_stub_compiles_definitions_and_flow_offline()
 -> Result<(), Box<dyn std::error::Error>> {
     let def_out = compile_offline_definitions(OFFLINE_STUB_SMOKE_SOURCE)?;
     assert_eq!(def_out.flows, 1);
-    assert!(def_out.artifacts.iter().any(|item| {
-        item.get("artifactId").and_then(serde_json::Value::as_str) == Some("ops.Ticket.entity")
-    }));
-    Ok(())
-}
-
-#[test]
-fn observation_properties_lower_to_nullable_json_ext() -> Result<(), Box<dyn std::error::Error>> {
+    assert!(
+        def_out
+            .artifacts
+            .iter()
+            .any(|item| item["artifactId"] == "ops.Ticket.entity")
+    );
     let out = compile_offline_definitions(include_str!(
         "../../../tools/norn-ts/fixtures/schema/observation.source.ts"
     ))?;
     let object = &out.artifacts.first().ok_or("missing entity")?["payload"]["objectType"];
     assert_eq!(object["implements"], json!(["core.Observation"]));
-    let properties = object["properties"]
-        .as_array()
-        .ok_or("missing properties")?;
     let json_ext = PropertyType::JsonExt.to_json();
     assert_eq!(json_ext, json!({ "kind": "json-ext" }));
-    assert!(properties.contains(&json!({
-        "id": "phenomenon_time", "type": json_ext,
-        "constraints": { "nullable": true }
-    })));
+    assert!(
+        object["properties"]
+            .as_array()
+            .ok_or("missing properties")?
+            .contains(&json!({
+                "id": "phenomenon_time", "type": json_ext, "constraints": { "nullable": true }
+            }))
+    );
     Ok(())
 }
 
