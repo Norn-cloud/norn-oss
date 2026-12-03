@@ -385,192 +385,108 @@ fn rea_profile_admits_over_core_and_exports_constitutional_laws() {
 
 fn bypass_duality_law() -> Value {
     json!({
-        "irVersion": "0.1",
-        "artifactId": "witness.bypass_duality.law",
-        "kind": "law",
-        "namespace": "witness",
-        "name": "Bypass duality",
-        "version": "0.1.0",
-        "lifecycle": "active",
-        "scope": {},
-        "dependencies": [],
-        "provenance": { "source": "system" },
+        "irVersion": "0.1", "artifactId": "witness.bypass_duality.law", "kind": "law",
+        "namespace": "witness", "name": "Bypass duality", "version": "0.1.0",
+        "lifecycle": "active", "scope": {}, "dependencies": [], "provenance": { "source": "system" },
         "payload": {
-            "lawVersion": "0.1",
-            "id": "witness.bypass_duality",
-            "owner": "witness",
-            "severity": "error",
-            "rationale": "attempt to except pinned REA duality law",
+            "lawVersion": "0.1", "id": "witness.bypass_duality", "owner": "witness",
+            "severity": "error", "rationale": "attempt to except pinned REA duality law",
             "provenance": { "source": "authoring_sdk", "sourcePath": "witness.ts" },
             "subject": "core.DualityExchange",
             "scope": { "root": { "kind": "entity", "id": "core.DualityExchange" }, "objectTypes": ["core.DualityExchange"] },
-            "modality": { "kind": "always" },
-            "response": { "kind": "predicate", "expression": "true" },
+            "modality": { "kind": "always" }, "response": { "kind": "predicate", "expression": "true" },
             "exceptions": [{
-                "id": "witness.skip_duality",
-                "overrides": "core.DualityExchange.duality_transfers",
-                "condition": "true",
-                "rationale": "defeat attempt",
+                "id": "witness.skip_duality", "overrides": "core.DualityExchange.duality_transfers",
+                "condition": "true", "rationale": "defeat attempt",
                 "source": { "artifactId": "witness.bypass_duality.law", "pointer": "/payload/exceptions/0" }
             }]
         }
     })
 }
 
-/// L2 REA profile joint witness: concrete `DualityExchange` and
-/// `BalancedConversion` entities admit cleanly over core + rea, while a
-/// downstream law attempting to except `core.DualityExchange.duality_transfers`
-/// is refused as `constitutional_defeat`.
 #[test]
 fn rea_profile_enforces_duality_participation_and_conversion() {
     let mut base = privacy_base();
     base.extend(load_dir_values(&core_dir()));
     base.extend(load_dir_values(&pack_dir("rea")));
-    let exchange_entity = json!({
-        "irVersion": "0.1",
-        "artifactId": "witness.SaleExchange.entity",
-        "kind": "entity",
-        "namespace": "witness",
-        "name": "Sale exchange",
-        "version": "0.1.0",
-        "lifecycle": "active",
-        "scope": {},
-        "dependencies": [],
-        "provenance": { "source": "system" },
-        "payload": {
-            "entityVersion": "2.0",
-            "objectType": {
-                "name": "witness.SaleExchange",
-                "role": "happening",
-                "implements": ["core.DualityExchange"],
+    let req_link = |id: &str, target: &str| json!({ "id": id, "target": target, "cardinality": { "to": "one", "from": "many", "required": true } });
+    let entity = |name: &str, iface: &str, links: Vec<Value>| {
+        json!({
+            "irVersion": "0.1", "artifactId": format!("{name}.entity"), "kind": "entity",
+            "namespace": "witness", "name": name, "version": "0.1.0", "lifecycle": "active",
+            "scope": {}, "dependencies": [], "provenance": { "source": "system" },
+            "payload": { "entityVersion": "2.0", "objectType": {
+                "name": name, "role": "happening", "implements": [iface],
                 "identity": [{ "name": "primary", "properties": ["id"] }],
                 "properties": [{ "id": "id", "type": { "kind": "text" } }],
-                "links": [
-                    { "id": "give_event", "target": "core.EconomicEvent", "cardinality": { "to": "one", "from": "many", "required": true } },
-                    { "id": "take_event", "target": "core.EconomicEvent", "cardinality": { "to": "one", "from": "many", "required": true } },
-                    { "id": "inside_agent", "target": "core.Agent", "cardinality": { "to": "one", "from": "many", "required": true } },
-                    { "id": "outside_agent", "target": "core.Agent", "cardinality": { "to": "one", "from": "many", "required": true } }
-                ]
-            }
-        }
-    });
-    let conversion_entity = json!({
-        "irVersion": "0.1",
-        "artifactId": "witness.MeltConversion.entity",
-        "kind": "entity",
-        "namespace": "witness",
-        "name": "Melt conversion",
-        "version": "0.1.0",
-        "lifecycle": "active",
-        "scope": {},
-        "dependencies": [],
-        "provenance": { "source": "system" },
-        "payload": {
-            "entityVersion": "2.0",
-            "objectType": {
-                "name": "witness.MeltConversion",
-                "role": "happening",
-                "implements": ["core.BalancedConversion"],
-                "identity": [{ "name": "primary", "properties": ["id"] }],
-                "properties": [{ "id": "id", "type": { "kind": "text" } }],
-                "links": [
-                    { "id": "input_event", "target": "core.EconomicEvent", "cardinality": { "to": "one", "from": "many", "required": true } },
-                    { "id": "output_event", "target": "core.EconomicEvent", "cardinality": { "to": "one", "from": "many", "required": true } }
-                ]
-            }
-        }
-    });
-    assert_eq!(
-        check(base.clone(), vec![exchange_entity, conversion_entity]),
-        Vec::<String>::new(),
-        "valid DualityExchange and BalancedConversion implementations must admit"
+                "links": links
+            }}
+        })
+    };
+    let exchange = entity(
+        "witness.SaleExchange",
+        "core.DualityExchange",
+        vec![
+            req_link("give_event", "core.EconomicEvent"),
+            req_link("take_event", "core.EconomicEvent"),
+            req_link("inside_agent", "core.Agent"),
+            req_link("outside_agent", "core.Agent"),
+        ],
     );
-
+    let conversion = entity(
+        "witness.MeltConversion",
+        "core.BalancedConversion",
+        vec![
+            req_link("input_event", "core.EconomicEvent"),
+            req_link("output_event", "core.EconomicEvent"),
+        ],
+    );
+    assert_eq!(
+        check(base.clone(), vec![exchange, conversion]),
+        Vec::<String>::new()
+    );
     let refused = check(base, vec![bypass_duality_law()]);
     assert!(
         refused
             .iter()
-            .any(|line| line
-                .starts_with(norn_checker::core_preservation::codes::CONSTITUTIONAL_DEFEAT)),
-        "pinned REA duality law must refuse downstream exception: {refused:#?}"
+            .any(|l| l.starts_with(norn_checker::core_preservation::codes::CONSTITUTIONAL_DEFEAT)),
+        "{refused:#?}"
     );
 }
 
-/// L2 Place profile (#1963): admits cleanly over domain-neutral core and
-/// enforces WGS84 coordinate bounds via `place.profile`.
 #[test]
 fn place_profile_admits_over_core_and_enforces_wgs84_bounds() {
     let mut base = privacy_base();
     base.extend(load_dir_values(&core_dir()));
     let place = load_dir_values(&pack_dir("place"));
-    let errors = check(base.clone(), place.clone());
-    assert_eq!(
-        errors,
-        Vec::<String>::new(),
-        "L2 Place profile must admit cleanly over domain-neutral core: {errors:#?}"
-    );
-
-    // Refuses a writer that sets out-of-range latitude (95 > 90) on location.Site.
+    assert_eq!(check(base.clone(), place.clone()), Vec::<String>::new());
     base.extend(place);
     let bad_site_action = json!({
-        "irVersion": "0.1",
-        "artifactId": "witness.bad_site.action",
-        "kind": "action",
-        "namespace": "witness",
-        "name": "Create invalid site",
-        "version": "0.1.0",
-        "lifecycle": "active",
-        "scope": {},
-        "dependencies": [],
-        "provenance": { "source": "system" },
+        "irVersion": "0.1", "artifactId": "witness.bad_site.action", "kind": "action",
+        "namespace": "witness", "name": "Create invalid site", "version": "0.1.0",
+        "lifecycle": "active", "scope": {}, "dependencies": [], "provenance": { "source": "system" },
         "payload": {
-            "actionId": "witness.bad_site",
-            "title": "Create invalid site",
-            "idempotent": true,
-            "ledgered": true,
-            "scopeRequired": ["orgId", "environmentId"],
+            "actionId": "witness.bad_site", "title": "Create invalid site",
+            "idempotent": true, "ledgered": true, "scopeRequired": ["orgId", "environmentId"],
             "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
+                "type": "object", "additionalProperties": false,
                 "properties": {
-                    "site_code": { "type": "string" },
-                    "display_name": { "type": "string" },
-                    "latitude": { "type": "number" },
-                    "longitude": { "type": "number" },
-                    "accuracy_m": { "type": "number" }
+                    "site_code": { "type": "string" }, "display_name": { "type": "string" },
+                    "latitude": { "type": "number" }, "longitude": { "type": "number" }, "accuracy_m": { "type": "number" }
                 },
                 "required": ["site_code", "display_name"]
             },
-            "outputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": { "site_code": { "type": "string" } },
-                "required": ["site_code"]
-            },
+            "outputSchema": { "type": "object", "additionalProperties": false, "properties": { "site_code": { "type": "string" } }, "required": ["site_code"] },
             "writes": [{ "entityKind": "location.Site", "change": "created" }],
             "derive": [
                 { "field": "latitude", "expression": "95", "inputRequired": false },
                 { "field": "longitude", "expression": "31", "inputRequired": false },
                 { "field": "accuracy_m", "expression": "5", "inputRequired": false }
             ],
-            "effectProgram": {
-                "kind": "upsert_input_object",
-                "objectKind": "location.Site",
-                "entityArtifactId": "location.Site.entity",
-                "entityArtifactVersion": "0.1.0",
-                "objectIdField": "site_code",
-                "writeMode": { "kind": "create_only" }
-            }
+            "effectProgram": { "kind": "upsert_input_object", "objectKind": "location.Site", "entityArtifactId": "location.Site.entity", "entityArtifactVersion": "0.1.0", "objectIdField": "site_code", "writeMode": { "kind": "create_only" } }
         }
     });
-    let refused = check(base, vec![bad_site_action]);
-    assert!(
-        refused
-            .iter()
-            .any(|line| line
-                .starts_with(norn_checker::core_preservation::codes::PRESERVATION_VIOLATED)),
-        "writer violating pinned Place WGS84 bounds must be refused: {refused:#?}"
-    );
+    assert!(refused_as_violation(&check(base, vec![bad_site_action])));
 }
 
 /// `artifact_id` from `values`, with `edit` applied and renamed into the
@@ -653,11 +569,6 @@ fn lineage_profile_admits_over_core_and_enforces_quality_findings() {
     );
 }
 
-/// The L2 Roles profile (`registry/packs/org` pinned by `registry/profiles/roles`,
-/// W3C ORG) admits over L1 core
-/// and the REA profile, and its pin protects `org.Membership.valid_date_range`:
-/// a membership writer whose dates come from its input admits, and one that
-/// fixes `valid_to` before `valid_from` is refused.
 #[allow(
     clippy::indexing_slicing,
     reason = "generated-artifact fixtures panic with full context"
@@ -669,61 +580,25 @@ fn roles_profile_admits_over_core_and_enforces_membership_dates() {
     base.extend(load_dir_values(&pack_dir("rea")));
     let mut org = load_dir_values(&pack_dir("org"));
     org.extend(load_dir_values(&profile_dir("roles")));
-    let errors = check(base.clone(), org.clone());
-    assert_eq!(
-        errors,
-        Vec::<String>::new(),
-        "L2 Roles profile must admit over L1 core and REA: {errors:#?}"
-    );
+    assert_eq!(check(base.clone(), org.clone()), Vec::<String>::new());
     base.extend(org);
-
     let membership = |derive: Value| {
         json!({
-            "irVersion": "0.1",
-            "artifactId": "witness.membership.record.action",
-            "kind": "action",
-            "namespace": "witness",
-            "name": "Record membership",
-            "version": "0.1.0",
-            "lifecycle": "active",
-            "scope": {},
-            "dependencies": [],
-            "provenance": { "source": "system" },
+            "irVersion": "0.1", "artifactId": "witness.membership.record.action", "kind": "action",
+            "namespace": "witness", "name": "Record membership", "version": "0.1.0",
+            "lifecycle": "active", "scope": {}, "dependencies": [], "provenance": { "source": "system" },
             "payload": {
-                "actionId": "witness.membership.record",
-                "title": "Record membership",
-                "idempotent": true,
-                "ledgered": true,
-                "scopeRequired": ["orgId", "environmentId"],
+                "actionId": "witness.membership.record", "title": "Record membership",
+                "idempotent": true, "ledgered": true, "scopeRequired": ["orgId", "environmentId"],
                 "inputSchema": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "properties": {
-                        "id": { "type": "string" },
-                        "role": { "type": "string" },
-                        "valid_from": { "type": "string" },
-                        "valid_to": { "type": "string" }
-                    },
+                    "type": "object", "additionalProperties": false,
+                    "properties": { "id": { "type": "string" }, "role": { "type": "string" }, "valid_from": { "type": "string" }, "valid_to": { "type": "string" } },
                     "required": ["id", "role"]
                 },
-                "outputSchema": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "properties": { "id": { "type": "string" } },
-                    "required": ["id"]
-                },
-                "writes": [
-                    { "entityKind": "org.Membership", "change": "created" },
-                    { "entityKind": "org.Membership", "change": "modified" }
-                ],
+                "outputSchema": { "type": "object", "additionalProperties": false, "properties": { "id": { "type": "string" } }, "required": ["id"] },
+                "writes": [{ "entityKind": "org.Membership", "change": "created" }, { "entityKind": "org.Membership", "change": "modified" }],
                 "derive": derive,
-                "effectProgram": {
-                    "kind": "upsert_input_object",
-                    "objectKind": "org.Membership",
-                    "entityArtifactId": "org.Membership.entity",
-                    "entityArtifactVersion": "0.1.0",
-                    "objectIdField": "id"
-                }
+                "effectProgram": { "kind": "upsert_input_object", "objectKind": "org.Membership", "entityArtifactId": "org.Membership.entity", "entityArtifactVersion": "0.1.0", "objectIdField": "id" }
             }
         })
     };
@@ -731,22 +606,12 @@ fn roles_profile_admits_over_core_and_enforces_membership_dates() {
         { "field": "valid_from", "expression": "'2026-01-01'", "inputRequired": false },
         { "field": "valid_to", "expression": "'2026-12-31'", "inputRequired": false }
     ]));
-    let errors = check(base.clone(), vec![ordered]);
-    assert_eq!(
-        errors,
-        Vec::<String>::new(),
-        "an ordered validity interval preserves the law: {errors:#?}"
-    );
-
+    assert_eq!(check(base.clone(), vec![ordered]), Vec::<String>::new());
     let reversed = membership(json!([
         { "field": "valid_from", "expression": "'2026-12-31'", "inputRequired": false },
         { "field": "valid_to", "expression": "'2026-01-01'", "inputRequired": false }
     ]));
-    let refused = check(base, vec![reversed]);
-    assert!(
-        refused_as_violation(&refused),
-        "a membership that ends before it starts must be refused: {refused:#?}"
-    );
+    assert!(refused_as_violation(&check(base, vec![reversed])));
 }
 
 #[test]
@@ -761,66 +626,62 @@ fn constitution_concepts_admit_on_their_own() {
     reason = "generated-artifact fixtures panic with full context"
 )]
 #[test]
-fn pending_concepts_are_bound_to_nothing() {
-    let pending: BTreeSet<&str> = generator::PENDING.iter().map(|p| p.name).collect();
-    assert_eq!(
-        pending,
-        BTreeSet::from(["core.Agent", "core.Evidence", "core.Observation.time_roles"])
-    );
+fn all_seven_constitution_concepts_are_bound_with_zero_pending() {
+    assert_eq!(generator::PENDING.len(), 0);
     for concept in &generator::PENDING {
         assert!(!concept.needs.is_empty() && !concept.laws.is_empty());
     }
-    let generated_names: BTreeSet<String> = generated()
+    let artifacts = generated();
+    let ids: BTreeSet<&str> = artifacts
         .iter()
-        .map(|value| value["artifactId"].as_str().expect("id").to_owned())
+        .map(|v| v["artifactId"].as_str().expect("id"))
         .collect();
-    assert!(!generated_names.contains("core.Evidence.interface"));
-    let observation = generated()
-        .into_iter()
-        .find(|value| value["artifactId"] == "core.Observation.interface")
-        .expect("observation");
-    let properties: Vec<&str> = observation["payload"]["interface"]["properties"]
-        .as_array()
-        .expect("properties")
-        .iter()
-        .map(|property| property["id"].as_str().expect("id"))
-        .collect();
-    for role in ["phenomenon_time", "result_time", "knowledge_frontier"] {
-        assert!(
-            !properties.contains(&role),
-            "{role} has no kernel contract yet"
-        );
+    for required in [
+        "core.Occurrence.interface",
+        "core.Change.interface",
+        "core.Observation.interface",
+        "core.Principal.interface",
+        "core.Evidence.interface",
+        "core.Measure.interface",
+        "core.Entitlement.entity",
+    ] {
+        assert!(ids.contains(required), "missing {required}");
     }
+    let props_of = |aid: &str| -> Vec<&str> {
+        artifacts
+            .iter()
+            .find(|v| v["artifactId"] == aid)
+            .expect("artifact")["payload"]["interface"]["properties"]
+            .as_array()
+            .expect("properties")
+            .iter()
+            .map(|p| p["id"].as_str().expect("id"))
+            .collect()
+    };
+    let obs = props_of("core.Observation.interface");
+    for role in ["phenomenon_time", "result_time", "knowledge_frontier"] {
+        assert!(obs.contains(&role), "core.Observation missing {role}");
+    }
+    assert!(props_of("core.Occurrence.interface").contains(&"attribution"));
+    assert!(props_of("core.Principal.interface").contains(&"delegation"));
+    assert!(props_of("core.Evidence.interface").contains(&"accepted_at"));
 }
 
 fn implementing(name: &str, interfaces: &[&str], properties: &Value) -> Value {
     json!({
-        "irVersion": "0.1",
-        "artifactId": format!("{name}.entity"),
-        "kind": "entity",
-        "namespace": "witness",
-        "name": name,
-        "version": "0.1.0",
-        "lifecycle": "active",
-        "scope": {},
-        "dependencies": [],
+        "irVersion": "0.1", "artifactId": format!("{name}.entity"), "kind": "entity",
+        "namespace": "witness", "name": name, "version": "0.1.0", "lifecycle": "active",
+        "scope": {}, "dependencies": [],
         "provenance": { "source": "system", "sourcePath": "crates/norn-cell/tests/constitution.rs" },
-        "payload": {
-            "entityVersion": "2.0",
-            "objectType": {
-                "name": name,
-                "role": "happening",
-                "implements": interfaces,
-                "identity": [{ "name": "primary", "properties": ["observation_id"] }],
-                "properties": properties
-            }
-        }
+        "payload": { "entityVersion": "2.0", "objectType": {
+            "name": name, "role": "happening", "implements": interfaces,
+            "identity": [{ "name": "primary", "properties": ["observation_id"] }],
+            "properties": properties
+        }}
     })
 }
 
-/// C1 joint witness: a concept that is an Observation admits; the same
-/// concept also claiming to be a Change is refused as a disjointness
-/// violation.
+/// C1 joint witness: Observation admits; Observation + Change is refused.
 #[allow(
     clippy::expect_used,
     reason = "generated-artifact fixtures panic with full context"
@@ -828,21 +689,26 @@ fn implementing(name: &str, interfaces: &[&str], properties: &Value) -> Value {
 #[test]
 fn c1_observation_is_never_a_change() {
     let text = json!({ "kind": "text" });
+    let nullable = json!({ "nullable": true });
     let observation_props = json!([
         { "id": "observation_id", "type": text },
         { "id": "source_system", "type": text },
         { "id": "source_record", "type": text },
+        { "id": "phenomenon_time", "type": { "kind": "json-ext" }, "constraints": nullable },
+        { "id": "result_time", "type": { "kind": "integer" }, "constraints": nullable },
+        { "id": "knowledge_frontier", "type": { "kind": "integer" }, "constraints": nullable },
     ]);
-    let admitted = check(
-        generated(),
-        vec![implementing(
-            "witness.Reading",
-            &["core.Observation"],
-            &observation_props,
-        )],
+    assert_eq!(
+        check(
+            generated(),
+            vec![implementing(
+                "witness.Reading",
+                &["core.Observation"],
+                &observation_props
+            )]
+        ),
+        Vec::<String>::new()
     );
-    assert_eq!(admitted, Vec::<String>::new());
-
     let mut both = observation_props;
     both.as_array_mut().expect("properties").extend([
         json!({ "id": "key", "type": { "kind": "json-ext" } }),
@@ -860,9 +726,116 @@ fn c1_observation_is_never_a_change() {
     assert!(
         refused
             .iter()
-            .any(|line| line.starts_with(norn_checker::interfaces::codes::DISJOINT_VIOLATION)),
-        "an Observation that is also a Change must be refused: {refused:#?}"
+            .any(|l| l.starts_with(norn_checker::interfaces::codes::DISJOINT_VIOLATION)),
+        "{refused:#?}"
     );
+}
+
+/// C2 joint witness: separate phenomenon/result/knowledge-frontier times admit
+/// (including future forecast targets); improper intervals and null timeRoles refuse.
+#[allow(
+    clippy::expect_used,
+    reason = "constitution witness asserts exact contract behavior"
+)]
+#[test]
+fn c2_time_roles_stay_separate_and_allow_forecasts() {
+    use norn_kernel::LogicalTime;
+    use norn_kernel::constitution::{
+        ConstitutionError, ObservationTimeRoles, PhenomenonInterval, PhenomenonTime,
+    };
+    use norn_kernel::snapshot_observe::ObservationEvent;
+    let at = LogicalTime::from_millis;
+    let forecast = ObservationTimeRoles::new(PhenomenonTime::Instant(at(900)), at(100), at(200));
+    let span = PhenomenonInterval::new(at(10), at(20)).expect("proper interval");
+    assert_eq!(
+        serde_json::from_str::<ObservationTimeRoles>(
+            &serde_json::to_string(&forecast).expect("encode")
+        )
+        .expect("decode"),
+        forecast
+    );
+    assert_eq!((span.start(), span.end()), (at(10), at(20)));
+    assert_eq!(
+        PhenomenonInterval::new(at(20), at(10)),
+        Err(ConstitutionError::ImproperInterval {
+            start: at(20),
+            end: at(10)
+        })
+    );
+    assert!(serde_json::from_str::<PhenomenonInterval>(r#"{"start":9,"end":8}"#).is_err());
+    let null_roles = r#"{"op":"observed_recreated","key":{"objectType":"t.O","key":"1"},"provenance":{"source":{"system":"S","record":"R"},"mappingVersion":"m@1","recordedAt":"2026-10-01T00:00:00Z"},"timeRoles":null}"#;
+    assert!(serde_json::from_str::<ObservationEvent>(null_roles).is_err());
+}
+
+/// C3 joint witness: verified direct attribution admits; unverified Biscuit
+/// delegation and malformed accountable delegator refuse.
+#[allow(
+    clippy::expect_used,
+    reason = "constitution witness asserts exact contract behavior"
+)]
+#[test]
+fn c3_commit_attribution_requires_verified_delegation() {
+    use norn_kernel::authz::{ActorKind, Delegation, VerifiedPrincipal};
+    use norn_kernel::constitution::{CommitAttribution, ConstitutionError, VerifiedDelegation};
+    let principal = VerifiedPrincipal::new(
+        "agent:planner",
+        ActorKind::Agent,
+        Some("s-1".into()),
+        Vec::new(),
+        std::collections::BTreeMap::new(),
+    );
+    let direct = VerifiedDelegation::try_from(&Delegation::Direct).expect("direct");
+    let attr = CommitAttribution::verified(&principal, direct, Some("alice")).expect("admits");
+    assert_eq!(
+        (attr.principal(), attr.actor_kind(), attr.delegation()),
+        (
+            "agent:planner",
+            ActorKind::Agent,
+            VerifiedDelegation::Direct
+        )
+    );
+    assert_eq!(
+        VerifiedDelegation::try_from(&Delegation::Biscuit("tok".into())),
+        Err(ConstitutionError::UnverifiedDelegation)
+    );
+    assert_eq!(
+        CommitAttribution::verified(&principal, direct, Some(" alice")),
+        Err(ConstitutionError::InvalidAccountableDelegator)
+    );
+}
+
+/// C4 joint witness: foreign evidence bound to issuer, source version, digest
+/// and acceptance frontier admits; missing issuer/version or bad digest refuse.
+#[allow(
+    clippy::expect_used,
+    reason = "constitution witness asserts exact contract behavior"
+)]
+#[test]
+fn c4_evidence_bound_to_issuer_version_digest_and_frontier() {
+    use norn_ir::function::Digest;
+    use norn_kernel::LogicalTime;
+    use norn_kernel::constitution::{ConstitutionError, EvidenceRef};
+    let good = Digest::from_hex(&"ab".repeat(32));
+    let ev =
+        EvidenceRef::new("bank", "v1", good.clone(), LogicalTime::from_millis(10)).expect("admits");
+    assert_eq!((ev.issuer(), ev.source_version()), ("bank", "v1"));
+    assert_eq!(
+        EvidenceRef::new("", "v1", good.clone(), LogicalTime::from_millis(1)),
+        Err(ConstitutionError::EmptyIssuer)
+    );
+    assert_eq!(
+        EvidenceRef::new("bank", "", good, LogicalTime::from_millis(1)),
+        Err(ConstitutionError::EmptySourceVersion)
+    );
+    assert!(matches!(
+        EvidenceRef::new(
+            "bank",
+            "v1",
+            Digest("bad".into()),
+            LogicalTime::from_millis(1)
+        ),
+        Err(ConstitutionError::MalformedDigest(_))
+    ));
 }
 
 #[allow(

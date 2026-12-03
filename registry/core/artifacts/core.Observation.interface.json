@@ -15,7 +15,7 @@
   "payload": {
     "interface": {
       "name": "core.Observation",
-      "description": "L1 constitution: an immutable observed record and the source record it came from. Generated from norn_kernel::ObservationId, norn_kernel::snapshot_observe::ObservationEvent and norn_ir::provenance::SourceRecordRef; read-only. C1: never also a Change. Its time roles (phenomenon time, result time, knowledge frontier) are pending a kernel contract.",
+      "description": "L1 constitution: an immutable observed record, the source record it came from and its C2 time roles (phenomenon time, result time, knowledge frontier). Generated from norn_kernel::ObservationId, norn_kernel::snapshot_observe::ObservationEvent, norn_kernel::constitution::ObservationTimeRoles and norn_ir::provenance::SourceRecordRef; read-only. C1: never also a Change.",
       "role": "happening",
       "properties": [
         {
@@ -34,6 +34,33 @@
           "id": "source_record",
           "type": {
             "kind": "text"
+          }
+        },
+        {
+          "id": "phenomenon_time",
+          "type": {
+            "kind": "json-ext"
+          },
+          "constraints": {
+            "nullable": true
+          }
+        },
+        {
+          "id": "result_time",
+          "type": {
+            "kind": "integer"
+          },
+          "constraints": {
+            "nullable": true
+          }
+        },
+        {
+          "id": "knowledge_frontier",
+          "type": {
+            "kind": "integer"
+          },
+          "constraints": {
+            "nullable": true
           }
         }
       ],

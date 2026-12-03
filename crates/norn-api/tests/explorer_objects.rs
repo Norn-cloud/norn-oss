@@ -60,9 +60,11 @@ fn registry_artifacts() -> Vec<ArtifactEnvelope> {
         // duality/conversion extensions are not in the hosted trusted base yet;
         // the core profile pin is.
         "core.Change.interface",
+        "core.Evidence.interface",
         "core.Measure.interface",
         "core.Observation.interface",
         "core.Occurrence.interface",
+        "core.Principal.interface",
         "core.BalancedConversion.interface",
         "core.BalancedConversion.inputs_and_outputs.law",
         "core.DualityExchange.interface",
