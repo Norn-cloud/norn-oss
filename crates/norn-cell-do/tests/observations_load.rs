@@ -36,7 +36,7 @@ fn load(
     authorization: Option<&str>,
     body: &str,
 ) -> (u16, Value) {
-    let request = server::Request {
+    let req = server::Request {
         method: "POST",
         path: "/v1/observations:load",
         query: SCOPE,
@@ -45,66 +45,70 @@ fn load(
         body,
     };
     let routed = connect
-        .route(Some(host), principals, &request, 0)
-        .expect("a connect route");
+        .route(Some(host), principals, &req, 0)
+        .expect("route");
     (
         routed.response.status,
         serde_json::from_str(&routed.response.body).unwrap_or(Value::Null),
     )
 }
 
+fn post_admin(
+    connect: &mut Connect,
+    host: &DevHost<NativeEngine>,
+    principals: &FixturePrincipals,
+    path: &str,
+    body: &str,
+    now_ms: u64,
+    fetched: Option<&[u8]>,
+) -> (u16, Value) {
+    let req = server::Request {
+        method: "POST",
+        path,
+        query: SCOPE,
+        authorization: ADMIN,
+        now: now_ms / 1000,
+        body,
+    };
+    let routed = connect
+        .route(Some(host), principals, &req, now_ms)
+        .expect("connect route");
+    let resp = match routed.then {
+        Some((token, _)) => {
+            connect.resume(Some(host), &token, 200, fetched.expect("S3 bytes"), now_ms)
+        }
+        None => routed.response,
+    };
+    (
+        resp.status,
+        serde_json::from_str(&resp.body).unwrap_or(Value::Null),
+    )
+}
+
 #[test]
 fn a_recorded_page_lands_once_through_the_admitted_mapping() {
-    let scope = seed::demo_scope();
-    let store = seed::provision(NativeEngine::open_in_memory().unwrap(), &scope).unwrap();
-    let policy = ReadPolicy::compile(store.model().object_types(), &scope, &DEMO_GRANTS).unwrap();
-    let principals = FixturePrincipals::new(DEMO_FIXTURES, policy.caller());
-    let host = DevHost::from_store(store, scope, |command| command.payload.clone())
-        .unwrap()
-        .with_authorizer(policy);
-    let mut connect = connect();
-    let export: Value = serde_json::from_str(include_str!(
-        "../../../registry/packs/erpnext/synthetic.json"
-    ))
-    .unwrap();
+    let ((host, principals), mut connect, export) = (host(), connect(), export());
     let body = json!({ "profile": export["profile"], "snapshot": export["snapshot"] }).to_string();
     let rows = export["snapshot"].as_array().unwrap().len();
-
-    // A caller the policy does not let sync sources is answered as outside.
-    let (status, _) = load(&mut connect, &host, &principals, GUEST, &body);
-    assert_ne!(status, 200);
-
-    let (status, first) = load(&mut connect, &host, &principals, ADMIN, &body);
-    assert_eq!(status, 200, "{first}");
-    assert_eq!(first["rows"], rows);
-    assert_eq!(first["landed"], rows, "{first}");
-    assert_eq!(first["quarantined"], 0, "{first}");
-
-    // Loading the same export again captures nothing new.
-    let (status, again) = load(&mut connect, &host, &principals, ADMIN, &body);
-    assert_eq!(status, 200, "{again}");
-    assert_eq!(again["alreadyLanded"], rows, "{again}");
-    assert_eq!(again["landed"], 0, "{again}");
-
-    // A malformed or oversized page, or one for a mapping this cell has not
-    // admitted, refuses before anything is captured.
-    let (status, _) = load(&mut connect, &host, &principals, ADMIN, "{}");
-    assert_eq!(status, 400);
-    let unknown = json!({ "profile": "synthetic-nowhere-three/1", "snapshot": export["snapshot"] });
-    let (status, refused) = load(
-        &mut connect,
-        &host,
-        &principals,
-        ADMIN,
-        &unknown.to_string(),
-    );
-    assert_eq!(status, 400);
+    assert_ne!(load(&mut connect, &host, &principals, GUEST, &body).0, 200);
+    let (s1, first) = load(&mut connect, &host, &principals, ADMIN, &body);
     assert!(
-        refused.to_string().contains("nowhere.three.mapping"),
+        s1 == 200 && first["rows"] == rows && first["landed"] == rows && first["quarantined"] == 0,
+        "{first}"
+    );
+    let (s2, again) = load(&mut connect, &host, &principals, ADMIN, &body);
+    assert!(
+        s2 == 200 && again["alreadyLanded"] == rows && again["landed"] == 0,
+        "{again}"
+    );
+    assert_eq!(load(&mut connect, &host, &principals, ADMIN, "{}").0, 400);
+    let unknown = json!({ "profile": "synthetic-nowhere-three/1", "snapshot": export["snapshot"] })
+        .to_string();
+    let (s3, refused) = load(&mut connect, &host, &principals, ADMIN, &unknown);
+    assert!(
+        s3 == 400 && refused.to_string().contains("nowhere.three.mapping"),
         "{refused}"
     );
-    // More rows, or more work, than one hosted load may make: 413 with a
-    // typed code, before anything is captured.
     let mut big = export.clone();
     big["snapshot"] = Value::Array(
         (0..101)
@@ -115,46 +119,47 @@ fn a_recorded_page_lands_once_through_the_admitted_mapping() {
             })
             .collect(),
     );
-    let (status, refused) = load(&mut connect, &host, &principals, ADMIN, &big.to_string());
-    assert_eq!(status, 413, "{refused}");
+    let (s4, refused) = load(&mut connect, &host, &principals, ADMIN, &big.to_string());
     assert!(
-        refused.to_string().contains("observations.too_large"),
+        s4 == 413 && refused.to_string().contains("observations.too_large"),
         "{refused}"
     );
     let history = |versions: std::ops::Range<usize>| {
-        let mut history = json!({ "profile": export["profile"] });
-        history["snapshot"] = Value::Array(
-            versions
-                .map(|n| {
-                    let mut row = export["snapshot"][0].clone();
-                    row["record"]["name"] = json!("SYN-ERPNEXT-history");
-                    row["sourceVersion"] = json!(format!("v{n:02}"));
-                    row
-                })
-                .collect(),
-        );
-        history.to_string()
+        let snap: Vec<Value> = versions
+            .map(|n| {
+                let mut row = export["snapshot"][0].clone();
+                row["record"]["name"] = json!("SYN-ERPNEXT-history");
+                row["sourceVersion"] = json!(format!("v{n:02}"));
+                row
+            })
+            .collect();
+        json!({ "profile": export["profile"], "snapshot": snap }).to_string()
     };
-    let (status, loaded) = load(&mut connect, &host, &principals, ADMIN, &history(0..9));
-    assert_eq!(status, 200, "{loaded}");
-    assert_eq!(loaded["pages"], 9, "{loaded}");
-    assert_eq!(loaded["next"], Value::Null, "{loaded}");
-    let (status, partial) = load(&mut connect, &host, &principals, ADMIN, &history(9..30));
-    assert_eq!(status, 200, "{partial}");
-    let next = usize::try_from(partial["next"].as_u64().expect("stopped at the budget")).unwrap();
-    assert!(next > 0 && next < 21, "{partial}");
-    assert_eq!(partial["rows"], next, "{partial}");
-    let (status, rest) = load(
+    let (s5, loaded) = load(&mut connect, &host, &principals, ADMIN, &history(0..9));
+    assert!(
+        s5 == 200 && loaded["pages"] == 9 && loaded["next"] == Value::Null,
+        "{loaded}"
+    );
+    let (s6, partial) = load(&mut connect, &host, &principals, ADMIN, &history(9..30));
+    let next = usize::try_from(partial["next"].as_u64().expect("stopped at budget")).unwrap();
+    assert!(
+        s6 == 200 && next > 0 && next < 21 && partial["rows"] == next,
+        "{partial}"
+    );
+    let (s7, rest) = load(
         &mut connect,
         &host,
         &principals,
         ADMIN,
         &history(9 + next..30),
     );
-    assert_eq!(status, 200, "{rest}");
-    assert_eq!(rest["next"], Value::Null, "{rest}");
-    assert_eq!(rest["rows"], 21 - next, "{rest}");
-    assert_eq!(rest["landed"], 21 - next, "{rest}");
+    assert!(
+        s7 == 200
+            && rest["next"] == Value::Null
+            && rest["rows"] == 21 - next
+            && rest["landed"] == 21 - next,
+        "{rest}"
+    );
 }
 
 /// The value of the first `key` anywhere in `value`.
@@ -452,109 +457,78 @@ fn a_near_limit_malformed_row_never_aborts_its_page() {
 /// its record, dataset, mapping rule, field, value and declared type.
 #[test]
 fn a_quarantined_row_is_explained_and_decimal_text_lands() {
-    let scope = seed::demo_scope();
-    let store = seed::provision(NativeEngine::open_in_memory().unwrap(), &scope).unwrap();
-    let policy = ReadPolicy::compile(store.model().object_types(), &scope, &DEMO_GRANTS).unwrap();
-    let principals = FixturePrincipals::new(DEMO_FIXTURES, policy.caller());
-    let host = DevHost::from_store(store, scope, |command| command.payload.clone())
-        .unwrap()
-        .with_authorizer(policy);
-    let mut connect = connect();
-    let export: Value = serde_json::from_str(include_str!(
-        "../../../registry/packs/erpnext/synthetic.json"
-    ))
-    .unwrap();
+    let ((host, principals), mut connect, export) = (host(), connect(), export());
     let holding = export["snapshot"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|row| row["dataset"] == "Warehouse Lot Balance")
+        .find(|r| r["dataset"] == "Warehouse Lot Balance")
         .unwrap()
         .clone();
     let rows = |quantity: Value, name: &str| {
         let mut row = holding.clone();
         row["record"]["quantity"] = quantity;
         row["record"]["name"] = json!(name);
-        // Everything but this holding is the export as committed.
         let mut snapshot: Vec<Value> = export["snapshot"]
             .as_array()
             .unwrap()
             .iter()
-            .filter(|other| other["dataset"] != "Warehouse Lot Balance")
+            .filter(|r| r["dataset"] != "Warehouse Lot Balance")
             .cloned()
             .collect();
         snapshot.push(row);
         json!({ "profile": export["profile"], "snapshot": snapshot }).to_string()
     };
-    let (status, loaded) = load(
+    let (s1, l1) = load(
         &mut connect,
         &host,
         &principals,
         ADMIN,
         &rows(json!("200.50"), "SYN-ERPNEXT-text-decimal"),
     );
-    assert_eq!(status, 200, "{loaded}");
-    assert_eq!(loaded["quarantined"], 0, "{loaded}");
-
-    let (status, loaded) = load(
+    assert!(s1 == 200 && l1["quarantined"] == 0, "{l1}");
+    let (s2, l2) = load(
         &mut connect,
         &host,
         &principals,
         ADMIN,
         &rows(json!("1,234"), "SYN-ERPNEXT-comma"),
     );
-    assert_eq!(status, 200, "{loaded}");
-    assert_eq!(loaded["quarantined"], 1, "{loaded}");
-    let why = &loaded["quarantine"][0];
-    assert_eq!(why["record"], "SYN-ERPNEXT-comma", "{why}");
-    assert_eq!(why["dataset"], "Warehouse Lot Balance", "{why}");
-    assert_eq!(why["code"], "mapping.runtime.invalid_record", "{why}");
+    assert!(s2 == 200 && l2["quarantined"] == 1, "{l2}");
+    let why = &l2["quarantine"][0];
     assert!(
-        why["map"].as_str().is_some_and(|map| !map.is_empty()),
-        "{why}"
-    );
-    assert_eq!(why["field"], "quantity", "{why}");
-    assert_eq!(why["value"], "\"1,234\"", "{why}");
-    assert!(
-        why["expected"].as_str().unwrap().starts_with("decimal"),
+        why["record"] == "SYN-ERPNEXT-comma"
+            && why["dataset"] == "Warehouse Lot Balance"
+            && why["code"] == "mapping.runtime.invalid_record",
         "{why}"
     );
     assert!(
-        why["reason"].as_str().unwrap().contains("JSON decimal"),
+        why["map"].as_str().is_some_and(|m| !m.is_empty())
+            && why["field"] == "quantity"
+            && why["value"] == "\"1,234\"",
         "{why}"
     );
-    assert_eq!(
-        loaded["quarantineReasons"]["mapping.runtime.invalid_record"],
-        1
+    assert!(
+        why["expected"].as_str().unwrap().starts_with("decimal")
+            && why["reason"].as_str().unwrap().contains("JSON decimal"),
+        "{why}"
     );
+    assert_eq!(l2["quarantineReasons"]["mapping.runtime.invalid_record"], 1);
 }
 
-/// A large page's objects keep their per-record lineage through the route.
 #[test]
 fn objects_of_a_large_page_trace_to_their_own_source_row() {
-    let scope = seed::demo_scope();
-    let store = seed::provision(NativeEngine::open_in_memory().unwrap(), &scope).unwrap();
-    let policy = ReadPolicy::compile(store.model().object_types(), &scope, &DEMO_GRANTS).unwrap();
-    let principals = FixturePrincipals::new(DEMO_FIXTURES, policy.caller());
-    let host = DevHost::from_store(store, scope, |command| command.payload.clone())
-        .unwrap()
-        .with_authorizer(policy);
-    let mut connect = connect();
-    let export: Value = serde_json::from_str(include_str!(
-        "../../../registry/packs/erpnext/synthetic.json"
-    ))
-    .unwrap();
+    let ((host, principals), mut connect, export) = (host(), connect(), export());
     let rows = export["snapshot"].as_array().unwrap();
     let mut snapshot: Vec<Value> = rows
         .iter()
-        .filter(|row| row["dataset"] != "Sales Order Item")
+        .filter(|r| r["dataset"] != "Sales Order Item")
         .cloned()
         .collect();
     let order = rows
         .iter()
-        .find(|row| row["dataset"] == "Sales Order Item")
+        .find(|r| r["dataset"] == "Sales Order Item")
         .unwrap();
-    // One full load: 100 rows, the order lines in one page.
     for n in 1..=(100 - snapshot.len()) {
         let mut line = order.clone();
         line["record"]["name"] = json!(format!("SYN-ERPNEXT-order-{n:05}"));
@@ -562,11 +536,9 @@ fn objects_of_a_large_page_trace_to_their_own_source_row() {
         snapshot.push(line);
     }
     let body = json!({ "profile": export["profile"], "snapshot": snapshot }).to_string();
-    let (status, loaded) = load(&mut connect, &host, &principals, ADMIN, &body);
-    assert_eq!(status, 200, "{loaded}");
-    assert_eq!(loaded["quarantined"], 0, "{loaded}");
-
-    let request = server::Request {
+    let (s, loaded) = load(&mut connect, &host, &principals, ADMIN, &body);
+    assert!(s == 200 && loaded["quarantined"] == 0, "{loaded}");
+    let req = server::Request {
         method: "GET",
         path: "/v1/objects/canon.OrderLine/demo%2Forder%2F00042%2Fline%2F1/lineage",
         query: SCOPE,
@@ -574,32 +546,17 @@ fn objects_of_a_large_page_trace_to_their_own_source_row() {
         now: 0,
         body: "",
     };
-    let response = server::handle(&host, &principals, &request);
-    assert_eq!(response.status, 200, "{}", response.body);
-    let lineage: Value = serde_json::from_str(&response.body).unwrap();
+    let resp = server::handle(&host, &principals, &req);
     assert!(
-        lineage.to_string().contains("SYN-ERPNEXT-order-00042"),
-        "{lineage}"
+        resp.status == 200 && resp.body.contains("SYN-ERPNEXT-order-00042"),
+        "{}",
+        resp.body
     );
 }
 
-/// INGEST-YIELD-1: a read during a long load answers between the load's
-/// pages, not after the whole load. The load is one record's 120 versions
-/// (120 commits); before, the load held the cell for all of them and every
-/// read waited for its end.
 #[test]
 fn a_read_during_a_load_answers_before_the_load_ends() {
-    let scope = seed::demo_scope();
-    let store = seed::provision(NativeEngine::open_in_memory().unwrap(), &scope).unwrap();
-    let policy = ReadPolicy::compile(store.model().object_types(), &scope, &DEMO_GRANTS).unwrap();
-    let principals = FixturePrincipals::new(DEMO_FIXTURES, policy.caller());
-    let host = DevHost::from_store(store, scope, |command| command.payload.clone())
-        .unwrap()
-        .with_authorizer(policy);
-    let export: Value = serde_json::from_str(include_str!(
-        "../../../registry/packs/erpnext/synthetic.json"
-    ))
-    .unwrap();
+    let ((host, principals), export) = (host(), export());
     let mut history = json!({ "profile": export["profile"] });
     history["snapshot"] = Value::Array(
         (0..120)
@@ -610,8 +567,10 @@ fn a_read_during_a_load_answers_before_the_load_ends() {
             })
             .collect(),
     );
-    let recorded = norn_cell_do::recorded::Recorded::parse(&history).unwrap();
-    let rows = recorded.observations().unwrap();
+    let rows = norn_cell_do::recorded::Recorded::parse(&history)
+        .unwrap()
+        .observations()
+        .unwrap();
     let loading = std::sync::atomic::AtomicBool::new(true);
     let started = std::sync::Barrier::new(2);
     let (load_ms, reads) = std::thread::scope(|threads| {
@@ -627,41 +586,32 @@ fn a_read_during_a_load_answers_before_the_load_ends() {
         let mut reads = Vec::new();
         while loading.load(std::sync::atomic::Ordering::Acquire) {
             let at = std::time::Instant::now();
-            let response = server::handle(
-                &host,
-                &principals,
-                &server::Request {
-                    method: "GET",
-                    path: "/v1/objects/canon.Party",
-                    query: SCOPE,
-                    authorization: ADMIN,
-                    now: 0,
-                    body: "",
-                },
-            );
-            assert_eq!(response.status, 200, "{}", response.body);
+            let req = server::Request {
+                method: "GET",
+                path: "/v1/objects/canon.Party",
+                query: SCOPE,
+                authorization: ADMIN,
+                now: 0,
+                body: "",
+            };
+            let resp = server::handle(&host, &principals, &req);
+            assert_eq!(resp.status, 200, "{}", resp.body);
             reads.push((
                 at.elapsed().as_millis(),
                 loading.load(std::sync::atomic::Ordering::Acquire),
             ));
-            // A client polls; it does not hold the cell back-to-back.
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         (load.join().unwrap(), reads)
     });
     let during: Vec<u128> = reads
         .iter()
-        .filter(|(_, still_loading)| *still_loading)
+        .filter(|(_, s)| *s)
         .map(|(ms, _)| *ms)
         .collect();
     assert!(
-        during.len() >= 2,
-        "reads answered while the {load_ms} ms load ran: {reads:?}"
-    );
-    let slowest = during.iter().max().copied().unwrap_or_default();
-    assert!(
-        slowest < load_ms / 2,
-        "a read waited {slowest} ms of a {load_ms} ms load: {reads:?}"
+        during.len() >= 2 && during.iter().max().copied().unwrap_or_default() < load_ms / 2,
+        "{load_ms} ms: {reads:?}"
     );
 }
 
@@ -706,4 +656,141 @@ fn a_load_commits_nothing_while_a_read_is_pinned() {
         );
     });
     assert_eq!(item_label(&host, &principals), json!("L2"));
+}
+
+#[test]
+fn verified_upload_ingests_json_and_csv_into_admitted_mapping_with_real_clock_and_quarantine() {
+    const REAL_MS: u64 = 1_796_294_400_000; // 2026-12-03T10:40:00Z
+    let ((host, principals), mut connect) = (host(), connect());
+    let defs_before = host.active_definitions_version().unwrap();
+    let complete = |c: &mut Connect, name: &str, ct: &str, bytes: &[u8], now_ms: u64| {
+        let b = json!({"fileName": name, "contentType": ct, "size": bytes.len()}).to_string();
+        let (s1, begun) = post_admin(c, &host, &principals, "/v1/uploads:begin", &b, now_ms, None);
+        assert_eq!(s1, 200, "{begun}");
+        let id = begun["uploadId"].as_str().unwrap().to_owned();
+        let (s2, done) = post_admin(
+            c,
+            &host,
+            &principals,
+            &format!("/v1/uploads/{id}:complete"),
+            "{}",
+            now_ms,
+            Some(bytes),
+        );
+        assert_eq!(s2, 200, "{done}");
+        (id, done["sha256"].as_str().unwrap().to_owned())
+    };
+    let csv = b"name,custom_norn_ref,label,role\nUPLOAD-PARTY-1,demo/party/upload-1,Uploaded Owner,owner\nUPLOAD-PARTY-BAD,demo/party/upload-bad,,\n";
+    let (csv_id, csv_sha) = complete(&mut connect, "parties.csv", "text/csv", csv, REAL_MS);
+    let ingest_path = format!("/v1/uploads/{csv_id}:ingest");
+    let req = json!({"mapping": "erpnext.three.mapping", "dataset": "Party", "sha256": csv_sha})
+        .to_string();
+    let (s, tam) = post_admin(
+        &mut connect,
+        &host,
+        &principals,
+        &ingest_path,
+        &req,
+        REAL_MS,
+        Some(b"name,custom_norn_ref,label,role\nTAMPERED,x,y,owner\n"),
+    );
+    assert!(s == 409 && tam["code"] == "upload.changed", "{tam}");
+    let bad_pin = json!({"mapping": "erpnext.three.mapping", "mappingSha256": "0".repeat(64), "dataset": "Party"}).to_string();
+    let (s, mis) = post_admin(
+        &mut connect,
+        &host,
+        &principals,
+        &ingest_path,
+        &bad_pin,
+        REAL_MS,
+        Some(csv),
+    );
+    assert!(
+        s == 409 && mis["code"] == "upload.mapping_mismatch",
+        "{mis}"
+    );
+    let missing = json!({"mapping": "unknown.mapping", "dataset": "Party"}).to_string();
+    let (s, un) = post_admin(
+        &mut connect,
+        &host,
+        &principals,
+        &ingest_path,
+        &missing,
+        REAL_MS,
+        Some(csv),
+    );
+    assert!(
+        s == 422 && un["code"] == "upload.mapping_not_admitted",
+        "{un}"
+    );
+    let (s, res) = post_admin(
+        &mut connect,
+        &host,
+        &principals,
+        &ingest_path,
+        &req,
+        REAL_MS,
+        Some(csv),
+    );
+    assert!(
+        s == 200 && res["mapping"] == "erpnext.three.mapping" && res["sha256"] == csv_sha,
+        "{res}"
+    );
+    assert!(
+        res["capturedAt"] == "2026-12-03T10:40:00Z"
+            && res["landed"] == 1
+            && res["quarantined"] == 1,
+        "{res}"
+    );
+    assert_eq!(host.active_definitions_version().unwrap(), defs_before);
+    let map_sha = res["mappingSha256"].as_str().unwrap().to_owned();
+    let jbytes = json!({"snapshot": [{"dataset": "Party", "record": {"name": "UPLOAD-PARTY-2", "custom_norn_ref": "demo/party/upload-2", "label": "JSON Custodian", "role": "custodian"}}]}).to_string();
+    let (jid, jsha) = complete(
+        &mut connect,
+        "parties.json",
+        "application/json",
+        jbytes.as_bytes(),
+        REAL_MS + 60_000,
+    );
+    let jreq =
+        json!({"mapping": "erpnext.three.mapping", "mappingSha256": map_sha, "sha256": jsha})
+            .to_string();
+    let (s, jres) = post_admin(
+        &mut connect,
+        &host,
+        &principals,
+        &format!("/v1/uploads/{jid}:ingest"),
+        &jreq,
+        REAL_MS + 60_000,
+        Some(jbytes.as_bytes()),
+    );
+    assert!(
+        s == 200
+            && jres["landed"] == 1
+            && jres["quarantined"] == 0
+            && jres["capturedAt"] == "2026-12-03T10:41:00Z",
+        "{jres}"
+    );
+    let b = json!({"fileName": "u.csv", "contentType": "text/csv", "size": csv.len()}).to_string();
+    let (s, begun) = post_admin(
+        &mut connect,
+        &host,
+        &principals,
+        "/v1/uploads:begin",
+        &b,
+        REAL_MS,
+        None,
+    );
+    assert_eq!(s, 200);
+    let uid = begun["uploadId"].as_str().unwrap();
+    let (s, uc) = post_admin(
+        &mut connect,
+        &host,
+        &principals,
+        &format!("/v1/uploads/{uid}:ingest"),
+        &json!({"mapping": "erpnext.three.mapping", "dataset": "Party"}).to_string(),
+        REAL_MS,
+        Some(csv),
+    );
+    assert!(s == 409 && uc["code"] == "upload.not_completed", "{uc}");
 }
