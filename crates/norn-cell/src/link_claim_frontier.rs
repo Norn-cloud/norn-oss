@@ -8,17 +8,22 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::mapping::ObservedLinkClaim;
-use norn_ir::{RuntimeValue as Value, VersionKind};
-use norn_kernel::Observed;
+use norn_ir::{ObjectTypeName, RuntimeValue as Value, VersionKind};
+use norn_kernel::{CellCommit, CommitError, Observed};
 use serde::{Deserialize, Serialize};
 
 use crate::engine::{SqlEngine, SqlRow, params};
 use crate::error::CellError;
+use crate::link_claim_frontier_verify::JournalPass;
 use crate::mapping_bundle::MappingBundle;
 use crate::mapping_conflict::MappingConflict;
 use crate::mapping_identity::IdentityEvidence;
-use crate::read::{StoreReader, to_i64, to_u64};
+use crate::read::{StoreReader, to_i64};
 use crate::system::{FACT_VALUES, INBOX, LEDGER, RECEIPT};
+
+pub(crate) use crate::link_claim_frontier_verify::{
+    decode_claims_from_fact_values, frontier_has_drift, verify_or_rebuild_on_open,
+};
 
 /// Storage version that introduced `_norn_link_claim_frontier` and
 /// `_norn_dispute_resolution` (#1028, #1549).
@@ -165,6 +170,26 @@ pub(crate) fn claim_source_meta<E: SqlEngine>(
     observation_id: &str,
     committed: bool,
 ) -> Result<ClaimSourceMeta, CellError> {
+    claim_source_meta_cached(
+        conn,
+        reader,
+        commit_seq,
+        claim_id,
+        observation_id,
+        committed,
+        &mut JournalPass::new(conn)?,
+    )
+}
+
+pub(crate) fn claim_source_meta_cached<E: SqlEngine>(
+    conn: &E,
+    reader: Option<&StoreReader<'_, E>>,
+    commit_seq: u64,
+    claim_id: Option<&str>,
+    observation_id: &str,
+    committed: bool,
+    journal: &mut JournalPass,
+) -> Result<ClaimSourceMeta, CellError> {
     let Some(observed_val) = crate::export_journal::authenticated_claim_observed(
         conn,
         reader,
@@ -172,6 +197,7 @@ pub(crate) fn claim_source_meta<E: SqlEngine>(
         claim_id,
         observation_id,
         committed,
+        journal,
     )?
     else {
         return Ok(ClaimSourceMeta::default());
@@ -223,7 +249,7 @@ pub(crate) fn record_claim_in_tx<E: SqlEngine>(
     )
 }
 
-fn insert_claim_row<E: SqlEngine>(
+pub(crate) fn insert_claim_row<E: SqlEngine>(
     conn: &E,
     commit_seq: u64,
     claim_ordinal: u64,
@@ -441,304 +467,7 @@ pub(crate) fn migrate_v13_link_claim_frontier<E: SqlEngine>(engine: &E) -> Resul
     if !has_table(FACT_VALUES)? {
         return Ok(());
     }
-    rebuild_inner(engine, None)
-}
-
-/// Verify `_norn_link_claim_frontier` and `_norn_dispute_resolution` field-for-field
-/// against immutable `_norn_fact_values`, `_norn_ledger`, and `_norn_receipt` on store
-/// open, rebuilding deterministically if `force_rebuild` is set (upgrade from `< 13`)
-/// or any missing, extra, or in-place modified row is detected.
-pub(crate) fn verify_or_rebuild_on_open<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
-    force_rebuild: bool,
-) -> Result<(), CellError> {
-    crate::export_journal_residue::verify_zero_write_delete_inbox(reader)?;
-    if force_rebuild || frontier_has_drift(reader)? {
-        rebuild_inner(reader.conn, Some(reader))?;
-    }
-    Ok(())
-}
-
-/// Full field-for-field drift check comparing `_norn_link_claim_frontier` against
-/// immutable `_norn_fact_values` and `_norn_dispute_resolution` against `_norn_ledger`
-/// joined with `_norn_receipt`.
-pub(crate) fn frontier_has_drift<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
-) -> Result<bool, CellError> {
-    crate::export_journal_residue::verify_zero_write_delete_inbox(reader)?;
-    let (expected_claims, expected_superseded) =
-        decode_claims_from_fact_values(reader.conn, Some(reader))?;
-    let stored_claims = reader.conn.query(
-        &format!(
-            "SELECT \"claim_id\", \"contribution_id\", \"source_scope\", \"source_type\", \
-                    \"source_key\", \"role\", \"target_type\", \"target_key\", \"observation_id\", \
-                    \"commit_seq\", \"claim_ordinal\", \"source_version\", \"version_kind\", \
-                    \"event_keys_json\", \"active\", \"claim_json\" \
-             FROM \"{LINK_CLAIM_FRONTIER}\" ORDER BY \"claim_id\""
-        ),
-        params![],
-    )?;
-    if stored_claims.len() != expected_claims.len() {
-        return Ok(true);
-    }
-    let mut expected_by_id = BTreeMap::new();
-    for (id, commit_seq, ordinal, claim) in expected_claims {
-        expected_by_id.insert(id, (commit_seq, ordinal, claim));
-    }
-    for raw in stored_claims {
-        let row = SqlRow(raw);
-        let id: String = row.get(0)?;
-        let Some((exp_seq, exp_ordinal, exp_claim)) = expected_by_id.get(&id) else {
-            return Ok(true);
-        };
-        let exp_meta = claim_source_meta(
-            reader.conn,
-            Some(reader),
-            *exp_seq,
-            Some(&id),
-            &exp_claim.observation_id,
-            true,
-        )?;
-        let exp_contrib = exp_claim.contribution_id()?;
-        let exp_active = i64::from(!expected_superseded.contains(&id));
-        let exp_event_keys_json = serde_json::to_string(&exp_meta.event_keys)?;
-        let exp_json = serde_json::to_string(exp_claim)?;
-        let matches = row.get::<String>(1)? == exp_contrib
-            && row.get::<String>(2)? == exp_claim.source_scope
-            && row.get::<String>(3)? == exp_claim.source_type.as_str()
-            && row.get::<String>(4)? == exp_claim.source_key
-            && row.get::<String>(5)? == exp_claim.role.as_str()
-            && row.get::<Option<String>>(6)?.as_deref()
-                == exp_claim.target.as_ref().map(|t| t.object_type.as_str())
-            && row.get::<Option<String>>(7)?.as_deref()
-                == exp_claim.target.as_ref().map(|t| t.key.as_str())
-            && row.get::<String>(8)? == exp_claim.observation_id
-            && u64::try_from(row.get::<i64>(9)?).ok() == Some(*exp_seq)
-            && u64::try_from(row.get::<i64>(10)?).ok() == Some(*exp_ordinal)
-            && row.get::<String>(11)? == exp_meta.source_version
-            && row.get::<String>(12)? == exp_meta.version_kind.as_str()
-            && row.get::<String>(13)? == exp_event_keys_json
-            && row.get::<i64>(14)? == exp_active
-            && row.get::<String>(15)? == exp_json;
-        if !matches {
-            return Ok(true);
-        }
-    }
-    let expected_resolutions = expected_dispute_resolutions(reader.conn)?;
-    let Ok(stored_resolutions) = reader.dispute_resolutions() else {
-        return Ok(true);
-    };
-    Ok(stored_resolutions != expected_resolutions)
-}
-
-/// Decode every committed `norn.ObservedLinkClaim` from immutable
-/// `_norn_fact_values` along with the exact set of superseded claim ids.
-#[allow(
-    clippy::type_complexity,
-    reason = "internal frontier verification tuple"
-)]
-pub(crate) fn decode_claims_from_fact_values<E: SqlEngine>(
-    conn: &E,
-    reader: Option<&StoreReader<'_, E>>,
-) -> Result<(Vec<(String, u64, u64, ObservedLinkClaim)>, BTreeSet<String>), CellError> {
-    let rows = conn.query(
-        &format!(
-            "SELECT \"id\", \"commit_seq\", \"snapshot\" FROM \"{FACT_VALUES}\" \
-             WHERE \"world\" = ?1 AND \"object_type\" = ?2 AND \"version\" = 1 \
-             ORDER BY \"commit_seq\", \"rowid\""
-        ),
-        params![
-            crate::MAIN_WORLD,
-            norn_ir::mapping::OBSERVED_LINK_CLAIM_TYPE
-        ],
-    )?;
-    let mut decoded = Vec::with_capacity(rows.len());
-    let mut superseded_ids = BTreeSet::new();
-    let mut last_commit_seq: Option<u64> = None;
-    let mut ordinal: u64 = 0;
-    for raw in rows {
-        let row = SqlRow(raw);
-        let id: String = row.get(0)?;
-        let commit_seq = to_u64(row.get(1)?, "claim commit_seq")?;
-        let snapshot_text: String = row.get(2)?;
-        if last_commit_seq == Some(commit_seq) {
-            ordinal = ordinal.saturating_add(1);
-        } else {
-            last_commit_seq = Some(commit_seq);
-            ordinal = 0;
-        }
-        let snapshot_val = Value::from_json_text(&snapshot_text).map_err(|error| {
-            CellError::Encoding(format!("invalid claim snapshot JSON for {id}: {error}"))
-        })?;
-        let snapshot: crate::history::FactSnapshot = norn_ir::runtime::decode(&snapshot_val)
-            .map_err(|error| {
-                CellError::Encoding(format!("invalid claim FactSnapshot for {id}: {error}"))
-            })?;
-        let Some(values) = snapshot.values else {
-            continue;
-        };
-        // Verify canonical equality against immutable `_norn_fact_values` and
-        // decode live exact Unicode spelling (for resealing) when `reader` is
-        // available; fail closed if the immutable live claim is missing or tampered.
-        let claim_values = if let Some(reader) = reader {
-            let Some(live) = reader.object(
-                crate::MAIN_WORLD,
-                norn_ir::mapping::OBSERVED_LINK_CLAIM_TYPE,
-                &id,
-            )?
-            else {
-                return Err(CellError::LedgerCorrupt {
-                    seq: commit_seq,
-                    reason: format!("missing live claim {id} referenced by _norn_fact_values"),
-                });
-            };
-            if crate::codec::canonical_json(&live.values)? != crate::codec::canonical_json(&values)?
-            {
-                return Err(CellError::LedgerCorrupt {
-                    seq: commit_seq,
-                    reason: format!("live claim {id} disagrees with _norn_fact_values"),
-                });
-            }
-            live.values
-        } else {
-            values
-        };
-        let claim = parse_claim_from_values(&id, &claim_values)?;
-        superseded_ids.extend(claim.supersedes.iter().cloned());
-        decoded.push((id, commit_seq, ordinal, claim));
-    }
-    Ok((decoded, superseded_ids))
-}
-
-fn expected_dispute_resolutions<E: SqlEngine>(
-    conn: &E,
-) -> Result<Vec<DisputeResolutionRecord>, CellError> {
-    let has_ledger = conn
-        .query_optional(
-            &format!("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '{LEDGER}'"),
-            params![],
-            |row| row.get::<i64>(0),
-        )?
-        .is_some();
-    if !has_ledger {
-        return Ok(Vec::new());
-    }
-    let has_export_journal = conn
-        .query_optional(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '_norn_export_journal'",
-            params![],
-            |row| row.get::<i64>(0),
-        )?
-        .is_some();
-    let rows = conn.query(
-        &format!(
-            "SELECT l.\"commit_seq\", l.\"event\", r.\"receipt_hash\", r.\"receipt\" \
-             FROM \"{LEDGER}\" l \
-             JOIN \"{RECEIPT}\" r ON r.\"commit_seq\" = l.\"commit_seq\" \
-             WHERE l.\"world\" = ?1 AND json_extract(l.\"event\", '$.op') = 'dispute_resolved' \
-             ORDER BY l.\"commit_seq\", json_extract(l.\"event\", '$.disputeId')"
-        ),
-        params![crate::MAIN_WORLD],
-    )?;
-    let mut out = Vec::with_capacity(rows.len());
-    for raw in rows {
-        let row = SqlRow(raw);
-        let commit_seq = to_u64(row.get(0)?, "dispute resolution commit_seq")?;
-        let event_text: String = row.get(1)?;
-        let receipt_hash: String = row.get(2)?;
-        let receipt_text: String = row.get(3)?;
-        // Enforce the exact same retained storage-version gate as replay using
-        // the hash-verified packed-format journal decoder: pre-v13 records
-        // never populate `_norn_dispute_resolution`.
-        if has_export_journal
-            && let Some(record) = crate::export_journal::read_record(conn, commit_seq)?
-            && record.storage_version.unwrap_or(1) < FRONTIER_STORAGE_VERSION
-        {
-            continue;
-        }
-        let event = Value::from_json_text(&event_text).map_err(|error| {
-            CellError::Encoding(format!("invalid dispute_resolved ledger event: {error}"))
-        })?;
-        let body: crate::store::ReceiptBody = serde_json::from_str(&receipt_text)?;
-        // Pre-v13 cells could contain generic application events whose `op`
-        // happened to be `"dispute_resolved"`. Only index genuine governed
-        // mapping dispute resolutions whose payload and receipt consumption
-        // match a `mapping-conflict:` or `mapping-identity:` dispute row.
-        let Some(dispute_id) = event.get("disputeId").and_then(Value::as_str) else {
-            continue;
-        };
-        if !(dispute_id.starts_with("mapping-conflict:")
-            || dispute_id.starts_with("mapping-identity:"))
-        {
-            continue;
-        }
-        if !dispute_consumption_valid(conn, commit_seq, dispute_id, body.consumed.as_ref())? {
-            continue;
-        }
-        let Some(decision) = event.get("decision").and_then(Value::as_str).filter(|d| {
-            matches!(
-                *d,
-                "accept-first" | "accept-second-as-correction" | "reject"
-            )
-        }) else {
-            continue;
-        };
-        let Some(actor) = event.get("actor").and_then(Value::as_str) else {
-            continue;
-        };
-        let Some(reason) = event.get("reason").and_then(Value::as_str) else {
-            continue;
-        };
-        out.push(DisputeResolutionRecord {
-            dispute_id: dispute_id.to_owned(),
-            decision: decision.to_owned(),
-            actor: actor.to_owned(),
-            reason: reason.to_owned(),
-            commit_seq,
-            receipt_hash,
-        });
-    }
-    Ok(out)
-}
-
-fn rebuild_inner<E: SqlEngine>(
-    conn: &E,
-    reader: Option<&StoreReader<'_, E>>,
-) -> Result<(), CellError> {
-    conn.execute(&format!("DELETE FROM \"{LINK_CLAIM_FRONTIER}\""), params![])?;
-    conn.execute(&format!("DELETE FROM \"{DISPUTE_RESOLUTION}\""), params![])?;
-
-    let (decoded, superseded_ids) = decode_claims_from_fact_values(conn, reader)?;
-    for (id, commit_seq, ord, claim) in &decoded {
-        let meta = claim_source_meta(
-            conn,
-            reader,
-            *commit_seq,
-            Some(id),
-            &claim.observation_id,
-            true,
-        )?;
-        let active = !superseded_ids.contains(id);
-        insert_claim_row(conn, *commit_seq, *ord, id, claim, &meta, active)?;
-    }
-    for rec in expected_dispute_resolutions(conn)? {
-        conn.execute(
-            &format!(
-                "INSERT INTO \"{DISPUTE_RESOLUTION}\" \
-                 (\"dispute_id\", \"decision\", \"actor\", \"reason\", \"commit_seq\", \"receipt_hash\") \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)"
-            ),
-            params![
-                rec.dispute_id,
-                rec.decision,
-                rec.actor,
-                rec.reason,
-                to_i64(rec.commit_seq, "dispute resolution commit_seq")?,
-                rec.receipt_hash,
-            ],
-        )?;
-    }
-    Ok(())
+    crate::link_claim_frontier_verify::rebuild(engine, None, &mut JournalPass::new(engine)?)
 }
 
 fn decode_frontier_row(raw: Vec<crate::engine::SqlValue>) -> Result<FrontierRow, CellError> {
@@ -776,67 +505,6 @@ const SELECT_FRONTIER_COLS: &str = "\"claim_id\", \"contribution_id\", \"commit_
      \"source_version\", \"version_kind\", \"event_keys_json\", \"active\", \"claim_json\"";
 
 impl<E: SqlEngine> StoreReader<'_, E> {
-    fn frontier_corrupt(reason: &str) -> CellError {
-        CellError::LedgerCorrupt {
-            seq: 0,
-            reason: reason.to_owned(),
-        }
-    }
-
-    fn data_version_changed(&self, before: Option<u64>) -> Result<bool, CellError> {
-        Ok(match before {
-            Some(dv) => self.conn.external_data_version()? != Some(dv),
-            None => false,
-        })
-    }
-
-    pub(crate) fn ensure_frontier_consistent(&self) -> Result<Option<u64>, CellError> {
-        self.check_live()?;
-        let Some(scrub) = self.live_scrub.filter(|_| {
-            self.conn.read_isolation() != crate::engine::ReadIsolation::ExclusiveSynchronous
-        }) else {
-            return Ok(None);
-        };
-        for _ in 0..8 {
-            let dv_before = self.conn.external_data_version()?;
-            if dv_before.is_some() && scrub.borrow().frontier_checked_dv() == dv_before {
-                return Ok(dv_before);
-            }
-            let check = frontier_has_drift(self);
-            if self.data_version_changed(dv_before)? {
-                continue;
-            }
-            if check? {
-                return Err(Self::frontier_corrupt(
-                    "link claim frontier drifted on open cell",
-                ));
-            }
-            if let Some(dv) = dv_before {
-                scrub.borrow_mut().set_frontier_checked_dv(dv);
-            }
-            return Ok(dv_before);
-        }
-        Err(Self::frontier_corrupt(
-            "concurrent external writes prevented consistent frontier check",
-        ))
-    }
-
-    pub(crate) fn read_frontier_consistent<T>(
-        &self,
-        mut query: impl FnMut() -> Result<T, CellError>,
-    ) -> Result<T, CellError> {
-        for _ in 0..8 {
-            let dv_before = self.ensure_frontier_consistent()?;
-            let result = query()?;
-            if !self.data_version_changed(dv_before)? {
-                return Ok(result);
-            }
-        }
-        Err(Self::frontier_corrupt(
-            "concurrent external writes prevented consistent frontier read",
-        ))
-    }
-
     fn query_frontier_raw(
         &self,
         where_clause: &str,
@@ -970,20 +638,55 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         &self,
         dispute_id: &str,
     ) -> Result<Option<DisputeResolutionRecord>, CellError> {
-        self.check_live()?;
-        let rec = self.conn.query_optional(
-            &format!(
-                "SELECT \"dispute_id\", \"decision\", \"actor\", \"reason\", \"commit_seq\", \"receipt_hash\" \
-                 FROM \"{DISPUTE_RESOLUTION}\" WHERE \"dispute_id\" = ?1"
-            ),
-            params![dispute_id],
-            crate::mapping_conflict_scoped::decode_dispute_resolution_row,
-        )?;
-        if let Some(record) = &rec {
-            self.verify_dispute_resolution_record(record)?;
-        } else {
-            self.ensure_no_missing_dispute_resolution(dispute_id)?;
-        }
-        Ok(rec)
+        self.read_frontier_consistent(|| {
+            self.check_live()?;
+            let rec = self.conn.query_optional(
+                &format!(
+                    "SELECT \"dispute_id\", \"decision\", \"actor\", \"reason\", \"commit_seq\", \"receipt_hash\" \
+                     FROM \"{DISPUTE_RESOLUTION}\" WHERE \"dispute_id\" = ?1"
+                ),
+                params![dispute_id],
+                crate::mapping_conflict_scoped::decode_dispute_resolution_row,
+            )?;
+            if let Some(record) = &rec {
+                self.verify_dispute_resolution_record(record)?;
+            } else {
+                self.ensure_no_missing_dispute_resolution(dispute_id)?;
+            }
+            Ok(rec)
+        })
     }
+}
+
+pub(crate) fn fresh_claim_writes_match<E, C, I, S: SqlEngine>(
+    reader: &StoreReader<'_, S>,
+    expected_fresh: &[norn_ir::mapping::ObservedLinkClaim],
+    commit: &CellCommit<E, C, I>,
+) -> Result<bool, CommitError<CellError>> {
+    let catalog = reader.model().type_catalog();
+    let claim_type = ObjectTypeName(norn_ir::mapping::OBSERVED_LINK_CLAIM_TYPE.to_owned());
+    let mut expected = BTreeMap::new();
+    for claim in expected_fresh {
+        let id = claim
+            .id()
+            .map_err(|e| CommitError::Host(CellError::Encoding(e.to_string())))?;
+        let raw_values = claim
+            .values()
+            .map_err(|e| CommitError::Host(CellError::Encoding(e.to_string())))?;
+        let values = catalog
+            .effective_object_values(&claim_type, &raw_values)
+            .map_err(|e| CommitError::Host(CellError::Encoding(e.to_string())))?;
+        expected.insert(id, values);
+    }
+    let mut actual = BTreeMap::new();
+    for write in &commit.writes {
+        if write.key.object_type.as_str() != norn_ir::mapping::OBSERVED_LINK_CLAIM_TYPE {
+            continue;
+        }
+        let norn_kernel::FactMutation::Put { values } = &write.mutation else {
+            return Ok(false);
+        };
+        actual.insert(write.key.key.clone(), values.clone());
+    }
+    Ok(actual == expected)
 }

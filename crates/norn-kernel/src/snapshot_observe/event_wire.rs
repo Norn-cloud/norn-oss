@@ -9,12 +9,106 @@
 
 use norn_ir::provenance::InstanceProvenance;
 use norn_ir::{DataQualityFinding, PropertyId, TransitionId};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-use super::{ObservationEvent, ObservationSynthesis};
+use super::ObservationSynthesis;
 use crate::cell_host::FactKey;
 use crate::constitution::ObservationTimeRoles;
 use crate::decision_commit::FactEvent;
+
+/// Provenance-bearing ledger facts from an observed snapshot.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(
+    tag = "op",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum ObservationEvent {
+    /// Ordinary property observations (creation still uses initial states).
+    ObservedFact {
+        /// The resolved fact change.
+        event: FactEvent,
+        /// The source snapshot.
+        provenance: InstanceProvenance,
+        /// C2: phenomenon, result and knowledge times; omitted when absent.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        time_roles: Option<ObservationTimeRoles>,
+    },
+    /// One step of the unique shortest declared path, with guards skipped.
+    ObservedTransition {
+        /// The object.
+        key: FactKey,
+        /// The lifecycle property.
+        property: PropertyId,
+        /// The declared transition identity.
+        transition: norn_ir::TransitionId,
+        /// The state it left.
+        from: String,
+        /// The state it entered.
+        to: String,
+        /// The snapshot reconciliation marker.
+        synthesized: ObservationSynthesis,
+        /// The same provenance and observed time on every synthesized step.
+        provenance: InstanceProvenance,
+        /// C2: phenomenon, result and knowledge times; omitted when absent.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        time_roles: Option<ObservationTimeRoles>,
+    },
+    /// One source observation violated a declared constraint or built-in rule.
+    /// The source snapshot is retained as lineage; external state is committed.
+    DataQualityFinding {
+        /// The typed, versioned finding.
+        fact: DataQualityFinding,
+    },
+    /// The source deleted the object. Nothing is erased: either its
+    /// lifecycle reached the mapping's `onDelete` terminal state through
+    /// observed transitions (emitted before this event), or it was
+    /// tombstoned ([`super::OBSERVED_TOMBSTONE_TYPE`]).
+    ObservedDeleted {
+        /// The object.
+        key: FactKey,
+        /// Whether a tombstone records the delete (no declared path to an
+        /// `onDelete` state).
+        tombstoned: bool,
+        /// The source delete.
+        provenance: InstanceProvenance,
+        /// C2: phenomenon, result and knowledge times; omitted when absent.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        time_roles: Option<ObservationTimeRoles>,
+    },
+    /// The source delete was consumed without applying it because a later
+    /// source version had already landed or ordering could not be established.
+    ObservedDeleteSuperseded {
+        /// The object targeted by the delete.
+        key: FactKey,
+        /// The source delete.
+        provenance: InstanceProvenance,
+    },
+    /// A tombstoned object was observed again under the same key: the
+    /// tombstone is lifted.
+    ObservedRecreated {
+        /// The object.
+        key: FactKey,
+        /// The source record that recreated it.
+        provenance: InstanceProvenance,
+        /// C2: phenomenon, result and knowledge times; omitted when absent.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        time_roles: Option<ObservationTimeRoles>,
+    },
+    /// A governed operator decision resolved a mapping dispute (#1549).
+    /// Immutable conflict/identity evidence stays retained in the inbox.
+    DisputeResolved {
+        /// The resolved dispute's inbox observation id (`mapping-conflict:` or `mapping-identity:`).
+        dispute_id: String,
+        /// The operator's decision (`accept-first`, `accept-second-as-correction`, or `reject`).
+        decision: String,
+        /// The actor who authorized the resolution.
+        actor: String,
+        /// The operator-supplied reason recorded for audit.
+        reason: String,
+    },
+}
 
 #[derive(Clone, Copy)]
 enum ObservationEventOp {
@@ -22,6 +116,7 @@ enum ObservationEventOp {
     ObservedTransition,
     DataQualityFinding,
     ObservedDeleted,
+    ObservedDeleteSuperseded,
     ObservedRecreated,
     DisputeResolved,
 }
@@ -32,6 +127,7 @@ impl ObservationEventOp {
         "observed_transition",
         "data_quality_finding",
         "observed_deleted",
+        "observed_delete_superseded",
         "observed_recreated",
         "dispute_resolved",
     ];
@@ -42,6 +138,7 @@ impl ObservationEventOp {
             "observed_transition" => Ok(Self::ObservedTransition),
             "data_quality_finding" => Ok(Self::DataQualityFinding),
             "observed_deleted" => Ok(Self::ObservedDeleted),
+            "observed_delete_superseded" => Ok(Self::ObservedDeleteSuperseded),
             "observed_recreated" => Ok(Self::ObservedRecreated),
             "dispute_resolved" => Ok(Self::DisputeResolved),
             other => Err(E::unknown_variant(other, Self::VARIANTS)),
@@ -63,6 +160,7 @@ impl ObservationEventOp {
             ],
             Self::DataQualityFinding => &["fact"],
             Self::ObservedDeleted => &["key", "tombstoned", "provenance", "timeRoles"],
+            Self::ObservedDeleteSuperseded => &["key", "provenance"],
             Self::ObservedRecreated => &["key", "provenance", "timeRoles"],
             Self::DisputeResolved => &["disputeId", "decision", "actor", "reason"],
         }
@@ -189,6 +287,10 @@ impl<'de> Deserialize<'de> for ObservationEvent {
                 tombstoned: required_field::<_, D::Error>(wire.tombstoned, "tombstoned")?,
                 provenance: required_field::<_, D::Error>(wire.provenance, "provenance")?,
                 time_roles: wire.time_roles,
+            },
+            ObservationEventOp::ObservedDeleteSuperseded => Self::ObservedDeleteSuperseded {
+                key: required_field::<_, D::Error>(wire.key, "key")?,
+                provenance: required_field::<_, D::Error>(wire.provenance, "provenance")?,
             },
             ObservationEventOp::ObservedRecreated => Self::ObservedRecreated {
                 key: required_field::<_, D::Error>(wire.key, "key")?,
