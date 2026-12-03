@@ -1,0 +1,7 @@
+{
+  "code": "lexicon.lint.ambiguous_alias",
+  "message": "two targets share the same normalized alias in one locale",
+  "severity": "warning",
+  "since": "0.2.0",
+  "tier": "T2"
+}

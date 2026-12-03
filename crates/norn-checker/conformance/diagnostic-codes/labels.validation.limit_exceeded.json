@@ -1,0 +1,7 @@
+{
+  "code": "labels.validation.limit_exceeded",
+  "message": "a labels catalog exceeds a lexicon entry, alias, glossary, or string byte limit",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T2"
+}

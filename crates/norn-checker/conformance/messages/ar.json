@@ -1006,6 +1006,10 @@
       "message": "حمولة التسميات لا تطابق جذرها الصارم",
       "review": "needs_review"
     },
+    "labels.validation.limit_exceeded": {
+      "message": "تجاوز فهرس التسميات حد الإدخالات أو الأسماء البديلة أو المسرد أو طول النص بالبايت",
+      "review": "needs_review"
+    },
     "labels.validation.not_nfc": {
       "message": "تسمية أو وصف ليس بصيغة Unicode NFC",
       "review": "needs_review"
@@ -1388,6 +1392,18 @@
     },
     "ledger.validation.too_many_diagnostics": {
       "message": "توقّف التحقق من الدفتر عند حد عدد التشخيصات أو حجمها بالبايت",
+      "review": "needs_review"
+    },
+    "lexicon.lint.ambiguous_alias": {
+      "message": "يشترك هدفان في نفس الاسم البديل المُطبّع ضمن لغة واحدة",
+      "review": "needs_review"
+    },
+    "lexicon.lint.glossary_violation": {
+      "message": "تفتقد التسمية المترجمة إلى مصطلح مقفل في المسرد أو ترجمة ثابتة للغة",
+      "review": "needs_review"
+    },
+    "lexicon.validation.placeholder_mismatch": {
+      "message": "لا تطابق السلسلة المترجمة لواجهة المستخدم أو صيغة الجمع مجموعة العناصر النائبة المرجعية",
       "review": "needs_review"
     },
     "lifecycle.soundness.cancellation_dead_end": {
