@@ -1328,7 +1328,7 @@
       "crates/norn-cell/src/compute/olap_transform.rs": 1,
       "crates/norn-cell/src/history.rs": 4,
       "crates/norn-cell/src/host.rs": 2,
-      "crates/norn-cell/src/migration.rs": 6,
+      "crates/norn-cell/src/migration.rs": 5,
       "crates/norn-cell/src/quantity.rs": 2,
       "crates/norn-cell/src/quantity/replay.rs": 2,
       "crates/norn-cell/src/reactive_read.rs": 8,

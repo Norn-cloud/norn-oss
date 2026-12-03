@@ -3,6 +3,7 @@
 //! already checked plan inside the definition transaction.
 
 mod column_defaults;
+mod identity_indexes;
 pub(crate) mod path_equations;
 
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
@@ -20,8 +21,8 @@ use norn_kernel::{
     invariant_evaluation_budget,
 };
 use norn_projections::sqlite_ddl::{
-    ID_COLUMN, OVERFLOW_COLUMN, PROPERTY_COLUMN_PREFIX, SCOPE_COLUMN, SOURCE_COLUMN, TARGET_COLUMN,
-    TYPE_COLUMN, WORLD_COLUMN, quote_identifier,
+    ID_COLUMN, OVERFLOW_COLUMN, PROPERTY_COLUMN_PREFIX, SOURCE_COLUMN, TARGET_COLUMN, TYPE_COLUMN,
+    WORLD_COLUMN, quote_identifier,
 };
 use norn_projections::{
     PropertyColumn, ValueEncoding,
@@ -235,7 +236,7 @@ pub(crate) fn preflight_model_migration<E: SqlEngine>(
         &candidate_catalog,
         MigrationMode::Check,
     )?;
-    check_added_unique_indexes(engine, previous, candidate, &candidate_catalog)?;
+    identity_indexes::preflight(engine, previous, candidate, &candidate_catalog)?;
     if retained.is_none() {
         crate::identity::preflight(engine, previous, candidate)?;
     }
@@ -632,6 +633,8 @@ pub(crate) fn apply_model_migration<E: SqlEngine>(
     candidate: &Model,
     plan: &MigrationPlan,
 ) -> Result<(), CellError> {
+    reconcile_indexes(engine, previous, candidate, MigrationMode::Apply)?;
+    identity_indexes::drop_obsolete_tables(engine, previous, candidate)?;
     // Drop empty link structures before object tables they reference.
     for table in &previous.schema().link_tables {
         if candidate
@@ -682,7 +685,6 @@ pub(crate) fn apply_model_migration<E: SqlEngine>(
     }
 
     ensure_added_overflow_columns(engine, previous, candidate)?;
-    reconcile_indexes(engine, previous, candidate, MigrationMode::Apply)?;
     reconcile_object_columns(
         engine,
         previous,
@@ -709,6 +711,7 @@ pub(crate) fn apply_model_migration<E: SqlEngine>(
             engine.execute_batch(statement)?;
         }
     }
+    identity_indexes::backfill(engine, previous, candidate)?;
     drop_removed_overflow_columns(engine, previous, candidate)?;
     Ok(())
 }
@@ -3250,7 +3253,9 @@ fn object_and_link_statements<'a>(
 }
 
 fn index_name(statement: &str) -> Option<String> {
-    let (_, after) = statement.split_once("INDEX IF NOT EXISTS ")?;
+    let after = statement
+        .strip_prefix("CREATE UNIQUE INDEX IF NOT EXISTS ")
+        .or_else(|| statement.strip_prefix("CREATE INDEX IF NOT EXISTS "))?;
     let mut chars = after.chars();
     if chars.next()? != '"' {
         return None;
@@ -3399,165 +3404,6 @@ impl ColumnDefaults<'_> {
 
 fn default_literal(value: Option<&SqlValue>) -> Result<String, CellError> {
     value.map_or_else(|| Ok("NULL".to_owned()), sql_literal)
-}
-
-/// SQLite builds a new identity-key index over all existing rows. Check the
-/// same non-NULL tuples in advance, substituting defaults for columns that
-/// the migration has not added yet. Each proposed index gets its own bounded
-/// 4,096-row / 8 MiB validation budget. The input subquery is limited before
-/// grouping, and a length-only pass admits its bytes before SQLite groups the
-/// candidate tuples.
-#[allow(
-    clippy::too_many_lines,
-    reason = "the shared identity-index proof keeps byte admission beside the bounded grouping query"
-)]
-fn check_added_unique_indexes<E: SqlEngine>(
-    engine: &E,
-    previous: &Model,
-    candidate: &Model,
-    catalog: &EffectiveCatalog,
-) -> Result<(), CellError> {
-    for definition in candidate.object_types() {
-        let Some(old_table) = previous.schema().object_table(definition.name.as_str()) else {
-            continue;
-        };
-        let table = candidate.table(definition.name.as_str())?;
-        let context = DefaultContext {
-            model: candidate,
-            catalog,
-            owner: definition.name.as_str(),
-            link: None,
-            hierarchy: Some(ObjectHierarchy::new(candidate, table)?),
-        };
-        for key in &definition.identity {
-            let index = format!("{}/key:{}", table.table, key.name.as_str());
-            if old_table
-                .statements
-                .iter()
-                .skip(1)
-                .any(|statement| index_name(statement).as_deref() == Some(index.as_str()))
-            {
-                continue;
-            }
-            let rowid_alias = migration_rowid_alias(&old_table.table, &old_table.columns, &[])?;
-            let mut components = vec![
-                format!(
-                    "migration_candidate_rows.{}",
-                    quote_identifier(SCOPE_COLUMN)
-                ),
-                format!(
-                    "migration_candidate_rows.{}",
-                    quote_identifier(WORLD_COLUMN)
-                ),
-            ];
-            for property in &key.properties {
-                let candidate_column = table
-                    .columns
-                    .iter()
-                    .find(|column| column.property == *property)
-                    .ok_or_else(|| {
-                        refused(format!(
-                            "identity key `{}` has no projected column `{}`",
-                            key.name.as_str(),
-                            property.as_str(),
-                        ))
-                    })?;
-                let expression = if let Some(old_column) = old_table
-                    .columns
-                    .iter()
-                    .find(|column| column.property == *property)
-                {
-                    format!(
-                        "migration_candidate_rows.{}",
-                        quote_identifier(old_column.column.as_deref().ok_or_else(|| {
-                            refused("an identity key component is stored in overflow")
-                        })?)
-                    )
-                } else {
-                    let literal = context
-                        .for_column(candidate_column)?
-                        .index_value("migration_candidate_rows")?;
-                    // A bare numeric literal in GROUP BY is a select-column
-                    // ordinal, and ALTER TABLE applies column affinity.
-                    format!(
-                        "CAST({literal} AS {})",
-                        candidate_column.encoding.sql_type()
-                    )
-                };
-                components.push(expression);
-            }
-            let table_name = quote_identifier(&old_table.table);
-            let input_limit =
-                i64::try_from(CONTRACT_SCAN_ROW_LIMIT.saturating_add(1)).unwrap_or(i64::MAX);
-            let byte_aliases = (0..components.len())
-                .map(|index| quote_identifier(&format!("_migration_key_bytes_{index}")))
-                .collect::<Vec<_>>();
-            // octet_length reads stored TEXT sizes without loading their
-            // payloads; a cast to BLOB would materialize oversized values.
-            let byte_projection = components
-                .iter()
-                .zip(&byte_aliases)
-                .map(|(component, alias)| {
-                    format!("COALESCE(octet_length({component}), 0) AS {alias}")
-                })
-                .collect::<Vec<_>>();
-            let bounded_metadata = format!(
-                "SELECT {} FROM {table_name} AS migration_candidate_rows ORDER BY {} LIMIT ?1",
-                byte_projection.join(", "),
-                quote_identifier(rowid_alias),
-            );
-            let rowid_column = quote_identifier(rowid_alias);
-            let bounded_rowids = format!(
-                "SELECT {rowid_column} AS _migration_rowid FROM {table_name} ORDER BY {rowid_column} LIMIT ?1"
-            );
-            let row_bytes = std::iter::once(MIGRATION_SCAN_ROW_OVERHEAD_BYTES.to_string())
-                .chain(byte_aliases.iter().cloned())
-                .collect::<Vec<_>>()
-                .join(" + ");
-            let budget_sql = format!(
-                "SELECT COUNT(*), COALESCE(SUM({row_bytes}), 0) FROM ({bounded_metadata}) AS migration_metadata"
-            );
-            let grouped_sql = format!(
-                "SELECT 1 FROM ({bounded_rowids}) AS migration_candidates JOIN {table_name} AS migration_candidate_rows ON migration_candidate_rows.{rowid_column} = migration_candidates._migration_rowid WHERE {} GROUP BY {} HAVING COUNT(*) > 1 LIMIT 1",
-                components
-                    .iter()
-                    .map(|component| format!("{component} IS NOT NULL"))
-                    .collect::<Vec<_>>()
-                    .join(" AND "),
-                components.join(", "),
-            );
-            if budget_sql.len() > norn_projections::sqlite_ddl::MAX_STATEMENT_BYTES
-                || grouped_sql.len() > norn_projections::sqlite_ddl::MAX_STATEMENT_BYTES
-            {
-                return Err(refused(
-                    "identity index preflight exceeds the SQLite statement byte limit",
-                ));
-            }
-            let (scanned, bytes): (i64, i64) =
-                engine.query_row(&budget_sql, params![input_limit], |row| {
-                    Ok((row.get(0)?, row.get(1)?))
-                })?;
-            if scanned > i64::try_from(CONTRACT_SCAN_ROW_LIMIT).unwrap_or(i64::MAX) {
-                return Err(refused(format!(
-                    "validating identity index `{index}` exceeds the 4,096-row migration scan limit; refusing an incomplete live-data check"
-                )));
-            }
-            if bytes > i64::try_from(MIGRATION_SCAN_BYTE_LIMIT).unwrap_or(i64::MAX) {
-                return Err(refused(format!(
-                    "validating identity index `{index}` exceeds the 8 MiB migration scan byte limit; refusing an incomplete live-data check"
-                )));
-            }
-            if engine
-                .query_optional(&grouped_sql, params![input_limit], |row| row.get::<i64>(0))?
-                .is_some()
-            {
-                return Err(refused(format!(
-                    "adding identity index `{index}` would conflict with live rows"
-                )));
-            }
-        }
-    }
-    Ok(())
 }
 
 struct OverflowDefaults {

@@ -344,27 +344,25 @@ fn an_unresolved_ref_fails_closed() {
 }
 
 #[test]
-fn a_subtype_key_over_inherited_properties_fails_closed() {
-    let base = decode_object_type(serde_json::json!({
-        "name": "acme.Base",
-        "properties": [{ "id": "code", "type": { "kind": "text" } }]
-    }));
-    let derived = decode_object_type(serde_json::json!({
-        "name": "acme.Derived",
-        "extends": "acme.Base",
-        "identity": [{ "name": "by_code", "properties": ["code"] }]
-    }));
-    assert_eq!(
-        project_sqlite_ddl(&SqliteDdlInput {
-            object_types: &[base, derived],
-            property_types: &[],
-        }),
-        Err(SqliteDdlError::KeyNotLocal {
-            object_type: "acme.Derived".to_owned(),
-            key: "by_code".to_owned(),
-            property: "code".to_owned(),
-        })
-    );
+fn a_subtype_key_over_inherited_properties_projects_scoped_uniqueness() {
+    let mut objects = object_types();
+    objects.push(decode_object_type(serde_json::json!({
+        "name": "test.Sub", "extends": "crm.KeyAccount",
+        "identity": [{ "name": "by_manager", "properties": ["account_manager", "customer_number"] }]
+    })));
+    let schema = project_sqlite_ddl(&SqliteDdlInput {
+        object_types: &objects,
+        property_types: &property_types(),
+    })
+    .expect("inherited key projects");
+    let key = &schema
+        .object_table("test.Sub")
+        .expect("subtype")
+        .subtype_keys[0];
+    assert_eq!(key.table, "o:test.Sub/key:by_manager");
+    let sql = schema.to_sql();
+    assert!(sql.contains(r#"FOREIGN KEY ("_world", "_id") REFERENCES "o:test.Sub" ("_world", "_id") ON DELETE CASCADE"#));
+    assert!(sql.contains(r#"CREATE UNIQUE INDEX IF NOT EXISTS "o:test.Sub/key:by_manager/uniq" ON "o:test.Sub/key:by_manager" ("_scope", "_world", "p:account_manager", "p:customer_number")"#));
 }
 
 #[test]
