@@ -347,8 +347,8 @@ fn interval_witness(
         env.insert(slot, ProbeValue::Int(dom.pick_witness()?));
     }
     for (&slot, dom) in r_box {
-        if !env.contains_key(&slot) {
-            env.insert(slot, ProbeValue::Int(dom.pick_witness()?));
+        if let std::collections::btree_map::Entry::Vacant(entry) = env.entry(slot) {
+            entry.insert(ProbeValue::Int(dom.pick_witness()?));
         }
     }
     let l_val = BoundaryProbe::evaluate(&left.expr, &env)?;

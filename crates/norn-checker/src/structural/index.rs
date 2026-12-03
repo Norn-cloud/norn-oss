@@ -315,7 +315,8 @@ impl StructuralIndex {
             let bps_u128 = u128::try_from(shared_features)
                 .unwrap_or(0)
                 .saturating_mul(BPS_SCALE)
-                / u128::try_from(union_features).unwrap_or(1);
+                .checked_div(u128::try_from(union_features).unwrap_or(1))
+                .unwrap_or(0);
             let similarity_bps = u32::try_from(bps_u128).unwrap_or(10_000);
             if similarity_bps >= min_similarity_bps {
                 matches.push(NearDuplicateMatch {

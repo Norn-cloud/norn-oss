@@ -34,7 +34,7 @@ pub fn analyze_red_team_json(artifacts_json: &str) -> Result<String, AbiError> {
 }
 
 /// STRUCT-FP-1 / `#46`: run the unified 4-primitive structural checking engine
-/// (CanonicalNormalizer, WL+Aroma StructuralIndex, BoundaryProbe, RelationProver)
+/// (`CanonicalNormalizer`, WL+Aroma `StructuralIndex`, `BoundaryProbe`, `RelationProver`)
 /// across all artifact IR surfaces in `artifacts_json`.
 ///
 /// # Errors

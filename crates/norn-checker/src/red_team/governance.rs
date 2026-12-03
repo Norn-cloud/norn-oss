@@ -21,7 +21,7 @@ use super::{
     ExtractedSet, as_str, atom, collect_rule_roles, effective_object_lifecycles, pred, push_fact, s,
 };
 
-/// Generic typed relation facts for declarative governance / CoI / goal-cascade
+/// Generic typed relation facts for declarative governance / `CoI` / goal-cascade
 /// Datalog evaluation (typically extracted from admitted `core.Principal`,
 /// `governance`, and `goals` facts or compiled from typed Effect definitions).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -78,7 +78,7 @@ pub struct RoguePrincipalBlastRadius {
     pub role: String,
     /// Object types writable by this role (`can_write`).
     pub writable_types: Vec<String>,
-    /// Actions reaching sensitive/immutable states without SoD or receipt.
+    /// Actions reaching sensitive/immutable states without `SoD` or receipt.
     pub unreviewed_irreversible_actions: Vec<String>,
     /// Marked object types readable by this role (exfiltration surface).
     pub marked_readable_types: Vec<String>,
@@ -97,7 +97,7 @@ impl RoguePrincipalBlastRadius {
     }
 }
 
-/// Complete declarative Datalog governance & CoI report.
+/// Complete declarative Datalog governance & `CoI` report.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GovernanceAuditReport {
     /// Subordinate approves/audits transitive superior.
@@ -173,7 +173,7 @@ pub fn evaluate_governance_program(program: &Program, facts: &Facts) -> Result<E
         .map_err(|diag| format!("governance datalog evaluation failed: {diag:?}"))
 }
 
-/// Declarative recursive `norn.datalog.v1` program for CoI, circular audits,
+/// Declarative recursive `norn.datalog.v1` program for `CoI`, circular audits,
 /// delegator-agent self-ratification, and transitive goal-cascade inversion.
 #[must_use]
 pub fn governance_coi_program() -> Program {
@@ -313,7 +313,7 @@ pub fn governance_coi_program() -> Program {
     }
 }
 
-/// Evaluate the declarative recursive CoI, circular-audit, delegation, and
+/// Evaluate the declarative recursive `CoI`, circular-audit, delegation, and
 /// goal-cascade Datalog program over `graph`.
 #[must_use]
 pub fn analyze_governance_graph(graph: &GovernanceGraphFacts) -> GovernanceAuditReport {
@@ -445,7 +445,8 @@ pub(super) fn run_rogue_blast_radius(
                     | UpsertWriteMode::UpdateOnly
                     | UpsertWriteMode::DraftOnly { .. },
                 ..
-            }) => {
+            })
+            | Some(ActionEffectProgram::MutateParentWithRows { object_kind, .. }) => {
                 push_fact(
                     &mut facts,
                     "action_writes_type",
@@ -470,13 +471,6 @@ pub(super) fn run_rogue_blast_radius(
                     &mut facts,
                     "action_fires_transition",
                     vec![s(&action.action_id), s(object_kind), s(transition.as_str())],
-                );
-            }
-            Some(ActionEffectProgram::MutateParentWithRows { object_kind, .. }) => {
-                push_fact(
-                    &mut facts,
-                    "action_writes_type",
-                    vec![s(&action.action_id), s(object_kind)],
                 );
             }
             None => {}
@@ -517,14 +511,19 @@ pub(super) fn run_rogue_blast_radius(
             return Vec::new();
         }
     };
-    let mut by_role: BTreeMap<String, (BTreeSet<String>, BTreeSet<String>, BTreeSet<String>)> =
-        BTreeMap::new();
+    #[derive(Default)]
+    struct RoleBlastSets {
+        writable: BTreeSet<String>,
+        unreviewed: BTreeSet<String>,
+        marked: BTreeSet<String>,
+    }
+    let mut by_role: BTreeMap<String, RoleBlastSets> = BTreeMap::new();
     for row in eval.tuples("rogue_can_write") {
         if let [role, ty] = row.as_slice() {
             by_role
                 .entry(as_str(role).to_owned())
                 .or_default()
-                .0
+                .writable
                 .insert(as_str(ty).to_owned());
         }
     }
@@ -533,7 +532,7 @@ pub(super) fn run_rogue_blast_radius(
             by_role
                 .entry(as_str(role).to_owned())
                 .or_default()
-                .1
+                .unreviewed
                 .insert(as_str(action).to_owned());
         }
     }
@@ -542,17 +541,17 @@ pub(super) fn run_rogue_blast_radius(
             by_role
                 .entry(as_str(role).to_owned())
                 .or_default()
-                .2
+                .marked
                 .insert(as_str(ty).to_owned());
         }
     }
     by_role
         .into_iter()
-        .map(|(role, (w, irrev, marked))| RoguePrincipalBlastRadius {
+        .map(|(role, sets)| RoguePrincipalBlastRadius {
             role,
-            writable_types: w.into_iter().collect(),
-            unreviewed_irreversible_actions: irrev.into_iter().collect(),
-            marked_readable_types: marked.into_iter().collect(),
+            writable_types: sets.writable.into_iter().collect(),
+            unreviewed_irreversible_actions: sets.unreviewed.into_iter().collect(),
+            marked_readable_types: sets.marked.into_iter().collect(),
         })
         .collect()
 }
