@@ -171,12 +171,12 @@
           {
             "artifactId": "goals.constraint.register.action",
             "version": "0.1.0",
-            "digest": "0ad525d325bf5638aa199c4f33206757e36d3362a71581408eeb2e003e089c9b"
+            "digest": "ea261b2dd7b6915e7138cfee80787ed90603ce867f53cd64c9a9cabbe09c3da2"
           },
           {
             "artifactId": "goals.objective.register.action",
             "version": "0.1.0",
-            "digest": "d2347967f7562964b71dabc6d778759fbc0ee1451863eb492afbb85e470588ce"
+            "digest": "ad547cadcb7fa5edf8daa331d189fb38d4c27f1d75c246bcd0d5cc2035160760"
           }
         ],
         "laws": [
@@ -184,7 +184,7 @@
           "goals.Objective.non_negative_weight",
           "goals.Objective.valid_bounds"
         ],
-        "digest": "c281498dab4d32502b27c42c32d02d25a1e5a8346e6e6d8debeb6f8ea5abb8a6"
+        "digest": "d9e021ca46a69270bc01614de7b4dcf1227d27e6fa2bd766aa326af19ff62812"
       }
     }
   }

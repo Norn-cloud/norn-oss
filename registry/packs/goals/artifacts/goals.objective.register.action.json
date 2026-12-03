@@ -120,7 +120,7 @@
       "type": "object"
     },
     "preconditions": [
-      "((weight ?? 0) >= 0) and (((lower_bound == null) or (upper_bound == null)) or ((lower_bound ?? 0) <= (upper_bound ?? 0)))"
+      "((input.weight ?? 0) >= 0) and (((input.lower_bound == null) or (input.upper_bound == null)) or ((input.lower_bound ?? 0) <= (input.upper_bound ?? 0)))"
     ],
     "scopeRequired": [
       "orgId",

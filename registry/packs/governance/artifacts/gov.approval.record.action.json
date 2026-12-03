@@ -73,7 +73,7 @@
       "type": "object"
     },
     "preconditions": [
-      "requester_principal != approver_principal"
+      "input.requester_principal != input.approver_principal"
     ],
     "scopeRequired": [
       "orgId",

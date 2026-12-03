@@ -118,10 +118,11 @@ export const RegisterAgreement = Norn.action({
   output: Schema.Struct({ id: Schema.String }),
   preconditions: [
     Norn.expression(
-      RegisterAgreementInput,
-      (x) =>
-        x.effective_to === null ||
-        !Norn.dateBefore(x.effective_to ?? x.effective_from, x.effective_from),
+      Schema.Struct({ input: RegisterAgreementInput }),
+      (ctx) =>
+        ctx.input.effective_to === null ||
+        !Norn.dateBefore(ctx.input.effective_to ?? ctx.input.effective_from, ctx.input.effective_from),
+      { root: "context" },
     ),
   ],
   writes: [{ type: Agreement, change: "created" }],

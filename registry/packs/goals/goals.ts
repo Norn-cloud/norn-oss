@@ -227,10 +227,12 @@ export const RegisterConstraint = Norn.action({
   output: Schema.Struct({ id: Schema.String }),
   preconditions: [
     Norn.expression(
-      RegisterConstraintInput,
-      (x) =>
-        (x.priority_tier !== "constitutional_hard" && x.priority_tier !== "safety_harm_floor") ||
-        x.non_compensatory === true,
+      Schema.Struct({ input: RegisterConstraintInput }),
+      (ctx) =>
+        (ctx.input.priority_tier !== "constitutional_hard" &&
+          ctx.input.priority_tier !== "safety_harm_floor") ||
+        ctx.input.non_compensatory === true,
+      { root: "context" },
     ),
   ],
   writes: [{ type: Constraint, change: "created" }],
@@ -263,10 +265,13 @@ export const RegisterObjective = Norn.action({
   output: Schema.Struct({ id: Schema.String }),
   preconditions: [
     Norn.expression(
-      RegisterObjectiveInput,
-      (x) =>
-        (x.weight ?? 0) >= 0 &&
-        (x.lower_bound === null || x.upper_bound === null || (x.lower_bound ?? 0) <= (x.upper_bound ?? 0)),
+      Schema.Struct({ input: RegisterObjectiveInput }),
+      (ctx) =>
+        (ctx.input.weight ?? 0) >= 0 &&
+        (ctx.input.lower_bound === null ||
+          ctx.input.upper_bound === null ||
+          (ctx.input.lower_bound ?? 0) <= (ctx.input.upper_bound ?? 0)),
+      { root: "context" },
     ),
   ],
   writes: [{ type: Objective, change: "created" }],

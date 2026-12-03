@@ -77,7 +77,7 @@
       "type": "object"
     },
     "preconditions": [
-      "((priority_tier != 'constitutional_hard') and (priority_tier != 'safety_harm_floor')) or (non_compensatory == true)"
+      "((input.priority_tier != 'constitutional_hard') and (input.priority_tier != 'safety_harm_floor')) or (input.non_compensatory == true)"
     ],
     "scopeRequired": [
       "orgId",

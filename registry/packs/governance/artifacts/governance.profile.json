@@ -121,13 +121,13 @@
           {
             "artifactId": "gov.approval.record.action",
             "version": "0.1.0",
-            "digest": "4ca3ea0d0cbe6e70b043e1c0ccc12e2f544a201249761b738625c370174f6cd0"
+            "digest": "452c311aabdec1ece2885b4f71c1083703e0a3dc499b2f9bfbd0ad290be889c9"
           }
         ],
         "laws": [
           "gov.Approval.independent_approver"
         ],
-        "digest": "43ae156b69e8f6149233dfa249de2265c853fc6dca8f9a8582e21a6a2dafe495"
+        "digest": "e59dc1dcf94343584ff0089564eae3b4293c06c6ae0c2629516d9ea9e98cae5f"
       }
     }
   }

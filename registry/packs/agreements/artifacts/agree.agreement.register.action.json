@@ -70,7 +70,7 @@
       "type": "object"
     },
     "preconditions": [
-      "(effective_to == null) or (not (date(effective_to ?? effective_from) < date(effective_from)))"
+      "(input.effective_to == null) or (not (date(input.effective_to ?? input.effective_from) < date(input.effective_from)))"
     ],
     "scopeRequired": [
       "orgId",

@@ -139,7 +139,11 @@ export const RecordApproval = Norn.action({
   input: RecordApprovalInput,
   output: Schema.Struct({ id: Schema.String }),
   preconditions: [
-    Norn.expression(RecordApprovalInput, (x) => x.requester_principal !== x.approver_principal),
+    Norn.expression(
+      Schema.Struct({ input: RecordApprovalInput }),
+      (ctx) => ctx.input.requester_principal !== ctx.input.approver_principal,
+      { root: "context" },
+    ),
   ],
   writes: [{ type: Approval, change: "created" }],
   effect: { kind: "upsert_input_object", type: Approval, objectIdField: "id", writeMode: { kind: "create_only" } },
