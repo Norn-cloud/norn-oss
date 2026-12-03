@@ -292,7 +292,7 @@
           },
           {
             "artifactId": "core.profile",
-            "sha256": "7be8fb0579783ebd3f5c9a9e56d33de552e7efa82cfcc0f964830d3d17f3d702",
+            "sha256": "68fb2b948c45c7e17d085e2ea8f71bf47651a5f18246bdd74533597808c412fc",
             "version": "0.1.0"
           },
           {
@@ -316,7 +316,7 @@
             "version": "0.2.0"
           }
         ],
-        "sha256": "4e9beca1c8728b5aa559c0cf857ad1d76465035d17554a62c5d914533597475c"
+        "sha256": "42493d0bd61b2abc64a4a4737a682aa2257ac087468da004b4634aa1ea382f7b"
       },
       "checker": {
         "name": "norn-checker",
@@ -341,7 +341,7 @@
         "version": 3
       }
     },
-    "receiptSha256": "de3cf5c56f826a52d817c20d73ab3264257b4ce46277f1cdc49f54df5170b53c",
+    "receiptSha256": "f9cca1eaabdedf6d1b00d9cbe897b39f274ad2f78d306a402b9a49e56eb66800",
     "diagnostics": null,
     "registry": [],
     "baseArtifactIds": [
