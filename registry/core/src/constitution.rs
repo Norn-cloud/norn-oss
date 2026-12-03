@@ -317,6 +317,7 @@ fn observation() -> Value {
             | ObservationEvent::ObservedTransition { .. }
             | ObservationEvent::DataQualityFinding { .. }
             | ObservationEvent::ObservedDeleted { .. }
+            | ObservationEvent::ObservedDeleteSuperseded { .. }
             | ObservationEvent::ObservedRecreated { .. }
             | ObservationEvent::DisputeResolved { .. } => {}
         }
