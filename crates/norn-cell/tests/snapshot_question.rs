@@ -131,8 +131,8 @@ fn commit(
             scope: "synthetic".into(),
             logical_time: CLOCK.checked_add(tick).expect("clock"),
             writes: vec![put_row(
-                TYPE.into(),
-                key.into(),
+                TYPE,
+                key,
                 BTreeMap::from([
                     ("quantity".into(), quantity),
                     ("observed_at".into(), V::from(at)),

@@ -255,7 +255,7 @@ fn inverse_link_candidates_are_target_scoped_and_budgeted() {
     use norn_cell::reactive::{
         BudgetedIdentityRead, BudgetedLinksRead, DecodeBudget, ReactiveLimits,
     };
-    use norn_cell::{CellStore, CommitBatch, LinkChange, MAIN_WORLD};
+    use norn_cell::{CellStore, CommitBatch, MAIN_WORLD};
     use norn_ir::ResourceLimitProfile;
     use serde_json::json;
     use std::collections::BTreeMap;
@@ -738,7 +738,7 @@ fn full_range_integers_round_trip_without_crossing_the_seam_as_integers() {
     reason = "keeps long-identifier object, link, and dump reads together"
 )]
 fn long_integer_columns_remain_readable_in_objects_links_and_dump() {
-    use norn_cell::{CellStore, CommitBatch, LinkChange, MAIN_WORLD};
+    use norn_cell::{CellStore, CommitBatch, MAIN_WORLD};
     use norn_ir::RuntimeValue as Value;
     use serde_json::json;
     use std::collections::BTreeMap;
@@ -971,7 +971,7 @@ fn dump_row_has_integer(row: &serde_json::Value, id: &str, index: usize, value: 
     reason = "one scenario proves exact versions, inherited identities, links and indexed work"
 )]
 fn fact_version_receipt_uses_indexed_bounded_lookup_after_unrelated_commits() {
-    use norn_cell::{CellStore, CommitBatch, LinkChange, MAIN_WORLD};
+    use norn_cell::{CellStore, CommitBatch, MAIN_WORLD};
     use serde_json::json;
     use std::collections::BTreeMap;
     use std::rc::Rc;
@@ -995,8 +995,7 @@ fn fact_version_receipt_uses_indexed_bounded_lookup_after_unrelated_commits() {
         target_query_plans: Some(Rc::clone(&plans)),
     };
     let mut store = CellStore::from_engine(engine, model).expect("store");
-    let put =
-        |object_type: &str, key: &str| put_row(object_type.into(), key.into(), BTreeMap::new());
+    let put = |object_type: &str, key: &str| put_row(object_type, key, BTreeMap::new());
     let first = store
         .commit(&CommitBatch {
             world: MAIN_WORLD.into(),

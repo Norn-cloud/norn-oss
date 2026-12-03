@@ -112,8 +112,8 @@ fn store() -> CellStore {
 
 fn put(object_type: &str, key: &str, values: &[(&str, V)]) -> FactWriteRow {
     put_row(
-        object_type.into(),
-        key.into(),
+        object_type,
+        key,
         values
             .iter()
             .map(|(name, value)| ((*name).to_owned(), value.clone()))

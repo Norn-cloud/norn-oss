@@ -92,7 +92,7 @@ fn fixture() -> (CellStore, QuestionPlan) {
 }
 
 fn put(object_type: &str, key: &str, values: BTreeMap<String, V>) -> FactWriteRow {
-    put_row(object_type.into(), key.into(), values)
+    put_row(object_type, key, values)
 }
 
 fn event(key: &str, at: &str) -> FactWriteRow {
@@ -113,7 +113,7 @@ fn entry(key: &str, amount: i64) -> FactWriteRow {
 }
 
 fn link(entry: &str, event: &str) -> LinkChange {
-    add_link("demo.Entry", "event", entry.into(), event.into())
+    add_link("demo.Entry", "event", entry, event)
 }
 
 fn commit(store: &mut CellStore, tick: u64, writes: Vec<FactWriteRow>, links: Vec<LinkChange>) {
@@ -501,9 +501,8 @@ fn self_linked_order_fixture() -> (CellStore, QuestionPlan) {
             ]),
         )
     };
-    let parent_link = |source: &str, target: &str| {
-        add_link("demo.Order", "parent_order", source.into(), target.into())
-    };
+    let parent_link =
+        |source: &str, target: &str| add_link("demo.Order", "parent_order", source, target);
     commit(
         &mut store,
         1,

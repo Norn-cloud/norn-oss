@@ -407,7 +407,7 @@ fn reordered_sequence(changes: Vec<(u8, u8, i64, i64, bool, bool)>) {
             .map(|id| {
                 let key = format!("independent/{id}");
                 if kind == 1 {
-                    delete_row(TYPE.into(), key)
+                    delete_row(TYPE, key)
                 } else {
                     put(
                         &key,

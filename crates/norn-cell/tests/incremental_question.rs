@@ -211,7 +211,7 @@ proptest::proptest! {
             let key = format!("SYN-MELT-15-{id}");
             if kind <= 3 {
                 let write = if kind == 3 {
-                    delete_row(TYPE.into(), key)
+                    delete_row(TYPE, key)
                 } else {
                     put(&key, 75_000, amount, &format!("2026-10-{day:02}T12:00:00Z"), if kind == 2 { "silver" } else { "gold" })
                 };

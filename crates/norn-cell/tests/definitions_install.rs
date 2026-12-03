@@ -3770,7 +3770,7 @@ norn_testkit::proptest::proptest! {
         let directory=tempfile::tempdir().expect("directory");let path=directory.path().join("cell.sqlite");
         let mut store=CellStore::open(&path,original.clone(),StoreOptions::default()).expect("store");
         store.inst(&original, "identity-v1", 1, Some(0));
-        let write=|kind:&str|put_row(kind.into(), "same", [("name".into(),Value::from("retained"))].into());
+        let write=|kind:&str|put_row(kind, "same", [("name".into(),Value::from("retained"))].into());
         for version in 1..=unrelated_versions {store.put_at(write(new_root),version.checked_add(1).expect("bounded"));}
         let at=unrelated_versions.checked_add(2).expect("bounded");
         store.put_at(write("defs.Child"),at);
@@ -5563,8 +5563,8 @@ fn subtype_key_model(with_key: bool) -> Model {
 
 fn account_write(object_type: &str, key: &str, manager: &str, number: &str) -> FactWriteRow {
     put_row(
-        object_type.into(),
-        key.into(),
+        object_type,
+        key,
         BTreeMap::from([
             ("account_manager".into(), Value::String(manager.into())),
             ("customer_number".into(), Value::String(number.into())),

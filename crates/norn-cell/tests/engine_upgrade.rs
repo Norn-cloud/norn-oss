@@ -1042,7 +1042,7 @@ struct UpgradedFixture {
     head: norn_cell::LedgerHead,
     root: String,
     quantity: String,
-    pins: (String, String),
+    pins: ((Value, Value), String),
 }
 
 fn restamp_existing_meta(expected: &mut Value) {
