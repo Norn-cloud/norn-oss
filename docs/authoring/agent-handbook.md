@@ -294,6 +294,36 @@ Note that `fromCaller` fields (`submitted_by`) are omitted from `ActionMap` inpu
 
 ---
 
+### 3.6 Beta 2 (`v0.2.0-beta.2`) foundations, builders, and automated checks
+
+When modeling a new domain pack (under `packs/` or a downstream `norn.json` app) or refactoring an existing pilot:
+
+1. **Anchor onto the L1 Constitution & 9 Foundation Packs (`registry/catalog.json`):**
+   - Core constitutional primitives: `core.Principal`, `core.Evidence`, and `core.Observation` (C2/C3/C4 valid vs. recorded time).
+   - Foundation packs (`ProfilePin`-protected, never weakened downstream): `core`, `rea`, `org`, `place`, `time`, `data`, `goals`, `governance`, `agreements`.
+   - Split your packs cleanly along the **5-axis pack taxonomy** (`foundation`, `domain`, `normative_overlay`, `connector`, `lexicon`) so statutory/tax rules (`normative_overlay`), vendor mappings (`connector`), and EN/AR copy (`lexicon`) stay decoupled from core business entities (`domain`).
+2. **Use the Beta 2 typed TS/Effect builders** (`tools/norn-ts/src/builder/`):
+   - **`LB` / `Norn.lexicon` (`LEXICON-1`):** localized labels, aliases, CLDR plurals, `UiString`, and locked domain glossary terms (checked for ambiguous aliases, glossary violations, and placeholder mismatches).
+   - **`G` (`goals.ts`):** declare goals, quantified objectives, hard constraints, and local-to-global contribution edges using preemptive lexicographic tiers (`constitutional_hard` < `safety_harm_floor` < `legal_normative` < `strategic_mission` < `operational_target`). Safety/constitutional tiers are non-compensatory by construction and compiled by Ring-0 `norn-projections::optimization` to catch UNSAT bounds, unit mismatches, opposing objectives, and priority inversions statically.
+   - **`BI` (`bi.ts`):** semantic metrics, forecasts, and scenario declarations.
+   - **`DL` (`datalog.ts`):** declarative `norn.datalog.v1` governance / CoI / blast-radius rules.
+3. **Action precondition root (`{ root: "context" }`):**
+   - Action preconditions evaluate against `{ input, slice }` (`context`), not bare input fields. Always bind preconditions with `Norn.expression(Schema.Struct({ input: MyInput }), (ctx) => ..., { root: "context" })` so expressions reference `input.<field>` and pass finite-domain core-law preservation checks.
+4. **Fail-closed reads, subtype keys, and verified upload ingest:**
+   - Declare explicit `Norn.access` policies with `actions: ["norn.read"]` (and purpose-scoped `norn.read.slice`) for every sensitive entity; enforce with `norn check --forbid-unscoped-reads`.
+   - Subtype composite identity keys may reference inherited properties (`#34`), making specialization onto L1/domain parents clean without duplicating key fields.
+   - Use verified byte-upload intake (`#23`) to hash, verify, and ingest CSV/JSON payloads directly into admitted pinned typed mappings.
+5. **Read all four advisory reports emitted automatically by `norn check`:**
+   - **`"redTeam"`:** `missingReadPolicies`, plus recursive `norn-datalog` governance checks (`coiHierarchy`, `coiCycles`, `coiDelegationSelfRatify`, `goalCascadeInversions`, `rogueBlastRadius`).
+   - **`"structural"`:** `STRUCT-FP-1` WL+Aroma duplicate & near-duplicate clustering across all 9 IR surfaces, `BoundaryProbe` (`T-1`, `T`, `T+1` threshold-cliff / smurfing detection), and `RelationProver` (equivalence, subsumption, contradiction proofs with honest evidence labels).
+   - **`"ontologyLint"`:** naming/smells (`NORN-REL-001` scalar FK, `NORN-OBJ-002` mega object, `NORN-SRC-003` source mirroring) plus **modeling-gap auto-detection**:
+     - `NORN-GAP-001` (`ontology.lint.unattached_state_enum`): state-like enum (`status`/`state`/`*_status`/`*_state`) with no lifecycle attached.
+     - `NORN-GAP-002` (`ontology.lint.missing_upper_lifecycle`): entity links to a stateful upper-ontology/base type without extending it or declaring/inheriting a lifecycle.
+     - `NORN-GAP-003` (`ontology.lint.unwired_lifecycle_transition`): declared manual transition not fired by any action or rule in the artifact set.
+   - **`"obligations"`:** conservative proof-obligation inventory (`generated_unproved` vs `unavailable`).
+
+---
+
 ## 4. Top 12 agent pitfalls → instant fixes
 
 | Symptom / Mistake | Why it fails | Fix |
@@ -310,6 +340,8 @@ Note that `fromCaller` fields (`submitted_by`) are omitted from `ActionMap` inpu
 | Using `Norn.decision` when you want a human approval | `Norn.decision` is a synchronous automated rule (RuleIR v2), not a human gate. | Use `Norn.approval(...)` or a flow `Norn.perform` of `norn.decision@1`. |
 | Using `contract: "decide"` with custom input/output fields | Top-level `decide` rules require `input: { slice, event }` and `output: { facts, commands, timers }`. | Use `contract: "sub_decision"` for pure helper rules, or wrap commit rules in `{ slice, event }` → `{ facts, commands, timers }`. |
 | Writing raw JSON IR or editing `.norn/` by hand | IR is compiler-owned and content-addressed; hand edits drift from sources and fail hash/receipt checks. | Edit `src/*.ts` only and re-run `norn check --source` or `bunx norn-ts compile`. |
+| Writing action preconditions with bare field names (`(x) => x.amount > 0`) instead of `context.input` | Action preconditions evaluate in `context` scope (`input.*` / `slice.*`), so bare identifiers evaluate as `null` and trigger `core.laws.preservation_violated`. | Wrap with `Norn.expression(Schema.Struct({ input: InputSchema }), (ctx) => ctx.input.amount > 0, { root: "context" })`. |
+| Adding an enum `status` property without a `lifecycles` block, or leaving declared transitions unwired | `LIFE-SOUND-1..9` and transition guards never activate on plain enums, and dead transitions hide broken flows (`NORN-GAP-001` / `NORN-GAP-003`). | Attach a `lifecycles` block to state enums and wire every manual transition via `fire_transition` or a decide rule. |
 | Claiming a law is "verified" because `check` passed | `admitted: true` means type/well-formedness/static checks passed, not a universal formal proof. | Run `bunx norn-ts explain law <id>` and report evidence honestly (`structural`, `bounded`, `runtime-enforced`, `checked proof`, or `unknown`). |
 
 ---

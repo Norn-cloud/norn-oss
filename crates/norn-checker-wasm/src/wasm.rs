@@ -83,6 +83,18 @@ pub fn analyze_structural(artifacts_json: &str) -> Result<String, JsError> {
 }
 
 #[cfg(feature = "checker")]
+/// `analyzeOntologyLint(artifactsJson, contextJson)`: see
+/// [`crate::analyze_ontology_lint_json`].
+///
+/// # Errors
+///
+/// Throws on invalid input.
+#[wasm_bindgen(js_name = analyzeOntologyLint)]
+pub fn analyze_ontology_lint(artifacts_json: &str, context_json: &str) -> Result<String, JsError> {
+    crate::analyze_ontology_lint_json(artifacts_json, context_json).map_err(JsError::from)
+}
+
+#[cfg(feature = "checker")]
 /// `analyzeObligations(artifactsJson, contextJson)`: see
 /// [`crate::analyze_obligations_json`].
 ///

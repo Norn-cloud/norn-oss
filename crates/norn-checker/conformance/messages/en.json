@@ -1667,6 +1667,9 @@
     "ontology.lint.mega_object": {
       "message": "object type {$name} declares {$count} properties and links, more than {$max}; split it into the concepts it combines"
     },
+    "ontology.lint.missing_upper_lifecycle": {
+      "message": "object type {$name} links to stateful upper-ontology type {$target} via {$link}, but declares or inherits no lifecycle of its own"
+    },
     "ontology.lint.plural_type_name": {
       "message": "{$kind} {$name} has a plural local name; name the concept for one instance"
     },
@@ -1675,6 +1678,9 @@
     },
     "ontology.lint.source_mirroring": {
       "message": "object type {$name} mirrors source entity {$entity} of {$schemaId}: {$shared} of its {$members} members match the {$fields} fields of {$entity} by name; model the business concept and map the source onto it"
+    },
+    "ontology.lint.unattached_state_enum": {
+      "message": "enum property {$id} of {$name} looks like a state field but has no lifecycle state machine attached"
     },
     "ontology.lint.unknown_mapping_target": {
       "message": "the mapping targets {$target}, which the artifact set and the installed base do not declare"
@@ -1687,6 +1693,9 @@
     },
     "ontology.lint.untraceable_provenance": {
       "message": "this {$source} artifact names no provenance {$member}, so its origin cannot be traced"
+    },
+    "ontology.lint.unwired_lifecycle_transition": {
+      "message": "lifecycle transition {$transition} on {$name}.{$property} is not fired by any action or rule in this artifact set"
     },
     "ontology.lint.versioned_name": {
       "message": "{$kind} {$name} carries the version or copy marker {$marker}; version the artifact, not the name"

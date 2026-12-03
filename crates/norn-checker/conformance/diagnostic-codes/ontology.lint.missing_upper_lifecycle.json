@@ -1,0 +1,7 @@
+{
+  "code": "ontology.lint.missing_upper_lifecycle",
+  "message": "object type {name} links to stateful upper-ontology type {target} via {link}, but declares or inherits no lifecycle of its own",
+  "severity": "warning",
+  "since": "0.2.0",
+  "tier": "T3"
+}
