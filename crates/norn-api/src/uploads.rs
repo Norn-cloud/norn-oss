@@ -28,6 +28,10 @@ use sha2::{Digest, Sha256};
 use crate::host::DevHost;
 use crate::pull::{PullProfile, Row, observation};
 
+mod completion;
+pub use completion::{
+    UploadObject, check_upload_size, complete_upload, upload_id, upload_key_name,
+};
 /// The largest object a load reads, in bytes.
 pub const MAX_OBJECT_BYTES: u64 = 20 * 1024 * 1024;
 /// The most rows one upload loads.
@@ -123,17 +127,6 @@ impl S3Config {
             access_key_id: get(id)?,
             secret_access_key: get(secret)?,
         })
-    }
-
-    #[cfg(test)]
-    fn fixed(endpoint: &str, bucket: &str, region: &str, id: &str, secret: &str) -> Self {
-        Self {
-            endpoint: endpoint.to_owned(),
-            bucket: bucket.to_owned(),
-            region: region.to_owned(),
-            access_key_id: id.to_owned(),
-            secret_access_key: secret.to_owned(),
-        }
     }
 
     /// A seal of `text` under this store's secret (HMAC-SHA256, 128 bits as

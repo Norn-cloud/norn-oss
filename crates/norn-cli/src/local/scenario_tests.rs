@@ -114,11 +114,92 @@ fn schema_flag_prints_the_scenario_json_schema_without_scenarios() -> TestResult
             "get_object",
             "list_objects",
             "retain_function_receipt",
+            "upload",
             "observation",
             "assert_quarantine"
         ]
     );
     assert!(crate::Cli::try_parse_from(["norn", "test"]).is_err());
+    Ok(())
+}
+
+#[test]
+fn scenario_upload_binds_verified_metadata_to_an_action() -> TestResult {
+    let scratch = Scratch::new("upload")?;
+    let crm = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tools/norn-ts/fixtures/definitions/crm.ir.json");
+    let digest = "7cde7fb64fd82bd152710cf238e017b9ab46c0592483edc067ba4f6c75fac108";
+    let scenario = scratch.write("upload.json", &json!({
+        "name": "upload", "org": "org_demo", "env": "dev", "pack": { "artifacts": crm },
+        "steps": [
+            {"op": "upload", "as": "contacts", "actor": {"userId": "owner", "roles": ["owner"]},
+             "fileName": "contacts.csv", "contentType": "text/csv", "base64": "aWQKMQo=",
+             "sha256": digest, "expect": {"outputContains": {"sha256": digest, "size": 5}}},
+            {"op": "action", "actionId": "crm.contact.upsert", "idempotencyKey": "upload-contact",
+             "actor": {"userId": "member", "roles": ["member", "Staff"]}, "input": {},
+             "uploadInputs": {"contact_id": "contacts.uploadId", "email": "contacts.sha256"},
+             "expect": {"assertReceipt": true}}
+        ]
+    }).to_string())?;
+    let output = execute_test(&args_for(vec![scenario]));
+    assert_eq!(output.exit_code, 0, "{output:?}");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn scenario_upload_refuses_tampering_oversize_path_escapes_and_invalid_scope() -> TestResult {
+    let scratch = Scratch::new("upload-refusals")?;
+    scratch.write("scenarios/contacts.csv", "id\n1\n")?;
+    let large = std::fs::File::create(scratch.0.join("scenarios/large.bin"))?;
+    large.set_len(norn_api::uploads::MAX_OBJECT_BYTES.saturating_add(1))?;
+    scratch.write("outside.csv", "id\n1\n")?;
+    std::os::unix::fs::symlink(
+        scratch.0.join("outside.csv"),
+        scratch.0.join("scenarios/link.csv"),
+    )?;
+    let mut steps = vec![json!({
+        "op": "upload", "actor": {"userId": "owner", "roles": ["owner"]},
+        "fileName": "contacts.csv", "contentType": "text/csv", "file": "contacts.csv",
+        "sha256": norn_api::uploads::sha256_hex(b"id\n1\n"),
+        "expect": {"outputContains": {"size": 5}}
+    })];
+    let refusals = [
+        ("text", "tampered", None, "upload.changed"),
+        ("base64", "!", None, "request.invalid"),
+        ("file", "large.bin", None, "upload.too_large"),
+        ("file", "../outside.csv", None, "request.invalid"),
+        ("file", "link.csv", None, "request.invalid"),
+        ("file", "missing.csv", Some("other"), "scope.denied"),
+        ("file", "missing.csv", Some(""), "scope.missing"),
+    ]
+    .into_iter()
+    .map(|(field, fixture, org, code)| {
+        let mut step = json!({
+            "op": "upload", "actor": {"userId": "owner", "roles": ["owner"]},
+            "fileName": "contacts.csv", "contentType": "text/csv",
+            "sha256": "0".repeat(64), "expect": {"refusalCode": code}
+        });
+        let properties = step
+            .as_object_mut()
+            .ok_or("upload step must be an object")?;
+        properties.insert(field.to_owned(), json!(fixture));
+        if let Some(org) = org {
+            properties.insert("org".to_owned(), json!(org));
+        }
+        Ok(step)
+    })
+    .collect::<Result<Vec<_>, &str>>()?;
+    steps.extend(refusals);
+    let scenario = scratch.write(
+        "scenarios/upload.json",
+        &json!({
+            "name": "refusals", "org": "org_demo", "env": "dev", "steps": steps
+        })
+        .to_string(),
+    )?;
+    let output = confined(&scratch.0, vec![scenario]);
+    assert_eq!(output.exit_code, 0, "{output:?}");
     Ok(())
 }
 

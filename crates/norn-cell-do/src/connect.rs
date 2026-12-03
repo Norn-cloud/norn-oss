@@ -57,7 +57,9 @@ use norn_api::scope::{CellScope, ScopeQuery};
 use norn_api::sources::{
     ClaimError, HttpRequest, Sources, Step, Trigger, UploadRun, report_upload,
 };
-use norn_api::uploads::{self, LoadRequest, S3Config, Store, Table, URL_SECONDS};
+use norn_api::uploads::{
+    self, LoadRequest, S3Config, Store, Table, URL_SECONDS, UploadObject, upload_id,
+};
 use norn_cell::engine::SqlEngine;
 use serde_json::{Value, json};
 
@@ -155,17 +157,6 @@ fn refused(status: u16, code: &str, message: &str) -> Response {
         message,
     );
     crate::incident::respond(refusal)
-}
-
-/// An upload id the cell can check without remembering it:
-/// `<u|d><hex key>.<seal>`, the store, the object key and the store's seal of both.
-fn upload_id(store: Store, key: &str, s3: &S3Config) -> String {
-    let tag = match store {
-        Store::Uploads => 'u',
-        Store::Documents => 'd',
-    };
-    let seal = s3.seal(&format!("upload/{tag}/{key}"));
-    format!("{tag}{}.{seal}", uploads::hex(key.as_bytes()))
 }
 
 /// The store and key of a sealed upload id, if its seal checks.
@@ -659,21 +650,10 @@ impl Connect {
                 "this server has no storage for this kind of file",
             );
         };
-        if begin.size > uploads::MAX_OBJECT_BYTES {
-            return refused(413, "upload.too_large", "uploads are at most 20 MB");
+        if let Err(refusal) = uploads::check_upload_size(begin.size) {
+            return crate::incident::respond(refusal);
         }
-        let name: String = begin
-            .file_name
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .take(100)
-            .collect();
+        let name = uploads::upload_key_name(&begin.file_name);
         let prefix = match begin.prefix.as_deref() {
             None => format!("uploads/{scope_key}"),
             Some(p)
@@ -809,14 +789,14 @@ impl Connect {
                 &format!("the storage answered HTTP {status}"),
             );
         }
-        if u64::try_from(body.len()).unwrap_or(u64::MAX) > uploads::MAX_OBJECT_BYTES {
-            return refused(413, "upload.too_large", "uploads are at most 20 MB");
+        if let Err(refusal) =
+            uploads::check_upload_size(u64::try_from(body.len()).unwrap_or(u64::MAX))
+        {
+            return crate::incident::respond(refusal);
         }
-        let sha256 = uploads::sha256_hex(body);
-        let size = u64::try_from(body.len()).unwrap_or(u64::MAX);
         match waiting {
             Waiting::Complete { upload, actor } => {
-                self.complete(host, (&upload, &actor), body, (&sha256, size), now_ms)
+                self.complete(host, (&upload, &actor), body, now_ms)
             }
             Waiting::Load {
                 upload,
@@ -830,7 +810,7 @@ impl Connect {
                 &request,
                 &actor,
                 body,
-                &sha256,
+                &uploads::sha256_hex(body),
                 (started_ms, now_ms),
             ),
             Waiting::Ingest {
@@ -846,7 +826,7 @@ impl Connect {
                     &request,
                     &actor,
                     body,
-                    &sha256,
+                    &uploads::sha256_hex(body),
                     (started_ms, now_ms),
                 ),
                 Ok(None) => refused(404, "upload.not_found", "no such upload"),
@@ -862,54 +842,39 @@ impl Connect {
         host: &DevHost<E>,
         (id, actor): (&str, &str),
         body: &[u8],
-        (sha256, size): (&str, u64),
         now_ms: u64,
     ) -> Response {
         let Some(mut upload) = self.resolve(id, &host.scope().key()) else {
             return refused(404, "upload.not_found", "no such upload");
         };
-        let table = std::str::from_utf8(body).ok().map(uploads::parse_csv);
-        let csv = matches!(table, Some(Ok(_)));
-        upload.completed = Some((sha256.to_owned(), size, csv));
-        if let Some(Ok(table)) = &table {
-            upload.columns.clone_from(&table.columns);
-        }
-        let kept = norn_api::sources::KeptUpload {
-            upload_id: id.to_owned(),
+        let object = UploadObject {
+            id,
             store: upload.store,
-            uri: upload.uri.clone(),
-            sha256: sha256.to_owned(),
-            size,
-            content_type: upload.content_type.clone(),
-            file_name: upload.file_name.clone(),
-            csv,
-            columns: upload.columns.clone(),
-            owner: actor.to_owned(),
-            completed_at: norn_api::sources::rfc3339(now_ms),
+            uri: &upload.uri,
+            content_type: &upload.content_type,
+            file_name: &upload.file_name,
+            owner: actor,
+            prior_columns: &upload.columns,
         };
-        if let Err(reason) = norn_api::sources::keep_upload(host, &kept, now_ms) {
-            return refused(
-                409,
-                "upload.not_recorded",
-                &format!("the upload was read but its record was not kept: {reason}"),
-            );
-        }
+        let (kept, table) = match uploads::complete_upload(host, object, body, None, now_ms) {
+            Ok(completion) => completion,
+            Err(refusal) => return crate::incident::respond(refusal),
+        };
+        upload.completed = Some((kept.sha256.clone(), kept.size, kept.csv));
+        upload.columns = kept.columns;
         self.uploads.insert(id.to_owned(), upload.clone());
         let mut document = serde_json::Map::new();
         document.insert("uploadId".into(), json!(id));
         document.insert("uri".into(), json!(upload.uri));
-        document.insert("sha256".into(), json!(sha256));
-        document.insert("size".into(), json!(size));
+        document.insert("sha256".into(), json!(kept.sha256));
+        document.insert("size".into(), json!(kept.size));
         match table {
-            Some(Ok(Table { columns, rows })) => {
+            Ok(Table { columns, rows }) => {
                 document.insert("rows".into(), json!(rows.len()));
                 document.insert("columns".into(), json!(columns));
             }
-            Some(Err(reason)) => {
+            Err(reason) => {
                 document.insert("csvError".into(), json!(reason));
-            }
-            None => {
-                document.insert("csvError".into(), json!("the object is not UTF-8 text"));
             }
         }
         json_response(200, &Value::Object(document))
