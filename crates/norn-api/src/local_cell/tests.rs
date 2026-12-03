@@ -1052,8 +1052,6 @@ fn action_permission_alone_does_not_grant_slice_or_aggregate_reads() -> TestResu
     let cap = crate::authz::ReadCapability::Values;
     let da = super::policy::build_read_access(&ds, "u", cap, "demo.Item", None);
     let dr = crate::authz::ReadRequest {
-        scope: &ds,
-        actor: Some("u"),
         capability: cap,
         access: &da,
     };
