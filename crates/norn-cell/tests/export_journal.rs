@@ -298,13 +298,13 @@ fn create_legacy_store_with_receipt(path: &Path) {
         use norn_ir::canonical::{HashProfile, canonical_json_of};
         HashProfile::Norn1.hash_canonical_bytes(&canonical_json_of(value).expect("canonical"))
     };
-    let export = export_at(&store, 1);
-    let prev = export.previous;
+    let prev = export_at(&store, 1).entries[0].prev_hash.clone();
     body.ledger_head =
         hash(&json!({"seq":1,"commitSeq":1,"world":MAIN_WORLD,"event":event,"prev":prev}));
     batch.events = vec![rv(event.clone())];
     body.request_hash = hash(&serde_json::to_value(batch).expect("batch"));
     let receipt = serde_json::to_value(&body).expect("receipt");
+    let receipt_hash = hash(&receipt);
     drop(store);
     let raw = rusqlite::Connection::open(path).expect("legacy image opens");
     raw.execute(
@@ -314,8 +314,14 @@ fn create_legacy_store_with_receipt(path: &Path) {
     .expect("legacy event");
     raw.execute(
         "UPDATE \"_norn_receipt\" SET \"receipt\" = ?1, \"receipt_hash\" = ?2, \"request_hash\" = ?3",
-        rusqlite::params![receipt.to_string(), hash(&receipt), body.request_hash],
-    ).expect("legacy receipt");
+        rusqlite::params![receipt.to_string(), &receipt_hash, body.request_hash],
+    )
+    .expect("legacy receipt");
+    raw.execute(
+        "UPDATE \"_norn_clock\" SET \"receipt_hash\" = ?1 WHERE \"id\" = 1",
+        rusqlite::params![&receipt_hash],
+    )
+    .expect("legacy clock");
     raw.execute_batch(
         "DROP TABLE \"_norn_export_journal\"; \
          DROP TABLE \"_norn_link_claim_frontier\"; \
