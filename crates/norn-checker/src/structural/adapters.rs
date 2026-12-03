@@ -137,7 +137,7 @@ pub(crate) fn prove_bucket_relations(predicates: &[ExtractedPredicate]) -> Vec<R
         }
         for (i, left) in group.iter().enumerate() {
             for right in group.iter().skip(i.saturating_add(1)) {
-                let proof = RelationProver::prove(&left.normalized, &right.normalized);
+                let proof = RelationProver::prove_aligned(&left.normalized, &right.normalized);
                 if matches!(
                     proof.relation,
                     SemanticRelation::Equivalent

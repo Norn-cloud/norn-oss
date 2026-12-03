@@ -88,12 +88,16 @@ pub struct WlFingerprint {
 #[must_use]
 pub fn wl_fingerprint(graph: &StructuralGraph, rounds: usize) -> WlFingerprint {
     let n = graph.nodes.len();
-    let mut adj: Vec<Vec<(&str, usize)>> = vec![Vec::new(); n];
+    let mut out_adj: Vec<Vec<(&str, usize)>> = vec![Vec::new(); n];
+    let mut in_adj: Vec<Vec<(&str, usize)>> = vec![Vec::new(); n];
     for edge in &graph.edges {
-        if let Some(slot) = adj.get_mut(edge.from)
-            && edge.to < n
-        {
-            slot.push((edge.label.as_str(), edge.to));
+        if edge.from < n && edge.to < n {
+            if let Some(slot) = out_adj.get_mut(edge.from) {
+                slot.push((edge.label.as_str(), edge.to));
+            }
+            if let Some(slot) = in_adj.get_mut(edge.to) {
+                slot.push((edge.label.as_str(), edge.from));
+            }
         }
     }
 
@@ -110,16 +114,24 @@ pub fn wl_fingerprint(graph: &StructuralGraph, rounds: usize) -> WlFingerprint {
         let mut next_colors = Vec::with_capacity(n);
         let round_tag = format!("wl{round}");
         for (idx, color) in colors.iter().enumerate() {
-            let mut neighbor_tags: Vec<String> = adj
-                .get(idx)
-                .into_iter()
-                .flatten()
-                .filter_map(|&(edge_label, target)| {
-                    colors
-                        .get(target)
-                        .map(|target_color| format!("{edge_label}>{target_color}"))
-                })
-                .collect();
+            let mut neighbor_tags: Vec<String> =
+                out_adj
+                    .get(idx)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|&(edge_label, target)| {
+                        colors
+                            .get(target)
+                            .map(|target_color| format!("{edge_label}>{target_color}"))
+                    })
+                    .chain(in_adj.get(idx).into_iter().flatten().filter_map(
+                        |&(edge_label, source)| {
+                            colors
+                                .get(source)
+                                .map(|source_color| format!("{edge_label}<{source_color}"))
+                        },
+                    ))
+                    .collect();
             neighbor_tags.sort();
             let mut parts: Vec<&str> = Vec::with_capacity(neighbor_tags.len().saturating_add(2));
             parts.push(round_tag.as_str());
@@ -172,7 +184,7 @@ pub struct UnitKey {
     pub id: String,
 }
 
-/// Exact alpha-equivalence cluster sharing one [`WlFingerprint::graph_hash`].
+/// Fingerprint-match cluster sharing one bidirectional [`WlFingerprint::graph_hash`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StructuralCluster {
     /// IR surface shared by the cluster members.
@@ -214,7 +226,7 @@ impl StructuralIndex {
         Self::default()
     }
 
-    /// Insert an IR unit and its [`StructuralGraph`] into the index.
+    /// Insert or replace an IR unit and its [`StructuralGraph`] in the index.
     pub fn insert(
         &mut self,
         surface: IrSurface,
@@ -222,14 +234,28 @@ impl StructuralIndex {
         graph: &StructuralGraph,
     ) -> WlFingerprint {
         let fp = wl_fingerprint(graph, DEFAULT_WL_ROUNDS);
+        let key = UnitKey {
+            surface,
+            id: id.clone(),
+        };
+        if let Some(previous) = self.fingerprints.insert(key, fp.clone()) {
+            for old_feature in &previous.features {
+                let posting_key = (surface, old_feature.clone());
+                let remove_empty = self.postings.get_mut(&posting_key).is_some_and(|ids| {
+                    ids.remove(&id);
+                    ids.is_empty()
+                });
+                if remove_empty {
+                    self.postings.remove(&posting_key);
+                }
+            }
+        }
         for feature in &fp.features {
             self.postings
                 .entry((surface, feature.clone()))
                 .or_default()
                 .insert(id.clone());
         }
-        self.fingerprints
-            .insert(UnitKey { surface, id }, fp.clone());
         fp
     }
 
@@ -286,7 +312,7 @@ impl StructuralIndex {
             }
         }
         let mut matches = Vec::new();
-        for ((surface, left_id, right_id), shared_features) in pair_overlap {
+        for (surface, left_id, right_id) in pair_overlap.into_keys() {
             let left_key = UnitKey {
                 surface,
                 id: left_id.clone(),
@@ -304,6 +330,7 @@ impl StructuralIndex {
             if left_fp.graph_hash == right_fp.graph_hash {
                 continue;
             }
+            let shared_features = left_fp.features.intersection(&right_fp.features).count();
             let union_features = left_fp
                 .features
                 .len()

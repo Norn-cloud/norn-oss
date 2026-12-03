@@ -80,6 +80,16 @@ impl CanonicalNormalizer {
     /// Normalize a ZEN expression string into a canonical [`NormalizedExpr`].
     #[must_use]
     pub fn normalize(source: &str) -> NormalizedExpr {
+        let mut var_map = BTreeMap::new();
+        Self::normalize_with_var_map(source, &mut var_map)
+    }
+
+    /// Normalize `source` using a caller-supplied `var_map` so multiple
+    /// same-scope predicates share identical slot indices for shared field paths.
+    pub(crate) fn normalize_with_var_map(
+        source: &str,
+        var_map: &mut BTreeMap<String, usize>,
+    ) -> NormalizedExpr {
         let trimmed = source.trim();
         let tokens = tokenize(trimmed);
         let mut parser = Parser {
@@ -92,9 +102,8 @@ impl CanonicalNormalizer {
             _ => RawAst::Raw(trimmed.to_owned()),
         };
         let simplified = simplify_raw(raw_ast, 0);
-        let mut var_map = BTreeMap::new();
-        let mut next_slot = 0usize;
-        let alpha = alpha_rename(simplified, &mut var_map, &mut next_slot);
+        let mut next_slot = var_map.len();
+        let alpha = alpha_rename(simplified, var_map, &mut next_slot);
         let expr = canonicalize(alpha, 0);
         let mut thresholds = Vec::new();
         collect_thresholds(&expr, &mut thresholds);
@@ -107,7 +116,7 @@ impl CanonicalNormalizer {
             expr,
             canonical,
             digest,
-            var_map,
+            var_map: var_map.clone(),
             thresholds,
         }
     }
@@ -290,7 +299,13 @@ impl Parser<'_> {
         }
         self.depth = self.depth.saturating_add(1);
         let mut lhs = self.parse_and()?;
+        let mut steps = 0usize;
         while self.peek() == Some(&Token::Or) {
+            steps = steps.saturating_add(1);
+            if steps >= MAX_DEPTH {
+                self.depth = self.depth.saturating_sub(1);
+                return None;
+            }
             self.bump();
             let rhs = self.parse_and()?;
             lhs = RawAst::Or(Box::new(lhs), Box::new(rhs));
@@ -301,7 +316,12 @@ impl Parser<'_> {
 
     fn parse_and(&mut self) -> Option<RawAst> {
         let mut lhs = self.parse_cmp()?;
+        let mut steps = 0usize;
         while self.peek() == Some(&Token::And) {
+            steps = steps.saturating_add(1);
+            if steps >= MAX_DEPTH {
+                return None;
+            }
             self.bump();
             let rhs = self.parse_cmp()?;
             lhs = RawAst::And(Box::new(lhs), Box::new(rhs));
@@ -331,13 +351,22 @@ impl Parser<'_> {
 
     fn parse_add(&mut self) -> Option<RawAst> {
         let mut lhs = self.parse_mul()?;
+        let mut steps = 0usize;
         loop {
             match self.peek() {
                 Some(Token::Plus) => {
+                    steps = steps.saturating_add(1);
+                    if steps >= MAX_DEPTH {
+                        return None;
+                    }
                     self.bump();
                     lhs = RawAst::Add(Box::new(lhs), Box::new(self.parse_mul()?));
                 }
                 Some(Token::Minus) => {
+                    steps = steps.saturating_add(1);
+                    if steps >= MAX_DEPTH {
+                        return None;
+                    }
                     self.bump();
                     lhs = RawAst::Sub(Box::new(lhs), Box::new(self.parse_mul()?));
                 }
@@ -349,7 +378,12 @@ impl Parser<'_> {
 
     fn parse_mul(&mut self) -> Option<RawAst> {
         let mut lhs = self.parse_unary()?;
+        let mut steps = 0usize;
         while self.peek() == Some(&Token::Star) {
+            steps = steps.saturating_add(1);
+            if steps >= MAX_DEPTH {
+                return None;
+            }
             self.bump();
             lhs = RawAst::Mul(Box::new(lhs), Box::new(self.parse_unary()?));
         }
@@ -357,17 +391,35 @@ impl Parser<'_> {
     }
 
     fn parse_unary(&mut self) -> Option<RawAst> {
-        match self.peek() {
-            Some(Token::Not) => {
-                self.bump();
-                Some(RawAst::Not(Box::new(self.parse_unary()?)))
+        let mut prefixes = Vec::new();
+        loop {
+            match self.peek() {
+                Some(Token::Not) => {
+                    if prefixes.len() >= MAX_DEPTH {
+                        return None;
+                    }
+                    self.bump();
+                    prefixes.push(true);
+                }
+                Some(Token::Minus) => {
+                    if prefixes.len() >= MAX_DEPTH {
+                        return None;
+                    }
+                    self.bump();
+                    prefixes.push(false);
+                }
+                _ => break,
             }
-            Some(Token::Minus) => {
-                self.bump();
-                Some(RawAst::Neg(Box::new(self.parse_unary()?)))
-            }
-            _ => self.parse_primary(),
         }
+        let mut expr = self.parse_primary()?;
+        for is_not in prefixes.into_iter().rev() {
+            expr = if is_not {
+                RawAst::Not(Box::new(expr))
+            } else {
+                RawAst::Neg(Box::new(expr))
+            };
+        }
+        Some(expr)
     }
 
     fn parse_primary(&mut self) -> Option<RawAst> {

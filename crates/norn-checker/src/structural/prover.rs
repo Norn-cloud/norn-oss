@@ -72,7 +72,9 @@ pub struct RelationProof {
 pub struct RelationProver;
 
 impl RelationProver {
-    /// Prove or refute the semantic relation between `left` and `right`.
+    /// Prove or refute the semantic relation between `left` and `right`
+    /// using their current slot numbering (useful for cross-entity alpha-renamed
+    /// comparisons).
     #[must_use]
     pub fn prove(left: &NormalizedExpr, right: &NormalizedExpr) -> RelationProof {
         if left.expr == right.expr {
@@ -90,6 +92,20 @@ impl RelationProver {
             return proof;
         }
         probe_fallback(left, right)
+    }
+
+    /// Prove or refute the semantic relation between two same-scope predicates,
+    /// aligning shared source field bindings into one common slot table first so
+    /// distinct fields (`amount < 5` vs `fee < 5`) are never conflated and
+    /// reordered conjunctions (`a < 5 && b > 3` vs `b > 3 && a < 5`) share slots.
+    #[must_use]
+    pub fn prove_aligned(left: &NormalizedExpr, right: &NormalizedExpr) -> RelationProof {
+        let mut shared_var_map = BTreeMap::new();
+        let l_aligned =
+            super::CanonicalNormalizer::normalize_with_var_map(&left.source, &mut shared_var_map);
+        let r_aligned =
+            super::CanonicalNormalizer::normalize_with_var_map(&right.source, &mut shared_var_map);
+        Self::prove(&l_aligned, &r_aligned)
     }
 }
 
@@ -135,6 +151,22 @@ impl IntDomain {
         Self { lo, hi, excluded }
     }
 
+    fn effective_lo(&self) -> Option<i128> {
+        let mut cur = self.lo?;
+        while self.excluded.contains(&cur) {
+            cur = cur.checked_add(1)?;
+        }
+        Some(cur)
+    }
+
+    fn effective_hi(&self) -> Option<i128> {
+        let mut cur = self.hi?;
+        while self.excluded.contains(&cur) {
+            cur = cur.checked_sub(1)?;
+        }
+        Some(cur)
+    }
+
     /// Returns `true` iff every integer in `self` also lies in `other`.
     fn subset_of(&self, other: &Self) -> bool {
         if self.is_empty() {
@@ -143,12 +175,25 @@ impl IntDomain {
         if other.is_empty() {
             return false;
         }
-        let lo_ok = match (self.lo, other.lo) {
+        let self_lo = match (self.lo, self.effective_lo()) {
+            (Some(_), None) => return true,
+            (_, v) => v,
+        };
+        let self_hi = match (self.hi, self.effective_hi()) {
+            (Some(_), None) => return true,
+            (_, v) => v,
+        };
+        if let (Some(lo), Some(hi)) = (self_lo, self_hi)
+            && lo > hi
+        {
+            return true;
+        }
+        let lo_ok = match (self_lo, other.lo) {
             (_, None) => true,
             (None, Some(_)) => false,
             (Some(a), Some(b)) => a >= b,
         };
-        let hi_ok = match (self.hi, other.hi) {
+        let hi_ok = match (self_hi, other.hi) {
             (_, None) => true,
             (None, Some(_)) => false,
             (Some(a), Some(b)) => a <= b,
@@ -360,6 +405,13 @@ fn interval_witness(
     })
 }
 
+fn is_syntactic_bool(expr: &NormExpr) -> bool {
+    matches!(
+        expr,
+        NormExpr::Bool(_) | NormExpr::Not(_) | NormExpr::And(_) | NormExpr::Or(_)
+    )
+}
+
 fn is_pure_boolean(expr: &NormExpr, vars: &mut BTreeSet<usize>) -> bool {
     match expr {
         NormExpr::Bool(_) => true,
@@ -370,7 +422,9 @@ fn is_pure_boolean(expr: &NormExpr, vars: &mut BTreeSet<usize>) -> bool {
         NormExpr::Not(x) => is_pure_boolean(x, vars),
         NormExpr::And(xs) | NormExpr::Or(xs) => xs.iter().all(|x| is_pure_boolean(x, vars)),
         NormExpr::Eq(a, b) | NormExpr::Ne(a, b) => {
-            is_pure_boolean(a, vars) && is_pure_boolean(b, vars)
+            (is_syntactic_bool(a) || is_syntactic_bool(b))
+                && is_pure_boolean(a, vars)
+                && is_pure_boolean(b, vars)
         }
         _ => false,
     }

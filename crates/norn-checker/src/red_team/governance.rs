@@ -476,11 +476,20 @@ pub(super) fn run_rogue_blast_radius(
             None => {}
         }
     }
+    let mut all_named_roles: BTreeSet<String> = BTreeSet::new();
+    for policy in &set.policies {
+        for rule in &policy.rules {
+            all_named_roles.extend(collect_rule_roles(rule));
+        }
+    }
     for policy in &set.policies {
         for rule in &policy.rules {
             let roles = collect_rule_roles(rule);
             let effective: Vec<&str> = if roles.is_empty() {
-                vec!["*"]
+                let mut targets = Vec::with_capacity(all_named_roles.len().saturating_add(1));
+                targets.push("*");
+                targets.extend(all_named_roles.iter().map(String::as_str));
+                targets
             } else {
                 roles.iter().map(String::as_str).collect()
             };

@@ -72,6 +72,70 @@ pub(crate) fn check_with_red_team(
     Ok((enriched, true))
 }
 
+/// Promote `redTeam.missingReadPolicies` to hard check refusals when
+/// `--forbid-unscoped-reads` is active.
+pub(crate) fn enforce_scoped_reads(
+    mut run: crate::check_render::CheckRun,
+) -> crate::check_render::CheckRun {
+    if run.output.exit_code != 0 || run.output.stdout.is_empty() {
+        return run;
+    }
+    let Ok(mut report) = serde_json::from_str::<Value>(&run.output.stdout) else {
+        return run;
+    };
+    let findings = report
+        .pointer("/redTeam/missingReadPolicies")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if findings.is_empty() {
+        return run;
+    }
+    let mut added = Vec::with_capacity(findings.len());
+    for item in &findings {
+        let object_type = item
+            .get("objectType")
+            .and_then(Value::as_str)
+            .unwrap_or("<unknown>");
+        let reasons: Vec<&str> = item
+            .get("reasons")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        let reason_text = if reasons.is_empty() {
+            "governed or protected entity".to_owned()
+        } else {
+            reasons.join(", ")
+        };
+        added.push(serde_json::json!({
+            "severity": "error",
+            "code": "NORN-ACCESS-UNSCOPED-READ",
+            "message": format!(
+                "entity type `{object_type}` omits an explicit `norn.read` policy ({reason_text})"
+            ),
+            "remediation": format!(
+                "Add an explicit AccessIR rule with actions: [\"norn.read\"] for `{object_type}` (or a supertype/interface it implements)"
+            ),
+        }));
+    }
+    if let Some(object) = report.as_object_mut() {
+        object.insert("admitted".to_owned(), Value::Bool(false));
+        let diagnostics = object
+            .entry("diagnostics".to_owned())
+            .or_insert_with(|| Value::Array(Vec::new()));
+        if let Some(list) = diagnostics.as_array_mut() {
+            list.extend(added);
+        }
+    }
+    if let Ok(encoded) = serde_json::to_string(&report) {
+        run.output.stdout = encoded;
+        run.output.exit_code = 1;
+    }
+    run
+}
+
 #[cfg(test)]
 mod tests {
     use std::error::Error;
@@ -300,6 +364,7 @@ export const Item = Norn.type({
             "unauthenticatedSettlements",
             "selfRatifiableTransitions",
             "unconstrainedWrites",
+            "missingReadPolicies",
         ] {
             let findings = red_team
                 .get(key)
@@ -336,6 +401,43 @@ export const Item = Norn.type({
             report.get("obligations").is_none(),
             "refused check must not attach obligations: {report}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn enforce_scoped_reads_refuses_missing_read_policies_only() -> TestResult {
+        let report = json!({
+            "admitted": true,
+            "diagnostics": [],
+            "redTeam": {
+                "missingReadPolicies": [{
+                    "objectType": "hr.Payroll",
+                    "reasons": ["protected_property:salary"]
+                }]
+            }
+        });
+        let run = super::enforce_scoped_reads(
+            crate::authoring::CommandOutput::ok(report.to_string()).into(),
+        );
+        assert_eq!(run.output.exit_code, 1);
+        let parsed: Value = serde_json::from_str(&run.output.stdout)?;
+        assert_eq!(parsed.get("admitted").and_then(Value::as_bool), Some(false));
+        assert_eq!(
+            parsed
+                .pointer("/diagnostics/0/code")
+                .and_then(Value::as_str),
+            Some("NORN-ACCESS-UNSCOPED-READ")
+        );
+
+        let clean = json!({
+            "admitted": true,
+            "diagnostics": [],
+            "redTeam": { "missingReadPolicies": [] }
+        });
+        let clean_run = super::enforce_scoped_reads(
+            crate::authoring::CommandOutput::ok(clean.to_string()).into(),
+        );
+        assert_eq!(clean_run.output.exit_code, 0);
         Ok(())
     }
 }

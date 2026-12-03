@@ -567,7 +567,6 @@ fn red_team_counts_only_protected_fields_as_sod() {
         }
     }
 }
-
 #[test]
 fn beta2_structural_primitives_and_datalog_governance_audit() {
     use norn_checker::red_team::{GovernanceGraphFacts, analyze_governance_graph};
@@ -657,4 +656,34 @@ fn beta2_structural_primitives_and_datalog_governance_audit() {
             && grep.circular_ratification.len() == 2
     );
     assert!(grep.delegation_self_ratify.len() == 1 && grep.goal_cascade_inversions.len() == 1);
+}
+
+#[test]
+fn red_team_flags_governed_or_protected_entities_missing_read_policy() {
+    let order = multi_lifecycle_order_entity();
+    let pol = |id, act| {
+        let rules = json!([{"ruleId": id, "actions": [act], "resourceType": "hr.Order", "scope": {"dimensions": ["org", "environment"]}, "allOf": [{"role": {"anyOf": ["clerk"]}}]}]);
+        envelope(
+            "policy",
+            id,
+            id,
+            &json!({"accessVersion": "0.1", "policyId": id, "rules": rules}),
+        )
+    };
+    let w = pol("hr.order.write", "hr.order.create");
+    let rep = analyze_red_team(&[order.clone(), w.clone()]);
+    assert!(rep.is_complete() && rep.missing_read_policies.len() == 1);
+    let f = &rep.missing_read_policies[0];
+    let has = |s: &str| f.reasons.iter().any(|r| r == s);
+    assert!(f.object_type == "hr.Order" && has("write_policy:hr.order.write#hr.order.write"));
+    assert!(has("protected_property:created_by"));
+    for verb in ["norn.read", "norn.read.slice"] {
+        let p = pol("hr.order.read", verb);
+        assert_eq!(
+            analyze_red_team(&[order.clone(), w.clone(), p])
+                .missing_read_policies
+                .len(),
+            0
+        );
+    }
 }
