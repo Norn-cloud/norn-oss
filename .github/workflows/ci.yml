@@ -41,8 +41,9 @@ jobs:
 
   core:
     name: core
-    runs-on: ${{ vars.NORN_MAIN_RUNNER != '' && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.actor) && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.triggering_actor) && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && vars.NORN_MAIN_RUNNER || vars.NORN_PR_RUNNER != '' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.actor) && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.triggering_actor) && vars.NORN_PR_RUNNER || 'ubuntu-24.04' }}
-    timeout-minutes: 110
+    # Fast guards, formatting, and TypeScript checks always stay on free GitHub-hosted runners.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     permissions:
       contents: read # Check out this commit with its history.
     env:
@@ -54,12 +55,6 @@ jobs:
       NORN_CI_SCOPE: ${{ github.event_name == 'pull_request' && 'affected' || 'full' }}
       MOON_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'read-write' || 'read' }}
     steps:
-      - name: Reclaim runner disk space
-        if: ${{ runner.environment == 'github-hosted' }}
-        run: |
-          set -euo pipefail
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
-          df -h /
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -99,6 +94,7 @@ jobs:
         if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: |
           set -euo pipefail
+          moon clean --lifetime "1 day" || true
           mkdir -p "$RUNNER_TEMP/moon-cache" .moon/cache/hashes .moon/cache/outputs
           printf '%s\n' "$NORN_CI_TOOLCHAIN" > "$RUNNER_TEMP/moon-cache/toolchain"
           tar -cf "$RUNNER_TEMP/moon-cache/cache.tar" .moon/cache/hashes .moon/cache/outputs
@@ -115,15 +111,17 @@ jobs:
     name: test (${{ matrix.task }})
     needs: [plan]
     if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.plan.outputs.groups != '[]' }}
+    environment: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'ci-cache-writer' || '' }}
     runs-on: ${{ vars.NORN_MAIN_RUNNER != '' && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.actor) && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.triggering_actor) && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && vars.NORN_MAIN_RUNNER || vars.NORN_PR_RUNNER != '' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.actor) && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.triggering_actor) && vars.NORN_PR_RUNNER || 'ubuntu-24.04' }}
-    timeout-minutes: 110
+    timeout-minutes: 90
     permissions:
       contents: read # Check out this commit with its history.
+      id-token: write # Exchange GitHub OIDC for scoped remote compiler cache credentials.
     strategy:
       fail-fast: ${{ github.event_name == 'merge_group' }}
-      max-parallel: 5
+      max-parallel: 12
       matrix:
-        task: ${{ github.event_name == 'pull_request' && fromJSON(needs.plan.outputs.groups) || fromJSON('["native-a","native-b","native-c","lint-backend","authoring-wasm"]') }}
+        task: ${{ github.event_name == 'pull_request' && fromJSON(needs.plan.outputs.groups) || fromJSON('["native-1","native-2","native-3","native-4","native-5","native-6","features","duckdb","wasm-target","rivet","lint","authoring-wasm"]') }}
     env:
       RUSTUP_TOOLCHAIN: 1.100.0
       CARGO_INCREMENTAL: "0"
@@ -135,10 +133,14 @@ jobs:
       MOON_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'read-write' || 'read' }}
     steps:
       - name: Reclaim runner disk space
-        if: ${{ runner.environment == 'github-hosted' }}
+        if: ${{ runner.environment == 'github-hosted' && (startsWith(matrix.task, 'native-') || matrix.task == 'duckdb' || matrix.task == 'authoring-wasm') }}
         run: |
           set -euo pipefail
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          sudo rm -rf /usr/share/dotnet &
+          sudo rm -rf /usr/local/lib/android &
+          sudo rm -rf /opt/ghc &
+          sudo rm -rf /usr/local/share/boost /opt/hostedtoolcache/CodeQL &
+          wait
           df -h /
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -153,14 +155,23 @@ jobs:
         with:
           tool: nextest@0.9.150,cargo-deny@0.19.0,wasm-bindgen@0.2.129,uv@0.13.7,mold@3.0.0
           fallback: none
-      - name: Install checksum-pinned Moon
+      - name: Install checksum-pinned Moon and mbx
         run: |
           bash scripts/ci/install-moon.sh "$RUNNER_TEMP/moon-bin"
+          bash scripts/ci/install-mbx.sh "$RUNNER_TEMP/moon-bin"
           echo "$RUNNER_TEMP/moon-bin" >> "$GITHUB_PATH"
       - name: Fingerprint the native toolchain
         run: |
           identity=$(bash scripts/ci/tool-identity.sh)
           echo "NORN_CI_TOOLCHAIN=$identity" >> "$GITHUB_ENV"
+      - name: Read shared compiler cache credentials over OIDC
+        id: cache-creds
+        if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+        env:
+          OIDC_VAULT_API: ${{ vars.NORN_OIDC_VAULT_API }}
+          OIDC_IDENTITY_ID: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.NORN_CACHE_WRITER_IDENTITY_ID || vars.NORN_CACHE_READER_IDENTITY_ID }}
+          OIDC_PROJECT_ID: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.NORN_CACHE_WRITER_PROJECT_ID || vars.NORN_CACHE_READER_PROJECT_ID }}
+        run: bash scripts/ci/oidc-secrets.sh --optional prod /sccache NORN_SCCACHE_BUCKET NORN_SCCACHE_ENDPOINT NORN_SCCACHE_KEY_ID NORN_SCCACHE_SECRET
       - name: Restore Moon task cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -170,11 +181,18 @@ jobs:
           key: moon-2.6.8-${{ env.NORN_CI_TOOLCHAIN }}-${{ matrix.task }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: moon-2.6.8-${{ env.NORN_CI_TOOLCHAIN }}-${{ matrix.task }}-
       - name: Run the task group
+        env:
+          NORN_MBX_BUCKET: ${{ steps.cache-creds.outputs.norn_sccache_bucket }}
+          NORN_MBX_ENDPOINT: ${{ steps.cache-creds.outputs.norn_sccache_endpoint }}
+          AWS_ACCESS_KEY_ID: ${{ steps.cache-creds.outputs.norn_sccache_key_id }}
+          AWS_SECRET_ACCESS_KEY: ${{ steps.cache-creds.outputs.norn_sccache_secret }}
+          NORN_MBX_MODE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'read-write' || 'read-only' }}
         run: bash scripts/ci/moon-group.sh "$NORN_CI_TASK" --summary detailed
       - name: Pack the Moon task cache for the cache job
         if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: |
           set -euo pipefail
+          moon clean --lifetime "1 day" || true
           mkdir -p "$RUNNER_TEMP/moon-cache" .moon/cache/hashes .moon/cache/outputs
           printf '%s\n' "$NORN_CI_TOOLCHAIN" > "$RUNNER_TEMP/moon-cache/toolchain"
           tar -cf "$RUNNER_TEMP/moon-cache/cache.tar" .moon/cache/hashes .moon/cache/outputs
@@ -201,7 +219,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        task: [core, native-a, native-b, native-c, lint-backend, authoring-wasm]
+        task: [core, native-1, native-2, native-3, native-4, native-5, native-6, features, duckdb, wasm-target, rivet, lint, authoring-wasm]
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:

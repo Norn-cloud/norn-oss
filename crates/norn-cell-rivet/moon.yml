@@ -2,8 +2,12 @@ tasks:
   check:
     command: "bash scripts/ci/rivet.sh"
     inputs:
-      - "group://rust"
+      - "group://wasm-shared"
+      - "group://crates-rivet"
       - "/deny.toml"
+      - "/scripts/ci/rivet.sh"
+      - "/scripts/ci/rivetkit_channel.py"
+      - "/scripts/ci/test_rivetkit_channel.py"
       - "$NORN_CI_BASE"
     deps:
       - "rust:refresh"
