@@ -5,6 +5,13 @@
     "eslint-plugin-regexp"
   ],
   "rules": {
+    "no-unused-vars": [
+      "warn",
+      {
+        "argsIgnorePattern": "^_",
+        "varsIgnorePattern": "^_"
+      }
+    ],
     "no-unsanitized/property": "error",
     "no-unsanitized/method": "error",
     "no-control-regex": "error",
