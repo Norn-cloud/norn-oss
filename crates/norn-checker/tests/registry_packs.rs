@@ -69,6 +69,39 @@ fn registry_packs_form_one_ontology_registry() {
         .collect();
     assert!(packs.len() >= 2);
     validate_ontology_registry(&packs).expect("terms are globally unique and resolve");
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../registry");
+    let cat: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(dir.join("catalog.json")).expect("cat"))
+            .expect("json");
+    let by_id: std::collections::BTreeMap<_, _> = cat["packs"]
+        .as_array()
+        .expect("packs")
+        .iter()
+        .map(|p| {
+            (
+                p["id"].as_str().expect("i"),
+                p["category"].as_str().expect("c"),
+            )
+        })
+        .collect();
+    for id in "compute-units cloud ml tracking erpnext odoo shopify live".split_whitespace() {
+        assert_ne!(by_id.get(id), Some(&"foundation"), "{id}");
+    }
+    for l1 in ["goals", "governance", "agreements"] {
+        assert_eq!(by_id.get(l1), Some(&"foundation"));
+        let env: ArtifactEnvelope = serde_json::from_str(
+            &fs::read_to_string(dir.join(format!("packs/{l1}/artifacts/{l1}.profile.json")))
+                .expect("p"),
+        )
+        .expect("e");
+        let root: norn_ir::CompositionPackRoot =
+            serde_json::from_value(serde_json::to_value(env.payload.to_json_value()).expect("v"))
+                .expect("r");
+        assert_eq!(
+            root.pack_category(),
+            Some(norn_ir::PackCategory::Foundation)
+        );
+    }
 }
 
 #[test]
@@ -169,49 +202,4 @@ fn shopify_order_is_a_commitment_and_its_receivable_the_claim() {
         t("norn.shopify.order.gives.rise.to"),
         ["norn.core.commitment.gives.rise.to"]
     );
-}
-
-#[test]
-fn registry_catalog_enforces_five_axis_taxonomy_and_foundation_profiles() {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../registry");
-    let cat: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(dir.join("catalog.json")).expect("cat"))
-            .expect("json");
-    let by_id: std::collections::BTreeMap<_, _> = cat["packs"]
-        .as_array()
-        .expect("packs")
-        .iter()
-        .map(|p| {
-            (
-                p["id"].as_str().expect("id"),
-                p["category"].as_str().expect("cat"),
-            )
-        })
-        .collect();
-    for id in [
-        "compute-units",
-        "cloud",
-        "ml",
-        "tracking",
-        "erpnext",
-        "odoo",
-        "shopify",
-        "live",
-    ] {
-        assert_ne!(by_id.get(id), Some(&"foundation"), "{id}");
-    }
-    for l1 in ["goals", "governance", "agreements"] {
-        assert_eq!(by_id.get(l1), Some(&"foundation"));
-        let env: ArtifactEnvelope = serde_json::from_str(
-            &fs::read_to_string(dir.join(format!("packs/{l1}/artifacts/{l1}.profile.json")))
-                .expect("p"),
-        )
-        .expect("env");
-        let v = serde_json::to_value(env.payload.to_json_value()).expect("v");
-        let root: norn_ir::CompositionPackRoot = serde_json::from_value(v).expect("root");
-        assert_eq!(
-            root.pack_category(),
-            Some(norn_ir::PackCategory::Foundation)
-        );
-    }
 }
