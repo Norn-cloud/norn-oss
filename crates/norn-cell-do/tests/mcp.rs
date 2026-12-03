@@ -7,11 +7,11 @@
     clippy::indexing_slicing,
     reason = "route correspondence"
 )]
+use crate::hosted::request as http_request;
 use norn_api::host::DevHost;
 use norn_cell::engine::NativeEngine;
 use norn_cell_do::analytics::{self, DemoQuestions, QUESTION};
 use norn_cell_do::mcp::{MCP_PATH, UI_EXTENSION, UI_MIME_TYPE, View};
-use norn_cell_do::policy::{DEMO_GRANTS, ReadPolicy};
 use norn_cell_do::principal::{DEMO_FIXTURES, FixturePrincipals};
 use norn_cell_do::server::{self, Response};
 use serde_json::{Value, json};
@@ -30,14 +30,8 @@ fn cell() -> Cell {
     let engine = NativeEngine::open_in_memory().unwrap();
     let scope = analytics::analytics_scope();
     let opened = analytics::provision(engine, &scope).unwrap();
-    let policy =
-        ReadPolicy::compile(opened.store.model().object_types(), &scope, &DEMO_GRANTS).unwrap();
-    let principals = FixturePrincipals::new(DEMO_FIXTURES, policy.caller());
-    let host = DevHost::from_store(opened.store, scope.clone(), |command| {
-        command.payload.clone()
-    })
-    .unwrap()
-    .with_authorizer(policy);
+    let (host, principals) =
+        crate::hosted::fixture_host(opened.store, scope.clone(), DEMO_FIXTURES).unwrap();
     let runtime = DemoQuestions::new(opened.plan, scope)
         .with_handle_key(&SECRET)
         .with_metrics(opened.definitions, opened.catalog);
@@ -56,14 +50,7 @@ fn send(
         &cell.0,
         &cell.2,
         Some(&cell.1),
-        &server::Request {
-            method,
-            path,
-            query,
-            authorization: auth,
-            now: 0,
-            body,
-        },
+        &http_request(method, path, query, auth, 0, body),
     )
 }
 

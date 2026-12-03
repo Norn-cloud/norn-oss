@@ -18,8 +18,8 @@
 use std::path::{Path, PathBuf};
 
 use super::step_cell::{
-    APPROVER, Cell, DERIVES_LOSS, FLOW_ID, MELT_ACTION, NAMES, NOW, OPERATOR, REVOKED, SCOPE,
-    admit_and_install, call, call_with, cell_on, melt_body, melt_store_on,
+    APPROVER, Cell, DERIVES_LOSS, MELT_ACTION, NAMES, NOW, OPERATOR, REVOKED, SCOPE,
+    admit_and_install, call, call_with, cell_on, melt_body, melt_store_on, not_executed,
 };
 use norn_api::timers::{DueWork, next_due, run_due};
 use norn_cell::engine::{
@@ -56,13 +56,7 @@ fn gate<E: SqlEngine>(cell: &Cell<E>) {
 
 /// The melt object as the operator reads it: its status and document.
 fn melt<E: SqlEngine>(cell: &Cell<E>) -> (u16, Value) {
-    call(
-        cell,
-        "GET",
-        "/v1/objects/constitution.Melt/melt-7",
-        OPERATOR,
-        "",
-    )
+    crate::step_cell::read_melt(cell, OPERATOR)
 }
 
 /// The operator's melt call with key `key` and fine input `input`.
@@ -93,13 +87,7 @@ fn parked(path: &Path) -> String {
 }
 
 fn decide_with<E: SqlEngine>(cell: &Cell<E>, id: &str, key: &str) -> (u16, Value) {
-    call(
-        cell,
-        "POST",
-        &format!("/v1/decisions/{id}:decide"),
-        APPROVER,
-        &json!({ "choice": "approve", "idempotencyKey": key }).to_string(),
-    )
+    crate::step_cell::decide_melt(cell, APPROVER, id, "approve", key)
 }
 
 /// The approver approves `id` (or replays that approval).
@@ -189,10 +177,6 @@ fn wake<E: SqlEngine>(cell: &Cell<E>, at: u64) -> DueWork {
     run_due(&cell.host, LogicalTime::from_millis(at)).unwrap()
 }
 
-fn not_executed() -> Value {
-    json!({ "committed": false, "state": "not_executed" })
-}
-
 fn committed() -> Value {
     json!({ "committed": true, "state": "committed" })
 }
@@ -267,14 +251,7 @@ fn the_approvers_replay_never_runs_an_approved_call() {
 
 /// The requester's melt reads, as a holder of a grant.
 fn melt_as_approver<E: SqlEngine>(cell: &Cell<E>) -> u16 {
-    call(
-        cell,
-        "GET",
-        "/v1/objects/constitution.Melt/melt-7",
-        APPROVER,
-        "",
-    )
-    .0
+    crate::step_cell::read_melt(cell, APPROVER).0
 }
 
 /// APPROVAL-RECOVERY-REVOKED: the requester's roles are revoked after
@@ -500,13 +477,7 @@ fn approved_step(path: &Path) -> String {
 /// The operator starts the melt run, or retries that start: the exact
 /// retry drives the run under the starter's own authority.
 fn start<E: SqlEngine>(cell: &Cell<E>) -> (u16, Value) {
-    call(
-        cell,
-        "POST",
-        "/v1/runs",
-        OPERATOR,
-        &json!({ "flow": FLOW_ID, "runId": "melt-run" }).to_string(),
-    )
+    crate::step_cell::start_melt(cell, OPERATOR, "melt-run")
 }
 
 /// The decisions the approver may decide.
@@ -577,52 +548,66 @@ fn undelivered(directory: &Path) -> Vec<(PathBuf, String)> {
     undelivered
 }
 
-/// APPROVAL-RECOVERY-STEP-AFTER: a flow step's approved call committed, and
-/// the host died before its run took the outcome (before the result was
-/// recorded, or after it was recorded and before the run consumed it). The
-/// wake delivers the recorded outcome, durably, without calling the action:
-/// one new commit, the run's result turn.
-#[test]
-fn a_committed_step_call_lost_before_its_delivery_moves_its_run_on_the_wake() {
+#[derive(Clone, Copy)]
+enum OutcomeDelivery {
+    Wake,
+    ApprovalReplay,
+}
+
+/// Compare the two recovery turns over the same family of committed but
+/// undelivered results. Each turns the run once, without re-running the call.
+fn assert_committed_outcome_delivery(delivery: OutcomeDelivery) {
     let directory = tempfile::tempdir().unwrap();
     for (path, id) in undelivered(directory.path()) {
         let reopened = cell_on(file(&path), false);
-        assert_eq!(standing(&reopened, &id), committed());
+        if matches!(delivery, OutcomeDelivery::Wake) {
+            assert_eq!(standing(&reopened, &id), committed());
+        }
         let (_status, before) = melt(&reopened);
-        let due = next_due(&reopened.host)
-            .unwrap()
-            .expect("the outcome is due");
+        let due = match delivery {
+            OutcomeDelivery::Wake => Some(
+                next_due(&reopened.host)
+                    .unwrap()
+                    .expect("the outcome is due")
+                    .max(NOW * 1000),
+            ),
+            OutcomeDelivery::ApprovalReplay => None,
+        };
         let count = commit_count(&path);
-        let woke = wake(&reopened, due.max(NOW * 1000));
-        assert_eq!(woke.steps, 1, "{woke:?}");
-        assert_eq!(woke.failed.len(), 0, "{woke:?}");
-        assert_eq!(run_state(&reopened), json!("completed"));
+        if let Some(at) = due {
+            let woke = wake(&reopened, at);
+            assert_eq!(woke.steps, 1, "{woke:?}");
+            assert!(woke.failed.is_empty(), "{woke:?}");
+            assert_eq!(run_state(&reopened), json!("completed"));
+        } else {
+            let (status, replayed) = approve(&reopened, &id);
+            assert_eq!(status, 200, "{replayed}");
+            assert_eq!(replayed["call"], committed(), "{replayed}");
+            assert_eq!(replayed["run"]["state"], json!("completed"), "{replayed}");
+        }
         assert_eq!(melt(&reopened).1, before, "the action never ran again");
-        assert_eq!(commit_count(&path), count + 1);
+        assert_eq!(
+            commit_count(&path).checked_sub(count),
+            Some(1),
+            "one result turn"
+        );
         assert_eq!(next_due(&reopened.host).unwrap(), None);
-        assert_eq!(wake(&reopened, due.max(NOW * 1000)), DueWork::default());
+        if let Some(at) = due {
+            assert_eq!(wake(&reopened, at), DueWork::default());
+        }
     }
 }
 
-/// S5b: the drive delivers a step's outcome the same way the wake does,
-/// also a result recorded before the crash and not yet consumed: the
-/// approver's replay drives the run to completion without calling the
-/// action again.
+/// APPROVAL-RECOVERY-STEP-AFTER: a wake delivers the committed outcome.
+#[test]
+fn a_committed_step_call_lost_before_its_delivery_moves_its_run_on_the_wake() {
+    assert_committed_outcome_delivery(OutcomeDelivery::Wake);
+}
+
+/// S5b: an approver's replay delivers the committed outcome.
 #[test]
 fn a_drive_delivers_a_step_outcome_recorded_before_a_crash() {
-    let directory = tempfile::tempdir().unwrap();
-    for (path, id) in undelivered(directory.path()) {
-        let reopened = cell_on(file(&path), false);
-        let (_status, before) = melt(&reopened);
-        let count = commit_count(&path);
-        let (status, replayed) = approve(&reopened, &id);
-        assert_eq!(status, 200, "{replayed}");
-        assert_eq!(replayed["call"], committed(), "{replayed}");
-        assert_eq!(replayed["run"]["state"], json!("completed"), "{replayed}");
-        assert_eq!(melt(&reopened).1, before, "the action never ran again");
-        assert_eq!(commit_count(&path), count + 1, "one result turn");
-        assert_eq!(next_due(&reopened.host).unwrap(), None);
-    }
+    assert_committed_outcome_delivery(OutcomeDelivery::ApprovalReplay);
 }
 
 /// The parked step command and the approved call's idempotency key, read

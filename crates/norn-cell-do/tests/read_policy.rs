@@ -5,6 +5,7 @@
     clippy::expect_used,
     reason = "policy correspondence"
 )]
+use crate::hosted::request as http_request;
 use std::collections::BTreeMap;
 
 use norn_api::authz::{ReadCapability, ReadRequest};
@@ -342,14 +343,14 @@ fn a_request_s_caller_is_forgotten_when_the_request_ends() {
     let scope = host.scope().clone();
     let principals = FixturePrincipals::new(DEMO_FIXTURES, Arc::clone(&host.slot));
     for path in ["/v1/definitions", "/v1/not-a-route"] {
-        let request = server::Request {
-            method: "GET",
+        let request = http_request(
+            "GET",
             path,
-            query: "orgId=org_demo&environmentId=dev",
-            authorization: Some("Bearer fixture:admin@demo"),
-            now: 0,
-            body: "",
-        };
+            "orgId=org_demo&environmentId=dev",
+            Some("Bearer fixture:admin@demo"),
+            0,
+            "",
+        );
         let _ = server::handle(&host.host, &principals, &request);
         assert!(
             host.slot.current().is_none(),

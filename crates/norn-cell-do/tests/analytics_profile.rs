@@ -11,6 +11,7 @@
 )]
 
 use super::analytics_backend::{Engine, Settings};
+use crate::hosted::request as http_request;
 use norn_api::analytics_routes::{EngineAnswer, EngineCall, EngineQuestions, Transport};
 use norn_api::host::DevHost;
 use norn_api::question_routes::AdHocQuestions;
@@ -56,14 +57,7 @@ fn the_engine_profile_equals_the_exact_profile_of_every_demo_type() {
     assert_ne!(names.len(), 0);
     for name in names {
         let path = format!("/v1/objects/{name}:profile");
-        let request = server::Request {
-            method: "GET",
-            path: &path,
-            query: SCOPE,
-            authorization: MEMBER,
-            now: 0,
-            body: "",
-        };
+        let request = http_request("GET", &path, SCOPE, MEMBER, 0, "");
         let exact = server::handle(&host, &principals, &request);
         let engine = server::analytics(&host, &principals, &transport, None, &request)
             .expect("an engine route");
@@ -108,14 +102,7 @@ fn engine_in(dir: &tempfile::TempDir) -> std::io::Result<InProcess<Engine>> {
 }
 
 fn profile_request(path: &str) -> server::Request<'_> {
-    server::Request {
-        method: "GET",
-        path,
-        query: SCOPE,
-        authorization: MEMBER,
-        now: 0,
-        body: "",
-    }
+    http_request("GET", path, SCOPE, MEMBER, 0, "")
 }
 
 fn drop_provenance(answer: &mut EngineAnswer) {
@@ -307,14 +294,7 @@ fn a_derived_question_on_the_engine_is_grouped_by_the_unit_sources_it_leaves_fre
             &host,
             &principals,
             Some(questions),
-            &server::Request {
-                method,
-                path,
-                query: SCOPE,
-                authorization: MEMBER,
-                now: 0,
-                body,
-            },
+            &http_request(method, path, SCOPE, MEMBER, 0, body),
         )
     };
     let listed = call("GET", "/v1/questions:metrics", "");

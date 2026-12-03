@@ -6,6 +6,7 @@
     clippy::indexing_slicing,
     reason = "route correspondence"
 )]
+use crate::hosted::request as http_request;
 use norn_api::host::DevHost;
 use norn_cell::engine::NativeEngine;
 use norn_cell_do::connect::Connect;
@@ -36,14 +37,14 @@ fn load(
     authorization: Option<&str>,
     body: &str,
 ) -> (u16, Value) {
-    let req = server::Request {
-        method: "POST",
-        path: "/v1/observations:load",
-        query: SCOPE,
+    let req = http_request(
+        "POST",
+        "/v1/observations:load",
+        SCOPE,
         authorization,
-        now: 0,
+        0,
         body,
-    };
+    );
     let routed = connect
         .route(Some(host), principals, &req, 0)
         .expect("route");
@@ -62,14 +63,7 @@ fn post_admin(
     now_ms: u64,
     fetched: Option<&[u8]>,
 ) -> (u16, Value) {
-    let req = server::Request {
-        method: "POST",
-        path,
-        query: SCOPE,
-        authorization: ADMIN,
-        now: now_ms / 1000,
-        body,
-    };
+    let req = http_request("POST", path, SCOPE, ADMIN, now_ms / 1000, body);
     let routed = connect
         .route(Some(host), principals, &req, now_ms)
         .expect("connect route");
@@ -207,14 +201,14 @@ fn same_item(n: usize) -> Vec<Value> {
 }
 
 fn item_label(host: &DevHost<NativeEngine>, principals: &FixturePrincipals) -> Value {
-    let req = server::Request {
-        method: "GET",
-        path: "/v1/objects/canon.Item/demo%2Fitem%2Fgold",
-        query: SCOPE,
-        authorization: ADMIN,
-        now: 0,
-        body: "",
-    };
+    let req = http_request(
+        "GET",
+        "/v1/objects/canon.Item/demo%2Fitem%2Fgold",
+        SCOPE,
+        ADMIN,
+        0,
+        "",
+    );
     let resp = server::handle(host, principals, &req);
     assert_eq!(resp.status, 200, "{}", resp.body);
     find(&serde_json::from_str(&resp.body).unwrap(), "label")
@@ -506,14 +500,14 @@ fn objects_of_a_large_page_trace_to_their_own_source_row() {
     let body = json!({ "profile": export["profile"], "snapshot": snapshot }).to_string();
     let (s, loaded) = load(&mut connect, &host, &principals, ADMIN, &body);
     assert!(s == 200 && loaded["quarantined"] == 0, "{loaded}");
-    let req = server::Request {
-        method: "GET",
-        path: "/v1/objects/canon.OrderLine/demo%2Forder%2F00042%2Fline%2F1/lineage",
-        query: SCOPE,
-        authorization: ADMIN,
-        now: 0,
-        body: "",
-    };
+    let req = http_request(
+        "GET",
+        "/v1/objects/canon.OrderLine/demo%2Forder%2F00042%2Fline%2F1/lineage",
+        SCOPE,
+        ADMIN,
+        0,
+        "",
+    );
     let resp = server::handle(&host, &principals, &req);
     assert!(
         resp.status == 200 && resp.body.contains("SYN-ERPNEXT-order-00042"),
@@ -554,14 +548,7 @@ fn a_read_during_a_load_answers_before_the_load_ends() {
         let mut reads = Vec::new();
         while loading.load(std::sync::atomic::Ordering::Acquire) {
             let at = std::time::Instant::now();
-            let req = server::Request {
-                method: "GET",
-                path: "/v1/objects/canon.Party",
-                query: SCOPE,
-                authorization: ADMIN,
-                now: 0,
-                body: "",
-            };
+            let req = http_request("GET", "/v1/objects/canon.Party", SCOPE, ADMIN, 0, "");
             let resp = server::handle(&host, &principals, &req);
             assert_eq!(resp.status, 200, "{}", resp.body);
             reads.push((

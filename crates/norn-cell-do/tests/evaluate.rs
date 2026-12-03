@@ -8,6 +8,8 @@
     clippy::expect_used,
     reason = "route correspondence"
 )]
+use crate::hosted::analytics_question;
+use crate::hosted::request as http_request;
 use norn_api::authz::ReadCapability;
 use norn_api::host::DevHost;
 use norn_api::question_routes::{AdHocQuestions, QuestionRuntime, QuestionSnapshot};
@@ -16,7 +18,6 @@ use norn_api::scope::CellScope;
 use norn_cell::engine::NativeEngine;
 use norn_cell::{CellStore, ObjectRecord};
 use norn_cell_do::analytics::{self, DemoQuestions};
-use norn_cell_do::policy::{DEMO_GRANTS, ReadPolicy};
 use norn_cell_do::principal::{DEMO_FIXTURES, FixturePrincipals};
 use norn_cell_do::server::{self, Response};
 use norn_checker::EffectiveCatalog;
@@ -120,14 +121,8 @@ struct Cell {
 fn cell() -> Cell {
     let scope = analytics::analytics_scope();
     let opened = analytics::provision(NativeEngine::open_in_memory().unwrap(), &scope).unwrap();
-    let policy =
-        ReadPolicy::compile(opened.store.model().object_types(), &scope, &DEMO_GRANTS).unwrap();
-    let principals = FixturePrincipals::new(DEMO_FIXTURES, policy.caller());
-    let host = DevHost::from_store(opened.store, scope.clone(), |command| {
-        command.payload.clone()
-    })
-    .unwrap()
-    .with_authorizer(policy);
+    let (host, principals) =
+        crate::hosted::fixture_host(opened.store, scope.clone(), DEMO_FIXTURES).unwrap();
     let inner = DemoQuestions::new(opened.plan, scope)
         .with_handle_key(&[5; 32])
         .with_metrics(opened.definitions, opened.catalog);
@@ -145,14 +140,7 @@ fn cell() -> Cell {
 }
 
 fn call(cell: &Cell, method: &str, path: &str, auth: Option<&str>, body: &str) -> Response {
-    let request = server::Request {
-        method,
-        path,
-        query: SCOPE,
-        authorization: auth,
-        now: 0,
-        body,
-    };
+    let request = http_request(method, path, SCOPE, auth, 0, body);
     server::handle_with(&cell.host, &cell.principals, Some(&cell.runtime), &request)
 }
 
@@ -166,32 +154,7 @@ fn json_of(response: &Response) -> Value {
 
 /// The weekly yield question, as an ad-hoc `QuestionIR` for `metal`.
 fn question(metal: &str) -> Value {
-    let mut question: Value = serde_json::from_str(include_str!(
-        "../../../fixtures/ir/metrics/sales-by-store-day.question.json"
-    ))
-    .unwrap();
-    let fields = question.as_object_mut().unwrap();
-    fields.remove("compare");
-    fields.insert("name".into(), json!("adhoc.yield_by_week"));
-    fields.insert("objectSet".into(), json!(analytics::TYPE));
-    fields.insert("aggregate".into(), json!([{"metric": "demo.yield"}]));
-    fields.insert(
-        "groupBy".into(),
-        json!([{"path": {"property": "occurred_at"}, "grain": "week"}]),
-    );
-    fields.insert(
-        "filter".into(),
-        json!([{"path": {"property": "metal"}, "operator": "eq", "value": metal}]),
-    );
-    fields.insert(
-        "window".into(),
-        json!({"start": "2026-07-06T00:00:00Z", "end": "2026-10-26T00:00:00Z"}),
-    );
-    fields.insert(
-        "freshness".into(),
-        json!({"kind": "live", "maxAgeMs": 5000}),
-    );
-    question
+    analytics_question("adhoc.yield_by_week", Some(metal)).unwrap()
 }
 
 fn evaluate(cell: &Cell, auth: Option<&str>, question: &Value) -> Response {

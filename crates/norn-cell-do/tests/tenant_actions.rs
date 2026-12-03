@@ -21,53 +21,31 @@
     reason = "action correspondence"
 )]
 
+use crate::hosted::request as http_request;
+use crate::hosted::{NOW, PROD_SCOPE as QUERY, bearer, file_tenant, prod_scope as scope};
 use std::path::Path;
 
 use norn_api::provision::PROVISION_PATH;
-use norn_api::scope::CellScope;
-use norn_cell::StoreOptions;
 use norn_cell::engine::NativeEngine;
 use norn_cell_do::actions::ActionPolicy;
 use norn_cell_do::base;
-use norn_cell_do::policy::DEMO_GRANTS;
 use norn_cell_do::principal::TokenPrincipals;
-use norn_cell_do::server::{Request, Response};
+use norn_cell_do::server::Response;
 use norn_cell_do::tenant::Tenant;
 use serde_json::{Value, json};
 
-const ISSUER: &str = "https://studio-preview.example";
-const NOW: u64 = 1_800_000_000;
 const MELT_ACTION: &str = "constitution.melt.convert";
 const MELT: &str = "constitution.Melt";
 const POLICY: &str = "constitution.melt.access.policy";
 const HANDLE_KEY: [u8; 32] = [7; 32];
 
-use super::provision::{jwks, sign_bearer};
-
 fn token(kind: &str, org: &str, role: &str) -> String {
-    let amr = if kind == "service" {
-        "api_key"
-    } else {
-        "password"
-    };
-    let claims = json!({ "iss": ISSUER, "aud": "norn-host", "sub": format!("{kind}-{role}-of-{org}"),
-            "iat": NOW - 10, "exp": NOW + 290,
-            "norn": { "kind": kind, "org": org, "role": role, "amr": amr } });
-    sign_bearer(&claims)
+    bearer(kind, org, role, &format!("{kind}-{role}-of-{org}"), false)
 }
 
 fn user(role: &str) -> String {
     token("user", "org_a", role)
 }
-
-fn scope() -> CellScope {
-    CellScope {
-        org_id: "org_a".into(),
-        environment_id: "prod".into(),
-    }
-}
-
-const QUERY: &str = "orgId=org_a&environmentId=prod";
 
 /// The melt artifacts, re-scoped to the tenant, with the action's `access`
 /// set by `access` (or removed).
@@ -124,14 +102,7 @@ impl Cell {
     fn call(&mut self, method: &str, path: &str, auth: Option<&str>, body: &str) -> Response {
         self.tenant.handle(
             &self.tokens,
-            &Request {
-                method,
-                path,
-                query: QUERY,
-                authorization: auth,
-                now: NOW,
-                body,
-            },
+            &http_request(method, path, QUERY, auth, NOW, body),
         )
     }
 
@@ -156,17 +127,7 @@ impl Cell {
 
 /// The tenant cell stored at `path`, opened as the host opens it.
 fn opened(path: &Path) -> Cell {
-    let file = path.to_owned();
-    let tenant = Tenant::open(
-        scope(),
-        &DEMO_GRANTS,
-        Box::new(move || {
-            NativeEngine::open(&file, StoreOptions::default()).map_err(|error| error.to_string())
-        }),
-        Some(&HANDLE_KEY),
-    )
-    .unwrap();
-    let tokens = TokenPrincipals::new(ISSUER, &jwks(), scope(), tenant.caller(), NOW).unwrap();
+    let (tenant, tokens) = file_tenant(path, &scope(), Some(&HANDLE_KEY)).unwrap();
     Cell { tenant, tokens }
 }
 
@@ -174,11 +135,7 @@ fn opened(path: &Path) -> Cell {
 /// what it answered.
 fn provision(path: &Path, artifacts: &[Value]) -> (Cell, Response) {
     let mut cell = opened(path);
-    let body = json!({
-        "baseSha256": base::trusted_base().unwrap().sha256(),
-        "artifacts": artifacts,
-    })
-    .to_string();
+    let body = crate::hosted::submission(artifacts).unwrap().to_string();
     let response = cell.call("POST", PROVISION_PATH, Some(&user("owner")), &body);
     (cell, response)
 }
@@ -799,14 +756,14 @@ fn access_lists_the_live_collections_and_never_the_function_command_record() {
         cell.tenant
             .handle(
                 &cell.tokens,
-                &Request {
-                    method: "GET",
-                    path: "/v1/access",
-                    query: &format!("{QUERY}&objectType={object_type}"),
-                    authorization: Some(&user("admin")),
-                    now: NOW,
-                    body: "",
-                },
+                &http_request(
+                    "GET",
+                    "/v1/access",
+                    &format!("{QUERY}&objectType={object_type}"),
+                    Some(&user("admin")),
+                    NOW,
+                    "",
+                ),
             )
             .status
     };
@@ -1036,14 +993,7 @@ fn outsiders_cannot_tell_a_vacant_scope_from_a_tenant_with_live_questions() {
                 let request = |cell: &mut Cell| {
                     cell.tenant.handle(
                         &cell.tokens,
-                        &Request {
-                            method,
-                            path,
-                            query,
-                            authorization: outsider.as_deref(),
-                            now: NOW,
-                            body,
-                        },
+                        &http_request(method, path, query, outsider.as_deref(), NOW, body),
                     )
                 };
                 let (at_served, at_vacant) = (request(&mut served), request(&mut vacant));
@@ -1079,14 +1029,7 @@ fn a_named_question_is_not_found_on_vacant_and_provisioned_cells_alike() {
                 let ask = |cell: &mut Cell| {
                     cell.tenant.handle(
                         &cell.tokens,
-                        &Request {
-                            method: "GET",
-                            path,
-                            query,
-                            authorization: auth.as_deref(),
-                            now: NOW,
-                            body: "",
-                        },
+                        &http_request("GET", path, query, auth.as_deref(), NOW, ""),
                     )
                 };
                 let at_served = ask(&mut served);
@@ -1121,14 +1064,7 @@ fn an_ad_hoc_question_is_the_base_refusal_on_a_tenant_cell() {
                 let ask = |cell: &mut Cell| {
                     cell.tenant.handle(
                         &cell.tokens,
-                        &Request {
-                            method: "POST",
-                            path,
-                            query: QUERY,
-                            authorization: auth.as_deref(),
-                            now: NOW,
-                            body,
-                        },
+                        &http_request("POST", path, QUERY, auth.as_deref(), NOW, body),
                     )
                 };
                 let at_served = ask(&mut served);
@@ -1161,14 +1097,14 @@ fn each_role_is_told_what_it_may_read_and_call_on_a_collection() {
     let mut asked = |auth: &str, object_type: &str| {
         cell.tenant.handle(
             &cell.tokens,
-            &Request {
-                method: "GET",
-                path: "/v1/access",
-                query: &format!("{QUERY}&objectType={object_type}"),
-                authorization: Some(auth),
-                now: NOW,
-                body: "",
-            },
+            &http_request(
+                "GET",
+                "/v1/access",
+                &format!("{QUERY}&objectType={object_type}"),
+                Some(auth),
+                NOW,
+                "",
+            ),
         )
     };
     let response = asked(&user("member"), MELT);
@@ -1257,14 +1193,14 @@ fn a_record_conditioned_rule_answers_conditional() {
     assert_eq!(provisioned.status, 200, "{}", provisioned.body);
     let response = cell.tenant.handle(
         &cell.tokens,
-        &Request {
-            method: "GET",
-            path: "/v1/access",
-            query: &format!("{QUERY}&objectType={MELT}"),
-            authorization: Some(&user("viewer")),
-            now: NOW,
-            body: "",
-        },
+        &http_request(
+            "GET",
+            "/v1/access",
+            &format!("{QUERY}&objectType={MELT}"),
+            Some(&user("viewer")),
+            NOW,
+            "",
+        ),
     );
     assert_eq!(response.status, 200, "{}", response.body);
     let document: Value = serde_json::from_str(&response.body).unwrap();

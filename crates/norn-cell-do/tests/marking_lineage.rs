@@ -21,44 +21,24 @@
     reason = "route correspondence"
 )]
 
-use std::path::{Path, PathBuf};
+use crate::hosted::request as http_request;
+use crate::hosted::root;
+use crate::hosted::{NOW, PROD_SCOPE as QUERY, bearer, file_tenant, prod_scope as scope};
+use std::path::Path;
 
 use norn_api::provision::PROVISION_PATH;
-use norn_api::scope::CellScope;
-use norn_cell::StoreOptions;
 use norn_cell::engine::NativeEngine;
-use norn_cell_do::base;
 use norn_cell_do::connect::Connect;
-use norn_cell_do::policy::DEMO_GRANTS;
 use norn_cell_do::principal::TokenPrincipals;
-use norn_cell_do::server::{Request, Response};
+use norn_cell_do::server::Response;
 use norn_cell_do::tenant::Tenant;
 use serde_json::{Value, json};
 
-const ISSUER: &str = "https://studio-preview.example";
-const NOW: u64 = 1_800_000_000;
-const QUERY: &str = "orgId=org_a&environmentId=prod";
 const PII: &str = "pii.contact";
 const HANDLE_KEY: [u8; 32] = [7; 32];
 
-use super::provision::{jwks, sign_bearer};
-
 fn user(role: &str) -> String {
-    let claims = json!({ "iss": ISSUER, "aud": "norn-host", "sub": format!("user-{role}"),
-            "iat": NOW - 10, "exp": NOW + 290,
-            "norn": { "kind": "user", "org": "org_a", "role": role, "amr": "password" } });
-    sign_bearer(&claims)
-}
-
-fn scope() -> CellScope {
-    CellScope {
-        org_id: "org_a".into(),
-        environment_id: "prod".into(),
-    }
-}
-
-fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+    bearer("user", "org_a", role, &format!("user-{role}"), false)
 }
 
 fn read(path: &str) -> Value {
@@ -103,14 +83,7 @@ impl Cell {
     fn call(&mut self, method: &str, path: &str, auth: &str, body: &str) -> Response {
         self.tenant.handle(
             &self.tokens,
-            &Request {
-                method,
-                path,
-                query: QUERY,
-                authorization: Some(auth),
-                now: NOW,
-                body,
-            },
+            &http_request(method, path, QUERY, Some(auth), NOW, body),
         )
     }
 
@@ -120,14 +93,14 @@ impl Cell {
         let body = json!({ "profile": export["profile"], "snapshot": export["snapshot"] });
         let body = body.to_string();
         let admin = user("admin");
-        let request = Request {
-            method: "POST",
-            path: "/v1/observations:load",
-            query: QUERY,
-            authorization: Some(&admin),
-            now: NOW,
-            body: &body,
-        };
+        let request = http_request(
+            "POST",
+            "/v1/observations:load",
+            QUERY,
+            Some(&admin),
+            NOW,
+            &body,
+        );
         let routed = self
             .connect
             .route(
@@ -172,17 +145,7 @@ impl Cell {
 }
 
 fn loaded(path: &Path) -> Cell {
-    let file = path.to_owned();
-    let tenant = Tenant::open(
-        scope(),
-        &DEMO_GRANTS,
-        Box::new(move || {
-            NativeEngine::open(&file, StoreOptions::default()).map_err(|error| error.to_string())
-        }),
-        Some(&HANDLE_KEY),
-    )
-    .unwrap();
-    let tokens = TokenPrincipals::new(ISSUER, &jwks(), scope(), tenant.caller(), NOW).unwrap();
+    let (tenant, tokens) = file_tenant(path, &scope(), Some(&HANDLE_KEY)).unwrap();
     let vars = json!({
         "NORN_S3_ENDPOINT": "https://storage.example.test",
         "NORN_S3_BUCKET": "uploads-bucket",
@@ -196,11 +159,9 @@ fn loaded(path: &Path) -> Cell {
         tokens,
         connect,
     };
-    let body = json!({
-        "baseSha256": base::trusted_base().unwrap().sha256(),
-        "artifacts": privacy_set(),
-    })
-    .to_string();
+    let body = crate::hosted::submission(&privacy_set())
+        .unwrap()
+        .to_string();
     let provisioned = cell.call("POST", PROVISION_PATH, &user("owner"), &body);
     assert_eq!(provisioned.status, 200, "{}", provisioned.body);
     // ERPNext first, as the alpha loads them: its Parties are written by
@@ -326,14 +287,7 @@ fn an_unlabeled_type_profiles_on_the_engine_and_a_marked_one_natively() {
         let native = cell.call("GET", &path, &member, "");
         assert_eq!(native.status, 200, "{}", native.body);
         let native: Value = serde_json::from_str(&native.body).unwrap();
-        let request = Request {
-            method: "GET",
-            path: &path,
-            query: QUERY,
-            authorization: Some(&member),
-            now: NOW,
-            body: "",
-        };
+        let request = http_request("GET", &path, QUERY, Some(&member), NOW, "");
         let host = cell.tenant.serving_host().expect("serving");
         let answered =
             norn_cell_do::server::analytics(host, &cell.tokens, &transport, None, &request)

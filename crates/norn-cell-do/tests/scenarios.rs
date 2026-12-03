@@ -1,3 +1,4 @@
+use crate::hosted::request as http_request;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -43,14 +44,14 @@ impl RemoteWorlds for InProcess {
             &child.principals,
             Some(&child.handles),
             &child.kinds,
-            &server::Request {
-                method: request.method,
-                path: request.path,
-                query: request.query,
-                authorization: request.authorization,
-                now: NOW,
-                body: request.body,
-            },
+            &http_request(
+                request.method,
+                request.path,
+                request.query,
+                request.authorization,
+                NOW,
+                request.body,
+            ),
         );
         Ok((status, body))
     }

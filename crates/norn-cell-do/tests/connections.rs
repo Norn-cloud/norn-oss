@@ -8,6 +8,7 @@
     reason = "test harness: a failed setup step fails the test"
 )]
 
+use crate::hosted::json_of;
 use std::collections::BTreeMap;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{IpAddr, TcpListener};
@@ -706,82 +707,84 @@ fn concurrent_refreshes_make_exactly_one_token_endpoint_call() {
     assert!(second.body.contains(NEW_REFRESH), "{}", second.body);
 }
 
-#[test]
-fn a_refused_refresh_marks_the_connection_reconnect_needed() {
-    let (_dir, path) = temp_db();
-    let server = Mock::start(Arc::new(|_: &Seen| {
-        (
-            400,
-            vec![("content-type".to_owned(), "application/json".to_owned())],
-            r#"{"error":"invalid_grant","error_description":"revoked"}"#.to_owned(),
-        )
-    }));
-    let conns = connections(&path, server.port);
-    set(&conns, Some(2_000));
-    assert_eq!(
-        conns
-            .access_token("connection:acme.main", "acme.main", 10_000)
-            .err(),
-        Some(ConnError::ReconnectNeeded)
-    );
-    let status = conns.status("acme.main").expect("status");
-    assert_eq!(status.state, "reconnect_needed");
-    assert_eq!(status.last_error.as_deref(), Some("invalid_grant"));
-    // Until connected again, nothing uses it and nothing calls the provider.
-    let before = server.seen().len();
-    assert_eq!(
-        conns
-            .access_token("connection:acme.main", "acme.main", 20_000)
-            .err(),
-        Some(ConnError::ReconnectNeeded)
-    );
-    assert_eq!(server.seen().len(), before);
+#[derive(Clone, Copy)]
+enum RefreshFailure {
+    Revoked,
+    TransientGateway,
 }
 
-#[test]
-fn a_transient_token_endpoint_failure_does_not_mark_reconnect_needed() {
+fn assert_refresh_recovery(failure: RefreshFailure) {
     let (_dir, path) = temp_db();
     let attempts = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&attempts);
     let server = Mock::start(Arc::new(move |_: &Seen| {
-        if counter.fetch_add(1, Ordering::SeqCst) == 0 {
-            (
+        let first = counter.fetch_add(1, Ordering::SeqCst) == 0;
+        match (failure, first) {
+            (RefreshFailure::Revoked, _) => (
+                400,
+                vec![("content-type".to_owned(), "application/json".to_owned())],
+                r#"{"error":"invalid_grant","error_description":"revoked"}"#.to_owned(),
+            ),
+            (RefreshFailure::TransientGateway, true) => (
                 502,
                 vec![("content-type".to_owned(), "text/html".to_owned())],
                 "<html>bad gateway</html>".to_owned(),
-            )
-        } else {
-            (
+            ),
+            (RefreshFailure::TransientGateway, false) => (
                 200,
                 vec![("content-type".to_owned(), "application/json".to_owned())],
                 format!(
                     r#"{{"access_token":"{NEW_ACCESS}","token_type":"Bearer","expires_in":3600,"refresh_token":"{NEW_REFRESH}"}}"#
                 ),
-            )
+            ),
         }
     }));
     let conns = connections(&path, server.port);
     set(&conns, Some(2_000));
-    assert_eq!(
-        conns
-            .access_token("connection:acme.main", "acme.main", 10_000)
-            .err(),
-        Some(ConnError::Provider("unreadable_token_response"))
-    );
-    let after_transient = conns.status("acme.main").expect("status");
-    assert_eq!(after_transient.state, "connected");
-    assert_eq!(
-        after_transient.last_error.as_deref(),
-        Some("unreadable_token_response")
-    );
-    let recovered = conns
-        .access_token("connection:acme.main", "acme.main", 20_000)
-        .expect("refresh recovers after transient 502");
-    assert_eq!(recovered.expose(), NEW_ACCESS.as_bytes());
-    let after_recovery = conns.status("acme.main").expect("status");
-    assert_eq!(after_recovery.state, "connected");
-    assert_eq!(after_recovery.last_error, None);
-    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    let access = |now| conns.access_token("connection:acme.main", "acme.main", now);
+    let (error, state, last_error) = match failure {
+        RefreshFailure::Revoked => (
+            ConnError::ReconnectNeeded,
+            "reconnect_needed",
+            "invalid_grant",
+        ),
+        RefreshFailure::TransientGateway => (
+            ConnError::Provider("unreadable_token_response"),
+            "connected",
+            "unreadable_token_response",
+        ),
+    };
+    assert_eq!(access(10_000).err(), Some(error));
+    let status = conns.status("acme.main").expect("status");
+    assert_eq!(status.state, state);
+    assert_eq!(status.last_error.as_deref(), Some(last_error));
+
+    match failure {
+        RefreshFailure::Revoked => {
+            // The retry never reaches the provider until connected again.
+            let before = server.seen().len();
+            assert_eq!(access(20_000).err(), Some(ConnError::ReconnectNeeded));
+            assert_eq!(server.seen().len(), before);
+        }
+        RefreshFailure::TransientGateway => {
+            let recovered = access(20_000).expect("refresh recovers after transient 502");
+            assert_eq!(recovered.expose(), NEW_ACCESS.as_bytes());
+            let status = conns.status("acme.main").expect("status");
+            assert_eq!(status.state, "connected");
+            assert_eq!(status.last_error, None);
+            assert_eq!(attempts.load(Ordering::SeqCst), 2);
+        }
+    }
+}
+
+#[test]
+fn a_refused_refresh_marks_the_connection_reconnect_needed() {
+    assert_refresh_recovery(RefreshFailure::Revoked);
+}
+
+#[test]
+fn a_transient_token_endpoint_failure_does_not_mark_reconnect_needed() {
+    assert_refresh_recovery(RefreshFailure::TransientGateway);
 }
 
 // ------------------------------------------------------------------ oauth
@@ -1738,10 +1741,6 @@ fn a_transient_vault_open_failure_is_not_cached_forever() {
     let third = flaky.route(&host, &Bearers, &req, 3_000).expect("routed");
     assert_eq!(third.status, 200, "{}", third.body);
     assert_eq!(attempts.load(Ordering::SeqCst), 2);
-}
-
-fn json_of(response: &norn_cell_do::server::Response) -> serde_json::Value {
-    serde_json::from_str(&response.body).expect("json")
 }
 
 /// Drives [`routes`] over [`owner_host`] at a fixed clock.

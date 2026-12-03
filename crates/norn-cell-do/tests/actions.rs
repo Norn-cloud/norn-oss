@@ -10,6 +10,7 @@
     clippy::indexing_slicing,
     reason = "dispatch correspondence"
 )]
+use crate::hosted::request as http_request;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -354,14 +355,7 @@ fn send_raw(
         &cell.host,
         &cell.principals,
         Some(&cell.handles),
-        &server::Request {
-            method,
-            path,
-            query,
-            authorization,
-            now: 1_700_000_000,
-            body,
-        },
+        &http_request(method, path, query, authorization, 1_700_000_000, body),
     );
     (status, body)
 }

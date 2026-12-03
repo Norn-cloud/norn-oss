@@ -7,6 +7,7 @@
     clippy::arithmetic_side_effects,
     reason = "token correspondence"
 )]
+use crate::hosted::request as http_request;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ed25519_dalek::{Signer, SigningKey};
 use norn_api::host::DevHost;
@@ -100,14 +101,7 @@ fn defs(demo: &Demo, authorization: Option<&str>) -> server::Response {
 }
 
 fn defs_at(demo: &Demo, authorization: Option<&str>, now: u64) -> server::Response {
-    let request = server::Request {
-        method: "GET",
-        path: "/v1/definitions",
-        query: SCOPE,
-        authorization,
-        now,
-        body: "",
-    };
+    let request = http_request("GET", "/v1/definitions", SCOPE, authorization, now, "");
     server::handle(&demo.host, &demo.tokens, &request)
 }
 
@@ -207,14 +201,7 @@ fn a_verified_caller_does_not_outlive_its_request() {
 }
 
 fn access(demo: &Demo, query: &str, authorization: Option<&str>) -> server::Response {
-    let request = server::Request {
-        method: "GET",
-        path: "/v1/access",
-        query,
-        authorization,
-        now: NOW,
-        body: "",
-    };
+    let request = http_request("GET", "/v1/access", query, authorization, NOW, "");
     server::access(
         &demo.host,
         &demo.tokens,
@@ -540,14 +527,14 @@ fn a_successful_refetch_recovers_verification_after_a_clock_regression() {
 fn provisioning_a_served_cell_tells_only_its_owner_that_it_exists() {
     let demo = demo();
     let call = |method: &str, authorization: Option<&str>, body: &str| {
-        let request = server::Request {
+        let request = http_request(
             method,
-            path: norn_api::provision::PROVISION_PATH,
-            query: SCOPE,
+            norn_api::provision::PROVISION_PATH,
+            SCOPE,
             authorization,
-            now: NOW,
+            NOW,
             body,
-        };
+        );
         server::handle(&demo.host, &demo.tokens, &request)
     };
     let owner = sign(1, "k1", &claims("user", "org_demo", "owner", "password"));

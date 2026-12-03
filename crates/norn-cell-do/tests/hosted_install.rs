@@ -21,24 +21,19 @@
     reason = "hosted install correspondence"
 )]
 
+use crate::hosted::request as http_request;
+use crate::hosted::{NOW, PROD_SCOPE as QUERY, bearer, file_tenant, json_of, prod_scope as scope};
 use std::path::Path;
 
 use norn_api::cell_definitions::{APPLY_PATH, PLAN_PATH};
 use norn_api::provision::PROVISION_PATH;
-use norn_api::scope::CellScope;
-use norn_cell::StoreOptions;
 use norn_cell::engine::NativeEngine;
-use norn_cell_do::base;
-use norn_cell_do::policy::DEMO_GRANTS;
 use norn_cell_do::principal::TokenPrincipals;
-use norn_cell_do::server::{Request, Response};
+use norn_cell_do::server::Response;
 use norn_cell_do::tenant::Tenant;
 use serde_json::{Value, json};
 
-const ISSUER: &str = "https://studio-preview.example";
-const NOW: u64 = 1_800_000_000;
 const HANDLE_KEY: [u8; 32] = [7; 32];
-const QUERY: &str = "orgId=org_a&environmentId=prod";
 const BATCH: &str = "lab.Batch";
 const RECORD: &str = "lab.batch.record";
 const RECORDED: &str =
@@ -50,25 +45,12 @@ const BATCHES: [&str; 4] = [
     include_str!("../../../fixtures/packs/batches/artifacts/lab.batch.record.action.json"),
 ];
 
-use super::provision::{jwks, sign_bearer};
-
 fn token(org: &str, role: &str) -> String {
-    let sub = format!("{role}-of-{org}");
-    let claims = json!({ "iss": ISSUER, "aud": "norn-host", "sub": sub, "iat": NOW - 10,
-            "exp": NOW + 290, "norn": { "kind": "user", "org": org, "role": role,
-            "amr": "password", "accountablePerson": sub } });
-    sign_bearer(&claims)
+    bearer("user", org, role, &format!("{role}-of-{org}"), true)
 }
 
 fn user(role: &str) -> String {
     token("org_a", role)
-}
-
-fn scope() -> CellScope {
-    CellScope {
-        org_id: "org_a".into(),
-        environment_id: "prod".into(),
-    }
 }
 
 /// The three-systems tenant set: the canon the batches pack specializes.
@@ -105,32 +87,14 @@ struct Cell {
 
 impl Cell {
     fn opened(path: &Path) -> Self {
-        let file = path.to_owned();
-        let tenant = Tenant::open(
-            scope(),
-            &DEMO_GRANTS,
-            Box::new(move || {
-                NativeEngine::open(&file, StoreOptions::default())
-                    .map_err(|error| error.to_string())
-            }),
-            Some(&HANDLE_KEY),
-        )
-        .unwrap();
-        let tokens = TokenPrincipals::new(ISSUER, &jwks(), scope(), tenant.caller(), NOW).unwrap();
+        let (tenant, tokens) = file_tenant(path, &scope(), Some(&HANDLE_KEY)).unwrap();
         Self { tenant, tokens }
     }
 
     fn call(&mut self, method: &str, path: &str, auth: Option<&str>, body: &str) -> Response {
         self.tenant.handle(
             &self.tokens,
-            &Request {
-                method,
-                path,
-                query: QUERY,
-                authorization: auth,
-                now: NOW,
-                body,
-            },
+            &http_request(method, path, QUERY, auth, NOW, body),
         )
     }
 
@@ -177,14 +141,9 @@ impl Cell {
     }
 }
 
-fn json_of(response: &Response) -> Value {
-    serde_json::from_str(&response.body).unwrap()
-}
-
 fn provisioned(path: &Path) -> Cell {
     let mut cell = Cell::opened(path);
-    let body =
-        json!({ "baseSha256": base::trusted_base().unwrap().sha256(), "artifacts": tenant_set() });
+    let body = crate::hosted::submission(&tenant_set()).unwrap();
     let response = cell.call(
         "POST",
         PROVISION_PATH,
@@ -1285,14 +1244,14 @@ fn a_flow_step_calling_for_its_starter_resolves_no_principal_input() {
     assert_eq!(started.status, 201, "{}", started.body);
     let pending = cell.tenant.handle(
         &cell.tokens,
-        &Request {
-            method: "GET",
-            path: "/v1/decisions",
-            query: &format!("{QUERY}&state=pending"),
-            authorization: Some(&owner),
-            now: NOW,
-            body: "",
-        },
+        &http_request(
+            "GET",
+            "/v1/decisions",
+            &format!("{QUERY}&state=pending"),
+            Some(&owner),
+            NOW,
+            "",
+        ),
     );
     assert_eq!(pending.status, 200, "{}", pending.body);
     let id = json_of(&pending)["items"][0]["id"]
