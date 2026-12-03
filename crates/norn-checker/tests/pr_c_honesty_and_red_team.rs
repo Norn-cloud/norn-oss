@@ -595,9 +595,10 @@ fn beta2_structural_primitives_and_datalog_governance_audit() {
         &CanonicalNormalizer::normalize("x <= 100"),
     );
     assert_eq!(unsat.relation, SemanticRelation::Contradictory);
-    assert!(
-        !BoundaryProbe::detect_threshold_cliffs(&CanonicalNormalizer::normalize("amount < 10000"))
-            .is_empty()
+    assert_ne!(
+        BoundaryProbe::detect_threshold_cliffs(&CanonicalNormalizer::normalize("amount < 10000"))
+            .len(),
+        0
     );
 
     let ent = |id: &str, name: &str| {
