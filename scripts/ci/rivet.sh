@@ -14,7 +14,7 @@ ensure_tool cargo-deny 0.22.2 cargo-deny
   export CARGO_TARGET_DIR="$CARGO_TARGET_DIR/rivet"
   # This workspace has its own lockfile, so the root `cargo deny` never reads it: the
   # crate and feature bans (GEO-1: `h3o/std`) are checked against this graph too.
-  cargo deny --locked check bans --config ../../deny.toml
+  cargo deny --locked --config ../../deny.toml check bans
   cargo fmt --check
   cargo clippy --locked --all-targets -- -D warnings
   cargo clippy --locked --all-targets --features conformance -- -D warnings

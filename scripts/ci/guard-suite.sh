@@ -28,6 +28,6 @@ ensure_tool cargo-public-api 0.52.0 cargo-public-api
 crates/norn-skeleton-guard/scripts/public-api-boundary.sh nightly-2026-08-18
 ensure_tool cargo-deny 0.22.2 cargo-deny
 cargo deny --locked check
-cargo deny --locked "${guard[@]}" check --config deny.toml
+cargo deny --locked "${guard[@]}" --config deny.toml check
 ensure_nextest
 "${nextest[@]}" run --locked --ignore-default-filter --no-fail-fast "${guard[@]}"
