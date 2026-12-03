@@ -24,6 +24,7 @@ pub mod explicit;
 /// Bounded declaration-to-Quint lowering, without solver execution.
 pub mod finite;
 mod induction;
+pub use induction::describe_challenge_limit;
 /// Conditional lifecycle inventory and finite relations.
 pub mod lifecycle;
 #[cfg(test)]

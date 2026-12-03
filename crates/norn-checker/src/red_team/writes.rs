@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_ir::{ActionEffectProgram, LawResponse};
+use norn_ir::{ActionEffectProgram, LawResponse, PropertyType};
 
 use crate::law_honesty::{LawEnforcementStatus, classify_law};
 
@@ -60,6 +60,33 @@ fn collect_governed_properties(set: &ExtractedSet) -> BTreeMap<String, BTreeSet<
     resolved
 }
 
+fn is_inherently_bounded(prop_type: &PropertyType, field_schema: &norn_ir::JsonValue) -> bool {
+    if matches!(prop_type, PropertyType::Boolean {}) {
+        return true;
+    }
+    if let PropertyType::Enum { values } = prop_type
+        && values.len() <= 1
+    {
+        return true;
+    }
+    if let Some(obj) = field_schema.as_object() {
+        if obj.get("const").is_some() {
+            return true;
+        }
+        if obj.get("type").and_then(norn_ir::JsonValue::as_str) == Some("boolean") {
+            return true;
+        }
+        if obj
+            .get("enum")
+            .and_then(norn_ir::JsonValue::as_array)
+            .is_some_and(|vals| vals.len() <= 1)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 pub(super) fn collect_unconstrained_writes(set: &ExtractedSet) -> Vec<UnconstrainedWriteFinding> {
     let governed_props = collect_governed_properties(set);
     let mut out = Vec::new();
@@ -100,11 +127,12 @@ pub(super) fn collect_unconstrained_writes(set: &ExtractedSet) -> Vec<Unconstrai
             .collect();
         let governed = governed_props.get(object_kind);
 
-        for field in props.keys() {
+        for (field, field_schema) in props {
             let Some(prop) = effective_props.iter().find(|p| p.id.as_str() == field) else {
                 continue;
             };
-            if prop.protected
+            if is_inherently_bounded(&prop.property_type, field_schema)
+                || prop.protected
                 || protected_props.contains(field.as_str())
                 || prop.computed.is_some()
                 || key_props.contains(field.as_str())

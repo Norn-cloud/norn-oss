@@ -134,45 +134,65 @@ impl BoundaryProbe {
         None
     }
 
-    /// Detect threshold cliffs (`T - 1` vs `T`) where an integer threshold
-    /// causes a discrete guard flip (smurfing / structuring sensitivity).
+    /// Detect threshold cliffs (`T - 1` vs `T`, or `T` vs `T + 1` for upper
+    /// bounds such as `<= T` and `> T`) where an integer threshold causes a
+    /// discrete guard flip (smurfing / structuring sensitivity).
     #[must_use]
     pub fn detect_threshold_cliffs(expr: &NormalizedExpr) -> Vec<ThresholdCliff> {
         let slot_names = invert_var_map(&expr.var_map, &BTreeMap::new());
         let base_probes = Self::generate_probes(&[&expr.expr]);
         let mut cliffs = Vec::new();
         for &(slot, threshold) in &expr.thresholds {
-            let Some(below) = threshold.checked_sub(1) else {
-                continue;
-            };
-            for base in &base_probes {
-                let mut env_below = base.clone();
-                env_below.insert(slot, ProbeValue::Int(below));
-                let mut env_at = base.clone();
-                env_at.insert(slot, ProbeValue::Int(threshold));
-                let (Some(r_below), Some(r_at)) = (
-                    Self::evaluate(&expr.expr, &env_below),
-                    Self::evaluate(&expr.expr, &env_at),
-                ) else {
-                    continue;
-                };
-                if r_below != r_at {
-                    let variable = slot_names
-                        .get(&slot)
-                        .cloned()
-                        .unwrap_or_else(|| format!("v{slot}"));
-                    cliffs.push(ThresholdCliff {
-                        variable,
-                        threshold,
-                        below_result: r_below,
-                        at_result: r_at,
-                    });
-                    break;
-                }
+            let found = threshold
+                .checked_sub(1)
+                .and_then(|below| {
+                    find_threshold_flip(&expr.expr, &base_probes, slot, below, threshold)
+                })
+                .or_else(|| {
+                    threshold.checked_add(1).and_then(|above| {
+                        find_threshold_flip(&expr.expr, &base_probes, slot, threshold, above)
+                    })
+                });
+            if let Some((r_low, r_high)) = found {
+                let variable = slot_names
+                    .get(&slot)
+                    .cloned()
+                    .unwrap_or_else(|| format!("v{slot}"));
+                cliffs.push(ThresholdCliff {
+                    variable,
+                    threshold,
+                    below_result: r_low,
+                    at_result: r_high,
+                });
             }
         }
         cliffs
     }
+}
+
+fn find_threshold_flip(
+    expr: &NormExpr,
+    base_probes: &[ProbeEnv],
+    slot: usize,
+    low: i128,
+    high: i128,
+) -> Option<(ProbeValue, ProbeValue)> {
+    for base in base_probes {
+        let mut env_low = base.clone();
+        env_low.insert(slot, ProbeValue::Int(low));
+        let mut env_high = base.clone();
+        env_high.insert(slot, ProbeValue::Int(high));
+        let (Some(r_low), Some(r_high)) = (
+            BoundaryProbe::evaluate(expr, &env_low),
+            BoundaryProbe::evaluate(expr, &env_high),
+        ) else {
+            continue;
+        };
+        if r_low != r_high {
+            return Some((r_low, r_high));
+        }
+    }
+    None
 }
 
 pub(crate) fn invert_var_map(

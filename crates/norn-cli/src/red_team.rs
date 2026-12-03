@@ -122,23 +122,34 @@ pub(crate) fn enforce_scoped_reads(
         } else {
             reasons.join(", ")
         };
+        let remediation = format!(
+            "Add an explicit AccessIR rule with actions: [\"norn.read\"] for `{object_type}` (or a supertype/interface it implements)"
+        );
         added.push(serde_json::json!({
             "severity": "error",
             "code": "NORN-ACCESS-UNSCOPED-READ",
+            "artifactId": object_type,
             "message": format!(
                 "entity type `{object_type}` omits an explicit `norn.read` policy ({reason_text})"
             ),
-            "remediation": format!(
-                "Add an explicit AccessIR rule with actions: [\"norn.read\"] for `{object_type}` (or a supertype/interface it implements)"
-            ),
+            "fix": remediation,
+            "remediation": remediation,
         }));
     }
     if let Some(object) = report.as_object_mut() {
         object.insert("admitted".to_owned(), Value::Bool(false));
+        object.insert("receipt".to_owned(), Value::Null);
+        object.insert("receiptSha256".to_owned(), Value::Null);
         let diagnostics = object
             .entry("diagnostics".to_owned())
             .or_insert_with(|| Value::Array(Vec::new()));
         if let Some(list) = diagnostics.as_array_mut() {
+            list.extend(added);
+        } else if let Some(list) = diagnostics
+            .as_object_mut()
+            .and_then(|map| map.get_mut("diagnostics"))
+            .and_then(Value::as_array_mut)
+        {
             list.extend(added);
         }
     }
@@ -421,7 +432,12 @@ export const Item = Norn.type({
     fn enforce_scoped_reads_refuses_missing_read_policies_only() -> TestResult {
         let report = json!({
             "admitted": true,
-            "diagnostics": [],
+            "receipt": { "admitted": true, "artifactSet": { "artifacts": [] } },
+            "receiptSha256": "deadbeef1234",
+            "diagnostics": {
+                "format": "norn-checker/diagnostics@1",
+                "diagnostics": []
+            },
             "redTeam": {
                 "missingReadPolicies": [{
                     "objectType": "hr.Payroll",
@@ -435,12 +451,25 @@ export const Item = Norn.type({
         assert_eq!(run.output.exit_code, 1);
         let parsed: Value = serde_json::from_str(&run.output.stdout)?;
         assert_eq!(parsed.get("admitted").and_then(Value::as_bool), Some(false));
+        assert_eq!(parsed.get("receipt"), Some(&Value::Null));
+        assert_eq!(parsed.get("receiptSha256"), Some(&Value::Null));
         assert_eq!(
             parsed
-                .pointer("/diagnostics/0/code")
+                .pointer("/diagnostics/diagnostics/0/code")
                 .and_then(Value::as_str),
             Some("NORN-ACCESS-UNSCOPED-READ")
         );
+        let rendered = crate::check_render::render(
+            &run.output.stdout,
+            crate::check_render::CheckFormat::Text,
+            None,
+        );
+        assert!(
+            rendered.contains("REFUSED: 1 diagnostic (1 error)"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("NORN-ACCESS-UNSCOPED-READ"), "{rendered}");
+        assert!(!rendered.contains("deadbeef1234"), "{rendered}");
 
         let clean = json!({
             "admitted": true,

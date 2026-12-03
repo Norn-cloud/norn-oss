@@ -592,10 +592,39 @@ fn beta2_structural_primitives_and_datalog_governance_audit() {
         BoundaryProbe::detect_threshold_cliffs(&N::normalize("amount < 10000")).len(),
         0
     );
+    let week_cliffs: Vec<i128> = BoundaryProbe::detect_threshold_cliffs(&N::normalize(
+        "((input.week >= 0) and (input.week <= 13))",
+    ))
+    .into_iter()
+    .map(|c| c.threshold)
+    .collect();
+    assert_eq!(week_cliffs, vec![0, 13]);
 
     let ent = |id, name| {
         let p = json!({"entityVersion": "2.0", "objectType": {"name": name, "properties": [{"id": "amt", "type": {"kind": "integer"}}]}});
         envelope("entity", id, name, &p)
+    };
+    let rule = |id, expr| {
+        let p = json!({"ruleId": id, "ruleVersion": "1.0.0", "contract": "sub_decision",
+            "inputSchema": {"type": "object", "properties": {"x": {"type": "integer"}}},
+            "outputSchema": {"type": "object", "properties": {"y": {"type": "boolean"}}},
+            "scopeRequired": ["orgId"],
+            "graph": {"nodes": [
+                {"id": "n1", "type": "expressionNode", "content": {"expressions": [{"id": "e1", "key": "y", "value": expr}]}}
+            ], "edges": []}});
+        envelope("rule", id, id, &p)
+    };
+    let act = |id, mode, extra_prop| {
+        let props = if extra_prop {
+            json!({"id": {"type": "string"}, "amt": {"type": "integer"}})
+        } else {
+            json!({"id": {"type": "string"}})
+        };
+        let p = json!({"actionId": id, "scopeRequired": ["orgId"], "idempotent": true, "ledgered": false,
+            "inputSchema": {"type": "object", "properties": props}, "outputSchema": {"type": "object", "properties": {}},
+            "effectProgram": {"kind": "upsert_input_object", "objectIdField": "id", "objectKind": "a.Inv",
+                "entityArtifactId": "e.1", "entityArtifactVersion": "1.0.0", "writeMode": {"kind": mode}}});
+        envelope("action", id, id, &p)
     };
     let tr = |id: &str, t: &str| TraceUnit {
         id: id.into(),
@@ -606,7 +635,14 @@ fn beta2_structural_primitives_and_datalog_governance_audit() {
         }],
     };
     let srep = analyze_structural_with_traces(
-        &[ent("e.1", "a.Inv"), ent("e.2", "b.Bill")],
+        &[
+            ent("e.1", "a.Inv"),
+            ent("e.2", "b.Bill"),
+            rule("r.1", "x > 10"),
+            rule("r.2", "x > 50 && x < 100"),
+            act("a.1", "create_only", false),
+            act("a.2", "upsert", true),
+        ],
         &[tr("t1", "a"), tr("t2", "b")],
     );
     assert!(srep.is_complete() && srep.exact_clusters.len() == 2);
@@ -658,4 +694,34 @@ fn red_team_flags_governed_or_protected_entities_missing_read_policy() {
             0
         );
     }
+    let bounded_ent = envelope(
+        "entity",
+        "ent.b",
+        "demo.B",
+        &json!({"entityVersion": "2.0", "objectType": {
+        "name": "demo.B", "identity": [{"name": "pk", "properties": ["id"]}],
+        "properties": [
+            {"id": "id", "type": {"kind": "text"}},
+            {"id": "active", "type": {"kind": "boolean"}},
+            {"id": "currency", "type": {"kind": "enum", "values": [{"value": "EGP"}]}},
+            {"id": "note", "type": {"kind": "text"}}
+        ]}}),
+    );
+    let bounded_act = envelope(
+        "action",
+        "act.b",
+        "demo.b.upsert",
+        &json!({
+            "actionId": "demo.b.upsert", "scopeRequired": ["orgId"], "idempotent": true, "ledgered": false,
+            "inputSchema": {"type": "object", "properties": {
+                "id": {"type": "string"}, "active": {"type": "boolean"},
+                "currency": {"const": "EGP"}, "note": {"type": "string"}
+            }}, "outputSchema": {"type": "object", "properties": {}},
+            "effectProgram": {"kind": "upsert_input_object", "objectIdField": "id", "objectKind": "demo.B",
+                "entityArtifactId": "ent.b", "entityArtifactVersion": "1.0.0"}
+        }),
+    );
+    let uw = analyze_red_team(&[bounded_ent, bounded_act]).unconstrained_writes;
+    assert_eq!(uw.len(), 1, "{uw:?}");
+    assert_eq!(uw[0].property, "note");
 }
