@@ -18,16 +18,18 @@
 
 use std::collections::BTreeMap;
 
-use super::support::{AllowAll as Allow, HookCell};
+use crate::support::{
+    AllowAll as Allow, HookCell, add_link, commit_links, commit_writes, demo_scope, main_turn,
+    put_fact,
+};
 use norn_checker::parameter::ParameterError;
 use norn_ir::{ActionRoot, Decimal, ObjectTypeDef, RuleRoot, RuntimeValue};
 use norn_kernel::cell_host::JsonObject;
 use norn_kernel::{
     ACTION_CALL_TYPE, ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionCallRecord,
     ActionDenial, ActionOutcome, ActionParameterPin, ActionReadAuthzRequest,
-    ActionReadTypeAuthzRequest, ActionRefusal, CellCommit, CellHost, Command, DecisionBinding,
-    DecisionTurn, FactEvent, FactKey, FactMutation, FactWrite, LinkKey, LinkMutation, LinkWrite,
-    LogicalTime, SynchronousRule, TypeCatalog, World, commit_action,
+    ActionReadTypeAuthzRequest, ActionRefusal, CellHost, Command, DecisionBinding, FactEvent,
+    FactKey, LinkKey, SynchronousRule, TypeCatalog, commit_action,
 };
 use norn_testkit::cell_host::MemoryCell;
 use serde_json::json;
@@ -409,14 +411,7 @@ impl ActionAuthorizer for DenySettingType {
 fn put(store: &mut Cell, key: FactKey, values: JsonObject) {
     let expected = store.load(&key).expect("load").version;
     store
-        .commit(CellCommit {
-            writes: vec![FactWrite {
-                key,
-                expected,
-                mutation: FactMutation::Put { values },
-            }],
-            ..CellCommit::empty()
-        })
+        .commit(commit_writes(vec![put_fact(key, expected, values)]))
         .expect("seed fact");
 }
 
@@ -424,16 +419,11 @@ fn link(store: &mut Cell, source: FactKey, link_name: &str, target: FactKey) {
     let key = LinkKey::new(source, link_name, target);
     let expected = store.load_link(&key).expect("load link").version;
     store
-        .commit(CellCommit {
-            links: vec![LinkWrite {
-                key,
-                expected,
-                mutation: LinkMutation::Add {
-                    values: JsonObject::new(),
-                },
-            }],
-            ..CellCommit::empty()
-        })
+        .commit(commit_links(vec![add_link(
+            key,
+            expected,
+            JsonObject::new(),
+        )]))
         .expect("seed link");
 }
 
@@ -465,21 +455,13 @@ fn invocation_for<'a>(
         action,
         action_artifact_id: "billing.invoice.post.action",
         action_version: "1.0.0",
-        scope: BTreeMap::from([
-            ("orgId".to_owned(), "org_demo".to_owned()),
-            ("environmentId".to_owned(), "dev".to_owned()),
-        ]),
+        scope: demo_scope(),
         actor: "billing:clerk".to_owned(),
         approved_intent: None,
         input,
         idempotency_key: idempotency_key.to_owned(),
         object_type: None,
-        turn: DecisionTurn {
-            id: format!("turn-{idempotency_key}"),
-            now: LogicalTime::from_millis(10_000),
-            world: World::Main,
-            consumes: None,
-        },
+        turn: main_turn(format!("turn-{idempotency_key}"), 10_000),
         trace: None,
     }
 }

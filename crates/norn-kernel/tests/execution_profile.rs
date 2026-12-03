@@ -4,6 +4,7 @@
     reason = "boundary scenario assertions"
 )]
 
+use crate::support::commit_writes;
 use norn_ir::ObjectTypeName;
 use norn_kernel::execution_profile::{AtomicOwnership, supports_local};
 use norn_kernel::{
@@ -186,14 +187,11 @@ proptest! {
 fn discovered_graph_dependency_cannot_escape_the_profile() {
     let types = law_object_types();
     let catalog = TypeCatalog::new(&types);
-    let proposal: CellCommit<(), (), ()> = CellCommit {
-        writes: vec![norn_kernel::FactWrite {
-            key: law_key(1),
-            expected: FactVersion::ABSENT,
-            mutation: norn_kernel::FactMutation::Delete,
-        }],
-        ..CellCommit::empty()
-    };
+    let proposal: CellCommit<(), (), ()> = commit_writes(vec![norn_kernel::FactWrite {
+        key: law_key(1),
+        expected: FactVersion::ABSENT,
+        mutation: norn_kernel::FactMutation::Delete,
+    }]);
     assert!(matches!(
         check_commit(
             &proposal,

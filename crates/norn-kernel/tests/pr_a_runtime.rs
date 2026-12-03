@@ -3,14 +3,15 @@
 //! - ACTION-SLICE-DERIVE-1 (post-slice `derive` on upsert and transition)
 //! - TRANSITION-PATCH-1 (`fire_transition` `setFields` atomic update)
 
+use crate::support::main_turn;
 use std::collections::BTreeMap;
 
 use norn_ir::{ActionRoot, ObjectTypeDef, RuntimeValue};
 use norn_kernel::cell_host::JsonObject;
 use norn_kernel::{
     ActionAuthzRequest, ActionCall, ActionDenial, ActionOutcome, ActionReadAuthzRequest,
-    ActionReadTypeAuthzRequest, ActionRefusal, CellHost, DecisionTurn, FactEvent, FactKey,
-    LogicalTime, TypeCatalog, World, commit_action,
+    ActionReadTypeAuthzRequest, ActionRefusal, CellHost, FactEvent, FactKey, TypeCatalog,
+    commit_action,
 };
 use norn_testkit::cell_host::MemoryCell;
 use norn_testkit::pack_mbt::action_call_object_type;
@@ -84,12 +85,7 @@ fn call<'a>(
         input,
         idempotency_key: idempotency_key.to_owned(),
         object_type: None,
-        turn: DecisionTurn {
-            id: format!("turn-{idempotency_key}"),
-            now: LogicalTime::from_millis(now_ms),
-            world: World::Main,
-            consumes: None,
-        },
+        turn: main_turn(format!("turn-{idempotency_key}"), now_ms),
         trace: None,
     }
 }

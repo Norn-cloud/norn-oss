@@ -8,6 +8,7 @@
 
 //! Snapshot observation commit coverage.
 
+use crate::support::main_turn;
 use norn_ir::mapping::{ObservedLifecycleSnapshot, SnapshotDeviationReason};
 use norn_ir::provenance::{InstanceProvenance, MappingVersion, SourceRecordRef, UtcTimestamp};
 use norn_ir::{
@@ -68,12 +69,7 @@ fn turn(id: &str, consumes: Consumed) -> DecisionTurn {
 }
 
 fn unconsumed_turn(id: &str) -> DecisionTurn {
-    DecisionTurn {
-        id: id.to_owned(),
-        now: LogicalTime::from_millis(1_000),
-        world: World::Main,
-        consumes: None,
-    }
+    main_turn(id.to_owned(), 1_000)
 }
 
 fn provenance(rule: &str) -> InstanceProvenance {

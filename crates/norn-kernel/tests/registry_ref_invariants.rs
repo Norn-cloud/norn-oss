@@ -1,13 +1,14 @@
 //! Verifies that `norn-kernel` enforces interface invariants reading
 //! registry-typed (`Norn.ref`) properties at commit time.
 
+use crate::support::{commit_writes, commit_writes_and_links, put_fact};
 use norn_ir::{
     ArtifactEnvelope, InterfaceDef, ObjectTypeDef, PropertyId, PropertyTypeDef, TransitionId,
 };
 use norn_kernel::cell_host::JsonObject;
 use norn_kernel::{
-    CellCommit, CellHost, CommitError, FactEvent, FactKey, FactMutation, FactVersion, FactWrite,
-    LinkKey, LinkMutation, LinkWrite,
+    CellCommit, CellHost, CommitError, FactEvent, FactKey, FactVersion, FactWrite, LinkKey,
+    LinkWrite,
 };
 use norn_testkit::cell_host::MemoryCell;
 use serde_json::{Value, json};
@@ -131,14 +132,11 @@ fn rea_cell() -> TestResult<Cell> {
 
 fn put(cell: &mut Cell, object_type: &str, key: &str, values: Value) -> Result<(), String> {
     let values: JsonObject = serde_json::from_value(values).map_err(|err| err.to_string())?;
-    cell.commit(CellCommit {
-        writes: vec![FactWrite {
-            key: FactKey::new(object_type, key),
-            expected: FactVersion::ABSENT,
-            mutation: FactMutation::Put { values },
-        }],
-        ..CellCommit::empty()
-    })
+    cell.commit(commit_writes(vec![put_fact(
+        FactKey::new(object_type, key),
+        FactVersion::ABSENT,
+        values,
+    )]))
     .map(|_| ())
     .map_err(|err| err.code().to_owned())
 }
@@ -427,23 +425,19 @@ fn put_write(
     expected: FactVersion,
     values: Value,
 ) -> TestResult<FactWrite> {
-    Ok(FactWrite {
-        key: FactKey::new(object_type, key),
+    Ok(put_fact(
+        FactKey::new(object_type, key),
         expected,
-        mutation: FactMutation::Put {
-            values: serde_json::from_value(values)?,
-        },
-    })
+        serde_json::from_value(values)?,
+    ))
 }
 
 fn add_link(from: &FactKey, link: &str, to: &FactKey) -> LinkWrite {
-    LinkWrite {
-        key: LinkKey::new(from.clone(), link, to.clone()),
-        expected: FactVersion::ABSENT,
-        mutation: LinkMutation::Add {
-            values: JsonObject::new(),
-        },
-    }
+    crate::support::add_link(
+        LinkKey::new(from.clone(), link, to.clone()),
+        FactVersion::ABSENT,
+        JsonObject::new(),
+    )
 }
 
 fn transitioned(key: &FactKey, transition: &str, from: &str, to: &str) -> FactEvent {
@@ -476,8 +470,7 @@ fn core_physics_hold_escrow_measure_and_lifecycle_enforce_at_commit() -> TestRes
     let hold2 = FactKey::new("test.EscrowHold", "hold-2");
     let bad_unit = FactKey::new("test.EscrowHold", "hold-bad-unit");
 
-    cell.commit(CellCommit {
-        writes: vec![
+    cell.commit(commit_writes_and_links(vec![
             put_write(
                 "test.HoldableHolding",
                 "h-1",
@@ -490,10 +483,7 @@ fn core_physics_hold_escrow_measure_and_lifecycle_enforce_at_commit() -> TestRes
                 FactVersion::ABSENT,
                 json!({"status":"open","quantity":60,"unit":"g","currency":null,"expires_at":null}),
             )?,
-        ],
-        links: vec![add_link(&hold1, "resource", &res)],
-        ..CellCommit::empty()
-    })
+        ], vec![add_link(&hold1, "resource", &res)]))
     .map_err(|err| format!("first 60-unit hold must admit: {err:?}"))?;
 
     // A hold with mismatched unit against its resource is refused by
@@ -508,16 +498,12 @@ fn core_physics_hold_escrow_measure_and_lifecycle_enforce_at_commit() -> TestRes
             "core.HoldableResource.open_holds_within_quantity",
         ),
     ] {
-        let refusal = cell.commit(CellCommit {
-            writes: vec![put_write(
+        let refusal = cell.commit(commit_writes_and_links(vec![put_write(
                 "test.EscrowHold",
                 &hold.key,
                 FactVersion::ABSENT,
                 json!({"status":"open","quantity":quantity,"unit":unit,"currency":null,"expires_at":null}),
-            )?],
-            links: vec![add_link(hold, "resource", &res)],
-            ..CellCommit::empty()
-        });
+            )?], vec![add_link(hold, "resource", &res)]));
         assert_eq!(violated_law_id(&refusal), Some(law), "{}", hold.key);
     }
 
@@ -566,15 +552,12 @@ fn core_physics_hold_escrow_measure_and_lifecycle_enforce_at_commit() -> TestRes
 fn core_physics_valued_event_balance_and_currency_enforce_at_commit() -> TestResult {
     let mut cell = core_physics_cell()?;
     let res = FactKey::new("test.HoldableHolding", "h-1");
-    cell.commit(CellCommit {
-        writes: vec![put_write(
+    cell.commit(commit_writes(vec![put_write(
             "test.HoldableHolding",
             "h-1",
             FactVersion::ABSENT,
             json!({"resource_code":"GOLD-1","quantity":100,"unit":"g","currency":null,"valuation_method":null}),
-        )?],
-        ..CellCommit::empty()
-    })
+        )?]))
     .map_err(|e| format!("seed resource: {e:?}"))?;
 
     // Unbalanced postings (+100 / -90) are refused by core.ValuedEvent.effects_balance;
@@ -598,8 +581,7 @@ fn core_physics_valued_event_balance_and_currency_enforce_at_commit() -> TestRes
         let ev = FactKey::new("test.ValuedDelivery", format!("ev-{suffix}"));
         let dr = FactKey::new("test.ValuedPosting", format!("p-dr-{suffix}"));
         let cr = FactKey::new("test.ValuedPosting", format!("p-cr-{suffix}"));
-        let result = cell.commit(CellCommit {
-            writes: vec![
+        let result = cell.commit(commit_writes_and_links(vec![
                 put_write(
                     "test.ValuedDelivery",
                     ev.key.as_str(),
@@ -608,14 +590,11 @@ fn core_physics_valued_event_balance_and_currency_enforce_at_commit() -> TestRes
                 )?,
                 put_write("test.ValuedPosting", dr.key.as_str(), FactVersion::ABSENT, json!({"account_code":"1100","amount":100,"currency":dr_currency}))?,
                 put_write("test.ValuedPosting", cr.key.as_str(), FactVersion::ABSENT, json!({"account_code":"4000","amount":cr_amount,"currency":"USD"}))?,
-            ],
-            links: vec![
+            ], vec![
                 add_link(&ev, "resource", &res),
                 add_link(&dr, "event", &ev),
                 add_link(&cr, "event", &ev),
-            ],
-            ..CellCommit::empty()
-        });
+            ]));
         if let Some(law) = violated {
             assert_eq!(violated_law_id(&result), Some(law), "{suffix}");
         } else {
@@ -630,8 +609,7 @@ fn core_physics_reversal_measure_and_commitment_lifecycle_enforce_at_commit() ->
     let mut cell = core_physics_cell()?;
     let res = FactKey::new("test.HoldableHolding", "h-1");
     let orig = FactKey::new("test.ValuedDelivery", "ev-orig");
-    cell.commit(CellCommit {
-        writes: vec![
+    cell.commit(commit_writes_and_links(vec![
             put_write(
                 "test.HoldableHolding",
                 "h-1",
@@ -644,10 +622,7 @@ fn core_physics_reversal_measure_and_commitment_lifecycle_enforce_at_commit() ->
                 FactVersion::ABSENT,
                 json!({"action":"transfer_ownership","occurred_at":"2026-11-27T12:00:00Z","quantity":10,"unit":"g","currency":null,"valuation_currency":"USD","is_reversal":false}),
             )?,
-        ],
-        links: vec![add_link(&orig, "resource", &res)],
-        ..CellCommit::empty()
-    })
+        ], vec![add_link(&orig, "resource", &res)]))
     .map_err(|e| format!("seed original event: {e:?}"))?;
 
     // A reversal flag without a reverses link is refused; a reversal with a
@@ -682,16 +657,12 @@ fn core_physics_reversal_measure_and_commitment_lifecycle_enforce_at_commit() ->
         let occurred_at = format!("2026-11-27T12:0{minute}:00Z");
         let mut links = vec![add_link(&event, "resource", &res)];
         links.extend(reverses.map(|original| add_link(&event, "reverses", original)));
-        let result = cell.commit(CellCommit {
-            writes: vec![put_write(
+        let result = cell.commit(commit_writes_and_links(vec![put_write(
                 "test.ValuedDelivery",
                 key,
                 FactVersion::ABSENT,
                 json!({"action":"transfer_ownership","occurred_at":occurred_at,"quantity":quantity,"unit":"g","currency":null,"valuation_currency":"USD","is_reversal":true}),
-            )?],
-            links,
-            ..CellCommit::empty()
-        });
+            )?], links));
         if let Some(law) = violated {
             assert_eq!(violated_law_id(&result), Some(law), "{key}");
         } else {
@@ -705,15 +676,12 @@ fn core_physics_reversal_measure_and_commitment_lifecycle_enforce_at_commit() ->
 fn core_physics_commitment_lifecycle_enforces_at_commit() -> TestResult {
     let mut cell = core_physics_cell()?;
     let ol = FactKey::new("test.OrderLine", "ol-life");
-    cell.commit(CellCommit {
-        writes: vec![put_write(
+    cell.commit(commit_writes(vec![put_write(
             "test.OrderLine",
             "ol-life",
             FactVersion::ABSENT,
             json!({"status":"requested","due_at":"2026-12-01T00:00:00Z","quantity":5,"unit":"g","currency":null}),
-        )?],
-        ..CellCommit::empty()
-    })
+        )?]))
     .map_err(|e| format!("requested commitment must admit: {e:?}"))?;
     for (transition, from, to, admits) in [
         ("promise", "requested", "promised", true),
