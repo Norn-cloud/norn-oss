@@ -1,0 +1,133 @@
+{
+  "irVersion": "0.1",
+  "artifactId": "time.profile",
+  "kind": "business_pack",
+  "namespace": "time",
+  "name": "Time L1 profile pin",
+  "version": "0.1.0",
+  "lifecycle": "active",
+  "scope": {},
+  "dependencies": [
+    {
+      "artifactId": "time.Calendar.tzdb_version_pinned.law",
+      "kind": "law",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "time.CalendarException.entity",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "time.MaterializedWindow.entity",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "time.MaterializedWindow.resolved_matches_bounds.law",
+      "kind": "law",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "time.WorkingWindow.entity",
+      "kind": "entity",
+      "version": "0.2.0",
+      "required": false
+    },
+    {
+      "artifactId": "time.WorkingWindow.valid_local_window.law",
+      "kind": "law",
+      "version": "0.2.0",
+      "required": false
+    },
+    {
+      "artifactId": "time.window.materialize.rule",
+      "kind": "rule",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "time.window.materialize_interval.action",
+      "kind": "action",
+      "version": "0.2.0",
+      "required": false
+    }
+  ],
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/core/src/constitution.rs"
+  },
+  "payload": {
+    "packId": "norn.profile.time",
+    "packVersion": "0.1.0",
+    "packKind": "composition",
+    "artifacts": [
+      {
+        "artifactId": "time.Calendar.entity",
+        "kind": "entity",
+        "version": "0.1.0"
+      }
+    ],
+    "extensions": {
+      "norn.profile/1.0.0": {
+        "members": [
+          {
+            "artifactId": "time.Calendar.entity",
+            "version": "0.1.0",
+            "digest": "c5558c5a1223d7caf1dcd676e78abd5e9e6e40f399f85c8aa967a760272f5c6c"
+          },
+          {
+            "artifactId": "time.Calendar.tzdb_version_pinned.law",
+            "version": "0.1.0",
+            "digest": "264dc628ac32ded628667c9225bce5122793741f0b0f1f88a49d7ed86bf43d90"
+          },
+          {
+            "artifactId": "time.CalendarException.entity",
+            "version": "0.1.0",
+            "digest": "fa67f1936f39136b3c11b0d2aeaa53320ed6b08d345b6df9f26c2c2f59d9a890"
+          },
+          {
+            "artifactId": "time.MaterializedWindow.entity",
+            "version": "0.1.0",
+            "digest": "0098ad2b1ff499a9ac278b3b6904d82053cde041acf8c486dd027b6908b3217b"
+          },
+          {
+            "artifactId": "time.MaterializedWindow.resolved_matches_bounds.law",
+            "version": "0.1.0",
+            "digest": "91e68f08a65ad09eb753c0ca52972b5f52675434c0d2c354c84162a9e80d4db4"
+          },
+          {
+            "artifactId": "time.WorkingWindow.entity",
+            "version": "0.2.0",
+            "digest": "449acb114a5325bf639bfc1e6b0c83d30f9a74f5ab54028be134f287d225c32c"
+          },
+          {
+            "artifactId": "time.WorkingWindow.valid_local_window.law",
+            "version": "0.2.0",
+            "digest": "28c901c573e83a5efae991a44759b7f71d5471c3dde5d9874f635b0277fcef3d"
+          },
+          {
+            "artifactId": "time.window.materialize.rule",
+            "version": "0.1.0",
+            "digest": "a1c19a74064837b9effb71592c41ccebd69150b48f7000b2c6ea57ebe3ee8a30"
+          },
+          {
+            "artifactId": "time.window.materialize_interval.action",
+            "version": "0.2.0",
+            "digest": "186ba3c6199f74582a1010044534278e2676e325fb80dd9c6a5b51b202a5f61b"
+          }
+        ],
+        "laws": [
+          "time.Calendar.tzdb_version_pinned",
+          "time.MaterializedWindow.resolved_matches_bounds",
+          "time.WorkingWindow.valid_local_window"
+        ],
+        "digest": "70134eb0bc78a3594aea248bda4d4f4af9ef533f30ed81de65f7725af7019209"
+      }
+    }
+  }
+}

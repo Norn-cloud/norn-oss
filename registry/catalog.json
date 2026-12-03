@@ -47,7 +47,7 @@
       "id": "time",
       "category": "foundation",
       "path": "registry/packs/time",
-      "profilePin": null,
+      "profilePin": "time.profile",
       "dependsOn": [
         "core"
       ]
