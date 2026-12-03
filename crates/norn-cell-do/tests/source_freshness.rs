@@ -1211,7 +1211,7 @@ pub(crate) mod tests {
         BeforePinNonterminal,
     }
 
-    fn sibling_correction_trace(correction: SiblingCorrection) {
+    fn assert_sibling_correction_trace(correction: SiblingCorrection) {
         let (host, principals, scope) = open_hosted(&["erpnext"]);
         let profile = erpnext_profile();
         let pages = erpnext_pages(None);
@@ -1311,7 +1311,7 @@ pub(crate) mod tests {
 
     #[test]
     fn pinned_trace_unaffected_by_later_correction_replay_from_sibling() {
-        sibling_correction_trace(SiblingCorrection::AfterPin);
+        assert_sibling_correction_trace(SiblingCorrection::AfterPin);
     }
 
     fn ingest_nonterminal_party_row(
@@ -1365,7 +1365,7 @@ pub(crate) mod tests {
 
     #[test]
     fn nonterminal_sibling_correction_before_answer_matches_pinned_trace() {
-        sibling_correction_trace(SiblingCorrection::BeforePinNonterminal);
+        assert_sibling_correction_trace(SiblingCorrection::BeforePinNonterminal);
     }
 
     #[test]
