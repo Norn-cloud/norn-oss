@@ -511,3 +511,60 @@ fn weak_relationship_skips_ambiguous_local_names() {
             .all(|finding| finding.code != "ontology.lint.weak_relationship")
     );
 }
+
+#[test]
+fn gap_003_checks_actual_rule_emission_sites_and_mapping_only_lint_filters_families() {
+    let make_rule = |expr: &str| -> norn_ir::ArtifactEnvelope {
+        serde_json::from_value(serde_json::json!({
+            "irVersion": "0.1", "artifactId": "sales.order.rule", "kind": "rule",
+            "namespace": "sales", "name": "OrderRule", "version": "0.1.0", "lifecycle": "draft",
+            "scope": { "orgId": "org_demo", "environmentId": "dev" }, "dependencies": [],
+            "provenance": { "source": "authoring_sdk", "sourcePath": "test", "actorId": "u", "createdAt": "2026-10-01T00:00:00Z" },
+            "payload": {
+                "ruleId": "sales.order.rule", "ruleVersion": "0.1.0", "contract": "decide",
+                "scopeRequired": ["orgId", "environmentId"],
+                "inputSchema": { "type": "object", "properties": { "slice": { "type": "object" }, "event": { "type": "object" } } },
+                "outputSchema": { "type": "object", "properties": {
+                    "facts": { "type": "array", "items": { "type": "object", "properties": {
+                        "op": { "type": "string", "enum": ["transition"] },
+                        "objectType": { "type": "string", "enum": ["sales.Order"] },
+                        "lifecycle": { "type": "string", "enum": ["status"] },
+                        "transition": { "type": "string", "enum": ["approve", "cancel"] }
+                    } } },
+                    "commands": { "type": "array", "items": { "type": "object" } },
+                    "timers": { "type": "array", "items": { "type": "object" } }
+                } },
+                "graph": { "nodes": [
+                    { "id": "e1", "name": "emit", "type": "expressionNode", "content": {
+                        "expressions": [{ "id": "x1", "key": "facts", "value": expr }]
+                    } }
+                ], "edges": [] }
+            }
+        })).expect("rule envelope")
+    };
+    let mut f = load_fixture("NORN-GAP-003", "positive");
+    f.artifacts.push(make_rule("[{op: 'transition', objectType: 'sales.Order', key: '1', lifecycle: 'status', transition: 'approve'}]"));
+    assert!(
+        lint_loaded_fixture(f, &LintThresholds::default())
+            .iter()
+            .any(|d| d.code == "ontology.lint.unwired_lifecycle_transition"
+                && d.message.contains("cancel"))
+    );
+    let mut f2 = load_fixture("NORN-GAP-003", "positive");
+    f2.artifacts.push(make_rule("[{op: 'transition', objectType: 'sales.Order', key: '1', lifecycle: 'status', transition: 'cancel'}]"));
+    assert!(
+        lint_loaded_fixture(f2, &LintThresholds::default())
+            .iter()
+            .all(|d| d.code != "ontology.lint.unwired_lifecycle_transition")
+    );
+    let f3 = load_fixture("NORN-GAP-003", "positive");
+    assert!(norn_checker::mapping::collect_mapping_coverage(&f3.artifacts, &f3.base).is_empty());
+    assert!(
+        norn_checker::lint::lint_mapping_coverage_only(&norn_checker::lint::LintInput {
+            artifacts: &f3.artifacts,
+            base: &f3.base,
+            coverage: &[]
+        })
+        .is_empty()
+    );
+}

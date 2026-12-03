@@ -790,8 +790,8 @@ fn record_literal_map(record: &Record, field: &str) -> BTreeMap<String, RuntimeV
 /// every written type that declares the lifecycle.
 #[derive(Debug, Default)]
 pub(super) struct TransitionScope {
-    closed: bool,
-    targets_by_transition: BTreeMap<(String, String), BTreeSet<String>>,
+    pub(super) closed: bool,
+    pub(super) targets_by_transition: BTreeMap<(String, String), BTreeSet<String>>,
 }
 
 impl TransitionScope {

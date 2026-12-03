@@ -506,6 +506,25 @@ pub fn fact_decisions<'a>(
         .collect()
 }
 
+/// Statically closed `(objectType, lifecycle, transition)` triples actually
+/// emitted by a decide rule's graph sites, or `None` when emission is dynamic
+/// or delegates to sub-decisions.
+pub(crate) fn rule_emitted_transitions(
+    artifact: &ArtifactEnvelope,
+) -> Option<Vec<(String, String, String)>> {
+    let scope = fact_literals::transition_scope(artifact);
+    if !scope.closed {
+        return None;
+    }
+    let mut out = Vec::new();
+    for ((lifecycle, transition), kinds) in scope.targets_by_transition {
+        for kind in kinds {
+            out.push((kind, lifecycle.clone(), transition.clone()));
+        }
+    }
+    Some(out)
+}
+
 /// `transition` names lifecycle properties and transition ids they declare,
 /// checked per target object type: a lifecycle in the `lifecycle`
 /// enum must be declared by at least one object type the decision writes

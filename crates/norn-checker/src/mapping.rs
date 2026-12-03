@@ -82,7 +82,9 @@ pub use compile::{
     OBJECT_ID_FIELD, RowRefusal, SourceDocument,
 };
 pub(crate) use set::check_mapping_artifacts_in;
-pub use set::{check_mapping_artifacts, compile_mapping_artifact, mapping_key};
+pub use set::{
+    check_mapping_artifacts, collect_mapping_coverage, compile_mapping_artifact, mapping_key,
+};
 pub use snapshot_lint::lint_observed_deviations;
 
 use crate::entity_artifacts::{Decoded, decode_v2};
