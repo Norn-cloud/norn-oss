@@ -39,11 +39,27 @@ pub(crate) trait RecordedCall {
     fn same_call(&self, call: &Self) -> bool;
 }
 
+/// Whether an idempotency slot can be used or decoded.
+pub(crate) enum ReplaySlot {
+    Empty,
+    Present,
+    Unreadable,
+}
+
+/// Version zero is reserved for keys that were never written.
+pub(crate) const fn classify_replay_slot(version: u64, has_values: bool) -> ReplaySlot {
+    match (version, has_values) {
+        (0, false) => ReplaySlot::Empty,
+        (0, true) | (_, false) => ReplaySlot::Unreadable,
+        (_, true) => ReplaySlot::Present,
+    }
+}
+
 /// What an idempotency key holds.
 pub(crate) enum Recorded<R> {
     /// Nothing was committed under the key.
     Empty,
-    /// A record that does not decode.
+    /// A deleted or invalid record.
     Unreadable,
     /// The committed call's record.
     Record(R),

@@ -60,9 +60,9 @@ pub(super) struct PolicySnapshot {
     governed: BTreeMap<String, Vec<AccessRule>>,
     reads: BTreeMap<String, Vec<AccessRule>>,
     /// The committed definitions identity these rules were compiled from.
-    /// A snapshot and its version travel together: authority is never
-    /// paired with a version read from a different cut.
     pub(super) identity: Option<(u64, String)>,
+    /// The foreign-write revision at which the retained receipt was verified.
+    pub(super) foreign_revision: Option<u64>,
     relation_roles: BTreeMap<String, BTreeSet<String>>,
     /// Every admitted object type and the names it is (itself, transitive
     /// supertypes and interfaces). A row is governed by the declared read
@@ -71,26 +71,26 @@ pub(super) struct PolicySnapshot {
 }
 
 impl PolicySnapshot {
-    pub(super) fn needs_refresh(&self, identity: Option<&(u64, String)>) -> bool {
-        self.fail_closed || self.identity.as_ref() != identity
+    pub(super) fn needs_refresh(
+        &self,
+        identity: Option<&(u64, String)>,
+        foreign_revision: Option<u64>,
+    ) -> bool {
+        self.fail_closed || self.identity() != identity || self.foreign_revision != foreign_revision
     }
 
-    /// The committed definitions version whose rules this snapshot holds.
-    pub(super) fn version(&self) -> Option<u64> {
+    /// The committed definitions identity whose rules this snapshot holds.
+    pub(super) fn identity(&self) -> Option<&(u64, String)> {
         if self.fail_closed {
             return None;
         }
-        self.identity.as_ref().map(|(version, _digest)| *version)
+        self.identity.as_ref()
     }
 
     pub(super) fn fail_closed() -> Self {
         Self {
             fail_closed: true,
-            governed: BTreeMap::new(),
-            reads: BTreeMap::new(),
-            identity: None,
-            relation_roles: BTreeMap::new(),
-            ancestry: BTreeMap::new(),
+            ..Self::default()
         }
     }
 
@@ -182,12 +182,11 @@ impl PolicySnapshot {
             })
             .collect();
         Ok(Self {
-            fail_closed: false,
             governed,
             reads,
-            identity: None,
             relation_roles,
             ancestry,
+            ..Self::default()
         })
     }
 

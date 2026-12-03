@@ -50,7 +50,7 @@ use norn_checker::property_codec::{self, PropertyCodecError};
 use norn_checker::{
     EffectiveKind, EffectiveLink, EffectiveObjectType, EffectiveProperty, effective_object_types,
 };
-use norn_expr::{EvaluationBudget, Expression, Value as ExprValue};
+use norn_expr::{EvaluationBudget, Expression, TurnFuel, Value as ExprValue};
 use norn_ir::{
     ConstraintClass, DataQualityOutcome, DataQualityRuleRef, DecisionOutput, FactChange,
     InterfaceDef, Invariant, InvariantId, InvariantOwner, Lifecycle, ObjectTypeDef,
@@ -2586,6 +2586,7 @@ fn prepare_decision_with_limits_and_source_owned_targets<X>(
         AdmissionOrigin::Command,
         source_owned_targets,
         None,
+        &mut TurnFuel::default(),
     )
 }
 
@@ -2605,6 +2606,7 @@ pub(crate) fn prepare_decision_with_links_validated<X>(
         AdmissionOrigin::Command,
         &BTreeSet::new(),
         None,
+        &mut TurnFuel::default(),
     )
 }
 
@@ -2628,6 +2630,7 @@ pub(crate) fn prepare_owned_rows<X>(
         AdmissionOrigin::OwnedRows,
         &BTreeSet::new(),
         None,
+        &mut TurnFuel::default(),
     )
 }
 
@@ -2656,6 +2659,7 @@ pub(crate) fn prepare_observed_properties<X>(
         AdmissionOrigin::Observation,
         &BTreeSet::new(),
         None,
+        &mut TurnFuel::default(),
     )
 }
 
@@ -2675,6 +2679,7 @@ pub(crate) fn prepare_action_decision<X>(
     output: &DecisionOutput,
     limits: &EnvelopeLimits,
     stamp: Option<&CreatorStamp>,
+    fuel: &mut TurnFuel,
 ) -> Result<PreparedDecision, DecisionRefusal<X>> {
     prepare_decision_with_limits_for(
         catalog,
@@ -2685,12 +2690,13 @@ pub(crate) fn prepare_action_decision<X>(
         AdmissionOrigin::Command,
         &BTreeSet::new(),
         stamp,
+        fuel,
     )
 }
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "origin, source ownership and the creator stamp are explicit admission inputs"
+    reason = "origin, source ownership, creator stamp, and shared fuel are explicit admission inputs"
 )]
 fn prepare_decision_with_limits_for<X>(
     catalog: &TypeCatalog<'_>,
@@ -2701,6 +2707,7 @@ fn prepare_decision_with_limits_for<X>(
     origin: AdmissionOrigin,
     source_owned_targets: &BTreeSet<FactKey>,
     stamp: Option<&CreatorStamp>,
+    fuel: &mut TurnFuel,
 ) -> Result<PreparedDecision, DecisionRefusal<X>> {
     if !turn.world.is_writable() {
         return Err(DecisionRefusal::ReadOnlyWorld);
@@ -2729,6 +2736,7 @@ fn prepare_decision_with_limits_for<X>(
             origin,
             source_owned_targets,
             stamp,
+            fuel,
         )?);
     }
     // Preserve the granular events above, then append one aggregate event per
@@ -3039,6 +3047,7 @@ fn slice_identity(
 
 /// Applies one change to the working copy and returns its ledger event.
 #[allow(
+    clippy::too_many_arguments,
     clippy::too_many_lines,
     reason = "one change is resolved atomically across the declared fact variants"
 )]
@@ -3050,6 +3059,7 @@ fn apply_change<X>(
     origin: AdmissionOrigin,
     source_owned_targets: &BTreeSet<FactKey>,
     stamp: Option<&CreatorStamp>,
+    fuel: &mut TurnFuel,
 ) -> Result<FactEvent, DecisionRefusal<X>> {
     let key = match change {
         // Only a write to an object the decision read is resolved: a create
@@ -3266,7 +3276,7 @@ fn apply_change<X>(
             };
             let (declared, from) =
                 resolve_transition(catalog, &key, values, lifecycle, transition)?;
-            check_guards(&key, values, &declared)?;
+            check_guards(&key, values, &declared, fuel)?;
             values.insert(
                 lifecycle.as_str().to_owned(),
                 JsonValue::String(declared.to.clone()),
@@ -3285,11 +3295,21 @@ fn apply_change<X>(
 }
 
 /// Evaluates one guard; `Ok` only for a boolean result.
-pub(crate) fn guard_holds(source: &str, context: &ExprValue) -> Result<bool, String> {
+pub(crate) fn guard_holds(
+    source: &str,
+    context: &ExprValue,
+    fuel: &mut TurnFuel,
+    transition_budget: &mut u64,
+) -> Result<bool, String> {
     let expression = Expression::compile(source).map_err(|error| error.to_string())?;
-    let evaluation = expression
-        .evaluate(context, EvaluationBudget::default())
-        .map_err(|error| error.to_string())?;
+    let attempt = fuel.spend(|budget| {
+        let lent = EvaluationBudget::new(budget.units().min(*transition_budget));
+        let mut attempt = expression.evaluate_metered(context, lent);
+        attempt.units_used = attempt.units_used.min(lent.units());
+        attempt
+    });
+    *transition_budget = transition_budget.saturating_sub(attempt.units_used);
+    let evaluation = attempt.result.map_err(|error| error.to_string())?;
     match evaluation.value() {
         ExprValue::Bool(holds) => Ok(*holds),
         other @ (ExprValue::Null
@@ -3384,74 +3404,80 @@ fn timer<X>(
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "test fixtures and lookup assertions")]
 mod field_authority_tests {
     use super::{
-        AdmissionOrigin, BTreeMap, BTreeSet, FactChange, FactKey, FactSlice, FactVersion,
-        JsonObject, JsonValue, ObjectTypeDef, ObjectTypeName, TypeCatalog, Working, apply_change,
+        AdmissionOrigin, BTreeMap, BTreeSet, CreatorStamp, DecisionRefusal, FactChange, FactEvent,
+        FactKey, FactSlice, FactVersion, JsonObject, JsonValue, ObjectTypeDef, ObjectTypeName,
+        TurnFuel, TypeCatalog, Working, apply_change,
     };
 
-    #[test]
-    #[allow(
-        clippy::unwrap_used,
-        clippy::indexing_slicing,
-        reason = "test fixtures and assertions require successful setup and existing keys"
-    )]
-    fn protected_delete_then_recreate_is_refused() {
-        let object: ObjectTypeDef = serde_json::from_value(serde_json::json!({
+    fn counter() -> ObjectTypeDef {
+        serde_json::from_value(serde_json::json!({
             "name": "test.Counter", "properties": [{ "id": "total",
                 "type": { "kind": "integer" }, "protected": true }]
         }))
-        .unwrap();
+        .unwrap()
+    }
+
+    fn working(key: &FactKey, values: &JsonObject) -> BTreeMap<FactKey, Working> {
+        BTreeMap::from([(
+            key.clone(),
+            Working {
+                expected: FactVersion(1),
+                values: Some(values.clone()),
+                written: false,
+            },
+        )])
+    }
+
+    fn apply(
+        catalog: &TypeCatalog<'_>,
+        working: &mut BTreeMap<FactKey, Working>,
+        change: &FactChange,
+        origin: AdmissionOrigin,
+        stamp: Option<&CreatorStamp>,
+    ) -> Result<FactEvent, DecisionRefusal<std::convert::Infallible>> {
+        apply_change(
+            catalog,
+            &FactSlice::new(),
+            working,
+            change,
+            origin,
+            &BTreeSet::new(),
+            stamp,
+            &mut TurnFuel::default(),
+        )
+    }
+
+    #[test]
+    fn protected_delete_then_recreate_is_refused() {
+        let object = counter();
         let catalog = TypeCatalog::new([&object]);
         let key = FactKey::new("test.Counter", "one");
+        let values = JsonObject::from([("total".into(), JsonValue::from(2_i64))]);
+        let [delete, create]: [FactChange; 2] = serde_json::from_str(
+            r#"[
+            {"op":"delete","objectType":"test.Counter","key":"one"},
+            {"op":"create","objectType":"test.Counter","key":"one","values":{}}
+        ]"#,
+        )
+        .unwrap();
         for origin in [
             AdmissionOrigin::Command,
             AdmissionOrigin::Observation,
             AdmissionOrigin::OwnedRows,
         ] {
-            let values = Some(JsonObject::from([(
-                "total".to_owned(),
-                JsonValue::from(2_i64),
-            )]));
-            let mut working = BTreeMap::from([(
-                key.clone(),
-                Working {
-                    expected: FactVersion(1),
-                    values: values.clone(),
-                    written: false,
-                },
-            )]);
-            for change in [
-                FactChange::Delete {
-                    object_type: key.object_type.clone(),
-                    key: key.key.clone(),
-                },
-                FactChange::Create {
-                    object_type: key.object_type.clone(),
-                    key: key.key.clone(),
-                    values: JsonObject::default(),
-                },
+            let mut working = working(&key, &values);
+            for (change, code) in [
+                (&delete, "decision.invalid_output"),
+                (&create, "decision.object_exists"),
             ] {
-                let error = apply_change::<std::convert::Infallible>(
-                    &catalog,
-                    &FactSlice::new(),
-                    &mut working,
-                    &change,
-                    origin,
-                    &BTreeSet::new(),
-                    None,
-                )
-                .unwrap_err();
-                assert_eq!(
-                    error.code(),
-                    if matches!(change, FactChange::Delete { .. }) {
-                        "decision.invalid_output"
-                    } else {
-                        "decision.object_exists"
-                    }
-                );
-                assert_eq!(working[&key].values, values);
-                assert!(!working[&key].written);
+                let error = apply(&catalog, &mut working, change, origin, None).unwrap_err();
+                assert_eq!(error.code(), code);
+                let entry = working.get(&key).unwrap();
+                assert_eq!(entry.values.as_ref(), Some(&values));
+                assert!(!entry.written);
             }
         }
     }
@@ -3465,68 +3491,32 @@ mod field_authority_tests {
     }
 
     #[test]
-    #[allow(
-        clippy::unwrap_used,
-        clippy::indexing_slicing,
-        reason = "test fixtures and assertions require successful setup and existing keys"
-    )]
     fn refused_effective_view_refuses_every_change_kind() {
-        let object: ObjectTypeDef = serde_json::from_value(serde_json::json!({
-            "name": "test.Counter", "properties": [{ "id": "total",
-                "type": { "kind": "integer" }, "protected": true }]
-        }))
-        .unwrap();
+        let object = counter();
         let catalog = refused_catalog(&object);
         assert!(catalog.effective_view_refused(&object.name));
         let key = FactKey::new("test.Counter", "one");
-        let values = Some(JsonObject::from([(
-            "total".to_owned(),
-            JsonValue::from(2_i64),
-        )]));
-        for change in [
-            FactChange::Delete {
-                object_type: key.object_type.clone(),
-                key: key.key.clone(),
-            },
-            FactChange::Create {
-                object_type: key.object_type.clone(),
-                key: key.key.clone(),
-                values: JsonObject::from([("total".to_owned(), JsonValue::from(1_i64))]),
-            },
-            FactChange::Set {
-                object_type: key.object_type.clone(),
-                key: key.key.clone(),
-                property: norn_ir::PropertyId("total".into()),
-                value: JsonValue::from(3_i64),
-            },
-            FactChange::Transition {
-                object_type: key.object_type.clone(),
-                key: key.key.clone(),
-                lifecycle: norn_ir::PropertyId("total".into()),
-                transition: norn_ir::TransitionId("close".into()),
-            },
-        ] {
-            let mut working = BTreeMap::from([(
-                key.clone(),
-                Working {
-                    expected: FactVersion(1),
-                    values: values.clone(),
-                    written: false,
-                },
-            )]);
-            let error = apply_change::<std::convert::Infallible>(
+        let values = JsonObject::from([("total".into(), JsonValue::from(2_i64))]);
+        let changes: [FactChange; 4] = serde_json::from_str(r#"[
+            {"op":"delete","objectType":"test.Counter","key":"one"},
+            {"op":"create","objectType":"test.Counter","key":"one","values":{"total":1}},
+            {"op":"set","objectType":"test.Counter","key":"one","property":"total","value":3},
+            {"op":"transition","objectType":"test.Counter","key":"one","lifecycle":"total","transition":"close"}
+        ]"#).unwrap();
+        for change in &changes {
+            let mut working = working(&key, &values);
+            let error = apply(
                 &catalog,
-                &FactSlice::new(),
                 &mut working,
-                &change,
+                change,
                 AdmissionOrigin::Command,
-                &BTreeSet::new(),
                 None,
             )
             .unwrap_err();
             assert_eq!(error.code(), "decision.invalid_output", "{change:?}");
-            assert_eq!(working[&key].values, values);
-            assert!(!working[&key].written);
+            let entry = working.get(&key).unwrap();
+            assert_eq!(entry.values.as_ref(), Some(&values));
+            assert!(!entry.written);
         }
     }
 
@@ -3534,7 +3524,6 @@ mod field_authority_tests {
     /// own protected property, with its own principal, on the command path.
     /// Every other protected write keeps refusing (FA-PROTECT-1).
     #[test]
-    #[allow(clippy::unwrap_used, reason = "test fixtures require successful setup")]
     fn creator_stamp_admits_only_its_principal_on_its_own_create() {
         let object: ObjectTypeDef = serde_json::from_value(serde_json::json!({
             "name": "test.Note", "properties": [{ "id": "owner",
@@ -3553,84 +3542,44 @@ mod field_authority_tests {
             key: key.key.clone(),
             values: JsonObject::from([("owner".to_owned(), JsonValue::String(owner.into()))]),
         };
-        let apply = |change: &FactChange, origin, stamp| {
-            apply_change::<std::convert::Infallible>(
-                &catalog,
-                &FactSlice::new(),
-                &mut BTreeMap::new(),
-                change,
-                origin,
-                &BTreeSet::new(),
-                stamp,
-            )
-        };
+        let command = AdmissionOrigin::Command;
+        let principal = stamp.principal.as_str();
+        let mut empty = BTreeMap::new();
         assert!(
             apply(
-                &create(&key, "person:creator"),
-                AdmissionOrigin::Command,
+                &catalog,
+                &mut empty,
+                &create(&key, principal),
+                command,
                 Some(&stamp)
             )
             .is_ok()
         );
         let other = FactKey::new("test.Note", "two");
-        for (change, origin, stamp) in [
-            (
-                create(&key, "person:creator"),
-                AdmissionOrigin::Command,
-                None,
-            ),
-            (
-                create(&key, "person:spoofed"),
-                AdmissionOrigin::Command,
-                Some(&stamp),
-            ),
-            (
-                create(&other, "person:creator"),
-                AdmissionOrigin::Command,
-                Some(&stamp),
-            ),
-            (
-                create(&key, "person:creator"),
-                AdmissionOrigin::Observation,
-                Some(&stamp),
-            ),
+        for (target, owner, origin, stamp) in [
+            (&key, principal, command, None),
+            (&key, "person:spoofed", command, Some(&stamp)),
+            (&other, principal, command, Some(&stamp)),
+            (&key, principal, AdmissionOrigin::Observation, Some(&stamp)),
         ] {
-            let error = apply(&change, origin, stamp).unwrap_err();
+            let change = create(target, owner);
+            let error = apply(&catalog, &mut BTreeMap::new(), &change, origin, stamp).unwrap_err();
             assert_eq!(error.code(), "decision.invalid_output", "{change:?}");
         }
-        let mut working = BTreeMap::from([(
-            key.clone(),
-            Working {
-                expected: FactVersion(1),
-                values: Some(JsonObject::from([(
-                    "owner".to_owned(),
-                    JsonValue::String("person:creator".into()),
-                )])),
-                written: false,
-            },
-        )]);
+        let values = JsonObject::from([("owner".into(), JsonValue::String(principal.into()))]);
+        let mut working = working(&key, &values);
         let overwrite = FactChange::Set {
             object_type: key.object_type.clone(),
             key: key.key.clone(),
             property: norn_ir::PropertyId("owner".into()),
             value: JsonValue::String("person:creator".into()),
         };
-        let error = apply_change::<std::convert::Infallible>(
-            &catalog,
-            &FactSlice::new(),
-            &mut working,
-            &overwrite,
-            AdmissionOrigin::Command,
-            &BTreeSet::new(),
-            Some(&stamp),
-        )
-        .unwrap_err();
+        let error = apply(&catalog, &mut working, &overwrite, command, Some(&stamp)).unwrap_err();
         assert_eq!(error.code(), "decision.invalid_output");
-        assert!(!working[&key].written);
+        assert!(!working.get(&key).unwrap().written);
     }
 
     #[test]
-    #[allow(clippy::unwrap_used, reason = "test fixtures require successful setup")]
     fn refused_effective_view_keeps_the_implicit_checks() {
         let object: ObjectTypeDef = serde_json::from_value(serde_json::json!({
             "name": "test.Counter", "properties": [{ "id": "total",

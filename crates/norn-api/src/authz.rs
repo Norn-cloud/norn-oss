@@ -208,6 +208,12 @@ pub trait Authorizer: Send + Sync {
         None
     }
 
+    /// The definitions version and admission receipt digest whose policy
+    /// authorizes this request. A mismatch refuses before action lookup.
+    fn authority_identity(&self) -> Option<(u64, String)> {
+        None
+    }
+
     /// DEFS-REOPEN-1: whether this policy can serve a cell whose model has
     /// `object_types`, checked before an install writes it. A model the
     /// policy cannot serve would leave the cell unopenable after a restart.

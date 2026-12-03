@@ -61,6 +61,9 @@ use crate::decision_commit::{
 };
 use crate::envelope::{EnvelopeCounts, TurnEnvelopeMeter, check_decision_envelope};
 use crate::limits::EnvelopeLimits;
+use crate::replay_decision::{
+    Recorded, ReplayDecision, ReplaySlot, classify_replay_slot, decide_replay,
+};
 
 pub use approval::{
     Prepared, PreparedIntent, independent_accountable_people, prepare_action_intent,
@@ -507,6 +510,7 @@ where
         &output,
         limits,
         creator_stamp.as_ref(),
+        remaining_fuel,
     )?;
     for write in &mut prepared.writes {
         let key = write.key.clone();
@@ -1001,26 +1005,60 @@ fn check_scope<X>(call: &ActionCall<'_>) -> Result<(), ActionRefusal<X>> {
     Ok(())
 }
 
+fn replay_slot_occupied(state: &FactState) -> bool {
+    !matches!(
+        classify_replay_slot(state.version.0, state.exists()),
+        ReplaySlot::Empty
+    )
+}
+
+fn recorded_call(state: &FactState) -> Recorded<ActionCallRecord> {
+    match classify_replay_slot(state.version.0, state.exists()) {
+        ReplaySlot::Empty => Recorded::Empty,
+        ReplaySlot::Unreadable => Recorded::Unreadable,
+        ReplaySlot::Present => state
+            .values
+            .as_ref()
+            .and_then(ActionCallRecord::from_values)
+            .map_or(Recorded::Unreadable, Recorded::Record),
+    }
+}
+
 /// The replay of an already committed call under the same key, or `None`
-/// when no call was committed under it. The decision is
-/// [`crate::replay_decision::decide_replay`]; this only decodes the record.
+/// when no call was committed under it.
 fn replay<X>(
     recorded: &FactState,
     call: &ActionCallRecord,
     key: &str,
 ) -> Result<Option<ActionOutcome>, ActionRefusal<X>> {
-    use crate::replay_decision::{Recorded, ReplayDecision, decide_replay};
-    let stored = match &recorded.values {
-        None => Recorded::Empty,
-        Some(values) => {
-            ActionCallRecord::from_values(values).map_or(Recorded::Unreadable, Recorded::Record)
-        }
-    };
-    match decide_replay(stored, call) {
+    match decide_replay(recorded_call(recorded), call) {
         ReplayDecision::Fresh => Ok(None),
         ReplayDecision::Replay(record) => Ok(Some(ActionOutcome::Replayed { record })),
         ReplayDecision::Conflict => Err(ActionRefusal::IdempotencyConflict {
             key: key.to_owned(),
         }),
     }
+}
+
+#[cfg(test)]
+#[test]
+fn replay_refuses_a_deleted_call_record() -> Result<(), serde_json::Error> {
+    let call: ActionCallRecord = serde_json::from_str(
+        r#"{"actionId":"test.close","object":{"objectType":"test.Item","key":"one"},
+            "input":{},"actor":"operator","turn":"one","transition":"close","from":"open","to":"closed"}"#,
+    )?;
+    let deleted = FactState {
+        version: crate::cell_host::FactVersion(2),
+        values: None,
+    };
+    let absent = FactState {
+        version: crate::cell_host::FactVersion::ABSENT,
+        values: None,
+    };
+    assert!(replay_slot_occupied(&deleted));
+    assert!(!replay_slot_occupied(&absent));
+    assert!(
+        matches!(replay::<()>(&deleted, &call, "key"), Err(ActionRefusal::IdempotencyConflict { key }) if key == "key")
+    );
+    Ok(())
 }

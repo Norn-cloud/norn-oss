@@ -15,6 +15,7 @@ use crate::{EvaluationAttempt, EvaluationBudget, ExprError};
 pub struct TurnFuel {
     limit: u64,
     spent: u64,
+    exhausted: bool,
 }
 
 impl Default for TurnFuel {
@@ -29,7 +30,11 @@ impl TurnFuel {
     /// A full tank of `limit` units.
     #[must_use]
     pub const fn new(limit: u64) -> Self {
-        Self { limit, spent: 0 }
+        Self {
+            limit,
+            spent: 0,
+            exhausted: false,
+        }
     }
 
     /// The per-turn fuel of `profile` (`turn.fuel_units`): one action or
@@ -93,15 +98,19 @@ impl TurnFuel {
     /// Exhaustion is terminal: the tank is drained, so every later charge or
     /// evaluation in the turn refuses too.
     pub fn charge(&mut self, units: u64) -> Result<(), ExprError> {
-        let needed = self.spent.saturating_add(units);
-        if needed <= self.limit {
+        if !self.exhausted
+            && let Some(needed) = self.spent.checked_add(units)
+            && needed <= self.limit
+        {
             self.spent = needed;
             return Ok(());
         }
+        let used = self.spent.saturating_add(units);
+        self.exhausted = true;
         self.spent = self.limit;
         Err(ExprError::BudgetExhausted {
             limit: self.limit,
-            used: needed,
+            used,
         })
     }
 
@@ -151,7 +160,6 @@ mod tests {
         let mut probe = TurnFuel::new(u64::MAX);
         let cost = eval(&mut probe, "1 + 2").units_used;
         assert!(cost > 0);
-        // Exactly enough for two evaluations: both succeed, the third refuses.
         let mut fuel = TurnFuel::new(cost.saturating_mul(2));
         assert!(eval(&mut fuel, "1 + 2").result.is_ok());
         assert_eq!(fuel.spent(), cost);
@@ -169,30 +177,29 @@ mod tests {
     fn a_callee_cannot_report_more_than_it_borrowed() {
         let mut fuel = TurnFuel::new(10);
         let attempt = fuel.spend(|_budget| EvaluationAttempt {
-            result: Err(ExprError::BudgetExhausted {
-                limit: 10,
-                used: 99,
+            result: Err(ExprError::Evaluation {
+                message: String::new(),
             }),
             units_used: 99,
         });
-        assert_eq!(attempt.units_used, 99);
-        assert_eq!(fuel.spent(), 10);
+        assert_eq!((attempt.units_used, fuel.spent()), (99, 10));
         assert_eq!(fuel.lend(), EvaluationBudget::new(0));
     }
 
     #[test]
-    fn exhaustion_is_terminal() {
-        let mut fuel = TurnFuel::new(5);
-        assert_eq!(fuel.charge(5), Ok(()));
-        assert_eq!(
-            fuel.charge(1),
-            Err(ExprError::BudgetExhausted { limit: 5, used: 6 })
-        );
-        let mut fuel = TurnFuel::new(5);
-        assert!(fuel.charge(6).is_err());
-        assert_eq!(fuel.remaining(), 0);
-        assert!(fuel.charge(0).is_ok());
-        assert!(fuel.charge(1).is_err());
+    fn exhaustion_is_terminal_even_at_the_maximum_limit() {
+        for limit in [5, u64::MAX] {
+            let mut fuel = TurnFuel::new(limit);
+            assert_eq!(fuel.charge(1), Ok(()));
+            assert_eq!(fuel.charge(0), Ok(()));
+            let used = limit.saturating_add(1);
+            assert_eq!(
+                fuel.charge(limit),
+                Err(ExprError::BudgetExhausted { limit, used })
+            );
+            assert_eq!(fuel.remaining(), 0);
+            assert!(fuel.charge(0).is_err());
+        }
     }
 
     #[test]
@@ -217,6 +224,7 @@ mod tests {
         ) {
             let mut fuel = TurnFuel::new(limit);
             let mut before = 0;
+            let mut exhausted = false;
             for (evaluate, units) in steps {
                 if evaluate {
                     let attempt = fuel.spend(|budget| EvaluationAttempt {
@@ -226,7 +234,8 @@ mod tests {
                     prop_assert!(attempt.units_used <= limit.saturating_sub(before));
                 } else {
                     let charged = fuel.charge(units);
-                    prop_assert_eq!(charged.is_ok(), before.saturating_add(units) <= limit);
+                    prop_assert_eq!(charged.is_ok(), !exhausted && before.saturating_add(units) <= limit);
+                    exhausted |= charged.is_err();
                 }
                 prop_assert!(fuel.spent() >= before);
                 prop_assert!(fuel.spent() <= fuel.limit());

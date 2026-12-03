@@ -136,41 +136,34 @@ impl SliceMeter {
         if let Some(refused) = self.refused {
             return Err(refused);
         }
-        let records = self.records.saturating_add(1);
-        let bytes = self.bytes.saturating_add(canonical_bytes);
-        let exceeded = if relation_depth > self.limits.max_relation_depth {
-            Some((
-                IngressLimit::SliceRelationDepth,
-                u64::from(self.limits.max_relation_depth),
-                u64::from(relation_depth),
-            ))
-        } else if records > self.limits.max_records {
-            Some((
-                IngressLimit::SliceRecords,
-                u64::from(self.limits.max_records),
-                u64::from(records),
-            ))
-        } else if bytes > self.limits.max_canonical_bytes {
-            Some((
-                IngressLimit::SliceBytes,
-                self.limits.max_canonical_bytes,
-                bytes,
-            ))
+        let bytes = self.bytes.checked_add(canonical_bytes);
+        let refused = if relation_depth > self.limits.max_relation_depth {
+            IngressLimitExceeded {
+                kind: IngressLimit::SliceRelationDepth,
+                limit: u64::from(self.limits.max_relation_depth),
+                actual: u64::from(relation_depth),
+            }
+        } else if self.records >= self.limits.max_records {
+            IngressLimitExceeded {
+                kind: IngressLimit::SliceRecords,
+                limit: u64::from(self.limits.max_records),
+                actual: u64::from(self.records).saturating_add(1),
+            }
+        } else if let Some(bytes) = bytes
+            && bytes <= self.limits.max_canonical_bytes
+        {
+            self.records = self.records.saturating_add(1);
+            self.bytes = bytes;
+            return Ok(());
         } else {
-            None
+            IngressLimitExceeded {
+                kind: IngressLimit::SliceBytes,
+                limit: self.limits.max_canonical_bytes,
+                actual: bytes.unwrap_or(u64::MAX),
+            }
         };
-        if let Some((kind, limit, actual)) = exceeded {
-            let refused = IngressLimitExceeded {
-                kind,
-                limit,
-                actual,
-            };
-            self.refused = Some(refused);
-            return Err(refused);
-        }
-        self.records = records;
-        self.bytes = bytes;
-        Ok(())
+        self.refused = Some(refused);
+        Err(refused)
     }
 
     /// Canonical bytes admitted so far.
@@ -189,5 +182,29 @@ impl SliceMeter {
     #[must_use]
     pub const fn refused(&self) -> Option<IngressLimitExceeded> {
         self.refused
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn slice_overflow_refuses_and_keeps_the_first_refusal() {
+    let limits = SliceLimits {
+        max_canonical_bytes: u64::MAX,
+        max_records: u32::MAX,
+        ..ResourceLimitProfile::norn_limits_v1().slice
+    };
+    let mut bytes = SliceMeter::new(limits);
+    assert_eq!(bytes.admit_record(u64::MAX, 0), Ok(()));
+    let mut records = SliceMeter::new(limits);
+    records.records = u32::MAX;
+    for (mut meter, kind) in [
+        (bytes, IngressLimit::SliceBytes),
+        (records, IngressLimit::SliceRecords),
+    ] {
+        let before = (meter.bytes(), meter.records());
+        let result = meter.admit_record(1, 0);
+        assert!(matches!(result, Err(error) if error.kind == kind));
+        assert_eq!((meter.bytes(), meter.records()), before);
+        assert_eq!(meter.admit_record(0, u32::MAX), result);
     }
 }

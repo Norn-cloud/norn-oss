@@ -2,8 +2,9 @@
 //!
 //! Each goal lowers to a counterexample query and a non-vacuity query in
 //! `QF_UFLIA`. Decimals are integer coefficients at one common scale and unit,
-//! and text is an uninterpreted identity. Queries omit `(check-sat)`, which
-//! belongs to the solver driver. Anything else stays a visible Unknown reason.
+//! and text is an uninterpreted identity with format inclusion checked before
+//! lowering. Queries omit `(check-sat)`, which belongs to the solver driver.
+//! Anything else stays a visible Unknown reason.
 use super::agreement::{self, Comparison};
 use super::{ApprovedContract, Challenge, ChallengeError, DefinitionSource, finite, transition};
 use crate::entity_scopes::{ScopedView, ScopedViews};
@@ -11,7 +12,7 @@ use crate::{EffectiveKind, EffectiveObjectType, EffectiveProperty};
 use norn_ir::verification::translation::TranslationStatus;
 use norn_ir::{
     ArtifactEnvelope, ArtifactKind, ConstraintClass, EntityRootV2, LawIR, LawModality, LawResponse,
-    PropertyConstraints, PropertyType, UnitRef, ZenExpression,
+    PropertyConstraints, PropertyType, TextFormat, UnitRef, ZenExpression,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -127,11 +128,32 @@ fn number(source: &str, symbols: &BTreeSet<String>) -> Lowered<String> {
     Ok(agreement::smt_number(&transition::affine(source, symbols)?))
 }
 
+/// Text domains supported by both translation lowering and runtime validation.
+#[derive(Clone, Copy)]
+pub(crate) enum TextDomain {
+    Plain,
+    Uuid,
+}
+
+/// Whether every string in the source domain is valid in the target domain.
+pub(crate) const fn text_format_subset(source: TextDomain, target: TextDomain) -> bool {
+    match (source, target) {
+        (TextDomain::Plain, TextDomain::Uuid) => false,
+        (TextDomain::Plain, TextDomain::Plain)
+        | (TextDomain::Uuid, TextDomain::Plain | TextDomain::Uuid) => true,
+    }
+}
+
+struct TextIdentity {
+    symbol: String,
+    domain: TextDomain,
+}
+
 /// The field environment of one side of the translation.
 #[derive(Default)]
 struct Side {
     numbers: BTreeMap<String, String>,
-    identities: BTreeMap<String, String>,
+    identities: BTreeMap<String, TextIdentity>,
 }
 
 impl Side {
@@ -139,11 +161,14 @@ impl Side {
         demand(!source.contains("input."), "translation reads only self")?;
         finite::expression(source, &self.numbers, scale)
     }
+    fn identity(&self, source: &str) -> Option<&TextIdentity> {
+        let field = source.trim().strip_prefix("self.")?;
+        self.identities.get(field)
+    }
     /// An identity is a whole-field read; everything else must be arithmetic.
     fn value(&self, source: &str, scale: u32, symbols: &BTreeSet<String>) -> Lowered<String> {
-        let field = source.trim().strip_prefix("self.").unwrap_or_default();
-        match self.identities.get(field) {
-            Some(identity) => Ok(identity.clone()),
+        match self.identity(source) {
+            Some(identity) => Ok(identity.symbol.clone()),
             None => number(&self.scaled(source, scale)?, symbols),
         }
     }
@@ -160,8 +185,12 @@ impl Side {
     }
 }
 
-/// `Some` scale and unit for a fixed decimal, `None` for text.
-fn numeric(property: &EffectiveProperty) -> Lowered<Option<(u32, Option<UnitRef>)>> {
+enum PropertyDomain {
+    Decimal((u32, Option<UnitRef>)),
+    Text(TextDomain),
+}
+
+fn property_domain(property: &EffectiveProperty) -> Lowered<PropertyDomain> {
     demand(
         !property.is_computed()
             && !property.nullable
@@ -174,8 +203,18 @@ fn numeric(property: &EffectiveProperty) -> Lowered<Option<(u32, Option<UnitRef>
     let EffectiveKind::Base(kind) = &property.kind else {
         return Err("unresolved property type".into());
     };
-    if matches!(kind, PropertyType::Text { .. }) {
-        return Ok(None);
+    if let PropertyType::Text { format } = kind {
+        let domain = match format {
+            None => TextDomain::Plain,
+            Some(TextFormat::Uuid) => TextDomain::Uuid,
+            Some(format @ (TextFormat::Email | TextFormat::Uri)) => {
+                return Err(format!(
+                    "unsupported text format {format:?} on {}",
+                    property.id.0
+                ));
+            }
+        };
+        return Ok(PropertyDomain::Text(domain));
     }
     let PropertyType::Decimal {
         scale,
@@ -192,7 +231,7 @@ fn numeric(property: &EffectiveProperty) -> Lowered<Option<(u32, Option<UnitRef>
         ));
     };
     let scale = u32::try_from(scale.0).map_err(|_error| "decimal scale")?;
-    Ok(Some((scale, unit.clone())))
+    Ok(PropertyDomain::Decimal((scale, unit.clone())))
 }
 
 /// Integrity invariants of a whole lineage; a missing owner refuses.
@@ -245,19 +284,32 @@ fn translated(
             .get(property.id.as_str())
             .ok_or("translation is not total over the target")?;
         let id = property.id.0.clone();
-        if let Some(contract) = numeric(property)? {
-            demand(
-                common == Some(&contract),
-                "mixed scales or units are unsupported",
-            )?;
-            let value = before.scaled(expression.as_str(), scale)?;
-            number(&value, symbols)?;
-            after.numbers.insert(id, format!("({value})"));
-        } else {
-            let field = expression.as_str().trim().strip_prefix("self.");
-            let identity = field.and_then(|field| before.identities.get(field));
-            let identity = identity.ok_or("text target needs a whole text field")?;
-            after.identities.insert(id, identity.clone());
+        match property_domain(property)? {
+            PropertyDomain::Decimal(contract) => {
+                demand(
+                    common == Some(&contract),
+                    "mixed scales or units are unsupported",
+                )?;
+                let value = before.scaled(expression.as_str(), scale)?;
+                number(&value, symbols)?;
+                after.numbers.insert(id, format!("({value})"));
+            }
+            PropertyDomain::Text(domain) => {
+                let identity = before
+                    .identity(expression.as_str())
+                    .ok_or("text target needs a whole text field")?;
+                demand(
+                    text_format_subset(identity.domain, domain),
+                    "source text format is not a subset of target text format",
+                )?;
+                after.identities.insert(
+                    id,
+                    TextIdentity {
+                        symbol: identity.symbol.clone(),
+                        domain,
+                    },
+                );
+            }
         }
     }
     Ok(after)
@@ -312,19 +364,24 @@ fn lower(view: &ScopedView<'_>, id: &str) -> Lowered<Queries> {
     let mut symbols = BTreeSet::new();
     for (index, property) in source.properties.iter().enumerate() {
         let symbol = format!("s{index}");
-        let side = if let Some(contract) = numeric(property)? {
-            demand(
-                common.get_or_insert_with(|| contract.clone()) == &contract,
-                "mixed scales or units are unsupported",
-            )?;
-            lines.push(format!("(declare-const {symbol} Int)"));
-            symbols.insert(symbol.clone());
-            &mut before.numbers
-        } else {
-            lines.push(format!("(declare-const {symbol} Id)"));
-            &mut before.identities
-        };
-        side.insert(property.id.0.clone(), symbol);
+        let id = property.id.0.clone();
+        match property_domain(property)? {
+            PropertyDomain::Decimal(contract) => {
+                demand(
+                    common.get_or_insert_with(|| contract.clone()) == &contract,
+                    "mixed scales or units are unsupported",
+                )?;
+                lines.push(format!("(declare-const {symbol} Int)"));
+                symbols.insert(symbol.clone());
+                before.numbers.insert(id, symbol);
+            }
+            PropertyDomain::Text(domain) => {
+                lines.push(format!("(declare-const {symbol} Id)"));
+                before
+                    .identities
+                    .insert(id, TextIdentity { symbol, domain });
+            }
+        }
     }
     let (scale, _unit) = common.clone().ok_or("source has no decimal property")?;
     let after = translated(&before, target, assignments, common.as_ref(), &symbols)?;

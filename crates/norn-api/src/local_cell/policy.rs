@@ -363,13 +363,16 @@ impl Authorizer for LocalPolicy {
     }
 
     fn authority_version(&self) -> Option<u64> {
-        ACTIVE_AUTHORITY.with(|active| {
-            active
-                .borrow()
-                .as_ref()
-                .filter(|bound| Arc::ptr_eq(&bound.slot, &self.policies))
-                .map(|bound| bound.snapshot.version().unwrap_or(0))
-        })
+        Some(
+            self.snapshot()
+                .identity()
+                .map_or(0, |(version, _)| *version),
+        )
+    }
+
+    fn authority_identity(&self) -> Option<(u64, String)> {
+        // Missing or failed authority must mismatch any installed identity.
+        Some(self.snapshot().identity().cloned().unwrap_or_default())
     }
 
     fn verified_principal(&self, actor: &str) -> Option<norn_cell::flow_run::RunStarter> {
