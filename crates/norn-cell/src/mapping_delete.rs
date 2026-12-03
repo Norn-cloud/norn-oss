@@ -76,8 +76,16 @@ pub(crate) fn prepare_mapping_deletes<E: SqlEngine>(
     commit: &mut CellCommit<ObservationEvent, RuntimeObject, RuntimeObject>,
     authorization: &mut ObservationAuthorization,
 ) -> Result<(), CellError> {
-    if bundle.deletes.is_empty() || has_newer_or_incomparable_landed_source_version(reader, bundle)?
-    {
+    if bundle.deletes.is_empty() {
+        return Ok(());
+    }
+    if has_newer_or_incomparable_landed_source_version(reader, bundle)? {
+        commit.events.extend(bundle.deletes.iter().map(|delete| {
+            ObservationEvent::ObservedDeleteSuperseded {
+                key: FactKey::new(delete.object_type.as_str(), &delete.key),
+                provenance: delete.provenance.clone(),
+            }
+        }));
         return Ok(());
     }
     let has_tombstone = reader.model().has_type(OBSERVED_TOMBSTONE_TYPE);
@@ -150,7 +158,7 @@ pub(crate) fn parse_verified_frontier_version<E: SqlEngine>(
         .flatten())
 }
 
-fn bundle_is_delete(bundle: &crate::mapping_bundle::MappingBundle) -> bool {
+pub(crate) fn bundle_is_delete(bundle: &crate::mapping_bundle::MappingBundle) -> bool {
     !bundle.deletes.is_empty()
         || bundle.raw.get("kind").and_then(RuntimeValue::as_str) == Some("delete")
 }
@@ -275,7 +283,7 @@ fn has_newer_or_incomparable_landed<E: SqlEngine>(
             return Ok(true);
         }
     }
-    has_newer_landed_correction(
+    crate::mapping_dispute_verify::has_newer_landed_correction(
         reader,
         bundle,
         source,
@@ -666,52 +674,10 @@ fn authenticated_landed_bundle<E: SqlEngine>(
     decode_and_recheck_bundle(reader, obs_id, &auth_observed, &corrupt)
 }
 
-fn has_newer_landed_correction<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
-    bundle: &crate::mapping_bundle::MappingBundle,
-    source: &str,
-    source_id: &str,
-    incoming_version: &norn_ir::SourceVersion,
-    deletes_only: bool,
-) -> Result<bool, CellError> {
-    let resolution_rows = reader.conn.query(
-        &format!(
-            "SELECT \"dispute_id\", \"decision\", \"actor\", \"reason\", \
-                    \"commit_seq\", \"receipt_hash\" \
-             FROM \"{res}\" ORDER BY \"commit_seq\", \"dispute_id\"",
-            res = crate::link_claim_frontier::DISPUTE_RESOLUTION,
-        ),
-        crate::engine::params![],
-    )?;
-    let mut matched = false;
-    for raw in resolution_rows {
-        let row = crate::engine::SqlRow(raw);
-        let rec = crate::mapping_conflict_scoped::decode_dispute_resolution_row(&row)?;
-        if rec.decision != "accept-second-as-correction" {
-            reader.verify_dispute_resolution_record(&rec)?;
-            continue;
-        }
-        let landed = reader.verified_dispute_resolution_bundle(&rec)?;
-        if !matched
-            && landed.input.mapping == bundle.input.mapping
-            && landed.input.dataset == bundle.input.dataset
-            && landed.input.connector_instance == bundle.input.connector_instance
-            && landed.input.partition == bundle.input.partition
-            && landed.raw.get("source").and_then(RuntimeValue::as_str) == Some(source)
-            && landed.raw.get("source_id").and_then(RuntimeValue::as_str) == Some(source_id)
-            && (!deletes_only || bundle_is_delete(&landed))
-            && landed_bundle_is_newer(reader, &landed, incoming_version)?
-        {
-            matched = true;
-        }
-    }
-    Ok(matched)
-}
-
 /// Compare a landed bundle's source version parsed under its OWN declared
 /// `VersionKind` against `incoming_version`; fails closed (`Ok(true)`) when
 /// source ordering cannot be established (`IncompatibleKinds` / `UnorderableOpaque`).
-fn landed_bundle_is_newer<E: SqlEngine>(
+pub(crate) fn landed_bundle_is_newer<E: SqlEngine>(
     reader: &StoreReader<'_, E>,
     landed: &crate::mapping_bundle::MappingBundle,
     incoming_version: &norn_ir::SourceVersion,
@@ -798,13 +764,22 @@ pub(crate) fn verify_delete_and_tombstone_eligibility<E: 'static, C, I, S: SqlEn
             .iter()
             .any(|w| w.key == buried && matches!(w.mutation, norn_kernel::FactMutation::Delete))
     });
-    if (has_delete_effect || has_tombstone_lift)
-        && has_newer_or_incomparable_landed_source_version(reader, bundle)
-            .map_err(norn_kernel::CommitError::Host)?
-    {
-        return Err(norn_kernel::CommitError::Host(
-            CellError::SourceEvidenceChanged,
-        ));
+    let audited_supersession = commit.events.iter().any(|event| {
+        let any: &dyn std::any::Any = event;
+        matches!(any.downcast_ref::<ObservationEvent>(),
+            Some(ObservationEvent::ObservedDeleteSuperseded { key, provenance })
+                if bundle.deletes.iter().any(|delete| delete.object_type == key.object_type
+                    && delete.key == key.key && delete.provenance == *provenance))
+    });
+    let changes_delete_state = has_delete_effect || has_tombstone_lift;
+    if changes_delete_state || audited_supersession {
+        let superseded = has_newer_or_incomparable_landed_source_version(reader, bundle)
+            .map_err(norn_kernel::CommitError::Host)?;
+        if (changes_delete_state && superseded) || (audited_supersession && !superseded) {
+            return Err(norn_kernel::CommitError::Host(
+                CellError::SourceEvidenceChanged,
+            ));
+        }
     }
     let mut has_record_create = false;
     for record in &bundle.records {

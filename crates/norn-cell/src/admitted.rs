@@ -44,9 +44,10 @@ impl AdmittedDefinitions {
     /// references resolve against): the model holds every `EntityIR` v2 object
     /// type, interface and property type, plus exactly the
     /// [`crate::kernel_record_types`] (and [`crate::function_command_record_type`]
-    /// when any admitted action accepts a Function receipt), so it is the
-    /// projection installation accepts; it retains the set's laws; the guards
-    /// are those of its actions.
+    /// when any admitted action accepts a Function receipt) and
+    /// [`crate::observed_tombstone_record_type`] when mappings are admitted.
+    /// Installation accepts this projection. It retains the set's laws and
+    /// uses the guards from its actions.
     ///
     /// # Errors
     ///

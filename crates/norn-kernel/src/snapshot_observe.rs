@@ -18,7 +18,6 @@ use crate::cell_host::{
 };
 use crate::commit::{CommitLinks, Projection, linked_subjects};
 use crate::commit_check::{InvariantEvaluationError, InvariantFailure, evaluate_invariants};
-use crate::constitution::ObservationTimeRoles;
 use crate::decision_commit::{
     DecisionRefusal, DecisionTurn, FactEvent, FactSlice, TypeCatalog, modified_event,
     prepare_observed_properties,
@@ -28,6 +27,7 @@ use crate::limits::EnvelopeLimits;
 use norn_expr::TurnFuel;
 
 mod event_wire;
+pub use event_wire::ObservationEvent;
 use event_wire::observed_deleted;
 mod read_findings;
 use read_findings::AuthorizedObservedReadFinding;
@@ -38,92 +38,6 @@ use read_findings::AuthorizedObservedReadFinding;
 pub enum ObservationSynthesis {
     /// A unique shortest declared path catches up to an observed snapshot.
     SnapshotCatchUp,
-}
-
-/// Provenance-bearing ledger facts from an observed snapshot.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(
-    tag = "op",
-    rename_all = "snake_case",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
-)]
-pub enum ObservationEvent {
-    /// Ordinary property observations (creation still uses initial states).
-    ObservedFact {
-        /// The resolved fact change.
-        event: FactEvent,
-        /// The source snapshot.
-        provenance: InstanceProvenance,
-        /// C2: phenomenon, result and knowledge times; omitted when absent.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        time_roles: Option<ObservationTimeRoles>,
-    },
-    /// One step of the unique shortest declared path, with guards skipped.
-    ObservedTransition {
-        /// The object.
-        key: FactKey,
-        /// The lifecycle property.
-        property: PropertyId,
-        /// The declared transition identity.
-        transition: norn_ir::TransitionId,
-        /// The state it left.
-        from: String,
-        /// The state it entered.
-        to: String,
-        /// The snapshot reconciliation marker.
-        synthesized: ObservationSynthesis,
-        /// The same provenance and observed time on every synthesized step.
-        provenance: InstanceProvenance,
-        /// C2: phenomenon, result and knowledge times; omitted when absent.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        time_roles: Option<ObservationTimeRoles>,
-    },
-    /// One source observation violated a declared constraint or built-in rule.
-    /// The source snapshot is retained as lineage; external state is committed.
-    DataQualityFinding {
-        /// The typed, versioned finding.
-        fact: DataQualityFinding,
-    },
-    /// The source deleted the object. Nothing is erased: either its
-    /// lifecycle reached the mapping's `onDelete` terminal state through
-    /// observed transitions (emitted before this event), or it was
-    /// tombstoned ([`OBSERVED_TOMBSTONE_TYPE`]).
-    ObservedDeleted {
-        /// The object.
-        key: FactKey,
-        /// Whether a tombstone records the delete (no declared path to an
-        /// `onDelete` state).
-        tombstoned: bool,
-        /// The source delete.
-        provenance: InstanceProvenance,
-        /// C2: phenomenon, result and knowledge times; omitted when absent.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        time_roles: Option<ObservationTimeRoles>,
-    },
-    /// A tombstoned object was observed again under the same key: the
-    /// tombstone is lifted.
-    ObservedRecreated {
-        /// The object.
-        key: FactKey,
-        /// The source record that recreated it.
-        provenance: InstanceProvenance,
-        /// C2: phenomenon, result and knowledge times; omitted when absent.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        time_roles: Option<ObservationTimeRoles>,
-    },
-    /// A governed operator decision resolved a mapping dispute (#1549).
-    /// Immutable conflict/identity evidence stays retained in the inbox.
-    DisputeResolved {
-        /// The resolved dispute's inbox observation id (`mapping-conflict:` or `mapping-identity:`).
-        dispute_id: String,
-        /// The operator's decision (`accept-first`, `accept-second-as-correction`, or `reject`).
-        decision: String,
-        /// The actor who authorized the resolution.
-        actor: String,
-        /// The operator-supplied reason recorded for audit.
-        reason: String,
-    },
 }
 
 /// The system type of observed-delete tombstones: one object per

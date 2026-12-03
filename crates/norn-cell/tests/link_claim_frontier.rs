@@ -1051,18 +1051,12 @@ fn frontier_audit_tamper_heals_and_sibling_conflict_freezes_claim_with_nfc() {
     res_as(&mut c1, &cid, AcceptFirst, "ops:grace", "verified");
     let m1 = c1.store().model().clone();
     drop(c1);
-    let conn = sq(&p1);
-    conn.execute(
-        "UPDATE \"_norn_link_claim_frontier\" SET \"active\" = 0",
-        [],
-    )
-    .expect("a");
-    conn.execute(
-        "UPDATE \"_norn_dispute_resolution\" SET \"actor\" = 'tampered'",
-        [],
-    )
-    .expect("b");
-    drop(conn);
+    sq(&p1)
+        .execute_batch(
+            "UPDATE \"_norn_link_claim_frontier\" SET \"active\" = 'not-an-integer'; \
+         UPDATE \"_norn_dispute_resolution\" SET \"actor\" = 'tampered';",
+        )
+        .expect("tamper");
     let re1 = CellStore::open(&p1, m1, StoreOptions::default()).expect("heal");
     re1.read().verify_frontier_equivalence().expect("healed");
     assert_eq!(
@@ -1103,7 +1097,7 @@ fn frontier_audit_tamper_heals_and_sibling_conflict_freezes_claim_with_nfc() {
     drop(c2);
     sq(&p2)
         .execute(
-            "UPDATE \"_norn_dispute_resolution\" SET \"commit_seq\" = -1",
+            "UPDATE \"_norn_dispute_resolution\" SET \"commit_seq\" = 'not-an-integer'",
             [],
         )
         .expect("seq");
@@ -1165,32 +1159,28 @@ fn dispute_resolve_contribution_reject_and_contested_survivor_cases() {
 /// #1549 / OBS-LINK-CONTRIBUTION-1: Delete corrections & version-ordering guards.
 #[test]
 fn dispute_resolve_delete_correction_and_version_ordering_cases() {
-    let (_d1, _, mut c) = new_cell(referring);
-    seed(&mut c, &["b"]);
-    up(&mut c, "a", Some("b"), "e1", "1");
-    let v2 = prow("P-A", "a", "A v2", Some("b"));
-    inj(&mut c, &v2, "e2", "2", "upsert");
-    let (cid, _) = inj(&mut c, &v2, "e2", "2", "delete");
-    assert!(cid.starts_with("mapping-conflict:"));
-    res(&mut c, &cid, AcceptSecondAsCorrection);
-    assert_refers(&c, "a", &[]);
-    assert_equiv(&c);
-
-    let (_d2, _, mut c) = new_cell(referring);
-    seed(&mut c, &["b"]);
-    up(&mut c, "a", Some("b"), "e3", "3");
-    inj(&mut c, &v2, "e2", "2", "upsert");
-    let (cid, _) = inj(&mut c, &v2, "e2", "2", "delete");
-    res(&mut c, &cid, AcceptSecondAsCorrection);
-    assert_refers(&c, "a", &["b"]);
-    assert!(!has_tombstone(&c, PARTY, &pkey("a")));
-    let pg = c
-        .store()
-        .read()
-        .authoritative_page(MAIN_WORLD, PARTY, None, 100)
-        .expect("pg");
-    assert!(pg.records.iter().any(|r| r.id == pkey("a")));
-    assert_equiv(&c);
+    for (version, links) in [("1", &[][..]), ("3", &["b"][..])] {
+        let (_dir, _, mut c) = new_cell(referring);
+        seed(&mut c, &["b"]);
+        up(&mut c, "a", Some("b"), "original", version);
+        let v2 = prow("P-A", "a", "A v2", Some("b"));
+        inj(&mut c, &v2, "e2", "2", "upsert");
+        let (cid, _) = inj(&mut c, &v2, "e2", "2", "delete");
+        assert!(cid.starts_with("mapping-conflict:"));
+        res(&mut c, &cid, AcceptSecondAsCorrection);
+        assert_refers(&c, "a", links);
+        assert_eq!(has_op(&c, "observed_delete_superseded"), version == "3");
+        if version == "3" {
+            assert!(!has_tombstone(&c, PARTY, &pkey("a")));
+            let pg = c
+                .store()
+                .read()
+                .authoritative_page(MAIN_WORLD, PARTY, None, 100)
+                .expect("pg");
+            assert!(pg.records.iter().any(|r| r.id == pkey("a")));
+        }
+        assert_equiv(&c);
+    }
 
     let (_d3, _, mut c) = new_cell(referring);
     seed(&mut c, &["b", "c", "d"]);
@@ -1778,73 +1768,43 @@ fn stale_delete_patch_and_delete_before_create_guards() {
                  WHERE \"source_key\" = 'demo/party/a' AND \"role\" = 'refers' AND \"active\" = 1";
         sq(p).query_row(q, [], |r| r.get(0)).expect("ver")
     };
-    let (_d1, p1, mut c1) = new_cell(referring_patch);
-    cap_p(&mut c1, &prow("P-B", "b", "B", None), "eb", "1", "upsert");
-    cap_p(
-        &mut c1,
-        &prow("P-A", "a", "A v1", Some("b")),
-        "ea1",
-        "1",
-        "upsert",
-    );
-    cap_p(
-        &mut c1,
-        &ppatch("P-A", "a", "A v3 patched"),
-        "ea3",
-        "3",
-        "upsert",
-    );
-    assert_eq!(active_v(&p1), "1");
-    cap_p(
-        &mut c1,
-        &ppatch("P-A", "a", "A v2"),
-        "eadel2",
-        "2",
-        "delete",
-    );
-    assert_refers(&c1, "a", &["b"]);
-    assert_eq!(party_name(&c1, "a").as_deref(), Some("A v3 patched"));
-    assert_equiv(&c1);
-
-    let (_d2, p2, mut c2) = new_cell(referring_patch);
-    cap_p(&mut c2, &prow("P-B", "b", "B", None), "eb", "1", "upsert");
-    cap_p(
-        &mut c2,
-        &prow("P-A", "a", "A v1", Some("b")),
-        "e1",
-        "1",
-        "upsert",
-    );
-    cap_p(
-        &mut c2,
-        &ppatch("P-A", "a", "A v3 patched"),
-        "e3",
-        "3",
-        "upsert",
-    );
-    assert_eq!(active_v(&p2), "1");
-    let (rd, id_in) = raw_patch(
-        &c2,
-        &ppatch("P-A", "a", "A v2 del"),
-        "e1",
-        "2",
-        "delete",
-        "p1",
-    );
-    let (cid, ins) = c2.inject_mapping_bundle(&rd, &id_in).expect("c");
-    assert!(ins && cid.starts_with("mapping-conflict:"));
-    res(&mut c2, &cid, AcceptSecondAsCorrection);
-    assert_eq!(qcount(&c2), 0);
-    assert_refers(&c2, "a", &["b"]);
-    assert_eq!(party_name(&c2, "a").as_deref(), Some("A v3 patched"));
+    for correction in [false, true] {
+        let (_dir, path, mut cell) = new_cell(referring_patch);
+        let b = prow("P-B", "b", "B", None);
+        let a = prow("P-A", "a", "A v1", Some("b"));
+        let patched = ppatch("P-A", "a", "A v3 patched");
+        for (row, event, version) in [(&b, "eb", "1"), (&a, "ea1", "1"), (&patched, "ea3", "3")] {
+            cap_p(&mut cell, row, event, version, "upsert");
+        }
+        assert_eq!(active_v(&path), "1");
+        let deletion = ppatch("P-A", "a", "A v2");
+        if correction {
+            let (raw, input) = raw_patch(&cell, &deletion, "ea1", "2", "delete", "p1");
+            let (id, inserted) = cell.inject_mapping_bundle(&raw, &input).expect("capture");
+            assert!(inserted && id.starts_with("mapping-conflict:"));
+            res(&mut cell, &id, AcceptSecondAsCorrection);
+            assert_eq!(qcount(&cell), 0);
+        } else {
+            cap_p(&mut cell, &deletion, "eadel2", "2", "delete");
+        }
+        assert_refers(&cell, "a", &["b"]);
+        assert_eq!(party_name(&cell, "a").as_deref(), Some("A v3 patched"));
+        assert!(has_op(&cell, "observed_delete_superseded"));
+        assert_equiv(&cell);
+    }
 }
 
 #[test]
 fn delete_before_create_and_physical_removal_block_stale_upserts() {
     let (_d3, p3, mut c3) = new_cell(referring);
     seed(&mut c3, &["b", "c"]);
-    let od3 = del(&mut c3, "a", "ed3", "3", "p1");
+    let row = prow("P-A", "a", "A", None);
+    inj(&mut c3, &row, "ed3", "3", "upsert");
+    let (od3, _) = inj(&mut c3, &row, "ed3", "3", "delete");
+    res(&mut c3, &od3, AcceptSecondAsCorrection);
     assert!(party_name(&c3, "a").is_none());
+    up(&mut c3, "other", None, "ed3", "2");
+    assert!(party_name(&c3, "other").is_some());
     up(&mut c3, "a", Some("b"), "eu2", "2");
     assert!(party_name(&c3, "a").is_none());
     assert_refers(&c3, "a", &[]);

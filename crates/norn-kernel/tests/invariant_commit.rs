@@ -1064,13 +1064,12 @@ fn last_entry_findings(observed: &ObservationCell) -> Vec<&DataQualityFinding> {
         .expect("finding ledger entry")
         .events
         .iter()
-        .filter_map(|event| match event {
-            ObservationEvent::DataQualityFinding { fact } => Some(fact),
-            ObservationEvent::ObservedFact { .. }
-            | ObservationEvent::ObservedTransition { .. }
-            | ObservationEvent::ObservedDeleted { .. }
-            | ObservationEvent::ObservedRecreated { .. }
-            | ObservationEvent::DisputeResolved { .. } => None,
+        .filter_map(|event| {
+            if let ObservationEvent::DataQualityFinding { fact } = event {
+                Some(fact)
+            } else {
+                None
+            }
         })
         .collect()
 }
@@ -3542,13 +3541,12 @@ fn obs_evidence_direct_law_violation_persists_its_governing_pin() {
         .ledger()
         .iter()
         .flat_map(|entry| &entry.events)
-        .filter_map(|event| match event {
-            ObservationEvent::DataQualityFinding { fact } => Some(fact),
-            ObservationEvent::ObservedFact { .. }
-            | ObservationEvent::ObservedTransition { .. }
-            | ObservationEvent::ObservedDeleted { .. }
-            | ObservationEvent::ObservedRecreated { .. }
-            | ObservationEvent::DisputeResolved { .. } => None,
+        .filter_map(|event| {
+            if let ObservationEvent::DataQualityFinding { fact } = event {
+                Some(fact)
+            } else {
+                None
+            }
         })
         .collect();
     assert_eq!(findings.len(), 1);
@@ -3573,7 +3571,7 @@ norn_testkit::proptest::proptest! {
         let finding = |id: &str| {
             let (mut commit, authority) = prepare_observed_snapshot(&catalog, &slice, &turn(id), ObservedSnapshot {key:&key, values:&values, lifecycles:&[], provenance:&provenance}).expect("prepare").into_parts();
             authority.append_findings(&mut commit);
-            commit.events.into_iter().find_map(|event| match event { ObservationEvent::DataQualityFinding {fact} => Some(fact), ObservationEvent::ObservedFact { .. } | ObservationEvent::ObservedTransition { .. } | ObservationEvent::ObservedDeleted { .. } | ObservationEvent::ObservedRecreated { .. } | ObservationEvent::DisputeResolved { .. } => None }).expect("law finding")
+            commit.events.into_iter().find_map(|event| match event { ObservationEvent::DataQualityFinding {fact} => Some(fact), ObservationEvent::ObservedFact { .. } | ObservationEvent::ObservedTransition { .. } | ObservationEvent::ObservedDeleted { .. } | ObservationEvent::ObservedDeleteSuperseded { .. } | ObservationEvent::ObservedRecreated { .. } | ObservationEvent::DisputeResolved { .. } => None }).expect("law finding")
         };
         let first = finding("first-delivery");
         let again = finding(&delivery);

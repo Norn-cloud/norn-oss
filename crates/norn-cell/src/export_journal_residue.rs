@@ -451,18 +451,15 @@ fn load_receipt(engine: &impl SqlEngine, commit_seq: u64) -> Result<Receipt, Cel
 /// absent-subject deletes without scanning zero-write receipts on every upsert.
 pub(crate) fn verify_zero_write_delete_inbox<E: SqlEngine>(
     reader: &crate::read::StoreReader<'_, E>,
+    journal: &mut crate::link_claim_frontier_verify::JournalPass,
 ) -> Result<(), CellError> {
-    let conn = reader.conn;
-    let has_journal = conn
-        .query_optional(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '_norn_export_journal'",
-            params![],
-            |_| Ok(()),
-        )?
-        .is_some();
-    if !has_journal {
-        return Ok(());
+    if !journal.has_table() {
+        return Err(CellError::LedgerCorrupt {
+            seq: 0,
+            reason: "missing export journal table during delete inbox verification".to_owned(),
+        });
     }
+    let conn = reader.conn;
     let rows = conn.query(
         &format!(
             "SELECT \"commit_seq\" FROM \"{}\" \
@@ -479,24 +476,29 @@ pub(crate) fn verify_zero_write_delete_inbox<E: SqlEngine>(
             seq: 0,
             reason: format!("negative zero-write commit_seq: {err}"),
         })?;
-        let Some(export) = crate::export_journal::read_record(conn, commit_seq)? else {
+        let Some(export) = journal.get(conn, Some(reader), commit_seq)? else {
+            let Some(receipt) = reader.receipt_at(commit_seq)? else {
+                return Err(CellError::LedgerCorrupt {
+                    seq: commit_seq,
+                    reason: "missing receipt for zero-write observation".to_owned(),
+                });
+            };
+            // An empty journal can coexist with old ordinary observations,
+            // but cannot establish a trusted delete index for mapping deliveries.
+            let ordinary_observation = matches!(
+                receipt.body.consumed,
+                Some(crate::Consumption::Observation { observation_id })
+                    if !observation_id.starts_with("mapping-bundle:")
+                        && !observation_id.starts_with("mapping-page:")
+            );
+            if journal.precedes_journal(conn, Some(reader), commit_seq, ordinary_observation)? {
+                continue;
+            }
             return Err(CellError::LedgerCorrupt {
                 seq: commit_seq,
                 reason: "missing export journal record for zero-write observation".to_owned(),
             });
         };
-        let Some(receipt) = reader.receipt_at(commit_seq)? else {
-            return Err(CellError::LedgerCorrupt {
-                seq: commit_seq,
-                reason: "missing receipt for zero-write observation".to_owned(),
-            });
-        };
-        if export.receipt != receipt {
-            return Err(CellError::LedgerCorrupt {
-                seq: commit_seq,
-                reason: "export journal receipt mismatch for zero-write observation".to_owned(),
-            });
-        }
         let Some(consumed_val) = export.consumed_input.as_ref() else {
             continue;
         };

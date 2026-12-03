@@ -62,6 +62,7 @@ mod history_selection;
 pub mod host;
 pub mod install_backfill;
 pub mod link_claim_frontier;
+mod link_claim_frontier_verify;
 mod link_guard;
 mod link_laws;
 pub mod mapping_bundle;
