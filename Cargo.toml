@@ -169,6 +169,51 @@ debug = false
 [profile.test.package.norn-canonical]
 opt-level = 3
 
+# Hot test-runtime dependencies: optimizing these small inner-loop crates cuts
+# heavy SQLite/crypto/JSON/ZEN test execution time without bloating compile time
+# or touching `dev` / `clippy` / `doc` builds.
+[profile.test.package.libsqlite3-sys]
+opt-level = 2
+
+[profile.test.package.rusqlite]
+opt-level = 2
+
+[profile.test.package.sha2]
+opt-level = 2
+
+[profile.test.package.serde_json]
+opt-level = 2
+
+[profile.test.package.rust_decimal]
+opt-level = 2
+
+[profile.test.package.jiff]
+opt-level = 2
+
+[profile.test.package.chrono]
+opt-level = 2
+
+[profile.test.package.regex]
+opt-level = 2
+
+[profile.test.package.regex-automata]
+opt-level = 2
+
+[profile.test.package.aho-corasick]
+opt-level = 2
+
+[profile.test.package.zen-expression]
+opt-level = 2
+
+[profile.test.package.zen-engine]
+opt-level = 2
+
+[profile.test.package.zen-types]
+opt-level = 2
+
+[profile.test.package.zen-tmpl]
+opt-level = 2
+
 # overflow-checks stay on in release: silent wraparound is never acceptable
 # in kernel/runtime code, and the perf cost is negligible for this workload.
 [profile.release]
