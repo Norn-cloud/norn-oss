@@ -12,6 +12,7 @@ use norn_ir::{ArtifactEnvelope, Diagnostic, DiagnosticSeverity, OntologySource};
 use quick_xml::{Reader, events::Event};
 use serde::Serialize;
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -530,9 +531,17 @@ fn lower(
                 .map_err(|error| error.to_string())
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let bundle =
-        norn_ir::canonical::canonical_json_of(&documents).map_err(|error| error.to_string())?;
-    let bundle_hash = sha256_hex(&bundle);
+    // Pins are computed from the exact input bytes in caller order. Frame the
+    // verbatim paths and byte counts with each fixed-width hex SHA-256 digest.
+    let mut bundle = Sha256::new_with_prefix(b"norn:xsd-bundle:v2\0");
+    for input in &output.provenance.inputs {
+        let path_len = u64::try_from(input.name.len()).map_err(|error| error.to_string())?;
+        bundle.update(path_len.to_be_bytes());
+        bundle.update(input.name.as_bytes());
+        bundle.update(input.bytes.to_be_bytes());
+        bundle.update(input.sha256.as_bytes());
+    }
+    let bundle_hash = format!("{:x}", bundle.finalize());
     let mut scalar_table = crate::type_tables::TypeTable::load(crate::xsd_projection::SCALARS)?;
     output.provenance.tables = vec![scalar_table.pin().clone()];
     output.provenance.evaluator = Some(crate::type_tables::evaluator_pin());
@@ -557,7 +566,7 @@ fn lower(
         observed_at: config.observed_at.clone(),
         adapter: XsdReader.adapter(),
         raw_metadata: EvidenceRef {
-            uri: format!("urn:norn:xsd-bundle:sha256:{bundle_hash}"),
+            uri: format!("urn:norn:xsd-bundle:v2:sha256:{bundle_hash}"),
             sha256: bundle_hash,
         },
         datasets: lowered.datasets,
