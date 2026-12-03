@@ -167,15 +167,8 @@ impl Config {
             })
             .transpose()?
             .unwrap_or(1);
-        let default_engine = if cfg!(feature = "datafusion") {
-            "datafusion"
-        } else {
-            "duckdb"
-        };
         let engine = AnalyticalEngineId::from_name(
-            text("NORN_OLAP_ENGINE")?
-                .as_deref()
-                .unwrap_or(default_engine),
+            text("NORN_OLAP_ENGINE")?.as_deref().unwrap_or("datafusion"),
         )?;
         if engine == AnalyticalEngineId::DataFusion && !cfg!(feature = "datafusion") {
             return Err("NORN_OLAP_ENGINE=datafusion needs a build with `datafusion`".to_owned());

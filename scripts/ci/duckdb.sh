@@ -10,7 +10,7 @@ ensure_nextest
 
 # Use the official checksum-pinned prebuilt libduckdb (-O3) instead of compiling
 # DuckDB's C++ amalgamation from source.
-libduckdb_dir="${DUCKDB_LIB_DIR:-$upstream/libduckdb}"
+libduckdb_dir="${DUCKDB_LIB_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/norn-ci/libduckdb-2.0.1}"
 if [[ ! -f "$libduckdb_dir/libduckdb.so" || ! -f "$libduckdb_dir/duckdb.h" ]]; then
   bash scripts/ci/install-libduckdb.sh "$libduckdb_dir"
 fi

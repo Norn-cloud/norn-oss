@@ -4,11 +4,6 @@
     "eslint-plugin-no-unsanitized",
     "eslint-plugin-regexp"
   ],
-  "ignorePatterns": [
-    "**/node_modules/**",
-    "**/dist/**",
-    "packages/norn-sdk/src/generated/**"
-  ],
   "rules": {
     "no-unsanitized/property": "error",
     "no-unsanitized/method": "error",
