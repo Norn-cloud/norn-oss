@@ -155,7 +155,7 @@ fn checker_code_only_mentioned_in_typescript_is_not_emitted() {
 }
 
 #[test]
-fn every_emitted_code_is_registered() {
+fn emitted_and_registered_codes_match_exactly() {
     let found = dotted_source_literals();
     let unregistered: Vec<String> = found
         .iter()
@@ -171,11 +171,6 @@ fn every_emitted_code_is_registered() {
          listed non-code literals:\n{}",
         unregistered.join("\n")
     );
-}
-
-#[test]
-fn every_registered_code_is_emitted() {
-    let found = dotted_source_literals();
     let unreferenced: Vec<&str> = REGISTRY
         .iter()
         .map(|entry| entry.code)

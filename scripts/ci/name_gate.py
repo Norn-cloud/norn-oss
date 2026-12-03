@@ -56,10 +56,6 @@ def _is_ascii_alnum(ch: str) -> bool:
     return ch.isascii() and ch.isalnum()
 
 
-def digest(salt: str, kind: str, text: str) -> str:
-    return hashlib.sha256(f"{salt}\0{kind}\0{text}".encode("utf-8", "surrogateescape")).hexdigest()[:16]
-
-
 class Terms:
     def __init__(self, document: dict):
         if document.get("format") != "norn-name-gate/1" or not isinstance(document.get("salt"), str) or not document["salt"]:
@@ -227,9 +223,7 @@ def _init_worker(document: dict) -> None:
     _WORKER_TERMS = Terms(document)
 
 
-def _scan_batch(batch: list[tuple[str, bytes]]) -> list[str]:
-    terms = _WORKER_TERMS
-    assert terms is not None
+def _scan_items(terms: Terms, batch: list[tuple[str, bytes]]) -> list[str]:
     found: list[str] = []
     for path, body in batch:
         path_hits = terms.scan(path)
@@ -239,6 +233,12 @@ def _scan_batch(batch: list[tuple[str, bytes]]) -> list[str]:
         if body_hits:
             found += report(path, body_hits)
     return found
+
+
+def _scan_batch(batch: list[tuple[str, bytes]]) -> list[str]:
+    terms = _WORKER_TERMS
+    assert terms is not None
+    return _scan_items(terms, batch)
 
 
 def main(argv: list[str]) -> int:
@@ -276,9 +276,7 @@ def main(argv: list[str]) -> int:
                     for batch_problems in pool.map(_scan_batch, chunks):
                         problems += batch_problems
             else:
-                for path, body in items:
-                    problems += report(f"{path} (path)", [(0, term) for _, term in terms.scan(path)])
-                    problems += report(path, terms.scan(decode(body)))
+                problems += _scan_items(terms, items)
     except (Refused, OSError, ValueError, KeyError) as error:
         print(f"name gate: {error}", file=sys.stderr)
         return 2

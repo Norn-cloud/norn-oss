@@ -42,7 +42,8 @@ if [[ -n ${NORN_MBX_BUCKET:-} && -n ${NORN_MBX_ENDPOINT:-} && -n ${AWS_ACCESS_KE
   export MBX_REMOTE_S3_FORCE_PATH_STYLE="true"
   export AWS_EC2_METADATA_DISABLED="true"
   export MBX_TARGET_VIEWS="false"
-  export MBX_GC_MAX_SIZE="20GiB"
+  export MBX_GC_MAX_SIZE="8GiB"
+  export MBX_GC_MIN_FREE_SIZE="4GiB"
   export MBX_DISPLAY="plain"
   export MBX_SUMMARY="short"
   # mbx treats `-C linker-features=-lld` as an unmodeled codegen flag and
