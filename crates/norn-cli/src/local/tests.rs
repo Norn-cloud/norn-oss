@@ -452,7 +452,7 @@ fn norn_test_runs_crm_ts_pack_actions_clock_authz_reads_and_plan_apply() -> Test
 }
 
 #[test]
-fn norn_test_runs_example_scenarios() -> TestResult {
+fn norn_test_runs_example_scenarios() {
     let rows = [(
         "shift roster: solver receipt retained, refused when forged, published once",
         Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/shift-roster/roster.scenario.json"),
@@ -481,7 +481,6 @@ fn norn_test_runs_example_scenarios() -> TestResult {
             output.stdout
         );
     }
-    Ok(())
 }
 
 #[test]
