@@ -416,7 +416,7 @@ export declare const Number: Schema<number>
 export declare const BigInt: Schema<bigint>
 "#;
 
-const AI_TOOL_DTS: &str = r#"import type * as Schema from "../../Schema"
+const AI_TOOL_DTS: &str = r#"import type * as Schema from "../Schema"
 
 export interface Tool<Name extends string = string> {
   readonly _tag: "Tool"
@@ -473,9 +473,9 @@ const EMBEDDED_EFFECT_DECLARATIONS: &[(&str, &str)] = &[
     ("dist/Schedule.d.ts", SCHEDULE_DTS),
     ("dist/Effect.d.ts", EFFECT_DTS),
     ("dist/Schema.d.ts", SCHEMA_DTS),
-    ("dist/unstable/ai/index.d.ts", AI_INDEX_DTS),
-    ("dist/unstable/ai/Tool.d.ts", AI_TOOL_DTS),
-    ("dist/unstable/ai/Toolkit.d.ts", AI_TOOLKIT_DTS),
+    ("dist/ai/index.d.ts", AI_INDEX_DTS),
+    ("dist/ai/Tool.d.ts", AI_TOOL_DTS),
+    ("dist/ai/Toolkit.d.ts", AI_TOOLKIT_DTS),
 ];
 
 fn embedded_effect_package_json(version: &str) -> String {
@@ -494,9 +494,9 @@ fn embedded_effect_package_json(version: &str) -> String {
             "./Pipeable": { "types": "./dist/Pipeable.d.ts" },
             "./Schedule": { "types": "./dist/Schedule.d.ts" },
             "./Schema": { "types": "./dist/Schema.d.ts" },
-            "./unstable/ai": { "types": "./dist/unstable/ai/index.d.ts" },
-            "./unstable/ai/Tool": { "types": "./dist/unstable/ai/Tool.d.ts" },
-            "./unstable/ai/Toolkit": { "types": "./dist/unstable/ai/Toolkit.d.ts" },
+            "./ai": { "types": "./dist/ai/index.d.ts" },
+            "./ai/Tool": { "types": "./dist/ai/Tool.d.ts" },
+            "./ai/Toolkit": { "types": "./dist/ai/Toolkit.d.ts" },
         },
     })
     .to_string()

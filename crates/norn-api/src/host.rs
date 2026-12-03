@@ -3,7 +3,7 @@ mod dispute_resolve;
 mod install_backfill;
 mod source_capture;
 use crate::{
-    action_admission::Serving,
+    action_admission::{RetainedActions, Serving},
     authz::{Authorizer, DenyAll, ReadCapability, ReadRequest, bind_result_authz, read_denied},
     refusal::Refusal,
     scope::{CellScope, ScopeQuery},
@@ -48,14 +48,10 @@ pub struct DevHost<E: SqlEngine> {
     scenario: bool,
 }
 
-/// One verified retained set ([`DevHost::retained`]): the identity it was
-/// verified under, the foreign-write revision it was read at, and what the
-/// verification admitted.
-type CachedRetained = (
-    (u64, String),
-    u64,
-    std::sync::Arc<crate::action_admission::RetainedActions>,
-);
+/// The definitions identity and its verified retained actions.
+type Retained = ((u64, String), Arc<RetainedActions>);
+/// A retained set paired with the foreign-write revision when it was verified.
+type CachedRetained = (u64, Retained);
 
 /// One marking catalog ([`DevHost::marking_catalog`]): the definitions
 /// identity and foreign-write revision it was read at, and the catalog.
@@ -328,7 +324,7 @@ impl<E: SqlEngine> DevHost<E> {
         Ok(catalog)
     }
     /// ADMIT-CACHE-1: the verified retained actions of the active
-    /// definitions `reader` sees, with their version, or `None` with nothing
+    /// definitions `reader` sees, with their identity, or `None` with nothing
     /// installed. The receipt is verified against the retained set once per
     /// definitions identity (version and receipt digest) and foreign-write
     /// revision in this process; a call under the same identity and revision
@@ -349,13 +345,7 @@ impl<E: SqlEngine> DevHost<E> {
     pub(crate) fn retained(
         &self,
         reader: &norn_cell::StoreReader<'_, E>,
-    ) -> Result<
-        Option<(
-            u64,
-            std::sync::Arc<crate::action_admission::RetainedActions>,
-        )>,
-        Refusal,
-    > {
+    ) -> Result<Option<Retained>, Refusal> {
         let foreign = reader
             .database_revision()
             .map_err(Refusal::host)?
@@ -367,11 +357,11 @@ impl<E: SqlEngine> DevHost<E> {
             return Ok(None);
         };
         let mut cached = self.retained.lock().map_err(Refusal::host)?;
-        if let (Some(foreign), Some((at, seen, actions))) = (foreign, cached.as_ref())
+        if let (Some(foreign), Some((seen, (at, actions)))) = (foreign, cached.as_ref())
             && *at == identity
             && *seen == foreign
         {
-            return Ok(Some((identity.0, std::sync::Arc::clone(actions))));
+            return Ok(Some((identity, Arc::clone(actions))));
         }
         // A miss drops what it misses: nothing verified at another identity
         // or revision is served again.
@@ -380,17 +370,17 @@ impl<E: SqlEngine> DevHost<E> {
             .installed_definitions(Some(identity.0))
             .map_err(Refusal::host)?
             .ok_or_else(|| Refusal::host("the active definitions are not retained"))?;
-        if installed.receipt_sha256 != identity.1 {
+        if installed.version != identity.0 || installed.receipt_sha256 != identity.1 {
             return Err(Refusal::host("the active definitions changed while read"));
         }
-        let actions = std::sync::Arc::new(crate::action_admission::RetainedActions::load(
-            &installed,
-            self.scope(),
-        )?);
+        let retained = (
+            identity,
+            Arc::new(RetainedActions::load(&installed, self.scope())?),
+        );
         if let Some(foreign) = foreign {
-            *cached = Some((identity, foreign, std::sync::Arc::clone(&actions)));
+            *cached = Some((foreign, retained.clone()));
         }
-        Ok(Some((installed.version, actions)))
+        Ok(Some(retained))
     }
     /// Physical scope, never taken from client claims.
     #[must_use]

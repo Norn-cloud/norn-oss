@@ -23,6 +23,7 @@ use crate::{
     host::DevHost,
     refusal::Refusal,
 };
+use http::StatusCode;
 use norn_cell::engine::SqlEngine;
 use norn_ir::{ActionEffectProgram, ActionRoot, ActionUiEffect, ArtifactEnvelope};
 use serde::{Deserialize, Serialize};
@@ -56,12 +57,30 @@ pub fn callable_actions<E: SqlEngine>(
     host.scope()
         .admit(query.org_id.as_deref(), query.environment_id.as_deref())
         .map_err(|_refused| action_denied())?;
-    let (version, retained) = {
-        let _epoch = host.definition_read()?;
+    let _epoch = host.definition_read()?;
+    let ((version, receipt), retained) = {
         let cell = host.cell()?;
         host.retained(&cell.store().read())?
             .ok_or_else(action_denied)?
     };
+    let authority_moved =
+        host.authorizer
+            .authority_identity()
+            .is_some_and(|(auth_version, auth_receipt)| {
+                auth_version != version || auth_receipt != receipt
+            })
+            || host
+                .authorizer
+                .authority_version()
+                .is_some_and(|authority| authority != version);
+    if authority_moved {
+        return Err(Refusal::new(
+            StatusCode::CONFLICT,
+            "defs.stale",
+            "the definitions changed; refresh the action catalog",
+            "the active definitions changed after authority was captured",
+        ));
+    }
     let actions = retained
         .actions
         .iter()

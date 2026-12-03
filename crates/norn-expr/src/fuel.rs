@@ -8,13 +8,13 @@
 
 use norn_ir::ResourceLimitProfile;
 
+use crate::fuel_core::FuelState;
 use crate::{EvaluationAttempt, EvaluationBudget, ExprError};
 
 /// The operation units one turn may spend across every evaluation it runs.
 #[derive(Debug, PartialEq, Eq)]
 pub struct TurnFuel {
-    limit: u64,
-    spent: u64,
+    state: FuelState,
 }
 
 impl Default for TurnFuel {
@@ -29,7 +29,9 @@ impl TurnFuel {
     /// A full tank of `limit` units.
     #[must_use]
     pub const fn new(limit: u64) -> Self {
-        Self { limit, spent: 0 }
+        Self {
+            state: FuelState::new(limit),
+        }
     }
 
     /// The per-turn fuel of `profile` (`turn.fuel_units`): one action or
@@ -48,19 +50,19 @@ impl TurnFuel {
     /// The tank's fixed limit.
     #[must_use]
     pub const fn limit(&self) -> u64 {
-        self.limit
+        self.state.limit
     }
 
     /// Units spent so far (never above [`Self::limit`]).
     #[must_use]
     pub const fn spent(&self) -> u64 {
-        self.spent
+        self.state.spent
     }
 
     /// Units still available.
     #[must_use]
     pub const fn remaining(&self) -> u64 {
-        self.limit.saturating_sub(self.spent)
+        self.state.remaining()
     }
 
     /// The budget one evaluation may borrow: exactly the remainder.
@@ -79,9 +81,7 @@ impl TurnFuel {
     ) -> EvaluationAttempt {
         let budget = self.lend();
         let attempt = evaluate(budget);
-        self.spent = self
-            .spent
-            .saturating_add(attempt.units_used.min(budget.units()));
+        self.burn(attempt.units_used.min(budget.units()));
         attempt
     }
 
@@ -93,22 +93,18 @@ impl TurnFuel {
     /// Exhaustion is terminal: the tank is drained, so every later charge or
     /// evaluation in the turn refuses too.
     pub fn charge(&mut self, units: u64) -> Result<(), ExprError> {
-        let needed = self.spent.saturating_add(units);
-        if needed <= self.limit {
-            self.spent = needed;
-            return Ok(());
-        }
-        self.spent = self.limit;
-        Err(ExprError::BudgetExhausted {
-            limit: self.limit,
-            used: needed,
-        })
+        self.state
+            .charge(units)
+            .map_err(|used| ExprError::BudgetExhausted {
+                limit: self.limit(),
+                used,
+            })
     }
 
     /// Spends up to `units` for work already admitted against
     /// [`Self::remaining`], saturating at the limit (never refunds).
     pub fn burn(&mut self, units: u64) {
-        self.spent = self.spent.saturating_add(units).min(self.limit);
+        self.state.burn(units);
     }
 
     /// Charges a sort of `len` items up front at [`sort_cost`], so the
@@ -151,7 +147,6 @@ mod tests {
         let mut probe = TurnFuel::new(u64::MAX);
         let cost = eval(&mut probe, "1 + 2").units_used;
         assert!(cost > 0);
-        // Exactly enough for two evaluations: both succeed, the third refuses.
         let mut fuel = TurnFuel::new(cost.saturating_mul(2));
         assert!(eval(&mut fuel, "1 + 2").result.is_ok());
         assert_eq!(fuel.spent(), cost);
@@ -169,30 +164,29 @@ mod tests {
     fn a_callee_cannot_report_more_than_it_borrowed() {
         let mut fuel = TurnFuel::new(10);
         let attempt = fuel.spend(|_budget| EvaluationAttempt {
-            result: Err(ExprError::BudgetExhausted {
-                limit: 10,
-                used: 99,
+            result: Err(ExprError::Evaluation {
+                message: String::new(),
             }),
             units_used: 99,
         });
-        assert_eq!(attempt.units_used, 99);
-        assert_eq!(fuel.spent(), 10);
+        assert_eq!((attempt.units_used, fuel.spent()), (99, 10));
         assert_eq!(fuel.lend(), EvaluationBudget::new(0));
     }
 
     #[test]
-    fn exhaustion_is_terminal() {
-        let mut fuel = TurnFuel::new(5);
-        assert_eq!(fuel.charge(5), Ok(()));
-        assert_eq!(
-            fuel.charge(1),
-            Err(ExprError::BudgetExhausted { limit: 5, used: 6 })
-        );
-        let mut fuel = TurnFuel::new(5);
-        assert!(fuel.charge(6).is_err());
-        assert_eq!(fuel.remaining(), 0);
-        assert!(fuel.charge(0).is_ok());
-        assert!(fuel.charge(1).is_err());
+    fn exhaustion_is_terminal_even_at_the_maximum_limit() {
+        for limit in [5, u64::MAX] {
+            let mut fuel = TurnFuel::new(limit);
+            assert_eq!(fuel.charge(1), Ok(()));
+            assert_eq!(fuel.charge(0), Ok(()));
+            let used = limit.saturating_add(1);
+            assert_eq!(
+                fuel.charge(limit),
+                Err(ExprError::BudgetExhausted { limit, used })
+            );
+            assert_eq!(fuel.remaining(), 0);
+            assert!(fuel.charge(0).is_err());
+        }
     }
 
     #[test]
@@ -217,6 +211,7 @@ mod tests {
         ) {
             let mut fuel = TurnFuel::new(limit);
             let mut before = 0;
+            let mut exhausted = false;
             for (evaluate, units) in steps {
                 if evaluate {
                     let attempt = fuel.spend(|budget| EvaluationAttempt {
@@ -226,7 +221,8 @@ mod tests {
                     prop_assert!(attempt.units_used <= limit.saturating_sub(before));
                 } else {
                     let charged = fuel.charge(units);
-                    prop_assert_eq!(charged.is_ok(), before.saturating_add(units) <= limit);
+                    prop_assert_eq!(charged.is_ok(), !exhausted && before.saturating_add(units) <= limit);
+                    exhausted |= charged.is_err();
                 }
                 prop_assert!(fuel.spent() >= before);
                 prop_assert!(fuel.spent() <= fuel.limit());

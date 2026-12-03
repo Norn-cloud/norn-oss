@@ -571,7 +571,7 @@ fn embedded_effect_stub_resolves_all_profile_probes_offline()
 
     let mut lines = vec![
         "import * as effect from \"effect\"".to_owned(),
-        "import * as ai from \"effect/unstable/ai\"".to_owned(),
+        "import * as ai from \"effect/ai\"".to_owned(),
         "import * as norn from \"@norn/authoring\"".to_owned(),
     ];
     for (idx, &(probe, _)) in probes.iter().enumerate() {

@@ -2,7 +2,7 @@
 // Covers their extraction into authoring artifacts.
 
 import { Data, Schema } from "effect"
-import { Tool, Toolkit } from "effect/unstable/ai"
+import { Tool, Toolkit } from "effect/ai"
 
 export class InvoiceNotFound extends Data.TaggedError("InvoiceNotFound")<{ readonly invoiceId: string }> {}
 

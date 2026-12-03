@@ -639,7 +639,7 @@ impl FileWalk<'_> {
                 }
                 true
             }
-            "effect/unstable/ai/Tool#make" => {
+            "effect/ai/Tool#make" => {
                 let name = args.first().copied();
                 if name.is_none_or(|n| n.kind() != Kind::StringLiteral) {
                     self.report(

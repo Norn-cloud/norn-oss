@@ -420,81 +420,76 @@ fn policy_fails_closed_on_unverifiable_predicates() -> TestResult {
 }
 
 #[test]
-fn apply_definitions_refreshes_policy_atomically_for_newly_governed_action() -> TestResult {
-    let initial_app = vec![
+fn independently_open_handles_refresh_newly_governed_action() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("shared.sqlite");
+    let initial_app = [
         raw_artifact(&sample_entity_json())?,
         raw_artifact(&sample_action_json(None))?,
     ];
-    let cell = LocalCell::open_in_memory(
-        demo_scope(),
-        DEFAULT_LOCAL_CLOCK_MS,
-        &LocalCellPacks {
-            base_artifacts: &[],
-            app_artifacts: &initial_app,
-        },
-    )
-    .map_err(|err| refusal_err(&err))?;
-    let member = LocalActor::new("m1", vec!["member".to_owned()]);
-    let admin = LocalActor::new("a1", vec!["admin".to_owned()]);
-    let query = ActionQuery {
-        org_id: Some("org_demo".to_owned()),
-        environment_id: Some("dev".to_owned()),
-        version: None,
+    let open = |packs: &LocalCellPacks<'_>| {
+        LocalCell::open_file(&path, demo_scope(), DEFAULT_LOCAL_CLOCK_MS, packs)
+            .map_err(|error| refusal_err(&error))
     };
-    let body_1 = json!({
-        "input": { "item_id": "i-1", "tier": "gold", "priority": 5 },
-        "idempotencyKey": "k-1"
-    })
-    .to_string();
-    assert!(
-        cell.call_action(&query, Some(&member), "demo.item.upsert", &body_1)
-            .is_ok()
-    );
-
-    let restrictive = AccessIr::with_rules(
-        "demo.item.access",
-        vec![base_rule(vec![AccessCondition::Role(RoleCondition {
-            any_of: vec!["approver".to_owned()],
-        })])],
-    );
-    let expected = cell
+    let first = open(&LocalCellPacks {
+        base_artifacts: &[],
+        app_artifacts: &initial_app,
+    })?;
+    let second = open(&LocalCellPacks::default())?;
+    let member = LocalActor::new("member", vec!["member".to_owned()]);
+    let admin = LocalActor::new("admin", vec!["admin".to_owned()]);
+    let invoke = |actor: &LocalActor, action: &str, key: &str| {
+        second.call_action(
+            &action_query(None),
+            Some(actor),
+            action,
+            &json!({
+                "input": {"item_id": key, "tier": "gold", "priority": 5}, "idempotencyKey": key
+            })
+            .to_string(),
+        )
+    };
+    let original = "demo.item.upsert";
+    let replacement = "demo.item.replace";
+    invoke(&member, original, "before").map_err(|error| refusal_err(&error))?;
+    let mut action = sample_action_json(Some("demo.item.access.policy"));
+    *action.pointer_mut("/payload/actionId").ok_or("action id")? = json!(replacement);
+    let mut rule = base_rule(vec![AccessCondition::Role(RoleCondition {
+        any_of: vec!["admin".to_owned()],
+    })]);
+    rule.actions = vec![replacement.to_owned()];
+    let policy = policy_artifact_json(&AccessIr::with_rules("demo.item.access", vec![rule]))?;
+    let expected = first
         .active_definitions_version()
-        .map_err(|err| refusal_err(&err))?
-        .unwrap_or(1);
-    let apply_body = json!({
-        "artifacts": [
-            sample_entity_json(),
-            sample_action_json(Some("demo.item.access.policy")),
-            policy_artifact_json(&restrictive)?
-        ],
-        "expectedVersion": expected
-    })
-    .to_string();
-    let scope_query = ScopeQuery {
-        org_id: Some("org_demo".to_owned()),
-        environment_id: Some("dev".to_owned()),
+        .map_err(|error| refusal_err(&error))?
+        .ok_or("version")?;
+    let body = json!({"artifacts": [action, policy], "expectedVersion": expected}).to_string();
+    super::AFTER_ACTION_AUTHORITY.with(|slot| {
+        *slot.borrow_mut() = Some(Box::new(move |_| {
+            let applied =
+                first.apply_definitions(&scope_query(), Some(&LocalActor::owner("owner")), &body);
+            assert!(
+                applied.is_ok(),
+                "{:?}",
+                applied.err().map(|error| refusal_err(&error))
+            );
+        }));
+    });
+    // The superseded action is absent from the replacement catalog. Looking
+    // it up before checking authority would incorrectly return authz.denied.
+    let stale = invoke(&member, original, "raced")
+        .err()
+        .ok_or("stale call committed")?;
+    assert_eq!(stale.code, "defs.stale", "{}", refusal_err(&stale));
+    let denied = invoke(&member, replacement, "after")
+        .err()
+        .ok_or("revoked member committed")?;
+    assert_eq!(denied.code, "authz.denied", "{}", refusal_err(&denied));
+    let answer = invoke(&admin, replacement, "after").map_err(|error| refusal_err(&error))?;
+    let ActionAnswer::Receipt(receipt) = answer else {
+        return Err("an ungated call commits".into());
     };
-    let _applied = cell
-        .apply_definitions(&scope_query, Some(&admin), &apply_body)
-        .map_err(|err| refusal_err(&err))?;
-
-    let body_2 = json!({
-        "input": { "item_id": "i-2", "tier": "gold", "priority": 5 },
-        "idempotencyKey": "k-2"
-    })
-    .to_string();
-    let denied = cell.call_action(&query, Some(&member), "demo.item.upsert", &body_2);
-    assert!(
-        denied.is_err(),
-        "member must be denied immediately after apply"
-    );
-
-    let approver = LocalActor::new("ap1", vec!["approver".to_owned()]);
-    let allowed = cell.call_action(&query, Some(&approver), "demo.item.upsert", &body_2);
-    assert!(
-        allowed.is_ok(),
-        "approver must be allowed immediately after apply"
-    );
+    assert_eq!(receipt.outcome, ActionCallOutcome::Committed);
     Ok(())
 }
 

@@ -17,6 +17,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 
+use norn_expr::TurnFuel;
 use norn_ir::{Lifecycle, ObjectTypeName, PropertyId, TransitionId};
 
 use crate::cell_host::{
@@ -153,6 +154,7 @@ pub(crate) fn check_lifecycle_writes<E: 'static, C, T, V: CommitView + ?Sized>(
 ) -> Result<(), CommitError<V::Error>> {
     let authorized = authorization.map(ObservationAuthorization::indexed);
     let mut recorded: Option<BTreeMap<FactKey, Recorded<'_>>> = None;
+    let mut fuel = TurnFuel::default();
     for write in &commit.writes {
         // Only the exact write a sealed observation prepared is exempt; any
         // other write in the same commit is an ordinary command mutation.
@@ -196,12 +198,12 @@ pub(crate) fn check_lifecycle_writes<E: 'static, C, T, V: CommitView + ?Sized>(
             });
         let catalog = model.catalog;
         match stored {
-            None => {
-                check_first_write_lifecycles(catalog, &write.key, values, events, trust, observed)
-            }
-            Some(stored) => {
-                check_update_lifecycles(catalog, &write.key, &stored, values, events, trust)
-            }
+            None => check_first_write_lifecycles(
+                catalog, &write.key, values, events, trust, observed, &mut fuel,
+            ),
+            Some(stored) => check_update_lifecycles(
+                catalog, &write.key, &stored, values, events, trust, &mut fuel,
+            ),
         }
         .map_err(refused)?;
     }
@@ -350,6 +352,7 @@ pub(crate) fn check_first_write_lifecycles(
     events: &[&FactEvent],
     trust: KernelTrust<'_>,
     observed: Option<&str>,
+    fuel: &mut TurnFuel,
 ) -> Result<(), LifecycleInitRefusal> {
     if !bears_lifecycle(catalog, &key.object_type) {
         return Ok(());
@@ -363,7 +366,7 @@ pub(crate) fn check_first_write_lifecycles(
             .map_err(lifecycle_init_refusal);
     }
     let replay = LifecycleReplay::new(catalog, key, trust, None);
-    let (replayed, _) = replay.replay(events)?;
+    let (replayed, _) = replay.replay(events, fuel)?;
     if replay.effective(&replayed)? != replay.effective(values)? {
         return Err(unrecorded(
             "the written values differ from the values its recorded changes produce",
@@ -409,6 +412,7 @@ pub(crate) fn check_update_lifecycles(
     values: &JsonObject,
     events: &[&FactEvent],
     trust: KernelTrust<'_>,
+    fuel: &mut TurnFuel,
 ) -> Result<(), LifecycleInitRefusal> {
     if !bears_lifecycle(catalog, &key.object_type) {
         return Ok(());
@@ -423,7 +427,7 @@ pub(crate) fn check_update_lifecycles(
             lifecycle: unresolved.as_str().to_owned(),
         });
     }
-    let (replayed, set_properties) = replay.replay(events)?;
+    let (replayed, set_properties) = replay.replay(events, fuel)?;
     // Compared as the host stores both rows, so a stored row that predates a
     // declared default is not a change.
     let reached = replay.effective(&replayed)?;
@@ -525,11 +529,12 @@ impl<'r, 'a> LifecycleReplay<'r, 'a> {
     fn replay(
         &self,
         events: &[&FactEvent],
+        fuel: &mut TurnFuel,
     ) -> Result<(JsonObject, BTreeSet<PropertyId>), LifecycleInitRefusal> {
         let mut current = self.stored.cloned();
         let mut set_properties = BTreeSet::new();
         for event in events {
-            self.apply(&mut current, &mut set_properties, event)?;
+            self.apply(&mut current, &mut set_properties, fuel, event)?;
         }
         let values =
             current.ok_or_else(|| unrecorded("the recorded changes leave the object absent"))?;
@@ -645,6 +650,7 @@ impl<'r, 'a> LifecycleReplay<'r, 'a> {
         &self,
         current: &mut Option<JsonObject>,
         set_properties: &mut BTreeSet<PropertyId>,
+        fuel: &mut TurnFuel,
         event: &FactEvent,
     ) -> Result<(), LifecycleInitRefusal> {
         let subject = match event {
@@ -681,7 +687,7 @@ impl<'r, 'a> LifecycleReplay<'r, 'a> {
                 from,
                 to,
                 ..
-            } => self.transition(current, lifecycle, transition, from, to)?,
+            } => self.transition(current, lifecycle, transition, from, to, fuel)?,
             FactEvent::Deleted { .. } => self.delete(current)?,
             // An aggregate restates an object that existed before the
             // commit: it cannot describe one the commit creates, and for one
@@ -750,6 +756,7 @@ impl<'r, 'a> LifecycleReplay<'r, 'a> {
         transition: &TransitionId,
         from: &str,
         to: &str,
+        fuel: &mut TurnFuel,
     ) -> Result<(), LifecycleInitRefusal> {
         let illegal = |reason: String| LifecycleInitRefusal::IllegalTransition {
             lifecycle: lifecycle.as_str().to_owned(),
@@ -778,7 +785,7 @@ impl<'r, 'a> LifecycleReplay<'r, 'a> {
                 declared.to
             )));
         }
-        check_guards::<Infallible>(self.key, replayed, &declared)
+        check_guards::<Infallible>(self.key, replayed, &declared, fuel)
             .map_err(|refusal| illegal(refusal.to_string()))?;
         replayed.insert(
             lifecycle.as_str().to_owned(),
@@ -886,7 +893,15 @@ mod stamped_replay_tests {
         written
             .entry("state".to_owned())
             .or_insert_with(|| "open".into());
-        check_first_write_lifecycles(&catalog, key, &written, &[&created], trust, None)
+        check_first_write_lifecycles(
+            &catalog,
+            key,
+            &written,
+            &[&created],
+            trust,
+            None,
+            &mut super::TurnFuel::default(),
+        )
     }
 
     fn rules_only(result: Result<(), LifecycleInitRefusal>, property: &str) -> bool {

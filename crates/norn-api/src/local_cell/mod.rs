@@ -313,24 +313,36 @@ impl LocalCell {
         let cell = self.host.cell()?;
         let reader = cell.store().read();
         let version = crate::object_routes::version_of(&reader)?;
+        let foreign = version.1.map(|(_local, foreign)| foreign);
         let identity = reader
             .active_definitions_identity()
             .map_err(Refusal::host)?;
+        let Some((def_version, digest)) = identity.as_ref() else {
+            return Err(Refusal::host("the active definitions are not installed"));
+        };
         let cached = Arc::clone(&*self.policies.read().map_err(Refusal::host)?);
-        let snapshot = if cached.needs_refresh(identity.as_ref()) {
-            let mut snapshot = match reader.installed_definitions(None).map_err(Refusal::host)? {
-                Some(installed) => PolicySnapshot::from_canonical_set(&installed.canonical_set)?,
-                None => PolicySnapshot::default(),
-            };
+        let refresh = cached.needs_refresh(identity.as_ref(), foreign);
+        let snapshot = if refresh {
+            let installed = reader
+                .installed_definitions(Some(*def_version))
+                .map_err(Refusal::host)?
+                .ok_or_else(|| Refusal::host("the active definitions are not retained"))?;
+            if installed.version != *def_version || installed.receipt_sha256 != *digest {
+                return Err(Refusal::host("the active definitions changed while read"));
+            }
+            crate::routes::verify_retained(&installed, self.scope())?;
+            let mut snapshot = PolicySnapshot::from_canonical_set(&installed.canonical_set)?;
             snapshot.identity = identity;
-            let snapshot = Arc::new(snapshot);
-            self.write_policy_snapshot(Arc::clone(&snapshot));
-            snapshot
+            snapshot.foreign_revision = foreign;
+            Arc::new(snapshot)
         } else {
             cached
         };
         if crate::object_routes::version_of(&reader)? != version {
             return Err(crate::object_routes::snapshot_moved());
+        }
+        if refresh {
+            self.write_policy_snapshot(Arc::clone(&snapshot));
         }
         Ok((version, snapshot))
     }
@@ -455,12 +467,10 @@ impl LocalCell {
             return Err(crate::actions::action_denied());
         }
         let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
-        // The call is authorized, run and fenced at this snapshot's version
-        // (`Authorizer::authority_version`), never at a version read later.
-        // The caller's own pin, if any, stays the only version in the call's
-        // identity.
+        // Bind the call to the captured policy identity. The caller's pin
+        // remains the only version in the call's idempotency identity.
         let (_data_version, snapshot) = self.prepare_read()?;
-        if snapshot.version().is_none() {
+        if snapshot.identity().is_none() {
             return Err(crate::actions::action_denied());
         }
         self.after_action_authority();

@@ -334,6 +334,7 @@ impl Actor for CellActor {
         }
         if let Err(error) = self.alarm.resync(&ctx).await {
             tracing::error!(error = %format!("{error:#}"), "alarm resync failed");
+            return Err(error.context("alarm resync failed; the actor does not start"));
         }
         Ok(())
     }
@@ -772,16 +773,7 @@ impl CellActor {
     /// Move the alarm to `at` when none is set or the set one is later.
     async fn earliest(&self, ctx: &Ctx<Self>, at: Option<u64>, now: u64) -> Result<()> {
         let Some(at) = at else { return Ok(()) };
-        let when = signed(at.max(now));
-        if self
-            .alarm
-            .get(ctx)
-            .await?
-            .is_some_and(|current| current <= when)
-        {
-            return Ok(());
-        }
-        self.alarm.set(ctx, when).await
+        self.alarm.set_earliest(ctx, signed(at.max(now))).await
     }
 
     async fn opened(&self, ctx: &Ctx<Self>, now: u64) -> Result<()> {

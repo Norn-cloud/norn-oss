@@ -171,7 +171,7 @@ function classifyLockPackages(
 
 describe("pins", () => {
   test("installed effect matches the profile pin and typescript is retired", () => {
-    expect(profile.pins.effect.version).toBe("4.0.0-rc.117")
+    expect(profile.pins.effect.version).toBe("4.2.0")
     const pkg = (name: string) =>
       JSON.parse(readFileSync(join(TOOL_ROOT, "node_modules", name, "package.json"), "utf8")) as {
         version: string
@@ -282,7 +282,7 @@ describe("runtime exports in the pinned effect version", () => {
   const probes = [...profile.admitted, ...profile.rejected]
 
   test("runtime exports agree with the declarations (no type-only ghosts)", async () => {
-    const runtime = { effect: await import("effect"), ai: await import("effect/unstable/ai") }
+    const runtime = { effect: await import("effect"), ai: await import("effect/ai") }
     for (const p of probes) {
       const [root, ...path] = p.probe.split(".")
       if (root === "norn") continue

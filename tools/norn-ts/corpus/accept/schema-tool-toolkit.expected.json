@@ -24,8 +24,8 @@
     "31:35 effect/Schema#Literal",
     "31:61 effect/Schema#Literal",
     "31:86 effect/Schema#Null",
-    "33:27 effect/unstable/ai/Tool#make",
+    "33:27 effect/ai/Tool#make",
     "34:15 effect/Schema#Struct",
-    "38:24 effect/unstable/ai/Toolkit#make"
+    "38:24 effect/ai/Toolkit#make"
   ]
 }

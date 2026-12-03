@@ -20,7 +20,7 @@ use super::types::{
 };
 use super::{
     authorize_current_target, authorize_upsert_target, check_kind, commit_effect, host_failure,
-    replay,
+    replay, replay_slot_occupied,
 };
 
 pub(super) fn upsert_stored_input(
@@ -270,7 +270,7 @@ where
         principal_inputs: None,
     };
     let recorded = host.load(&record_key).map_err(host_failure)?;
-    if !state.exists() && recorded.exists() {
+    if !state.exists() && replay_slot_occupied(&recorded) {
         // An absent target with an existing idempotency record is not a new
         // create. Recheck current state so a replay cannot bypass current
         // authorization, and preserve the not-found response for the absent

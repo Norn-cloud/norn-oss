@@ -5,8 +5,8 @@
   "identity": "Symbol identity is <package>/<declaring .d.ts path without extension>#<qualified declared name>, computed from the TypeScript checker after following import/re-export aliases. Spelling never matters.",
   "pins": {
     "effect": {
-      "version": "4.0.0-rc.117",
-      "integrity": "sha512-UUyi9QiOW4nySFIBM3KnYbNMd9EZliOdKfBcyLD0mPMPheO2fkuXS5y0opjWc9oqzlJxPQICEGm8gGw3kh9j/w==",
+      "version": "4.2.0",
+      "integrity": "sha512-F5lnrhVrAME4UWzeguo4Wi7PEKzWB9hLWa23FU1ZN5j3mY0EgJkLw0Oi+7Xu06IS+ek6Lyhop1lT3mN0+f6yvQ==",
       "license": "MIT"
     }
   },
@@ -22,7 +22,7 @@
     },
     "NORN-FLOW-SYMBOL": {
       "summary": "The name is spelled like an admitted symbol but resolves to something else (local shadowing, hostile re-export, lookalike module).",
-      "fix": "Import the admitted symbol from `effect` / `effect/unstable/ai` / `@norn/authoring`; aliases are fine, lookalikes are not."
+      "fix": "Import the admitted symbol from `effect` / `effect/ai` / `@norn/authoring`; aliases are fine, lookalikes are not."
     },
     "NORN-FLOW-TYPED-FAILURE-CATCH": {
       "summary": "JS try/catch/finally/throw. Effect typed failures never throw into the generator, so lexical catch cannot observe them.",
@@ -139,7 +139,7 @@
     "sleep": "Effect.sleep -> timer request + timer event",
     "schema": "Schema structural subset + Norn value types (Norn.decimal/ref/timestamp/date) -> EntityIR v2 properties / closed Function and action schemas",
     "ontology": "Norn.type / Norn.interfaceType -> EntityIR v2 object types and interfaces (properties from the Schema subset, links, keys, literal defaults, declared lifecycles); Norn.action -> ActionIR; Norn.access -> AccessIR; Norn.decision -> RuleIR v2; Norn.mapping -> MappingIR",
-    "tool-toolkit": "Tool / Toolkit (effect/unstable/ai) -> ActionIR projection -> MCP/OpenAPI"
+    "tool-toolkit": "Tool / Toolkit (effect/ai) -> ActionIR projection -> MCP/OpenAPI"
   },
   "admitted": [
     { "symbol": "@norn/authoring#Norn.parseDate", "probe": "norn.Norn.parseDate", "row": "ontology", "use": "call", "context": "any" },
@@ -216,7 +216,7 @@
     { "symbol": "effect/Schedule#recurs", "probe": "effect.Schedule.recurs", "row": "retry-schedule", "use": "call", "context": "retry-policy" },
     { "symbol": "effect/Schedule#spaced", "probe": "effect.Schedule.spaced", "row": "retry-schedule", "use": "call", "context": "retry-policy" },
     { "symbol": "effect/Schedule#exponential", "probe": "effect.Schedule.exponential", "row": "retry-schedule", "use": "call", "context": "retry-policy" },
-    { "symbol": "effect/Schedule#max", "probe": "effect.Schedule.max", "row": "retry-schedule", "use": "call", "context": "retry-policy", "note": "v4 replacement for the ruling's v3 `Schedule.intersect` (recur while all recur, max delay); `intersect` does not exist in 4.0.0-rc.117" },
+    { "symbol": "effect/Schedule#max", "probe": "effect.Schedule.max", "row": "retry-schedule", "use": "call", "context": "retry-policy", "note": "v4 replacement for the ruling's v3 `Schedule.intersect` (recur while all recur, max delay); `intersect` does not exist in 4.2.0" },
     { "symbol": "effect/Effect#sleep", "probe": "effect.Effect.sleep", "row": "sleep", "use": "call", "context": "flow" },
     { "symbol": "effect/Schema#Struct", "probe": "effect.Schema.Struct", "row": "schema", "use": "call", "context": "definition" },
     { "symbol": "effect/Schema#TaggedStruct", "probe": "effect.Schema.TaggedStruct", "row": "schema", "use": "call", "context": "definition" },
@@ -234,8 +234,8 @@
     { "symbol": "effect/Schema#optionalKey", "probe": "effect.Schema.optionalKey", "row": "schema", "use": "call", "context": "definition" },
     { "symbol": "effect/Schema#NullOr", "probe": "effect.Schema.NullOr", "row": "schema", "use": "call", "context": "definition" },
     { "symbol": "effect/Schema#brand", "probe": "effect.Schema.brand", "row": "schema", "use": "call", "context": "definition" },
-    { "symbol": "effect/unstable/ai/Tool#make", "probe": "ai.Tool.make", "row": "tool-toolkit", "use": "call", "context": "definition" },
-    { "symbol": "effect/unstable/ai/Toolkit#make", "probe": "ai.Toolkit.make", "row": "tool-toolkit", "use": "call", "context": "definition" }
+    { "symbol": "effect/ai/Tool#make", "probe": "ai.Tool.make", "row": "tool-toolkit", "use": "call", "context": "definition" },
+    { "symbol": "effect/ai/Toolkit#make", "probe": "ai.Toolkit.make", "row": "tool-toolkit", "use": "call", "context": "definition" }
   ],
   "rejected": [
     { "symbol": "effect/Effect#runPromise", "probe": "effect.Effect.runPromise", "code": "NORN-FLOW-UNSUPPORTED-CALL" },
@@ -329,7 +329,7 @@
     { "module": "effect/ConfigProvider", "code": "NORN-FLOW-AMBIENT" },
     { "module": "effect/Terminal", "code": "NORN-FLOW-AMBIENT" },
     { "module": "effect/Stdio", "code": "NORN-FLOW-AMBIENT" },
-    { "module": "effect/unstable/workflow/", "code": "NORN-FLOW-UNSUPPORTED-CALL", "note": "no durable engine (ruling §6)" }
+    { "module": "effect/workflow/", "code": "NORN-FLOW-UNSUPPORTED-CALL", "note": "no durable engine (ruling §6)" }
   ],
   "defaultCode": "NORN-FLOW-UNSUPPORTED-CALL",
   "reservedIntrinsics": {
