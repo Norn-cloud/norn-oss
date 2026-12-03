@@ -7,7 +7,8 @@ set -euo pipefail
 source scripts/ci/task-env.sh
 export NORN_UPSTREAM_FIXTURE_DIR="${NORN_UPSTREAM_FIXTURE_DIR:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/norn-upstream-fixtures}"
 ensure_nextest
-"${nextest[@]}" run --locked --ignore-default-filter --no-fail-fast -p norn-canonical -p norn-checker -p norn-ui-checker
+# Default-feature tests for these crates already run in native-1..3; only run
+# non-default feature combinations here.
 "${nextest[@]}" run --locked --ignore-default-filter --no-fail-fast -p norn-canonical -p norn-checker -p norn-ui-checker --features norn-canonical/preserve-order-probe
 "${nextest[@]}" run --locked --ignore-default-filter --no-fail-fast -p norn-canonical -p norn-ir -p norn-checker -p norn-ui-checker --features serde_json/arbitrary_precision
 cargo test --locked --doc -p norn-ir --features serde_json/arbitrary_precision

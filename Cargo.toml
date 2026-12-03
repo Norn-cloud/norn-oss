@@ -166,15 +166,42 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 
-# Basic optimization for workspace crates under `test`: preserves
-# debug-assertions, overflow-checks, and line-tables-only backtraces while
-# cutting CPU-bound integration test runtime (500-record page ingest, pack
-# admission, Cedar evaluation) by ~5x.
-[profile.test]
-opt-level = 1
-
+# Keep test harnesses (crates/*/tests/*.rs) at opt-level = 0 so integration
+# test binaries compile and link fast, while optimizing the hot workspace
+# library crates and inner-loop dependencies (cached in remote mbx).
+# debug-assertions and overflow-checks stay enabled everywhere.
 [profile.test.package.norn-canonical]
 opt-level = 3
+
+[profile.test.package.norn-ir]
+opt-level = 1
+
+[profile.test.package.norn-expr]
+opt-level = 1
+
+[profile.test.package.norn-datalog]
+opt-level = 1
+
+[profile.test.package.norn-authz]
+opt-level = 1
+
+[profile.test.package.norn-checker]
+opt-level = 1
+
+[profile.test.package.norn-kernel]
+opt-level = 1
+
+[profile.test.package.norn-projections]
+opt-level = 1
+
+[profile.test.package.norn-decisions]
+opt-level = 1
+
+[profile.test.package.norn-api]
+opt-level = 1
+
+[profile.test.package.norn-cell]
+opt-level = 1
 
 # Hot test-runtime dependencies: optimizing these inner-loop crates cuts
 # heavy SQLite/crypto/JSON/ZEN/Cedar test execution time without touching
