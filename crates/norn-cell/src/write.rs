@@ -112,34 +112,24 @@ fn naming_counter_attribution(
 
 fn valid_naming_counter_period(policy: norn_ir::NamingResetPolicy, period: &str) -> bool {
     let bytes = period.as_bytes();
+    let digits = |range: std::ops::Range<usize>| {
+        bytes
+            .get(range)
+            .is_some_and(|s| s.iter().all(u8::is_ascii_digit))
+    };
     match policy {
         norn_ir::NamingResetPolicy::Never => period.is_empty(),
-        norn_ir::NamingResetPolicy::Year => {
-            bytes.len() == 4 && bytes.iter().all(u8::is_ascii_digit)
-        }
+        norn_ir::NamingResetPolicy::Year => bytes.len() == 4 && digits(0..4),
         norn_ir::NamingResetPolicy::Month => {
-            bytes.len() == 7
-                && bytes.get(4) == Some(&b'-')
-                && bytes
-                    .get(0..4)
-                    .is_some_and(|year| year.iter().all(u8::is_ascii_digit))
-                && bytes
-                    .get(5..7)
-                    .is_some_and(|month| month.iter().all(u8::is_ascii_digit))
+            bytes.len() == 7 && bytes.get(4) == Some(&b'-') && digits(0..4) && digits(5..7)
         }
         norn_ir::NamingResetPolicy::Day => {
             bytes.len() == 10
                 && bytes.get(4) == Some(&b'-')
                 && bytes.get(7) == Some(&b'-')
-                && bytes
-                    .get(0..4)
-                    .is_some_and(|year| year.iter().all(u8::is_ascii_digit))
-                && bytes
-                    .get(5..7)
-                    .is_some_and(|month| month.iter().all(u8::is_ascii_digit))
-                && bytes
-                    .get(8..10)
-                    .is_some_and(|day| day.iter().all(u8::is_ascii_digit))
+                && digits(0..4)
+                && digits(5..7)
+                && digits(8..10)
         }
     }
 }
@@ -227,6 +217,8 @@ pub(crate) struct Writer<'a, E: SqlEngine> {
     legacy_outbox: bool,
     /// True only when replaying an already-committed pre-v13 export record.
     legacy_dispute_resolution: bool,
+    pub(crate) mapping_plans:
+        Option<&'a std::cell::RefCell<crate::mapping_bundle::MappingPlanCache>>,
 }
 
 impl<'a, E: SqlEngine> Writer<'a, E> {
@@ -248,6 +240,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             link_read_markings: BTreeSet::new(),
             legacy_outbox: false,
             legacy_dispute_resolution: false,
+            mapping_plans: None,
         }
     }
 
@@ -262,8 +255,12 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
     }
 
     pub(crate) const fn reader(&self) -> StoreReader<'_, E> {
-        StoreReader::new(self.conn, self.model)
-            .with_pending_digests(self.commit_seq, &self.pending_snapshot_digests)
+        let reader = StoreReader::new(self.conn, self.model)
+            .with_pending_digests(self.commit_seq, &self.pending_snapshot_digests);
+        match self.mapping_plans {
+            Some(plans) => reader.with_mapping_plans(plans),
+            None => reader,
+        }
     }
 
     pub(crate) fn commit_seq_sql(&self) -> Result<i64, CellError> {
@@ -308,6 +305,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         let mut records = Vec::new();
         let mut changed_properties = BTreeMap::new();
         let mut claim_ordinal: u64 = 0;
+        let mut claim_journal: Option<crate::link_claim_frontier_verify::JournalPass> = None;
         for write in &self.batch.writes {
             let write_inherited = self.destination_value_lineage(
                 &inherited,
@@ -402,6 +400,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                     claim_ordinal,
                     key,
                     values,
+                    &mut claim_journal,
                 )?;
                 claim_ordinal = claim_ordinal.saturating_add(1);
             }
