@@ -197,25 +197,17 @@ fn host() -> (DevHost<NativeEngine>, tempfile::TempDir) {
         store
             .install_definitions(
                 model.clone(),
-                norn_cell::InstalledDefinitionInput {
-                    canonical_set: serde_json::to_string(&definitions()).unwrap(),
-                    registry: vec![],
-                    receipt_sha256: "synthetic-transform-v1".into(),
-                    admission_receipt: None,
-                    readmission: None,
-                    diff: json!({}),
-                    installed_at: CLOCK,
-                    layout: None,
-                },
+                crate::cell_fixture::retained(
+                    serde_json::to_string(&definitions()).unwrap(),
+                    "synthetic-transform-v1",
+                    CLOCK,
+                ),
                 Some(0),
                 &key,
             )
             .unwrap();
         store
             .commit(&CommitBatch {
-                world: MAIN_WORLD.into(),
-                scope: key,
-                logical_time: CLOCK,
                 writes: vec![
                     put("shop.Customer", "c-north", &[("region", V::from("north"))]),
                     put("shop.Customer", "c-south", &[("region", V::from("south"))]),
@@ -229,7 +221,7 @@ fn host() -> (DevHost<NativeEngine>, tempfile::TempDir) {
                     link("o2", "c-north"),
                     link("o3", "c-south"),
                 ],
-                ..CommitBatch::default()
+                ..crate::cell_fixture::main_batch(key, CLOCK)
             })
             .unwrap();
     }
@@ -266,13 +258,11 @@ fn lineage_at_a_recreated_sibling_is_the_uniform_404() {
         },
     ];
     let mut commit = |tick: u64, row: FactWriteRow| {
-        store.commit(&CommitBatch {
-            world: MAIN_WORLD.into(),
-            scope: physical().key(),
-            logical_time: CLOCK.saturating_add(tick),
-            writes: vec![row],
-            ..CommitBatch::default()
-        })
+        store.commit(&crate::cell_fixture::writes(
+            physical().key(),
+            CLOCK.saturating_add(tick),
+            vec![row],
+        ))
     };
     for (tick, row) in (1_u64..).zip(rows) {
         commit(tick, row).unwrap();
@@ -652,25 +642,17 @@ fn host_with_dynamic_region_marking(
         store
             .install_definitions(
                 model.clone(),
-                norn_cell::InstalledDefinitionInput {
-                    canonical_set: serde_json::to_string(&defs).unwrap(),
-                    registry: vec![],
-                    receipt_sha256: "dynamic-transform-markings-v1".into(),
-                    admission_receipt: None,
-                    readmission: None,
-                    diff: json!({}),
-                    installed_at: CLOCK,
-                    layout: None,
-                },
+                crate::cell_fixture::retained(
+                    serde_json::to_string(&defs).unwrap(),
+                    "dynamic-transform-markings-v1",
+                    CLOCK,
+                ),
                 Some(0),
                 &key,
             )
             .unwrap();
         store
             .commit(&CommitBatch {
-                world: MAIN_WORLD.into(),
-                scope: key,
-                logical_time: CLOCK,
                 writes: vec![
                     put("shop.Customer", "c-north", &[("region", V::from("north"))]),
                     put(
@@ -691,7 +673,7 @@ fn host_with_dynamic_region_marking(
                     }))
                     .unwrap(),
                 ],
-                ..CommitBatch::default()
+                ..crate::cell_fixture::main_batch(key, CLOCK)
             })
             .unwrap();
     }
@@ -771,9 +753,6 @@ fn remove_north_customer(writer: &mut CellStore<NativeEngine>) {
     // marked customer's write lineage, then delete the unreferenced customer.
     writer
         .commit(&CommitBatch {
-            world: MAIN_WORLD.into(),
-            scope: physical().key(),
-            logical_time: CLOCK + 900,
             links: vec![LinkChange::Remove {
                 object_type: "shop.Order".into(),
                 link: "customer".into(),
@@ -781,20 +760,18 @@ fn remove_north_customer(writer: &mut CellStore<NativeEngine>) {
                 target: "c-north".into(),
                 target_type: Some("shop.Customer".into()),
             }],
-            ..CommitBatch::default()
+            ..crate::cell_fixture::main_batch(physical().key(), CLOCK + 900)
         })
         .unwrap();
     writer
-        .commit(&CommitBatch {
-            world: MAIN_WORLD.into(),
-            scope: physical().key(),
-            logical_time: CLOCK + 1_000,
-            writes: vec![FactWriteRow::Delete {
+        .commit(&crate::cell_fixture::writes(
+            physical().key(),
+            CLOCK + 1_000,
+            vec![FactWriteRow::Delete {
                 object_type: "shop.Customer".into(),
                 key: "c-north".into(),
             }],
-            ..CommitBatch::default()
-        })
+        ))
         .unwrap();
 }
 
@@ -821,9 +798,6 @@ fn stale_materialization_fixture() -> (
     // mints a real route cursor.
     writer
         .commit(&CommitBatch {
-            world: MAIN_WORLD.into(),
-            scope: physical().key(),
-            logical_time: CLOCK + 500,
             writes: vec![
                 put("shop.Customer", "c-south", &[("region", V::from("south"))]),
                 put(
@@ -833,7 +807,7 @@ fn stale_materialization_fixture() -> (
                 ),
             ],
             links: vec![link("o2", "c-south")],
-            ..CommitBatch::default()
+            ..crate::cell_fixture::main_batch(physical().key(), CLOCK + 500)
         })
         .unwrap();
     let state =
@@ -901,11 +875,8 @@ fn stale_materialization_withholds_deleted_marked_column() {
     // exact (same input digest); it must not trigger historical withholding.
     writer
         .commit(&CommitBatch {
-            world: MAIN_WORLD.into(),
-            scope: physical().key(),
-            logical_time: CLOCK + 2_000,
             events: vec![V::from_json(json!({"type": "note.recorded"})).unwrap()],
-            ..CommitBatch::default()
+            ..crate::cell_fixture::main_batch(physical().key(), CLOCK + 2_000)
         })
         .unwrap();
     let exact_page = get_transform_rows(
@@ -953,9 +924,6 @@ fn stale_materialization_reauthorizes_deleted_row_after_multi_event_commit() {
     // Commit multiple events so `revision.seq > revision.commits` before refresh.
     writer
         .commit(&CommitBatch {
-            world: MAIN_WORLD.into(),
-            scope: physical().key(),
-            logical_time: CLOCK + 500,
             writes: vec![
                 put("shop.Customer", "c-south", &[("region", V::from("south"))]),
                 put(
@@ -971,7 +939,7 @@ fn stale_materialization_reauthorizes_deleted_row_after_multi_event_commit() {
                 V::from_json(json!({"type": "note.three"})).unwrap(),
                 V::from_json(json!({"type": "note.four"})).unwrap(),
             ],
-            ..CommitBatch::default()
+            ..crate::cell_fixture::main_batch(physical().key(), CLOCK + 500)
         })
         .unwrap();
     let refreshed =

@@ -96,7 +96,11 @@ pub(crate) fn rest_catalog(systems: &[&str]) -> FixtureResult<Vec<ArtifactEnvelo
 }
 
 pub(crate) fn artifacts() -> FixtureResult<Vec<ArtifactEnvelope>> {
-    let mut set = rest_catalog(&SYSTEMS)?;
+    source_catalog(&SYSTEMS)
+}
+
+pub(crate) fn source_catalog(systems: &[&str]) -> FixtureResult<Vec<ArtifactEnvelope>> {
+    let mut set = rest_catalog(systems)?;
     for name in [
         "source.Synced.interface",
         "source.Connection.entity",

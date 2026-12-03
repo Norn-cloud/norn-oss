@@ -276,16 +276,11 @@ fn host() -> (DevHost<NativeEngine>, tempfile::TempDir) {
         store
             .install_definitions(
                 model.clone(),
-                norn_cell::InstalledDefinitionInput {
-                    canonical_set: serde_json::to_string(&definitions()).unwrap(),
-                    registry: vec![],
-                    receipt_sha256: "synthetic-studio-transform-v1".into(),
-                    admission_receipt: None,
-                    readmission: None,
-                    diff: json!({}),
-                    installed_at: 1_792_972_800_000,
-                    layout: None,
-                },
+                crate::cell_fixture::retained(
+                    serde_json::to_string(&definitions()).unwrap(),
+                    "synthetic-studio-transform-v1",
+                    1_792_972_800_000,
+                ),
                 Some(0),
                 &key,
             )
@@ -326,12 +321,9 @@ fn host() -> (DevHost<NativeEngine>, tempfile::TempDir) {
         }
         store
             .commit(&CommitBatch {
-                world: MAIN_WORLD.into(),
-                scope: key,
-                logical_time: 1_792_972_800_000,
                 writes,
                 links,
-                ..CommitBatch::default()
+                ..crate::cell_fixture::main_batch(key, 1_792_972_800_000)
             })
             .unwrap();
     }

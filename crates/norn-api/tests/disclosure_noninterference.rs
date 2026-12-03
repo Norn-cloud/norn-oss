@@ -293,21 +293,17 @@ mod tests {
         }
         store
             .commit(&CommitBatch {
-                world: MAIN_WORLD.into(),
-                scope: scope_key.to_owned(),
-                logical_time: 10,
                 writes,
                 links,
-                ..CommitBatch::default()
+                ..crate::cell_fixture::main_batch(scope_key.to_owned(), 10)
             })
             .expect("seed commit");
         if let Some(note_v2) = spec.secret_note_v2 {
             store
-                .commit(&CommitBatch {
-                    world: MAIN_WORLD.into(),
-                    scope: scope_key.to_owned(),
-                    logical_time: 15,
-                    writes: vec![FactWriteRow::Put {
+                .commit(&crate::cell_fixture::writes(
+                    scope_key.to_owned(),
+                    15,
+                    vec![FactWriteRow::Put {
                         object_type: CUSTOMER.into(),
                         key: "c1".into(),
                         values: BTreeMap::from([
@@ -316,17 +312,15 @@ mod tests {
                             ("note".into(), V::from(note_v2)),
                         ]),
                     }],
-                    ..CommitBatch::default()
-                })
+                ))
                 .expect("hidden-only note update");
         }
         for (idx, (region, email)) in spec.withheld_updates.iter().enumerate() {
             store
-                .commit(&CommitBatch {
-                    world: MAIN_WORLD.into(),
-                    scope: scope_key.to_owned(),
-                    logical_time: 20_u64.saturating_add(u64::try_from(idx).unwrap_or(0)),
-                    writes: vec![FactWriteRow::Put {
+                .commit(&crate::cell_fixture::writes(
+                    scope_key.to_owned(),
+                    20_u64.saturating_add(u64::try_from(idx).unwrap_or(0)),
+                    vec![FactWriteRow::Put {
                         object_type: CUSTOMER.into(),
                         key: "c-withheld".into(),
                         values: BTreeMap::from([
@@ -335,8 +329,7 @@ mod tests {
                             ("note".into(), V::from(spec.secret_note)),
                         ]),
                     }],
-                    ..CommitBatch::default()
-                })
+                ))
                 .expect("withheld write");
         }
     }
@@ -646,9 +639,6 @@ mod tests {
                 .expect("install");
             store
                 .commit(&CommitBatch {
-                    world: MAIN_WORLD.into(),
-                    scope: scope_key,
-                    logical_time: 10,
                     writes: vec![FactWriteRow::Put {
                         object_type: NOTE.into(),
                         key: "n1".into(),
@@ -668,7 +658,7 @@ mod tests {
                         }))
                         .expect("event"),
                     ],
-                    ..CommitBatch::default()
+                    ..crate::cell_fixture::main_batch(scope_key, 10)
                 })
                 .expect("dynamic marked write");
         }
@@ -1136,11 +1126,10 @@ mod tests {
             )
             .expect("install");
         store
-            .commit(&CommitBatch {
-                world: MAIN_WORLD.into(),
-                scope: scope_key,
-                logical_time: 10,
-                writes: vec![
+            .commit(&crate::cell_fixture::writes(
+                scope_key,
+                10,
+                vec![
                     FactWriteRow::Put {
                         object_type: ORDER.into(),
                         key: "o-open".into(),
@@ -1163,8 +1152,7 @@ mod tests {
                         ]),
                     },
                 ],
-                ..CommitBatch::default()
-            })
+            ))
             .expect("seed orders");
         let raw_head = store.verified_head().expect("head").hash;
         let host = DevHost::from_store(store, physical(), |cmd| cmd.payload.clone())

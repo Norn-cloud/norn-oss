@@ -30,120 +30,25 @@
     reason = "SOURCE-CAPTURE-1 atomic source capture regressions"
 )]
 mod tests {
+    use super::super::cursor_fault::{FaultableHost, TempDb, faultable_host};
     use super::super::rest::{self, admit_and_model, artifacts, cell_scope, secrets};
     use std::collections::BTreeMap;
-    use std::path::{Path, PathBuf};
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::path::Path;
+    use std::sync::atomic::Ordering;
 
     use norn_api::host::{DevHost, SourceCaptureError};
     use norn_api::pull::{Limits, Pull, PullProfile, Watermark, observation};
     use norn_api::sources::{RUN_LEASE_MS, Sources, Step, Trigger};
     use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
     use norn_cell::mapping_bundle::MappingInput;
-    use norn_cell::source_cursor::CursorAdvanceSpec;
-    use norn_cell::{CellError, CellStore, MappingOutcome, StoreOptions};
+    use norn_cell::source_cursor::{CursorAdvanceSpec, SourceLease};
+    use norn_cell::{CellStore, MappingOutcome, StoreOptions};
     use norn_ir::{ArtifactEnvelope, RuntimeValue};
     use serde_json::{Value, json};
 
     const RECORDED_AT: &str = "2026-11-12T12:00:00Z";
     const T0: u64 = 1_794_484_800_000;
     const SANDBOX_HOSTS: &str = "erpnext.example,odoo.example,cursor-mock";
-
-    /// Fault-injecting SQLite engine wrapper:
-    /// - `fail_cursor_write`: fails `_norn_source_cursor` writes inside
-    ///   `capture_source_page`'s `write_tx` (testing capture rollback).
-    /// - `fail_ledger_write`: fails `_norn_ledger` writes during post-capture
-    ///   canonical commit (testing post-cursor-commit recovery after reopen).
-    struct FaultEngine {
-        inner: NativeEngine,
-        fail_cursor_write: Arc<AtomicBool>,
-        fail_ledger_write: Arc<AtomicBool>,
-    }
-
-    impl SqlEngine for FaultEngine {
-        fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<(), CellError> {
-            if self.fail_cursor_write.load(Ordering::Acquire) && sql.contains("_norn_source_cursor")
-            {
-                return Err(CellError::Engine(
-                    "injected fault immediately before cursor persistence".to_owned(),
-                ));
-            }
-            if self.fail_ledger_write.load(Ordering::Acquire) && sql.contains("_norn_ledger") {
-                return Err(CellError::Engine(
-                    "injected fault after cursor commit during canonical processing".to_owned(),
-                ));
-            }
-            self.inner.execute(sql, params)
-        }
-
-        fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
-            self.inner.query(sql, params)
-        }
-
-        fn execute_batch(&self, sql: &str) -> Result<(), CellError> {
-            self.inner.execute_batch(sql)
-        }
-
-        fn transaction<T, X: From<CellError>>(
-            &self,
-            f: impl FnOnce() -> Result<T, X>,
-        ) -> Result<T, X> {
-            self.inner.transaction(f)
-        }
-
-        fn platform_table_globs(&self) -> &'static [&'static str] {
-            self.inner.platform_table_globs()
-        }
-
-        norn_cell::forward_sql_read_isolation!(inner);
-
-        fn read_cache_revision(&self) -> Result<Option<(u64, u64)>, CellError> {
-            self.inner.read_cache_revision()
-        }
-
-        fn external_data_version(&self) -> Result<Option<u64>, CellError> {
-            self.inner.external_data_version()
-        }
-
-        fn admitted(&self) -> Result<(), CellError> {
-            self.inner.admitted()
-        }
-
-        fn definition_writes<T>(
-            &self,
-            f: impl FnOnce() -> Result<T, CellError>,
-        ) -> Result<T, CellError> {
-            self.inner.definition_writes(f)
-        }
-    }
-
-    struct TempDb(PathBuf);
-
-    impl TempDb {
-        fn new(label: &str) -> Self {
-            static COUNTER: AtomicU64 = AtomicU64::new(0);
-            let id = COUNTER.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
-                "norn-b3-{label}-{}-{id}.sqlite",
-                std::process::id()
-            ));
-            drop(std::fs::remove_file(&path));
-            Self(path)
-        }
-
-        fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-
-    impl Drop for TempDb {
-        fn drop(&mut self) {
-            drop(std::fs::remove_file(&self.0));
-            drop(std::fs::remove_file(format!("{}-wal", self.0.display())));
-            drop(std::fs::remove_file(format!("{}-shm", self.0.display())));
-        }
-    }
 
     fn load_artifact(path: &str) -> ArtifactEnvelope {
         rest::artifact(path).expect("fixture artifact")
@@ -167,29 +72,8 @@ mod tests {
         set
     }
 
-    fn open_faultable_host(
-        artifacts: &[ArtifactEnvelope],
-        path: Option<&Path>,
-    ) -> (DevHost<FaultEngine>, Arc<AtomicBool>, Arc<AtomicBool>) {
-        let (model, input) = admit_and_model(artifacts).expect("admitted REST catalog");
-        let fail_cursor_write = Arc::new(AtomicBool::new(false));
-        let fail_ledger_write = Arc::new(AtomicBool::new(false));
-        let inner = match path {
-            Some(path) => NativeEngine::open(path, StoreOptions::default()).expect("sqlite file"),
-            None => NativeEngine::open_in_memory().expect("sqlite"),
-        };
-        let engine = FaultEngine {
-            inner,
-            fail_cursor_write: Arc::clone(&fail_cursor_write),
-            fail_ledger_write: Arc::clone(&fail_ledger_write),
-        };
-        let mut store = CellStore::from_engine(engine, model.clone()).expect("store");
-        let scope = cell_scope();
-        store
-            .install_definitions(model, input, Some(0), &scope.key())
-            .expect("install");
-        let host = DevHost::from_store(store, scope, |_| BTreeMap::new()).expect("host");
-        (host, fail_cursor_write, fail_ledger_write)
+    fn open_faultable_host(artifacts: &[ArtifactEnvelope], path: Option<&Path>) -> FaultableHost {
+        faultable_host(artifacts, path, true).expect("faultable REST host")
     }
 
     fn open_native_host_at(artifacts: &[ArtifactEnvelope], path: &Path) -> DevHost<NativeEngine> {
@@ -281,18 +165,37 @@ mod tests {
         (rows, next_wm)
     }
 
-    fn run_erpnext_sync<E: SqlEngine>(
+    fn cursor_advance(
+        (connection, dataset): (&str, &str),
+        lease: &SourceLease,
+        now_ms: u64,
+        next_cursor: Option<String>,
+    ) -> CursorAdvanceSpec {
+        CursorAdvanceSpec {
+            connection_id: connection.into(),
+            dataset: dataset.into(),
+            lease_id: lease.lease_id.clone(),
+            generation: lease.generation,
+            now_ms,
+            expected_previous_cursor: None,
+            next_cursor,
+            renew_ttl_ms: Some(RUN_LEASE_MS),
+        }
+    }
+
+    fn run_recorded_sync<E: SqlEngine>(
         host: &DevHost<E>,
+        connection: &str,
         sources: &mut Sources,
         profile: &PullProfile,
         now_ms: u64,
         mut pages: BTreeMap<String, (u16, Value)>,
     ) -> norn_api::sources::RunSummary {
-        let mut step = sources.step(host, "erpnext.rest", None, now_ms);
+        let mut step = sources.step(host, connection, None, now_ms);
         loop {
             match step {
                 Step::Done(summary) => return summary,
-                Step::Continue => step = sources.step(host, "erpnext.rest", None, now_ms),
+                Step::Continue => step = sources.step(host, connection, None, now_ms),
                 Step::Request(req) => {
                     let feed = profile
                         .feeds
@@ -304,7 +207,7 @@ mod tests {
                         .unwrap_or_else(|| (200, empty_page(profile, &feed.dataset)));
                     step = sources.step(
                         host,
-                        "erpnext.rest",
+                        connection,
                         Some((st, b.to_string().as_bytes())),
                         now_ms,
                     );
@@ -380,8 +283,9 @@ mod tests {
         retry
             .claim("erpnext.rest", Trigger::Manual, "user:owner@demo", retry_t)
             .expect("re-claim");
-        let summary = run_erpnext_sync(
+        let summary = run_recorded_sync(
             &host,
+            "erpnext.rest",
             &mut retry,
             &profile,
             retry_t,
@@ -412,16 +316,12 @@ mod tests {
         let lease = host
             .acquire_source_lease("erpnext.rest", "run-1", T0, RUN_LEASE_MS)
             .expect("lease");
-        let advance = CursorAdvanceSpec {
-            connection_id: "erpnext.rest".into(),
-            dataset: dataset.clone(),
-            lease_id: lease.lease_id.clone(),
-            generation: lease.generation,
-            now_ms: T0.saturating_add(1),
-            expected_previous_cursor: None,
-            next_cursor: Some(next_wm.cursor_json().expect("json")),
-            renew_ttl_ms: Some(RUN_LEASE_MS),
-        };
+        let advance = cursor_advance(
+            ("erpnext.rest", &dataset),
+            &lease,
+            T0.saturating_add(1),
+            Some(next_wm.cursor_json().expect("json")),
+        );
         let first = host
             .ingest_source_page(&rows_t0, &advance)
             .expect("first delivery");
@@ -595,16 +495,12 @@ mod tests {
         let lease = host
             .acquire_source_lease("odoo.rest", "run-mid", T0, RUN_LEASE_MS)
             .expect("lease");
-        let advance = CursorAdvanceSpec {
-            connection_id: "odoo.rest".into(),
-            dataset: dataset.clone(),
-            lease_id: lease.lease_id.clone(),
-            generation: lease.generation,
-            now_ms: T0.saturating_add(1),
-            expected_previous_cursor: None,
-            next_cursor: Some(next_wm.cursor_json().expect("json")),
-            renew_ttl_ms: Some(RUN_LEASE_MS),
-        };
+        let advance = cursor_advance(
+            ("odoo.rest", &dataset),
+            &lease,
+            T0.saturating_add(1),
+            Some(next_wm.cursor_json().expect("json")),
+        );
 
         let mut malformed = rows.clone();
         if let RuntimeValue::Object(map) = &mut malformed[1].0.input {
@@ -689,8 +585,9 @@ mod tests {
         winner_sources
             .claim("erpnext.rest", Trigger::Manual, "user:winner@demo", t_b)
             .expect("claim B");
-        let summary_b = run_erpnext_sync(
+        let summary_b = run_recorded_sync(
             &host,
+            "erpnext.rest",
             &mut winner_sources,
             &profile,
             t_b,
@@ -820,8 +717,9 @@ mod tests {
                 upgrade_t,
             )
             .expect("claim");
-        let summary = run_erpnext_sync(
+        let summary = run_recorded_sync(
             &host,
+            "erpnext.rest",
             &mut sources,
             &profile,
             upgrade_t,
@@ -844,7 +742,7 @@ mod tests {
     fn post_cursor_commit_fault_recovers_stranded_inbox_rows_after_reopen() {
         let artifacts = rest_artifacts(&[]);
         let profile = profile_of("erpnext");
-        let db = TempDb::new("post-commit-recovery");
+        let db = TempDb::new("post-commit-recovery").expect("temporary database");
 
         let captured_rows = {
             let (host, _fail_cursor, fail_ledger) =
@@ -913,8 +811,9 @@ mod tests {
                 t_recover,
             )
             .expect("claim recovery");
-        let summary = run_erpnext_sync(
+        let summary = run_recorded_sync(
             &reopened,
+            "erpnext.rest",
             &mut recovery_sources,
             &profile,
             t_recover,
@@ -973,16 +872,12 @@ mod tests {
         let lease = host
             .acquire_source_lease("erpnext.rest", "run-dispute", T0, RUN_LEASE_MS)
             .expect("lease");
-        let advance = CursorAdvanceSpec {
-            connection_id: "erpnext.rest".into(),
-            dataset: dataset.clone(),
-            lease_id: lease.lease_id.clone(),
-            generation: lease.generation,
-            now_ms: T0.saturating_add(1),
-            expected_previous_cursor: None,
-            next_cursor: Some(next_wm.cursor_json().expect("json")),
-            renew_ttl_ms: Some(RUN_LEASE_MS),
-        };
+        let advance = cursor_advance(
+            ("erpnext.rest", &dataset),
+            &lease,
+            T0.saturating_add(1),
+            Some(next_wm.cursor_json().expect("json")),
+        );
         let first = host
             .ingest_source_page(&page, &advance)
             .expect("dispute-spanning page must fall back and advance");
@@ -1042,16 +937,12 @@ mod tests {
         let lease = host
             .acquire_source_lease("erpnext.rest", "run-nt-dispute", T0, RUN_LEASE_MS)
             .expect("lease");
-        let nonterm_adv = CursorAdvanceSpec {
-            connection_id: "erpnext.rest".into(),
-            dataset,
-            lease_id: lease.lease_id,
-            generation: lease.generation,
-            now_ms: T0.saturating_add(1),
-            expected_previous_cursor: None,
-            next_cursor: None,
-            renew_ttl_ms: Some(RUN_LEASE_MS),
-        };
+        let nonterm_adv = cursor_advance(
+            ("erpnext.rest", &dataset),
+            &lease,
+            T0.saturating_add(1),
+            None,
+        );
         let nt_first = host
             .ingest_source_page(&nonterm_page, &nonterm_adv)
             .expect("nonterminal dispute fallback");
@@ -1087,16 +978,12 @@ mod tests {
         let lease = host
             .acquire_source_lease("erpnext.rest", "run-nonterm", T0, RUN_LEASE_MS)
             .expect("lease");
-        let nonterminal = CursorAdvanceSpec {
-            connection_id: "erpnext.rest".into(),
-            dataset: dataset.clone(),
-            lease_id: lease.lease_id.clone(),
-            generation: lease.generation,
-            now_ms: T0.saturating_add(1),
-            expected_previous_cursor: None,
-            next_cursor: None,
-            renew_ttl_ms: Some(RUN_LEASE_MS),
-        };
+        let nonterminal = cursor_advance(
+            ("erpnext.rest", &dataset),
+            &lease,
+            T0.saturating_add(1),
+            None,
+        );
         let first = host
             .ingest_source_page(&slice_t0, &nonterminal)
             .expect("first nonterminal page");
@@ -1212,16 +1099,12 @@ mod tests {
             .acquire_source_lease("erpnext.rest", "run-q-pace", T0, RUN_LEASE_MS)
             .expect("lease");
         let next_cursor = Some(next_wm.cursor_json().expect("json"));
-        let advance = CursorAdvanceSpec {
-            connection_id: "erpnext.rest".into(),
-            dataset: dataset.clone(),
-            lease_id: lease.lease_id.clone(),
-            generation: lease.generation,
-            now_ms: T0.saturating_add(1),
-            expected_previous_cursor: None,
-            next_cursor: next_cursor.clone(),
-            renew_ttl_ms: Some(RUN_LEASE_MS),
-        };
+        let advance = cursor_advance(
+            ("erpnext.rest", &dataset),
+            &lease,
+            T0.saturating_add(1),
+            next_cursor.clone(),
+        );
         let mut pending = host
             .capture_source_page_atomic(&two_holdings, &advance, 10)
             .expect("captured");
@@ -1285,16 +1168,12 @@ mod tests {
         let lease = host
             .acquire_source_lease("erpnext.rest", "run-dispute", T0, RUN_LEASE_MS)
             .expect("lease");
-        let advance = CursorAdvanceSpec {
-            connection_id: "erpnext.rest".into(),
-            dataset: dataset.clone(),
-            lease_id: lease.lease_id.clone(),
-            generation: lease.generation,
-            now_ms: T0.saturating_add(1),
-            expected_previous_cursor: None,
-            next_cursor: Some(next_wm.cursor_json().expect("json")),
-            renew_ttl_ms: Some(RUN_LEASE_MS),
-        };
+        let advance = cursor_advance(
+            ("erpnext.rest", &dataset),
+            &lease,
+            T0.saturating_add(1),
+            Some(next_wm.cursor_json().expect("json")),
+        );
         let norn_api::host::SourceCapturePlan::DisputeFallback(mut fallback) = host
             .capture_source_page_planned(&rows, &advance, 10)
             .expect("plan")
@@ -1663,16 +1542,12 @@ mod tests {
         let lease = host
             .acquire_source_lease("erpnext.rest", "run-q-empty", T0, RUN_LEASE_MS)
             .expect("lease");
-        let advance = CursorAdvanceSpec {
-            connection_id: "erpnext.rest".into(),
-            dataset: dataset.clone(),
-            lease_id: lease.lease_id.clone(),
-            generation: lease.generation,
-            now_ms: T0.saturating_add(1),
-            expected_previous_cursor: None,
-            next_cursor: Some(next_wm.cursor_json().expect("json")),
-            renew_ttl_ms: Some(RUN_LEASE_MS),
-        };
+        let advance = cursor_advance(
+            ("erpnext.rest", &dataset),
+            &lease,
+            T0.saturating_add(1),
+            Some(next_wm.cursor_json().expect("json")),
+        );
         let outcomes = host
             .ingest_source_page(&[bad_row], &advance)
             .expect("capture quarantined row");
@@ -1693,7 +1568,14 @@ mod tests {
         sources
             .claim("erpnext.rest", Trigger::Manual, "user:owner@demo", t1)
             .expect("claim");
-        let summary = run_erpnext_sync(&host, &mut sources, &profile, t1, BTreeMap::new());
+        let summary = run_recorded_sync(
+            &host,
+            "erpnext.rest",
+            &mut sources,
+            &profile,
+            t1,
+            BTreeMap::new(),
+        );
         assert_eq!(summary.outcome, "partial", "{summary:#?}");
         let conn = host
             .host_object("source.Connection", "erpnext.rest")
@@ -1733,7 +1615,15 @@ mod tests {
             .claim("erpnext.rest", Trigger::Manual, "user:owner@demo", t2)
             .expect("claim 2");
         assert_eq!(
-            run_erpnext_sync(&host, &mut sources, &profile, t2, BTreeMap::new()).outcome,
+            run_recorded_sync(
+                &host,
+                "erpnext.rest",
+                &mut sources,
+                &profile,
+                t2,
+                BTreeMap::new()
+            )
+            .outcome,
             "ok"
         );
     }
@@ -1786,7 +1676,7 @@ mod tests {
     #[test]
     fn legacy_v2_page_digest_replays_idempotently_across_upgrade() {
         let artifacts = rest_artifacts(&[]);
-        let db = TempDb::new("legacy-v2-digest-replay");
+        let db = TempDb::new("legacy-v2-digest-replay").expect("temporary database");
         let dataset = "Party".to_owned();
         let (rows, next_wm) = sealed_page_for("erpnext", &dataset, T0);
         let delivered: Vec<_> = rows.iter().map(|(raw, _)| raw.clone()).collect();
@@ -1795,16 +1685,12 @@ mod tests {
             let lease = host
                 .acquire_source_lease("erpnext.rest", "run-v2-upgrade", T0, RUN_LEASE_MS)
                 .expect("lease");
-            let advance = CursorAdvanceSpec {
-                connection_id: "erpnext.rest".into(),
-                dataset: dataset.clone(),
-                lease_id: lease.lease_id.clone(),
-                generation: lease.generation,
-                now_ms: T0.saturating_add(1),
-                expected_previous_cursor: None,
-                next_cursor: Some(next_wm.cursor_json().expect("json")),
-                renew_ttl_ms: Some(RUN_LEASE_MS),
-            };
+            let advance = cursor_advance(
+                ("erpnext.rest", &dataset),
+                &lease,
+                T0.saturating_add(1),
+                Some(next_wm.cursor_json().expect("json")),
+            );
             let v2_digest =
                 norn_cell::source_cursor::page_digest_v2(&advance, &delivered).expect("v2 digest");
             let norn_api::host::SourceCapturePlan::Captured(pending) = host
@@ -1870,16 +1756,12 @@ mod tests {
         let lease_a = host
             .acquire_source_lease("erpnext.a", "run-conn-a", T0, RUN_LEASE_MS)
             .expect("lease a");
-        let advance_a = CursorAdvanceSpec {
-            connection_id: "erpnext.a".into(),
-            dataset: dataset.clone(),
-            lease_id: lease_a.lease_id.clone(),
-            generation: lease_a.generation,
-            now_ms: T0,
-            expected_previous_cursor: None,
-            next_cursor: Some(next_wm.cursor_json().expect("json")),
-            renew_ttl_ms: Some(RUN_LEASE_MS),
-        };
+        let advance_a = cursor_advance(
+            ("erpnext.a", &dataset),
+            &lease_a,
+            T0,
+            Some(next_wm.cursor_json().expect("json")),
+        );
         let outcomes = host
             .ingest_source_page(&[bad_row], &advance_a)
             .expect("capture quarantined row on erpnext.a");
@@ -1916,22 +1798,7 @@ mod tests {
             sources
                 .claim(id, Trigger::Manual, "user:owner@demo", now_ms)
                 .expect("claim");
-            let mut step = sources.step(&host, id, None, now_ms);
-            loop {
-                match step {
-                    Step::Done(summary) => return summary,
-                    Step::Continue => step = sources.step(&host, id, None, now_ms),
-                    Step::Request(req) => {
-                        let feed = profile
-                            .feeds
-                            .iter()
-                            .find(|f| req.url.contains(f.request.path.as_str()))
-                            .expect("feed");
-                        let body = empty_page(&profile, &feed.dataset).to_string();
-                        step = sources.step(&host, id, Some((200, body.as_bytes())), now_ms);
-                    }
-                }
-            }
+            run_recorded_sync(&host, id, sources, &profile, now_ms, BTreeMap::new())
         };
         let sum_a = run_one(&mut sources, "erpnext.a", T0.saturating_add(10));
         assert_eq!(sum_a.outcome, "partial", "{sum_a:#?}");
@@ -1946,7 +1813,7 @@ mod tests {
     #[test]
     fn unicode_identity_bytes_fenced_in_v3_and_preserved_in_v2_replay() {
         let artifacts = rest_artifacts(&[]);
-        let db = TempDb::new("unicode-identity-replay");
+        let db = TempDb::new("unicode-identity-replay").expect("temporary database");
         let dataset = "Party".to_owned();
         let (base_rows, next_wm) = sealed_page_for("erpnext", &dataset, T0);
         let mut decomposed_rows = vec![base_rows[0].clone()];
@@ -1971,16 +1838,12 @@ mod tests {
             let lease = host
                 .acquire_source_lease("erpnext.rest", "run-decomposed", T0, RUN_LEASE_MS)
                 .expect("lease");
-            let advance = CursorAdvanceSpec {
-                connection_id: "erpnext.rest".into(),
-                dataset: dataset.clone(),
-                lease_id: lease.lease_id.clone(),
-                generation: lease.generation,
-                now_ms: T0.saturating_add(1),
-                expected_previous_cursor: None,
-                next_cursor: Some(next_wm.cursor_json().expect("json")),
-                renew_ttl_ms: Some(RUN_LEASE_MS),
-            };
+            let advance = cursor_advance(
+                ("erpnext.rest", &dataset),
+                &lease,
+                T0.saturating_add(1),
+                Some(next_wm.cursor_json().expect("json")),
+            );
             let v2_digest =
                 norn_cell::source_cursor::page_digest_v2(&advance, &delivered).expect("v2");
             let norn_api::host::SourceCapturePlan::Captured(pending) = host
@@ -2037,7 +1900,7 @@ mod tests {
     #[test]
     fn legacy_quarantine_redelivered_by_sibling_stays_attributed_to_original_connection() {
         let artifacts = rest_artifacts(&[]);
-        let db = TempDb::new("legacy-quarantine-sibling");
+        let db = TempDb::new("legacy-quarantine-sibling").expect("temporary database");
         let dataset = "Party".to_owned();
         let (rows, next_wm) = sealed_page_for("erpnext", &dataset, T0);
         let mut bad_row = rows[0].clone();
@@ -2059,16 +1922,7 @@ mod tests {
             let lease = host
                 .acquire_source_lease(conn, &format!("run-leg-{conn}"), t, RUN_LEASE_MS)
                 .expect("lease");
-            let adv = CursorAdvanceSpec {
-                connection_id: conn.into(),
-                dataset: dataset.clone(),
-                lease_id: lease.lease_id.clone(),
-                generation: lease.generation,
-                now_ms: t,
-                expected_previous_cursor: None,
-                next_cursor: Some(cursor_json.clone()),
-                renew_ttl_ms: Some(RUN_LEASE_MS),
-            };
+            let adv = cursor_advance((conn, &dataset), &lease, t, Some(cursor_json.clone()));
             let out = host
                 .ingest_source_page(std::slice::from_ref(&bad_row), &adv)
                 .expect("cap");

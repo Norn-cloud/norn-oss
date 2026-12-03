@@ -14,6 +14,11 @@
 )]
 
 // Shared test support, compiled once for every suite in this binary.
+#[path = "support/cell_fixture.rs"]
+mod cell_fixture;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "support/cursor_fault.rs"]
+mod cursor_fault;
 #[path = "support/hosted_read.rs"]
 mod hosted_read;
 #[path = "../../norn-cell/tests/query_support/mod.rs"]

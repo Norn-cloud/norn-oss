@@ -208,13 +208,11 @@ fn configured(mode: Mode) -> (DevHost<NativeEngine>, Runtime) {
     context.scope = physical().key();
     context.world = norn_cell::MAIN_WORLD.into();
     let initial = store
-        .commit(&CommitBatch {
-            world: norn_cell::MAIN_WORLD.into(),
-            scope: context.scope.clone(),
-            logical_time: CLOCK,
-            writes: fixture_writes(),
-            ..CommitBatch::default()
-        })
+        .commit(&crate::cell_fixture::writes(
+            context.scope.clone(),
+            CLOCK,
+            fixture_writes(),
+        ))
         .expect("K1");
     let receipt = initial.receipt();
     let mut cutoff = None;
@@ -236,19 +234,17 @@ fn configured(mode: Mode) -> (DevHost<NativeEngine>, Runtime) {
             }
             cutoff_receipt = Some(receipt.hash.clone());
             let corrected = store
-                .commit(&CommitBatch {
-                    world: norn_cell::MAIN_WORLD.into(),
-                    scope: context.scope.clone(),
-                    logical_time: CLOCK + 1000,
-                    writes: vec![put(
+                .commit(&crate::cell_fixture::writes(
+                    context.scope.clone(),
+                    CLOCK + 1000,
+                    vec![put(
                         "SYN-MELT-15-1",
                         75_000,
                         72_000,
                         "2026-10-23T12:01:00Z",
                         "gold",
                     )],
-                    ..CommitBatch::default()
-                })
+                ))
                 .expect("K2");
             if matches!(mode, Mode::SingleWriteCutoff) {
                 let single = corrected.receipt();
@@ -279,13 +275,11 @@ fn configured(mode: Mode) -> (DevHost<NativeEngine>, Runtime) {
             let moved = singleton_moves();
             assert_eq!(moved.len(), 3, "WEEK has three other members");
             store
-                .commit(&CommitBatch {
-                    world: norn_cell::MAIN_WORLD.into(),
-                    scope: context.scope.clone(),
-                    logical_time: CLOCK + 1000,
-                    writes: moved,
-                    ..CommitBatch::default()
-                })
+                .commit(&crate::cell_fixture::writes(
+                    context.scope.clone(),
+                    CLOCK + 1000,
+                    moved,
+                ))
                 .expect("move");
         }
         Mode::Live => {}
@@ -1032,12 +1026,9 @@ fn with_value_events(historical: bool) -> (DevHost<NativeEngine>, Runtime, Chain
     let writes = fixture_writes();
     store
         .commit(&CommitBatch {
-            world: norn_cell::MAIN_WORLD.into(),
-            scope: context.scope.clone(),
-            logical_time: CLOCK,
             events: created_events(&writes),
             writes,
-            ..CommitBatch::default()
+            ..crate::cell_fixture::main_batch(context.scope.clone(), CLOCK)
         })
         .expect("K1 with created events");
     let predecessor = store.verified_head().expect("K1 head");
@@ -1050,12 +1041,9 @@ fn with_value_events(historical: bool) -> (DevHost<NativeEngine>, Runtime, Chain
     );
     let k2 = store
         .commit(&CommitBatch {
-            world: norn_cell::MAIN_WORLD.into(),
-            scope: context.scope.clone(),
-            logical_time: CLOCK + 1000,
             events: vec![set_event(&corrected, "recovered").expect("set event")],
             writes: vec![corrected],
-            ..CommitBatch::default()
+            ..crate::cell_fixture::main_batch(context.scope.clone(), CLOCK + 1000)
         })
         .expect("K2 with a set event");
     let head = store.verified_head().expect("K2 head");
@@ -1097,12 +1085,9 @@ fn with_value_events(historical: bool) -> (DevHost<NativeEngine>, Runtime, Chain
         );
         store
             .commit(&CommitBatch {
-                world: norn_cell::MAIN_WORLD.into(),
-                scope: context.scope.clone(),
-                logical_time: CLOCK + 2000,
                 events: vec![set_event(&later, "recovered").expect("set event")],
                 writes: vec![later],
-                ..CommitBatch::default()
+                ..crate::cell_fixture::main_batch(context.scope.clone(), CLOCK + 2000)
             })
             .expect("K3 after the cutoff");
     }
@@ -1368,13 +1353,11 @@ fn the_public_lineage_handle_is_keyed_and_not_a_guessing_oracle() {
     // identically seeded store, the reader's context, every row visible.
     let (mut store, plan, _) = fixture();
     store
-        .commit(&CommitBatch {
-            world: norn_cell::MAIN_WORLD.into(),
-            scope: physical().key(),
-            logical_time: CLOCK,
-            writes: fixture_writes(),
-            ..CommitBatch::default()
-        })
+        .commit(&crate::cell_fixture::writes(
+            physical().key(),
+            CLOCK,
+            fixture_writes(),
+        ))
         .expect("K1");
     let snapshot = runtime.snapshot(&store, &plan, "reader").expect("snapshot");
     let internal = store
@@ -1472,16 +1455,11 @@ fn with_quarantine(
     store
         .install_definitions(
             model.clone(),
-            norn_cell::InstalledDefinitionInput {
-                canonical_set: serde_json::to_string(&vec![artifact]).expect("set"),
-                registry: vec![],
-                receipt_sha256: "synthetic-quality-v1".into(),
-                admission_receipt: None,
-                readmission: None,
-                diff: serde_json::json!({}),
-                installed_at: CLOCK,
-                layout: None,
-            },
+            crate::cell_fixture::retained(
+                serde_json::to_string(&vec![artifact]).expect("set"),
+                "synthetic-quality-v1",
+                CLOCK,
+            ),
             Some(0),
             &key,
         )
@@ -1697,16 +1675,11 @@ fn install_runtime_marking(store: &mut CellStore, scope: &str) {
     store
         .install_definitions(
             model,
-            norn_cell::InstalledDefinitionInput {
-                canonical_set: serde_json::to_string(&artifacts).expect("set"),
-                registry: vec![],
-                receipt_sha256: "runtime-labels".into(),
-                admission_receipt: None,
-                readmission: None,
-                diff: serde_json::json!({}),
-                installed_at: 1,
-                layout: None,
-            },
+            crate::cell_fixture::retained(
+                serde_json::to_string(&artifacts).expect("set"),
+                "runtime-labels",
+                1,
+            ),
             Some(0),
             scope,
         )
@@ -1740,9 +1713,6 @@ fn seed_marked_rows(store: &mut CellStore, scope: &str, property: &str) -> norn_
         .collect::<Vec<_>>();
     store
         .commit(&CommitBatch {
-            world: norn_cell::MAIN_WORLD.into(),
-            scope: scope.into(),
-            logical_time: CLOCK,
             writes: fixture_writes(),
             events: vec![
                 norn_ir::RuntimeValue::from_json(serde_json::json!({
@@ -1750,7 +1720,7 @@ fn seed_marked_rows(store: &mut CellStore, scope: &str, property: &str) -> norn_
                 }))
                 .expect("marked observation"),
             ],
-            ..CommitBatch::default()
+            ..crate::cell_fixture::main_batch(scope.into(), CLOCK)
         })
         .expect("commit marked rows")
         .receipt()
@@ -1760,19 +1730,17 @@ fn seed_marked_rows(store: &mut CellStore, scope: &str, property: &str) -> norn_
 fn seed_then_delete_marked_rows(store: &mut CellStore, scope: &str) -> norn_cell::Receipt {
     let cutoff = seed_marked_rows(store, scope, "metal");
     store
-        .commit(&CommitBatch {
-            world: norn_cell::MAIN_WORLD.into(),
-            scope: scope.into(),
-            logical_time: CLOCK + 1000,
-            writes: fixture_keys()
+        .commit(&crate::cell_fixture::writes(
+            scope.into(),
+            CLOCK + 1000,
+            fixture_keys()
                 .into_iter()
                 .map(|key| FactWriteRow::Delete {
                     object_type: TYPE.into(),
                     key,
                 })
                 .collect(),
-            ..CommitBatch::default()
-        })
+        ))
         .expect("K2 deletes every labelled row");
     cutoff
 }
@@ -1951,12 +1919,9 @@ fn a_question_on_a_field_whose_values_carry_a_runtime_label_is_refused_at_answer
         };
         store
             .commit(&CommitBatch {
-                world: norn_cell::MAIN_WORLD.into(),
-                scope: context.scope.clone(),
-                logical_time: CLOCK,
                 writes,
                 events,
-                ..CommitBatch::default()
+                ..crate::cell_fixture::main_batch(context.scope.clone(), CLOCK)
             })
             .expect("K1");
         let host = DevHost::from_store(store, physical(), |_| BTreeMap::new())
@@ -2180,9 +2145,6 @@ fn commit_labelled_on_second_conn(
             .expect("second connection");
         writer
             .commit(&CommitBatch {
-                world: norn_cell::MAIN_WORLD.into(),
-                scope: scope_key,
-                logical_time: CLOCK + 1000,
                 writes: vec![put(
                     "SYN-SECRET-1",
                     50_000,
@@ -2201,7 +2163,7 @@ fn commit_labelled_on_second_conn(
                     }))
                     .expect("event"),
                 ],
-                ..CommitBatch::default()
+                ..crate::cell_fixture::main_batch(scope_key, CLOCK + 1000)
             })
             .expect("concurrent labelled commit");
     })
@@ -2216,16 +2178,14 @@ fn delete_labelled_on_second_conn(
         let mut writer = CellStore::open(&path, model, norn_cell::StoreOptions::default())
             .expect("second connection");
         writer
-            .commit(&CommitBatch {
-                world: norn_cell::MAIN_WORLD.into(),
-                scope: scope_key,
-                logical_time: CLOCK + 2000,
-                writes: vec![FactWriteRow::Delete {
+            .commit(&crate::cell_fixture::writes(
+                scope_key,
+                CLOCK + 2000,
+                vec![FactWriteRow::Delete {
                     object_type: TYPE.into(),
                     key: "SYN-SECRET-1".into(),
                 }],
-                ..CommitBatch::default()
-            })
+            ))
             .expect("concurrent delete");
     })
 }
@@ -2249,13 +2209,11 @@ fn open_race_fixture(path: &std::path::Path) -> RaceFixture {
             CellStore::open(path, model.clone(), norn_cell::StoreOptions::default()).expect("db");
         install_runtime_marking(&mut store, &context.scope);
         store
-            .commit(&CommitBatch {
-                world: norn_cell::MAIN_WORLD.into(),
-                scope: context.scope.clone(),
-                logical_time: CLOCK,
-                writes: fixture_writes(),
-                ..CommitBatch::default()
-            })
+            .commit(&crate::cell_fixture::writes(
+                context.scope.clone(),
+                CLOCK,
+                fixture_writes(),
+            ))
             .expect("K1 clean rows")
             .receipt()
             .body
@@ -2475,9 +2433,6 @@ fn check_question_markings_catches_marked_measure_with_empty_groupby_and_filter(
     let keys = fixture_keys();
     store
         .commit(&CommitBatch {
-            world: norn_cell::MAIN_WORLD.into(),
-            scope: context.scope.clone(),
-            logical_time: CLOCK,
             writes: fixture_writes(),
             events: vec![
                 norn_ir::RuntimeValue::from_json(serde_json::json!({
@@ -2490,7 +2445,7 @@ fn check_question_markings_catches_marked_measure_with_empty_groupby_and_filter(
                 }))
                 .expect("event"),
             ],
-            ..CommitBatch::default()
+            ..crate::cell_fixture::main_batch(context.scope.clone(), CLOCK)
         })
         .expect("commit with marked input");
     let mut ungrouped_query = base_plan.question().clone();
@@ -2546,12 +2501,9 @@ fn seed_main_and_fork_hosts() -> ForkHostFixture {
     let main_events: Vec<_> = main_writes.iter().filter_map(created_event).collect();
     let main_commit = main_store
         .commit(&CommitBatch {
-            world: norn_cell::MAIN_WORLD.into(),
-            scope: context.scope.clone(),
-            logical_time: CLOCK,
             writes: main_writes,
             events: main_events,
-            ..CommitBatch::default()
+            ..crate::cell_fixture::main_batch(context.scope.clone(), CLOCK)
         })
         .expect("commit main rows");
     let main_head = main_store.verified_head().expect("main head");
@@ -2578,12 +2530,9 @@ fn seed_main_and_fork_hosts() -> ForkHostFixture {
     let fork_events: Vec<_> = fork_writes.iter().filter_map(created_event).collect();
     fork_store
         .commit(&CommitBatch {
-            world: norn_cell::MAIN_WORLD.into(),
-            scope: context.scope.clone(),
-            logical_time: CLOCK + 1,
             writes: fork_writes,
             events: fork_events,
-            ..CommitBatch::default()
+            ..crate::cell_fixture::main_batch(context.scope.clone(), CLOCK + 1)
         })
         .expect("commit fork row");
     let fork_head = fork_store.verified_head().expect("fork head");

@@ -1021,25 +1021,32 @@ fn items(upload: &str, key: Option<&str>) -> String {
     body.to_string()
 }
 
+fn load_items(
+    host: &DevHost<norn_cell::engine::NativeEngine>,
+    engine: &dyn norn_api::analytics_routes::Transport,
+    upload: &str,
+    key: Option<&str>,
+) -> Result<norn_api::analytics_routes::NornDatasetLoad, norn_api::refusal::Refusal> {
+    norn_api::analytics_routes::load_dataset(
+        host,
+        &scope(),
+        Some("loader"),
+        &items(upload, key),
+        &OneUpload,
+        engine,
+        EXTRACTED_AT_MS,
+    )
+}
+
 /// MANIFEST-COMMIT-1 / MANIFEST-CURRENT-1 / MANIFEST-CACHE-1: a dataset load
 /// lands two files, stores each at the object its digest names, and commits
 /// one manifest whose cache identity is made of those digests; the manifest
 /// becomes the type's current dataset.
 #[test]
 fn a_dataset_load_commits_one_manifest_of_its_stored_files() {
-    use norn_api::analytics_routes::load_dataset;
     let host = items_host(false);
     let engine = ThreeAndOne::default();
-    let loaded = load_dataset(
-        &host,
-        &scope(),
-        Some("loader"),
-        &items("u1", None),
-        &OneUpload,
-        &engine,
-        EXTRACTED_AT_MS,
-    )
-    .expect("loaded");
+    let loaded = load_items(&host, &engine, "u1", None).expect("loaded");
     let manifest = norn_api::analytics_routes::current_manifest(&host, "upload.Items")
         .expect("read")
         .expect("the current manifest");
@@ -1085,7 +1092,6 @@ fn a_dataset_load_commits_one_manifest_of_its_stored_files() {
 /// step, and the commit takes those pins, never the definitions read again.
 #[test]
 fn a_law_installed_between_landing_and_commit_refuses_the_commit() {
-    use norn_api::analytics_routes::load_dataset;
     let host = std::sync::Arc::new(items_host(false));
     let installer = std::sync::Arc::clone(&host);
     let engine = ThreeAndOne {
@@ -1108,16 +1114,7 @@ fn a_law_installed_between_landing_and_commit_refuses_the_commit() {
         })),
         ..ThreeAndOne::default()
     };
-    let refused = load_dataset(
-        &host,
-        &scope(),
-        Some("loader"),
-        &items("u1", None),
-        &OneUpload,
-        &engine,
-        EXTRACTED_AT_MS,
-    )
-    .expect_err("stale");
+    let refused = load_items(&host, &engine, "u1", None).expect_err("stale");
     assert_eq!(
         (refused.status, refused.code.as_str()),
         (409, "dataset.stale_pins")
@@ -1203,7 +1200,6 @@ fn a_mapping_pin_is_stable_under_key_reordering() {
 /// loads pause between them, so the edits are not starved of the cell.
 #[test]
 fn mapping_edits_racing_loads_never_commit_a_mixed_snapshot() {
-    use norn_api::analytics_routes::load_dataset;
     use std::sync::atomic::{AtomicBool, Ordering};
     /// Ends the loads however the edits end, a panic among them.
     struct Finished<'a>(&'a AtomicBool);
@@ -1234,15 +1230,7 @@ fn mapping_edits_racing_loads_never_commit_a_mixed_snapshot() {
         let mut committed = Vec::new();
         loop {
             let last = done.load(Ordering::SeqCst);
-            match load_dataset(
-                &host,
-                &scope(),
-                Some("loader"),
-                &items("u1", None),
-                &OneUpload,
-                &engine,
-                EXTRACTED_AT_MS,
-            ) {
+            match load_items(&host, &engine, "u1", None) {
                 Ok(_) => committed.push(
                     norn_api::analytics_routes::current_manifest(&host, "upload.Items")
                         .expect("read")
@@ -1275,60 +1263,12 @@ fn mapping_edits_racing_loads_never_commit_a_mixed_snapshot() {
     }
 }
 
-/// MANIFEST-04: a request is fingerprinted by what it asks, not by what the
-/// definitions resolve it to: an identical retry after a mapping edit keeps
-/// its first receipt and lands nothing.
-#[test]
-fn a_retry_after_a_mapping_edit_keeps_its_first_receipt() {
-    use norn_api::analytics_routes::load_dataset;
-    let host = items_host(false);
-    let engine = ThreeAndOne::default();
-    let load = || {
-        load_dataset(
-            &host,
-            &scope(),
-            Some("loader"),
-            &items("u1", Some("load-1")),
-            &OneUpload,
-            &engine,
-            EXTRACTED_AT_MS,
-        )
-    };
-    let first = load().expect("loaded");
-    let (before, _) = items_mapping_pin(&host);
-    host.install_artifacts(&[renamed_items_mapping(&host, 1)], EXTRACTED_AT_MS + 1)
-        .expect("the edit installs");
-    assert!(
-        items_mapping_pin(&host).0 > before,
-        "the mapping was edited"
-    );
-    let again = load().expect("the retry replays");
-    assert_eq!(
-        (
-            again.manifest.as_str(),
-            again.receipt.as_str(),
-            again.commit_seq
-        ),
-        (
-            first.manifest.as_str(),
-            first.receipt.as_str(),
-            first.commit_seq
-        ),
-        "the retry keeps its first receipt"
-    );
-    assert_eq!(
-        engine.landed.lock().expect("calls").len(),
-        1,
-        "a replay lands nothing"
-    );
-}
-
 /// MANIFEST-01: an answer resumes a landing only if it names that landing's
 /// whole identity; an answer of another landing of the same file (another
 /// typing) is never continued.
 #[test]
 fn an_answer_of_another_landing_is_not_continued() {
-    use norn_api::analytics_routes::{EngineAnswer, EngineCall, Transport, load_dataset};
+    use norn_api::analytics_routes::{EngineAnswer, EngineCall, Transport};
     struct Forged(ThreeAndOne, std::sync::Mutex<Option<EngineAnswer>>);
     impl Transport for Forged {
         fn capabilities(&self) -> norn_cell::analytics::EngineCapabilities {
@@ -1379,78 +1319,114 @@ fn an_answer_of_another_landing_is_not_continued() {
             body: serde_json::to_string(&forged).expect("body"),
         })),
     );
-    let loaded = load_dataset(
-        &host,
-        &scope(),
-        Some("loader"),
-        &items("u1", None),
-        &OneUpload,
-        &engine,
-        EXTRACTED_AT_MS,
-    )
-    .expect("loaded");
+    let loaded = load_items(&host, &engine, "u1", None).expect("loaded");
     assert_eq!((loaded.rows, loaded.data.sha256), (3, "cd".repeat(32)));
     assert_eq!(engine.0.landed.lock().expect("calls").len(), 1);
 }
 
-/// MANIFEST-04: a request key binds one request: a retry answers with the
-/// first receipt and lands nothing; the same key with another request is
-/// refused; a load without a key always commits, so loading an earlier file
-/// again makes it current again.
-#[test]
-fn a_request_key_binds_one_request_and_its_first_receipt() {
-    use norn_api::analytics_routes::load_dataset;
+/// MANIFEST-04: first receipt per request key, independent of later mapping
+/// revisions and of subsequent loads. Unkeyed requests always commit.
+#[derive(Clone, Copy, Debug)]
+enum LoadStep {
+    Load(&'static str, Option<&'static str>),
+    EditMapping,
+}
+
+fn assert_load_sequence(steps: &[LoadStep]) {
     let host = items_host(false);
     let engine = ThreeAndOne::default();
-    let load = |upload: &str, key: Option<&str>| {
-        load_dataset(
-            &host,
-            &scope(),
-            Some("loader"),
-            &items(upload, key),
-            &OneUpload,
-            &engine,
-            EXTRACTED_AT_MS,
-        )
-    };
-    let first = load("u1", Some("load-1")).expect("loaded");
-    let again = load("u1", Some("load-1")).expect("replayed");
-    assert_eq!(
-        (
-            again.manifest.as_str(),
-            again.receipt.as_str(),
-            again.commit_seq
-        ),
-        (
-            first.manifest.as_str(),
-            first.receipt.as_str(),
-            first.commit_seq
-        ),
-        "the same request keeps its first receipt"
-    );
-    assert_eq!(
-        engine.landed.lock().expect("calls").len(),
-        1,
-        "a replay lands nothing"
-    );
-    let other = load("u2", Some("load-1")).expect_err("another request");
-    assert_eq!(
-        (other.status, other.code.as_str()),
-        (409, "dataset.request_conflict")
-    );
-    let unkeyed = load("u1", None).expect("loaded");
-    let unkeyed_again = load("u1", None).expect("loaded");
-    assert!(
-        unkeyed_again.commit_seq > unkeyed.commit_seq,
-        "no key: every load commits"
-    );
-    assert_eq!(
-        norn_api::analytics_routes::current_manifest(&host, "upload.Items")
-            .expect("read")
-            .expect("current")
-            .commit_seq,
-        unkeyed_again.commit_seq
-    );
+    let mut bound = BTreeMap::new();
+    let mut commits = 0_usize;
+    let mut previous_seq = 0_u64;
+    for (revision, step) in (1_u64..).zip(steps) {
+        let LoadStep::Load(upload, key) = *step else {
+            let (before, _) = items_mapping_pin(&host);
+            host.install_artifacts(
+                &[renamed_items_mapping(&host, revision)],
+                EXTRACTED_AT_MS + revision,
+            )
+            .expect("install mapping edit");
+            assert!(items_mapping_pin(&host).0 > before);
+            continue;
+        };
+        let outcome = load_items(&host, &engine, upload, key);
+        match key.and_then(|key| bound.get(key)) {
+            Some((original, first)) if upload == *original => {
+                let replay = outcome.expect("identical request replays");
+                assert_eq!(
+                    (replay.manifest, replay.receipt, replay.commit_seq),
+                    *first,
+                    "the retry keeps its first receipt"
+                );
+            }
+            Some(_) => {
+                let refused = outcome.expect_err("the key names a different request");
+                assert_eq!(
+                    (refused.status, refused.code.as_str()),
+                    (409, "dataset.request_conflict")
+                );
+            }
+            None => {
+                let loaded = outcome.expect("new request commits");
+                assert!(loaded.commit_seq > previous_seq);
+                previous_seq = loaded.commit_seq;
+                let current = norn_api::analytics_routes::current_manifest(&host, "upload.Items")
+                    .expect("read")
+                    .expect("current manifest");
+                assert_eq!(current.commit_seq, loaded.commit_seq);
+                assert_eq!(current.hash, loaded.manifest);
+                commits = commits.saturating_add(1);
+                if let Some(key) = key {
+                    bound.insert(
+                        key,
+                        (upload, (loaded.manifest, loaded.receipt, loaded.commit_seq)),
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            engine.landed.lock().expect("calls").len(),
+            commits,
+            "{step:?}"
+        );
+    }
+}
+
+#[test]
+fn a_request_key_binds_one_request_and_its_first_receipt() {
+    use LoadStep::{EditMapping, Load};
+    for steps in [
+        &[
+            Load("u1", Some("load-1")),
+            EditMapping,
+            Load("u1", Some("load-1")),
+        ][..],
+        &[
+            Load("u1", Some("load-1")),
+            Load("u1", Some("load-1")),
+            Load("u2", Some("load-1")),
+            Load("u1", None),
+            Load("u1", None),
+        ],
+    ] {
+        assert_load_sequence(steps);
+    }
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(12))]
+    #[test]
+    fn dataset_requests_preserve_first_receipts_through_edits_and_reloads(
+        steps in proptest::collection::vec(proptest::sample::select(vec![
+            LoadStep::Load("u1", Some("load-1")),
+            LoadStep::Load("u2", Some("load-1")),
+            LoadStep::Load("u2", Some("load-2")),
+            LoadStep::Load("u1", None),
+            LoadStep::EditMapping,
+        ]), 1..=8),
+    ) {
+        assert_load_sequence(&steps);
+    }
 }
 
 /// MANIFEST-03 + SYNC-REPORT-1: a dataset load is decided as an observation
@@ -1516,16 +1492,7 @@ fn a_dataset_load_is_decided_as_an_observation_load_and_reported_as_its_run() {
         (422, "bulk.unsupported_marking")
     );
     assert_eq!(engine.landed.lock().expect("calls").len(), 0);
-    let loaded = load_dataset(
-        &host,
-        &scope(),
-        Some("loader"),
-        &items("u1", None),
-        &OneUpload,
-        &engine,
-        EXTRACTED_AT_MS,
-    )
-    .expect("loaded");
+    let loaded = load_items(&host, &engine, "u1", None).expect("loaded");
     assert_eq!(
         (loaded.connection_id.as_str(), loaded.rows, loaded.rejected),
         ("upload.items", 3, 1)
