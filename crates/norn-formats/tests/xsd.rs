@@ -19,14 +19,19 @@ const DOC: &[u8] = br#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xm
   <xs:complexType name="DocumentType"><xs:sequence><xs:element name="ID" type="xs:string"/><xs:element name="IssueDate" type="xs:date"/><xs:element name="Line" type="t:LineType" maxOccurs="unbounded"/></xs:sequence></xs:complexType>
   <xs:complexType name="LineType"><xs:sequence><xs:element name="ID" type="xs:string"/><xs:element name="Amount" type="xs:decimal"/></xs:sequence></xs:complexType>
 </xs:schema>"#;
-fn config() -> XsdConfig {
+fn config(files: &[XsdFile<'_>]) -> XsdConfig {
     let mut admission =
         serde_json::from_str::<OntologySource>(include_str!("fixtures/synthetic/source.json"))
             .unwrap();
-    admission.files = Some(vec![norn_ir::OntologySourceFile {
-        path: "https://example.test/synthetic-document/1.0/doc.xsd".into(),
-        sha256: norn_formats::contract::sha256_hex(DOC),
-    }]);
+    admission.files = Some(
+        files
+            .iter()
+            .map(|file| norn_ir::OntologySourceFile {
+                path: file.path.into(),
+                sha256: norn_formats::contract::sha256_hex(file.bytes),
+            })
+            .collect(),
+    );
     XsdConfig {
         admission,
         observed_at: "2026-10-21T00:00:00Z".into(),
@@ -38,20 +43,47 @@ fn xsd_document_conformance() {
         path: "https://example.test/synthetic-document/1.0/doc.xsd",
         bytes: DOC,
     }];
-    let result = support::check_conformance(&XsdReader, &files, &config(), "document");
+    let result = support::check_conformance(&XsdReader, &files, &config(&files), "document");
     let schema = result.source_schema.unwrap();
     assert_eq!(schema.datasets.len(), 2);
     assert!(schema.datasets[0].native_name.ends_with("}DocumentType"));
     assert!(schema.fields.iter().any(|f| f.name.contains("}Line@")));
     assert_eq!(result.loss_report.summary().unexplained, 0);
 }
+
+#[test]
+fn xsd_bundle_identity_preserves_unicode_spelling() {
+    let evidence = |spelling: &str| {
+        let xml = schema_with(&format!(
+            "<xs:annotation><xs:documentation>{spelling}</xs:documentation></xs:annotation>\
+             <xs:complexType name=\"R\"/>"
+        ));
+        let files = [XsdFile {
+            path: "https://example.test/synthetic-document/1.0/profile.xsd",
+            bytes: &xml,
+        }];
+        let result = XsdReader.import(&files, &config(&files));
+        assert_eq!(result.diagnostics, []);
+        result.source_schema.expect("valid bundle").raw_metadata
+    };
+    let composed = evidence("\u{00e9}");
+    let decomposed = evidence("e\u{0301}");
+    assert_eq!(composed, evidence("\u{00e9}"));
+    assert_ne!(composed.sha256, decomposed.sha256);
+    assert_ne!(composed.uri, decomposed.uri);
+    assert_eq!(
+        composed.uri,
+        format!("urn:norn:xsd-bundle:v2:sha256:{}", composed.sha256)
+    );
+}
+
 #[test]
 fn xsd_unadmitted_bytes_fail_closed_with_complete_inventory() {
     let files = [XsdFile {
         path: "https://example.test/synthetic-document/1.0/doc.xsd",
         bytes: DOC,
     }];
-    let mut c = config();
+    let mut c = config(&files);
     c.admission.files.as_mut().unwrap()[0].sha256 = "0".repeat(64);
     let result = XsdReader.import(&files, &c);
     assert!(result.source_schema.is_none());
@@ -73,23 +105,10 @@ fn xsd_dtd_rejected() {
         path: "https://example.test/synthetic-document/1.0/test.xsd",
         bytes,
     }];
-    let mut c = config();
-    c.admission.files = Some(vec![norn_ir::OntologySourceFile {
-        path: "https://example.test/synthetic-document/1.0/test.xsd".into(),
-        sha256: norn_formats::contract::sha256_hex(bytes),
-    }]);
-    let result = XsdReader.import(&files, &c);
+    let result = XsdReader.import(&files, &config(&files));
     assert!(result.source_schema.is_none());
 }
 
-fn synthetic(bytes: &[u8]) -> XsdConfig {
-    let mut c = config();
-    c.admission.files = Some(vec![norn_ir::OntologySourceFile {
-        path: "https://example.test/synthetic-document/1.0/profile.xsd".into(),
-        sha256: norn_formats::contract::sha256_hex(bytes),
-    }]);
-    c
-}
 #[test]
 fn xsd_particles_facets_and_nil_are_preserved_without_float_rounding() {
     let xml=br#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:t="urn:test" targetNamespace="urn:test" elementFormDefault="qualified">
@@ -100,7 +119,7 @@ fn xsd_particles_facets_and_nil_are_preserved_without_float_rounding() {
         path: "https://example.test/synthetic-document/1.0/profile.xsd",
         bytes: xml,
     }];
-    let result = support::check_conformance(&XsdReader, &files, &synthetic(xml), "profile");
+    let result = support::check_conformance(&XsdReader, &files, &config(&files), "profile");
     let schema = result.source_schema.as_ref().unwrap();
     let ext = serde_json::to_value(schema.extensions.as_ref().unwrap()).unwrap();
     let profile = &ext["norn.formats.xsd/0.1.0"]["profile"];
@@ -143,12 +162,12 @@ fn xsd_invalid_occurrence_and_unbound_qnames_are_rejected() {
             path: "https://example.test/synthetic-document/1.0/profile.xsd",
             bytes: xml.as_bytes(),
         }];
-        let result = XsdReader.import(&files, &synthetic(xml.as_bytes()));
+        let result = XsdReader.import(&files, &config(&files));
         assert!(result.source_schema.is_none());
         assert_eq!(
             result
                 .loss_report
-                .validate_inventory(&XsdReader.inventory(&files, &synthetic(xml.as_bytes())))
+                .validate_inventory(&XsdReader.inventory(&files, &config(&files)))
                 .len(),
             0
         );
@@ -161,7 +180,7 @@ fn xsd_external_references_are_evidence_and_never_fetched() {
         path: "https://example.test/synthetic-document/1.0/profile.xsd",
         bytes: xml,
     }];
-    let result = support::check_conformance(&XsdReader, &files, &synthetic(xml), "offline");
+    let result = support::check_conformance(&XsdReader, &files, &config(&files), "offline");
     assert!(
         result
             .loss_report
@@ -183,21 +202,12 @@ fn xsd_valid_sibling_inventory_survives_invalid_utf8() {
             bytes: &[0xff],
         },
     ];
-    let mut c = config();
-    c.admission
-        .files
-        .as_mut()
-        .unwrap()
-        .push(norn_ir::OntologySourceFile {
-            path: "https://example.test/synthetic-document/1.0/invalid.xsd".into(),
-            sha256: norn_formats::contract::sha256_hex(&[0xff]),
-        });
-    let result = XsdReader.import(&files, &c);
+    let result = XsdReader.import(&files, &config(&files));
     assert!(result.source_schema.is_none());
     assert_eq!(
         result
             .loss_report
-            .validate_inventory(&XsdReader.inventory(&files, &c))
+            .validate_inventory(&XsdReader.inventory(&files, &config(&files)))
             .len(),
         0
     );
@@ -210,7 +220,7 @@ fn xsd_large_occurrences_remain_exact_lexical_values() {
         path: "https://example.test/synthetic-document/1.0/profile.xsd",
         bytes: xml,
     }];
-    let result = support::check_conformance(&XsdReader, &files, &synthetic(xml), "large");
+    let result = support::check_conformance(&XsdReader, &files, &config(&files), "large");
     let extensions =
         serde_json::to_value(result.source_schema.unwrap().extensions.unwrap()).unwrap();
     let particles = extensions["norn.formats.xsd/0.1.0"]["profile"]["particles"]
@@ -231,7 +241,7 @@ fn xsd_annotation_attributes_are_not_schema_qnames() {
         path: "https://example.test/synthetic-document/1.0/profile.xsd",
         bytes: xml,
     }];
-    let result = support::check_conformance(&XsdReader, &files, &synthetic(xml), "annotation");
+    let result = support::check_conformance(&XsdReader, &files, &config(&files), "annotation");
     assert_eq!(result.source_schema.as_ref().unwrap().datasets.len(), 1);
     let output = result.canonical_json().unwrap();
     assert!(output.contains("https://example.test/list"));
@@ -248,7 +258,7 @@ fn xsd_canonical_checker_admission_rejects_mutable_or_unlicensed_sources() {
         bytes: xml,
     }];
     for mutation in 0..6 {
-        let mut c = synthetic(xml);
+        let mut c = config(&files);
         match mutation {
             0 => c.admission.release_id = "latest".into(),
             1 => c.admission.released_at = "2026-02-30".into(),
@@ -275,7 +285,7 @@ fn xsd_checker_rejects_missing_admission() {
         bytes: xml,
     }];
     let mut schema = XsdReader
-        .import(&files, &synthetic(xml))
+        .import(&files, &config(&files))
         .source_schema
         .unwrap();
     schema.extensions = None;
@@ -293,7 +303,7 @@ fn xsd_nested_schema_examples_cannot_define_global_elements() {
         bytes: xml,
     }];
     let result =
-        support::check_conformance(&XsdReader, &files, &synthetic(xml), "nested_annotation");
+        support::check_conformance(&XsdReader, &files, &config(&files), "nested_annotation");
     let schema = result.source_schema.unwrap();
     assert_eq!(schema.datasets.len(), 1);
     assert_eq!(schema.fields.len(), 1);
@@ -308,7 +318,7 @@ fn refusal(bytes: &[u8]) -> String {
         path: "https://example.test/synthetic-document/1.0/profile.xsd",
         bytes,
     }];
-    let result = XsdReader.import(&files, &synthetic(bytes));
+    let result = XsdReader.import(&files, &config(&files));
     assert!(
         result.source_schema.is_none(),
         "hostile input must be refused"
@@ -388,17 +398,7 @@ fn xsd_oversized_bundle_is_refused_before_parsing() {
             bytes: &chunk,
         })
         .collect();
-    let mut config = synthetic(&chunk);
-    config.admission.files = Some(
-        paths
-            .iter()
-            .map(|path| norn_ir::OntologySourceFile {
-                path: path.clone(),
-                sha256: norn_formats::contract::sha256_hex(&chunk),
-            })
-            .collect(),
-    );
-    let result = XsdReader.import(&files, &config);
+    let result = XsdReader.import(&files, &config(&files));
     assert!(result.source_schema.is_none());
     assert!(
         result
@@ -454,7 +454,7 @@ fn xsd_min_occurs_is_numeric_and_repeats_are_lists() {
         bytes: xml,
     }];
     let schema = XsdReader
-        .import(&files, &synthetic(xml))
+        .import(&files, &config(&files))
         .source_schema
         .unwrap();
     let field = |local: &str| {
@@ -486,7 +486,7 @@ fn xsd_reserved_namespaces_may_be_named_by_ordinary_attributes() {
         path: "https://example.test/synthetic-document/1.0/profile.xsd",
         bytes: xml,
     }];
-    let result = XsdReader.import(&files, &synthetic(xml));
+    let result = XsdReader.import(&files, &config(&files));
     assert_eq!(result.diagnostics, [], "{:?}", result.diagnostics);
     assert!(result.source_schema.is_some());
 }
@@ -499,7 +499,7 @@ fn xsd_nillable_elements_are_never_non_null() {
         bytes: xml,
     }];
     let schema = XsdReader
-        .import(&files, &synthetic(xml))
+        .import(&files, &config(&files))
         .source_schema
         .unwrap();
     assert_eq!(schema.fields[0].required, Some(false));
@@ -583,7 +583,7 @@ fn xsd_output_carries_each_nodes_own_declarations_only() {
         path: "https://example.test/synthetic-document/1.0/profile.xsd",
         bytes,
     }];
-    let result = XsdReader.import(&files, &synthetic(bytes));
+    let result = XsdReader.import(&files, &config(&files));
     assert_eq!(result.diagnostics, [], "{:?}", result.diagnostics);
     let output = result.canonical_json().unwrap();
     assert!(
@@ -616,7 +616,7 @@ fn xsd_prohibited_particle_is_not_repeating_and_attribute_ref_uses_attribute_spa
         path: "https://example.test/synthetic-document/1.0/profile.xsd",
         bytes: xml,
     }];
-    let result = XsdReader.import(&files, &synthetic(xml));
+    let result = XsdReader.import(&files, &config(&files));
     assert_eq!(result.diagnostics, [], "{:?}", result.diagnostics);
     let schema = result.source_schema.unwrap();
     let repeating = norn_formats::xsd::repeating_fields(&schema);

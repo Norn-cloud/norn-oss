@@ -11,14 +11,14 @@ of the skeleton guard and the CI scripts are the originals and change only here.
 
 | Pool | Label | Repository variable | Runs | Runners |
 |---|---|---|---|---|
-| Pull request | `norn-pr` | `NORN_PR_RUNNER` | `core` and `test` of same-repository pull requests by maintainers | 2, at most 3 |
-| Main | `norn-main` | `NORN_MAIN_RUNNER` | `core` and `test` of merge groups and pushes to `main`, and `nightly` | 1, at most 2 |
+| Pull request | `norn-pr` | `NORN_PR_RUNNER` | heavy `test` groups of same-repository pull requests by maintainers | 2, at most 3 |
+| Main | `norn-main` | `NORN_MAIN_RUNNER` | heavy `test` groups of merge groups, pushes to `main`, and `nightly` | 1, at most 2 |
 
 The two pools never share a VM, so a pull request head never runs where
 `main`'s jobs and their artifacts run. Together they stay within 4 runners.
-`plan`, the `cache` job, the `ci` and `nightly` verdicts, `cla` and the name
-gate always run on GitHub-hosted runners, so the required checks report even
-when no runner VM can start.
+`plan`, `core`, the `cache` job, the `ci` and `nightly` verdicts, `cla` and the
+name gate always run on GitHub-hosted runners, so fast checks never spin up a
+dedicated VM and required checks still report when no runner VM can start.
 
 ### Who reaches a pool
 
@@ -77,6 +77,7 @@ task with the version it needs (`scripts/ci/task-env.sh`).
 | mold | 3.0.0 | `taiki-e/install-action`, no fallback |
 | cargo-public-api | 0.52.0 | `scripts/ci/install-public-api.sh`, sha256-pinned |
 | Moon | 2.6.8 | `scripts/ci/install-moon.sh`, sha256-pinned |
+| mbx | 1.32.0 | `scripts/ci/install-mbx.sh`, sha256-pinned |
 | Bun | 1.4.5 | `oven-sh/setup-bun` |
 | actionlint, zizmor | 1.7.12, 1.32.0 | `scripts/ci/workflow-checks.sh`, sha256-pinned |
 | gitleaks | 8.28.0 | `scripts/ci/secret-scan.sh`, sha256-pinned |
@@ -85,17 +86,33 @@ task with the version it needs (`scripts/ci/task-env.sh`).
 `cargo-binstall` fallback may compile from source, so cargo-public-api comes
 from its `cargo-quickinstall` release archive, checked against a pinned sha256.
 
-## Moon task cache
+## Compiler and task caches
+
+### Remote Rust compiler cache (`mbx` + S3/R2 over GitHub OIDC)
+
+Heavy `test` jobs install checksum-pinned `mbx` 1.32.0 and fetch scoped S3/R2
+credentials from the configured external secret store (`NORN_OIDC_VAULT_API`)
+over GitHub OIDC (`scripts/ci/oidc-secrets.sh`):
+
+- **Writer (`main` push only):** enters the `ci-cache-writer` GitHub environment
+  (custom branch policy: `main` only), authenticates with
+  `NORN_CACHE_WRITER_{IDENTITY,PROJECT}_ID`, and runs `mbx` with
+  `MBX_REMOTE_MODE=read-write` against `s3://<bucket>/mbx-oss` (14-day object
+  lifecycle expiry).
+- **Reader (same-repo pull requests, merge groups, nightly):** authenticates
+  with repository-level `NORN_CACHE_READER_{IDENTITY,PROJECT}_ID` and
+  runs `mbx` with `MBX_REMOTE_MODE=read-only`.
+- **Fork pull requests or unconfigured runs:** receive no OIDC credentials and
+  skip the `mbx` shim cleanly so ephemeral builds never pay cold-store overhead.
+
+### Moon task cache
 
 Pull requests and merge groups restore the Moon task cache of `main` and run
 with `MOON_CACHE=read`; they never write it. A push to `main` runs with
-`MOON_CACHE=read-write`, each job hands its `.moon/cache` to the `cache` job as
-a one-day artifact, and only that job saves it to the Actions cache, after the
-test jobs and even when one fails. The workflow never cancels a push run, and
-each group's save is serialized.
-
-Follow-up: replace the Actions cache with mbx, keeping `main` as its only
-writer.
+`MOON_CACHE=read-write`, prunes stale outputs (`moon clean --lifetime "1 day"`),
+hands its `.moon/cache` to the `cache` job as a one-day artifact, and only that
+job saves it to the Actions cache, after the test jobs and even when one fails.
+The workflow never cancels a push run, and each group's save is serialized.
 
 ## Warm image
 

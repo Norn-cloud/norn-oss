@@ -474,8 +474,7 @@ fn bind_model(model: &Model, artifacts: &[ArtifactEnvelope]) -> Result<(), CellE
 impl<E: SqlEngine> CellStore<E> {
     /// Check a definition candidate against the current version and live
     /// values, under the cell's bound scope, returning the exact version/layout
-    /// preview installation would retain. This performs SQL reads only and
-    /// does not enter a transaction.
+    /// preview installation would retain. This performs SQL reads only.
     ///
     /// # Errors
     /// A version conflict, a cell bound to no scope, a model that is not the
