@@ -627,7 +627,7 @@ fn constitution_concepts_admit_on_their_own() {
 )]
 #[test]
 fn all_seven_constitution_concepts_are_bound_with_zero_pending() {
-    assert!(generator::PENDING.is_empty());
+    assert_eq!(generator::PENDING.len(), 0);
     for concept in &generator::PENDING {
         assert!(!concept.needs.is_empty() && !concept.laws.is_empty());
     }
@@ -739,10 +739,10 @@ fn c1_observation_is_never_a_change() {
 )]
 #[test]
 fn c2_time_roles_stay_separate_and_allow_forecasts() {
+    use norn_kernel::LogicalTime;
     use norn_kernel::constitution::{
         ConstitutionError, ObservationTimeRoles, PhenomenonInterval, PhenomenonTime,
     };
-    use norn_kernel::observations::LogicalTime;
     use norn_kernel::snapshot_observe::ObservationEvent;
     let at = LogicalTime::from_millis;
     let forecast = ObservationTimeRoles::new(PhenomenonTime::Instant(at(900)), at(100), at(200));
@@ -813,8 +813,8 @@ fn c3_commit_attribution_requires_verified_delegation() {
 #[test]
 fn c4_evidence_bound_to_issuer_version_digest_and_frontier() {
     use norn_ir::function::Digest;
+    use norn_kernel::LogicalTime;
     use norn_kernel::constitution::{ConstitutionError, EvidenceRef};
-    use norn_kernel::observations::LogicalTime;
     let good = Digest::from_hex(&"ab".repeat(32));
     let ev =
         EvidenceRef::new("bank", "v1", good.clone(), LogicalTime::from_millis(10)).expect("admits");
