@@ -12,7 +12,7 @@
     reason = "QUERY-ENGINE-1 engine correspondence"
 )]
 
-use super::builders::{add_link, delete_row, put_row};
+use crate::suites::builders::{add_link, delete_row, put_row};
 use norn_cell::test_door::TestCommit as _;
 use std::collections::BTreeMap;
 use std::io::Write as _;

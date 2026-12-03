@@ -11,7 +11,7 @@
     reason = "VIEW-ENGINE-1 native correspondence"
 )]
 
-use super::builders::put_row;
+use crate::suites::builders::put_row;
 use norn_cell::test_door::TestCommit as _;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
