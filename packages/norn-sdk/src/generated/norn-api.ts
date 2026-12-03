@@ -6026,6 +6026,35 @@ export interface components {
             /** @enum {string} */
             kind: "allAdmittedObjectTypes";
         };
+        /** @description A term whose rendering is locked. */
+        NornIrGlossaryLock: {
+            /**
+             * @description Whether matching distinguishes letter case.
+             * @default false
+             */
+            caseSensitive: boolean;
+            /** @description The rule applied to translations. */
+            mode: components["schemas"]["NornIrGlossaryMode"];
+            /** @description The term in the reference label. */
+            term: string;
+        };
+        /** @description How a glossary term is rendered across locales. */
+        NornIrGlossaryMode: components["schemas"]["NornIrGlossaryModeOneOf0"] | components["schemas"]["NornIrGlossaryModeOneOf1"];
+        /** @description Keep the reference term in all translations. */
+        NornIrGlossaryModeOneOf0: {
+            /** @enum {string} */
+            kind: "do_not_translate";
+        };
+        /** @description Use the specified translation in each listed locale. */
+        NornIrGlossaryModeOneOf1: {
+            byLocale: components["schemas"]["NornIrGlossaryModeOneOf1PropertyByLocale"];
+            /** @enum {string} */
+            kind: "fixed";
+        };
+        /** @description Locked translations by locale tag. */
+        NornIrGlossaryModeOneOf1PropertyByLocale: {
+            [key: string]: string;
+        };
         /** @description One grouping key. */
         NornIrGroupKey: {
             /** @description The grouped column. */
@@ -6614,13 +6643,23 @@ export interface components {
         };
         /** @description Labels for one target. */
         NornIrLabelEntry: {
+            aliases?: components["schemas"]["NornIrLabelEntryPropertyAliases"];
             /** @description Longer human-readable description per BCP 47 tag. */
             description?: components["schemas"]["NornIrLocaleText"] | null;
             /** @description Short human-readable name per BCP 47 tag; at least one, none blank. */
             label: components["schemas"]["NornIrLocaleText"];
+            plural?: components["schemas"]["NornIrLabelEntryPropertyPlural"];
             review?: components["schemas"]["NornIrLabelEntryPropertyReview"];
             /** @description The labelled definition. */
             target: components["schemas"]["NornIrLabelTarget"];
+        };
+        /** @description Alternative names per locale. */
+        NornIrLabelEntryPropertyAliases: {
+            [key: string]: string[];
+        };
+        /** @description Cardinal plural forms per locale. */
+        NornIrLabelEntryPropertyPlural: {
+            [key: string]: components["schemas"]["NornIrPluralForms"];
         };
         /**
          * @description Review state per BCP 47 tag; a tag that is not listed is reviewed.
@@ -6635,7 +6674,7 @@ export interface components {
          */
         NornIrLabelReview: "needs_review" | "reviewed";
         /** @description The canonical definition a label describes, by its language-neutral id. */
-        NornIrLabelTarget: components["schemas"]["NornIrLabelTargetOneOf0"] | components["schemas"]["NornIrLabelTargetOneOf1"] | components["schemas"]["NornIrLabelTargetOneOf2"] | components["schemas"]["NornIrLabelTargetOneOf3"] | components["schemas"]["NornIrLabelTargetOneOf4"] | components["schemas"]["NornIrLabelTargetOneOf5"] | components["schemas"]["NornIrLabelTargetOneOf6"];
+        NornIrLabelTarget: components["schemas"]["NornIrLabelTargetOneOf0"] | components["schemas"]["NornIrLabelTargetOneOf1"] | components["schemas"]["NornIrLabelTargetOneOf2"] | components["schemas"]["NornIrLabelTargetOneOf3"] | components["schemas"]["NornIrLabelTargetOneOf4"] | components["schemas"]["NornIrLabelTargetOneOf5"] | components["schemas"]["NornIrLabelTargetOneOf6"] | components["schemas"]["NornIrLabelTargetOneOf7"];
         /** @description An object type or interface, by qualified name (`sales.Invoice`). */
         NornIrLabelTargetOneOf0: {
             /** @enum {string} */
@@ -6682,11 +6721,20 @@ export interface components {
             pageId: string;
             widgetId: string;
         };
+        /** @description A UI string declared inline in this catalog. */
+        NornIrLabelTargetOneOf7: {
+            contentHash: string;
+            /** @enum {string} */
+            kind: "uiString";
+            namespace: string;
+        };
         /** @description Localized presentation labels for definitions ([`labels`]). */
         NornIrLabelsPayload: {
             /** @description One entry per target, each target at most once. */
             entries: components["schemas"]["NornIrLabelEntry"][];
             extensions?: components["schemas"]["NornIrLabelsPayloadPropertyExtensions"];
+            /** @description Locked glossary terms contributed by this layer. */
+            glossary?: components["schemas"]["NornIrGlossaryLock"][];
             /**
              * @description The form selector; always `0.1`.
              * @enum {string}
@@ -8604,6 +8652,21 @@ export interface components {
         /** @description Target concept name to source concept name. */
         NornIrPathMappingPropertyObjects: {
             [key: string]: string;
+        };
+        /** @description Locale-specific cardinal plural forms. */
+        NornIrPluralForms: {
+            /** @description The `few` plural category. */
+            few?: string | null;
+            /** @description The `many` plural category. */
+            many?: string | null;
+            /** @description The `one` plural category. */
+            one?: string | null;
+            /** @description The `other` plural category. */
+            other?: string | null;
+            /** @description The `two` plural category. */
+            two?: string | null;
+            /** @description The `zero` plural category. */
+            zero?: string | null;
         };
         /** @description One obligation of an [`ObligationPolicyRoot`]. */
         NornIrPolicyObligation: {

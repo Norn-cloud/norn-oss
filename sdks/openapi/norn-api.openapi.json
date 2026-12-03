@@ -19237,6 +19237,84 @@
         },
         "additionalProperties": false
       },
+      "NornIrGlossaryLock": {
+        "type": "object",
+        "description": "A term whose rendering is locked.",
+        "required": [
+          "term",
+          "mode"
+        ],
+        "properties": {
+          "caseSensitive": {
+            "type": "boolean",
+            "description": "Whether matching distinguishes letter case.",
+            "default": false
+          },
+          "mode": {
+            "$ref": "#/components/schemas/NornIrGlossaryMode",
+            "description": "The rule applied to translations."
+          },
+          "term": {
+            "type": "string",
+            "description": "The term in the reference label."
+          }
+        },
+        "additionalProperties": false
+      },
+      "NornIrGlossaryMode": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/NornIrGlossaryModeOneOf0"
+          },
+          {
+            "$ref": "#/components/schemas/NornIrGlossaryModeOneOf1"
+          }
+        ],
+        "description": "How a glossary term is rendered across locales."
+      },
+      "NornIrGlossaryModeOneOf0": {
+        "type": "object",
+        "description": "Keep the reference term in all translations.",
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "do_not_translate"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "NornIrGlossaryModeOneOf1": {
+        "type": "object",
+        "description": "Use the specified translation in each listed locale.",
+        "required": [
+          "kind",
+          "byLocale"
+        ],
+        "properties": {
+          "byLocale": {
+            "$ref": "#/components/schemas/NornIrGlossaryModeOneOf1PropertyByLocale"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "fixed"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "NornIrGlossaryModeOneOf1PropertyByLocale": {
+        "type": "object",
+        "description": "Locked translations by locale tag.",
+        "additionalProperties": {
+          "type": "string"
+        }
+      },
       "NornIrGroupKey": {
         "type": "object",
         "description": "One grouping key.",
@@ -20737,6 +20815,9 @@
           "label"
         ],
         "properties": {
+          "aliases": {
+            "$ref": "#/components/schemas/NornIrLabelEntryPropertyAliases"
+          },
           "description": {
             "anyOf": [
               {
@@ -20752,6 +20833,9 @@
             "$ref": "#/components/schemas/NornIrLocaleText",
             "description": "Short human-readable name per BCP 47 tag; at least one, none blank."
           },
+          "plural": {
+            "$ref": "#/components/schemas/NornIrLabelEntryPropertyPlural"
+          },
           "review": {
             "$ref": "#/components/schemas/NornIrLabelEntryPropertyReview"
           },
@@ -20761,6 +20845,23 @@
           }
         },
         "additionalProperties": false
+      },
+      "NornIrLabelEntryPropertyAliases": {
+        "type": "object",
+        "description": "Alternative names per locale.",
+        "additionalProperties": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "NornIrLabelEntryPropertyPlural": {
+        "type": "object",
+        "description": "Cardinal plural forms per locale.",
+        "additionalProperties": {
+          "$ref": "#/components/schemas/NornIrPluralForms"
+        }
       },
       "NornIrLabelEntryPropertyReview": {
         "type": "object",
@@ -20803,6 +20904,9 @@
           },
           {
             "$ref": "#/components/schemas/NornIrLabelTargetOneOf6"
+          },
+          {
+            "$ref": "#/components/schemas/NornIrLabelTargetOneOf7"
           }
         ],
         "description": "The canonical definition a label describes, by its language-neutral id."
@@ -20963,6 +21067,30 @@
         },
         "additionalProperties": false
       },
+      "NornIrLabelTargetOneOf7": {
+        "type": "object",
+        "description": "A UI string declared inline in this catalog.",
+        "required": [
+          "kind",
+          "namespace",
+          "contentHash"
+        ],
+        "properties": {
+          "contentHash": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "uiString"
+            ]
+          },
+          "namespace": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "NornIrLabelsPayload": {
         "type": "object",
         "description": "Localized presentation labels for definitions ([`labels`]).",
@@ -20980,6 +21108,13 @@
           },
           "extensions": {
             "$ref": "#/components/schemas/NornIrLabelsPayloadPropertyExtensions"
+          },
+          "glossary": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NornIrGlossaryLock"
+            },
+            "description": "Locked glossary terms contributed by this layer."
           },
           "labelsVersion": {
             "type": "string",
@@ -25588,6 +25723,55 @@
         "additionalProperties": {
           "type": "string"
         }
+      },
+      "NornIrPluralForms": {
+        "type": "object",
+        "description": "Locale-specific cardinal plural forms.",
+        "properties": {
+          "few": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The `few` plural category."
+          },
+          "many": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The `many` plural category."
+          },
+          "one": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The `one` plural category."
+          },
+          "other": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The `other` plural category."
+          },
+          "two": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The `two` plural category."
+          },
+          "zero": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The `zero` plural category."
+          }
+        },
+        "additionalProperties": false
       },
       "NornIrPolicyObligation": {
         "type": "object",
