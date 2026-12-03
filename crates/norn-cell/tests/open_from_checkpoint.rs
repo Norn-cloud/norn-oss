@@ -1386,28 +1386,7 @@ struct OneShotIoFault {
 }
 
 impl SqlEngine for OneShotIoFault {
-    norn_cell::forward_sql_read_isolation!(inner);
-    fn checkpoint_key(&self) -> Option<CheckpointKey> {
-        self.inner.checkpoint_key()
-    }
-    fn external_data_version(&self) -> Result<Option<u64>, CellError> {
-        self.inner.external_data_version()
-    }
-    fn definition_writes<T>(
-        &self,
-        f: impl FnOnce() -> Result<T, CellError>,
-    ) -> Result<T, CellError> {
-        self.inner.definition_writes(f)
-    }
-    fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<(), CellError> {
-        self.inner.execute(sql, params)
-    }
-    fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
-        self.inner.query(sql, params)
-    }
-    fn execute_batch(&self, sql: &str) -> Result<(), CellError> {
-        self.inner.execute_batch(sql)
-    }
+    crate::builders::delegate_sql_engine!(inner; execute, query, execute_batch, definition_writes, checkpoint_key, external_data_version);
     fn transaction<T, X: From<CellError>>(&self, f: impl FnOnce() -> Result<T, X>) -> Result<T, X> {
         if !self.fail_next.replace(false) {
             return self.inner.transaction(f);
@@ -1629,28 +1608,7 @@ struct NthCommitFault {
 }
 
 impl SqlEngine for NthCommitFault {
-    norn_cell::forward_sql_read_isolation!(inner);
-    fn checkpoint_key(&self) -> Option<CheckpointKey> {
-        self.inner.checkpoint_key()
-    }
-    fn external_data_version(&self) -> Result<Option<u64>, CellError> {
-        self.inner.external_data_version()
-    }
-    fn definition_writes<T>(
-        &self,
-        f: impl FnOnce() -> Result<T, CellError>,
-    ) -> Result<T, CellError> {
-        self.inner.definition_writes(f)
-    }
-    fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<(), CellError> {
-        self.inner.execute(sql, params)
-    }
-    fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
-        self.inner.query(sql, params)
-    }
-    fn execute_batch(&self, sql: &str) -> Result<(), CellError> {
-        self.inner.execute_batch(sql)
-    }
+    crate::builders::delegate_sql_engine!(inner; execute, query, execute_batch, definition_writes, checkpoint_key, external_data_version);
     fn transaction<T, X: From<CellError>>(&self, f: impl FnOnce() -> Result<T, X>) -> Result<T, X> {
         if !self.armed.get() {
             return self.inner.transaction(f);
@@ -2156,28 +2114,7 @@ struct FenceOnBeginEngine {
 }
 
 impl SqlEngine for FenceOnBeginEngine {
-    norn_cell::forward_sql_read_isolation!(inner);
-    fn checkpoint_key(&self) -> Option<CheckpointKey> {
-        self.inner.checkpoint_key()
-    }
-    fn external_data_version(&self) -> Result<Option<u64>, CellError> {
-        self.inner.external_data_version()
-    }
-    fn definition_writes<T>(
-        &self,
-        f: impl FnOnce() -> Result<T, CellError>,
-    ) -> Result<T, CellError> {
-        self.inner.definition_writes(f)
-    }
-    fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<(), CellError> {
-        self.inner.execute(sql, params)
-    }
-    fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
-        self.inner.query(sql, params)
-    }
-    fn execute_batch(&self, sql: &str) -> Result<(), CellError> {
-        self.inner.execute_batch(sql)
-    }
+    crate::builders::delegate_sql_engine!(inner; execute, query, execute_batch, definition_writes, checkpoint_key, external_data_version);
     fn transaction<T, X: From<CellError>>(&self, f: impl FnOnce() -> Result<T, X>) -> Result<T, X> {
         if self.armed.replace(false) {
             execute(
@@ -2523,22 +2460,7 @@ struct RowBoundedEngine {
 }
 
 impl SqlEngine for RowBoundedEngine {
-    norn_cell::forward_sql_read_isolation!(inner);
-    fn checkpoint_key(&self) -> Option<CheckpointKey> {
-        self.inner.checkpoint_key()
-    }
-    fn external_data_version(&self) -> Result<Option<u64>, CellError> {
-        self.inner.external_data_version()
-    }
-    fn definition_writes<T>(
-        &self,
-        f: impl FnOnce() -> Result<T, CellError>,
-    ) -> Result<T, CellError> {
-        self.inner.definition_writes(f)
-    }
-    fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<(), CellError> {
-        self.inner.execute(sql, params)
-    }
+    crate::builders::delegate_sql_engine!(inner; execute, execute_batch, transaction, definition_writes, checkpoint_key, external_data_version);
     fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
         let rows = self.inner.query(sql, params)?;
         if self.armed.get() {
@@ -2549,12 +2471,6 @@ impl SqlEngine for RowBoundedEngine {
             }
         }
         Ok(rows)
-    }
-    fn execute_batch(&self, sql: &str) -> Result<(), CellError> {
-        self.inner.execute_batch(sql)
-    }
-    fn transaction<T, X: From<CellError>>(&self, f: impl FnOnce() -> Result<T, X>) -> Result<T, X> {
-        self.inner.transaction(f)
     }
 }
 
@@ -2788,31 +2704,7 @@ fn multi_row_commits_history_scrub_stays_within_512_total_rows_per_wake() {
 struct SharedEngine(std::rc::Rc<NativeEngine>);
 
 impl SqlEngine for SharedEngine {
-    norn_cell::forward_sql_read_isolation!(0);
-    fn checkpoint_key(&self) -> Option<CheckpointKey> {
-        self.0.checkpoint_key()
-    }
-    fn external_data_version(&self) -> Result<Option<u64>, CellError> {
-        self.0.external_data_version()
-    }
-    fn definition_writes<T>(
-        &self,
-        f: impl FnOnce() -> Result<T, CellError>,
-    ) -> Result<T, CellError> {
-        self.0.definition_writes(f)
-    }
-    fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<(), CellError> {
-        self.0.execute(sql, params)
-    }
-    fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
-        self.0.query(sql, params)
-    }
-    fn execute_batch(&self, sql: &str) -> Result<(), CellError> {
-        self.0.execute_batch(sql)
-    }
-    fn transaction<T, X: From<CellError>>(&self, f: impl FnOnce() -> Result<T, X>) -> Result<T, X> {
-        self.0.transaction(f)
-    }
+    crate::builders::delegate_sql_engine!(0; execute, query, execute_batch, transaction, definition_writes, checkpoint_key, external_data_version);
 }
 
 fn step_into_quantity_live<E: SqlEngine>(store: &CellStore<E>, tail_wakes: usize) {

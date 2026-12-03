@@ -9,6 +9,7 @@
 //! The host seam ([`Directory`]) resolves the inputs from the principal it
 //! verified and the PDP, never from the call.
 
+use crate::builders::AllowAction as NoResolver;
 use std::cell::{Cell as Counter, RefCell};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -477,14 +478,6 @@ impl ActionAuthorizer for Tampered<'_> {
 }
 
 /// A host with no resolver: the trait's default.
-struct NoResolver;
-
-impl ActionAuthorizer for NoResolver {
-    fn authorize(&self, _: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
-        Ok(())
-    }
-}
-
 fn call<'a>(action: &'a ActionRoot, actor: &str, key: &str) -> TestResult<ActionCall<'a>> {
     call_with(
         action,

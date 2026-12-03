@@ -21,26 +21,8 @@ use std::{cell::Cell, rc::Rc, time::Instant};
 
 struct CountedEngine(NativeEngine, Rc<Cell<(usize, usize)>>);
 impl SqlEngine for CountedEngine {
-    norn_cell::forward_sql_read_isolation!(0);
-    fn definition_writes<T>(
-        &self,
-        f: impl FnOnce() -> Result<T, CellError>,
-    ) -> Result<T, CellError> {
-        self.0.definition_writes(f)
-    }
+    crate::builders::delegate_sql_engine!(0; execute, execute_batch, transaction, definition_writes, read_cache_revision);
 
-    fn execute(&self, sql: &str, p: &[SqlValue]) -> Result<(), CellError> {
-        self.0.execute(sql, p)
-    }
-    fn execute_batch(&self, sql: &str) -> Result<(), CellError> {
-        self.0.execute_batch(sql)
-    }
-    fn transaction<T, X: From<CellError>>(&self, f: impl FnOnce() -> Result<T, X>) -> Result<T, X> {
-        self.0.transaction(f)
-    }
-    fn read_cache_revision(&self) -> Result<Option<(u64, u64)>, CellError> {
-        self.0.read_cache_revision()
-    }
     fn query(&self, sql: &str, p: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
         let (queries, findings) = self.1.get();
         self.1.set((

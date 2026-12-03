@@ -27,6 +27,7 @@
 //!   FORK-NONINTERFERE property against main run alone.
 
 use super::common;
+use crate::builders::AllowActionAndReads as R2AllowAll;
 
 use std::cell::Cell as FlagCell;
 use std::fmt::Debug;
@@ -249,30 +250,7 @@ impl<S: LawEngine> LawEngine for CommitsAfterFault<S> {
 }
 
 impl<S: SqlEngine> SqlEngine for CommitsAfterFault<S> {
-    norn_cell::forward_sql_read_isolation!(inner);
-
-    fn read_cache_revision(&self) -> Result<Option<(u64, u64)>, CellError> {
-        self.inner.read_cache_revision()
-    }
-
-    fn definition_writes<T>(
-        &self,
-        f: impl FnOnce() -> Result<T, CellError>,
-    ) -> Result<T, CellError> {
-        self.inner.definition_writes(f)
-    }
-
-    fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<(), CellError> {
-        self.inner.execute(sql, params)
-    }
-
-    fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
-        self.inner.query(sql, params)
-    }
-
-    fn execute_batch(&self, sql: &str) -> Result<(), CellError> {
-        self.inner.execute_batch(sql)
-    }
+    crate::builders::delegate_sql_engine!(inner; execute, query, execute_batch, definition_writes, read_cache_revision);
 
     fn transaction<T, X: From<CellError>>(&self, f: impl FnOnce() -> Result<T, X>) -> Result<T, X> {
         self.inner
@@ -323,13 +301,7 @@ impl LawEngine for RestrictedEngine {
 }
 
 impl SqlEngine for RestrictedEngine {
-    norn_cell::forward_sql_read_isolation!(native);
-    fn definition_writes<T>(
-        &self,
-        f: impl FnOnce() -> Result<T, CellError>,
-    ) -> Result<T, CellError> {
-        self.native.definition_writes(f)
-    }
+    crate::builders::delegate_sql_engine!(native; definition_writes);
 
     fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<(), CellError> {
         validate_do_sql(sql, params)?;
@@ -407,22 +379,7 @@ impl<S: LawEngine> LawEngine for DoSubset<S> {
 }
 
 impl<S: SqlEngine> SqlEngine for DoSubset<S> {
-    fn platform_table_globs(&self) -> &'static [&'static str] {
-        self.0.platform_table_globs()
-    }
-
-    norn_cell::forward_sql_read_isolation!(0);
-
-    fn read_cache_revision(&self) -> Result<Option<(u64, u64)>, CellError> {
-        self.0.read_cache_revision()
-    }
-
-    fn definition_writes<T>(
-        &self,
-        f: impl FnOnce() -> Result<T, CellError>,
-    ) -> Result<T, CellError> {
-        self.0.definition_writes(f)
-    }
+    crate::builders::delegate_sql_engine!(0; transaction, definition_writes, read_cache_revision, platform_table_globs);
 
     fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<(), CellError> {
         validate_do_sql(sql, params)?;
@@ -437,10 +394,6 @@ impl<S: SqlEngine> SqlEngine for DoSubset<S> {
     fn execute_batch(&self, sql: &str) -> Result<(), CellError> {
         validate_do_sql(sql, &[])?;
         self.0.execute_batch(sql)
-    }
-
-    fn transaction<T, X: From<CellError>>(&self, f: impl FnOnce() -> Result<T, X>) -> Result<T, X> {
-        self.0.transaction(f)
     }
 }
 
@@ -3999,29 +3952,6 @@ fn r2_put_fact<S: SqlEngine>(
     cell.commit(commit).expect("seed fact");
 }
 
-struct R2AllowAll;
-
-impl norn_kernel::ActionAuthorizer for R2AllowAll {
-    fn authorize(
-        &self,
-        _: &norn_kernel::ActionAuthzRequest<'_>,
-    ) -> Result<(), norn_kernel::ActionDenial> {
-        Ok(())
-    }
-    fn authorize_read(
-        &self,
-        _: &norn_kernel::ActionReadAuthzRequest<'_>,
-    ) -> Result<(), norn_kernel::ActionDenial> {
-        Ok(())
-    }
-    fn authorize_read_type(
-        &self,
-        _: &norn_kernel::ActionReadTypeAuthzRequest<'_>,
-    ) -> Result<(), norn_kernel::ActionDenial> {
-        Ok(())
-    }
-}
-
 fn r2_turn(id: &str) -> norn_kernel::DecisionTurn {
     norn_kernel::DecisionTurn {
         id: id.to_owned(),
@@ -4645,48 +4575,13 @@ fn r2_blocker4_load_link_uses_point_sql_lookup_without_scanning_unrelated_target
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    #[derive(Debug)]
-    struct SpyEngine {
-        inner: NativeEngine,
-        queries: Rc<RefCell<Vec<String>>>,
-    }
-
-    impl SqlEngine for SpyEngine {
-        norn_cell::forward_sql_read_isolation!(inner);
-        fn read_cache_revision(&self) -> Result<Option<(u64, u64)>, CellError> {
-            self.inner.read_cache_revision()
-        }
-        fn definition_writes<T>(
-            &self,
-            f: impl FnOnce() -> Result<T, CellError>,
-        ) -> Result<T, CellError> {
-            self.inner.definition_writes(f)
-        }
-        fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<(), CellError> {
-            self.inner.execute(sql, params)
-        }
-        fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
-            self.queries.borrow_mut().push(sql.to_owned());
-            self.inner.query(sql, params)
-        }
-        fn execute_batch(&self, sql: &str) -> Result<(), CellError> {
-            self.inner.execute_batch(sql)
-        }
-        fn transaction<T, X: From<CellError>>(
-            &self,
-            f: impl FnOnce() -> Result<T, X>,
-        ) -> Result<T, X> {
-            self.inner.transaction(f)
-        }
-    }
-
     let queries = Rc::new(RefCell::new(Vec::new()));
-    let spy = SpyEngine {
+    let spy = QuerySpyEngine {
         inner: NativeEngine::open_in_memory().expect("engine"),
         queries: Rc::clone(&queries),
     };
     let store = CellStore::from_engine(spy, law_model()).expect("store");
-    let mut cell: SqliteCell<norn_kernel::FactEvent, JsonObject, JsonObject, SpyEngine> =
+    let mut cell: SqliteCell<norn_kernel::FactEvent, JsonObject, JsonObject, QuerySpyEngine> =
         SqliteCell::new(
             store,
             "org_demo/dev",
@@ -5086,34 +4981,16 @@ fn r3_blocker4_sqlite_hidden_row_past_max_items_plus_one_conceals_as_target_not_
 }
 
 #[derive(Debug)]
-struct R3SpyEngine {
+struct QuerySpyEngine {
     inner: NativeEngine,
     queries: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
 }
 
-impl SqlEngine for R3SpyEngine {
-    norn_cell::forward_sql_read_isolation!(inner);
-    fn read_cache_revision(&self) -> Result<Option<(u64, u64)>, CellError> {
-        self.inner.read_cache_revision()
-    }
-    fn definition_writes<T>(
-        &self,
-        f: impl FnOnce() -> Result<T, CellError>,
-    ) -> Result<T, CellError> {
-        self.inner.definition_writes(f)
-    }
-    fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<(), CellError> {
-        self.inner.execute(sql, params)
-    }
+impl SqlEngine for QuerySpyEngine {
+    crate::builders::delegate_sql_engine!(inner; execute, execute_batch, transaction, definition_writes, read_cache_revision);
     fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
         self.queries.borrow_mut().push(sql.to_owned());
         self.inner.query(sql, params)
-    }
-    fn execute_batch(&self, sql: &str) -> Result<(), CellError> {
-        self.inner.execute_batch(sql)
-    }
-    fn transaction<T, X: From<CellError>>(&self, f: impl FnOnce() -> Result<T, X>) -> Result<T, X> {
-        self.inner.transaction(f)
     }
 }
 
@@ -5128,12 +5005,12 @@ fn r3_blocker5_from_one_cardinality_uses_bounded_sql_proof() {
     ]))
     .expect("defs");
     let queries = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-    let spy = R3SpyEngine {
+    let spy = QuerySpyEngine {
         inner: NativeEngine::open_in_memory().expect("engine"),
         queries: std::rc::Rc::clone(&queries),
     };
     let store = CellStore::from_engine(spy, common::model_of(&defs)).expect("store");
-    let mut cell: SqliteCell<norn_kernel::FactEvent, JsonObject, JsonObject, R3SpyEngine> =
+    let mut cell: SqliteCell<norn_kernel::FactEvent, JsonObject, JsonObject, QuerySpyEngine> =
         SqliteCell::new(
             store,
             "org_demo/dev",
@@ -5729,32 +5606,41 @@ impl norn_kernel::ActionAuthorizer for ReferenceLineageAllowAll {
     }
 }
 
-fn create_ifc_fixture(
-    laws: &[norn_ir::ArtifactEnvelope],
-) -> (
-    norn_cell::Model,
-    SqliteCell<norn_kernel::FactEvent, JsonObject, JsonObject>,
-) {
+type IfcCell = SqliteCell<norn_kernel::FactEvent, JsonObject, JsonObject>;
+
+fn leave_ifc_fixture(stamped: bool, laws: &[norn_ir::ArtifactEnvelope]) -> (Model, IfcCell) {
+    let mut employee_properties = vec![
+        json!({"id": "id", "type": {"kind": "text"}}),
+        json!({"id": "status", "type": {"kind": "text"}}),
+    ];
+    let marking = if stamped { "pii.ssn" } else { "pii" };
+    employee_properties
+        .push(json!({"id": "national_id", "type": {"kind": "text"}, "markings": [marking]}));
+    let mut leave_properties = vec![
+        json!({"id": "id", "type": {"kind": "text"}}),
+        json!({"id": "employee_id", "type": {"kind": "text"}}),
+    ];
+    if !stamped {
+        employee_properties.push(
+            json!({"id": "summary", "type": {"kind": "text"}, "computed": "self.national_id"}),
+        );
+        leave_properties.push(json!({"id": "kind", "type": {"kind": "text"}}));
+    }
+    leave_properties.push(json!({"id": "days", "type": {"kind": "integer"}}));
+    if stamped {
+        leave_properties
+            .push(json!({"id": "created_by", "type": {"kind": "text"}, "protected": true}));
+    }
     let mut defs: Vec<norn_ir::ObjectTypeDef> = serde_json::from_value(json!([
         {
             "name": "hr.Employee",
             "identity": [{"name": "primary", "properties": ["id"]}],
-            "properties": [
-                {"id": "id", "type": {"kind": "text"}},
-                {"id": "status", "type": {"kind": "text"}},
-                {"id": "national_id", "type": {"kind": "text"}, "markings": ["pii"]},
-                {"id": "summary", "type": {"kind": "text"}, "computed": "self.national_id"}
-            ]
+            "properties": employee_properties
         },
         {
             "name": "hr.LeaveRequest",
             "identity": [{"name": "primary", "properties": ["id"]}],
-            "properties": [
-                {"id": "id", "type": {"kind": "text"}},
-                {"id": "employee_id", "type": {"kind": "text"}},
-                {"id": "kind", "type": {"kind": "text"}},
-                {"id": "days", "type": {"kind": "integer"}}
-            ],
+            "properties": leave_properties,
             "links": [{
                 "id": "employee",
                 "target": "hr.Employee",
@@ -5786,6 +5672,14 @@ fn create_ifc_fixture(
     )]))
     .expect("seed employee");
     (model, cell)
+}
+
+fn create_ifc_fixture(laws: &[norn_ir::ArtifactEnvelope]) -> (Model, IfcCell) {
+    leave_ifc_fixture(false, laws)
+}
+
+fn stamped_ifc_fixture(laws: &[norn_ir::ArtifactEnvelope]) -> (Model, IfcCell) {
+    leave_ifc_fixture(true, laws)
 }
 
 fn create_ifc_action(
@@ -6095,64 +5989,6 @@ fn create_only_field_level_ifc_closes_link_law_covert_channel_and_stays_fail_clo
         &ReferenceLineageAllowAll,
     )
     .expect("unmarked LAW-LINK-1 read must allow createLinks");
-}
-
-fn stamped_ifc_fixture(
-    laws: &[norn_ir::ArtifactEnvelope],
-) -> (
-    norn_cell::Model,
-    SqliteCell<norn_kernel::FactEvent, JsonObject, JsonObject>,
-) {
-    let mut defs: Vec<norn_ir::ObjectTypeDef> = serde_json::from_value(json!([
-        {
-            "name": "hr.Employee",
-            "identity": [{"name": "primary", "properties": ["id"]}],
-            "properties": [
-                {"id": "id", "type": {"kind": "text"}},
-                {"id": "status", "type": {"kind": "text"}},
-                {"id": "national_id", "type": {"kind": "text"}, "markings": ["pii.ssn"]}
-            ]
-        },
-        {
-            "name": "hr.LeaveRequest",
-            "identity": [{"name": "primary", "properties": ["id"]}],
-            "properties": [
-                {"id": "id", "type": {"kind": "text"}},
-                {"id": "employee_id", "type": {"kind": "text"}},
-                {"id": "days", "type": {"kind": "integer"}},
-                {"id": "created_by", "type": {"kind": "text"}, "protected": true}
-            ],
-            "links": [{
-                "id": "employee",
-                "target": "hr.Employee",
-                "cardinality": {"to": "one", "from": "many"}
-            }]
-        }
-    ]))
-    .expect("stamped hr defs");
-    defs.push(r2_action_call_type());
-    let model = common::model_of(&defs)
-        .with_governing_laws(laws)
-        .expect("law model");
-    let store = CellStore::open_in_memory(model.clone()).expect("store");
-    let mut cell: SqliteCell<norn_kernel::FactEvent, JsonObject, JsonObject> = SqliteCell::new(
-        store,
-        "org_demo/dev",
-        |cmd: &norn_kernel::Command<JsonObject>| cmd.payload.clone(),
-    )
-    .expect("cell");
-    cell.commit(w_commit(vec![fw_put(
-        FactKey::new("hr.Employee", "E1"),
-        FactVersion(0),
-        serde_json::from_value(json!({
-            "id": "E1",
-            "status": "active",
-            "national_id": "123-45-6789"
-        }))
-        .expect("employee values"),
-    )]))
-    .expect("seed employee");
-    (model, cell)
 }
 
 fn stamped_ifc_action(

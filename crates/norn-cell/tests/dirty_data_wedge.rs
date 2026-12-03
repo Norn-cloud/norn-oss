@@ -45,9 +45,8 @@ mod wedge {
         ObjectTypeDef, PropertyTypeDef, QuestionIR, RuntimeObject, RuntimeValue,
     };
     use norn_kernel::{
-        ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionDenial, ActionReadAuthzRequest,
-        ActionReadTypeAuthzRequest, DecisionTurn, FactEvent, LogicalTime, ObservationEvent,
-        ObservationId, Observed, commit_action,
+        ActionCall, DecisionTurn, FactEvent, LogicalTime, ObservationEvent, ObservationId,
+        Observed, commit_action,
     };
     use serde_json::{Value, json};
 
@@ -1290,21 +1289,7 @@ mod wedge {
         assert!(matches!(refused, Err(CellError::TemporalLeakage)));
     }
 
-    struct AllowAll;
-    impl ActionAuthorizer for AllowAll {
-        fn authorize_read(&self, _: &ActionReadAuthzRequest<'_>) -> Result<(), ActionDenial> {
-            Ok(())
-        }
-        fn authorize_read_type(
-            &self,
-            _: &ActionReadTypeAuthzRequest<'_>,
-        ) -> Result<(), ActionDenial> {
-            Ok(())
-        }
-        fn authorize(&self, _: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
-            Ok(())
-        }
-    }
+    use crate::builders::AllowActionAndReads as AllowAll;
 
     fn envelope(id: &str, kind: &str, ns: &str, payload: Value, deps: Value) -> ArtifactEnvelope {
         let mut object = json!({

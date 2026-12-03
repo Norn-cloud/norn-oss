@@ -6,6 +6,7 @@
 //! fork rows, pages, or receipts into `main`.
 
 use super::builders::install_input;
+use crate::builders::AllowActionAndReads as AllowAll;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -68,22 +69,6 @@ fn scope_map() -> BTreeMap<String, String> {
 
 fn json_obj(value: Value) -> Result<JsonObject, String> {
     serde_json::from_value(value).map_err(|error| format!("json object: {error}"))
-}
-
-struct AllowAll;
-
-impl ActionAuthorizer for AllowAll {
-    fn authorize_read(&self, _: &ActionReadAuthzRequest<'_>) -> Result<(), ActionDenial> {
-        Ok(())
-    }
-
-    fn authorize_read_type(&self, _: &ActionReadTypeAuthzRequest<'_>) -> Result<(), ActionDenial> {
-        Ok(())
-    }
-
-    fn authorize(&self, _: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
-        Ok(())
-    }
 }
 
 struct DenyActor {

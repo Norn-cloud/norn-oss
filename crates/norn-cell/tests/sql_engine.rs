@@ -190,16 +190,7 @@ impl MeasuredEngine {
 }
 
 impl SqlEngine for MeasuredEngine {
-    norn_cell::forward_sql_read_isolation!(native);
-    fn external_data_version(&self) -> Result<Option<u64>, CellError> {
-        self.native.external_data_version()
-    }
-    fn definition_writes<T>(
-        &self,
-        f: impl FnOnce() -> Result<T, CellError>,
-    ) -> Result<T, CellError> {
-        self.native.definition_writes(f)
-    }
+    crate::builders::delegate_sql_engine!(native; execute_batch, transaction, definition_writes, external_data_version);
 
     fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<(), CellError> {
         self.note_values(params);
@@ -235,14 +226,6 @@ impl SqlEngine for MeasuredEngine {
         self.largest_query
             .set(self.largest_query.get().max(rows.len()));
         Ok(rows)
-    }
-
-    fn execute_batch(&self, sql: &str) -> Result<(), CellError> {
-        self.native.execute_batch(sql)
-    }
-
-    fn transaction<T, X: From<CellError>>(&self, f: impl FnOnce() -> Result<T, X>) -> Result<T, X> {
-        self.native.transaction(f)
     }
 }
 
@@ -1170,26 +1153,7 @@ impl SqlEngine for PlatformTables {
     fn platform_table_globs(&self) -> &'static [&'static str] {
         &["_cf_*", "__cf_*"]
     }
-    norn_cell::forward_sql_read_isolation!(0);
-    fn definition_writes<T>(
-        &self,
-        f: impl FnOnce() -> Result<T, CellError>,
-    ) -> Result<T, CellError> {
-        self.0.definition_writes(f)
-    }
-
-    fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<(), CellError> {
-        self.0.execute(sql, params)
-    }
-    fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
-        self.0.query(sql, params)
-    }
-    fn execute_batch(&self, sql: &str) -> Result<(), CellError> {
-        self.0.execute_batch(sql)
-    }
-    fn transaction<T, X: From<CellError>>(&self, f: impl FnOnce() -> Result<T, X>) -> Result<T, X> {
-        self.0.transaction(f)
-    }
+    crate::builders::delegate_sql_engine!(0; execute, query, execute_batch, transaction, definition_writes);
 }
 
 #[test]

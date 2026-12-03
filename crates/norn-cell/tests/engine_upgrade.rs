@@ -1774,20 +1774,11 @@ impl Racing {
 }
 
 impl SqlEngine for Racing {
-    norn_cell::forward_sql_read_isolation!(inner);
-    fn definition_writes<T>(
-        &self,
-        f: impl FnOnce() -> Result<T, CellError>,
-    ) -> Result<T, CellError> {
-        self.inner.definition_writes(f)
-    }
+    crate::builders::delegate_sql_engine!(inner; query, definition_writes);
 
     fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<(), CellError> {
         self.count_ddl(sql);
         self.inner.execute(sql, params)
-    }
-    fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
-        self.inner.query(sql, params)
     }
     fn execute_batch(&self, sql: &str) -> Result<(), CellError> {
         self.count_ddl(sql);
@@ -1874,26 +1865,7 @@ fn provisioning_admits_and_upgrades_inside_its_transaction() {
 struct RcEngine(std::rc::Rc<Racing>);
 
 impl SqlEngine for RcEngine {
-    norn_cell::forward_sql_read_isolation!(0);
-    fn definition_writes<T>(
-        &self,
-        f: impl FnOnce() -> Result<T, CellError>,
-    ) -> Result<T, CellError> {
-        self.0.definition_writes(f)
-    }
-
-    fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<(), CellError> {
-        self.0.execute(sql, params)
-    }
-    fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
-        self.0.query(sql, params)
-    }
-    fn execute_batch(&self, sql: &str) -> Result<(), CellError> {
-        self.0.execute_batch(sql)
-    }
-    fn transaction<T, X: From<CellError>>(&self, f: impl FnOnce() -> Result<T, X>) -> Result<T, X> {
-        self.0.transaction(f)
-    }
+    crate::builders::delegate_sql_engine!(0; execute, query, execute_batch, transaction, definition_writes);
 }
 
 /// U5: a fork admits the copied snapshot's storage version before it reads

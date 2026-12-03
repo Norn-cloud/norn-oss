@@ -905,56 +905,69 @@ fn changed_invariant_scans_temporal_only_contracts_for_invalid_live_values() {
 }
 
 #[test]
-fn removing_a_property_with_live_values_refuses_the_migration() {
-    let original = model(true);
-    let mut store = seeded(&original, "v1");
-    store.put_at(put("Alpha", Some("live")), 2);
-
+fn removing_live_schema_refuses_atomically() {
     let candidate = model(false);
-    assert_mig_refused(store.try_inst(&candidate, "v2", 3, Some(1)));
-    assert_eq!(store.defs(None).map(|set| set.version), Some(1));
-    assert_eq!(store.ledger_ok().commits, 2);
-}
-
-#[test]
-fn removing_a_type_with_live_rows_refuses_without_committing() {
-    let original = model_from_json(vec![
+    let with_type = model_from_json(vec![
         item_type(vec![json!({"id":"name", "type":{"kind":"text"}})]),
         json!({ "name":"defs.Other", "properties":[{"id":"name", "type":{"kind":"text"}}] }),
     ]);
-    let candidate = model(false);
-    let mut store = seeded(&original, "v1");
-    store.put_at(put_type("defs.Other", "other-1", "Other", None), 2);
-
-    assert_mig_refused(store.try_inst(&candidate, "v2", 3, Some(1)));
-    assert_eq!(store.defs(None).map(|set| set.version), Some(1));
-    assert_eq!(store.ledger_ok().commits, 2);
-}
-
-#[test]
-fn removing_a_link_with_live_rows_refuses_without_committing() {
-    let linked = model_from_json(vec![
+    let with_link = model_from_json(vec![
         json!({ "name":"defs.Item", "properties":[{"id":"name", "type":{"kind":"text"}}], "links":[{ "id":"next", "target":"defs.Item", "cardinality":{"to":"many", "from":"many"} }] }),
     ]);
-    let unlinked = model(false);
-    let mut store = seeded(&linked, "v1");
-    store
-        .commit(&CommitBatch {
-            world: MAIN_WORLD.to_owned(),
-            scope: "org_demo/dev".to_owned(),
-            logical_time: 2,
-            writes: vec![
-                put_type("defs.Item", "item-1", "One", None),
-                put_type("defs.Item", "item-2", "Two", None),
-            ],
-            links: vec![add_link("defs.Item", "next", "item-1", "item-2")],
-            ..CommitBatch::default()
-        })
-        .expect("create live link");
-
-    assert_mig_refused(store.try_inst(&unlinked, "v2", 3, Some(1)));
-    assert_eq!(store.defs(None).map(|set| set.version), Some(1));
-    assert_eq!(store.ledger_ok().commits, 2);
+    let child = put_row(
+        "defs.Child",
+        "child-1",
+        BTreeMap::from([
+            ("name".to_owned(), Value::String("Child".to_owned())),
+            ("status".to_owned(), Value::String("active".to_owned())),
+        ]),
+    );
+    let linked = super::builders::writes_links_batch(
+        "org_demo/dev",
+        2,
+        vec![
+            put_type("defs.Item", "item-1", "One", None),
+            put_type("defs.Item", "item-2", "Two", None),
+        ],
+        vec![add_link("defs.Item", "next", "item-1", "item-2")],
+    );
+    for (removed, original, candidate, live) in [
+        (
+            "property",
+            model(true),
+            candidate.clone(),
+            batch(put("Alpha", Some("live")), 2),
+        ),
+        (
+            "type",
+            with_type,
+            candidate.clone(),
+            batch(put_type("defs.Other", "other-1", "Other", None), 2),
+        ),
+        ("link", with_link, candidate, linked),
+        (
+            "inherited lifecycle state",
+            lifecycle_model(false),
+            lifecycle_model(true),
+            batch(child, 2),
+        ),
+    ] {
+        let mut store = seeded(&original, "v1");
+        store.commit(&live).expect("seed live values");
+        let before = store.ledger_ok();
+        assert_eq!(before.commits, 2);
+        let result = store.try_inst(&candidate, "v2", 3, Some(1));
+        assert!(
+            matches!(result, Err(CellError::DefinitionMigrationRefused(_))),
+            "{removed}: {result:?}"
+        );
+        assert_eq!(
+            store.defs(None).map(|set| set.version),
+            Some(1),
+            "{removed}"
+        );
+        assert_eq!(store.ledger_ok(), before, "{removed}");
+    }
 }
 
 #[test]
@@ -1098,57 +1111,57 @@ fn removing_owned_collection_refuses_a_live_manifest_even_without_rows() {
     assert_eq!(store.ledger_ok(), before);
 }
 
-#[test]
-fn removing_an_inherited_lifecycle_state_with_live_objects_refuses() {
-    let original = lifecycle_model(false);
-    let candidate = lifecycle_model(true);
-    let mut store = seeded(&original, "v1");
-    let values = BTreeMap::from([
-        ("name".to_owned(), Value::String("Child".to_owned())),
-        ("status".to_owned(), Value::String("active".to_owned())),
-    ]);
-    store.put_at(put_row("defs.Child", "child-1", values), 2);
-
-    assert_mig_refused(store.try_inst(&candidate, "v2", 3, Some(1)));
-    assert_eq!(store.defs(None).map(|set| set.version), Some(1));
-    assert_eq!(store.ledger_ok().commits, 2);
+fn enum_row(object_type: &str, key: &str, name: &str, status: &str) -> FactWriteRow {
+    put_row(
+        object_type,
+        key,
+        BTreeMap::from([
+            ("name".to_owned(), Value::String(name.to_owned())),
+            ("status".to_owned(), Value::String(status.to_owned())),
+        ]),
+    )
 }
 
 #[test]
-fn tightened_enum_contract_accepts_compatible_values_and_refuses_live_violations() {
-    let original = enum_model(&["open", "closed"]);
-    let candidate = enum_model(&["open"]);
+fn enum_narrowing_checks_every_live_storage_path() {
+    let wide = &["open", "closed"];
+    let narrow = &["open"];
+    let overflow = overflow_enum_model(wide);
+    let status_column = overflow
+        .schema()
+        .object_table("defs.Item")
+        .expect("item table")
+        .columns
+        .iter()
+        .find(|column| column.property.as_str() == "status")
+        .expect("status");
+    assert!(status_column.column.is_none());
 
-    let mut compatible_store = seeded(&original, "enum-v1");
-    compatible_store.put_at(
-        put_row(
-            "defs.Item",
-            "item-1",
-            BTreeMap::from([
-                ("name".to_owned(), Value::String("Open".to_owned())),
-                ("status".to_owned(), Value::String("open".to_owned())),
-            ]),
+    for (original, candidate, object_type, key) in [
+        (enum_model(wide), enum_model(narrow), "defs.Item", "item-1"),
+        (
+            inherited_enum_model(wide),
+            inherited_enum_model(narrow),
+            "defs.Child",
+            "child-1",
         ),
-        2,
-    );
-    compatible_store.inst(&candidate, "enum-v2-compatible", 3, Some(1));
-    assert_eq!(compatible_store.defs(None).map(|set| set.version), Some(2));
-
-    let mut violating_store = seeded(&original, "enum-v1");
-    violating_store.put_at(
-        put_row(
-            "defs.Item",
-            "item-1",
-            BTreeMap::from([
-                ("name".to_owned(), Value::String("Closed".to_owned())),
-                ("status".to_owned(), Value::String("closed".to_owned())),
-            ]),
-        ),
-        2,
-    );
-    assert_mig_refused(violating_store.try_inst(&candidate, "enum-v2-invalid", 3, Some(1)));
-    assert_eq!(violating_store.defs(None).map(|set| set.version), Some(1));
-    assert_eq!(violating_store.ledger_ok().commits, 2);
+        (overflow, overflow_enum_model(narrow), "defs.Item", "item-1"),
+    ] {
+        for status in wide {
+            let mut store = seeded(&original, "enum-v1");
+            store.put_at(enum_row(object_type, key, key, status), 2);
+            let before = store.ledger_ok();
+            let result = store.try_inst(&candidate, "enum-v2", 3, Some(1));
+            if *status == narrow[0] {
+                assert_eq!(result.expect("retained enum value installs").version, 2);
+                assert_eq!(store.defs(None).map(|set| set.version), Some(2));
+            } else {
+                assert_mig_refused(result);
+                assert_eq!(store.defs(None).map(|set| set.version), Some(1));
+                assert_eq!(store.ledger_ok(), before);
+            }
+        }
+    }
 }
 
 #[test]
@@ -1156,38 +1169,21 @@ fn first_install_validates_all_legacy_live_values_with_a_bounded_candidate_scan(
     let original = enum_model(&["a", "b"]);
     let candidate = enum_model(&["a"]);
 
-    for (value, should_install) in [("a", true), ("b", false)] {
+    for value in ["a", "b"] {
         let mut store = CellStore::open_in_memory(original.clone()).expect("store opens");
-        store.put_at(
-            put_row(
-                "defs.Item",
-                "legacy",
-                BTreeMap::from([
-                    ("name".to_owned(), Value::String("Legacy".to_owned())),
-                    ("status".to_owned(), Value::String(value.to_owned())),
-                ]),
-            ),
-            1,
-        );
+        store.put_at(enum_row("defs.Item", "legacy", "Legacy", value), 1);
         assert!(store.defs(None).is_none());
         let before = store.ledger_ok();
 
         let result = store.try_inst(&candidate, "legacy-candidate", 2, Some(0));
-        if should_install {
+        if value == "a" {
             assert_eq!(result.expect("compatible legacy value installs").version, 1);
         } else {
             assert_mig_refused(result);
             assert!(store.defs(None).is_none());
             assert_eq!(store.ledger_ok(), before);
             store.put_at(
-                put_row(
-                    "defs.Item",
-                    "still-usable",
-                    BTreeMap::from([
-                        ("name".to_owned(), Value::String("Still usable".to_owned())),
-                        ("status".to_owned(), Value::String("b".to_owned())),
-                    ]),
-                ),
+                enum_row("defs.Item", "still-usable", "Still usable", "b"),
                 2,
             );
         }
@@ -1561,57 +1557,6 @@ fn narrowed_interface_target_checks_live_endpoint_root_and_membership() {
     let mut empty_store = seeded(&original, "party-v1");
     let empty_candidate = interface_link_model(false, false);
     empty_store.inst(&empty_candidate, "party-v2-empty", 2, Some(1));
-}
-
-#[test]
-fn tightened_enum_scan_covers_inherited_and_overflow_values() {
-    let original = inherited_enum_model(&["open", "closed"]);
-    let candidate = inherited_enum_model(&["open"]);
-    let mut inherited_store = seeded(&original, "inherited-v1");
-    inherited_store.put_at(
-        put_row(
-            "defs.Child",
-            "child-1",
-            BTreeMap::from([
-                ("name".to_owned(), Value::String("Child".to_owned())),
-                ("status".to_owned(), Value::String("closed".to_owned())),
-            ]),
-        ),
-        2,
-    );
-    assert_mig_refused(inherited_store.try_inst(&candidate, "inherited-v2", 3, Some(1)));
-
-    let overflow_original = overflow_enum_model(&["open", "closed"]);
-    let overflow_candidate = overflow_enum_model(&["open"]);
-    let overflow_column = overflow_original
-        .schema()
-        .object_table("defs.Item")
-        .expect("item table")
-        .columns
-        .iter()
-        .find(|column| column.property.as_str() == "status")
-        .expect("status column");
-    assert!(overflow_column.column.is_none());
-    let mut overflow_store =
-        CellStore::open_in_memory(overflow_original.clone()).expect("overflow store opens");
-    overflow_store.inst(&overflow_original, "overflow-enum-v1", 1, Some(0));
-    overflow_store.put_at(
-        put_row(
-            "defs.Item",
-            "item-1",
-            BTreeMap::from([
-                ("name".to_owned(), Value::String("Overflow".to_owned())),
-                ("status".to_owned(), Value::String("closed".to_owned())),
-            ]),
-        ),
-        2,
-    );
-    assert_mig_refused(overflow_store.try_inst(
-        &overflow_candidate,
-        "overflow-enum-v2",
-        3,
-        Some(1),
-    ));
 }
 
 #[test]
@@ -2002,7 +1947,7 @@ impl CountedEngine {
 }
 
 impl SqlEngine for CountedEngine {
-    norn_cell::forward_sql_read_isolation!(inner);
+    crate::builders::delegate_sql_engine!(inner; definition_writes);
     fn read_cache_revision(&self) -> Result<Option<(u64, u64)>, CellError> {
         let Some((writes, remote)) = self.inner.read_cache_revision()? else {
             return Ok(None);
@@ -2023,13 +1968,6 @@ impl SqlEngine for CountedEngine {
             .checked_add(self.counter.revision_epoch.get())
             .ok_or(CellError::OutOfRange("test revision"))?;
         Ok(Some((writes, remote)))
-    }
-
-    fn definition_writes<T>(
-        &self,
-        f: impl FnOnce() -> Result<T, CellError>,
-    ) -> Result<T, CellError> {
-        self.inner.definition_writes(f)
     }
 
     fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<(), CellError> {
@@ -2100,17 +2038,7 @@ struct ExplainEngine {
 }
 
 impl SqlEngine for ExplainEngine {
-    norn_cell::forward_sql_read_isolation!(inner);
-    fn definition_writes<T>(
-        &self,
-        f: impl FnOnce() -> Result<T, CellError>,
-    ) -> Result<T, CellError> {
-        self.inner.definition_writes(f)
-    }
-
-    fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<(), CellError> {
-        self.inner.execute(sql, params)
-    }
+    crate::builders::delegate_sql_engine!(inner; execute, execute_batch, transaction, definition_writes);
 
     fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
         if sql.contains(" GROUP BY ") {
@@ -2123,14 +2051,6 @@ impl SqlEngine for ExplainEngine {
             *self.grouped_query.0.borrow_mut() = Some((sql.to_owned(), plan));
         }
         self.inner.query(sql, params)
-    }
-
-    fn execute_batch(&self, sql: &str) -> Result<(), CellError> {
-        self.inner.execute_batch(sql)
-    }
-
-    fn transaction<T, X: From<CellError>>(&self, f: impl FnOnce() -> Result<T, X>) -> Result<T, X> {
-        self.inner.transaction(f)
     }
 }
 
@@ -2346,98 +2266,121 @@ fn overflow_backfill_check_and_install_handle_a_new_rowid_property() {
     assert_eq!(object.values.get("extra"), Some(&Value::Null));
 }
 
-#[test]
-fn identity_preflight_accepts_exactly_the_row_limit() {
-    let original = model(false);
-    let candidate = model_from_json(vec![
+fn item_model_with_name_key() -> Model {
+    model_from_json(vec![
         json!({ "name":"defs.Item", "properties":[{"id":"name", "type":{"kind":"text"}}], "identity":[{"name":"by_name", "properties":["name"]}] }),
-    ]);
-    let mut store = seeded(&original, "identity-row-boundary-v1");
-    let mut rows = CommitBatch {
-        world: MAIN_WORLD.to_owned(),
-        scope: "org_demo/dev".to_owned(),
-        logical_time: 2,
-        ..CommitBatch::default()
-    };
-    rows.writes = (0..4_096)
-        .map(|index| {
-            let value = format!("boundary-{index}");
-            put_type("defs.Item", &value, &value, None)
-        })
-        .collect();
-    store.commit(&rows).expect("row-limit fixture commits");
+    ])
+}
 
-    let input = install_input("identity-row-boundary-v2", 3, &candidate);
-    let preview = store
-        .check_definitions_in_scope(&candidate, &input, Some(1), "org_demo/dev")
-        .expect("4,096 rows with an admissible unique key are admitted");
-    let installed = store
-        .install_definitions(candidate, input, Some(1), "org_demo/dev")
-        .expect("candidate installs at exactly the row limit");
-    assert_eq!(preview, installed);
+fn assert_migration_budget_refused<T: std::fmt::Debug + PartialEq>(
+    store: &mut CellStore,
+    candidate: Model,
+    input: InstalledDefinitionInput,
+    expected: u64,
+    limit: &str,
+    snapshot: impl Fn(&CellStore) -> T,
+) {
+    let before = snapshot(store);
+    let checked =
+        store.check_definitions_in_scope(&candidate, &input, Some(expected), "org_demo/dev");
+    assert!(
+        matches!(&checked, Err(CellError::DefinitionMigrationRefused(message)) if message.contains(limit)),
+        "check should refuse {limit}: {checked:?}"
+    );
+    assert_eq!(snapshot(store), before, "check changed state");
+    let installed = store.install_definitions(candidate, input, Some(expected), "org_demo/dev");
+    assert!(
+        matches!(&installed, Err(CellError::DefinitionMigrationRefused(message)) if message.contains(limit)),
+        "install should refuse {limit}: {installed:?}"
+    );
+    assert_eq!(snapshot(store), before, "install changed state");
 }
 
 #[test]
-fn identity_preflight_refuses_more_than_the_row_limit_in_check_and_install() {
-    let original = model(false);
-    let candidate = model_from_json(vec![
-        json!({ "name":"defs.Item", "properties":[{"id":"name", "type":{"kind":"text"}}], "identity":[{"name":"by_name", "properties":["name"]}] }),
-    ]);
-    let mut store = seeded(&original, "identity-row-limit-v1");
-    let mut rows = CommitBatch {
-        world: MAIN_WORLD.to_owned(),
-        scope: "org_demo/dev".to_owned(),
-        logical_time: 2,
-        ..CommitBatch::default()
-    };
-    rows.writes = (0..4_097)
-        .map(|index| {
-            let value = format!("unique-{index}");
-            put_type("defs.Item", &format!("row-{index}"), &value, None)
-        })
-        .collect();
-    store.commit(&rows).expect("live rows commit");
-    let before = store.read().dump().expect("snapshot before check");
-
-    let input = install_input("identity-row-limit-v2", 3, &candidate);
-    let checked = store.check_definitions_in_scope(&candidate, &input, Some(1), "org_demo/dev");
-    assert!(
-        matches!(&checked, Err(CellError::DefinitionMigrationRefused(message)) if message.contains("4,096-row migration scan limit")),
-        "{checked:?}"
-    );
-    assert_eq!(store.read().dump().expect("snapshot after check"), before);
-    let refused = store.install_definitions(candidate, input, Some(1), "org_demo/dev");
-    assert!(
-        matches!(&refused, Err(CellError::DefinitionMigrationRefused(message)) if message.contains("4,096-row migration scan limit")),
-        "{refused:?}"
-    );
-    assert_eq!(store.read().dump().expect("snapshot after install"), before);
+fn bounded_migration_checks_identity_at_the_limit_and_refuses_incomplete_scans() {
+    let overflow = overflow_model(false);
+    let mut without_last_property = overflow.object_types().cloned().collect::<Vec<_>>();
+    for definition in &mut without_last_property {
+        definition
+            .properties
+            .retain(|property| property.id.as_str() != "field_109");
+    }
+    let removal = Model::from_definitions(&without_last_property, &[]).expect("candidate projects");
+    for (label, original, candidate, count, distinct_names) in [
+        (
+            "identity-at-limit",
+            model(false),
+            item_model_with_name_key(),
+            4_096,
+            true,
+        ),
+        (
+            "identity-over-limit",
+            model(false),
+            item_model_with_name_key(),
+            4_097,
+            true,
+        ),
+        (
+            "overflow-backfill",
+            overflow.clone(),
+            overflow_model(true),
+            4_097,
+            false,
+        ),
+        ("overflow-removal", overflow, removal, 4_097, false),
+    ] {
+        let mut store = seeded(&original, label);
+        let rows = (0..count).map(|index| {
+            let key = format!("row-{index}");
+            put_type(
+                "defs.Item",
+                &key,
+                if distinct_names { &key } else { "same" },
+                None,
+            )
+        });
+        store
+            .commit(&writes_batch("org_demo/dev", 2, rows.collect()))
+            .expect("live rows commit");
+        let input = install_input(label, 3, &candidate);
+        if count == 4_096 {
+            let preview = store
+                .check_definitions_in_scope(&candidate, &input, Some(1), "org_demo/dev")
+                .expect("4,096 rows with an admissible unique key are admitted");
+            let installed = store
+                .install_definitions(candidate, input, Some(1), "org_demo/dev")
+                .expect("candidate installs at exactly the row limit");
+            assert_eq!(preview, installed);
+        } else {
+            assert_migration_budget_refused(
+                &mut store,
+                candidate,
+                input,
+                1,
+                "4,096-row migration scan limit",
+                |store| store.read().dump().expect("migration snapshot"),
+            );
+        }
+    }
 }
 
 #[test]
 fn identity_preflight_refuses_oversized_key_bytes_in_check_and_install() {
     let original = model(false);
-    let candidate = model_from_json(vec![
-        json!({ "name":"defs.Item", "properties":[{"id":"name", "type":{"kind":"text"}}], "identity":[{"name":"by_name", "properties":["name"]}] }),
-    ]);
+    let candidate = item_model_with_name_key();
     let mut store = seeded(&original, "identity-byte-limit-v1");
     let large = "x".repeat(8 * 1_024 * 1_024 + 1);
     store.put_at(put_type("defs.Item", "item-1", &large, None), 2);
-    let before_head = store.ledger_ok();
-
     let input = install_input("identity-byte-limit-v2", 3, &candidate);
-    let checked = store.check_definitions_in_scope(&candidate, &input, Some(1), "org_demo/dev");
-    assert!(
-        matches!(&checked, Err(CellError::DefinitionMigrationRefused(message)) if message.contains("8 MiB migration scan byte limit")),
-        "{checked:?}"
+    assert_migration_budget_refused(
+        &mut store,
+        candidate,
+        input,
+        1,
+        "8 MiB migration scan byte limit",
+        StoreExt::ledger_ok,
     );
-    assert_eq!(store.ledger_ok(), before_head);
-    let refused = store.install_definitions(candidate, input, Some(1), "org_demo/dev");
-    assert!(
-        matches!(&refused, Err(CellError::DefinitionMigrationRefused(message)) if message.contains("8 MiB migration scan byte limit")),
-        "{refused:?}"
-    );
-    assert_eq!(store.ledger_ok(), before_head);
     let object = store
         .obj(MAIN_WORLD, "defs.Item", "item-1")
         .expect("large key remains stored");
@@ -2449,38 +2392,6 @@ fn identity_preflight_refuses_oversized_key_bytes_in_check_and_install() {
             .map(str::len),
         Some(large.len())
     );
-}
-
-#[test]
-fn overflow_backfill_refuses_more_than_the_row_limit_in_check_and_install() {
-    let original = overflow_model(false);
-    let candidate = overflow_model(true);
-    let mut store = seeded(&original, "overflow-row-limit-v1");
-    let mut rows = CommitBatch {
-        world: MAIN_WORLD.to_owned(),
-        scope: "org_demo/dev".to_owned(),
-        logical_time: 2,
-        ..CommitBatch::default()
-    };
-    rows.writes = (0..4_097)
-        .map(|index| put_type("defs.Item", &format!("overflow-{index}"), "same", None))
-        .collect();
-    store.commit(&rows).expect("live rows commit");
-    let before = store.read().dump().expect("snapshot before check");
-
-    let input = install_input("overflow-row-limit-v2", 3, &candidate);
-    let checked = store.check_definitions_in_scope(&candidate, &input, Some(1), "org_demo/dev");
-    assert!(
-        matches!(&checked, Err(CellError::DefinitionMigrationRefused(message)) if message.contains("4,096-row migration scan limit")),
-        "{checked:?}"
-    );
-    assert_eq!(store.read().dump().expect("snapshot after check"), before);
-    let refused = store.install_definitions(candidate, input, Some(1), "org_demo/dev");
-    assert!(
-        matches!(&refused, Err(CellError::DefinitionMigrationRefused(message)) if message.contains("4,096-row migration scan limit")),
-        "{refused:?}"
-    );
-    assert_eq!(store.read().dump().expect("snapshot after install"), before);
 }
 
 #[test]
@@ -2512,24 +2423,17 @@ fn overflow_backfill_charges_multibyte_payload_bytes_before_fetching() {
         migration_budget_column_bytes(&engine, &original, OVERFLOW_COLUMN, "simulation-17");
     assert!(before_bytes.0 > 8 * 1_024 * 1_024);
     assert_eq!(before_bytes.0, before_bytes.1);
-    let before_head = store.ledger_ok();
     let before_versions = migration_budget_version_snapshot(&engine, "simulation-17");
     let before_version = store.defs(None).expect("active definition set").version;
-
     let input = install_input("overflow-byte-limit-v2", 3, &candidate);
-    let checked =
-        store.check_definitions_in_scope(&candidate, &input, Some(before_version), "org_demo/dev");
-    assert!(
-        matches!(&checked, Err(CellError::DefinitionMigrationRefused(message)) if message.contains("8 MiB migration scan byte limit")),
-        "{checked:?}"
+    assert_migration_budget_refused(
+        &mut store,
+        candidate,
+        input,
+        before_version,
+        "8 MiB migration scan byte limit",
+        StoreExt::ledger_ok,
     );
-    assert_eq!(store.ledger_ok(), before_head);
-    let refused = store.install_definitions(candidate, input, Some(before_version), "org_demo/dev");
-    assert!(
-        matches!(&refused, Err(CellError::DefinitionMigrationRefused(message)) if message.contains("8 MiB migration scan byte limit")),
-        "{refused:?}"
-    );
-    assert_eq!(store.ledger_ok(), before_head);
     assert_eq!(
         migration_budget_column_bytes(&engine, &original, OVERFLOW_COLUMN, "simulation-17"),
         before_bytes
@@ -2566,9 +2470,7 @@ fn migration_byte_budgets_cover_multiple_rows_below_the_do_row_limit() {
         } else if overflow {
             overflow_model(true)
         } else {
-            model_from_json(vec![
-                json!({ "name":"defs.Item", "properties":[{"id":"name", "type":{"kind":"text"}}], "identity":[{"name":"by_name", "properties":["name"]}] }),
-            ])
+            item_model_with_name_key()
         };
         let directory = tempfile::tempdir().expect("temp directory");
         let path = directory.path().join("cell.sqlite");
@@ -2606,24 +2508,20 @@ fn migration_byte_budgets_cover_multiple_rows_below_the_do_row_limit() {
             migration_budget_column_bytes(&engine, &original, value_column, MAIN_WORLD);
         assert!(before_bytes.0 > 8 * 1_024 * 1_024);
         assert!(before_bytes.1 < 2 * 1_024 * 1_024);
-        let before = store.ledger_ok();
         let before_versions = migration_budget_version_snapshot(&engine, MAIN_WORLD);
         let before_version = store
             .defs(None)
             .expect("active definitions before proof")
             .version;
         let input = install_input("aggregate-v2", 10, &candidate);
-        let checked = store.check_definitions_in_scope(&candidate, &input, Some(1), "org_demo/dev");
-        assert!(
-            matches!(&checked, Err(CellError::DefinitionMigrationRefused(message)) if message.contains("8 MiB migration scan byte limit")),
-            "{checked:?}"
+        assert_migration_budget_refused(
+            &mut store,
+            candidate,
+            input,
+            before_version,
+            "8 MiB migration scan byte limit",
+            StoreExt::ledger_ok,
         );
-        let installed = store.install_definitions(candidate, input, Some(1), "org_demo/dev");
-        assert!(
-            matches!(&installed, Err(CellError::DefinitionMigrationRefused(message)) if message.contains("8 MiB migration scan byte limit")),
-            "{installed:?}"
-        );
-        assert_eq!(store.ledger_ok(), before);
         assert_eq!(
             migration_budget_column_bytes(&engine, &original, value_column, MAIN_WORLD),
             before_bytes
@@ -2634,40 +2532,6 @@ fn migration_byte_budgets_cover_multiple_rows_below_the_do_row_limit() {
         );
         assert_eq!(store.defs(None).expect("active").version, before_version);
     }
-}
-
-#[test]
-fn removing_an_empty_overflow_property_refuses_an_incomplete_row_scan() {
-    let original = overflow_model(false);
-    let mut definitions = original.object_types().cloned().collect::<Vec<_>>();
-    for definition in &mut definitions {
-        definition
-            .properties
-            .retain(|property| property.id.as_str() != "field_109");
-    }
-    let candidate = Model::from_definitions(&definitions, &[]).expect("candidate projects");
-    let mut store = seeded(&original, "remove-overflow-v1");
-    let rows = writes_batch(
-        "org_demo/dev",
-        2,
-        (0..4_097)
-            .map(|index| put_type("defs.Item", &format!("row-{index}"), "same", None))
-            .collect(),
-    );
-    store.commit(&rows).expect("live rows commit");
-    let before = store.read().dump().expect("before proof");
-    let input = install_input("remove-overflow-v2", 3, &candidate);
-    let checked = store.check_definitions_in_scope(&candidate, &input, Some(1), "org_demo/dev");
-    assert!(
-        matches!(&checked, Err(CellError::DefinitionMigrationRefused(message)) if message.contains("4,096-row migration scan limit")),
-        "{checked:?}"
-    );
-    let installed = store.install_definitions(candidate, input, Some(1), "org_demo/dev");
-    assert!(
-        matches!(&installed, Err(CellError::DefinitionMigrationRefused(message)) if message.contains("4,096-row migration scan limit")),
-        "{installed:?}"
-    );
-    assert_eq!(store.read().dump().expect("after refusals"), before);
 }
 
 #[test]
@@ -2697,19 +2561,15 @@ fn first_overflow_column_charges_the_same_empty_object_bytes_in_check_and_instal
             ..CommitBatch::default()
         })
         .expect("boundary rows commit");
-    let before = store.ledger_ok();
     let input = install_input("first-overflow-v2", 3, &candidate);
-    let checked = store.check_definitions_in_scope(&candidate, &input, Some(1), "org_demo/dev");
-    assert!(
-        matches!(&checked, Err(CellError::DefinitionMigrationRefused(message)) if message.contains("8 MiB migration scan byte limit")),
-        "{checked:?}"
+    assert_migration_budget_refused(
+        &mut store,
+        candidate,
+        input,
+        1,
+        "8 MiB migration scan byte limit",
+        StoreExt::ledger_ok,
     );
-    let installed = store.install_definitions(candidate, input, Some(1), "org_demo/dev");
-    assert!(
-        matches!(&installed, Err(CellError::DefinitionMigrationRefused(message)) if message.contains("8 MiB migration scan byte limit")),
-        "{installed:?}"
-    );
-    assert_eq!(store.ledger_ok(), before);
 }
 
 fn hierarchy_model(acyclic: bool) -> Model {
@@ -5284,13 +5144,7 @@ impl ProvisionFault {
 }
 
 impl SqlEngine for ProvisionFault {
-    norn_cell::forward_sql_read_isolation!(inner);
-    fn definition_writes<T>(
-        &self,
-        f: impl FnOnce() -> Result<T, CellError>,
-    ) -> Result<T, CellError> {
-        self.inner.definition_writes(f)
-    }
+    crate::builders::delegate_sql_engine!(inner; definition_writes);
 
     fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<(), CellError> {
         self.inner.execute(sql, params)?;

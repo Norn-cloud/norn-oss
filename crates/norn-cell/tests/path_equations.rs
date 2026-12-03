@@ -1,6 +1,7 @@
 //! PATH-EQ-1 identity and atomicity regressions over the actual SQLite commit seam.
 #![cfg(feature = "native")]
 use super::builders::install_input;
+use crate::builders::AllowAction as NoCalls;
 use norn_cell::{CellError, CellStore, InstalledDefinitionInput, Model, SqliteCell, StoreOptions};
 use norn_ir::{ArtifactEnvelope, ObjectTypeDef};
 use norn_kernel::cell_host::JsonObject;
@@ -470,17 +471,6 @@ fn sibling_handle_with_a_stale_model_cannot_commit_under_new_definitions() {
     );
 }
 /// These backfills carry no calls, so nothing is ever authorized.
-struct NoCalls;
-
-impl norn_kernel::ActionAuthorizer for NoCalls {
-    fn authorize(
-        &self,
-        _: &norn_kernel::ActionAuthzRequest<'_>,
-    ) -> Result<(), norn_kernel::ActionDenial> {
-        Ok(())
-    }
-}
-
 #[test]
 #[allow(
     clippy::expect_used,

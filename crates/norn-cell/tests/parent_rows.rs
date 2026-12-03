@@ -12,6 +12,7 @@
 
 use super::common;
 use super::quantity_support;
+use crate::builders::AllowAction as Allow;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{
@@ -36,14 +37,6 @@ const CHILD: &str = "test.OrderLine";
 const COLLECTION: &str = "lines";
 
 type NativeCell = SqliteCell<FactEvent, JsonObject, JsonObject>;
-
-struct Allow;
-
-impl ActionAuthorizer for Allow {
-    fn authorize(&self, _: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
-        Ok(())
-    }
-}
 
 fn types() -> Vec<norn_ir::ObjectTypeDef> {
     vec![

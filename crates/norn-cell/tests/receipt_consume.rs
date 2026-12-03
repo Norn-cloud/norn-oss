@@ -18,6 +18,7 @@
 )]
 
 use super::common;
+use crate::builders::AllowAction as Allow;
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -176,14 +177,6 @@ fn confirm_action(manifest: &Digest) -> ActionRoot {
         }
     }))
     .unwrap()
-}
-
-struct Allow;
-
-impl ActionAuthorizer for Allow {
-    fn authorize(&self, _: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
-        Ok(())
-    }
 }
 
 /// The caller no longer holds authority over the run.

@@ -194,31 +194,13 @@ fn cache_read_failure_cannot_turn_a_durable_commit_into_an_error() {
     use std::{cell::Cell, rc::Rc};
     struct FaultEngine(NativeEngine, Rc<Cell<bool>>);
     impl SqlEngine for FaultEngine {
-        norn_cell::forward_sql_read_isolation!(0);
-        fn definition_writes<T>(
-            &self,
-            f: impl FnOnce() -> Result<T, CellError>,
-        ) -> Result<T, CellError> {
-            self.0.definition_writes(f)
-        }
+        crate::builders::delegate_sql_engine!(0; execute, execute_batch, transaction, definition_writes);
 
-        fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<(), CellError> {
-            self.0.execute(sql, params)
-        }
-        fn execute_batch(&self, sql: &str) -> Result<(), CellError> {
-            self.0.execute_batch(sql)
-        }
         fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
             if self.1.get() && sql.starts_with("SELECT receipt_hash FROM _norn_receipt") {
                 return Err(CellError::Engine("injected cache read failure".into()));
             }
             self.0.query(sql, params)
-        }
-        fn transaction<T, X: From<CellError>>(
-            &self,
-            f: impl FnOnce() -> Result<T, X>,
-        ) -> Result<T, X> {
-            self.0.transaction(f)
         }
     }
     let dir = tempfile::tempdir().expect("directory");

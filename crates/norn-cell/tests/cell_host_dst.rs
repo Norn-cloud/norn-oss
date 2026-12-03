@@ -8,6 +8,7 @@
 #![cfg(feature = "native")]
 
 use super::quantity_support;
+use crate::builders::AllowActionAndReads as AllowAll;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{Debug, Display};
@@ -26,13 +27,12 @@ use norn_ir::{ActionRoot, ObjectTypeDef};
 use norn_kernel::cell_host::{JsonObject, JsonValue};
 use norn_kernel::quantity::QuantityError;
 use norn_kernel::{
-    ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionDenial, ActionOutcome,
-    ActionReadAuthzRequest, ActionReadTypeAuthzRequest, ActionRefusal, CellCommit, CellHost,
-    Command, CommandId, CommitError, CommitReceipt, Consumed, DecisionTurn, DueTimer, Effect,
-    FactEvent, FactExpectation, FactKey, FactMutation, FactState, FactVersion, FactWrite,
-    FreshnessPolicy, Generation, IdempotencyKey, LinkKey, LinkMutation, LinkReadExpectation,
-    LinkState, LinkWrite, LogicalTime, ObservationId, Observed, OwnedRowsCommitProof, Performed,
-    Provenance, Timer, TimerId, TypeCatalog, World, commit_action,
+    ActionCall, ActionOutcome, ActionRefusal, CellCommit, CellHost, Command, CommandId,
+    CommitError, CommitReceipt, Consumed, DecisionTurn, DueTimer, Effect, FactEvent,
+    FactExpectation, FactKey, FactMutation, FactState, FactVersion, FactWrite, FreshnessPolicy,
+    Generation, IdempotencyKey, LinkKey, LinkMutation, LinkReadExpectation, LinkState, LinkWrite,
+    LogicalTime, ObservationId, Observed, OwnedRowsCommitProof, Performed, Provenance, Timer,
+    TimerId, TypeCatalog, World, commit_action,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -1819,23 +1819,6 @@ impl ActionCoverage {
     }
 }
 
-struct AllowAll;
-
-impl ActionAuthorizer for AllowAll {
-    fn authorize(&self, _req: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
-        Ok(())
-    }
-    fn authorize_read(&self, _req: &ActionReadAuthzRequest<'_>) -> Result<(), ActionDenial> {
-        Ok(())
-    }
-    fn authorize_read_type(
-        &self,
-        _req: &ActionReadTypeAuthzRequest<'_>,
-    ) -> Result<(), ActionDenial> {
-        Ok(())
-    }
-}
-
 fn guarded_toggle_action(seed: u64, step: usize, transition: &str) -> DstResult<ActionRoot> {
     serde_json::from_value(json!({
         "actionId": format!("dst.account.{transition}"),
@@ -2967,10 +2950,6 @@ struct SnapshotReader<'a> {
 }
 
 impl SqlEngine for SnapshotReader<'_> {
-    fn execute(&self, sql: &str, params: &[norn_cell::engine::SqlValue]) -> Result<(), CellError> {
-        self.native.execute(sql, params)
-    }
-
     fn query(
         &self,
         sql: &str,
@@ -2985,15 +2964,7 @@ impl SqlEngine for SnapshotReader<'_> {
         Ok(rows)
     }
 
-    fn execute_batch(&self, sql: &str) -> Result<(), CellError> {
-        self.native.execute_batch(sql)
-    }
-
-    fn transaction<T, X: From<CellError>>(&self, f: impl FnOnce() -> Result<T, X>) -> Result<T, X> {
-        self.native.transaction(f)
-    }
-
-    norn_cell::forward_sql_read_isolation!(native);
+    crate::builders::delegate_sql_engine!(native; execute, execute_batch, transaction);
 }
 
 /// A real WAL commit between the root metadata and the inherited property reads.

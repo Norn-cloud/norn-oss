@@ -11,6 +11,7 @@
 //! TXN-ATOMIC-1 / TXN-IDEMPOTENT-1: declared facts, links and outbox share SQLite durability.
 
 use super::quantity_support;
+use crate::builders::AllowActionAndReads as Allow;
 
 use norn_cell::{Model, SqliteCell, StoreOptions};
 use norn_checker::entity_scopes::ScopedView;
@@ -32,24 +33,7 @@ use std::path::Path;
 type Cell = SqliteCell<FactEvent, JsonObject, JsonObject>;
 const ORDER: &str = "commerce.SalesOrder";
 const QUOTE: &str = "commerce.Quote";
-struct Allow;
-impl ActionAuthorizer for Allow {
-    fn authorize(&self, _: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
-        Ok(())
-    }
-    fn authorize_read(
-        &self,
-        _: &norn_kernel::ActionReadAuthzRequest<'_>,
-    ) -> Result<(), ActionDenial> {
-        Ok(())
-    }
-    fn authorize_read_type(
-        &self,
-        _: &norn_kernel::ActionReadTypeAuthzRequest<'_>,
-    ) -> Result<(), ActionDenial> {
-        Ok(())
-    }
-}
+use crate::builders::AllowActionAndReads as Allow;
 struct DenyQuote;
 impl ActionAuthorizer for DenyQuote {
     fn authorize(&self, request: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {

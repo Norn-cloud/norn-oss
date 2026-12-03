@@ -18,6 +18,7 @@ use norn_ir::quantity_ledger::QuantityOperation;
 use norn_kernel::quantity::{QuantityError, QuantityKey, ReservationStatus};
 use norn_kernel::{CellCommit, FactKey, FactMutation, FactVersion, FactWrite, LogicalTime};
 use norn_testkit::proptest::prelude::*;
+use norn_testkit::proptest_state_machine::{ReferenceStateMachine, StateMachineTest};
 
 fn model() -> Model {
     let def = serde_json::from_value(serde_json::json!({"name":"fixture.Marker","properties":[{"id":"label","type":{"kind":"text"}}]})).expect("definition");
@@ -1138,29 +1139,162 @@ fn crash_before_commit_rolls_back_and_lost_reply_replays_once() {
         .expect("fixture remains usable");
 }
 
-proptest! {
-    #[test]
-    fn generated_reservation_sequences_match_independent_scalar_fold(funded in 0_i64..1_000_000, held in 0_i64..1_000_000, resolution in 0_u8..3) {
-        let mut cell = initialized(i128::from(funded));
-        let before = cell.store().read().dump().expect("dump");
-        let result = cell.commit_quantity_fenced(&reserve(2, "r", i128::from(held), 10), "reserve");
-        if held > funded {
-            prop_assert!(matches!(result, Err(CellError::Quantity(QuantityError::InsufficientAvailable { .. }))), "insufficient available must refuse");
-            prop_assert_eq!(before, cell.store().read().dump().expect("unchanged"));
+#[derive(Clone, Debug)]
+struct ReservationModel {
+    funded: i128,
+    shipped: i128,
+    held: Option<i128>,
+    clock: u64,
+    ordinal: u64,
+}
+
+#[derive(Clone, Debug)]
+enum ReservationTurn {
+    Hold(i128),
+    Post,
+    Void,
+    Expire,
+}
+
+struct ReservationMachine;
+
+impl ReferenceStateMachine for ReservationMachine {
+    type State = ReservationModel;
+    type Transition = ReservationTurn;
+
+    fn init_state() -> BoxedStrategy<Self::State> {
+        (0_i64..1_000_000)
+            .prop_map(|funded| ReservationModel {
+                funded: i128::from(funded),
+                shipped: 0,
+                held: None,
+                clock: 0,
+                ordinal: 0,
+            })
+            .boxed()
+    }
+
+    fn transitions(state: &Self::State) -> BoxedStrategy<ReservationTurn> {
+        use ReservationTurn::{Expire, Hold, Post, Void};
+        if state.held.is_some() {
+            prop_oneof![Just(Post), Just(Void), Just(Expire)].boxed()
         } else {
-            result.expect("admit");
-            let op = match resolution {
-                0 => QuantityOperation::PostReservation { reservation_id: "r".into(), posting_id: "p".into(), resolution: norn_ir::quantity_ledger::QuantityResolution::All, },
-                1 => QuantityOperation::Void { reservation_id: "r".into(), resolution: norn_ir::quantity_ledger::QuantityResolution::All, },
-                2..=u8::MAX => { cell.advance_to(LogicalTime::from_millis(10)); QuantityOperation::Expire { reservation_id: "r".into() } },
-            };
-            cell.commit_quantity_fenced(&request(3, op), "resolve").expect("resolve");
-            let posted = if resolution == 0 { i128::from(held) } else { 0 };
-            prop_assert_eq!(amounts(&cell, "lot"), (i128::from(funded).checked_sub(posted).expect("bounded model"), 0));
-            prop_assert_eq!(amounts(&cell, "transit"), (posted, 0));
-            prop_assert_eq!(amounts(&cell, "issuance").0.checked_add(amounts(&cell, "lot").0).expect("bounded model").checked_add(amounts(&cell, "transit").0).expect("bounded model"), 0);
+            let available = state
+                .funded
+                .checked_sub(state.shipped)
+                .expect("model available");
+            prop_oneof![
+                Just(Hold(0)),
+                Just(Hold(available)),
+                (0_i64..1_000_000).prop_map(|amount| Hold(i128::from(amount)))
+            ]
+            .boxed()
         }
     }
+
+    fn preconditions(state: &Self::State, turn: &ReservationTurn) -> bool {
+        matches!(turn, ReservationTurn::Hold(_)) == state.held.is_none()
+    }
+
+    fn apply(mut state: Self::State, turn: &ReservationTurn) -> Self::State {
+        match *turn {
+            ReservationTurn::Hold(amount) => {
+                state.ordinal = state.ordinal.checked_add(1).expect("bounded sequence");
+                let available = state
+                    .funded
+                    .checked_sub(state.shipped)
+                    .expect("model available");
+                state.held = (amount <= available).then_some(amount);
+            }
+            ReservationTurn::Post => {
+                state.shipped = state
+                    .shipped
+                    .checked_add(state.held.take().expect("held"))
+                    .expect("model shipment");
+            }
+            ReservationTurn::Void => state.held = None,
+            ReservationTurn::Expire => {
+                state.clock = state.clock.checked_add(10).expect("reachable deadline");
+                state.held = None;
+            }
+        }
+        state
+    }
+}
+
+impl StateMachineTest for ReservationMachine {
+    type SystemUnderTest = SqliteCell<String, String, String>;
+    type Reference = Self;
+
+    fn init_test(state: &ReservationModel) -> Self::SystemUnderTest {
+        initialized(state.funded)
+    }
+
+    fn apply(
+        mut cell: Self::SystemUnderTest,
+        state: &ReservationModel,
+        turn: ReservationTurn,
+    ) -> Self::SystemUnderTest {
+        use norn_ir::quantity_ledger::QuantityResolution::All;
+
+        let reservation_id = format!("reservation-{}", state.ordinal);
+        let idempotency = format!("{turn:?}-{}", state.ordinal);
+        let operation = match turn {
+            ReservationTurn::Hold(amount) => {
+                let deadline = state.clock.checked_add(10).expect("reachable deadline");
+                let hold = reserve(0, &reservation_id, amount, deadline);
+                if state.held.is_some() {
+                    cell.commit_quantity_fenced(&hold, &idempotency)
+                        .expect("funded hold");
+                } else {
+                    refused(
+                        &mut cell,
+                        &hold,
+                        &QuantityError::InsufficientAvailable {
+                            account: "lot".into(),
+                        },
+                    );
+                }
+                return cell;
+            }
+            ReservationTurn::Post => QuantityOperation::PostReservation {
+                reservation_id,
+                posting_id: format!("posting-{}", state.ordinal),
+                resolution: All,
+            },
+            ReservationTurn::Void => QuantityOperation::Void {
+                reservation_id,
+                resolution: All,
+            },
+            ReservationTurn::Expire => {
+                cell.advance_to(LogicalTime::from_millis(state.clock));
+                QuantityOperation::Expire { reservation_id }
+            }
+        };
+        cell.commit_quantity_fenced(&request(0, operation), &idempotency)
+            .expect("resolve hold");
+        cell
+    }
+
+    fn check_invariants(cell: &Self::SystemUnderTest, state: &ReservationModel) {
+        let posted = state
+            .funded
+            .checked_sub(state.shipped)
+            .expect("model balance");
+        assert_eq!(amounts(cell, "lot"), (posted, state.held.unwrap_or(0)));
+        assert_eq!(amounts(cell, "transit"), (state.shipped, 0));
+        let total: i128 = ["issuance", "lot", "transit"]
+            .into_iter()
+            .map(|account| amounts(cell, account).0)
+            .sum();
+        assert_eq!(total, 0, "funding, holds and shipments conserve quantity");
+    }
+}
+
+norn_testkit::proptest_state_machine::prop_state_machine! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+    #[test]
+    fn generated_reservation_sequences_match_independent_scalar_fold(sequential 2..12 => ReservationMachine);
 }
 
 #[test]

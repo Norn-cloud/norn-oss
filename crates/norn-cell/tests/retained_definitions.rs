@@ -532,17 +532,8 @@ struct ReadbackFault {
 }
 
 impl norn_cell::engine::SqlEngine for ReadbackFault {
-    norn_cell::forward_sql_read_isolation!(inner);
-    fn definition_writes<T>(
-        &self,
-        f: impl FnOnce() -> Result<T, CellError>,
-    ) -> Result<T, CellError> {
-        self.inner.definition_writes(f)
-    }
+    crate::builders::delegate_sql_engine!(inner; execute, execute_batch, definition_writes);
 
-    fn execute(&self, sql: &str, params: &[norn_cell::engine::SqlValue]) -> Result<(), CellError> {
-        self.inner.execute(sql, params)
-    }
     fn query(
         &self,
         sql: &str,
@@ -552,9 +543,6 @@ impl norn_cell::engine::SqlEngine for ReadbackFault {
             return Err(CellError::Engine("readback fault".to_owned()));
         }
         self.inner.query(sql, params)
-    }
-    fn execute_batch(&self, sql: &str) -> Result<(), CellError> {
-        self.inner.execute_batch(sql)
     }
     fn transaction<T, X: From<CellError>>(&self, f: impl FnOnce() -> Result<T, X>) -> Result<T, X> {
         let value = self.inner.transaction(f)?;
