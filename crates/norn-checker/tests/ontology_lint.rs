@@ -169,25 +169,9 @@ fn edit_object_type(
 
 #[test]
 fn gap_001_requires_explicit_immutability_even_with_only_create_actions() {
-    let create: ArtifactEnvelope = serde_json::from_value(serde_json::json!({
-        "irVersion": "0.1", "artifactId": "sales.invoice.create.action",
-        "kind": "action", "namespace": "sales", "name": "Create invoice",
-        "version": "0.1.0", "lifecycle": "draft", "dependencies": [],
-        "scope": {"orgId": "org_demo", "environmentId": "dev"},
-        "provenance": {"source": "authoring_sdk", "sourcePath": "fixtures/ir/lint"},
-        "payload": {
-            "actionId": "sales.invoice.create", "idempotent": true, "ledgered": true,
-            "scopeRequired": ["orgId", "environmentId"],
-            "inputSchema": {"type": "object", "additionalProperties": false,
-                "properties": {"id": {"type": "string"}}, "required": ["id"]},
-            "outputSchema": {"type": "object", "additionalProperties": false,
-                "properties": {"id": {"type": "string"}}, "required": ["id"]},
-            "writes": [{"change": "created", "entityKind": "sales.Invoice"}],
-            "effectProgram": {"kind": "upsert_input_object", "objectKind": "sales.Invoice",
-                "entityArtifactId": "sales.Invoice.entity", "entityArtifactVersion": "0.1.0",
-                "objectIdField": "id", "writeMode": {"kind": "create_only"}}
-        }
-    }))
+    let create: ArtifactEnvelope = serde_json::from_str(
+        r#"{"irVersion":"0.1","artifactId":"sales.invoice.create.action","kind":"action","namespace":"sales","name":"Create invoice","version":"0.1.0","lifecycle":"draft","dependencies":[],"scope":{"orgId":"org_demo","environmentId":"dev"},"provenance":{"source":"authoring_sdk","sourcePath":"fixtures/ir/lint"},"payload":{"actionId":"sales.invoice.create","idempotent":true,"ledgered":true,"scopeRequired":["orgId","environmentId"],"inputSchema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string"}},"required":["id"]},"outputSchema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string"}},"required":["id"]},"writes":[{"change":"created","entityKind":"sales.Invoice"}],"effectProgram":{"kind":"upsert_input_object","objectKind":"sales.Invoice","entityArtifactId":"sales.Invoice.entity","entityArtifactVersion":"0.1.0","objectIdField":"id","writeMode":{"kind":"create_only"}}}}"#,
+    )
     .expect("create-only action");
     for immutable in [true, false] {
         let mut fixture = load_fixture("NORN-GAP-001", "positive");
@@ -199,7 +183,7 @@ fn gap_001_requires_explicit_immutability_even_with_only_create_actions() {
         assert_eq!(
             findings
                 .iter()
-                .any(|finding| finding.code == "ontology.lint.unattached_state_enum"),
+                .any(|f| f.code == "ontology.lint.unattached_state_enum"),
             !immutable,
             "{findings:?}"
         );
