@@ -1,5 +1,5 @@
 //! VAL-EXACT-1 / VAL-RATE: bind the bounded expression graph to its declared schemas.
-use crate::{EnvOptions, Expression, Type, ZenTypeEnv, schema::Schema};
+use crate::{EnvOptions, Expression, Type, ZenTypeEnv, check::FuelAdmissionError, schema::Schema};
 use norn_ir::{
     JsonValue, RuleRoot,
     jdm::{JdmExecutionMode, JdmNode},
@@ -44,6 +44,54 @@ pub fn bind_in(
     root: &RuleRoot,
     tzdb: &crate::temporal::TzdbBundle,
 ) -> Result<Vec<BoundAssignment>, String> {
+    bind_located(root, tzdb).map_err(|error| error.message)
+}
+
+/// The refusal to bind a graph, with the exact assignment for a cost finding.
+#[derive(Debug)]
+pub struct BindError {
+    /// Human-readable refusal preserved by the legacy binding entry point.
+    pub message: String,
+    /// A located cost finding when expression admission exceeded its budget.
+    pub cost: Option<AssignmentCostFinding>,
+}
+
+/// A cost finding on one expression node assignment in the graph arrays.
+#[derive(Debug)]
+pub struct AssignmentCostFinding {
+    /// Zero-based index of the expression node.
+    pub node: usize,
+    /// Zero-based index of the assignment in the node.
+    pub assignment: usize,
+    /// Authored ZEN expression.
+    pub source: String,
+    /// Finding whose byte range addresses `source`.
+    pub diagnostic: crate::Diagnostic,
+}
+
+impl From<String> for BindError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            cost: None,
+        }
+    }
+}
+
+impl From<&str> for BindError {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
+
+/// Like [`bind_in`], preserving the expression cost finding for diagnostic hosts.
+///
+/// # Errors
+/// Refuses unsupported exact graphs and invalid or over-budget assignments.
+pub fn bind_located(
+    root: &RuleRoot,
+    tzdb: &crate::temporal::TzdbBundle,
+) -> Result<Vec<BoundAssignment>, BindError> {
     if !crate::schema::contains_exact_annotation(&JsonValue::Object(root.input_schema.clone()))
         && !crate::schema::contains_exact_annotation(&JsonValue::Object(root.output_schema.clone()))
     {
@@ -62,7 +110,7 @@ pub fn bind_in(
     let mut entry = None;
     let mut exit = None;
     let mut assignment = None;
-    for node in &graph.nodes {
+    for (node_index, node) in graph.nodes.iter().enumerate() {
         match node {
             JdmNode::InputNode { id, .. } => entry = Some(id.as_str()),
             JdmNode::OutputNode { id, .. } => exit = Some(id.as_str()),
@@ -72,7 +120,7 @@ pub fn bind_in(
                     && !content.pass_through.unwrap_or(false)
                     && !matches!(content.execution_mode, Some(JdmExecutionMode::Loop)) =>
             {
-                assignment = Some((id, content));
+                assignment = Some((node_index, id, content));
             }
             JdmNode::ExpressionNode { .. }
             | JdmNode::DecisionTableNode { .. }
@@ -84,7 +132,7 @@ pub fn bind_in(
             }
         }
     }
-    let (id, content) = assignment.ok_or("missing exact expression node")?;
+    let (node, id, content) = assignment.ok_or("missing exact expression node")?;
     let (entry, exit) = (entry.ok_or("missing input")?, exit.ok_or("missing output")?);
     if !graph
         .edges
@@ -119,7 +167,7 @@ pub fn bind_in(
     crate::check::validate_exact_environment(&env, "exact.")?;
     let outputs = env.record(&output_name).ok_or("missing output record")?;
     let mut result = Vec::new();
-    for expression in &content.expressions {
+    for (assignment, expression) in content.expressions.iter().enumerate() {
         let expected = &outputs
             .fields
             .get(&expression.key)
@@ -128,8 +176,29 @@ pub fn bind_in(
         let compiled = Expression::compile(expression.value.as_str()).map_err(|e| e.to_string())?;
         let limits = norn_ir::ResourceLimitProfile::norn_limits_v1();
         let (checked, fuel) =
-            crate::check::certify_expression_in(&compiled, &env, expected, &limits, tzdb)
-                .map_err(|reason| format!("node {id} assignment {}: {reason}", expression.key))?;
+            crate::check::certify_expression_located(&compiled, &env, expected, &limits, tzdb)
+                .map_err(|error| {
+                    let message = format!(
+                        "node {id} assignment {}: {}",
+                        expression.key,
+                        error.message()
+                    );
+                    let cost = match error {
+                        FuelAdmissionError::Expression(findings) => findings
+                            .into_iter()
+                            .find(|diagnostic| {
+                                diagnostic.code == crate::check::codes::COST_EXCEEDS_BUDGET
+                            })
+                            .map(|diagnostic| AssignmentCostFinding {
+                                node,
+                                assignment,
+                                source: compiled.source().to_owned(),
+                                diagnostic,
+                            }),
+                        FuelAdmissionError::Certificate(_) => None,
+                    };
+                    BindError { message, cost }
+                })?;
         result.push(BoundAssignment {
             fuel,
             node: id.clone(),

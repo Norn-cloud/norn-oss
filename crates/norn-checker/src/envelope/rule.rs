@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 
 use norn_ir::{ArtifactDependency, Diagnostic, JsonValue};
 
+use crate::expression_diagnostics::ExpressionDiagnostics;
+
 use super::helpers::{
     expect_object, invalid_diagnostic, require_literal_field, require_non_empty_field,
     validate_json_object_field, validate_non_empty_string_array_field,
@@ -12,7 +14,7 @@ use super::helpers::{
 pub(super) fn validate_rule_payload(
     value: &JsonValue,
     dependencies: &[ArtifactDependency],
-    diagnostics: &mut Vec<Diagnostic>,
+    diagnostics: &mut ExpressionDiagnostics<'_>,
     artifact_id: Option<&str>,
 ) {
     const CODE: &str = "rule.validation.invalid_payload";
@@ -21,7 +23,7 @@ pub(super) fn validate_rule_payload(
     };
 
     if crate::typed_roots::is_rule_ir_v2_payload(payload) {
-        crate::typed_roots::validate_rule_ir_v2_payload(
+        crate::typed_roots::validate_rule_ir_v2_payload_located(
             payload,
             dependencies,
             diagnostics,

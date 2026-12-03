@@ -77,6 +77,13 @@ use norn_ir::{
     SliceDeclaration, SliceKey, ZenExpression,
 };
 
+mod action_expression;
+
+use self::action_expression::{
+    ActionExpressionSite, check_action_command_expression, check_action_expression_with_cost,
+};
+use crate::expression_diagnostics::{ExpressionDiagnostics, ExpressionLocations};
+
 use crate::envelope::{
     invalid_diagnostic, is_access_policy_payload, is_modern_policy_payload,
     reject_rule_side_effect_fields, require_literal_field, require_non_empty_field,
@@ -222,7 +229,7 @@ fn validate_action_transaction_members(
 
 pub(crate) fn validate_action_typed_members(
     payload: &BTreeMap<String, JsonValue>,
-    diagnostics: &mut Vec<Diagnostic>,
+    diagnostics: &mut ExpressionDiagnostics<'_>,
     artifact_id: Option<&str>,
 ) {
     for field in ["title", "description", "ledgerCategory"] {
@@ -834,7 +841,7 @@ fn is_parameter_effective_at_type(ty: &Type) -> bool {
 /// each expression in the environment visible at that step.
 fn validate_action_derivations(
     payload: &BTreeMap<String, JsonValue>,
-    diagnostics: &mut Vec<Diagnostic>,
+    diagnostics: &mut ExpressionDiagnostics<'_>,
     artifact_id: Option<&str>,
 ) -> ActionDerivationCheck {
     let Some(derive) = decode_member!(
@@ -956,7 +963,7 @@ fn validate_action_derivation_steps(
     input_schema: &JsonValue,
     optional_targets: &BTreeSet<String>,
     required_targets: &BTreeSet<String>,
-    diagnostics: &mut Vec<Diagnostic>,
+    diagnostics: &mut ExpressionDiagnostics<'_>,
     artifact_id: Option<&str>,
 ) -> ActionDerivationCheck {
     let mut fields = action_input_fields(input_schema, optional_targets, required_targets);
@@ -1028,21 +1035,14 @@ fn validate_action_derivation_steps(
                     );
                 }
             }
-            Err(findings) => {
-                for finding in findings {
-                    diagnostics.push(invalid_diagnostic(
-                        ACTION_CODE,
-                        format!(
-                            "derivation expression {:?} is invalid: {} ({})",
-                            derivation.expression.as_str(),
-                            finding.message,
-                            finding.code
-                        ),
-                        path.clone(),
-                        artifact_id,
-                    ));
-                }
-            }
+            Err(findings) => diagnostics.push_findings(
+                findings,
+                derivation.expression.as_str(),
+                &path,
+                "derivation",
+                ACTION_CODE,
+                artifact_id,
+            ),
         }
     }
     result
@@ -1052,7 +1052,7 @@ fn validate_action_derivation_steps(
 /// declared slice are checked later, once the entity set resolves its records.
 fn validate_action_preconditions(
     payload: &BTreeMap<String, JsonValue>,
-    diagnostics: &mut Vec<Diagnostic>,
+    diagnostics: &mut ExpressionDiagnostics<'_>,
     artifact_id: Option<&str>,
 ) -> u64 {
     let Some(preconditions) = payload.get("preconditions") else {
@@ -1093,7 +1093,7 @@ fn validate_action_preconditions(
 fn check_action_input_preconditions(
     payload: &BTreeMap<String, JsonValue>,
     preconditions: &[JsonValue],
-    diagnostics: &mut Vec<Diagnostic>,
+    diagnostics: &mut ExpressionDiagnostics<'_>,
     artifact_id: Option<&str>,
 ) -> u64 {
     let Some(environment) = action_input_environment(payload, true) else {
@@ -1140,6 +1140,7 @@ pub(crate) fn check_action_slice_preconditions(
     slice_fields: BTreeMap<String, Type>,
     aggregate_fields: BTreeMap<String, Type>,
     artifact_id: Option<&str>,
+    locations: &mut ExpressionLocations,
 ) -> Vec<Diagnostic> {
     if root.preconditions.is_empty() {
         return Vec::new();
@@ -1180,7 +1181,10 @@ pub(crate) fn check_action_slice_preconditions(
                 label: "precondition",
                 limits: &ResourceLimitProfile::norn_limits_v1(),
             },
-            &mut diagnostics,
+            &mut ExpressionDiagnostics {
+                legacy: &mut diagnostics,
+                locations,
+            },
             artifact_id,
         ) {
             aggregate_cost = aggregate_cost.saturating_add(cost);
@@ -1330,7 +1334,7 @@ fn action_slice_environment(
 /// against the action's closed input schema.
 fn validate_action_commands(
     payload: &BTreeMap<String, JsonValue>,
-    diagnostics: &mut Vec<Diagnostic>,
+    diagnostics: &mut ExpressionDiagnostics<'_>,
     artifact_id: Option<&str>,
 ) {
     let Some(value) = payload.get("commands") else {
@@ -1429,7 +1433,7 @@ fn validate_action_command(
     command: &ActionCommand,
     index: usize,
     environment: Option<&ZenTypeEnv>,
-    diagnostics: &mut Vec<Diagnostic>,
+    diagnostics: &mut ExpressionDiagnostics<'_>,
     artifact_id: Option<&str>,
 ) {
     let path = format!("payload.commands[{index}]");
@@ -1526,7 +1530,7 @@ fn validate_action_child_merges(
     command: &ActionCommand,
     path: &str,
     environment: Option<&ZenTypeEnv>,
-    diagnostics: &mut Vec<Diagnostic>,
+    diagnostics: &mut ExpressionDiagnostics<'_>,
     artifact_id: Option<&str>,
 ) {
     if !command.child_merges.is_empty()
@@ -1802,103 +1806,6 @@ pub(crate) fn action_schema_type(schema: &JsonValue) -> Option<Type> {
     }
 }
 
-/// Compile and type-check one command expression, adding a located action
-/// diagnostic for every expression-profile finding.
-fn check_action_command_expression(
-    source: &ZenExpression,
-    expected: &Type,
-    environment: &ZenTypeEnv,
-    path: &str,
-    label: &str,
-    diagnostics: &mut Vec<Diagnostic>,
-    artifact_id: Option<&str>,
-) -> bool {
-    check_action_expression_with_cost(
-        source,
-        expected,
-        environment,
-        ActionExpressionSite {
-            path,
-            label,
-            limits: &ResourceLimitProfile::norn_limits_v1(),
-        },
-        diagnostics,
-        artifact_id,
-    )
-    .is_some()
-}
-
-#[derive(Clone, Copy)]
-struct ActionExpressionSite<'a> {
-    path: &'a str,
-    label: &'a str,
-    limits: &'a ResourceLimitProfile,
-}
-
-/// VAL-UNIT: retain informational unit inference at the action admission boundary.
-fn check_action_expression_with_cost(
-    source: &ZenExpression,
-    expected: &Type,
-    environment: &ZenTypeEnv,
-    site: ActionExpressionSite<'_>,
-    diagnostics: &mut Vec<Diagnostic>,
-    artifact_id: Option<&str>,
-) -> Option<u64> {
-    let ActionExpressionSite {
-        path,
-        label,
-        limits,
-    } = site;
-    let expression = match Expression::compile(source.as_str()) {
-        Ok(expression) => expression,
-        Err(error) => {
-            diagnostics.push(invalid_diagnostic(
-                ACTION_CODE,
-                format!(
-                    "{label} expression {:?} does not compile: {error}",
-                    source.as_str()
-                ),
-                path,
-                artifact_id,
-            ));
-            return None;
-        }
-    };
-    match check_expression_with_root_bounds(
-        &expression,
-        environment,
-        expected,
-        limits,
-        &action_expression_root_bounds(environment),
-    ) {
-        Ok(checked) => {
-            for note in checked.notes() {
-                let mut diagnostic =
-                    invalid_diagnostic(note.code, note.message.clone(), path, artifact_id);
-                diagnostic.severity = norn_ir::DiagnosticSeverity::Info;
-                diagnostics.push(diagnostic);
-            }
-            Some(checked.cost().units())
-        }
-        Err(findings) => {
-            for finding in findings {
-                diagnostics.push(invalid_diagnostic(
-                    ACTION_CODE,
-                    format!(
-                        "{label} expression {:?} is invalid: {} ({})",
-                        source.as_str(),
-                        finding.message,
-                        finding.code
-                    ),
-                    path,
-                    artifact_id,
-                ));
-            }
-            None
-        }
-    }
-}
-
 /// Whether a rule payload is a `RuleIR` v2 JDM decision graph.
 pub(crate) fn is_rule_ir_v2_payload(payload: &BTreeMap<String, JsonValue>) -> bool {
     payload.contains_key("graph")
@@ -1910,6 +1817,23 @@ pub fn validate_rule_ir_v2_payload(
     payload: &BTreeMap<String, JsonValue>,
     dependencies: &[ArtifactDependency],
     diagnostics: &mut Vec<Diagnostic>,
+    artifact_id: Option<&str>,
+) {
+    validate_rule_ir_v2_payload_located(
+        payload,
+        dependencies,
+        &mut ExpressionDiagnostics {
+            legacy: diagnostics,
+            locations: &mut ExpressionLocations::new(),
+        },
+        artifact_id,
+    );
+}
+
+pub(crate) fn validate_rule_ir_v2_payload_located(
+    payload: &BTreeMap<String, JsonValue>,
+    dependencies: &[ArtifactDependency],
+    diagnostics: &mut ExpressionDiagnostics<'_>,
     artifact_id: Option<&str>,
 ) {
     require_literal_field(
@@ -1984,13 +1908,33 @@ pub fn validate_rule_ir_v2_payload(
     if let Ok(text) = serde_json::to_string(payload)
         && let Ok(root) = serde_json::from_str::<norn_ir::RuleRoot>(&text)
     {
-        match norn_expr::graph::bind(&root) {
-            Err(reason) => diagnostics.push(invalid_diagnostic(
-                "core.values.inexact",
-                reason,
-                "payload.graph",
-                artifact_id,
-            )),
+        match norn_expr::graph::bind_located(
+            &root,
+            norn_expr::temporal::TzdbBundle::default_bundle(),
+        ) {
+            Err(error) => {
+                if let Some(cost) = error.cost {
+                    let path = format!(
+                        "payload.graph.nodes[{}].content.expressions[{}].value",
+                        cost.node, cost.assignment
+                    );
+                    diagnostics.push_findings(
+                        vec![cost.diagnostic],
+                        &cost.source,
+                        &path,
+                        "assignment",
+                        "core.values.inexact",
+                        artifact_id,
+                    );
+                } else {
+                    diagnostics.push(invalid_diagnostic(
+                        "core.values.inexact",
+                        error.message,
+                        "payload.graph",
+                        artifact_id,
+                    ));
+                }
+            }
             Ok(bindings) => {
                 for note in bindings.into_iter().flat_map(|binding| binding.notes) {
                     let mut diagnostic =
@@ -3373,16 +3317,35 @@ mod tests {
         );
 
         let mut over_budget = action.clone();
-        over_budget["payload"]["derive"][0]["expression"] =
-            json!("upper(upper(upper(upper(upper(input.code)))))");
-        let envelope: ArtifactEnvelope = serde_json::from_value(over_budget).expect("action");
-        let diagnostics = validate_artifact(&envelope).expect_err("fuel remains bounded");
+        let source = "upper(upper(upper(upper(upper(input.code)))))";
+        over_budget["payload"]["derive"][0]["expression"] = json!(source);
+        over_budget["provenance"]["sourcePath"] = json!("action.ts");
+        over_budget["provenance"]["sourceSpan"] = json!({ "start": 120, "end": 230 });
+        let diagnostics = crate::check_artifact_json(&over_budget);
+        let cost = diagnostics
+            .iter()
+            .find(|diagnostic| diagnostic.code == norn_expr::check::codes::COST_EXCEEDS_BUDGET)
+            .expect("structured cost refusal")
+            .to_json_v2();
+        assert_eq!(cost["artifactId"], over_budget["artifactId"]);
+        assert_eq!(
+            cost["span"],
+            json!({
+                "pointer": "/payload/derive/0/expression", "sourcePath": "action.ts",
+                "source": { "start": 120, "end": 230 },
+                "expression": { "start": 6, "end": source.len() - 1 }
+            })
+        );
+        assert_eq!(cost["remediation"], "fix_definition");
         assert!(
-            diagnostics.iter().any(|diagnostic| {
-                diagnostic.path.as_deref() == Some("payload.derive[0].expression")
-                    && diagnostic.message.contains("expr.cost.exceeds_budget")
-            }),
-            "{diagnostics:?}"
+            cost["fix"]
+                .as_str()
+                .is_some_and(|fix| fix.contains("highlighted sub-expression"))
+        );
+        assert!(
+            cost["message"]
+                .as_str()
+                .is_some_and(|message| message.contains(&source[6..source.len() - 1]))
         );
 
         action["payload"]["derive"][1]["inputRequired"] = json!(false);
@@ -3628,6 +3591,7 @@ mod tests {
                 slice_fields.clone(),
                 BTreeMap::new(),
                 None,
+                &mut Default::default(),
             ),
             []
         );
@@ -3640,6 +3604,7 @@ mod tests {
             slice_fields,
             BTreeMap::new(),
             Some("fashion.set-season-brand"),
+            &mut Default::default(),
         );
         assert!(
             diagnostics.iter().any(|diagnostic| {

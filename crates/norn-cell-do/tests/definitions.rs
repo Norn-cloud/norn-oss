@@ -651,10 +651,7 @@ fn stub_agent(payload: &str, context: &AgentAdmissionContext) -> Vec<Diagnostic>
         code: DiagnosticCode::new("agent.validation.unknown_model"),
         severity: DiagnosticSeverity::Error,
         message: format!("model {model:?} is not allowed"),
-        span: Some(Span {
-            pointer: "/model".into(),
-            source: None,
-        }),
+        span: Some(Span::pointer("/model")),
         artifact_id: None,
         remediation: None,
     }]
@@ -1281,10 +1278,7 @@ fn binding_agent(payload: &str, context: &AgentAdmissionContext) -> Vec<Diagnost
             code: DiagnosticCode::new("agent.validation.unbound_tool"),
             severity: DiagnosticSeverity::Error,
             message: format!("{tool} is not bound"),
-            span: Some(Span {
-                pointer: "/tools/0".into(),
-                source: None,
-            }),
+            span: Some(Span::pointer("/tools/0")),
             artifact_id: None,
             remediation: None,
         }],

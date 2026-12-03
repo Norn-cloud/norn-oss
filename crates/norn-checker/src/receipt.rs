@@ -285,6 +285,7 @@ pub struct ReceiptSources {
     artifacts: Vec<ArtifactEnvelope>,
     base: Vec<ArtifactEnvelope>,
     identity: ArtifactSetRef,
+    source_spans: BTreeMap<String, crate::SourceSpan>,
 }
 
 impl ReceiptSources {
@@ -303,6 +304,10 @@ impl ReceiptSources {
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|errors| invalid_receipt(format!("{errors:?}")))
         };
+        let source_spans = artifacts
+            .iter()
+            .filter_map(crate::expression_diagnostics::runtime_source_span)
+            .collect();
         let artifacts = decode(artifacts)?;
         let base = decode(base)?;
         let identity = ArtifactSetRef::of(&artifacts, &base)?;
@@ -310,6 +315,7 @@ impl ReceiptSources {
             artifacts,
             base,
             identity,
+            source_spans,
         })
     }
 
@@ -407,6 +413,7 @@ pub fn check_artifact_set_with_flow_source_map(
         artifact_set: artifacts.identity.clone(),
         identifier_profile: IDENTIFIER_ADMISSION_PROFILE,
         flow_source_map,
+        source_spans: Some(&artifacts.source_spans),
         retained: false,
         check: crate::check_artifact_set,
     })
@@ -502,6 +509,7 @@ struct ReceiptCheckRequest<'a> {
     artifact_set: ArtifactSetRef,
     identifier_profile: &'a str,
     flow_source_map: Option<&'a FlowSourceMap>,
+    source_spans: Option<&'a BTreeMap<String, crate::SourceSpan>>,
     retained: bool,
     /// The set check the receipt is issued under.
     check: SetCheck,
@@ -517,11 +525,15 @@ fn check_artifact_set_with_profile(
         artifact_set,
         identifier_profile,
         flow_source_map,
+        source_spans,
         retained,
         check,
     } = request;
     let limit_profile = limits.reference()?;
     let mut diagnostics = check(artifacts, context);
+    if let Some(spans) = source_spans {
+        crate::expression_diagnostics::attach_source_spans(&mut diagnostics, spans);
+    }
     if !retained {
         for artifact in artifacts {
             if matches!(&artifact.payload, norn_ir::ArtifactPayload::Setting(s) if s.setting_version.as_value() != Some(&norn_ir::JsonValue::String(CURRENT_SETTING_VERSION.into())))
@@ -854,6 +866,7 @@ pub fn recover_legacy_admission_receipt(
             artifact_set: artifact_set.clone(),
             identifier_profile,
             flow_source_map: None,
+            source_spans: None,
             retained,
             check: crate::check_artifact_set,
         })
@@ -1931,6 +1944,7 @@ mod retained_setting_tests {
             artifact_set: sources.identity.clone(),
             identifier_profile: HISTORICAL_IDENTIFIER_PROFILE,
             flow_source_map: None,
+            source_spans: None,
             retained: true,
             check: crate::check_artifact_set,
         })

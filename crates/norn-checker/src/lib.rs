@@ -46,6 +46,7 @@ mod entity_model_origin;
 pub mod entity_scopes;
 pub mod envelope;
 pub mod exact_rational;
+mod expression_diagnostics;
 mod finite;
 /// The `perform` records of a lowered flow's decide rule.
 pub mod flow_performs;
@@ -209,16 +210,10 @@ pub fn check_artifact(artifact: &norn_ir::ArtifactEnvelope) -> Vec<Diagnostic> {
         Ok((normalized, _layout)) => (normalized, Vec::new()),
         Err(findings) => (artifact.clone(), findings),
     };
-    let legacy = crate::envelope::collect_artifact_diagnostics(&normalized);
-    // Resolve dotted paths against the envelope's wire JSON so keys that
-    // contain `.` stay one pointer segment.
-    let mut checked = match serde_json::to_value(artifact) {
-        Ok(document) => legacy
-            .into_iter()
-            .map(|diagnostic| Diagnostic::from_legacy_in(diagnostic, &document))
-            .collect::<Vec<_>>(),
-        Err(_unserializable) => legacy.into_iter().map(Diagnostic::from_legacy).collect(),
-    };
+    let (legacy, locations) = crate::envelope::collect_artifact_diagnostics(&normalized);
+    let document = serde_json::to_value(artifact).ok();
+    let mut checked =
+        expression_diagnostics::convert(artifact, legacy, locations, document.as_ref());
     for finding in findings {
         if !checked.iter().any(|existing| {
             existing.code == finding.code
@@ -245,7 +240,14 @@ pub fn check_artifact_json(value: &serde_json::Value) -> Vec<Diagnostic> {
         return vec![finding];
     }
     match decode_artifact_json(value) {
-        Ok(artifact) => check_artifact(&artifact),
+        Ok(artifact) => {
+            let mut diagnostics = check_artifact(&artifact);
+            let source = expression_diagnostics::json_source_span(value);
+            for diagnostic in &mut diagnostics {
+                expression_diagnostics::attach_source_span(diagnostic, source);
+            }
+            diagnostics
+        }
         Err(legacy) => legacy
             .into_iter()
             .map(|diagnostic| Diagnostic::from_legacy_in(diagnostic, value))
@@ -336,10 +338,7 @@ mod ring0_boundary_tests {
             code: DiagnosticCode::new("ir.validation.unsupported_version"),
             severity: DiagnosticSeverity::Warning,
             message: "advisory warning".to_owned(),
-            span: Some(Span {
-                pointer: "/irVersion".to_owned(),
-                source: None,
-            }),
+            span: Some(Span::pointer("/irVersion")),
             artifact_id: Some("a.widget".to_owned()),
             remediation: None,
         };

@@ -613,28 +613,36 @@ fn action_slice_findings(
             findings.extend(set_fields::post_slice_effect_findings(
                 artifact, root, model,
             ));
-            findings.extend(
-                check_action_slice_derivations(
-                    root,
-                    &slice.records,
-                    &slice.fields,
-                    &aggregates.fields,
-                    Some(&artifact.artifact_id),
-                )
-                .into_iter()
-                .map(Diagnostic::from),
+            let mut locations = crate::expression_diagnostics::ExpressionLocations::new();
+            let derivations = check_action_slice_derivations(
+                root,
+                &slice.records,
+                &slice.fields,
+                &aggregates.fields,
+                Some(&artifact.artifact_id),
+                &mut locations,
             );
-            findings.extend(
-                check_action_slice_preconditions(
-                    root,
-                    slice.records,
-                    slice.fields,
-                    aggregates.fields,
-                    Some(&artifact.artifact_id),
-                )
-                .into_iter()
-                .map(Diagnostic::from),
+            findings.extend(crate::expression_diagnostics::convert(
+                artifact,
+                derivations,
+                locations,
+                None,
+            ));
+            let mut locations = crate::expression_diagnostics::ExpressionLocations::new();
+            let preconditions = check_action_slice_preconditions(
+                root,
+                slice.records,
+                slice.fields,
+                aggregates.fields,
+                Some(&artifact.artifact_id),
+                &mut locations,
             );
+            findings.extend(crate::expression_diagnostics::convert(
+                artifact,
+                preconditions,
+                locations,
+                None,
+            ));
         }
     }
     findings

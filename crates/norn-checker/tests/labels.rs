@@ -279,37 +279,54 @@ fn missing_label_findings(
 }
 
 #[test]
-fn a_required_locale_lists_every_unlabelled_definition_as_a_warning() {
+fn required_en_and_ar_report_each_unlabelled_definition() {
+    let targets = invoice_targets();
     let catalog = envelope(
         "tenant.labels",
         "labels",
-        &json!({ "labelsVersion": "0.1", "requiredLocales": ["ar"], "entries": [
-            { "target": invoice_targets()[0], "label": { "ar": "فاتورة" } }
-        ] }),
+        &json!({
+            "labelsVersion": "0.1", "requiredLocales": ["en", "ar"], "entries": [
+                { "target": targets[0], "label": { "ar": "فاتورة" } },
+                { "target": targets[1], "label": { "en": "Number" } }
+            ]
+        }),
     );
-    let findings = missing_label_findings(&[invoice(), catalog], &[]);
-    assert_eq!(findings.len(), 1);
-    assert!(!findings[0].is_error());
-    assert_eq!(findings[0].artifact_id.as_deref(), Some("tenant.labels"));
-    assert!(
-        findings[0]
-            .message
-            .starts_with("4 definitions have no ar label: ")
+    let installed_labels: Vec<_> = targets[2..]
+        .iter()
+        .map(|target| json!({ "target": target, "label": { "en": "Label", "ar": "تسمية" } }))
+        .collect();
+    let base = [
+        invoice(),
+        labels("tenant.base_labels", &json!(installed_labels)),
+    ];
+    let findings = missing_label_findings(std::slice::from_ref(&catalog), &base);
+    assert_eq!(findings.len(), 2);
+    for (finding, (locale, target)) in findings
+        .iter()
+        .zip([("ar", &targets[1]), ("en", &targets[0])])
+    {
+        assert_eq!(finding.severity, norn_ir::DiagnosticSeverity::Warning);
+        assert_eq!(finding.artifact_id.as_deref(), Some("tenant.labels"));
+        assert_eq!(
+            finding.span,
+            Some(norn_checker::Span::pointer("/payload/requiredLocales"))
+        );
+        assert_eq!(
+            finding.message,
+            format!(
+                "1 definitions have no {locale} label: {}",
+                target_key(target)
+            )
+        );
+    }
+    let filled = labels(
+        "tenant.complement",
+        &json!([
+            { "target": targets[0], "label": { "en": "Invoice" } },
+            { "target": targets[1], "label": { "AR": "رقم" } }
+        ]),
     );
-    let filled = envelope(
-        "tenant.more_labels",
-        "labels",
-        &json!({ "labelsVersion": "0.1", "entries": invoice_targets()[1..].iter()
-            .map(|target| json!({ "target": target, "label": { "AR": "تسمية" } })).collect::<Vec<_>>() }),
-    );
-    let catalog = envelope(
-        "tenant.labels",
-        "labels",
-        &json!({ "labelsVersion": "0.1", "requiredLocales": ["ar"], "entries": [
-            { "target": invoice_targets()[0], "label": { "ar": "فاتورة" } }
-        ] }),
-    );
-    assert_eq!(missing_label_findings(&[filled, catalog], &[invoice()]), []);
+    assert_eq!(missing_label_findings(&[filled, catalog], &base), []);
 }
 
 #[test]

@@ -76,7 +76,9 @@ use zen_expression::parser::Node;
 use super::{Rec, RootCostBounds, SUBJECT_VARIABLE, T, address};
 use crate::env::ZenTypeEnv;
 
+mod report;
 mod val_join;
+pub(super) use report::Assessment;
 use val_join::join;
 
 // ---------------------------------------------------------------------------
@@ -386,6 +388,7 @@ struct Out {
 struct Scope<'n> {
     alias: Option<&'n str>,
     element: Val,
+    count: u64,
 }
 
 pub(super) struct Estimator<'a, 'n> {
@@ -400,6 +403,7 @@ pub(super) struct Estimator<'a, 'n> {
     root_bounds: Option<&'a BTreeMap<String, RootCostBounds>>,
     scopes: Vec<Scope<'n>>,
     next_marker: u32,
+    measured: Option<Vec<(&'n Node<'n>, u64)>>,
 }
 
 impl<'a, 'n> Estimator<'a, 'n> {
@@ -418,6 +422,7 @@ impl<'a, 'n> Estimator<'a, 'n> {
             root_bounds: None,
             scopes: Vec::new(),
             next_marker: 0,
+            measured: None,
         }
     }
 
@@ -447,16 +452,6 @@ impl<'a, 'n> Estimator<'a, 'n> {
     fn path_bytes(&self, path: &Path) -> u64 {
         self.root_bound(path)
             .map_or(self.default_bytes, |bound| bound.max_canonical_bytes)
-    }
-
-    /// The upper bound, in metering units, of evaluating `root` once.
-    pub(super) fn estimate(mut self, root: &'n Node<'n>) -> u64 {
-        let out = self.eval(root);
-        let mut cost = out.cost;
-        // The evaluator charges the recursive size of the result before it
-        // copies it out.
-        cost.add(&self.deep(&out.val, 1));
-        self.total(&cost)
     }
 
     /// A bound on the evaluator's charge for copying the value out: 1 per
@@ -501,43 +496,6 @@ impl<'a, 'n> Estimator<'a, 'n> {
             .unwrap_or(&val.size)
             .clone()
             .at_least_one()
-    }
-
-    /// Resolves the atoms: `B x` the heaviest root-to-leaf chain of the path
-    /// tree, per pool (the default context, a unary test's subject, and each
-    /// independently bounded root). Overlapping alias roots are counted
-    /// independently, which is conservative even when their values coincide.
-    fn total(&self, cost: &Lin) -> u64 {
-        let mut constant = cost.c;
-        let mut context: BTreeMap<&Path, u64> = BTreeMap::new();
-        let mut subject: BTreeMap<&Path, u64> = BTreeMap::new();
-        let mut roots: BTreeMap<&str, BTreeMap<&Path, u64>> = BTreeMap::new();
-        for (path, term) in &cost.atoms {
-            if varies(path) {
-                // Not reachable: every closure sums its own level. Bound it by
-                // its single-position cap all the same.
-                constant = constant.saturating_add(term.coef.saturating_mul(term.cap));
-                continue;
-            }
-            let pool = match path.first() {
-                Some(Seg::Field(root)) if &**root == SUBJECT_VARIABLE => &mut subject,
-                Some(Seg::Field(root)) if self.root_bound(path).is_some() => {
-                    roots.entry(root.as_ref()).or_default()
-                }
-                _ => &mut context,
-            };
-            pool.insert(path, term.coef);
-        }
-        let default = [context, subject].iter().fold(constant, |total, pool| {
-            total.saturating_add(heaviest_chain(pool).saturating_mul(self.default_bytes))
-        });
-        roots.iter().fold(default, |total, (root, pool)| {
-            let bytes = self
-                .root_bounds
-                .and_then(|bounds| bounds.get(*root))
-                .map_or(self.default_bytes, |bound| bound.max_canonical_bytes);
-            total.saturating_add(heaviest_chain(pool).saturating_mul(bytes))
-        })
     }
 
     fn level(&self) -> u32 {
@@ -678,11 +636,22 @@ impl<'a, 'n> Estimator<'a, 'n> {
         }
     }
 
+    fn eval(&mut self, node: &'n Node<'n>) -> Out {
+        let out = self.eval_node(node);
+        if self.measured.is_some() && report::is_computation(node) {
+            let units = self.repeated_cost(&out.cost);
+            if let Some(measured) = &mut self.measured {
+                measured.push((node, units));
+            }
+        }
+        out
+    }
+
     #[allow(
         clippy::too_many_lines,
         reason = "one arm per admitted node, mirroring zen's compiler"
     )]
-    fn eval(&mut self, node: &'n Node<'n>) -> Out {
+    fn eval_node(&mut self, node: &'n Node<'n>) -> Out {
         let one = |val: Val| Out {
             cost: Lin::constant(1),
             val,
@@ -1136,6 +1105,7 @@ impl<'a, 'n> Estimator<'a, 'n> {
         self.scopes.push(Scope {
             alias: *alias,
             element,
+            count: n,
         });
         let body = self.eval(body);
         self.scopes.pop();
