@@ -438,15 +438,10 @@ fn a_host_without_its_lineage_key_says_so_to_its_members() {
 
 /// Another organization's admin.
 fn outsider() -> String {
-    let claims = json!({ "iss": ISSUER, "aud": "norn-host", "sub": "user-admin-of-org_b",
+    sign_bearer(
+        &json!({ "iss": ISSUER, "aud": "norn-host", "sub": "user-admin-of-org_b",
             "iat": NOW - 10, "exp": NOW + 290,
-            "norn": { "kind": "user", "org": "org_b", "role": "admin", "amr": "password" } });
-    let head = URL_SAFE_NO_PAD.encode(json!({ "alg": "EdDSA", "kid": "k1" }).to_string());
-    let body = URL_SAFE_NO_PAD.encode(claims.to_string());
-    let signature = key().sign(format!("{head}.{body}").as_bytes());
-    format!(
-        "Bearer {head}.{body}.{}",
-        URL_SAFE_NO_PAD.encode(signature.to_bytes())
+            "norn": { "kind": "user", "org": "org_b", "role": "admin", "amr": "password" } }),
     )
 }
 
