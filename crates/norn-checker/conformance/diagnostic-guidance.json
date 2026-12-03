@@ -1004,6 +1004,10 @@
     "fix": "Fix the LabelsIR payload to match its strict root schema with valid locale, target, and label entries."
   },
   {
+    "code": "labels.validation.limit_exceeded",
+    "fix": "Keep labels catalog entries, aliases per locale, glossary locks, and text byte lengths within the configured lexicon bounds."
+  },
+  {
     "code": "labels.validation.not_nfc",
     "fix": "Normalize the label or description to Unicode NFC."
   },
@@ -1386,6 +1390,18 @@
   {
     "code": "ledger.validation.too_many_diagnostics",
     "no_fix": "Ledger validation stopped at its diagnostic count or byte cap; fix the earlier reported ledger errors and rerun validation to inspect any remaining findings."
+  },
+  {
+    "code": "lexicon.lint.ambiguous_alias",
+    "fix": "Give each object type or property a distinct normalized alias within the reported locale."
+  },
+  {
+    "code": "lexicon.lint.glossary_violation",
+    "fix": "Preserve the locked do_not_translate glossary term or use the fixed translation declared for the target locale."
+  },
+  {
+    "code": "lexicon.validation.placeholder_mismatch",
+    "fix": "Use the exact same named placeholder set in every translated label and CLDR plural form as the reference locale."
   },
   {
     "code": "lifecycle.soundness.cancellation_dead_end",

@@ -1,0 +1,7 @@
+{
+  "code": "lexicon.validation.placeholder_mismatch",
+  "message": "a translated UI string or plural form does not match the reference placeholder set",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T2"
+}

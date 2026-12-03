@@ -251,7 +251,8 @@ fn entry(target: LabelTarget) -> impl Strategy<Value = LabelEntry> {
                 label: LocaleText(tags.iter().cloned().zip(labels).collect()),
                 description: describe
                     .then(|| LocaleText(tags.iter().cloned().zip(descriptions).collect())),
-                // Machine-proposed Arabic is marked for review.
+                aliases: BTreeMap::new(),
+                plural: BTreeMap::new(),
                 review: tags
                     .iter()
                     .filter(|tag| proposed && tag.starts_with("ar"))
@@ -271,6 +272,7 @@ fn layers() -> impl Strategy<Value = (LabelCatalogRoot, LabelCatalogRoot)> {
                 labels_version: norn_ir::IrVersion01::V0_1,
                 entries,
                 required_locales: Vec::new(),
+                glossary: Vec::new(),
                 extensions: None,
             })
     };
@@ -279,17 +281,10 @@ fn layers() -> impl Strategy<Value = (LabelCatalogRoot, LabelCatalogRoot)> {
 
 #[test]
 fn the_label_universe_covers_every_definition_kind() {
-    let kinds: BTreeSet<&str> = targets()
+    let keys: Vec<_> = targets().iter().map(LabelTarget::key).collect();
+    let kinds: BTreeSet<_> = keys
         .iter()
-        .map(|target| match target {
-            LabelTarget::ObjectType { .. } => "objectType",
-            LabelTarget::Property { .. } => "property",
-            LabelTarget::EnumValue { .. } => "enumValue",
-            LabelTarget::Action { .. } => "action",
-            LabelTarget::Rule { .. } => "rule",
-            LabelTarget::Law { .. } => "law",
-            LabelTarget::Page { .. } => "page",
-        })
+        .filter_map(|key| key.split_once(':').map(|(kind, _)| kind))
         .collect();
     for kind in ["objectType", "property", "enumValue", "law"] {
         assert!(

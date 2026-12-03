@@ -1,0 +1,7 @@
+{
+  "code": "lexicon.lint.glossary_violation",
+  "message": "a translated label omits a locked glossary term or fixed locale translation",
+  "severity": "warning",
+  "since": "0.2.0",
+  "tier": "T2"
+}
