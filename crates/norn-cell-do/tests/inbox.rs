@@ -28,8 +28,6 @@
 
 use std::path::{Path, PathBuf};
 
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use ed25519_dalek::{Signer, SigningKey};
 use norn_api::provision::PROVISION_PATH;
 use norn_api::scope::CellScope;
 use norn_cell::StoreOptions;
@@ -49,27 +47,13 @@ const LINES_LAW: &str = "canon.ItemizedDocument.total_matches_lines";
 const LEDGER_LAW: &str = "docs.ScannedDocument.total_matches_ledger";
 const HANDLE_KEY: [u8; 32] = [7; 32];
 
-fn key() -> SigningKey {
-    SigningKey::from_bytes(&[1; 32])
-}
-
-fn jwks() -> String {
-    json!({ "keys": [{ "kty": "OKP", "crv": "Ed25519", "alg": "EdDSA", "kid": "k1",
-                       "x": URL_SAFE_NO_PAD.encode(key().verifying_key().as_bytes()) }] })
-    .to_string()
-}
+use super::provision::{jwks, sign_bearer};
 
 fn user(role: &str) -> String {
     let claims = json!({ "iss": ISSUER, "aud": "norn-host", "sub": format!("user-{role}"),
             "iat": NOW - 10, "exp": NOW + 290,
             "norn": { "kind": "user", "org": "org_a", "role": role, "amr": "password" } });
-    let head = URL_SAFE_NO_PAD.encode(json!({ "alg": "EdDSA", "kid": "k1" }).to_string());
-    let body = URL_SAFE_NO_PAD.encode(claims.to_string());
-    let signature = key().sign(format!("{head}.{body}").as_bytes());
-    format!(
-        "Bearer {head}.{body}.{}",
-        URL_SAFE_NO_PAD.encode(signature.to_bytes())
-    )
+    sign_bearer(&claims)
 }
 
 fn scope() -> CellScope {

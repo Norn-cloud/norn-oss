@@ -477,27 +477,9 @@ async fn property_lineage_keeps_exact_operands_unknowns_and_restore() {
         exporter.append(&record).await.expect("export");
     }
     let target = directory.path().join("restored.sqlite");
-    {
-        let expected_bindings = {
-            let mut expected = BTreeMap::from([("scope".to_owned(), SCOPE.to_owned())]);
-            let source = exporter.verify().await.expect("source identity");
-            expected.extend(
-                ["cell_id", "cell_identity_format"]
-                    .map(|key| (key.to_owned(), source.bindings[key].clone())),
-            );
-            expected
-        };
-        CellStore::restore_from(
-            &mut exporter,
-            &target,
-            definitions(),
-            SCOPE,
-            &expected_bindings,
-            StoreOptions::default(),
-        )
+    super::common::restore_with_source_identity(&mut exporter, &target, definitions(), SCOPE)
         .await
-    }
-    .expect("restore property operands");
+        .expect("restore property operands");
     let restored =
         CellStore::open(&target, definitions(), StoreOptions::default()).expect("restored");
     assert_eq!(restored.read().dump().expect("snapshot"), expected);
@@ -633,27 +615,9 @@ async fn reference_lineage_preserves_occurrence_unknown_full_reads_and_restore()
             .expect("export");
     }
     let target = directory.path().join("restored.sqlite");
-    {
-        let expected_bindings = {
-            let mut expected = BTreeMap::from([("scope".to_owned(), SCOPE.to_owned())]);
-            let source = exporter.verify().await.expect("source identity");
-            expected.extend(
-                ["cell_id", "cell_identity_format"]
-                    .map(|key| (key.to_owned(), source.bindings[key].clone())),
-            );
-            expected
-        };
-        CellStore::restore_from(
-            &mut exporter,
-            &target,
-            reference_model(),
-            SCOPE,
-            &expected_bindings,
-            StoreOptions::default(),
-        )
+    super::common::restore_with_source_identity(&mut exporter, &target, reference_model(), SCOPE)
         .await
-    }
-    .expect("restore exact reference lineage");
+        .expect("restore exact reference lineage");
     let restored =
         CellStore::open(&target, reference_model(), StoreOptions::default()).expect("restored");
     assert_eq!(restored.read().dump().expect("restored snapshot"), expected);
@@ -2169,27 +2133,9 @@ async fn canonical_fact_provenance_survives_declassification_restart_and_restore
             .expect("export");
     }
     let target = directory.path().join("restored.sqlite");
-    {
-        let expected_bindings = {
-            let mut expected = BTreeMap::from([("scope".to_owned(), SCOPE.to_owned())]);
-            let source = exporter.verify().await.expect("source identity");
-            expected.extend(
-                ["cell_id", "cell_identity_format"]
-                    .map(|key| (key.to_owned(), source.bindings[key].clone())),
-            );
-            expected
-        };
-        CellStore::restore_from(
-            &mut exporter,
-            &target,
-            evidence_model(),
-            SCOPE,
-            &expected_bindings,
-            StoreOptions::default(),
-        )
+    super::common::restore_with_source_identity(&mut exporter, &target, evidence_model(), SCOPE)
         .await
-    }
-    .expect("typed replay restores");
+        .expect("typed replay restores");
     let restored = CellStore::open(&target, evidence_model(), StoreOptions::default())
         .expect("restored store");
     assert_eq!(restored.read().dump().expect("restored snapshot"), expected);
@@ -2486,26 +2432,13 @@ async fn public_and_classified_delete_recreate_preserve_tombstone_lineage_after_
             .expect("export");
     }
     let target = directory.path().join("restored.sqlite");
-    {
-        let expected_bindings = {
-            let mut expected = BTreeMap::from([("scope".to_owned(), SCOPE.to_owned())]);
-            let source = exporter.verify().await.expect("source identity");
-            expected.extend(
-                ["cell_id", "cell_identity_format"]
-                    .map(|key| (key.to_owned(), source.bindings[key].clone())),
-            );
-            expected
-        };
-        CellStore::restore_from(
-            &mut exporter,
-            &target,
-            reincarnation_model(),
-            SCOPE,
-            &expected_bindings,
-            StoreOptions::default(),
-        )
-        .await
-    }
+    super::common::restore_with_source_identity(
+        &mut exporter,
+        &target,
+        reincarnation_model(),
+        SCOPE,
+    )
+    .await
     .expect("restore");
     let restored =
         CellStore::open(&target, reincarnation_model(), StoreOptions::default()).expect("restored");
@@ -3271,27 +3204,9 @@ async fn noop_put_occurrence_lineage_preserves_values_and_survives_restart_and_r
             .expect("export");
     }
     let target = directory.path().join("restored.sqlite");
-    {
-        let expected_bindings = {
-            let mut expected = BTreeMap::from([("scope".to_owned(), SCOPE.to_owned())]);
-            let source = exporter.verify().await.expect("source identity");
-            expected.extend(
-                ["cell_id", "cell_identity_format"]
-                    .map(|key| (key.to_owned(), source.bindings[key].clone())),
-            );
-            expected
-        };
-        CellStore::restore_from(
-            &mut exporter,
-            &target,
-            model.clone(),
-            SCOPE,
-            &expected_bindings,
-            StoreOptions::default(),
-        )
+    super::common::restore_with_source_identity(&mut exporter, &target, model.clone(), SCOPE)
         .await
-    }
-    .expect("restore");
+        .expect("restore");
     let restored = CellStore::open(&target, model, StoreOptions::default()).expect("restored");
     assert_eq!(restored.read().dump().expect("restored state"), expected);
     for (key, label) in [

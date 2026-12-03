@@ -84,14 +84,24 @@ fn plain() -> Vec<String> {
 
 // ------------------------------------------------------------------ tokens
 
-fn key() -> SigningKey {
+pub(crate) fn key() -> SigningKey {
     SigningKey::from_bytes(&[1; 32])
 }
 
-fn jwks() -> String {
+pub(crate) fn jwks() -> String {
     json!({ "keys": [{ "kty": "OKP", "crv": "Ed25519", "alg": "EdDSA", "kid": "k1",
                        "x": URL_SAFE_NO_PAD.encode(key().verifying_key().as_bytes()) }] })
     .to_string()
+}
+
+pub(crate) fn sign_bearer(claims: &serde_json::Value) -> String {
+    let head = URL_SAFE_NO_PAD.encode(json!({ "alg": "EdDSA", "kid": "k1" }).to_string());
+    let body = URL_SAFE_NO_PAD.encode(claims.to_string());
+    let signature = key().sign(format!("{head}.{body}").as_bytes());
+    format!(
+        "Bearer {head}.{body}.{}",
+        URL_SAFE_NO_PAD.encode(signature.to_bytes())
+    )
 }
 
 /// A host token for `role` in `org`, signed by the pinned issuer.
@@ -104,13 +114,7 @@ fn token(kind: &str, org: &str, role: &str) -> String {
     let claims = json!({ "iss": ISSUER, "aud": "norn-host", "sub": format!("{role}-of-{org}"),
             "iat": NOW - 10, "exp": NOW + 290,
             "norn": { "kind": kind, "org": org, "role": role, "amr": amr } });
-    let head = URL_SAFE_NO_PAD.encode(json!({ "alg": "EdDSA", "kid": "k1" }).to_string());
-    let body = URL_SAFE_NO_PAD.encode(claims.to_string());
-    let signature = key().sign(format!("{head}.{body}").as_bytes());
-    format!(
-        "Bearer {head}.{body}.{}",
-        URL_SAFE_NO_PAD.encode(signature.to_bytes())
-    )
+    sign_bearer(&claims)
 }
 
 fn user(org: &str, role: &str) -> String {
