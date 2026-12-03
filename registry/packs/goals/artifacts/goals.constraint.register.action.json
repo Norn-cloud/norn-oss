@@ -1,0 +1,91 @@
+{
+  "artifactId": "goals.constraint.register.action",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "action",
+  "lifecycle": "active",
+  "name": "Register a hard goal constraint",
+  "namespace": "goals",
+  "payload": {
+    "actionId": "goals.constraint.register",
+    "effectProgram": {
+      "entityArtifactId": "goals.Constraint.entity",
+      "entityArtifactVersion": "0.1.0",
+      "kind": "upsert_input_object",
+      "objectIdField": "id",
+      "objectKind": "goals.Constraint",
+      "writeMode": {
+        "kind": "create_only"
+      }
+    },
+    "idempotent": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "non_compensatory": {
+          "type": "boolean"
+        },
+        "predicate_expr": {
+          "type": "string"
+        },
+        "priority_tier": {
+          "type": "string"
+        },
+        "rationale": {
+          "type": "string"
+        },
+        "unit_code": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "predicate_expr",
+        "priority_tier",
+        "non_compensatory",
+        "rationale"
+      ],
+      "type": "object"
+    },
+    "ledgered": true,
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "preconditions": [
+      "((priority_tier != 'constitutional_hard') and (priority_tier != 'safety_harm_floor')) or (non_compensatory == true)"
+    ],
+    "scopeRequired": [
+      "orgId",
+      "environmentId"
+    ],
+    "title": "Register a hard goal constraint",
+    "writes": [
+      {
+        "change": "created",
+        "entityKind": "goals.Constraint"
+      }
+    ]
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/goals/goals.ts"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

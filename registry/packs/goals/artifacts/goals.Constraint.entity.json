@@ -1,0 +1,100 @@
+{
+  "artifactId": "goals.Constraint.entity",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "entity",
+  "lifecycle": "active",
+  "name": "Constraint",
+  "namespace": "goals",
+  "payload": {
+    "entityVersion": "2.0",
+    "objectType": {
+      "description": "Non-negotiable hard constraint defining feasible region S_0; constitutional and safety/harm floors are strictly non-compensatory.",
+      "identity": [
+        {
+          "name": "primary",
+          "properties": [
+            "id"
+          ]
+        }
+      ],
+      "links": [
+        {
+          "cardinality": {
+            "from": "many",
+            "required": true,
+            "to": "one"
+          },
+          "description": "Goal protected by this hard constraint.",
+          "id": "goal",
+          "target": "goals.Goal"
+        }
+      ],
+      "name": "goals.Constraint",
+      "properties": [
+        {
+          "id": "id",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "name",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "predicate_expr",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "priority_tier",
+          "type": {
+            "kind": "enum",
+            "values": [
+              {
+                "value": "constitutional_hard"
+              },
+              {
+                "value": "safety_harm_floor"
+              },
+              {
+                "value": "legal_normative"
+              }
+            ]
+          }
+        },
+        {
+          "id": "non_compensatory",
+          "type": {
+            "kind": "boolean"
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "unit_code",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "rationale",
+          "type": {
+            "kind": "text"
+          }
+        }
+      ]
+    }
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/goals/goals.ts"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

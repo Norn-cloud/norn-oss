@@ -1,0 +1,62 @@
+{
+  "artifactId": "agree.Term.entity",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "entity",
+  "lifecycle": "active",
+  "name": "Term",
+  "namespace": "agree",
+  "payload": {
+    "entityVersion": "2.0",
+    "objectType": {
+      "description": "Discrete clause or condition of an Agreement.",
+      "identity": [
+        {
+          "name": "primary",
+          "properties": [
+            "id"
+          ]
+        }
+      ],
+      "links": [
+        {
+          "cardinality": {
+            "from": "many",
+            "required": true,
+            "to": "one"
+          },
+          "description": "Parent agreement.",
+          "id": "agreement",
+          "target": "agree.Agreement"
+        }
+      ],
+      "name": "agree.Term",
+      "properties": [
+        {
+          "id": "id",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "code",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "text",
+          "type": {
+            "kind": "text"
+          }
+        }
+      ]
+    }
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/agreements/agreements.ts"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

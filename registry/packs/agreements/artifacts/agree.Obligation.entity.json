@@ -1,0 +1,88 @@
+{
+  "artifactId": "agree.Obligation.entity",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "entity",
+  "lifecycle": "active",
+  "name": "Obligation",
+  "namespace": "agree",
+  "payload": {
+    "entityVersion": "2.0",
+    "objectType": {
+      "description": "Concrete commitment owed by an obligor to an obligee under an Agreement.",
+      "identity": [
+        {
+          "name": "primary",
+          "properties": [
+            "id"
+          ]
+        }
+      ],
+      "links": [
+        {
+          "cardinality": {
+            "from": "many",
+            "required": true,
+            "to": "one"
+          },
+          "description": "Governing agreement.",
+          "id": "agreement",
+          "target": "agree.Agreement"
+        }
+      ],
+      "name": "agree.Obligation",
+      "properties": [
+        {
+          "id": "id",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "obligor_principal",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "obligee_principal",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "summary",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "status",
+          "type": {
+            "kind": "enum",
+            "values": [
+              {
+                "value": "open"
+              },
+              {
+                "value": "fulfilled"
+              },
+              {
+                "value": "breached"
+              },
+              {
+                "value": "waived"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/agreements/agreements.ts"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

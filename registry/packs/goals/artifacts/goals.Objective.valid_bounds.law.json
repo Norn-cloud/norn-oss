@@ -1,0 +1,50 @@
+{
+  "artifactId": "goals.Objective.valid_bounds.law",
+  "dependencies": [
+    {
+      "artifactId": "goals.Objective.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    }
+  ],
+  "irVersion": "0.1",
+  "kind": "law",
+  "lifecycle": "active",
+  "name": "Objective lower bound must not exceed upper bound",
+  "namespace": "goals",
+  "payload": {
+    "id": "goals.Objective.valid_bounds",
+    "lawVersion": "0.1",
+    "modality": {
+      "kind": "always"
+    },
+    "owner": "goals",
+    "provenance": {
+      "source": "authoring_sdk",
+      "sourcePath": "registry/packs/goals/goals.ts"
+    },
+    "rationale": "A quantified objective cannot declare an empty inverted interval (#48).",
+    "response": {
+      "expression": "(self.lower_bound == null) or (self.upper_bound == null) or ((self.lower_bound ?? 0) <= (self.upper_bound ?? 0))",
+      "kind": "predicate"
+    },
+    "scope": {
+      "objectTypes": [
+        "goals.Objective"
+      ],
+      "root": {
+        "id": "goals.Objective",
+        "kind": "entity"
+      }
+    },
+    "severity": "error",
+    "subject": "goals.Objective"
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/goals/artifacts/goals.Objective.valid_bounds.law.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

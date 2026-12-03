@@ -1,0 +1,67 @@
+{
+  "artifactId": "gov.Consent.entity",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "entity",
+  "lifecycle": "active",
+  "name": "Consent",
+  "namespace": "gov",
+  "payload": {
+    "entityVersion": "2.0",
+    "objectType": {
+      "description": "Recorded data-subject or stakeholder consent (W3C DPV 2.1).",
+      "identity": [
+        {
+          "name": "primary",
+          "properties": [
+            "id"
+          ]
+        }
+      ],
+      "name": "gov.Consent",
+      "properties": [
+        {
+          "id": "id",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "subject_principal",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "purpose",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "status",
+          "type": {
+            "kind": "enum",
+            "values": [
+              {
+                "value": "granted"
+              },
+              {
+                "value": "withdrawn"
+              },
+              {
+                "value": "expired"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/governance/governance.ts"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

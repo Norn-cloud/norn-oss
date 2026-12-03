@@ -9,6 +9,11 @@ use serde_json::{Value, json};
 fn paths(value: &Value) -> Result<JsonValue, serde_json::Error> {
     serde_json::from_value(value.clone())
 }
+fn manifest_err(doc: &Value) -> String {
+    ToolManifest::from_openapi_paths(&paths(doc).expect("JSON"))
+        .expect_err("refused")
+        .to_string()
+}
 
 fn declared(arguments: &Value) -> Value {
     json!({
@@ -118,87 +123,63 @@ fn the_projection_binds_each_domain_to_the_callers_workspace() {
 
 #[test]
 fn a_declaration_that_does_not_fit_its_operation_is_refused() {
-    let refused = |tool: Value| {
-        ToolManifest::from_openapi_paths(&paths(&document(&tool)).expect("JSON"))
-            .expect_err("refused")
-            .to_string()
-    };
-    // A query parameter the operation does not declare.
+    let refused = |tool: Value| manifest_err(&document(&tool));
     let mut arguments = bound();
     arguments[2] = json!({"name": "detail", "in": "query"});
     assert!(refused(declared(&arguments)).contains("does not fit"));
-    // A body on a GET.
     arguments[2] = json!({"name": "detail", "in": "body"});
     assert!(refused(declared(&arguments)).contains("does not fit"));
-    // A path segment left unbound, and a property with no argument.
     let unbound = json!([{"name": "type", "in": "path"}, {"name": "detail", "in": "local"}]);
     assert!(refused(declared(&unbound)).contains("id has no argument"));
-    // An argument the input schema does not describe.
     let mut extra = bound();
     extra
         .as_array_mut()
         .expect("array")
         .push(json!({"name": "extra", "in": "local"}));
     assert!(refused(declared(&extra)).contains("property of inputSchema"));
-    // An unknown domain.
     let mut tool = declared(&bound());
     tool["inputSchema"]["properties"]["id"] = json!({"x-norn-domain": "table"});
     assert!(refused(tool).contains("x-norn-domain"));
-    // A tool with no label.
     let mut tool = declared(&bound());
     tool["title"] = json!(" ");
     assert!(refused(tool).contains("title"));
-    // Two operations, one tool name.
-    let tool = declared(&bound());
-    let mut twice = document(&tool);
+    let mut twice = document(&declared(&bound()));
     let mut again = twice["/v1/objects/{type}/{id}"].clone();
     again["get"]["operationId"] = json!("get_object_again");
     twice["/v1/objects/{type}/{id}/again"] = again;
-    let error =
-        ToolManifest::from_openapi_paths(&paths(&twice).expect("JSON")).expect_err("refused");
-    assert!(error.to_string().contains("repeats"), "{error}");
+    assert!(manifest_err(&twice).contains("repeats"));
 }
 
-/// A path segment is filled only by an argument that travels in the path: an
-/// argument of the same name bound in the query, the body or locally leaves
-/// the segment open, so the manifest refuses it rather than the call failing.
 #[test]
 fn a_path_segment_bound_outside_the_path_is_refused() {
-    // The fixture with `id` bound `in` somewhere other than the path, on an
-    // operation where that location exists.
     let id_bound_in = |location: &str| {
         let mut arguments = bound();
         arguments[1] = json!({"name": "id", "in": location});
-        let mut document = document(&declared(&arguments));
-        let operation = &mut document["/v1/objects/{type}/{id}"];
+        let mut doc = document(&declared(&arguments));
+        let op = &mut doc["/v1/objects/{type}/{id}"];
         match location {
-            "query" => operation["get"]["parameters"]
+            "query" => op["get"]["parameters"]
                 .as_array_mut()
                 .expect("array")
                 .push(json!({"in": "query", "name": "id"})),
             "body" => {
-                let mut post = operation["get"].take();
+                let mut post = op["get"].take();
                 post["requestBody"] =
                     json!({"content": {"application/json": {"schema": {"type": "object"}}}});
-                *operation = json!({ "post": post });
+                *op = json!({ "post": post });
             }
             _ => {}
         }
-        document
+        doc
     };
     for location in ["local", "query", "body"] {
-        let error = ToolManifest::from_openapi_paths(&paths(&id_bound_in(location)).expect("JSON"))
-            .expect_err(location)
-            .to_string();
         assert!(
-            error.contains("path segment id has no argument in the path"),
-            "{location}: {error}"
+            manifest_err(&id_bound_in(location))
+                .contains("path segment id has no argument in the path")
         );
     }
 }
 
-/// The caller's scope is the host's to send: no tool argument binds `orgId` or
-/// `environmentId`, even where the operation declares them.
 #[test]
 fn a_scope_parameter_is_never_a_tool_argument() {
     for scope in ["orgId", "environmentId"] {
@@ -208,15 +189,10 @@ fn a_scope_parameter_is_never_a_tool_argument() {
             .as_array_mut()
             .expect("array")
             .push(json!({"name": scope, "in": "query"}));
-        let error = ToolManifest::from_openapi_paths(&paths(&document(&tool)).expect("JSON"))
-            .expect_err(scope)
-            .to_string();
-        assert!(error.contains("scope parameters"), "{scope}: {error}");
+        assert!(manifest_err(&document(&tool)).contains("scope parameters"));
     }
 }
 
-/// A path template with a `{` left open is refused when the manifest is read,
-/// not when a call fills it.
 #[test]
 fn a_path_template_with_an_unclosed_segment_is_refused() {
     let mut arguments = bound();
@@ -227,10 +203,7 @@ fn a_path_template_with_an_unclosed_segment_is_refused() {
         "/v1/objects/{type}/{id".to_owned(),
         fixture["/v1/objects/{type}/{id}"].clone(),
     );
-    let error = ToolManifest::from_openapi_paths(&paths(&Value::Object(open)).expect("JSON"))
-        .expect_err("refused")
-        .to_string();
-    assert!(error.contains("unclosed"), "{error}");
+    assert!(manifest_err(&Value::Object(open)).contains("unclosed"));
 }
 
 #[test]
@@ -241,15 +214,8 @@ fn stray_closing_brace_and_undeclared_required_property_are_refused() {
         "/v1/objects/{type}/{id}}".to_owned(),
         fixture["/v1/objects/{type}/{id}"].clone(),
     );
-    let error = ToolManifest::from_openapi_paths(&paths(&Value::Object(stray)).expect("JSON"))
-        .expect_err("refused")
-        .to_string();
-    assert!(error.contains("unmatched closing brace"), "{error}");
-
+    assert!(manifest_err(&Value::Object(stray)).contains("unmatched closing brace"));
     let mut bad_req = declared(&bound());
     bad_req["inputSchema"]["required"] = json!(["type", "id", "ghost"]);
-    let req_err = ToolManifest::from_openapi_paths(&paths(&document(&bad_req)).expect("JSON"))
-        .expect_err("refused")
-        .to_string();
-    assert!(req_err.contains("ghost"), "{req_err}");
+    assert!(manifest_err(&document(&bad_req)).contains("ghost"));
 }

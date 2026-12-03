@@ -1,0 +1,79 @@
+{
+  "artifactId": "goals.Driver.entity",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "entity",
+  "lifecycle": "active",
+  "name": "Driver",
+  "namespace": "goals",
+  "payload": {
+    "entityVersion": "2.0",
+    "objectType": {
+      "description": "External or internal force motivating goals (ArchiMate 3.2 / OMG BMM).",
+      "identity": [
+        {
+          "name": "primary",
+          "properties": [
+            "id"
+          ]
+        }
+      ],
+      "name": "goals.Driver",
+      "properties": [
+        {
+          "id": "id",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "name",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "source_kind",
+          "type": {
+            "kind": "enum",
+            "values": [
+              {
+                "value": "regulatory"
+              },
+              {
+                "value": "clinical_safety"
+              },
+              {
+                "value": "fiscal"
+              },
+              {
+                "value": "operational"
+              },
+              {
+                "value": "strategic"
+              },
+              {
+                "value": "ethical"
+              }
+            ]
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "description",
+          "type": {
+            "kind": "text"
+          }
+        }
+      ]
+    }
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/goals/goals.ts"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

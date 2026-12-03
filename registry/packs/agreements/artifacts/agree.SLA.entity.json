@@ -1,0 +1,71 @@
+{
+  "artifactId": "agree.SLA.entity",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "entity",
+  "lifecycle": "active",
+  "name": "Service level agreement",
+  "namespace": "agree",
+  "payload": {
+    "entityVersion": "2.0",
+    "objectType": {
+      "description": "Measurable service-level commitment attached to an Agreement.",
+      "identity": [
+        {
+          "name": "primary",
+          "properties": [
+            "id"
+          ]
+        }
+      ],
+      "links": [
+        {
+          "cardinality": {
+            "from": "many",
+            "required": true,
+            "to": "one"
+          },
+          "description": "Parent agreement.",
+          "id": "agreement",
+          "target": "agree.Agreement"
+        }
+      ],
+      "name": "agree.SLA",
+      "properties": [
+        {
+          "id": "id",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "metric_name",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "threshold_value",
+          "type": {
+            "kind": "integer"
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "unit_code",
+          "type": {
+            "kind": "text"
+          }
+        }
+      ]
+    }
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/agreements/agreements.ts"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

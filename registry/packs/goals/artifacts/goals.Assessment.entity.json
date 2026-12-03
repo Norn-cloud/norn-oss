@@ -1,0 +1,76 @@
+{
+  "artifactId": "goals.Assessment.entity",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "entity",
+  "lifecycle": "active",
+  "name": "Assessment",
+  "namespace": "goals",
+  "payload": {
+    "entityVersion": "2.0",
+    "objectType": {
+      "description": "Evaluated state or risk analysis of a Driver.",
+      "identity": [
+        {
+          "name": "primary",
+          "properties": [
+            "id"
+          ]
+        }
+      ],
+      "links": [
+        {
+          "cardinality": {
+            "from": "many",
+            "required": true,
+            "to": "one"
+          },
+          "description": "Assessed driver.",
+          "id": "driver",
+          "target": "goals.Driver"
+        }
+      ],
+      "name": "goals.Assessment",
+      "properties": [
+        {
+          "id": "id",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "summary",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "severity",
+          "type": {
+            "kind": "enum",
+            "values": [
+              {
+                "value": "low"
+              },
+              {
+                "value": "medium"
+              },
+              {
+                "value": "high"
+              },
+              {
+                "value": "critical"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/goals/goals.ts"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

@@ -1,0 +1,106 @@
+{
+  "artifactId": "goals.objective.register.action",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "action",
+  "lifecycle": "active",
+  "name": "Register a quantified goal objective",
+  "namespace": "goals",
+  "payload": {
+    "actionId": "goals.objective.register",
+    "effectProgram": {
+      "entityArtifactId": "goals.Objective.entity",
+      "entityArtifactVersion": "0.1.0",
+      "kind": "upsert_input_object",
+      "objectIdField": "id",
+      "objectKind": "goals.Objective",
+      "writeMode": {
+        "kind": "create_only"
+      }
+    },
+    "idempotent": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "direction": {
+          "type": "string"
+        },
+        "epsilon_tolerance": {
+          "type": "integer"
+        },
+        "id": {
+          "type": "string"
+        },
+        "lower_bound": {
+          "type": "integer"
+        },
+        "metric_expr": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "priority_tier": {
+          "type": "string"
+        },
+        "scope_owner": {
+          "type": "string"
+        },
+        "target_value": {
+          "type": "integer"
+        },
+        "unit_code": {
+          "type": "string"
+        },
+        "upper_bound": {
+          "type": "integer"
+        },
+        "weight": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "metric_expr",
+        "direction",
+        "priority_tier",
+        "scope_owner"
+      ],
+      "type": "object"
+    },
+    "ledgered": true,
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "preconditions": [
+      "((weight ?? 0) >= 0) and ((lower_bound == null) or (upper_bound == null) or ((lower_bound ?? 0) <= (upper_bound ?? 0)))"
+    ],
+    "scopeRequired": [
+      "orgId",
+      "environmentId"
+    ],
+    "title": "Register a quantified goal objective",
+    "writes": [
+      {
+        "change": "created",
+        "entityKind": "goals.Objective"
+      }
+    ]
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/goals/goals.ts"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

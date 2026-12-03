@@ -1889,6 +1889,9 @@ fn only_sets_that_accept_function_receipts_change_their_served_model() -> TestRe
     let mut receipt_rows = Vec::new();
     let changed_inputs = [
         "registry/core/artifacts",
+        "registry/packs/agreements/artifacts",
+        "registry/packs/goals/artifacts",
+        "registry/packs/governance/artifacts",
         "registry/packs/place/artifacts",
         "registry/packs/rea/artifacts",
         "tools/norn-ts/fixtures/definitions/pack.ir.json",

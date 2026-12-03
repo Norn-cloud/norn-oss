@@ -1,0 +1,221 @@
+{
+  "format": "norn-registry-catalog/1",
+  "categories": [
+    "foundation",
+    "domain",
+    "normative_overlay",
+    "connector",
+    "lexicon"
+  ],
+  "packs": [
+    {
+      "id": "core",
+      "category": "foundation",
+      "path": "registry/core",
+      "profilePin": "core.profile",
+      "dependsOn": []
+    },
+    {
+      "id": "rea",
+      "category": "foundation",
+      "path": "registry/packs/rea",
+      "profilePin": "rea.profile",
+      "dependsOn": [
+        "core"
+      ]
+    },
+    {
+      "id": "org",
+      "category": "foundation",
+      "path": "registry/packs/org",
+      "profilePin": "roles.profile",
+      "dependsOn": [
+        "core",
+        "rea"
+      ]
+    },
+    {
+      "id": "place",
+      "category": "foundation",
+      "path": "registry/packs/place",
+      "profilePin": "place.profile",
+      "dependsOn": [
+        "core"
+      ]
+    },
+    {
+      "id": "time",
+      "category": "foundation",
+      "path": "registry/packs/time",
+      "profilePin": null,
+      "dependsOn": [
+        "core"
+      ]
+    },
+    {
+      "id": "data",
+      "category": "foundation",
+      "path": "registry/packs/data",
+      "profilePin": "lineage.profile",
+      "dependsOn": [
+        "core",
+        "rea"
+      ]
+    },
+    {
+      "id": "goals",
+      "category": "foundation",
+      "path": "registry/packs/goals",
+      "profilePin": "goals.profile",
+      "dependsOn": [
+        "core"
+      ]
+    },
+    {
+      "id": "governance",
+      "category": "foundation",
+      "path": "registry/packs/governance",
+      "profilePin": "governance.profile",
+      "dependsOn": [
+        "core"
+      ]
+    },
+    {
+      "id": "agreements",
+      "category": "foundation",
+      "path": "registry/packs/agreements",
+      "profilePin": "agreements.profile",
+      "dependsOn": [
+        "core"
+      ]
+    },
+    {
+      "id": "canon",
+      "category": "domain",
+      "path": "registry/packs/canon",
+      "profilePin": null,
+      "dependsOn": [
+        "core",
+        "rea"
+      ]
+    },
+    {
+      "id": "analytics",
+      "category": "domain",
+      "path": "registry/packs/analytics",
+      "profilePin": null,
+      "dependsOn": [
+        "core",
+        "rea"
+      ]
+    },
+    {
+      "id": "compute-units",
+      "category": "domain",
+      "path": "registry/packs/compute-units",
+      "profilePin": null,
+      "dependsOn": [
+        "core",
+        "rea"
+      ]
+    },
+    {
+      "id": "cloud",
+      "category": "domain",
+      "path": "registry/packs/cloud",
+      "profilePin": null,
+      "dependsOn": [
+        "core"
+      ]
+    },
+    {
+      "id": "ml",
+      "category": "domain",
+      "path": "registry/packs/ml",
+      "profilePin": null,
+      "dependsOn": [
+        "core"
+      ]
+    },
+    {
+      "id": "tracking",
+      "category": "domain",
+      "path": "registry/packs/tracking",
+      "profilePin": null,
+      "dependsOn": [
+        "core"
+      ]
+    },
+    {
+      "id": "sources",
+      "category": "domain",
+      "path": "registry/packs/sources",
+      "profilePin": null,
+      "dependsOn": [
+        "core"
+      ]
+    },
+    {
+      "id": "privacy",
+      "category": "normative_overlay",
+      "path": "registry/privacy",
+      "profilePin": null,
+      "dependsOn": [
+        "core"
+      ]
+    },
+    {
+      "id": "erpnext",
+      "category": "connector",
+      "path": "registry/packs/erpnext",
+      "profilePin": null,
+      "dependsOn": [
+        "core",
+        "rea",
+        "canon"
+      ]
+    },
+    {
+      "id": "odoo",
+      "category": "connector",
+      "path": "registry/packs/odoo",
+      "profilePin": null,
+      "dependsOn": [
+        "core",
+        "rea",
+        "canon"
+      ]
+    },
+    {
+      "id": "shopify",
+      "category": "connector",
+      "path": "registry/packs/shopify",
+      "profilePin": null,
+      "dependsOn": [
+        "core",
+        "rea",
+        "canon"
+      ]
+    },
+    {
+      "id": "live",
+      "category": "connector",
+      "path": "registry/packs/live",
+      "profilePin": null,
+      "dependsOn": [
+        "core",
+        "sources"
+      ]
+    },
+    {
+      "id": "locale-ar",
+      "category": "lexicon",
+      "path": "registry/packs/locale-ar",
+      "profilePin": null,
+      "dependsOn": [
+        "core",
+        "canon"
+      ]
+    }
+  ]
+}

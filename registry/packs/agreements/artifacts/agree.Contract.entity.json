@@ -1,0 +1,65 @@
+{
+  "artifactId": "agree.Contract.entity",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "entity",
+  "lifecycle": "active",
+  "name": "Contract",
+  "namespace": "agree",
+  "payload": {
+    "entityVersion": "2.0",
+    "objectType": {
+      "description": "Legally enforceable specialization of an Agreement.",
+      "identity": [
+        {
+          "name": "primary",
+          "properties": [
+            "id"
+          ]
+        }
+      ],
+      "links": [
+        {
+          "cardinality": {
+            "from": "many",
+            "required": true,
+            "to": "one"
+          },
+          "description": "Underlying agreement.",
+          "id": "agreement",
+          "target": "agree.Agreement"
+        }
+      ],
+      "name": "agree.Contract",
+      "properties": [
+        {
+          "id": "id",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "jurisdiction",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "governing_law",
+          "type": {
+            "kind": "text"
+          }
+        }
+      ]
+    }
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/agreements/agreements.ts"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

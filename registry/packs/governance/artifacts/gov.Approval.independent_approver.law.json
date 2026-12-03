@@ -1,0 +1,50 @@
+{
+  "artifactId": "gov.Approval.independent_approver.law",
+  "dependencies": [
+    {
+      "artifactId": "gov.Approval.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    }
+  ],
+  "irVersion": "0.1",
+  "kind": "law",
+  "lifecycle": "active",
+  "name": "Requester and approver principals must be distinct",
+  "namespace": "gov",
+  "payload": {
+    "id": "gov.Approval.independent_approver",
+    "lawVersion": "0.1",
+    "modality": {
+      "kind": "always"
+    },
+    "owner": "gov",
+    "provenance": {
+      "source": "authoring_sdk",
+      "sourcePath": "registry/packs/governance/governance.ts"
+    },
+    "rationale": "Basic separation of duties: a principal cannot approve their own request (#47).",
+    "response": {
+      "expression": "self.requester_principal != self.approver_principal",
+      "kind": "predicate"
+    },
+    "scope": {
+      "objectTypes": [
+        "gov.Approval"
+      ],
+      "root": {
+        "id": "gov.Approval",
+        "kind": "entity"
+      }
+    },
+    "severity": "error",
+    "subject": "gov.Approval"
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/governance/artifacts/gov.Approval.independent_approver.law.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

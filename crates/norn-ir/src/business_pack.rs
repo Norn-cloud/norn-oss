@@ -60,6 +60,55 @@ pub enum BusinessPackKind {
     Link,
 }
 
+/// Versioned extension slot carrying 5-axis pack taxonomy metadata on a
+/// `business_pack` (`{ "category": "foundation" | "domain" | "normative_overlay" | "connector" | "lexicon" }`).
+pub const PACK_TAXONOMY_SLOT: &str = "norn.pack-taxonomy/1.0.0";
+
+/// Orthogonal registry pack category across the 5-axis Norn ontology taxonomy (#47).
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum PackCategory {
+    /// L1 domain-neutral physics protected by a `ProfilePin`.
+    Foundation,
+    /// L2 pure business or vertical domain model with zero vendor lock-in.
+    Domain,
+    /// Orthogonal legal, regulatory, religious, or ethical normative overlay.
+    NormativeOverlay,
+    /// Vendor-specific source, mapping, and link adapter translating into Foundation/Domain packs.
+    Connector,
+    /// Presentation aliases, plurals, and localized UI strings (`Norn.lexicon`, zero model digest impact).
+    Lexicon,
+}
+
+impl PackCategory {
+    /// Wire name of this pack category.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Foundation => "foundation",
+            Self::Domain => "domain",
+            Self::NormativeOverlay => "normative_overlay",
+            Self::Connector => "connector",
+            Self::Lexicon => "lexicon",
+        }
+    }
+
+    /// Parse a wire category string.
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "foundation" => Some(Self::Foundation),
+            "domain" => Some(Self::Domain),
+            "normative_overlay" => Some(Self::NormativeOverlay),
+            "connector" => Some(Self::Connector),
+            "lexicon" => Some(Self::Lexicon),
+            _ => None,
+        }
+    }
+}
+
 /// The only `packKind` literal of a composition pack.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -116,6 +165,21 @@ pub struct CompositionPackRoot {
     )]
     #[schemars(with = "JsonObject")]
     pub extensions: Option<JsonObject>,
+}
+
+impl CompositionPackRoot {
+    /// Extract the declared 5-axis pack category from `extensions["norn.pack-taxonomy/1.0.0"]`,
+    /// when present and valid.
+    #[must_use]
+    pub fn pack_category(&self) -> Option<PackCategory> {
+        self.extensions
+            .as_ref()?
+            .get(PACK_TAXONOMY_SLOT)?
+            .as_object()?
+            .get("category")?
+            .as_string()
+            .and_then(PackCategory::parse)
+    }
 }
 
 /// PACK-PIN-1: an opaque instance identity, pinned separately from its release.

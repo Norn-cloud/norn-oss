@@ -1,0 +1,92 @@
+{
+  "artifactId": "goals.Contribution.entity",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "entity",
+  "lifecycle": "active",
+  "name": "Contribution",
+  "namespace": "goals",
+  "payload": {
+    "entityVersion": "2.0",
+    "objectType": {
+      "description": "Typed contribution edge between a local goal and a parent org/ministry goal for conflict and sub-optimization analysis.",
+      "identity": [
+        {
+          "name": "primary",
+          "properties": [
+            "id"
+          ]
+        }
+      ],
+      "links": [
+        {
+          "cardinality": {
+            "from": "many",
+            "required": true,
+            "to": "one"
+          },
+          "description": "Local or contributing goal.",
+          "id": "source_goal",
+          "target": "goals.Goal"
+        },
+        {
+          "cardinality": {
+            "from": "many",
+            "required": true,
+            "to": "one"
+          },
+          "description": "Parent or affected goal.",
+          "id": "target_goal",
+          "target": "goals.Goal"
+        }
+      ],
+      "name": "goals.Contribution",
+      "properties": [
+        {
+          "id": "id",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "effect",
+          "type": {
+            "kind": "enum",
+            "values": [
+              {
+                "value": "supports"
+              },
+              {
+                "value": "hurts"
+              },
+              {
+                "value": "refines"
+              },
+              {
+                "value": "conflicts_with"
+              },
+              {
+                "value": "trades_off_against"
+              }
+            ]
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "rationale",
+          "type": {
+            "kind": "text"
+          }
+        }
+      ]
+    }
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/goals/goals.ts"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

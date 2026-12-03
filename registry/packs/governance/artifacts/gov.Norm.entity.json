@@ -1,0 +1,67 @@
+{
+  "artifactId": "gov.Norm.entity",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "entity",
+  "lifecycle": "active",
+  "name": "Norm",
+  "namespace": "gov",
+  "payload": {
+    "entityVersion": "2.0",
+    "objectType": {
+      "description": "Declarative obligation, permission, or prohibition attached by a normative overlay (ODRL 2.2 / LegalRuleML).",
+      "identity": [
+        {
+          "name": "primary",
+          "properties": [
+            "id"
+          ]
+        }
+      ],
+      "name": "gov.Norm",
+      "properties": [
+        {
+          "id": "id",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "modality",
+          "type": {
+            "kind": "enum",
+            "values": [
+              {
+                "value": "obligation"
+              },
+              {
+                "value": "permission"
+              },
+              {
+                "value": "prohibition"
+              }
+            ]
+          }
+        },
+        {
+          "id": "authority",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "summary",
+          "type": {
+            "kind": "text"
+          }
+        }
+      ]
+    }
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/governance/governance.ts"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

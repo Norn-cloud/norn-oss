@@ -1,0 +1,82 @@
+{
+  "artifactId": "gov.Approval.entity",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "entity",
+  "lifecycle": "active",
+  "name": "Approval",
+  "namespace": "gov",
+  "payload": {
+    "entityVersion": "2.0",
+    "objectType": {
+      "description": "Governed authorization or sign-off decision by an independent principal (ODRL / LKIF).",
+      "identity": [
+        {
+          "name": "primary",
+          "properties": [
+            "id"
+          ]
+        }
+      ],
+      "name": "gov.Approval",
+      "properties": [
+        {
+          "id": "id",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "subject_ref",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "requester_principal",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "approver_principal",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "decision",
+          "type": {
+            "kind": "enum",
+            "values": [
+              {
+                "value": "approved"
+              },
+              {
+                "value": "rejected"
+              },
+              {
+                "value": "pending"
+              }
+            ]
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "rationale",
+          "type": {
+            "kind": "text"
+          }
+        }
+      ]
+    }
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/governance/governance.ts"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

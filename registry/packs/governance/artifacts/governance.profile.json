@@ -1,0 +1,134 @@
+{
+  "irVersion": "0.1",
+  "artifactId": "governance.profile",
+  "kind": "business_pack",
+  "namespace": "gov",
+  "name": "Governance L1 foundation profile pin",
+  "version": "0.1.0",
+  "lifecycle": "active",
+  "scope": {},
+  "dependencies": [
+    {
+      "artifactId": "gov.Approval.independent_approver.law",
+      "kind": "law",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "gov.Attestation.entity",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "gov.AuditFinding.entity",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "gov.Consent.entity",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "gov.Inspection.entity",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "gov.Norm.entity",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "gov.PolicyException.entity",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
+      "artifactId": "gov.approval.record.action",
+      "kind": "action",
+      "version": "0.1.0",
+      "required": false
+    }
+  ],
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/governance/governance.ts"
+  },
+  "payload": {
+    "packId": "norn.profile.governance",
+    "packVersion": "0.1.0",
+    "packKind": "composition",
+    "artifacts": [
+      {
+        "artifactId": "gov.Approval.entity",
+        "kind": "entity",
+        "version": "0.1.0"
+      }
+    ],
+    "extensions": {
+      "norn.pack-taxonomy/1.0.0": {
+        "category": "foundation"
+      },
+      "norn.profile/1.0.0": {
+        "members": [
+          {
+            "artifactId": "gov.Approval.entity",
+            "version": "0.1.0",
+            "digest": "6b10711e358fa21cc8933ec204412b1c1e15851a1057dce1aad77018ab6ace27"
+          },
+          {
+            "artifactId": "gov.Approval.independent_approver.law",
+            "version": "0.1.0",
+            "digest": "b2473138f5476a35efd4593fc27cc79bd91bf64d61189e6eb4c0f9d91e3050c0"
+          },
+          {
+            "artifactId": "gov.Attestation.entity",
+            "version": "0.1.0",
+            "digest": "0aec7dd200ea6602ee326f992f3a1b4925a643e940e10432b4b392cf56869a4f"
+          },
+          {
+            "artifactId": "gov.AuditFinding.entity",
+            "version": "0.1.0",
+            "digest": "4cb186ce1ac6d39ca48e27f08cab0abb62886cd89b69ee2255600404255c0c26"
+          },
+          {
+            "artifactId": "gov.Consent.entity",
+            "version": "0.1.0",
+            "digest": "2fc8094a6bf87bdd35c360cfd937e19abe40bfaf6251df28910fbe979194c062"
+          },
+          {
+            "artifactId": "gov.Inspection.entity",
+            "version": "0.1.0",
+            "digest": "97fc922743e87bc363537cc84da4c2f69322e6cbdc07344af81566205ef55c1e"
+          },
+          {
+            "artifactId": "gov.Norm.entity",
+            "version": "0.1.0",
+            "digest": "8c19b1d0fe6ec7dfd037138f9354dc212de592dc6f577bf5028e88bc265d375c"
+          },
+          {
+            "artifactId": "gov.PolicyException.entity",
+            "version": "0.1.0",
+            "digest": "ade79480f44771a92db909636bffbbd119a6afbb5532e497de66ee918ca2e5e3"
+          },
+          {
+            "artifactId": "gov.approval.record.action",
+            "version": "0.1.0",
+            "digest": "9c3eed1d87525233d1659d4e81809ef304de5fd98d6f4f229a0f481527e77880"
+          }
+        ],
+        "laws": [
+          "gov.Approval.independent_approver"
+        ],
+        "digest": "e3d73e1e3ae1cadb9614b420f884368197ba5843781066aed5f7ff4c7847fe55"
+      }
+    }
+  }
+}

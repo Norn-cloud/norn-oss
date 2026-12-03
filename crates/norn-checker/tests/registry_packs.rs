@@ -22,23 +22,26 @@ use norn_ir::ArtifactEnvelope;
 fn artifacts() -> Vec<ArtifactEnvelope> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../registry/packs");
     let mut paths: Vec<PathBuf> = fs::read_dir(&root)
-        .expect("registry/packs exists")
-        .flat_map(|pack| {
-            fs::read_dir(pack.expect("entry").path().join("artifacts"))
+        .expect("registry/packs")
+        .flat_map(|p| {
+            fs::read_dir(p.expect("e").path().join("artifacts"))
                 .into_iter()
                 .flatten()
         })
-        .map(|entry| entry.expect("artifact entry").path())
+        .map(|e| e.expect("artifact").path())
         .collect();
     paths.sort();
     paths
         .iter()
         .map(|path| {
-            let text = fs::read_to_string(path).expect("artifact is readable");
             let artifact: ArtifactEnvelope =
-                serde_json::from_str(&text).expect("artifact envelope");
-            let validated = artifact.validate();
-            assert!(validated.is_ok(), "{}: {validated:#?}", path.display());
+                serde_json::from_str(&fs::read_to_string(path).expect("read")).expect("env");
+            assert!(
+                artifact.validate().is_ok(),
+                "{}: {:#?}",
+                path.display(),
+                artifact.validate()
+            );
             artifact
         })
         .collect()
@@ -46,21 +49,20 @@ fn artifacts() -> Vec<ArtifactEnvelope> {
 
 fn coverage(link: &str) -> LinkCoverage {
     validate_link_registry(&artifacts())
-        .expect("every link resolves")
+        .expect("links")
         .into_iter()
-        .find(|coverage| coverage.link_id == link)
-        .expect("link is in the registry")
+        .find(|c| c.link_id == link)
+        .expect("link")
 }
 
 #[test]
 fn registry_packs_form_one_ontology_registry() {
     let packs: Vec<_> = artifacts()
         .iter()
-        .map(|artifact| artifact.payload.to_json_value())
-        .filter(|payload| {
-            payload
-                .as_object()
-                .and_then(|p| p.get("packKind"))
+        .map(|a| a.payload.to_json_value())
+        .filter(|p| {
+            p.as_object()
+                .and_then(|o| o.get("packKind"))
                 .and_then(|k| k.as_string())
                 == Some("ontology")
         })
@@ -71,17 +73,12 @@ fn registry_packs_form_one_ontology_registry() {
 
 #[test]
 fn erpnext_link_accounts_for_every_term() {
-    let coverage = coverage("norn.link.erpnext.canon");
-    let accounted = coverage.mapped.len()
-        + coverage.residual.len()
-        + coverage.canon_gaps.len()
-        + coverage.non_conforming.len();
-    assert_eq!(accounted, coverage.active_terms);
-    assert!(
-        coverage
-            .canon_gaps
-            .contains("norn.erpnext.item.valuation.method")
+    let c = coverage("norn.link.erpnext.canon");
+    assert_eq!(
+        c.mapped.len() + c.residual.len() + c.canon_gaps.len() + c.non_conforming.len(),
+        c.active_terms
     );
+    assert!(c.canon_gaps.contains("norn.erpnext.item.valuation.method"));
 }
 
 /// The projection report: per system, what maps (by relation), what is
@@ -106,7 +103,7 @@ fn render(coverages: &[LinkCoverage]) -> String {
             c.canon_gaps.len(),
             c.non_conforming.len()
         )
-        .expect("write to a String");
+        .expect("write");
     }
     for c in coverages {
         writeln!(
@@ -114,12 +111,11 @@ fn render(coverages: &[LinkCoverage]) -> String {
             "\n## `{}`\n\n`{}` → `{}`\n\n### Maps\n",
             c.link_id, c.from_pack, c.to_pack
         )
-        .expect("write to a String");
+        .expect("write");
         for (term, targets) in &c.mapped {
             for (relation, to) in targets {
                 let to: Vec<String> = to.iter().map(|t| format!("`{t}`")).collect();
-                writeln!(out, "- `{term}` {relation} {}", to.join(", "))
-                    .expect("write to a String");
+                writeln!(out, "- `{term}` {relation} {}", to.join(", ")).expect("write");
             }
         }
         for (title, terms) in [
@@ -130,12 +126,12 @@ fn render(coverages: &[LinkCoverage]) -> String {
                 &c.non_conforming,
             ),
         ] {
-            writeln!(out, "\n### {title}\n").expect("write to a String");
+            writeln!(out, "\n### {title}\n").expect("write");
             if terms.is_empty() {
                 out.push_str("None.\n");
             }
             for term in terms {
-                writeln!(out, "- `{term}`").expect("write to a String");
+                writeln!(out, "- `{term}`").expect("write");
             }
         }
     }
@@ -176,4 +172,49 @@ fn shopify_order_is_a_commitment_and_its_receivable_the_claim() {
         targets("norn.shopify.order.gives.rise.to"),
         ["norn.core.commitment.gives.rise.to"]
     );
+}
+
+#[test]
+fn registry_catalog_enforces_five_axis_taxonomy_and_foundation_profiles() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../registry");
+    let cat: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(dir.join("catalog.json")).expect("cat"))
+            .expect("json");
+    let by_id: std::collections::BTreeMap<_, _> = cat["packs"]
+        .as_array()
+        .expect("packs")
+        .iter()
+        .map(|p| {
+            (
+                p["id"].as_str().expect("id"),
+                p["category"].as_str().expect("cat"),
+            )
+        })
+        .collect();
+    for id in [
+        "compute-units",
+        "cloud",
+        "ml",
+        "tracking",
+        "erpnext",
+        "odoo",
+        "shopify",
+        "live",
+    ] {
+        assert_ne!(by_id.get(id), Some(&"foundation"), "{id}");
+    }
+    for l1 in ["goals", "governance", "agreements"] {
+        assert_eq!(by_id.get(l1), Some(&"foundation"));
+        let env: ArtifactEnvelope = serde_json::from_str(
+            &fs::read_to_string(dir.join(format!("packs/{l1}/artifacts/{l1}.profile.json")))
+                .expect("p"),
+        )
+        .expect("env");
+        let v = serde_json::to_value(env.payload.to_json_value()).expect("v");
+        let root: norn_ir::CompositionPackRoot = serde_json::from_value(v).expect("root");
+        assert_eq!(
+            root.pack_category(),
+            Some(norn_ir::PackCategory::Foundation)
+        );
+    }
 }
