@@ -1,10 +1,13 @@
 //! Shared in-memory `CellHost` and `ActionAuthorizer` test harnesses for `norn-kernel` suites.
 
-use std::cell::{Ref, RefCell};
+use std::cell::{Cell as Counter, Ref, RefCell};
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 
-use norn_kernel::cell_host::{BoundedFact, JsonObject};
+use norn_ir::mapping::ObservedLifecycleSnapshot;
+use norn_ir::provenance::InstanceProvenance;
+use norn_kernel::cell_host::{BoundedFact, JsonObject, JsonValue};
+use norn_kernel::snapshot_observe::ObservedSnapshot;
 use norn_kernel::{
     ActionAuthorizer, ActionAuthzRequest, ActionDenial, ActionReadAuthzRequest,
     ActionReadTypeAuthzRequest, CellCommit, CellHost, Command, CommitError, CommitReceipt,
@@ -13,11 +16,51 @@ use norn_kernel::{
     NamingSeriesInspectionRequest, Observed, Performed, PredicateObject, PredicateQuery, World,
 };
 use norn_testkit::cell_host::MemoryCell;
+use serde_json::{Value, json};
 
 pub(crate) type Cell = MemoryCell<FactEvent, JsonObject, JsonObject>;
 
 pub(crate) fn new_cell() -> Cell {
     MemoryCell::new(|command: &Command<JsonObject>| command.payload.clone())
+}
+
+pub(crate) fn closed_schema(properties: Value, required: &[&str]) -> Value {
+    Value::Object(serde_json::Map::from_iter([
+        ("type".into(), json!("object")),
+        ("additionalProperties".into(), json!(false)),
+        ("properties".into(), properties),
+        ("required".into(), json!(required)),
+    ]))
+}
+
+pub(crate) fn scalar_schema(fields: &[(&str, &str)]) -> Value {
+    let properties = fields
+        .iter()
+        .map(|&(name, kind)| (name.to_owned(), json!({"type": kind})))
+        .collect();
+    let required = fields.iter().map(|&(name, _)| name).collect::<Vec<_>>();
+    closed_schema(Value::Object(properties), &required)
+}
+
+pub(crate) fn array_schema(items: Value) -> Value {
+    Value::Object(serde_json::Map::from_iter([
+        ("type".into(), json!("array")),
+        ("items".into(), items),
+    ]))
+}
+
+pub(crate) const fn observed_snapshot<'a>(
+    key: &'a FactKey,
+    values: &'a JsonObject,
+    lifecycles: &'a [ObservedLifecycleSnapshot],
+    provenance: &'a InstanceProvenance,
+) -> ObservedSnapshot<'a> {
+    ObservedSnapshot {
+        key,
+        values,
+        lifecycles,
+        provenance,
+    }
 }
 
 pub(crate) fn demo_scope() -> BTreeMap<String, String> {
@@ -73,6 +116,32 @@ pub(crate) fn commit_writes<E, C, I>(writes: Vec<FactWrite>) -> CellCommit<E, C,
         writes,
         ..CellCommit::empty()
     }
+}
+
+pub(crate) fn put_commit<E, C, I>(
+    key: FactKey,
+    expected: FactVersion,
+    values: JsonObject,
+) -> CellCommit<E, C, I> {
+    commit_writes(vec![put_fact(key, expected, values)])
+}
+
+pub(crate) fn create_commit<E, C, I>(key: FactKey, values: JsonObject) -> CellCommit<E, C, I> {
+    put_commit(key, FactVersion::ABSENT, values)
+}
+
+#[track_caller]
+#[expect(clippy::expect_used, reason = "a fixture load must succeed")]
+pub(crate) fn fact_values<H: CellHost>(cell: &H, key: &FactKey) -> JsonObject {
+    cell.load(key)
+        .expect("fixture fact load")
+        .values
+        .expect("fixture fact exists")
+}
+
+#[track_caller]
+pub(crate) fn fact_value<H: CellHost>(cell: &H, key: &FactKey, field: &str) -> Option<JsonValue> {
+    fact_values(cell, key).remove(field)
 }
 
 pub(crate) fn commit_links<E, C, I>(links: Vec<LinkWrite>) -> CellCommit<E, C, I> {
@@ -155,6 +224,7 @@ pub(crate) struct HookCell {
     on_commit: Option<CommitHook>,
     predicate_unsupported: bool,
     commit_calls: usize,
+    link_loads: Counter<usize>,
 }
 
 impl HookCell {
@@ -164,6 +234,7 @@ impl HookCell {
             on_commit: None,
             predicate_unsupported: false,
             commit_calls: 0,
+            link_loads: Counter::new(0),
         }
     }
 
@@ -179,6 +250,7 @@ impl HookCell {
             })),
             predicate_unsupported: false,
             commit_calls: 0,
+            link_loads: Counter::new(0),
         }
     }
 
@@ -195,6 +267,7 @@ impl HookCell {
             on_commit: Some(Box::new(hook)),
             predicate_unsupported: false,
             commit_calls: 0,
+            link_loads: Counter::new(0),
         }
     }
 
@@ -204,6 +277,7 @@ impl HookCell {
             on_commit: None,
             predicate_unsupported: true,
             commit_calls: 0,
+            link_loads: Counter::new(0),
         }
     }
 
@@ -217,6 +291,10 @@ impl HookCell {
 
     pub(crate) const fn commit_calls(&self) -> usize {
         self.commit_calls
+    }
+
+    pub(crate) const fn link_loads(&self) -> usize {
+        self.link_loads.get()
     }
 }
 
@@ -239,6 +317,7 @@ impl CellHost for HookCell {
     }
 
     fn load_link(&self, key: &LinkKey) -> Result<LinkState, Self::Error> {
+        self.link_loads.set(self.link_loads.get().saturating_add(1));
         self.cell.borrow().load_link(key)
     }
 

@@ -38,8 +38,9 @@ use norn_testkit::cell_host::MemoryCell;
 use serde_json::{Value, json};
 
 use crate::support::{
-    AllowAction, Cell as CommandCell, commit_links, commit_writes, commit_writes_and_links,
-    delete_fact, main_turn, new_cell, put_fact, remove_link,
+    AllowAction, Cell as CommandCell, closed_schema, commit_links, commit_writes,
+    commit_writes_and_links, create_commit, delete_fact, fact_value, main_turn, new_cell,
+    observed_snapshot, put_commit, put_fact, remove_link,
 };
 
 const ITEM: &str = "invariant.Item";
@@ -350,20 +351,6 @@ fn object(value: Value) -> JsonObject {
     serde_json::from_value(value).expect("runtime object")
 }
 
-/// A commit whose only change puts `values` at `key`, guarded by `expected`.
-fn put_commit<E, C, T>(
-    key: FactKey,
-    expected: FactVersion,
-    values: JsonObject,
-) -> CellCommit<E, C, T> {
-    commit_writes(vec![put_fact(key, expected, values)])
-}
-
-/// A commit whose only change creates `key` with `values`.
-fn create_commit<E, C, T>(key: FactKey, values: JsonObject) -> CellCommit<E, C, T> {
-    put_commit(key, FactVersion::ABSENT, values)
-}
-
 /// A commit whose only changes create each of `keys` with no values.
 fn create_empty_commit<E, C, T>(keys: impl IntoIterator<Item = FactKey>) -> CellCommit<E, C, T> {
     commit_writes(
@@ -489,103 +476,73 @@ fn action_call<'a>(
     }
 }
 
-fn action(effect_kind: &str) -> ActionRoot {
-    let effect_program = if effect_kind == "fire_transition" {
-        json!({
-            "kind": "fire_transition",
-            "objectIdField": "item_id",
-            "objectKind": ITEM,
-            "entityArtifactId": "invariant.Item.entity",
-            "entityArtifactVersion": "1.0.0",
-            "lifecycle": "status",
-            "transition": "approve"
-        })
+fn invariant_test_action(
+    action_id: &str,
+    object_type: &str,
+    id_field: &str,
+    properties: Value,
+    required: &[&str],
+    transition: bool,
+) -> ActionRoot {
+    let kind = if transition {
+        "fire_transition"
     } else {
-        json!({
-            "kind": "upsert_input_object",
-            "objectIdField": "item_id",
-            "objectKind": ITEM,
-            "entityArtifactId": "invariant.Item.entity",
-            "entityArtifactVersion": "1.0.0"
-        })
+        "upsert_input_object"
     };
-    let properties = if effect_kind == "fire_transition" {
-        json!({"item_id": {"type": "string"}})
+    let mut effect = json!({
+        "kind":kind, "objectIdField":id_field, "objectKind":object_type,
+        "entityArtifactId":format!("{object_type}.entity"), "entityArtifactVersion":"1.0.0"
+    });
+    let changes: &[&str] = if transition {
+        effect["lifecycle"] = json!("status");
+        effect["transition"] = json!("approve");
+        &["modified"]
     } else {
-        json!({
-            "item_id": {"type": "string"},
-            "amount": {"type": "integer"},
-            "status": {"type": "string"}
-        })
+        &["created", "modified"]
     };
-    let writes = if effect_kind == "fire_transition" {
-        json!([{"entityKind": ITEM, "change": "modified"}])
-    } else {
-        json!([
-            {"entityKind": ITEM, "change": "created"},
-            {"entityKind": ITEM, "change": "modified"}
-        ])
-    };
+    let writes = changes
+        .iter()
+        .map(|change| json!({"entityKind":object_type, "change":change}))
+        .collect::<Vec<_>>();
+    let doctype = object_type.rsplit('.').next().expect("fixture type");
     serde_json::from_value(json!({
-        "actionId": format!("invariant.{effect_kind}"),
-        "scopeRequired": ["orgId", "environmentId"],
-        "idempotent": false,
-        "ledgered": true,
-        "ledgerCategory": "invariant.test",
-        "inputSchema": {"type": "object", "properties": properties,
-                         "required": ["item_id"], "additionalProperties": false},
-        "outputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
-        "writes": writes,
-        "commands": [{
-            "connector": "test",
-            "operation": "submit",
-            "doctype": "Item",
-            "name": "input.item_id",
-            "fields": {}
-        }],
-        "effectProgram": effect_program
+        "actionId":action_id, "scopeRequired":["orgId","environmentId"],
+        "idempotent":false, "ledgered":true, "ledgerCategory":"invariant.test",
+        "inputSchema":closed_schema(properties, required),
+        "outputSchema":{"type":"object","properties":{},"additionalProperties":false},
+        "writes":writes, "effectProgram":effect,
+        "commands":[{"connector":"test","operation":"submit","doctype":doctype,
+                     "name":format!("input.{id_field}"),"fields":{}}],
     }))
-    .expect("action")
+    .expect("invariant action fixture")
+}
+
+fn action(effect_kind: &str) -> ActionRoot {
+    let transition = effect_kind == "fire_transition";
+    let properties = if transition {
+        json!({"item_id":{"type":"string"}})
+    } else {
+        json!({"item_id":{"type":"string"},"amount":{"type":"integer"},"status":{"type":"string"}})
+    };
+    invariant_test_action(
+        &format!("invariant.{effect_kind}"),
+        ITEM,
+        "item_id",
+        properties,
+        &["item_id"],
+        transition,
+    )
 }
 
 fn numeric_string_action() -> ActionRoot {
-    serde_json::from_value(json!({
-        "actionId": "invariant.upsert_numeric_string",
-        "scopeRequired": ["orgId", "environmentId"],
-        "idempotent": false,
-        "ledgered": true,
-        "ledgerCategory": "invariant.test",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "item_id": {"type": "string"},
-                "amount": {"type": "string"},
-                "rate": {"type": "string"}
-            },
-            "required": ["item_id", "amount", "rate"],
-            "additionalProperties": false
-        },
-        "outputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
-        "writes": [
-            {"entityKind": NUMERIC_STRING_ITEM, "change": "created"},
-            {"entityKind": NUMERIC_STRING_ITEM, "change": "modified"}
-        ],
-        "commands": [{
-            "connector": "test",
-            "operation": "submit",
-            "doctype": "NumericStringItem",
-            "name": "input.item_id",
-            "fields": {}
-        }],
-        "effectProgram": {
-            "kind": "upsert_input_object",
-            "objectIdField": "item_id",
-            "objectKind": NUMERIC_STRING_ITEM,
-            "entityArtifactId": "invariant.NumericStringItem.entity",
-            "entityArtifactVersion": "1.0.0"
-        }
-    }))
-    .expect("string-valued numeric action")
+    invariant_test_action(
+        "invariant.upsert_numeric_string",
+        NUMERIC_STRING_ITEM,
+        "item_id",
+        json!({"item_id":{"type":"string"},"amount":{"type":"string"},"rate":{"type":"string"}}),
+        &["item_id", "amount", "rate"],
+        false,
+    )
 }
 
 fn numeric_string_action_call<'a>(
@@ -595,20 +552,9 @@ fn numeric_string_action_call<'a>(
     turn_id: &str,
 ) -> ActionCall<'a> {
     ActionCall {
-        action,
         action_artifact_id: "invariant.NumericStringItem.action",
-        action_version: "1.0.0",
-        scope: BTreeMap::from([
-            ("orgId".to_owned(), "org_demo".to_owned()),
-            ("environmentId".to_owned(), "test".to_owned()),
-        ]),
-        actor: "agent:test".to_owned(),
-        approved_intent: None,
-        input: object(input),
-        idempotency_key: idempotency_key.to_owned(),
-        object_type: Some(ObjectTypeName(NUMERIC_STRING_ITEM.to_owned())),
-        turn: turn(turn_id),
-        trace: None,
+        object_type: Some(ObjectTypeName(NUMERIC_STRING_ITEM.into())),
+        ..action_call(action, input, idempotency_key, turn_id)
     }
 }
 
@@ -741,11 +687,7 @@ fn temporal_properties_are_checked_on_raw_and_decision_writes_and_observations()
     ))
     .expect("valid leap day and offset timestamp are admitted");
     assert_eq!(
-        cell.load(&accepted)
-            .unwrap()
-            .values
-            .unwrap()
-            .get("occurred_at"),
+        fact_value(&cell, &accepted, "occurred_at").as_ref(),
         Some(&RuntimeValue::String(canonical_timestamp.to_owned()))
     );
 
@@ -788,11 +730,7 @@ fn temporal_properties_are_checked_on_raw_and_decision_writes_and_observations()
             && outcome.as_ref() == &DataQualityOutcome::NotSatisfied
     ));
     assert_eq!(
-        cell.load(&patch_target)
-            .unwrap()
-            .values
-            .unwrap()
-            .get("service_date"),
+        fact_value(&cell, &patch_target, "service_date").as_ref(),
         Some(&RuntimeValue::String("2024-02-29".to_owned()))
     );
 
@@ -810,12 +748,7 @@ fn temporal_properties_are_checked_on_raw_and_decision_writes_and_observations()
         &catalog,
         &slice,
         &turn("turn-temporal-observation"),
-        ObservedSnapshot {
-            key: &key,
-            values: &values,
-            lifecycles: &[],
-            provenance: &provenance,
-        },
+        observed_snapshot(&key, &values, &[], &provenance),
     )
     .expect("invalid source date is retained with a quality finding");
     let stored = observed.load(&key).unwrap().values.unwrap();
@@ -886,12 +819,7 @@ fn quality_constraints_allow_commands_and_refresh_findings_for_unchanged_bad_obs
         &catalog,
         &first_slice,
         &first_turn,
-        ObservedSnapshot {
-            key: &key,
-            values: &invalid_values,
-            lifecycles: &[],
-            provenance: &first_provenance,
-        },
+        observed_snapshot(&key, &invalid_values, &[], &first_provenance),
     )
     .expect("unchanged quality failure is admitted as a finding");
     assert_eq!(first_prepared.writes, [], "no fact version bump");
@@ -905,12 +833,7 @@ fn quality_constraints_allow_commands_and_refresh_findings_for_unchanged_bad_obs
         &catalog,
         &first_slice,
         &first_turn,
-        ObservedSnapshot {
-            key: &key,
-            values: &invalid_values,
-            lifecycles: &[],
-            provenance: &first_provenance,
-        },
+        observed_snapshot(&key, &invalid_values, &[], &first_provenance),
     )
     .expect("finding-only observation commits against its read version");
     let object_version = observed.load(&key).unwrap().version;
@@ -935,12 +858,7 @@ fn quality_constraints_allow_commands_and_refresh_findings_for_unchanged_bad_obs
         &catalog,
         &second_slice,
         &second_turn,
-        ObservedSnapshot {
-            key: &key,
-            values: &invalid_values,
-            lifecycles: &[],
-            provenance: &second_provenance,
-        },
+        observed_snapshot(&key, &invalid_values, &[], &second_provenance),
     )
     .expect("repeated unchanged quality failure remains observable");
     assert_eq!(
@@ -959,12 +877,7 @@ fn quality_constraints_allow_commands_and_refresh_findings_for_unchanged_bad_obs
         &catalog,
         &second_slice,
         &second_turn,
-        ObservedSnapshot {
-            key: &key,
-            values: &invalid_values,
-            lifecycles: &[],
-            provenance: &second_provenance,
-        },
+        observed_snapshot(&key, &invalid_values, &[], &second_provenance),
     )
     .expect("second finding-only observation commits");
     let second_finding = last_entry_findings(&observed)
@@ -989,12 +902,7 @@ fn quality_constraints_allow_commands_and_refresh_findings_for_unchanged_bad_obs
         &catalog,
         &changed_slice,
         &changed_turn,
-        ObservedSnapshot {
-            key: &key,
-            values: &changed_invalid_values,
-            lifecycles: &[],
-            provenance: &second_provenance,
-        },
+        observed_snapshot(&key, &changed_invalid_values, &[], &second_provenance),
     )
     .expect("changed external evidence remains an observation, not a refusal");
     let changed_finding = last_entry_findings(&observed)
@@ -1055,12 +963,7 @@ fn prepare_observed_parts(
         catalog,
         slice,
         &turn(turn_id),
-        ObservedSnapshot {
-            key,
-            values,
-            lifecycles: &[],
-            provenance,
-        },
+        observed_snapshot(key, values, &[], provenance),
     )
     .expect("observed snapshot prepares")
     .into_parts()
@@ -1084,32 +987,15 @@ fn aggregated_read_findings_coalesce_only_exact_authorities() {
     source_b.mapping_version = MappingVersion("map_b@1".to_owned());
     source_b.transform = Some("map_b.header".to_owned());
 
-    let (commit, mut authorization) = prepare_observed_parts(
-        &catalog,
-        &slice,
-        &key,
-        &values,
-        "aggregate-map-a",
-        &source_a,
-    );
-    let (_, duplicate_auth) = prepare_observed_parts(
-        &catalog,
-        &slice,
-        &key,
-        &values,
-        "aggregate-map-a",
-        &source_a,
-    );
-    let (_, distinct_auth) = prepare_observed_parts(
-        &catalog,
-        &slice,
-        &key,
-        &values,
-        "aggregate-map-b",
-        &source_b,
-    );
-    authorization.merge(duplicate_auth);
-    authorization.merge(distinct_auth);
+    let prepare = |id, source| prepare_observed_parts(&catalog, &slice, &key, &values, id, source);
+    let (commit, mut authorization) = prepare("aggregate-map-a", &source_a);
+    for (id, source) in [
+        ("aggregate-map-a", &source_a),
+        ("aggregate-map-b", &source_b),
+    ] {
+        let (_, sealed) = prepare(id, source);
+        authorization.merge(sealed);
+    }
     authorization.retain_read_findings(&commit.reads, &commit.writes, &slice);
     assert!(authorization.validates(&commit));
 
@@ -1142,126 +1028,80 @@ fn aggregated_read_findings_coalesce_only_exact_authorities() {
 }
 
 #[test]
-fn final_write_retention_keeps_the_last_sealed_authority_once() {
+fn retained_observation_authority_matches_only_the_final_read_or_write() {
     let types = vec![quality_item_type()];
     let catalog = TypeCatalog::new(&types);
-    let key = FactKey::new(ITEM, "final-write-authority");
-    let valid = object(json!({"item_id": "final-write-authority", "amount": 1}));
-    let invalid = object(json!({"item_id": "final-write-authority", "amount": 0}));
-    let mut observed = seed_observed_cell(types.clone(), &[(&key, &valid)]);
-    let initial_slice = load_slice(&observed, [key.clone()]).expect("base slice");
-    let invalid_slice = slice_with_values(&initial_slice, &key, &invalid);
-    let valid_slice = slice_with_values(&invalid_slice, &key, &valid);
-    let final_slice = slice_with_values(&valid_slice, &key, &invalid);
-
-    let mut first_provenance = source_provenance();
-    first_provenance.mapping_version = MappingVersion("map_b_first@1".to_owned());
-    let (_, mut authorization) = prepare_observed_parts(
-        &catalog,
-        &initial_slice,
-        &key,
-        &invalid,
-        "map-b-first",
-        &first_provenance,
-    );
-    let (_, middle_auth) = prepare_observed_parts(
-        &catalog,
-        &invalid_slice,
-        &key,
-        &valid,
-        "map-a-revert",
-        &source_provenance(),
-    );
-    authorization.merge(middle_auth);
-
-    let mut final_provenance = source_provenance();
-    final_provenance.mapping_version = MappingVersion("map_b_final@1".to_owned());
-    let (commit, final_auth) = prepare_observed_parts(
-        &catalog,
-        &valid_slice,
-        &key,
-        &invalid,
-        "map-b-final",
-        &final_provenance,
-    );
-    authorization.merge(final_auth);
-    authorization.retain_writes(&commit.writes);
-    authorization.retain_read_findings(&commit.reads, &commit.writes, &final_slice);
-
-    assert_eq!(authorization.finding_count(), 1);
-    assert!(authorization.validates(&commit));
-    observed
-        .commit_observed(commit, authorization)
-        .expect("the aggregate write uses one exact final authority");
-    let findings = last_entry_findings(&observed);
-    assert_eq!(findings.len(), 1);
-    assert_eq!(
-        findings[0].provenance[0].provenance.mapping_version.0,
-        "map_b_final@1"
-    );
-}
-
-#[test]
-fn final_read_retention_drops_findings_for_reverted_intermediate_values() {
-    let types = vec![quality_item_type()];
-    let catalog = TypeCatalog::new(&types);
-    let key = FactKey::new(ITEM, "final-read-authority");
-    let valid = object(json!({"item_id": "final-read-authority", "amount": 1}));
-    let invalid = object(json!({"item_id": "final-read-authority", "amount": 0}));
-    let mut observed = seed_observed_cell(types.clone(), &[(&key, &valid)]);
-    let initial_slice = load_slice(&observed, [key.clone()]).expect("base slice");
-    let invalid_slice = slice_with_values(&initial_slice, &key, &invalid);
-    let provenance = source_provenance();
-
-    let (_, mut authorization) = prepare_observed_parts(
-        &catalog,
-        &initial_slice,
-        &key,
-        &invalid,
-        "read-map-b-first",
-        &provenance,
-    );
-    let (unchanged_commit, read_auth) = prepare_observed_parts(
-        &catalog,
-        &invalid_slice,
-        &key,
-        &invalid,
-        "read-map-b-noop",
-        &provenance,
-    );
-    assert_eq!(unchanged_commit.writes, []);
-    authorization.merge(read_auth);
-    let (_, revert_auth) = prepare_observed_parts(
-        &catalog,
-        &invalid_slice,
-        &key,
-        &valid,
-        "read-map-a-revert",
-        &provenance,
-    );
-    authorization.merge(revert_auth);
-
-    let initial_version = initial_slice.get(&key).expect("initial state").version;
-    let mut commit: CellCommit<ObservationEvent, JsonObject, JsonObject> = CellCommit::empty();
-    commit.reads.push(FactExpectation {
-        key,
-        expected: initial_version,
-    });
-    authorization.retain_writes(&commit.writes);
-    authorization.retain_read_findings(&commit.reads, &commit.writes, &initial_slice);
-
-    assert_eq!(authorization.finding_count(), 0);
-    assert!(authorization.validates(&commit));
-    observed
-        .commit_observed(commit, authorization)
-        .expect("the final A read has no stale B finding authority");
-    assert!(
-        observed
-            .ledger()
-            .iter()
-            .flat_map(|entry| &entry.events)
-            .all(|event| !matches!(event, ObservationEvent::DataQualityFinding { .. }))
-    );
+    for final_write in [false, true] {
+        let key = FactKey::new(ITEM, "retained-authority");
+        let valid = object(json!({"item_id": key.key, "amount": 1}));
+        let invalid = object(json!({"item_id": key.key, "amount": 0}));
+        let mut cell = seed_observed_cell(types.clone(), &[(&key, &valid)]);
+        let initial_slice = load_slice(&cell, [key.clone()]).unwrap();
+        let mut working = initial_slice.clone();
+        let mut authority = ObservationAuthorization::empty();
+        let mut final_commit = CellCommit::empty();
+        for (next, id, mapping) in [
+            (&invalid, "first", "map_b_first@1"),
+            (
+                if final_write { &valid } else { &invalid },
+                "middle",
+                "map_a@1",
+            ),
+            (
+                if final_write { &invalid } else { &valid },
+                "last",
+                "map_b_final@1",
+            ),
+        ] {
+            let mut provenance = source_provenance();
+            if final_write {
+                provenance.mapping_version = MappingVersion(mapping.into());
+            }
+            let (proposal, sealed) =
+                prepare_observed_parts(&catalog, &working, &key, next, id, &provenance);
+            if id == "middle" && !final_write {
+                assert_eq!(
+                    proposal.writes,
+                    [],
+                    "unchanged invalid values record a read finding"
+                );
+            }
+            final_commit = proposal;
+            authority.merge(sealed);
+            working = slice_with_values(&working, &key, next);
+        }
+        let commit = if final_write {
+            final_commit
+        } else {
+            CellCommit {
+                reads: vec![FactExpectation {
+                    key: key.clone(),
+                    expected: initial_slice[&key].version,
+                }],
+                ..CellCommit::empty()
+            }
+        };
+        authority.retain_writes(&commit.writes);
+        authority.retain_read_findings(&commit.reads, &commit.writes, &working);
+        assert!(authority.validates(&commit));
+        assert_eq!(authority.finding_count(), usize::from(final_write));
+        cell.commit_observed(commit, authority).unwrap();
+        let findings = last_entry_findings(&cell);
+        assert_eq!(findings.len(), usize::from(final_write));
+        if final_write {
+            assert_eq!(
+                findings[0].provenance[0].provenance.mapping_version.0,
+                "map_b_final@1"
+            );
+        } else {
+            assert!(
+                cell.ledger()
+                    .iter()
+                    .flat_map(|entry| &entry.events)
+                    .all(|event| !matches!(event, ObservationEvent::DataQualityFinding { .. }))
+            );
+        }
+    }
 }
 
 #[test]
@@ -1479,12 +1319,7 @@ fn omitted_nullable_default_is_evaluated_and_observed_value_is_retained() {
     let slice = load_slice(&observation_cell, [key.clone()]).expect("loads existing value");
     let provenance = source_provenance();
     let empty_observed = JsonObject::new();
-    let snapshot = ObservedSnapshot {
-        key: &key,
-        values: &empty_observed,
-        lifecycles: &[],
-        provenance: &provenance,
-    };
+    let snapshot = observed_snapshot(&key, &empty_observed, &[], &provenance);
     commit_observed_snapshot(
         &mut observation_cell,
         &catalog,
@@ -1694,96 +1529,122 @@ fn missing_runtime_interface_metadata_fails_closed() {
     assert_eq!(cell.ledger(), []);
 }
 
+fn assert_action_and_decision_invariant_refusals(
+    transition_amount: i64,
+    patch_amount: i64,
+    invalid_amount: i64,
+) {
+    let (types, interfaces) = definitions();
+    let catalog = catalog(&types, &interfaces);
+    let owner = InvariantOwner::Object(ObjectTypeName(ITEM.into()));
+    let transition = action("fire_transition");
+    let upsert = action("upsert_input_object");
+
+    for through_action in [false, true] {
+        let mut cell = cell();
+        let create = FactKey::new(ITEM, "create");
+        let patch = seed(&mut cell, ITEM, "patch", patch_amount);
+        let approve = seed(&mut cell, ITEM, "transition", transition_amount);
+        for (target, action, input, fact, invariant) in [
+            (
+                &create,
+                &upsert,
+                json!({"item_id":create.key, "amount":invalid_amount, "status":"draft"}),
+                json!({"op":"create", "objectType":ITEM, "key":create.key,
+                       "values":{"item_id":create.key, "amount":invalid_amount, "status":"draft"}}),
+                "positive_amount",
+            ),
+            (
+                &patch,
+                &upsert,
+                json!({"item_id":patch.key, "amount":invalid_amount}),
+                json!({"op":"set", "objectType":ITEM, "key":patch.key,
+                       "property":"amount", "value":invalid_amount}),
+                "positive_amount",
+            ),
+            (
+                &approve,
+                &transition,
+                json!({"item_id":approve.key}),
+                json!({"op":"transition", "objectType":ITEM, "key":approve.key,
+                       "lifecycle":"status", "transition":"approve"}),
+                "not_approved",
+            ),
+        ] {
+            let before = cell.load(target).unwrap();
+            let ledger_before = cell.ledger().len();
+            let id = &target.key;
+            let (refusal, attempt) = if through_action {
+                let request = action_call(action, input, id, id);
+                let ActionRefusal::Decision(refusal) =
+                    commit_action(&mut cell, &catalog, &request, &AllowAction).unwrap_err()
+                else {
+                    panic!("expected an invariant refusal for {id}");
+                };
+                let attempt = format!("{}/{id}", action.action_id);
+                assert!(
+                    !cell
+                        .load(&FactKey::new(
+                            norn_kernel::ACTION_CALL_TYPE,
+                            attempt.as_str()
+                        ))
+                        .unwrap()
+                        .exists()
+                );
+                (refusal, attempt)
+            } else {
+                let reads = before.exists().then(|| target.clone());
+                let slice = load_slice(&cell, reads).unwrap();
+                let refusal = commit_decision(
+                    &mut cell,
+                    &catalog,
+                    &slice,
+                    &turn(id),
+                    &output(&json!([fact]), true),
+                )
+                .unwrap_err();
+                (refusal, id.clone())
+            };
+            assert_eq!(refusal.code(), "decision.invariant_violation");
+            assert!(
+                matches!(
+                    refusal,
+                    DecisionRefusal::InvariantViolation { key, owner: refused_owner, id, outcome, .. }
+                        if key.as_ref() == target && refused_owner == owner
+                            && id.as_str() == invariant && *outcome == DataQualityOutcome::NotSatisfied
+                ),
+                "{attempt} must report {invariant}"
+            );
+            assert_eq!(cell.load(target).unwrap(), before, "{attempt}");
+            assert_refusal_record(&cell, ledger_before, target, &owner, invariant, &attempt);
+        }
+    }
+}
+
 #[test]
-fn decisions_refuse_invalid_create_set_transition_and_accept_valid_final_states() {
+fn action_and_decision_invariant_refusal_witnesses() {
+    assert_action_and_decision_invariant_refusals(5, 7, 0);
+    assert_action_and_decision_invariant_refusals(8, 12, 0);
+}
+
+norn_testkit::proptest::proptest! {
+    #![proptest_config(norn_testkit::proptest::test_runner::Config::with_cases(24))]
+
+    #[test]
+    fn action_and_decision_invariant_refusals_are_atomic(
+        transition_amount in 1_i64..10_000,
+        patch_amount in 1_i64..10_000,
+        invalid_amount in -10_000_i64..=0,
+    ) {
+        assert_action_and_decision_invariant_refusals(transition_amount, patch_amount, invalid_amount);
+    }
+}
+
+#[test]
+fn decisions_check_invariants_against_the_final_multi_property_state() {
     let (types, interfaces) = definitions();
     let catalog = catalog(&types, &interfaces);
     let mut cell = cell();
-    let created = FactKey::new(ITEM, "decision-create");
-    let empty_slice = load_slice(&cell, []).unwrap();
-    let before = cell.ledger().len();
-    let refusal = commit_decision(
-        &mut cell,
-        &catalog,
-        &empty_slice,
-        &turn("turn-create"),
-        &output(
-            &json!([{"op": "create", "objectType": ITEM, "key": created.key,
-                   "values": {"item_id": "decision-create", "amount": 0, "status": "draft"}}]),
-            true,
-        ),
-    )
-    .unwrap_err();
-    assert!(matches!(
-        refusal,
-        DecisionRefusal::InvariantViolation {
-            key: ref refused,
-            owner: InvariantOwner::Object(ref owner),
-            ref id,
-            outcome,
-            ..
-        } if refused.as_ref() == &created
-            && owner.as_str() == ITEM
-            && id.as_str() == "positive_amount"
-            && outcome.as_ref() == &DataQualityOutcome::NotSatisfied
-    ));
-    assert!(cell.load(&created).unwrap().values.is_none());
-    assert_refusal_record(
-        &cell,
-        before,
-        &created,
-        &InvariantOwner::Object(ObjectTypeName(ITEM.to_owned())),
-        "positive_amount",
-        "turn-create",
-    );
-
-    for (name, amount, operation, invariant, turn_id) in [
-        (
-            "decision-set",
-            12,
-            json!({"op": "set", "objectType": ITEM, "key": "decision-set",
-                   "property": "amount", "value": 0}),
-            "positive_amount",
-            "turn-set",
-        ),
-        (
-            "decision-transition",
-            8,
-            json!({"op": "transition", "objectType": ITEM, "key": "decision-transition",
-                   "lifecycle": "status", "transition": "approve"}),
-            "not_approved",
-            "turn-transition",
-        ),
-    ] {
-        let existing = seed(&mut cell, ITEM, name, amount);
-        let before = cell.ledger().len();
-        let slice = load_slice(&cell, [existing.clone()]).unwrap();
-        let refusal = commit_decision(
-            &mut cell,
-            &catalog,
-            &slice,
-            &turn(turn_id),
-            &output(&json!([operation]), true),
-        )
-        .unwrap_err();
-        assert_eq!(refusal.code(), "decision.invariant_violation", "{turn_id}");
-        assert_eq!(
-            cell.load(&existing).unwrap().values,
-            Some(object(
-                json!({"item_id": name, "amount": amount, "status": "draft"})
-            )),
-            "{turn_id}"
-        );
-        assert_refusal_record(
-            &cell,
-            before,
-            &existing,
-            &InvariantOwner::Object(ObjectTypeName(ITEM.to_owned())),
-            invariant,
-            turn_id,
-        );
-    }
-
     let patched = seed(&mut cell, ITEM, "decision-patch", 12);
     let slice = load_slice(&cell, [patched.clone()]).unwrap();
     let receipt = commit_decision(
@@ -1873,98 +1734,6 @@ fn subtype_create_is_checked_against_subtype_and_interface_invariants() {
         );
         assert_refusal_record(&cell, before, &key, &owner, invariant, turn_id);
     }
-}
-
-#[test]
-fn actions_transition_and_patch_refusals_do_not_write_record_or_enqueue_command() {
-    let (types, interfaces) = definitions();
-    let catalog = catalog(&types, &interfaces);
-    let mut cell = cell();
-    let target = seed(&mut cell, ITEM, "action-transition", 5);
-    let transition = action("fire_transition");
-    let invocation = action_call(
-        &transition,
-        json!({"item_id": target.key}),
-        "transition-once",
-        "turn-action-transition",
-    );
-    let before = cell.ledger().len();
-    let refusal = commit_action(&mut cell, &catalog, &invocation, &AllowAction).unwrap_err();
-    assert_eq!(refusal.code(), "decision.invariant_violation");
-    assert!(matches!(
-        &refusal,
-        ActionRefusal::Decision(DecisionRefusal::InvariantViolation {
-            key,
-            owner: InvariantOwner::Object(owner),
-            id,
-            outcome,
-            ..
-        }) if key.as_ref() == &target
-            && owner.as_str() == ITEM
-            && id.as_str() == "not_approved"
-            && outcome.as_ref() == &DataQualityOutcome::NotSatisfied
-    ));
-    assert_eq!(
-        cell.load(&target).unwrap().values,
-        Some(object(
-            json!({"item_id": "action-transition", "amount": 5, "status": "draft"})
-        ))
-    );
-    assert_refusal_record(
-        &cell,
-        before,
-        &target,
-        &InvariantOwner::Object(ObjectTypeName(ITEM.to_owned())),
-        "not_approved",
-        "invariant.fire_transition/transition-once",
-    );
-
-    let create = action("upsert_input_object");
-    let invocation = action_call(
-        &create,
-        json!({"item_id": "action-create", "amount": 0, "status": "draft"}),
-        "create-once",
-        "turn-action-create",
-    );
-    let created = FactKey::new(ITEM, "action-create");
-    let before = cell.ledger().len();
-    let refusal = commit_action(&mut cell, &catalog, &invocation, &AllowAction).unwrap_err();
-    assert_eq!(refusal.code(), "decision.invariant_violation");
-    assert!(cell.load(&created).unwrap().values.is_none());
-    assert_refusal_record(
-        &cell,
-        before,
-        &created,
-        &InvariantOwner::Object(ObjectTypeName(ITEM.to_owned())),
-        "positive_amount",
-        "invariant.upsert_input_object/create-once",
-    );
-
-    let target = seed(&mut cell, ITEM, "action-patch", 7);
-    let patch = action("upsert_input_object");
-    let invocation = action_call(
-        &patch,
-        json!({"item_id": target.key, "amount": 0}),
-        "patch-once",
-        "turn-action-patch",
-    );
-    let before = cell.ledger().len();
-    let refusal = commit_action(&mut cell, &catalog, &invocation, &AllowAction).unwrap_err();
-    assert_eq!(refusal.code(), "decision.invariant_violation");
-    assert_eq!(
-        cell.load(&target).unwrap().values,
-        Some(object(
-            json!({"item_id": "action-patch", "amount": 7, "status": "draft"})
-        ))
-    );
-    assert_refusal_record(
-        &cell,
-        before,
-        &target,
-        &InvariantOwner::Object(ObjectTypeName(ITEM.to_owned())),
-        "positive_amount",
-        "invariant.upsert_input_object/patch-once",
-    );
 }
 
 #[test]
@@ -2270,62 +2039,23 @@ fn quality_invariants_consume_no_command_fuel_across_raw_decision_and_action_wri
         assert_eq!(cell.load(key).unwrap().values, Some(values.clone()));
     }
 
-    let action: ActionRoot = serde_json::from_value(json!({
-        "actionId": "invariant.upsert_fuel_item",
-        "scopeRequired": ["orgId", "environmentId"],
-        "idempotent": false,
-        "ledgered": true,
-        "ledgerCategory": "invariant.test",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "record_id": {"type": "string"},
-                "payload": {"type": "string"},
-                "auxiliary": {"type": "string"}
-            },
-            "required": ["record_id"],
-            "additionalProperties": false
-        },
-        "outputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
-        "writes": [
-            {"entityKind": FUEL_ITEM, "change": "created"},
-            {"entityKind": FUEL_ITEM, "change": "modified"}
-        ],
-        "commands": [{
-            "connector": "test",
-            "operation": "submit",
-            "doctype": "FuelItem",
-            "name": "input.record_id",
-            "fields": {}
-        }],
-        "effectProgram": {
-            "kind": "upsert_input_object",
-            "objectIdField": "record_id",
-            "objectKind": FUEL_ITEM,
-            "entityArtifactId": "invariant.FuelItem.entity",
-            "entityArtifactVersion": "1.0.0"
-        }
-    }))
-    .expect("fuel action");
+    let action = invariant_test_action(
+        "invariant.upsert_fuel_item",
+        FUEL_ITEM,
+        "record_id",
+        json!({"record_id":{"type":"string"},"payload":{"type":"string"},"auxiliary":{"type":"string"}}),
+        &["record_id"],
+        false,
+    );
     let invocation = ActionCall {
-        action: &action,
         action_artifact_id: "invariant.test.fuel_action",
-        action_version: "1.0.0",
-        scope: BTreeMap::from([
-            ("orgId".to_owned(), "org_demo".to_owned()),
-            ("environmentId".to_owned(), "test".to_owned()),
-        ]),
-        actor: "agent:test".to_owned(),
-        approved_intent: None,
-        input: object(json!({
-            "record_id": "quality-action",
-            "payload": "p".repeat(text_bytes),
-            "auxiliary": "a".repeat(text_bytes)
-        })),
-        idempotency_key: "quality-action".to_owned(),
-        object_type: Some(ObjectTypeName(FUEL_ITEM.to_owned())),
-        turn: turn("turn-quality-action-fuel"),
-        trace: None,
+        object_type: Some(ObjectTypeName(FUEL_ITEM.into())),
+        ..action_call(
+            &action,
+            json!({"record_id":"quality-action","payload":"p".repeat(text_bytes),"auxiliary":"a".repeat(text_bytes)}),
+            "quality-action",
+            "turn-quality-action-fuel",
+        )
     };
     commit_action(&mut cell, &catalog, &invocation, &AllowAction)
         .expect("action admits quality data without quality fuel");
@@ -2365,12 +2095,7 @@ fn observed_aggregate_shares_one_invariant_fuel_budget_and_commits_nothing_on_ex
             &catalog,
             &slice,
             &turn("turn-observed-fuel"),
-            ObservedSnapshot {
-                key,
-                values: &values,
-                lifecycles: &[],
-                provenance: &provenance,
-            },
+            observed_snapshot(key, &values, &[], &provenance),
         )
         .expect("each object fits the per-commit invariant fuel budget");
         let (prepared, part_authorization) = prepared.into_parts();
@@ -2444,12 +2169,7 @@ fn observed_findings_count_toward_the_existing_event_budget() {
         &catalog,
         &slice,
         &turn("turn-event-budget"),
-        ObservedSnapshot {
-            key: &key,
-            values: &after,
-            lifecycles: &[],
-            provenance: &provenance,
-        },
+        observed_snapshot(&key, &after, &[], &provenance),
     )
     .unwrap_err();
     assert!(matches!(
@@ -2483,12 +2203,7 @@ fn observed_snapshot_commits_versioned_finding_with_deterministic_provenance() {
     let slice = load_slice(&cell, [key.clone()]).unwrap();
     let values = object(json!({"item_id": "", "amount": 9}));
     let provenance = source_provenance();
-    let snapshot = ObservedSnapshot {
-        key: &key,
-        values: &values,
-        lifecycles: &[],
-        provenance: &provenance,
-    };
+    let snapshot = observed_snapshot(&key, &values, &[], &provenance);
     let prepared = prepare_observed_snapshot(&catalog, &slice, &turn, snapshot)
         .expect("source data is retained for quality review");
     let replay = prepare_observed_snapshot(&catalog, &slice, &turn, snapshot)
@@ -2561,52 +2276,39 @@ fn observed_snapshot_commits_versioned_finding_with_deterministic_provenance() {
         norn_kernel::DataQualityRuleClassification::Unverified,
         "a classification change changes the typed owner digest"
     );
-    let wrong_owner_kind = DataQualityRuleRef::Invariant {
-        owner: InvariantOwner::Object(ObjectTypeName(INTERFACE.to_owned())),
-        invariant_id: InvariantId("named_item".to_owned()),
-        version: match &fact.rule_ref {
-            DataQualityRuleRef::Invariant { version, .. } => version.clone(),
-            DataQualityRuleRef::Builtin { .. } | DataQualityRuleRef::Law { .. } => unreachable!(),
-        },
+    let DataQualityRuleRef::Invariant { version, .. } = &fact.rule_ref else {
+        panic!("invariant finding must retain a typed pin");
     };
-    assert_eq!(
-        catalog
-            .classify_data_quality_rule(&wrong_owner_kind)
-            .expect("wrong owner kind resolves as unverified"),
-        norn_kernel::DataQualityRuleClassification::Unverified
-    );
-    assert_eq!(
-        catalog
-            .classify_data_quality_rule(&DataQualityRuleRef::Invariant {
-                owner: InvariantOwner::Interface(norn_ir::InterfaceName(INTERFACE.to_owned())),
-                invariant_id: InvariantId("other_invariant".to_owned()),
-                version: match &fact.rule_ref {
-                    DataQualityRuleRef::Invariant { version, .. } => version.clone(),
-                    DataQualityRuleRef::Builtin { .. } | DataQualityRuleRef::Law { .. } =>
-                        unreachable!(),
-                },
-            })
-            .expect("wrong invariant id resolves as unverified"),
-        norn_kernel::DataQualityRuleClassification::Unverified
-    );
-    assert_eq!(
-        catalog
-            .classify_data_quality_rule(&DataQualityRuleRef::Builtin {
-                id: "norn.temporal.property_validity".to_owned(),
-                version: "1".to_owned(),
-            })
-            .expect("supported built-in resolves"),
-        norn_kernel::DataQualityRuleClassification::Builtin
-    );
-    assert_eq!(
-        catalog
-            .classify_data_quality_rule(&DataQualityRuleRef::Builtin {
-                id: "norn.temporal.property_validity".to_owned(),
-                version: "2".to_owned(),
-            })
-            .expect("unknown built-in version resolves as unverified"),
-        norn_kernel::DataQualityRuleClassification::Unverified
-    );
+    for (owner, invariant_id) in [
+        (
+            InvariantOwner::Object(ObjectTypeName(INTERFACE.into())),
+            "named_item",
+        ),
+        (
+            InvariantOwner::Interface(norn_ir::InterfaceName(INTERFACE.into())),
+            "other_invariant",
+        ),
+    ] {
+        let pin = DataQualityRuleRef::Invariant {
+            owner,
+            invariant_id: InvariantId(invariant_id.into()),
+            version: version.clone(),
+        };
+        assert_eq!(
+            catalog.classify_data_quality_rule(&pin).unwrap(),
+            norn_kernel::DataQualityRuleClassification::Unverified
+        );
+    }
+    for (version, expected) in [
+        ("1", norn_kernel::DataQualityRuleClassification::Builtin),
+        ("2", norn_kernel::DataQualityRuleClassification::Unverified),
+    ] {
+        let pin = DataQualityRuleRef::Builtin {
+            id: "norn.temporal.property_validity".into(),
+            version: version.into(),
+        };
+        assert_eq!(catalog.classify_data_quality_rule(&pin).unwrap(), expected);
+    }
 }
 
 #[test]
@@ -2623,12 +2325,7 @@ fn observation_authorization_binds_its_write_and_does_not_exempt_other_writes() 
             &catalog,
             &slice,
             &turn("turn-tamper"),
-            ObservedSnapshot {
-                key: &key,
-                values: &values,
-                lifecycles: &[],
-                provenance: &provenance,
-            },
+            observed_snapshot(&key, &values, &[], &provenance),
         )
         .expect("prepare invalid source values for quality review");
         let (mut commit, authorization) = prepared.into_parts();
@@ -2866,12 +2563,7 @@ fn property_rule_pin_observations_are_classifiable_and_native_writes_refuse() {
     assert_eq!(cell.ledger(), []);
     let slice = load_slice(&cell, [key.clone()]).unwrap();
     let provenance = source_provenance();
-    let snapshot = ObservedSnapshot {
-        key: &key,
-        values: &values,
-        lifecycles: &[],
-        provenance: &provenance,
-    };
+    let snapshot = observed_snapshot(&key, &values, &[], &provenance);
     commit_observed_snapshot(
         &mut cell,
         &catalog,
@@ -3466,12 +3158,7 @@ fn obs_evidence_direct_law_violation_persists_its_governing_pin() {
         &catalog,
         &slice,
         &turn("direct-law"),
-        ObservedSnapshot {
-            key: &key,
-            values: &values,
-            lifecycles: &[],
-            provenance: &source_provenance(),
-        },
+        observed_snapshot(&key, &values, &[], &source_provenance()),
     )
     .expect("capture");
     let findings: Vec<_> = observed
@@ -3821,24 +3508,6 @@ fn law_with_exceptions_fails_closed_on_malformed_tree_broken_expr_invariant_and_
     .expect("dataset law_rule accepts valid non-link predicate laws with exceptions");
     assert_eq!(dataset_law.exceptions.len(), 1);
 
-    let cyclic_rule_err = norn_kernel::governing_laws::law_rule(
-        &cyclic_catalog,
-        &ObjectTypeName(ITEM.into()),
-        &cyclic_artifact,
-    )
-    .expect_err("dataset law_rule must refuse cyclic exception trees");
-    assert_eq!(cyclic_rule_err.code(), "core.laws.unresolved_scope");
-
-    let inv_catalog =
-        TypeCatalog::new(&types).with_governing_laws(std::slice::from_ref(&inv_artifact));
-    let inv_rule_err = norn_kernel::governing_laws::law_rule(
-        &inv_catalog,
-        &ObjectTypeName(ITEM.into()),
-        &inv_artifact,
-    )
-    .expect_err("dataset law_rule must refuse invariant laws with exceptions");
-    assert_eq!(inv_rule_err.code(), "core.laws.unsupported_semantics");
-
     let doc_types = document_types().expect("document types");
     let mut linked_exc = serde_json::to_value(
         link_law("line_cap_dataset", SPECIAL_LINE, "self.amount > 100").expect("link law"),
@@ -3847,19 +3516,33 @@ fn law_with_exceptions_fails_closed_on_malformed_tree_broken_expr_invariant_and_
     linked_exc["payload"]["exceptions"] = json!([law_exception(
         "doc_ex",
         "line_cap_dataset",
-        "self.doc.limit >= 1000"
+        "self.doc.limit >= 1000",
     )]);
-    let linked_exc_artifact: norn_ir::ArtifactEnvelope =
-        serde_json::from_value(linked_exc).unwrap();
-    let linked_catalog = TypeCatalog::new(&doc_types)
-        .with_governing_laws(std::slice::from_ref(&linked_exc_artifact));
-    let linked_rule_err = norn_kernel::governing_laws::law_rule(
-        &linked_catalog,
-        &ObjectTypeName(SPECIAL_LINE.into()),
-        &linked_exc_artifact,
-    )
-    .expect_err("dataset law_rule must refuse link-reading exception laws");
-    assert_eq!(linked_rule_err.code(), "core.laws.unsupported_semantics");
+    let linked = serde_json::from_value(linked_exc).unwrap();
+    for (artifact, types, subject, expected) in [
+        (&cyclic_artifact, &types, ITEM, "core.laws.unresolved_scope"),
+        (
+            &inv_artifact,
+            &types,
+            ITEM,
+            "core.laws.unsupported_semantics",
+        ),
+        (
+            &linked,
+            &doc_types,
+            SPECIAL_LINE,
+            "core.laws.unsupported_semantics",
+        ),
+    ] {
+        let catalog = TypeCatalog::new(types).with_governing_laws(std::slice::from_ref(artifact));
+        let refusal = norn_kernel::governing_laws::law_rule(
+            &catalog,
+            &ObjectTypeName(subject.into()),
+            artifact,
+        )
+        .expect_err("dataset law eligibility must fail closed");
+        assert_eq!(refusal.code(), expected, "{}", artifact.artifact_id);
+    }
 
     let fuel_err = norn_kernel::governing_laws::evaluate(
         &valid_catalog,
@@ -4077,12 +3760,7 @@ fn law_exception_reading_links_rechecks_on_target_mutation_and_supports_observat
             &obs_catalog,
             &slice,
             &turn(id),
-            ObservedSnapshot {
-                key: &key,
-                values: &vals,
-                lifecycles: &[],
-                provenance: &provenance,
-            },
+            observed_snapshot(&key, &vals, &[], &provenance),
         )?;
         let (commit, auth) = prepared.into_parts();
         obs_cell.commit_observed(commit, auth)?;
@@ -4119,68 +3797,30 @@ fn val_exact_invariants_admit_and_evaluate_temporal_functions_with_decimals()
     }))?;
     let catalog = TypeCatalog::new([&definition]);
 
-    // Valid record satisfies the invariant cleanly through the exact VM.
-    let valid_values = object(json!({
-        "count": 1,
-        "hours": "8.50",
-        "start_date": "2026-01-01",
-        "end_date": "2026-01-05"
-    }));
-    let mut remaining = TurnFuel::new(10_000);
-    let failures = norn_kernel::evaluate_invariants(
-        &catalog,
-        &FactKey::new(ITEM, "shift-ok"),
-        &valid_values,
-        &mut remaining,
-    )
-    .map_err(|err| format!("evaluate_invariants shift-ok: {err:?}"))?;
-    assert!(
-        failures.is_empty(),
-        "expected no failures, got {failures:?}"
-    );
-    assert!(remaining.remaining() < 10_000);
-
-    // Date-order violation evaluates to NotSatisfied (not an admission EvaluationFailed).
-    let reversed_dates = object(json!({
-        "count": 1,
-        "hours": "8.50",
-        "start_date": "2026-01-05",
-        "end_date": "2026-01-01"
-    }));
-    let mut remaining = TurnFuel::new(10_000);
-    let date_failures = norn_kernel::evaluate_invariants(
-        &catalog,
-        &FactKey::new(ITEM, "shift-bad-dates"),
-        &reversed_dates,
-        &mut remaining,
-    )
-    .map_err(|err| format!("evaluate_invariants shift-bad-dates: {err:?}"))?;
-    let first_date_failure = date_failures
-        .first()
-        .ok_or("expected date-order invariant failure")?;
-    assert_eq!(date_failures.len(), 1);
-    assert_eq!(first_date_failure.outcome, DataQualityOutcome::NotSatisfied);
-
-    // Decimal-range violation also evaluates to NotSatisfied.
-    let bad_hours = object(json!({
-        "count": 1,
-        "hours": "25.00",
-        "start_date": "2026-01-01",
-        "end_date": "2026-01-05"
-    }));
-    let mut remaining = TurnFuel::new(10_000);
-    let hour_failures = norn_kernel::evaluate_invariants(
-        &catalog,
-        &FactKey::new(ITEM, "shift-bad-hours"),
-        &bad_hours,
-        &mut remaining,
-    )
-    .map_err(|err| format!("evaluate_invariants shift-bad-hours: {err:?}"))?;
-    let first_hour_failure = hour_failures
-        .first()
-        .ok_or("expected decimal-hours invariant failure")?;
-    assert_eq!(hour_failures.len(), 1);
-    assert_eq!(first_hour_failure.outcome, DataQualityOutcome::NotSatisfied);
+    for (id, hours, start, end, satisfied) in [
+        ("ok", "8.50", "2026-01-01", "2026-01-05", true),
+        ("bad-dates", "8.50", "2026-01-05", "2026-01-01", false),
+        ("bad-hours", "25.00", "2026-01-01", "2026-01-05", false),
+        ("cap", "24.00", "2026-01-01", "2026-01-05", true),
+        ("equal-dates", "8.50", "2026-01-01", "2026-01-01", false),
+    ] {
+        let values = object(json!({"count":1, "hours":hours, "start_date":start, "end_date":end}));
+        let mut fuel = TurnFuel::new(10_000);
+        let failures =
+            norn_kernel::evaluate_invariants(&catalog, &FactKey::new(ITEM, id), &values, &mut fuel)
+                .map_err(|error| format!("{id}: {error:?}"))?;
+        if satisfied {
+            assert!(failures.is_empty(), "{id}: {failures:?}");
+            assert!(fuel.remaining() < 10_000);
+        } else {
+            assert_eq!(failures.len(), 1, "{id}");
+            assert_eq!(
+                failures[0].outcome,
+                DataQualityOutcome::NotSatisfied,
+                "{id}"
+            );
+        }
+    }
 
     // Negative control: bare division alongside temporal/decimal still refuses at admission.
     let bad_def: ObjectTypeDef = serde_json::from_value(json!({
