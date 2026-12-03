@@ -644,3 +644,78 @@ fn red_team_counts_only_protected_fields_as_sod() {
         }
     }
 }
+
+#[test]
+fn red_team_flags_governed_or_protected_entities_missing_read_policy() {
+    let order = multi_lifecycle_order_entity();
+    let write_only = envelope(
+        "policy",
+        "hr.order.write",
+        "Write policy",
+        &json!({
+            "accessVersion": "0.1",
+            "policyId": "hr.order.write",
+            "rules": [{
+                "ruleId": "clerk_create",
+                "actions": ["hr.order.create"],
+                "resourceType": "hr.Order",
+                "scope": { "dimensions": ["org", "environment"] },
+                "allOf": [{ "role": { "anyOf": ["clerk"] } }]
+            }]
+        }),
+    );
+    let report = analyze_red_team(&[order.clone(), write_only.clone()]);
+    assert!(report.is_complete());
+    assert_eq!(report.missing_read_policies.len(), 1);
+    assert_eq!(report.missing_read_policies[0].object_type, "hr.Order");
+    assert!(
+        report.missing_read_policies[0]
+            .reasons
+            .iter()
+            .any(|r| r == "write_policy:hr.order.write#clerk_create")
+    );
+    assert!(
+        report.missing_read_policies[0]
+            .reasons
+            .iter()
+            .any(|r| r == "protected_property:created_by")
+    );
+
+    let read_policy = envelope(
+        "policy",
+        "hr.order.read",
+        "Read policy",
+        &json!({
+            "accessVersion": "0.1",
+            "policyId": "hr.order.read",
+            "rules": [{
+                "ruleId": "clerk_read",
+                "actions": ["norn.read"],
+                "resourceType": "hr.Order",
+                "scope": { "dimensions": ["org", "environment"] },
+                "allOf": [{ "role": { "anyOf": ["clerk"] } }]
+            }]
+        }),
+    );
+    let cleared = analyze_red_team(&[order.clone(), write_only.clone(), read_policy]);
+    assert!(cleared.missing_read_policies.is_empty());
+
+    let slice_policy = envelope(
+        "policy",
+        "hr.order.slice",
+        "Slice policy",
+        &json!({
+            "accessVersion": "0.1",
+            "policyId": "hr.order.slice",
+            "rules": [{
+                "ruleId": "runner_slice",
+                "actions": ["norn.read.slice"],
+                "resourceType": "hr.Order",
+                "scope": { "dimensions": ["org", "environment"] },
+                "allOf": [{ "role": { "anyOf": ["runner"] } }]
+            }]
+        }),
+    );
+    let slice_cleared = analyze_red_team(&[order, write_only, slice_policy]);
+    assert!(slice_cleared.missing_read_policies.is_empty());
+}

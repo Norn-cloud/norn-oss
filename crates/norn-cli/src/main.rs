@@ -62,6 +62,9 @@ pub(crate) struct CheckArgs {
     /// Promote `NORN-AUTHORING-UNSAFE-ZEN` warnings to hard errors when compiling `--source`.
     #[arg(long, requires = "source")]
     pub(crate) forbid_unsafe_zen: bool,
+    /// Refuse governed or protected entity types that omit an explicit `norn.read` policy rule.
+    #[arg(long)]
+    pub(crate) forbid_unscoped_reads: bool,
     /// Optional path to `tools/norn-ts` containing pinned `node_modules/effect`.
     #[arg(long, requires = "source")]
     pub(crate) tool_root: Option<PathBuf>,
@@ -292,14 +295,14 @@ fn run_check_args_with_boundary(
         )
         .into();
     }
-    if let Some(source_path) = &args.source {
+    let run = if let Some(source_path) = &args.source {
         if args.artifacts.is_some() {
             return authoring::CommandOutput::usage_or_io_error(
                 "--artifacts and --source cannot be combined",
             )
             .into();
         }
-        return authoring::execute_check_source_run(&authoring::CheckSourceRequest {
+        authoring::execute_check_source_run(&authoring::CheckSourceRequest {
             source: source_path,
             context: args.context.as_deref(),
             base: &args.base,
@@ -308,28 +311,34 @@ fn run_check_args_with_boundary(
             forbid_unsafe_zen: args.forbid_unsafe_zen,
             tool_root: args.tool_root.as_deref(),
             boundary_root,
-        });
-    }
-    let Some(artifacts_path) = &args.artifacts else {
-        return authoring::CommandOutput::usage_or_io_error(
-            "specify either --artifacts <FILE|DIR> [--org <ID> --env <ID>] [--context <FILE>] or --source <PATH> [--org <ID> --env <ID>]",
-        )
-        .into();
+        })
+    } else {
+        let Some(artifacts_path) = &args.artifacts else {
+            return authoring::CommandOutput::usage_or_io_error(
+                "specify either --artifacts <FILE|DIR> [--org <ID> --env <ID>] [--context <FILE>] or --source <PATH> [--org <ID> --env <ID>]",
+            )
+            .into();
+        };
+        if args.forbid_unsafe_zen || args.tool_root.is_some() {
+            return authoring::CommandOutput::usage_or_io_error(
+                "--forbid-unsafe-zen and --tool-root require --source",
+            )
+            .into();
+        }
+        authoring::execute_check_artifacts(&authoring::CheckArtifactsRequest {
+            artifacts: artifacts_path,
+            context: args.context.as_deref(),
+            base: &args.base,
+            org: args.org.as_deref(),
+            env: args.env.as_deref(),
+            boundary_root,
+        })
     };
-    if args.forbid_unsafe_zen || args.tool_root.is_some() {
-        return authoring::CommandOutput::usage_or_io_error(
-            "--forbid-unsafe-zen and --tool-root require --source",
-        )
-        .into();
+    if args.forbid_unscoped_reads {
+        red_team::enforce_scoped_reads(run)
+    } else {
+        run
     }
-    authoring::execute_check_artifacts(&authoring::CheckArtifactsRequest {
-        artifacts: artifacts_path,
-        context: args.context.as_deref(),
-        base: &args.base,
-        org: args.org.as_deref(),
-        env: args.env.as_deref(),
-        boundary_root,
-    })
 }
 
 fn legacy_to_output(result: Result<(String, bool), String>) -> authoring::CommandOutput {

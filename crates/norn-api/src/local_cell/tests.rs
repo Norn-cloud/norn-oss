@@ -1058,6 +1058,61 @@ fn action_permission_alone_does_not_grant_slice_or_aggregate_reads() -> TestResu
 }
 
 #[test]
+fn slice_read_rule_permits_action_slice_without_direct_read_or_member_role() -> TestResult {
+    let mut rule = base_rule(vec![AccessCondition::Role(RoleCondition {
+        any_of: vec!["payroll_runner".to_owned()],
+    })]);
+    rule.actions = vec!["norn.read.slice".to_owned()];
+    let (policy, action) = build_policy_from_rule(rule)?;
+    let scope = demo_scope_map();
+    let input = RuntimeObject::new();
+    let target = FactKey::new("demo.Item", "salary-1");
+    let read_req = norn_kernel::ActionReadAuthzRequest {
+        action: &action,
+        scope: &scope,
+        actor: "u",
+        input: &input,
+        declared_type: &target.object_type,
+        target: &target,
+        target_values: Some(&input),
+    };
+    let collection_req = norn_kernel::ActionReadTypeAuthzRequest {
+        action: &action,
+        scope: &scope,
+        actor: "u",
+        input: &input,
+        object_type: &target.object_type,
+    };
+    let direct_req = ReadRequest {
+        scope: &demo_scope(),
+        actor: Some("u"),
+        capability: ReadCapability::Values,
+        access: &build_read_access(
+            &demo_scope(),
+            "u",
+            ReadCapability::Values,
+            "demo.Item",
+            None,
+        ),
+    };
+
+    let runner = LocalActor::new("u", vec!["payroll_runner".to_owned()]);
+    with_actor(Some(&runner), || {
+        assert!(policy.action_read(&read_req).is_ok());
+        assert!(policy.action_read_type(&collection_req).is_ok());
+        assert!(policy.read(&direct_req).is_err());
+    });
+
+    let member = LocalActor::new("u", vec!["member".to_owned()]);
+    with_actor(Some(&member), || {
+        assert!(policy.read(&direct_req).is_err());
+        assert!(policy.action_read(&read_req).is_err());
+        assert!(policy.action_read_type(&collection_req).is_err());
+    });
+    Ok(())
+}
+
+#[test]
 fn relation_dependent_action_reads_refuse_before_loading_rows() -> TestResult {
     let mut rule = base_rule(vec![
         AccessCondition::Role(RoleCondition {

@@ -491,6 +491,19 @@ impl ReadPolicy {
             .is_some_and(|caller| reads.permits_request(&caller, access))
     }
 
+    /// whether the declared read or slice-read rules let the request's verified
+    /// principal read `access` inside an action slice.
+    fn declared_permits_slice(&self, access: &authz::AccessRequest) -> bool {
+        let Some(reads) = crate::reads::current(&self.reads) else {
+            return false;
+        };
+        if !reads.governs(&access.resource().object_type) {
+            return true;
+        }
+        self.verified(&access.principal().subject_id)
+            .is_some_and(|caller| reads.permits_slice_request(&caller, access))
+    }
+
     /// whether the declared read rules let the request's verified
     /// principal read every row of the type `access` names at once.
     fn declared_unconditional(&self, access: &authz::AccessRequest) -> bool {
@@ -502,6 +515,19 @@ impl ReadPolicy {
         }
         self.verified(&access.principal().subject_id)
             .is_some_and(|caller| reads.unconditional(&caller, access))
+    }
+
+    /// whether the declared read or slice-read rules let the request's verified
+    /// principal read every row of the type `access` names at once inside an action.
+    fn declared_unconditional_slice(&self, access: &authz::AccessRequest) -> bool {
+        let Some(reads) = crate::reads::current(&self.reads) else {
+            return false;
+        };
+        if !reads.governs(&access.resource().object_type) {
+            return true;
+        }
+        self.verified(&access.principal().subject_id)
+            .is_some_and(|caller| reads.unconditional_slice(&caller, access))
     }
 
     /// The read PDP as `GET /v1/access?objectType=` asks it about one
@@ -586,7 +612,7 @@ impl ReadPolicy {
             },
             crate::reads::row_attributes,
         );
-        self.declared_permits(&request)
+        self.declared_permits_slice(&request)
     }
 
     /// Trusted disclosure request for `request` (DIAG-DISCLOSE-1); `None` denies.
@@ -801,7 +827,7 @@ impl Authorizer for ReadPolicy {
         let object_type = request.object_type.as_str();
         if self
             .action_grant(request.actor, object_type, object_type)
-            .is_some_and(|granted| self.declared_unconditional(&granted))
+            .is_some_and(|granted| self.declared_unconditional_slice(&granted))
         {
             Ok(())
         } else {

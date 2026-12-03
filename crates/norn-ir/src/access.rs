@@ -20,6 +20,11 @@ use serde::{Deserialize, Serialize};
 use crate::members::{IrVersion01, one_of_forms, present_non_null};
 use crate::rule::JsonObject;
 
+/// Explicit read authority for direct object/collection reads (`GET /v1/objects`).
+pub const READ_ACTION: &str = "norn.read";
+/// Explicit purpose-scoped authority for action slice/aggregate reads without
+/// granting direct object/collection reads (`GET /v1/objects`).
+pub const SLICE_READ_ACTION: &str = "norn.read.slice";
 /// Explicit authority to disclose one complete action-refusal diagnostic.
 pub const DISCLOSE_REFUSAL_DETAIL_ACTION: &str = "norn.disclose_refusal_detail";
 /// Host resource whose identity is the admitted action id.

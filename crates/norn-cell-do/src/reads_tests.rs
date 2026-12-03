@@ -344,3 +344,51 @@ fn a_row_request_is_never_decided_as_its_collection() -> TestResult {
     assert!(!reads.permits_request(&cashier, &request("shift-9", both)));
     Ok(())
 }
+
+#[test]
+fn slice_read_rule_permits_action_slice_without_direct_read() -> TestResult {
+    let slice_rules = json!([{
+        "ruleId": "runner_slice",
+        "actions": ["norn.read.slice"],
+        "resourceType": TILL,
+        "scope": {"dimensions": ["org", "environment"]},
+        "allOf": [{"role": {"anyOf": ["runner"]}}]
+    }]);
+    let reads = compiled(&[
+        till_entity(),
+        policy("hr.till.slice.policy", &slice_rules, &json!([])),
+    ])?;
+    let runner = caller("runner@demo", &["runner"]);
+    let member = caller("member@demo", &["member"]);
+    let row = shift("cashier@demo");
+    assert!(reads.governs(TILL));
+    assert!(!reads.permits(
+        &runner,
+        Some(&key()),
+        (TILL, "shift-1", &key()),
+        VALUES,
+        ReadStage::Row(&row)
+    ));
+    assert!(reads.permits_slice(
+        &runner,
+        Some(&key()),
+        (TILL, "shift-1", &key()),
+        VALUES,
+        ReadStage::Row(&row)
+    ));
+    assert!(!reads.permits(
+        &member,
+        Some(&key()),
+        (TILL, "shift-1", &key()),
+        VALUES,
+        ReadStage::Row(&row)
+    ));
+    assert!(!reads.permits_slice(
+        &member,
+        Some(&key()),
+        (TILL, "shift-1", &key()),
+        VALUES,
+        ReadStage::Row(&row)
+    ));
+    Ok(())
+}
