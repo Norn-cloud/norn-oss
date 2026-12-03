@@ -10,9 +10,13 @@ fn paths(value: &Value) -> Result<JsonValue, serde_json::Error> {
     serde_json::from_value(value.clone())
 }
 fn manifest_err(doc: &Value) -> String {
-    ToolManifest::from_openapi_paths(&paths(doc).expect("JSON"))
-        .expect_err("refused")
-        .to_string()
+    let Ok(p) = paths(doc) else {
+        return "invalid JSON".to_owned();
+    };
+    match ToolManifest::from_openapi_paths(&p) {
+        Err(err) => err.to_string(),
+        Ok(_) => "unexpectedly admitted".to_owned(),
+    }
 }
 
 fn declared(arguments: &Value) -> Value {
