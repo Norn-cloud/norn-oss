@@ -426,6 +426,16 @@ fn detect_metric_conflicts(
     constraints: &[GoalConstraintDecl],
     conflicts: &mut Vec<GoalConflictFinding>,
 ) {
+    detect_constraint_pair_conflicts(constraints, conflicts);
+    for (metric, objs) in by_metric {
+        detect_objective_conflicts(metric, objs, constraints, conflicts);
+    }
+}
+
+fn detect_constraint_pair_conflicts(
+    constraints: &[GoalConstraintDecl],
+    conflicts: &mut Vec<GoalConflictFinding>,
+) {
     for (i, first) in constraints.iter().enumerate() {
         let Some(metric) = first.metric_expr.as_deref().map(normalize_metric) else {
             continue;
@@ -459,83 +469,89 @@ fn detect_metric_conflicts(
             }
         }
     }
-    for (metric, objs) in by_metric {
-        for (i, first) in objs.iter().enumerate() {
-            for second in objs.iter().skip(i.saturating_add(1)) {
-                let opposing = matches!(
-                    (first.direction, second.direction),
-                    (
-                        OptimizationDirection::Maximize,
-                        OptimizationDirection::Minimize
-                    ) | (
-                        OptimizationDirection::Minimize,
-                        OptimizationDirection::Maximize
-                    )
-                );
-                if opposing {
-                    let (local, global) = if first.priority_tier >= second.priority_tier {
-                        (first, second)
-                    } else {
-                        (second, first)
-                    };
-                    conflicts.push(GoalConflictFinding {
-                        kind: GoalConflictKind::OpposingObjectives,
-                        evidence: ConflictEvidence::Structural,
-                        local_id: local.id.clone(),
-                        global_id: global.id.clone(),
-                        message: format!(
-                            "local objective `{}` ({}) opposes `{}` ({}) on metric `{metric}`",
-                            local.id, local.scope_owner, global.id, global.scope_owner
-                        ),
-                    });
-                }
-                if bounds_disjoint(
-                    first.lower_bound,
-                    first.upper_bound,
-                    second.lower_bound,
-                    second.upper_bound,
-                ) {
-                    conflicts.push(GoalConflictFinding {
-                        kind: GoalConflictKind::HardConstraintContradiction,
-                        evidence: ConflictEvidence::Refuted,
-                        local_id: first.id.clone(),
-                        global_id: second.id.clone(),
-                        message: format!(
-                            "objectives `{}` and `{}` impose disjoint bounds on `{metric}` (UNSAT)",
-                            first.id, second.id
-                        ),
-                    });
-                }
-            }
-            for constraint in constraints {
-                let Some(c_metric) = constraint.metric_expr.as_deref().map(normalize_metric) else {
-                    continue;
+}
+
+fn detect_objective_conflicts(
+    metric: &str,
+    objs: &[&GoalObjectiveDecl],
+    constraints: &[GoalConstraintDecl],
+    conflicts: &mut Vec<GoalConflictFinding>,
+) {
+    for (i, first) in objs.iter().enumerate() {
+        for second in objs.iter().skip(i.saturating_add(1)) {
+            let opposing = matches!(
+                (first.direction, second.direction),
+                (
+                    OptimizationDirection::Maximize,
+                    OptimizationDirection::Minimize
+                ) | (
+                    OptimizationDirection::Minimize,
+                    OptimizationDirection::Maximize
+                )
+            );
+            if opposing {
+                let (local, global) = if first.priority_tier >= second.priority_tier {
+                    (first, second)
+                } else {
+                    (second, first)
                 };
-                if c_metric != *metric {
-                    continue;
-                }
-                let target_conflicts = first.target_value.is_some_and(|target| {
-                    constraint.lower_bound.is_some_and(|lo| target < lo)
-                        || constraint.upper_bound.is_some_and(|hi| target > hi)
+                conflicts.push(GoalConflictFinding {
+                    kind: GoalConflictKind::OpposingObjectives,
+                    evidence: ConflictEvidence::Structural,
+                    local_id: local.id.clone(),
+                    global_id: global.id.clone(),
+                    message: format!(
+                        "local objective `{}` ({}) opposes `{}` ({}) on metric `{metric}`",
+                        local.id, local.scope_owner, global.id, global.scope_owner
+                    ),
                 });
-                let interval_conflicts = bounds_disjoint(
-                    first.lower_bound,
-                    first.upper_bound,
-                    constraint.lower_bound,
-                    constraint.upper_bound,
-                );
-                if target_conflicts || interval_conflicts {
-                    conflicts.push(GoalConflictFinding {
-                        kind: GoalConflictKind::HardConstraintContradiction,
-                        evidence: ConflictEvidence::Refuted,
-                        local_id: first.id.clone(),
-                        global_id: constraint.id.clone(),
-                        message: format!(
-                            "objective `{}` ({}) contradicts hard constraint `{}` on `{metric}` (UNSAT)",
-                            first.id, first.scope_owner, constraint.id
-                        ),
-                    });
-                }
+            }
+            if bounds_disjoint(
+                first.lower_bound,
+                first.upper_bound,
+                second.lower_bound,
+                second.upper_bound,
+            ) {
+                conflicts.push(GoalConflictFinding {
+                    kind: GoalConflictKind::HardConstraintContradiction,
+                    evidence: ConflictEvidence::Refuted,
+                    local_id: first.id.clone(),
+                    global_id: second.id.clone(),
+                    message: format!(
+                        "objectives `{}` and `{}` impose disjoint bounds on `{metric}` (UNSAT)",
+                        first.id, second.id
+                    ),
+                });
+            }
+        }
+        for constraint in constraints {
+            let Some(c_metric) = constraint.metric_expr.as_deref().map(normalize_metric) else {
+                continue;
+            };
+            if c_metric != metric {
+                continue;
+            }
+            let target_conflicts = first.target_value.is_some_and(|target| {
+                constraint.lower_bound.is_some_and(|lo| target < lo)
+                    || constraint.upper_bound.is_some_and(|hi| target > hi)
+            });
+            let interval_conflicts = bounds_disjoint(
+                first.lower_bound,
+                first.upper_bound,
+                constraint.lower_bound,
+                constraint.upper_bound,
+            );
+            if target_conflicts || interval_conflicts {
+                conflicts.push(GoalConflictFinding {
+                    kind: GoalConflictKind::HardConstraintContradiction,
+                    evidence: ConflictEvidence::Refuted,
+                    local_id: first.id.clone(),
+                    global_id: constraint.id.clone(),
+                    message: format!(
+                        "objective `{}` ({}) contradicts hard constraint `{}` on `{metric}` (UNSAT)",
+                        first.id, first.scope_owner, constraint.id
+                    ),
+                });
             }
         }
     }
