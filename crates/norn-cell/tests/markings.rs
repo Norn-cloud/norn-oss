@@ -8,6 +8,7 @@
 
 //! Durable classification snapshots, mapping lineage, and declassification.
 
+use super::builders::{delete_row, put_row, writes_batch};
 use norn_cell::test_door::TestCommit as _;
 use std::collections::BTreeMap;
 
@@ -748,24 +749,18 @@ fn model(definitions: &[JsonValue]) -> Model {
 }
 
 fn batch(logical_time: u64, writes: Vec<FactWriteRow>) -> CommitBatch {
-    CommitBatch {
-        world: MAIN_WORLD.to_owned(),
-        scope: SCOPE.to_owned(),
-        logical_time,
-        writes,
-        ..CommitBatch::default()
-    }
+    writes_batch(SCOPE.to_owned(), logical_time, writes)
 }
 
 fn put(object_type: &str, key: &str, fields: &[(&str, &str)]) -> FactWriteRow {
-    FactWriteRow::Put {
-        object_type: object_type.to_owned(),
-        key: key.to_owned(),
-        values: fields
+    put_row(
+        object_type.to_owned(),
+        key.to_owned(),
+        fields
             .iter()
             .map(|(property, value)| ((*property).to_owned(), Value::String((*value).to_owned())))
             .collect(),
-    }
+    )
 }
 
 trait StoreExt {
@@ -939,10 +934,10 @@ fn system_lineage_model() -> Model {
 }
 
 fn action_call(key: &str, target_type: &str, target_key: &str) -> FactWriteRow {
-    FactWriteRow::Put {
-        object_type: "norn.ActionCall".to_owned(),
-        key: key.to_owned(),
-        values: BTreeMap::from([
+    put_row(
+        "norn.ActionCall",
+        key.to_owned(),
+        BTreeMap::from([
             (
                 "actionId".to_owned(),
                 Value::String("test.action".to_owned()),
@@ -952,7 +947,7 @@ fn action_call(key: &str, target_type: &str, target_key: &str) -> FactWriteRow {
                 runtime(json!({"objectType":target_type,"key":target_key})),
             ),
         ]),
-    }
+    )
 }
 
 fn command_task(
@@ -961,10 +956,10 @@ fn command_task(
     target_type: &str,
     target_key: &str,
 ) -> FactWriteRow {
-    FactWriteRow::Put {
-        object_type: "norn.CommandTask".to_owned(),
-        key: key.to_owned(),
-        values: BTreeMap::from([
+    put_row(
+        "norn.CommandTask",
+        key.to_owned(),
+        BTreeMap::from([
             (
                 "actionCall".to_owned(),
                 Value::String(action_call_id.to_owned()),
@@ -980,21 +975,21 @@ fn command_task(
             ("objectKey".to_owned(), Value::String(target_key.to_owned())),
             ("attributed".to_owned(), Value::Bool(true)),
         ]),
-    }
+    )
 }
 
 fn unattributed_command_task(key: &str) -> FactWriteRow {
-    FactWriteRow::Put {
-        object_type: "norn.CommandTask".to_owned(),
-        key: key.to_owned(),
-        values: BTreeMap::from([
+    put_row(
+        "norn.CommandTask",
+        key.to_owned(),
+        BTreeMap::from([
             ("actionCall".to_owned(), Value::String(String::new())),
             ("actionId".to_owned(), Value::String(String::new())),
             ("objectType".to_owned(), Value::String(String::new())),
             ("objectKey".to_owned(), Value::String(String::new())),
             ("attributed".to_owned(), Value::Bool(false)),
         ]),
-    }
+    )
 }
 
 #[test]
@@ -1240,11 +1235,11 @@ fn typed_function_reconciliation_metadata_inherits_its_pinned_reads() {
             runtime(json!({"generation":1,"cancelled":false,"accepted":null,"reschedules":0}));
         let mut commit = batch(
             2,
-            vec![FactWriteRow::Put {
-                object_type: "norn.FunctionCommand".to_owned(),
-                key: "command-1".to_owned(),
-                values: BTreeMap::from([("state".to_owned(), state)]),
-            }],
+            vec![put_row(
+                "norn.FunctionCommand",
+                "command-1",
+                BTreeMap::from([("state".to_owned(), state)]),
+            )],
         );
         commit.marking_reads = vec![norn_kernel::FactExpectation {
             key: norn_kernel::FactKey::new("marking.Input", "I-1"),
@@ -1505,14 +1500,14 @@ fn same_batch_pending_lineage_uses_full_fact_identity_and_version() {
         2,
         vec![
             put("marking.OtherSource", "shared-key", &[("value", "other")]),
-            FactWriteRow::Put {
-                object_type: "marking.Evidence".to_owned(),
-                key: "unrelated-root".to_owned(),
-                values: BTreeMap::from([
+            put_row(
+                "marking.Evidence",
+                "unrelated-root",
+                BTreeMap::from([
                     ("message".to_owned(), Value::String("derived".to_owned())),
                     ("provenance".to_owned(), source_v1.clone()),
                 ]),
-            },
+            ),
         ],
     );
     assert_eq!(
@@ -1528,14 +1523,14 @@ fn same_batch_pending_lineage_uses_full_fact_identity_and_version() {
                 "shared-key",
                 &[("email", "new-private@example.test")],
             ),
-            FactWriteRow::Put {
-                object_type: "marking.Evidence".to_owned(),
-                key: "historical-version".to_owned(),
-                values: BTreeMap::from([
+            put_row(
+                "marking.Evidence",
+                "historical-version",
+                BTreeMap::from([
                     ("message".to_owned(), Value::String("derived".to_owned())),
                     ("provenance".to_owned(), source_v1),
                 ]),
-            },
+            ),
         ],
     );
     assert_eq!(
@@ -1568,14 +1563,14 @@ fn same_batch_forward_lineage_remains_unknown_until_its_exact_snapshot_exists() 
     store.put_batch(
         2,
         vec![
-            FactWriteRow::Put {
-                object_type: "marking.Evidence".to_owned(),
-                key: "forward-reference".to_owned(),
-                values: BTreeMap::from([
+            put_row(
+                "marking.Evidence",
+                "forward-reference",
+                BTreeMap::from([
                     ("message".to_owned(), Value::String("derived".to_owned())),
                     ("provenance".to_owned(), future),
                 ]),
-            },
+            ),
             put(
                 "marking.Source",
                 "source-1",
@@ -2009,10 +2004,10 @@ fn record_provenance_protects_derived_evidence_outside_mapping_events() {
             1,
         )],
     };
-    let evidence = FactWriteRow::Put {
-        object_type: "marking.Evidence".to_owned(),
-        key: "E-1".to_owned(),
-        values: BTreeMap::from([
+    let evidence = put_row(
+        "marking.Evidence",
+        "E-1",
+        BTreeMap::from([
             (
                 "message".to_owned(),
                 Value::String("validation failed for private@example.test".to_owned()),
@@ -2022,7 +2017,7 @@ fn record_provenance_protects_derived_evidence_outside_mapping_events() {
                 runtime(serde_json::to_value(provenance).expect("typed provenance")),
             ),
         ]),
-    };
+    );
     store.put_batch(2, vec![evidence]);
     assert_eq!(
         effective_markings(&store, "marking.Evidence", "E-1", None)["message"],
@@ -2153,16 +2148,8 @@ fn replacing_provenance_in_one_batch_preserves_every_immutable_version() {
     store
         .commit(&CommitBatch {
             writes: vec![
-                FactWriteRow::Put {
-                    object_type: "marking.Evidence".to_owned(),
-                    key: "put".to_owned(),
-                    values,
-                },
-                FactWriteRow::Put {
-                    object_type: "marking.Evidence".to_owned(),
-                    key: "put".to_owned(),
-                    values: replaced,
-                },
+                put_row("marking.Evidence", "put", values),
+                put_row("marking.Evidence", "put", replaced),
             ],
             facts: vec![
                 evidence_create("fact", provenance),
@@ -2403,10 +2390,7 @@ async fn public_and_classified_delete_recreate_preserve_tombstone_lineage_after_
         );
         store.put_batch(
             time.checked_add(2).expect("delete time"),
-            vec![FactWriteRow::Delete {
-                object_type: object_type.to_owned(),
-                key: "same-key".to_owned(),
-            }],
+            vec![delete_row(object_type.to_owned(), "same-key")],
         );
         assert!(store.obj(MAIN_WORLD, object_type, "same-key").is_none());
         store.put_batch(
@@ -2845,13 +2829,7 @@ fn deleted_classified_rows_do_not_conceal_live_public_marking_summaries() {
         &json!({"value":{"markings":[CONTACT]}}),
     )];
     store.commit(&first).expect("seed");
-    store.put_batch(
-        2,
-        vec![FactWriteRow::Delete {
-            object_type: "marking.Row".to_owned(),
-            key: "private".to_owned(),
-        }],
-    );
+    store.put_batch(2, vec![delete_row("marking.Row", "private")]);
     assert_eq!(
         store
             .read()
@@ -2873,10 +2851,7 @@ fn repeated_absent_deletes_preserve_immutable_lineage_without_live_marking_rows(
         ("marking.Private", vec![CONTACT.to_owned()]),
     ] {
         let now = store.read().clock_floor().expect("cell clock");
-        let delete = || FactWriteRow::Delete {
-            object_type: object_type.to_owned(),
-            key: "absent".to_owned(),
-        };
+        let delete = || delete_row(object_type.to_owned(), "absent");
         store.put_batch(now.saturating_add(1), vec![delete(), delete()]);
         for version in [1, 2] {
             assert_eq!(
@@ -2944,10 +2919,7 @@ fn repeated_ancestor_deletes_retain_the_concrete_subtype_snapshot() {
             now.saturating_add(1),
             vec![put(concrete, key, &[("value", "value")])],
         );
-        let delete = || FactWriteRow::Delete {
-            object_type: "marking.Base".to_owned(),
-            key: key.to_owned(),
-        };
+        let delete = || delete_row("marking.Base", key.to_owned());
         store.put_batch(
             now.saturating_add(2),
             vec![
@@ -2995,10 +2967,7 @@ fn sibling_recreation_inherits_public_classified_and_late_mapping_tombstone_line
             1,
             vec![
                 put(first_type, key, &[("value", "first")]),
-                FactWriteRow::Delete {
-                    object_type: "marking.Base".to_owned(),
-                    key: key.to_owned(),
-                },
+                delete_row("marking.Base", key.to_owned()),
                 put("marking.Second", key, &[("value", "second")]),
             ],
         );
@@ -3052,10 +3021,7 @@ fn sibling_deletes_refuse_atomically_without_changing_live_versions_or_markings(
                     key: "live".to_owned(),
                 }];
             } else {
-                invalid.writes.push(FactWriteRow::Delete {
-                    object_type: "marking.Second".to_owned(),
-                    key: "live".to_owned(),
-                });
+                invalid.writes.push(delete_row("marking.Second", "live"));
             }
             assert!(
                 matches!(store.commit(&invalid), Err(CellError::ObjectMissing { object_type, .. }) if object_type == "marking.Second")
@@ -3472,13 +3438,7 @@ fn source_field_marking_addition_refuses_live_and_deleted_immutable_lineage_atom
             store.commit(&mapped).expect("unmarked mapped value");
         }
         if deleted {
-            store.put_batch(
-                6,
-                vec![FactWriteRow::Delete {
-                    object_type: "marking.Contact".to_owned(),
-                    key: "existing".to_owned(),
-                }],
-            );
+            store.put_batch(6, vec![delete_row("marking.Contact", "existing")]);
         }
         let before = store.read().dump().expect("snapshot");
         let mut candidate = source_classified_install(&model, true, false);
@@ -3563,10 +3523,7 @@ fn ancestor_deletion_versions_inherit_read_and_trigger_labels_before_downstream_
                 key: "target".to_owned(),
             }];
         } else {
-            deletion.writes = vec![FactWriteRow::Delete {
-                object_type: "marking.Base".to_owned(),
-                key: "target".to_owned(),
-            }];
+            deletion.writes = vec![delete_row("marking.Base", "target")];
         }
         deletion.marking_reads = vec![norn_kernel::FactExpectation {
             key: norn_kernel::FactKey::new("marking.Input", "input"),
@@ -3766,14 +3723,7 @@ fn definition_install_backfills_type_markings_on_propertyless_occurrences() {
     let public = model(&[json!({"name":"marking.Empty", "properties":[]})]);
     let private = model(&[json!({"name":"marking.Empty", "properties":[], "markings":[CONTACT]})]);
     let mut store = CellStore::open_in_memory(public.clone()).expect("store");
-    store.put_batch(
-        1,
-        vec![FactWriteRow::Put {
-            object_type: "marking.Empty".to_owned(),
-            key: "empty".to_owned(),
-            values: BTreeMap::new(),
-        }],
-    );
+    store.put_batch(1, vec![put_row("marking.Empty", "empty", BTreeMap::new())]);
     store.inst(&private, "private-empty", 2, None);
     for version in [None, Some(1)] {
         assert_eq!(
@@ -4058,13 +4008,7 @@ fn sparse_markings_unmarked_commits_write_zero_slot_rows_and_read_empty()
             &[("a", "one-v2"), ("b", "two"), ("c", "three")],
         )],
     ))?;
-    store.commit(&batch(
-        3,
-        vec![FactWriteRow::Delete {
-            object_type: "marking.Unmarked".to_owned(),
-            key: "u1".to_owned(),
-        }],
-    ))?;
+    store.commit(&batch(3, vec![delete_row("marking.Unmarked", "u1")]))?;
     store.commit(&batch(
         4,
         vec![put(

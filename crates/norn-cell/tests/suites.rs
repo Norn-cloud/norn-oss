@@ -15,6 +15,7 @@
 )]
 
 // Shared test support, compiled once for every suite in this binary.
+mod builders;
 mod common;
 #[cfg(all(feature = "duckdb", feature = "native"))]
 #[path = "support/dataset_cell.rs"]

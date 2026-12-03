@@ -4,11 +4,12 @@
     missing_docs,
     reason = "GRAPH-CLASS-1 scenarios"
 )]
+use super::builders::{install_input, put_row, writes_batch};
 use norn_cell::classification::{ClassificationError, evaluate};
 use norn_cell::reactive::{Dependency, VisibleItem};
 use norn_cell::test_door::TestCommit as _;
 use norn_cell::{
-    CellStore, CommitBatch, FactWriteRow, InstalledDefinitionInput, MAIN_WORLD, Model, StoreOptions,
+    CellStore, CommitBatch, InstalledDefinitionInput, MAIN_WORLD, Model, StoreOptions,
 };
 use norn_checker::{EntityArtifactSetContext, classification::Classifier};
 use norn_ir::{ArtifactEnvelope, ResourceLimitProfile, RuntimeValue};
@@ -58,42 +59,36 @@ fn fixture(max_records: u32) -> (Model, InstalledDefinitionInput, Classifier) {
         },
     )
     .expect("admission");
-    let input = InstalledDefinitionInput {
-        canonical_set: String::from_utf8(
+    let input = install_input(
+        String::from_utf8(
             RuntimeValue::from_json(json!([base, class, approval]))
                 .expect("set")
                 .canonical_json()
                 .expect("canonical"),
         )
         .expect("utf8"),
-        registry: vec![],
-        receipt_sha256: "test-admission".into(),
-        admission_receipt: None,
-        readmission: None,
-        diff: json!({}),
-        installed_at: 1,
-        layout: None,
-    };
+        "test-admission".into(),
+        json!({}),
+        1,
+    );
     (model, input, classifier)
 }
 fn put(amount: i64) -> CommitBatch {
-    CommitBatch {
-        world: MAIN_WORLD.into(),
-        scope: "test".into(),
-        logical_time: 2,
-        writes: vec![FactWriteRow::Put {
-            object_type: "test.Scrap".into(),
-            key: "lot-7".into(),
-            values: BTreeMap::from([
+    writes_batch(
+        "test",
+        2,
+        vec![put_row(
+            "test.Scrap",
+            "lot-7",
+            BTreeMap::from([
                 (
                     "fine_g".into(),
                     RuntimeValue::from_json(json!(amount)).expect("integer"),
                 ),
                 ("note".into(), RuntimeValue::Null),
             ]),
-        }],
-        ..CommitBatch::default()
-    }
+        )],
+    )
 }
 #[test]
 fn graph_classify_changes_membership_without_events_or_obligation_changes() {
@@ -113,11 +108,11 @@ fn graph_classify_changes_membership_without_events_or_obligation_changes() {
             .any(|d| matches!(d, Dependency::Range { .. }))
     );
     let mut activated = put(101);
-    activated.writes.push(FactWriteRow::Put {
-        object_type: "test.Approval".into(),
-        key: "approval-1".into(),
-        values: BTreeMap::from([("state".into(), RuntimeValue::String("activated".into()))]),
-    });
+    activated.writes.push(put_row(
+        "test.Approval",
+        "approval-1",
+        BTreeMap::from([("state".into(), RuntimeValue::String("activated".into()))]),
+    ));
     store.commit(&activated).expect("activate");
     let head = store.verified_head().expect("head");
     let read =
@@ -344,11 +339,11 @@ fn graph_catalog_reads_exact_member_ids_through_slice_and_kernel_pdp() {
         );
     }
     let mut forbidden = put(0);
-    forbidden.writes = vec![FactWriteRow::Put {
-        object_type: query.object_type.clone(),
-        key: result.items[0].key.clone(),
-        values: result.items[0].values.clone(),
-    }];
+    forbidden.writes = vec![put_row(
+        query.object_type.clone(),
+        result.items[0].key.clone(),
+        result.items[0].values.clone(),
+    )];
     assert!(store.commit(&forbidden).is_err());
     assert_eq!(store.verified_head().expect("read emits nothing"), head);
 }

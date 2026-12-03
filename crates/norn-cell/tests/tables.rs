@@ -11,6 +11,7 @@
 //! links of every one load into and read back from those tables — also after
 //! reopening the file.
 
+use super::builders::add_link;
 use super::common;
 
 use norn_cell::test_door::TestCommit as _;
@@ -415,13 +416,13 @@ fn encodings_and_cardinality_fail_closed() {
     let mut second = customer;
     second.insert("customer_number".to_owned(), rv(json!("C-2")));
     let order = sample_values(&model, "commerce.SalesOrder", "SO");
-    let link_from = |source: &str, target: &str| LinkChange::Add {
-        object_type: "commerce.SalesOrder".to_owned(),
-        link: "customer".to_owned(),
-        source: source.to_owned(),
-        target: target.to_owned(),
-        values: BTreeMap::new(),
-        target_type: None,
+    let link_from = |source: &str, target: &str| {
+        add_link(
+            "commerce.SalesOrder",
+            "customer",
+            source.to_owned(),
+            target.to_owned(),
+        )
     };
     let link = |target: &str| link_from("SO-1", target);
     store
@@ -555,14 +556,7 @@ fn link_record_defaults_materialize_typed_members() {
                 create("test.Node", "a", &BTreeMap::new()),
                 create("test.Node", "b", &BTreeMap::new()),
             ],
-            vec![LinkChange::Add {
-                object_type: "test.Node".to_owned(),
-                link: "next".to_owned(),
-                source: "a".to_owned(),
-                target: "b".to_owned(),
-                values: BTreeMap::new(),
-                target_type: None,
-            }],
+            vec![add_link("test.Node", "next", "a", "b")],
         ))
         .expect("commit");
     let links = store

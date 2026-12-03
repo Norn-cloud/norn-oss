@@ -1,5 +1,6 @@
 //! PATH-EQ-1 identity and atomicity regressions over the actual SQLite commit seam.
 #![cfg(feature = "native")]
+use super::builders::install_input;
 use norn_cell::{CellError, CellStore, InstalledDefinitionInput, Model, SqliteCell, StoreOptions};
 use norn_ir::{ArtifactEnvelope, ObjectTypeDef};
 use norn_kernel::cell_host::JsonObject;
@@ -304,16 +305,12 @@ fn install(plain: &Model, equation: bool, at: u64) -> (Model, InstalledDefinitio
         .expect("retained equations");
     (
         model,
-        InstalledDefinitionInput {
+        install_input(
             canonical_set,
-            registry: Vec::new(),
-            receipt_sha256: format!("receipt-path-equations-{at}"),
-            admission_receipt: None,
-            readmission: None,
-            diff: json!({"added":{"count":1,"ids":[format!("path-equations-{at}")]}}),
-            installed_at: at,
-            layout: None,
-        },
+            format!("receipt-path-equations-{at}"),
+            json!({"added":{"count":1,"ids":[format!("path-equations-{at}")]}}),
+            at,
+        ),
     )
 }
 

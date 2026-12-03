@@ -7,14 +7,15 @@
     reason = "integration-test crate"
 )]
 
+use super::builders::{install_input, put_row, writes_batch};
 use norn_cell::test_door::TestCommit as _;
 use std::collections::BTreeMap;
 
 use norn_cell::engine::{NativeEngine, SqlEngine};
 use norn_cell::export::{ExportError, Exporter};
 use norn_cell::{
-    CellStore, CommitBatch, DefinitionReadmission, FactWriteRow, InstalledDefinitionInput, Model,
-    RestoreError, StoreOptions,
+    CellStore, CommitBatch, DefinitionReadmission, InstalledDefinitionInput, Model, RestoreError,
+    StoreOptions,
 };
 use norn_ir::{ObjectTypeDef, RuntimeValue};
 use serde_json::{Value, json};
@@ -92,16 +93,12 @@ fn definitions_with_fields(fields: &[(&str, Option<&str>)]) -> (Model, String) {
 }
 
 fn input(canonical_set: String, at: u64) -> InstalledDefinitionInput {
-    InstalledDefinitionInput {
+    install_input(
         canonical_set,
-        registry: Vec::new(),
-        receipt_sha256: "a".repeat(64),
-        admission_receipt: None,
-        readmission: None,
-        installed_at: at,
-        diff: json!({ "added": [], "removed": [], "changed": [], "narrowing": [] }),
-        layout: None,
-    }
+        "a".repeat(64),
+        json!({ "added": [], "removed": [], "changed": [], "narrowing": [] }),
+        at,
+    )
 }
 
 #[test]
@@ -111,11 +108,7 @@ fn modified_before_after_migration_uses_pinned_model_without_changing_commitment
     store
         .install_definitions(base, input(canonical, 1), Some(0), SCOPE)
         .expect("base definitions");
-    let write = |values| FactWriteRow::Put {
-        object_type: "install.Item".to_owned(),
-        key: "item".to_owned(),
-        values,
-    };
+    let write = |values| put_row("install.Item", "item", values);
     let batch = |logical_time, values, events| CommitBatch {
         world: "main".to_owned(),
         scope: SCOPE.to_owned(),
@@ -363,17 +356,15 @@ fn admission_receipt(checker_version: &str, expr_profile: &str) -> (String, Stri
 }
 
 fn batch(time: u64, values: Value) -> CommitBatch {
-    CommitBatch {
-        world: "main".to_owned(),
-        scope: SCOPE.to_owned(),
-        logical_time: time,
-        writes: vec![FactWriteRow::Put {
-            object_type: "install.Item".to_owned(),
-            key: "one".to_owned(),
-            values: serde_json::from_value(values).expect("values"),
-        }],
-        ..CommitBatch::default()
-    }
+    writes_batch(
+        SCOPE.to_owned(),
+        time,
+        vec![put_row(
+            "install.Item",
+            "one",
+            serde_json::from_value(values).expect("values"),
+        )],
+    )
 }
 
 #[tokio::test]

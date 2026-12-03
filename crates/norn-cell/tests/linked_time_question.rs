@@ -11,6 +11,7 @@
 //! without an event is skipped and counted (`unlinked`), never bucketed, and
 //! correcting an event's time moves its entries.
 
+use super::builders::{add_link, put_row};
 use norn_cell::test_door::TestCommit as _;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -91,11 +92,7 @@ fn fixture() -> (CellStore, QuestionPlan) {
 }
 
 fn put(object_type: &str, key: &str, values: BTreeMap<String, V>) -> FactWriteRow {
-    FactWriteRow::Put {
-        object_type: object_type.into(),
-        key: key.into(),
-        values,
-    }
+    put_row(object_type, key, values)
 }
 
 fn event(key: &str, at: &str) -> FactWriteRow {
@@ -116,14 +113,7 @@ fn entry(key: &str, amount: i64) -> FactWriteRow {
 }
 
 fn link(entry: &str, event: &str) -> LinkChange {
-    LinkChange::Add {
-        object_type: "demo.Entry".into(),
-        link: "event".into(),
-        source: entry.into(),
-        target: event.into(),
-        values: BTreeMap::new(),
-        target_type: None,
-    }
+    add_link("demo.Entry", "event", entry, event)
 }
 
 fn commit(store: &mut CellStore, tick: u64, writes: Vec<FactWriteRow>, links: Vec<LinkChange>) {
@@ -511,14 +501,8 @@ fn self_linked_order_fixture() -> (CellStore, QuestionPlan) {
             ]),
         )
     };
-    let parent_link = |source: &str, target: &str| LinkChange::Add {
-        object_type: "demo.Order".into(),
-        link: "parent_order".into(),
-        source: source.into(),
-        target: target.into(),
-        values: BTreeMap::new(),
-        target_type: None,
-    };
+    let parent_link =
+        |source: &str, target: &str| add_link("demo.Order", "parent_order", source, target);
     commit(
         &mut store,
         1,

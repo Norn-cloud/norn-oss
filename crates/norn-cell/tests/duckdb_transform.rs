@@ -11,6 +11,7 @@
     reason = "VIEW-ENGINE-1 native correspondence"
 )]
 
+use crate::suites::builders::put_row;
 use norn_cell::test_door::TestCommit as _;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -190,14 +191,14 @@ fn store() -> CellStore {
 }
 
 fn put(object_type: &str, key: &str, values: Vec<(&str, V)>) -> FactWriteRow {
-    FactWriteRow::Put {
-        object_type: object_type.into(),
-        key: key.into(),
-        values: values
+    put_row(
+        object_type,
+        key,
+        values
             .into_iter()
             .map(|(name, value)| (name.to_owned(), value))
             .collect(),
-    }
+    )
 }
 
 type Order = (i64, i64, u32, u32, Option<u8>, Option<usize>);

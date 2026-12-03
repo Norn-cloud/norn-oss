@@ -10,6 +10,7 @@
 //! A `ViewIR` v1 transform evaluated over one authorized cell snapshot
 //! (VIEW-ROWS-1, VIEW-LINEAGE-1, VIEW-ENGINE-1).
 
+use super::builders::put_row;
 use norn_cell::test_door::TestCommit as _;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -110,14 +111,14 @@ fn store() -> CellStore {
 }
 
 fn put(object_type: &str, key: &str, values: &[(&str, V)]) -> FactWriteRow {
-    FactWriteRow::Put {
-        object_type: object_type.into(),
-        key: key.into(),
-        values: values
+    put_row(
+        object_type,
+        key,
+        values
             .iter()
             .map(|(name, value)| ((*name).to_owned(), value.clone()))
             .collect(),
-    }
+    )
 }
 
 fn decimal(text: &str) -> V {

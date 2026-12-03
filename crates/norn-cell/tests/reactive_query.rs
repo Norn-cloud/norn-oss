@@ -10,6 +10,7 @@
 //! fan-out cap, over-profile refusal, and evaluation against committed
 //! state.
 
+use super::builders::delete_row;
 use super::common;
 
 use norn_cell::test_door::TestCommit as _;
@@ -94,22 +95,18 @@ fn tombstone_model_with_status(status: bool) -> Model {
 }
 
 fn node_write(object_type: &str, key: &str) -> FactWriteRow {
-    FactWriteRow::Put {
-        object_type: object_type.to_owned(),
-        key: key.to_owned(),
-        values: BTreeMap::new(),
-    }
+    super::builders::put_row(object_type.to_owned(), key.to_owned(), BTreeMap::new())
 }
 
 fn system_record_write(record_type: &str, object_type: &str, key: &str) -> FactWriteRow {
-    FactWriteRow::Put {
-        object_type: record_type.to_owned(),
-        key: format!("{object_type}/{key}"),
-        values: BTreeMap::from([
+    super::builders::put_row(
+        record_type.to_owned(),
+        format!("{object_type}/{key}"),
+        BTreeMap::from([
             ("objectType".to_owned(), Value::from(object_type)),
             ("key".to_owned(), Value::from(key)),
         ]),
-    }
+    )
 }
 
 fn tombstone_write(object_type: &str, key: &str) -> FactWriteRow {
@@ -117,11 +114,7 @@ fn tombstone_write(object_type: &str, key: &str) -> FactWriteRow {
 }
 
 fn put_row(object_type: String, key: String, values: BTreeMap<String, Value>) -> FactWriteRow {
-    FactWriteRow::Put {
-        object_type,
-        key,
-        values,
-    }
+    super::builders::put_row(object_type, key, values)
 }
 
 fn writes_batch(writes: Vec<FactWriteRow>) -> CommitBatch {
@@ -674,10 +667,10 @@ fn matching_root_pages_resume_after_a_deleted_boundary_and_ignore_other_sources(
     assert_eq!(first.len(), 1);
     assert!(!complete);
     store
-        .commit(&writes_batch(vec![FactWriteRow::Delete {
-            object_type: "commerce.SalesOrder".to_owned(),
-            key: first[0].0.clone(),
-        }]))
+        .commit(&writes_batch(vec![delete_row(
+            "commerce.SalesOrder",
+            first[0].0.clone(),
+        )]))
         .expect("delete boundary");
     let mut budget = norn_cell::reactive::DecodeBudget::new(&limits());
     let (next, complete) = store
@@ -938,10 +931,10 @@ fn deleting_a_tombstone_restores_root_row_visibility() {
     assert!(complete);
 
     store
-        .commit(&writes_batch(vec![FactWriteRow::Delete {
-            object_type: "norn.ObservedTombstone".to_owned(),
-            key: "test.Node/restored".to_owned(),
-        }]))
+        .commit(&writes_batch(vec![delete_row(
+            "norn.ObservedTombstone",
+            "test.Node/restored",
+        )]))
         .expect("deletes tombstone");
     let mut budget = norn_cell::reactive::DecodeBudget::new(&bounded);
     let (rows, complete) = store

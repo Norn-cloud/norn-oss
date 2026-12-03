@@ -14,6 +14,7 @@
     reason = "integration-test crate"
 )]
 
+use super::builders::install_input;
 use super::engine_fixture;
 
 use std::cell::RefCell;
@@ -1035,13 +1036,103 @@ fn every_open_refuses(path: &Path, check: impl Fn(&CellError) -> bool) {
     );
 }
 
+struct UpgradedFixture {
+    before: Value,
+    after: Value,
+    head: norn_cell::LedgerHead,
+    root: String,
+    quantity: String,
+    pins: ((Value, Value), String),
+}
+
+fn restamp_existing_meta(expected: &mut Value) {
+    let stamp = serde_json::to_string(&EngineStamp::current()).expect("stamp");
+    let stamp_row = expected["tables"]["_norn_meta"]["rows"]
+        .as_array_mut()
+        .expect("meta rows")
+        .iter_mut()
+        .find(|row| row[1] == STAMP_KEY)
+        .expect("the cell is stamped");
+    stamp_row[2] = stamp.into();
+    expected["storage"] = STORAGE_VERSION.into();
+}
+
+fn replay_and_verify_upgrade(
+    path: &Path,
+    from: u32,
+    expected_commits: u64,
+    check_verified_head: bool,
+) -> UpgradedFixture {
+    let before = engine_fixture::image_of(path);
+    assert_eq!(
+        engine_release::admission(&raw(path)).expect("admission"),
+        Admission::Upgrade { from }
+    );
+    let mut store = open(path).expect("cell opens on this engine");
+    let head = store.read().verify_ledger().expect("the ledger verifies");
+    let root = receipts_root(&store);
+    let quantity = quantity_receipts(&store);
+    let pins = (export_pin(&store, head.commits), definitions_digest(&store));
+    assert_eq!(head.commits, expected_commits);
+    let receipts = store.read().receipts().expect("receipts");
+    assert_eq!(
+        u64::try_from(receipts.len()).expect("count"),
+        expected_commits
+    );
+    for (batch, receipt) in engine_fixture::batches().iter().zip(&receipts) {
+        match store.commit(batch).expect("replay") {
+            CommitOutcome::Replayed(replayed) => assert_eq!(&replayed, receipt),
+            CommitOutcome::Committed(_) => panic!("a recorded commit was committed again"),
+        }
+    }
+    if check_verified_head {
+        assert_eq!(store.verified_head().expect("head"), head);
+    }
+    drop(store);
+    let after = engine_fixture::image_of(path);
+    UpgradedFixture {
+        before,
+        after,
+        head,
+        root,
+        quantity,
+        pins,
+    }
+}
+
+fn assert_upgrade_catalog_and_reopen(
+    path: &Path,
+    after: Value,
+    mut expected: Value,
+    head: &norn_cell::LedgerHead,
+    msg: &str,
+    check_reopen: bool,
+) -> Value {
+    let mut catalog = after;
+    by_name(&mut catalog);
+    by_name(&mut expected);
+    assert_eq!(catalog, expected, "{msg}");
+    assert_eq!(
+        engine_release::admission(&raw(path)).expect("admission"),
+        Admission::Current
+    );
+    if check_reopen {
+        let store = open(path).expect("reopen");
+        assert_eq!(&store.read().verify_ledger().expect("ledger"), head);
+        drop(store);
+        let mut reopened = engine_fixture::image_of(path);
+        by_name(&mut reopened);
+        assert_eq!(reopened, catalog, "a current open writes nothing");
+    }
+    catalog
+}
+
 #[test]
 fn a_storage_v1_cell_opens_on_this_engine_with_identical_receipts() {
     let dir = tempfile::tempdir().expect("directory");
     let path = v1_cell(dir.path());
-    let before = engine_fixture::image_of(&path);
     assert_eq!(
-        before,
+        engine_fixture::image_of(&path),
         serde_json::from_str::<Value>(STORAGE_V1).expect("fixture"),
         "the image loads losslessly"
     );
@@ -1049,52 +1140,27 @@ fn a_storage_v1_cell_opens_on_this_engine_with_identical_receipts() {
         engine_release::stored_version(&raw(&path)).expect("version"),
         StoredVersion::Unstamped
     );
-    assert_eq!(
-        engine_release::admission(&raw(&path)).expect("admission"),
-        Admission::Upgrade { from: 1 }
-    );
-
-    // The open runs the migrations and verifies the whole ledger and every
-    // receipt under the new engine.
-    let mut store = open(&path).expect("a v1 cell opens on this engine");
-    let head = store.read().verify_ledger().expect("the ledger verifies");
-    let root = receipts_root(&store);
-    let quantity = quantity_receipts(&store);
-    let pins = (export_pin(&store, head.commits), definitions_digest(&store));
-    assert_eq!(head.commits, 3);
-    let receipts = store.read().receipts().expect("receipts");
-    assert_eq!(receipts.len(), 3);
-    // Every recorded commit replays to its recorded receipt.
-    for (batch, receipt) in engine_fixture::batches().iter().zip(&receipts) {
-        match store.commit(batch).expect("replay") {
-            CommitOutcome::Replayed(replayed) => assert_eq!(&replayed, receipt),
-            CommitOutcome::Committed(_) => panic!("a recorded commit was committed again"),
-        }
-    }
-    assert_eq!(store.verified_head().expect("head"), head);
-    drop(store);
-
-    let after = engine_fixture::image_of(&path);
+    let up = replay_and_verify_upgrade(&path, 1, 3, true);
     for table in ["_norn_ledger", "_norn_receipt"] {
         assert!(
-            rows(&before, table)
+            rows(&up.before, table)
                 .as_array()
-                .is_some_and(|rows| !rows.is_empty())
+                .is_some_and(|r| !r.is_empty())
         );
         assert_eq!(
-            rows(&after, table),
-            rows(&before, table),
+            rows(&up.after, table),
+            rows(&up.before, table),
             "{table} is unchanged"
         );
     }
     let stamp = serde_json::to_string(&EngineStamp::current()).expect("stamp");
-    let mut expected = before;
+    let mut expected = up.before;
     let meta = expected["tables"]["_norn_meta"]["rows"]
         .as_array_mut()
         .expect("meta rows");
     let next_rowid = meta
         .iter()
-        .filter_map(|row| row[0].as_i64())
+        .filter_map(|r| r[0].as_i64())
         .max()
         .expect("meta rowid")
         + 1;
@@ -1103,33 +1169,28 @@ fn a_storage_v1_cell_opens_on_this_engine_with_identical_receipts() {
     let schema = expected["schema"].as_array_mut().expect("schema");
     schema.retain(|entry| entry["name"] != "_norn_retained_definition/version");
     schema.push(serde_json::json!({ "type": "index", "name": "_norn_retained_definition/version_id", "table": "_norn_retained_definition", "sql": "CREATE UNIQUE INDEX \"_norn_retained_definition/version_id\" ON \"_norn_retained_definition\" (\"definitions_version\", \"id\")" }));
-    // The v1 fixture holds no decision, so nothing is backfilled.
     add_approval_recovery_tables(&mut expected, &serde_json::json!([]));
     add_marking_history_index(&mut expected);
-    add_open_checkpoint(&mut expected, &after, &head, &root, &quantity, &pins);
+    add_open_checkpoint(
+        &mut expected,
+        &up.after,
+        &up.head,
+        &up.root,
+        &up.quantity,
+        &up.pins,
+    );
     add_automation_tables(&mut expected);
     add_function_receipt_table(&mut expected);
     apply_v10_upgrade(&mut expected);
-    let mut catalog = after;
-    by_name(&mut catalog);
-    by_name(&mut expected);
-    assert_eq!(
-        catalog, expected,
-        "the upgrade writes the stamp and the listed index change alone"
-    );
-    assert_eq!(
-        engine_release::admission(&raw(&path)).expect("admission"),
-        Admission::Current
+    assert_upgrade_catalog_and_reopen(
+        &path,
+        up.after,
+        expected,
+        &up.head,
+        "the upgrade writes the stamp and the listed index change alone",
+        true,
     );
 
-    // A reopen at the current version migrates nothing, and the upgraded
-    // cell keeps committing on the chain it inherited.
-    let store = open(&path).expect("reopen");
-    assert_eq!(store.read().verify_ledger().expect("ledger"), head);
-    drop(store);
-    let mut reopened = engine_fixture::image_of(&path);
-    by_name(&mut reopened);
-    assert_eq!(reopened, catalog, "a current open writes nothing");
     let mut store = open(&path).expect("reopen");
     assert_eq!(store.scrub_to_end(), norn_cell::ScrubStatus::Idle);
     let mut next = engine_fixture::batches()[1].clone();
@@ -1142,13 +1203,6 @@ fn a_storage_v1_cell_opens_on_this_engine_with_identical_receipts() {
     assert_eq!(store.read().verify_ledger().expect("ledger").commits, 4);
 }
 
-/// A cell the last storage version 2 engine wrote (stamped, with 's
-/// index already in place) opens on this engine with its ledger and receipts
-/// intact; the upgrade runs steps 3 and 4, restamps it and adds the approval
-/// recovery tables,
-/// backfilling `_norn_approved_call` from the direct call the v2 engine
-/// parked and approved: row for row what this engine records replaying the
-/// same history into a new cell.
 #[test]
 fn a_storage_v2_cell_opens_on_this_engine_with_identical_receipts() {
     let image: Value = serde_json::from_str(STORAGE_V2).expect("fixture");
@@ -1156,15 +1210,14 @@ fn a_storage_v2_cell_opens_on_this_engine_with_identical_receipts() {
     let dir = tempfile::tempdir().expect("directory");
     let path = dir.path().join("cell.sqlite");
     engine_fixture::load(&image, &path);
-    let before = engine_fixture::image_of(&path);
-    assert_eq!(before, image, "the image loads losslessly");
     assert_eq!(
-        engine_release::admission(&raw(&path)).expect("admission"),
-        Admission::Upgrade { from: 2 }
+        engine_fixture::image_of(&path),
+        image,
+        "the image loads losslessly"
     );
-
+    let up = replay_and_verify_upgrade(&path, 2, engine_fixture::COMMITS, false);
     assert!(
-        rows(&before, "_norn_decision")
+        rows(&up.before, "_norn_decision")
             .as_array()
             .is_some_and(|decisions| decisions.iter().any(|row| row[2]
                 == engine_fixture::APPROVAL_DECISION
@@ -1173,36 +1226,13 @@ fn a_storage_v2_cell_opens_on_this_engine_with_identical_receipts() {
                 && row[8] == "approve")),
         "the v2 engine recorded the approving decision"
     );
-
-    let mut store = open(&path).expect("a v2 cell opens on this engine");
-    let root = receipts_root(&store);
-    let quantity = quantity_receipts(&store);
-    let head = store.read().verify_ledger().expect("the ledger verifies");
-    let pins = (export_pin(&store, head.commits), definitions_digest(&store));
-    assert_eq!(head.commits, engine_fixture::COMMITS);
-    let receipts = store.read().receipts().expect("receipts");
-    assert_eq!(
-        u64::try_from(receipts.len()).expect("count"),
-        engine_fixture::COMMITS
-    );
-    for (batch, receipt) in engine_fixture::batches().iter().zip(&receipts) {
-        match store.commit(batch).expect("replay") {
-            CommitOutcome::Replayed(replayed) => assert_eq!(&replayed, receipt),
-            CommitOutcome::Committed(_) => panic!("a recorded commit was committed again"),
-        }
-    }
-    drop(store);
-
-    let after = engine_fixture::image_of(&path);
     for table in ["_norn_ledger", "_norn_receipt"] {
         assert_eq!(
-            rows(&after, table),
-            rows(&before, table),
+            rows(&up.after, table),
+            rows(&up.before, table),
             "{table} is unchanged"
         );
     }
-    // This engine, replaying the same history into a new cell, records the
-    // approval as it commits; the upgrade must backfill exactly those rows.
     let replayed = dir.path().join("replayed.sqlite");
     engine_fixture::write_cell(&replayed);
     let replayed = engine_fixture::image_of(&replayed);
@@ -1214,51 +1244,40 @@ fn a_storage_v2_cell_opens_on_this_engine_with_identical_receipts() {
     );
     assert_eq!(approved[0][2], engine_fixture::APPROVAL_DECISION);
     assert_eq!(
-        rows(&after, "_norn_approved_call"),
+        rows(&up.after, "_norn_approved_call"),
         approved,
         "the upgrade backfills the approved call row for row"
     );
     assert_eq!(
-        rows(&after, "_norn_step_call"),
+        rows(&up.after, "_norn_step_call"),
         rows(&replayed, "_norn_step_call")
     );
-    // The step restamps the existing `engine` row in place and adds the
-    // approval recovery tables; nothing else changes.
-    let stamp = serde_json::to_string(&EngineStamp::current()).expect("stamp");
-    let mut expected = before;
-    let stamp_row = expected["tables"]["_norn_meta"]["rows"]
-        .as_array_mut()
-        .expect("meta rows")
-        .iter_mut()
-        .find(|row| row[1] == STAMP_KEY)
-        .expect("the v2 cell is stamped");
-    stamp_row[2] = stamp.into();
-    expected["storage"] = STORAGE_VERSION.into();
+
+    let mut expected = up.before;
+    restamp_existing_meta(&mut expected);
     add_approval_recovery_tables(&mut expected, approved);
     add_marking_history_index(&mut expected);
-    add_open_checkpoint(&mut expected, &after, &head, &root, &quantity, &pins);
+    add_open_checkpoint(
+        &mut expected,
+        &up.after,
+        &up.head,
+        &up.root,
+        &up.quantity,
+        &up.pins,
+    );
     add_automation_tables(&mut expected);
     add_function_receipt_table(&mut expected);
     apply_v10_upgrade(&mut expected);
-    let mut catalog = after;
-    by_name(&mut catalog);
-    by_name(&mut expected);
-    assert_eq!(
-        catalog, expected,
-        "the upgrade writes the stamp and the approval recovery tables alone"
-    );
-    assert_eq!(
-        engine_release::admission(&raw(&path)).expect("admission"),
-        Admission::Current
+    assert_upgrade_catalog_and_reopen(
+        &path,
+        up.after,
+        expected,
+        &up.head,
+        "the upgrade writes the stamp and the approval recovery tables alone",
+        false,
     );
 }
 
-/// A cell the last storage version 3 engine wrote ('s approval recovery
-/// tables in place, holding the approved direct call it recorded as it
-/// committed) opens on this engine with its ledger and receipts intact. Step
-/// 4 (MAP-DERIVATION-1) rewrites nothing and step 5 adds the
-/// marking history index: the upgrade restamps the cell, adds that index, and
-/// changes no other row, table or index.
 #[test]
 fn a_storage_v3_cell_opens_on_this_engine_with_identical_receipts() {
     let image: Value = serde_json::from_str(STORAGE_V3).expect("fixture");
@@ -1266,13 +1285,13 @@ fn a_storage_v3_cell_opens_on_this_engine_with_identical_receipts() {
     let dir = tempfile::tempdir().expect("directory");
     let path = dir.path().join("cell.sqlite");
     engine_fixture::load(&image, &path);
-    let before = engine_fixture::image_of(&path);
-    assert_eq!(before, image, "the image loads losslessly");
     assert_eq!(
-        engine_release::admission(&raw(&path)).expect("admission"),
-        Admission::Upgrade { from: 3 }
+        engine_fixture::image_of(&path),
+        image,
+        "the image loads losslessly"
     );
-    let approved = rows(&before, "_norn_approved_call");
+    let up = replay_and_verify_upgrade(&path, 3, engine_fixture::COMMITS, true);
+    let approved = rows(&up.before, "_norn_approved_call");
     assert_eq!(
         approved.as_array().map(Vec::len),
         Some(1),
@@ -1280,28 +1299,6 @@ fn a_storage_v3_cell_opens_on_this_engine_with_identical_receipts() {
     );
     assert_eq!(approved[0][2], engine_fixture::APPROVAL_DECISION);
     assert_eq!(approved[0][3], engine_fixture::APPROVAL_COMMAND);
-
-    let mut store = open(&path).expect("a v3 cell opens on this engine");
-    let head = store.read().verify_ledger().expect("the ledger verifies");
-    let root = receipts_root(&store);
-    let quantity = quantity_receipts(&store);
-    let pins = (export_pin(&store, head.commits), definitions_digest(&store));
-    assert_eq!(head.commits, engine_fixture::COMMITS);
-    let receipts = store.read().receipts().expect("receipts");
-    assert_eq!(
-        u64::try_from(receipts.len()).expect("count"),
-        engine_fixture::COMMITS
-    );
-    for (batch, receipt) in engine_fixture::batches().iter().zip(&receipts) {
-        match store.commit(batch).expect("replay") {
-            CommitOutcome::Replayed(replayed) => assert_eq!(&replayed, receipt),
-            CommitOutcome::Committed(_) => panic!("a recorded commit was committed again"),
-        }
-    }
-    assert_eq!(store.verified_head().expect("head"), head);
-    drop(store);
-
-    let after = engine_fixture::image_of(&path);
     for table in [
         "_norn_ledger",
         "_norn_receipt",
@@ -1309,68 +1306,45 @@ fn a_storage_v3_cell_opens_on_this_engine_with_identical_receipts() {
         "_norn_step_call",
     ] {
         assert_eq!(
-            rows(&after, table),
-            rows(&before, table),
+            rows(&up.after, table),
+            rows(&up.before, table),
             "{table} is unchanged"
         );
     }
-    // This engine, replaying the same history into a new cell, records the
-    // same approval recovery rows the v3 engine did.
     let replayed = dir.path().join("replayed.sqlite");
     engine_fixture::write_cell(&replayed);
     let replayed = engine_fixture::image_of(&replayed);
     for table in ["_norn_approved_call", "_norn_step_call"] {
         assert_eq!(
-            rows(&after, table),
+            rows(&up.after, table),
             rows(&replayed, table),
             "{table} matches a cell this engine writes"
         );
     }
-    // The step restamps the existing `engine` row in place; it adds no
-    // table or index and rewrites no row.
-    let stamp = serde_json::to_string(&EngineStamp::current()).expect("stamp");
-    let mut expected = before;
-    let stamp_row = expected["tables"]["_norn_meta"]["rows"]
-        .as_array_mut()
-        .expect("meta rows")
-        .iter_mut()
-        .find(|row| row[1] == STAMP_KEY)
-        .expect("the v3 cell is stamped");
-    stamp_row[2] = stamp.into();
-    expected["storage"] = STORAGE_VERSION.into();
+    let mut expected = up.before;
+    restamp_existing_meta(&mut expected);
     add_marking_history_index(&mut expected);
-    add_open_checkpoint(&mut expected, &after, &head, &root, &quantity, &pins);
+    add_open_checkpoint(
+        &mut expected,
+        &up.after,
+        &up.head,
+        &up.root,
+        &up.quantity,
+        &up.pins,
+    );
     add_automation_tables(&mut expected);
     add_function_receipt_table(&mut expected);
     apply_v10_upgrade(&mut expected);
-    let mut catalog = after;
-    by_name(&mut catalog);
-    by_name(&mut expected);
-    assert_eq!(
-        catalog, expected,
-        "the upgrade writes the stamp, the marking history index and the open checkpoint alone"
+    assert_upgrade_catalog_and_reopen(
+        &path,
+        up.after,
+        expected,
+        &up.head,
+        "the upgrade writes the stamp, the marking history index and the open checkpoint alone",
+        true,
     );
-    assert_eq!(
-        engine_release::admission(&raw(&path)).expect("admission"),
-        Admission::Current
-    );
-
-    // A reopen at the current version writes nothing.
-    let store = open(&path).expect("reopen");
-    assert_eq!(store.read().verify_ledger().expect("ledger"), head);
-    drop(store);
-    let mut reopened = engine_fixture::image_of(&path);
-    by_name(&mut reopened);
-    assert_eq!(reopened, catalog, "a current open writes nothing");
 }
 
-/// A cell the last storage version 4 or 5 engine wrote opens on this engine
-/// with its ledger and receipts intact. Step 5 creates the marking
-/// history index (a v5 cell already has it) and step 6 (OPEN-CHECKPOINT-1,
-/// ) adds `_norn_open_checkpoint`: the upgrading open verifies the whole
-/// history and records its head and receipt root there, the one row it writes
-/// besides the stamp. Step 7 adds the empty automation tables. The next open
-/// verifies from that checkpoint and writes nothing.
 #[test]
 fn a_storage_v4_or_v5_cell_opens_on_this_engine_with_identical_receipts() {
     for (label, fixture, version, needs_marking_index, post_upgrade_key) in [
@@ -1385,80 +1359,41 @@ fn a_storage_v4_or_v5_cell_opens_on_this_engine_with_identical_receipts() {
         let dir = tempfile::tempdir().expect("directory");
         let path = dir.path().join("cell.sqlite");
         engine_fixture::load(&image, &path);
-        let before = engine_fixture::image_of(&path);
-        assert_eq!(before, image, "{label}: the image loads losslessly");
         assert_eq!(
-            engine_release::admission(&raw(&path)).expect("admission"),
-            Admission::Upgrade { from: version },
-            "{label}"
+            engine_fixture::image_of(&path),
+            image,
+            "{label}: the image loads losslessly"
         );
-
-        let mut store = open(&path).expect("the cell opens on this engine");
-        let head = store.read().verify_ledger().expect("the ledger verifies");
-        let root = receipts_root(&store);
-        let quantity = quantity_receipts(&store);
-        let pins = (export_pin(&store, head.commits), definitions_digest(&store));
-        assert_eq!(head.commits, engine_fixture::COMMITS, "{label}");
-        let receipts = store.read().receipts().expect("receipts");
-        for (batch, receipt) in engine_fixture::batches().iter().zip(&receipts) {
-            match store.commit(batch).expect("replay") {
-                CommitOutcome::Replayed(replayed) => assert_eq!(&replayed, receipt, "{label}"),
-                CommitOutcome::Committed(_) => {
-                    panic!("{label}: a recorded commit was committed again")
-                }
-            }
-        }
-        assert_eq!(store.verified_head().expect("head"), head, "{label}");
-        drop(store);
-
-        let after = engine_fixture::image_of(&path);
-        let stamp = serde_json::to_string(&EngineStamp::current()).expect("stamp");
-        let mut expected = before;
-        let stamp_row = expected["tables"]["_norn_meta"]["rows"]
-            .as_array_mut()
-            .expect("meta rows")
-            .iter_mut()
-            .find(|row| row[1] == STAMP_KEY)
-            .expect("the cell is stamped");
-        stamp_row[2] = stamp.into();
-        expected["storage"] = STORAGE_VERSION.into();
+        let up = replay_and_verify_upgrade(&path, version, engine_fixture::COMMITS, true);
+        let mut expected = up.before;
+        restamp_existing_meta(&mut expected);
         if needs_marking_index {
             add_marking_history_index(&mut expected);
         }
-        add_open_checkpoint(&mut expected, &after, &head, &root, &quantity, &pins);
+        add_open_checkpoint(
+            &mut expected,
+            &up.after,
+            &up.head,
+            &up.root,
+            &up.quantity,
+            &up.pins,
+        );
         add_automation_tables(&mut expected);
         add_function_receipt_table(&mut expected);
         apply_v10_upgrade(&mut expected);
-        let mut catalog = after;
-        by_name(&mut catalog);
-        by_name(&mut expected);
-        assert_eq!(
-            catalog, expected,
-            "{label}: the upgrade writes the stamp, checkpoint, and additive schema alone"
-        );
-        assert_eq!(
-            engine_release::admission(&raw(&path)).expect("admission"),
-            Admission::Current,
-            "{label}"
-        );
-
-        // A reopen verifies from the checkpoint and writes nothing.
-        let mut store = open(&path).expect("reopen");
-        assert_eq!(
-            store.read().verify_ledger().expect("ledger"),
-            head,
-            "{label}"
+        assert_upgrade_catalog_and_reopen(
+            &path,
+            up.after,
+            expected,
+            &up.head,
+            &format!(
+                "{label}: the upgrade writes the stamp, checkpoint, and additive schema alone"
+            ),
+            true,
         );
         if let Some(key) = post_upgrade_key {
-            let mut reopened = engine_fixture::image_of(&path);
-            by_name(&mut reopened);
-            assert_eq!(reopened, catalog, "{label}: a current open writes nothing");
+            let mut store = open(&path).expect("reopen");
             assert_post_upgrade_commit(&mut store, key);
-        } else {
-            drop(store);
-            let mut reopened = engine_fixture::image_of(&path);
-            by_name(&mut reopened);
-            assert_eq!(reopened, catalog, "{label}: a current open writes nothing");
         }
     }
 }
@@ -1868,16 +1803,12 @@ impl SqlEngine for Racing {
 }
 
 fn provision_input() -> InstalledDefinitionInput {
-    InstalledDefinitionInput {
-        canonical_set: "[]".to_owned(),
-        registry: Vec::new(),
-        receipt_sha256: "synthetic".to_owned(),
-        admission_receipt: None,
-        readmission: None,
-        diff: serde_json::json!({}),
-        installed_at: 1,
-        layout: None,
-    }
+    install_input(
+        "[]".to_owned(),
+        "synthetic".to_owned(),
+        serde_json::json!({}),
+        1,
+    )
 }
 
 fn provision<E: SqlEngine>(engine: E) -> Result<CellStore<E>, CellError> {

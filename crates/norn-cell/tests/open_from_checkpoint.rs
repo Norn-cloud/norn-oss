@@ -10,6 +10,7 @@
 //! not verified; and an old receipt changed in place is never served.
 #![cfg(feature = "native")]
 
+use super::builders::{add_link, put_row};
 use super::engine_fixture;
 
 use std::cell::Cell;
@@ -21,8 +22,8 @@ use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
 use norn_cell::reactive::{BudgetedLinksRead, DecodeBudget, ReactiveLimits};
 use norn_cell::test_door::TestCommit as _;
 use norn_cell::{
-    CellError, CellStore, CheckpointKey, CommitBatch, FactWriteRow, KnowledgeCutoff, LinkChange,
-    MAIN_WORLD, Model, ScrubStatus, StoreOptions,
+    CellError, CellStore, CheckpointKey, CommitBatch, KnowledgeCutoff, MAIN_WORLD, Model,
+    ScrubStatus, StoreOptions,
 };
 use norn_ir::quantity_ledger::QuantityRequest;
 use norn_ir::{RuntimeValue, runtime_object};
@@ -73,14 +74,14 @@ fn put(n: u64) -> CommitBatch {
         scope: engine_fixture::SCOPE.to_owned(),
         logical_time: 10_000_u64.saturating_add(n),
         idempotency_key: Some(format!("put-{n}")),
-        writes: vec![FactWriteRow::Put {
-            object_type: "fixture.Item".to_owned(),
-            key: format!("c{}", n.rem_euclid(7)),
-            values: BTreeMap::from([(
+        writes: vec![put_row(
+            "fixture.Item",
+            format!("c{}", n.rem_euclid(7)),
+            BTreeMap::from([(
                 "qty".to_owned(),
                 RuntimeValue::from(i64::try_from(n).expect("qty")),
             )]),
-        }],
+        )],
         events: vec![
             runtime_object! { "type" => "fixture.put", "n" => i64::try_from(n).expect("n") },
         ],
@@ -1909,17 +1910,17 @@ fn source_disagreements_are_gated_until_scrub_ends() {
                 scope: "s".to_owned(),
                 logical_time: 10_000_u64.saturating_add(n),
                 idempotency_key: Some(format!("m-{n}")),
-                writes: vec![FactWriteRow::Put {
-                    object_type: "fixture.Measured".to_owned(),
-                    key: "m1".to_owned(),
-                    values: BTreeMap::from([
+                writes: vec![put_row(
+                    "fixture.Measured",
+                    "m1",
+                    BTreeMap::from([
                         (
                             "unit".to_owned(),
                             RuntimeValue::from(if n.is_multiple_of(2) { "kg" } else { "lb" }),
                         ),
                         ("amount".to_owned(), RuntimeValue::from("10.00")),
                     ]),
-                }],
+                )],
                 events: vec![
                     runtime_object! { "type" => "fixture.measured", "n" => i64::try_from(n).expect("n") },
                 ],
@@ -2370,16 +2371,16 @@ fn seed_linked_cell(path: &Path, model: &Model) {
             logical_time: 1_000,
             idempotency_key: Some("seed-nodes".to_owned()),
             writes: vec![
-                FactWriteRow::Put {
-                    object_type: "fixture.Item".to_owned(),
-                    key: "c0".to_owned(),
-                    values: BTreeMap::from([("qty".to_owned(), RuntimeValue::from(1_i64))]),
-                },
-                FactWriteRow::Put {
-                    object_type: "fixture.Item".to_owned(),
-                    key: "c1".to_owned(),
-                    values: BTreeMap::from([("qty".to_owned(), RuntimeValue::from(2_i64))]),
-                },
+                put_row(
+                    "fixture.Item",
+                    "c0",
+                    BTreeMap::from([("qty".to_owned(), RuntimeValue::from(1_i64))]),
+                ),
+                put_row(
+                    "fixture.Item",
+                    "c1",
+                    BTreeMap::from([("qty".to_owned(), RuntimeValue::from(2_i64))]),
+                ),
             ],
             ..CommitBatch::default()
         })
@@ -2390,14 +2391,7 @@ fn seed_linked_cell(path: &Path, model: &Model) {
             scope: engine_fixture::SCOPE.to_owned(),
             logical_time: 1_001,
             idempotency_key: Some("seed-link".to_owned()),
-            links: vec![LinkChange::Add {
-                object_type: "fixture.Item".to_owned(),
-                link: "next".to_owned(),
-                source: "c0".to_owned(),
-                target: "c1".to_owned(),
-                values: BTreeMap::new(),
-                target_type: None,
-            }],
+            links: vec![add_link("fixture.Item", "next", "c0", "c1")],
             ..CommitBatch::default()
         })
         .expect("seed link");
@@ -2689,13 +2683,15 @@ fn quantity_scrub_after_large_sibling_suffix_stays_within_512_total_rows_per_wak
 
 fn multi_row_batch(n: u64, width: u64, logical_time: u64) -> CommitBatch {
     let writes = (0..width)
-        .map(|slot| FactWriteRow::Put {
-            object_type: "fixture.Item".to_owned(),
-            key: format!("m-{n}-{slot}"),
-            values: BTreeMap::from([(
-                "qty".to_owned(),
-                RuntimeValue::from(i64::try_from(slot).expect("qty")),
-            )]),
+        .map(|slot| {
+            put_row(
+                "fixture.Item",
+                format!("m-{n}-{slot}"),
+                BTreeMap::from([(
+                    "qty".to_owned(),
+                    RuntimeValue::from(i64::try_from(slot).expect("qty")),
+                )]),
+            )
         })
         .collect();
     let events = (0..width)

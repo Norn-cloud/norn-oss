@@ -11,6 +11,7 @@
 //! payloads (ledger events, commands, timers) are parsed exactly; and a file
 //! of the previous store format is refused with a clear error, not migrated.
 
+use super::builders::put_row;
 use super::common;
 
 use norn_cell::test_door::TestCommit as _;
@@ -184,7 +185,6 @@ fn a_store_of_the_previous_format_is_refused_with_a_clear_error() {
 
 #[test]
 fn old_pending_link_layout_is_refused_before_open_or_definition_reads() {
-    use norn_cell::FactWriteRow;
     use norn_cell::engine::NativeEngine;
     let ty = serde_json::from_value(serde_json::json!({
         "name": "norn.PendingLinks",
@@ -215,15 +215,15 @@ fn old_pending_link_layout_is_refused_before_open_or_definition_reads() {
             .commit(&CommitBatch {
                 world: MAIN_WORLD.to_owned(),
                 scope: "org_demo/dev".to_owned(),
-                writes: vec![FactWriteRow::Put {
-                    object_type: "norn.PendingLinks".to_owned(),
-                    key: "test.Target/missing".to_owned(),
-                    values: BTreeMap::from([
+                writes: vec![put_row(
+                    "norn.PendingLinks",
+                    "test.Target/missing",
+                    BTreeMap::from([
                         ("objectType".to_owned(), "test.Target".into()),
                         ("key".to_owned(), "missing".into()),
                         ("links".to_owned(), links),
                     ]),
-                }],
+                )],
                 ..CommitBatch::default()
             })
             .expect("retained old-layout fixture");

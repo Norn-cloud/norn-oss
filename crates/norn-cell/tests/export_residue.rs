@@ -5,6 +5,7 @@
 //! charge every row they rebuild from.
 #![cfg(feature = "native")]
 
+use super::builders::{add_link, put_row};
 use std::collections::BTreeMap;
 
 use norn_cell::engine::SqlEngine as _;
@@ -54,25 +55,23 @@ fn batch(time: u64, key: &str) -> CommitBatch {
 }
 
 fn put(key: &str, qty: i64, label: &str) -> FactWriteRow {
-    FactWriteRow::Put {
-        object_type: "residue.Item".to_owned(),
-        key: key.to_owned(),
-        values: BTreeMap::from([
+    put_row(
+        "residue.Item",
+        key.to_owned(),
+        BTreeMap::from([
             ("qty".to_owned(), RuntimeValue::from(qty)),
             ("label".to_owned(), RuntimeValue::String(label.to_owned())),
         ]),
-    }
+    )
 }
 
 fn link(source: &str, target: &str) -> LinkChange {
-    LinkChange::Add {
-        object_type: "residue.Item".to_owned(),
-        link: "related".to_owned(),
-        source: source.to_owned(),
-        target: target.to_owned(),
-        values: BTreeMap::default(),
-        target_type: None,
-    }
+    add_link(
+        "residue.Item",
+        "related",
+        source.to_owned(),
+        target.to_owned(),
+    )
 }
 
 fn event(kind: &str) -> RuntimeValue {
@@ -245,16 +244,12 @@ fn install_input() -> (Model, InstalledDefinitionInput) {
         .expect("exact")
         .canonical_json()
         .expect("canonical");
-    let input = InstalledDefinitionInput {
-        canonical_set: String::from_utf8(canonical).expect("utf8"),
-        registry: Vec::new(),
-        receipt_sha256: "a".repeat(64),
-        admission_receipt: None,
-        readmission: None,
-        installed_at: 250,
-        diff: json!({ "added": [], "removed": [], "changed": [], "narrowing": [] }),
-        layout: None,
-    };
+    let input = super::builders::install_input(
+        String::from_utf8(canonical).expect("utf8"),
+        "a".repeat(64),
+        json!({ "added": [], "removed": [], "changed": [], "narrowing": [] }),
+        250,
+    );
     (installed, input)
 }
 

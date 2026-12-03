@@ -6,6 +6,7 @@
     reason = "integration-test assertions"
 )]
 
+use super::builders::{add_link, delete_row, put_row, writes_batch};
 use norn_cell::test_door::TestCommit as _;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -338,16 +339,12 @@ fn install_input(
     model: &Model,
 ) -> InstalledDefinitionInput {
     let canonical_set = model_set(model, &json!({"orgId": "org_demo", "environmentId": "dev"}));
-    InstalledDefinitionInput {
+    super::builders::install_input(
         canonical_set,
-        registry: Vec::new(),
-        receipt_sha256: format!("receipt-{version_label}"),
-        admission_receipt: None,
-        readmission: None,
-        diff: json!({"added":{"count":1,"ids":[version_label]}}),
+        format!("receipt-{version_label}"),
+        json!({"added":{"count":1,"ids":[version_label]}}),
         installed_at,
-        layout: None,
-    }
+    )
 }
 
 fn layout_sidecar(x: i64) -> String {
@@ -366,32 +363,22 @@ fn put_type(object_type: &str, key: &str, name: &str, note: Option<&str>) -> Fac
     if let Some(note) = note {
         values.insert("note".to_owned(), Value::String(note.to_owned()));
     }
-    FactWriteRow::Put {
-        object_type: object_type.to_owned(),
-        key: key.to_owned(),
-        values,
-    }
+    put_row(object_type.to_owned(), key.to_owned(), values)
 }
 
 fn put_total(object_type: &str, key: &str, total: i64) -> FactWriteRow {
-    FactWriteRow::Put {
-        object_type: object_type.to_owned(),
-        key: key.to_owned(),
-        values: BTreeMap::from([
+    put_row(
+        object_type.to_owned(),
+        key.to_owned(),
+        BTreeMap::from([
             ("name".to_owned(), Value::String(key.to_owned())),
             ("total".to_owned(), integer_value(total)),
         ]),
-    }
+    )
 }
 
 fn batch(write: FactWriteRow, logical_time: u64) -> CommitBatch {
-    CommitBatch {
-        world: MAIN_WORLD.to_owned(),
-        scope: "org_demo/dev".to_owned(),
-        logical_time,
-        writes: vec![write],
-        ..CommitBatch::default()
-    }
+    writes_batch("org_demo/dev", logical_time, vec![write])
 }
 
 trait StoreExt {
@@ -878,14 +865,14 @@ fn changed_invariant_scans_temporal_only_contracts_for_invalid_live_values() {
         let candidate = temporal_contract_model(true);
         let mut store = seeded(&original, "temporal-check-v1");
         store.put_at(
-            FactWriteRow::Put {
-                object_type: "defs.Item".to_owned(),
-                key: "item-1".to_owned(),
-                values: BTreeMap::from([
+            put_row(
+                "defs.Item",
+                "item-1",
+                BTreeMap::from([
                     ("name".to_owned(), Value::String("Item".to_owned())),
                     ("service_date".to_owned(), Value::String(date.to_owned())),
                 ]),
-            },
+            ),
             2,
         );
         let before = store.ledger_ok();
@@ -960,14 +947,7 @@ fn removing_a_link_with_live_rows_refuses_without_committing() {
                 put_type("defs.Item", "item-1", "One", None),
                 put_type("defs.Item", "item-2", "Two", None),
             ],
-            links: vec![LinkChange::Add {
-                object_type: "defs.Item".to_owned(),
-                link: "next".to_owned(),
-                source: "item-1".to_owned(),
-                target: "item-2".to_owned(),
-                values: BTreeMap::new(),
-                target_type: None,
-            }],
+            links: vec![add_link("defs.Item", "next", "item-1", "item-2")],
             ..CommitBatch::default()
         })
         .expect("create live link");
@@ -987,15 +967,15 @@ fn adding_owned_collection_refuses_preexisting_child_facts_without_manifest_migr
             world: MAIN_WORLD.to_owned(),
             scope: "org_demo/dev".to_owned(),
             logical_time: 2,
-            writes: vec![FactWriteRow::Put {
-                object_type: "defs.Line".to_owned(),
-                key: "line-1".to_owned(),
-                values: BTreeMap::from([
+            writes: vec![put_row(
+                "defs.Line",
+                "line-1",
+                BTreeMap::from([
                     ("row_id".to_owned(), Value::String("line-1".to_owned())),
                     ("idx".to_owned(), integer_value(1)),
                     ("label".to_owned(), Value::String("existing".to_owned())),
                 ]),
-            }],
+            )],
             ..CommitBatch::default()
         })
         .expect("an unowned child fact can predate the collection declaration");
@@ -1032,23 +1012,20 @@ fn removing_owned_collection_refuses_live_child_rows_and_parent_links() {
             scope: "org_demo/dev".to_owned(),
             logical_time: 2,
             writes: vec![
-                FactWriteRow::Put {
-                    object_type: "defs.Parent".to_owned(),
-                    key: "parent-1".to_owned(),
-                    values: BTreeMap::from([(
-                        "title".to_owned(),
-                        Value::String("order".to_owned()),
-                    )]),
-                },
-                FactWriteRow::Put {
-                    object_type: "defs.Line".to_owned(),
-                    key: "line-1".to_owned(),
-                    values: BTreeMap::from([
+                put_row(
+                    "defs.Parent",
+                    "parent-1",
+                    BTreeMap::from([("title".to_owned(), Value::String("order".to_owned()))]),
+                ),
+                put_row(
+                    "defs.Line",
+                    "line-1",
+                    BTreeMap::from([
                         ("row_id".to_owned(), Value::String("line-1".to_owned())),
                         ("idx".to_owned(), integer_value(1)),
                         ("label".to_owned(), Value::String("item".to_owned())),
                     ]),
-                },
+                ),
             ],
             links: vec![LinkChange::Add {
                 object_type: "defs.Parent".to_owned(),
@@ -1085,18 +1062,15 @@ fn removing_owned_collection_refuses_a_live_manifest_even_without_rows() {
             scope: "org_demo/dev".to_owned(),
             logical_time: 2,
             writes: vec![
-                FactWriteRow::Put {
-                    object_type: "defs.Parent".to_owned(),
-                    key: "parent-1".to_owned(),
-                    values: BTreeMap::from([(
-                        "title".to_owned(),
-                        Value::String("order".to_owned()),
-                    )]),
-                },
-                FactWriteRow::Put {
-                    object_type: OWNED_ROWS_TYPE.to_owned(),
-                    key: "owned-manifest-1".to_owned(),
-                    values: BTreeMap::from([
+                put_row(
+                    "defs.Parent",
+                    "parent-1",
+                    BTreeMap::from([("title".to_owned(), Value::String("order".to_owned()))]),
+                ),
+                put_row(
+                    OWNED_ROWS_TYPE.to_owned(),
+                    "owned-manifest-1",
+                    BTreeMap::from([
                         (
                             "parentType".to_owned(),
                             Value::String("defs.Parent".to_owned()),
@@ -1108,7 +1082,7 @@ fn removing_owned_collection_refuses_a_live_manifest_even_without_rows() {
                             Value::from_json(json!([])).expect("empty manifest row ids"),
                         ),
                     ]),
-                },
+                ),
             ],
             ..CommitBatch::default()
         })
@@ -1133,14 +1107,7 @@ fn removing_an_inherited_lifecycle_state_with_live_objects_refuses() {
         ("name".to_owned(), Value::String("Child".to_owned())),
         ("status".to_owned(), Value::String("active".to_owned())),
     ]);
-    store.put_at(
-        FactWriteRow::Put {
-            object_type: "defs.Child".to_owned(),
-            key: "child-1".to_owned(),
-            values,
-        },
-        2,
-    );
+    store.put_at(put_row("defs.Child", "child-1", values), 2);
 
     assert_mig_refused(store.try_inst(&candidate, "v2", 3, Some(1)));
     assert_eq!(store.defs(None).map(|set| set.version), Some(1));
@@ -1154,14 +1121,14 @@ fn tightened_enum_contract_accepts_compatible_values_and_refuses_live_violations
 
     let mut compatible_store = seeded(&original, "enum-v1");
     compatible_store.put_at(
-        FactWriteRow::Put {
-            object_type: "defs.Item".to_owned(),
-            key: "item-1".to_owned(),
-            values: BTreeMap::from([
+        put_row(
+            "defs.Item",
+            "item-1",
+            BTreeMap::from([
                 ("name".to_owned(), Value::String("Open".to_owned())),
                 ("status".to_owned(), Value::String("open".to_owned())),
             ]),
-        },
+        ),
         2,
     );
     compatible_store.inst(&candidate, "enum-v2-compatible", 3, Some(1));
@@ -1169,14 +1136,14 @@ fn tightened_enum_contract_accepts_compatible_values_and_refuses_live_violations
 
     let mut violating_store = seeded(&original, "enum-v1");
     violating_store.put_at(
-        FactWriteRow::Put {
-            object_type: "defs.Item".to_owned(),
-            key: "item-1".to_owned(),
-            values: BTreeMap::from([
+        put_row(
+            "defs.Item",
+            "item-1",
+            BTreeMap::from([
                 ("name".to_owned(), Value::String("Closed".to_owned())),
                 ("status".to_owned(), Value::String("closed".to_owned())),
             ]),
-        },
+        ),
         2,
     );
     assert_mig_refused(violating_store.try_inst(&candidate, "enum-v2-invalid", 3, Some(1)));
@@ -1192,14 +1159,14 @@ fn first_install_validates_all_legacy_live_values_with_a_bounded_candidate_scan(
     for (value, should_install) in [("a", true), ("b", false)] {
         let mut store = CellStore::open_in_memory(original.clone()).expect("store opens");
         store.put_at(
-            FactWriteRow::Put {
-                object_type: "defs.Item".to_owned(),
-                key: "legacy".to_owned(),
-                values: BTreeMap::from([
+            put_row(
+                "defs.Item",
+                "legacy",
+                BTreeMap::from([
                     ("name".to_owned(), Value::String("Legacy".to_owned())),
                     ("status".to_owned(), Value::String(value.to_owned())),
                 ]),
-            },
+            ),
             1,
         );
         assert!(store.defs(None).is_none());
@@ -1213,14 +1180,14 @@ fn first_install_validates_all_legacy_live_values_with_a_bounded_candidate_scan(
             assert!(store.defs(None).is_none());
             assert_eq!(store.ledger_ok(), before);
             store.put_at(
-                FactWriteRow::Put {
-                    object_type: "defs.Item".to_owned(),
-                    key: "still-usable".to_owned(),
-                    values: BTreeMap::from([
+                put_row(
+                    "defs.Item",
+                    "still-usable",
+                    BTreeMap::from([
                         ("name".to_owned(), Value::String("Still usable".to_owned())),
                         ("status".to_owned(), Value::String("b".to_owned())),
                     ]),
-                },
+                ),
                 2,
             );
         }
@@ -1602,14 +1569,14 @@ fn tightened_enum_scan_covers_inherited_and_overflow_values() {
     let candidate = inherited_enum_model(&["open"]);
     let mut inherited_store = seeded(&original, "inherited-v1");
     inherited_store.put_at(
-        FactWriteRow::Put {
-            object_type: "defs.Child".to_owned(),
-            key: "child-1".to_owned(),
-            values: BTreeMap::from([
+        put_row(
+            "defs.Child",
+            "child-1",
+            BTreeMap::from([
                 ("name".to_owned(), Value::String("Child".to_owned())),
                 ("status".to_owned(), Value::String("closed".to_owned())),
             ]),
-        },
+        ),
         2,
     );
     assert_mig_refused(inherited_store.try_inst(&candidate, "inherited-v2", 3, Some(1)));
@@ -1629,14 +1596,14 @@ fn tightened_enum_scan_covers_inherited_and_overflow_values() {
         CellStore::open_in_memory(overflow_original.clone()).expect("overflow store opens");
     overflow_store.inst(&overflow_original, "overflow-enum-v1", 1, Some(0));
     overflow_store.put_at(
-        FactWriteRow::Put {
-            object_type: "defs.Item".to_owned(),
-            key: "item-1".to_owned(),
-            values: BTreeMap::from([
+        put_row(
+            "defs.Item",
+            "item-1",
+            BTreeMap::from([
                 ("name".to_owned(), Value::String("Overflow".to_owned())),
                 ("status".to_owned(), Value::String("closed".to_owned())),
             ]),
-        },
+        ),
         2,
     );
     assert_mig_refused(overflow_store.try_inst(
@@ -1685,17 +1652,17 @@ fn decimal_unit_change_refuses_to_reinterpret_a_live_value() {
     let candidate = decimal_unit_model("g");
     let mut store = seeded(&original, "unit-kg-v1");
     store.put_at(
-        FactWriteRow::Put {
-            object_type: "defs.Item".to_owned(),
-            key: "item-1".to_owned(),
-            values: BTreeMap::from([
+        put_row(
+            "defs.Item",
+            "item-1",
+            BTreeMap::from([
                 ("name".to_owned(), Value::String("Weight".to_owned())),
                 (
                     "amount".to_owned(),
                     Value::from_json(json!(100)).expect("decimal value is exact"),
                 ),
             ]),
-        },
+        ),
         2,
     );
     assert_mig_refused(store.try_inst(&candidate, "unit-g-v2", 3, Some(1)));
@@ -1732,14 +1699,14 @@ fn declared_defaults_backfill_existing_scalar_and_overflow_properties() {
         .expect("item remains");
     assert_eq!(overflow.values.get("enabled"), Some(&Value::Bool(true)));
     overflow_store.put_at(
-        FactWriteRow::Put {
-            object_type: "defs.Item".to_owned(),
-            key: "item-1".to_owned(),
-            values: BTreeMap::from([
+        put_row(
+            "defs.Item",
+            "item-1",
+            BTreeMap::from([
                 ("name".to_owned(), Value::String("Overflow".to_owned())),
                 ("enabled".to_owned(), Value::Bool(false)),
             ]),
-        },
+        ),
         4,
     );
     let overflow = overflow_store
@@ -2353,11 +2320,11 @@ fn overflow_backfill_check_and_install_handle_a_new_rowid_property() {
     let original = rowid_overflow_model(false);
     let candidate = rowid_overflow_model(true);
     let mut store = seeded(&original, "rowid-overflow-v1");
-    let write = FactWriteRow::Put {
-        object_type: "defs.Item".to_owned(),
-        key: "rowid-overflow-item".to_owned(),
-        values: BTreeMap::from([("name".to_owned(), Value::String("rowid-shadow".to_owned()))]),
-    };
+    let write = put_row(
+        "defs.Item",
+        "rowid-overflow-item",
+        BTreeMap::from([("name".to_owned(), Value::String("rowid-shadow".to_owned()))]),
+    );
     store.put_at(write, 2);
 
     let input = install_input("rowid-overflow-v2", 3, &candidate);
@@ -2680,15 +2647,13 @@ fn removing_an_empty_overflow_property_refuses_an_incomplete_row_scan() {
     }
     let candidate = Model::from_definitions(&definitions, &[]).expect("candidate projects");
     let mut store = seeded(&original, "remove-overflow-v1");
-    let rows = CommitBatch {
-        world: MAIN_WORLD.to_owned(),
-        scope: "org_demo/dev".to_owned(),
-        logical_time: 2,
-        writes: (0..4_097)
+    let rows = writes_batch(
+        "org_demo/dev",
+        2,
+        (0..4_097)
             .map(|index| put_type("defs.Item", &format!("row-{index}"), "same", None))
             .collect(),
-        ..CommitBatch::default()
-    };
+    );
     store.commit(&rows).expect("live rows commit");
     let before = store.read().dump().expect("before proof");
     let input = install_input("remove-overflow-v2", 3, &candidate);
@@ -2755,14 +2720,12 @@ fn hierarchy_model(acyclic: bool) -> Model {
 }
 
 fn hierarchy_link(source: &str, target: &str) -> LinkChange {
-    LinkChange::Add {
-        object_type: "defs.TreeNode".to_owned(),
-        link: "parent".to_owned(),
-        source: source.to_owned(),
-        target: target.to_owned(),
-        values: BTreeMap::new(),
-        target_type: None,
-    }
+    add_link(
+        "defs.TreeNode",
+        "parent",
+        source.to_owned(),
+        target.to_owned(),
+    )
 }
 
 #[test]
@@ -2930,21 +2893,13 @@ fn required_to_many_scalar_updates_use_bounded_presence_above_the_adjacency_limi
             scope: "org_demo/dev".to_owned(),
             logical_time: 1,
             writes: std::iter::once(put_type("defs.Item", "item", "Item", None))
-                .chain((0..1002).map(|i| FactWriteRow::Put {
-                    object_type: "defs.Owner".to_owned(),
-                    key: format!("owner-{i:04}"),
-                    values: BTreeMap::new(),
-                }))
+                .chain(
+                    (0..1002)
+                        .map(|i| put_row("defs.Owner", format!("owner-{i:04}"), BTreeMap::new())),
+                )
                 .collect(),
             links: (0..1001)
-                .map(|i| LinkChange::Add {
-                    object_type: "defs.Item".to_owned(),
-                    link: "owners".to_owned(),
-                    source: "item".to_owned(),
-                    target: format!("owner-{i:04}"),
-                    values: BTreeMap::new(),
-                    target_type: None,
-                })
+                .map(|i| add_link("defs.Item", "owners", "item", format!("owner-{i:04}")))
                 .collect(),
             ..CommitBatch::default()
         })
@@ -2990,14 +2945,7 @@ fn newly_acyclic_role_ignores_unrelated_large_same_name_graph() {
                 .map(|i| put_type("defs.B", &i.to_string(), "B", None))
                 .collect(),
             links: (0..4097)
-                .map(|i| LinkChange::Add {
-                    object_type: "defs.B".to_owned(),
-                    link: "parent".to_owned(),
-                    source: i.to_string(),
-                    target: (i + 1).to_string(),
-                    values: BTreeMap::new(),
-                    target_type: None,
-                })
+                .map(|i| add_link("defs.B", "parent", i.to_string(), (i + 1).to_string()))
                 .collect(),
             ..CommitBatch::default()
         })
@@ -3030,23 +2978,20 @@ fn live_owned_collection_accepts_only_monotonic_bound_increases() {
             scope: "org_demo/dev".to_owned(),
             logical_time: 2,
             writes: vec![
-                FactWriteRow::Put {
-                    object_type: "defs.Parent".to_owned(),
-                    key: "parent-1".to_owned(),
-                    values: BTreeMap::from([(
-                        "title".to_owned(),
-                        Value::String("order".to_owned()),
-                    )]),
-                },
-                FactWriteRow::Put {
-                    object_type: "defs.Line".to_owned(),
-                    key: "line-1".to_owned(),
-                    values: BTreeMap::from([
+                put_row(
+                    "defs.Parent",
+                    "parent-1",
+                    BTreeMap::from([("title".to_owned(), Value::String("order".to_owned()))]),
+                ),
+                put_row(
+                    "defs.Line",
+                    "line-1",
+                    BTreeMap::from([
                         ("row_id".to_owned(), Value::String("line-1".to_owned())),
                         ("idx".to_owned(), integer_value(1)),
                         ("label".to_owned(), Value::String("item".to_owned())),
                     ]),
-                },
+                ),
             ],
             links: vec![LinkChange::Add {
                 object_type: "defs.Parent".to_owned(),
@@ -3462,14 +3407,14 @@ fn reserved_value(id: &str, generation: u32) -> Value {
 }
 
 fn put_reserved(generation: u32) -> FactWriteRow {
-    FactWriteRow::Put {
-        object_type: "defs.Item".to_owned(),
-        key: "reserved".to_owned(),
-        values: RESERVED_PROPERTY_IDS
+    put_row(
+        "defs.Item",
+        "reserved",
+        RESERVED_PROPERTY_IDS
             .iter()
             .map(|id| ((*id).to_owned(), reserved_value(id, generation)))
             .collect(),
-    }
+    )
 }
 
 fn binding_lookups(store: &CellStore, key: &[(String, Value)], sort_property: &str) {
@@ -3596,13 +3541,15 @@ fn sqlite_keywords_as_property_ids_store_read_write_and_index_in_generated_colum
             }],
         )
         .expect("keyword property ids project");
-        let put = |generation: u32| FactWriteRow::Put {
-            object_type: "defs.Item".to_owned(),
-            key: "keywords".to_owned(),
-            values: chunk
-                .iter()
-                .map(|id| ((*id).to_owned(), reserved_value(id, generation)))
-                .collect(),
+        let put = |generation: u32| {
+            put_row(
+                "defs.Item",
+                "keywords",
+                chunk
+                    .iter()
+                    .map(|id| ((*id).to_owned(), reserved_value(id, generation)))
+                    .collect(),
+            )
         };
         let directory = tempfile::tempdir().expect("temp directory");
         let path = directory
@@ -3718,11 +3665,7 @@ fn raw_named_property_columns_are_renamed_on_open_with_data_and_indexes() {
             ("note".to_owned(), Value::String(format!("note {code}"))),
         ])
     };
-    let write = |key: &str, code: &str| FactWriteRow::Put {
-        object_type: "defs.Item".to_owned(),
-        key: key.to_owned(),
-        values: values(code),
-    };
+    let write = |key: &str, code: &str| put_row("defs.Item", key.to_owned(), values(code));
     store.put_at(write("legacy", "A-1"), 1);
     let head = store.ledger_ok();
     drop(store);
@@ -3814,12 +3757,12 @@ norn_testkit::proptest::proptest! {
         let directory=tempfile::tempdir().expect("directory");let path=directory.path().join("cell.sqlite");
         let mut store=CellStore::open(&path,original.clone(),StoreOptions::default()).expect("store");
         store.inst(&original, "identity-v1", 1, Some(0));
-        let write=|kind:&str|FactWriteRow::Put{object_type:kind.into(),key:"same".into(),values:[("name".into(),Value::from("retained"))].into()};
+        let write=|kind:&str|put_row(kind, "same", [("name".into(),Value::from("retained"))].into());
         for version in 1..=unrelated_versions {store.put_at(write(new_root),version.checked_add(1).expect("bounded"));}
         let at=unrelated_versions.checked_add(2).expect("bounded");
         store.put_at(write("defs.Child"),at);
         let cutoff=KnowledgeCutoff{recorded_at:norn_kernel::LogicalTime::from_millis(at),frontier:at};
-        store.put_at(FactWriteRow::Delete{object_type:"defs.Child".into(),key:"same".into()},at.checked_add(1).expect("bounded"));
+        store.put_at(delete_row("defs.Child", "same"),at.checked_add(1).expect("bounded"));
         for (index,parent) in [None,Some(new_root)].into_iter().enumerate() {
             let candidate=model_for(parent);let clock=at.checked_add(u64::try_from(index).expect("index")).and_then(|n|n.checked_add(2)).expect("bounded");
             store.inst(&candidate, "identity-next", clock, Some(u64::try_from(index).expect("index").checked_add(1).expect("bounded")));
@@ -5585,13 +5528,7 @@ fn subtype_composite_key_is_kept_in_sync_with_concrete_rows() {
     ));
     store.put_at(account("c", "Lee", "123"), 8);
     store.put_at(account("d", "Sam", "123"), 9);
-    store.put_at(
-        FactWriteRow::Delete {
-            object_type: "test.Sub".into(),
-            key: "a".into(),
-        },
-        10,
-    );
+    store.put_at(delete_row("test.Sub", "a"), 10);
     store.put_at(account("e", "Pat", "123"), 11);
 }
 
@@ -5612,14 +5549,14 @@ fn subtype_key_model(with_key: bool) -> Model {
 }
 
 fn account_write(object_type: &str, key: &str, manager: &str, number: &str) -> FactWriteRow {
-    FactWriteRow::Put {
-        object_type: object_type.into(),
-        key: key.into(),
-        values: BTreeMap::from([
+    put_row(
+        object_type,
+        key,
+        BTreeMap::from([
             ("account_manager".into(), Value::String(manager.into())),
             ("customer_number".into(), Value::String(number.into())),
         ]),
-    }
+    )
 }
 
 #[test]
@@ -6047,11 +5984,11 @@ fn source_dispute_world_fixture(
             world: "fork/test".into(),
             scope: "org_demo/dev".into(),
             logical_time: store.read().clock_floor().expect("clock"),
-            writes: vec![FactWriteRow::Put {
-                object_type: "quality.Measurement".into(),
-                key: "MEAS-1".into(),
-                values: before.values.clone(),
-            }],
+            writes: vec![put_row(
+                "quality.Measurement",
+                "MEAS-1",
+                before.values.clone(),
+            )],
             ..CommitBatch::default()
         })
         .expect("synthetic non-main fixture");
@@ -6489,13 +6426,15 @@ fn additivity_migration_store(original: &Model) -> CellStore {
             scope: "org_demo/dev".into(),
             logical_time: 2,
             writes: (0..4_097)
-                .map(|index| FactWriteRow::Put {
-                    object_type: "defs.Item".into(),
-                    key: format!("row-{index}"),
-                    values: BTreeMap::from([
-                        ("name".into(), Value::from("item")),
-                        ("amount".into(), integer_value(1)),
-                    ]),
+                .map(|index| {
+                    put_row(
+                        "defs.Item",
+                        format!("row-{index}"),
+                        BTreeMap::from([
+                            ("name".into(), Value::from("item")),
+                            ("amount".into(), integer_value(1)),
+                        ]),
+                    )
                 })
                 .collect(),
             ..CommitBatch::default()

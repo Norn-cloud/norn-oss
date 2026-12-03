@@ -4,6 +4,7 @@
     reason = "quantity refusal boundary regression assertions"
 )]
 //! Dependency discovery and admission must agree before selecting a remainder.
+use super::builders::put_row;
 use super::quantity_support;
 
 use super::quantity_support::{define, post, request, reserve};
@@ -528,7 +529,6 @@ fn all_sixteen_quint_terminal_mismatches_are_retained_as_reduced_trace_regressio
 
 #[test]
 fn terminal_refusal_preserves_marked_facts_and_quantity_history_rebuild() {
-    use norn_cell::FactWriteRow;
     use norn_cell::engine::NativeEngine;
     let definition = serde_json::from_value(serde_json::json!({
         "name":"fixture.Private",
@@ -552,14 +552,14 @@ fn terminal_refusal_preserves_marked_facts_and_quantity_history_rebuild() {
         scope: "tenant/dev".into(),
         idempotency_key: Some("classified-resolution".into()),
         quantity: Some((quantity).into()),
-        writes: vec![FactWriteRow::Put {
-            object_type: "fixture.Private".into(),
-            key: "private".into(),
-            values: std::collections::BTreeMap::from([(
+        writes: vec![put_row(
+            "fixture.Private",
+            "private",
+            std::collections::BTreeMap::from([(
                 "value".into(),
                 norn_ir::RuntimeValue::from("classified"),
             )]),
-        }],
+        )],
         ..CommitBatch::default()
     };
     let first = store.commit(&mixed).expect("atomic marked resolution");

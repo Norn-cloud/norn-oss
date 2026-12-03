@@ -8,6 +8,8 @@
 //! through the kernel path (`tests/support/governed.rs`).
 
 // Shared test support, compiled once for every suite in this module.
+#[path = "../tests/builders.rs"]
+mod builders;
 #[path = "../tests/common/mod.rs"]
 mod common;
 #[cfg(feature = "native")]

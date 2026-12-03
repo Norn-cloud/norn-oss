@@ -12,6 +12,7 @@
     reason = "QUERY-ENGINE-1 engine correspondence"
 )]
 
+use crate::suites::builders::{delete_row, put_row};
 use norn_cell::test_door::TestCommit as _;
 use std::collections::BTreeMap;
 use std::io::Write as _;
@@ -229,10 +230,10 @@ fn declared(
 fn row(id: &str, input: i64, recovered: Option<i64>, at: &str, metal: &str) -> FactWriteRow {
     let exact =
         |value: i64| RuntimeValue::from(Decimal::parse(&format!("{value}e-3")).expect("scale 3"));
-    FactWriteRow::Put {
-        object_type: TYPE.into(),
-        key: id.into(),
-        values: BTreeMap::from([
+    put_row(
+        TYPE,
+        id,
+        BTreeMap::from([
             ("input".into(), exact(input)),
             (
                 "recovered".into(),
@@ -242,7 +243,7 @@ fn row(id: &str, input: i64, recovered: Option<i64>, at: &str, metal: &str) -> F
             ("occurred_at".into(), RuntimeValue::from(at)),
             ("metal".into(), RuntimeValue::from(metal)),
         ]),
-    }
+    )
 }
 
 #[test]
@@ -259,10 +260,7 @@ fn query_three_scrap_yield_engine_matches_exact_after_correction_and_retraction(
             "2026-10-23T12:00:00Z",
             "gold",
         ),
-        FactWriteRow::Delete {
-            object_type: TYPE.into(),
-            key: "SYN-MELT-15-1".into(),
-        },
+        delete_row(TYPE, "SYN-MELT-15-1"),
     ] {
         commit(&mut store, vec![write]);
         compare(&store, &engine, &plan, &context).expect("answered");
@@ -312,7 +310,7 @@ proptest::proptest! {
         for (id, edit) in edits {
             let write = match edit {
                 Some((input, metal)) => row(&format!("G{id}"), input, Some(input / 2), TIMES[0], METALS[metal]),
-                None => FactWriteRow::Delete { object_type: TYPE.into(), key: format!("G{id}") },
+                None => delete_row(TYPE, format!("G{id}")),
             };
             if store.commit(&CommitBatch {
                 world: WORLD.into(),
@@ -1372,6 +1370,7 @@ fn bulk_path_measurements() {
 /// ungrouped.
 mod snapshot {
     use super::{Engine, compare, engine};
+    use crate::suites::builders::put_row;
     use norn_cell::compute::QueryContext;
     use norn_cell::test_door::TestCommit as _;
     use norn_cell::{CellStore, CommitBatch, FactWriteRow, Model};
@@ -1475,15 +1474,15 @@ mod snapshot {
                 world: WORLD.into(),
                 scope: "synthetic".into(),
                 logical_time: CLOCK.checked_add(tick).expect("clock"),
-                writes: vec![FactWriteRow::Put {
-                    object_type: TYPE.into(),
-                    key: key.into(),
-                    values: BTreeMap::from([
+                writes: vec![put_row(
+                    TYPE,
+                    key,
+                    BTreeMap::from([
                         ("quantity".into(), quantity),
                         ("observed_at".into(), V::from(at)),
                         ("location".into(), V::from(location)),
                     ]),
-                }],
+                )],
                 ..CommitBatch::default()
             })
             .expect("version commits");
@@ -1565,6 +1564,7 @@ mod scales {
         CellStore, Decimal, FactWriteRow, QueryContext, QuestionPlan, RuntimeValue, TYPE, commit,
         compare, declared, engine,
     };
+    use crate::suites::builders::{delete_row, put_row};
     use std::collections::BTreeMap;
 
     fn by_metal(scales: [u64; 2], sum: bool) -> (CellStore, QuestionPlan, QueryContext) {
@@ -1580,10 +1580,10 @@ mod scales {
         let exact = |value: i64, scale: u64| {
             RuntimeValue::from(Decimal::parse(&format!("{value}e-{scale}")).expect("declared"))
         };
-        FactWriteRow::Put {
-            object_type: TYPE.into(),
-            key: id.into(),
-            values: BTreeMap::from([
+        put_row(
+            TYPE,
+            id,
+            BTreeMap::from([
                 ("input".into(), exact(input, scales[0])),
                 ("recovered".into(), exact(recovered, scales[1])),
                 ("loss".into(), exact(0, scales[0])),
@@ -1593,7 +1593,7 @@ mod scales {
                 ),
                 ("metal".into(), RuntimeValue::from("e\u{301}")),
             ]),
-        }
+        )
     }
 
     #[test]
@@ -1618,13 +1618,7 @@ mod scales {
                 let answer = compare(&store, &engine, &plan, &context).expect("answered");
                 assert_eq!(answer.rows.len(), 1, "{scales:?} {input} {recovered}");
             }
-            commit(
-                &mut store,
-                vec![FactWriteRow::Delete {
-                    object_type: TYPE.into(),
-                    key: id.into(),
-                }],
-            );
+            commit(&mut store, vec![delete_row(TYPE, id)]);
             let answer = compare(&store, &engine, &plan, &context).expect("answered");
             assert_eq!(answer.rows.len(), 0);
         }
@@ -1750,6 +1744,7 @@ mod scales {
 /// the exact engine's (`linked_time_question.rs` is the oracle scenario).
 mod linked_time {
     use super::{compare, engine};
+    use crate::suites::builders::{add_link, put_row};
     use norn_cell::compute::QueryContext;
     use norn_cell::test_door::TestCommit as _;
     use norn_cell::{CellStore, CommitBatch, FactWriteRow, LinkChange, Model};
@@ -1854,37 +1849,30 @@ mod linked_time {
     }
 
     fn event(key: &str, at: &str) -> FactWriteRow {
-        FactWriteRow::Put {
-            object_type: "demo.Event".into(),
-            key: key.into(),
-            values: BTreeMap::from([("occurred_at".into(), V::from(at))]),
-        }
+        put_row(
+            "demo.Event",
+            key,
+            BTreeMap::from([("occurred_at".into(), V::from(at))]),
+        )
     }
 
     fn entry(key: &str, amount: i64, side: &str) -> FactWriteRow {
-        FactWriteRow::Put {
-            object_type: "demo.Entry".into(),
-            key: key.into(),
-            values: BTreeMap::from([
+        put_row(
+            "demo.Entry",
+            key,
+            BTreeMap::from([
                 (
                     "amount".into(),
                     V::from(Decimal::parse(&amount.to_string()).expect("exact amount")),
                 ),
                 ("side".into(), V::from(side)),
             ]),
-        }
+        )
     }
 
     fn link(entry: &str, event: &str, add: bool) -> LinkChange {
         if add {
-            LinkChange::Add {
-                object_type: "demo.Entry".into(),
-                link: "event".into(),
-                source: entry.into(),
-                target: event.into(),
-                values: BTreeMap::new(),
-                target_type: None,
-            }
+            add_link("demo.Entry", "event", entry, event)
         } else {
             LinkChange::Remove {
                 object_type: "demo.Entry".into(),
@@ -2013,6 +2001,7 @@ mod linked_time {
 /// any other type.
 mod sources_pack {
     use super::{CLOCK, CellStore, CommitBatch, FactWriteRow, Model, RuntimeValue, engine, tenant};
+    use crate::suites::builders::put_row;
     use norn_cell::analytics::{ExportFormat, ExportRequest, PageRequest, ProfileRequest};
     use norn_cell::test_door::TestCommit as _;
     use norn_ir::{ArtifactEnvelope, EntityRoot};
@@ -2059,10 +2048,10 @@ mod sources_pack {
 
     fn connection(id: &str, ended: Option<&str>, read: i64) -> FactWriteRow {
         let text = |t: &str| RuntimeValue::from(t);
-        FactWriteRow::Put {
-            object_type: "source.Connection".into(),
-            key: id.into(),
-            values: BTreeMap::from([
+        put_row(
+            "source.Connection",
+            id,
+            BTreeMap::from([
                 ("id".into(), text(id)),
                 ("system".into(), text("upload")),
                 ("label".into(), text("items.csv")),
@@ -2092,7 +2081,7 @@ mod sources_pack {
                 ("source_schema_id".into(), text("")),
                 ("mapping_id".into(), text("")),
             ]),
-        }
+        )
     }
 
     #[test]
@@ -2163,6 +2152,7 @@ mod sources_pack {
 /// operation reads such a type as any other (the `label` profile fault).
 mod alias_names {
     use super::{CLOCK, CellStore, CommitBatch, FactWriteRow, Model, RuntimeValue, engine, tenant};
+    use crate::suites::builders::put_row;
     use norn_cell::analytics::{
         ExportFormat, ExportRequest, PageClause, PageKey, PageOp, PageOperand, PageRequest,
         ProfileRequest,
@@ -2243,11 +2233,7 @@ mod alias_names {
                     "at".into(),
                     RuntimeValue::from(format!("2026-11-1{i}T12:00:00Z").as_str()),
                 );
-                FactWriteRow::Put {
-                    object_type: "demo.Aliased".into(),
-                    key: format!("k{i}"),
-                    values,
-                }
+                put_row("demo.Aliased", format!("k{i}"), values)
             })
             .collect();
         store

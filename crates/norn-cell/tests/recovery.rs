@@ -13,6 +13,7 @@
 //! the commit (or, after `COMMIT`, exactly the state after it), with a ledger
 //! hash chain that verifies.
 
+use super::builders::{delete_row, put_row};
 use super::common;
 
 use norn_cell::test_door::TestCommit as _;
@@ -260,15 +261,8 @@ fn deletes_leave_tombstones_so_versions_never_repeat() {
         writes: vec![row],
         ..CommitBatch::default()
     };
-    let put = || FactWriteRow::Put {
-        object_type: "hr.Employee".to_owned(),
-        key: "E1".to_owned(),
-        values: values.clone(),
-    };
-    let delete = FactWriteRow::Delete {
-        object_type: "hr.Employee".to_owned(),
-        key: "E1".to_owned(),
-    };
+    let put = || put_row("hr.Employee", "E1", values.clone());
+    let delete = delete_row("hr.Employee", "E1");
     let version = |store: &CellStore| {
         store
             .read()
@@ -523,15 +517,8 @@ fn versions_never_repeat_across_a_type_hierarchy() {
         writes: vec![row],
         ..CommitBatch::default()
     };
-    let put = |object_type: &str| FactWriteRow::Put {
-        object_type: object_type.to_owned(),
-        key: "K".to_owned(),
-        values: customer(object_type),
-    };
-    let delete = |object_type: &str| FactWriteRow::Delete {
-        object_type: object_type.to_owned(),
-        key: "K".to_owned(),
-    };
+    let put = |object_type: &str| put_row(object_type.to_owned(), "K", customer(object_type));
+    let delete = |object_type: &str| delete_row(object_type.to_owned(), "K");
     let mut seen = vec![(0, 0)];
     let mut observe = |store: &CellStore| {
         let versions = (
