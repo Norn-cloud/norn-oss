@@ -393,6 +393,10 @@ fn every_mode_is_applied_on_the_server_and_an_unkeyed_pseudonym_redacts() {
                 .unwrap();
         assert_eq!(record.masked["email"].mode, mode);
         assert_eq!(record.values.as_ref().unwrap().get("email"), value.as_ref());
+        if secret.is_none() {
+            let document = serde_json::to_value(&record).unwrap();
+            assert_eq!(document["masked"]["email"]["mode"], "redacted");
+        }
         if value.is_none() {
             assert_eq!(record.withheld_properties, ["email"]);
         }
