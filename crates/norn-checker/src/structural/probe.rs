@@ -334,11 +334,11 @@ fn eval_expr(expr: &NormExpr, env: &ProbeEnv, budget: &mut usize) -> Option<Prob
         NormExpr::Var(slot) => env.get(slot).cloned(),
         NormExpr::Not(x) => match eval_expr(x, env, budget)? {
             ProbeValue::Bool(b) => Some(ProbeValue::Bool(!b)),
-            _ => None,
+            ProbeValue::Null | ProbeValue::Int(_) | ProbeValue::Str(_) => None,
         },
         NormExpr::Neg(x) => match eval_expr(x, env, budget)? {
             ProbeValue::Int(n) => n.checked_neg().map(ProbeValue::Int),
-            _ => None,
+            ProbeValue::Null | ProbeValue::Bool(_) | ProbeValue::Str(_) => None,
         },
         NormExpr::And(xs) => eval_bool_list(xs, true, env, budget),
         NormExpr::Or(xs) => eval_bool_list(xs, false, env, budget),
@@ -372,7 +372,7 @@ fn eval_bool_list(
         match eval_expr(x, env, budget)? {
             ProbeValue::Bool(b) if b != is_and => return Some(ProbeValue::Bool(!is_and)),
             ProbeValue::Bool(_) => {}
-            _ => return None,
+            ProbeValue::Null | ProbeValue::Int(_) | ProbeValue::Str(_) => return None,
         }
     }
     Some(ProbeValue::Bool(is_and))

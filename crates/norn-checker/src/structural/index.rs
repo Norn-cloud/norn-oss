@@ -230,19 +230,19 @@ impl StructuralIndex {
     pub fn insert(
         &mut self,
         surface: IrSurface,
-        id: String,
+        id: &str,
         graph: &StructuralGraph,
     ) -> WlFingerprint {
         let fp = wl_fingerprint(graph, DEFAULT_WL_ROUNDS);
         let key = UnitKey {
             surface,
-            id: id.clone(),
+            id: id.to_owned(),
         };
         if let Some(previous) = self.fingerprints.insert(key, fp.clone()) {
             for old_feature in &previous.features {
                 let posting_key = (surface, old_feature.clone());
                 let remove_empty = self.postings.get_mut(&posting_key).is_some_and(|ids| {
-                    ids.remove(&id);
+                    ids.remove(id);
                     ids.is_empty()
                 });
                 if remove_empty {
@@ -254,7 +254,7 @@ impl StructuralIndex {
             self.postings
                 .entry((surface, feature.clone()))
                 .or_default()
-                .insert(id.clone());
+                .insert(id.to_owned());
         }
         fp
     }

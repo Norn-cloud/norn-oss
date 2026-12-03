@@ -115,7 +115,7 @@ pub(crate) fn index_artifacts(
     }
     for trace in traces {
         let graph = trace_to_graph(trace);
-        index.insert(IrSurface::Trace, trace.id.clone(), &graph);
+        index.insert(IrSurface::Trace, &trace.id, &graph);
     }
 }
 
@@ -193,7 +193,7 @@ fn adapt_entity(
         EntityRoot::V2(v2) => {
             let graph = object_type_to_graph(&v2.object_type);
             let unit_id = v2.object_type.name.as_str().to_owned();
-            index.insert(IrSurface::Entity, unit_id.clone(), &graph);
+            index.insert(IrSurface::Entity, &unit_id, &graph);
             for inv in &v2.object_type.invariants {
                 let norm = CanonicalNormalizer::normalize(inv.expression.as_str());
                 predicates.push(ExtractedPredicate {
@@ -216,11 +216,7 @@ fn adapt_entity(
                 ));
                 graph.add_edge(root_node, p_node, "has_property");
             }
-            index.insert(
-                IrSurface::Entity,
-                iface.interface.name.as_str().to_owned(),
-                &graph,
-            );
+            index.insert(IrSurface::Entity, iface.interface.name.as_str(), &graph);
         }
         EntityRoot::V1(v1) => {
             let mut graph = StructuralGraph::default();
@@ -230,7 +226,7 @@ fn adapt_entity(
                 let f_node = graph.add_node(format!("field:{shape}"));
                 graph.add_edge(root_node, f_node, "has_field");
             }
-            index.insert(IrSurface::Entity, v1.object_kind, &graph);
+            index.insert(IrSurface::Entity, &v1.object_kind, &graph);
         }
         EntityRoot::V2Extension(_) | EntityRoot::V2PropertyTypes(_) | EntityRoot::V2Markings(_) => {
         }
@@ -343,7 +339,7 @@ fn adapt_law(
         let r_node = g.add_node(format!("resp:{:?}", law.response));
         g.add_edge(root, r_node, "response");
     }
-    index.insert(IrSurface::Law, law.id, &g);
+    index.insert(IrSurface::Law, &law.id, &g);
 }
 
 /// Surface 3: Decision / Flow (`RuleIR v2` / JDM decision tables).
@@ -356,7 +352,7 @@ fn adapt_decision(
     let mut g = StructuralGraph::default();
     let root = g.add_node("decision:jdm");
     let Some(nodes) = json_val.get("nodes").and_then(JsonValue::as_array) else {
-        index.insert(IrSurface::Decision, env.artifact_id.clone(), &g);
+        index.insert(IrSurface::Decision, &env.artifact_id, &g);
         return;
     };
     for node in nodes {
@@ -419,7 +415,7 @@ fn adapt_decision(
             });
         }
     }
-    index.insert(IrSurface::Decision, env.artifact_id.clone(), &g);
+    index.insert(IrSurface::Decision, &env.artifact_id, &g);
 }
 
 fn unary_cell_to_expr(field: &str, cell: &str) -> String {
@@ -474,7 +470,7 @@ fn adapt_action(
         let d_node = g.add_node(format!("derive:{}", norm.digest));
         g.add_edge(root, d_node, "derives");
     }
-    index.insert(IrSurface::Action, action.action_id, &g);
+    index.insert(IrSurface::Action, &action.action_id, &g);
 }
 
 /// Surface 5: Access Policy (`PolicyRoot` / `AccessIr`).
@@ -492,7 +488,7 @@ fn adapt_access(
     let PolicyRoot::Access(policy) = policy_root else {
         let mut g = StructuralGraph::default();
         g.add_node("policy:non_access");
-        index.insert(IrSurface::Access, env.artifact_id.clone(), &g);
+        index.insert(IrSurface::Access, &env.artifact_id, &g);
         return;
     };
     let mut g = StructuralGraph::default();
@@ -524,7 +520,7 @@ fn adapt_access(
             });
         }
     }
-    index.insert(IrSurface::Access, policy.policy_id, &g);
+    index.insert(IrSurface::Access, &policy.policy_id, &g);
 }
 
 /// Surface 6: Mapping (`MappingPayload`).
@@ -564,7 +560,7 @@ fn adapt_mapping(
             }
         }
     }
-    index.insert(IrSurface::Mapping, env.artifact_id.clone(), &g);
+    index.insert(IrSurface::Mapping, &env.artifact_id, &g);
 }
 
 /// Surface 7: Question / Metric (`DerivedPayload`).
@@ -593,7 +589,7 @@ fn adapt_question_metric(
             });
         }
     }
-    index.insert(IrSurface::QuestionMetric, env.artifact_id.clone(), &g);
+    index.insert(IrSurface::QuestionMetric, &env.artifact_id, &g);
 }
 
 /// Surface 8: UI (`WidgetRoot`, `#38`).
@@ -643,7 +639,7 @@ fn adapt_ui(
             g.add_edge(ux_node, f_node, "has_form");
         }
     }
-    index.insert(IrSurface::Ui, widget.widget_id, &g);
+    index.insert(IrSurface::Ui, &widget.widget_id, &g);
 }
 
 /// Surface 9: Trace (`TraceUnit`).

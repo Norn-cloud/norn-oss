@@ -246,7 +246,21 @@ fn extract_interval_box(expr: &NormExpr) -> Option<BTreeMap<usize, IntDomain>> {
             }
             Some(domains)
         }
-        atom => {
+        atom @ (NormExpr::Int(_)
+        | NormExpr::Str(_)
+        | NormExpr::Null
+        | NormExpr::Var(_)
+        | NormExpr::Not(_)
+        | NormExpr::Neg(_)
+        | NormExpr::Or(_)
+        | NormExpr::Add(_)
+        | NormExpr::Mul(_)
+        | NormExpr::Eq(..)
+        | NormExpr::Ne(..)
+        | NormExpr::Lt(..)
+        | NormExpr::Le(..)
+        | NormExpr::Call(..)
+        | NormExpr::Raw(_)) => {
             apply_interval_atom(atom, &mut domains)?;
             Some(domains)
         }
@@ -295,7 +309,19 @@ fn apply_interval_atom(atom: &NormExpr, domains: &mut BTreeMap<usize, IntDomain>
             }
             _ => None,
         },
-        _ => None,
+        NormExpr::Bool(_)
+        | NormExpr::Int(_)
+        | NormExpr::Str(_)
+        | NormExpr::Null
+        | NormExpr::Var(_)
+        | NormExpr::Not(_)
+        | NormExpr::Neg(_)
+        | NormExpr::And(_)
+        | NormExpr::Or(_)
+        | NormExpr::Add(_)
+        | NormExpr::Mul(_)
+        | NormExpr::Call(..)
+        | NormExpr::Raw(_) => None,
     }
 }
 
@@ -426,7 +452,16 @@ fn is_pure_boolean(expr: &NormExpr, vars: &mut BTreeSet<usize>) -> bool {
                 && is_pure_boolean(a, vars)
                 && is_pure_boolean(b, vars)
         }
-        _ => false,
+        NormExpr::Int(_)
+        | NormExpr::Str(_)
+        | NormExpr::Null
+        | NormExpr::Neg(_)
+        | NormExpr::Add(_)
+        | NormExpr::Mul(_)
+        | NormExpr::Lt(..)
+        | NormExpr::Le(..)
+        | NormExpr::Call(..)
+        | NormExpr::Raw(_) => false,
     }
 }
 
@@ -444,9 +479,9 @@ fn prove_exhaustive_boolean(
     let var_list: Vec<usize> = vars.into_iter().collect();
     let total = 1usize.checked_shl(u32::try_from(var_list.len()).ok()?)?;
     let slot_names = invert_var_map(&left.var_map, &right.var_map);
-    let mut seen_tt = false;
-    let mut seen_tf = false;
-    let mut seen_ft = false;
+    let mut both_true = false;
+    let mut only_left_true = false;
+    let mut only_right_true = false;
     let mut witness = None;
 
     for mask in 0..total {
@@ -462,9 +497,9 @@ fn prove_exhaustive_boolean(
             return None;
         };
         match (lv, rv) {
-            (true, true) => seen_tt = true,
+            (true, true) => both_true = true,
             (true, false) => {
-                seen_tf = true;
+                only_left_true = true;
                 if witness.is_none() {
                     witness = Some(ProbeWitness {
                         assignment: name_env(&env, &slot_names),
@@ -474,7 +509,7 @@ fn prove_exhaustive_boolean(
                 }
             }
             (false, true) => {
-                seen_ft = true;
+                only_right_true = true;
                 if witness.is_none() {
                     witness = Some(ProbeWitness {
                         assignment: name_env(&env, &slot_names),
@@ -487,7 +522,7 @@ fn prove_exhaustive_boolean(
         }
     }
 
-    let (relation, detail) = match (seen_tt, seen_tf, seen_ft) {
+    let (relation, detail) = match (both_true, only_left_true, only_right_true) {
         (_, false, false) => (
             SemanticRelation::Equivalent,
             "exhaustive boolean truth table matches on all assignments",

@@ -459,7 +459,20 @@ impl Parser<'_> {
                 }
                 Some(inner)
             }
-            _ => None,
+            Token::RParen
+            | Token::Comma
+            | Token::And
+            | Token::Or
+            | Token::Not
+            | Token::Eq
+            | Token::Ne
+            | Token::Lt
+            | Token::Le
+            | Token::Gt
+            | Token::Ge
+            | Token::Plus
+            | Token::Minus
+            | Token::Star => None,
         }
     }
 }
@@ -485,30 +498,8 @@ fn simplify_raw(ast: RawAst, depth: usize) -> RawAst {
             Box::new(simplify_raw(*a, next)),
             Box::new(RawAst::Neg(Box::new(simplify_raw(*b, next)))),
         ),
-        RawAst::Not(inner) => match simplify_raw(*inner, next) {
-            RawAst::Bool(b) => RawAst::Bool(!b),
-            RawAst::Not(x) => *x,
-            RawAst::And(a, b) => RawAst::Or(
-                Box::new(simplify_raw(RawAst::Not(a), next)),
-                Box::new(simplify_raw(RawAst::Not(b), next)),
-            ),
-            RawAst::Or(a, b) => RawAst::And(
-                Box::new(simplify_raw(RawAst::Not(a), next)),
-                Box::new(simplify_raw(RawAst::Not(b), next)),
-            ),
-            RawAst::Eq(a, b) => RawAst::Ne(a, b),
-            RawAst::Ne(a, b) => RawAst::Eq(a, b),
-            RawAst::Lt(a, b) => RawAst::Le(b, a),
-            RawAst::Le(a, b) => RawAst::Lt(b, a),
-            other => RawAst::Not(Box::new(other)),
-        },
-        RawAst::Neg(inner) => match simplify_raw(*inner, next) {
-            RawAst::Int(n) => n
-                .checked_neg()
-                .map_or_else(|| RawAst::Neg(Box::new(RawAst::Int(n))), RawAst::Int),
-            RawAst::Neg(x) => *x,
-            other => RawAst::Neg(Box::new(other)),
-        },
+        RawAst::Not(inner) => simplify_raw_not(*inner, next),
+        RawAst::Neg(inner) => simplify_raw_neg(*inner, next),
         RawAst::And(a, b) => RawAst::And(
             Box::new(simplify_raw(*a, next)),
             Box::new(simplify_raw(*b, next)),
@@ -551,6 +542,64 @@ fn simplify_raw(ast: RawAst, depth: usize) -> RawAst {
         | RawAst::Null
         | RawAst::Ident(_)
         | RawAst::Raw(_)) => leaf,
+    }
+}
+
+fn simplify_raw_not(inner: RawAst, next: usize) -> RawAst {
+    match simplify_raw(inner, next) {
+        RawAst::Bool(b) => RawAst::Bool(!b),
+        RawAst::Not(x) => *x,
+        RawAst::And(a, b) => RawAst::Or(
+            Box::new(simplify_raw(RawAst::Not(a), next)),
+            Box::new(simplify_raw(RawAst::Not(b), next)),
+        ),
+        RawAst::Or(a, b) => RawAst::And(
+            Box::new(simplify_raw(RawAst::Not(a), next)),
+            Box::new(simplify_raw(RawAst::Not(b), next)),
+        ),
+        RawAst::Eq(a, b) => RawAst::Ne(a, b),
+        RawAst::Ne(a, b) => RawAst::Eq(a, b),
+        RawAst::Lt(a, b) => RawAst::Le(b, a),
+        RawAst::Le(a, b) => RawAst::Lt(b, a),
+        other @ (RawAst::Int(_)
+        | RawAst::Str(_)
+        | RawAst::Null
+        | RawAst::Ident(_)
+        | RawAst::Neg(_)
+        | RawAst::Add(..)
+        | RawAst::Sub(..)
+        | RawAst::Mul(..)
+        | RawAst::Gt(..)
+        | RawAst::Ge(..)
+        | RawAst::Call(..)
+        | RawAst::Raw(_)) => RawAst::Not(Box::new(other)),
+    }
+}
+
+fn simplify_raw_neg(inner: RawAst, next: usize) -> RawAst {
+    match simplify_raw(inner, next) {
+        RawAst::Int(n) => n
+            .checked_neg()
+            .map_or_else(|| RawAst::Neg(Box::new(RawAst::Int(n))), RawAst::Int),
+        RawAst::Neg(x) => *x,
+        other @ (RawAst::Bool(_)
+        | RawAst::Str(_)
+        | RawAst::Null
+        | RawAst::Ident(_)
+        | RawAst::Not(_)
+        | RawAst::And(..)
+        | RawAst::Or(..)
+        | RawAst::Add(..)
+        | RawAst::Sub(..)
+        | RawAst::Mul(..)
+        | RawAst::Eq(..)
+        | RawAst::Ne(..)
+        | RawAst::Lt(..)
+        | RawAst::Le(..)
+        | RawAst::Gt(..)
+        | RawAst::Ge(..)
+        | RawAst::Call(..)
+        | RawAst::Raw(_)) => RawAst::Neg(Box::new(other)),
     }
 }
 
@@ -633,20 +682,53 @@ fn canonicalize(expr: NormExpr, depth: usize) -> NormExpr {
         NormExpr::Not(x) => match canonicalize(*x, next) {
             NormExpr::Bool(b) => NormExpr::Bool(!b),
             NormExpr::Not(inner) => *inner,
-            other => NormExpr::Not(Box::new(other)),
+            other @ (NormExpr::Int(_)
+            | NormExpr::Str(_)
+            | NormExpr::Null
+            | NormExpr::Var(_)
+            | NormExpr::Neg(_)
+            | NormExpr::And(_)
+            | NormExpr::Or(_)
+            | NormExpr::Add(_)
+            | NormExpr::Mul(_)
+            | NormExpr::Eq(..)
+            | NormExpr::Ne(..)
+            | NormExpr::Lt(..)
+            | NormExpr::Le(..)
+            | NormExpr::Call(..)
+            | NormExpr::Raw(_)) => NormExpr::Not(Box::new(other)),
         },
         NormExpr::Neg(x) => match canonicalize(*x, next) {
             NormExpr::Int(n) => n
                 .checked_neg()
                 .map_or_else(|| NormExpr::Neg(Box::new(NormExpr::Int(n))), NormExpr::Int),
             NormExpr::Neg(inner) => *inner,
-            other => NormExpr::Neg(Box::new(other)),
+            other @ (NormExpr::Bool(_)
+            | NormExpr::Str(_)
+            | NormExpr::Null
+            | NormExpr::Var(_)
+            | NormExpr::Not(_)
+            | NormExpr::And(_)
+            | NormExpr::Or(_)
+            | NormExpr::Add(_)
+            | NormExpr::Mul(_)
+            | NormExpr::Eq(..)
+            | NormExpr::Ne(..)
+            | NormExpr::Lt(..)
+            | NormExpr::Le(..)
+            | NormExpr::Call(..)
+            | NormExpr::Raw(_)) => NormExpr::Neg(Box::new(other)),
         },
         NormExpr::Call(name, args) => NormExpr::Call(
             name,
             args.into_iter().map(|a| canonicalize(a, next)).collect(),
         ),
-        leaf => leaf,
+        leaf @ (NormExpr::Bool(_)
+        | NormExpr::Int(_)
+        | NormExpr::Str(_)
+        | NormExpr::Null
+        | NormExpr::Var(_)
+        | NormExpr::Raw(_)) => leaf,
     }
 }
 
@@ -695,7 +777,21 @@ fn canon_add(items: Vec<NormExpr>, depth: usize) -> NormExpr {
                     flat.push(NormExpr::Int(n));
                 }
             }
-            other => flat.push(other),
+            other @ (NormExpr::Bool(_)
+            | NormExpr::Str(_)
+            | NormExpr::Null
+            | NormExpr::Var(_)
+            | NormExpr::Not(_)
+            | NormExpr::Neg(_)
+            | NormExpr::And(_)
+            | NormExpr::Or(_)
+            | NormExpr::Mul(_)
+            | NormExpr::Eq(..)
+            | NormExpr::Ne(..)
+            | NormExpr::Lt(..)
+            | NormExpr::Le(..)
+            | NormExpr::Call(..)
+            | NormExpr::Raw(_)) => flat.push(other),
         }
     }
     if const_sum != 0 || (flat.is_empty() && !overflowed) {
@@ -724,7 +820,21 @@ fn canon_mul(items: Vec<NormExpr>, depth: usize) -> NormExpr {
                     flat.push(NormExpr::Int(n));
                 }
             }
-            other => flat.push(other),
+            other @ (NormExpr::Bool(_)
+            | NormExpr::Str(_)
+            | NormExpr::Null
+            | NormExpr::Var(_)
+            | NormExpr::Not(_)
+            | NormExpr::Neg(_)
+            | NormExpr::And(_)
+            | NormExpr::Or(_)
+            | NormExpr::Add(_)
+            | NormExpr::Eq(..)
+            | NormExpr::Ne(..)
+            | NormExpr::Lt(..)
+            | NormExpr::Le(..)
+            | NormExpr::Call(..)
+            | NormExpr::Raw(_)) => flat.push(other),
         }
     }
     if const_prod != 1 || flat.is_empty() {

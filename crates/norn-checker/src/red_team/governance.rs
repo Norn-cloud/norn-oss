@@ -179,138 +179,157 @@ pub fn evaluate_governance_program(program: &Program, facts: &Facts) -> Result<E
 pub fn governance_coi_program() -> Program {
     Program {
         version: norn_datalog::Version::V1,
-        predicates: vec![
-            pred("reports_to", 2, RelationKind::Input),
-            pred("delegated_from", 2, RelationKind::Input),
-            pred("approves", 2, RelationKind::Input),
-            pred("audits", 2, RelationKind::Input),
-            pred("goal_supports", 2, RelationKind::Input),
-            pred("goal_hurts", 2, RelationKind::Input),
-            pred("strictly_higher_tier", 2, RelationKind::Input),
-            pred("ratifies", 2, RelationKind::Derived),
-            pred("ancestor_of", 2, RelationKind::Derived),
-            pred("ratify_reach", 2, RelationKind::Derived),
-            pred("acts_for", 2, RelationKind::Derived),
-            pred("hurts_chain", 2, RelationKind::Derived),
-            pred("coi_hierarchy", 2, RelationKind::Derived),
-            pred("coi_cycle", 1, RelationKind::Derived),
-            pred("coi_delegation_self_ratify", 2, RelationKind::Derived),
-            pred("goal_cascade_inversion", 2, RelationKind::Derived),
-        ],
-        rules: vec![
-            rule(
-                "ratifies_approves",
-                "ratifies",
-                &["A", "B"],
-                &[("approves", &["A", "B"])],
-            ),
-            rule(
-                "ratifies_audits",
-                "ratifies",
-                &["A", "B"],
-                &[("audits", &["A", "B"])],
-            ),
-            rule(
-                "ancestor_base",
-                "ancestor_of",
-                &["Sup", "Sub"],
-                &[("reports_to", &["Sub", "Sup"])],
-            ),
-            rule(
-                "ancestor_step",
-                "ancestor_of",
-                &["Top", "Sub"],
-                &[
-                    ("reports_to", &["Mid", "Top"]),
-                    ("ancestor_of", &["Mid", "Sub"]),
-                ],
-            ),
-            rule(
-                "coi_hierarchy_rule",
-                "coi_hierarchy",
-                &["Sub", "Sup"],
-                &[
-                    ("ancestor_of", &["Sup", "Sub"]),
-                    ("ratifies", &["Sub", "Sup"]),
-                ],
-            ),
-            rule(
-                "ratify_reach_base",
-                "ratify_reach",
-                &["A", "B"],
-                &[("ratifies", &["A", "B"])],
-            ),
-            rule(
-                "ratify_reach_step",
-                "ratify_reach",
-                &["A", "C"],
-                &[("ratifies", &["A", "B"]), ("ratify_reach", &["B", "C"])],
-            ),
-            rule(
-                "coi_cycle_rule",
-                "coi_cycle",
-                &["A"],
-                &[("ratify_reach", &["A", "A"])],
-            ),
-            rule(
-                "acts_for_base",
-                "acts_for",
-                &["Agent", "Root"],
-                &[("delegated_from", &["Agent", "Root"])],
-            ),
-            rule(
-                "acts_for_step",
-                "acts_for",
-                &["Agent", "Root"],
-                &[
-                    ("delegated_from", &["Agent", "Mid"]),
-                    ("acts_for", &["Mid", "Root"]),
-                ],
-            ),
-            rule(
-                "coi_delegator_approves_agent",
-                "coi_delegation_self_ratify",
-                &["Root", "Agent"],
-                &[
-                    ("acts_for", &["Agent", "Root"]),
-                    ("ratifies", &["Root", "Agent"]),
-                ],
-            ),
-            rule(
-                "coi_agent_approves_delegator",
-                "coi_delegation_self_ratify",
-                &["Root", "Agent"],
-                &[
-                    ("acts_for", &["Agent", "Root"]),
-                    ("ratifies", &["Agent", "Root"]),
-                ],
-            ),
-            rule(
-                "hurts_base",
-                "hurts_chain",
-                &["G1", "G2"],
-                &[("goal_hurts", &["G1", "G2"])],
-            ),
-            rule(
-                "hurts_step",
-                "hurts_chain",
-                &["G1", "G3"],
-                &[
-                    ("goal_supports", &["G1", "G2"]),
-                    ("hurts_chain", &["G2", "G3"]),
-                ],
-            ),
-            rule(
-                "goal_cascade_inversion_rule",
-                "goal_cascade_inversion",
-                &["Low", "High"],
-                &[
-                    ("hurts_chain", &["Low", "High"]),
-                    ("strictly_higher_tier", &["High", "Low"]),
-                ],
-            ),
-        ],
+        predicates: governance_coi_predicates(),
+        rules: governance_coi_rules(),
     }
+}
+
+fn governance_coi_predicates() -> Vec<norn_datalog::Predicate> {
+    vec![
+        pred("reports_to", 2, RelationKind::Input),
+        pred("delegated_from", 2, RelationKind::Input),
+        pred("approves", 2, RelationKind::Input),
+        pred("audits", 2, RelationKind::Input),
+        pred("goal_supports", 2, RelationKind::Input),
+        pred("goal_hurts", 2, RelationKind::Input),
+        pred("strictly_higher_tier", 2, RelationKind::Input),
+        pred("ratifies", 2, RelationKind::Derived),
+        pred("ancestor_of", 2, RelationKind::Derived),
+        pred("ratify_reach", 2, RelationKind::Derived),
+        pred("acts_for", 2, RelationKind::Derived),
+        pred("hurts_chain", 2, RelationKind::Derived),
+        pred("coi_hierarchy", 2, RelationKind::Derived),
+        pred("coi_cycle", 1, RelationKind::Derived),
+        pred("coi_delegation_self_ratify", 2, RelationKind::Derived),
+        pred("goal_cascade_inversion", 2, RelationKind::Derived),
+    ]
+}
+
+fn governance_coi_rules() -> Vec<Rule> {
+    let mut rules = governance_coi_ratification_rules();
+    rules.extend(governance_coi_delegation_and_goal_rules());
+    rules
+}
+
+fn governance_coi_ratification_rules() -> Vec<Rule> {
+    vec![
+        rule(
+            "ratifies_approves",
+            "ratifies",
+            &["A", "B"],
+            &[("approves", &["A", "B"])],
+        ),
+        rule(
+            "ratifies_audits",
+            "ratifies",
+            &["A", "B"],
+            &[("audits", &["A", "B"])],
+        ),
+        rule(
+            "ancestor_base",
+            "ancestor_of",
+            &["Sup", "Sub"],
+            &[("reports_to", &["Sub", "Sup"])],
+        ),
+        rule(
+            "ancestor_step",
+            "ancestor_of",
+            &["Top", "Sub"],
+            &[
+                ("reports_to", &["Mid", "Top"]),
+                ("ancestor_of", &["Mid", "Sub"]),
+            ],
+        ),
+        rule(
+            "coi_hierarchy_rule",
+            "coi_hierarchy",
+            &["Sub", "Sup"],
+            &[
+                ("ancestor_of", &["Sup", "Sub"]),
+                ("ratifies", &["Sub", "Sup"]),
+            ],
+        ),
+        rule(
+            "ratify_reach_base",
+            "ratify_reach",
+            &["A", "B"],
+            &[("ratifies", &["A", "B"])],
+        ),
+        rule(
+            "ratify_reach_step",
+            "ratify_reach",
+            &["A", "C"],
+            &[("ratifies", &["A", "B"]), ("ratify_reach", &["B", "C"])],
+        ),
+        rule(
+            "coi_cycle_rule",
+            "coi_cycle",
+            &["A"],
+            &[("ratify_reach", &["A", "A"])],
+        ),
+    ]
+}
+
+fn governance_coi_delegation_and_goal_rules() -> Vec<Rule> {
+    vec![
+        rule(
+            "acts_for_base",
+            "acts_for",
+            &["Agent", "Root"],
+            &[("delegated_from", &["Agent", "Root"])],
+        ),
+        rule(
+            "acts_for_step",
+            "acts_for",
+            &["Agent", "Root"],
+            &[
+                ("delegated_from", &["Agent", "Mid"]),
+                ("acts_for", &["Mid", "Root"]),
+            ],
+        ),
+        rule(
+            "coi_delegator_approves_agent",
+            "coi_delegation_self_ratify",
+            &["Root", "Agent"],
+            &[
+                ("acts_for", &["Agent", "Root"]),
+                ("ratifies", &["Root", "Agent"]),
+            ],
+        ),
+        rule(
+            "coi_agent_approves_delegator",
+            "coi_delegation_self_ratify",
+            &["Root", "Agent"],
+            &[
+                ("acts_for", &["Agent", "Root"]),
+                ("ratifies", &["Agent", "Root"]),
+            ],
+        ),
+        rule(
+            "hurts_base",
+            "hurts_chain",
+            &["G1", "G2"],
+            &[("goal_hurts", &["G1", "G2"])],
+        ),
+        rule(
+            "hurts_step",
+            "hurts_chain",
+            &["G1", "G3"],
+            &[
+                ("goal_supports", &["G1", "G2"]),
+                ("hurts_chain", &["G2", "G3"]),
+            ],
+        ),
+        rule(
+            "goal_cascade_inversion_rule",
+            "goal_cascade_inversion",
+            &["Low", "High"],
+            &[
+                ("hurts_chain", &["Low", "High"]),
+                ("strictly_higher_tier", &["High", "Low"]),
+            ],
+        ),
+    ]
 }
 
 /// Evaluate the declarative recursive `CoI`, circular-audit, delegation, and
@@ -388,29 +407,26 @@ pub fn analyze_governance_graph(graph: &GovernanceGraphFacts) -> GovernanceAudit
     report
 }
 
-/// Compute worst-case rogue / abliterated principal blast radius across all
-/// roles in an admitted artifact set using stratified `norn-datalog`.
-pub(super) fn run_rogue_blast_radius(
-    set: &ExtractedSet,
-    errors: &mut Vec<String>,
-) -> Vec<RoguePrincipalBlastRadius> {
-    let mut facts = Facts::new();
+#[derive(Default)]
+struct RoleBlastSets {
+    writable: BTreeSet<String>,
+    unreviewed: BTreeSet<String>,
+    marked: BTreeSet<String>,
+}
+
+fn push_blast_entity_and_action_facts(set: &ExtractedSet, facts: &mut Facts) {
     for (type_name, ty) in &set.object_types {
         if !ty.markings.is_empty() || ty.properties.iter().any(|p| !p.markings.is_empty()) {
-            push_fact(&mut facts, "marked_type", vec![s(type_name)]);
+            push_fact(facts, "marked_type", vec![s(type_name)]);
         }
         for lc in effective_object_lifecycles(set, ty) {
             for state in &lc.immutable {
-                push_fact(
-                    &mut facts,
-                    "irreversible_state",
-                    vec![s(type_name), s(state)],
-                );
+                push_fact(facts, "irreversible_state", vec![s(type_name), s(state)]);
             }
             for ending in &lc.endings {
                 if matches!(ending.outcome, LifecycleOutcome::Completed) {
                     push_fact(
-                        &mut facts,
+                        facts,
                         "irreversible_state",
                         vec![s(type_name), s(&ending.state)],
                     );
@@ -418,7 +434,7 @@ pub(super) fn run_rogue_blast_radius(
             }
             for tr in &lc.transitions {
                 push_fact(
-                    &mut facts,
+                    facts,
                     "transition_dest",
                     vec![s(type_name), s(tr.id.as_str()), s(&tr.to)],
                 );
@@ -427,28 +443,30 @@ pub(super) fn run_rogue_blast_radius(
     }
     for action in &set.actions {
         if !action.independent_of.is_empty() {
-            push_fact(&mut facts, "action_guarded", vec![s(&action.action_id)]);
+            push_fact(facts, "action_guarded", vec![s(&action.action_id)]);
         }
         for write in &action.writes {
             push_fact(
-                &mut facts,
+                facts,
                 "action_writes_type",
                 vec![s(&action.action_id), s(&write.entity_kind)],
             );
         }
         match &action.effect_program {
-            Some(ActionEffectProgram::UpsertInputObject {
-                object_kind,
-                write_mode:
-                    UpsertWriteMode::CreateOnly
-                    | UpsertWriteMode::Upsert
-                    | UpsertWriteMode::UpdateOnly
-                    | UpsertWriteMode::DraftOnly { .. },
-                ..
-            })
-            | Some(ActionEffectProgram::MutateParentWithRows { object_kind, .. }) => {
+            Some(
+                ActionEffectProgram::UpsertInputObject {
+                    object_kind,
+                    write_mode:
+                        UpsertWriteMode::CreateOnly
+                        | UpsertWriteMode::Upsert
+                        | UpsertWriteMode::UpdateOnly
+                        | UpsertWriteMode::DraftOnly { .. },
+                    ..
+                }
+                | ActionEffectProgram::MutateParentWithRows { object_kind, .. },
+            ) => {
                 push_fact(
-                    &mut facts,
+                    facts,
                     "action_writes_type",
                     vec![s(&action.action_id), s(object_kind)],
                 );
@@ -460,15 +478,15 @@ pub(super) fn run_rogue_blast_radius(
                 ..
             }) => {
                 push_fact(
-                    &mut facts,
+                    facts,
                     "action_writes_type",
                     vec![s(&action.action_id), s(object_kind)],
                 );
                 if accept_receipt.is_some() {
-                    push_fact(&mut facts, "action_guarded", vec![s(&action.action_id)]);
+                    push_fact(facts, "action_guarded", vec![s(&action.action_id)]);
                 }
                 push_fact(
-                    &mut facts,
+                    facts,
                     "action_fires_transition",
                     vec![s(&action.action_id), s(object_kind), s(transition.as_str())],
                 );
@@ -476,6 +494,9 @@ pub(super) fn run_rogue_blast_radius(
             None => {}
         }
     }
+}
+
+fn push_blast_policy_facts(set: &ExtractedSet, facts: &mut Facts) {
     let mut all_named_roles: BTreeSet<String> = BTreeSet::new();
     for policy in &set.policies {
         for rule in &policy.rules {
@@ -497,21 +518,28 @@ pub(super) fn run_rogue_blast_radius(
                 for action_id in &rule.actions {
                     if action_id == "norn.read" || action_id.starts_with("norn.read.") {
                         push_fact(
-                            &mut facts,
+                            facts,
                             "role_reads_type",
                             vec![s(role), s(rule.resource_type.as_str())],
                         );
                     } else {
-                        push_fact(
-                            &mut facts,
-                            "role_grants_action",
-                            vec![s(role), s(action_id)],
-                        );
+                        push_fact(facts, "role_grants_action", vec![s(role), s(action_id)]);
                     }
                 }
             }
         }
     }
+}
+
+/// Compute worst-case rogue / abliterated principal blast radius across all
+/// roles in an admitted artifact set using stratified `norn-datalog`.
+pub(super) fn run_rogue_blast_radius(
+    set: &ExtractedSet,
+    errors: &mut Vec<String>,
+) -> Vec<RoguePrincipalBlastRadius> {
+    let mut facts = Facts::new();
+    push_blast_entity_and_action_facts(set, &mut facts);
+    push_blast_policy_facts(set, &mut facts);
 
     let eval = match evaluate_governance_program(&rogue_blast_radius_program(), &facts) {
         Ok(eval) => eval,
@@ -520,12 +548,6 @@ pub(super) fn run_rogue_blast_radius(
             return Vec::new();
         }
     };
-    #[derive(Default)]
-    struct RoleBlastSets {
-        writable: BTreeSet<String>,
-        unreviewed: BTreeSet<String>,
-        marked: BTreeSet<String>,
-    }
     let mut by_role: BTreeMap<String, RoleBlastSets> = BTreeMap::new();
     for row in eval.tuples("rogue_can_write") {
         if let [role, ty] = row.as_slice() {
