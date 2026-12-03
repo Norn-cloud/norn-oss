@@ -40,6 +40,8 @@ GROUPS = (
     "native-1", "native-2", "native-3",
     "features", "wasm-target", "rivet", "lint", "authoring-wasm",
 )
+# Task groups invoked explicitly (for example by nightly.yml) but excluded from PR matrices.
+EXPLICIT_GROUPS = ("duckdb",)
 ALWAYS = {"core": ("scripts:secrets", "scripts:guards")}
 CORE_GROUP = "scripts:core-checks"
 SHARED = "rust:shared"
@@ -103,7 +105,7 @@ class Plan:
     def targets(self, group: str) -> list[str]:
         if group == "core":
             members = self.deps(CORE_GROUP)
-        elif group in GROUPS:
+        elif group in GROUPS or group in EXPLICIT_GROUPS:
             members = self.deps(f"scripts:{group}")
         else:
             raise SystemExit(f"unknown task group {group!r}")
