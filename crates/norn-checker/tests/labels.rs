@@ -404,3 +404,18 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn inline_ui_string_checks_placeholders_without_requiring_a_definition() {
+    let mut entries = json!([{
+        "target": { "kind": "uiString", "namespace": "sales", "contentHash": "abc" },
+        "label": { "en": "{count} invoices", "ar": "{count} فاتورة" },
+        "aliases": { "en": ["Invoice count"] },
+        "plural": { "en": { "one": "{count} invoice" } }
+    }]);
+    let catalog = labels("sales.labels", &entries);
+    assert!(set_codes(&[catalog], &[]).is_empty());
+    entries[0]["plural"]["en"]["one"] = json!("One invoice");
+    let catalog = labels("sales.labels", &entries);
+    assert!(codes(&check_artifact(&catalog)).contains("lexicon.validation.placeholder_mismatch"));
+}

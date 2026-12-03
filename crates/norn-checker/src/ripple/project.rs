@@ -763,6 +763,7 @@ impl<'a> Projection<'a> {
                         self.add_edge(id, owner)?;
                     }
                 }
+                LabelTarget::UiString { .. } => self.tick()?,
                 LabelTarget::Page { widget_id, .. } => {
                     self.tick()?;
                     if let Some(owner) = self.universe.widget_owners.get(widget_id) {

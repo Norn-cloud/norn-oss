@@ -18,7 +18,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_ir::labels::is_valid_locale_tag;
 use norn_ir::{
     ArtifactEnvelope, ArtifactKind, ArtifactPayload, Diagnostic as LegacyDiagnostic,
-    DiagnosticSeverity, EntityRoot, LabelCatalogRoot, LabelTarget, LocaleText, PropertyType,
+    DiagnosticSeverity, EntityRoot, GlossaryMode, JsonValue, LabelCatalogRoot, LabelEntry,
+    LabelTarget, LocaleText, PluralForms, PropertyType,
 };
 
 use crate::envelope::invalid_diagnostic;
@@ -36,10 +37,31 @@ const UNKNOWN_TARGET: &str = "labels.admission.unknown_target";
 const CONFLICTING_LABEL: &str = "labels.admission.conflicting_label";
 const MISSING_LABEL: &str = "labels.lint.missing_label";
 
+const MAX_ENTRIES: usize = 4096;
+const MAX_ALIASES_PER_LOCALE: usize = 32;
+const MAX_TEXT_BYTES: usize = 4096;
+const MAX_GLOSSARY_LOCKS: usize = 512;
+const LIMIT_EXCEEDED: &str = "labels.validation.limit_exceeded";
+const PLACEHOLDER_MISMATCH: &str = "lexicon.validation.placeholder_mismatch";
+const AMBIGUOUS_ALIAS: &str = "lexicon.lint.ambiguous_alias";
+const GLOSSARY_VIOLATION: &str = "lexicon.lint.glossary_violation";
+
 /// Decode a labels payload into its strict root, refusing non-canonical forms.
 pub(crate) fn decode(payload: &ArtifactPayload) -> Result<LabelCatalogRoot, String> {
-    let bytes = norn_canonical::canonical_json_of(&payload.to_json_value())
-        .map_err(|error| error.to_string())?;
+    let mut wire = payload.to_json_value();
+    // Both an omitted case flag and an explicit false are valid.
+    if let JsonValue::Object(fields) = &mut wire
+        && let Some(JsonValue::Array(locks)) = fields.get_mut("glossary")
+    {
+        for lock in locks {
+            if let JsonValue::Object(fields) = lock {
+                fields
+                    .entry("caseSensitive".into())
+                    .or_insert(JsonValue::Bool(false));
+            }
+        }
+    }
+    let bytes = norn_canonical::canonical_json_of(&wire).map_err(|error| error.to_string())?;
     let root: LabelCatalogRoot =
         serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
     if norn_canonical::canonical_json_of(&root).map_err(|error| error.to_string())? != bytes {
@@ -74,20 +96,21 @@ pub(crate) fn check_local(
     let mut push = |code: &str, message: String, path: String| {
         diagnostics.push(invalid_diagnostic(code, message, path, artifact_id));
     };
-    // `decode` reads the Norn1 canonical bytes, whose strings are already NFC:
-    // the form of the text as it was sent is only visible on the wire value.
-    for (path, tag, member) in non_nfc_texts(payload) {
-        push(
-            NOT_NFC,
-            format!("{member} for {tag} is not in Unicode NFC form; send the normalized text"),
-            path,
-        );
+    if !check_bound(
+        root.entries.len(),
+        MAX_ENTRIES,
+        "payload.entries",
+        &mut push,
+    ) {
+        return;
     }
+    check_wire_text(payload, &mut push);
     check_tags(
         root.required_locales.iter(),
         "payload.requiredLocales",
         &mut push,
     );
+    check_glossary(&root, &mut push);
     let mut targets = BTreeSet::new();
     for (index, entry) in root.entries.iter().enumerate() {
         let at = format!("payload.entries.{index}");
@@ -98,6 +121,7 @@ pub(crate) fn check_local(
                 format!("{at}.target"),
             );
         }
+        check_lexicon_entry(entry, &at, &mut push);
         if entry.label.0.is_empty() {
             push(
                 BLANK_TEXT,
@@ -122,22 +146,7 @@ pub(crate) fn check_local(
             check_tags(text.keys(), &format!("{at}.{member}"), &mut push);
             for (tag, value) in text {
                 let path = format!("{at}.{member}.{tag}");
-                if value.trim().is_empty() {
-                    push(
-                        BLANK_TEXT,
-                        format!("{member} for {tag} is blank"),
-                        path.clone(),
-                    );
-                }
-                if value.chars().any(is_bidi_control) {
-                    push(
-                        BIDI_CONTROL,
-                        format!(
-                            "{member} for {tag} contains a bidi embedding, override or isolate control"
-                        ),
-                        path.clone(),
-                    );
-                }
+                check_text(value, &path, &mut push);
                 if member == "description" && !labelled.contains(&tag.to_ascii_lowercase()) {
                     push(
                         UNLABELLED_LOCALE,
@@ -160,39 +169,230 @@ pub(crate) fn check_local(
     }
 }
 
-/// Every label or description whose text, as sent, is not NFC: its path, tag
-/// and member. Two canonically equivalent spellings would otherwise be
-/// admitted as different texts, and hashing would then normalize them into one.
-fn non_nfc_texts(payload: &ArtifactPayload) -> Vec<(String, String, &'static str)> {
+/// Check NFC against the wire value before canonicalization normalizes text.
+fn check_wire_text(payload: &ArtifactPayload, push: &mut impl FnMut(&str, String, String)) {
     let ArtifactPayload::Labels(labels) = payload else {
-        return Vec::new();
+        return;
     };
-    let entries = labels
-        .entries
-        .as_value()
-        .and_then(norn_ir::JsonValue::as_array);
-    let mut found = Vec::new();
+    let entries = labels.entries.as_value().and_then(JsonValue::as_array);
     for (index, entry) in entries.into_iter().flatten().enumerate() {
         let Some(entry) = entry.as_object() else {
             continue;
         };
-        for member in ["label", "description"] {
-            let texts = entry.get(member).and_then(norn_ir::JsonValue::as_object);
+        for member in ["label", "description", "aliases", "plural"] {
+            let texts = entry.get(member).and_then(JsonValue::as_object);
             for (tag, text) in texts.into_iter().flatten() {
-                if text
-                    .as_string()
-                    .is_some_and(|text| norn_canonical::nfc(text) != text)
+                if member == "aliases"
+                    && text
+                        .as_array()
+                        .is_some_and(|aliases| aliases.len() > MAX_ALIASES_PER_LOCALE)
                 {
-                    found.push((
-                        format!("payload.entries.{index}.{member}.{tag}"),
-                        tag.clone(),
-                        member,
-                    ));
+                    continue;
                 }
+                let at = format!("payload.entries.{index}.{member}.{tag}");
+                visit_text(text, at, &mut |value, path| {
+                    if check_bound(value.len(), MAX_TEXT_BYTES, &path, push)
+                        && norn_canonical::nfc(value) != value
+                    {
+                        push(
+                            NOT_NFC,
+                            format!(
+                                "{member} for {tag} is not in Unicode NFC form; send the normalized text"
+                            ),
+                            path,
+                        );
+                    }
+                });
             }
         }
     }
-    found
+}
+
+fn visit_text(text: &JsonValue, at: String, visit: &mut impl FnMut(&str, String)) {
+    if let Some(value) = text.as_string() {
+        visit(value, at);
+    } else if let Some(values) = text.as_array() {
+        for (index, value) in values.iter().enumerate() {
+            if let Some(value) = value.as_string() {
+                visit(value, format!("{at}.{index}"));
+            }
+        }
+    } else if let Some(forms) = text.as_object() {
+        for (form, value) in forms {
+            if let Some(value) = value.as_string() {
+                visit(value, format!("{at}.{form}"));
+            }
+        }
+    }
+}
+
+fn check_bound(
+    count: usize,
+    max: usize,
+    at: &str,
+    push: &mut impl FnMut(&str, String, String),
+) -> bool {
+    if count <= max {
+        return true;
+    }
+    push(
+        LIMIT_EXCEEDED,
+        format!("limit is {max}, got {count}"),
+        at.into(),
+    );
+    false
+}
+
+fn check_text(value: &str, at: &str, push: &mut impl FnMut(&str, String, String)) {
+    if value.trim().is_empty() {
+        push(BLANK_TEXT, "text must not be blank".into(), at.into());
+    }
+    if value.chars().any(is_bidi_control) {
+        push(
+            BIDI_CONTROL,
+            "text contains a bidi embedding, override or isolate control".into(),
+            at.into(),
+        );
+    }
+}
+
+fn check_lexicon_text(value: &str, at: &str, push: &mut impl FnMut(&str, String, String)) {
+    check_text(value, at, push);
+    if value
+        .chars()
+        .any(|c| matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}'))
+    {
+        push(
+            BIDI_CONTROL,
+            "text contains a bidi directional mark".into(),
+            at.into(),
+        );
+    }
+}
+
+fn check_bounded_text(value: &str, at: &str, push: &mut impl FnMut(&str, String, String)) {
+    check_bound(value.len(), MAX_TEXT_BYTES, at, push);
+    check_lexicon_text(value, at, push);
+}
+
+fn check_glossary(root: &LabelCatalogRoot, push: &mut impl FnMut(&str, String, String)) {
+    if !check_bound(
+        root.glossary.len(),
+        MAX_GLOSSARY_LOCKS,
+        "payload.glossary",
+        push,
+    ) {
+        return;
+    }
+    for (index, lock) in root.glossary.iter().enumerate() {
+        let at = format!("payload.glossary.{index}");
+        check_bounded_text(&lock.term, &format!("{at}.term"), push);
+        if let GlossaryMode::Fixed { by_locale } = &lock.mode {
+            let at = format!("{at}.mode.byLocale");
+            check_tags(by_locale.keys(), &at, push);
+            for (tag, value) in by_locale {
+                check_bounded_text(value, &format!("{at}.{tag}"), push);
+            }
+        }
+    }
+}
+
+fn plural_forms(forms: &PluralForms) -> impl Iterator<Item = (&'static str, &str)> {
+    [
+        ("zero", &forms.zero),
+        ("one", &forms.one),
+        ("two", &forms.two),
+        ("few", &forms.few),
+        ("many", &forms.many),
+        ("other", &forms.other),
+    ]
+    .into_iter()
+    .filter_map(|(name, value)| value.as_deref().map(|value| (name, value)))
+}
+
+fn check_lexicon_entry(entry: &LabelEntry, at: &str, push: &mut impl FnMut(&str, String, String)) {
+    check_tags(entry.aliases.keys(), &format!("{at}.aliases"), push);
+    for (tag, aliases) in &entry.aliases {
+        let path = format!("{at}.aliases.{tag}");
+        if check_bound(aliases.len(), MAX_ALIASES_PER_LOCALE, &path, push) {
+            for (index, alias) in aliases.iter().enumerate() {
+                check_lexicon_text(alias, &format!("{path}.{index}"), push);
+            }
+        }
+    }
+    check_tags(entry.plural.keys(), &format!("{at}.plural"), push);
+    for (tag, forms) in &entry.plural {
+        let path = format!("{at}.plural.{tag}");
+        if plural_forms(forms).next().is_none() {
+            push(
+                BLANK_TEXT,
+                "plural needs at least one form".into(),
+                path.clone(),
+            );
+        }
+        for (name, value) in plural_forms(forms) {
+            check_lexicon_text(value, &format!("{path}.{name}"), push);
+        }
+    }
+    if let LabelTarget::UiString {
+        namespace,
+        content_hash,
+    } = &entry.target
+    {
+        check_bounded_text(namespace, &format!("{at}.target.namespace"), push);
+        check_bounded_text(content_hash, &format!("{at}.target.contentHash"), push);
+        check_placeholders(entry, at, push);
+    }
+}
+
+fn reference<T>(locales: &BTreeMap<String, T>) -> Option<(&String, &T)> {
+    locales
+        .iter()
+        .find(|(tag, _)| tag.eq_ignore_ascii_case("en"))
+        .or_else(|| locales.first_key_value())
+}
+
+fn placeholders(value: &str) -> BTreeSet<&str> {
+    value
+        .split('{')
+        .skip(1)
+        .filter_map(|part| {
+            let (name, _) = part.split_once('}')?;
+            let mut chars = name.chars();
+            (chars
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                && chars.all(|c| c.is_ascii_alphanumeric() || c == '_'))
+            .then_some(name)
+        })
+        .collect()
+}
+
+fn check_placeholders(entry: &LabelEntry, at: &str, push: &mut impl FnMut(&str, String, String)) {
+    let Some((tag, label)) = reference(&entry.label.0) else {
+        return;
+    };
+    if label.len() > MAX_TEXT_BYTES {
+        return;
+    }
+    let expected = placeholders(label);
+    let mut compare = |value: &str, path: String| {
+        if value.len() <= MAX_TEXT_BYTES && placeholders(value) != expected {
+            push(
+                PLACEHOLDER_MISMATCH,
+                format!("placeholder set must match the {tag} label: {expected:?}"),
+                path,
+            );
+        }
+    };
+    for (tag, label) in &entry.label.0 {
+        compare(label, format!("{at}.label.{tag}"));
+    }
+    for (tag, forms) in &entry.plural {
+        for (name, value) in plural_forms(forms) {
+            compare(value, format!("{at}.plural.{tag}.{name}"));
+        }
+    }
 }
 
 fn check_tags<'a>(
@@ -443,14 +643,15 @@ pub(crate) fn check_label_set<'a>(
     }
     let declared = declared_targets(artifacts.iter().chain(base));
     let mut findings = missing_labels(&declared, &installed, &catalogs);
-    let mut owners: BTreeMap<(String, String), &str> = BTreeMap::new();
-    let mut sorted: Vec<_> = catalogs.iter().collect();
-    sorted.sort_by(|a, b| (&a.0.artifact_id, &a.0.version).cmp(&(&b.0.artifact_id, &b.0.version)));
-    for (artifact, root) in sorted {
+    lint_lexicon(&installed, &catalogs, &mut findings);
+    let mut owners: BTreeMap<(&LabelTarget, String), &str> = BTreeMap::new();
+    for (artifact, root) in &catalogs {
         let visible = declared_targets(views.of(artifact).pool().iter());
         for (index, entry) in root.entries.iter().enumerate() {
             let key = entry.target.key();
-            if !visible.contains(&entry.target) {
+            if !matches!(entry.target, LabelTarget::UiString { .. })
+                && !visible.contains(&entry.target)
+            {
                 findings.push(finding(
                     UNKNOWN_TARGET,
                     format!(
@@ -461,7 +662,7 @@ pub(crate) fn check_label_set<'a>(
                 ));
             }
             for tag in entry.label.0.keys() {
-                let slot = (key.clone(), tag.to_ascii_lowercase());
+                let slot = (&entry.target, tag.to_ascii_lowercase());
                 match owners.get(&slot) {
                     Some(owner) if *owner != artifact.artifact_id => findings.push(finding(
                         CONFLICTING_LABEL,
@@ -478,6 +679,143 @@ pub(crate) fn check_label_set<'a>(
         }
     }
     findings
+}
+
+fn normalized_alias(alias: &str) -> String {
+    let folded: String = norn_canonical::nfc(alias)
+        .to_lowercase()
+        .chars()
+        .filter_map(|c| {
+            Some(match c {
+                '\u{064b}'..='\u{065f}' | '\u{0670}' => return None,
+                'أ' | 'إ' | 'آ' => 'ا',
+                'ة' => 'ه',
+                'ى' => 'ي',
+                _ => c,
+            })
+        })
+        .collect();
+    folded.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn lint_lexicon(
+    installed: &[(&ArtifactEnvelope, LabelCatalogRoot)],
+    catalogs: &[(&ArtifactEnvelope, LabelCatalogRoot)],
+    findings: &mut Vec<Diagnostic>,
+) {
+    let layers = || installed.iter().chain(catalogs).map(|(_, root)| root);
+    if !layers().any(|root| {
+        !root.glossary.is_empty() || root.entries.iter().any(|entry| !entry.aliases.is_empty())
+    }) {
+        return;
+    }
+    lint_aliases(layers(), findings);
+    let glossary = norn_ir::labels::resolve_glossary(layers());
+    if glossary.is_empty() {
+        return;
+    }
+    for (target, locales) in norn_ir::labels::resolve(layers()) {
+        let Some((reference_tag, reference_label)) = reference(&locales) else {
+            continue;
+        };
+        for lock in &glossary {
+            let contains = |text: &str, term: &str| {
+                if lock.case_sensitive {
+                    text.contains(term)
+                } else {
+                    text.to_lowercase().contains(&term.to_lowercase())
+                }
+            };
+            if lock.term.trim().is_empty() || !contains(&reference_label.label, &lock.term) {
+                continue;
+            }
+            for (tag, label) in locales.iter().filter(|(tag, _)| *tag != reference_tag) {
+                let expected = match &lock.mode {
+                    GlossaryMode::DoNotTranslate => Some(lock.term.as_str()),
+                    GlossaryMode::Fixed { by_locale } => by_locale
+                        .iter()
+                        .find(|(locale, _)| locale.eq_ignore_ascii_case(tag))
+                        .map(|(_, value)| value.as_str()),
+                };
+                if let Some(term) = expected
+                    && !contains(&label.label, term)
+                {
+                    findings.push(lexicon_warning(
+                        GLOSSARY_VIOLATION,
+                        format!(
+                            "{} label in {tag} is missing the locked translation {term:?}",
+                            target.key()
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+}
+
+fn lint_aliases<'a>(
+    layers: impl Iterator<Item = &'a LabelCatalogRoot>,
+    findings: &mut Vec<Diagnostic>,
+) {
+    // A replacement label clears earlier aliases in that locale. Alias-only
+    // locales also participate, even when there is no label to render there.
+    let mut effective = BTreeMap::new();
+    for entry in layers.flat_map(|layer| &layer.entries) {
+        let locales = effective.entry(&entry.target).or_insert_with(BTreeMap::new);
+        for tag in entry.label.0.keys() {
+            locales.remove(&tag.to_ascii_lowercase());
+        }
+        for (tag, aliases) in &entry.aliases {
+            locales.insert(tag.to_ascii_lowercase(), aliases);
+        }
+    }
+
+    let mut owners = BTreeMap::new();
+    for (target, locales) in effective {
+        let scope = match target {
+            LabelTarget::ObjectType { .. } => None,
+            LabelTarget::Property { object_type, .. } => Some(object_type.as_str()),
+            LabelTarget::EnumValue { .. }
+            | LabelTarget::Action { .. }
+            | LabelTarget::Rule { .. }
+            | LabelTarget::Law { .. }
+            | LabelTarget::Page { .. }
+            | LabelTarget::UiString { .. } => continue,
+        };
+        for (tag, aliases) in locales {
+            let normalized: BTreeSet<_> = aliases
+                .iter()
+                .map(|alias| normalized_alias(alias))
+                .collect();
+            for alias in normalized.into_iter().filter(|alias| !alias.is_empty()) {
+                let slot = (scope, tag.clone(), alias);
+                let first = *owners.entry(slot.clone()).or_insert(target);
+                if first != target {
+                    findings.push(lexicon_warning(
+                        AMBIGUOUS_ALIAS,
+                        format!(
+                            "{} and {} share alias {:?} in {tag}",
+                            first.key(),
+                            target.key(),
+                            slot.2
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+}
+
+fn lexicon_warning(code: &str, message: String) -> Diagnostic {
+    Diagnostic {
+        witness: None,
+        code: DiagnosticCode::new(code),
+        severity: DiagnosticSeverity::Warning,
+        message,
+        span: None,
+        artifact_id: None,
+        remediation: Some(norn_ir::DiagnosticRemediation::FixDefinition),
+    }
 }
 
 /// LABEL-COVERAGE-1: for every locale an installed or candidate catalog

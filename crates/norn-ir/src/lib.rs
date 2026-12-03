@@ -45,7 +45,9 @@ pub mod defined_concept;
 pub mod definition_catalog;
 pub use defined_concept::DefinedConceptRoot;
 pub mod labels;
-pub use labels::{LabelCatalogRoot, LabelEntry, LabelReview, LabelTarget};
+pub use labels::{
+    GlossaryLock, GlossaryMode, LabelCatalogRoot, LabelEntry, LabelReview, LabelTarget, PluralForms,
+};
 pub mod model;
 pub use model::{
     ContractRule, ModelContract, ModelInput, ModelMethod, ModelOutput, ModelPredictions, ModelRoot,
@@ -1444,7 +1446,8 @@ define_payload_root!(
             entries => "entries" as Vec<LabelEntry>
         }
         optional {
-            required_locales => "requiredLocales" as Vec<String>
+            required_locales => "requiredLocales" as Vec<String>,
+            glossary => "glossary" as Vec<GlossaryLock>
         }
     }
 );

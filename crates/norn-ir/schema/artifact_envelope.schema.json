@@ -4996,6 +4996,71 @@
         }
       ]
     },
+    "GlossaryLock": {
+      "description": "A term whose rendering is locked.",
+      "type": "object",
+      "properties": {
+        "caseSensitive": {
+          "description": "Whether matching distinguishes letter case.",
+          "type": "boolean",
+          "default": false
+        },
+        "mode": {
+          "description": "The rule applied to translations.",
+          "$ref": "#/$defs/GlossaryMode"
+        },
+        "term": {
+          "description": "The term in the reference label.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "term",
+        "mode"
+      ]
+    },
+    "GlossaryMode": {
+      "description": "How a glossary term is rendered across locales.",
+      "oneOf": [
+        {
+          "description": "Keep the reference term in all translations.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "do_not_translate"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "Use the specified translation in each listed locale.",
+          "type": "object",
+          "properties": {
+            "byLocale": {
+              "description": "Locked translations by locale tag.",
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "fixed"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "byLocale"
+          ]
+        }
+      ]
+    },
     "GroupKey": {
       "description": "One grouping key.",
       "type": "object",
@@ -6252,6 +6317,16 @@
       "description": "Labels for one target.",
       "type": "object",
       "properties": {
+        "aliases": {
+          "description": "Alternative names per locale.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
         "description": {
           "description": "Longer human-readable description per BCP 47 tag.",
           "anyOf": [
@@ -6266,6 +6341,13 @@
         "label": {
           "description": "Short human-readable name per BCP 47 tag; at least one, none blank.",
           "$ref": "#/$defs/LocaleText"
+        },
+        "plural": {
+          "description": "Cardinal plural forms per locale.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/PluralForms"
+          }
         },
         "review": {
           "description": "Review state per BCP 47 tag; a tag that is not listed is reviewed.\nEvery listed tag must have a label.",
@@ -6444,6 +6526,28 @@
             "widgetId",
             "pageId"
           ]
+        },
+        {
+          "description": "A UI string declared inline in this catalog.",
+          "type": "object",
+          "properties": {
+            "contentHash": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "uiString"
+            },
+            "namespace": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "namespace",
+            "contentHash"
+          ]
         }
       ]
     },
@@ -6463,6 +6567,13 @@
           "type": "object",
           "additionalProperties": {
             "$ref": "#/$defs/JsonValue"
+          }
+        },
+        "glossary": {
+          "description": "Locked glossary terms contributed by this layer.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GlossaryLock"
           }
         },
         "labelsVersion": {
@@ -9585,6 +9696,55 @@
         "targetEntities",
         "mapping"
       ]
+    },
+    "PluralForms": {
+      "description": "Locale-specific cardinal plural forms.",
+      "type": "object",
+      "properties": {
+        "few": {
+          "description": "The `few` plural category.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "many": {
+          "description": "The `many` plural category.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "one": {
+          "description": "The `one` plural category.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "other": {
+          "description": "The `other` plural category.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "two": {
+          "description": "The `two` plural category.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "zero": {
+          "description": "The `zero` plural category.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
     },
     "PolicyObligation": {
       "description": "One obligation of an [`ObligationPolicyRoot`].",

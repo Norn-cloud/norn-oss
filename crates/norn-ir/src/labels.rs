@@ -52,6 +52,11 @@ pub enum LabelTarget {
     Law { law_id: String },
     /// A page of a widget UX contract.
     Page { widget_id: String, page_id: String },
+    /// A UI string declared inline in this catalog.
+    UiString {
+        namespace: String,
+        content_hash: String,
+    },
 }
 
 impl LabelTarget {
@@ -75,6 +80,10 @@ impl LabelTarget {
             Self::Rule { rule_id } => format!("rule:{rule_id}"),
             Self::Law { law_id } => format!("law:{law_id}"),
             Self::Page { widget_id, page_id } => format!("page:{widget_id}/{page_id}"),
+            Self::UiString {
+                namespace,
+                content_hash,
+            } => format!("uiString:{namespace}/{content_hash}"),
         }
     }
 }
@@ -88,6 +97,61 @@ pub enum LabelReview {
     NeedsReview,
     /// Reviewed by a person. The default when a locale has no review entry.
     Reviewed,
+}
+
+/// Locale-specific cardinal plural forms.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PluralForms {
+    /// The `zero` plural category.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zero: Option<String>,
+    /// The `one` plural category.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub one: Option<String>,
+    /// The `two` plural category.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub two: Option<String>,
+    /// The `few` plural category.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub few: Option<String>,
+    /// The `many` plural category.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub many: Option<String>,
+    /// The `other` plural category.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other: Option<String>,
+}
+
+/// How a glossary term is rendered across locales.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum GlossaryMode {
+    /// Keep the reference term in all translations.
+    DoNotTranslate,
+    /// Use the specified translation in each listed locale.
+    Fixed {
+        /// Locked translations by locale tag.
+        by_locale: BTreeMap<String, String>,
+    },
+}
+
+/// A term whose rendering is locked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GlossaryLock {
+    /// The term in the reference label.
+    pub term: String,
+    /// The rule applied to translations.
+    pub mode: GlossaryMode,
+    /// Whether matching distinguishes letter case.
+    #[serde(default)]
+    pub case_sensitive: bool,
 }
 
 /// Labels for one target.
@@ -105,6 +169,12 @@ pub struct LabelEntry {
     /// Every listed tag must have a label.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub review: BTreeMap<String, LabelReview>,
+    /// Alternative names per locale.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub aliases: BTreeMap<String, Vec<String>>,
+    /// Cardinal plural forms per locale.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub plural: BTreeMap<String, PluralForms>,
 }
 
 /// The strict payload of a `labels` artifact.
@@ -121,6 +191,9 @@ pub struct LabelCatalogRoot {
     /// (`labels.lint.missing_label`), never refused. Omitted when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub required_locales: Vec<String>,
+    /// Locked glossary terms contributed by this layer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub glossary: Vec<GlossaryLock>,
     /// Reserved versioned extension slots, as on other artifact roots.
     #[serde(
         default,
@@ -147,6 +220,10 @@ pub struct ResolvedLabel {
     pub description: Option<String>,
     /// The winning layer's review state for this locale.
     pub review: LabelReview,
+    /// The winning layer's aliases for this locale.
+    pub aliases: Vec<String>,
+    /// The winning layer's plural forms for this locale.
+    pub plural: Option<PluralForms>,
 }
 
 /// Resolved labels: target → locale tag → label.
@@ -155,7 +232,7 @@ pub type ResolvedLabels = BTreeMap<LabelTarget, BTreeMap<String, ResolvedLabel>>
 /// Resolve layered catalogs, lowest precedence first (the installed base,
 /// then each downstream layer). For one target and locale (compared ignoring
 /// case), the last layer that labels it supplies the label, description and
-/// review state together; a locale no later layer labels keeps its earlier
+/// review state, aliases and plural forms together; a locale no later layer labels keeps its earlier
 /// label, so layering never drops a locale. Within one layer, admission
 /// refuses a target that is labelled twice in one locale.
 #[must_use]
@@ -183,6 +260,10 @@ pub fn resolve<'a>(layers: impl IntoIterator<Item = &'a LabelCatalogRoot>) -> Re
                         label: label.clone(),
                         description,
                         review,
+                        aliases: lookup_locale(&entry.aliases, tag)
+                            .cloned()
+                            .unwrap_or_default(),
+                        plural: lookup_locale(&entry.plural, tag).cloned(),
                     },
                 );
             }
@@ -191,11 +272,29 @@ pub fn resolve<'a>(layers: impl IntoIterator<Item = &'a LabelCatalogRoot>) -> Re
     resolved
 }
 
+fn lookup_locale<'a, T>(map: &'a BTreeMap<String, T>, tag: &str) -> Option<&'a T> {
+    map.iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(tag))
+        .map(|(_, value)| value)
+}
+
+/// Union glossary terms in lexical order, with the last layer winning by term.
+#[must_use]
+pub fn resolve_glossary<'a>(
+    layers: impl IntoIterator<Item = &'a LabelCatalogRoot>,
+) -> Vec<GlossaryLock> {
+    let locks: BTreeMap<_, _> = layers
+        .into_iter()
+        .flat_map(|layer| &layer.glossary)
+        .map(|lock| (lock.term.as_str(), lock))
+        .collect();
+    locks.into_values().cloned().collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use proptest::prelude::*;
-
     fn target() -> impl Strategy<Value = LabelTarget> {
         prop_oneof![
             "[a-z]{1,3}\\.[A-Z][a-z]{0,3}"
@@ -209,7 +308,6 @@ mod tests {
             "[a-z.]{1,6}".prop_map(|action_id| LabelTarget::Action { action_id }),
         ]
     }
-
     fn layer() -> impl Strategy<Value = LabelCatalogRoot> {
         let locale = prop::sample::select(vec!["en", "EN", "ar", "ar-EG", "AR-eg", "fr"]);
         let entry = (
@@ -230,15 +328,17 @@ mod tests {
                 label: LocaleText(label),
                 description: None,
                 review,
+                aliases: BTreeMap::new(),
+                plural: BTreeMap::new(),
             });
         prop::collection::vec(entry, 0..6).prop_map(|entries| LabelCatalogRoot {
             labels_version: crate::IrVersion01::V0_1,
             entries,
             required_locales: Vec::new(),
+            glossary: Vec::new(),
             extensions: None,
         })
     }
-
     proptest! {
         /// LABEL-LOCALE-1: the last layer that labels a target in a locale wins,
         /// and every labelled (target, locale) survives layering.
