@@ -34,8 +34,6 @@
 
 use std::path::{Path, PathBuf};
 
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use ed25519_dalek::{Signer, SigningKey};
 use norn_api::provision::PROVISION_PATH;
 use norn_api::scope::CellScope;
 use norn_cell::StoreOptions;
@@ -48,13 +46,14 @@ use norn_cell_do::server::{Request, Response};
 use norn_cell_do::tenant::Tenant;
 use serde_json::{Value, json};
 
+use super::provision::{jwks, sign_bearer};
 use super::tools_list;
 
 const ISSUER: &str = "https://studio-preview.example";
-const NOW: u64 = 1_800_000_000;
-const QUERY: &str = "orgId=org_a&environmentId=prod";
-const CORRECT: &str = "docs.scanned_document.correct";
-const LAWS: [&str; 2] = [
+pub(crate) const NOW: u64 = 1_800_000_000;
+pub(crate) const QUERY: &str = "orgId=org_a&environmentId=prod";
+pub(crate) const CORRECT: &str = "docs.scanned_document.correct";
+pub(crate) const LAWS: [&str; 2] = [
     "canon.ItemizedDocument.total_matches_lines",
     "docs.ScannedDocument.total_matches_ledger",
 ];
@@ -63,26 +62,11 @@ const HANDLE_KEY: [u8; 32] = [7; 32];
 /// journal entry's amount.
 const LEDGER: &str = "docs.ScannedDocument.total_matches_ledger";
 
-fn key() -> SigningKey {
-    SigningKey::from_bytes(&[1; 32])
-}
-
-fn jwks() -> String {
-    json!({ "keys": [{ "kty": "OKP", "crv": "Ed25519", "alg": "EdDSA", "kid": "k1",
-                       "x": URL_SAFE_NO_PAD.encode(key().verifying_key().as_bytes()) }] })
-    .to_string()
-}
-
-fn user(role: &str) -> String {
-    let claims = json!({ "iss": ISSUER, "aud": "norn-host", "sub": format!("user-{role}"),
+pub(crate) fn user(role: &str) -> String {
+    sign_bearer(
+        &json!({ "iss": ISSUER, "aud": "norn-host", "sub": format!("user-{role}"),
             "iat": NOW - 10, "exp": NOW + 290,
-            "norn": { "kind": "user", "org": "org_a", "role": role, "amr": "password" } });
-    let head = URL_SAFE_NO_PAD.encode(json!({ "alg": "EdDSA", "kid": "k1" }).to_string());
-    let body = URL_SAFE_NO_PAD.encode(claims.to_string());
-    let signature = key().sign(format!("{head}.{body}").as_bytes());
-    format!(
-        "Bearer {head}.{body}.{}",
-        URL_SAFE_NO_PAD.encode(signature.to_bytes())
+            "norn": { "kind": "user", "org": "org_a", "role": role, "amr": "password" } }),
     )
 }
 
@@ -93,7 +77,7 @@ fn scope() -> CellScope {
     }
 }
 
-fn root() -> PathBuf {
+pub(crate) fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
@@ -145,13 +129,13 @@ fn documents() -> Vec<Value> {
     documents
 }
 
-struct Cell {
+pub(crate) struct Cell {
     tenant: Tenant<NativeEngine>,
     tokens: TokenPrincipals,
 }
 
 impl Cell {
-    fn call(&mut self, path: &str, auth: &str, body: &str) -> Response {
+    pub(crate) fn call(&mut self, path: &str, auth: &str, body: &str) -> Response {
         self.tenant.handle(
             &self.tokens,
             &Request {
@@ -165,12 +149,33 @@ impl Cell {
         )
     }
 
-    /// A correction of INV-1042's total to `total` by `role`.
-    fn correct(&mut self, role: &str, total: &str) -> (u16, Value) {
-        let body = json!({ "idempotencyKey": format!("inv-0042-{role}-{total}"),
-            "input": { "id": "SCAN-INV-1042", "currency": "USD", "total": total,
+    pub(crate) fn read(&mut self, role: &str, path: &str, query: &str) -> Response {
+        let auth = user(role);
+        let query = format!("{QUERY}{query}");
+        self.tenant.handle(
+            &self.tokens,
+            &Request {
+                method: "GET",
+                path,
+                query: &query,
+                authorization: Some(&auth),
+                now: NOW,
+                body: "",
+            },
+        )
+    }
+
+    pub(crate) fn correct_doc(
+        &mut self,
+        id: &str,
+        key_prefix: &str,
+        role: &str,
+        total: &str,
+    ) -> (u16, Value) {
+        let body = json!({ "idempotencyKey": format!("{key_prefix}-{role}-{total}"),
+            "input": { "id": id, "currency": "USD", "total": total,
                        "correction_reason": "typo",
-                       "correction_evidence": "SCAN-INV-1042~total" } });
+                       "correction_evidence": format!("{id}~total") } });
         let response = self.call(
             &format!("/v1/actions/{CORRECT}"),
             &user(role),
@@ -181,11 +186,16 @@ impl Cell {
             serde_json::from_str(&response.body).unwrap_or(Value::Null),
         )
     }
+
+    /// A correction of INV-1042's total to `total` by `role`.
+    fn correct(&mut self, role: &str, total: &str) -> (u16, Value) {
+        self.correct_doc("SCAN-INV-1042", "inv-0042", role, total)
+    }
 }
 
 /// A tenant cell provisioned by its owner with the documents pack, its scans
 /// loaded by an admin through the cell's own mapping.
-fn loaded(path: &Path) -> Cell {
+pub(crate) fn loaded(path: &Path) -> Cell {
     loaded_with(path, Some(&HANDLE_KEY))
 }
 

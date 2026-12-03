@@ -40,7 +40,13 @@ fn fixture(system: &str) -> Value {
     .expect("json")
 }
 /// Source versions order lexicographically; the snapshot precedes numbered events.
-fn retain_in(cell: &mut Cell, system: &str, row: &Value, event: &str, partition: &str) -> String {
+pub(crate) fn retain_in(
+    cell: &mut Cell,
+    system: &str,
+    row: &Value,
+    event: &str,
+    partition: &str,
+) -> String {
     let record = &row["record"];
     let alias = record
         .get("name")

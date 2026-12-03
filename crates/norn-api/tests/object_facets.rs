@@ -30,13 +30,13 @@ const TYPE: &str = "test.Node";
 /// The row `few` may not see at all.
 const HIDDEN: &str = "h";
 
-fn physical() -> CellScope {
+pub(crate) fn physical() -> CellScope {
     CellScope {
         org_id: "org_demo".into(),
         environment_id: "dev".into(),
     }
 }
-fn scope() -> ScopeQuery {
+pub(crate) fn scope() -> ScopeQuery {
     ScopeQuery {
         org_id: Some("org_demo".into()),
         environment_id: Some("dev".into()),
@@ -45,7 +45,7 @@ fn scope() -> ScopeQuery {
 
 /// `full` reads everything; `few` everything but [`HIDDEN`]; `pop` every
 /// row's existence and no value; `nosrc` existence and values, no sources.
-struct Policy;
+pub(crate) struct Policy;
 impl Authorizer for Policy {
     fn authorize(&self, _: &AccessRequest<'_>) -> Result<(), Refusal> {
         Ok(())

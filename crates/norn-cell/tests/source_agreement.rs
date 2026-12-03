@@ -13,7 +13,6 @@
 //! answer's own frontier and only where the reader may see both versions.
 
 use norn_cell::compute::QueryContext;
-use norn_cell::mapping_bundle::MappingInput;
 use norn_cell::source_agreement::{SourceDisagreementCount, SourceDisagreementCounts};
 use norn_cell::{CellStore, InstalledDefinitionInput, MAIN_WORLD, Model, SqliteCell, StoreOptions};
 use norn_checker::entity_scopes::ScopedView;
@@ -22,7 +21,7 @@ use norn_ir::{
     ArtifactEnvelope, DataQualityFindingStatus, DataQualityOutcome, InterfaceDef, LawRoot,
     ObjectTypeDef, PropertyTypeDef, QuestionIR, RuntimeObject, RuntimeValue,
 };
-use norn_kernel::{ObservationEvent, ObservationId, Observed};
+use norn_kernel::ObservationEvent;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -160,51 +159,7 @@ fn fixture(system: &str) -> Value {
     )
     .expect("json")
 }
-/// Source versions order lexicographically; the snapshot precedes numbered events.
-fn retain_in(cell: &mut Cell, system: &str, row: &Value, event: &str, partition: &str) -> String {
-    let record = &row["record"];
-    let alias = record
-        .get("name")
-        .or_else(|| record.get("id"))
-        .expect("source alias")
-        .as_str()
-        .map_or_else(|| record["id"].to_string(), str::to_owned);
-    let payload = RuntimeValue::from_json(record.clone()).expect("payload");
-    let digest = norn_ir::canonical::HashProfile::Norn1
-        .hash_json(serde_json::to_string(&payload).expect("json"))
-        .expect("digest");
-    let source = format!("synthetic-{system}");
-    let delivery = cell
-        .store()
-        .export_commit_count()
-        .expect("delivery metadata");
-    let raw = Observed {
-        id: ObservationId(format!("delivery-{event}-{delivery}")),
-        provenance: norn_kernel::Provenance {
-            source: source.clone(),
-            source_id: alias.clone(),
-            mapping_version: "synthetic/1".into(),
-            observed_at: norn_kernel::LogicalTime::from_millis(
-                1_793_702_400_000u64
-                    .checked_add(delivery)
-                    .expect("test clock"),
-            ),
-        },
-        input: norn_ir::runtime_object! {
-            "contract"=>"norn.raw_observation/v1", "source"=>source, "source_id"=>alias,
-            "event_id"=>event, "source_version"=>if event == "snapshot" { "0" } else { event }, "pipeline_version"=>"synthetic/1", "kind"=>"upsert", "extracted_at"=>1_793_702_400_000u64, "payload"=>payload, "payload_digest"=>digest,
-        },
-    };
-    let input = MappingInput {
-        mapping: format!("{system}.three.mapping"),
-        dataset: row["dataset"].as_str().expect("dataset").into(),
-        connector_instance: "demo".into(),
-        partition: partition.into(),
-        recorded_at: norn_ir::provenance::UtcTimestamp("2026-11-03T00:00:00Z".into()),
-    };
-    let (id, _) = cell.inject_mapping_bundle(&raw, &input).expect("capture");
-    id
-}
+use super::mapping_links::retain_in;
 
 fn capture(cell: &mut Cell, system: &str, row: &Value, event: &str) -> String {
     let id = retain_in(cell, system, row, event, "snapshot");
