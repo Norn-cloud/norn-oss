@@ -529,7 +529,6 @@ function ListRows({
     if (selection === "none") return
     if (reconciled.changed) setSelectedIds(reconciled.ids)
     scope.runtime.setSelection?.(dataBindingId, reconciled.records, reconciled.ids)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selection, dataBindingId, reconciledKey, reconciled.changed])
 
   if (rows.length === 0) return <p className={MUTED} data-rows="0">No records.</p>
@@ -1505,7 +1504,6 @@ function FormNode({ scope, node, formId }: { readonly scope: PageScope; readonly
       setPinnedRecord(liveBaselineRecord)
       scope.runtime.setDraft?.(form.formId, buildFormDraftPayload(formFields, prefillSnapshot), liveBaselineRecord)
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [prefillKey, liveBaselineKey, liveSecurityKey, dirty])
 
   // Do not mount interactive edit inputs or allow submission before the initial baseline record loads.
