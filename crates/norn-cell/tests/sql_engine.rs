@@ -738,7 +738,7 @@ fn full_range_integers_round_trip_without_crossing_the_seam_as_integers() {
     reason = "keeps long-identifier object, link, and dump reads together"
 )]
 fn long_integer_columns_remain_readable_in_objects_links_and_dump() {
-    use norn_cell::{CellStore, CommitBatch, MAIN_WORLD};
+    use norn_cell::{CellStore, CommitBatch, LinkChange, MAIN_WORLD};
     use norn_ir::RuntimeValue as Value;
     use serde_json::json;
     use std::collections::BTreeMap;
