@@ -9,7 +9,7 @@
 //! Pilot contracts: derive before reading/validating/writing, synchronous
 //! cross-object validation, CAS, and original-evidence replay.
 
-use crate::support::{demo_scope, main_turn, put_fact};
+use crate::support::{Cell, demo_scope, main_turn, new_cell, put_commit, put_fact};
 use std::cell::RefCell;
 use std::convert::Infallible;
 
@@ -18,16 +18,13 @@ use norn_kernel::cell_host::{BoundedFact, JsonObject};
 use norn_kernel::{
     ACTION_CALL_TYPE, ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionDenial,
     ActionOutcome, ActionReadAuthzRequest, ActionReadTypeAuthzRequest, ActionRefusal, CellCommit,
-    CellHost, Command, CommitError, CommitReceipt, DueTimer, FactEvent, FactExpectation, FactKey,
-    FactState, FactVersion, LinkKey, LinkReadTarget, LinkState, Observed, Performed, TypeCatalog,
+    CellHost, CommitError, CommitReceipt, DueTimer, FactEvent, FactExpectation, FactKey, FactState,
+    FactVersion, LinkKey, LinkReadTarget, LinkState, Observed, Performed, TypeCatalog,
     commit_action,
 };
-use norn_testkit::cell_host::MemoryCell;
 use serde_json::json;
 
 use super::support::AllowAll as Allow;
-
-type Cell = MemoryCell<FactEvent, JsonObject, JsonObject>;
 
 fn object(value: serde_json::Value) -> JsonObject {
     serde_json::from_value(value).expect("exact fixture object")
@@ -101,9 +98,8 @@ fn invocation(action: &ActionRoot) -> ActionCall<'_> {
 
 fn put(cell: &mut Cell, key: FactKey, values: JsonObject) {
     let expected = cell.load(&key).expect("current version").version;
-    let mut commit = CellCommit::empty();
-    commit.writes.push(put_fact(key, expected, values));
-    cell.commit(commit).expect("seed/update commit");
+    cell.commit(put_commit(key, expected, values))
+        .expect("seed/update commit");
 }
 
 fn season(active: bool, brand: &str) -> JsonObject {
@@ -111,7 +107,7 @@ fn season(active: bool, brand: &str) -> JsonObject {
 }
 
 fn cell() -> Cell {
-    let mut cell = Cell::new(|command: &Command<JsonObject>| command.payload.clone());
+    let mut cell = new_cell();
     put(
         &mut cell,
         FactKey::new("fashion.Season", "SS26"),
@@ -223,9 +219,11 @@ fn replay_returns_original_evidence_after_related_state_changes_and_binds_raw_in
     let action = action();
     let invocation = invocation(&action);
     let mut cell = cell();
-    let ActionOutcome::Committed { record, .. } =
-        commit_action(&mut cell, &catalog, &invocation, &Allow).expect("initial commit")
-    else {
+    let first = commit_action(&mut cell, &catalog, &invocation, &Allow).expect("initial commit");
+    let second =
+        commit_action(&mut self::cell(), &catalog, &invocation, &Allow).expect("independent cell");
+    assert_eq!(first, second, "same definitions, facts, raw input and turn");
+    let ActionOutcome::Committed { record, .. } = first else {
         panic!("first invocation")
     };
     put(
@@ -251,20 +249,6 @@ fn replay_returns_original_evidence_after_related_state_changes_and_binds_raw_in
             .code(),
         "action.idempotency_conflict"
     );
-}
-
-#[test]
-fn independent_cells_and_retries_produce_identical_derived_records() {
-    let types = types();
-    let catalog = TypeCatalog::new(&types);
-    let action = action();
-    let invocation = invocation(&action);
-    let mut first = cell();
-    let mut second = cell();
-    let first = commit_action(&mut first, &catalog, &invocation, &Allow).expect("first execution");
-    let second =
-        commit_action(&mut second, &catalog, &invocation, &Allow).expect("second execution");
-    assert_eq!(first, second, "same definitions, facts, raw input and turn");
 }
 
 #[test]
@@ -339,7 +323,7 @@ fn hidden_absent_and_oversized_slice_objects_have_the_same_opaque_refusal() {
     let invocation = invocation(&action);
     let mut normal = cell();
     let mut oversized = cell();
-    let mut absent = Cell::new(|command: &Command<JsonObject>| command.payload.clone());
+    let mut absent = new_cell();
     let mut large = season(true, "NORN");
     large.insert(
         "notes".to_owned(),
@@ -567,33 +551,29 @@ fn reference_precision_is_bound_to_the_read_mode_and_revocation_refuses_atomical
 }
 
 #[test]
-fn stale_related_version_refuses_at_atomic_commit_after_condition_passes() {
+fn stale_related_version_and_tombstone_refuse_at_atomic_commit() {
     let types = types();
     let catalog = TypeCatalog::new(&types);
     let action = action();
     let invocation = invocation(&action);
-    let mut host = RacingCell {
-        cell: RefCell::new(cell()),
-        race: Some(CommitRace::RelatedFact),
-        bounded_race: RefCell::new(None),
-    };
-    let before = host.cell.borrow().ledger().len();
-    let refusal =
-        commit_action(&mut host, &catalog, &invocation, &Allow).expect_err("related object raced");
-    assert_eq!(refusal.code(), "action.precondition_stale_read");
-    assert_eq!(
-        host.cell.borrow().ledger().len(),
-        before + 1,
-        "only the competing commit exists"
-    );
-    assert!(
-        !host
-            .cell
-            .borrow()
-            .load(&FactKey::new("fashion.Collection", "C26"))
-            .expect("target")
-            .exists()
-    );
+    let season = FactKey::new("fashion.Season", "SS26");
+    let target = FactKey::new("fashion.Collection", "C26");
+    for race in [CommitRace::RelatedFact, CommitRace::Tombstone] {
+        let mut host = RacingCell {
+            cell: RefCell::new(cell()),
+            race: Some(race),
+            bounded_race: RefCell::new(None),
+        };
+        let before = host.cell.borrow().ledger().len();
+        let refusal = commit_action(&mut host, &catalog, &invocation, &Allow)
+            .expect_err("competing commit invalidates the authorized read");
+        assert_eq!(refusal.code(), "action.precondition_stale_read");
+        assert!(matches!(
+            refusal, ActionRefusal::StalePreconditionRead { key, link: None } if key == season
+        ));
+        assert_eq!(host.cell.borrow().ledger().len(), before + 1);
+        assert!(!host.load(&target).expect("target remains absent").exists());
+    }
 }
 
 #[test]
@@ -636,33 +616,6 @@ fn target_alias_refuses_a_change_between_action_authorization_and_slice_read() {
                 format!("{}/{}", action.action_id, invocation.idempotency_key)
             ))
             .expect("no action receipt")
-            .exists()
-    );
-}
-
-#[test]
-fn tombstone_dependency_conflict_names_the_original_slice_fact() {
-    let types = types();
-    let catalog = TypeCatalog::new(&types);
-    let action = action();
-    let invocation = invocation(&action);
-    let mut host = RacingCell {
-        cell: RefCell::new(cell()),
-        race: Some(CommitRace::Tombstone),
-        bounded_race: RefCell::new(None),
-    };
-    let before = host.cell.borrow().ledger().len();
-    let refusal = commit_action(&mut host, &catalog, &invocation, &Allow)
-        .expect_err("source deletion invalidates the slice read");
-    assert!(
-        matches!(refusal, ActionRefusal::StalePreconditionRead { key, link: None }
-        if key == FactKey::new("fashion.Season", "SS26"))
-    );
-    assert_eq!(host.cell.borrow().ledger().len(), before + 1);
-    assert!(
-        !host
-            .load(&FactKey::new("fashion.Collection", "C26"))
-            .expect("target")
             .exists()
     );
 }
@@ -945,8 +898,7 @@ fn action_guard_admits_and_evaluates_exact_decimal_with_temporal_builtins()
 
     let seed_host =
         |start_date: &str, end_date: &str| -> Result<Cell, Box<dyn std::error::Error>> {
-            let mut host = Cell::new(|command: &Command<JsonObject>| command.payload.clone())
-                .with_types(definitions.clone());
+            let mut host = new_cell().with_types(definitions.clone());
             let shift_key = FactKey::new("time.Shift", "SH1");
             let expected = host.load(&shift_key)?.version;
             let shift_values: JsonObject = serde_json::from_value(json!({
@@ -988,30 +940,45 @@ fn action_guard_admits_and_evaluates_exact_decimal_with_temporal_builtins()
         })
     };
 
-    // Valid decimal sum (8.50 + 2.50 <= 24.00) and valid date ordering commits cleanly.
-    let mut ok_host = seed_host("2026-01-01", "2026-01-05")?;
-    let ok_call = make_call("log-ok", "2.50")?;
-    let outcome = commit_action(&mut ok_host, &catalog, &ok_call, &Allow)
-        .map_err(|err| format!("expected committed outcome, got {err:?}"))?;
-    assert!(matches!(outcome, ActionOutcome::Committed { .. }));
-
-    // Reversed dates fail the action guard with `action.precondition_failed`.
-    let mut bad_date_host = seed_host("2026-01-05", "2026-01-01")?;
-    let bad_date_call = make_call("log-bad-date", "2.50")?;
-    let Err(date_refusal) = commit_action(&mut bad_date_host, &catalog, &bad_date_call, &Allow)
-    else {
-        return Err("reversed shift dates must fail action precondition".into());
-    };
-    assert_eq!(date_refusal.code(), "action.precondition_failed");
-
-    // Decimal hours overflow (8.50 + 16.00 = 24.50 > 24.00) also fails the action guard.
-    let mut bad_hours_host = seed_host("2026-01-01", "2026-01-05")?;
-    let bad_hours_call = make_call("log-bad-hours", "16.00")?;
-    let Err(hours_refusal) = commit_action(&mut bad_hours_host, &catalog, &bad_hours_call, &Allow)
-    else {
-        return Err("excess decimal hours must fail action precondition".into());
-    };
-    assert_eq!(hours_refusal.code(), "action.precondition_failed");
+    for (id, start, end, extra_hours, expected) in [
+        ("log-ok", "2026-01-01", "2026-01-05", "2.50", None),
+        (
+            "log-bad-date",
+            "2026-01-05",
+            "2026-01-01",
+            "2.50",
+            Some("action.precondition_failed"),
+        ),
+        (
+            "log-bad-hours",
+            "2026-01-01",
+            "2026-01-05",
+            "16.00",
+            Some("action.precondition_failed"),
+        ),
+        (
+            "log-at-hours-cap",
+            "2026-01-01",
+            "2026-01-05",
+            "15.50",
+            None,
+        ),
+    ] {
+        let mut host = seed_host(start, end)?;
+        let request = make_call(id, extra_hours)?;
+        let before = host.ledger().len();
+        let outcome = commit_action(&mut host, &catalog, &request, &Allow);
+        match expected {
+            Some(code) => {
+                assert_eq!(outcome.expect_err(id).code(), code);
+                assert_eq!(host.ledger().len(), before);
+            }
+            None => assert!(
+                matches!(outcome, Ok(ActionOutcome::Committed { .. })),
+                "{outcome:?}"
+            ),
+        }
+    }
 
     Ok(())
 }
@@ -1095,7 +1062,7 @@ impl TimeMaterializeFixture {
     }
 
     fn seeded_host(&self) -> Cell {
-        let mut host = Cell::new(|command: &Command<JsonObject>| command.payload.clone())
+        let mut host = new_cell()
             .with_types(self.object_types.clone())
             .with_interfaces(self.interfaces.clone())
             .with_property_types(self.property_types.clone())
@@ -1114,38 +1081,23 @@ impl TimeMaterializeFixture {
                 "workweek_start": "monday"
             })),
         ));
-        // A same-day window written without `end_day_offset` takes its default 0.
-        push_working_window(&mut seed, "ww-mon", "monday", "09:00", "17:00", None);
-        push_working_window(
-            &mut seed,
-            "ww-fri-night",
-            "friday",
-            "22:00",
-            "06:00",
-            Some(json!(1)),
-        );
-        push_working_window(
-            &mut seed,
-            "ww-sun-night",
-            "sunday",
-            "22:00",
-            "06:00",
-            Some(json!(1)),
-        );
-        push_working_window(
-            &mut seed,
-            "ww-sat-day",
-            "saturday",
-            "08:00",
-            "08:00",
-            Some(json!(1)),
-        );
-        for (id, weekday, end_local) in [
-            ("ww-wed-night", "wednesday", "06:00"),
-            ("ww-thu-night", "thursday", "06:00"),
-            ("ww-sat-fold", "saturday", "01:30"),
+        for (id, day, start, end, next_day) in [
+            ("ww-mon", "monday", "09:00", "17:00", None),
+            ("ww-fri-night", "friday", "22:00", "06:00", Some(1)),
+            ("ww-sun-night", "sunday", "22:00", "06:00", Some(1)),
+            ("ww-sat-day", "saturday", "08:00", "08:00", Some(1)),
+            ("ww-wed-night", "wednesday", "22:00", "06:00", Some(1)),
+            ("ww-thu-night", "thursday", "22:00", "06:00", Some(1)),
+            ("ww-sat-fold", "saturday", "22:00", "01:30", Some(1)),
         ] {
-            push_working_window(&mut seed, id, weekday, "22:00", end_local, Some(json!(1)));
+            push_working_window(
+                &mut seed,
+                id,
+                day,
+                start,
+                end,
+                next_day.map(|day| json!(day)),
+            );
         }
         host.commit(seed)
             .expect("seed calendar and working windows");

@@ -1,5 +1,6 @@
 //! Shared fixture loaders and builders for `tests/core_preservation.rs`.
 
+use crate::ir_fixture as ir;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -101,18 +102,16 @@ pub(crate) fn core_base_values() -> Vec<Value> {
     values.push(read_json(
         &repo_root().join("registry/privacy/artifacts/privacy.markings.entity.json"),
     ));
-    values.push(json!({
-        "irVersion": "0.1",
-        "artifactId": "core.extra_markings.entity",
-        "kind": "entity",
-        "namespace": "core",
-        "name": "Core extra markings",
-        "version": "0.1.0",
-        "lifecycle": "active",
-        "scope": {},
-        "dependencies": [],
-        "provenance": { "source": "system" },
-        "payload": {
+    values.push(
+        ir::Envelope::draft(
+            "core.extra_markings.entity",
+            "entity",
+            "core",
+            "Core extra markings",
+            "0.1.0",
+        )
+        .active()
+        .payload(json!({
             "entityVersion": "2.0",
             "markings": [
                 {
@@ -123,8 +122,8 @@ pub(crate) fn core_base_values() -> Vec<Value> {
                     "mask": { "kind": "redacted" }
                 }
             ]
-        }
-    }));
+        })),
+    );
     values
 }
 
@@ -164,25 +163,17 @@ pub(crate) fn core_predicate_law(
     dep_artifact_id: &str,
     expression: &str,
 ) -> Value {
-    json!({
-        "irVersion": "0.1",
-        "artifactId": artifact_id,
-        "kind": "law",
-        "namespace": "core",
-        "name": law_id,
-        "version": "0.1.0",
-        "lifecycle": "active",
-        "scope": {},
-        "dependencies": [
+    ir::Envelope::draft(artifact_id, "law", "core", law_id, "0.1.0")
+        .active()
+        .depending_on(json!([
             {
                 "artifactId": dep_artifact_id,
                 "kind": "entity",
                 "version": "0.2.0",
                 "required": true
             }
-        ],
-        "provenance": { "source": "system" },
-        "payload": {
+        ]))
+        .payload(json!({
             "lawVersion": "0.1",
             "id": law_id,
             "owner": "core",
@@ -199,8 +190,7 @@ pub(crate) fn core_predicate_law(
                 "kind": "predicate",
                 "expression": expression
             }
-        }
-    })
+        }))
 }
 
 pub(crate) fn deontic_rule_json(
@@ -248,30 +238,20 @@ pub(crate) fn boolean_entity_envelope(
     rules: &Value,
 ) -> Value {
     let namespace = object_name.split('.').next().unwrap_or("core");
-    json!({
-        "irVersion": "0.1",
-        "artifactId": artifact_id,
-        "kind": "entity",
-        "namespace": namespace,
-        "name": object_name,
-        "version": "0.1.0",
-        "lifecycle": "active",
-        "scope": {},
-        "dependencies": [],
-        "provenance": { "source": "system" },
-        "payload": {
+    ir::Envelope::draft(artifact_id, "entity", namespace, object_name, "0.1.0")
+        .active()
+        .payload(json!({
             "entityVersion": "2.0",
             "objectType": {
                 "name": object_name,
                 "properties": [
-                    { "id": "paid", "type": { "kind": "boolean" } }
+                    ir::primitive_property("paid", "boolean")
                 ]
             },
             "extensions": {
                 "norn.normative/1.0.0": rules
             }
-        }
-    })
+        }))
 }
 
 #[allow(clippy::indexing_slicing, reason = "test fixture JSON mutation")]
@@ -288,18 +268,8 @@ pub(crate) fn sync_links_rule(
     rule["lifecycle"] = json!("active");
     rule["scope"] = json!({});
     rule["dependencies"] = json!([
-        {
-            "artifactId": "compute.QuotaHold.entity",
-            "kind": "entity",
-            "version": "0.1.0",
-            "required": true
-        },
-        {
-            "artifactId": "compute.TokenPool.entity",
-            "kind": "entity",
-            "version": "0.1.0",
-            "required": true
-        }
+        ir::dependency("compute.QuotaHold.entity", "entity", "0.1.0"),
+        ir::dependency("compute.TokenPool.entity", "entity", "0.1.0")
     ]);
     rule["payload"]["ruleId"] = json!(rule_id);
     rule["payload"]["contract"] = json!("decide");
@@ -308,19 +278,14 @@ pub(crate) fn sync_links_rule(
         "properties": {
             "links": {
                 "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": {
+                "items": ir::closed_schema(json!({
                         "op": { "type": "string", "enum": ["add"] },
                         "sourceType": { "type": "string", "enum": ["compute.QuotaHold"] },
                         "sourceKey": { "type": "string" },
                         "link": { "type": "string", "enum": ["resource"] },
                         "targetType": { "type": "string", "enum": ["compute.TokenPool"] },
                         "targetKey": { "type": "string" }
-                    },
-                    "required": ["op", "sourceType", "sourceKey", "link", "targetType", "targetKey"],
-                    "additionalProperties": false
-                }
+                    }), &["op", "sourceType", "sourceKey", "link", "targetType", "targetKey"])
             }
         },
         "required": if required_links { json!(["links"]) } else { json!([]) },
@@ -383,37 +348,27 @@ pub(crate) fn zero_hold_literal_rule() -> Value {
     rule["artifactId"] = json!("compute.zero_hold.rule");
     rule["namespace"] = json!("compute");
     rule["scope"] = json!({});
-    rule["dependencies"] = json!([
-        {
-            "artifactId": "compute.QuotaHold.entity",
-            "kind": "entity",
-            "version": "0.1.0",
-            "required": true
-        }
-    ]);
+    rule["dependencies"] = json!([ir::dependency(
+        "compute.QuotaHold.entity",
+        "entity",
+        "0.1.0"
+    )]);
     rule["payload"]["ruleId"] = json!("compute.rule.zero_hold");
-    rule["payload"]["outputSchema"] = json!({
-        "type": "object",
-        "properties": {
+    rule["payload"]["outputSchema"] = ir::closed_schema(
+        json!({
             "facts": {
                 "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": {
+                "items": ir::closed_schema(json!({
                         "op": { "type": "string", "enum": ["set"] },
                         "objectType": { "type": "string", "enum": ["compute.QuotaHold"] },
                         "key": { "type": "string" },
                         "property": { "type": "string", "enum": ["quantity"] },
                         "value": { "type": "number" }
-                    },
-                    "required": ["op", "objectType", "key", "property", "value"],
-                    "additionalProperties": false
-                }
+                    }), &["op", "objectType", "key", "property", "value"])
             }
-        },
-        "required": ["facts"],
-        "additionalProperties": false
-    });
+        }),
+        &["facts"],
+    );
     rule["payload"]["graph"] = json!({
         "nodes": [
             { "id": "in", "name": "Input", "type": "inputNode", "position": { "x": 0, "y": 0 } },

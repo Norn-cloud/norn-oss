@@ -13,6 +13,8 @@
 //! relation. Regenerate with
 //! `NORN_CHECKER_UPDATE_GOLDENS=1 cargo test -p norn-checker --test suites entity_lowering::`.
 
+use crate::core_preservation_fixtures::read_json;
+use crate::ir_fixture as ir;
 use std::{
     collections::BTreeSet,
     fs,
@@ -58,12 +60,6 @@ fn json_files(dir: &Path, files: &mut Vec<PathBuf>) {
             files.push(path);
         }
     }
-}
-
-fn read_json(path: &Path) -> Value {
-    let text =
-        fs::read_to_string(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-    serde_json::from_str(&text).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
 fn envelope(path: &Path, value: &Value) -> ArtifactEnvelope {
@@ -210,13 +206,10 @@ fn retail_sku_v1_lowers_to_the_documented_v2_shape() {
     .expect("v1 root decodes");
     assert_eq!(
         serde_json::to_value(lower_entity_v1(&v1)).expect("serializes"),
-        json!({
-            "entityVersion": "2.0",
-            "objectType": {
-                "name": "retail.Sku",
-                "properties": [{ "id": "skuId", "type": { "kind": "text" } }]
-            }
-        })
+        ir::entity(ir::object_type(
+            "retail.Sku",
+            json!([ir::primitive_property("skuId", "text")])
+        ))
     );
 }
 
@@ -284,10 +277,8 @@ fn every_v1_field_type_and_requiredness_lowers() {
         serde_json::to_value(lower_entity_v1(&v1)).expect("serializes"),
         json!({
             "entityVersion": "2.0",
-            "objectType": {
-                "name": "demo.Everything",
-                "properties": [
-                    { "id": "a_text", "type": { "kind": "text" } },
+            "objectType": ir::object_type("demo.Everything", json!([
+                    ir::primitive_property("a_text", "text"),
                     { "id": "b_string", "type": { "kind": "text" }, "constraints": { "nullable": true } },
                     { "id": "c_integer", "type": { "kind": "integer" }, "constraints": { "nullable": true } },
                     { "id": "d_number", "type": { "kind": "json-ext", "schema": { "type": "number" } } },
@@ -296,11 +287,10 @@ fn every_v1_field_type_and_requiredness_lowers() {
                     { "id": "g_array", "type": { "kind": "json-ext", "schema": { "type": "array" } } },
                     {
                         "id": "h_enum",
-                        "type": { "kind": "enum", "values": [{ "value": "open" }, { "value": "closed" }] },
+                        "type": ir::enum_type(&["open", "closed"]),
                         "constraints": { "nullable": true }
                     }
-                ]
-            },
+                ])),
             "mutationAuthority": { "kind": "domain_engine", "domain": "inventory" },
             "extensions": { "demo/1.0.0": { "note": true } }
         })

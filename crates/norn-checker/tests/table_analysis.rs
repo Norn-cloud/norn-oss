@@ -5,6 +5,7 @@
     reason = "integration tests"
 )]
 
+use crate::ir_fixture as ir;
 use norn_checker::table_analysis::{Unknown, analyze_table};
 use norn_expr::schema::Schema;
 use norn_ir::jdm::JdmDecisionTableContent;
@@ -14,10 +15,10 @@ fn schema(value: serde_json::Value) -> Schema {
     Schema::parse(&serde_json::from_value(value).expect("IR schema"), "input").expect("schema")
 }
 fn boolean() -> Schema {
-    schema(
-        json!({"type":"object","properties":{"approved":{"type":"boolean"}},
-        "required":["approved"],"additionalProperties":false}),
-    )
+    schema(ir::closed_schema(
+        json!({"approved":{"type":"boolean"}}),
+        &["approved"],
+    ))
 }
 fn table(policy: &str, conditions: &[&str]) -> JdmDecisionTableContent {
     serde_json::from_value(json!({"hitPolicy":policy,
@@ -43,10 +44,10 @@ fn standard_expression_cells_use_context_without_a_subject() {
 fn input_field_is_applied_before_column_selectors() {
     let mut value = table("first", &["true", "false"]);
     value.input_field = Some("wrapped".to_owned());
-    let schema = schema(json!({"type":"object","properties":{"wrapped":{
-        "type":"object","properties":{"approved":{"type":"boolean"}},
-        "required":["approved"],"additionalProperties":false}},
-        "required":["wrapped"],"additionalProperties":false}));
+    let schema = schema(ir::closed_schema(
+        json!({"wrapped":ir::closed_schema(json!({"approved":{"type":"boolean"}}), &["approved"])}),
+        &["wrapped"],
+    ));
     assert!(
         analyze_table(&value, &schema)
             .expect("analysis")
@@ -57,10 +58,12 @@ fn input_field_is_applied_before_column_selectors() {
 
 #[test]
 fn optional_nullable_and_enum_inputs_are_exhaustive() {
-    let schema = schema(json!({"type":"object","properties":{
+    let schema = schema(ir::closed_schema(
+        json!({
         "flag":{"type":["boolean","null"]},
-        "kind":{"type":"string","enum":["a","b"]}},
-        "required":["kind"],"additionalProperties":false}));
+        "kind":{"type":"string","enum":["a","b"]}}),
+        &["kind"],
+    ));
     let result = analyze_table(&table("collect", &[""]), &schema).expect("analysis");
     assert_eq!(result.inputs_checked, 8);
     assert!(result.uncovered.is_none());
@@ -142,10 +145,10 @@ fn absence_and_null_are_distinct_counterexample_states() {
     let absent = analyze_table(&table("first", &[]), &optional).expect("analysis");
     assert_eq!(absent.uncovered_count, 2);
     assert_eq!(absent.uncovered, Some(json!({})));
-    let required = schema(
-        json!({"type":"object", "properties":{"flag":{"type":"null"}},
-        "required":["flag"], "additionalProperties":false}),
-    );
+    let required = schema(ir::closed_schema(
+        json!({"flag":{"type":"null"}}),
+        &["flag"],
+    ));
     let null = analyze_table(&table("first", &[]), &required).expect("analysis");
     assert_eq!(null.uncovered_count, 1);
     assert_eq!(null.uncovered, Some(json!({"flag":null})));
@@ -190,10 +193,7 @@ fn opaque_temporal_intermediates_never_claim_string_semantics() {
     value.inputs[0].field = None;
     value.input_field = Some("{d: date('2026-01-01')}".to_owned());
     assert_eq!(
-        analyze_table(
-            &value,
-            &schema(json!({"type":"object","properties":{},"additionalProperties":false}))
-        ),
+        analyze_table(&value, &schema(ir::empty_schema())),
         Err(Unknown::TemporalIntermediate)
     );
     value.input_field = None;
@@ -211,10 +211,7 @@ fn noncanonical_intermediate_strings_never_claim_renormalized_semantics() {
     value.inputs[0].field = None;
     value.input_field = Some(format!("{{d: {composed}}}"));
     assert_eq!(
-        analyze_table(
-            &value,
-            &schema(json!({"type":"object","properties":{},"additionalProperties":false}))
-        ),
+        analyze_table(&value, &schema(ir::empty_schema())),
         Err(Unknown::NonCanonicalIntermediate)
     );
     value.input_field = None;

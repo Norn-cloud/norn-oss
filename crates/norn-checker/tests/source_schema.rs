@@ -11,19 +11,13 @@
 //! its file name starts with (`<detail>.<case>.json` →
 //! `source_schema.validation.<detail>`).
 
+use crate::core_preservation_fixtures::read_json;
 use std::{fs, path::Path};
 
 use norn_checker::source_schema::decode_source_schema;
 
 fn fixture_dir() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../norn-ir/tests/fixtures/source_schema")
-}
-
-fn read_json(path: &Path) -> serde_json::Value {
-    let text = fs::read_to_string(path)
-        .unwrap_or_else(|error| panic!("{} should be readable: {error}", path.display()));
-    serde_json::from_str(&text)
-        .unwrap_or_else(|error| panic!("{} should be JSON: {error}", path.display()))
 }
 
 #[test]

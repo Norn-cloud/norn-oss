@@ -6,6 +6,7 @@
     missing_docs,
     reason = "read-only explanation conformance tests"
 )]
+use crate::ir_fixture as ir;
 use norn_checker::{EntityArtifactSetContext, explain::explain};
 use norn_ir::{
     ArtifactEnvelope,
@@ -105,12 +106,7 @@ fn containment_keeps_each_pinned_pack_on_the_path() {
         ("erpnext.inner", "erpnext.no_unpaid_ship.law", "law"),
         ("erpnext.outer", "erpnext.inner", "business_pack"),
     ] {
-        pool.push(serde_json::from_value(json!({
-            "irVersion":"0.1", "artifactId":id, "kind":"business_pack", "namespace":"erpnext", "name":id,
-            "version":"0.1.0", "lifecycle":"draft", "scope":{"orgId":"org_demo", "environmentId":"dev"},
-            "dependencies":[], "provenance":{"source":"system"},
-            "payload":{"packId":id, "packVersion":"0.1.0", "packKind":"composition", "artifacts":[{"artifactId":member,"kind":kind,"version":"0.1.0"}]}
-        })).unwrap());
+        pool.push(serde_json::from_value(ir::Envelope::draft(id, "business_pack", "erpnext", id, "0.1.0").scoped(ir::demo_scope()).payload(json!({"packId":id, "packVersion":"0.1.0", "packKind":"composition", "artifacts":[{"artifactId":member,"kind":kind,"version":"0.1.0"}]}))).unwrap());
     }
     let report = run(&pool, ExplainKind::Law, "erpnext.no_unpaid_ship");
     assert!(report.laws[0].containment_paths.iter().any(|path| {

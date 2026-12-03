@@ -1,6 +1,7 @@
 //! ACTION-COMPENSATION-1 (D4): Ring-0 admission checks for
 //! `ActionRoot.compensation` over resolved artifact sets and installed bases.
 
+use crate::ir_fixture as ir;
 use std::collections::BTreeSet;
 
 use norn_checker::action_set::codes;
@@ -40,45 +41,27 @@ fn contact_entity() -> ArtifactEnvelope {
             created_at: None,
         },
         payload: ArtifactPayload::Entity(
-            serde_json::from_value(json!({
-                "entityVersion": "2.0",
-                "objectType": {
+            serde_json::from_value(ir::entity(json!({
                     "name": "crm.Contact",
-                    "identity": [{ "name": "primary", "properties": ["contact_id"] }],
+                    "identity": [ir::object_type("primary", json!(["contact_id"]))],
                     "properties": [
-                        { "id": "contact_id", "type": { "kind": "text" } },
+                        ir::primitive_property("contact_id", "text"),
                         {
                             "id": "status",
                             "default": "draft",
-                            "type": {
-                                "kind": "enum",
-                                "values": [
-                                    { "value": "draft" },
-                                    { "value": "submitted" },
-                                    { "value": "approved" },
-                                    { "value": "posted" },
-                                    { "value": "archived" },
-                                    { "value": "cancelled" }
-                                ]
-                            }
+                            "type": ir::enum_type(&["draft", "submitted", "approved", "posted", "archived", "cancelled"])
                         }
                     ],
-                    "lifecycles": [{
-                        "property": "status",
-                        "initial": ["draft"],
-                        "terminal": ["cancelled"],
-                        "transitions": [
-                            { "id": "submit", "from": ["draft"], "to": "submitted" },
-                            { "id": "approve", "from": ["submitted"], "to": "approved" },
-                            { "id": "post", "from": ["approved"], "to": "posted" },
-                            { "id": "archive", "from": ["posted"], "to": "archived" },
-                            { "id": "restore", "from": ["archived"], "to": "posted" },
-                            { "id": "close", "from": ["posted"], "to": "cancelled" },
-                            { "id": "cancel_early", "from": ["draft", "submitted"], "to": "cancelled" }
-                        ]
-                    }]
-                }
-            }))
+                    "lifecycles": [ir::lifecycle("status", &["draft"], &["cancelled"], json!([
+                            ir::transition("submit", &["draft"], "submitted"),
+                            ir::transition("approve", &["submitted"], "approved"),
+                            ir::transition("post", &["approved"], "posted"),
+                            ir::transition("archive", &["posted"], "archived"),
+                            ir::transition("restore", &["archived"], "posted"),
+                            ir::transition("close", &["posted"], "cancelled"),
+                            ir::transition("cancel_early", &["draft", "submitted"], "cancelled")
+                        ]))]
+                })))
             .expect("valid contact entity"),
         ),
     }
@@ -102,16 +85,13 @@ fn refund_entity() -> ArtifactEnvelope {
             created_at: None,
         },
         payload: ArtifactPayload::Entity(
-            serde_json::from_value(json!({
-                "entityVersion": "2.0",
-                "objectType": {
-                    "name": "fin.Refund",
-                    "identity": [{ "name": "primary", "properties": ["refund_id"] }],
-                    "properties": [
-                        { "id": "refund_id", "type": { "kind": "text" } }
-                    ]
-                }
-            }))
+            serde_json::from_value(ir::entity(json!({
+                "name": "fin.Refund",
+                "identity": [ir::object_type("primary", json!(["refund_id"]))],
+                "properties": [
+                    ir::primitive_property("refund_id", "text")
+                ]
+            })))
             .expect("valid refund entity"),
         ),
     }
@@ -135,18 +115,8 @@ fn transition_action(spec: &ActionSpec<'_>) -> ArtifactEnvelope {
         "scopeRequired": spec.scope_required,
         "idempotent": false,
         "ledgered": spec.ledgered,
-        "inputSchema": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": { "contact_id": { "type": "string" } },
-            "required": ["contact_id"]
-        },
-        "outputSchema": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": { "contact_id": { "type": "string" } },
-            "required": ["contact_id"]
-        },
+        "inputSchema": ir::closed_schema(json!({ "contact_id": { "type": "string" } }), &["contact_id"]),
+        "outputSchema": ir::closed_schema(json!({ "contact_id": { "type": "string" } }), &["contact_id"]),
         "writes": [{ "entityKind": "crm.Contact", "change": "modified" }]
     });
     if let Some(object) = payload.as_object_mut() {
@@ -194,18 +164,8 @@ fn refund_create_action(artifact_id: &str, action_id: &str) -> ArtifactEnvelope 
         "scopeRequired": ["orgId", "environmentId"],
         "idempotent": true,
         "ledgered": true,
-        "inputSchema": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": { "refund_id": { "type": "string" } },
-            "required": ["refund_id"]
-        },
-        "outputSchema": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": { "refund_id": { "type": "string" } },
-            "required": ["refund_id"]
-        },
+        "inputSchema": ir::closed_schema(json!({ "refund_id": { "type": "string" } }), &["refund_id"]),
+        "outputSchema": ir::closed_schema(json!({ "refund_id": { "type": "string" } }), &["refund_id"]),
         "writes": [
             { "entityKind": "fin.Refund", "change": "created" },
             { "entityKind": "fin.Refund", "change": "modified" }

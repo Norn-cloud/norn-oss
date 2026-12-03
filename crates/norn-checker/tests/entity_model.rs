@@ -23,6 +23,9 @@
 //! invariant, and a tenant extension link) is valid, and every whole-model
 //! diagnostic code has a negative case.
 
+use crate::checker_fixture::assert_code;
+use crate::checker_fixture::code_pointers;
+use crate::ir_fixture as ir;
 use std::collections::BTreeSet;
 
 use norn_checker::{
@@ -159,15 +162,7 @@ fn run(model: &Layer, base: &Layer, tenant: Option<&str>) -> Vec<(String, String
         base: base.model(),
         tenant: tenant.as_ref(),
     };
-    check_entity_model(&model.model(), &context)
-        .into_iter()
-        .map(|Diagnostic { code, span, .. }| {
-            (
-                code.as_str().to_owned(),
-                span.map(|span| span.pointer).unwrap_or_default(),
-            )
-        })
-        .collect()
+    code_pointers(check_entity_model(&model.model(), &context))
 }
 
 /// Check `model` over the base fixture layer, as a registry layer.
@@ -352,15 +347,14 @@ fn every_code_has_a_negative_case() {
             "/objectTypes/0/ownedCollections/0/maxRows",
             serde_json::json!({ "objectTypes": [
                 { "name": "test.Parent",
-                  "links": [{ "id": "lines", "target": "test.Child",
-                    "cardinality": { "to": "many", "from": "one" } }],
+                  "links": [ir::link("lines", "test.Child", "many", "one")],
                   "ownedCollections": [{ "id": "lines", "childType": "test.Child",
                     "rowIdProperty": "row_id", "orderingKey": "idx",
                     "cascadeOnParentDelete": true, "maxRows": 0 }] },
-                { "name": "test.Child", "properties": [
+                ir::object_type("test.Child", serde_json::json!([
                     { "id": "row_id", "type": text },
-                    { "id": "idx", "type": { "kind": "integer" } }
-                ] }
+                    ir::primitive_property("idx", "integer")
+                ]))
             ] }),
         ),
         (
@@ -380,7 +374,7 @@ fn every_code_has_a_negative_case() {
             "/objectTypes/0/implements/0",
             serde_json::json!({ "objectTypes": [{ "name": "test.Thing", "implements": ["party.Party"],
                 "properties": [
-                    { "id": "display_name", "type": { "kind": "integer" } },
+                    ir::primitive_property("display_name", "integer"),
                     { "id": "email", "type": text }
                 ] }] }),
         ),
@@ -388,10 +382,8 @@ fn every_code_has_a_negative_case() {
             codes::ADDITIVITY_NOT_REFINED,
             "/objectTypes/0/implements/0",
             serde_json::json!({
-                "interfaces": [{ "name": "test.Weighed", "properties": [{ "id": "weight",
-                    "type": { "kind": "ref", "name": "inventory.net_weight", "additivity": { "kind": "additive" } } }] }],
-                "objectTypes": [{ "name": "test.Thing", "implements": ["test.Weighed"], "properties": [{ "id": "weight",
-                    "type": { "kind": "ref", "name": "inventory.net_weight", "additivity": { "kind": "semi_additive" } } }] }] }),
+                "interfaces": [ir::object_type("test.Weighed", serde_json::json!([ir::property("weight", serde_json::json!({ "kind": "ref", "name": "inventory.net_weight", "additivity": { "kind": "additive" } }))]))],
+                "objectTypes": [{ "name": "test.Thing", "implements": ["test.Weighed"], "properties": [ir::property("weight", serde_json::json!({ "kind": "ref", "name": "inventory.net_weight", "additivity": { "kind": "semi_additive" } }))] }] }),
         ),
         (
             codes::INTERFACE_PROPERTY_WIDENS_NULLABILITY,
@@ -406,8 +398,7 @@ fn every_code_has_a_negative_case() {
             codes::INTERFACE_REQUIREMENT_CONFLICT,
             "/objectTypes/0/implements/0",
             serde_json::json!({
-                "interfaces": [{ "name": "test.Numbered",
-                    "properties": [{ "id": "display_name", "type": { "kind": "integer" } }] }],
+                "interfaces": [ir::object_type("test.Numbered", serde_json::json!([ir::primitive_property("display_name", "integer")]))],
                 "objectTypes": [{ "name": "test.Thing", "implements": ["party.Party", "test.Numbered"],
                     "properties": party_members }]
             }),
@@ -415,8 +406,7 @@ fn every_code_has_a_negative_case() {
         (
             codes::RESERVED_MEMBER_SEPARATOR,
             "/objectTypes/0/properties/0/id",
-            serde_json::json!({ "objectTypes": [{ "name": "test.Thing",
-                "properties": [{ "id": "acme__tier", "type": text }] }] }),
+            serde_json::json!({ "objectTypes": [ir::object_type("test.Thing", serde_json::json!([{ "id": "acme__tier", "type": text }]))] }),
         ),
         (
             codes::INVALID_EXTENSION_NAMESPACE,
@@ -471,14 +461,12 @@ fn every_code_has_a_negative_case() {
         (
             interface_codes::INVALID_PROPERTY_ID,
             "/interfaces/0/properties/0/id",
-            serde_json::json!({ "interfaces": [{ "name": "test.Named",
-                "properties": [{ "id": "legal__name", "type": text }] }] }),
+            serde_json::json!({ "interfaces": [ir::object_type("test.Named", serde_json::json!([{ "id": "legal__name", "type": text }]))] }),
         ),
         (
             interface_codes::DUPLICATE_PROPERTY_ID,
             "/interfaces/0/properties/1/id",
-            serde_json::json!({ "interfaces": [{ "name": "test.Named",
-                "properties": [{ "id": "name", "type": text }, { "id": "name", "type": text }] }] }),
+            serde_json::json!({ "interfaces": [ir::object_type("test.Named", serde_json::json!([{ "id": "name", "type": text }, { "id": "name", "type": text }]))] }),
         ),
         (
             interface_codes::INVALID_STATUS_DATE,
@@ -515,7 +503,7 @@ fn every_code_has_a_negative_case() {
             codes::MEMBER_ID_CONFLICT,
             "/objectTypes/1/links/0/inverse",
             serde_json::json!({ "objectTypes": [
-                { "name": "test.Thing", "properties": [{ "id": "owners", "type": text }] },
+                ir::object_type("test.Thing", serde_json::json!([{ "id": "owners", "type": text }])),
                 { "name": "test.Owner", "links": [{ "id": "thing", "target": "test.Thing",
                     "cardinality": one_of_many, "inverse": "owners" }] }
             ] }),
@@ -546,8 +534,7 @@ fn every_code_has_a_negative_case() {
             codes::LINK_OVERRIDE_WIDENS_CARDINALITY,
             "/objectTypes/0/links/0/cardinality",
             serde_json::json!({ "objectTypes": [{ "name": "test.Sub", "extends": "commerce.SalesOrder",
-                "links": [{ "id": "customer", "target": "crm.Customer",
-                    "cardinality": { "to": "one", "from": "many" } }] }] }),
+                "links": [ir::link("customer", "crm.Customer", "one", "many")] }] }),
         ),
         (
             codes::LINK_OVERRIDE_REDECLARES,
@@ -687,8 +674,7 @@ fn inherited_owned_collection_ids_cannot_be_redeclared_and_effective_views_are_n
     let model_json = serde_json::json!({ "objectTypes": [
         {
             "name": "test.Parent",
-            "links": [{ "id": "lines", "target": "test.Line",
-                "cardinality": { "to": "many", "from": "one" } }],
+            "links": [ir::link("lines", "test.Line", "many", "one")],
             "ownedCollections": [{ "id": "lines", "childType": "test.Line",
                 "rowIdProperty": "row_id", "orderingKey": "idx",
                 "cascadeOnParentDelete": true, "maxRows": 4 }]
@@ -699,10 +685,10 @@ fn inherited_owned_collection_ids_cannot_be_redeclared_and_effective_views_are_n
                 "rowIdProperty": "row_id", "orderingKey": "idx",
                 "cascadeOnParentDelete": true, "maxRows": 2 }]
         },
-        { "name": "test.Line", "properties": [
+        ir::object_type("test.Line", serde_json::json!([
             { "id": "row_id", "type": text },
-            { "id": "idx", "type": { "kind": "integer" } }
-        ] }
+            ir::primitive_property("idx", "integer")
+        ]))
     ] });
     let findings = findings(&model_json);
     assert!(findings.iter().any(|(code, pointer)| {
@@ -733,21 +719,19 @@ fn inherited_owned_collection_link_keeps_its_exact_child_type() {
     let findings = findings(&serde_json::json!({ "objectTypes": [
         {
             "name": "test.Parent",
-            "links": [{ "id": "lines", "target": "test.Line",
-                "cardinality": { "to": "many", "from": "one" } }],
+            "links": [ir::link("lines", "test.Line", "many", "one")],
             "ownedCollections": [{ "id": "lines", "childType": "test.Line",
                 "rowIdProperty": "row_id", "orderingKey": "idx",
                 "cascadeOnParentDelete": true, "maxRows": 4 }]
         },
         {
             "name": "test.SpecialParent", "extends": "test.Parent",
-            "links": [{ "id": "lines", "target": "test.SpecialLine",
-                "cardinality": { "to": "many", "from": "one" } }]
+            "links": [ir::link("lines", "test.SpecialLine", "many", "one")]
         },
-        { "name": "test.Line", "properties": [
+        ir::object_type("test.Line", serde_json::json!([
             { "id": "row_id", "type": text },
-            { "id": "idx", "type": { "kind": "integer" } }
-        ] },
+            ir::primitive_property("idx", "integer")
+        ])),
         { "name": "test.SpecialLine", "extends": "test.Line" }
     ] }));
     assert!(findings.iter().any(|(code, pointer)| {
@@ -777,8 +761,8 @@ fn accounting_leg_declarations_reject_unknown_wrong_nullable_and_remapped_proper
         invalid(serde_json::json!({ "objectTypes": [{
         "name": "ledger.Entry",
         "properties": [
-            { "id": "journal_id", "type": { "kind": "integer" } },
-            { "id": "leg", "type": { "kind": "text" } }
+            ir::primitive_property("journal_id", "integer"),
+            ir::primitive_property("leg", "text")
         ],
         "accountingLeg": { "journalIdProperty": "journal_id", "legProperty": "leg" }
     }] })),
@@ -802,8 +786,8 @@ fn accounting_leg_declarations_reject_unknown_wrong_nullable_and_remapped_proper
         {
             "name": "ledger.Entry",
             "properties": [
-                { "id": "journal_id", "type": { "kind": "text" } },
-                { "id": "leg", "type": { "kind": "json-ext" } }
+                ir::primitive_property("journal_id", "text"),
+                ir::primitive_property("leg", "json-ext")
             ],
             "accountingLeg": { "journalIdProperty": "journal_id", "legProperty": "leg" }
         },
@@ -811,8 +795,8 @@ fn accounting_leg_declarations_reject_unknown_wrong_nullable_and_remapped_proper
             "name": "ledger.ChildEntry",
             "extends": "ledger.Entry",
             "properties": [
-                { "id": "other_journal_id", "type": { "kind": "text" } },
-                { "id": "other_leg", "type": { "kind": "json-ext" } }
+                ir::primitive_property("other_journal_id", "text"),
+                ir::primitive_property("other_leg", "json-ext")
             ],
             "accountingLeg": { "journalIdProperty": "other_journal_id", "legProperty": "other_leg" }
         }
@@ -853,17 +837,24 @@ fn subtypes_inherit_keys_and_may_add_keys_over_inherited_properties() {
     };
     // A new key over an inherited property.
     assert_eq!(
-        subtype(
-            serde_json::json!([{ "name": "by_manager", "properties": ["account_manager", "customer_number"] }])
-        ),
+        subtype(serde_json::json!([ir::object_type(
+            "by_manager",
+            serde_json::json!(["account_manager", "customer_number"])
+        )])),
         Vec::new()
     );
     assert_eq!(
-        subtype(serde_json::json!([{ "name": "primary", "properties": ["account_manager"] }])),
+        subtype(serde_json::json!([ir::object_type(
+            "primary",
+            serde_json::json!(["account_manager"])
+        )])),
         one(codes::DUPLICATE_KEY_NAME, "/objectTypes/0/identity/0/name")
     );
     assert_eq!(
-        subtype(serde_json::json!([{ "name": "by_number", "properties": ["customer_number"] }])),
+        subtype(serde_json::json!([ir::object_type(
+            "by_number",
+            serde_json::json!(["customer_number"])
+        )])),
         one(codes::REDUNDANT_KEY, "/objectTypes/0/identity/0/properties")
     );
 }
@@ -876,7 +867,7 @@ fn inherited_and_interface_constraints_apply_to_defaults() {
             &serde_json::json!({ "objectTypes": [{ "name": "test.Thing", "implements": ["party.Party"],
             "properties": [
                 { "id": "display_name", "type": { "kind": "text" }, "default": "" },
-                { "id": "email", "type": { "kind": "text" } }
+                ir::primitive_property("email", "text")
             ] }] })
         ),
         one(
@@ -901,14 +892,14 @@ fn inherited_and_interface_constraints_apply_to_defaults() {
 
 #[test]
 fn overrides_narrow_through_enums_formats_and_ref_chains() {
-    let base = serde_json::json!({
-        "name": "test.Base",
-        "properties": [
+    let base = ir::object_type(
+        "test.Base",
+        serde_json::json!([
             { "id": "code", "type": { "kind": "ref", "name": "commerce.sku_code" } },
-            { "id": "contact", "type": { "kind": "text" } },
+            ir::primitive_property("contact", "text"),
             { "id": "amount", "type": { "kind": "decimal", "scale": 2 } }
-        ]
-    });
+        ]),
+    );
     let with_override = |property: serde_json::Value| {
         findings(&serde_json::json!({ "objectTypes": [
             base.clone(),
@@ -924,9 +915,9 @@ fn overrides_narrow_through_enums_formats_and_ref_chains() {
     }
     for widening in [
         // Dropping the shared type drops its constraints.
-        serde_json::json!({ "id": "code", "type": { "kind": "text" } }),
+        ir::primitive_property("code", "text"),
         serde_json::json!({ "id": "amount", "type": { "kind": "decimal", "scale": 3 } }),
-        serde_json::json!({ "id": "contact", "type": { "kind": "integer" } }),
+        ir::primitive_property("contact", "integer"),
     ] {
         assert_eq!(
             with_override(widening.clone()),
@@ -945,8 +936,7 @@ fn interface_requirements_through_supertypes_conflict_like_direct_ones() {
     // interface requiring an incompatible display_name is the diamond case.
     assert_eq!(
         findings(&serde_json::json!({
-            "interfaces": [{ "name": "test.Numbered",
-                "properties": [{ "id": "display_name", "type": { "kind": "integer" } }] }],
+            "interfaces": [ir::object_type("test.Numbered", serde_json::json!([ir::primitive_property("display_name", "integer")]))],
             "objectTypes": [{ "name": "test.Sub", "extends": "crm.KeyAccount", "implements": ["test.Numbered"] }]
         })),
         one(
@@ -963,8 +953,8 @@ fn interface_requirements_through_supertypes_conflict_like_direct_ones() {
     assert_eq!(
         findings(&serde_json::json!({
             "interfaces": [
-                { "name": "test.A", "properties": [{ "id": "state", "type": status(&["open", "closed"]) }] },
-                { "name": "test.B", "properties": [{ "id": "state", "type": status(&["closed", "void"]) }] }
+                ir::object_type("test.A", serde_json::json!([{ "id": "state", "type": status(&["open", "closed"]) }])),
+                ir::object_type("test.B", serde_json::json!([{ "id": "state", "type": status(&["closed", "void"]) }]))
             ],
             "objectTypes": [{ "name": "test.Thing", "implements": ["test.A", "test.B"],
                 "properties": [{ "id": "state", "type": status(&["closed"]) }] }]
@@ -980,7 +970,7 @@ fn extension_members_reach_subtypes_and_never_shadow() {
     // extension adds to crm.Customer.
     let mut layer = Layer::from_json(&serde_json::json!({ "objectTypes": [{
         "name": "acme.Flagship", "extends": "crm.KeyAccount",
-        "identity": [{ "name": "by_points", "properties": ["customer_number", "acme__loyalty_points"] }]
+        "identity": [ir::object_type("by_points", serde_json::json!(["customer_number", "acme__loyalty_points"]))]
     }] }));
     layer.extensions = tenant.extensions;
     assert_eq!(run(&layer, &base_layer(), Some("acme")), Vec::new());
@@ -991,7 +981,7 @@ fn extension_members_reach_subtypes_and_never_shadow() {
     base.extensions = tenant_layer().extensions;
     let model = Layer::from_json(&serde_json::json!({ "extensions": [{
         "namespace": "acme", "target": "crm.KeyAccount",
-        "properties": [{ "id": "acme__loyalty_points", "type": { "kind": "integer" } }]
+        "properties": [ir::primitive_property("acme__loyalty_points", "integer")]
     }] }));
     assert_eq!(
         run(&model, &base, Some("acme")),
@@ -1005,9 +995,9 @@ fn extension_members_reach_subtypes_and_never_shadow() {
 #[test]
 fn check_object_type_defs_keeps_bare_array_spans() {
     let defs: Vec<ObjectTypeDef> = serde_json::from_value(serde_json::json!([
-        { "name": "test.Base", "properties": [{ "id": "code", "type": { "kind": "text" } }] },
+        ir::object_type("test.Base", serde_json::json!([ir::primitive_property("code", "text")])),
         { "name": "test.Sub", "extends": "test.Base",
-            "properties": [{ "id": "code", "type": { "kind": "integer" } }] },
+            "properties": [ir::primitive_property("code", "integer")] },
         { "name": "test.Orphan", "extends": "test.Missing" }
     ]))
     .expect("decodes");
@@ -1036,9 +1026,9 @@ fn check_object_type_defs_keeps_bare_array_spans() {
 /// inherited-member cases.
 fn coded(base_code: &serde_json::Value, requirement: &serde_json::Value) -> Vec<(String, String)> {
     findings(&serde_json::json!({
-        "interfaces": [{ "name": "test.Coded", "properties": [requirement] }],
+        "interfaces": [ir::object_type("test.Coded", serde_json::json!([requirement]))],
         "objectTypes": [
-            { "name": "test.Base", "properties": [base_code] },
+            ir::object_type("test.Base", serde_json::json!([base_code])),
             { "name": "test.Sub", "extends": "test.Base", "implements": ["test.Coded"] }
         ]
     }))
@@ -1085,16 +1075,15 @@ fn an_override_without_a_default_keeps_the_inherited_one() {
     assert_eq!(
         findings(
             &serde_json::json!({ "objectTypes": [{ "name": "test.Sub", "extends": "crm.Customer",
-            "properties": [{ "id": "tier",
-                "type": { "kind": "enum", "values": [{ "value": "gold" }] } }] }] })
+            "properties": [ir::property("tier", ir::enum_type(&["gold"]))] }] })
         ),
         one(codes::DEFAULT_TYPE_MISMATCH, "/objectTypes/0/properties/0")
     );
     // Overridden bounds keep applying to the inherited default.
     assert_eq!(
         findings(&serde_json::json!({ "objectTypes": [
-            { "name": "test.Base", "properties": [
-                { "id": "count", "type": { "kind": "integer" }, "default": "5" }] },
+            ir::object_type("test.Base", serde_json::json!([
+                { "id": "count", "type": { "kind": "integer" }, "default": "5" }])),
             { "name": "test.Sub", "extends": "test.Base", "properties": [
                 { "id": "count", "type": { "kind": "integer" }, "constraints": { "min": "10" } }] }
         ] })),
@@ -1111,13 +1100,13 @@ fn requirements_for_one_id_are_checked_together() {
     assert_eq!(
         findings(&serde_json::json!({
             "interfaces": [
-                { "name": "test.Long", "properties": [
-                    { "id": "code", "type": { "kind": "text" }, "constraints": { "minLength": 5 } }] },
-                { "name": "test.Short", "properties": [
-                    { "id": "code", "type": { "kind": "text" }, "constraints": { "maxLength": 3 } }] }
+                ir::object_type("test.Long", serde_json::json!([
+                    { "id": "code", "type": { "kind": "text" }, "constraints": { "minLength": 5 } }])),
+                ir::object_type("test.Short", serde_json::json!([
+                    { "id": "code", "type": { "kind": "text" }, "constraints": { "maxLength": 3 } }]))
             ],
             "objectTypes": [{ "name": "test.Thing", "implements": ["test.Long", "test.Short"],
-                "properties": [{ "id": "code", "type": { "kind": "text" } }] }]
+                "properties": [ir::primitive_property("code", "text")] }]
         })),
         one(
             codes::INTERFACE_REQUIREMENT_CONFLICT,
@@ -1132,9 +1121,9 @@ fn requirements_for_one_id_are_checked_together() {
     assert_eq!(
         findings(&serde_json::json!({
             "interfaces": [
-                { "name": "test.A", "properties": [{ "id": "state", "type": status(&["a", "b"]) }] },
-                { "name": "test.B", "properties": [{ "id": "state", "type": status(&["b", "c"]) }] },
-                { "name": "test.C", "properties": [{ "id": "state", "type": status(&["a", "c"]) }] }
+                ir::object_type("test.A", serde_json::json!([{ "id": "state", "type": status(&["a", "b"]) }])),
+                ir::object_type("test.B", serde_json::json!([{ "id": "state", "type": status(&["b", "c"]) }])),
+                ir::object_type("test.C", serde_json::json!([{ "id": "state", "type": status(&["a", "c"]) }]))
             ],
             "objectTypes": [{ "name": "test.Thing", "implements": ["test.A", "test.B", "test.C"],
                 "properties": [{ "id": "state", "type": status(&["a"]) }] }]
@@ -1148,13 +1137,13 @@ fn requirements_for_one_id_are_checked_together() {
     assert_eq!(
         findings(&serde_json::json!({
             "interfaces": [
-                { "name": "test.Big", "properties": [
-                    { "id": "n", "type": { "kind": "integer" }, "constraints": { "min": "10" } }] },
-                { "name": "test.Small", "properties": [
-                    { "id": "n", "type": { "kind": "integer" }, "constraints": { "max": "9" } }] }
+                ir::object_type("test.Big", serde_json::json!([
+                    { "id": "n", "type": { "kind": "integer" }, "constraints": { "min": "10" } }])),
+                ir::object_type("test.Small", serde_json::json!([
+                    { "id": "n", "type": { "kind": "integer" }, "constraints": { "max": "9" } }]))
             ],
             "objectTypes": [{ "name": "test.Thing", "implements": ["test.Big", "test.Small"],
-                "properties": [{ "id": "n", "type": { "kind": "integer" } }] }]
+                "properties": [ir::primitive_property("n", "integer")] }]
         })),
         one(
             codes::INTERFACE_REQUIREMENT_CONFLICT,
@@ -1178,7 +1167,7 @@ fn inverse_roles_are_members_of_the_target_and_its_subtypes() {
     assert_eq!(
         findings(
             &serde_json::json!({ "objectTypes": [{ "name": "test.Sub", "extends": "crm.Customer",
-            "properties": [{ "id": "orders", "type": { "kind": "integer" } }] }] })
+            "properties": [ir::primitive_property("orders", "integer")] }] })
         ),
         one(codes::MEMBER_ID_CONFLICT, "/objectTypes/0/properties/0/id")
     );
@@ -1194,7 +1183,7 @@ fn inverse_roles_are_members_of_the_target_and_its_subtypes() {
     assert_eq!(
         findings(
             &serde_json::json!({ "objectTypes": [{ "name": "test.Sub", "extends": "commerce.SalesOrder",
-            "properties": [{ "id": "customer", "type": { "kind": "text" } }] }] })
+            "properties": [ir::primitive_property("customer", "text")] }] })
         ),
         one(codes::MEMBER_ID_CONFLICT, "/objectTypes/0/properties/0/id")
     );
@@ -1231,11 +1220,10 @@ fn inverse_roles_collide_once_and_on_the_later_declaration() {
     // may not take a required id; reported once.
     assert_eq!(
         findings(&serde_json::json!({
-            "interfaces": [{ "name": "test.Named",
-                "properties": [{ "id": "name", "type": { "kind": "text" } }] }],
+            "interfaces": [ir::object_type("test.Named", serde_json::json!([ir::primitive_property("name", "text")]))],
             "objectTypes": [
                 { "name": "test.Person", "implements": ["test.Named"],
-                    "properties": [{ "id": "name", "type": { "kind": "text" } }] },
+                    "properties": [ir::primitive_property("name", "text")] },
                 { "name": "test.Tag", "links": [{ "id": "named", "target": "test.Named",
                     "cardinality": { "to": "many", "from": "many" }, "inverse": "name" }] }
             ]
@@ -1252,7 +1240,7 @@ fn inverse_roles_collide_once_and_on_the_later_declaration() {
                 { "name": "test.Tag", "links": [{ "id": "named", "target": "test.Named",
                     "cardinality": { "to": "many", "from": "many" }, "inverse": "tags" }] },
                 { "name": "test.Employee", "extends": "test.Person",
-                    "properties": [{ "id": "tags", "type": { "kind": "text" } }] }
+                    "properties": [ir::primitive_property("tags", "text")] }
             ]
         })),
         one(codes::MEMBER_ID_CONFLICT, "/objectTypes/2/properties/0/id")
@@ -1292,7 +1280,7 @@ fn link_overrides_narrow_target_and_cardinality() {
             &serde_json::json!({ "objectTypes": [{ "name": "test.Lead", "extends": "projects.Project",
             "links": [{ "id": "members", "target": "hr.Employee",
                 "cardinality": { "to": "one", "from": "many" },
-                "properties": [{ "id": "role", "type": { "kind": "text" } }] }] }] })
+                "properties": [ir::primitive_property("role", "text")] }] }] })
         ),
         one(
             codes::LINK_OVERRIDE_REDECLARES,
@@ -1322,7 +1310,7 @@ fn link_overrides_narrow_target_and_cardinality() {
 
 #[test]
 fn interface_link_requirements_are_met_by_narrowing_links() {
-    let order = serde_json::json!({ "id": "order_number", "type": { "kind": "text" } });
+    let order = ir::primitive_property("order_number", "text");
     // An inherited link meets the requirement a subtype's interface adds.
     assert_eq!(
         findings(&serde_json::json!({ "objectTypes": [{ "name": "test.Rush",
@@ -1357,7 +1345,7 @@ fn interface_link_requirements_are_met_by_narrowing_links() {
     let requires = |target: &str| serde_json::json!({ "properties": [], "links": [link("owner", target, &one_of_many())] });
     assert_eq!(
         conflict(
-            serde_json::json!({ "properties": [{ "id": "owner", "type": { "kind": "text" } }], "links": [] }),
+            serde_json::json!({ "properties": [ir::primitive_property("owner", "text")], "links": [] }),
             requires("crm.Customer")
         ),
         one(
@@ -1384,12 +1372,12 @@ fn interface_invariants_are_boolean_typed_and_inherited_by_implementations() {
         serde_json::json!({
             "interfaces": [{
                 "name": "test.TotalBearing",
-                "properties": [{ "id": "total", "type": { "kind": "integer" } }],
+                "properties": [ir::primitive_property("total", "integer")],
                 "invariants": [{ "id": "total_rule", "expression": expression, "message": "valid total" }]
             }],
             "objectTypes": [
                 { "name": "test.Base", "implements": ["test.TotalBearing"],
-                    "properties": [{ "id": "total", "type": { "kind": "integer" } }] },
+                    "properties": [ir::primitive_property("total", "integer")] },
                 { "name": "test.Sub", "extends": "test.Base" }
             ]
         })
@@ -1408,11 +1396,7 @@ fn interface_invariants_are_boolean_typed_and_inherited_by_implementations() {
         "/interfaces/0/invariants/0/expression".to_owned()
     )));
 
-    let collision = serde_json::json!({
-        "id": "shared_rule",
-        "expression": "true",
-        "message": "always true"
-    });
+    let collision = ir::invariant("shared_rule", "true", "always true");
     let object_collision = findings(&serde_json::json!({
         "interfaces": [{
             "name": "test.TotalBearing",
@@ -1452,11 +1436,11 @@ fn temporal_ordering_invariants_require_parsing_and_refuse_mixed_kinds() {
             "objectTypes": [{
                 "name": "test.Season",
                 "properties": [
-                    { "id": "season_start", "type": { "kind": "date" } },
-                    { "id": "season_end", "type": { "kind": "date" } },
+                    ir::primitive_property("season_start", "date"),
+                    ir::primitive_property("season_end", "date"),
                     { "id": "occurred_at_utc", "type": { "kind": "timestamp", "timezone": "utc" } },
                     { "id": "occurred_at_offset", "type": { "kind": "timestamp", "timezone": "offset" } },
-                    { "id": "label", "type": { "kind": "text" } }
+                    ir::primitive_property("label", "text")
                 ],
                 "invariants": [{
                     "id": "season_window",
@@ -1525,9 +1509,8 @@ fn object_invariants_cannot_read_forward_or_inverse_links() {
     let direct = serde_json::json!({
         "objectTypes": [{
             "name": "test.Group",
-            "properties": [{ "id": "total", "type": { "kind": "integer" } }],
-            "links": [{ "id": "children", "target": "test.Group",
-                "cardinality": { "to": "many", "from": "many" } }],
+            "properties": [ir::primitive_property("total", "integer")],
+            "links": [ir::link("children", "test.Group", "many", "many")],
             "invariants": [
                 { "id": "bounded_children", "expression": "len(self.children) <= 1", "message": "bounded" },
                 { "id": "bracket_children", "expression": "len(self[\"children\"]) <= 1", "message": "bounded" },
@@ -1549,22 +1532,15 @@ fn object_invariants_cannot_read_forward_or_inverse_links() {
                 "id": "child", "target": "test.Child",
                 "cardinality": { "to": "one", "from": "many" }, "inverse": "parents"
             }] },
-            { "name": "test.Child", "invariants": [{
-                "id": "bounded_parents", "expression": "len(self.parents) <= 1", "message": "bounded"
-            }] }
+            { "name": "test.Child", "invariants": [ir::invariant("bounded_parents", "len(self.parents) <= 1", "bounded")] }
         ]
     });
     assert_link_invariant_rejected(inverse, "/objectTypes/1/invariants/0/expression");
 
     let inherited = serde_json::json!({
         "objectTypes": [
-            { "name": "test.Base", "links": [{
-                "id": "children", "target": "test.Child",
-                "cardinality": { "to": "many", "from": "many" }
-            }] },
-            { "name": "test.Sub", "extends": "test.Base", "invariants": [{
-                "id": "bounded_children", "expression": "len(self.children) <= 1", "message": "bounded"
-            }] },
+            { "name": "test.Base", "links": [ir::link("children", "test.Child", "many", "many")] },
+            { "name": "test.Sub", "extends": "test.Base", "invariants": [ir::invariant("bounded_children", "len(self.children) <= 1", "bounded")] },
             { "name": "test.Child" }
         ]
     });
@@ -1576,12 +1552,9 @@ fn dynamic_member_access_remains_rejected_by_invariant_type_checking() {
     let diagnostics = detailed_findings(&serde_json::json!({
         "objectTypes": [{
             "name": "test.Group",
-            "properties": [{ "id": "key", "type": { "kind": "text" } }],
-            "links": [{ "id": "children", "target": "test.Group",
-                "cardinality": { "to": "many", "from": "many" } }],
-            "invariants": [{
-                "id": "dynamic_member", "expression": "self[self.key] == true", "message": "dynamic"
-            }]
+            "properties": [ir::primitive_property("key", "text")],
+            "links": [ir::link("children", "test.Group", "many", "many")],
+            "invariants": [ir::invariant("dynamic_member", "self[self.key] == true", "dynamic")]
         }]
     }));
     assert!(diagnostics.iter().any(|finding| {
@@ -1607,8 +1580,8 @@ fn link_properties_follow_the_property_rules() {
     };
     assert_eq!(
         with_properties(serde_json::json!([
-            { "id": "since", "type": { "kind": "date" } },
-            { "id": "since", "type": { "kind": "date" } }
+            ir::primitive_property("since", "date"),
+            ir::primitive_property("since", "date")
         ])),
         one(
             codes::DUPLICATE_PROPERTY_ID,
@@ -1616,7 +1589,10 @@ fn link_properties_follow_the_property_rules() {
         )
     );
     assert_eq!(
-        with_properties(serde_json::json!([{ "id": "acme__since", "type": { "kind": "date" } }])),
+        with_properties(serde_json::json!([ir::primitive_property(
+            "acme__since",
+            "date"
+        )])),
         one(
             codes::RESERVED_MEMBER_SEPARATOR,
             "/objectTypes/0/links/0/properties/0/id"
@@ -1747,7 +1723,7 @@ fn tenants_add_namespaced_links_and_only_narrow_base_links() {
     let mut layer = tenant_link_layer();
     layer.object_types.push(parse(
         &serde_json::json!({ "name": "acme.Flagship", "extends": "crm.KeyAccount",
-            "properties": [{ "id": "acme__referrals", "type": { "kind": "integer" } }] })
+            "properties": [ir::primitive_property("acme__referrals", "integer")] })
         .to_string(),
     ));
     assert_eq!(
@@ -1838,11 +1814,7 @@ fn link_property_catalog_markings_are_refused_after_resolution() {
             tenant: None,
         },
     );
-    assert!(
-        diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.code.as_str() == codes::LINK_PROPERTY_MARKINGS_UNSUPPORTED)
-    );
+    assert_code(&diagnostics, codes::LINK_PROPERTY_MARKINGS_UNSUPPORTED);
 }
 
 #[test]
@@ -1857,7 +1829,7 @@ fn interface_diamonds_inherit_members_constraints_links_and_invariants_once() {
              "links":[{"id":"parent","target":"test.Root","cardinality":{"to":"one","from":"many","required":true}}]}
         ],
         "objectTypes":[{"name":"test.Thing","implements":["test.Diamond"],
-            "properties":[{"id":"code","type":{"kind":"text"}}],
+            "properties":[ir::primitive_property("code", "text")],
             "links":[{"id":"parent","target":"test.Diamond","cardinality":{"to":"one","from":"many","required":true}}]}]
     });
     assert_eq!(findings(&model), vec![]);
@@ -1884,12 +1856,12 @@ fn interface_parent_graphs_and_diamond_conflicts_are_checked_without_implementer
         serde_json::json!([{"name":"test.First","extends":["test.Second"]},{"name":"test.Second","extends":["test.First"]}]),
         serde_json::json!([{"name":"test.Root"},{"name":"test.Child","extends":["test.Root","test.Root"]}]),
         serde_json::json!([
-            {"name":"test.Left","properties":[{"id":"code","type":{"kind":"text"},"constraints":{"minLength":5}}]},
-            {"name":"test.Right","properties":[{"id":"code","type":{"kind":"text"},"constraints":{"maxLength":3}}]},
+            ir::object_type("test.Left", serde_json::json!([{"id":"code","type":{"kind":"text"},"constraints":{"minLength":5}}])),
+            ir::object_type("test.Right", serde_json::json!([{"id":"code","type":{"kind":"text"},"constraints":{"maxLength":3}}])),
             {"name":"test.Child","extends":["test.Left","test.Right"]}]),
         serde_json::json!([
-            {"name":"test.Root","properties":[{"id":"code","type":{"kind":"text"}}]},
-            {"name":"test.Child","extends":["test.Root"],"properties":[{"id":"code","type":{"kind":"integer"}}]}]),
+            ir::object_type("test.Root", serde_json::json!([ir::primitive_property("code", "text")])),
+            {"name":"test.Child","extends":["test.Root"],"properties":[ir::primitive_property("code", "integer")]}]),
     ] {
         let model = serde_json::json!({"interfaces":interfaces});
         assert!(
@@ -1907,7 +1879,7 @@ fn interface_invariants_defer_parent_member_typing_until_artifact_set_admission(
     })).expect("interface");
     assert_eq!(norn_checker::check_interface_local(&definition), []);
     let model = serde_json::json!({"interfaces":[
-        {"name":"test.Parent","properties":[{"id":"code","type":{"kind":"text"}}]},
+        ir::object_type("test.Parent", serde_json::json!([ir::primitive_property("code", "text")])),
         definition
     ]});
     assert_eq!(findings(&model), []);
@@ -1922,11 +1894,7 @@ fn interface_invariants_defer_property_ref_typing_locally_and_enforce_with_catal
             {"id": "starts_at", "type": {"kind": "ref", "name": "test.instant"}},
             {"id": "ends_at", "type": {"kind": "ref", "name": "test.instant"}}
         ],
-        "invariants": [{
-            "id": "proper",
-            "expression": "timestamp(self.starts_at) < timestamp(self.ends_at)",
-            "message": "starts_at must precede ends_at"
-        }]
+        "invariants": [ir::invariant("proper", "timestamp(self.starts_at) < timestamp(self.ends_at)", "starts_at must precede ends_at")]
     }))
     .expect("interface");
     assert_eq!(norn_checker::check_interface_local(&valid_def), []);
@@ -1938,11 +1906,7 @@ fn interface_invariants_defer_property_ref_typing_locally_and_enforce_with_catal
             {"id": "starts_at", "type": {"kind": "ref", "name": "test.instant"}},
             {"id": "ends_at", "type": {"kind": "ref", "name": "test.instant"}}
         ],
-        "invariants": [{
-            "id": "raw_order",
-            "expression": "self.starts_at < self.ends_at",
-            "message": "raw timestamp ordering is refused"
-        }]
+        "invariants": [ir::invariant("raw_order", "self.starts_at < self.ends_at", "raw timestamp ordering is refused")]
     }))
     .expect("interface");
     let catalog: Vec<norn_ir::PropertyTypeDef> = serde_json::from_value(serde_json::json!([{
@@ -1987,11 +1951,7 @@ fn t3_entity_model_and_artifact_set_refuse_unresolved_direct_and_transitive_refs
             {"id": "starts_at", "type": {"kind": "ref", "name": "test.missing_instant"}},
             {"id": "ends_at", "type": {"kind": "ref", "name": "test.missing_instant"}}
         ],
-        "invariants": [{
-            "id": "bad_expr",
-            "expression": "timestamp(self.starts_at) < timestamp(self.ends_at)",
-            "message": "starts_at must precede ends_at"
-        }]
+        "invariants": [ir::invariant("bad_expr", "timestamp(self.starts_at) < timestamp(self.ends_at)", "starts_at must precede ends_at")]
     }))
     .expect("interface");
     let registry = BTreeSet::new();
@@ -2034,11 +1994,7 @@ fn t3_entity_model_and_artifact_set_refuse_unresolved_direct_and_transitive_refs
             {"id": "starts_at", "type": {"kind": "ref", "name": "test.alias"}},
             {"id": "ends_at", "type": {"kind": "ref", "name": "test.alias"}}
         ],
-        "invariants": [{
-            "id": "bad_expr",
-            "expression": "timestamp(self.starts_at) < timestamp(self.ends_at)",
-            "message": "starts_at must precede ends_at"
-        }]
+        "invariants": [ir::invariant("bad_expr", "timestamp(self.starts_at) < timestamp(self.ends_at)", "starts_at must precede ends_at")]
     }))
     .expect("interface");
     let transitive_ctx = EntityContext {
@@ -2059,39 +2015,23 @@ fn t3_entity_model_and_artifact_set_refuse_unresolved_direct_and_transitive_refs
         "T3 transitive unresolved ref must not bypass invariant checking; got {transitive_findings:?}"
     );
 
-    let catalog_artifact: norn_ir::ArtifactEnvelope = serde_json::from_value(serde_json::json!({
-        "irVersion": "0.1",
-        "artifactId": "test.types",
-        "kind": "entity",
-        "namespace": "test",
-        "name": "types",
-        "version": "0.1.0",
-        "lifecycle": "draft",
-        "scope": {"orgId": "org_demo", "environmentId": "dev"},
-        "dependencies": [],
-        "provenance": {"source": "authoring_sdk", "sourcePath": "test/types.ts"},
-        "payload": {
+    let catalog_artifact: norn_ir::ArtifactEnvelope = serde_json::from_value(ir::Envelope::draft("test.types", "entity", "test", "types", "0.1.0").scoped(ir::demo_scope()).authored(Some("test/types.ts")).payload(serde_json::json!({
             "entityVersion": "2.0",
             "propertyTypes": [{"name": "test.alias", "type": {"kind": "ref", "name": "test.missing_leaf"}}]
-        }
-    }))
+        })))
     .expect("catalog artifact");
-    let iface_artifact: norn_ir::ArtifactEnvelope = serde_json::from_value(serde_json::json!({
-        "irVersion": "0.1",
-        "artifactId": "test.TransitiveUnresolved.interface",
-        "kind": "entity",
-        "namespace": "test",
-        "name": "TransitiveUnresolved",
-        "version": "0.1.0",
-        "lifecycle": "draft",
-        "scope": {"orgId": "org_demo", "environmentId": "dev"},
-        "dependencies": [],
-        "provenance": {"source": "authoring_sdk", "sourcePath": "test/iface.ts"},
-        "payload": {
-            "entityVersion": "2.0",
-            "interface": transitive_def
-        }
-    }))
+    let iface_artifact: norn_ir::ArtifactEnvelope = serde_json::from_value(
+        ir::Envelope::draft(
+            "test.TransitiveUnresolved.interface",
+            "entity",
+            "test",
+            "TransitiveUnresolved",
+            "0.1.0",
+        )
+        .scoped(ir::demo_scope())
+        .authored(Some("test/iface.ts"))
+        .payload(ir::interface(serde_json::json!(transitive_def))),
+    )
     .expect("interface artifact");
     let set_findings = norn_checker::check_artifact_set(
         &[catalog_artifact, iface_artifact],
@@ -2117,34 +2057,30 @@ fn standalone_validate_artifact_refuses_disallowed_builtins_even_with_unresolved
         ("uses_epoch_seconds", "epoch_seconds(self.starts_at) > 0"),
         ("uses_keys", "len(keys(self)) > 0"),
     ] {
-        let artifact: norn_ir::ArtifactEnvelope = serde_json::from_value(serde_json::json!({
-            "irVersion": "0.1",
-            "artifactId": format!("test.{id}.interface"),
-            "kind": "entity",
-            "namespace": "test",
-            "name": id,
-            "version": "0.1.0",
-            "lifecycle": "draft",
-            "scope": {"orgId": "org_demo", "environmentId": "dev"},
-            "dependencies": [],
-            "provenance": {"source": "authoring_sdk", "sourcePath": "test/disallowed.ts"},
-            "payload": {
-                "entityVersion": "2.0",
-                "interface": {
-                    "name": format!("test.Disallowed{id}"),
-                    "role": "happening",
-                    "properties": [
-                        {"id": "starts_at", "type": {"kind": "ref", "name": "core.time.instant"}},
-                        {"id": "ends_at", "type": {"kind": "ref", "name": "core.time.instant"}}
-                    ],
-                    "invariants": [{
-                        "id": id,
-                        "expression": expr,
-                        "message": "disallowed builtin must fail locally"
-                    }]
-                }
-            }
-        }))
+        let artifact: norn_ir::ArtifactEnvelope = serde_json::from_value(
+            ir::Envelope::draft(
+                &format!("test.{id}.interface"),
+                "entity",
+                "test",
+                id,
+                "0.1.0",
+            )
+            .scoped(ir::demo_scope())
+            .authored(Some("test/disallowed.ts"))
+            .payload(ir::interface(serde_json::json!({
+                "name": format!("test.Disallowed{id}"),
+                "role": "happening",
+                "properties": [
+                    {"id": "starts_at", "type": {"kind": "ref", "name": "core.time.instant"}},
+                    {"id": "ends_at", "type": {"kind": "ref", "name": "core.time.instant"}}
+                ],
+                "invariants": [{
+                    "id": id,
+                    "expression": expr,
+                    "message": "disallowed builtin must fail locally"
+                }]
+            }))),
+        )
         .expect("artifact");
         let findings = norn_checker::check_artifact(&artifact);
         assert!(
@@ -2166,38 +2102,19 @@ fn object_type_implementing_core_time_interval_with_invalid_invariant_is_refused
         "../../../registry/core/artifacts/core.TimeInterval.interface.json"
     ))
     .expect("core.TimeInterval");
-    let bad_shift: norn_ir::ArtifactEnvelope = serde_json::from_value(serde_json::json!({
-        "irVersion": "0.1",
-        "artifactId": "workforce.BadShift.entity",
-        "kind": "entity",
-        "namespace": "workforce",
-        "name": "BadShift",
-        "version": "0.1.0",
-        "lifecycle": "draft",
-        "scope": {"orgId": "org_demo", "environmentId": "dev"},
-        "dependencies": [],
-        "provenance": {"source": "authoring_sdk", "sourcePath": "test/bad_shift.ts"},
-        "payload": {
-            "entityVersion": "2.0",
-            "objectType": {
+    let bad_shift: norn_ir::ArtifactEnvelope = serde_json::from_value(ir::Envelope::draft("workforce.BadShift.entity", "entity", "workforce", "BadShift", "0.1.0").scoped(ir::demo_scope()).authored(Some("test/bad_shift.ts")).payload(ir::entity(serde_json::json!({
                 "name": "workforce.BadShift",
                 "role": "happening",
                 "implements": ["core.TimeInterval"],
-                "identity": [{"name": "primary", "properties": ["shift_id"]}],
+                "identity": [ir::object_type("primary", serde_json::json!(["shift_id"]))],
                 "properties": [
-                    {"id": "shift_id", "type": {"kind": "text"}},
+                    ir::primitive_property("shift_id", "text"),
                     {"id": "starts_at", "type": {"kind": "ref", "name": "core.time.instant"}},
                     {"id": "ends_at", "type": {"kind": "ref", "name": "core.time.instant"}},
                     {"id": "timezone", "type": {"kind": "ref", "name": "core.time.iana_timezone"}, "constraints": {"nullable": true}}
                 ],
-                "invariants": [{
-                    "id": "invalid_raw_order",
-                    "expression": "self.starts_at < self.ends_at",
-                    "message": "raw timestamp ordering is invalid"
-                }]
-            }
-        }
-    }))
+                "invariants": [ir::invariant("invalid_raw_order", "self.starts_at < self.ends_at", "raw timestamp ordering is invalid")]
+            }))))
     .expect("bad shift artifact");
     let registry = BTreeSet::new();
     let set_findings = norn_checker::check_artifact_set(
@@ -2220,7 +2137,7 @@ fn object_type_implementing_core_time_interval_with_invalid_invariant_is_refused
 fn inverse_roles_cannot_shadow_members_of_descendant_interfaces_without_implementers() {
     let model = serde_json::json!({"interfaces":[
         {"name":"test.Parent"},
-        {"name":"test.Child","extends":["test.Parent"],"properties":[{"id":"code","type":{"kind":"text"}}]}
+        {"name":"test.Child","extends":["test.Parent"],"properties":[ir::primitive_property("code", "text")]}
     ],"objectTypes":[{"name":"test.Source","links":[{"id":"owner","target":"test.Parent","inverse":"code","cardinality":{"to":"one","from":"many"}}]}]});
     assert!(
         findings(&model)
@@ -2296,8 +2213,7 @@ proptest::proptest! {
     #[test]
     fn protected_fields_cannot_be_weakened_anywhere_in_a_subtype_chain(flags in proptest::collection::vec(proptest::prelude::any::<bool>(), 1..9)) {
         let definitions: Vec<_> = flags.iter().enumerate().map(|(index, protected)| {
-            let mut definition = serde_json::json!({"name":format!("test.Level{index}"),
-                "properties":[{"id":"system", "type":{"kind":"integer"}, "protected":protected}]});
+            let mut definition = ir::object_type(&format!("test.Level{index}"), serde_json::json!([{"id":"system", "type":{"kind":"integer"}, "protected":protected}]));
             if let Some(parent) = index.checked_sub(1) { definition["extends"] = serde_json::json!(format!("test.Level{parent}")); }
             definition
         }).collect();

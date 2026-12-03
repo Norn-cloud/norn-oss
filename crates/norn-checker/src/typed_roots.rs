@@ -3088,6 +3088,14 @@ mod tests {
             .any(|(found_code, found_path)| found_code == code && found_path == path)
     }
 
+    #[track_caller]
+    fn assert_has(findings: &[(String, String)], code: &str, path: &str) {
+        assert!(
+            has(findings, code, path),
+            "expected {code} at {path}, got {findings:?}"
+        );
+    }
+
     #[test]
     fn typed_action_and_rule_fixtures_are_valid() {
         assert_eq!(findings(fixture(ACTION_FIXTURE)), []);
@@ -3108,16 +3116,16 @@ mod tests {
         });
         let found = findings(rule);
         assert_eq!(found.len(), 2, "{found:?}");
-        assert!(has(
+        assert_has(
             &found,
             codes::JDM_FUNCTION_NODE_REJECTED,
-            "payload.graph.nodes[1].type"
-        ));
-        assert!(has(
+            "payload.graph.nodes[1].type",
+        );
+        assert_has(
             &found,
             codes::JDM_CUSTOM_NODE_REJECTED,
-            "payload.graph.nodes[2].type"
-        ));
+            "payload.graph.nodes[2].type",
+        );
     }
 
     #[test]
@@ -3126,24 +3134,24 @@ mod tests {
         rule["payload"]["graph"]["nodes"][3]["content"]["executionMode"] = json!("batch");
         rule["payload"]["graph"]["edges"][0]["weight"] = json!(1);
         let found = findings(rule);
-        assert!(has(
+        assert_has(
             &found,
             "rule.validation.invalid_payload",
-            "payload.graph.nodes[3]"
-        ));
-        assert!(has(
+            "payload.graph.nodes[3]",
+        );
+        assert_has(
             &found,
             "rule.validation.invalid_payload",
-            "payload.graph.edges[0]"
-        ));
+            "payload.graph.edges[0]",
+        );
 
         let mut rule = fixture(RULE_V2_FIXTURE);
         rule["payload"]["graph"]["tests"] = json!([]);
-        assert!(has(
+        assert_has(
             &findings(rule),
             "rule.validation.invalid_payload",
-            "payload.graph"
-        ));
+            "payload.graph",
+        );
     }
 
     #[test]
@@ -3174,11 +3182,11 @@ mod tests {
         let mut rule = conformance["artifact"].clone();
         assert_eq!(findings(rule.clone()), []);
         rule["payload"]["defaults"] = json!({ "route": "manual" });
-        assert!(has(
+        assert_has(
             &findings(rule),
             "rule.validation.invalid_payload",
-            "payload.defaults"
-        ));
+            "payload.defaults",
+        );
     }
 
     #[test]
@@ -3212,11 +3220,11 @@ mod tests {
             { "entityKind": "retail.PurchaseRequest", "change": "created" },
             { "entityKind": "retail.PurchaseRequest", "change": "created" }
         ]);
-        assert!(has(
+        assert_has(
             &findings(action),
             "action.validation.invalid_payload",
-            "payload.writes[1]"
-        ));
+            "payload.writes[1]",
+        );
     }
 
     #[test]
@@ -3241,11 +3249,11 @@ mod tests {
         assert_eq!(findings(decimal), []);
         for unsupported in ["actor.roles", "actor.agentSessionId", "actor.approved"] {
             action["payload"]["derive"][0]["expression"] = json!(unsupported);
-            assert!(has(
+            assert_has(
                 &findings(action.clone()),
                 "action.validation.invalid_payload",
-                "payload.derive[0].expression"
-            ));
+                "payload.derive[0].expression",
+            );
         }
     }
 
@@ -3297,11 +3305,11 @@ mod tests {
             action["payload"]["derive"] = json!([
                 {"field":field,"expression":"actor.subjectId","inputRequired":false}
             ]);
-            assert!(has(
+            assert_has(
                 &findings(action),
                 "action.validation.invalid_schema",
-                &format!("payload.inputSchema.properties.{field}")
-            ));
+                &format!("payload.inputSchema.properties.{field}"),
+            );
         }
         let (mut action, _) = action_with_nested_input_field("recorded_by", &[]);
         action["payload"]["outputSchema"] = json!({"type":"object","additionalProperties":false,
@@ -3358,11 +3366,11 @@ mod tests {
 
         let mut uninitialized = action.clone();
         uninitialized["payload"]["derive"][2]["expression"] = json!("upper(input.brand)");
-        assert!(has(
+        assert_has(
             &findings(uninitialized),
             "action.validation.invalid_payload",
-            "payload.derive[2].expression"
-        ));
+            "payload.derive[2].expression",
+        );
 
         let mut over_budget = action.clone();
         over_budget["payload"]["derive"][0]["expression"] =
@@ -3378,19 +3386,19 @@ mod tests {
         );
 
         action["payload"]["derive"][1]["inputRequired"] = json!(false);
-        assert!(has(
+        assert_has(
             &findings(action.clone()),
             "action.validation.invalid_payload",
-            "payload.derive[1].inputRequired"
-        ));
+            "payload.derive[1].inputRequired",
+        );
 
         action["payload"]["derive"][1]["inputRequired"] = json!(true);
         action["payload"]["derive"][2]["expression"] = json!("input.code > 0");
-        assert!(has(
+        assert_has(
             &findings(action),
             "action.validation.invalid_payload",
-            "payload.derive[2].expression"
-        ));
+            "payload.derive[2].expression",
+        );
     }
 
     #[test]
@@ -3424,11 +3432,11 @@ mod tests {
                     "inputRequired": false
                 }
             ]);
-            assert!(has(
+            assert_has(
                 &findings(action),
                 "action.validation.invalid_payload",
-                "payload.derive[0].field"
-            ));
+                "payload.derive[0].field",
+            );
         }
 
         let mut scalar = fixture(ACTION_FIXTURE);
@@ -3463,11 +3471,11 @@ mod tests {
                 "objectType": "fashion.Season",
                 "key": key
             }]);
-            assert!(has(
+            assert_has(
                 &findings(action),
                 "action.validation.invalid_payload",
-                "payload.slice[0].key"
-            ));
+                "payload.slice[0].key",
+            );
         }
     }
 
@@ -3488,11 +3496,11 @@ mod tests {
             }
         ]);
         let findings_without_optional = findings(action.clone());
-        assert!(has(
+        assert_has(
             &findings_without_optional,
             "action.validation.invalid_payload",
-            "payload.slice[0].key.property"
-        ));
+            "payload.slice[0].key.property",
+        );
 
         action["payload"]["slice"][0]["optional"] = json!(true);
         assert_eq!(findings(action.clone()), []);
@@ -3507,21 +3515,21 @@ mod tests {
         ]);
         assert_eq!(findings(action.clone()), []);
         action["payload"]["derive"][0]["expression"] = json!("input.code");
-        assert!(has(
+        assert_has(
             &findings(action.clone()),
             "action.validation.invalid_payload",
-            "payload.slice[0].key.property"
-        ));
+            "payload.slice[0].key.property",
+        );
         action["payload"]["derive"] = json!([]);
 
         action["payload"]["slice"][0]["key"] = json!({
             "property": { "from": "later", "property": "code" }
         });
-        assert!(has(
+        assert_has(
             &findings(action),
             "action.validation.invalid_payload",
-            "payload.slice[0].key"
-        ));
+            "payload.slice[0].key",
+        );
     }
 
     #[test]
@@ -3532,11 +3540,11 @@ mod tests {
                 .map(|_| json!({ "field": "quantity", "expression": "input.quantity" }))
                 .collect::<Vec<_>>()
         );
-        assert!(has(
+        assert_has(
             &findings(action.clone()),
             "action.validation.invalid_payload",
-            "payload.derive"
-        ));
+            "payload.derive",
+        );
 
         action["payload"]["derive"] = json!([]);
         action["payload"]["slice"] = json!(
@@ -3548,11 +3556,11 @@ mod tests {
                 }))
                 .collect::<Vec<_>>()
         );
-        assert!(has(
+        assert_has(
             &findings(action),
             "action.validation.invalid_payload",
-            "payload.slice"
-        ));
+            "payload.slice",
+        );
     }
 
     #[test]
@@ -3572,11 +3580,11 @@ mod tests {
                 })
             })
             .collect::<Vec<_>>());
-        assert!(has(
+        assert_has(
             &findings(action),
             "action.validation.invalid_payload",
-            "payload.slice[4].key"
-        ));
+            "payload.slice[4].key",
+        );
     }
 
     #[test]
@@ -3650,19 +3658,15 @@ mod tests {
         let mut action = fixture(ACTION_FIXTURE);
         action["name"] = json!("a".repeat(MAX_ACTION_ID_BYTES + 1));
         let name_findings = findings(action);
-        assert!(has(
-            &name_findings,
-            "identifier.validation.too_long",
-            "name"
-        ));
+        assert_has(&name_findings, "identifier.validation.too_long", "name");
 
         let mut action = fixture(ACTION_FIXTURE);
         action["payload"]["actionId"] = json!("a".repeat(MAX_ACTION_ID_BYTES + 1));
-        assert!(has(
+        assert_has(
             &findings(action),
             "identifier.validation.too_long",
-            "payload.actionId"
-        ));
+            "payload.actionId",
+        );
     }
 
     #[test]
@@ -3675,11 +3679,11 @@ mod tests {
 
         let mut relation = fixture(RELATION_FIXTURE);
         relation["name"] = json!("l".repeat(norn_ir::identifier_limits::MAX_LINK_NAME_BYTES + 1));
-        assert!(has(
+        assert_has(
             &findings(relation),
             "identifier.validation.too_long",
-            "name"
-        ));
+            "name",
+        );
     }
 
     #[test]
@@ -3779,21 +3783,21 @@ mod tests {
             json!({ "type": ["object", "null"] }),
         ] {
             action["payload"]["inputSchema"]["properties"]["profile"] = schema;
-            assert!(has(
+            assert_has(
                 &findings(action.clone()),
                 "action.validation.invalid_schema",
-                "payload.inputSchema.properties.profile.type"
-            ));
+                "payload.inputSchema.properties.profile.type",
+            );
         }
         action["payload"]["inputSchema"]["properties"]["profile"] = json!({
             "type": ["null", "boolean", "number", "string", "array", "object"],
             "minimum": 0
         });
-        assert!(has(
+        assert_has(
             &findings(action.clone()),
             "action.validation.invalid_schema",
-            "payload.inputSchema.properties.profile.minimum"
-        ));
+            "payload.inputSchema.properties.profile.minimum",
+        );
 
         action["payload"]["inputSchema"] = json!({ "type": "string" });
         action["payload"]["outputSchema"] = json!({
@@ -3803,11 +3807,11 @@ mod tests {
         action["payload"]["inputSchema"] = json!({
             "type": ["null", "boolean", "number", "string", "array", "object"]
         });
-        assert!(has(
+        assert_has(
             &findings(action.clone()),
             "action.validation.invalid_schema",
-            "payload.inputSchema.type"
-        ));
+            "payload.inputSchema.type",
+        );
 
         action["payload"]["inputSchema"] = json!({
             "type": "object", "properties": {}, "additionalProperties": false
@@ -3817,11 +3821,11 @@ mod tests {
             "properties": { "result": { "type": ["string", "null"] } },
             "additionalProperties": false
         });
-        assert!(has(
+        assert_has(
             &findings(action),
             "action.validation.invalid_schema",
-            "payload.outputSchema.properties.result.type"
-        ));
+            "payload.outputSchema.properties.result.type",
+        );
     }
 
     #[test]
@@ -3851,11 +3855,11 @@ mod tests {
         // JSON fields can be carried into an upsert, but remain opaque to
         // command expressions under the existing expression profile.
         action["payload"]["commands"][0]["fields"] = json!({ "profile": "input.profile" });
-        assert!(has(
+        assert_has(
             &findings(action),
             "action.validation.invalid_payload",
-            "payload.commands[0].fields.profile"
-        ));
+            "payload.commands[0].fields.profile",
+        );
     }
 
     #[test]
@@ -3870,11 +3874,11 @@ mod tests {
             json!(["input.state != null and input.state == 'draft'"]);
         assert_eq!(findings(action.clone()), []);
         action["payload"]["preconditions"] = json!(["input.state == 'draft'"]);
-        assert!(has(
+        assert_has(
             &findings(action.clone()),
             "action.validation.invalid_payload",
             "payload.preconditions[0]",
-        ));
+        );
         let schema = serde_json::from_value(
             json!({"type": ["string", "null"], "enum": ["draft", "posted"]}),
         )
@@ -3960,16 +3964,16 @@ mod tests {
             action["payload"]["inputSchema"] = json!({ "type": "string" });
             let found = findings(action);
             assert_eq!(found.len(), 2, "{found:?}");
-            assert!(has(
+            assert_has(
                 &found,
                 "action.validation.invalid_payload",
-                "payload.commands[0]"
-            ));
-            assert!(has(
+                "payload.commands[0]",
+            );
+            assert_has(
                 &found,
                 codes::ACTION_COMMAND_ENVIRONMENT_UNDERIVABLE,
-                "payload.inputSchema"
-            ));
+                "payload.inputSchema",
+            );
         }
     }
 
@@ -4213,11 +4217,11 @@ mod tests {
             if let Some(selector) = selector {
                 content.insert("inputField".into(), selector);
             }
-            assert!(has(
+            assert_has(
                 &findings(bad),
                 "rule.validation.ordered_fold_invalid",
-                "payload.graph.nodes[4].content.orderedFold"
-            ));
+                "payload.graph.nodes[4].content.orderedFold",
+            );
         }
         for (member, invalid) in [
             ("maxItems", json!(0)),
@@ -4239,11 +4243,11 @@ mod tests {
         }
         let mut looped = rule.clone();
         looped["payload"]["graph"]["nodes"][4]["content"]["executionMode"] = json!("loop");
-        assert!(has(
+        assert_has(
             &findings(looped),
             "rule.validation.ordered_fold_invalid",
-            "payload.graph.nodes[4].content.orderedFold"
-        ));
+            "payload.graph.nodes[4].content.orderedFold",
+        );
         let encoded = serde_json::to_string(&rule["payload"]).expect("payload serializes");
         let decoded: norn_ir::RuleRoot = serde_json::from_str(&encoded).expect("typed fold");
         let round_trip: norn_ir::RuleRoot =
@@ -4446,21 +4450,15 @@ mod tests {
         ] {
             let mut artifact = fixture(source);
             artifact["payload"][member] = Value::Null;
-            let found = findings(artifact);
+            let found = findings(artifact.clone());
             assert_eq!(found.len(), 1, "{member}: {found:?}");
             assert_eq!(found[0].1, format!("payload.{member}"));
-        }
-        // Omitting them is valid.
-        for (source, member) in [
-            (CONNECTOR_FIXTURE, "cursor"),
-            (DERIVED_FIXTURE, "temporalScope"),
-        ] {
-            let mut artifact = fixture(source);
+
             artifact["payload"]
                 .as_object_mut()
                 .expect("payload object")
                 .remove(member);
-            assert_eq!(findings(artifact), [], "{member}");
+            assert_eq!(findings(artifact), [], "{member}: omitted");
         }
     }
 

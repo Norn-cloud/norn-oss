@@ -8,7 +8,7 @@
 
 //! Snapshot observation commit coverage.
 
-use crate::support::main_turn;
+use crate::support::{main_turn, observed_snapshot};
 use norn_ir::mapping::{ObservedLifecycleSnapshot, SnapshotDeviationReason};
 use norn_ir::provenance::{InstanceProvenance, MappingVersion, SourceRecordRef, UtcTimestamp};
 use norn_ir::{
@@ -261,12 +261,7 @@ fn run_deviation(target: &str, transitions: &Value, reason: SnapshotDeviationRea
         &catalog,
         &slice,
         &turn("observe-1", delivery.consumed()),
-        ObservedSnapshot {
-            key: &key,
-            values: &values,
-            lifecycles: &snapshots,
-            provenance: &provenance,
-        },
+        observed_snapshot(&key, &values, &snapshots, &provenance),
     )
     .unwrap();
 
@@ -344,12 +339,7 @@ fn seed_observed_snapshot(
         catalog,
         &slice,
         &unconsumed_turn(observation_id),
-        ObservedSnapshot {
-            key,
-            values,
-            lifecycles: &[],
-            provenance,
-        },
+        observed_snapshot(key, values, &[], provenance),
     )
     .unwrap();
     let (commit, authorization) = prepared.into_parts();
@@ -432,12 +422,7 @@ fn mapped_core_order_catches_up_and_same_state_reimport_is_a_consuming_noop() {
         &catalog,
         &slice,
         &turn("first-import", delivery.consumed()),
-        ObservedSnapshot {
-            key: &key,
-            values: &values,
-            lifecycles: &snapshots,
-            provenance: &provenance,
-        },
+        observed_snapshot(&key, &values, &snapshots, &provenance),
     );
 
     assert_eq!(
@@ -490,12 +475,7 @@ fn mapped_core_order_catches_up_and_same_state_reimport_is_a_consuming_noop() {
         &catalog,
         &slice,
         &turn("same-state-reimport", delivery.consumed()),
-        ObservedSnapshot {
-            key: &key,
-            values: &values,
-            lifecycles: &snapshots,
-            provenance: &provenance,
-        },
+        observed_snapshot(&key, &values, &snapshots, &provenance),
     )
     .unwrap();
     assert_eq!(cell.load(&key).unwrap(), before);
@@ -530,12 +510,7 @@ fn immutable_submitted_order_accepts_changed_observed_fields_and_cancellation() 
         &catalog,
         &slice,
         &turn("immutable-submit-observation", delivery.consumed()),
-        ObservedSnapshot {
-            key: &key,
-            values: &original,
-            lifecycles: &submitted,
-            provenance: &provenance,
-        },
+        observed_snapshot(&key, &original, &submitted, &provenance),
     )
     .unwrap();
     assert_eq!(
@@ -572,12 +547,7 @@ fn immutable_submitted_order_accepts_changed_observed_fields_and_cancellation() 
         &catalog,
         &slice,
         &turn("immutable-cancel-observation", delivery.consumed()),
-        ObservedSnapshot {
-            key: &key,
-            values: &changed,
-            lifecycles: &cancelled,
-            provenance: &provenance,
-        },
+        observed_snapshot(&key, &changed, &cancelled, &provenance),
     )
     .unwrap();
 
@@ -686,12 +656,7 @@ fn observed_snapshot_skips_false_guards_on_the_unique_declared_path() {
         &catalog,
         &slice,
         &turn("guard-seed", delivery.consumed()),
-        ObservedSnapshot {
-            key: &key,
-            values: &values,
-            lifecycles: &[],
-            provenance: &provenance,
-        },
+        observed_snapshot(&key, &values, &[], &provenance),
     )
     .unwrap();
 
@@ -717,12 +682,7 @@ fn observed_snapshot_skips_false_guards_on_the_unique_declared_path() {
         &catalog,
         &slice,
         &turn("guarded-observation", delivery.consumed()),
-        ObservedSnapshot {
-            key: &key,
-            values: &values,
-            lifecycles: &snapshots,
-            provenance: &provenance,
-        },
+        observed_snapshot(&key, &values, &snapshots, &provenance),
     )
     .unwrap();
     assert_eq!(
@@ -780,12 +740,7 @@ fn stale_snapshot_commit_is_atomic_and_does_not_consume_delivery() {
         &catalog,
         &slice,
         &turn("initial", delivery.consumed()),
-        ObservedSnapshot {
-            key: &key,
-            values: &values,
-            lifecycles: &[],
-            provenance: &provenance,
-        },
+        observed_snapshot(&key, &values, &[], &provenance),
     );
     let stale = load_slice(&cell, [key.clone()]).unwrap();
 
@@ -801,12 +756,7 @@ fn stale_snapshot_commit_is_atomic_and_does_not_consume_delivery() {
         &catalog,
         &slice,
         &turn("concurrent-update", delivery.consumed()),
-        ObservedSnapshot {
-            key: &key,
-            values: &changed,
-            lifecycles: &[],
-            provenance: &provenance,
-        },
+        observed_snapshot(&key, &changed, &[], &provenance),
     )
     .unwrap();
     let before = cell.load(&key).unwrap();
@@ -818,12 +768,7 @@ fn stale_snapshot_commit_is_atomic_and_does_not_consume_delivery() {
         &catalog,
         &stale,
         &turn("stale-snapshot", delivery.consumed()),
-        ObservedSnapshot {
-            key: &key,
-            values: &values,
-            lifecycles: &snapshots,
-            provenance: &provenance,
-        },
+        observed_snapshot(&key, &values, &snapshots, &provenance),
     )
     .unwrap_err();
     assert!(matches!(
@@ -946,12 +891,7 @@ fn delete_world(transitions: &Value) -> (ObjectTypeDef, FactKey, Cell) {
         &catalog,
         &slice,
         &unconsumed_turn("create"),
-        ObservedSnapshot {
-            key: &key,
-            values: &values,
-            lifecycles: &[],
-            provenance: &provenance,
-        },
+        observed_snapshot(&key, &values, &[], &provenance),
     )
     .unwrap();
     let (commit, authorization) = prepared.into_parts();
@@ -1199,12 +1139,7 @@ fn an_observed_delete_without_a_declared_path_tombstones_and_a_recreate_lifts_it
         &catalog,
         &slice,
         &unconsumed_turn("recreate"),
-        ObservedSnapshot {
-            key: &key,
-            values: &values,
-            lifecycles: &[],
-            provenance: &provenance,
-        },
+        observed_snapshot(&key, &values, &[], &provenance),
     )
     .unwrap();
     assert!(
@@ -1250,12 +1185,7 @@ fn snapshot_event_chunks_preserve_ordinary_cap_and_bind_the_atomic_batch() {
             &catalog,
             &slice,
             &decision_turn,
-            ObservedSnapshot {
-                key: &key,
-                values: &values,
-                lifecycles: &[],
-                provenance: &source,
-            },
+            observed_snapshot(&key, &values, &[], &source),
         )
         .unwrap();
         let (prepared, authority) = prepared.into_parts();
@@ -1350,12 +1280,7 @@ fn observation_authorization_validates_seals_and_preserves_predicate_reads() {
         &catalog,
         &slice,
         &turn("pred-1", delivery.consumed()),
-        ObservedSnapshot {
-            key: &key,
-            values: &values,
-            lifecycles: &[],
-            provenance: &prov,
-        },
+        observed_snapshot(&key, &values, &[], &prov),
     )
     .unwrap();
     let (mut commit, mut auth) = prepared.into_parts();
@@ -1391,12 +1316,7 @@ fn observation_authorization_validates_seals_and_preserves_predicate_reads() {
         &catalog,
         &slice,
         &turn("pred-2", delivery.consumed()),
-        ObservedSnapshot {
-            key: &key,
-            values: &values,
-            lifecycles: &[],
-            provenance: &prov,
-        },
+        observed_snapshot(&key, &values, &[], &prov),
     )
     .unwrap();
     prepared_with_pred.predicate_reads.push(predicate_read);

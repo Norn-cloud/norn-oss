@@ -3,6 +3,8 @@
 //! metrics, the definition catalog, flow source maps and admission receipts)
 //! resolve only what their scope sees.
 
+use crate::checker_fixture::check_set;
+use crate::ir_fixture as ir;
 use std::collections::BTreeSet;
 
 use norn_checker::artifact_set::codes::INCOMPATIBLE_SCOPE;
@@ -20,7 +22,7 @@ use norn_ir::{
 use serde_json::{Value, json};
 
 use super::extension_scope::{
-    TestResult, assert_admitted, assert_refused, base_sku, check_set, envelope, has_scope_error,
+    TestResult, assert_admitted, assert_refused, base_sku, envelope, has_scope_error,
     partner_entity, sku_extension,
 };
 
@@ -32,7 +34,7 @@ fn same_scope() -> Value {
 }
 
 fn sku_dependency() -> Value {
-    json!([{ "artifactId": "retail.Sku.entity", "kind": "entity", "version": "1.0.0", "required": true }])
+    json!([ir::dependency("retail.Sku.entity", "entity", "1.0.0")])
 }
 
 /// A consumer reading `extension` (a candidate, then installed) is admitted
@@ -177,9 +179,9 @@ fn mapping(id: &str, scope: &Value) -> Built {
         "mapping",
         scope,
         &json!([
-            { "artifactId": "erp.source_schema", "kind": "source_schema", "version": "1.0.0", "required": true },
-            { "artifactId": "retail.CatalogItem.interface", "kind": "entity", "version": "1.0.0", "required": true },
-            { "artifactId": "retail.MappedSku.entity", "kind": "entity", "version": "1.0.0", "required": true }
+            ir::dependency("erp.source_schema", "source_schema", "1.0.0"),
+            ir::dependency("retail.CatalogItem.interface", "entity", "1.0.0"),
+            ir::dependency("retail.MappedSku.entity", "entity", "1.0.0")
         ]),
         &json!({
             "format": "norn.mapping/1",
@@ -273,49 +275,40 @@ fn mapping_entities(
         "entity",
         &json!({}),
         &json!([]),
-        &json!({
-            "entityVersion": "2.0",
-            "interface": {
-                "name": "retail.CatalogItem",
-                "properties": [{ "id": "sku_code", "type": { "kind": "text" } }]
-            }
-        }),
+        &ir::interface(ir::object_type(
+            "retail.CatalogItem",
+            json!([ir::primitive_property("sku_code", "text")]),
+        )),
     )?;
     let sku_impl = envelope(
         "retail.MappedSku.entity",
         "entity",
         &json!({}),
         &json!([]),
-        &json!({
-            "entityVersion": "2.0",
-            "objectType": {
-                "name": "retail.MappedSku",
-                "implements": ["retail.CatalogItem"],
-                "properties": [
-                    { "id": "sku_code", "type": { "kind": "text" } },
-                    { "id": "title", "type": { "kind": "text" } }
-                ],
-                "identity": [{ "name": "primary", "properties": ["sku_code"] }]
-            }
-        }),
+        &ir::entity(json!({
+            "name": "retail.MappedSku",
+            "implements": ["retail.CatalogItem"],
+            "properties": [
+                ir::primitive_property("sku_code", "text"),
+                ir::primitive_property("title", "text")
+            ],
+            "identity": [ir::object_type("primary", json!(["sku_code"]))]
+        })),
     )?;
     let mapped_ext = envelope(
         "acme.MappedSkuExt.entity",
         "entity",
         ext_scope,
         &json!([]),
-        &json!({
-            "entityVersion": "2.0",
-            "objectTypeExtension": {
-                "namespace": "acme",
-                "target": "retail.MappedSku",
-                "properties": [{
-                    "id": "acme__secret_tag",
-                    "type": { "kind": "text" },
-                    "constraints": { "nullable": true }
-                }]
-            }
-        }),
+        &ir::entity_extension(json!({
+            "namespace": "acme",
+            "target": "retail.MappedSku",
+            "properties": [{
+                "id": "acme__secret_tag",
+                "type": { "kind": "text" },
+                "constraints": { "nullable": true }
+            }]
+        })),
     )?;
     Ok((iface, sku_impl, mapped_ext))
 }
@@ -335,7 +328,7 @@ fn a_scoped_view_derives_catalog_environment_and_metrics_from_its_scope_alone() 
             "entity",
             &json!({ "tenantId": "tenant_a" }),
             &json!([]),
-            &json!({ "entityVersion": "2.0", "objectTypeExtension": {
+            &ir::entity_extension(json!({
                 "namespace": "acme",
                 "target": "retail.Sku",
                 "properties": [
@@ -343,7 +336,7 @@ fn a_scoped_view_derives_catalog_environment_and_metrics_from_its_scope_alone() 
                       "constraints": { "nullable": false }, "default": "0.00" },
                     { "id": "acme__seen_on", "type": { "kind": "date" }, "constraints": { "nullable": true } }
                 ]
-            } }),
+            })),
         )?,
     ];
     let registry = BTreeSet::new();
@@ -418,12 +411,7 @@ fn defined_concepts_refuse_out_of_scope_transitive_dependencies_and_extensions()
         "retail.SecretConcept.dc",
         "defined_concept",
         &global,
-        &json!([{
-            "artifactId": "retail.Sku.entity",
-            "kind": "entity",
-            "version": "1.0.0",
-            "required": true
-        }]),
+        &json!([ir::dependency("retail.Sku.entity", "entity", "1.0.0")]),
         &json!({
             "id": "retail.SecretConcept",
             "version": "1.0.0",
@@ -451,44 +439,28 @@ fn defined_concepts_refuse_out_of_scope_transitive_dependencies_and_extensions()
         "entity",
         &tenant_a,
         &json!([]),
-        &json!({
-            "entityVersion": "2.0",
-            "objectType": {
-                "name": "retail.LeafAlpha",
-                "properties": [{ "id": "code", "type": { "kind": "text" } }],
-                "identity": [{ "name": "primary", "properties": ["code"] }]
-            }
-        }),
+        &ir::entity(json!({
+            "name": "retail.LeafAlpha",
+            "properties": [ir::primitive_property("code", "text")],
+            "identity": [ir::object_type("primary", json!(["code"]))]
+        })),
     )?;
     let mid_global = envelope(
         "retail.MidGlobal.entity",
         "entity",
         &global,
-        &json!([{
-            "artifactId": "retail.LeafAlpha.entity",
-            "kind": "entity",
-            "version": "1.0.0",
-            "required": true
-        }]),
-        &json!({
-            "entityVersion": "2.0",
-            "objectType": {
-                "name": "retail.MidGlobal",
-                "properties": [{ "id": "code", "type": { "kind": "text" } }],
-                "identity": [{ "name": "primary", "properties": ["code"] }]
-            }
-        }),
+        &json!([ir::dependency("retail.LeafAlpha.entity", "entity", "1.0.0")]),
+        &ir::entity(json!({
+            "name": "retail.MidGlobal",
+            "properties": [ir::primitive_property("code", "text")],
+            "identity": [ir::object_type("primary", json!(["code"]))]
+        })),
     )?;
     let dc_mid = envelope(
         "retail.MidConcept.dc",
         "defined_concept",
         &global,
-        &json!([{
-            "artifactId": "retail.MidGlobal.entity",
-            "kind": "entity",
-            "version": "1.0.0",
-            "required": true
-        }]),
+        &json!([ir::dependency("retail.MidGlobal.entity", "entity", "1.0.0")]),
         &json!({
             "id": "retail.MidConcept",
             "version": "1.0.0",
@@ -585,10 +557,10 @@ fn link_targets_are_checked_in_the_shared_type_and_interface_name_space() -> Tes
             "entity",
             scope,
             &json!([]),
-            &json!({ "entityVersion": "2.0", "interface": {
-                "name": "retail.Secret",
-                "properties": [{ "id": "code", "type": { "kind": "text" } }]
-            } }),
+            &ir::interface(ir::object_type(
+                "retail.Secret",
+                json!([ir::primitive_property("code", "text")]),
+            )),
         )
     };
     let link = |id: &str| json!([{ "id": id, "target": "retail.Secret", "cardinality": { "to": "one", "from": "many" } }]);
@@ -598,34 +570,34 @@ fn link_targets_are_checked_in_the_shared_type_and_interface_name_space() -> Tes
             "entity",
             &json!({}),
             &json!([]),
-            &json!({ "entityVersion": "2.0", "objectType": {
-            "name": "retail.Holder",
-            "properties": [{ "id": "code", "type": { "kind": "text" } }],
-            "identity": [{ "name": "primary", "properties": ["code"] }],
-            "links": link("secret")
-        } }),
+            &ir::entity(json!({
+                "name": "retail.Holder",
+                "properties": [ir::primitive_property("code", "text")],
+                "identity": [ir::object_type("primary", json!(["code"]))],
+                "links": link("secret")
+            })),
         )?,
         envelope(
             "acme.SkuSecret.entity",
             "entity",
             &json!({}),
             &json!([]),
-            &json!({ "entityVersion": "2.0", "objectTypeExtension": {
-            "namespace": "acme",
-            "target": "retail.Sku",
-            "links": link("acme__secret")
-        } }),
+            &ir::entity_extension(json!({
+                "namespace": "acme",
+                "target": "retail.Sku",
+                "links": link("acme__secret")
+            })),
         )?,
         envelope(
             "retail.Holding.interface",
             "entity",
             &json!({}),
             &json!([]),
-            &json!({ "entityVersion": "2.0", "interface": {
-            "name": "retail.Holding",
-            "properties": [],
-            "links": link("secret")
-        } }),
+            &ir::interface(json!({
+                "name": "retail.Holding",
+                "properties": [],
+                "links": link("secret")
+            })),
         )?,
     ];
     for (scope, refused) in [
@@ -665,24 +637,12 @@ fn link_targets_are_checked_in_the_shared_type_and_interface_name_space() -> Tes
 #[test]
 fn installed_supertype_and_interface_edges_into_a_narrower_scope_are_refused() -> TestResult {
     let (global, tenant_a) = (json!({}), json!({ "tenantId": "tenant_a" }));
-    let code = json!([{ "id": "code", "type": { "kind": "text" } }]);
+    let code = json!([ir::primitive_property("code", "text")]);
     let object = |id: &str, scope: &Value, body: Value| {
-        envelope(
-            id,
-            "entity",
-            scope,
-            &json!([]),
-            &json!({ "entityVersion": "2.0", "objectType": body }),
-        )
+        envelope(id, "entity", scope, &json!([]), &ir::entity(json!(body)))
     };
     let interface = |id: &str, scope: &Value, body: Value| {
-        envelope(
-            id,
-            "entity",
-            scope,
-            &json!([]),
-            &json!({ "entityVersion": "2.0", "interface": body }),
-        )
+        envelope(id, "entity", scope, &json!([]), &ir::interface(json!(body)))
     };
     let cases = [
         (
@@ -695,7 +655,7 @@ fn installed_supertype_and_interface_edges_into_a_narrower_scope_are_refused() -
                 object(
                     "retail.SuperAlpha.entity",
                     &tenant_a,
-                    json!({ "name": "retail.SuperAlpha", "properties": code, "identity": [{ "name": "primary", "properties": ["code"] }] }),
+                    json!({ "name": "retail.SuperAlpha", "properties": code, "identity": [ir::object_type("primary", json!(["code"]))] }),
                 )?,
                 object(
                     "retail.MiddleGlobal.entity",

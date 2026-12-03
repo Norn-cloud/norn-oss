@@ -6,6 +6,7 @@
     reason = "integration-test assertions"
 )]
 
+use crate::ir_fixture as ir;
 use norn_checker::{DefinitionDiff, Narrowing, decode_artifact_json, diff_definition_sets};
 use serde_json::{Value, json};
 
@@ -150,10 +151,10 @@ fn adding_changing_or_removing_a_series_key_fails_closed() {
             json!({
                 "name": "commerce.Numbered",
                 "properties": [
-                    { "id": "number", "type": { "kind": "text" } },
-                    { "id": "alternate", "type": { "kind": "text" } }
+                    ir::primitive_property("number", "text"),
+                    ir::primitive_property("alternate", "text")
                 ],
-                "identity": [{ "name": "primary", "properties": ["number"] }]
+                "identity": [ir::object_type("primary", json!(["number"]))]
             }),
         )
     };
@@ -163,8 +164,8 @@ fn adding_changing_or_removing_a_series_key_fails_closed() {
             json!({
                 "name": "commerce.Numbered",
                 "properties": [
-                    { "id": "number", "type": { "kind": "text" } },
-                    { "id": "alternate", "type": { "kind": "text" } }
+                    ir::primitive_property("number", "text"),
+                    ir::primitive_property("alternate", "text")
                 ],
                 "identity": [{
                     "name": "primary",
@@ -222,7 +223,7 @@ fn reparenting_between_series_owners_changes_the_effective_contract() {
             artifact_id,
             json!({
                 "name": object_type,
-                "properties": [{ "id": "number", "type": { "kind": "text" } }],
+                "properties": [ir::primitive_property("number", "text")],
                 "identity": [{
                     "name": "primary",
                     "properties": ["number"],
@@ -491,13 +492,10 @@ fn inherited_lifecycle_uses_effective_subtype_enum_states() {
 
     let narrowed_child = {
         let mut narrowed = child.clone();
-        narrowed["payload"]["objectType"]["properties"] = json!([{
-            "id": "status",
-            "type": {
-                "kind": "enum",
-                "values": [{ "value": "draft" }, { "value": "submitted" }]
-            }
-        }]);
+        narrowed["payload"]["objectType"]["properties"] = json!([ir::property(
+            "status",
+            ir::enum_type(&["draft", "submitted"])
+        )]);
         narrowed
     };
     let diff = diff_definition_sets(
@@ -600,12 +598,18 @@ fn ledger_summary_bounds_counts_ids_and_member_lists() {
 #[test]
 fn owned_collection_bound_increases_are_not_narrowing() {
     let parent = json!({
-        "name": "commerce.Parent", "links": [{ "id": "lines", "target": "commerce.Line", "cardinality": { "to": "many", "from": "one" } }],
+        "name": "commerce.Parent", "links": [ir::link("lines", "commerce.Line", "many", "one")],
         "ownedCollections": [{ "id": "lines", "childType": "commerce.Line", "rowIdProperty": "row_id", "orderingKey": "idx", "maxRows": 10, "cascadeOnParentDelete": true }]
     });
     let child = object_type_artifact(
         "commerce.Line.entity",
-        json!({ "name": "commerce.Line", "properties": [{ "id": "row_id", "type": { "kind": "text" } }, { "id": "idx", "type": { "kind": "integer" } }] }),
+        ir::object_type(
+            "commerce.Line",
+            json!([
+                ir::primitive_property("row_id", "text"),
+                ir::primitive_property("idx", "integer")
+            ]),
+        ),
     );
     let previous = vec![
         object_type_artifact("commerce.Parent.entity", parent.clone()),
@@ -635,12 +639,12 @@ fn adding_an_interface_parent_invariant_is_a_narrowing_for_transitive_implemente
     let before = vec![
         interface_artifact(
             "commerce.parent",
-            json!({"name":"commerce.Parent","properties":[{"id":"name","type":{"kind":"text"}}],"invariants":[invariant("required","self.name != ''",None)]}),
+            json!({"name":"commerce.Parent","properties":[ir::primitive_property("name", "text")],"invariants":[invariant("required","self.name != ''",None)]}),
         ),
         interface_artifact("commerce.child", json!({"name":"commerce.Child"})),
         object_type_artifact(
             "commerce.item",
-            json!({"name":"commerce.Item","implements":["commerce.Child"],"properties":[{"id":"name","type":{"kind":"text"}}]}),
+            json!({"name":"commerce.Item","implements":["commerce.Child"],"properties":[ir::primitive_property("name", "text")]}),
         ),
     ];
     let mut after = before.clone();
@@ -667,9 +671,7 @@ fn additivity_change_is_declared_separately_from_value_narrowing() {
         let object = |kind| {
             object_type_artifact(
                 "defs.item",
-                json!({
-                    "name":"defs.Item", "properties":[{"id":"amount","type":kind}]
-                }),
+                ir::object_type("defs.Item", json!([{"id":"amount","type":kind}])),
             )
         };
         let previous = object(kind.clone());
@@ -737,32 +739,9 @@ fn additivity_change_summary_bounds_its_rows_and_identifiers() {
 #[test]
 fn detects_interface_lifecycle_narrowing_on_implementers() {
     let iface = |guards: Value, immutable: Value| {
-        decode(&json!({
-            "irVersion": "0.1",
-            "artifactId": "commerce.OrderContract.interface",
-            "kind": "entity",
-            "namespace": "commerce",
-            "name": "OrderContract",
-            "version": "1.0.0",
-            "lifecycle": "draft",
-            "scope": { "orgId": "org_demo", "environmentId": "dev" },
-            "dependencies": [],
-            "provenance": { "source": "authoring_sdk" },
-            "payload": {
-                "entityVersion": "2.0",
-                "interface": {
+        decode(&ir::Envelope::draft("commerce.OrderContract.interface", "entity", "commerce", "OrderContract", "1.0.0").scoped(ir::demo_scope()).authored(None).payload(ir::interface(json!({
                     "name": "commerce.OrderContract",
-                    "properties": [{
-                        "id": "status",
-                        "type": {
-                            "kind": "enum",
-                            "values": [
-                                { "value": "draft" },
-                                { "value": "submitted" },
-                                { "value": "cancelled" }
-                            ]
-                        }
-                    }],
+                    "properties": [ir::property("status", ir::enum_type(&["draft", "submitted", "cancelled"]))],
                     "lifecycles": [{
                         "property": "status",
                         "initial": ["draft"],
@@ -770,47 +749,34 @@ fn detects_interface_lifecycle_narrowing_on_implementers() {
                         "immutable": immutable,
                         "transitions": [
                             { "id": "submit", "from": ["draft"], "to": "submitted", "guards": guards },
-                            { "id": "cancel", "from": ["draft"], "to": "cancelled" }
+                            ir::transition("cancel", &["draft"], "cancelled")
                         ]
                     }]
-                }
-            }
-        }))
+                }))))
     };
-    let implementer = decode(&json!({
-        "irVersion": "0.1",
-        "artifactId": "commerce.ImplOrder.entity",
-        "kind": "entity",
-        "namespace": "commerce",
-        "name": "ImplOrder",
-        "version": "1.0.0",
-        "lifecycle": "draft",
-        "scope": { "orgId": "org_demo", "environmentId": "dev" },
-        "dependencies": [],
-        "provenance": { "source": "authoring_sdk" },
-        "payload": {
-            "entityVersion": "2.0",
-            "objectType": {
-                "name": "commerce.ImplOrder",
-                "implements": ["commerce.OrderContract"],
-                "properties": [
-                    { "id": "total", "type": { "kind": "integer" } },
-                    {
-                        "id": "status",
-                        "type": {
-                            "kind": "enum",
-                            "values": [
-                                { "value": "draft" },
-                                { "value": "submitted" },
-                                { "value": "cancelled" }
-                            ]
-                        },
-                        "default": "draft"
-                    }
-                ]
-            }
-        }
-    }));
+    let implementer = decode(
+        &ir::Envelope::draft(
+            "commerce.ImplOrder.entity",
+            "entity",
+            "commerce",
+            "ImplOrder",
+            "1.0.0",
+        )
+        .scoped(ir::demo_scope())
+        .authored(None)
+        .payload(ir::entity(json!({
+            "name": "commerce.ImplOrder",
+            "implements": ["commerce.OrderContract"],
+            "properties": [
+                ir::primitive_property("total", "integer"),
+                {
+                    "id": "status",
+                    "type": ir::enum_type(&["draft", "submitted", "cancelled"]),
+                    "default": "draft"
+                }
+            ]
+        }))),
+    );
 
     let diff = diff_definition_sets(
         &[iface(json!([]), json!([])), implementer.clone()],

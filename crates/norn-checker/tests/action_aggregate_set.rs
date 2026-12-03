@@ -8,9 +8,9 @@
 
 //! Admission of bounded aggregate action inputs (G-QUESTION-FOLD).
 
-use std::collections::BTreeSet;
+use crate::ir_fixture as ir;
 
-use norn_checker::{Diagnostic, EntityArtifactSetContext, check_artifact_set};
+use norn_checker::Diagnostic;
 use norn_ir::ArtifactEnvelope;
 use serde_json::{Value, json};
 
@@ -18,12 +18,10 @@ const AGGREGATE: &str = "artifact_set.action.invalid_aggregate";
 const PAYLOAD: &str = "action.validation.invalid_payload";
 
 fn artifact(id: &str, kind: &str, payload: Value) -> Value {
-    json!({
-        "irVersion": "0.1", "artifactId": id, "kind": kind,
-        "namespace": "books", "name": id, "version": "0.1.0", "lifecycle": "draft",
-        "scope": {"orgId": "org_demo", "environmentId": "dev"}, "dependencies": [],
-        "provenance": {"source": "authoring_sdk"}, "payload": payload
-    })
+    ir::Envelope::draft(id, kind, "books", id, "0.1.0")
+        .scoped(ir::demo_scope())
+        .authored(None)
+        .payload(json!(payload))
 }
 
 fn documents() -> Vec<Value> {
@@ -31,29 +29,26 @@ fn documents() -> Vec<Value> {
         artifact(
             "books.Entry",
             "entity",
-            json!({
-                "entityVersion": "2.0", "objectType": {
-                    "name": "books.Entry", "properties": [
-                        {"id": "account", "type": {"kind": "text"}},
-                        {"id": "state", "type": {"kind": "enum", "values": [
-                            {"value": "draft"}, {"value": "posted"}
-                        ]}},
-                        {"id": "booked_on", "type": {"kind": "date"}},
-                        {"id": "posted_at", "type": {"kind": "timestamp", "timezone": "utc"}},
-                        {"id": "amount", "type": {"kind": "decimal", "scale": 2,
-                            "additivity": {"kind": "additive"}}},
-                        {"id": "balance", "type": {"kind": "decimal", "scale": 2,
-                            "additivity": {"kind": "semi_additive"}}},
-                        {"id": "rate", "type": {"kind": "decimal", "scale": 4}},
-                        {"id": "credit", "constraints": {"nullable": true}, "type": {"kind": "decimal",
-                            "scale": 2, "additivity": {"kind": "additive"}}},
-                        {"id": "account_copy", "type": {"kind": "text"},
-                            "computed": "self.account"},
-                        {"id": "lines", "type": {"kind": "integer",
-                            "additivity": {"kind": "additive"}}}
-                    ]
-                }
-            }),
+            ir::entity(ir::object_type(
+                "books.Entry",
+                json!([
+                    ir::primitive_property("account", "text"),
+                    ir::property("state", ir::enum_type(&["draft", "posted"])),
+                    ir::primitive_property("booked_on", "date"),
+                    {"id": "posted_at", "type": {"kind": "timestamp", "timezone": "utc"}},
+                    ir::property("amount", json!({"kind": "decimal", "scale": 2,
+                        "additivity": {"kind": "additive"}})),
+                    ir::property("balance", json!({"kind": "decimal", "scale": 2,
+                        "additivity": {"kind": "semi_additive"}})),
+                    {"id": "rate", "type": {"kind": "decimal", "scale": 4}},
+                    {"id": "credit", "constraints": {"nullable": true}, "type": {"kind": "decimal",
+                        "scale": 2, "additivity": {"kind": "additive"}}},
+                    {"id": "account_copy", "type": {"kind": "text"},
+                        "computed": "self.account"},
+                    ir::property("lines", json!({"kind": "integer",
+                        "additivity": {"kind": "additive"}}))
+                ]),
+            )),
         ),
         artifact(
             "books.post",
@@ -61,16 +56,15 @@ fn documents() -> Vec<Value> {
             json!({
                 "actionId": "books.post", "scopeRequired": ["orgId", "environmentId"],
                 "idempotent": true, "ledgered": true,
-                "outputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
-                "inputSchema": {"type": "object", "properties": {
+                "outputSchema": ir::empty_schema(),
+                "inputSchema": ir::closed_schema(json!({
                     "account": {"type": "string"},
                     "state": {"type": "string"},
                     "from": {"type": "string"},
                     "to": {"type": "string"},
                     "limit": {"type": "integer"},
                     "note": {"type": ["string", "null"]}
-                }, "required": ["account", "state", "from", "to", "limit"],
-                "additionalProperties": false},
+                }), &["account", "state", "from", "to", "limit"]),
                 "aggregates": [
                     {"name": "total", "objectType": "books.Entry",
                         "filter": {"account": "account", "state": "state"},
@@ -94,14 +88,7 @@ fn findings(documents: Vec<Value>) -> Vec<Diagnostic> {
         .into_iter()
         .map(|value| serde_json::from_value(value).expect("artifact"))
         .collect();
-    check_artifact_set(
-        &artifacts,
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &[],
-            tenant: None,
-        },
-    )
+    crate::checker_fixture::check_set(&artifacts, &[])
 }
 
 fn with_action(edit: impl FnOnce(&mut Value)) -> Vec<Diagnostic> {

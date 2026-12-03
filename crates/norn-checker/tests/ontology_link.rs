@@ -6,23 +6,13 @@
     reason = "focused contract tests use fixture-oriented helpers"
 )]
 
+use crate::ir_fixture as ir;
 use norn_checker::{ArtifactValidation, validate_link_registry};
 use norn_ir::ArtifactEnvelope;
 use serde_json::{Value, json};
 
 fn link() -> Value {
-    json!({
-        "irVersion": "0.1",
-        "artifactId": "norn.link.fixture-shop.fixture-canon",
-        "kind": "business_pack",
-        "namespace": "norn.ontology",
-        "name": "Fixture shop to canon",
-        "version": "0.1.0",
-        "lifecycle": "draft",
-        "scope": {},
-        "dependencies": [],
-        "provenance": {"source": "authoring_sdk", "sourcePath": "fixture.ts"},
-        "payload": {
+    ir::Envelope::draft("norn.link.fixture-shop.fixture-canon", "business_pack", "norn.ontology", "Fixture shop to canon", "0.1.0").authored(Some("fixture.ts")).payload(json!({
             "packId": "norn.link.fixture-shop.fixture-canon",
             "packVersion": "0.1",
             "packKind": "link",
@@ -55,8 +45,7 @@ fn link() -> Value {
             "residuals": [
                 {"termId": "norn.shop.order.theme", "reason": "system_specific", "note": "Storefront presentation."}
             ]
-        }
-    })
+        }))
 }
 
 #[expect(
@@ -215,11 +204,7 @@ fn pack(id: &str, terms: Value, shaped: &[&str]) -> Value {
         })
         .collect();
     let first = terms[0]["termId"].clone();
-    json!({
-        "irVersion": "0.1", "artifactId": id, "kind": "business_pack", "namespace": "norn.ontology",
-        "name": id, "version": "0.1.0", "lifecycle": "draft", "scope": {}, "dependencies": [],
-        "provenance": {"source": "authoring_sdk", "sourcePath": "fixture.ts"},
-        "payload": {
+    ir::Envelope::draft(id, "business_pack", "norn.ontology", id, "0.1.0").authored(Some("fixture.ts")).payload(json!({
             "packId": id, "packVersion": "0.1", "packKind": "ontology",
             "sources": [
                 {"sourceId": "source.shop-api", "releaseId": "2026-10@0f0c97a4f666b2f8563573fe48453782fd51b87a504523cf0c9aff6a71c3eec4",
@@ -235,8 +220,7 @@ fn pack(id: &str, terms: Value, shaped: &[&str]) -> Value {
                           "justification": "Fixture.", "evidenceRefs": ["https://example.com/docs/first"],
                           "confidenceBasisPoints": 5000, "reviewedBy": "fixture", "reviewedAt": "2026-10-30T00:00:00Z"}],
             "shapes": shapes
-        }
-    })
+        }))
 }
 
 fn term(id: &str, kind: &str, domain: Option<&str>) -> Value {

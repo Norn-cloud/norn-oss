@@ -13,6 +13,7 @@
 //! `EffectiveLifecycle`s, including inherited lifecycles narrowed by a
 //! subtype's enum without a redeclaration.
 
+use crate::ir_fixture as ir;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -34,19 +35,18 @@ fn object_type(path: &str) -> Value {
 
 fn envelope(object_type: &Value) -> ArtifactEnvelope {
     let name = object_type["name"].as_str().expect("name");
-    serde_json::from_value(json!({
-        "irVersion": "0.1",
-        "artifactId": format!("{name}.entity"),
-        "kind": "entity",
-        "namespace": "commerce",
-        "name": name,
-        "version": "0.1.0",
-        "lifecycle": "draft",
-        "scope": { "orgId": "org_demo", "environmentId": "dev" },
-        "dependencies": [],
-        "provenance": { "source": "authoring_sdk", "sourcePath": "tests/shared_lifecycle_semantics.rs" },
-        "payload": { "entityVersion": "2.0", "objectType": object_type }
-    }))
+    serde_json::from_value(
+        ir::Envelope::draft(
+            &format!("{name}.entity"),
+            "entity",
+            "commerce",
+            name,
+            "0.1.0",
+        )
+        .scoped(ir::demo_scope())
+        .authored(Some("tests/shared_lifecycle_semantics.rs"))
+        .payload(ir::entity(json!(object_type))),
+    )
     .expect("envelope decodes")
 }
 
@@ -57,13 +57,7 @@ fn effective_lifecycles_equal_the_checker_machines() {
     let narrowed = json!({
         "name": "commerce.NoRejectPurchaseOrder",
         "extends": "commerce.PurchaseOrder",
-        "properties": [{
-            "id": "status",
-            "type": { "kind": "enum", "values": [
-                { "value": "draft" }, { "value": "submitted" }, { "value": "approved" },
-                { "value": "received" }, { "value": "cancelled" }
-            ] }
-        }]
+        "properties": [ir::property("status", ir::enum_type(&["draft", "submitted", "approved", "received", "cancelled"]))]
     });
     let types = [
         object_type("purchase-order.object-type.json"),
@@ -168,49 +162,41 @@ fn kernel_lifecycle_codes_equal_checker_codes() {
 /// (never drop it, which would let a commit write the state directly).
 #[test]
 fn lifecycle_over_an_extension_property_is_effective() {
-    let base = json!({
-        "name": "commerce.Ticket",
-        "properties": [{ "id": "title", "type": { "kind": "text" } }]
-    });
+    let base = ir::object_type(
+        "commerce.Ticket",
+        json!([ir::primitive_property("title", "text")]),
+    );
     let extension = json!({
         "namespace": "acme",
         "target": "commerce.Ticket",
         "properties": [{
             "id": "acme__stage",
-            "type": { "kind": "enum", "values": [
-                { "value": "open" }, { "value": "triaged" }, { "value": "closed" }
-            ] },
+            "type": ir::enum_type(&["open", "triaged", "closed"]),
             "default": "open"
         }]
     });
     let sub = json!({
         "name": "commerce.AcmeTicket",
         "extends": "commerce.Ticket",
-        "lifecycles": [{
-            "property": "acme__stage",
-            "initial": ["open"],
-            "terminal": ["closed"],
-            "transitions": [
-                { "id": "triage", "from": ["open"], "to": "triaged" },
+        "lifecycles": [ir::lifecycle("acme__stage", &["open"], &["closed"], json!([
+                ir::transition("triage", &["open"], "triaged"),
                 { "id": "close", "from": ["open", "triaged"], "to": "closed", "guards": ["self.title != \"\""] }
-            ]
-        }]
+            ]))]
     });
     let mut artifacts = vec![envelope(&base), envelope(&sub)];
     artifacts.push(
-        serde_json::from_value(json!({
-            "irVersion": "0.1",
-            "artifactId": "acme.commerce.Ticket.extension",
-            "kind": "entity",
-            "namespace": "acme",
-            "name": "Ticket extension",
-            "version": "0.1.0",
-            "lifecycle": "draft",
-            "scope": { "orgId": "org_demo", "environmentId": "dev" },
-            "dependencies": [],
-            "provenance": { "source": "authoring_sdk", "sourcePath": "tests/shared_lifecycle_semantics.rs" },
-            "payload": { "entityVersion": "2.0", "objectTypeExtension": extension }
-        }))
+        serde_json::from_value(
+            ir::Envelope::draft(
+                "acme.commerce.Ticket.extension",
+                "entity",
+                "acme",
+                "Ticket extension",
+                "0.1.0",
+            )
+            .scoped(ir::demo_scope())
+            .authored(Some("tests/shared_lifecycle_semantics.rs"))
+            .payload(ir::entity_extension(json!(extension))),
+        )
         .expect("extension envelope decodes"),
     );
     let defs: Vec<ObjectTypeDef> = [&base, &sub]
@@ -258,19 +244,18 @@ fn lifecycle_over_an_extension_property_is_effective() {
 
 fn interface_envelope(interface: &Value) -> ArtifactEnvelope {
     let name = interface["name"].as_str().expect("name");
-    serde_json::from_value(json!({
-        "irVersion": "0.1",
-        "artifactId": format!("{name}.interface"),
-        "kind": "entity",
-        "namespace": "commerce",
-        "name": name,
-        "version": "0.1.0",
-        "lifecycle": "draft",
-        "scope": { "orgId": "org_demo", "environmentId": "dev" },
-        "dependencies": [],
-        "provenance": { "source": "authoring_sdk", "sourcePath": "tests/shared_lifecycle_semantics.rs" },
-        "payload": { "entityVersion": "2.0", "interface": interface }
-    }))
+    serde_json::from_value(
+        ir::Envelope::draft(
+            &format!("{name}.interface"),
+            "entity",
+            "commerce",
+            name,
+            "0.1.0",
+        )
+        .scoped(ir::demo_scope())
+        .authored(Some("tests/shared_lifecycle_semantics.rs"))
+        .payload(ir::interface(json!(interface))),
+    )
     .expect("interface envelope decodes")
 }
 
@@ -278,17 +263,8 @@ fn tracked_interface_fixtures() -> [serde_json::Value; 3] {
     let base_iface = json!({
         "name": "commerce.Tracked",
         "properties": [
-            { "id": "code", "type": { "kind": "text" } },
-            {
-                "id": "status",
-                "type": {
-                    "kind": "enum",
-                    "values": [
-                        { "value": "draft" }, { "value": "active" },
-                        { "value": "fulfilled" }, { "value": "cancelled" }
-                    ]
-                }
-            }
+            ir::primitive_property("code", "text"),
+            ir::property("status", ir::enum_type(&["draft", "active", "fulfilled", "cancelled"]))
         ],
         "lifecycles": [{
             "property": "status",
@@ -303,23 +279,18 @@ fn tracked_interface_fixtures() -> [serde_json::Value; 3] {
             "transitions": [
                 { "id": "activate", "from": ["draft"], "to": "active", "guards": ["self.code != \"\""] },
                 { "id": "fulfill", "from": ["active"], "to": "fulfilled", "mode": "fact" },
-                { "id": "cancel", "from": ["draft", "active"], "to": "cancelled" }
+                ir::transition("cancel", &["draft", "active"], "cancelled")
             ]
         }]
     });
     let left_iface = json!({
         "name": "commerce.LeftTracked",
         "extends": ["commerce.Tracked"],
-        "lifecycles": [{
-            "property": "status",
-            "initial": ["draft"],
-            "terminal": ["fulfilled", "cancelled"],
-            "transitions": [
+        "lifecycles": [ir::lifecycle("status", &["draft"], &["fulfilled", "cancelled"], json!([
                 { "id": "activate", "from": ["draft"], "to": "active", "guards": ["self.code != \"\"", "len(self.code) > 1"] },
                 { "id": "fulfill", "from": ["active"], "to": "fulfilled", "mode": "fact" },
-                { "id": "cancel", "from": ["draft", "active"], "to": "cancelled" }
-            ]
-        }]
+                ir::transition("cancel", &["draft", "active"], "cancelled")
+            ]))]
     });
     let right_iface = json!({
         "name": "commerce.RightTracked",
@@ -332,7 +303,7 @@ fn tracked_interface_fixtures() -> [serde_json::Value; 3] {
             "transitions": [
                 { "id": "activate", "from": ["draft"], "to": "active", "guards": ["self.code != \"\"", "len(self.code) < 50"] },
                 { "id": "fulfill", "from": ["active"], "to": "fulfilled", "mode": "fact" },
-                { "id": "cancel", "from": ["draft", "active"], "to": "cancelled" }
+                ir::transition("cancel", &["draft", "active"], "cancelled")
             ]
         }]
     });
@@ -344,16 +315,10 @@ fn tracked_object_fixtures() -> [serde_json::Value; 4] {
         "name": "commerce.DirectCommitment",
         "implements": ["commerce.Tracked"],
         "properties": [
-            { "id": "code", "type": { "kind": "text" } },
+            ir::primitive_property("code", "text"),
             {
                 "id": "status",
-                "type": {
-                    "kind": "enum",
-                    "values": [
-                        { "value": "draft" }, { "value": "active" },
-                        { "value": "fulfilled" }, { "value": "cancelled" }
-                    ]
-                },
+                "type": ir::enum_type(&["draft", "active", "fulfilled", "cancelled"]),
                 "default": "draft"
             }
         ]
@@ -362,15 +327,10 @@ fn tracked_object_fixtures() -> [serde_json::Value; 4] {
         "name": "commerce.NoCancelCommitment",
         "implements": ["commerce.Tracked"],
         "properties": [
-            { "id": "code", "type": { "kind": "text" } },
+            ir::primitive_property("code", "text"),
             {
                 "id": "status",
-                "type": {
-                    "kind": "enum",
-                    "values": [
-                        { "value": "draft" }, { "value": "active" }, { "value": "fulfilled" }
-                    ]
-                },
+                "type": ir::enum_type(&["draft", "active", "fulfilled"]),
                 "default": "draft"
             }
         ]
@@ -379,16 +339,10 @@ fn tracked_object_fixtures() -> [serde_json::Value; 4] {
         "name": "commerce.DiamondCommitment",
         "implements": ["commerce.LeftTracked", "commerce.RightTracked"],
         "properties": [
-            { "id": "code", "type": { "kind": "text" } },
+            ir::primitive_property("code", "text"),
             {
                 "id": "status",
-                "type": {
-                    "kind": "enum",
-                    "values": [
-                        { "value": "draft" }, { "value": "active" },
-                        { "value": "fulfilled" }, { "value": "cancelled" }
-                    ]
-                },
+                "type": ir::enum_type(&["draft", "active", "fulfilled", "cancelled"]),
                 "default": "draft"
             }
         ]
@@ -396,16 +350,11 @@ fn tracked_object_fixtures() -> [serde_json::Value; 4] {
     let redeclared_sub = json!({
         "name": "commerce.SubCommitment",
         "extends": "commerce.DirectCommitment",
-        "lifecycles": [{
-            "property": "status",
-            "initial": ["draft"],
-            "terminal": ["fulfilled", "cancelled"],
-            "transitions": [
+        "lifecycles": [ir::lifecycle("status", &["draft"], &["fulfilled", "cancelled"], json!([
                 { "id": "activate", "from": ["draft"], "to": "active", "guards": ["self.code != \"\"", "len(self.code) > 3"] },
                 { "id": "fulfill", "from": ["active"], "to": "fulfilled", "mode": "fact" },
-                { "id": "cancel", "from": ["draft", "active"], "to": "cancelled" }
-            ]
-        }]
+                ir::transition("cancel", &["draft", "active"], "cancelled")
+            ]))]
     });
     [direct_obj, narrowed_enum_obj, diamond_obj, redeclared_sub]
 }
@@ -418,26 +367,18 @@ fn assert_conflicting_interface_fails_closed(
     // while keeping the property in declared_lifecycle_properties_with_interfaces (fail closed).
     let conflicting: InterfaceDef = serde_json::from_value(json!({
         "name": "commerce.Conflicting",
-        "properties": [{
-            "id": "status",
-            "type": { "kind": "enum", "values": [{ "value": "draft" }, { "value": "active" }, { "value": "fulfilled" }, { "value": "cancelled" }] }
-        }],
-        "lifecycles": [{
-            "property": "status",
-            "initial": ["draft"],
-            "terminal": ["fulfilled", "cancelled"],
-            "transitions": [
-                { "id": "activate", "from": ["draft"], "to": "cancelled" }
-            ]
-        }]
+        "properties": [ir::property("status", ir::enum_type(&["draft", "active", "fulfilled", "cancelled"]))],
+        "lifecycles": [ir::lifecycle("status", &["draft"], &["fulfilled", "cancelled"], json!([
+                ir::transition("activate", &["draft"], "cancelled")
+            ]))]
     }))
     .expect("conflicting decodes");
     let conflicted_obj: ObjectTypeDef = serde_json::from_value(json!({
         "name": "commerce.Conflicted",
         "implements": ["commerce.Tracked", "commerce.Conflicting"],
         "properties": [
-            { "id": "code", "type": { "kind": "text" } },
-            { "id": "status", "type": { "kind": "enum", "values": [{ "value": "draft" }, { "value": "active" }, { "value": "fulfilled" }, { "value": "cancelled" }] } }
+            ir::primitive_property("code", "text"),
+            { "id": "status", "type": ir::enum_type(&["draft", "active", "fulfilled", "cancelled"]) }
         ]
     }))
     .expect("conflicted obj decodes");

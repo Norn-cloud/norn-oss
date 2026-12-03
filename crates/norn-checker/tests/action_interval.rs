@@ -1,3 +1,4 @@
+use crate::ir_fixture as ir;
 use std::collections::BTreeSet;
 
 use norn_checker::{ArtifactValidation, EntityArtifactSetContext, check_artifact_set};
@@ -6,19 +7,12 @@ use serde_json::{Value, json};
 
 #[allow(clippy::expect_used, reason = "fixture decode")]
 fn envelope(kind: &str, artifact_id: &str, name: &str, payload: &Value) -> ArtifactEnvelope {
-    serde_json::from_value(json!({
-        "irVersion": "0.1",
-        "artifactId": artifact_id,
-        "kind": kind,
-        "namespace": "test",
-        "name": name,
-        "version": "1.0.0",
-        "lifecycle": "draft",
-        "scope": { "orgId": "org_test", "environmentId": "dev" },
-        "provenance": { "source": "authoring_sdk", "sourcePath": "test/interval.ts" },
-        "dependencies": [],
-        "payload": payload
-    }))
+    serde_json::from_value(
+        ir::Envelope::draft(artifact_id, kind, "test", name, "1.0.0")
+            .scoped(ir::scope("org_test", "dev"))
+            .authored(Some("test/interval.ts"))
+            .payload(json!(payload)),
+    )
     .expect("envelope decodes")
 }
 
@@ -27,20 +21,17 @@ fn shift_entity() -> ArtifactEnvelope {
         "entity",
         "test.Shift.entity",
         "Shift",
-        &json!({
-            "entityVersion": "2.0",
-            "objectType": {
-                "name": "test.Shift",
-                "properties": [
-                    { "id": "id", "type": { "kind": "text" } },
-                    { "id": "label", "type": { "kind": "text" } },
-                    { "id": "starts_at", "type": { "kind": "timestamp", "timezone": "offset" } },
-                    { "id": "ends_at", "type": { "kind": "timestamp", "timezone": "offset" } },
-                    { "id": "on_date", "type": { "kind": "date" } }
-                ],
-                "identity": [{ "name": "primary", "properties": ["id"] }]
-            }
-        }),
+        &ir::entity(json!({
+            "name": "test.Shift",
+            "properties": [
+                ir::primitive_property("id", "text"),
+                ir::primitive_property("label", "text"),
+                { "id": "starts_at", "type": { "kind": "timestamp", "timezone": "offset" } },
+                { "id": "ends_at", "type": { "kind": "timestamp", "timezone": "offset" } },
+                ir::primitive_property("on_date", "date")
+            ],
+            "identity": [ir::object_type("primary", json!(["id"]))]
+        })),
     )
 }
 
@@ -50,19 +41,14 @@ fn reschedule_payload(interval: &Value) -> Value {
         "scopeRequired": ["orgId", "environmentId"],
         "idempotent": true,
         "ledgered": true,
-        "inputSchema": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
+        "inputSchema": ir::closed_schema(json!({
                 "id": { "type": "string" },
                 "label": { "type": "string" },
                 "starts_at": { "type": "string" },
                 "ends_at": { "type": "string" },
                 "on_date": { "type": "string" }
-            },
-            "required": ["id", "label", "starts_at", "ends_at", "on_date"]
-        },
-        "outputSchema": { "type": "object", "additionalProperties": false, "properties": {} },
+            }), &["id", "label", "starts_at", "ends_at", "on_date"]),
+        "outputSchema": ir::empty_schema(),
         "writes": [
             { "entityKind": "test.Shift", "change": "created" },
             { "entityKind": "test.Shift", "change": "modified" }

@@ -7,6 +7,7 @@
 )]
 
 //! Correspondence to verification/definition-catalog-v1/SPEC.md.
+use crate::ir_fixture as ir;
 use norn_checker::definition_catalog::project;
 use norn_checker::entity_scopes::ScopedView;
 use norn_checker::{EntityArtifactSetContext, check_artifact_set, resolve_artifact_set};
@@ -20,11 +21,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 fn read_json(path: &str) -> Value {
-    serde_json::from_str(
-        &std::fs::read_to_string(format!("{ROOT}/{path}"))
-            .unwrap_or_else(|error| panic!("{path} should be readable: {error}")),
-    )
-    .unwrap_or_else(|error| panic!("{path} should parse: {error}"))
+    crate::core_preservation_fixtures::read_json(&std::path::Path::new(ROOT).join(path))
 }
 
 fn envelope(value: Value) -> ArtifactEnvelope {
@@ -40,15 +37,7 @@ fn admitted_catalog(
     artifacts: &[ArtifactEnvelope],
     base: &[ArtifactEnvelope],
 ) -> DefinitionCatalog {
-    let registry = BTreeSet::new();
-    let findings = check_artifact_set(
-        artifacts,
-        &EntityArtifactSetContext {
-            registry: &registry,
-            base,
-            tenant: None,
-        },
-    );
+    let findings = crate::checker_fixture::check_set(artifacts, base);
     assert_eq!(findings, [], "{findings:?}");
     catalog(artifacts, base)
 }
@@ -209,12 +198,11 @@ fn a_decide_graph_writes_only_the_declared_members_its_schema_admits() {
 #[test]
 fn dependencies_resolve_to_exact_versions_including_the_base() {
     let mut action = read_json("fixtures/ir/commerce-sales-order-submit-invoice.action.json");
-    action["dependencies"] = json!([{
-        "artifactId": "commerce.SalesOrder.entity",
-        "kind": "entity",
-        "version": "0.1.0",
-        "required": true
-    }]);
+    action["dependencies"] = json!([ir::dependency(
+        "commerce.SalesOrder.entity",
+        "entity",
+        "0.1.0"
+    )]);
     let catalog = catalog(&[envelope(action)], &[sales_order()]);
 
     assert_eq!(
@@ -240,18 +228,16 @@ fn dependencies_resolve_to_exact_versions_including_the_base() {
 }
 
 fn example_mapping() -> ArtifactEnvelope {
-    envelope(json!({
-        "irVersion": "0.1",
-        "artifactId": "erpnext.sales_order.mapping",
-        "kind": "mapping",
-        "namespace": "erpnext",
-        "name": "Sales orders",
-        "version": "0.1.0",
-        "lifecycle": "draft",
-        "scope": {},
-        "dependencies": [],
-        "provenance": { "source": "authoring_sdk" },
-        "payload": {
+    envelope(
+        ir::Envelope::draft(
+            "erpnext.sales_order.mapping",
+            "mapping",
+            "erpnext",
+            "Sales orders",
+            "0.1.0",
+        )
+        .authored(None)
+        .payload(json!({
             "format": "norn.mapping/1",
             "source": {
                 "schemaId": "erpnext.schema",
@@ -273,8 +259,8 @@ fn example_mapping() -> ArtifactEnvelope {
                 "lifecycles": [{ "property": "status", "state": "input.status" }],
                 "gaps": [{ "member": "amended_from", "reason": "deferred" }]
             }]
-        }
-    }))
+        })),
+    )
 }
 
 #[test]
@@ -373,41 +359,33 @@ fn the_projection_is_deterministic_and_order_independent() {
 }
 
 fn entity(id: &str, payload: &Value) -> ArtifactEnvelope {
-    envelope(json!({
-        "irVersion": "0.1", "artifactId": id, "kind": "entity", "namespace": "shop",
-        "name": id, "version": "1.0.0", "lifecycle": "draft", "scope": {},
-        "dependencies": [], "provenance": { "source": "system" }, "payload": payload
-    }))
+    envelope(ir::Envelope::draft(id, "entity", "shop", id, "1.0.0").payload(payload.clone()))
 }
 
 fn toy_mapping(maps: &Value) -> ArtifactEnvelope {
-    envelope(json!({
-        "irVersion": "0.1", "artifactId": "shop.orders.mapping", "kind": "mapping",
-        "namespace": "shop", "name": "orders", "version": "1.0.0", "lifecycle": "draft",
-        "scope": {}, "dependencies": [], "provenance": { "source": "system" },
-        "payload": {
+    envelope(ir::Envelope::draft("shop.orders.mapping", "mapping", "shop", "orders", "1.0.0").payload(json!({
             "format": "norn.mapping/1",
             "source": { "schemaId": "shop.source", "version": "1.0.0", "sha256": "a".repeat(64) },
             "interfaces": ["shop.Order.entity"],
             "maps": maps
-        }
-    }))
+        })))
 }
 
 #[test]
 fn extension_members_bind_to_the_extension_that_declares_them() {
     let order = entity(
         "shop.Order.entity",
-        &json!({ "entityVersion": "2.0", "objectType": {
-            "name": "shop.Order", "properties": [{ "id": "id", "type": { "kind": "text" } }]
-        }}),
+        &ir::entity(ir::object_type(
+            "shop.Order",
+            json!([ir::primitive_property("id", "text")]),
+        )),
     );
     let extension = entity(
         "acme.Order.extension",
-        &json!({ "entityVersion": "2.0", "objectTypeExtension": {
+        &ir::entity_extension(json!({
             "namespace": "acme", "target": "shop.Order",
-            "properties": [{ "id": "acme_tier", "type": { "kind": "text" } }]
-        }}),
+            "properties": [ir::primitive_property("acme_tier", "text")]
+        })),
     );
     let mapping = toy_mapping(&json!([{
         "id": "order", "source": { "dataset": "orders" },
@@ -435,9 +413,10 @@ fn extension_members_bind_to_the_extension_that_declares_them() {
 fn a_map_with_no_member_rules_is_still_a_member() {
     let order = entity(
         "shop.Order.entity",
-        &json!({ "entityVersion": "2.0", "objectType": {
-            "name": "shop.Order", "properties": [{ "id": "id", "type": { "kind": "text" } }]
-        }}),
+        &ir::entity(ir::object_type(
+            "shop.Order",
+            json!([ir::primitive_property("id", "text")]),
+        )),
     );
     let mapping = toy_mapping(&json!([{
         "id": "order", "source": { "dataset": "orders" },
@@ -454,63 +433,89 @@ fn a_map_with_no_member_rules_is_still_a_member() {
     }));
 }
 
-#[test]
-fn a_parent_row_mutation_writes_its_child_types() {
+fn order_row_fixture() -> [ArtifactEnvelope; 2] {
     let parent = entity(
         "shop.Order.entity",
-        &json!({ "entityVersion": "2.0", "objectType": {
+        &ir::entity(json!({
             "name": "shop.Order",
-            "properties": [{ "id": "id", "type": { "kind": "text" } }],
-            "links": [{ "id": "lines", "target": "shop.OrderLine",
-                "cardinality": { "to": "many", "from": "one" } }],
+            "properties": [ir::primitive_property("id", "text")],
+            "links": [ir::link("lines", "shop.OrderLine", "many", "one")],
             "ownedCollections": [{ "id": "lines", "childType": "shop.OrderLine",
                 "rowIdProperty": "row_id", "orderingKey": "idx",
                 "cascadeOnParentDelete": true, "maxRows": 20 }]
-        }}),
+        })),
     );
     let child = entity(
         "shop.OrderLine.entity",
-        &json!({ "entityVersion": "2.0", "objectType": {
-            "name": "shop.OrderLine",
-            "properties": [
-                { "id": "row_id", "type": { "kind": "text" } },
-                { "id": "idx", "type": { "kind": "integer" } }
-            ]
-        }}),
+        &ir::entity(ir::object_type(
+            "shop.OrderLine",
+            json!([
+                ir::primitive_property("row_id", "text"),
+                ir::primitive_property("idx", "integer")
+            ]),
+        )),
     );
-    let action = envelope(json!({
-        "irVersion": "0.1", "artifactId": "shop.edit_order.action", "kind": "action",
-        "namespace": "shop", "name": "edit", "version": "1.0.0", "lifecycle": "draft",
-        "scope": {}, "dependencies": [{ "artifactId": "shop.OrderLine.entity", "kind": "entity", "required": true, "version": "1.0.0" }], "provenance": { "source": "system" },
-        "payload": {
-            "actionId": "shop.edit_order", "scopeRequired": ["orgId"], "idempotent": false,
-            "ledgered": false, "inputSchema": { "type": "object", "properties": { "id": { "type": "string" }, "values": { "type": ["null", "boolean", "number", "string", "array", "object"] }, "rows": { "type": "array", "items": { "type": ["null", "boolean", "number", "string", "array", "object"] } }, "version": { "type": "string" } }, "required": ["id", "values", "rows", "version"], "additionalProperties": false },
-            "outputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
-            "writes": [{ "entityKind": "shop.Order", "change": "created" }, { "entityKind": "shop.Order", "change": "modified" }, { "entityKind": "shop.OrderLine", "change": "created" }, { "entityKind": "shop.OrderLine", "change": "modified" }, { "entityKind": "shop.OrderLine", "change": "deleted" }],
-            "effectProgram": {
-                "kind": "mutate_parent_with_rows", "objectIdField": "id",
-                "objectKind": "shop.Order", "entityArtifactId": "shop.Order.entity",
-                "entityArtifactVersion": "1.0.0", "parentValuesField": "values",
-                "rowOpsField": "rows", "parentVersionField": "version",
-                "collections": [{ "id": "lines" }]
-            }
+    [parent, child]
+}
+
+fn edit_order_rows(action_id: &str, object_kind: &str) -> ArtifactEnvelope {
+    let opaque = json!({ "type": ["null", "boolean", "number", "string", "array", "object"] });
+    let input = ir::closed_schema(
+        json!({
+            "id": { "type": "string" },
+            "values": opaque,
+            "rows": { "type": "array", "items": opaque },
+            "version": { "type": "string" }
+        }),
+        &["id", "values", "rows", "version"],
+    );
+    let writes: Vec<_> = [
+        (object_kind, "created"),
+        (object_kind, "modified"),
+        ("shop.OrderLine", "created"),
+        ("shop.OrderLine", "modified"),
+        ("shop.OrderLine", "deleted"),
+    ]
+    .into_iter()
+    .map(|(kind, change)| json!({ "entityKind": kind, "change": change }))
+    .collect();
+    let payload = json!({
+        "actionId": action_id, "scopeRequired": ["orgId"], "idempotent": false, "ledgered": false,
+        "inputSchema": input, "outputSchema": ir::empty_schema(), "writes": writes,
+        "effectProgram": {
+            "kind": "mutate_parent_with_rows", "objectIdField": "id",
+            "objectKind": object_kind, "entityArtifactId": format!("{object_kind}.entity"),
+            "entityArtifactVersion": "1.0.0", "parentValuesField": "values",
+            "rowOpsField": "rows", "parentVersionField": "version",
+            "collections": [{ "id": "lines" }]
         }
-    }));
+    });
+    envelope(
+        ir::Envelope::draft(
+            &format!("{action_id}.action"),
+            "action",
+            "shop",
+            "edit",
+            "1.0.0",
+        )
+        .depending_on(json!([ir::dependency(
+            "shop.OrderLine.entity",
+            "entity",
+            "1.0.0"
+        )]))
+        .payload(payload),
+    )
+}
+
+#[test]
+fn a_parent_row_mutation_writes_its_child_types() {
+    let [parent, child] = order_row_fixture();
+    let action = edit_order_rows("shop.edit_order", "shop.Order");
     // The child type is installed and reached only through the owned
     // collection; it is projected and pinned like any other reference.
     let artifacts = [parent, action];
     let base = [child];
-    let registry = BTreeSet::new();
-    let findings = check_artifact_set(
-        &artifacts,
-        &EntityArtifactSetContext {
-            registry: &registry,
-            base: &base,
-            tenant: None,
-        },
-    );
-    assert_eq!(findings, [], "{findings:?}");
-    let catalog = catalog(&artifacts, &base);
+    let catalog = admitted_catalog(&artifacts, &base);
     assert!(catalog.artifact("shop.OrderLine.entity", "1.0.0").is_some());
     let targets: Vec<String> = catalog
         .writes
@@ -533,19 +538,23 @@ fn a_parent_row_mutation_writes_its_child_types() {
 fn installed_dependencies_of_installed_artifacts_are_projected() {
     // A candidate pack ships an installed action; the action's entity is
     // installed too and only the action references it.
-    let pack = envelope(json!({
-        "irVersion": "0.1", "artifactId": "commerce.invoicing.pack", "kind": "business_pack",
-        "namespace": "commerce", "name": "Invoicing", "version": "0.1.0", "lifecycle": "draft",
-        "scope": { "orgId": "org_demo", "environmentId": "dev" },
-        "dependencies": [], "provenance": { "source": "system" },
-        "payload": {
+    let pack = envelope(
+        ir::Envelope::draft(
+            "commerce.invoicing.pack",
+            "business_pack",
+            "commerce",
+            "Invoicing",
+            "0.1.0",
+        )
+        .scoped(ir::demo_scope())
+        .payload(json!({
             "packId": "commerce.invoicing", "packVersion": "0.1.0", "packKind": "composition",
             "artifacts": [{
                 "artifactId": "commerce.sales_order.submit_invoice.action",
                 "kind": "action", "version": "0.1.0"
             }]
-        }
-    }));
+        })),
+    );
     let catalog = catalog(&[pack], &[submit_invoice(), sales_order()]);
     let order = catalog
         .artifact("commerce.SalesOrder.entity", "0.1.0")
@@ -558,19 +567,17 @@ fn installed_dependencies_of_installed_artifacts_are_projected() {
 fn request_types() -> [ArtifactEnvelope; 2] {
     let parent = entity(
         "shop.Request.entity",
-        &json!({ "entityVersion": "2.0", "objectType": {
+        &ir::entity(json!({
             "name": "shop.Request",
-            "properties": [{ "id": "status", "type": { "kind": "enum",
-                "values": [{ "value": "open" }, { "value": "approved" }] }, "default": "open" }],
-            "lifecycles": [{ "property": "status", "initial": ["open"], "terminal": ["approved"],
-                "transitions": [{ "id": "approve", "from": ["open"], "to": "approved" }] }]
-        }}),
+            "properties": [{ "id": "status", "type": ir::enum_type(&["open", "approved"]), "default": "open" }],
+            "lifecycles": [ir::lifecycle("status", &["open"], &["approved"], json!([ir::transition("approve", &["open"], "approved")]))]
+        })),
     );
     let child = entity(
         "shop.RushRequest.entity",
-        &json!({ "entityVersion": "2.0", "objectType": {
+        &ir::entity(json!({
             "name": "shop.RushRequest", "extends": "shop.Request", "properties": []
-        }}),
+        })),
     );
     [parent, child]
 }
@@ -582,7 +589,7 @@ fn a_law_on_an_inherited_transition_binds_the_declaring_supertype() {
         panic!("laws.json is a list");
     };
     let mut law = laws[0].clone();
-    law["dependencies"] = json!([{ "artifactId": "shop.RushRequest.entity", "kind": "entity", "required": true, "version": "1.0.0" }]);
+    law["dependencies"] = json!([ir::dependency("shop.RushRequest.entity", "entity", "1.0.0")]);
     law["payload"]["scope"]["objectTypes"] = json!(["shop.RushRequest"]);
     law["payload"]["subject"] = json!("shop.RushRequest");
     law["payload"]["response"] = json!({
@@ -590,17 +597,7 @@ fn a_law_on_an_inherited_transition_binds_the_declaring_supertype() {
         "property": "status", "transitionId": "approve"
     });
     let artifacts = [parent, child, envelope(law)];
-    let registry = BTreeSet::new();
-    let findings = check_artifact_set(
-        &artifacts,
-        &EntityArtifactSetContext {
-            registry: &registry,
-            base: &[],
-            tenant: None,
-        },
-    );
-    assert_eq!(findings, [], "{findings:?}");
-    let catalog = catalog(&artifacts, &[]);
+    let catalog = admitted_catalog(&artifacts, &[]);
     let Some(LawBinding::Transition { target }) = &catalog.laws[0].binds else {
         panic!("the law binds a transition");
     };
@@ -621,27 +618,22 @@ fn writes_and_mappings_of_inherited_members_bind_the_declaring_supertype() {
     let [parent, child] = request_types();
     let contract = entity(
         "shop.RequestScope.interface",
-        &json!({ "entityVersion": "2.0", "interface": { "name": "shop.RequestScope", "properties": [] } }),
+        &ir::interface(ir::object_type("shop.RequestScope", json!([]))),
     );
     let mut child = serde_json::to_value(child).expect("child");
     child["payload"]["objectType"]["implements"] = json!(["shop.RequestScope"]);
     let child = envelope(child);
-    let action = envelope(json!({
-        "irVersion": "0.1", "artifactId": "shop.approve_rush.action", "kind": "action",
-        "namespace": "shop", "name": "approve", "version": "1.0.0", "lifecycle": "draft",
-        "scope": {}, "dependencies": [], "provenance": { "source": "system" },
-        "payload": {
+    let action = envelope(ir::Envelope::draft("shop.approve_rush.action", "action", "shop", "approve", "1.0.0").payload(json!({
             "actionId": "shop.approve_rush", "scopeRequired": ["orgId"], "idempotent": false,
-            "ledgered": false, "inputSchema": { "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"], "additionalProperties": false },
-            "outputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+            "ledgered": false, "inputSchema": ir::closed_schema(json!({ "id": { "type": "string" } }), &["id"]),
+            "outputSchema": ir::empty_schema(),
             "writes": [{ "entityKind": "shop.RushRequest", "change": "modified" }],
             "effectProgram": {
                 "kind": "fire_transition", "objectIdField": "id",
                 "objectKind": "shop.RushRequest", "entityArtifactId": "shop.RushRequest.entity",
                 "entityArtifactVersion": "1.0.0", "lifecycle": "status", "transition": "approve"
             }
-        }
-    }));
+        })));
     let mapping = toy_mapping(&json!([{
         "id": "rush", "source": { "dataset": "requests" },
         "target": { "entity": "shop.RushRequest.entity", "interface": "shop.RequestScope.interface" },
@@ -662,9 +654,9 @@ fn writes_and_mappings_of_inherited_members_bind_the_declaring_supertype() {
     let mut mapping = serde_json::to_value(mapping).expect("mapping");
     mapping["payload"]["interfaces"] = json!(["shop.RequestScope.interface"]);
     mapping["dependencies"] = json!([
-        { "artifactId": "shop.source", "kind": "source_schema", "required": true, "version": "1.0.0" },
-        { "artifactId": "shop.RushRequest.entity", "kind": "entity", "required": true, "version": "1.0.0" },
-        { "artifactId": "shop.RequestScope.interface", "kind": "entity", "required": true, "version": "1.0.0" }
+        ir::dependency("shop.source", "source_schema", "1.0.0"),
+        ir::dependency("shop.RushRequest.entity", "entity", "1.0.0"),
+        ir::dependency("shop.RequestScope.interface", "entity", "1.0.0")
     ]);
     mapping["payload"]["source"]["sha256"] = json!(
         norn_checker::receipt::ArtifactRef::of(&source)
@@ -672,17 +664,7 @@ fn writes_and_mappings_of_inherited_members_bind_the_declaring_supertype() {
             .sha256
     );
     let artifacts = [parent, child, action, envelope(mapping), source, contract];
-    let registry = BTreeSet::new();
-    let findings = check_artifact_set(
-        &artifacts,
-        &EntityArtifactSetContext {
-            registry: &registry,
-            base: &[],
-            tenant: None,
-        },
-    );
-    assert_eq!(findings, [], "{findings:?}");
-    let catalog = catalog(&artifacts, &[]);
+    let catalog = admitted_catalog(&artifacts, &[]);
     assert_eq!(
         catalog.writes[0].target,
         request_member(Member::Transition {
@@ -716,10 +698,11 @@ fn a_law_on_an_action_binds_its_pinned_version() {
     law["payload"]["subject"] = json!("commerce.SalesOrder");
     law["payload"]["response"] =
         json!({ "kind": "action", "artifactId": "commerce.sales_order.submit_invoice.action" });
-    law["dependencies"] = json!([{
-        "artifactId": "commerce.sales_order.submit_invoice.action", "kind": "action",
-        "version": "0.2.0", "required": true
-    }]);
+    law["dependencies"] = json!([ir::dependency(
+        "commerce.sales_order.submit_invoice.action",
+        "action",
+        "0.2.0"
+    )]);
     let catalog = catalog(
         &[sales_order(), envelope(law)],
         &[action("0.1.0"), action("0.2.0")],
@@ -731,22 +714,17 @@ fn a_law_on_an_action_binds_its_pinned_version() {
 }
 
 fn approve_action(id: &str, object_kind: &str, entity: &str, version: &str) -> ArtifactEnvelope {
-    envelope(json!({
-        "irVersion": "0.1", "artifactId": id, "kind": "action",
-        "namespace": "shop", "name": "approve", "version": "1.0.0", "lifecycle": "draft",
-        "scope": {}, "dependencies": [], "provenance": { "source": "system" },
-        "payload": {
+    envelope(ir::Envelope::draft(id, "action", "shop", "approve", "1.0.0").payload(json!({
             "actionId": "shop.approve", "scopeRequired": ["orgId"], "idempotent": false,
-            "ledgered": false, "inputSchema": { "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"], "additionalProperties": false },
-            "outputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+            "ledgered": false, "inputSchema": ir::closed_schema(json!({ "id": { "type": "string" } }), &["id"]),
+            "outputSchema": ir::empty_schema(),
             "writes": [{ "entityKind": object_kind, "change": "modified" }],
             "effectProgram": {
                 "kind": "fire_transition", "objectIdField": "id",
                 "objectKind": object_kind, "entityArtifactId": entity,
                 "entityArtifactVersion": version, "lifecycle": "status", "transition": "approve"
             }
-        }
-    }))
+        })))
 }
 
 #[test]
@@ -772,52 +750,14 @@ fn an_installed_supertype_reached_only_by_name_is_projected() {
 
 #[test]
 fn a_subtype_row_mutation_writes_its_inherited_child_types() {
-    let parent = entity(
-        "shop.Order.entity",
-        &json!({ "entityVersion": "2.0", "objectType": {
-            "name": "shop.Order",
-            "properties": [{ "id": "id", "type": { "kind": "text" } }],
-            "links": [{ "id": "lines", "target": "shop.OrderLine",
-                "cardinality": { "to": "many", "from": "one" } }],
-            "ownedCollections": [{ "id": "lines", "childType": "shop.OrderLine",
-                "rowIdProperty": "row_id", "orderingKey": "idx",
-                "cascadeOnParentDelete": true, "maxRows": 20 }]
-        }}),
-    );
+    let [parent, child] = order_row_fixture();
     let rush = entity(
         "shop.RushOrder.entity",
-        &json!({ "entityVersion": "2.0", "objectType": {
+        &ir::entity(json!({
             "name": "shop.RushOrder", "extends": "shop.Order", "properties": []
-        }}),
+        })),
     );
-    let child = entity(
-        "shop.OrderLine.entity",
-        &json!({ "entityVersion": "2.0", "objectType": {
-            "name": "shop.OrderLine",
-            "properties": [
-                { "id": "row_id", "type": { "kind": "text" } },
-                { "id": "idx", "type": { "kind": "integer" } }
-            ]
-        }}),
-    );
-    let action = envelope(json!({
-        "irVersion": "0.1", "artifactId": "shop.edit_rush.action", "kind": "action",
-        "namespace": "shop", "name": "edit", "version": "1.0.0", "lifecycle": "draft",
-        "scope": {}, "dependencies": [{ "artifactId": "shop.OrderLine.entity", "kind": "entity", "required": true, "version": "1.0.0" }], "provenance": { "source": "system" },
-        "payload": {
-            "actionId": "shop.edit_rush", "scopeRequired": ["orgId"], "idempotent": false,
-            "ledgered": false, "inputSchema": { "type": "object", "properties": { "id": { "type": "string" }, "values": { "type": ["null", "boolean", "number", "string", "array", "object"] }, "rows": { "type": "array", "items": { "type": ["null", "boolean", "number", "string", "array", "object"] } }, "version": { "type": "string" } }, "required": ["id", "values", "rows", "version"], "additionalProperties": false },
-            "outputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
-            "writes": [{ "entityKind": "shop.RushOrder", "change": "created" }, { "entityKind": "shop.RushOrder", "change": "modified" }, { "entityKind": "shop.OrderLine", "change": "created" }, { "entityKind": "shop.OrderLine", "change": "modified" }, { "entityKind": "shop.OrderLine", "change": "deleted" }],
-            "effectProgram": {
-                "kind": "mutate_parent_with_rows", "objectIdField": "id",
-                "objectKind": "shop.RushOrder", "entityArtifactId": "shop.RushOrder.entity",
-                "entityArtifactVersion": "1.0.0", "parentValuesField": "values",
-                "rowOpsField": "rows", "parentVersionField": "version",
-                "collections": [{ "id": "lines" }]
-            }
-        }
-    }));
+    let action = edit_order_rows("shop.edit_rush", "shop.RushOrder");
     let catalog = admitted_catalog(&[parent, rush, child, action], &[]);
     let targets: Vec<String> = catalog
         .writes
@@ -1056,13 +996,19 @@ fn over_every_admitted_fixture_set_the_catalog_writes_what_admission_admits() {
 }
 #[test]
 fn entity_projection_preserves_identity_declarations_and_order() {
-    let artifact: ArtifactEnvelope = serde_json::from_value(serde_json::json!({
-        "irVersion": "0.1", "artifactId": "commerce.SalesOrder.entity", "kind": "entity",
-        "namespace": "commerce", "name": "SalesOrder", "version": "0.1.0", "lifecycle": "draft",
-        "scope": {}, "dependencies": [], "provenance": { "source": "system" },
-        "payload": { "entityVersion": "2.0", "objectType": { "name": "commerce.SalesOrder",
-            "properties": [{ "id": "order_number", "type": { "kind": "text" } }] } }
-    }))
+    let artifact: ArtifactEnvelope = serde_json::from_value(
+        ir::Envelope::draft(
+            "commerce.SalesOrder.entity",
+            "entity",
+            "commerce",
+            "SalesOrder",
+            "0.1.0",
+        )
+        .payload(ir::entity(ir::object_type(
+            "commerce.SalesOrder",
+            json!([ir::primitive_property("order_number", "text")]),
+        ))),
+    )
     .expect("fixture");
     let context = norn_checker::EntityArtifactSetContext {
         registry: &BTreeSet::new(),
@@ -1116,7 +1062,11 @@ fn ambiguous_installed_mapping_targets_never_select_a_version() {
     let mut new = serde_json::to_value(&old).expect("envelope");
     new["version"] = json!("2.0.0");
     let mut mapping = serde_json::to_value(example_mapping()).expect("mapping");
-    mapping["dependencies"] = json!([{ "artifactId": "commerce.SalesOrder.entity", "kind": "entity", "version": "2.0.0", "required": true }]);
+    mapping["dependencies"] = json!([ir::dependency(
+        "commerce.SalesOrder.entity",
+        "entity",
+        "2.0.0"
+    )]);
     let pinned = project(
         &[envelope(mapping)],
         &[old, envelope(new)],
@@ -1290,7 +1240,7 @@ fn graph_catalog_roles_follow_declarations_not_lifecycle_shape() {
     );
     let marker = entity(
         "shop.Marker.interface",
-        &json!({ "entityVersion": "2.0", "interface": { "name": "shop.Marker", "role": "happening" } }),
+        &ir::interface(json!({ "name": "shop.Marker", "role": "happening" })),
     );
     let mut specialized = serde_json::to_value(parent).expect("envelope");
     specialized["payload"]["objectType"]["implements"] = json!(["shop.Marker"]);
@@ -1312,17 +1262,12 @@ fn graph_catalog_roles_follow_declarations_not_lifecycle_shape() {
 
 #[test]
 fn defined_concept_wire_distinguishes_malformed_and_unsupported_semantics() {
-    let declaration = envelope(json!({
-        "irVersion": "0.1", "artifactId": "test.HighValue", "kind": "defined_concept",
-        "namespace": "test", "name": "HighValue", "version": "1.0.0", "lifecycle": "draft",
-        "scope": {}, "dependencies": [{ "artifactId": "test.Item.entity", "kind": "entity", "version": "1.0.0", "required": true }],
-        "provenance": { "source": "system" }, "payload": {
+    let declaration = envelope(ir::Envelope::draft("test.HighValue", "defined_concept", "test", "HighValue", "1.0.0").depending_on(json!([ir::dependency("test.Item.entity", "entity", "1.0.0")])).payload(json!({
             "id": "test.HighValue", "version": "1.0.0",
             "base": { "artifactId": "test.Item.entity", "version": "1.0.0", "member": { "kind": "type", "typeName": "test.Item" } },
             "predicate": "self.amount > 100", "dependencies": [],
             "bounds": norn_ir::ResourceLimitProfile::norn_limits_v1()
-        }
-    }));
+        })));
     assert_eq!(norn_checker::check_artifact(&declaration), []);
     let wire = serde_json::to_value(&declaration).expect("wire");
     let positional = json!(["test.Item.entity", "1.0.0", {"kind":"type", "typeName":"test.Item"}]);
@@ -1351,16 +1296,14 @@ fn defined_concept_wire_distinguishes_malformed_and_unsupported_semantics() {
 }
 
 fn artifact(id: &str, payload: &Value) -> ArtifactEnvelope {
-    serde_json::from_value(json!({
-        "irVersion": "0.1", "artifactId": id, "kind": "entity", "namespace": "test", "name": id,
-        "version": "1.0.0", "lifecycle": "draft", "scope": {}, "dependencies": [],
-        "provenance": { "source": "system" }, "payload": payload
-    }))
+    serde_json::from_value(
+        ir::Envelope::draft(id, "entity", "test", id, "1.0.0").payload(payload.clone()),
+    )
     .expect("fixture")
 }
 
 fn check_ref_lifecycle(hops: usize) {
-    let values = json!({ "kind": "enum", "values": [{ "value": "open" }, { "value": "closed" }] });
+    let values = ir::enum_type(&["open", "closed"]);
     let types: Vec<_> = (0..hops).map(|i| json!({ "name": format!("test.state{i}"),
         "type": if i == 0 { values.clone() } else { json!({ "kind": "ref", "name": format!("test.state{}", i.saturating_sub(1)) }) } })).collect();
     let artifacts = [
@@ -1370,10 +1313,9 @@ fn check_ref_lifecycle(hops: usize) {
         ),
         artifact(
             "test.Order.entity",
-            &json!({ "entityVersion": "2.0", "objectType": { "name": "test.Order",
+            &ir::entity(json!({ "name": "test.Order",
             "properties": [{ "id": "status", "type": { "kind": "ref", "name": format!("test.state{}", hops.saturating_sub(1)) } }],
-            "lifecycles": [{ "property": "status", "initial": ["open"], "terminal": ["closed"],
-                "transitions": [{ "id": "finish", "from": ["open"], "to": "closed" }] }] } }),
+            "lifecycles": [ir::lifecycle("status", &["open"], &["closed"], json!([ir::transition("finish", &["open"], "closed")]))] })),
         ),
     ];
     let registry = BTreeSet::new();
@@ -1410,38 +1352,26 @@ fn enum_alias_chains_preserve_lifecycle_metadata() {
 }
 
 fn interface_lifecycle_finish_action() -> ArtifactEnvelope {
-    envelope(json!({
-        "irVersion": "0.1",
-        "artifactId": "test.task.finish.action",
-        "kind": "action",
-        "namespace": "test",
-        "name": "finish",
-        "version": "1.0.0",
-        "lifecycle": "draft",
-        "scope": {},
-        "dependencies": [{
-            "artifactId": "test.Task.entity",
-            "version": "1.0.0",
-            "kind": "entity",
-            "required": true
-        }],
-        "provenance": { "source": "system" },
-        "payload": {
+    envelope(
+        ir::Envelope::draft(
+            "test.task.finish.action",
+            "action",
+            "test",
+            "finish",
+            "1.0.0",
+        )
+        .depending_on(json!([ir::dependency(
+            "test.Task.entity",
+            "entity",
+            "1.0.0"
+        )]))
+        .payload(json!({
             "actionId": "test.task.finish",
             "scopeRequired": ["orgId"],
             "idempotent": false,
             "ledgered": false,
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["code"],
-                "properties": { "code": { "type": "string" } }
-            },
-            "outputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {}
-            },
+            "inputSchema": ir::closed_schema(json!({ "code": { "type": "string" } }), &["code"]),
+            "outputSchema": ir::empty_schema(),
             "writes": [{ "entityKind": "test.Task", "change": "modified" }],
             "effectProgram": {
                 "kind": "fire_transition",
@@ -1452,72 +1382,50 @@ fn interface_lifecycle_finish_action() -> ArtifactEnvelope {
                 "lifecycle": "status",
                 "transition": "finish"
             }
-        }
-    }))
+        })),
+    )
 }
 
 fn interface_lifecycle_catalog_fixtures() -> Vec<ArtifactEnvelope> {
     let parent_iface = artifact(
         "test.a.ParentContract.interface",
-        &json!({
-            "entityVersion": "2.0",
-            "interface": {
-                "name": "test.a.ParentContract",
-                "properties": [{
-                    "id": "status",
-                    "type": { "kind": "enum", "values": [{ "value": "open" }, { "value": "done" }] }
-                }],
-                "lifecycles": [{
-                    "property": "status",
-                    "initial": ["open"],
-                    "terminal": ["done"],
-                    "transitions": [{ "id": "finish", "from": ["open"], "to": "done" }]
-                }]
-            }
-        }),
+        &ir::interface(json!({
+            "name": "test.a.ParentContract",
+            "properties": [ir::property("status", ir::enum_type(&["open", "done"]))],
+            "lifecycles": [ir::lifecycle("status", &["open"], &["done"], json!([ir::transition("finish", &["open"], "done")]))]
+        })),
     );
     // Child interface sorts AFTER parent alphabetically and inherits `status`
     // without redeclaring it in `properties`, while narrowing `finish` with a guard.
     let child_iface = artifact(
         "test.z.ChildContract.interface",
-        &json!({
-            "entityVersion": "2.0",
-            "interface": {
-                "name": "test.z.ChildContract",
-                "extends": ["test.a.ParentContract"],
-                "lifecycles": [{
-                    "property": "status",
-                    "initial": ["open"],
-                    "terminal": ["done"],
-                    "transitions": [{
-                        "id": "finish",
-                        "from": ["open"],
-                        "to": "done",
-                        "guards": ["self.ready == true"]
-                    }]
-                }]
-            }
-        }),
+        &ir::interface(json!({
+            "name": "test.z.ChildContract",
+            "extends": ["test.a.ParentContract"],
+            "lifecycles": [ir::lifecycle("status", &["open"], &["done"], json!([{
+                    "id": "finish",
+                    "from": ["open"],
+                    "to": "done",
+                    "guards": ["self.ready == true"]
+                }]))]
+        })),
     );
     let obj = artifact(
         "test.Task.entity",
-        &json!({
-            "entityVersion": "2.0",
-            "objectType": {
-                "name": "test.Task",
-                "implements": ["test.a.ParentContract", "test.z.ChildContract"],
-                "properties": [
-                    { "id": "code", "type": { "kind": "text" } },
-                    { "id": "ready", "type": { "kind": "boolean" } },
-                    {
-                        "id": "status",
-                        "type": { "kind": "enum", "values": [{ "value": "open" }, { "value": "done" }] },
-                        "default": "open"
-                    }
-                ],
-                "identity": [{ "name": "primary", "properties": ["code"] }]
-            }
-        }),
+        &ir::entity(json!({
+            "name": "test.Task",
+            "implements": ["test.a.ParentContract", "test.z.ChildContract"],
+            "properties": [
+                ir::primitive_property("code", "text"),
+                ir::primitive_property("ready", "boolean"),
+                {
+                    "id": "status",
+                    "type": ir::enum_type(&["open", "done"]),
+                    "default": "open"
+                }
+            ],
+            "identity": [ir::object_type("primary", json!(["code"]))]
+        })),
     );
     vec![
         parent_iface,

@@ -184,3 +184,10 @@ mod typed_payload_roots_compatibility;
 mod vendor_mapping_install;
 #[path = "write_back_lens.rs"]
 mod write_back_lens;
+
+#[path = "support/checker_fixture.rs"]
+mod checker_fixture;
+#[path = "support/core_preservation_fixtures.rs"]
+mod core_preservation_fixtures;
+#[path = "support/ir_fixture.rs"]
+mod ir_fixture;

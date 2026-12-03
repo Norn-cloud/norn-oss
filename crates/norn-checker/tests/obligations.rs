@@ -4,6 +4,7 @@
     missing_docs,
     reason = "protected challenge regression tests"
 )]
+use crate::ir_fixture as ir;
 use norn_checker::obligations::specialisation::{PriorEvidence, SpecialisationChallenge};
 use norn_checker::obligations::{ApprovedContract, Challenge, ChallengeError, DefinitionSource};
 use norn_checker::verification::LawWriter;
@@ -26,14 +27,7 @@ fn source(pool: &[Value]) -> DefinitionSource {
         .iter()
         .map(|v| serde_json::from_value(v.clone()).expect("artifact"))
         .collect();
-    let findings = norn_checker::check_artifact_set(
-        &artifacts,
-        &norn_checker::EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &[],
-            tenant: None,
-        },
-    );
+    let findings = crate::checker_fixture::check_set(&artifacts, &[]);
     assert_eq!(
         findings,
         [],
@@ -252,7 +246,7 @@ fn rule(artifact_id: &str) -> Value {
     rule["artifactId"] = json!(artifact_id);
     rule["kind"] = json!("rule");
     rule["dependencies"] = json!([]);
-    let schema = json!({"type":"object","properties":{"approved":{"type":"boolean"}},"required":["approved"],"additionalProperties":false});
+    let schema = ir::closed_schema(json!({"approved":{"type":"boolean"}}), &["approved"]);
     rule["payload"] = json!({"ruleId":"erpnext.identity","ruleVersion":"2.0","contract":"sub_decision","scopeRequired":["orgId","environmentId"],"inputSchema":schema,"outputSchema":schema,"graph":{"nodes":[{"id":"input","name":"input","type":"inputNode"},{"id":"output","name":"output","type":"outputNode"}],"edges":[{"id":"edge","sourceId":"input","targetId":"output"}]}});
     rule
 }
@@ -557,7 +551,11 @@ fn inherited_guards_are_bound_on_each_concrete_transition_writer() {
         json!(["self.paid == true"]);
     let mut child = pool[0].clone();
     child["artifactId"] = json!("erpnext.SpecialOrder.entity");
-    child["dependencies"] = json!([{"artifactId":"erpnext.SalesOrder.entity","kind":"entity","version":"0.1.0","required":true}]);
+    child["dependencies"] = json!([ir::dependency(
+        "erpnext.SalesOrder.entity",
+        "entity",
+        "0.1.0"
+    )]);
     child["payload"]["objectType"] =
         json!({"name":"erpnext.SpecialOrder","extends":"erpnext.SalesOrder"});
     pool.push(child);
@@ -890,10 +888,10 @@ fn protected_base_profile_distinguishes_retained_layers_from_invalid_definitions
     let mut extension = original[0].clone();
     extension["artifactId"] = json!("acme.SalesOrder.extension");
     extension["namespace"] = json!("acme");
-    extension["payload"] = json!({"entityVersion":"2.0", "objectTypeExtension":{
+    extension["payload"] = ir::entity_extension(json!({
         "namespace":"acme", "target":"erpnext.SalesOrder",
-        "properties":[{"id":"acme__flag", "type":{"kind":"boolean"}}]
-    }});
+        "properties":[ir::primitive_property("acme__flag", "boolean")]
+    }));
     let parse = |candidate: &[Value], base: &[Value]| {
         DefinitionSource::parse(
             &serde_json::to_string(candidate).expect("candidate"),
@@ -946,8 +944,8 @@ fn protected_base_profile_distinguishes_retained_layers_from_invalid_definitions
     // Unrelated malformed content takes precedence over the layer refusal.
     let mut mixed = local;
     mixed[1]["payload"]["objectTypeExtension"]["properties"] = json!([
-        {"id":"acme__flag", "type":{"kind":"boolean"}},
-        {"id":"acme__flag", "type":{"kind":"boolean"}}
+        ir::primitive_property("acme__flag", "boolean"),
+        ir::primitive_property("acme__flag", "boolean")
     ]);
     refuses(&[], &mixed, ChallengeError::NotAdmitted);
     mixed.reverse();
@@ -1238,37 +1236,13 @@ fn fire_transition_action(
     lifecycle: &str,
     transition: &str,
 ) -> Value {
-    json!({
-        "irVersion": "0.1",
-        "artifactId": artifact_id,
-        "kind": "action",
-        "namespace": "jewelry",
-        "name": action_id,
-        "version": "0.1.0",
-        "lifecycle": "draft",
-        "scope": {"orgId": "org_demo", "environmentId": "dev"},
-        "dependencies": [],
-        "provenance": {
-            "source": "authoring_sdk",
-            "sourcePath": "tests/obligations.rs"
-        },
-        "payload": {
+    ir::Envelope::draft(artifact_id, "action", "jewelry", action_id, "0.1.0").scoped(ir::demo_scope()).authored(Some("tests/obligations.rs")).payload(json!({
             "actionId": action_id,
             "scopeRequired": ["orgId", "environmentId"],
             "idempotent": false,
             "ledgered": true,
-            "inputSchema": {
-                "type": "object",
-                "properties": {"targetId": {"type": "string"}},
-                "required": ["targetId"],
-                "additionalProperties": false
-            },
-            "outputSchema": {
-                "type": "object",
-                "properties": {"targetId": {"type": "string"}},
-                "required": ["targetId"],
-                "additionalProperties": false
-            },
+            "inputSchema": ir::closed_schema(json!({"targetId": {"type": "string"}}), &["targetId"]),
+            "outputSchema": ir::closed_schema(json!({"targetId": {"type": "string"}}), &["targetId"]),
             "writes": [{"entityKind": object_kind, "change": "modified"}],
             "effectProgram": {
                 "kind": "fire_transition",
@@ -1279,8 +1253,7 @@ fn fire_transition_action(
                 "lifecycle": lifecycle,
                 "transition": transition
             }
-        }
-    })
+        }))
 }
 
 type GoalEvidence = (
@@ -1513,12 +1486,7 @@ fn interface_projected_base() -> (Vec<Value>, Value, Value) {
     .expect("sales order");
     let mut iface_law = pool()[3].clone();
     iface_law["artifactId"] = json!("core.order_nonnegative.law");
-    iface_law["dependencies"] = json!([{
-        "artifactId": "core.Order.interface",
-        "kind": "entity",
-        "version": "0.1.0",
-        "required": true
-    }]);
+    iface_law["dependencies"] = json!([ir::dependency("core.Order.interface", "entity", "0.1.0")]);
     iface_law["payload"]["id"] = json!("core.order_nonnegative");
     iface_law["payload"]["subject"] = json!("core.Order");
     iface_law["payload"]["modality"] = json!({"kind": "always"});
@@ -1624,14 +1592,11 @@ fn projected_safety_forces_recheck_on_v2_extension_targeting_base_law_subject() 
     let mut ext = pool()[0].clone();
     ext["artifactId"] = json!("jewelry.SalesOrder.extension");
     ext["namespace"] = json!("jewelry");
-    ext["payload"] = json!({
-        "entityVersion": "2.0",
-        "objectTypeExtension": {
-            "namespace": "jewelry",
-            "target": "erpnext.SalesOrder",
-            "properties": [{"id": "jewelry__tag", "type": {"kind": "boolean"}}]
-        }
-    });
+    ext["payload"] = ir::entity_extension(json!({
+        "namespace": "jewelry",
+        "target": "erpnext.SalesOrder",
+        "properties": [ir::primitive_property("jewelry__tag", "boolean")]
+    }));
     let result = specialise(
         &[ext],
         &flattened_base,
@@ -1664,10 +1629,10 @@ fn retained_fixture() -> Vec<LayerFixture> {
         let mut extension = original[0].clone();
         extension["artifactId"] = json!(format!("{namespace}.SalesOrder.extension"));
         extension["namespace"] = json!(namespace);
-        extension["payload"] = json!({"entityVersion":"2.0", "objectTypeExtension":{
+        extension["payload"] = ir::entity_extension(json!({
             "namespace":namespace, "target":"erpnext.SalesOrder",
-            "properties":[{"id":format!("{namespace}__flag"), "type":{"kind":"boolean"}}]
-        }});
+            "properties":[ir::primitive_property(&format!("{namespace}__flag"), "boolean")]
+        }));
         candidates.push(vec![extension]);
     }
     candidates
