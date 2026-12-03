@@ -1856,9 +1856,7 @@ struct FenceCommitFaultEngine {
 }
 
 impl norn_cell::engine::SqlEngine for FenceCommitFaultEngine {
-    fn read_isolation(&self) -> norn_cell::engine::ReadIsolation {
-        self.inner.read_isolation()
-    }
+    norn_cell::forward_sql_read_isolation!(inner);
     fn checkpoint_key(&self) -> Option<norn_cell::CheckpointKey> {
         self.inner.checkpoint_key()
     }
@@ -1999,9 +1997,7 @@ struct SiblingUpdateAfterCommitEngine {
 }
 
 impl norn_cell::engine::SqlEngine for SiblingUpdateAfterCommitEngine {
-    fn read_isolation(&self) -> norn_cell::engine::ReadIsolation {
-        self.inner.read_isolation()
-    }
+    norn_cell::forward_sql_read_isolation!(inner);
     fn checkpoint_key(&self) -> Option<norn_cell::CheckpointKey> {
         self.inner.checkpoint_key()
     }

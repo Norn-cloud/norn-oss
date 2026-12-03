@@ -16,7 +16,8 @@ tasks:
       cargo check --locked -p norn-cell --no-default-features --target wasm32-unknown-unknown
       cargo clippy --locked -p norn-checker-wasm --target wasm32-unknown-unknown -- -D warnings
     inputs:
-      - "group://rust"
+      - "group://wasm-shared"
+      - "group://crates-wasm-target"
     deps:
       - "rust:refresh"
     options:
@@ -24,7 +25,8 @@ tasks:
   checker:
     command: "bash scripts/ci/wasm-build.sh checker"
     inputs:
-      - "group://wasm"
+      - "group://wasm-shared"
+      - "group://crates-wasm-pkg"
       - "/scripts/ci/wasm-build.sh"
     deps:
       - "rust:refresh"
@@ -35,7 +37,8 @@ tasks:
   engine:
     command: "bash scripts/ci/wasm-build.sh engine"
     inputs:
-      - "group://wasm"
+      - "group://wasm-shared"
+      - "group://crates-wasm-pkg"
       - "/scripts/ci/wasm-build.sh"
     deps:
       - "rust:refresh"
@@ -47,7 +50,9 @@ tasks:
   parity:
     command: "bash scripts/ci/wasm-parity.sh"
     inputs:
-      - "group://rust"
+      - "group://wasm-shared"
+      - "group://crates-wasm-pkg"
+      - "/scripts/ci/wasm-parity.sh"
       - "/packages/norn-react/src/**/*"
       - "/packages/norn-react/test/**/*"
       - "/packages/norn-react/package.json"

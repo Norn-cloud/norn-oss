@@ -1105,9 +1105,7 @@ impl SqlEngine for Counted {
     fn platform_table_globs(&self) -> &'static [&'static str] {
         self.inner.platform_table_globs()
     }
-    fn read_isolation(&self) -> norn_cell::engine::ReadIsolation {
-        self.inner.read_isolation()
-    }
+    norn_cell::forward_sql_read_isolation!(inner);
     fn read_cache_revision(&self) -> Result<Option<(u64, u64)>, norn_cell::CellError> {
         self.inner.read_cache_revision()
     }

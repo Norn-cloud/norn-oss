@@ -29,7 +29,7 @@ cleanup() {
 trap cleanup EXIT
 
 mkdir -p "$stage/bake/scripts/ci" "$stage/bake/src"
-cp "$root/scripts/ci/install-moon.sh" "$root/scripts/ci/install-public-api.sh" "$stage/bake/scripts/ci/"
+cp "$root/scripts/ci/install-moon.sh" "$root/scripts/ci/install-mbx.sh" "$root/scripts/ci/install-public-api.sh" "$stage/bake/scripts/ci/"
 if [[ -n $verification ]]; then
   cp "$verification/bootstrap-verification-tools.sh" "$verification/check-verification-tools.sh" "$stage/bake/scripts/"
 fi
@@ -75,6 +75,7 @@ ln -sf mold "$bin/ld.mold"
 fetch bun.zip https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-linux-x64.zip \
   94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb bun-linux-x64/bun
 bash "$here/scripts/ci/install-moon.sh" "$bin"
+bash "$here/scripts/ci/install-mbx.sh" "$bin"
 bash "$here/scripts/ci/install-public-api.sh" "$bin"
 
 if [[ -f $here/scripts/bootstrap-verification-tools.sh ]]; then
@@ -95,6 +96,7 @@ uv --version
 mold --version
 bun --version
 moon --version
+mbx --version
 cargo-public-api --version
 rustc +1.100.0 --version
 rustc +nightly-2026-08-18 --version

@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use super::quantity_support::{define, post, reserve};
-use norn_cell::engine::{NativeEngine, ReadIsolation, SqlEngine, SqlValue};
+use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
 use norn_cell::reactive::{BudgetedLinksRead, DecodeBudget, ReactiveLimits};
 use norn_cell::test_door::TestCommit as _;
 use norn_cell::{
@@ -1385,9 +1385,7 @@ struct OneShotIoFault {
 }
 
 impl SqlEngine for OneShotIoFault {
-    fn read_isolation(&self) -> ReadIsolation {
-        self.inner.read_isolation()
-    }
+    norn_cell::forward_sql_read_isolation!(inner);
     fn checkpoint_key(&self) -> Option<CheckpointKey> {
         self.inner.checkpoint_key()
     }
@@ -1630,9 +1628,7 @@ struct NthCommitFault {
 }
 
 impl SqlEngine for NthCommitFault {
-    fn read_isolation(&self) -> ReadIsolation {
-        self.inner.read_isolation()
-    }
+    norn_cell::forward_sql_read_isolation!(inner);
     fn checkpoint_key(&self) -> Option<CheckpointKey> {
         self.inner.checkpoint_key()
     }
@@ -2159,9 +2155,7 @@ struct FenceOnBeginEngine {
 }
 
 impl SqlEngine for FenceOnBeginEngine {
-    fn read_isolation(&self) -> ReadIsolation {
-        self.inner.read_isolation()
-    }
+    norn_cell::forward_sql_read_isolation!(inner);
     fn checkpoint_key(&self) -> Option<CheckpointKey> {
         self.inner.checkpoint_key()
     }
@@ -2535,9 +2529,7 @@ struct RowBoundedEngine {
 }
 
 impl SqlEngine for RowBoundedEngine {
-    fn read_isolation(&self) -> ReadIsolation {
-        self.inner.read_isolation()
-    }
+    norn_cell::forward_sql_read_isolation!(inner);
     fn checkpoint_key(&self) -> Option<CheckpointKey> {
         self.inner.checkpoint_key()
     }
@@ -2800,9 +2792,7 @@ fn multi_row_commits_history_scrub_stays_within_512_total_rows_per_wake() {
 struct SharedEngine(std::rc::Rc<NativeEngine>);
 
 impl SqlEngine for SharedEngine {
-    fn read_isolation(&self) -> ReadIsolation {
-        self.0.read_isolation()
-    }
+    norn_cell::forward_sql_read_isolation!(0);
     fn checkpoint_key(&self) -> Option<CheckpointKey> {
         self.0.checkpoint_key()
     }

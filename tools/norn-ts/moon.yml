@@ -15,7 +15,9 @@ tasks:
   fixtures:
     command: "bash scripts/ci/authoring.sh"
     inputs:
-      - "group://rust"
+      - "group://rust-shared"
+      - "group://crates-native"
+      - "group://crates-wasm-pkg"
     deps:
       - "~:install"
       - "rust:native"
@@ -25,7 +27,9 @@ tasks:
   test:
     command: "bash scripts/ci/authoring-tests.sh"
     inputs:
-      - "group://rust"
+      - "group://rust-shared"
+      - "group://crates-native"
+      - "group://crates-wasm-pkg"
     deps:
       - "~:install"
       - "~:typecheck"

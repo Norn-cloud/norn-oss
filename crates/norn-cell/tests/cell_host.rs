@@ -249,9 +249,7 @@ impl<S: LawEngine> LawEngine for CommitsAfterFault<S> {
 }
 
 impl<S: SqlEngine> SqlEngine for CommitsAfterFault<S> {
-    fn read_isolation(&self) -> norn_cell::engine::ReadIsolation {
-        self.inner.read_isolation()
-    }
+    norn_cell::forward_sql_read_isolation!(inner);
 
     fn read_cache_revision(&self) -> Result<Option<(u64, u64)>, CellError> {
         self.inner.read_cache_revision()
@@ -325,9 +323,7 @@ impl LawEngine for RestrictedEngine {
 }
 
 impl SqlEngine for RestrictedEngine {
-    fn read_isolation(&self) -> norn_cell::engine::ReadIsolation {
-        self.native.read_isolation()
-    }
+    norn_cell::forward_sql_read_isolation!(native);
     fn definition_writes<T>(
         &self,
         f: impl FnOnce() -> Result<T, CellError>,
@@ -415,9 +411,7 @@ impl<S: SqlEngine> SqlEngine for DoSubset<S> {
         self.0.platform_table_globs()
     }
 
-    fn read_isolation(&self) -> norn_cell::engine::ReadIsolation {
-        self.0.read_isolation()
-    }
+    norn_cell::forward_sql_read_isolation!(0);
 
     fn read_cache_revision(&self) -> Result<Option<(u64, u64)>, CellError> {
         self.0.read_cache_revision()
@@ -4658,9 +4652,7 @@ fn r2_blocker4_load_link_uses_point_sql_lookup_without_scanning_unrelated_target
     }
 
     impl SqlEngine for SpyEngine {
-        fn read_isolation(&self) -> norn_cell::engine::ReadIsolation {
-            self.inner.read_isolation()
-        }
+        norn_cell::forward_sql_read_isolation!(inner);
         fn read_cache_revision(&self) -> Result<Option<(u64, u64)>, CellError> {
             self.inner.read_cache_revision()
         }
@@ -5100,9 +5092,7 @@ struct R3SpyEngine {
 }
 
 impl SqlEngine for R3SpyEngine {
-    fn read_isolation(&self) -> norn_cell::engine::ReadIsolation {
-        self.inner.read_isolation()
-    }
+    norn_cell::forward_sql_read_isolation!(inner);
     fn read_cache_revision(&self) -> Result<Option<(u64, u64)>, CellError> {
         self.inner.read_cache_revision()
     }
