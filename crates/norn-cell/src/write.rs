@@ -1044,7 +1044,8 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             "version",
         )?;
         self.record_version(object_type, key, version)?;
-        for table in self.model.tables(object_type)? {
+        let tables = self.model.tables(object_type)?;
+        for &table in &tables {
             let mut row: (Vec<&str>, Vec<SqlValue>) = (
                 vec![WORLD_COLUMN, ID_COLUMN],
                 vec![
@@ -1082,6 +1083,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 &row.1,
             )?;
         }
+        crate::identity::subtype::sync(self.conn, self.model, &tables, self.world, key)?;
         self.persist_marking_snapshot(object_type, key, version)
     }
 
@@ -1097,7 +1099,8 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         self.check_properties(object_type, values)?;
         let values = self.effective_values(object_type, values)?;
         self.record_version(object_type, key, version)?;
-        for table in self.model.tables(object_type)? {
+        let tables = self.model.tables(object_type)?;
+        for &table in &tables {
             let mut row: (Vec<&str>, Vec<SqlValue>) = (Vec::new(), Vec::new());
             if table.is_root() {
                 row.0.push(VERSION_COLUMN);
@@ -1132,6 +1135,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 &row.1,
             )?;
         }
+        crate::identity::subtype::sync(self.conn, self.model, &tables, self.world, key)?;
         self.persist_marking_snapshot(object_type, key, version)
     }
 
@@ -2962,7 +2966,8 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             ),
             params![written, self.world, key],
         )?;
-        Ok(())
+        let tables = self.model.tables(owner)?;
+        crate::identity::subtype::sync(self.conn, self.model, &tables, self.world, key)
     }
 
     fn bump_version(&self, object_type: &str, key: &str) -> Result<u64, CellError> {

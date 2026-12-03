@@ -5501,6 +5501,111 @@ fn host_provision_atomic_retry_preserves_later_installs() {
 }
 
 #[test]
+fn subtype_composite_key_is_kept_in_sync_with_concrete_rows() {
+    let mut store = CellStore::open_in_memory(subtype_key_model(true)).expect("schema applies");
+    let account = |id, manager, number| account_write("test.Sub", id, manager, number);
+    store.put_at(account("a", "Sam", "123"), 1);
+    store.put_at(account("b", "Sam", "456"), 2);
+    store.put_at(account_write("crm.KeyAccount", "parent", "Sam", "123"), 3);
+    assert!(matches!(
+        store.commit(&batch(account("c", "Sam", "123"), 4)),
+        Err(CellError::Sqlite(_))
+    ));
+    let set = |manager: &str, logical_time| CommitBatch {
+        world: MAIN_WORLD.to_owned(),
+        scope: "org_demo/dev".to_owned(),
+        logical_time,
+        facts: vec![norn_ir::FactChange::Set {
+            object_type: norn_ir::ObjectTypeName("crm.KeyAccount".into()),
+            key: "a".into(),
+            property: norn_ir::PropertyId("account_manager".into()),
+            value: Value::String(manager.into()),
+        }],
+        ..CommitBatch::default()
+    };
+    store
+        .commit(&set("Pat", 5))
+        .expect("inherited property changes");
+    store.put_at(account("c", "Sam", "123"), 6);
+    assert!(matches!(
+        store.commit(&set("Sam", 7)),
+        Err(CellError::Sqlite(_))
+    ));
+    assert!(matches!(
+        store.commit(&batch(account("c", "Pat", "123"), 7)),
+        Err(CellError::Sqlite(_))
+    ));
+    store.put_at(account("c", "Lee", "123"), 8);
+    store.put_at(account("d", "Sam", "123"), 9);
+    store.put_at(
+        FactWriteRow::Delete {
+            object_type: "test.Sub".into(),
+            key: "a".into(),
+        },
+        10,
+    );
+    store.put_at(account("e", "Pat", "123"), 11);
+}
+
+fn subtype_key_model(with_key: bool) -> Model {
+    let identity = if with_key {
+        json!([{ "name": "by_manager", "properties": ["account_manager", "customer_number"] }])
+    } else {
+        json!([])
+    };
+    // Keep the fixture's inheritance and properties. Omit the separate
+    // customer-number key so it cannot mask subtype-key conflicts.
+    model_from_json(vec![
+        json!({"name":"crm.Customer","properties":[{"id":"customer_number","type":{"kind":"text"}}]}),
+        json!({"name":"crm.KeyAccount","extends":"crm.Customer","properties":[{"id":"account_manager","type":{"kind":"text"}}]}),
+        json!({"name":"test.Sub","extends":"crm.KeyAccount","identity":identity}),
+        json!({"name":"test.Leaf","extends":"test.Sub"}),
+    ])
+}
+
+fn account_write(object_type: &str, key: &str, manager: &str, number: &str) -> FactWriteRow {
+    FactWriteRow::Put {
+        object_type: object_type.into(),
+        key: key.into(),
+        values: BTreeMap::from([
+            ("account_manager".into(), Value::String(manager.into())),
+            ("customer_number".into(), Value::String(number.into())),
+        ]),
+    }
+}
+
+#[test]
+fn populated_migration_backfills_the_key_and_refuses_existing_duplicates() {
+    let original = subtype_key_model(false);
+    let candidate = subtype_key_model(true);
+    for (number, collides) in [("123", true), ("456", false)] {
+        let mut store = seeded(&original, "subtype-v1");
+        store.put_at(account_write("test.Sub", "a", "Sam", "123"), 2);
+        store.put_at(account_write("test.Leaf", "b", "Sam", number), 3);
+        let before = store.read().dump().expect("before migration");
+        let input = install_input("subtype-v2", 4, &candidate);
+        let preview = store.check_definitions_in_scope(&candidate, &input, Some(1), "org_demo/dev");
+        assert_eq!(store.read().dump().expect("after preview"), before);
+        let installed =
+            store.install_definitions(candidate.clone(), input, Some(1), "org_demo/dev");
+        if collides {
+            assert_mig_refused(preview);
+            assert_mig_refused(installed);
+            assert_eq!(store.read().dump().expect("after refusal"), before);
+        } else {
+            assert_eq!(
+                preview.expect("migration is admissible"),
+                installed.expect("upgrades")
+            );
+            assert!(matches!(
+                store.commit(&batch(account_write("test.Sub", "c", "Sam", number), 5)),
+                Err(CellError::Sqlite(_))
+            ));
+        }
+    }
+}
+
+#[test]
 fn normalized_identity_activation_refuses_other_world_collisions_without_mutation() {
     let original = model(false);
     let mut definitions: Vec<_> = original.object_types().cloned().collect();

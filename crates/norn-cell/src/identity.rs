@@ -1,4 +1,6 @@
 //! ID-UNIQUE-1: bounded normalized-key equality in the shared store transaction.
+pub(crate) mod subtype;
+
 use std::collections::BTreeMap;
 
 use norn_checker::{EffectiveKey, EffectiveKind, EffectiveObjectType};
@@ -11,6 +13,8 @@ use crate::codec::decode;
 use crate::engine::{SqlEngine, SqlValue, params};
 use crate::read::read_projection;
 use crate::{CellError, StoreReader};
+
+use self::subtype::{KeyRows, missing_column};
 
 const MAX_ROWS: usize = 4096;
 const MAX_BYTES: usize = 8 * 1024 * 1024;
@@ -74,7 +78,10 @@ pub(crate) fn validate<E: SqlEngine>(reader: &StoreReader<'_, E>) -> Result<(), 
             keys_left = keys_left
                 .checked_sub(1)
                 .ok_or(CellError::OutOfRange("normalized identity scan keys"))?;
-            check_key(reader, object, key, &mut rows, &mut bytes)?;
+            let owner = reader.model().table(key.declared_by.as_str())?;
+            let inherited = owner.subtype_keys.iter().any(|table| table.key == key.name);
+            let source = KeyRows::new(reader.model(), owner, inherited)?;
+            check_key(reader.conn, &source, object, key, &mut rows, &mut bytes)?;
         }
     }
     Ok(())
@@ -87,7 +94,6 @@ pub(crate) fn preflight<E: SqlEngine>(
     candidate: &crate::Model,
 ) -> Result<(), CellError> {
     candidate.validate_identity_profile()?;
-    let reader = StoreReader::new(engine, candidate);
     let mut rows = MAX_ROWS;
     let mut bytes = MAX_BYTES;
     let mut keys_left = MAX_ROWS;
@@ -102,11 +108,14 @@ pub(crate) fn preflight<E: SqlEngine>(
                 .checked_sub(1)
                 .ok_or(CellError::OutOfRange("normalized identity scan keys"))?;
             let Some(old) = old else { continue };
-            if key.components.iter().any(|component| {
-                !old.columns
-                    .iter()
-                    .any(|column| column.property == *component)
-            }) {
+            let owner = candidate.table(key.declared_by.as_str())?;
+            let inherited = owner.subtype_keys.iter().any(|table| table.key == key.name);
+            let source = KeyRows::new(previous, old, inherited)?;
+            if key
+                .components
+                .iter()
+                .any(|component| source.property(component).is_none())
+            {
                 let occupied = engine
                     .query_optional(
                         &format!("SELECT 1 FROM {} LIMIT 1", quote_identifier(&old.table)),
@@ -119,44 +128,38 @@ pub(crate) fn preflight<E: SqlEngine>(
                 }
                 continue;
             }
-            check_key(&reader, object, key, &mut rows, &mut bytes)?;
+            check_key(engine, &source, object, key, &mut rows, &mut bytes)?;
         }
     }
     Ok(())
 }
 
 fn check_key<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    engine: &E,
+    source: &KeyRows<'_>,
     object: &EffectiveObjectType,
     key: &EffectiveKey,
     rows_left: &mut usize,
     bytes_left: &mut usize,
 ) -> Result<(), CellError> {
-    let table = reader.model().table(key.declared_by.as_str())?;
     let mut columns = Vec::new();
+    let mut selected = [WORLD_COLUMN, SCOPE_COLUMN, ID_COLUMN]
+        .into_iter()
+        .map(|column| format!("{} AS {}", source.system(column), quote_identifier(column)))
+        .collect::<Vec<_>>();
     for component in &key.components {
-        let column = table
-            .columns
-            .iter()
-            .find(|column| column.property == *component)
-            .ok_or_else(|| {
-                CellError::Encoding("identity component has no physical column".into())
-            })?;
-        let physical = column.column.as_deref().ok_or_else(|| {
-            CellError::Encoding("identity component is in overflow storage".into())
-        })?;
+        let (column, expression) = source.property(component).ok_or_else(missing_column)?;
+        let physical = column.column.as_deref().ok_or_else(missing_column)?;
+        selected.push(format!("{expression} AS {}", quote_identifier(physical)));
         columns.push((column, physical));
     }
-    let selected = [
-        quote_identifier(WORLD_COLUMN),
-        quote_identifier(SCOPE_COLUMN),
-        quote_identifier(ID_COLUMN),
-    ]
-    .into_iter()
-    .chain(columns.iter().map(|(_, name)| quote_identifier(name)))
-    .collect::<Vec<_>>();
-    let table_name = quote_identifier(&table.table);
-    let count = scan_count(reader.conn, &table_name, &selected, rows_left, bytes_left)?;
+    let table = format!("(SELECT {} FROM {})", selected.join(", "), source.from);
+    let names = [WORLD_COLUMN, SCOPE_COLUMN, ID_COLUMN]
+        .into_iter()
+        .chain(columns.iter().map(|(_, name)| *name))
+        .map(quote_identifier)
+        .collect::<Vec<_>>();
+    let count = scan_count(engine, &table, &names, rows_left, bytes_left)?;
     let projection = read_projection(
         &[
             (WORLD_COLUMN, false),
@@ -172,11 +175,11 @@ fn check_key<E: SqlEngine>(
         .collect::<Vec<_>>(),
     );
     let sql = format!(
-        "SELECT {} FROM {table_name} LIMIT {count}",
+        "SELECT {} FROM {table} LIMIT {count}",
         projection.join(", ")
     );
     let mut seen = BTreeMap::new();
-    for raw in reader.conn.query(&sql, params![])? {
+    for raw in engine.query(&sql, params![])? {
         let (Some(SqlValue::Text(world)), Some(SqlValue::Text(scope))) = (raw.first(), raw.get(1))
         else {
             return Err(CellError::Encoding(
@@ -196,7 +199,7 @@ fn check_key<E: SqlEngine>(
                 .ok_or_else(|| CellError::Encoding("missing identity column".into()))?;
             payload.insert(
                 column.property.as_str().to_owned(),
-                serde_json::to_value(decode(&table.table, column, value)?)?,
+                serde_json::to_value(decode(&source.owner.table, column, value)?)?,
             );
         }
         let tuple = key
