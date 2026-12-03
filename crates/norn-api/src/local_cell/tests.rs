@@ -950,28 +950,13 @@ fn independently_open_handles_refresh_revoked_and_new_read_grants() -> TestResul
         &LocalCellPacks::default(),
     )
     .map_err(|error| refusal_err(&error))?;
-    let scope = ScopeQuery {
-        org_id: Some("org_demo".to_owned()),
-        environment_id: Some("dev".to_owned()),
-    };
-    let query = ActionQuery {
-        org_id: scope.org_id.clone(),
-        environment_id: scope.environment_id.clone(),
-        version: None,
-    };
-    let member = LocalActor::new("m", vec!["member".to_owned()]);
-    let manager = LocalActor::new("manager", vec!["manager".to_owned()]);
+    let (scope, query) = (scope_query(), action_query(None));
+    let member = LocalActor::new("m", vec!["member".into()]);
+    let manager = LocalActor::new("manager", vec!["manager".into()]);
+    let upsert = json!({"input":{"item_id":"shared", "tier":"gold", "priority":5}, "idempotencyKey":"shared"}).to_string();
     first
-        .call_action(
-            &query,
-            Some(&member),
-            "demo.item.upsert",
-            &json!({
-                "input":{"item_id":"shared", "tier":"gold", "priority":5}, "idempotencyKey":"shared"
-            })
-            .to_string(),
-        )
-        .map_err(|error| refusal_err(&error))?;
+        .call_action(&query, Some(&member), "demo.item.upsert", &upsert)
+        .map_err(|e| refusal_err(&e))?;
     assert!(
         second
             .get_object(&scope, Some(&member), "demo.Item", "shared")
@@ -983,11 +968,12 @@ fn independently_open_handles_refresh_revoked_and_new_read_grants() -> TestResul
     ] {
         let expected = first
             .active_definitions_version()
-            .map_err(|error| refusal_err(&error))?
+            .map_err(|e| refusal_err(&e))?
             .ok_or("version")?;
         let body =
             json!({"artifacts":role_read_documents(role)?,"expectedVersion":expected}).to_string();
         install_under_fenced_commit(&first, &second, &body, expected)?;
+        let q = crate::object_query::ObjectQueryParams::default();
         assert!(
             second
                 .get_object(&scope, Some(denied), "demo.Item", "shared")
@@ -995,64 +981,93 @@ fn independently_open_handles_refresh_revoked_and_new_read_grants() -> TestResul
         );
         assert!(
             second
-                .query_objects(
-                    &scope,
-                    Some(denied),
-                    "demo.Item",
-                    &crate::object_query::ObjectQueryParams::default()
-                )
+                .query_objects(&scope, Some(denied), "demo.Item", &q)
                 .is_err()
         );
         second
             .get_object(&scope, Some(allowed), "demo.Item", "shared")
-            .map_err(|error| refusal_err(&error))?;
+            .map_err(|e| refusal_err(&e))?;
     }
     Ok(())
 }
 
 #[test]
 fn action_permission_alone_does_not_grant_slice_or_aggregate_reads() -> TestResult {
-    let (policy, action) =
-        build_policy_from_rule(base_rule(vec![AccessCondition::Role(RoleCondition {
-            any_of: vec!["editor".to_owned()],
-        })]))?;
-    let scope = demo_scope_map();
-    let input = RuntimeObject::new();
-    let target = FactKey::new("demo.Item", "private");
-    let read = norn_kernel::ActionReadAuthzRequest {
-        action: &action,
-        scope: &scope,
-        actor: "u",
-        input: &input,
-        declared_type: &target.object_type,
-        target: &target,
-        target_values: None,
+    let role = |r: &str| {
+        vec![AccessCondition::Role(RoleCondition {
+            any_of: vec![r.into()],
+        })]
     };
-    let collection = norn_kernel::ActionReadTypeAuthzRequest {
-        action: &action,
-        scope: &scope,
-        actor: "u",
-        input: &input,
-        object_type: &target.object_type,
+    let actor = |roles: &[&str]| LocalActor::new("u", roles.iter().map(|&r| r.into()).collect());
+    let (policy, action) = build_policy_from_rule(base_rule(role("editor")))?;
+    let (scope, input, target) = (
+        demo_scope_map(),
+        RuntimeObject::new(),
+        FactKey::new("demo.Item", "private"),
+    );
+    let (read, col) = (
+        norn_kernel::ActionReadAuthzRequest {
+            action: &action,
+            scope: &scope,
+            actor: "u",
+            input: &input,
+            declared_type: &target.object_type,
+            target: &target,
+            target_values: None,
+        },
+        norn_kernel::ActionReadTypeAuthzRequest {
+            action: &action,
+            scope: &scope,
+            actor: "u",
+            input: &input,
+            object_type: &target.object_type,
+        },
+    );
+    let ds = demo_scope();
+    let op = Operation::CallAction(action.action_id.clone());
+    let req = AccessRequest {
+        scope: &ds,
+        actor: Some("u"),
+        operation: op,
     };
-    let editor = LocalActor::new("u", vec!["editor".to_owned()]);
-    with_actor(Some(&editor), || {
+    with_actor(Some(&actor(&["editor"])), || {
         assert!(
-            policy
-                .authorize(&AccessRequest {
-                    scope: &demo_scope(),
-                    actor: Some("u"),
-                    operation: Operation::CallAction(action.action_id.clone())
-                })
-                .is_ok()
+            policy.authorize(&req).is_ok()
+                && policy.action_read(&read).is_err()
+                && policy.action_read_type(&col).is_err()
         );
-        assert!(policy.action_read(&read).is_err());
-        assert!(policy.action_read_type(&collection).is_err());
     });
-    let readable_editor = LocalActor::new("u", vec!["editor".to_owned(), "member".to_owned()]);
-    with_actor(Some(&readable_editor), || {
-        assert!(policy.action_read(&read).is_ok());
-        assert!(policy.action_read_type(&collection).is_ok());
+    with_actor(Some(&actor(&["editor", "member"])), || {
+        assert!(policy.action_read(&read).is_ok() && policy.action_read_type(&col).is_ok());
+    });
+    let mut slice_rule = base_rule(role("payroll_runner"));
+    slice_rule.actions = vec!["norn.read.slice".into()];
+    let (sp, sa) = build_policy_from_rule(slice_rule)?;
+    let sr = norn_kernel::ActionReadAuthzRequest {
+        action: &sa,
+        target_values: Some(&input),
+        ..read
+    };
+    let sc = norn_kernel::ActionReadTypeAuthzRequest { action: &sa, ..col };
+    let cap = crate::authz::ReadCapability::Values;
+    let da = super::policy::build_read_access(&ds, "u", cap, "demo.Item", None);
+    let dr = crate::authz::ReadRequest {
+        capability: cap,
+        access: &da,
+    };
+    with_actor(Some(&actor(&["payroll_runner"])), || {
+        assert!(
+            sp.action_read(&sr).is_ok()
+                && sp.action_read_type(&sc).is_ok()
+                && sp.read(&dr).is_err()
+        );
+    });
+    with_actor(Some(&actor(&["member"])), || {
+        assert!(
+            sp.read(&dr).is_err()
+                && sp.action_read(&sr).is_err()
+                && sp.action_read_type(&sc).is_err()
+        );
     });
     Ok(())
 }
@@ -1076,34 +1091,29 @@ fn relation_dependent_action_reads_refuse_before_loading_rows() -> TestResult {
             key: "account".to_owned(),
         },
     );
-    let scope = demo_scope_map();
-    let input = RuntimeObject::new();
-    let target = FactKey::new("demo.Item", "private");
+    let (scope, input, target) = (
+        demo_scope_map(),
+        RuntimeObject::new(),
+        FactKey::new("demo.Item", "private"),
+    );
+    let col = norn_kernel::ActionReadTypeAuthzRequest {
+        action: &action,
+        scope: &scope,
+        actor: "u",
+        input: &input,
+        object_type: &target.object_type,
+    };
+    let row = norn_kernel::ActionReadAuthzRequest {
+        action: &action,
+        scope: &scope,
+        actor: "u",
+        input: &input,
+        declared_type: &target.object_type,
+        target: &target,
+        target_values: Some(&input),
+    };
     with_actor(Some(&actor), || {
-        assert!(
-            policy
-                .action_read_type(&norn_kernel::ActionReadTypeAuthzRequest {
-                    action: &action,
-                    scope: &scope,
-                    actor: "u",
-                    input: &input,
-                    object_type: &target.object_type,
-                })
-                .is_err()
-        );
-        assert!(
-            policy
-                .action_read(&norn_kernel::ActionReadAuthzRequest {
-                    action: &action,
-                    scope: &scope,
-                    actor: "u",
-                    input: &input,
-                    declared_type: &target.object_type,
-                    target: &target,
-                    target_values: Some(&input),
-                })
-                .is_err()
-        );
+        assert!(policy.action_read_type(&col).is_err() && policy.action_read(&row).is_err());
     });
     Ok(())
 }

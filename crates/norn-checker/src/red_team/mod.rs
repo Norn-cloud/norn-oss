@@ -29,6 +29,7 @@
 //! [`RedTeamReport::evaluation_errors`] / [`RedTeamReport::decode_errors`] rather
 //! than silently returning empty findings.
 
+mod reads;
 mod scope;
 mod settlement;
 mod sod;
@@ -138,6 +139,24 @@ impl UnconstrainedWriteFinding {
     }
 }
 
+/// Governed or sensitive entity type lacking an explicit `norn.read` policy rule.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct MissingReadPolicyFinding {
+    /// Entity type governed by write/action policy or carrying protected/marked fields.
+    pub object_type: String,
+    /// Why this entity requires an explicit `norn.read` policy.
+    pub reasons: Vec<String>,
+}
+
+impl MissingReadPolicyFinding {
+    fn to_json_value(&self) -> JsonValue {
+        json!({
+            "objectType": self.object_type,
+            "reasons": self.reasons,
+        })
+    }
+}
+
 /// Complete deterministic red-team & unconstrained-write report.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RedTeamReport {
@@ -149,6 +168,8 @@ pub struct RedTeamReport {
     pub self_ratifiable_transitions: Vec<SelfRatifiableFinding>,
     /// Caller-written stored properties lacking any enforced law, invariant, precondition, or derive.
     pub unconstrained_writes: Vec<UnconstrainedWriteFinding>,
+    /// Write-governed or protected/marked entity types lacking explicit `norn.read` rules.
+    pub missing_read_policies: Vec<MissingReadPolicyFinding>,
     /// Datalog evaluation refusals (e.g. budget exhaustion or non-NFC constants).
     pub evaluation_errors: Vec<String>,
     /// Artifact envelopes that failed decoding during extraction.
@@ -200,6 +221,15 @@ impl RedTeamReport {
                 self.unconstrained_writes
                     .iter()
                     .map(UnconstrainedWriteFinding::to_json_value)
+                    .collect(),
+            ),
+        );
+        map.insert(
+            "missingReadPolicies".to_owned(),
+            JsonValue::Array(
+                self.missing_read_policies
+                    .iter()
+                    .map(MissingReadPolicyFinding::to_json_value)
                     .collect(),
             ),
         );
@@ -490,11 +520,13 @@ pub fn analyze_red_team(artifacts: &[ArtifactEnvelope]) -> RedTeamReport {
         settlement::run_external_settlement_check(&set, &mut evaluation_errors);
     let self_ratifiable_transitions = sod::run_sod_reachability(&set, &mut evaluation_errors);
     let unconstrained_writes = writes::collect_unconstrained_writes(&set);
+    let missing_read_policies = reads::collect_missing_read_policies(&set);
     RedTeamReport {
         scope_confinement,
         unauthenticated_settlements,
         self_ratifiable_transitions,
         unconstrained_writes,
+        missing_read_policies,
         evaluation_errors,
         decode_errors: set.decode_errors,
     }

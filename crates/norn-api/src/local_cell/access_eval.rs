@@ -10,8 +10,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::access::{
-    AccessCondition, AccessLiteral, AccessRule, PolicyRoot, ResourceCompareOp, ResourceOperand,
-    ScopeDimension,
+    AccessCondition, AccessLiteral, AccessRule, PolicyRoot, READ_ACTION, ResourceCompareOp,
+    ResourceOperand, SLICE_READ_ACTION, ScopeDimension,
 };
 use norn_ir::{ActionRoot, ArtifactKind, RuntimeObject, RuntimeValue};
 
@@ -59,6 +59,7 @@ pub(super) struct PolicySnapshot {
     /// matching rule (fail closed).
     governed: BTreeMap<String, Vec<AccessRule>>,
     reads: BTreeMap<String, Vec<AccessRule>>,
+    slice_reads: BTreeMap<String, Vec<AccessRule>>,
     /// The committed definitions identity these rules were compiled from.
     pub(super) identity: Option<(u64, String)>,
     /// The foreign-write revision at which the retained receipt was verified.
@@ -129,10 +130,17 @@ impl PolicySnapshot {
             }
         }
         let mut reads: BTreeMap<String, Vec<AccessRule>> = BTreeMap::new();
+        let mut slice_reads: BTreeMap<String, Vec<AccessRule>> = BTreeMap::new();
         for rules in policies.values() {
             for rule in rules {
-                if rule.actions.iter().any(|id| id == "norn.read") {
+                if rule.actions.iter().any(|id| id == READ_ACTION) {
                     reads
+                        .entry(rule.resource_type.0.clone())
+                        .or_default()
+                        .push(rule.clone());
+                }
+                if rule.actions.iter().any(|id| id == SLICE_READ_ACTION) {
+                    slice_reads
                         .entry(rule.resource_type.0.clone())
                         .or_default()
                         .push(rule.clone());
@@ -184,19 +192,26 @@ impl PolicySnapshot {
         Ok(Self {
             governed,
             reads,
+            slice_reads,
             relation_roles,
             ancestry,
             ..Self::default()
         })
     }
 
+    fn has_read_policy(&self, object_type: &str) -> bool {
+        self.reads.contains_key(object_type) || self.slice_reads.contains_key(object_type)
+    }
+
     /// The declared read-policy types governing `object_type`: every name in
-    /// its lineage (itself, supertypes, interfaces) that declares `norn.read`.
+    /// its lineage (itself, supertypes, interfaces) that declares `norn.read`
+    /// or `norn.read.slice`.
     fn governing(&self, object_type: &str) -> Vec<&str> {
         self.ancestry.get(object_type).map_or_else(
             || {
                 self.reads
                     .get_key_value(object_type)
+                    .or_else(|| self.slice_reads.get_key_value(object_type))
                     .map(|(name, _rules)| name.as_str())
                     .into_iter()
                     .collect()
@@ -205,7 +220,7 @@ impl PolicySnapshot {
                 lineage
                     .iter()
                     .map(String::as_str)
-                    .filter(|name| self.reads.contains_key(*name))
+                    .filter(|name| self.has_read_policy(name))
                     .collect()
             },
         )
@@ -225,13 +240,36 @@ impl PolicySnapshot {
     /// A declared read policy replaces the standard-role default. Every
     /// declared policy along the concrete type's lineage (supertypes and
     /// interfaces included) must allow the read, so a subtype row is never
-    /// disclosed past a base type's policy. Row checks evaluate resource
-    /// predicates; collection checks defer only those predicates.
+    /// disclosed past a base type's policy. Direct reads (`allow_slice = false`)
+    /// consult only `norn.read`; action slice reads (`allow_slice = true`)
+    /// consult `norn.read` or purpose-scoped `norn.read.slice`.
     pub(super) fn authorize_read(
         &self,
         actor: &LocalActor,
         object_type: &str,
         stage: &EvalStage<'_>,
+    ) -> Result<bool, Refusal> {
+        self.authorize_read_with(actor, object_type, stage, false)
+    }
+
+    /// Action slice read authorization: consults `norn.read` and purpose-scoped
+    /// `norn.read.slice` rules without widening direct `get_object`/`list_objects`
+    /// access.
+    pub(super) fn authorize_slice_read(
+        &self,
+        actor: &LocalActor,
+        object_type: &str,
+        stage: &EvalStage<'_>,
+    ) -> Result<bool, Refusal> {
+        self.authorize_read_with(actor, object_type, stage, true)
+    }
+
+    fn authorize_read_with(
+        &self,
+        actor: &LocalActor,
+        object_type: &str,
+        stage: &EvalStage<'_>,
+        allow_slice: bool,
     ) -> Result<bool, Refusal> {
         if self.fail_closed || !actor.is_valid() {
             return Err(read_denied());
@@ -241,12 +279,18 @@ impl PolicySnapshot {
             return Ok(false);
         }
         for governed in governing {
-            let allowed = self.reads.get(governed).is_some_and(|rules| {
+            let direct_ok = self.reads.get(governed).is_some_and(|rules| {
                 rules
                     .iter()
                     .any(|rule| eval_rule_as(rule, actor, stage, Some(governed)).is_ok())
             });
-            if !allowed {
+            let slice_ok = allow_slice
+                && self.slice_reads.get(governed).is_some_and(|rules| {
+                    rules
+                        .iter()
+                        .any(|rule| eval_rule_as(rule, actor, stage, Some(governed)).is_ok())
+                });
+            if !direct_ok && !slice_ok {
                 return Err(read_denied());
             }
         }
@@ -259,7 +303,7 @@ impl PolicySnapshot {
     /// it: a row-conditional grant would let a hidden row change the result
     /// or the refusal, an existence oracle. Undeclared types use the local
     /// Values role table.
-    pub(super) fn authorize_full_read(
+    pub(super) fn authorize_full_slice_read(
         &self,
         actor: &LocalActor,
         object_type: &str,
@@ -278,17 +322,24 @@ impl PolicySnapshot {
                 target_type: concrete,
                 defer_relations: false,
             };
-            governing.into_iter().all(|governed| {
-                self.reads.get(governed).is_some_and(|rules| {
-                    rules.iter().any(|rule| {
-                        rule.all_of.iter().all(|condition| {
-                            !matches!(
-                                condition,
-                                AccessCondition::Resource(_) | AccessCondition::Rel(_)
-                            )
-                        }) && eval_rule_as(rule, actor, &stage, Some(governed)).is_ok()
-                    })
+            let rule_unconditional = |governed: &str, rules: &[AccessRule]| {
+                rules.iter().any(|rule| {
+                    rule.all_of.iter().all(|condition| {
+                        !matches!(
+                            condition,
+                            AccessCondition::Resource(_) | AccessCondition::Rel(_)
+                        )
+                    }) && eval_rule_as(rule, actor, &stage, Some(governed)).is_ok()
                 })
+            };
+            governing.into_iter().all(|governed| {
+                self.reads
+                    .get(governed)
+                    .is_some_and(|rules| rule_unconditional(governed, rules))
+                    || self
+                        .slice_reads
+                        .get(governed)
+                        .is_some_and(|rules| rule_unconditional(governed, rules))
             })
         })
     }
