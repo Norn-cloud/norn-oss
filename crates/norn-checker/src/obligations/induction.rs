@@ -1,8 +1,11 @@
 //! Small, source-bound induction statements, not a general solver or install gate.
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_datalog::graph::Budget;
 use norn_expr::expression_reads;
-use norn_ir::{ArtifactEnvelope, LawIR, LawModality, LawResponse, PropertyTypeName, Transition};
+use norn_ir::{
+    ArtifactEnvelope, ArtifactKind, LawIR, LawModality, LawResponse, PropertyTypeName, Transition,
+};
 use serde_json::{Value, json};
 
 use super::ChallengeError;
@@ -247,6 +250,49 @@ fn transition_frame(law: &LawIR, reads: Option<&[String]>, writer: &LawWriter) -
         return false;
     };
     frame::discharges(&law.subject, object_type, property, reads)
+}
+
+/// Explain which portable challenge resource budget was exceeded without
+/// weakening or bypassing any protected cap.
+#[must_use]
+pub fn describe_challenge_limit(
+    artifacts: &[ArtifactEnvelope],
+    base: &[ArtifactEnvelope],
+    registry: &BTreeSet<PropertyTypeName>,
+) -> String {
+    let pool: Vec<_> = base.iter().chain(artifacts).cloned().collect();
+    let law_count = pool
+        .iter()
+        .filter(|artifact| artifact.kind() == ArtifactKind::Law)
+        .count();
+    let closure = pool
+        .iter()
+        .find(|artifact| artifact.kind() == ArtifactKind::Law)
+        .and_then(|law| {
+            crate::verification::conservative_closure(
+                law,
+                &pool,
+                registry,
+                Budget {
+                    max_nodes: 16_384,
+                    max_edges: 131_072,
+                    max_steps: 1_048_576,
+                },
+            )
+            .ok()
+        });
+    let writers = closure.as_ref().map_or(0, |c| c.writers.len());
+    let boundaries = closure.as_ref().map_or(0, |c| c.open_boundaries.len());
+    let per_law = writers.saturating_add(boundaries).saturating_add(3);
+    let estimated_goals = law_count.saturating_mul(per_law);
+    if estimated_goals > 8_192 {
+        return format!(
+            "protected challenge resource limit exceeded: {law_count} laws * ({writers} writers + {boundaries} open boundaries + 3) = {estimated_goals} estimated goals exceeds the 8192-goal portable challenge budget (check per-pack or narrow the candidate layer)"
+        );
+    }
+    format!(
+        "protected challenge resource limit exceeded: portable challenge byte budget (8388608 bytes) exceeded for {law_count} laws, {writers} writers, and {boundaries} open boundaries (check per-pack or narrow the candidate layer)"
+    )
 }
 
 #[cfg(test)]

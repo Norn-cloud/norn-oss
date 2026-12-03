@@ -6,8 +6,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_checker::obligations::{ApprovedContract, DefinitionSource, GENERATOR_PROFILE};
-use norn_ir::{PropertyTypeName, ResourceLimitProfile};
+use norn_checker::obligations::{
+    ApprovedContract, ChallengeError, DefinitionSource, GENERATOR_PROFILE, describe_challenge_limit,
+};
+use norn_ir::{ArtifactEnvelope, PropertyTypeName, ResourceLimitProfile};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
@@ -78,7 +80,14 @@ pub fn analyze_obligations_json(
 
     let source = match DefinitionSource::parse(artifacts_json, base_json) {
         Ok(source) => source,
-        Err(error) => return Ok(unavailable_summary(&error.to_string())),
+        Err(error) => {
+            let reason = if error == ChallengeError::Limit {
+                describe_parse_limit(artifacts_json, base_json)
+            } else {
+                error.to_string()
+            };
+            return Ok(unavailable_summary(&reason));
+        }
     };
     let contract = match ApprovedContract::approve(
         &source,
@@ -92,10 +101,38 @@ pub fn analyze_obligations_json(
     };
     let challenge = match contract.challenge(&source, &context.registry) {
         Ok(challenge) => challenge,
-        Err(error) => return Ok(unavailable_summary(&error.to_string())),
+        Err(error) => {
+            let reason = if error == ChallengeError::Limit {
+                describe_limit_from_json(artifacts_json, base_json, &context.registry)
+            } else {
+                error.to_string()
+            };
+            return Ok(unavailable_summary(&reason));
+        }
     };
 
     Ok(summarize_challenge_body(challenge.body()))
+}
+
+fn describe_parse_limit(artifacts_json: &str, base_json: &str) -> String {
+    let total_bytes = artifacts_json.len().saturating_add(base_json.len());
+    if total_bytes > 8_388_608 {
+        return format!(
+            "protected challenge resource limit exceeded: combined input JSON size {total_bytes} bytes exceeds the 8388608-byte portable challenge budget"
+        );
+    }
+    "protected challenge resource limit exceeded: artifact identity/dependency work budget exceeded"
+        .to_owned()
+}
+
+fn describe_limit_from_json(
+    artifacts_json: &str,
+    base_json: &str,
+    registry: &BTreeSet<PropertyTypeName>,
+) -> String {
+    let artifacts: Vec<ArtifactEnvelope> = serde_json::from_str(artifacts_json).unwrap_or_default();
+    let base: Vec<ArtifactEnvelope> = serde_json::from_str(base_json).unwrap_or_default();
+    describe_challenge_limit(&artifacts, &base, registry)
 }
 
 fn unavailable_summary(reason: &str) -> String {
