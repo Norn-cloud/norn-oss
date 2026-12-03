@@ -38,18 +38,14 @@ pub(crate) fn till_entity() -> Value {
     json!({
         "artifactId": "hr.CashTillShift.entity", "dependencies": [], "irVersion": "0.1",
         "kind": "entity", "lifecycle": "active", "name": "Cash till shift", "namespace": "hr",
-        "payload": {
-            "entityVersion": "2.0",
-            "objectType": {
-                "name": TILL,
-                "identity": [{ "name": "primary", "properties": ["id"] }],
-                "properties": [
-                    { "id": "id", "type": { "kind": "text" } },
-                    { "id": "cashier_id", "type": { "kind": "text" } },
-                    { "id": "expected", "type": { "kind": "integer" } }
-                ]
-            }
-        },
+        "payload": { "entityVersion": "2.0", "objectType": {
+            "name": TILL, "identity": [{ "name": "primary", "properties": ["id"] }],
+            "properties": [
+                { "id": "id", "type": { "kind": "text" } },
+                { "id": "cashier_id", "type": { "kind": "text" } },
+                { "id": "expected", "type": { "kind": "integer" } }
+            ]
+        }},
         "provenance": provenance(), "scope": scope_json(), "version": "1.0.0"
     })
 }
@@ -59,24 +55,17 @@ pub(crate) fn policy(id: &str, rules: &Value, generic: &Value) -> Value {
     json!({
         "artifactId": id, "dependencies": [], "irVersion": "0.1", "kind": "policy",
         "lifecycle": "active", "name": "till access", "namespace": "hr",
-        "payload": {
-            "accessVersion": "0.1", "policyId": id.trim_end_matches(".policy"),
-            "rules": rules, "genericRules": generic
-        },
+        "payload": { "accessVersion": "0.1", "policyId": id.trim_end_matches(".policy"), "rules": rules, "genericRules": generic },
         "provenance": provenance(), "scope": scope_json(), "version": "1.0.0"
     })
 }
 
 /// One `norn.read` rule on the till over `all_of`.
 pub(crate) fn read_rule(rule_id: &str, all_of: &Value) -> Value {
-    json!({
-        "ruleId": rule_id, "actions": ["norn.read"], "resourceType": TILL,
-        "scope": { "dimensions": ["org", "environment"] }, "allOf": all_of
-    })
+    json!({ "ruleId": rule_id, "actions": ["norn.read"], "resourceType": TILL, "scope": { "dimensions": ["org", "environment"] }, "allOf": all_of })
 }
 
-/// The till's declared reads: a store manager reads every shift, a cashier
-/// only the shift they counted.
+/// The till's declared reads: a store manager reads every shift, a cashier only their own.
 pub(crate) fn till_rules() -> Value {
     json!([
         read_rule(
@@ -87,8 +76,7 @@ pub(crate) fn till_rules() -> Value {
             "own_shift",
             &json!([
                 { "role": { "anyOf": ["cashier"] } },
-                { "resource": { "name": "cashier_id", "op": "eq",
-                                "value": { "principalAttribute": "id" } } }
+                { "resource": { "name": "cashier_id", "op": "eq", "value": { "principalAttribute": "id" } } }
             ])
         )
     ])
@@ -168,55 +156,30 @@ fn declared_till_rules_decide_collection_row_and_every_row() -> TestResult {
     let own = shift("cashier@demo");
     let other = shift("someone-else@demo");
     let empty = BTreeMap::new();
-    for capability in [POPULATION, VALUES] {
-        assert!(decide(&reads, &manager, capability, ReadStage::Collection));
-        assert!(decide(&reads, &manager, capability, ReadStage::Row(&other)));
-        assert!(decide(&reads, &manager, capability, ReadStage::Row(&empty)));
-        assert!(decide(&reads, &cashier, capability, ReadStage::Collection));
-        assert!(decide(&reads, &cashier, capability, ReadStage::Row(&own)));
-        assert!(!decide(
-            &reads,
-            &cashier,
-            capability,
-            ReadStage::Row(&other)
-        ));
-        // Every row at once needs no row condition: a cashier holds none.
-        assert!(!decide(
-            &reads,
-            &cashier,
-            capability,
-            ReadStage::Row(&empty)
-        ));
+    for cap in [POPULATION, VALUES] {
+        let ok = |c, s| decide(&reads, c, cap, s);
+        assert!(ok(&manager, ReadStage::Collection) && ok(&manager, ReadStage::Row(&other)));
+        assert!(ok(&manager, ReadStage::Row(&empty)) && ok(&cashier, ReadStage::Collection));
+        assert!(ok(&cashier, ReadStage::Row(&own)) && !ok(&cashier, ReadStage::Row(&other)));
+        assert!(!ok(&cashier, ReadStage::Row(&empty)));
         for roles in [&["member"][..], &["viewer"], &["admin"], &["owner"]] {
-            let standard = caller("cashier@demo", roles);
-            assert!(!decide(
-                &reads,
-                &standard,
-                capability,
-                ReadStage::Collection
-            ));
-            assert!(!decide(&reads, &standard, capability, ReadStage::Row(&own)));
+            let std_c = caller("cashier@demo", roles);
+            assert!(!ok(&std_c, ReadStage::Collection) && !ok(&std_c, ReadStage::Row(&own)));
         }
     }
-    // Another organization's request is never the rules' to grant.
     let foreign = ScopeKey {
         org: "org_b".into(),
         ..key()
     };
-    assert!(!reads.permits(
-        &manager,
-        Some(&foreign),
-        (TILL, TILL, &key()),
-        VALUES,
-        ReadStage::Collection
-    ));
-    assert!(!reads.permits(
-        &manager,
-        None,
-        (TILL, TILL, &key()),
-        VALUES,
-        ReadStage::Collection
-    ));
+    for scope in [Some(&foreign), None] {
+        assert!(!reads.permits(
+            &manager,
+            scope,
+            (TILL, TILL, &key()),
+            VALUES,
+            ReadStage::Collection
+        ));
+    }
     Ok(())
 }
 
@@ -342,53 +305,26 @@ fn a_row_request_is_never_decided_as_its_collection() -> TestResult {
     let mut both = shift("someone-else@demo");
     both.extend(gate);
     assert!(!reads.permits_request(&cashier, &request("shift-9", both)));
-    Ok(())
-}
-
-#[test]
-fn slice_read_rule_permits_action_slice_without_direct_read() -> TestResult {
-    let slice_rules = json!([{
-        "ruleId": "runner_slice",
-        "actions": ["norn.read.slice"],
-        "resourceType": TILL,
-        "scope": {"dimensions": ["org", "environment"]},
-        "allOf": [{"role": {"anyOf": ["runner"]}}]
-    }]);
-    let reads = compiled(&[
+    // Purpose-scoped `norn.read.slice` grants action slice reads without direct reads.
+    let slice_rules = json!([{"ruleId": "runner_slice", "actions": ["norn.read.slice"], "resourceType": TILL, "scope": {"dimensions": ["org", "environment"]}, "allOf": [{"role": {"anyOf": ["runner"]}}]}]);
+    let slice = compiled(&[
         till_entity(),
         policy("hr.till.slice.policy", &slice_rules, &json!([])),
     ])?;
-    let runner = caller("runner@demo", &["runner"]);
-    let member = caller("member@demo", &["member"]);
-    let row = shift("cashier@demo");
-    assert!(reads.governs(TILL));
-    assert!(!reads.permits(
-        &runner,
-        Some(&key()),
-        (TILL, "shift-1", &key()),
-        VALUES,
-        ReadStage::Row(&row)
-    ));
-    assert!(reads.permits_slice(
-        &runner,
-        Some(&key()),
-        (TILL, "shift-1", &key()),
-        VALUES,
-        ReadStage::Row(&row)
-    ));
-    assert!(!reads.permits(
-        &member,
-        Some(&key()),
-        (TILL, "shift-1", &key()),
-        VALUES,
-        ReadStage::Row(&row)
-    ));
-    assert!(!reads.permits_slice(
-        &member,
-        Some(&key()),
-        (TILL, "shift-1", &key()),
-        VALUES,
-        ReadStage::Row(&row)
-    ));
+    let (runner, member, row) = (
+        caller("r@d", &["runner"]),
+        caller("m@d", &["member"]),
+        shift("c@d"),
+    );
+    let target = (TILL, "shift-1", &key());
+    assert!(
+        slice.governs(TILL)
+            && !slice.permits(&runner, Some(&key()), target, VALUES, ReadStage::Row(&row))
+    );
+    assert!(slice.permits_slice(&runner, Some(&key()), target, VALUES, ReadStage::Row(&row)));
+    assert!(
+        !slice.permits(&member, Some(&key()), target, VALUES, ReadStage::Row(&row))
+            && !slice.permits_slice(&member, Some(&key()), target, VALUES, ReadStage::Row(&row))
+    );
     Ok(())
 }

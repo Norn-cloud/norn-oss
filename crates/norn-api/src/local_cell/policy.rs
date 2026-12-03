@@ -404,7 +404,7 @@ const fn read_capability_name(capability: ReadCapability) -> &'static str {
     }
 }
 
-fn build_read_access(
+pub(super) fn build_read_access(
     scope: &CellScope,
     actor: &str,
     capability: ReadCapability,
