@@ -950,28 +950,13 @@ fn independently_open_handles_refresh_revoked_and_new_read_grants() -> TestResul
         &LocalCellPacks::default(),
     )
     .map_err(|error| refusal_err(&error))?;
-    let scope = ScopeQuery {
-        org_id: Some("org_demo".to_owned()),
-        environment_id: Some("dev".to_owned()),
-    };
-    let query = ActionQuery {
-        org_id: scope.org_id.clone(),
-        environment_id: scope.environment_id.clone(),
-        version: None,
-    };
-    let member = LocalActor::new("m", vec!["member".to_owned()]);
-    let manager = LocalActor::new("manager", vec!["manager".to_owned()]);
+    let (scope, query) = (scope_query(), action_query(None));
+    let member = LocalActor::new("m", vec!["member".into()]);
+    let manager = LocalActor::new("manager", vec!["manager".into()]);
+    let upsert = json!({"input":{"item_id":"shared", "tier":"gold", "priority":5}, "idempotencyKey":"shared"}).to_string();
     first
-        .call_action(
-            &query,
-            Some(&member),
-            "demo.item.upsert",
-            &json!({
-                "input":{"item_id":"shared", "tier":"gold", "priority":5}, "idempotencyKey":"shared"
-            })
-            .to_string(),
-        )
-        .map_err(|error| refusal_err(&error))?;
+        .call_action(&query, Some(&member), "demo.item.upsert", &upsert)
+        .map_err(|e| refusal_err(&e))?;
     assert!(
         second
             .get_object(&scope, Some(&member), "demo.Item", "shared")
@@ -983,11 +968,12 @@ fn independently_open_handles_refresh_revoked_and_new_read_grants() -> TestResul
     ] {
         let expected = first
             .active_definitions_version()
-            .map_err(|error| refusal_err(&error))?
+            .map_err(|e| refusal_err(&e))?
             .ok_or("version")?;
         let body =
             json!({"artifacts":role_read_documents(role)?,"expectedVersion":expected}).to_string();
         install_under_fenced_commit(&first, &second, &body, expected)?;
+        let q = crate::object_query::ObjectQueryParams::default();
         assert!(
             second
                 .get_object(&scope, Some(denied), "demo.Item", "shared")
@@ -995,17 +981,12 @@ fn independently_open_handles_refresh_revoked_and_new_read_grants() -> TestResul
         );
         assert!(
             second
-                .query_objects(
-                    &scope,
-                    Some(denied),
-                    "demo.Item",
-                    &crate::object_query::ObjectQueryParams::default()
-                )
+                .query_objects(&scope, Some(denied), "demo.Item", &q)
                 .is_err()
         );
         second
             .get_object(&scope, Some(allowed), "demo.Item", "shared")
-            .map_err(|error| refusal_err(&error))?;
+            .map_err(|e| refusal_err(&e))?;
     }
     Ok(())
 }
