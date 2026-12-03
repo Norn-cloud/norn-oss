@@ -313,7 +313,7 @@ When modeling a new domain pack (under `packs/` or a downstream `norn.json` app)
    - Declare explicit `Norn.access` policies with `actions: ["norn.read"]` (and purpose-scoped `norn.read.slice`) for every sensitive entity; enforce with `norn check --forbid-unscoped-reads`.
    - Subtype composite identity keys may reference inherited properties (`#34`), making specialization onto L1/domain parents clean without duplicating key fields.
    - Use verified byte-upload intake (`#23`) to hash, verify, and ingest CSV/JSON payloads directly into admitted pinned typed mappings.
-5. **Read all four advisory reports emitted automatically by `norn check`:**
+5. **Read all four advisory reports emitted automatically by `norn check` for admitted artifact sets** (rejected sets return only the refusal report):
    - **`"redTeam"`:** `missingReadPolicies`, plus recursive `norn-datalog` governance checks (`coiHierarchy`, `coiCycles`, `coiDelegationSelfRatify`, `goalCascadeInversions`, `rogueBlastRadius`).
    - **`"structural"`:** `STRUCT-FP-1` WL+Aroma duplicate & near-duplicate clustering across all 9 IR surfaces, `BoundaryProbe` (`T-1`, `T`, `T+1` threshold-cliff / smurfing detection), and `RelationProver` (equivalence, subsumption, contradiction proofs with honest evidence labels).
    - **`"ontologyLint"`:** naming/smells (`NORN-REL-001` scalar FK, `NORN-OBJ-002` mega object, `NORN-SRC-003` source mirroring) plus **modeling-gap auto-detection**:

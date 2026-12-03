@@ -15,14 +15,14 @@
 use std::collections::BTreeSet;
 
 use norn_ir::{
-    ActionEffectProgram, ActionRoot, ArtifactEnvelope, ArtifactPayload, InterfaceDef,
+    ActionEffectProgram, ActionRoot, ArtifactEnvelope, ArtifactPayload, FactChangeOp, InterfaceDef,
     ObjectTypeDef, ObjectTypeName, PropertyType, TransitionMode,
 };
-use serde_json::Value;
 
 use super::finding;
 use super::model::{LintSet, Origin, Owned};
 use crate::Diagnostic;
+use crate::lifecycle_writes::{FactSchema, fact_decisions};
 
 /// Diagnostic codes of the modeling-gap rules.
 pub mod codes {
@@ -210,8 +210,6 @@ struct WiredTransitions {
     has_behavior: bool,
     /// `(object_type, lifecycle_property, transition_id)` explicitly fired by an action or rule.
     fired: BTreeSet<(String, String, String)>,
-    /// Transition ids referenced inside any candidate `Rule` artifact graph/payload.
-    rule_mentions: BTreeSet<String>,
 }
 
 fn collect_wired_transitions(set: &LintSet<'_>) -> WiredTransitions {
@@ -224,11 +222,8 @@ fn collect_wired_transitions(set: &LintSet<'_>) -> WiredTransitions {
                     record_action_transitions(set, &root, &mut wired);
                 }
             }
-            ArtifactPayload::Rule(payload) => {
+            ArtifactPayload::Rule(_) => {
                 wired.has_behavior = true;
-                if let Ok(value) = serde_json::to_value(payload.to_json_value()) {
-                    collect_rule_transition_strings(&value, &mut wired.rule_mentions);
-                }
             }
             ArtifactPayload::Entity(_)
             | ArtifactPayload::Relation(_)
@@ -245,6 +240,19 @@ fn collect_wired_transitions(set: &LintSet<'_>) -> WiredTransitions {
             | ArtifactPayload::DefinedConcept(_)
             | ArtifactPayload::Labels(_)
             | ArtifactPayload::Model(_) => {}
+        }
+    }
+    for (_artifact, output) in fact_decisions(set.candidates.iter()) {
+        if let Some(schema) = FactSchema::of(&output)
+            && schema.ops().contains(&FactChangeOp::Transition)
+        {
+            for type_name in schema.values("objectType").unwrap_or_default() {
+                for lifecycle in schema.values("lifecycle").unwrap_or_default() {
+                    for transition in schema.values("transition").unwrap_or_default() {
+                        record_fired_transition(set, type_name, lifecycle, transition, &mut wired);
+                    }
+                }
+            }
         }
     }
     wired
@@ -269,39 +277,34 @@ fn record_action_transitions(set: &LintSet<'_>, root: &ActionRoot, wired: &mut W
     else {
         return;
     };
-    let target = ObjectTypeName(object_kind.clone());
+    record_fired_transition(
+        set,
+        object_kind,
+        lifecycle.as_str(),
+        transition.as_str(),
+        wired,
+    );
+}
+
+fn record_fired_transition(
+    set: &LintSet<'_>,
+    object_kind: &str,
+    lifecycle: &str,
+    transition: &str,
+    wired: &mut WiredTransitions,
+) {
+    let target = ObjectTypeName(object_kind.to_owned());
     wired.fired.insert((
-        object_kind.clone(),
-        lifecycle.as_str().to_owned(),
-        transition.as_str().to_owned(),
+        object_kind.to_owned(),
+        lifecycle.to_owned(),
+        transition.to_owned(),
     ));
     for ancestor in set.ancestry(&target) {
         wired.fired.insert((
             ancestor.def.name.as_str().to_owned(),
-            lifecycle.as_str().to_owned(),
-            transition.as_str().to_owned(),
+            lifecycle.to_owned(),
+            transition.to_owned(),
         ));
-    }
-}
-
-fn collect_rule_transition_strings(value: &Value, out: &mut BTreeSet<String>) {
-    match value {
-        Value::String(text) => {
-            if !text.is_empty() && text.len() <= 128 {
-                out.insert(text.clone());
-            }
-        }
-        Value::Array(items) => {
-            for item in items {
-                collect_rule_transition_strings(item, out);
-            }
-        }
-        Value::Object(map) => {
-            for entry in map.values() {
-                collect_rule_transition_strings(entry, out);
-            }
-        }
-        Value::Null | Value::Bool(_) | Value::Number(_) => {}
     }
 }
 
@@ -320,7 +323,7 @@ fn check_unwired_lifecycle_transitions(set: &LintSet<'_>, out: &mut Vec<Diagnost
                     owned.def.name.as_str().to_owned(),
                     lifecycle.property.as_str().to_owned(),
                     transition.id.as_str().to_owned(),
-                )) || wired.rule_mentions.contains(transition.id.as_str());
+                ));
                 if !is_wired {
                     out.push(finding(
                         codes::UNWIRED_LIFECYCLE_TRANSITION,
