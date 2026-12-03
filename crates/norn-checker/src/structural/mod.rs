@@ -15,10 +15,14 @@
 //!    `Overlapping`, `Unknown`) with honest [`StructuralEvidenceLevel`] labels.
 
 pub mod adapters;
+mod entity;
 pub mod index;
+mod matching;
 pub mod normalizer;
 pub mod probe;
 pub mod prover;
+#[cfg(test)]
+mod tests;
 
 use std::collections::BTreeMap;
 
@@ -27,15 +31,19 @@ use serde_json::{Map, Value as JsonValue, json};
 
 pub use adapters::{RelationFinding, ThresholdCliffFinding};
 pub use index::{
-    DEFAULT_WL_ROUNDS, NearDuplicateMatch, StructuralCluster, StructuralEdge, StructuralGraph,
-    StructuralIndex, StructuralNode, UnitKey, WlFingerprint, wl_fingerprint,
+    DEFAULT_WL_ROUNDS, StructuralCluster, StructuralEdge, StructuralGraph, StructuralIndex,
+    StructuralNode, UnitKey, WlFingerprint, wl_fingerprint,
 };
+pub use matching::{BaseMatch, FeatureCount, FeatureDiff, MatchStats, NearDuplicateMatch};
 pub use normalizer::{CanonicalNormalizer, NormExpr, NormalizedExpr};
 pub use probe::{BoundaryProbe, ProbeEnv, ProbeValue, ProbeWitness, ThresholdCliff};
 pub use prover::{RelationProof, RelationProver, SemanticRelation};
 
 /// Default minimum Aroma Jaccard similarity (`70.00% = 7000 bps`).
 pub const DEFAULT_NEAR_DUPLICATE_BPS: u32 = 7_000;
+
+/// Default minimum directional base coverage (65%).
+pub const DEFAULT_BASE_COVERAGE_BPS: u32 = 6_500;
 
 /// Honest evidence classification (`AGENTS.md` evidence vocabulary).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -142,6 +150,14 @@ pub struct StructuralReport {
     pub exact_clusters: Vec<StructuralCluster>,
     /// Aroma near-duplicate matches (`>= DEFAULT_NEAR_DUPLICATE_BPS`).
     pub near_duplicates: Vec<NearDuplicateMatch>,
+    /// Directional matches against the supplied base layer.
+    pub base_matches: Vec<BaseMatch>,
+    /// Work counts for advisory peer retrieval.
+    pub near_duplicate_stats: MatchStats,
+    /// Work counts for directional base retrieval.
+    pub base_match_stats: MatchStats,
+    /// Work counts for exact cluster checks.
+    pub exact_cluster_stats: MatchStats,
     /// Pairwise semantic relation findings (`Equivalent`, `Subsumes`, `SubsumedBy`, `Contradictory`).
     pub relations: Vec<RelationFinding>,
     /// Boundary threshold-cliff findings (`T - 1` vs `T` smurfing/structuring boundaries).
@@ -183,6 +199,7 @@ impl StructuralReport {
                             "surface": c.surface.as_str(),
                             "fingerprint": c.fingerprint,
                             "members": c.members,
+                            "similarityBps": 10_000,
                         })
                     })
                     .collect(),
@@ -193,18 +210,21 @@ impl StructuralReport {
             JsonValue::Array(
                 self.near_duplicates
                     .iter()
-                    .map(|m| {
-                        json!({
-                            "surface": m.surface.as_str(),
-                            "leftId": m.left_id,
-                            "rightId": m.right_id,
-                            "similarityBps": m.similarity_bps,
-                            "sharedFeatures": m.shared_features,
-                            "unionFeatures": m.union_features,
-                        })
-                    })
+                    .map(NearDuplicateMatch::to_json)
                     .collect(),
             ),
+        );
+        map.insert(
+            "baseMatches".to_owned(),
+            JsonValue::Array(self.base_matches.iter().map(BaseMatch::to_json).collect()),
+        );
+        map.insert(
+            "comparisonStats".to_owned(),
+            json!({
+                "nearDuplicates": self.near_duplicate_stats.to_json(),
+                "baseMatches": self.base_match_stats.to_json(),
+                "exactClusters": self.exact_cluster_stats.to_json(),
+            }),
         );
         map.insert(
             "relations".to_owned(),
@@ -262,7 +282,24 @@ pub fn analyze_structural_with_traces(
     artifacts: &[ArtifactEnvelope],
     traces: &[TraceUnit],
 ) -> StructuralReport {
-    let mut index = StructuralIndex::new();
+    analyze(artifacts, &[], traces)
+}
+
+/// Analyze candidate units and compare them with the explicitly supplied base layer.
+#[must_use]
+pub fn analyze_structural_with_base(
+    artifacts: &[ArtifactEnvelope],
+    base: &[ArtifactEnvelope],
+) -> StructuralReport {
+    analyze(artifacts, base, &[])
+}
+
+fn analyze(
+    artifacts: &[ArtifactEnvelope],
+    base: &[ArtifactEnvelope],
+    traces: &[TraceUnit],
+) -> StructuralReport {
+    let mut index = StructuralIndex::with_entity_shapes(entity::shapes(artifacts));
     let mut predicates = Vec::new();
     let mut decode_errors = Vec::new();
     adapters::index_artifacts(
@@ -277,14 +314,29 @@ pub fn analyze_structural_with_traces(
         .iter()
         .map(|(k, fp)| (k.clone(), fp.graph_hash.clone()))
         .collect();
-    let exact_clusters = index.exact_clusters();
-    let near_duplicates = index.near_duplicates(DEFAULT_NEAR_DUPLICATE_BPS);
+    let (exact_clusters, exact_cluster_stats) = index.checked_clusters();
+    let (near_duplicates, near_duplicate_stats) =
+        matching::peer_matches(&index, &exact_clusters, DEFAULT_NEAR_DUPLICATE_BPS);
+    let mut base_index = StructuralIndex::with_entity_shapes(entity::shapes(base));
+    adapters::index_artifacts(
+        base,
+        &[],
+        &mut base_index,
+        &mut Vec::new(),
+        &mut decode_errors,
+    );
+    let (base_matches, base_match_stats) =
+        matching::base_matches(&index, &base_index, DEFAULT_BASE_COVERAGE_BPS);
     let relations = adapters::prove_bucket_relations(&predicates);
     let threshold_cliffs = adapters::find_threshold_cliffs(&predicates);
     StructuralReport {
         fingerprints,
         exact_clusters,
         near_duplicates,
+        base_matches,
+        near_duplicate_stats,
+        base_match_stats,
+        exact_cluster_stats,
         relations,
         threshold_cliffs,
         decode_errors,

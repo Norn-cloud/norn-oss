@@ -72,14 +72,26 @@ pub fn analyze_red_team(artifacts_json: &str) -> Result<String, JsError> {
 }
 
 #[cfg(feature = "checker")]
-/// `analyzeStructural(artifactsJson)`: see [`crate::analyze_structural_json`].
+/// `analyzeStructural(artifactsJson, contextJson?)`: see
+/// [`crate::analyze_structural_with_context_json`].
 ///
 /// # Errors
 ///
 /// Throws on invalid input.
 #[wasm_bindgen(js_name = analyzeStructural)]
-pub fn analyze_structural(artifacts_json: &str) -> Result<String, JsError> {
-    crate::analyze_structural_json(artifacts_json).map_err(JsError::from)
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "wasm-bindgen passes an optional string argument by value"
+)]
+pub fn analyze_structural(
+    artifacts_json: &str,
+    context_json: Option<String>,
+) -> Result<String, JsError> {
+    crate::analyze_structural_with_context_json(
+        artifacts_json,
+        context_json.as_deref().unwrap_or("null"),
+    )
+    .map_err(JsError::from)
 }
 
 #[cfg(feature = "checker")]
