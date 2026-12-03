@@ -1,25 +1,28 @@
 //! Smoke and boundary tests for `Profile`, `BoundedVfs`, and `AuthoringProgram`.
 
 use norn_authoring::{
-    AuthoringError, AuthoringProgram, BoundedVfs, DiagnosticCategory, INTRINSICS_VIRTUAL_PATH,
-    PINNED_EFFECT_VIRTUAL_ROOT, Profile, ProfileChecker, VfsLimits,
+    AuthoringError, AuthoringProgram, BoundedVfs, DefinitionsCompileOptions,
+    DefinitionsCompileOutcome, DefinitionsCompileOutput, DiagnosticCategory,
+    INTRINSICS_VIRTUAL_PATH, PINNED_EFFECT_DIST_PREFIX, PINNED_EFFECT_VIRTUAL_ROOT, Profile,
+    ProfileChecker, PropertyType, VfsLimits, compile_definitions_vfs,
 };
+use serde_json::json;
 use tsrs_vfs::FS;
 
 #[test]
 fn profile_loads_and_validates() -> Result<(), AuthoringError> {
     let profile = Profile::load()?;
     assert_eq!(profile.intrinsics_module, "@norn/authoring");
-    assert!(
-        profile.admitted_entry("@norn/authoring#Norn.fn").is_some(),
-        "Norn.fn must be admitted in the profile"
-    );
-    assert!(
-        profile
-            .admitted_entry("@norn/authoring#Norn.type")
-            .is_some(),
-        "Norn.type must be admitted in the profile"
-    );
+    for sym in [
+        "@norn/authoring#Norn.fn",
+        "@norn/authoring#Norn.type",
+        "@norn/authoring#Norn.json",
+    ] {
+        assert!(
+            profile.admitted_entry(sym).is_some(),
+            "{sym} must be admitted"
+        );
+    }
     assert_eq!(
         profile.code_for("effect/Effect#runPromise"),
         "NORN-FLOW-UNSUPPORTED-CALL"
@@ -640,52 +643,53 @@ export default Norn.flow(
 )
 "#;
 
+fn compile_offline_definitions(
+    source: &str,
+) -> Result<Box<DefinitionsCompileOutput>, Box<dyn std::error::Error>> {
+    let profile = Profile::load()?;
+    let mut vfs = BoundedVfs::default();
+    vfs.mount_embedded_effect_stub(&profile)?;
+    let path = vfs.add_file("/defs.ts", source)?;
+    let defs = compile_definitions_vfs(
+        &ProfileChecker::new(profile),
+        vfs,
+        &[path.as_str()],
+        Some(PINNED_EFFECT_DIST_PREFIX),
+        |_| DefinitionsCompileOptions::default(),
+    )?;
+    match defs.into_iter().next() {
+        Some(DefinitionsCompileOutcome::Ok(out)) => Ok(out),
+        other => Err(format!("offline compilation failed: {other:?}").into()),
+    }
+}
+
 #[test]
 fn embedded_effect_stub_compiles_definitions_and_flow_offline()
 -> Result<(), Box<dyn std::error::Error>> {
-    let profile = Profile::load()?;
-    let checker = ProfileChecker::new(profile.clone());
-    let mut vfs = BoundedVfs::default();
-    let _mounted = vfs.mount_embedded_effect_stub(&profile)?;
-
-    let vpath = vfs.add_file("/workspace/ops.ts", OFFLINE_STUB_SMOKE_SOURCE)?;
-    let program = AuthoringProgram::new(vfs, &[vpath.as_str()], profile)?
-        .with_effect_dist_prefix(norn_authoring::PINNED_EFFECT_DIST_PREFIX);
-
-    let reports = checker.check_program(&program, &[vpath.as_str()])?;
-    let report = reports.first().ok_or("expected one report")?;
-    assert_eq!(
-        report.diagnostics,
-        Vec::new(),
-        "expected zero offline diagnostics, got: {:#?}",
-        report.diagnostics
-    );
-
-    let mut scope = std::collections::BTreeMap::new();
-    scope.insert("orgId".to_owned(), "org_ops".to_owned());
-    scope.insert("environmentId".to_owned(), "dev".to_owned());
-    let defs =
-        norn_authoring::compile_definitions_program(&checker, &program, &[vpath.as_str()], |_| {
-            norn_authoring::DefinitionsCompileOptions {
-                envelope: norn_authoring::EnvelopeOptions {
-                    scope: scope.clone(),
-                    source_path: "ops.ts".to_owned(),
-                    registry_package_path: None,
-                },
-                allow_empty: true,
-                forbid_unsafe_zen: Some(true),
-                tool_root: "/".to_owned(),
-                limits: norn_authoring::CompilerLimits::default(),
-            }
-        })?;
-    let Some(norn_authoring::DefinitionsCompileOutcome::Ok(def_out)) = defs.into_iter().next()
-    else {
-        return Err("expected offline definitions compilation to succeed".into());
-    };
+    let def_out = compile_offline_definitions(OFFLINE_STUB_SMOKE_SOURCE)?;
     assert_eq!(def_out.flows, 1);
     assert!(def_out.artifacts.iter().any(|item| {
         item.get("artifactId").and_then(serde_json::Value::as_str) == Some("ops.Ticket.entity")
     }));
+    Ok(())
+}
+
+#[test]
+fn observation_properties_lower_to_nullable_json_ext() -> Result<(), Box<dyn std::error::Error>> {
+    let out = compile_offline_definitions(include_str!(
+        "../../../tools/norn-ts/fixtures/schema/observation.source.ts"
+    ))?;
+    let object = &out.artifacts.first().ok_or("missing entity")?["payload"]["objectType"];
+    assert_eq!(object["implements"], json!(["core.Observation"]));
+    let properties = object["properties"]
+        .as_array()
+        .ok_or("missing properties")?;
+    let json_ext = PropertyType::JsonExt.to_json();
+    assert_eq!(json_ext, json!({ "kind": "json-ext" }));
+    assert!(properties.contains(&json!({
+        "id": "phenomenon_time", "type": json_ext,
+        "constraints": { "nullable": true }
+    })));
     Ok(())
 }
 

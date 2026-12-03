@@ -520,6 +520,7 @@ impl DefinitionCompiler<'_> {
                 | PropertyType::Timestamp { .. }
                 | PropertyType::Date
                 | PropertyType::Duration
+                | PropertyType::JsonExt
                 | PropertyType::Enum { .. } => declared,
             };
             match &resolved {
@@ -535,6 +536,7 @@ impl DefinitionCompiler<'_> {
                 | PropertyType::DecimalBinding { .. }
                 | PropertyType::Boolean
                 | PropertyType::Duration
+                | PropertyType::JsonExt
                 | PropertyType::Enum { .. }
                 | PropertyType::Ref { .. } => {
                     temporal.remove(&prop.id);
@@ -546,6 +548,7 @@ impl DefinitionCompiler<'_> {
                     ValueSchema::number()
                 }
                 PropertyType::Boolean => ValueSchema::boolean(),
+                PropertyType::JsonExt => ValueSchema::json_value(),
                 PropertyType::Enum { values } => {
                     ValueSchema::text_enum(values.into_iter().map(|v| v.value).collect())
                 }

@@ -29,6 +29,7 @@ const VALUE_TYPE_CALLS: &[&str] = &[
     "@norn/authoring#Norn.ref",
     "@norn/authoring#Norn.timestamp",
     "@norn/authoring#Norn.date",
+    "@norn/authoring#Norn.json",
 ];
 
 impl DefinitionCompiler<'_> {
