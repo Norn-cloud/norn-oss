@@ -279,24 +279,33 @@ fn var(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|value| !value.is_empty())
 }
 
+fn resolve_host_profile(raw: Result<&str, &std::env::VarError>) -> (HostProfile, bool) {
+    match raw {
+        Err(std::env::VarError::NotPresent) => (HostProfile::Standard, false),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            tracing::error!("NORN_HOST_PROFILE is not valid UTF-8; host will fail closed");
+            (HostProfile::Standard, true)
+        }
+        Ok(raw) => {
+            if let Some(profile) = HostProfile::parse(raw) {
+                (profile, false)
+            } else {
+                tracing::error!(
+                    value = %raw,
+                    "NORN_HOST_PROFILE is not recognized; host will fail closed"
+                );
+                (HostProfile::Standard, true)
+            }
+        }
+    }
+}
+
 impl HostConfig {
     /// Read the configuration from the environment.
     #[must_use]
     pub fn from_env() -> Self {
-        let (profile, profile_invalid) = match var("NORN_HOST_PROFILE") {
-            None => (HostProfile::Standard, false),
-            Some(raw) => {
-                if let Some(profile) = HostProfile::parse(&raw) {
-                    (profile, false)
-                } else {
-                    tracing::error!(
-                        value = %raw,
-                        "NORN_HOST_PROFILE is not recognized; host will fail closed"
-                    );
-                    (HostProfile::Standard, true)
-                }
-            }
-        };
+        let (profile, profile_invalid) =
+            resolve_host_profile(std::env::var("NORN_HOST_PROFILE").as_deref());
         let stage = var("NORN_STAGE");
         let connect_vars = std::env::vars()
             .filter(|(name, _)| {
@@ -448,6 +457,18 @@ pub(crate) mod tests {
             ("CELL_ZERO", None),
         ] {
             assert_eq!(HostProfile::parse(raw), want, "{raw}");
+        }
+        let non_utf8 = std::env::VarError::NotUnicode(std::ffi::OsString::from("bad"));
+        for (raw, want) in [
+            (Err(&std::env::VarError::NotPresent), (st, false)),
+            (Err(&non_utf8), (st, true)),
+            (Ok(""), (st, true)),
+            (Ok("   "), (st, true)),
+            (Ok("standard"), (st, false)),
+            (Ok("cell_zero"), (cz, false)),
+            (Ok("unknown"), (st, true)),
+        ] {
+            assert_eq!(resolve_host_profile(raw), want);
         }
         for (org, env, ok) in [
             (CELL_ZERO_ORG, "prod", true),

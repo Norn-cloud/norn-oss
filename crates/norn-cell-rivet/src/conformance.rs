@@ -593,6 +593,7 @@ impl Actor for ProbeActor {
     async fn on_start(self: Arc<Self>, ctx: Ctx<Self>) -> Result<()> {
         if let Err(error) = self.alarm.resync(&ctx).await {
             tracing::error!(error = %format!("{error:#}"), "probe alarm resync failed");
+            return Err(error.context("probe alarm resync failed; the actor does not start"));
         }
         Ok(())
     }
