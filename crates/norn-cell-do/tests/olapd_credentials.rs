@@ -14,7 +14,10 @@
 //! before any body byte is read, and the body must then be the one it
 //! signed; idle, trickling or forged connections wait in a bounded
 //! pre-admission stage, never on an engine worker.
-#![cfg(all(feature = "duckdb", not(target_arch = "wasm32")))]
+#![cfg(all(
+    any(feature = "datafusion", feature = "duckdb"),
+    not(target_arch = "wasm32")
+))]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -40,14 +43,15 @@ use norn_api::clock::ManualClock;
 use norn_api::olap_credential::{
     CREDENTIAL_LIFETIME_MS, Issuer, Keyring, MAX_CREDENTIAL_LIFETIME_MS, body_digest,
 };
-use norn_cell::analytics::engine::Settings;
 use norn_cell::analytics::{
     Column, ColumnKind, FileFormat, FileSource, LandRequest, LandResponse, LoadRequest,
     StoreRequest, StoredObject, TableSchema, TenantId,
 };
 use norn_cell::dataset_manifest::ManifestPins;
 use norn_cell_do::olap::Exchange;
-use norn_cell_do::olapd::{Config, ENGINE_WORKERS, MAX_PENDING_PER_PEER, NoSeam, Seam, serve_with};
+use norn_cell_do::olapd::{
+    Config, ENGINE_WORKERS, MAX_PENDING_PER_PEER, NoSeam, Seam, Settings, serve_with,
+};
 use serde_json::json;
 
 const NOW: u64 = 1_800_000_000_000;

@@ -69,7 +69,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use norn_api::clock::Clock;
 use norn_api::olap_credential::{Denied, Verified};
-use norn_cell::analytics::engine::{Engine, Settings};
+#[cfg(feature = "duckdb")]
+use norn_cell::analytics::engine::{Engine as DuckDbEngine, Settings as DuckDbSettings};
 use norn_cell::analytics::{
     AnalyticalEngine, AnalyticalEngineId, EngineOutcome, EngineRefusal, EvaluateRequest,
     ExportRequest, FrontierRequest, LandRequest, LandResponse, LineageRequest, MembersRequest,
@@ -99,6 +100,17 @@ pub const ENGINE_QUEUE: usize = 8;
 /// The variable of the retired shared token; its presence refuses startup.
 const RETIRED_TOKEN: &str = "NORN_SECRET_DUCKDB_TOKEN";
 
+/// Engine storage and resource limits for `norn-olapd`.
+#[derive(Clone, Debug)]
+pub struct Settings {
+    /// Directory holding per-tenant analytics databases and scratch files.
+    pub root: PathBuf,
+    /// Memory cap passed to the analytics engine (e.g. `512MB`).
+    pub memory_limit: String,
+    /// Worker thread budget passed to the analytics engine.
+    pub threads: u32,
+}
+
 /// The daemon's configuration, read from its environment.
 pub struct Config {
     /// Listen address, `NORN_OLAP_ADDR` (default `0.0.0.0:8790`).
@@ -108,8 +120,8 @@ pub struct Config {
     pub keys_file: PathBuf,
     /// Engine settings: `NORN_OLAP_DATA`, `NORN_OLAP_MEMORY_LIMIT`, `NORN_OLAP_THREADS`.
     pub settings: Settings,
-    /// The one engine this daemon runs, `NORN_OLAP_ENGINE` (`duckdb`,
-    /// the default, or `datafusion` in a build with it).
+    /// The one engine this daemon runs, `NORN_OLAP_ENGINE` (`datafusion`,
+    /// the default, or `duckdb` in a build with it).
     pub engine: AnalyticalEngineId,
 }
 
@@ -155,11 +167,21 @@ impl Config {
             })
             .transpose()?
             .unwrap_or(1);
+        let default_engine = if cfg!(feature = "datafusion") {
+            "datafusion"
+        } else {
+            "duckdb"
+        };
         let engine = AnalyticalEngineId::from_name(
-            text("NORN_OLAP_ENGINE")?.as_deref().unwrap_or("duckdb"),
+            text("NORN_OLAP_ENGINE")?
+                .as_deref()
+                .unwrap_or(default_engine),
         )?;
         if engine == AnalyticalEngineId::DataFusion && !cfg!(feature = "datafusion") {
             return Err("NORN_OLAP_ENGINE=datafusion needs a build with `datafusion`".to_owned());
+        }
+        if engine == AnalyticalEngineId::DuckDb && !cfg!(feature = "duckdb") {
+            return Err("NORN_OLAP_ENGINE=duckdb needs a build with `duckdb`".to_owned());
         }
         Ok(Self {
             engine,
@@ -281,7 +303,14 @@ fn open_engine(
     settings: Settings,
 ) -> std::io::Result<Arc<dyn AnalyticalEngine>> {
     match selected {
-        AnalyticalEngineId::DuckDb => Ok(Arc::new(Engine::new(settings)?)),
+        #[cfg(feature = "duckdb")]
+        AnalyticalEngineId::DuckDb => Ok(Arc::new(DuckDbEngine::new(DuckDbSettings {
+            root: settings.root,
+            memory_limit: settings.memory_limit,
+            threads: settings.threads,
+        })?)),
+        #[cfg(not(feature = "duckdb"))]
+        AnalyticalEngineId::DuckDb => Err(std::io::Error::other("this build has no DuckDB engine")),
         #[cfg(feature = "datafusion")]
         AnalyticalEngineId::DataFusion => {
             Ok(Arc::new(norn_cell::analytics::datafusion::Engine::new(
