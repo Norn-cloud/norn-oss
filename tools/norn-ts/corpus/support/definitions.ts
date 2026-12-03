@@ -1,6 +1,6 @@
 // Top-level definitions and data consts shared by the value-provenance fixtures.
 import { Effect, Schema } from "effect"
-import { Tool } from "effect/unstable/ai"
+import { Tool } from "effect/ai"
 import { Norn } from "@norn/authoring"
 
 export const Shape = Schema.Struct({ id: Schema.String })

@@ -285,7 +285,7 @@ fn export_path_probes_resolve_to_recorded_identities() -> Result<(), Box<dyn std
 
     let mut lines = vec![
         "import * as effect from \"effect\"".to_owned(),
-        "import * as ai from \"effect/unstable/ai\"".to_owned(),
+        "import * as ai from \"effect/ai\"".to_owned(),
         "import * as norn from \"@norn/authoring\"".to_owned(),
     ];
     for (idx, &(probe, _)) in probes.iter().enumerate() {

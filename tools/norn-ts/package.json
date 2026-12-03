@@ -23,7 +23,7 @@
     "norn-ts": "bun src/cli.ts"
   },
   "dependencies": {
-    "effect": "4.0.0-rc.117"
+    "effect": "4.2.0"
   },
   "devDependencies": {
     "@types/bun": "1.4.2",
