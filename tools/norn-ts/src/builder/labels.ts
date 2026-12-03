@@ -13,12 +13,37 @@ export type LabelTarget =
   | { readonly kind: "rule"; readonly ruleId: string }
   | { readonly kind: "law"; readonly lawId: string }
   | { readonly kind: "page"; readonly widgetId: string; readonly pageId: string }
+  | { readonly kind: "uiString"; readonly namespace: string; readonly contentHash: string }
+
+/** CLDR cardinal plural forms per locale (`LEXICON-1`, #29). */
+export interface PluralForms {
+  readonly zero?: string
+  readonly one?: string
+  readonly two?: string
+  readonly few?: string
+  readonly many?: string
+  readonly other?: string
+}
+
+/** How a glossary term is locked across locales (`LEXICON-1`, #29). */
+export type GlossaryMode =
+  | { readonly kind: "do_not_translate" }
+  | { readonly kind: "fixed"; readonly byLocale: LocaleText }
+
+/** Locked glossary entry (`LEXICON-1`, #29). */
+export interface GlossaryLock {
+  readonly term: string
+  readonly mode: GlossaryMode
+  readonly caseSensitive?: boolean
+}
 
 export interface LabelEntry {
   readonly target: LabelTarget
   readonly label: LocaleText
   readonly description?: LocaleText
   readonly review?: Readonly<Record<string, "needs_review" | "reviewed">>
+  readonly aliases?: Readonly<Record<string, ReadonlyArray<string>>>
+  readonly plural?: Readonly<Record<string, PluralForms>>
 }
 
 /** Labels any definition may carry. */
@@ -29,6 +54,10 @@ export interface Localized {
   readonly localizedDescription?: LocaleText
   /** Locales whose labels were proposed (for example machine-translated) and still need review. */
   readonly needsReview?: ReadonlyArray<string>
+  /** Alternative names per locale (`LEXICON-1`). */
+  readonly aliases?: Readonly<Record<string, ReadonlyArray<string>>>
+  /** CLDR cardinal plural forms per locale (`LEXICON-1`). */
+  readonly plural?: Readonly<Record<string, PluralForms>>
 }
 
 /** Labels an object type or interface may carry for its members. */
@@ -42,7 +71,39 @@ export interface MemberLabels {
 /** Text as the checker admits it: Unicode NFC, so canonically equivalent spellings are one text. */
 const nfc = (text: LocaleText): LocaleText => Object.fromEntries(Object.entries(text).map(([tag, value]) => [tag, value.normalize("NFC")]))
 
-const entry = (target: LabelTarget, label: LocaleText, description: LocaleText | undefined, needsReview: ReadonlyArray<string>): LabelEntry => {
+const nfcAliases = (aliases: Readonly<Record<string, ReadonlyArray<string>>>) =>
+  Object.fromEntries(Object.entries(aliases).map(([tag, vals]) => [tag, vals.map((v) => v.normalize("NFC"))]))
+
+const nfcPlural = (plural: Readonly<Record<string, PluralForms>>) =>
+  Object.fromEntries(
+    Object.entries(plural).map(([tag, forms]) => [
+      tag,
+      Object.fromEntries(
+        Object.entries(forms)
+          .filter(([, value]) => value !== undefined)
+          .map(([k, value]) => [k, (value as string).normalize("NFC")]),
+      ),
+    ]),
+  )
+
+const nfcGlossary = (locks: ReadonlyArray<GlossaryLock>) =>
+  locks.map((lock) => ({
+    term: lock.term.normalize("NFC"),
+    mode:
+      lock.mode.kind === "fixed"
+        ? { kind: "fixed" as const, byLocale: nfc(lock.mode.byLocale) }
+        : { kind: "do_not_translate" as const },
+    ...(lock.caseSensitive ? { caseSensitive: true } : {}),
+  }))
+
+const entry = (
+  target: LabelTarget,
+  label: LocaleText,
+  description: LocaleText | undefined,
+  needsReview: ReadonlyArray<string>,
+  aliases?: Readonly<Record<string, ReadonlyArray<string>>>,
+  plural?: Readonly<Record<string, PluralForms>>,
+): LabelEntry => {
   const review = Object.fromEntries(
     needsReview
       .filter((tag) => Object.keys(label).some((key) => key.toLowerCase() === tag.toLowerCase()))
@@ -53,6 +114,8 @@ const entry = (target: LabelTarget, label: LocaleText, description: LocaleText |
     label: nfc(label),
     ...(description === undefined ? {} : { description: nfc(description) }),
     ...(Object.keys(review).length === 0 ? {} : { review }),
+    ...(aliases !== undefined && Object.keys(aliases).length > 0 ? { aliases: nfcAliases(aliases) } : {}),
+    ...(plural !== undefined && Object.keys(plural).length > 0 ? { plural: nfcPlural(plural) } : {}),
   }
 }
 
@@ -62,7 +125,7 @@ export function labelEntries(own: LabelTarget, def: Localized & MemberLabels): R
   const entries: LabelEntry[] = []
   // A description is shown under its label, and the checker refuses one without it: never drop it silently.
   if (def.label === undefined && def.localizedDescription !== undefined) throw new Error("a localizedDescription needs a label in the same locales")
-  if (def.label !== undefined) entries.push(entry(own, def.label, def.localizedDescription, needsReview))
+  if (def.label !== undefined) entries.push(entry(own, def.label, def.localizedDescription, needsReview, def.aliases, def.plural))
   if (own.kind === "objectType") {
     for (const [property, label] of Object.entries(def.propertyLabels ?? {})) {
       entries.push(entry({ kind: "property", objectType: own.objectType, property }, label, undefined, needsReview))
@@ -116,11 +179,18 @@ export interface LabelsDef {
   readonly types?: Readonly<Record<string, TypeLabels>>
   /** Action id → labels. */
   readonly actions?: Readonly<Record<string, Localized>>
+  /** Inline UI strings (`LEXICON-1`, #29). */
+  readonly uiStrings?: ReadonlyArray<{ readonly namespace: string; readonly contentHash: string } & Localized>
+  /** Locked glossary terms (`LEXICON-1`, #29). */
+  readonly glossary?: ReadonlyArray<GlossaryLock>
 }
 
 export function catalog(meta: Omit<LabelsDef, "_tag">): LabelsDef {
   return { _tag: "Labels", ...meta }
 }
+
+/** Typed alias for `Norn.lexicon(...)` (`LEXICON-1`, #29). */
+export const lexicon = catalog
 
 /** Lower a standalone catalog to its `labels` artifact. */
 export function lowerCatalog(def: LabelsDef, options: EnvelopeOptions): { readonly ok: true; readonly artifact: Json } {
@@ -139,12 +209,20 @@ export function lowerCatalog(def: LabelsDef, options: EnvelopeOptions): { readon
       { kind: "action", actionId },
       { ...labels, needsReview: labels.needsReview ?? review },
     )),
+    ...(def.uiStrings ?? []).flatMap(({ namespace, contentHash, ...labels }) =>
+      labelEntries({ kind: "uiString", namespace, contentHash }, { ...labels, needsReview: labels.needsReview ?? review }),
+    ),
   ]
   return {
     ok: true,
     artifact: envelope(
       { kind: "labels", artifactId: def.id, namespace: def.id.split(".")[0]!, name: def.title, version: def.version },
-      { labelsVersion: "0.1", entries: entries as unknown as Json, ...(def.requiredLocales?.length ? { requiredLocales: [...def.requiredLocales] } : {}) },
+      {
+        labelsVersion: "0.1",
+        entries: entries as unknown as Json,
+        ...(def.requiredLocales?.length ? { requiredLocales: [...def.requiredLocales] } : {}),
+        ...(def.glossary?.length ? { glossary: nfcGlossary(def.glossary) as unknown as Json } : {}),
+      },
       options,
     ),
   }
