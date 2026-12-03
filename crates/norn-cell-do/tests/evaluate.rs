@@ -8,6 +8,8 @@
     clippy::expect_used,
     reason = "route correspondence"
 )]
+use crate::hosted::analytics_question;
+use crate::hosted::request as http_request;
 use norn_api::authz::ReadCapability;
 use norn_api::host::DevHost;
 use norn_api::question_routes::{AdHocQuestions, QuestionRuntime, QuestionSnapshot};
@@ -145,14 +147,7 @@ fn cell() -> Cell {
 }
 
 fn call(cell: &Cell, method: &str, path: &str, auth: Option<&str>, body: &str) -> Response {
-    let request = server::Request {
-        method,
-        path,
-        query: SCOPE,
-        authorization: auth,
-        now: 0,
-        body,
-    };
+    let request = http_request(method, path, SCOPE, auth, 0, body);
     server::handle_with(&cell.host, &cell.principals, Some(&cell.runtime), &request)
 }
 
@@ -166,32 +161,7 @@ fn json_of(response: &Response) -> Value {
 
 /// The weekly yield question, as an ad-hoc `QuestionIR` for `metal`.
 fn question(metal: &str) -> Value {
-    let mut question: Value = serde_json::from_str(include_str!(
-        "../../../fixtures/ir/metrics/sales-by-store-day.question.json"
-    ))
-    .unwrap();
-    let fields = question.as_object_mut().unwrap();
-    fields.remove("compare");
-    fields.insert("name".into(), json!("adhoc.yield_by_week"));
-    fields.insert("objectSet".into(), json!(analytics::TYPE));
-    fields.insert("aggregate".into(), json!([{"metric": "demo.yield"}]));
-    fields.insert(
-        "groupBy".into(),
-        json!([{"path": {"property": "occurred_at"}, "grain": "week"}]),
-    );
-    fields.insert(
-        "filter".into(),
-        json!([{"path": {"property": "metal"}, "operator": "eq", "value": metal}]),
-    );
-    fields.insert(
-        "window".into(),
-        json!({"start": "2026-07-06T00:00:00Z", "end": "2026-10-26T00:00:00Z"}),
-    );
-    fields.insert(
-        "freshness".into(),
-        json!({"kind": "live", "maxAgeMs": 5000}),
-    );
-    question
+    analytics_question("adhoc.yield_by_week", Some(metal)).unwrap()
 }
 
 fn evaluate(cell: &Cell, auth: Option<&str>, question: &Value) -> Response {
@@ -525,13 +495,18 @@ fn the_question_catalog_lists_only_what_the_caller_may_read() {
             .any(|p| p["id"] == "recovered" && p["type"]["unit"]["code"] == "g"),
         "{properties:?}"
     );
-    assert_eq!(
-        catalog["grains"],
-        json!(["day", "week", "month", "quarter", "year"])
+    crate::hosted::assert_fields(
+        &catalog,
+        &[
+            (
+                "/grains",
+                json!(["day", "week", "month", "quarter", "year"]),
+            ),
+            ("/operators", json!(["eq", "ne"])),
+            ("/maxGroupBy", json!(4)),
+            ("/maxBuckets", json!(analytics::AD_HOC_MAX_BUCKETS)),
+        ],
     );
-    assert_eq!(catalog["operators"], json!(["eq", "ne"]));
-    assert_eq!(catalog["maxGroupBy"], json!(4));
-    assert_eq!(catalog["maxBuckets"], json!(analytics::AD_HOC_MAX_BUCKETS));
     // An ungranted operand is not listed, nor is any ratio over it.
     cell.runtime.ungranted = Some("demo.recovered");
     let narrowed = call(&cell, "GET", "/v1/questions:catalog", ADMIN, "");

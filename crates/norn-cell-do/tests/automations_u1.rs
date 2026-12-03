@@ -23,7 +23,7 @@ mod cases {
     use norn_cell_do::base;
     use norn_cell_do::policy::DEMO_GRANTS;
     use norn_cell_do::principal::TokenPrincipals;
-    use norn_cell_do::server::{Request, Response};
+    use norn_cell_do::server::Response;
     use norn_cell_do::tenant::Tenant;
     use norn_ir::RuntimeValue;
     use serde_json::{Value, json};
@@ -146,14 +146,7 @@ mod cases {
         fn call(&mut self, method: &str, path: &str, auth: Option<&str>, body: &str) -> Response {
             self.tenant.handle(
                 &self.tokens,
-                &Request {
-                    method,
-                    path,
-                    query: TENANT_QUERY,
-                    authorization: auth,
-                    now: NOW,
-                    body,
-                },
+                &crate::hosted::request(method, path, TENANT_QUERY, auth, NOW, body),
             )
         }
 

@@ -5,6 +5,7 @@
     clippy::expect_used,
     reason = "dispatch correspondence"
 )]
+use crate::hosted::request as http_request;
 use norn_api::host::DevHost;
 use norn_cell::engine::NativeEngine;
 use norn_cell_do::policy::{DEMO_GRANTS, ReadPolicy};
@@ -39,14 +40,7 @@ fn call(
     query: &str,
     authorization: Option<&str>,
 ) -> server::Response {
-    let request = server::Request {
-        method,
-        path,
-        query,
-        authorization,
-        now: 0,
-        body: "",
-    };
+    let request = http_request(method, path, query, authorization, 0, "");
     server::handle(&demo.host, &demo.principals, &request)
 }
 

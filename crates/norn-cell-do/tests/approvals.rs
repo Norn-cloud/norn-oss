@@ -160,15 +160,20 @@ fn an_approved_call_commits_on_its_requesters_retry() {
     let page = pending(&cell, APPROVER);
     assert_eq!(page["total"], json!(1), "{page}");
     let listed = &page["items"][0];
-    assert_eq!(listed["id"], json!(id));
-    assert_eq!(listed["step"]["id"], json!("approval"));
-    assert_eq!(
-        listed["call"],
-        json!({
-            "action": MELT_ACTION,
-            "definition": APPROVAL_ID,
-            "input": { "id": "melt-7", "input_fine_g": "12", "output_fine_g": "10" },
-        })
+    crate::hosted::assert_fields(
+        &listed,
+        &[
+            ("/id", json!(id)),
+            ("/step/id", json!("approval")),
+            (
+                "/call",
+                json!({
+                    "action": MELT_ACTION,
+                    "definition": APPROVAL_ID,
+                    "input": { "id": "melt-7", "input_fine_g": "12", "output_fine_g": "10" },
+                }),
+            ),
+        ],
     );
 
     let (status, decided) = decide(&cell, APPROVER, &id, "approve");
@@ -220,16 +225,26 @@ fn the_requester_reads_and_runs_their_approved_call() {
     let page = requested(&cell, OPERATOR, None);
     assert_eq!(page["items"].as_array().unwrap().len(), 1, "{page}");
     let waiting = &page["items"][0];
-    assert_eq!(waiting["id"], json!(id));
-    assert_eq!(waiting["status"], json!("pending"));
-    assert_eq!(waiting["canRun"], json!(false));
-    assert_eq!(waiting["question"], json!("Convert this melt?"));
+    crate::hosted::assert_fields(
+        &waiting,
+        &[
+            ("/id", json!(id)),
+            ("/status", json!("pending")),
+            ("/canRun", json!(false)),
+            ("/question", json!("Convert this melt?")),
+        ],
+    );
     assert_eq!(waiting["expiresAtMs"], parked["decision"]["expiresAtMs"]);
-    assert_eq!(waiting["call"]["action"], json!(MELT_ACTION));
-    assert_eq!(waiting["call"]["idempotencyKey"], json!("operator-r1"));
-    assert_eq!(
-        waiting["call"]["encodedInput"],
-        json!(r#"{"id":"melt-7","input_fine_g":"12","output_fine_g":"10"}"#)
+    crate::hosted::assert_fields(
+        &waiting,
+        &[
+            ("/call/action", json!(MELT_ACTION)),
+            ("/call/idempotencyKey", json!("operator-r1")),
+            (
+                "/call/encodedInput",
+                json!(r#"{"id":"melt-7","input_fine_g":"12","output_fine_g":"10"}"#),
+            ),
+        ],
     );
     assert_eq!(waiting["call"].get("state"), None);
 
@@ -668,90 +683,74 @@ fn an_approval_never_executes_under_a_changed_gate() {
     assert_ne!(again["decision"]["id"], json!(id), "{again}");
 }
 
-/// APPROVAL-REVISION-1 on the hosted path: an approved step call whose
-/// approval gate changed drives nothing on the decider's request. The run's
-/// waiting step is not called again under the changed gate (no new approval
-/// parks), and the run stays where it was; the starter's retry calls the
-/// unchanged pinned action as another call, which asks for a new approval.
-#[test]
-fn a_stale_approval_never_drives_its_flow_step() {
+/// Retrying a parked step after its gate or action changes must use the
+/// original action pin. Only a gate change allows a new approval to park.
+fn assert_stale_step_retry(
+    run_id: &str,
+    change: impl FnOnce(&Cell),
+    retry_state: &str,
+    pending_after_retry: u64,
+) {
     let cell = cell();
     gate(&cell, None);
-    let approval = start_gated_run(&cell, "melt-run-stale");
-    // Revise the approval gate while keeping the run's pinned action unchanged.
-    gate_asking(
-        &cell,
-        None,
-        "Convert this melt?",
-        Some(1),
-        &["admin", "member"],
-    );
+    let approval = start_gated_run(&cell, run_id);
+    change(&cell);
 
     let (status, decided) = decide(&cell, APPROVER, &approval, "approve");
     assert_eq!(status, 200, "{decided}");
     assert_eq!(decided["call"], not_executed(), "{decided}");
     assert_eq!(
-        decided["run"]["state"],
-        json!("awaiting_perform_convert"),
+        decided["run"]["state"], "awaiting_perform_convert",
         "{decided}"
     );
-    assert_eq!(
-        pending(&cell, APPROVER)["total"],
-        json!(0),
-        "nothing parked anew"
-    );
+    assert_eq!(pending(&cell, APPROVER)["total"], 0, "nothing parked anew");
     assert_eq!(melt_status(&cell), 404);
-    let run = restart(&cell, "melt-run-stale");
-    assert_eq!(run["state"], json!("awaiting_perform_convert"), "{run}");
-    assert_eq!(
-        pending(&cell, APPROVER)["total"],
-        json!(1),
-        "a new approval"
-    );
+
+    let run = restart(&cell, run_id);
+    assert_eq!(run["state"], retry_state, "{run}");
+    assert_eq!(pending(&cell, APPROVER)["total"], pending_after_retry);
     assert_eq!(melt_status(&cell), 404);
 }
 
-/// APPROVAL-REVISION-1 + STEP-PIN-1 on the hosted path: when the action
-/// definition itself changes (`OMITS_LOSS`) after a flow step parks for
-/// approval, the stale approval drives nothing on the decider's request, and
-/// the starter's retry fails closed (`failed_refused`) rather than parking or
-/// executing under the mutated action.
+/// APPROVAL-REVISION-1: a new gate requires a new approval for the pinned action.
+#[test]
+fn a_stale_approval_never_drives_its_flow_step() {
+    assert_stale_step_retry(
+        "melt-run-stale",
+        |cell| {
+            gate_asking(
+                cell,
+                None,
+                "Convert this melt?",
+                Some(1),
+                &["admin", "member"],
+            )
+        },
+        "awaiting_perform_convert",
+        1,
+    );
+}
+
+/// APPROVAL-REVISION-1 + STEP-PIN-1: a new action cannot park a second approval.
 #[test]
 fn a_stale_approval_after_action_change_fails_closed_on_retry() {
-    let cell = cell();
-    gate(&cell, None);
-    let approval = start_gated_run(&cell, "melt-run-stale-action");
-    let fixture: Value = serde_json::from_str(include_str!(
-        "../../norn-cell/tests/fixtures/constitution.json"
-    ))
-    .unwrap();
-    let without: Vec<norn_ir::ArtifactEnvelope> =
-        serde_json::from_value(fixture[step_cell::action_cell::OMITS_LOSS].clone()).unwrap();
-    cell.host
-        .install_artifacts(&without, NOW * 1000 + 10)
-        .expect("the action's next revision installs");
-    let (status, decided) = decide(&cell, APPROVER, &approval, "approve");
-    assert_eq!(status, 200, "{decided}");
-    assert_eq!(decided["call"], not_executed(), "{decided}");
-    assert_eq!(
-        decided["run"]["state"],
-        json!("awaiting_perform_convert"),
-        "{decided}"
+    assert_stale_step_retry(
+        "melt-run-stale-action",
+        |cell| {
+            let fixture: Value = serde_json::from_str(include_str!(
+                "../../norn-cell/tests/fixtures/constitution.json"
+            ))
+            .unwrap();
+            let without: Vec<norn_ir::ArtifactEnvelope> =
+                serde_json::from_value(fixture[step_cell::action_cell::OMITS_LOSS].clone())
+                    .unwrap();
+            cell.host
+                .install_artifacts(&without, NOW * 1000 + 10)
+                .expect("the action's next revision installs");
+        },
+        "failed_refused",
+        0,
     );
-    assert_eq!(
-        pending(&cell, APPROVER)["total"],
-        json!(0),
-        "nothing parked anew"
-    );
-    assert_eq!(melt_status(&cell), 404);
-    let run = restart(&cell, "melt-run-stale-action");
-    assert_eq!(run["state"], json!("failed_refused"), "{run}");
-    assert_eq!(
-        pending(&cell, APPROVER)["total"],
-        json!(0),
-        "mutated action must never park a fresh approval for the old run"
-    );
-    assert_eq!(melt_status(&cell), 404);
 }
 
 /// APPROVAL-REVISION-1: a replayed approval is fenced like the
@@ -803,12 +802,13 @@ fn a_replayed_approval_of_a_committed_step_replays() {
     );
     let (status, replayed) = decide(&cell, APPROVER, &approval, "approve");
     assert_eq!(status, 200, "{replayed}");
-    assert_eq!(replayed["outcome"], json!("replayed"), "{replayed}");
-    assert_eq!(replayed["run"]["state"], json!("completed"), "{replayed}");
-    assert_eq!(
-        replayed["call"],
-        json!({ "committed": true, "state": "committed" }),
-        "{replayed}"
+    crate::hosted::assert_fields(
+        &replayed,
+        &[
+            ("/outcome", json!("replayed")),
+            ("/run/state", json!("completed")),
+            ("/call", json!({ "committed": true, "state": "committed" })),
+        ],
     );
     assert_eq!(melt_status(&cell), 200);
 }
@@ -1272,9 +1272,14 @@ fn a_decision_list_charges_every_parked_command_it_reads() {
     // theirs: none is listed, yet each was read and charged, so the last
     // decision (open, and the approver's to decide) still lies past the budget.
     let page = list(NOW + 61);
-    assert_eq!(page["items"], json!([]), "{page}");
-    assert_eq!(page["total"], json!(0), "{page}");
-    assert_eq!(page["totalCapped"], json!(true), "{page}");
+    crate::hosted::assert_fields(
+        &page,
+        &[
+            ("/items", json!([])),
+            ("/total", json!(0)),
+            ("/totalCapped", json!(true)),
+        ],
+    );
     assert!(!page.to_string().contains(&newest.to_string()), "{page}");
 }
 

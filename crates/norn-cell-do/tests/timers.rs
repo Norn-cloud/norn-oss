@@ -22,6 +22,7 @@ mod quantity_support;
 
 use std::path::Path;
 
+use super::hosted::{ANALYTICS_SCOPE as SCOPE, AnalyticsCell as Cell, document, request};
 use norn_api::definition_routes::DefinitionKinds;
 use norn_api::host::DevHost;
 use norn_api::scope::CellScope;
@@ -30,10 +31,7 @@ use norn_cell::engine::{
     EngineFault, EngineFaultKind, FaultEngine, FaultSwitch, NativeEngine, SqlEngine,
 };
 use norn_cell::{CellStore, Model, SqliteCell, StoreOptions};
-use norn_cell_do::analytics::{self, DemoQuestions};
-use norn_cell_do::policy::{DEMO_GRANTS, ReadPolicy};
-use norn_cell_do::principal::FixturePrincipals;
-use norn_cell_do::server::{self, Response};
+use norn_cell_do::analytics;
 use norn_kernel::LogicalTime;
 use norn_kernel::quantity::QuantityKey;
 use serde_json::{Value, json};
@@ -163,7 +161,6 @@ fn a_deadline_missed_while_down_runs_once_after_a_restart() {
 
 // --- A decision deadline and a flow's sleep timer ---
 
-const SCOPE: &str = "orgId=org_demo&environmentId=analytics";
 const ADMIN: Option<&str> = Some("Bearer fixture:admin@runs");
 const MEMBER: Option<&str> = Some("Bearer fixture:member@runs");
 const FIXTURES: &[(&str, &[&str])] = &[("admin@runs", &["admin"]), ("member@runs", &["member"])];
@@ -180,13 +177,6 @@ const NOW_S: u64 = 1_800_000_000;
 /// The sleep the retry-timer flow declares before its perform.
 const SLEEP_MS: u64 = 30_000;
 
-struct Cell<E: SqlEngine = NativeEngine> {
-    host: DevHost<E>,
-    questions: DemoQuestions,
-    principals: FixturePrincipals,
-    kinds: DefinitionKinds,
-}
-
 /// The registered built-ins, and the test's tool as if a built-in.
 fn resolve(function: &str, version: u32) -> bool {
     norn_cell::builtin_registered(function, version) || (function == TOOL && version == 1)
@@ -198,28 +188,11 @@ fn cell() -> Cell {
 
 /// The analytics cell provisioned (or reopened) on `engine`.
 fn cell_on<E: SqlEngine>(engine: E) -> Cell<E> {
-    let scope = analytics::analytics_scope();
-    let opened = analytics::provision(engine, &scope).unwrap();
-    let policy =
-        ReadPolicy::compile(opened.store.model().object_types(), &scope, &DEMO_GRANTS).unwrap();
-    let principals = FixturePrincipals::new(FIXTURES, policy.caller());
-    let host = DevHost::from_store(opened.store, scope.clone(), |command| {
-        command.payload.clone()
-    })
-    .unwrap()
-    .with_authorizer(policy);
-    let questions = DemoQuestions::new(opened.plan, scope)
-        .with_handle_key(&[5; 32])
-        .with_metrics(opened.definitions, opened.catalog);
-    Cell {
-        host,
-        questions,
-        principals,
-        kinds: DefinitionKinds::default()
-            .with_roles(ROLES)
-            .with_restater(norn_api::definition_routes::checker_restatement)
-            .with_builtins(resolve),
-    }
+    let kinds = DefinitionKinds::default()
+        .with_roles(ROLES)
+        .with_restater(norn_api::definition_routes::checker_restatement)
+        .with_builtins(resolve);
+    Cell::open(engine, FIXTURES, kinds, &[5; 32], |_, _| {}).unwrap()
 }
 
 fn call<E: SqlEngine>(
@@ -229,22 +202,7 @@ fn call<E: SqlEngine>(
     auth: Option<&str>,
     body: &str,
 ) -> (u16, Value) {
-    let request = server::Request {
-        method,
-        path,
-        query: SCOPE,
-        authorization: auth,
-        now: NOW_S,
-        body,
-    };
-    let Response { status, body } = server::handle_all(
-        &cell.host,
-        &cell.principals,
-        Some(&cell.questions),
-        &cell.kinds,
-        &request,
-    );
-    (status, serde_json::from_str(&body).unwrap())
+    document(&cell.serve(request(method, path, SCOPE, auth, NOW_S, body)))
 }
 
 /// Install the lowered flow `flow` as this cell's admin, and start `run-1`.

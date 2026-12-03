@@ -19,6 +19,8 @@
     reason = "hosted load correspondence"
 )]
 
+use crate::hosted::request as http_request;
+use crate::hosted::{ISSUER, NOW, jwks, sign_bearer};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -30,20 +32,15 @@ use norn_cell_do::base;
 use norn_cell_do::connect::Connect;
 use norn_cell_do::policy::DEMO_GRANTS;
 use norn_cell_do::principal::TokenPrincipals;
-use norn_cell_do::server::Request;
 use norn_cell_do::tenant::Tenant;
 use serde_json::{Value, json};
 
-const ISSUER: &str = "https://studio-preview.example";
 const LINEAGE_KEY: [u8; 32] = [7; 32];
-const NOW: u64 = 1_800_000_000;
 /// The per-load row bound `POST /v1/observations:load` enforces.
 const MAX_LOAD_ROWS: usize = 100;
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
-
-use super::provision::{jwks, sign_bearer};
 
 fn owner(org: &str) -> String {
     let claims = json!({ "iss": ISSUER, "aud": "norn-host", "sub": format!("owner-of-{org}"),
@@ -119,21 +116,19 @@ fn the_synthetic_snapshots_land_whole_on_a_hosted_style_tenant() {
         .map_err(|refusal| refusal.code)
         .unwrap();
     let owner = owner(&scope.org_id);
-    let submission = json!({
-        "baseSha256": base::trusted_base().unwrap().sha256(),
-        "artifacts": tenant_set(),
-    })
-    .to_string();
+    let submission = crate::hosted::submission(&tenant_set())
+        .unwrap()
+        .to_string();
     let provisioned = tenant.handle(
         &tokens,
-        &Request {
-            method: "POST",
-            path: PROVISION_PATH,
-            query: &query,
-            authorization: Some(&owner),
-            now: NOW,
-            body: &submission,
-        },
+        &http_request(
+            "POST",
+            PROVISION_PATH,
+            &query,
+            Some(&owner),
+            NOW,
+            &submission,
+        ),
     );
     assert_eq!(provisioned.status, 200, "{}", provisioned.body);
 
@@ -153,14 +148,14 @@ fn the_synthetic_snapshots_land_whole_on_a_hosted_style_tenant() {
             .route(
                 Some(host),
                 &tokens,
-                &Request {
-                    method: "POST",
-                    path: "/v1/observations:load",
-                    query: &query,
-                    authorization: Some(&owner),
-                    now: NOW,
+                &http_request(
+                    "POST",
+                    "/v1/observations:load",
+                    &query,
+                    Some(&owner),
+                    NOW,
                     body,
-                },
+                ),
                 0,
             )
             .expect("a connect route");

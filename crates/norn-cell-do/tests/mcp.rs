@@ -7,6 +7,7 @@
     clippy::indexing_slicing,
     reason = "route correspondence"
 )]
+use crate::hosted::request as http_request;
 use norn_api::host::DevHost;
 use norn_cell::engine::NativeEngine;
 use norn_cell_do::analytics::{self, DemoQuestions, QUESTION};
@@ -56,14 +57,7 @@ fn send(
         &cell.0,
         &cell.2,
         Some(&cell.1),
-        &server::Request {
-            method,
-            path,
-            query,
-            authorization: auth,
-            now: 0,
-            body,
-        },
+        &http_request(method, path, query, auth, 0, body),
     )
 }
 

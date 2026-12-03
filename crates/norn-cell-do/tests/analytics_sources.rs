@@ -202,14 +202,7 @@ fn reported_connections_and_runs_profile_on_the_engine_as_in_the_cell() {
     );
     for name in ["source.Connection", "source.SyncRun"] {
         let path = format!("/v1/objects/{name}:profile");
-        let request = server::Request {
-            method: "GET",
-            path: &path,
-            query: SCOPE,
-            authorization: MEMBER,
-            now: 0,
-            body: "",
-        };
+        let request = crate::hosted::request("GET", &path, SCOPE, MEMBER, 0, "");
         let exact = server::handle(&host, &principals, &request);
         let engine = server::analytics(&host, &principals, &transport, None, &request)
             .expect("an engine route");
@@ -220,14 +213,7 @@ fn reported_connections_and_runs_profile_on_the_engine_as_in_the_cell() {
     for columns in ["id", "version", "label,label", "nope"] {
         let path = "/v1/objects/source.Connection:export";
         let query = format!("{SCOPE}&columns={columns}&format=jsonl");
-        let request = server::Request {
-            method: "GET",
-            path,
-            query: &query,
-            authorization: MEMBER,
-            now: 0,
-            body: "",
-        };
+        let request = crate::hosted::request("GET", path, &query, MEMBER, 0, "");
         let refused = server::analytics(&host, &principals, &transport, None, &request)
             .expect("an engine route");
         assert_eq!(refused.status, 400, "{columns}: {}", refused.body);

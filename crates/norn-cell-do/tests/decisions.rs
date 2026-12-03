@@ -10,16 +10,15 @@
     reason = "route correspondence"
 )]
 
+use super::hosted::{ANALYTICS_SCOPE as SCOPE, AnalyticsCell as Cell, NOW, document, request};
 use norn_api::definition_routes::DefinitionKinds;
 use norn_api::host::DevHost;
 use norn_cell::engine::NativeEngine;
 use norn_cell_do::analytics::{self, DemoQuestions};
 use norn_cell_do::policy::{DEMO_GRANTS, ReadPolicy};
 use norn_cell_do::principal::FixturePrincipals;
-use norn_cell_do::server::{self, Response};
 use serde_json::{Value, json};
 
-const SCOPE: &str = "orgId=org_demo&environmentId=analytics";
 const ADMIN: Option<&str> = Some("Bearer fixture:admin@decide");
 const OWNER: Option<&str> = Some("Bearer fixture:owner@decide");
 const MEMBER: Option<&str> = Some("Bearer fixture:member@decide");
@@ -32,44 +31,24 @@ const ROLES: [&str; 4] = ["viewer", "member", "admin", "owner"];
 /// `lowerFlow`'s output for `tools/norn-ts/fixtures/flows/ask.builder.ts`.
 const LOWERED: &str = include_str!("../../../tools/norn-ts/fixtures/flows/ask.ir.json");
 const FLOW_ID: &str = "ops.approve_refund";
-/// The host clock (Unix seconds) every request is served at, unless a test
-/// moves it.
-const NOW: u64 = 1_800_000_000;
-
-struct Cell {
-    host: DevHost<NativeEngine>,
-    questions: DemoQuestions,
-    principals: FixturePrincipals,
-    kinds: DefinitionKinds,
-}
 
 fn cell() -> Cell {
     cell_with(LOWERED)
 }
 
 fn cell_with(lowered: &str) -> Cell {
-    let scope = analytics::analytics_scope();
-    let opened = analytics::provision(NativeEngine::open_in_memory().unwrap(), &scope).unwrap();
-    let policy =
-        ReadPolicy::compile(opened.store.model().object_types(), &scope, &DEMO_GRANTS).unwrap();
-    let principals = FixturePrincipals::new(FIXTURES, policy.caller());
-    let host = DevHost::from_store(opened.store, scope.clone(), |command| {
-        command.payload.clone()
-    })
-    .unwrap()
-    .with_authorizer(policy);
-    let questions = DemoQuestions::new(opened.plan, scope)
-        .with_handle_key(&[5; 32])
-        .with_metrics(opened.definitions, opened.catalog);
-    let cell = Cell {
-        host,
-        questions,
-        principals,
-        kinds: DefinitionKinds::default()
-            .with_roles(ROLES)
-            .with_restater(norn_api::definition_routes::checker_restatement)
-            .with_builtins(norn_cell::builtin_registered),
-    };
+    let kinds = DefinitionKinds::default()
+        .with_roles(ROLES)
+        .with_restater(norn_api::definition_routes::checker_restatement)
+        .with_builtins(norn_cell::builtin_registered);
+    let cell = Cell::open(
+        NativeEngine::open_in_memory().unwrap(),
+        FIXTURES,
+        kinds,
+        &[5; 32],
+        |_, _| {},
+    )
+    .unwrap();
     install(&cell, lowered);
     cell
 }
@@ -83,30 +62,7 @@ fn call(
     body: &str,
     now: u64,
 ) -> (u16, Value) {
-    let request = server::Request {
-        method,
-        path,
-        query,
-        authorization: auth,
-        now,
-        body,
-    };
-    let Response { status, body } = server::handle_all(
-        &cell.host,
-        &cell.principals,
-        Some(&cell.questions),
-        &cell.kinds,
-        &request,
-    );
-    (status, serde_json::from_str(&body).unwrap())
-}
-
-fn post(cell: &Cell, path: &str, auth: Option<&str>, body: &Value) -> (u16, Value) {
-    call(cell, "POST", path, SCOPE, auth, &body.to_string(), NOW)
-}
-
-fn get(cell: &Cell, path: &str, query: &str, auth: Option<&str>) -> (u16, Value) {
-    call(cell, "GET", path, &format!("{SCOPE}{query}"), auth, "", NOW)
+    document(&cell.serve(request(method, path, query, auth, now, body)))
 }
 
 fn install(cell: &Cell, lowered: &str) {
@@ -122,16 +78,15 @@ fn install(cell: &Cell, lowered: &str) {
         "flow": { "id": FLOW_ID, "version": "1.0.0", "title": "Approve a refund",
             "steps": [{ "id": "ask_review", "label": "Review the refund" }] },
         "artifacts": artifacts } });
-    let (_, admitted) = post(cell, "/v1/definitions:admit", ADMIN, &body);
+    let (_, admitted) = cell.post("/v1/definitions:admit", ADMIN, &body);
     assert_eq!(admitted["admitted"], json!(true), "{admitted}");
     body["signoff"] = json!({ "restatementSha256": admitted["restatementSha256"] });
-    let (status, installed) = post(cell, "/v1/definitions:install", ADMIN, &body);
+    let (status, installed) = cell.post("/v1/definitions:install", ADMIN, &body);
     assert_eq!(status, 200, "{installed}");
 }
 
 fn start(cell: &Cell, run: &str) -> Value {
-    let (status, started) = post(
-        cell,
+    let (status, started) = cell.post(
         "/v1/runs",
         MEMBER,
         &json!({ "flow": FLOW_ID, "runId": run }),
@@ -164,21 +119,26 @@ fn a_decider_decides_once_and_the_run_moves_on() {
     // The starter is not a decider: the run waits on no decision it may decide.
     assert_eq!(run["decision"], Value::Null);
 
-    let (status, page) = get(&cell, "/v1/decisions", "&state=pending", ADMIN);
+    let (status, page) = cell.get("/v1/decisions", "&state=pending", ADMIN);
     assert_eq!(status, 200, "{page}");
     assert_eq!(page["total"], json!(1));
     let decision = &page["items"][0];
     let id = decision["id"].as_str().unwrap().to_owned();
     assert!(id.starts_with("dec_"), "{id}");
-    assert_eq!(decision["question"], json!("Refund order 1042 in full?"));
-    assert_eq!(decision["risk"], json!("high"));
-    assert_eq!(decision["agentPick"], json!("approve"));
-    assert_eq!(
-        decision["step"],
-        json!({ "id": "ask_review", "label": "Review the refund" })
+    crate::hosted::assert_fields(
+        &decision,
+        &[
+            ("/question", json!("Refund order 1042 in full?")),
+            ("/risk", json!("high")),
+            ("/agentPick", json!("approve")),
+            (
+                "/step",
+                json!({ "id": "ask_review", "label": "Review the refund" }),
+            ),
+            ("/run/id", json!("refund-1")),
+            ("/flow/title", json!("Approve a refund")),
+        ],
     );
-    assert_eq!(decision["run"]["id"], json!("refund-1"));
-    assert_eq!(decision["flow"]["title"], json!("Approve a refund"));
     assert_eq!(
         decision["expiresAtMs"].as_u64().unwrap() - decision["requestedAtMs"].as_u64().unwrap(),
         86_400_000
@@ -187,7 +147,7 @@ fn a_decider_decides_once_and_the_run_moves_on() {
         decision["options"][0]["effect"],
         json!({ "action": "ops.refund.approve" })
     );
-    let (_, read) = get(&cell, "/v1/runs/refund-1", "", ADMIN);
+    let (_, read) = cell.get("/v1/runs/refund-1", "", ADMIN);
     assert_eq!(
         read["decision"],
         json!({ "id": id, "expiresAtMs": decision["expiresAtMs"] })
@@ -195,7 +155,8 @@ fn a_decider_decides_once_and_the_run_moves_on() {
 
     // A non-decider sees no decision, and the badge count is 0 for it.
     assert_eq!(
-        get(&cell, "/v1/decisions", "&state=pending&limit=0", MEMBER).1,
+        cell.get("/v1/decisions", "&state=pending&limit=0", MEMBER)
+            .1,
         json!({ "items": [], "total": 0, "nextCursor": null, "serverNowMs": page["serverNowMs"] })
     );
     let answer = json!({ "choice": "approve", "note": "Within policy", "idempotencyKey": "k-1" });
@@ -211,12 +172,14 @@ fn a_decider_decides_once_and_the_run_moves_on() {
 
     let (status, decided) = decide(&cell, &id, ADMIN, &answer, NOW);
     assert_eq!(status, 200, "{decided}");
-    assert_eq!(decided["outcome"], json!("decided"));
-    assert_eq!(decided["decision"]["choice"], json!("approve"));
-    assert_eq!(decided["decision"]["decidedBy"], json!("you"));
-    assert_eq!(
-        decided["run"],
-        json!({ "id": "refund-1", "state": "completed" })
+    crate::hosted::assert_fields(
+        &decided,
+        &[
+            ("/outcome", json!("decided")),
+            ("/decision/choice", json!("approve")),
+            ("/decision/decidedBy", json!("you")),
+            ("/run", json!({ "id": "refund-1", "state": "completed" })),
+        ],
     );
 
     // The same key and body replays the same commit; another body conflicts.
@@ -234,12 +197,17 @@ fn a_decider_decides_once_and_the_run_moves_on() {
     // A second decider learns who was first, and what, since it reads the run.
     let (status, resolved) = decide(&cell, &id, OWNER, &other, NOW);
     assert_eq!(status, 409, "{resolved}");
-    assert_eq!(resolved["code"], json!("decision.resolved"));
-    assert_eq!(resolved["resolution"]["resolution"], json!("decided"));
-    assert_eq!(resolved["resolution"]["by"], json!("another decider"));
-    assert_eq!(resolved["resolution"]["choice"], json!("approve"));
+    crate::hosted::assert_fields(
+        &resolved,
+        &[
+            ("/code", json!("decision.resolved")),
+            ("/resolution/resolution", json!("decided")),
+            ("/resolution/by", json!("another decider")),
+            ("/resolution/choice", json!("approve")),
+        ],
+    );
 
-    let (_, done) = get(&cell, "/v1/runs/refund-1", "", MEMBER);
+    let (_, done) = cell.get("/v1/runs/refund-1", "", MEMBER);
     assert_eq!(done["terminal"], json!(true));
     assert_eq!(done["decision"], Value::Null);
     let kinds: Vec<&str> = done["steps"]
@@ -250,7 +218,7 @@ fn a_decider_decides_once_and_the_run_moves_on() {
         .collect();
     assert_eq!(kinds, ["decide", "succeed"], "{done}");
     assert_eq!(
-        get(&cell, "/v1/decisions", "&state=pending", ADMIN).1["total"],
+        cell.get("/v1/decisions", "&state=pending", ADMIN).1["total"],
         json!(0)
     );
 }
@@ -260,7 +228,7 @@ fn a_decider_decides_once_and_the_run_moves_on() {
 fn a_bad_choice_or_note_is_refused_and_records_nothing() {
     let cell = cell();
     start(&cell, "refund-2");
-    let (_, page) = get(&cell, "/v1/decisions", "&state=pending", ADMIN);
+    let (_, page) = cell.get("/v1/decisions", "&state=pending", ADMIN);
     let id = page["items"][0]["id"].as_str().unwrap().to_owned();
     let (status, unknown) = decide(
         &cell,
@@ -290,7 +258,7 @@ fn a_bad_choice_or_note_is_refused_and_records_nothing() {
         (422, &json!("decision.note_too_long"))
     );
     assert_eq!(
-        get(&cell, "/v1/decisions", "&state=pending", ADMIN).1["total"],
+        cell.get("/v1/decisions", "&state=pending", ADMIN).1["total"],
         json!(1)
     );
 }
@@ -301,7 +269,7 @@ fn a_bad_choice_or_note_is_refused_and_records_nothing() {
 fn an_expired_decision_is_gone() {
     let cell = cell();
     start(&cell, "refund-3");
-    let (_, page) = get(&cell, "/v1/decisions", "&state=pending", ADMIN);
+    let (_, page) = cell.get("/v1/decisions", "&state=pending", ADMIN);
     let id = page["items"][0]["id"].as_str().unwrap().to_owned();
     let later = NOW + 2 * 86_400;
     let (status, expired) = decide(
@@ -356,7 +324,7 @@ fn decision_law_refusal_discloses_reason_by_policy_and_stamps_decided_at() {
     let cell = cell_with(&patched);
 
     start(&cell, "refund-law-1");
-    let (_, page) = get(&cell, "/v1/decisions", "&state=pending", ADMIN);
+    let (_, page) = cell.get("/v1/decisions", "&state=pending", ADMIN);
     let id = page["items"][0]["id"].as_str().unwrap().to_owned();
 
     let answer = json!({ "choice": "approve", "idempotencyKey": "k-law-1" });
@@ -364,17 +332,16 @@ fn decision_law_refusal_discloses_reason_by_policy_and_stamps_decided_at() {
     // evaluated values, since the decider law could not be evaluated) and `decidedAt`.
     let (status, admin_refusal) = decide(&cell, &id, ADMIN, &answer, NOW);
     assert_eq!(status, 403, "{admin_refusal}");
-    assert_eq!(admin_refusal["code"], json!("decision.law_not_satisfied"));
-    assert_eq!(admin_refusal["decidedAt"], json!("2027-01-15T08:00:00Z"));
-    assert_eq!(
-        admin_refusal["reason"]["law"],
-        json!("ops.refund.finance_limit")
+    crate::hosted::assert_fields(
+        &admin_refusal,
+        &[
+            ("/code", json!("decision.law_not_satisfied")),
+            ("/decidedAt", json!("2027-01-15T08:00:00Z")),
+            ("/reason/law", json!("ops.refund.finance_limit")),
+            ("/reason/subject", json!(format!("decision/{id}"))),
+            ("/reason/values", json!({})),
+        ],
     );
-    assert_eq!(
-        admin_refusal["reason"]["subject"],
-        json!(format!("decision/{id}"))
-    );
-    assert_eq!(admin_refusal["reason"]["values"], json!({}));
 
     // Member lacks refusal-detail disclosure: `reason` is redacted (`null`),
     // explanation is replaced with the unproven-detail message, `decidedAt` stays.
@@ -478,7 +445,7 @@ fn flow_decision_refusal_disclosure_binds_solely_to_decision_action() {
     install(&cell, &patched);
 
     start(&cell, "refund-law-2");
-    let (_, page) = get(&cell, "/v1/decisions", "&state=pending", ADMIN);
+    let (_, page) = cell.get("/v1/decisions", "&state=pending", ADMIN);
     let id = page["items"][0]["id"].as_str().unwrap().to_owned();
     let answer = json!({ "choice": "approve", "idempotencyKey": "k-law-2" });
     let (status, refused) = decide(&cell, &id, ADMIN, &answer, NOW);
@@ -504,7 +471,7 @@ fn flow_result_turn_refusal_preserves_422_and_discloses_no_operands() {
     let cell = cell_with(&patched);
 
     start(&cell, "refund-limit-1");
-    let (_, page) = get(&cell, "/v1/decisions", "&state=pending", ADMIN);
+    let (_, page) = cell.get("/v1/decisions", "&state=pending", ADMIN);
     let id = page["items"][0]["id"].as_str().unwrap().to_owned();
     let answer = json!({ "choice": "approve", "idempotencyKey": "k-limit-1" });
     let (status, refused) = decide(&cell, &id, ADMIN, &answer, NOW);
@@ -519,13 +486,13 @@ fn studio_decision_and_run_documents_match_the_served_routes() {
     let cell = cell();
     let run_id = "refund-studio";
     let start_body = json!({ "flow": FLOW_ID, "runId": run_id });
-    let started = post(&cell, "/v1/runs", MEMBER, &start_body);
-    let started_again = post(&cell, "/v1/runs", MEMBER, &start_body);
-    let page = get(&cell, "/v1/decisions", "&state=pending", ADMIN);
+    let started = cell.post("/v1/runs", MEMBER, &start_body);
+    let started_again = cell.post("/v1/runs", MEMBER, &start_body);
+    let page = cell.get("/v1/decisions", "&state=pending", ADMIN);
     let id = page.1["items"][0]["id"].as_str().unwrap();
     let decide_path = format!("/v1/decisions/{id}:decide");
     let run_path = format!("/v1/runs/{run_id}");
-    let read = get(&cell, &run_path, "", ADMIN);
+    let read = cell.get(&run_path, "", ADMIN);
     let answer = json!({ "choice": "approve", "idempotencyKey": "studio" });
     let refuse = |choice, note: String| {
         decide(
@@ -558,7 +525,7 @@ fn studio_decision_and_run_documents_match_the_served_routes() {
     let resolved = decide(&cell, id, OWNER, &other, NOW);
 
     start(&cell, "refund-expired");
-    let (_, expiring) = get(&cell, "/v1/decisions", "&state=pending", ADMIN);
+    let (_, expiring) = cell.get("/v1/decisions", "&state=pending", ADMIN);
     let expired = decide(
         &cell,
         expiring["items"][0]["id"].as_str().unwrap(),
@@ -587,7 +554,7 @@ fn studio_decision_and_run_documents_match_the_served_routes() {
     let foreign = "orgId=foreign&environmentId=analytics";
     let actual = json!({
         "page": envelope(page),
-        "requested": envelope(get(&cell, "/v1/decisions:requested", "", ADMIN)),
+        "requested": envelope(cell.get("/v1/decisions:requested", "", ADMIN)),
         "decided": envelope(decided),
         "replayed": envelope(replayed),
         "decisionDenied": envelope(call(&cell, "GET", "/v1/decisions", &format!("{foreign}&state=pending"), ADMIN, "", NOW)),
@@ -603,10 +570,10 @@ fn studio_decision_and_run_documents_match_the_served_routes() {
         "runStarted": envelope(started),
         "runReplayed": envelope(started_again),
         "runRead": envelope(read),
-        "runCompleted": envelope(get(&cell, &run_path, "", ADMIN)),
+        "runCompleted": envelope(cell.get(&run_path, "", ADMIN)),
         "runDenied": envelope(call(&cell, "GET", &run_path, foreign, ADMIN, "", NOW)),
         "runStartDenied": envelope(call(&cell, "POST", "/v1/runs", foreign, MEMBER, &start_body.to_string(), NOW)),
-        "runMissing": envelope(get(&cell, "/v1/runs/absent", "", ADMIN)),
+        "runMissing": envelope(cell.get("/v1/runs/absent", "", ADMIN)),
     });
     let fixture_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../apps/studio/test/fixtures/decision-run.json");

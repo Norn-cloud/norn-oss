@@ -26,10 +26,10 @@
     reason = "provisioning correspondence"
 )]
 
+use crate::hosted::request as http_request;
+use crate::hosted::{ISSUER, NOW, bearer, json_of, jwks, scope, scope_query as query};
 use std::path::{Path, PathBuf};
 
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use ed25519_dalek::{Signer, SigningKey};
 use norn_api::provision::{self, MAX_PROVISION_BYTES, PROVISION_PATH, TrustedBase};
 use norn_api::scope::CellScope;
 use norn_cell::StoreOptions;
@@ -44,10 +44,8 @@ use norn_cell_do::tenant::Tenant;
 use norn_cell_do::{base, seed};
 use serde_json::{Value, json};
 
-const ISSUER: &str = "https://studio-preview.example";
 /// A stage lineage key, as the deployed host passes one.
 const LINEAGE_KEY: [u8; 32] = [7; 32];
-const NOW: u64 = 1_800_000_000;
 /// The recorded three-systems set: its artifacts outside the reserved
 /// namespaces are a tenant's submission.
 const RECORDED: &str =
@@ -84,37 +82,9 @@ fn plain() -> Vec<String> {
 
 // ------------------------------------------------------------------ tokens
 
-pub(crate) fn key() -> SigningKey {
-    SigningKey::from_bytes(&[1; 32])
-}
-
-pub(crate) fn jwks() -> String {
-    json!({ "keys": [{ "kty": "OKP", "crv": "Ed25519", "alg": "EdDSA", "kid": "k1",
-                       "x": URL_SAFE_NO_PAD.encode(key().verifying_key().as_bytes()) }] })
-    .to_string()
-}
-
-pub(crate) fn sign_bearer(claims: &serde_json::Value) -> String {
-    let head = URL_SAFE_NO_PAD.encode(json!({ "alg": "EdDSA", "kid": "k1" }).to_string());
-    let body = URL_SAFE_NO_PAD.encode(claims.to_string());
-    let signature = key().sign(format!("{head}.{body}").as_bytes());
-    format!(
-        "Bearer {head}.{body}.{}",
-        URL_SAFE_NO_PAD.encode(signature.to_bytes())
-    )
-}
-
 /// A host token for `role` in `org`, signed by the pinned issuer.
 fn token(kind: &str, org: &str, role: &str) -> String {
-    let amr = if kind == "service" {
-        "api_key"
-    } else {
-        "password"
-    };
-    let claims = json!({ "iss": ISSUER, "aud": "norn-host", "sub": format!("{role}-of-{org}"),
-            "iat": NOW - 10, "exp": NOW + 290,
-            "norn": { "kind": kind, "org": org, "role": role, "amr": amr } });
-    sign_bearer(&claims)
+    bearer(kind, org, role, &format!("{role}-of-{org}"), false)
 }
 
 fn user(org: &str, role: &str) -> String {
@@ -129,35 +99,13 @@ struct Cell<E: SqlEngine> {
     tokens: TokenPrincipals,
 }
 
-fn scope(org: &str, environment: &str) -> CellScope {
-    CellScope {
-        org_id: org.into(),
-        environment_id: environment.into(),
-    }
-}
-
-fn query(scope: &CellScope) -> String {
-    format!(
-        "orgId={}&environmentId={}",
-        scope.org_id, scope.environment_id
-    )
-}
-
 fn with_engine<E: SqlEngine + 'static>(
     scope: &CellScope,
     open: impl Fn() -> Result<E, String> + 'static,
 ) -> Result<Cell<E>, String> {
     // As wasm.rs builds a deployed tenant: with the stage's lineage key, so
     // every route sees the receipt-handle runtime a deployed cell has.
-    let tenant = Tenant::open(
-        scope.clone(),
-        &DEMO_GRANTS,
-        Box::new(open),
-        Some(&LINEAGE_KEY),
-    )
-    .map_err(|error| error.to_string())?;
-    let tokens = TokenPrincipals::new(ISSUER, &jwks(), scope.clone(), tenant.caller(), NOW)
-        .map_err(|refusal| refusal.code)?;
+    let (tenant, tokens) = crate::hosted::open_tenant(scope, open, Some(&LINEAGE_KEY))?;
     Ok(Cell { tenant, tokens })
 }
 
@@ -183,19 +131,8 @@ fn call<E: SqlEngine>(
 ) -> Response {
     cell.tenant.handle(
         &cell.tokens,
-        &Request {
-            method,
-            path,
-            query,
-            authorization,
-            now: NOW,
-            body,
-        },
+        &http_request(method, path, query, authorization, NOW, body),
     )
-}
-
-fn json_of(response: &Response) -> Value {
-    serde_json::from_str(&response.body).unwrap()
 }
 
 fn code(response: &Response) -> String {
@@ -247,14 +184,7 @@ fn definitions_at<E: SqlEngine>(
     let query = query(cell.tenant.scope());
     cell.tenant.handle(
         &cell.tokens,
-        &Request {
-            method: "GET",
-            path: "/v1/definitions",
-            query: &query,
-            authorization,
-            now,
-            body: "",
-        },
+        &http_request("GET", "/v1/definitions", &query, authorization, now, ""),
     )
 }
 
@@ -368,25 +298,25 @@ fn only_the_owner_of_the_scopes_organization_provisions_it() {
     // at the same instant, with `decidedAt` reflecting the request clock.
     let late = cell.tenant.handle(
         &cell.tokens,
-        &Request {
-            method: "POST",
-            path: PROVISION_PATH,
-            query: &query(&scope),
-            authorization: Some(&owner),
-            now: NOW + 400,
-            body: &body,
-        },
+        &http_request(
+            "POST",
+            PROVISION_PATH,
+            &query(&scope),
+            Some(&owner),
+            NOW + 400,
+            &body,
+        ),
     );
     let anonymous_late = cell.tenant.handle(
         &cell.tokens,
-        &Request {
-            method: "POST",
-            path: PROVISION_PATH,
-            query: &query(&scope),
-            authorization: None,
-            now: NOW + 400,
-            body: &body,
-        },
+        &http_request(
+            "POST",
+            PROVISION_PATH,
+            &query(&scope),
+            None,
+            NOW + 400,
+            &body,
+        ),
     );
     assert_eq!(late, anonymous_late);
     let mut late_doc = json_of(&late);
@@ -666,14 +596,14 @@ fn an_identical_retry_replays_and_a_different_one_refuses() {
     let provision_at = |cell: &mut Cell<NativeEngine>, body: &str, now: u64| {
         cell.tenant.handle(
             &cell.tokens,
-            &Request {
-                method: "POST",
-                path: PROVISION_PATH,
-                query: &query(&scope),
-                authorization: Some(&owner),
+            &http_request(
+                "POST",
+                PROVISION_PATH,
+                &query(&scope),
+                Some(&owner),
                 now,
                 body,
-            },
+            ),
         )
     };
     let replayed = |cell: &mut Cell<NativeEngine>, now: u64| {
@@ -1748,14 +1678,7 @@ fn a_runtime_defined_type_survives_a_restart() {
 
 /// A request as the Worker hands it to the cell's connect routes.
 fn post<'a>(path: &'a str, query: &'a str, authorization: &'a str, body: &'a str) -> Request<'a> {
-    Request {
-        method: "POST",
-        path,
-        query,
-        authorization: Some(authorization),
-        now: NOW,
-        body,
-    }
+    http_request("POST", path, query, Some(authorization), NOW, body)
 }
 
 /// UPLOAD-RECORD-2: a caller's recorded export never lands the cell's

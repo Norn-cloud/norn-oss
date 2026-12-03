@@ -26,41 +26,24 @@
     reason = "route correspondence"
 )]
 
+use crate::hosted::request as http_request;
+use crate::hosted::{NOW, PROD_SCOPE as QUERY, bearer, file_tenant, prod_scope as scope};
 use std::path::{Path, PathBuf};
 
 use norn_api::provision::PROVISION_PATH;
-use norn_api::scope::CellScope;
-use norn_cell::StoreOptions;
 use norn_cell::engine::NativeEngine;
-use norn_cell_do::base;
 use norn_cell_do::connect::Connect;
-use norn_cell_do::policy::DEMO_GRANTS;
 use norn_cell_do::principal::TokenPrincipals;
-use norn_cell_do::server::{Request, Response};
+use norn_cell_do::server::Response;
 use norn_cell_do::tenant::Tenant;
 use serde_json::{Value, json};
 
-const ISSUER: &str = "https://studio-preview.example";
-const NOW: u64 = 1_800_000_000;
-const QUERY: &str = "orgId=org_a&environmentId=prod";
 const LINES_LAW: &str = "canon.ItemizedDocument.total_matches_lines";
 const LEDGER_LAW: &str = "docs.ScannedDocument.total_matches_ledger";
 const HANDLE_KEY: [u8; 32] = [7; 32];
 
-use super::provision::{jwks, sign_bearer};
-
 fn user(role: &str) -> String {
-    let claims = json!({ "iss": ISSUER, "aud": "norn-host", "sub": format!("user-{role}"),
-            "iat": NOW - 10, "exp": NOW + 290,
-            "norn": { "kind": "user", "org": "org_a", "role": role, "amr": "password" } });
-    sign_bearer(&claims)
-}
-
-fn scope() -> CellScope {
-    CellScope {
-        org_id: "org_a".into(),
-        environment_id: "prod".into(),
-    }
+    bearer("user", "org_a", role, &format!("user-{role}"), false)
 }
 
 fn root() -> PathBuf {
@@ -143,14 +126,7 @@ impl Cell {
     fn send(&mut self, method: &str, path: &str, auth: &str, body: &str) -> Response {
         self.tenant.handle(
             &self.tokens,
-            &Request {
-                method,
-                path,
-                query: QUERY,
-                authorization: Some(auth),
-                now: NOW,
-                body,
-            },
+            &http_request(method, path, QUERY, Some(auth), NOW, body),
         )
     }
 
@@ -171,22 +147,15 @@ fn loaded(path: &Path, marked: bool) -> Cell {
 /// [`loaded`] with the connections `sources` (`NORN_SOURCES`) and `extra`
 /// artifacts provisioned after the pack; the cell's connect module too.
 fn loaded_with(path: &Path, marked: bool, sources: &str, extra: &[Value]) -> (Cell, Connect) {
-    let file = path.to_owned();
-    let tenant = Tenant::open(
-        scope(),
-        &DEMO_GRANTS,
-        Box::new(move || {
-            NativeEngine::open(&file, StoreOptions::default()).map_err(|error| error.to_string())
-        }),
-        Some(&HANDLE_KEY),
-    )
-    .unwrap();
-    let tokens = TokenPrincipals::new(ISSUER, &jwks(), scope(), tenant.caller(), NOW).unwrap();
+    let (tenant, tokens) = file_tenant(path, &scope(), Some(&HANDLE_KEY)).unwrap();
     let mut cell = Cell { tenant, tokens };
-    let body = json!({
-        "baseSha256": base::trusted_base().unwrap().sha256(),
-        "artifacts": documents(marked).into_iter().chain(extra.iter().cloned()).collect::<Vec<_>>(),
-    })
+    let body = crate::hosted::submission(
+        &documents(marked)
+            .into_iter()
+            .chain(extra.iter().cloned())
+            .collect::<Vec<_>>(),
+    )
+    .unwrap()
     .to_string();
     let provisioned = cell.send("POST", PROVISION_PATH, &user("owner"), &body);
     assert_eq!(provisioned.status, 200, "{}", provisioned.body);
@@ -202,14 +171,14 @@ fn loaded_with(path: &Path, marked: bool, sources: &str, extra: &[Value]) -> (Ce
     let scans = std::fs::read_to_string(root().join("fixtures/documents/scans.snapshot.json"))
         .expect("snapshot");
     let admin = user("admin");
-    let request = Request {
-        method: "POST",
-        path: "/v1/observations:load",
-        query: QUERY,
-        authorization: Some(&admin),
-        now: NOW,
-        body: &scans,
-    };
+    let request = http_request(
+        "POST",
+        "/v1/observations:load",
+        QUERY,
+        Some(&admin),
+        NOW,
+        &scans,
+    );
     let routed = connect
         .route(
             cell.tenant.serving_host(),
@@ -263,15 +232,17 @@ fn held_back_records_are_grouped_by_law_with_the_fix_only_for_who_may_make_it() 
     );
     assert!(lines["count"].as_u64().unwrap() >= 1, "{lines}");
     let record = listed(lines, "SCAN-INV-1042").expect("INV-1042 is held by the lines law");
-    assert_eq!(
-        record["target"],
-        "/sources/docs.ScannedDocument/SCAN-INV-1042"
+    crate::hosted::assert_fields(
+        &record,
+        &[
+            (
+                "/target",
+                json!("/sources/docs.ScannedDocument/SCAN-INV-1042"),
+            ),
+            ("/finding/words", json!("total 720.00 ≠ lines 72.00")),
+            ("/values/total", json!(720)),
+        ],
     );
-    assert_eq!(
-        record["finding"]["words"], "total 720.00 ≠ lines 72.00",
-        "{record}"
-    );
-    assert_eq!(record["values"]["total"], json!(720), "{record}");
     let fix = &record["suggestedFix"];
     assert_eq!(fix["actionId"], "docs.scanned_document.correct", "{record}");
     assert_eq!(fix["label"], "Use 72.00", "{record}");
@@ -373,26 +344,18 @@ fn a_marked_name_is_a_pseudonym_for_every_caller_and_the_fix_stays() {
     );
     assert_eq!(record["masked"]["vendor"]["mode"], "pseudonym", "{record}");
     // The total and its lines are unmarked, so the fix is still derived.
-    assert_eq!(
-        record["finding"]["words"], "total 720.00 ≠ lines 72.00",
-        "{record}"
-    );
-    assert_eq!(
-        record["suggestedFix"]["arguments"]["total"], "72.00",
-        "{record}"
+    crate::hosted::assert_fields(
+        &record,
+        &[
+            ("/finding/words", json!("total 720.00 ≠ lines 72.00")),
+            ("/suggestedFix/arguments/total", json!("72.00")),
+        ],
     );
 }
 
 fn drive_failed_sync_route(cell: &Cell, connect: &mut Connect, admin: &str, id: &str) -> String {
     let path = format!("/v1/sources/{id}:sync");
-    let request = Request {
-        method: "POST",
-        path: &path,
-        query: QUERY,
-        authorization: Some(admin),
-        now: NOW,
-        body: "",
-    };
+    let request = http_request("POST", &path, QUERY, Some(admin), NOW, "");
     let routed = connect
         .route(
             cell.tenant.serving_host(),

@@ -36,6 +36,8 @@
     reason = "tenant isolation correspondence"
 )]
 
+use crate::hosted::request as http_request;
+use crate::hosted::{ISSUER, NOW, json_of, jwks, key, scope, scope_query as query, sign_with};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -43,7 +45,7 @@ use std::rc::Rc;
 use super::governed;
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use ed25519_dalek::{Signer, SigningKey};
+use ed25519_dalek::SigningKey;
 use norn_api::scope::CellScope;
 use norn_cell::dataset_manifest::{
     DatasetManifest, MANIFEST_VERSION, ManifestCounts, ManifestFile, ManifestSource,
@@ -55,13 +57,11 @@ use norn_cell_do::connect::Connect;
 use norn_cell_do::policy::{CallerSlot, DEMO_GRANTS};
 use norn_cell_do::principal::{PrincipalResolver, TokenPrincipals};
 use norn_cell_do::seed;
-use norn_cell_do::server::{Request, Response, Route};
+use norn_cell_do::server::{Response, Route};
 use norn_cell_do::tenant::{ACCESS_DECIDE_PATH, Gate, Served, Tenant};
 use serde_json::{Value, json};
 
-const ISSUER: &str = "https://studio-preview.example";
 const LINEAGE_KEY: [u8; 32] = [7; 32];
-const NOW: u64 = 1_800_000_000;
 /// An item only tenant B holds.
 const B_ITEM: &str = "B-ONLY-ITEM-7";
 
@@ -122,16 +122,6 @@ impl SqlEngine for Counting {
 
 // ------------------------------------------------------------------ tokens
 
-fn key() -> SigningKey {
-    SigningKey::from_bytes(&[1; 32])
-}
-
-fn jwks() -> String {
-    json!({ "keys": [{ "kty": "OKP", "crv": "Ed25519", "alg": "EdDSA", "kid": "k1",
-                       "x": URL_SAFE_NO_PAD.encode(key().verifying_key().as_bytes()) }] })
-    .to_string()
-}
-
 fn signed(signer: &SigningKey, kind: &str, org: &str, role: &str) -> String {
     let amr = if kind == "service" {
         "api_key"
@@ -146,13 +136,7 @@ fn signed(signer: &SigningKey, kind: &str, org: &str, role: &str) -> String {
     }
     let claims = json!({ "iss": ISSUER, "aud": "norn-host", "sub": sub,
             "iat": NOW - 10, "exp": NOW + 290, "norn": norn });
-    let head = URL_SAFE_NO_PAD.encode(json!({ "alg": "EdDSA", "kid": "k1" }).to_string());
-    let body = URL_SAFE_NO_PAD.encode(claims.to_string());
-    let signature = signer.sign(format!("{head}.{body}").as_bytes());
-    format!(
-        "Bearer {head}.{body}.{}",
-        URL_SAFE_NO_PAD.encode(signature.to_bytes())
-    )
+    sign_with(signer, &claims)
 }
 
 fn user(org: &str, role: &str) -> String {
@@ -205,20 +189,6 @@ struct Answer {
     continued: bool,
     /// Whether the cell's next deadline moved: an alarm the host would arm.
     scheduled: bool,
-}
-
-fn scope(org: &str, environment: &str) -> CellScope {
-    CellScope {
-        org_id: org.into(),
-        environment_id: environment.into(),
-    }
-}
-
-fn query(scope: &CellScope) -> String {
-    format!(
-        "orgId={}&environmentId={}",
-        scope.org_id, scope.environment_id
-    )
 }
 
 fn connect() -> Connect {
@@ -322,14 +292,7 @@ fn send(
     let due = host.tenant.next_due().unwrap();
     host.calls.set(0);
     host.tokens.resolves.set(0);
-    let request = Request {
-        method,
-        path,
-        query,
-        authorization: auth,
-        now: NOW,
-        body,
-    };
+    let request = http_request(method, path, query, auth, NOW, body);
     let (response, continued) =
         match host
             .tenant
@@ -372,10 +335,6 @@ fn without_incident_ids(body: &str) -> String {
     }
     out.push_str(rest);
     out
-}
-
-fn json_of(response: &Response) -> Value {
-    serde_json::from_str(&response.body).unwrap()
 }
 
 /// B: the seeded demo cell, with one run waiting on its ask, and what
@@ -834,6 +793,41 @@ fn outsiders() -> &'static [Option<String>] {
         .as_slice()
 }
 
+/// Compare every request with the vacant-cell oracle. The full answer
+/// includes token checks, storage calls, engine work and scheduling.
+fn assert_outsider_matrix(
+    host: &mut Host,
+    vacant: &mut Host,
+    ids: &Ids,
+    queries: &[String],
+    private: &[&str],
+) -> usize {
+    let mut compared = 0;
+    for (method, path, body) in rows(ids) {
+        for query in queries {
+            for outsider in outsiders() {
+                let served = send(host, method, &path, query, outsider.as_deref(), &body);
+                let absent = send(vacant, method, &path, query, outsider.as_deref(), &body);
+                assert_eq!(served, absent, "{method} {path}?{query} as {outsider:?}");
+                assert_eq!(served.calls, 0, "{method} {path}?{query}");
+                assert!(
+                    !served.engine && !served.continued && !served.scheduled,
+                    "{method} {path}?{query}"
+                );
+                for &id in private {
+                    assert!(
+                        !served.response.body.contains(id),
+                        "{method} {path}?{query}: {id} in {}",
+                        served.response.body
+                    );
+                }
+                compared += 1;
+            }
+        }
+    }
+    compared
+}
+
 /// A's principals at B, on every row and query: exactly a vacant scope's
 /// answer, at the same cost, with no engine call and none of B's data.
 #[test]
@@ -859,42 +853,7 @@ fn another_tenants_principal_at_b_learns_nothing() {
         "",
     );
     assert_eq!(own.response.status, 200);
-    let mut compared = 0;
-    for (method, path, body) in rows(&ids) {
-        for query in &queries {
-            for outsider in outsiders() {
-                let served = send(&mut b, method, &path, query, outsider.as_deref(), &body);
-                let absent = send(
-                    &mut nowhere,
-                    method,
-                    &path,
-                    query,
-                    outsider.as_deref(),
-                    &body,
-                );
-                assert_eq!(served, absent, "{method} {path}?{query} as {outsider:?}");
-                assert!(
-                    !served.engine,
-                    "{method} {path}: olapd asked for an outsider"
-                );
-                assert!(
-                    !served.continued && !served.scheduled,
-                    "{method} {path}: an outsider left the host work"
-                );
-                // S2: the token is verified once, at the gate, and no
-                // storage is touched for an outsider at all.
-                assert_eq!(served.calls, 0, "{method} {path}?{query}");
-                for id in ids.private() {
-                    assert!(
-                        !served.response.body.contains(id),
-                        "{method} {path}?{query}: {id} in {}",
-                        served.response.body
-                    );
-                }
-                compared += 1;
-            }
-        }
-    }
+    let compared = assert_outsider_matrix(&mut b, &mut nowhere, &ids, &queries, &ids.private());
     assert!(compared > 4000, "{compared}");
     // B's owner still reads B, unchanged by any of it.
     assert_eq!(
@@ -943,96 +902,87 @@ fn a_member_naming_another_tenant_in_its_own_cell_learns_nothing() {
     );
     assert_eq!(warm.response.status, 200, "{}", warm.response.body);
     let elsewhere = b_ids.nowhere();
-    let pairs = [(b_ids, elsewhere)];
+    let named_rows = rows(&b_ids);
+    let absent_rows = rows(&elsewhere);
+    assert_eq!(named_rows.len(), absent_rows.len());
+    let named_scope = query(&b_ids.scope);
+    let absent_scope = query(&elsewhere.scope);
+    let at_a = query(&scope_a);
     let mut compared = 0;
     for role in ["owner", "admin", "member", "viewer"] {
         let member = user("org_a", role);
-        for (named, absent) in &pairs {
-            let named_rows = rows(named);
-            let absent_rows = rows(absent);
-            assert_eq!(named_rows.len(), absent_rows.len());
-            for ((method, path, body), (_, absent_path, absent_body)) in
-                named_rows.iter().zip(&absent_rows)
-            {
-                // B's scope against one that exists nowhere.
-                let to_b = send(
-                    &mut a,
-                    method,
-                    path,
-                    &query(&named.scope),
-                    Some(&member),
-                    body,
-                );
-                let to_none = send(
-                    &mut a,
-                    method,
-                    absent_path,
-                    &query(&absent.scope),
-                    Some(&member),
-                    absent_body,
-                );
-                assert_eq!(
-                    (
-                        to_b.response.status,
-                        named.normalized(&to_b.response.body),
-                        to_b.calls,
-                        to_b.engine
-                    ),
-                    (
-                        to_none.response.status,
-                        absent.normalized(&to_none.response.body),
-                        to_none.calls,
-                        to_none.engine
-                    ),
-                    "{role}: {method} {path}"
-                );
-                assert!(
-                    !(200..300).contains(&to_b.response.status),
-                    "{role}: {method} {path}: {}",
-                    to_b.response.body
-                );
-                compared += 1;
+        for ((method, path, body), (_, absent_path, absent_body)) in
+            named_rows.iter().zip(&absent_rows)
+        {
+            // B's scope against one that exists nowhere.
+            let to_b = send(&mut a, method, path, &named_scope, Some(&member), body);
+            let to_none = send(
+                &mut a,
+                method,
+                absent_path,
+                &absent_scope,
+                Some(&member),
+                absent_body,
+            );
+            assert_eq!(
+                (
+                    to_b.response.status,
+                    b_ids.normalized(&to_b.response.body),
+                    to_b.calls,
+                    to_b.engine
+                ),
+                (
+                    to_none.response.status,
+                    elsewhere.normalized(&to_none.response.body),
+                    to_none.calls,
+                    to_none.engine
+                ),
+                "{role}: {method} {path}"
+            );
+            assert!(
+                !(200..300).contains(&to_b.response.status),
+                "{role}: {method} {path}: {}",
+                to_b.response.body
+            );
+            compared += 1;
+        }
+        // B's ids under A's own scope, on the reads (a write under A's
+        // own scope would change A): as ids that exist nowhere.
+        for ((method, path, body), (_, absent_path, absent_body)) in
+            named_rows.iter().zip(&absent_rows)
+        {
+            let read = *method == "GET" || path.ends_with(":decide");
+            // Only the rows that name one of B's ids say anything here.
+            let names_an_id = path != absent_path || body != absent_body;
+            if !read || !names_an_id || Route::of(path).is_none() {
+                continue;
             }
-            // B's ids under A's own scope, on the reads (a write under A's
-            // own scope would change A): as ids that exist nowhere.
-            for ((method, path, body), (_, absent_path, absent_body)) in
-                named_rows.iter().zip(&absent_rows)
-            {
-                let read = *method == "GET" || path.ends_with(":decide");
-                // Only the rows that name one of B's ids say anything here.
-                let names_an_id = path != absent_path || body != absent_body;
-                if !read || !names_an_id || Route::of(path).is_none() {
-                    continue;
-                }
-                let at_a = query(&scope_a);
-                let b_id = send(&mut a, method, path, &at_a, Some(&member), body);
-                let no_id = send(
-                    &mut a,
-                    method,
-                    absent_path,
-                    &at_a,
-                    Some(&member),
-                    absent_body,
-                );
-                let unscoped = |ids: &Ids, text: &str| ids.normalized(text);
-                assert_eq!(
-                    (
-                        b_id.response.status,
-                        unscoped(named, &b_id.response.body),
-                        b_id.calls,
-                    ),
-                    (
-                        no_id.response.status,
-                        unscoped(absent, &no_id.response.body),
-                        no_id.calls,
-                    ),
-                    "{role}: {method} {path} under A's scope"
-                );
-                for id in [&named.decision, &named.run] {
-                    assert!(!b_id.response.body.contains(id.as_str()), "{role}: {path}");
-                }
-                compared += 1;
+            let b_id = send(&mut a, method, path, &at_a, Some(&member), body);
+            let no_id = send(
+                &mut a,
+                method,
+                absent_path,
+                &at_a,
+                Some(&member),
+                absent_body,
+            );
+            assert_eq!(
+                (
+                    b_id.response.status,
+                    b_ids.normalized(&b_id.response.body),
+                    b_id.calls,
+                ),
+                (
+                    no_id.response.status,
+                    elsewhere.normalized(&no_id.response.body),
+                    no_id.calls,
+                ),
+                "{role}: {method} {path} under A's scope"
+            );
+            for id in [&b_ids.decision, &b_ids.run] {
+                assert!(!b_id.response.body.contains(id.as_str()), "{role}: {path}");
             }
+            compared += 1;
         }
     }
     assert!(compared > 400, "{compared}");
@@ -1157,28 +1107,13 @@ fn an_outsider_at_a_cell_with_metrics_and_a_dataset_learns_nothing() {
         upload: "upload-b-1".into(),
         connection: "acme.main".into(),
     };
-    let mut compared = 0;
-    for (method, path, body) in rows(&ids) {
-        for query in [at_b.clone(), String::new()] {
-            for outsider in outsiders() {
-                let served = send(&mut b, method, &path, &query, outsider.as_deref(), &body);
-                let absent = send(
-                    &mut nowhere,
-                    method,
-                    &path,
-                    &query,
-                    outsider.as_deref(),
-                    &body,
-                );
-                assert_eq!(served, absent, "{method} {path}?{query} as {outsider:?}");
-                assert_eq!(served.calls, 0, "{method} {path}");
-                assert!(!served.engine && !served.continued && !served.scheduled);
-                assert!(!served.response.body.contains("b-dataset"));
-                assert!(!served.response.body.contains(&"ab".repeat(32)));
-                compared += 1;
-            }
-        }
-    }
+    let compared = assert_outsider_matrix(
+        &mut b,
+        &mut nowhere,
+        &ids,
+        &[at_b, String::new()],
+        &["b-dataset", &"ab".repeat(32)],
+    );
     assert!(compared > 1000, "{compared}");
 }
 
@@ -1198,14 +1133,7 @@ fn the_storage_free_gate_answers_outsiders_as_the_cell_does() {
     let mut compared = 0;
     for (method, path, body) in rows(&ids) {
         for outsider in outsiders() {
-            let request = Request {
-                method,
-                path: &path,
-                query: &at_b,
-                authorization: outsider.as_deref(),
-                now: NOW,
-                body: &body,
-            };
+            let request = http_request(method, &path, &at_b, outsider.as_deref(), NOW, &body);
             tokens.resolves.set(0);
             let gated = gate
                 .outsider::<Counting>(&tokens, &request)
@@ -1229,14 +1157,14 @@ fn the_storage_free_gate_answers_outsiders_as_the_cell_does() {
     }
     assert!(compared > 500, "{compared}");
     let owner = user(&ids.scope.org_id, "owner");
-    let request = Request {
-        method: "GET",
-        path: "/v1/objects/canon.Item",
-        query: &at_b,
-        authorization: Some(&owner),
-        now: NOW,
-        body: "",
-    };
+    let request = http_request(
+        "GET",
+        "/v1/objects/canon.Item",
+        &at_b,
+        Some(&owner),
+        NOW,
+        "",
+    );
     assert!(gate.outsider::<Counting>(&tokens, &request).is_none());
 }
 

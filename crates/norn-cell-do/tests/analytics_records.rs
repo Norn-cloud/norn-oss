@@ -143,14 +143,14 @@ fn load_dataset(
         principals,
         transport,
         Some(uploads),
-        &server::Request {
-            method: "POST",
-            path: "/v1/datasets:load",
-            query: SCOPE,
-            authorization: ADMIN,
-            now: 0,
-            body: &json!({"uploadId": upload_id, "objectType": object_type}).to_string(),
-        },
+        &crate::hosted::request(
+            "POST",
+            "/v1/datasets:load",
+            SCOPE,
+            ADMIN,
+            0,
+            &json!({"uploadId": upload_id, "objectType": object_type}).to_string(),
+        ),
     )
     .expect("load route")
 }
@@ -163,14 +163,7 @@ fn get(
     path: &str,
     query: &str,
 ) -> (server::Response, bool) {
-    let request = server::Request {
-        method: "GET",
-        path,
-        query,
-        authorization: who,
-        now: 0,
-        body: "",
-    };
+    let request = crate::hosted::request("GET", path, query, who, 0, "");
     match server::analytics(host, principals, transport, None, &request) {
         Some(answered) => (answered, true),
         None => (server::handle(host, principals, &request), false),
@@ -918,14 +911,7 @@ fn dataset_markings_enforce_post_load_additions_and_profile_refusal() {
         &host,
         &principals,
         Some(q_v1),
-        &server::Request {
-            method: "GET",
-            path: "/v1/questions:metrics",
-            query: SCOPE,
-            authorization: ADMIN,
-            now: 0,
-            body: "",
-        },
+        &crate::hosted::request("GET", "/v1/questions:metrics", SCOPE, ADMIN, 0, ""),
     );
     assert_eq!(listed.status, 200, "{}", listed.body);
     let listed_doc: Value = serde_json::from_str(&listed.body).unwrap();
@@ -954,14 +940,14 @@ fn dataset_markings_enforce_post_load_additions_and_profile_refusal() {
         &host,
         &principals,
         Some(q_v1),
-        &server::Request {
-            method: "POST",
-            path: "/v1/questions:evaluate",
-            query: SCOPE,
-            authorization: ADMIN,
-            now: 0,
-            body: &question_body,
-        },
+        &crate::hosted::request(
+            "POST",
+            "/v1/questions:evaluate",
+            SCOPE,
+            ADMIN,
+            0,
+            &question_body,
+        ),
     );
     assert_eq!(answer_v1.status, 200, "{}", answer_v1.body);
 
@@ -1094,14 +1080,14 @@ fn dataset_markings_enforce_post_load_additions_and_profile_refusal() {
         &principals,
         &PanicTransport,
         None,
-        &server::Request {
-            method: "GET",
-            path: "/v1/objects/upload.Contacts:profile",
-            query: SCOPE,
-            authorization: ADMIN,
-            now: 0,
-            body: "",
-        },
+        &crate::hosted::request(
+            "GET",
+            "/v1/objects/upload.Contacts:profile",
+            SCOPE,
+            ADMIN,
+            0,
+            "",
+        ),
     )
     .expect("profile route");
     assert_eq!(profile_v2.status, 403, "{}", profile_v2.body);
@@ -1119,14 +1105,14 @@ fn dataset_markings_enforce_post_load_additions_and_profile_refusal() {
         &host,
         &principals,
         Some(q_v2),
-        &server::Request {
-            method: "POST",
-            path: "/v1/questions:evaluate",
-            query: SCOPE,
-            authorization: ADMIN,
-            now: 0,
-            body: &question_body,
-        },
+        &crate::hosted::request(
+            "POST",
+            "/v1/questions:evaluate",
+            SCOPE,
+            ADMIN,
+            0,
+            &question_body,
+        ),
     );
     assert_eq!(answer_v2.status, 422, "{}", answer_v2.body);
     assert_eq!(
@@ -1140,14 +1126,14 @@ fn dataset_markings_enforce_post_load_additions_and_profile_refusal() {
         &principals,
         &PanicTransport,
         None,
-        &server::Request {
-            method: "GET",
-            path: "/v1/objects/upload.Contacts:export",
-            query: &format!("{SCOPE}&columns=score"),
-            authorization: ADMIN,
-            now: 0,
-            body: "",
-        },
+        &crate::hosted::request(
+            "GET",
+            "/v1/objects/upload.Contacts:export",
+            &format!("{SCOPE}&columns=score"),
+            ADMIN,
+            0,
+            "",
+        ),
     )
     .expect("export route");
     assert_eq!(export_v2.status, 403, "{}", export_v2.body);
@@ -1257,14 +1243,14 @@ fn profile_refuses_load_time_marked_dataset_and_stays_monotone() {
         &principals,
         &PanicTransport,
         None,
-        &server::Request {
-            method: "GET",
-            path: "/v1/objects/test.Customer:profile",
-            query: SCOPE,
-            authorization: ADMIN,
-            now: 0,
-            body: "",
-        },
+        &crate::hosted::request(
+            "GET",
+            "/v1/objects/test.Customer:profile",
+            SCOPE,
+            ADMIN,
+            0,
+            "",
+        ),
     )
     .expect("profile route");
     assert_eq!(profile_marked.status, 403, "{}", profile_marked.body);
@@ -1279,14 +1265,14 @@ fn profile_refuses_load_time_marked_dataset_and_stays_monotone() {
         &principals,
         &PanicTransport,
         None,
-        &server::Request {
-            method: "GET",
-            path: "/v1/objects/test.Customer:profile",
-            query: "orgId=org_other&environmentId=dev",
-            authorization: ADMIN,
-            now: 0,
-            body: "",
-        },
+        &crate::hosted::request(
+            "GET",
+            "/v1/objects/test.Customer:profile",
+            "orgId=org_other&environmentId=dev",
+            ADMIN,
+            0,
+            "",
+        ),
     )
     .expect("profile route");
     assert_eq!(denied.status, 403, "{}", denied.body);
@@ -1312,14 +1298,14 @@ fn profile_refuses_load_time_marked_dataset_and_stays_monotone() {
         &principals_unmarked,
         &PanicTransport,
         None,
-        &server::Request {
-            method: "GET",
-            path: "/v1/objects/test.Customer:profile",
-            query: SCOPE,
-            authorization: ADMIN,
-            now: 0,
-            body: "",
-        },
+        &crate::hosted::request(
+            "GET",
+            "/v1/objects/test.Customer:profile",
+            SCOPE,
+            ADMIN,
+            0,
+            "",
+        ),
     )
     .expect("profile route");
     assert_eq!(profile_monotone.status, 403, "{}", profile_monotone.body);

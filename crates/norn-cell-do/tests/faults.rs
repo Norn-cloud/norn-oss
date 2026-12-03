@@ -39,6 +39,7 @@
     reason = "fault simulator"
 )]
 
+use crate::hosted::request as http_request;
 use std::path::Path;
 
 use norn_api::definition_routes::DefinitionKinds;
@@ -303,14 +304,7 @@ fn render(req: Req) -> (&'static str, String, String, String) {
 
 fn call<E: SqlEngine>(cell: &Cell<E>, req: Req) -> Response {
     let (method, path, query, body) = render(req);
-    let request = server::Request {
-        method,
-        path: &path,
-        query: &query,
-        authorization: ADMIN,
-        now: NOW,
-        body: &body,
-    };
+    let request = http_request(method, &path, &query, ADMIN, NOW, &body);
     without_incident(server::handle_all(
         &cell.host,
         &cell.principals,

@@ -18,25 +18,21 @@
     reason = "hosted reopen correspondence"
 )]
 
+use crate::hosted::request as http_request;
+use crate::hosted::{NOW, PROD_SCOPE as QUERY, bearer, file_tenant, json_of, prod_scope as scope};
 use std::path::{Path, PathBuf};
 
 use norn_api::cell_definitions::APPLY_PATH;
 use norn_api::provision::PROVISION_PATH;
-use norn_api::scope::CellScope;
-use norn_cell::StoreOptions;
 use norn_cell::engine::NativeEngine;
 use norn_cell_do::base;
 use norn_cell_do::connect::Connect;
-use norn_cell_do::policy::DEMO_GRANTS;
 use norn_cell_do::principal::TokenPrincipals;
-use norn_cell_do::server::{Request, Response};
+use norn_cell_do::server::Response;
 use norn_cell_do::tenant::Tenant;
 use serde_json::{Value, json};
 
-const ISSUER: &str = "https://studio-preview.example";
-const NOW: u64 = 1_800_000_000;
 const HANDLE_KEY: [u8; 32] = [7; 32];
-const QUERY: &str = "orgId=org_a&environmentId=prod";
 const MAPPING: &str = "rehearsal.applications.mapping";
 const APPLICATION: &str = "rehearsal.Application";
 /// The pack after the migration (the incident's rev 16).
@@ -59,20 +55,8 @@ fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-use super::provision::{jwks, sign_bearer};
-
 fn user(role: &str) -> String {
-    let claims = json!({ "iss": ISSUER, "aud": "norn-host", "sub": format!("{role}-of-org_a"),
-            "iat": NOW - 10, "exp": NOW + 290,
-            "norn": { "kind": "user", "org": "org_a", "role": role, "amr": "password" } });
-    sign_bearer(&claims)
-}
-
-fn scope() -> CellScope {
-    CellScope {
-        org_id: "org_a".into(),
-        environment_id: "prod".into(),
-    }
+    bearer("user", "org_a", role, &format!("{role}-of-org_a"), false)
 }
 
 /// The migrated pack (rev 16).
@@ -191,18 +175,7 @@ struct Cell {
 
 impl Cell {
     fn opened(path: &Path) -> Self {
-        let file = path.to_owned();
-        let tenant = Tenant::open(
-            scope(),
-            &DEMO_GRANTS,
-            Box::new(move || {
-                NativeEngine::open(&file, StoreOptions::default())
-                    .map_err(|error| error.to_string())
-            }),
-            Some(&HANDLE_KEY),
-        )
-        .unwrap();
-        let tokens = TokenPrincipals::new(ISSUER, &jwks(), scope(), tenant.caller(), NOW).unwrap();
+        let (tenant, tokens) = file_tenant(path, &scope(), Some(&HANDLE_KEY)).unwrap();
         let vars = json!({
             "NORN_S3_ENDPOINT": "https://storage.example.test",
             "NORN_S3_BUCKET": "uploads-bucket",
@@ -221,14 +194,7 @@ impl Cell {
     fn call(&mut self, method: &str, path: &str, body: &str) -> Response {
         self.tenant.handle(
             &self.tokens,
-            &Request {
-                method,
-                path,
-                query: QUERY,
-                authorization: Some(&user("owner")),
-                now: NOW,
-                body,
-            },
+            &http_request(method, path, QUERY, Some(&user("owner")), NOW, body),
         )
     }
 
@@ -270,14 +236,14 @@ impl Cell {
             .route(
                 Some(host),
                 &self.tokens,
-                &Request {
-                    method: "POST",
-                    path: "/v1/observations:load",
-                    query: QUERY,
-                    authorization: Some(&owner),
-                    now: NOW,
-                    body: &body,
-                },
+                &http_request(
+                    "POST",
+                    "/v1/observations:load",
+                    QUERY,
+                    Some(&owner),
+                    NOW,
+                    &body,
+                ),
                 0,
             )
             .expect("a connect route");
@@ -292,10 +258,6 @@ impl Cell {
         assert_eq!(read.status, 200, "{}", read.body);
         json_of(&read)["records"].as_array().unwrap().clone()
     }
-}
-
-fn json_of(response: &Response) -> Value {
-    serde_json::from_str(&response.body).unwrap()
 }
 
 #[test]

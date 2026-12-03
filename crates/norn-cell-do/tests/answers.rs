@@ -6,6 +6,7 @@
     clippy::expect_used,
     reason = "route correspondence"
 )]
+use crate::hosted::request as http_request;
 use norn_api::host::DevHost;
 use norn_cell::engine::NativeEngine;
 use norn_cell_do::analytics::{self, DemoQuestions, QUESTION};
@@ -47,14 +48,7 @@ fn call(
     query: &str,
     authorization: Option<&str>,
 ) -> Response {
-    let request = server::Request {
-        method,
-        path,
-        query,
-        authorization,
-        now: 0,
-        body: "",
-    };
+    let request = http_request(method, path, query, authorization, 0, "");
     server::handle_with(&cell.0, &cell.2, Some(&cell.1), &request)
 }
 
@@ -181,14 +175,7 @@ fn an_outsiders_question_is_answered_as_a_scope_with_no_cell_on_the_hosted_tenan
                principals: &FixturePrincipals,
                path: &str,
                auth: Option<&str>| {
-        let request = server::Request {
-            method: "GET",
-            path,
-            query: SCOPE,
-            authorization: auth,
-            now: 0,
-            body: "",
-        };
+        let request = http_request("GET", path, SCOPE, auth, 0, "");
         tenant
             .handle_analytics(principals, None, &request)
             .unwrap_or_else(|| tenant.handle(principals, &request))

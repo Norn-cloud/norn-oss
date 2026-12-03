@@ -214,14 +214,7 @@ pub(crate) mod tests {
             host,
             principals,
             Some(questions),
-            &server::Request {
-                method,
-                path,
-                query: SCOPE,
-                authorization: auth,
-                now: 0,
-                body,
-            },
+            &crate::hosted::request(method, path, SCOPE, auth, 0, body),
         )
     }
 
@@ -466,9 +459,14 @@ pub(crate) mod tests {
         let metric = metric_name_for(&host, &principals, &rt0, "canon.OrderLine", "quantity");
         let q = order_line_question(&metric, 60_000);
         let body = eval_question_at(&host, &principals, &derived, ADMIN, T0, &q);
-        assert_eq!(body["freshness"], "exact");
-        assert_eq!(body["complete"], true);
-        assert_eq!(body["sourceCursors"], json!({}));
+        crate::hosted::assert_fields(
+            &body,
+            &[
+                ("/freshness", json!("exact")),
+                ("/complete", json!(true)),
+                ("/sourceCursors", json!({})),
+            ],
+        );
         let bucket = body["rows"]
             .as_object()
             .unwrap()
@@ -583,27 +581,18 @@ pub(crate) mod tests {
             .expect("heartbeatMs");
 
         // Idle cell with ZERO new commits: advancing request clock ages `exact` -> `fresh` -> `stale`.
-        let fresh_body = eval_question_at(
-            &host,
-            &principals,
-            &derived,
-            ADMIN,
-            heartbeat.saturating_add(5_000),
-            &q,
-        );
-        assert_eq!(fresh_body["freshness"], "fresh", "{fresh_body}");
-        assert_eq!(fresh_body["complete"], true);
-
-        let stale_body = eval_question_at(
-            &host,
-            &principals,
-            &derived,
-            ADMIN,
-            heartbeat.saturating_add(120_000),
-            &q,
-        );
-        assert_eq!(stale_body["freshness"], "stale", "{stale_body}");
-        assert_eq!(stale_body["complete"], true);
+        for (elapsed_ms, expected) in [(5_000, "fresh"), (120_000, "stale")] {
+            let answer = eval_question_at(
+                &host,
+                &principals,
+                &derived,
+                ADMIN,
+                heartbeat.saturating_add(elapsed_ms),
+                &q,
+            );
+            assert_eq!(answer["freshness"], expected, "at {elapsed_ms}ms: {answer}");
+            assert_eq!(answer["complete"], true);
+        }
 
         // Failed sync transitions `source.Connection.status` to `failed` -> `incomplete`.
         run_failing_erpnext_sync(&host, &scope, heartbeat.saturating_add(130_000));
@@ -827,14 +816,14 @@ pub(crate) mod tests {
         let Served::Cell(resp) = tenant.serve(
             Some(&mut connect),
             &principals2,
-            &server::Request {
-                method: "POST",
-                path: "/v1/questions:evaluate",
-                query: SCOPE,
-                authorization: ADMIN,
-                now: T0 / 1_000,
-                body: &eval_body,
-            },
+            &crate::hosted::request(
+                "POST",
+                "/v1/questions:evaluate",
+                SCOPE,
+                ADMIN,
+                T0 / 1_000,
+                &eval_body,
+            ),
             T0,
         ) else {
             panic!("expected cell response");
@@ -1243,13 +1232,19 @@ pub(crate) mod tests {
         .expect("party obs")
     }
 
-    #[test]
-    fn pinned_trace_unaffected_by_later_correction_replay_from_sibling() {
+    #[derive(Clone, Copy)]
+    enum SiblingCorrection {
+        AfterPin,
+        BeforePinNonterminal,
+    }
+
+    fn sibling_correction_trace(correction: SiblingCorrection) {
         let (host, principals, scope) = open_hosted(&["erpnext"]);
         let profile = erpnext_profile();
         let pages = erpnext_pages(None);
-        sync_named_erpnext(&host, &scope, "erpnext.a", T0, pages.clone(), "ok");
-        sync_named_erpnext(&host, &scope, "erpnext.b", T0, pages.clone(), "ok");
+        for connection in ["erpnext.a", "erpnext.b"] {
+            sync_named_erpnext(&host, &scope, connection, T0, pages.clone(), "ok");
+        }
 
         let party_row = pages["Party"].1["data"][0].clone();
         let name = party_row["name"].as_str().unwrap().to_owned();
@@ -1295,28 +1290,27 @@ pub(crate) mod tests {
             out_b[0].outcome,
             norn_cell::MappingOutcome::Landed | norn_cell::MappingOutcome::AlreadyLanded
         ));
-        sync_named_erpnext(
-            &host,
-            &scope,
-            "erpnext.a",
-            T0.saturating_add(120),
-            BTreeMap::new(),
-            "partial",
-        );
-        sync_named_erpnext(
-            &host,
-            &scope,
-            "erpnext.b",
-            T0.saturating_add(120),
-            BTreeMap::new(),
-            "ok",
-        );
+        for (connection, outcome) in [("erpnext.a", "partial"), ("erpnext.b", "ok")] {
+            sync_named_erpnext(
+                &host,
+                &scope,
+                connection,
+                T0.saturating_add(120),
+                BTreeMap::new(),
+                outcome,
+            );
+        }
 
-        let derived =
-            DerivedQuestions::new([7; 32], scope).with_configured_connections(BTreeMap::from([
+        if matches!(correction, SiblingCorrection::BeforePinNonterminal) {
+            // The correction reaches A without a terminal report before the answer.
+            ingest_nonterminal_party_row(&host, "erpnext.a", corr.clone(), T0.saturating_add(125));
+        }
+        let derived = DerivedQuestions::new([7; 32], scope.clone()).with_configured_connections(
+            BTreeMap::from([
                 ("erpnext.a".into(), "erpnext.rest.mapping".into()),
                 ("erpnext.b".into(), "erpnext.rest.mapping".into()),
-            ]));
+            ]),
+        );
         let runtime = derived.questions(&host).expect("runtime");
         let metric = metric_name_for(&host, &principals, &runtime, "canon.OrderLine", "quantity");
         let q = order_line_question(&metric, 60_000);
@@ -1324,16 +1318,42 @@ pub(crate) mod tests {
         assert_eq!(ans["freshness"], "exact", "{ans}");
         let now_ms = ans["nowMs"].as_u64().expect("now");
 
-        // AFTER `frontier`, `erpnext.a` redelivers the exact correction row B landed earlier.
-        ingest_party_row(
-            &host,
-            "erpnext.a",
-            corr,
-            &name,
-            "2099-01-01 00:00:00",
-            now_ms.saturating_add(50),
-        );
+        match correction {
+            SiblingCorrection::AfterPin => {
+                // A redelivers the correction B had already landed, after the pin.
+                ingest_party_row(
+                    &host,
+                    "erpnext.a",
+                    corr,
+                    &name,
+                    "2099-01-01 00:00:00",
+                    now_ms.saturating_add(50),
+                );
+            }
+            SiblingCorrection::BeforePinNonterminal => {
+                assert_pinned_trace_ok(&host, &principals, &runtime, &q, &ans);
+                // Both reports advance beyond the pinned frontier.
+                for connection in ["erpnext.a", "erpnext.b"] {
+                    sync_named_erpnext(
+                        &host,
+                        &scope,
+                        connection,
+                        now_ms.saturating_add(20),
+                        BTreeMap::new(),
+                        "ok",
+                    );
+                }
+                let after = eval_question(&host, &principals, &derived, &q);
+                assert_eq!(after["freshness"], "exact", "{after}");
+                assert_pinned_trace_ok(&host, &principals, &runtime, &q, &after);
+            }
+        }
         assert_pinned_trace_ok(&host, &principals, &runtime, &q, &ans);
+    }
+
+    #[test]
+    fn pinned_trace_unaffected_by_later_correction_replay_from_sibling() {
+        sibling_correction_trace(SiblingCorrection::AfterPin);
     }
 
     fn ingest_nonterminal_party_row(
@@ -1387,87 +1407,7 @@ pub(crate) mod tests {
 
     #[test]
     fn nonterminal_sibling_correction_before_answer_matches_pinned_trace() {
-        let (host, principals, scope) = open_hosted(&["erpnext"]);
-        let profile = erpnext_profile();
-        let pages = erpnext_pages(None);
-        sync_named_erpnext(&host, &scope, "erpnext.a", T0, pages.clone(), "ok");
-        sync_named_erpnext(&host, &scope, "erpnext.b", T0, pages.clone(), "ok");
-
-        let party_row = pages["Party"].1["data"][0].clone();
-        let name = party_row["name"].as_str().unwrap().to_owned();
-        let mut bad_payload = party_row.clone();
-        bad_payload["custom_norn_ref"] = Value::Null;
-        let (t100, t110) = (T0.saturating_add(100), T0.saturating_add(110));
-        let bad = party_obs(&profile, &name, "2026-11-12 20:00:00", &bad_payload, t100);
-        let q_out = ingest_party_row(&host, "erpnext.a", bad, &name, "2026-11-12 20:00:00", t100);
-        assert!(matches!(
-            q_out[0].outcome,
-            norn_cell::MappingOutcome::Quarantined(_)
-        ));
-        let corr = party_obs(&profile, &name, "2099-01-01 00:00:00", &party_row, t110);
-        ingest_party_row(
-            &host,
-            "erpnext.b",
-            corr.clone(),
-            &name,
-            "2099-01-01 00:00:00",
-            t110,
-        );
-        sync_named_erpnext(
-            &host,
-            &scope,
-            "erpnext.a",
-            T0.saturating_add(120),
-            BTreeMap::new(),
-            "partial",
-        );
-        sync_named_erpnext(
-            &host,
-            &scope,
-            "erpnext.b",
-            T0.saturating_add(120),
-            BTreeMap::new(),
-            "ok",
-        );
-
-        // BEFORE answering, `erpnext.a` receives `corr` on a nonterminal page (0 new commits).
-        ingest_nonterminal_party_row(&host, "erpnext.a", corr, T0.saturating_add(125));
-
-        let derived = DerivedQuestions::new([7; 32], scope.clone()).with_configured_connections(
-            BTreeMap::from([
-                ("erpnext.a".into(), "erpnext.rest.mapping".into()),
-                ("erpnext.b".into(), "erpnext.rest.mapping".into()),
-            ]),
-        );
-        let runtime = derived.questions(&host).expect("runtime");
-        let metric = metric_name_for(&host, &principals, &runtime, "canon.OrderLine", "quantity");
-        let q = order_line_question(&metric, 60_000);
-        let ans = eval_question(&host, &principals, &derived, &q);
-        assert_eq!(ans["freshness"], "exact", "{ans}");
-        assert_pinned_trace_ok(&host, &principals, &runtime, &q, &ans);
-
-        // Once `erpnext.a` finishes its sync, it reports `ok` and advances `commit_seq`.
-        let now_ms = ans["nowMs"].as_u64().expect("now");
-        sync_named_erpnext(
-            &host,
-            &scope,
-            "erpnext.a",
-            now_ms.saturating_add(20),
-            BTreeMap::new(),
-            "ok",
-        );
-        sync_named_erpnext(
-            &host,
-            &scope,
-            "erpnext.b",
-            now_ms.saturating_add(20),
-            BTreeMap::new(),
-            "ok",
-        );
-        let after = eval_question(&host, &principals, &derived, &q);
-        assert_eq!(after["freshness"], "exact", "{after}");
-        assert_pinned_trace_ok(&host, &principals, &runtime, &q, &after);
-        assert_pinned_trace_ok(&host, &principals, &runtime, &q, &ans);
+        sibling_correction_trace(SiblingCorrection::BeforePinNonterminal);
     }
 
     #[test]

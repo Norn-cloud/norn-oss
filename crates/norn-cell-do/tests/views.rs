@@ -8,61 +8,33 @@
 //! 2. **Equipment Fleet Tickets (`fleet.Ticket`)**: an unrelated domain proving
 //!    zero domain coupling in saved views.
 
+use crate::hosted::request as http_request;
+use crate::hosted::{
+    ISSUER, NOW, PROD_SCOPE as QUERY, bearer, file_tenant, jwks, prod_scope as scope,
+};
 use std::error::Error;
 use std::path::Path;
 
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use ed25519_dalek::{Signer, SigningKey};
 use norn_api::provision::PROVISION_PATH;
-use norn_api::scope::CellScope;
-use norn_cell::StoreOptions;
 use norn_cell::engine::NativeEngine;
-use norn_cell_do::base;
 use norn_cell_do::policy::DEMO_GRANTS;
 use norn_cell_do::principal::TokenPrincipals;
-use norn_cell_do::server::{Request, Response};
+use norn_cell_do::server::Response;
 use norn_cell_do::tenant::Tenant;
 use serde_json::{Value, json};
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
-const ISSUER: &str = "https://studio-preview.example";
-const NOW: u64 = 1_800_000_000;
 const HANDLE_KEY: [u8; 32] = [11; 32];
-const QUERY: &str = "orgId=org_a&environmentId=prod";
-
-fn key() -> SigningKey {
-    SigningKey::from_bytes(&[3; 32])
-}
-
-fn jwks() -> String {
-    json!({ "keys": [{
-        "kty": "OKP", "crv": "Ed25519", "alg": "EdDSA", "kid": "k1",
-        "x": URL_SAFE_NO_PAD.encode(key().verifying_key().as_bytes())
-    }] })
-    .to_string()
-}
 
 fn user(role: &str) -> String {
-    let claims = json!({
-        "iss": ISSUER, "aud": "norn-host", "sub": format!("user-{role}-of-org_a"),
-        "iat": NOW.saturating_sub(10), "exp": NOW.saturating_add(290),
-        "norn": { "kind": "user", "org": "org_a", "role": role, "amr": "password" }
-    });
-    let head = URL_SAFE_NO_PAD.encode(json!({ "alg": "EdDSA", "kid": "k1" }).to_string());
-    let body = URL_SAFE_NO_PAD.encode(claims.to_string());
-    let sig = key().sign(format!("{head}.{body}").as_bytes());
-    format!(
-        "Bearer {head}.{body}.{}",
-        URL_SAFE_NO_PAD.encode(sig.to_bytes())
+    bearer(
+        "user",
+        "org_a",
+        role,
+        &format!("user-{role}-of-org_a"),
+        false,
     )
-}
-
-fn scope() -> CellScope {
-    CellScope {
-        org_id: "org_a".into(),
-        environment_id: "prod".into(),
-    }
 }
 
 fn ptr<'a>(value: &'a Value, pointer: &str) -> TestResult<&'a Value> {
@@ -112,14 +84,7 @@ impl Cell {
         };
         self.tenant.handle(
             &self.tokens,
-            &Request {
-                method,
-                path,
-                query: &query,
-                authorization: auth,
-                now: self.now,
-                body,
-            },
+            &http_request(method, path, &query, auth, self.now, body),
         )
     }
 
@@ -145,26 +110,13 @@ impl Cell {
 }
 
 fn provisioned(path: &Path, artifacts: &[Value]) -> TestResult<Cell> {
-    let file = path.to_owned();
-    let tenant = Tenant::open(
-        scope(),
-        &DEMO_GRANTS,
-        Box::new(move || {
-            NativeEngine::open(&file, StoreOptions::default()).map_err(|error| error.to_string())
-        }),
-        Some(&HANDLE_KEY),
-    )?;
-    let tokens = TokenPrincipals::new(ISSUER, &jwks(), scope(), tenant.caller(), NOW)
-        .map_err(|refusal| format!("{refusal:?}"))?;
+    let (tenant, tokens) = file_tenant(path, &scope(), Some(&HANDLE_KEY))?;
     let mut cell = Cell {
         tenant,
         tokens,
         now: NOW,
     };
-    let body = json!({
-        "baseSha256": base::trusted_base()?.sha256(),
-        "artifacts": artifacts,
-    });
+    let body = crate::hosted::submission(artifacts)?;
     let (status, resp) = cell.post(PROVISION_PATH, "owner", &body);
     assert_eq!(status, 200, "provision failed: {resp}");
     Ok(cell)
