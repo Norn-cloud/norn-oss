@@ -12,7 +12,7 @@ use crate::{CellError, Model};
 
 use super::{
     CONTRACT_SCAN_ROW_LIMIT, MIGRATION_SCAN_BYTE_LIMIT, MIGRATION_SCAN_ROW_OVERHEAD_BYTES,
-    declared_default, index_name, refused, sql_literal,
+    declared_default, index_name, migration_rowid_alias, refused, sql_literal,
 };
 
 fn has_key(owner: Option<&ObjectTable>, key: &SubtypeKeyTable) -> bool {
@@ -83,72 +83,97 @@ pub(super) fn preflight<E: SqlEngine>(
                 continue;
             }
             let rows = KeyRows::new(previous, old_table, subtype.is_some())?;
-            let mut components = vec![rows.system(SCOPE_COLUMN), rows.system(WORLD_COLUMN)];
+            let rowid_alias = migration_rowid_alias(&old_table.table, &old_table.columns, &[])?;
+            let owner_ref = "migration_candidate_rows";
+            let mut components = vec![
+                format!("{owner_ref}.{}", quote_identifier(SCOPE_COLUMN)),
+                format!("{owner_ref}.{}", quote_identifier(WORLD_COLUMN)),
+            ];
             for property in &key.properties {
-                let expression = if let Some((_, expression)) = rows.property(property) {
-                    expression
-                } else {
-                    let column = candidate.column(owner, property.as_str())?;
-                    let default = declared_default(
-                        candidate,
-                        catalog,
-                        column.table.object_type.as_str(),
-                        None,
-                        column.column,
-                    )?;
-                    let literal = default
-                        .as_ref()
-                        .map(sql_literal)
-                        .transpose()?
-                        .unwrap_or_else(|| "NULL".to_owned());
-                    // Cast supplies the affinity ALTER TABLE will apply to the default.
-                    format!("CAST({literal} AS {})", column.column.encoding.sql_type())
-                };
+                let expression =
+                    if let Some((_, expression)) = rows.property_from(property, owner_ref) {
+                        expression
+                    } else {
+                        let column = candidate.column(owner, property.as_str())?;
+                        let default = declared_default(
+                            candidate,
+                            catalog,
+                            column.table.object_type.as_str(),
+                            None,
+                            column.column,
+                        )?;
+                        let literal = default
+                            .as_ref()
+                            .map(sql_literal)
+                            .transpose()?
+                            .unwrap_or_else(|| "NULL".to_owned());
+                        // Cast supplies the affinity ALTER TABLE will apply to the default.
+                        format!("CAST({literal} AS {})", column.column.encoding.sql_type())
+                    };
                 components.push(expression);
             }
-            check_unique(engine, &index, &rows.from, &components)?;
+            check_unique(
+                engine,
+                &index,
+                &old_table.table,
+                rowid_alias,
+                &rows.ancestor_joins(owner_ref),
+                &components,
+            )?;
         }
     }
     Ok(())
 }
 
-/// Bound the input before grouping. A separate length-only pass checks the
-/// byte budget before SQLite materializes any key tuples.
+/// Bound the input by owner rowid before grouping so SQLite never sorts the
+/// table prior to `LIMIT`. A separate length-only pass checks the byte budget
+/// before SQLite materializes any key tuples.
 fn check_unique<E: SqlEngine>(
     engine: &E,
     index: &str,
-    from: &str,
+    owner_table: &str,
+    rowid_alias: &str,
+    ancestor_joins: &str,
     components: &[String],
 ) -> Result<(), CellError> {
+    let table_name = quote_identifier(owner_table);
+    let rowid_column = quote_identifier(rowid_alias);
     let input_limit = i64::try_from(CONTRACT_SCAN_ROW_LIMIT.saturating_add(1)).unwrap_or(i64::MAX);
-    let aliases = (0..components.len())
-        .map(|index| format!("key_component_{index}"))
+    let byte_aliases = (0..components.len())
+        .map(|pos| quote_identifier(&format!("_migration_key_bytes_{pos}")))
         .collect::<Vec<_>>();
-    let bytes = std::iter::once(MIGRATION_SCAN_ROW_OVERHEAD_BYTES.to_string())
-        .chain(
-            components
-                .iter()
-                .map(|column| format!("COALESCE(octet_length({column}), 0)")),
-        )
+    let byte_projection = components
+        .iter()
+        .zip(&byte_aliases)
+        .map(|(component, alias)| format!("COALESCE(octet_length({component}), 0) AS {alias}"))
+        .collect::<Vec<_>>();
+    let order_rowid = if ancestor_joins.is_empty() {
+        rowid_column.clone()
+    } else {
+        format!("migration_candidate_rows.{rowid_column}")
+    };
+    let bounded_metadata = format!(
+        "SELECT {} FROM {table_name} AS migration_candidate_rows{ancestor_joins} ORDER BY {order_rowid} LIMIT ?1",
+        byte_projection.join(", "),
+    );
+    let bounded_rowids = format!(
+        "SELECT {rowid_column} AS _migration_rowid FROM {table_name} ORDER BY {rowid_column} LIMIT ?1"
+    );
+    let row_bytes = std::iter::once(MIGRATION_SCAN_ROW_OVERHEAD_BYTES.to_string())
+        .chain(byte_aliases.iter().cloned())
         .collect::<Vec<_>>()
         .join(" + ");
     let budget_sql = format!(
-        "SELECT COUNT(*), COALESCE(SUM(bytes), 0) FROM (SELECT {bytes} AS bytes FROM {from} LIMIT ?1)"
+        "SELECT COUNT(*), COALESCE(SUM({row_bytes}), 0) FROM ({bounded_metadata}) AS migration_metadata"
     );
-    let projection = components
-        .iter()
-        .zip(&aliases)
-        .map(|(column, alias)| format!("{column} AS {alias}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let non_null = aliases
-        .iter()
-        .map(|alias| format!("{alias} IS NOT NULL"))
-        .collect::<Vec<_>>()
-        .join(" AND ");
     let grouped_sql = format!(
-        "SELECT 1 FROM (SELECT {projection} FROM {from} LIMIT ?1) WHERE {non_null} GROUP BY {} HAVING COUNT(*) > 1 LIMIT 1",
-        aliases.join(", "),
+        "SELECT 1 FROM ({bounded_rowids}) AS migration_candidates JOIN {table_name} AS migration_candidate_rows ON migration_candidate_rows.{rowid_column} = migration_candidates._migration_rowid{ancestor_joins} WHERE {} GROUP BY {} HAVING COUNT(*) > 1 LIMIT 1",
+        components
+            .iter()
+            .map(|component| format!("{component} IS NOT NULL"))
+            .collect::<Vec<_>>()
+            .join(" AND "),
+        components.join(", "),
     );
     if budget_sql.len() > MAX_STATEMENT_BYTES || grouped_sql.len() > MAX_STATEMENT_BYTES {
         return Err(refused(

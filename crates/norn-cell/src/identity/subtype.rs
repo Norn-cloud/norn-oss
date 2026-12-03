@@ -48,11 +48,46 @@ impl<'a> KeyRows<'a> {
         qualified(self.owner, column)
     }
 
-    pub(crate) fn property(&self, id: &PropertyId) -> Option<(&'a PropertyColumn, String)> {
+    pub(crate) fn ancestor_joins(&self, owner_ref: &str) -> String {
+        let mut joins = Vec::new();
+        for table in self
+            .tables
+            .iter()
+            .filter(|table| table.table != self.owner.table)
+        {
+            joins.push(format!(
+                " CROSS JOIN {} ON {}.{} = {} AND {}.{} = {}",
+                quote_identifier(&table.table),
+                owner_ref,
+                quote_identifier(WORLD_COLUMN),
+                qualified(table, WORLD_COLUMN),
+                owner_ref,
+                quote_identifier(ID_COLUMN),
+                qualified(table, ID_COLUMN),
+            ));
+        }
+        joins.concat()
+    }
+
+    pub(crate) fn property_from(
+        &self,
+        id: &PropertyId,
+        owner_ref: &str,
+    ) -> Option<(&'a PropertyColumn, String)> {
         self.tables.iter().find_map(|&table| {
             let column = table.columns.iter().find(|column| column.property == *id)?;
-            Some((column, qualified(table, column.column.as_deref()?)))
+            let physical = column.column.as_deref()?;
+            let expr = if table.table == self.owner.table {
+                format!("{owner_ref}.{}", quote_identifier(physical))
+            } else {
+                qualified(table, physical)
+            };
+            Some((column, expr))
         })
+    }
+
+    pub(crate) fn property(&self, id: &PropertyId) -> Option<(&'a PropertyColumn, String)> {
+        self.property_from(id, &quote_identifier(&self.owner.table))
     }
 
     pub(crate) fn physical_key(&self, key: &SubtypeKeyTable) -> Result<String, CellError> {
