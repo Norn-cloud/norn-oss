@@ -162,14 +162,11 @@ fn a_recorded_page_lands_once_through_the_admitted_mapping() {
     );
 }
 
-/// The value of the first `key` anywhere in `value`.
 fn find<'v>(value: &'v Value, key: &str) -> Option<&'v Value> {
     match value {
-        Value::Object(members) => members
-            .get(key)
-            .or_else(|| members.values().find_map(|member| find(member, key))),
+        Value::Object(m) => m.get(key).or_else(|| m.values().find_map(|v| find(v, key))),
         Value::Array(items) => items.iter().find_map(|item| find(item, key)),
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => None,
+        _ => None,
     }
 }
 
@@ -178,7 +175,7 @@ fn host() -> (DevHost<NativeEngine>, FixturePrincipals) {
     let store = seed::provision(NativeEngine::open_in_memory().unwrap(), &scope).unwrap();
     let policy = ReadPolicy::compile(store.model().object_types(), &scope, &DEMO_GRANTS).unwrap();
     let principals = FixturePrincipals::new(DEMO_FIXTURES, policy.caller());
-    let host = DevHost::from_store(store, scope, |command| command.payload.clone())
+    let host = DevHost::from_store(store, scope, |c| c.payload.clone())
         .unwrap()
         .with_authorizer(policy);
     (host, principals)
@@ -191,65 +188,55 @@ fn export() -> Value {
     .unwrap()
 }
 
-/// `n` Item rows under distinct source ids that all key the same canonical
-/// item, labelled `L0`, `L1`, ...
 fn same_item(n: usize) -> Vec<Value> {
-    let export = export();
-    let item = export["snapshot"]
+    let item = export()["snapshot"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|row| row["dataset"] == "Item")
+        .find(|r| r["dataset"] == "Item")
         .unwrap()
         .clone();
     (0..n)
         .map(|k| {
-            let mut row = item.clone();
-            row["record"]["name"] = json!(format!("SYN-ERPNEXT-item-{k:03}"));
-            row["record"]["label"] = json!(format!("L{k}"));
-            row
+            let mut r = item.clone();
+            r["record"]["name"] = json!(format!("SYN-ERPNEXT-item-{k:03}"));
+            r["record"]["label"] = json!(format!("L{k}"));
+            r
         })
         .collect()
 }
 
 fn item_label(host: &DevHost<NativeEngine>, principals: &FixturePrincipals) -> Value {
-    let response = server::handle(
-        host,
-        principals,
-        &server::Request {
-            method: "GET",
-            path: "/v1/objects/canon.Item/demo%2Fitem%2Fgold",
-            query: SCOPE,
-            authorization: ADMIN,
-            now: 0,
-            body: "",
-        },
-    );
-    assert_eq!(response.status, 200, "{}", response.body);
-    let object: Value = serde_json::from_str(&response.body).unwrap();
-    find(&object, "label").cloned().unwrap_or(Value::Null)
+    let req = server::Request {
+        method: "GET",
+        path: "/v1/objects/canon.Item/demo%2Fitem%2Fgold",
+        query: SCOPE,
+        authorization: ADMIN,
+        now: 0,
+        body: "",
+    };
+    let resp = server::handle(host, principals, &req);
+    assert_eq!(resp.status, 200, "{}", resp.body);
+    find(&serde_json::from_str(&resp.body).unwrap(), "label")
+        .cloned()
+        .unwrap_or(Value::Null)
 }
 
-/// S2 (INGEST-GROUP-1): rows A, B, A' of two inputs (two partitions of one
-/// dataset) with distinct source ids write the same canonical property. The
-/// load ends with A's second value, exactly as delivering them one by one
-/// does; grouping by input would have applied A, A', B and left B.
 #[test]
 fn overlapping_inputs_end_as_one_by_one_delivery() {
     let mut snapshot = same_item(3);
-    snapshot[0]["record"]["label"] = json!("A1");
-    snapshot[1]["record"]["label"] = json!("B");
-    snapshot[2]["record"]["label"] = json!("A2");
-    let recorded = norn_cell_do::recorded::Recorded::parse(
-        &json!({ "profile": export()["profile"], "snapshot": snapshot }),
-    )
-    .unwrap();
-    let mut rows = recorded.observations().unwrap();
-    rows[0].1.partition = "first".into();
-    rows[1].1.partition = "second".into();
-    rows[2].1.partition = "first".into();
-
-    let (batched, principals) = host();
+    for (i, label) in ["A1", "B", "A2"].into_iter().enumerate() {
+        snapshot[i]["record"]["label"] = json!(label);
+    }
+    let doc = json!({ "profile": export()["profile"], "snapshot": snapshot });
+    let mut rows = norn_cell_do::recorded::Recorded::parse(&doc)
+        .unwrap()
+        .observations()
+        .unwrap();
+    for (i, p) in ["first", "second", "first"].into_iter().enumerate() {
+        rows[i].1.partition = p.into();
+    }
+    let ((batched, principals), (seq, readers)) = (host(), host());
     let outcomes = batched.ingest(&rows).unwrap();
     assert!(
         outcomes
@@ -257,11 +244,10 @@ fn overlapping_inputs_end_as_one_by_one_delivery() {
             .all(|o| o.outcome == norn_cell::MappingOutcome::Landed),
         "{outcomes:?}"
     );
-    let (sequential, readers) = host();
     for row in &rows {
-        sequential.ingest(std::slice::from_ref(row)).unwrap();
+        seq.ingest(std::slice::from_ref(row)).unwrap();
     }
-    assert_eq!(item_label(&sequential, &readers), json!("A2"));
+    assert_eq!(item_label(&seq, &readers), json!("A2"));
     assert_eq!(item_label(&batched, &principals), json!("A2"));
 }
 
