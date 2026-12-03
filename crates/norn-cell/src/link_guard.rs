@@ -238,11 +238,18 @@ fn verify_dispute_resolution_links<E: 'static, C, I, S: SqlEngine>(
     }
     if proof.decision() == crate::mapping_dispute_resolve::DisputeDecision::AcceptSecondAsCorrection
     {
-        crate::mapping_delete::verify_delete_and_tombstone_eligibility(
-            reader,
-            dispute.incoming_bundle(),
-            commit,
-        )?;
+        let incoming = dispute.incoming_bundle();
+        if reader
+            .active_definitions_version()
+            .map_err(CommitError::Host)?
+            != Some(incoming.definitions_version)
+        {
+            return Err(CommitError::Host(CellError::MappingBundleMismatch));
+        }
+        if !incoming.diagnostics.is_empty() {
+            return Err(CommitError::Host(CellError::UnsupportedMappingProfile));
+        }
+        crate::mapping_delete::verify_delete_and_tombstone_eligibility(reader, incoming, commit)?;
     }
     let plan = reader
         .dispute_resolution_link_plan(dispute_id, &dispute, proof.decision(), commit)

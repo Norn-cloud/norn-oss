@@ -4694,12 +4694,12 @@ fn mapping_bundle_processing_refuses_delete_and_diagnostics_without_consumption(
         if delete {
             // #1028: derivation 3 supports `kind == "delete"` bundles directly.
             assert!(cell.process_mapping_bundle(&id).expect("delete bundle"));
-            assert!(
+            assert_eq!(
                 cell.store()
                     .read()
                     .pending_observations()
-                    .expect("consumed inbox")
-                    .is_empty()
+                    .expect("consumed inbox"),
+                Vec::new()
             );
         } else {
             assert!(matches!(

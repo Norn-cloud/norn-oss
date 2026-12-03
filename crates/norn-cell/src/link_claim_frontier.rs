@@ -807,20 +807,34 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         }) else {
             return Ok(None);
         };
-        let dv = self.conn.external_data_version()?;
-        if dv.is_some() && scrub.borrow().frontier_checked_dv() == dv {
-            return Ok(dv);
+        for _ in 0..8 {
+            let dv_before = self.conn.external_data_version()?;
+            if dv_before.is_some() && scrub.borrow().frontier_checked_dv() == dv_before {
+                return Ok(dv_before);
+            }
+            let check = frontier_has_drift(self);
+            let dv_after = dv_before
+                .map(|_| self.conn.external_data_version())
+                .transpose()?
+                .flatten();
+            if dv_after != dv_before {
+                continue;
+            }
+            if check? {
+                return Err(CellError::LedgerCorrupt {
+                    seq: 0,
+                    reason: "link claim frontier drifted on open cell".to_owned(),
+                });
+            }
+            if let Some(dv) = dv_before {
+                scrub.borrow_mut().set_frontier_checked_dv(dv);
+            }
+            return Ok(dv_before);
         }
-        if frontier_has_drift(self)? {
-            return Err(CellError::LedgerCorrupt {
-                seq: 0,
-                reason: "link claim frontier drifted on open cell".to_owned(),
-            });
-        }
-        if let Some(dv) = dv {
-            scrub.borrow_mut().set_frontier_checked_dv(dv);
-        }
-        Ok(dv)
+        Err(CellError::LedgerCorrupt {
+            seq: 0,
+            reason: "concurrent external writes prevented consistent frontier check".to_owned(),
+        })
     }
 
     pub(crate) fn read_frontier_consistent<T>(

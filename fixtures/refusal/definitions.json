@@ -10797,6 +10797,10 @@
         "count": 20,
         "approximate": false
       },
+      "norn.ObservedTombstone": {
+        "count": 0,
+        "approximate": false
+      },
       "norn.OwnedRows": {
         "count": 0,
         "approximate": false

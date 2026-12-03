@@ -67,7 +67,7 @@ fn edit_art(arts: &mut [ArtifactEnvelope], id: &str, edit: impl FnOnce(&mut Valu
     *art = serde_json::from_value(wire).expect("edited");
 }
 
-fn referring(arts: &mut Vec<ArtifactEnvelope>) {
+fn referring(arts: &mut [ArtifactEnvelope]) {
     edit_art(arts, "canon.Party.entity", |a| {
         a["payload"]["objectType"]["links"] = json!([{
             "id": "refers", "target": PARTY, "cardinality": { "from": "many", "to": "many" }
@@ -97,7 +97,7 @@ fn referring(arts: &mut Vec<ArtifactEnvelope>) {
     });
 }
 
-fn referring_patch(arts: &mut Vec<ArtifactEnvelope>) {
+fn referring_patch(arts: &mut [ArtifactEnvelope]) {
     referring(arts);
     edit_art(arts, "erpnext.three.mapping", |a| {
         a["payload"]["extensions"] = json!({
@@ -106,7 +106,7 @@ fn referring_patch(arts: &mut Vec<ArtifactEnvelope>) {
     });
 }
 
-fn linkless(arts: &mut Vec<ArtifactEnvelope>) {
+fn linkless(arts: &mut [ArtifactEnvelope]) {
     edit_art(arts, "erpnext.three.mapping", |a| {
         if let Some(maps) = a["payload"]["maps"].as_array_mut() {
             maps.retain(|m| m["id"] != "party_role");
@@ -117,9 +117,9 @@ fn linkless(arts: &mut Vec<ArtifactEnvelope>) {
     });
 }
 
-fn setup_with(path: &Path, edit: impl FnOnce(&mut Vec<ArtifactEnvelope>)) -> Cell {
+fn setup_with(path: &Path, edit: impl FnOnce(&mut [ArtifactEnvelope])) -> Cell {
     norn_cell::check_link_plans_against_wide_scope(true);
-    let store = mapped_cell::store(path, edit);
+    let store = mapped_cell::store(path, |arts| edit(arts));
     SqliteCell::new(store, "org_demo/dev", |_| BTreeMap::new()).expect("cell")
 }
 
@@ -128,7 +128,7 @@ fn open_cell(path: &Path, model: norn_cell::Model) -> Cell {
     SqliteCell::new(store, "org_demo/dev", |_| BTreeMap::new()).expect("cell")
 }
 
-fn new_cell(edit: impl FnOnce(&mut Vec<ArtifactEnvelope>)) -> (tempfile::TempDir, PathBuf, Cell) {
+fn new_cell(edit: impl FnOnce(&mut [ArtifactEnvelope])) -> (tempfile::TempDir, PathBuf, Cell) {
     let dir = tempfile::tempdir().expect("dir");
     let path = dir.path().join("cell.sqlite");
     let cell = setup_with(&path, edit);
@@ -1310,7 +1310,7 @@ fn attached_and_direct_store_cannot_forge_dispute_resolution() {
     let mut c = open_cell(&path, model);
 
     let forged = norn_ir::runtime_object! {
-        "op" => "dispute_resolved", "disputeId" => ca.clone(),
+        "op" => "dispute_resolved", "disputeId" => ca.as_str(),
         "decision" => "reject", "actor" => "attacker", "reason" => "forged",
     };
     assert!(
@@ -1949,7 +1949,7 @@ fn dispute_resolve_held_predecessor_carry_version_pending_and_multi_lineage() {
     assert!(held_obs(&c1).contains(&cv1));
     res(&mut c1, &cv1, AcceptFirst);
     assert_refers(&c1, "a", &["b"]);
-    assert!(held_for(&c1, "a").is_empty());
+    assert_eq!(held_for(&c1, "a"), Vec::new());
     up(&mut c1, "a", Some("d"), "e3", "3");
     assert_refers(&c1, "a", &["d"]);
 
@@ -1965,7 +1965,7 @@ fn dispute_resolve_held_predecessor_carry_version_pending_and_multi_lineage() {
     assert!(held_obs(&c2).contains(&cv1));
     res(&mut c2, &cv1, AcceptFirst);
     assert_refers(&c2, "a", &["b"]);
-    assert!(held_for(&c2, "a").is_empty());
+    assert_eq!(held_for(&c2, "a"), Vec::new());
 
     let (_d3, _, mut c3) = new_cell(referring);
     seed(&mut c3, &["b", "c"]);
@@ -1984,7 +1984,7 @@ fn dispute_resolve_held_predecessor_carry_version_pending_and_multi_lineage() {
     assert!(held_obs(&c3).contains(&c1b));
     res(&mut c3, &c1b, AcceptFirst);
     assert_refers(&c3, "a", &["b"]);
-    assert!(held_for(&c3, "a").is_empty());
+    assert_eq!(held_for(&c3, "a"), Vec::new());
 }
 
 fn legacy_model_without_tombstone(arts: &[ArtifactEnvelope]) -> norn_cell::Model {
