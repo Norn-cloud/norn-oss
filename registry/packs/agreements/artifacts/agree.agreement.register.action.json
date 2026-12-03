@@ -60,7 +60,7 @@
       "type": "object"
     },
     "preconditions": [
-      "(effective_to == null) or (effective_from <= (effective_to ?? effective_from))"
+      "(effective_to == null) or (date(effective_from) <= date(effective_to ?? effective_from))"
     ],
     "scopeRequired": [
       "orgId",
