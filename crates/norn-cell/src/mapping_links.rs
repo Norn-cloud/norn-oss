@@ -11,8 +11,8 @@ use crate::{
 };
 use norn_ir::{RuntimeObject, RuntimeValue, mapping::ObservedLinkClaim};
 use norn_kernel::{
-    CellCommit, CommitModel, CommitView, FactExpectation, FactKey, FactMutation, FactVersion,
-    LinkKey, LinkMutation, LinkWrite, ObservationAuthorization, ObservationEvent, TypeCatalog,
+    CellCommit, CommitModel, CommitView, FactExpectation, FactKey, FactVersion, LinkKey,
+    LinkMutation, LinkWrite, ObservationAuthorization, ObservationEvent, TypeCatalog,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
