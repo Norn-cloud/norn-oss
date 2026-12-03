@@ -77,36 +77,6 @@ tasks:
       - "$NORN_CI_CRATES"
     deps:
       - "scripts:fixtures"
-  tests-4:
-    command: "bash scripts/ci/rust-nextest.sh rest-4"
-    inputs:
-      - "group://rust"
-      - "/scripts/ci/rust-nextest.sh"
-      - "/scripts/ci/rust_shards.py"
-      - "/scripts/ci/affected.py"
-      - "$NORN_CI_CRATES"
-    deps:
-      - "scripts:fixtures"
-  tests-5:
-    command: "bash scripts/ci/rust-nextest.sh rest-5"
-    inputs:
-      - "group://rust"
-      - "/scripts/ci/rust-nextest.sh"
-      - "/scripts/ci/rust_shards.py"
-      - "/scripts/ci/affected.py"
-      - "$NORN_CI_CRATES"
-    deps:
-      - "scripts:fixtures"
-  tests-6:
-    command: "bash scripts/ci/rust-nextest.sh rest-6"
-    inputs:
-      - "group://rust"
-      - "/scripts/ci/rust-nextest.sh"
-      - "/scripts/ci/rust_shards.py"
-      - "/scripts/ci/affected.py"
-      - "$NORN_CI_CRATES"
-    deps:
-      - "scripts:fixtures"
   doctest:
     script: |
       set -euo pipefail

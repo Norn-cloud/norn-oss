@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import sys
 
-PARTS = 6
-USAGE = "usage: rust_shards.py SHARD [SCOPE...] (rest-1 .. rest-6, or all) | rust_shards.py list"
+PARTS = 3
+USAGE = "usage: rust_shards.py SHARD [SCOPE...] (rest-1 .. rest-3, or all) | rust_shards.py list"
 
 
 def shards() -> list[str]:
