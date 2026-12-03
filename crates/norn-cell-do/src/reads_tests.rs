@@ -157,7 +157,7 @@ fn declared_till_rules_decide_collection_row_and_every_row() -> TestResult {
     let other = shift("someone-else@demo");
     let empty = BTreeMap::new();
     for cap in [POPULATION, VALUES] {
-        let ok = |c, s| decide(&reads, c, cap, s);
+        let ok = |c: &Caller, s| decide(&reads, c, cap, s);
         assert!(ok(&manager, ReadStage::Collection) && ok(&manager, ReadStage::Row(&other)));
         assert!(ok(&manager, ReadStage::Row(&empty)) && ok(&cashier, ReadStage::Collection));
         assert!(ok(&cashier, ReadStage::Row(&own)) && !ok(&cashier, ReadStage::Row(&other)));
