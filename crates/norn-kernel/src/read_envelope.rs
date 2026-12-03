@@ -2,6 +2,9 @@
 //! Tokens describe read evidence; they are not authorization grants or global snapshots.
 
 use crate::authz::CommitBinding;
+use crate::read_token_check::{
+    CompletenessKind, ReadRequirementKind, ReadSemanticsKind, validate_read_token,
+};
 use norn_ir::cell_id::CellId;
 use serde::{Deserialize, Serialize};
 
@@ -147,10 +150,23 @@ impl ReadToken {
         expected: &ReadContext,
         requirement: ReadRequirement,
     ) -> Result<(), ReadTokenMismatch> {
-        if crate::read_token_check::accepts(
+        let semantics = match self.semantics {
+            ReadSemantics::Exact => ReadSemanticsKind::Exact,
+            ReadSemantics::Stale => ReadSemanticsKind::Stale,
+        };
+        let completeness = match self.completeness {
+            Completeness::Complete => CompletenessKind::Complete,
+            Completeness::Partial => CompletenessKind::Partial,
+        };
+        let requirement = match requirement {
+            ReadRequirement::AllowStale => ReadRequirementKind::Any,
+            ReadRequirement::Exact => ReadRequirementKind::Exact,
+        };
+        if validate_read_token(
             self.context == *expected,
-            self.semantics == ReadSemantics::Exact && self.completeness == Completeness::Complete,
-            requirement == ReadRequirement::Exact,
+            semantics,
+            completeness,
+            requirement,
         ) {
             Ok(())
         } else {

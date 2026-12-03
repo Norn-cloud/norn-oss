@@ -75,6 +75,7 @@ mod guard_diagnostic;
 mod independence;
 mod lifecycle_init;
 pub mod limits;
+mod limits_core;
 pub mod naming_series;
 mod partition_slice;
 pub mod predicate_read;

@@ -38,6 +38,7 @@ mod lower;
 mod pdp;
 mod principal_inputs;
 mod request;
+mod scope_core;
 
 /// The `AccessIR` input types of [`compile`], re-exported from `norn-ir`.
 pub use norn_ir::access;
