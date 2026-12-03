@@ -5,6 +5,7 @@
     reason = "integration-test crate"
 )]
 
+use crate::ir_fixture as ir;
 use std::collections::BTreeSet;
 
 use norn_checker::consistency::{
@@ -51,18 +52,16 @@ fn catalog(ns: &str) -> Vec<ArtifactEnvelope> {
         .iter()
         .zip(links)
         .map(|(name, links)| {
-            let mut payload =
-                json!({"entityVersion": "2.0", "objectType": {"name": t(name), "links": links}});
+            let mut payload = ir::entity(json!({"name": t(name), "links": links}));
             if *name == "Delivery" {
                 payload["extensions"] = json!({"norn.path-equations/1.0.0": equations});
             }
-            serde_json::from_value(json!({
-                "irVersion": "0.1", "artifactId": format!("{}.entity", t(name)), "kind": "entity",
-                "namespace": ns, "name": name, "version": "0.1.0", "lifecycle": "draft",
-                "scope": {"orgId": "org_demo", "environmentId": "dev"}, "dependencies": [],
-                "provenance": {"source": "authoring_sdk", "sourcePath": "paths.ts"},
-                "payload": payload
-            }))
+            serde_json::from_value(
+                ir::Envelope::draft(&format!("{}.entity", t(name)), "entity", ns, name, "0.1.0")
+                    .scoped(ir::demo_scope())
+                    .authored(Some("paths.ts"))
+                    .payload(payload),
+            )
             .unwrap()
         })
         .collect()
@@ -303,7 +302,7 @@ fn inherited_equation_mapping(
             "irVersion": "0.1", "artifactId": format!("{name}.entity"), "kind": "entity",
             "namespace": name.split('.').next().unwrap(), "name": name.split('.').nth(1).unwrap(),
             "version": "0.1.0", "lifecycle": "draft",
-            "scope": {"orgId": "org_demo", "environmentId": "dev"}, "dependencies": [],
+            "scope": ir::demo_scope(), "dependencies": [],
             "provenance": {"source": "authoring_sdk", "sourcePath": "paths.ts"},
             "payload": {"entityVersion": "2.0", "objectType": {
                 "name": name,
@@ -412,9 +411,7 @@ fn source_link_target_cannot_reuse_a_target_concept() {
     source[0]["payload"]["objectType"]["links"]
         .as_array_mut()
         .unwrap()
-        .push(json!({
-            "id": "overlap", "target": "t.Delivery", "cardinality": {"to": "one", "from": "many"}
-        }));
+        .push(ir::link("overlap", "t.Delivery", "one", "many"));
     let source = serde_json::from_value::<Vec<ArtifactEnvelope>>(source).unwrap();
     let mapping = mapping("overlap", "t", "s", &[]);
     let findings = admit_path_mapping(
@@ -463,12 +460,12 @@ fn composition_substitutes_each_step_and_refuses_unmapped_intermediates() {
 // Exercise the runtime's admission entry point with an otherwise valid import.
 fn runtime_set(paths: &[PathMapping]) -> Vec<ArtifactEnvelope> {
     let envelope = |id: &str, kind: &str, payload: Value| -> ArtifactEnvelope {
-        serde_json::from_value(json!({
-            "irVersion":"0.1", "artifactId":id, "kind":kind, "namespace":"erpnext",
-            "name":id, "version":"0.1.0", "lifecycle":"draft",
-            "scope":{"orgId":"org_demo","environmentId":"dev"}, "dependencies":[],
-            "provenance":{"source":"import"}, "payload":payload
-        }))
+        serde_json::from_value(
+            ir::Envelope::draft(id, kind, "erpnext", id, "0.1.0")
+                .scoped(ir::demo_scope())
+                .provenance(json!({"source":"import"}))
+                .payload(payload),
+        )
         .unwrap()
     };
     let read = |path: &std::path::Path| {
@@ -515,14 +512,7 @@ fn runtime_set(paths: &[PathMapping]) -> Vec<ArtifactEnvelope> {
 }
 
 fn runtime_check(set: &[ArtifactEnvelope]) -> Vec<norn_checker::Diagnostic> {
-    norn_checker::check_artifact_set(
-        set,
-        &norn_checker::EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &[],
-            tenant: None,
-        },
-    )
+    crate::checker_fixture::check_set(set, &[])
 }
 
 #[test]
@@ -677,12 +667,12 @@ fn runtime_requires_inherited_only_binding() {
     .unwrap();
     parent["artifactId"] = json!("party.Parent.entity");
     parent["name"] = json!("Parent");
-    parent["payload"] = json!({"entityVersion":"2.0", "objectType":{"name":"party.Parent"}});
+    parent["payload"] = ir::entity(json!({"name":"party.Parent"}));
     set.push(serde_json::from_value(parent).unwrap());
     constrain(&mut set, "party.Parent.entity");
     edit_artifact(&mut set, "party.Customer.entity", |v| {
         v["payload"]["objectType"]["extends"] = json!("party.Parent");
-        v["dependencies"] = json!([{"artifactId":"party.Parent.entity", "kind":"entity", "version":"0.1.0", "required":true}]);
+        v["dependencies"] = json!([ir::dependency("party.Parent.entity", "entity", "0.1.0")]);
     });
     let findings = runtime_check(&set);
     assert!(
@@ -764,19 +754,18 @@ fn runtime_keeps_evidence_for_distinct_catalog_bindings() {
 #[test]
 fn many_rule_choices_are_counted_not_enumerated() {
     let node = |ns: &str, equations: Value| -> Vec<ArtifactEnvelope> {
-        let mut payload = json!({"entityVersion": "2.0", "objectType": {
-            "name": format!("{ns}.Node"), "links": [link("next", &format!("{ns}.Node"))]}});
+        let mut payload = ir::entity(json!({
+            "name": format!("{ns}.Node"), "links": [link("next", &format!("{ns}.Node"))]}));
         if !equations.is_null() {
             payload["extensions"] = json!({"norn.path-equations/1.0.0": equations});
         }
         vec![
-            serde_json::from_value(json!({
-                "irVersion": "0.1", "artifactId": format!("{ns}.Node.entity"), "kind": "entity",
-                "namespace": ns, "name": "Node", "version": "0.1.0", "lifecycle": "draft",
-                "scope": {"orgId": "org_demo", "environmentId": "dev"}, "dependencies": [],
-                "provenance": {"source": "authoring_sdk", "sourcePath": "paths.ts"},
-                "payload": payload
-            }))
+            serde_json::from_value(
+                ir::Envelope::draft(&format!("{ns}.Node.entity"), "entity", ns, "Node", "0.1.0")
+                    .scoped(ir::demo_scope())
+                    .authored(Some("paths.ts"))
+                    .payload(payload),
+            )
             .unwrap(),
         ]
     };

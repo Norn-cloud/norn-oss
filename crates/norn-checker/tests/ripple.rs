@@ -1,3 +1,4 @@
+use crate::ir_fixture as ir;
 use norn_checker::decode_artifact_json;
 use norn_checker::ripple::{
     ImpactKind, RIPPLE_FORMAT, RippleStatus, compute_ripple_effects,
@@ -22,7 +23,7 @@ fn envelope(
         "name": artifact_id.rsplit('.').next().unwrap_or(artifact_id),
         "version": "0.1.0",
         "lifecycle": "draft",
-        "scope": { "orgId": "org_demo", "environmentId": "dev" },
+        "scope": ir::demo_scope(),
         "dependencies": dependencies,
         "provenance": { "source": "authoring_sdk" },
         "payload": payload,
@@ -49,7 +50,7 @@ fn entity_v2(
     let mut object_type = json!({
         "name": name,
         "properties": [
-            { "id": "id", "type": { "kind": "text" } }
+            ir::primitive_property("id", "text")
         ]
     });
     if let Some(map) = object_type.as_object_mut() {
@@ -60,15 +61,7 @@ fn entity_v2(
             map.insert("implements".to_owned(), json!(implements));
         }
     }
-    envelope(
-        artifact_id,
-        "entity",
-        deps,
-        &json!({
-            "entityVersion": "2.0",
-            "objectType": object_type,
-        }),
-    )
+    envelope(artifact_id, "entity", deps, &ir::entity(json!(object_type)))
 }
 
 fn action_upsert(
@@ -86,18 +79,8 @@ fn action_upsert(
             "scopeRequired": ["orgId", "environmentId"],
             "idempotent": true,
             "ledgered": true,
-            "inputSchema": {
-                "type": "object",
-                "properties": { "id": { "type": "string" } },
-                "required": ["id"],
-                "additionalProperties": false
-            },
-            "outputSchema": {
-                "type": "object",
-                "properties": { "ok": { "type": "boolean" } },
-                "required": ["ok"],
-                "additionalProperties": false
-            },
+            "inputSchema": ir::closed_schema(json!({ "id": { "type": "string" } }), &["id"]),
+            "outputSchema": ir::closed_schema(json!({ "ok": { "type": "boolean" } }), &["ok"]),
             "writes": [{ "entityKind": object_kind, "change": "modified" }],
             "effectProgram": {
                 "kind": "upsert_input_object",
@@ -426,10 +409,7 @@ fn malformed_artifact_projection_error_fails_closed_with_unknown() {
         "err.Broken",
         "entity",
         &[dep("err.Base", "entity")],
-        &json!({
-            "entityVersion": "2.0",
-            "objectType": "not-an-object"
-        }),
+        &ir::entity(json!("not-an-object")),
     );
     let set = vec![valid, malformed];
 

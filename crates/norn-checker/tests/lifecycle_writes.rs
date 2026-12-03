@@ -14,6 +14,7 @@
 //! shape rule, the effective (inherited, narrowed) machines, and where
 //! string enums are admitted.
 
+use crate::ir_fixture as ir;
 use std::collections::BTreeSet;
 
 use norn_checker::entity_scopes::ScopedView;
@@ -30,11 +31,7 @@ const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures");
 const ITEMS: &str = "/payload/outputSchema/properties/facts/items";
 
 fn read_json(path: &str) -> Value {
-    serde_json::from_str(
-        &std::fs::read_to_string(format!("{FIXTURES}/{path}"))
-            .unwrap_or_else(|error| panic!("{path} should be readable: {error}")),
-    )
-    .unwrap_or_else(|error| panic!("{path} should parse: {error}"))
+    crate::core_preservation_fixtures::read_json(&std::path::Path::new(FIXTURES).join(path))
 }
 
 fn approval_rule() -> Value {
@@ -101,10 +98,7 @@ fn entity_with_mode() -> Value {
     entity["payload"]["objectType"]["properties"]
         .as_array_mut()
         .expect("properties")
-        .push(json!({
-            "id": "mode",
-            "type": { "kind": "enum", "values": [{ "value": "open" }, { "value": "closed" }] }
-        }));
+        .push(ir::property("mode", ir::enum_type(&["open", "closed"])));
     entity
 }
 
@@ -113,12 +107,7 @@ fn stored_write_rule(op: &str, property: &str, value_schema: Value, expression: 
     let items = &mut rule["payload"]["outputSchema"]["properties"]["facts"]["items"];
     let write_member = if op == "patch" { "patch" } else { "value" };
     let write_schema = if op == "patch" {
-        json!({
-            "type": "object",
-            "properties": { (property): value_schema },
-            "required": [],
-            "additionalProperties": false
-        })
+        ir::closed_schema(json!({ (property): value_schema }), &[])
     } else {
         value_schema
     };
@@ -203,8 +192,7 @@ fn stored_property_writes_check_patch_and_set_contracts() {
     );
     let props = &mut create_and_event["payload"]["outputSchema"]["properties"]["facts"]["items"]["properties"];
     props["op"]["enum"] = json!(["create", "patch"]);
-    props["values"] =
-        json!({"type": "object", "properties": {}, "required": [], "additionalProperties": false});
+    props["values"] = ir::closed_schema(json!({}), &[]);
     assert!(has_invalid(create_and_event));
 }
 
@@ -357,8 +345,7 @@ fn valued_sales_order() -> Value {
     entity["payload"]["objectType"]["properties"]
         .as_array_mut()
         .expect("properties")
-        .push(json!({ "id": "valuation_method", "type": { "kind": "enum",
-            "values": [{ "value": "fifo" }, { "value": "weighted_average" }, { "value": "standard" }] },
+        .push(json!({ "id": "valuation_method", "type": ir::enum_type(&["fifo", "weighted_average", "standard"]),
             "constraints": { "nullable": true } }));
     entity
 }
@@ -509,7 +496,11 @@ fn lifecycle_transitions_are_checked_against_the_effective_machine() {
 
 fn rush_with_dependency() -> Value {
     let mut rush = rush_purchase_order_entity();
-    rush["dependencies"] = json!([{"artifactId":"commerce.PurchaseOrder.entity","kind":"entity","version":"0.1.0","required":true}]);
+    rush["dependencies"] = json!([ir::dependency(
+        "commerce.PurchaseOrder.entity",
+        "entity",
+        "0.1.0"
+    )]);
     rush
 }
 
@@ -518,7 +509,7 @@ fn transition_action(kind: &str, entity_id: &str, lifecycle: &str, transition: &
     action["artifactId"] = json!("commerce.purchase_order.transition.action");
     let p = &mut action["payload"];
     p["actionId"] = json!("commerce.purchase_order.transition");
-    let schema = json!({"type":"object","properties":{"po_number":{"type":"string"}},"required":["po_number"],"additionalProperties":false});
+    let schema = ir::closed_schema(json!({"po_number":{"type":"string"}}), &["po_number"]);
     p["inputSchema"] = schema.clone();
     p["outputSchema"] = schema;
     p["preconditions"] = json!(["len(po_number) > 0"]);
@@ -533,7 +524,7 @@ fn series_purchase_order_entity() -> Value {
     entity["payload"]["objectType"]["properties"]
         .as_array_mut()
         .expect("properties")
-        .push(json!({"id": "company", "type": {"kind": "text"}}));
+        .push(ir::primitive_property("company", "text"));
     entity["payload"]["objectType"]["identity"][0]["namingSeries"] = json!({
         "pattern": "PO-{company}-{YYYY}{MM}{DD}-{#####}", "timezone": "America/New_York",
         "scopeFields": ["company"], "resetPolicy": "day", "gapPolicy": "gapless_within_commit"
@@ -899,7 +890,7 @@ fn status_entity(
     }
     props.push(json!({"id": "status", "type": {"kind": "enum", "values": [{"value": from}, {"value": to}]}, "default": from}));
     entity["payload"]["objectType"] = json!({
-        "name": kind, "properties": props, "identity": [{"name": "primary", "properties": [id_prop]}],
+        "name": kind, "properties": props, "identity": [ir::object_type("primary", json!([id_prop]))],
         "lifecycles": [{"property": "status", "initial": [from], "terminal": [to], "transitions": [{"id": tr, "from": [from], "to": to}]}]
     });
     entity
@@ -921,7 +912,7 @@ fn multi_object_transition_rule(
         "transition": {"type": "string", "enum": transitions}
     });
     if include_patch {
-        props["patch"] = json!({"type": "object", "properties": {"note": {"type": "string"}}, "required": [], "additionalProperties": false});
+        props["patch"] = ir::closed_schema(json!({"note": {"type": "string"}}), &[]);
     }
     items["properties"] = props;
     items["required"] = json!(["op", "objectType", "key"]);

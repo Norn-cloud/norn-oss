@@ -6,6 +6,7 @@
     reason = "integration-test crate"
 )]
 
+use crate::ir_fixture as ir;
 use std::collections::BTreeSet;
 
 use norn_checker::{EntityArtifactSetContext, TenantLayer, check_artifact_set};
@@ -13,12 +14,10 @@ use norn_ir::{ArtifactEnvelope, ExtensionNamespace};
 use serde_json::{Value, json};
 
 fn artifact(id: &str, kind: &str, payload: Value) -> Value {
-    json!({
-        "irVersion": "0.1", "artifactId": id, "kind": kind,
-        "namespace": "fashion", "name": id, "version": "0.1.0", "lifecycle": "draft",
-        "scope": {"orgId": "org_demo", "environmentId": "dev"}, "dependencies": [],
-        "provenance": {"source": "authoring_sdk"}, "payload": payload
-    })
+    ir::Envelope::draft(id, kind, "fashion", id, "0.1.0")
+        .scoped(ir::demo_scope())
+        .authored(None)
+        .payload(json!(payload))
 }
 
 fn documents() -> Vec<Value> {
@@ -36,37 +35,32 @@ fn documents() -> Vec<Value> {
         artifact(
             "fashion.Base",
             "entity",
-            json!({
-                "entityVersion": "2.0", "objectType": {
-                    "name": "fashion.Base", "properties": [
-                        {"id": "code", "type": {"kind": "ref", "name": "fashion.code"}}
-                    ]
-                }
-            }),
+            ir::entity(ir::object_type(
+                "fashion.Base",
+                json!([
+                    {"id": "code", "type": {"kind": "ref", "name": "fashion.code"}}
+                ]),
+            )),
         ),
         artifact(
             "fashion.Brand",
             "entity",
-            json!({
-                "entityVersion": "2.0", "objectType": {
-                    "name": "fashion.Brand", "extends": "fashion.Base", "properties": [
-                        {"id": "active", "type": {"kind": "boolean"}}
-                    ]
-                }
-            }),
+            ir::entity(json!({
+                "name": "fashion.Brand", "extends": "fashion.Base", "properties": [
+                    ir::primitive_property("active", "boolean")
+                ]
+            })),
         ),
         artifact(
             "fashion.Product",
             "entity",
-            json!({
-                "entityVersion": "2.0", "objectType": {
-                    "name": "fashion.Product", "extends": "fashion.Base", "properties": [
-                        {"id": "brand_code", "type": {"kind": "ref", "name": "fashion.brand_code"}}
-                    ],
-                    "links": [{"id": "brand", "target": "fashion.Brand",
-                        "cardinality": {"to": "one", "from": "many", "required": true}}]
-                }
-            }),
+            ir::entity(json!({
+                "name": "fashion.Product", "extends": "fashion.Base", "properties": [
+                    {"id": "brand_code", "type": {"kind": "ref", "name": "fashion.brand_code"}}
+                ],
+                "links": [{"id": "brand", "target": "fashion.Brand",
+                    "cardinality": {"to": "one", "from": "many", "required": true}}]
+            })),
         ),
         artifact(
             "fashion.submit",
@@ -74,7 +68,7 @@ fn documents() -> Vec<Value> {
             json!({
                 "actionId": "fashion.submit", "scopeRequired": ["orgId", "environmentId"],
                 "idempotent": true, "ledgered": true,
-            "outputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
+            "outputSchema": ir::empty_schema(),
                 "inputSchema": {"type": "object", "properties": {
                     "code": {"type": ["string", "null"]}
                 }, "additionalProperties": false},
@@ -101,14 +95,7 @@ fn findings(documents: Vec<Value>) -> Vec<norn_checker::Diagnostic> {
         .into_iter()
         .map(|value| serde_json::from_value(value).expect("artifact"))
         .collect();
-    check_artifact_set(
-        &artifacts,
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &[],
-            tenant: None,
-        },
-    )
+    crate::checker_fixture::check_set(&artifacts, &[])
 }
 
 #[test]
@@ -139,11 +126,12 @@ fn cost_documents(expression: &str, with_slice: bool) -> Vec<Value> {
     let mut documents = documents();
     let action = &mut documents[4]["payload"];
     action["derive"] = json!([]);
-    action["inputSchema"] = json!({
-        "type": "object", "properties": {
+    action["inputSchema"] = ir::closed_schema(
+        json!({
             "code": {"type": "string"}, "body": {"type": "string"}
-        }, "required": ["code", "body"], "additionalProperties": false
-    });
+        }),
+        &["code", "body"],
+    );
     action["preconditions"] = json!([expression]);
     if !with_slice {
         action["slice"] = json!([]);
@@ -290,13 +278,11 @@ fn slice_link_selectors_admit_tenant_extension_links() {
     let mut extension = artifact(
         "fashion.Product.extension",
         "entity",
-        json!({
-            "entityVersion": "2.0", "objectTypeExtension": {
-                "namespace": "fashion", "target": "fashion.Product",
-                "links": [{"id": "fashion__brand", "target": "fashion.Brand",
-                    "cardinality": {"to": "one", "from": "many", "required": true}}]
-            }
-        }),
+        ir::entity_extension(json!({
+            "namespace": "fashion", "target": "fashion.Product",
+            "links": [{"id": "fashion__brand", "target": "fashion.Brand",
+                "cardinality": {"to": "one", "from": "many", "required": true}}]
+        })),
     );
     extension["scope"]["tenantId"] = json!("tenant_fashion");
     let base: Vec<ArtifactEnvelope> = documents

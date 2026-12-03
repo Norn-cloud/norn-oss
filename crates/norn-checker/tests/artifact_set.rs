@@ -16,6 +16,8 @@
 //! findings of [`check_artifact_set`]. Every resolution code has at least one
 //! negative case, and valid sets have an empty expectation.
 
+use crate::core_preservation_fixtures::read_json;
+use crate::ir_fixture as ir;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -29,11 +31,6 @@ use serde_json::{Value, json};
 
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures")
-}
-
-fn read_json(path: &Path) -> Value {
-    serde_json::from_str(&fs::read_to_string(path).expect("fixture should be readable"))
-        .unwrap_or_else(|error| panic!("{} should parse: {error}", path.display()))
 }
 
 /// A case artifact: a fixture path, or `{fixture, patch}`.
@@ -749,108 +746,101 @@ fn parameter_slice_contract_refuses_undeclared_source_and_effective_at() {
 }
 
 fn parameter_slice_entities() -> (Value, Value, Value) {
-    let scope = json!({"orgId": "org_demo", "environmentId": "dev"});
+    let scope = ir::demo_scope();
     let provenance = json!({"source": "authoring_sdk", "sourcePath": "test/parameter.ts"});
-    let setting_entity = json!({
-        "irVersion": "0.1", "artifactId": "billing.NumericSetting.entity",
-        "kind": "entity", "namespace": "billing", "name": "Numeric Setting",
-        "version": "1.0.0", "lifecycle": "draft", "scope": scope,
-        "dependencies": [], "provenance": provenance,
-        "payload": {
-            "entityVersion": "2.0",
-            "objectType": {
+    let setting_entity = ir::Envelope::draft("billing.NumericSetting.entity", "entity", "billing", "Numeric Setting", "1.0.0").scoped(json!(scope)).provenance(json!(provenance)).payload(ir::entity(json!({
                 "name": "billing.NumericSetting",
                 "properties": [
-                    {"id": "id", "type": {"kind": "text"}},
-                    {"id": "setting_key", "type": {"kind": "text"}},
+                    ir::primitive_property("id", "text"),
+                    ir::primitive_property("setting_key", "text"),
                     {"id": "value", "type": {"kind": "decimal", "scale": 4}},
                     {"id": "effective_from", "type": {"kind": "timestamp", "timezone": "utc"}},
                     {"id": "effective_to", "type": {"kind": "timestamp", "timezone": "utc"}, "constraints": {"nullable": true}},
-                    {"id": "review_state", "type": {"kind": "text"}},
+                    ir::primitive_property("review_state", "text"),
                     {"id": "org_id", "type": {"kind": "text"}, "constraints": {"nullable": true}},
                     {"id": "tenant_id", "type": {"kind": "text"}, "constraints": {"nullable": true}},
                     {"id": "workspace_id", "type": {"kind": "text"}, "constraints": {"nullable": true}},
                     {"id": "environment_id", "type": {"kind": "text"}, "constraints": {"nullable": true}},
                     {"id": "business_unit_id", "type": {"kind": "text"}, "constraints": {"nullable": true}}
                 ],
-                "identity": [{"name": "primary", "properties": ["id"]}]
-            }
-        }
-    });
-    let registry_entity = json!({
-        "irVersion": "0.1", "artifactId": "billing.SettingRegistry.entity",
-        "kind": "entity", "namespace": "billing", "name": "Setting Registry",
-        "version": "1.0.0", "lifecycle": "draft", "scope": scope,
-        "dependencies": [{"artifactId": "billing.NumericSetting.entity", "kind": "entity", "version": "1.0.0", "required": true}],
-        "provenance": provenance,
-        "payload": {
-            "entityVersion": "2.0",
-            "objectType": {
-                "name": "billing.SettingRegistry",
-                "properties": [{"id": "id", "type": {"kind": "text"}}],
-                "identity": [{"name": "primary", "properties": ["id"]}],
-                "links": [{"id": "settings", "target": "billing.NumericSetting", "cardinality": {"to": "many", "from": "many"}}]
-            }
-        }
-    });
-    let invoice_entity = json!({
-        "irVersion": "0.1", "artifactId": "billing.Invoice.entity",
-        "kind": "entity", "namespace": "billing", "name": "Invoice",
-        "version": "1.0.0", "lifecycle": "draft", "scope": scope,
-        "dependencies": [], "provenance": provenance,
-        "payload": {
-            "entityVersion": "2.0",
-            "objectType": {
-                "name": "billing.Invoice",
-                "properties": [
-                    {"id": "id", "type": {"kind": "text"}},
-                    {"id": "tax_rate", "type": {"kind": "decimal", "scale": 4}}
-                ],
-                "identity": [{"name": "primary", "properties": ["id"]}]
-            }
-        }
-    });
+                "identity": [ir::object_type("primary", json!(["id"]))]
+            })));
+    let registry_entity = ir::Envelope::draft(
+        "billing.SettingRegistry.entity",
+        "entity",
+        "billing",
+        "Setting Registry",
+        "1.0.0",
+    )
+    .scoped(json!(scope))
+    .provenance(json!(provenance))
+    .depending_on(json!([ir::dependency(
+        "billing.NumericSetting.entity",
+        "entity",
+        "1.0.0"
+    )]))
+    .payload(ir::entity(json!({
+        "name": "billing.SettingRegistry",
+        "properties": [ir::primitive_property("id", "text")],
+        "identity": [ir::object_type("primary", json!(["id"]))],
+        "links": [ir::link("settings", "billing.NumericSetting", "many", "many")]
+    })));
+    let invoice_entity = ir::Envelope::draft(
+        "billing.Invoice.entity",
+        "entity",
+        "billing",
+        "Invoice",
+        "1.0.0",
+    )
+    .scoped(json!(scope))
+    .provenance(json!(provenance))
+    .payload(ir::entity(json!({
+        "name": "billing.Invoice",
+        "properties": [
+            ir::primitive_property("id", "text"),
+            {"id": "tax_rate", "type": {"kind": "decimal", "scale": 4}}
+        ],
+        "identity": [ir::object_type("primary", json!(["id"]))]
+    })));
     (setting_entity, registry_entity, invoice_entity)
 }
 
 fn parameter_slice_action(slice: &Value) -> Value {
-    json!({
-        "irVersion": "0.1", "artifactId": "billing.invoice.post.action",
-        "kind": "action", "namespace": "billing", "name": "Post Invoice",
-        "version": "1.0.0", "lifecycle": "draft",
-        "scope": {"orgId": "org_demo", "environmentId": "dev"},
-        "dependencies": [
-            {"artifactId": "billing.Invoice.entity", "kind": "entity", "version": "1.0.0", "required": true},
-            {"artifactId": "billing.SettingRegistry.entity", "kind": "entity", "version": "1.0.0", "required": true},
-            {"artifactId": "billing.NumericSetting.entity", "kind": "entity", "version": "1.0.0", "required": true}
-        ],
-        "provenance": {"source": "authoring_sdk", "sourcePath": "test/parameter.ts"},
-        "payload": {
-            "actionId": "billing.invoice.post",
-            "scopeRequired": ["orgId", "environmentId"],
-            "idempotent": true, "ledgered": true,
-            "inputSchema": {
-                "type": "object", "additionalProperties": false,
-                "properties": {
-                    "id": {"type": "string"},
-                    "registry_id": {"type": "string"},
-                    "default_setting_id": {"type": "string"},
-                    "tax_rate": {"type": "number", "nornType": {"kind": "decimal", "scale": 4}},
-                    "effective_at": {"type": "string"}
-                },
-                "required": ["id", "registry_id", "default_setting_id", "tax_rate", "effective_at"]
-            },
-            "outputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
-            "slice": slice,
-            "preconditions": ["input.tax_rate == slice.tax.value"],
-            "writes": [{"entityKind": "billing.Invoice", "change": "created"}],
-            "effectProgram": {
-                "kind": "upsert_input_object", "objectKind": "billing.Invoice",
-                "objectIdField": "id", "entityArtifactId": "billing.Invoice.entity",
-                "entityArtifactVersion": "1.0.0", "writeMode": {"kind": "create_only"}
-            }
+    ir::Envelope::draft(
+        "billing.invoice.post.action",
+        "action",
+        "billing",
+        "Post Invoice",
+        "1.0.0",
+    )
+    .scoped(ir::demo_scope())
+    .authored(Some("test/parameter.ts"))
+    .depending_on(json!([
+        ir::dependency("billing.Invoice.entity", "entity", "1.0.0"),
+        ir::dependency("billing.SettingRegistry.entity", "entity", "1.0.0"),
+        ir::dependency("billing.NumericSetting.entity", "entity", "1.0.0")
+    ]))
+    .payload(json!({
+        "actionId": "billing.invoice.post",
+        "scopeRequired": ["orgId", "environmentId"],
+        "idempotent": true, "ledgered": true,
+        "inputSchema": ir::closed_schema(json!({
+                "id": {"type": "string"},
+                "registry_id": {"type": "string"},
+                "default_setting_id": {"type": "string"},
+                "tax_rate": {"type": "number", "nornType": {"kind": "decimal", "scale": 4}},
+                "effective_at": {"type": "string"}
+            }), &["id", "registry_id", "default_setting_id", "tax_rate", "effective_at"]),
+        "outputSchema": ir::empty_schema(),
+        "slice": slice,
+        "preconditions": ["input.tax_rate == slice.tax.value"],
+        "writes": [{"entityKind": "billing.Invoice", "change": "created"}],
+        "effectProgram": {
+            "kind": "upsert_input_object", "objectKind": "billing.Invoice",
+            "objectIdField": "id", "entityArtifactId": "billing.Invoice.entity",
+            "entityArtifactVersion": "1.0.0", "writeMode": {"kind": "create_only"}
         }
-    })
+    }))
 }
 
 fn check_parameter_docs(docs: Vec<Value>) -> Vec<norn_checker::Diagnostic> {
@@ -877,7 +867,7 @@ fn parameter_slice_admits_valid_setting_profile_and_refuses_invalid_contracts() 
         {"name": "fallback", "objectType": "billing.NumericSetting", "key": {"property": {"from": "input", "property": "default_setting_id"}}},
         {"name": "tax", "objectType": "billing.NumericSetting", "key": {"parameter": {
             "from": "settings", "settingKey": "billing.vat_rate", "effectiveAt": "effective_at",
-            "precedence": [{"orgId": "org_demo", "environmentId": "dev"}, {"orgId": "org_demo"}, {}],
+            "precedence": [ir::demo_scope(), {"orgId": "org_demo"}, {}],
             "defaultFrom": "fallback"
         }}}
     ]);

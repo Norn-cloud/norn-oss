@@ -9,6 +9,7 @@
 //! effective object types for instance validation, built from a set of
 //! `entity` artifacts with the whole-model check's own tables.
 
+use crate::ir_fixture as ir;
 use norn_checker::entity_scopes::ScopedView;
 use norn_checker::{
     EffectiveKind, EntityArtifactSetContext, InstanceError, KeyComponent, check_artifact_set,
@@ -267,25 +268,19 @@ fn historical_oversized_type_and_link_names_remain_projectable_but_not_admissibl
     let long_link_id = format!("historical_{}", "l".repeat(280));
     let long_type = entity(
         "test.long-type.entity.v2",
-        &json!({
-            "entityVersion": "2.0",
-            "objectType": { "name": long_type_name, "properties": [] }
-        }),
+        &ir::entity(json!({ "name": long_type_name, "properties": [] })),
     );
     let customer = entity(
         "test.customer.entity.v2",
-        &json!({
-            "entityVersion": "2.0",
-            "objectType": {
-                "name": "test.Customer",
-                "properties": [],
-                "links": [{
-                    "id": long_link_id,
-                    "target": long_type_name,
-                    "cardinality": { "to": "one", "from": "many" }
-                }]
-            }
-        }),
+        &ir::entity(json!({
+            "name": "test.Customer",
+            "properties": [],
+            "links": [{
+                "id": long_link_id,
+                "target": long_type_name,
+                "cardinality": { "to": "one", "from": "many" }
+            }]
+        })),
     );
     let artifacts = [long_type, customer];
 
@@ -358,17 +353,11 @@ fn defaults_are_materialized_in_instance_encoding() {
         "scope": { "orgId": "org_demo" },
         "dependencies": [],
         "provenance": { "source": "authoring_sdk" },
-        "payload": {
-            "entityVersion": "2.0",
-            "objectType": {
-                "name": "retail.Bin",
-                "properties": [
+        "payload": ir::entity(ir::object_type("retail.Bin", json!([
                     { "id": "capacity", "type": { "kind": "integer" }, "constraints": { "min": "1" }, "default": "10" },
                     { "id": "meta", "type": { "kind": "json-ext" }, "default": { "slots": 4, "ratio": 0.5 } },
                     { "id": "label", "type": { "kind": "text" }, "computed": "self.capacity" }
-                ]
-            }
-        }
+                ])))
     });
     let decoded = serde_json::from_value::<ArtifactEnvelope>(artifact);
     assert!(decoded.is_ok(), "envelope should decode: {decoded:?}");
@@ -421,13 +410,10 @@ fn broken(name: &str) -> Value {
 fn sku_type(property_type: &str) -> ArtifactEnvelope {
     entity(
         "type.sku",
-        &json!({
-            "entityVersion": "2.0",
-            "objectType": {
-                "name": "retail.Sku",
-                "properties": [{ "id": "code", "type": { "kind": "ref", "name": property_type } }]
-            }
-        }),
+        &ir::entity(ir::object_type(
+            "retail.Sku",
+            json!([{ "id": "code", "type": { "kind": "ref", "name": property_type } }]),
+        )),
     )
 }
 
@@ -535,24 +521,18 @@ fn a_finding_in_a_referenced_catalog_or_on_the_ref_chain_blocks_a_type() {
     // requirement narrows through the same chain).
     let interface = entity(
         "interface.party",
-        &json!({
-            "entityVersion": "2.0",
-            "interface": {
-                "name": "party.Party",
-                "properties": [{ "id": "display_name", "type": { "kind": "ref", "name": "base.code" } }]
-            }
-        }),
+        &ir::interface(ir::object_type(
+            "party.Party",
+            json!([{ "id": "display_name", "type": { "kind": "ref", "name": "base.code" } }]),
+        )),
     );
     let party = entity(
         "type.party",
-        &json!({
-            "entityVersion": "2.0",
-            "objectType": {
-                "name": "crm.Customer",
-                "implements": ["party.Party"],
-                "properties": [{ "id": "display_name", "type": { "kind": "ref", "name": "base.code" } }]
-            }
-        }),
+        &ir::entity(json!({
+            "name": "crm.Customer",
+            "implements": ["party.Party"],
+            "properties": [{ "id": "display_name", "type": { "kind": "ref", "name": "base.code" } }]
+        })),
     );
     assert_eq!(
         availability(
@@ -565,12 +545,10 @@ fn a_finding_in_a_referenced_catalog_or_on_the_ref_chain_blocks_a_type() {
 
 #[test]
 fn record_values_are_atomic_closed_and_exact() {
-    let definition: norn_ir::ObjectTypeDef = serde_json::from_value(json!({
-        "name":"test.Point", "properties":[{"id":"point", "type":{"kind":"record","members":[
+    let definition: norn_ir::ObjectTypeDef = serde_json::from_value(ir::object_type("test.Point", json!([{"id":"point", "type":{"kind":"record","members":[
             {"id":"latitude","type":{"kind":"decimal","scale":6},"constraints":{"min":"-90","max":"90"}},
             {"id":"longitude","type":{"kind":"decimal","scale":6},"constraints":{"min":"-180","max":"180"}}
-        ]},"constraints":{"nullable":true}}]
-    })).expect("definition");
+        ]},"constraints":{"nullable":true}}]))).expect("definition");
     let object = norn_checker::EffectiveObjectType::standalone(&definition).expect("standalone");
     let property = object.property("point").expect("point");
     for good in ["null", r#"{"latitude":30.123456,"longitude":31.234567}"#] {
@@ -612,9 +590,10 @@ fn record_text_constraints_check_the_persisted_nfc_representation() {
             } else {
                 leaf
             };
-            let declaration = serde_json::from_value(json!({
-                "id":"data","type":{"kind":"record","members":[member]}
-            }))
+            let declaration = serde_json::from_value(ir::property(
+                "data",
+                json!({"kind":"record","members":[member]}),
+            ))
             .expect("declaration");
             let property = norn_checker::entity_instance::EffectiveProperty::from_declared_property(
                 &declaration,
@@ -636,13 +615,14 @@ fn record_text_constraints_check_the_persisted_nfc_representation() {
             json!({"kind":"text"}),
             json!({"maxLength":1,"pattern":"^é$"}),
         ),
-        (json!({"kind":"enum","values":[{"value":"é"}]}), json!({})),
+        (ir::enum_type(&["é"]), json!({})),
     ] {
-        let declaration = serde_json::from_value(json!({
-            "id":"data","type":{"kind":"record","members":[{
+        let declaration = serde_json::from_value(ir::property(
+            "data",
+            json!({"kind":"record","members":[{
                 "id":"name","type":property_type,"constraints":constraints
-            }]}
-        }))
+            }]}),
+        ))
         .expect("declaration");
         let property = norn_checker::entity_instance::EffectiveProperty::from_declared_property(
             &declaration,
@@ -681,10 +661,13 @@ fn record_member_refs_enforce_catalog_constraints_and_exact_defaults() {
         ]}}
     ]);
     let mut object: Value = serde_json::from_str(SKU).expect("object envelope");
-    object["payload"]["objectType"] = json!({"name":"retail.Sku","properties":[{
-        "id":"point","type":{"kind":"ref","name":"test.point"},
-        "default":{"latitude":"30.123456","note":null}
-    }]});
+    object["payload"]["objectType"] = ir::object_type(
+        "retail.Sku",
+        json!([{
+            "id":"point","type":{"kind":"ref","name":"test.point"},
+            "default":{"latitude":"30.123456","note":null}
+        }]),
+    );
     let artifacts: Vec<ArtifactEnvelope> = [types, object]
         .into_iter()
         .map(|value| serde_json::from_value(value).expect("envelope"))

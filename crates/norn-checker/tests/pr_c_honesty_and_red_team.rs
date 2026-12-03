@@ -3,6 +3,7 @@
 //! - RED-TEAM-1 (`norn-datalog` Scope Confinement, Unauthenticated External Settlement,
 //!   Self-Ratifiable Transitions, and Unconstrained Caller Writes)
 
+use crate::ir_fixture as ir;
 use norn_checker::law_honesty::{LawEnforcementStatus, LawProofStatus, classify_law_honesty};
 use norn_checker::red_team::analyze_red_team;
 use norn_ir::ArtifactEnvelope;
@@ -10,13 +11,12 @@ use serde_json::{Value, json};
 
 #[allow(clippy::expect_used, reason = "test fixture decoding")]
 fn envelope(kind: &str, artifact_id: &str, name: &str, payload: &Value) -> ArtifactEnvelope {
-    serde_json::from_value(json!({
-        "irVersion": "0.1", "artifactId": artifact_id, "kind": kind, "namespace": "hr",
-        "name": name, "version": "1.0.0", "lifecycle": "draft",
-        "scope": { "orgId": "example", "environmentId": "prod" },
-        "provenance": { "source": "authoring_sdk", "sourcePath": "hr.ts" },
-        "dependencies": [], "payload": payload
-    }))
+    serde_json::from_value(
+        ir::Envelope::draft(artifact_id, kind, "hr", name, "1.0.0")
+            .scoped(ir::scope("example", "prod"))
+            .authored(Some("hr.ts"))
+            .payload(payload.clone()),
+    )
     .expect("envelope decodes")
 }
 
@@ -51,8 +51,8 @@ fn transition_action(
 ) -> ArtifactEnvelope {
     let mut payload = json!({
         "actionId": action_id, "scopeRequired": ["orgId", "environmentId"], "idempotent": true, "ledgered": true,
-        "inputSchema": { "type": "object", "additionalProperties": false, "properties": { "id": { "type": "string" } }, "required": ["id"] },
-        "outputSchema": { "type": "object", "additionalProperties": false, "properties": {} },
+        "inputSchema": ir::closed_schema(json!({ "id": { "type": "string" } }), &["id"]),
+        "outputSchema": ir::empty_schema(),
         "writes": [{ "entityKind": object_kind, "change": "modified" }],
         "effectProgram": { "kind": "fire_transition", "objectKind": object_kind, "objectIdField": "id", "entityArtifactId": format!("{object_kind}.entity"), "entityArtifactVersion": "1.0.0", "lifecycle": lifecycle, "transition": transition }
     });
@@ -74,28 +74,25 @@ fn payout_entity() -> ArtifactEnvelope {
         "entity",
         "hr.Payout.entity",
         "Payout",
-        &json!({
-            "entityVersion": "2.0",
-            "objectType": {
-                "name": "hr.Payout",
-                "properties": [
-                    { "id": "id", "type": { "kind": "text" } }, { "id": "amount", "type": { "kind": "integer" } },
-                    { "id": "late_minutes", "type": { "kind": "integer" } },
-                    { "id": "state", "type": { "kind": "enum", "values": [{ "value": "requested" }, { "value": "dispatched" }, { "value": "succeeded" }] }, "default": "requested" },
-                    { "id": "created_by", "type": { "kind": "text" }, "protected": true }
-                ],
-                "identity": [{ "name": "primary", "properties": ["id"] }],
-                "lifecycles": [{
-                    "property": "state", "initial": ["requested"], "terminal": ["succeeded"], "immutable": ["succeeded"],
-                    "endings": [{ "state": "succeeded", "outcome": "completed" }],
-                    "events": [{ "id": "confirm_succeeded", "ignoredIn": [{ "states": ["requested"], "reason": "not dispatched" }] }],
-                    "transitions": [
-                        { "id": "dispatch", "from": ["requested"], "to": "dispatched" },
-                        { "id": "confirm_succeeded", "from": ["dispatched"], "to": "succeeded", "mode": "fact", "trigger": { "kind": "event", "event": "confirm_succeeded" } }
-                    ]
-                }]
-            }
-        }),
+        &ir::entity(json!({
+            "name": "hr.Payout",
+            "properties": [
+                ir::primitive_property("id", "text"), ir::primitive_property("amount", "integer"),
+                ir::primitive_property("late_minutes", "integer"),
+                { "id": "state", "type": ir::enum_type(&["requested", "dispatched", "succeeded"]), "default": "requested" },
+                { "id": "created_by", "type": { "kind": "text" }, "protected": true }
+            ],
+            "identity": [ir::object_type("primary", json!(["id"]))],
+            "lifecycles": [{
+                "property": "state", "initial": ["requested"], "terminal": ["succeeded"], "immutable": ["succeeded"],
+                "endings": [{ "state": "succeeded", "outcome": "completed" }],
+                "events": [{ "id": "confirm_succeeded", "ignoredIn": [{ "states": ["requested"], "reason": "not dispatched" }] }],
+                "transitions": [
+                    ir::transition("dispatch", &["requested"], "dispatched"),
+                    { "id": "confirm_succeeded", "from": ["dispatched"], "to": "succeeded", "mode": "fact", "trigger": { "kind": "event", "event": "confirm_succeeded" } }
+                ]
+            }]
+        })),
     )
 }
 
@@ -109,18 +106,13 @@ fn payout_create_action() -> ArtifactEnvelope {
             "scopeRequired": ["orgId", "environmentId"],
             "idempotent": true,
             "ledgered": true,
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
+            "inputSchema": ir::closed_schema(json!({
                     "id": { "type": "string" },
                     "amount": { "type": "integer" },
                     "late_minutes": { "type": "integer" },
                     "created_by": { "type": "string" }
-                },
-                "required": ["id", "amount", "late_minutes", "created_by"]
-            },
-            "outputSchema": { "type": "object", "additionalProperties": false, "properties": {} },
+                }), &["id", "amount", "late_minutes", "created_by"]),
+            "outputSchema": ir::empty_schema(),
             "derive": [{ "field": "created_by", "expression": "actor.subjectId", "inputRequired": false }],
             "preconditions": ["input.amount > 0"],
             "writes": [{ "entityKind": "hr.Payout", "change": "created" }],
@@ -174,23 +166,20 @@ fn multi_lifecycle_order_entity() -> ArtifactEnvelope {
         "entity",
         "hr.Order.entity",
         "Order",
-        &json!({
-            "entityVersion": "2.0",
-            "objectType": {
-                "name": "hr.Order",
-                "properties": [
-                    { "id": "id", "type": { "kind": "text" } }, { "id": "created_by", "type": { "kind": "text" }, "protected": true },
-                    { "id": "requester", "type": { "kind": "text" } },
-                    { "id": "approval_state", "type": { "kind": "enum", "values": [{ "value": "draft" }, { "value": "submitted" }, { "value": "approved" }] }, "default": "draft" },
-                    { "id": "fulfillment_state", "type": { "kind": "enum", "values": [{ "value": "open" }, { "value": "done" }] }, "default": "open" }
-                ],
-                "identity": [{ "name": "primary", "properties": ["id"] }],
-                "lifecycles": [
-                    { "property": "approval_state", "initial": ["draft"], "immutable": ["approved"], "endings": [{ "state": "approved", "outcome": "completed" }], "transitions": [{ "id": "submit", "from": ["draft"], "to": "submitted" }, { "id": "auto_close", "from": ["submitted"], "to": "approved", "trigger": { "kind": "event", "event": "auto_approved" } }], "events": [{ "id": "auto_approved" }] },
-                    { "property": "fulfillment_state", "initial": ["open"], "transitions": [{ "id": "auto_close", "from": ["open"], "to": "done" }] }
-                ]
-            }
-        }),
+        &ir::entity(json!({
+            "name": "hr.Order",
+            "properties": [
+                ir::primitive_property("id", "text"), { "id": "created_by", "type": { "kind": "text" }, "protected": true },
+                ir::primitive_property("requester", "text"),
+                { "id": "approval_state", "type": ir::enum_type(&["draft", "submitted", "approved"]), "default": "draft" },
+                { "id": "fulfillment_state", "type": ir::enum_type(&["open", "done"]), "default": "open" }
+            ],
+            "identity": [ir::object_type("primary", json!(["id"]))],
+            "lifecycles": [
+                { "property": "approval_state", "initial": ["draft"], "immutable": ["approved"], "endings": [{ "state": "approved", "outcome": "completed" }], "transitions": [ir::transition("submit", &["draft"], "submitted"), { "id": "auto_close", "from": ["submitted"], "to": "approved", "trigger": { "kind": "event", "event": "auto_approved" } }], "events": [{ "id": "auto_approved" }] },
+                { "property": "fulfillment_state", "initial": ["open"], "transitions": [ir::transition("auto_close", &["open"], "done")] }
+            ]
+        })),
     )
 }
 
@@ -204,13 +193,8 @@ fn order_create_action() -> ArtifactEnvelope {
             "scopeRequired": ["orgId", "environmentId"],
             "idempotent": true,
             "ledgered": true,
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": { "id": { "type": "string" } },
-                "required": ["id"]
-            },
-            "outputSchema": { "type": "object", "additionalProperties": false, "properties": {} },
+            "inputSchema": ir::closed_schema(json!({ "id": { "type": "string" } }), &["id"]),
+            "outputSchema": ir::empty_schema(),
             "writes": [{ "entityKind": "hr.Order", "change": "created" }],
             "effectProgram": {
                 "kind": "upsert_input_object",
@@ -601,7 +585,9 @@ fn beta2_structural_primitives_and_datalog_governance_audit() {
     assert_eq!(week_cliffs, vec![(0, -1, 0), (13, 13, 14)]);
 
     let ent = |id, name| {
-        let p = json!({"entityVersion": "2.0", "objectType": {"name": name, "properties": [{"id": "amt", "type": {"kind": "integer"}}]}});
+        let p = ir::entity(
+            json!({"name": name, "properties": [ir::primitive_property("amt", "integer")]}),
+        );
         envelope("entity", id, name, &p)
     };
     let rule = |id, expr| {
@@ -698,14 +684,14 @@ fn red_team_flags_governed_or_protected_entities_missing_read_policy() {
         "entity",
         "ent.b",
         "demo.B",
-        &json!({"entityVersion": "2.0", "objectType": {
-        "name": "demo.B", "identity": [{"name": "pk", "properties": ["id"]}],
+        &ir::entity(json!({
+        "name": "demo.B", "identity": [ir::object_type("pk", json!(["id"]))],
         "properties": [
-            {"id": "id", "type": {"kind": "text"}},
-            {"id": "active", "type": {"kind": "boolean"}},
-            {"id": "currency", "type": {"kind": "enum", "values": [{"value": "EGP"}]}},
-            {"id": "note", "type": {"kind": "text"}}
-        ]}}),
+            ir::primitive_property("id", "text"),
+            ir::primitive_property("active", "boolean"),
+            {"id": "currency", "type": ir::enum_type(&["EGP"])},
+            ir::primitive_property("note", "text")
+        ]})),
     );
     let bounded_act = envelope(
         "action",

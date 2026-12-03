@@ -10,7 +10,7 @@
 //! REA roles and source evidence; coverage gaps never invent valuation authority.
 use norn_checker::entity_scopes::ScopedView;
 use norn_checker::{
-    ArtifactRef, EntityArtifactSetContext, check_artifact_set,
+    ArtifactRef,
     lint::coverage::{MemberRef, MemberStatus},
     mapping::{CompiledMapping, SourceDocument, compile_mapping_artifact},
 };
@@ -185,14 +185,7 @@ fn mvp_map_three_artifact_set_is_admitted() {
     let (base, candidate): (Vec<_>, Vec<_>) = set
         .into_iter()
         .partition(|a| a.artifact_id.starts_with("core.") || a.artifact_id.starts_with("std."));
-    let diagnostics = check_artifact_set(
-        &candidate,
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &base,
-            tenant: None,
-        },
-    );
+    let diagnostics = crate::checker_fixture::check_set(&candidate, &base);
     assert!(
         diagnostics
             .iter()
