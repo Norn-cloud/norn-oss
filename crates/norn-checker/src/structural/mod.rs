@@ -1,0 +1,292 @@
+//! Unified Ring-0 Structural Checking Engine across all 9 Norn IR surfaces
+//! (`#46`, `#30` `STRUCT-FP-1`, `#38`).
+//!
+//! Built from four composable, pure, deterministic primitives:
+//!
+//! 1. [`CanonicalNormalizer`] ([`normalizer`]): alpha-renaming + algebraic /
+//!    boolean canonicalization.
+//! 2. [`StructuralIndex`] ([`index`]): Weisfeiler-Lehman (WL) graph
+//!    fingerprinting (`STRUCT-FP-1`, `#30`) + Aroma sparse inverted index for
+//!    exact and near-duplicate cross-pack clustering.
+//! 3. [`BoundaryProbe`] ([`probe`]): deterministic boundary & threshold-cliff
+//!    probing (`T - 1` vs `T` smurfing/structuring witnesses).
+//! 4. [`RelationProver`] ([`prover`]): exact interval/boolean relation solver
+//!    (`Equivalent ⟺`, `Subsumes ⟹`, `SubsumedBy ⟸`, `Contradictory UNSAT`,
+//!    `Overlapping`, `Unknown`) with honest [`StructuralEvidenceLevel`] labels.
+
+pub mod adapters;
+pub mod index;
+pub mod normalizer;
+pub mod probe;
+pub mod prover;
+
+use std::collections::BTreeMap;
+
+use norn_ir::ArtifactEnvelope;
+use serde_json::{Map, Value as JsonValue, json};
+
+pub use adapters::{RelationFinding, ThresholdCliffFinding};
+pub use index::{
+    DEFAULT_WL_ROUNDS, NearDuplicateMatch, StructuralCluster, StructuralEdge, StructuralGraph,
+    StructuralIndex, StructuralNode, UnitKey, WlFingerprint, wl_fingerprint,
+};
+pub use normalizer::{CanonicalNormalizer, NormExpr, NormalizedExpr};
+pub use probe::{BoundaryProbe, ProbeEnv, ProbeValue, ProbeWitness, ThresholdCliff};
+pub use prover::{RelationProof, RelationProver, SemanticRelation};
+
+/// Default minimum Aroma Jaccard similarity (`70.00% = 7000 bps`).
+pub const DEFAULT_NEAR_DUPLICATE_BPS: u32 = 7_000;
+
+/// Honest evidence classification (`AGENTS.md` evidence vocabulary).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum StructuralEvidenceLevel {
+    /// Proven directly from canonical structural/AST identity.
+    Structural,
+    /// Proven by exhaustive enumeration of a finite domain.
+    ExhaustiveFinite,
+    /// Checked up to an explicit bound.
+    Bounded,
+    /// Proven by an exact algebraic/interval decision procedure.
+    CheckedProof,
+    /// Sampled over bounded probes without finding a counterexample.
+    Sampled,
+    /// Refuted by a concrete counterexample witness.
+    Refuted,
+    /// Undecided within current solver coverage.
+    Unknown,
+}
+
+impl StructuralEvidenceLevel {
+    /// Stable wire identifier for JSON reports.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Structural => "structural",
+            Self::ExhaustiveFinite => "exhaustive-finite",
+            Self::Bounded => "bounded",
+            Self::CheckedProof => "checked-proof",
+            Self::Sampled => "sampled",
+            Self::Refuted => "refuted",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// The 9 Norn IR surfaces plugged into the unified structural checking primitives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum IrSurface {
+    /// Entity / Schema IR (`ObjectTypeDef`, `InterfaceDef`, `STRUCT-FP-1` `#30`).
+    Entity,
+    /// Declarative Law IR (`LawIR`).
+    Law,
+    /// Decision / Flow tables (`RuleIR v2` / JDM).
+    Decision,
+    /// Action IR (`ActionRoot`).
+    Action,
+    /// Access / Security Policies (`PolicyRoot` / `AccessIr`).
+    Access,
+    /// Mapping IR (`MappingPayload`).
+    Mapping,
+    /// Question & Metric IR (`DerivedPayload`).
+    QuestionMetric,
+    /// UI Widget IR (`WidgetRoot`, `#38`).
+    Ui,
+    /// Execution / Commit Trace graph (`TraceUnit`).
+    Trace,
+}
+
+impl IrSurface {
+    /// Stable wire identifier for JSON reports.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Entity => "entity",
+            Self::Law => "law",
+            Self::Decision => "decision",
+            Self::Action => "action",
+            Self::Access => "access",
+            Self::Mapping => "mapping",
+            Self::QuestionMetric => "question_metric",
+            Self::Ui => "ui",
+            Self::Trace => "trace",
+        }
+    }
+}
+
+/// One step in an execution/commit trace unit (9th IR surface).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TraceStep {
+    /// Step category (e.g. `action`, `transition`, `decision`, `law_check`).
+    pub kind: String,
+    /// Target object/rule/action identifier (omitted from alpha-independent node color).
+    pub target: String,
+    /// Outcome label (e.g. `committed`, `refused`, `replayed`).
+    pub outcome: String,
+}
+
+/// Ordered execution/commit trace input for structural clustering.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TraceUnit {
+    /// Stable trace identifier.
+    pub id: String,
+    /// Ordered steps in the trace.
+    pub steps: Vec<TraceStep>,
+}
+
+/// Complete unified structural analysis report across all 9 Norn IR surfaces.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StructuralReport {
+    /// `(surface, id)` → 64-hex WL fingerprint (`STRUCT-FP-1`).
+    pub fingerprints: BTreeMap<UnitKey, String>,
+    /// Exact alpha-equivalent duplicate clusters sharing one WL hash.
+    pub exact_clusters: Vec<StructuralCluster>,
+    /// Aroma near-duplicate matches (`>= DEFAULT_NEAR_DUPLICATE_BPS`).
+    pub near_duplicates: Vec<NearDuplicateMatch>,
+    /// Pairwise semantic relation findings (`Equivalent`, `Subsumes`, `SubsumedBy`, `Contradictory`).
+    pub relations: Vec<RelationFinding>,
+    /// Boundary threshold-cliff findings (`T - 1` vs `T` smurfing/structuring boundaries).
+    pub threshold_cliffs: Vec<ThresholdCliffFinding>,
+    /// Decode errors encountered during extraction (fail-closed completeness).
+    pub decode_errors: Vec<String>,
+}
+
+impl StructuralReport {
+    /// Returns `true` iff every artifact decoded cleanly.
+    #[must_use]
+    pub fn is_complete(&self) -> bool {
+        self.decode_errors.is_empty()
+    }
+
+    /// Canonical `camelCase` JSON representation for CLI/WASM consumers.
+    #[must_use]
+    pub fn to_json_value(&self) -> JsonValue {
+        let mut map = Map::new();
+        let fps: Vec<JsonValue> = self
+            .fingerprints
+            .iter()
+            .map(|(k, fp)| {
+                json!({
+                    "surface": k.surface.as_str(),
+                    "id": k.id,
+                    "fingerprint": fp,
+                })
+            })
+            .collect();
+        map.insert("fingerprints".to_owned(), JsonValue::Array(fps));
+        map.insert(
+            "exactClusters".to_owned(),
+            JsonValue::Array(
+                self.exact_clusters
+                    .iter()
+                    .map(|c| {
+                        json!({
+                            "surface": c.surface.as_str(),
+                            "fingerprint": c.fingerprint,
+                            "members": c.members,
+                        })
+                    })
+                    .collect(),
+            ),
+        );
+        map.insert(
+            "nearDuplicates".to_owned(),
+            JsonValue::Array(
+                self.near_duplicates
+                    .iter()
+                    .map(|m| {
+                        json!({
+                            "surface": m.surface.as_str(),
+                            "leftId": m.left_id,
+                            "rightId": m.right_id,
+                            "similarityBps": m.similarity_bps,
+                            "sharedFeatures": m.shared_features,
+                            "unionFeatures": m.union_features,
+                        })
+                    })
+                    .collect(),
+            ),
+        );
+        map.insert(
+            "relations".to_owned(),
+            JsonValue::Array(
+                self.relations
+                    .iter()
+                    .map(|r| {
+                        json!({
+                            "surface": r.surface.as_str(),
+                            "bucket": r.bucket,
+                            "leftId": r.left_id,
+                            "rightId": r.right_id,
+                            "relation": r.proof.relation.as_str(),
+                            "evidence": r.proof.evidence.as_str(),
+                            "detail": r.proof.detail,
+                        })
+                    })
+                    .collect(),
+            ),
+        );
+        map.insert(
+            "thresholdCliffs".to_owned(),
+            JsonValue::Array(
+                self.threshold_cliffs
+                    .iter()
+                    .map(|t| {
+                        json!({
+                            "surface": t.surface.as_str(),
+                            "unitId": t.unit_id,
+                            "expression": t.expression,
+                            "variable": t.cliff.variable,
+                            "threshold": t.cliff.threshold.to_string(),
+                        })
+                    })
+                    .collect(),
+            ),
+        );
+        if !self.decode_errors.is_empty() {
+            map.insert("decodeErrors".to_owned(), json!(self.decode_errors));
+        }
+        JsonValue::Object(map)
+    }
+}
+
+/// Run the unified structural checking engine across an admitted artifact set.
+#[must_use]
+pub fn analyze_structural(artifacts: &[ArtifactEnvelope]) -> StructuralReport {
+    analyze_structural_with_traces(artifacts, &[])
+}
+
+/// Run the unified structural checking engine across an artifact set plus
+/// optional execution traces (covering all 9 Norn IR surfaces).
+#[must_use]
+pub fn analyze_structural_with_traces(
+    artifacts: &[ArtifactEnvelope],
+    traces: &[TraceUnit],
+) -> StructuralReport {
+    let mut index = StructuralIndex::new();
+    let mut predicates = Vec::new();
+    let mut decode_errors = Vec::new();
+    adapters::index_artifacts(
+        artifacts,
+        traces,
+        &mut index,
+        &mut predicates,
+        &mut decode_errors,
+    );
+    let fingerprints = index
+        .fingerprints()
+        .iter()
+        .map(|(k, fp)| (k.clone(), fp.graph_hash.clone()))
+        .collect();
+    let exact_clusters = index.exact_clusters();
+    let near_duplicates = index.near_duplicates(DEFAULT_NEAR_DUPLICATE_BPS);
+    let relations = adapters::prove_bucket_relations(&predicates);
+    let threshold_cliffs = adapters::find_threshold_cliffs(&predicates);
+    StructuralReport {
+        fingerprints,
+        exact_clusters,
+        near_duplicates,
+        relations,
+        threshold_cliffs,
+        decode_errors,
+    }
+}

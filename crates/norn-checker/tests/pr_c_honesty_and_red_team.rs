@@ -11,17 +11,11 @@ use serde_json::{Value, json};
 #[allow(clippy::expect_used, reason = "test fixture decoding")]
 fn envelope(kind: &str, artifact_id: &str, name: &str, payload: &Value) -> ArtifactEnvelope {
     serde_json::from_value(json!({
-        "irVersion": "0.1",
-        "artifactId": artifact_id,
-        "kind": kind,
-        "namespace": "hr",
-        "name": name,
-        "version": "1.0.0",
-        "lifecycle": "draft",
+        "irVersion": "0.1", "artifactId": artifact_id, "kind": kind, "namespace": "hr",
+        "name": name, "version": "1.0.0", "lifecycle": "draft",
         "scope": { "orgId": "example", "environmentId": "prod" },
         "provenance": { "source": "authoring_sdk", "sourcePath": "hr.ts" },
-        "dependencies": [],
-        "payload": payload
+        "dependencies": [], "payload": payload
     }))
     .expect("envelope decodes")
 }
@@ -35,16 +29,10 @@ fn law_envelope(
     extra: &Value,
 ) -> ArtifactEnvelope {
     let mut payload = json!({
-        "lawVersion": "0.1",
-        "id": id,
-        "owner": "hr",
-        "severity": "error",
-        "rationale": "Test law",
-        "provenance": { "source": "authoring_sdk", "sourcePath": "hr.ts" },
-        "subject": subject,
+        "lawVersion": "0.1", "id": id, "owner": "hr", "severity": "error", "rationale": "Test law",
+        "provenance": { "source": "authoring_sdk", "sourcePath": "hr.ts" }, "subject": subject,
         "scope": { "root": { "kind": root_kind, "id": root_id }, "objectTypes": [subject] },
-        "modality": { "kind": modality },
-        "response": { "kind": "predicate", "expression": "self.ok == true" }
+        "modality": { "kind": modality }, "response": { "kind": "predicate", "expression": "self.ok == true" }
     });
     if let (Some(dst), Some(src)) = (payload.as_object_mut(), extra.as_object()) {
         for (k, v) in src {
@@ -62,27 +50,11 @@ fn transition_action(
     independent_of: &[&str],
 ) -> ArtifactEnvelope {
     let mut payload = json!({
-        "actionId": action_id,
-        "scopeRequired": ["orgId", "environmentId"],
-        "idempotent": true,
-        "ledgered": true,
-        "inputSchema": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": { "id": { "type": "string" } },
-            "required": ["id"]
-        },
+        "actionId": action_id, "scopeRequired": ["orgId", "environmentId"], "idempotent": true, "ledgered": true,
+        "inputSchema": { "type": "object", "additionalProperties": false, "properties": { "id": { "type": "string" } }, "required": ["id"] },
         "outputSchema": { "type": "object", "additionalProperties": false, "properties": {} },
         "writes": [{ "entityKind": object_kind, "change": "modified" }],
-        "effectProgram": {
-            "kind": "fire_transition",
-            "objectKind": object_kind,
-            "objectIdField": "id",
-            "entityArtifactId": format!("{object_kind}.entity"),
-            "entityArtifactVersion": "1.0.0",
-            "lifecycle": lifecycle,
-            "transition": transition
-        }
+        "effectProgram": { "kind": "fire_transition", "objectKind": object_kind, "objectIdField": "id", "entityArtifactId": format!("{object_kind}.entity"), "entityArtifactVersion": "1.0.0", "lifecycle": lifecycle, "transition": transition }
     });
     if !independent_of.is_empty()
         && let Some(obj) = payload.as_object_mut()
@@ -107,18 +79,14 @@ fn payout_entity() -> ArtifactEnvelope {
             "objectType": {
                 "name": "hr.Payout",
                 "properties": [
-                    { "id": "id", "type": { "kind": "text" } },
-                    { "id": "amount", "type": { "kind": "integer" } },
+                    { "id": "id", "type": { "kind": "text" } }, { "id": "amount", "type": { "kind": "integer" } },
                     { "id": "late_minutes", "type": { "kind": "integer" } },
                     { "id": "state", "type": { "kind": "enum", "values": [{ "value": "requested" }, { "value": "dispatched" }, { "value": "succeeded" }] }, "default": "requested" },
                     { "id": "created_by", "type": { "kind": "text" }, "protected": true }
                 ],
                 "identity": [{ "name": "primary", "properties": ["id"] }],
                 "lifecycles": [{
-                    "property": "state",
-                    "initial": ["requested"],
-                    "terminal": ["succeeded"],
-                    "immutable": ["succeeded"],
+                    "property": "state", "initial": ["requested"], "terminal": ["succeeded"], "immutable": ["succeeded"],
                     "endings": [{ "state": "succeeded", "outcome": "completed" }],
                     "events": [{ "id": "confirm_succeeded", "ignoredIn": [{ "states": ["requested"], "reason": "not dispatched" }] }],
                     "transitions": [
@@ -174,59 +142,29 @@ fn payout_policy() -> ArtifactEnvelope {
         "hr.access.policy",
         "HR access",
         &json!({
-            "accessVersion": "0.1",
-            "policyId": "hr.access",
+            "accessVersion": "0.1", "policyId": "hr.access",
             "rules": [
-                {
-                    "ruleId": "bm_roster_scoped",
-                    "actions": ["hr.roster.publish"],
-                    "resourceType": "hr.Roster",
-                    "scope": { "dimensions": ["org", "environment"] },
-                    "allOf": [
-                        { "role": { "anyOf": ["branch_manager"] } },
-                        { "resource": { "name": "branch_id", "op": "in", "value": { "principalAttribute": "managed_branches" } } }
-                    ]
-                },
-                {
-                    "ruleId": "bm_roster_unscoped_duplicate",
-                    "actions": ["hr.roster.publish"],
-                    "resourceType": "hr.Roster",
-                    "scope": { "dimensions": ["org", "environment"] },
-                    "allOf": [{ "role": { "anyOf": ["branch_manager"] } }]
-                },
-                {
-                    "ruleId": "bm_safe_departure_unscoped",
-                    "actions": ["hr.safe_departure.set"],
-                    "resourceType": "hr.SafeDepartureRule",
-                    "scope": { "dimensions": ["org", "environment"] },
-                    "allOf": [{ "role": { "anyOf": ["branch_manager"] } }]
-                },
-                {
-                    "ruleId": "owner_payout_all",
-                    "actions": ["hr.payout.create", "hr.payout.dispatch"],
-                    "resourceType": "hr.Payout",
-                    "scope": { "dimensions": ["org", "environment"] },
-                    "allOf": [{ "role": { "anyOf": ["owner"] } }]
-                }
+                { "ruleId": "bm_roster_scoped", "actions": ["hr.roster.publish"], "resourceType": "hr.Roster", "scope": { "dimensions": ["org", "environment"] }, "allOf": [{ "role": { "anyOf": ["branch_manager"] } }, { "resource": { "name": "branch_id", "op": "in", "value": { "principalAttribute": "managed_branches" } } }] },
+                { "ruleId": "bm_roster_unscoped_duplicate", "actions": ["hr.roster.publish"], "resourceType": "hr.Roster", "scope": { "dimensions": ["org", "environment"] }, "allOf": [{ "role": { "anyOf": ["branch_manager"] } }] },
+                { "ruleId": "bm_safe_departure_unscoped", "actions": ["hr.safe_departure.set"], "resourceType": "hr.SafeDepartureRule", "scope": { "dimensions": ["org", "environment"] }, "allOf": [{ "role": { "anyOf": ["branch_manager"] } }] },
+                { "ruleId": "owner_payout_all", "actions": ["hr.payout.create", "hr.payout.dispatch"], "resourceType": "hr.Payout", "scope": { "dimensions": ["org", "environment"] }, "allOf": [{ "role": { "anyOf": ["owner"] } }] }
             ]
         }),
     )
 }
 
 fn payout_fixture() -> Vec<ArtifactEnvelope> {
-    let dispatch = transition_action("hr.payout.dispatch", "hr.Payout", "state", "dispatch", &[]);
-    let confirm = transition_action(
-        "hr.payout.confirm_succeeded",
-        "hr.Payout",
-        "state",
-        "confirm_succeeded",
-        &[],
-    );
     vec![
         payout_entity(),
         payout_create_action(),
-        dispatch,
-        confirm,
+        transition_action("hr.payout.dispatch", "hr.Payout", "state", "dispatch", &[]),
+        transition_action(
+            "hr.payout.confirm_succeeded",
+            "hr.Payout",
+            "state",
+            "confirm_succeeded",
+            &[],
+        ),
         payout_policy(),
     ]
 }
@@ -241,30 +179,15 @@ fn multi_lifecycle_order_entity() -> ArtifactEnvelope {
             "objectType": {
                 "name": "hr.Order",
                 "properties": [
-                    { "id": "id", "type": { "kind": "text" } },
-                    { "id": "created_by", "type": { "kind": "text" }, "protected": true },
+                    { "id": "id", "type": { "kind": "text" } }, { "id": "created_by", "type": { "kind": "text" }, "protected": true },
                     { "id": "requester", "type": { "kind": "text" } },
                     { "id": "approval_state", "type": { "kind": "enum", "values": [{ "value": "draft" }, { "value": "submitted" }, { "value": "approved" }] }, "default": "draft" },
                     { "id": "fulfillment_state", "type": { "kind": "enum", "values": [{ "value": "open" }, { "value": "done" }] }, "default": "open" }
                 ],
                 "identity": [{ "name": "primary", "properties": ["id"] }],
                 "lifecycles": [
-                    {
-                        "property": "approval_state",
-                        "initial": ["draft"],
-                        "immutable": ["approved"],
-                        "endings": [{ "state": "approved", "outcome": "completed" }],
-                        "transitions": [
-                            { "id": "submit", "from": ["draft"], "to": "submitted" },
-                            { "id": "auto_close", "from": ["submitted"], "to": "approved", "trigger": { "kind": "event", "event": "auto_approved" } }
-                        ],
-                        "events": [{ "id": "auto_approved" }]
-                    },
-                    {
-                        "property": "fulfillment_state",
-                        "initial": ["open"],
-                        "transitions": [{ "id": "auto_close", "from": ["open"], "to": "done" }]
-                    }
+                    { "property": "approval_state", "initial": ["draft"], "immutable": ["approved"], "endings": [{ "state": "approved", "outcome": "completed" }], "transitions": [{ "id": "submit", "from": ["draft"], "to": "submitted" }, { "id": "auto_close", "from": ["submitted"], "to": "approved", "trigger": { "kind": "event", "event": "auto_approved" } }], "events": [{ "id": "auto_approved" }] },
+                    { "property": "fulfillment_state", "initial": ["open"], "transitions": [{ "id": "auto_close", "from": ["open"], "to": "done" }] }
                 ]
             }
         }),
@@ -643,4 +566,95 @@ fn red_team_counts_only_protected_fields_as_sod() {
             assert!(transitions.is_empty(), "{label}: {transitions:?}");
         }
     }
+}
+
+#[test]
+fn beta2_structural_primitives_and_datalog_governance_audit() {
+    use norn_checker::red_team::{GovernanceGraphFacts, analyze_governance_graph};
+    use norn_checker::structural::{
+        BoundaryProbe, CanonicalNormalizer, RelationProver, SemanticRelation,
+        StructuralEvidenceLevel, TraceStep, TraceUnit, analyze_structural_with_traces,
+    };
+    let a = CanonicalNormalizer::normalize("order.total > 100 && order.total <= 500");
+    let b = CanonicalNormalizer::normalize("invoice.amount <= 500 && invoice.amount > 100");
+    assert_eq!(a.digest, b.digest);
+    assert_eq!(
+        RelationProver::prove(&a, &b).relation,
+        SemanticRelation::Equivalent
+    );
+    let strict = CanonicalNormalizer::normalize("x >= 200 && x <= 400");
+    let p_sub = RelationProver::prove(&strict, &a);
+    assert_eq!(
+        (p_sub.relation, p_sub.evidence),
+        (
+            SemanticRelation::Subsumes,
+            StructuralEvidenceLevel::CheckedProof
+        )
+    );
+    let unsat = RelationProver::prove(
+        &CanonicalNormalizer::normalize("x > 500"),
+        &CanonicalNormalizer::normalize("x <= 100"),
+    );
+    assert_eq!(unsat.relation, SemanticRelation::Contradictory);
+    assert!(
+        !BoundaryProbe::detect_threshold_cliffs(&CanonicalNormalizer::normalize("amount < 10000"))
+            .is_empty()
+    );
+
+    let ent = |id: &str, name: &str| {
+        envelope(
+            "entity",
+            id,
+            name,
+            &json!({
+                "entityVersion": "2.0",
+                "objectType": { "name": name, "properties": [{ "id": "amt", "type": { "kind": "integer" } }] }
+            }),
+        )
+    };
+    let traces = vec![
+        TraceUnit {
+            id: "t1".into(),
+            steps: vec![TraceStep {
+                kind: "action".into(),
+                target: "a".into(),
+                outcome: "ok".into(),
+            }],
+        },
+        TraceUnit {
+            id: "t2".into(),
+            steps: vec![TraceStep {
+                kind: "action".into(),
+                target: "b".into(),
+                outcome: "ok".into(),
+            }],
+        },
+    ];
+    let srep =
+        analyze_structural_with_traces(&[ent("e.1", "a.Inv"), ent("e.2", "b.Bill")], &traces);
+    assert!(srep.is_complete() && srep.exact_clusters.len() == 2);
+
+    let g = GovernanceGraphFacts {
+        reports_to: vec![
+            ("bob".into(), "alice".into()),
+            ("carol".into(), "bob".into()),
+        ],
+        delegated_from: vec![("agent_1".into(), "alice".into())],
+        approves: vec![
+            ("carol".into(), "alice".into()),
+            ("alice".into(), "agent_1".into()),
+            ("x".into(), "y".into()),
+        ],
+        audits: vec![("y".into(), "x".into())],
+        goal_supports: vec![("g.dept".into(), "g.mid".into())],
+        goal_hurts: vec![("g.mid".into(), "g.safety".into())],
+        strictly_higher_tier: vec![("g.safety".into(), "g.dept".into())],
+    };
+    let grep = analyze_governance_graph(&g);
+    assert!(
+        grep.is_complete()
+            && grep.hierarchy_coi.len() == 1
+            && grep.circular_ratification.len() == 2
+    );
+    assert!(grep.delegation_self_ratify.len() == 1 && grep.goal_cascade_inversions.len() == 1);
 }

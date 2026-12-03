@@ -76,6 +76,7 @@ mod model_privacy;
 pub mod posting;
 pub mod soundness;
 pub mod source_agreement;
+pub mod structural;
 pub mod table_analysis;
 pub mod tool_effect;
 mod unit_admission;

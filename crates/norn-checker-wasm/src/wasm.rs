@@ -72,6 +72,17 @@ pub fn analyze_red_team(artifacts_json: &str) -> Result<String, JsError> {
 }
 
 #[cfg(feature = "checker")]
+/// `analyzeStructural(artifactsJson)`: see [`crate::analyze_structural_json`].
+///
+/// # Errors
+///
+/// Throws on invalid input.
+#[wasm_bindgen(js_name = analyzeStructural)]
+pub fn analyze_structural(artifacts_json: &str) -> Result<String, JsError> {
+    crate::analyze_structural_json(artifacts_json).map_err(JsError::from)
+}
+
+#[cfg(feature = "checker")]
 /// `analyzeObligations(artifactsJson, contextJson)`: see
 /// [`crate::analyze_obligations_json`].
 ///

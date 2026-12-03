@@ -53,9 +53,20 @@ pub(crate) fn check_with_red_team(
                 "truncated": false,
             }),
         };
+    let structural = match norn_checker_wasm::analyze_structural_json(artifacts_json)
+        .map_err(|error| error.to_string())
+        .and_then(|json| serde_json::from_str::<Value>(&json).map_err(|error| error.to_string()))
+    {
+        Ok(report) => report,
+        Err(error) => serde_json::json!({
+            "status": "unavailable",
+            "error": error,
+        }),
+    };
     if let Some(object) = value.as_object_mut() {
         object.insert("redTeam".to_owned(), red_team);
         object.insert("obligations".to_owned(), obligations);
+        object.insert("structural".to_owned(), structural);
     }
     let enriched = serde_json::to_string(&value).map_err(|error| error.to_string())?;
     Ok((enriched, true))
