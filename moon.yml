@@ -24,6 +24,19 @@ tasks:
       - "!/crates/norn-skeleton-guard/**/*"
       - "/vendor/**/*"
       - "/third_party/**/*"
+  cli:
+    script: |
+      set -euo pipefail
+      cargo build --locked -p norn-cli --bin norn
+      mkdir -p target/moon/cli
+      install -m 755 "${CARGO_TARGET_DIR:-target}"/debug/norn target/moon/cli/
+    inputs:
+      - "group://rust-shared"
+      - "group://crates-cli"
+    deps:
+      - "~:refresh"
+    outputs:
+      - "target/moon/cli/norn"
   native:
     script: |
       set -euo pipefail
@@ -95,6 +108,7 @@ tasks:
       - "group://rust-shared"
       - "group://crates-features"
       - "/scripts/ci/features.sh"
+      - "$NORN_CI_CRATES"
     deps:
       - "scripts:fixtures"
     options:
