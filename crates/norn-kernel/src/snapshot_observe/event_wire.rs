@@ -64,7 +64,7 @@ pub enum ObservationEvent {
     /// The source deleted the object. Nothing is erased: either its
     /// lifecycle reached the mapping's `onDelete` terminal state through
     /// observed transitions (emitted before this event), or it was
-    /// tombstoned ([`OBSERVED_TOMBSTONE_TYPE`]).
+    /// tombstoned ([`super::OBSERVED_TOMBSTONE_TYPE`]).
     ObservedDeleted {
         /// The object.
         key: FactKey,
