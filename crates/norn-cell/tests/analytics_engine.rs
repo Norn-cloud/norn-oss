@@ -231,8 +231,8 @@ fn row(id: &str, input: i64, recovered: Option<i64>, at: &str, metal: &str) -> F
     let exact =
         |value: i64| RuntimeValue::from(Decimal::parse(&format!("{value}e-3")).expect("scale 3"));
     put_row(
-        TYPE.into(),
-        id.into(),
+        TYPE,
+        id,
         BTreeMap::from([
             ("input".into(), exact(input)),
             (
@@ -260,7 +260,7 @@ fn query_three_scrap_yield_engine_matches_exact_after_correction_and_retraction(
             "2026-10-23T12:00:00Z",
             "gold",
         ),
-        delete_row(TYPE.into(), "SYN-MELT-15-1"),
+        delete_row(TYPE, "SYN-MELT-15-1"),
     ] {
         commit(&mut store, vec![write]);
         compare(&store, &engine, &plan, &context).expect("answered");
@@ -310,7 +310,7 @@ proptest::proptest! {
         for (id, edit) in edits {
             let write = match edit {
                 Some((input, metal)) => row(&format!("G{id}"), input, Some(input / 2), TIMES[0], METALS[metal]),
-                None => delete_row(TYPE.into(), format!("G{id}")),
+                None => delete_row(TYPE, format!("G{id}")),
             };
             if store.commit(&CommitBatch {
                 world: WORLD.into(),
@@ -1474,8 +1474,8 @@ mod snapshot {
                 scope: "synthetic".into(),
                 logical_time: CLOCK.checked_add(tick).expect("clock"),
                 writes: vec![put_row(
-                    TYPE.into(),
-                    key.into(),
+                    TYPE,
+                    key,
                     BTreeMap::from([
                         ("quantity".into(), quantity),
                         ("observed_at".into(), V::from(at)),
@@ -1579,8 +1579,8 @@ mod scales {
             RuntimeValue::from(Decimal::parse(&format!("{value}e-{scale}")).expect("declared"))
         };
         put_row(
-            TYPE.into(),
-            id.into(),
+            TYPE,
+            id,
             BTreeMap::from([
                 ("input".into(), exact(input, scales[0])),
                 ("recovered".into(), exact(recovered, scales[1])),
@@ -1616,7 +1616,7 @@ mod scales {
                 let answer = compare(&store, &engine, &plan, &context).expect("answered");
                 assert_eq!(answer.rows.len(), 1, "{scales:?} {input} {recovered}");
             }
-            commit(&mut store, vec![delete_row(TYPE.into(), id.into())]);
+            commit(&mut store, vec![delete_row(TYPE, id)]);
             let answer = compare(&store, &engine, &plan, &context).expect("answered");
             assert_eq!(answer.rows.len(), 0);
         }
@@ -1848,7 +1848,7 @@ mod linked_time {
     fn event(key: &str, at: &str) -> FactWriteRow {
         put_row(
             "demo.Event",
-            key.into(),
+            key,
             BTreeMap::from([("occurred_at".into(), V::from(at))]),
         )
     }
@@ -1856,7 +1856,7 @@ mod linked_time {
     fn entry(key: &str, amount: i64, side: &str) -> FactWriteRow {
         put_row(
             "demo.Entry",
-            key.into(),
+            key,
             BTreeMap::from([
                 (
                     "amount".into(),
@@ -1869,7 +1869,7 @@ mod linked_time {
 
     fn link(entry: &str, event: &str, add: bool) -> LinkChange {
         if add {
-            add_link("demo.Entry", "event", entry.into(), event.into())
+            add_link("demo.Entry", "event", entry, event)
         } else {
             LinkChange::Remove {
                 object_type: "demo.Entry".into(),
@@ -2046,7 +2046,7 @@ mod sources_pack {
         let text = |t: &str| RuntimeValue::from(t);
         put_row(
             "source.Connection",
-            id.into(),
+            id,
             BTreeMap::from([
                 ("id".into(), text(id)),
                 ("system".into(), text("upload")),

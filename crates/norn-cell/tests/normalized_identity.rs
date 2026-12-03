@@ -65,8 +65,8 @@ fn model() -> Model {
 }
 fn put(ty: &str, id: &str, code: &str) -> FactWriteRow {
     put_row(
-        ty.into(),
-        id.into(),
+        ty,
+        id,
         BTreeMap::from([("code".into(), RuntimeValue::from(code))]),
     )
 }
