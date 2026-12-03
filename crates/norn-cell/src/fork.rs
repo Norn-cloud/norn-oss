@@ -708,7 +708,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{ForkEngine, ForkPin};
-    use crate::engine::{NativeEngine, ReadIsolation, SqlEngine, SqlValue};
+    use crate::engine::{NativeEngine, SqlEngine, SqlValue};
     use crate::{CellError, CellStore, CommitBatch, MAIN_WORLD, Model, StoreOptions};
 
     /// A file engine whose fork first lets another handle commit: the race
@@ -743,9 +743,7 @@ mod tests {
         ) -> Result<T, X> {
             self.native.transaction(f)
         }
-        fn read_isolation(&self) -> ReadIsolation {
-            self.native.read_isolation()
-        }
+        crate::forward_sql_read_isolation!(native);
     }
 
     impl ForkEngine for Racing {

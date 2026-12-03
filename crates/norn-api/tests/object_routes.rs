@@ -584,9 +584,7 @@ impl norn_cell::engine::SqlEngine for NoRevision {
     ) -> Result<T, X> {
         self.0.transaction(f)
     }
-    fn read_isolation(&self) -> norn_cell::engine::ReadIsolation {
-        norn_cell::engine::ReadIsolation::Revisioned
-    }
+    norn_cell::forward_sql_read_isolation!(0);
 }
 
 /// An engine that declares revisions but returns none refuses the page: a

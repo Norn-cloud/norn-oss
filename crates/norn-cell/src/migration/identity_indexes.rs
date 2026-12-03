@@ -11,8 +11,8 @@ use crate::identity::subtype::{KeyRows, insert_prefix};
 use crate::{CellError, Model};
 
 use super::{
-    CONTRACT_SCAN_ROW_LIMIT, MIGRATION_SCAN_BYTE_LIMIT, MIGRATION_SCAN_ROW_OVERHEAD_BYTES,
-    declared_default, index_name, migration_rowid_alias, refused, sql_literal,
+    CONTRACT_SCAN_ROW_LIMIT, DefaultContext, MIGRATION_SCAN_BYTE_LIMIT,
+    MIGRATION_SCAN_ROW_OVERHEAD_BYTES, ObjectHierarchy, index_name, migration_rowid_alias, refused,
 };
 
 fn has_key(owner: Option<&ObjectTable>, key: &SubtypeKeyTable) -> bool {
@@ -64,6 +64,13 @@ pub(super) fn preflight<E: SqlEngine>(
             continue;
         };
         let table = candidate.table(owner)?;
+        let context = DefaultContext {
+            model: candidate,
+            catalog,
+            owner,
+            link: None,
+            hierarchy: Some(ObjectHierarchy::new(candidate, table)?),
+        };
         for key in &definition.identity {
             let subtype = table
                 .subtype_keys
@@ -95,18 +102,7 @@ pub(super) fn preflight<E: SqlEngine>(
                         expression
                     } else {
                         let column = candidate.column(owner, property.as_str())?;
-                        let default = declared_default(
-                            candidate,
-                            catalog,
-                            column.table.object_type.as_str(),
-                            None,
-                            column.column,
-                        )?;
-                        let literal = default
-                            .as_ref()
-                            .map(sql_literal)
-                            .transpose()?
-                            .unwrap_or_else(|| "NULL".to_owned());
+                        let literal = context.for_column(column.column)?.index_value(owner_ref)?;
                         // Cast supplies the affinity ALTER TABLE will apply to the default.
                         format!("CAST({literal} AS {})", column.column.encoding.sql_type())
                     };
