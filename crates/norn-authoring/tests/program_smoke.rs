@@ -672,22 +672,18 @@ fn embedded_effect_stub_compiles_definitions_and_flow_offline()
         def_out
             .artifacts
             .iter()
-            .any(|item| item["artifactId"] == "ops.Ticket.entity")
+            .any(|a| a["artifactId"] == "ops.Ticket.entity")
     );
     let out = compile_offline_definitions(include_str!(
         "../../../tools/norn-ts/fixtures/schema/observation.source.ts"
     ))?;
-    let object = &out.artifacts.first().ok_or("missing entity")?["payload"]["objectType"];
-    assert_eq!(object["implements"], json!(["core.Observation"]));
-    let json_ext = PropertyType::JsonExt.to_json();
-    assert_eq!(json_ext, json!({ "kind": "json-ext" }));
+    let obj = &out.artifacts.first().ok_or("missing")?["payload"]["objectType"];
+    assert_eq!(obj["implements"], json!(["core.Observation"]));
+    let je = PropertyType::JsonExt.to_json();
+    assert_eq!(je, json!({ "kind": "json-ext" }));
+    let props = obj["properties"].as_array().ok_or("props")?;
     assert!(
-        object["properties"]
-            .as_array()
-            .ok_or("missing properties")?
-            .contains(&json!({
-                "id": "phenomenon_time", "type": json_ext, "constraints": { "nullable": true }
-            }))
+        props.contains(&json!({"id":"phenomenon_time","type":je,"constraints":{"nullable":true}}))
     );
     Ok(())
 }
