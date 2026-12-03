@@ -300,7 +300,7 @@ When modeling a new domain pack (under `packs/` or a downstream `norn.json` app)
 
 1. **Anchor onto the L1 Constitution & 9 Foundation Packs (`registry/catalog.json`):**
    - Core constitutional primitives: `core.Principal`, `core.Evidence`, and `core.Observation` (C2/C3/C4 valid vs. recorded time).
-   - Foundation packs: `core`, `rea`, `org`, `place`, `time`, `data`, `goals`, `governance`, `agreements` (8 of the 9 carry a `ProfilePin` in `registry/catalog.json`; `time` currently has `profilePin: null`).
+   - Foundation packs: `core`, `rea`, `org`, `place`, `time`, `data`, `goals`, `governance`, `agreements` (all nine have a profile pin in `registry/catalog.json`).
    - Split your packs cleanly along the **5-axis pack taxonomy** (`foundation`, `domain`, `normative_overlay`, `connector`, `lexicon`) so statutory/tax rules (`normative_overlay`), vendor mappings (`connector`), and EN/AR copy (`lexicon`) stay decoupled from core business entities (`domain`).
 2. **Use the Beta 2 typed TS/Effect builders** (`tools/norn-ts/src/builder/`, not yet re-exported on `@norn/authoring`'s `Norn.*` facade):
    - **`LB` (`lexicon.ts`, `LEXICON-1`):** localized labels, aliases, CLDR plurals, `UiString`, and locked domain glossary terms (checked for ambiguous aliases, glossary violations, and placeholder mismatches).
