@@ -18,8 +18,9 @@ use std::{fs, path::PathBuf};
 
 use norn_checker::lint::{
     FailSeverity, IgnoredSourceField, LintInput, LintThresholds, MappingCoverage, MemberCoverage,
-    MemberRef, MemberStatus, RULES, SourceRef, lint_artifact_set_with,
+    MemberRef, MemberStatus, RULES, SourceRef, lint_artifact_set_with, lint_mapping_coverage_only,
 };
+use norn_checker::mapping::collect_mapping_coverage;
 use norn_checker::{Diagnostic, codes};
 use norn_ir::{ArtifactEnvelope, LinkId, ObjectTypeName, PropertyId};
 use serde::Deserialize;
@@ -443,6 +444,14 @@ fn deep_hierarchy_resolves_base_ancestors_and_reports_only_candidates() {
     );
 }
 
+fn assert_no_finding(fixture: Fixture, code: &str) {
+    assert!(
+        lint_loaded_fixture(fixture, &LintThresholds::default())
+            .iter()
+            .all(|d| d.code != code)
+    );
+}
+
 #[test]
 fn weak_relationship_accepts_an_inherited_link_from_the_base() {
     let mut fixture = load_fixture("NORN-REL-001", "negative");
@@ -457,43 +466,26 @@ fn weak_relationship_accepts_an_inherited_link_from_the_base() {
         def.remove("links");
         def.insert("extends".to_owned(), serde_json::json!("sales.OrderBase"));
     });
-    assert!(
-        lint_loaded_fixture(fixture, &LintThresholds::default())
-            .iter()
-            .all(|finding| finding.code != "ontology.lint.weak_relationship")
-    );
+    assert_no_finding(fixture, "ontology.lint.weak_relationship");
 }
 
 #[test]
 fn weak_relationship_accepts_extension_links() {
     let mut fixture = load_fixture("NORN-REL-001", "positive");
-    let mut extension = serde_json::to_value(fixture.artifacts.last().expect("order"))
-        .expect("serialize extension envelope");
-    extension.as_object_mut().expect("envelope").insert(
-        "artifactId".to_owned(),
+    let mut ext = serde_json::to_value(fixture.artifacts.last().expect("order")).expect("json");
+    let map = ext.as_object_mut().expect("envelope");
+    map.insert(
+        "artifactId".into(),
         serde_json::json!("acme.order.extension"),
     );
-    extension.as_object_mut().expect("envelope").insert(
-        "payload".to_owned(),
-        serde_json::json!({
-            "entityVersion": "2.0",
-            "objectTypeExtension": {
-                "namespace": "acme", "target": "sales.Order",
-                "links": [{
-                    "id": "acme__customer", "target": "crm.Customer",
-                    "cardinality": {"to": "one", "from": "many"}
-                }]
-            }
-        }),
+    map.insert(
+        "payload".into(),
+        serde_json::from_str(r#"{"entityVersion":"2.0","objectTypeExtension":{"namespace":"acme","target":"sales.Order","links":[{"id":"acme__customer","target":"crm.Customer","cardinality":{"to":"one","from":"many"}}]}}"#).expect("payload"),
     );
     fixture
         .artifacts
-        .push(serde_json::from_value(extension).expect("extension"));
-    assert!(
-        lint_loaded_fixture(fixture, &LintThresholds::default())
-            .iter()
-            .all(|finding| finding.code != "ontology.lint.weak_relationship")
-    );
+        .push(serde_json::from_value(ext).expect("extension"));
+    assert_no_finding(fixture, "ontology.lint.weak_relationship");
 }
 
 #[test]
@@ -505,48 +497,37 @@ fn weak_relationship_skips_ambiguous_local_names() {
         def.insert("name".to_owned(), serde_json::json!("support.Customer"));
     });
     fixture.base.push(other);
-    assert!(
-        lint_loaded_fixture(fixture, &LintThresholds::default())
-            .iter()
-            .all(|finding| finding.code != "ontology.lint.weak_relationship")
-    );
+    assert_no_finding(fixture, "ontology.lint.weak_relationship");
 }
 
 #[test]
 fn gap_003_checks_actual_rule_emission_sites_and_mapping_only_lint_filters_families() {
-    let run = |tr: &str| {
+    let make = |tr: &str| {
         let mut f = load_fixture("NORN-GAP-003", "positive");
-        let mut rule = serde_json::to_value(f.artifacts.first().expect("order")).expect("json");
-        let map = rule.as_object_mut().expect("obj");
-        map.insert("artifactId".into(), serde_json::json!("sales.order.rule"));
-        map.insert("kind".into(), serde_json::json!("rule"));
+        let mut r = serde_json::to_value(f.artifacts.first().expect("order")).expect("json");
+        let m = r.as_object_mut().expect("obj");
         let p = format!(
-            r#"{{"ruleId":"sales.order.rule","ruleVersion":"0.1.0","contract":"decide","scopeRequired":["orgId"],"inputSchema":{{"type":"object","properties":{{"slice":{{"type":"object"}},"event":{{"type":"object"}}}}}},"outputSchema":{{"type":"object","properties":{{"facts":{{"type":"array","items":{{"type":"object","properties":{{"op":{{"type":"string","enum":["transition"]}},"objectType":{{"type":"string","enum":["sales.Order"]}},"lifecycle":{{"type":"string","enum":["status"]}},"transition":{{"type":"string","enum":["approve","cancel"]}}}}}}}},"commands":{{"type":"array","items":{{"type":"object"}}}},"timers":{{"type":"array","items":{{"type":"object"}}}}}}}},"graph":{{"nodes":[{{"id":"e1","name":"emit","type":"expressionNode","content":{{"expressions":[{{"id":"x1","key":"facts","value":"[{{op: 'transition', objectType: 'sales.Order', key: '1', lifecycle: 'status', transition: '{tr}'}}]"}}]}}}}],"edges":[]}}}}"#
+            r#"{{"ruleId":"r","ruleVersion":"0.1.0","contract":"decide","scopeRequired":["orgId"],"inputSchema":{{"type":"object","properties":{{"slice":{{"type":"object"}},"event":{{"type":"object"}}}}}},"outputSchema":{{"type":"object","properties":{{"facts":{{"type":"array","items":{{"type":"object","properties":{{"op":{{"type":"string","enum":["transition"]}},"objectType":{{"type":"string","enum":["sales.Order"]}},"lifecycle":{{"type":"string","enum":["status"]}},"transition":{{"type":"string","enum":["approve","cancel"]}}}}}}}},"commands":{{"type":"array","items":{{"type":"object"}}}},"timers":{{"type":"array","items":{{"type":"object"}}}}}}}},"graph":{{"nodes":[{{"id":"e1","name":"emit","type":"expressionNode","content":{{"expressions":[{{"id":"x1","key":"facts","value":"[{{op: 'transition', objectType: 'sales.Order', key: '1', lifecycle: 'status', transition: '{tr}'}}]"}}]}}}}],"edges":[]}}}}"#
         );
-        map.insert("payload".into(), serde_json::from_str(&p).expect("p"));
-        f.artifacts
-            .push(serde_json::from_value(rule).expect("rule"));
-        lint_loaded_fixture(f, &LintThresholds::default())
+        m.insert("artifactId".into(), serde_json::json!("r"));
+        m.insert("kind".into(), serde_json::json!("rule"));
+        m.insert("payload".into(), serde_json::from_str(&p).expect("p"));
+        f.artifacts.push(serde_json::from_value(r).expect("rule"));
+        f
     };
-    let code = "ontology.lint.unwired_lifecycle_transition";
+    let c = "ontology.lint.unwired_lifecycle_transition";
     assert!(
-        run("approve")
+        lint_loaded_fixture(make("approve"), &LintThresholds::default())
             .iter()
-            .any(|d| d.code == code && d.message.contains("cancel"))
+            .any(|d| d.code == c && d.message.contains("cancel"))
     );
-    assert!(run("cancel").iter().all(|d| d.code != code));
+    assert_no_finding(make("cancel"), c);
     let f = load_fixture("NORN-GAP-003", "positive");
-    let cov = norn_checker::mapping::collect_mapping_coverage(&f.artifacts, &f.base);
-    let inp = norn_checker::lint::LintInput {
+    let cov = collect_mapping_coverage(&f.artifacts, &f.base);
+    let inp = LintInput {
         artifacts: &f.artifacts,
         base: &f.base,
         coverage: &cov,
     };
-    assert_eq!(
-        (
-            cov.len(),
-            norn_checker::lint::lint_mapping_coverage_only(&inp).len()
-        ),
-        (0, 0)
-    );
+    assert_eq!((cov.len(), lint_mapping_coverage_only(&inp).len()), (0, 0));
 }
