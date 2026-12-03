@@ -67,6 +67,7 @@ pub use runner::{
 };
 
 /// Re-exported so dependents need only `norn-testkit` in `[dev-dependencies]`.
-pub use proptest;
+pub use hegel;
 /// Re-exported so dependents need only `norn-testkit` in `[dev-dependencies]`.
+pub use proptest;
 pub use proptest_state_machine;
