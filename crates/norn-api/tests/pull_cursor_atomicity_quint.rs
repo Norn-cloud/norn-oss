@@ -172,14 +172,14 @@ mod tests {
         set
     }
 
-    use super::super::source_capture_atomicity::tests::admit_and_model;
+    use super::super::rest::admit_and_model;
 
     fn open_host(
         artifacts: &[ArtifactEnvelope],
         path: &Path,
         install: bool,
     ) -> (DevHost<FaultEngine>, Arc<AtomicBool>, Arc<AtomicBool>) {
-        let (model, input) = admit_and_model(artifacts);
+        let (model, input) = admit_and_model(artifacts).expect("admitted catalog");
         let fail_cursor_write = Arc::new(AtomicBool::new(false));
         let fail_ledger_write = Arc::new(AtomicBool::new(false));
         let inner = NativeEngine::open(path, StoreOptions::default()).expect("sqlite file");

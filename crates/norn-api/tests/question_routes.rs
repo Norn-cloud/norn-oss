@@ -74,6 +74,7 @@ struct Runtime {
     cutoff: Option<KnowledgeCutoff>,
     /// The cutoff commit's raw receipt hash, when the fixture pins one.
     cutoff_receipt: Option<String>,
+    handle_key: &'static [u8],
     resolved: Arc<AtomicUsize>,
     min_disclosed: usize,
 }
@@ -188,7 +189,7 @@ impl QuestionRuntime<NativeEngine> for Runtime {
         self.min_disclosed
     }
     fn handle_key(&self) -> &[u8] {
-        &HANDLE_KEY
+        self.handle_key
     }
     fn collection_access(
         &self,
@@ -300,6 +301,7 @@ fn configured(mode: Mode) -> (DevHost<NativeEngine>, Runtime) {
             context,
             cutoff,
             cutoff_receipt,
+            handle_key: &HANDLE_KEY,
             resolved: Arc::new(AtomicUsize::new(0)),
             min_disclosed: norn_api::question_routes::DEFAULT_MIN_DISCLOSED_BUCKET,
         },
@@ -675,6 +677,7 @@ fn resolved_trace_document() -> SdkDocument {
         context,
         cutoff: None,
         cutoff_receipt: None,
+        handle_key: &HANDLE_KEY,
         resolved: Arc::new(AtomicUsize::new(0)),
         min_disclosed: norn_api::question_routes::DEFAULT_MIN_DISCLOSED_BUCKET,
     };
@@ -1116,6 +1119,7 @@ fn with_value_events(historical: bool) -> (DevHost<NativeEngine>, Runtime, Chain
             context,
             cutoff,
             cutoff_receipt,
+            handle_key: &HANDLE_KEY,
             resolved: Arc::new(AtomicUsize::new(0)),
             min_disclosed: norn_api::question_routes::DEFAULT_MIN_DISCLOSED_BUCKET,
         },
@@ -1415,38 +1419,9 @@ fn the_public_lineage_handle_is_keyed_and_not_a_guessing_oracle() {
 /// A host whose handle key is shorter than 32 bytes refuses answers and traces.
 #[test]
 fn a_short_handle_key_refuses() {
-    struct Short(Runtime);
-    impl QuestionRuntime<NativeEngine> for Short {
-        fn plan(&self, question: &str) -> Result<QuestionPlan, Refusal> {
-            self.0.plan(question)
-        }
-        fn snapshot(
-            &self,
-            store: &CellStore,
-            plan: &QuestionPlan,
-            actor: &str,
-        ) -> Result<QuestionSnapshot, Refusal> {
-            self.0.snapshot(store, plan, actor)
-        }
-        fn access(
-            &self,
-            scope: &CellScope,
-            actor: &str,
-            question: &str,
-            capability: ReadCapability,
-            row: Option<&ObjectRecord>,
-        ) -> Result<PdpRequest, Refusal> {
-            self.0.access(scope, actor, question, capability, row)
-        }
-        fn min_disclosed_bucket(&self) -> usize {
-            3
-        }
-        fn handle_key(&self) -> &[u8] {
-            &HANDLE_KEY[..31]
-        }
-    }
-    let (host, runtime) = configured(Mode::Live);
-    let short = Short(runtime);
+    let (host, mut short) = configured(Mode::Live);
+    short.handle_key = &HANDLE_KEY[..31];
+    short.min_disclosed = 3;
     assert_eq!(
         get_answer(&host, &scope(), Some("auditor"), QUESTION, &short)
             .expect_err("short key")
@@ -1561,6 +1536,7 @@ fn with_quarantine(
             context,
             cutoff,
             cutoff_receipt: None,
+            handle_key: &HANDLE_KEY,
             resolved: Arc::new(AtomicUsize::new(0)),
             min_disclosed: norn_api::question_routes::DEFAULT_MIN_DISCLOSED_BUCKET,
         },
@@ -1576,61 +1552,39 @@ fn with_quarantine(
 /// `slice` without a collection grant) sees the keyed finding handle; the raw
 /// ID appears nowhere in its document. A whole-world reader keeps the raw ID.
 #[test]
-fn a_live_answer_withholds_its_quarantine_finding_ids_from_a_reader_without_values() {
-    let (host, runtime, finding, _directory) = with_quarantine(false);
-    let handle = keyed_finding_handle(&HANDLE_KEY, &finding);
-    assert_ne!(handle, finding);
-    let live = |actor| {
-        get_answer(&host, &scope(), Some(actor), QUESTION, &runtime)
-            .expect("answer")
-            .live()
-            .expect("live")
-            .clone()
-    };
-    for actor in ["reader", "mixed", "slice"] {
-        let answer = live(actor);
-        assert_eq!(
-            answer.exclusions,
-            BTreeMap::from([("SYN-MELT-15-1".to_owned(), handle.clone())]),
-            "{actor}"
-        );
-        let document = serde_json::to_string(&answer).expect("document");
-        assert!(!document.contains(&finding), "{actor}: {document}");
+fn live_and_historical_answers_project_quarantine_findings_by_role() {
+    for historical in [false, true] {
+        let (host, runtime, finding, _directory) = with_quarantine(historical);
+        let handle = keyed_finding_handle(&HANDLE_KEY, &finding);
+        assert_ne!(handle, finding);
+        for (actor, raw_allowed) in [
+            ("reader", false),
+            ("mixed", false),
+            ("slice", false),
+            ("auditor", true),
+        ] {
+            let answer =
+                get_answer(&host, &scope(), Some(actor), QUESTION, &runtime).expect("answer");
+            let (result, wire) = if historical {
+                let historical = answer.historical().expect("historical answer");
+                (&historical.result, serde_json::to_string(historical))
+            } else {
+                let live = answer.live().expect("live answer");
+                (live, serde_json::to_string(live))
+            };
+            let expected = if raw_allowed { &finding } else { &handle };
+            assert_eq!(result.exclusions.len(), 1);
+            assert_eq!(
+                result.exclusions.get("SYN-MELT-15-1"),
+                Some(expected),
+                "{actor}"
+            );
+            if !raw_allowed {
+                let wire = wire.expect("document");
+                assert!(!wire.contains(&finding), "{actor}: {wire}");
+            }
+        }
     }
-    assert_eq!(
-        live("auditor").exclusions,
-        BTreeMap::from([("SYN-MELT-15-1".to_owned(), finding)])
-    );
-}
-
-/// (B4): a historical answer at the quarantining capture keeps the
-/// exclusion after a later correction cleared it live; its finding ID follows
-/// the same projection as the live answer's.
-#[test]
-fn a_historical_answer_withholds_its_quarantine_finding_ids_from_a_reader_without_values() {
-    let (host, runtime, finding, _directory) = with_quarantine(true);
-    let handle = keyed_finding_handle(&HANDLE_KEY, &finding);
-    let historical = |actor| {
-        get_answer(&host, &scope(), Some(actor), QUESTION, &runtime)
-            .expect("answer")
-            .historical()
-            .expect("historical")
-            .clone()
-    };
-    for actor in ["reader", "mixed", "slice"] {
-        let answer = historical(actor);
-        assert_eq!(
-            answer.result.exclusions,
-            BTreeMap::from([("SYN-MELT-15-1".to_owned(), handle.clone())]),
-            "{actor}"
-        );
-        let document = serde_json::to_string(&answer).expect("document");
-        assert!(!document.contains(&finding), "{actor}: {document}");
-    }
-    assert_eq!(
-        historical("auditor").result.exclusions,
-        BTreeMap::from([("SYN-MELT-15-1".to_owned(), finding)])
-    );
 }
 
 /// Every registry pack, derived as a cell would: no listed metric names an
@@ -1773,6 +1727,56 @@ fn fixture_keys() -> Vec<String> {
         .collect()
 }
 
+fn seed_marked_rows(store: &mut CellStore, scope: &str, property: &str) -> norn_cell::Receipt {
+    let events = fixture_keys()
+        .iter()
+        .map(|key| {
+            serde_json::json!({
+                "objectType": TYPE,
+                "key": key,
+                "propertyProvenance": { (property): {"markings": ["pii.contact"]} }
+            })
+        })
+        .collect::<Vec<_>>();
+    store
+        .commit(&CommitBatch {
+            world: norn_cell::MAIN_WORLD.into(),
+            scope: scope.into(),
+            logical_time: CLOCK,
+            writes: fixture_writes(),
+            events: vec![
+                norn_ir::RuntimeValue::from_json(serde_json::json!({
+                    "type": "observation.recorded", "mapped": events
+                }))
+                .expect("marked observation"),
+            ],
+            ..CommitBatch::default()
+        })
+        .expect("commit marked rows")
+        .receipt()
+        .clone()
+}
+
+fn seed_then_delete_marked_rows(store: &mut CellStore, scope: &str) -> norn_cell::Receipt {
+    let cutoff = seed_marked_rows(store, scope, "metal");
+    store
+        .commit(&CommitBatch {
+            world: norn_cell::MAIN_WORLD.into(),
+            scope: scope.into(),
+            logical_time: CLOCK + 1000,
+            writes: fixture_keys()
+                .into_iter()
+                .map(|key| FactWriteRow::Delete {
+                    object_type: TYPE.into(),
+                    key,
+                })
+                .collect(),
+            ..CommitBatch::default()
+        })
+        .expect("K2 deletes every labelled row");
+    cutoff
+}
+
 /// S2: a deleted row keeps its labelled versions. A source labelled
 /// every conversion's `metal` (`pii.contact`), then every conversion was
 /// deleted, so no live row carries the label and the live check passes. An
@@ -1786,43 +1790,7 @@ fn a_historical_question_on_a_deleted_labelled_field_is_refused() {
     context.scope = physical().key();
     context.world = norn_cell::MAIN_WORLD.into();
     install_runtime_marking(&mut store, &context.scope);
-    let keys = fixture_keys();
-    let labelled = store
-        .commit(&CommitBatch {
-            world: norn_cell::MAIN_WORLD.into(),
-            scope: context.scope.clone(),
-            logical_time: CLOCK,
-            writes: fixture_writes(),
-            events: vec![
-                norn_ir::RuntimeValue::from_json(serde_json::json!({
-                    "type": "observation.recorded",
-                    "mapped": keys.iter().map(|key| serde_json::json!({
-                        "objectType": TYPE,
-                        "key": key,
-                        "propertyProvenance": {"metal": {"markings": ["pii.contact"]}}
-                    })).collect::<Vec<_>>()
-                }))
-                .expect("event"),
-            ],
-            ..CommitBatch::default()
-        })
-        .expect("K1");
-    let labelled = labelled.receipt().clone();
-    store
-        .commit(&CommitBatch {
-            world: norn_cell::MAIN_WORLD.into(),
-            scope: context.scope.clone(),
-            logical_time: CLOCK + 1000,
-            writes: keys
-                .iter()
-                .map(|key| FactWriteRow::Delete {
-                    object_type: TYPE.into(),
-                    key: key.clone(),
-                })
-                .collect(),
-            ..CommitBatch::default()
-        })
-        .expect("K2 deletes every labelled row");
+    let labelled = seed_then_delete_marked_rows(&mut store, &context.scope);
     let historical = asof_plan(&store, &base, "2026-10-26T00:00:00Z");
     let host = DevHost::from_store(store, physical(), |_| BTreeMap::new())
         .expect("host")
@@ -1833,6 +1801,7 @@ fn a_historical_question_on_a_deleted_labelled_field_is_refused() {
         context: context.clone(),
         cutoff,
         cutoff_receipt: None,
+        handle_key: &HANDLE_KEY,
         resolved: Arc::new(AtomicUsize::new(0)),
         min_disclosed: norn_api::question_routes::DEFAULT_MIN_DISCLOSED_BUCKET,
     };
@@ -1888,44 +1857,7 @@ fn a_historical_sum_whose_default_filter_reads_a_deleted_labelled_field_is_refus
     context.scope = physical().key();
     context.world = norn_cell::MAIN_WORLD.into();
     install_runtime_marking(&mut store, &context.scope);
-    let keys = fixture_keys();
-    let labelled = store
-        .commit(&CommitBatch {
-            world: norn_cell::MAIN_WORLD.into(),
-            scope: context.scope.clone(),
-            logical_time: CLOCK,
-            writes: fixture_writes(),
-            events: vec![
-                norn_ir::RuntimeValue::from_json(serde_json::json!({
-                    "type": "observation.recorded",
-                    "mapped": keys.iter().map(|key| serde_json::json!({
-                        "objectType": TYPE,
-                        "key": key,
-                        "propertyProvenance": {"metal": {"markings": ["pii.contact"]}}
-                    })).collect::<Vec<_>>()
-                }))
-                .expect("event"),
-            ],
-            ..CommitBatch::default()
-        })
-        .expect("K1")
-        .receipt()
-        .clone();
-    store
-        .commit(&CommitBatch {
-            world: norn_cell::MAIN_WORLD.into(),
-            scope: context.scope.clone(),
-            logical_time: CLOCK + 1000,
-            writes: keys
-                .iter()
-                .map(|key| FactWriteRow::Delete {
-                    object_type: TYPE.into(),
-                    key: key.clone(),
-                })
-                .collect(),
-            ..CommitBatch::default()
-        })
-        .expect("K2 deletes every labelled row");
+    let labelled = seed_then_delete_marked_rows(&mut store, &context.scope);
     let gold: Vec<norn_ir::metric::MetricFilter> = serde_json::from_value(serde_json::json!(
         [{"path":{"property":"metal"},"operator":"eq","value":"gold"}]
     ))
@@ -1961,6 +1893,7 @@ fn a_historical_sum_whose_default_filter_reads_a_deleted_labelled_field_is_refus
             frontier: labelled.body.commit_seq,
         }),
         cutoff_receipt: None,
+        handle_key: &HANDLE_KEY,
         resolved: Arc::new(AtomicUsize::new(0)),
         min_disclosed: norn_api::question_routes::DEFAULT_MIN_DISCLOSED_BUCKET,
     };
@@ -2035,6 +1968,7 @@ fn a_question_on_a_field_whose_values_carry_a_runtime_label_is_refused_at_answer
             context,
             cutoff: None,
             cutoff_receipt: None,
+            handle_key: &HANDLE_KEY,
             resolved: Arc::new(AtomicUsize::new(0)),
             min_disclosed: norn_api::question_routes::DEFAULT_MIN_DISCLOSED_BUCKET,
         };
@@ -2377,6 +2311,7 @@ fn run_marking_race(secret_metal: &str, kind: MarkingRaceKind) -> Refusal {
             context: context.clone(),
             cutoff: None,
             cutoff_receipt: None,
+            handle_key: &HANDLE_KEY,
             resolved: Arc::new(AtomicUsize::new(0)),
             min_disclosed: norn_api::question_routes::DEFAULT_MIN_DISCLOSED_BUCKET,
         },
@@ -2428,62 +2363,30 @@ fn run_marking_race(secret_metal: &str, kind: MarkingRaceKind) -> Refusal {
 /// differing only in the secret marked value refuse identically.
 #[test]
 fn a_concurrent_labelled_commit_between_check_and_evaluate_is_discarded_and_refused() {
-    let live_a = run_marking_race("secret-alpha", MarkingRaceKind::LiveAnswer);
-    let live_b = run_marking_race("secret-beta", MarkingRaceKind::LiveAnswer);
-    assert_eq!(
-        (live_a.status, live_a.code.as_str()),
-        (422, "question.refused"),
-        "{live_a:?}"
-    );
-    assert_eq!(
-        serde_json::to_string(&live_a).expect("json"),
-        serde_json::to_string(&live_b).expect("json"),
-        "two worlds differing only in a secret marked value must refuse identically"
-    );
-    assert!(
-        !serde_json::to_string(&live_a)
-            .expect("json")
-            .contains("secret-alpha")
-    );
+    use MarkingRaceKind::{
+        HistoricalTrace, LiveAnswer, LiveAnswerRacedError, LiveAnswerTransientDelete,
+    };
 
-    let transient_a = run_marking_race("secret-alpha", MarkingRaceKind::LiveAnswerTransientDelete);
-    let transient_b = run_marking_race("secret-beta", MarkingRaceKind::LiveAnswerTransientDelete);
-    assert_eq!(
-        (transient_a.status, transient_a.code.as_str()),
-        (409, "core.projection.answer_moved"),
-        "{transient_a:?}"
-    );
-    assert_eq!(
-        serde_json::to_string(&transient_a).expect("json"),
-        serde_json::to_string(&transient_b).expect("json"),
-        "transient delete race must refuse identically across worlds"
-    );
-
-    let err_a = run_marking_race("secret-alpha", MarkingRaceKind::LiveAnswerRacedError);
-    let err_b = run_marking_race("secret-beta", MarkingRaceKind::LiveAnswerRacedError);
-    assert_eq!(
-        (err_a.status, err_a.code.as_str()),
-        (422, "question.refused"),
-        "{err_a:?}"
-    );
-    assert_eq!(
-        serde_json::to_string(&err_a).expect("json"),
-        serde_json::to_string(&err_b).expect("json"),
-        "raced evaluator errors must refuse identically across worlds"
-    );
-
-    let trace_a = run_marking_race("secret-alpha", MarkingRaceKind::HistoricalTrace);
-    let trace_b = run_marking_race("secret-beta", MarkingRaceKind::HistoricalTrace);
-    assert_eq!(
-        (trace_a.status, trace_a.code.as_str()),
-        (422, norn_api::question_routes::MARKED_HISTORY),
-        "{trace_a:?}"
-    );
-    assert_eq!(
-        serde_json::to_string(&trace_a).expect("json"),
-        serde_json::to_string(&trace_b).expect("json"),
-        "two worlds must refuse raced historical traces identically"
-    );
+    for (kind, expected) in [
+        (LiveAnswer, (422, "question.refused")),
+        (
+            LiveAnswerTransientDelete,
+            (409, "core.projection.answer_moved"),
+        ),
+        (LiveAnswerRacedError, (422, "question.refused")),
+        (
+            HistoricalTrace,
+            (422, norn_api::question_routes::MARKED_HISTORY),
+        ),
+    ] {
+        let first = run_marking_race("secret-alpha", kind);
+        let second = run_marking_race("secret-beta", kind);
+        assert_eq!((first.status, first.code.as_str()), expected, "{first:?}");
+        let wire = serde_json::to_string(&first).expect("refusal JSON");
+        assert_eq!(wire, serde_json::to_string(&second).expect("refusal JSON"));
+        assert!(!wire.contains("secret-alpha"));
+        assert!(!wire.contains("secret-beta"));
+    }
 }
 
 /// PRIVACY-1: trace drill-through projects marked properties, withholds
@@ -2494,28 +2397,7 @@ fn a_question_trace_projects_marked_values_and_withholds_digest_and_source() {
     context.scope = physical().key();
     context.world = norn_cell::MAIN_WORLD.into();
     install_runtime_marking(&mut store, &context.scope);
-    let keys = fixture_keys();
-    let committed = store
-        .commit(&CommitBatch {
-            world: norn_cell::MAIN_WORLD.into(),
-            scope: context.scope.clone(),
-            logical_time: CLOCK,
-            writes: fixture_writes(),
-            events: vec![
-                norn_ir::RuntimeValue::from_json(serde_json::json!({
-                    "type": "observation.recorded",
-                    "mapped": keys.iter().map(|key| serde_json::json!({
-                        "objectType": TYPE,
-                        "key": key,
-                        "propertyProvenance": {"loss": {"markings": ["pii.contact"]}}
-                    })).collect::<Vec<_>>()
-                }))
-                .expect("event"),
-            ],
-            ..CommitBatch::default()
-        })
-        .expect("commit with marked loss");
-    let raw_receipt = committed.receipt().hash.clone();
+    let raw_receipt = seed_marked_rows(&mut store, &context.scope, "loss").hash;
     let raw_head = store.verified_head().expect("head").hash;
     let host = DevHost::from_store(store, physical(), |_| BTreeMap::new())
         .expect("host")
@@ -2526,6 +2408,7 @@ fn a_question_trace_projects_marked_values_and_withholds_digest_and_source() {
         context,
         cutoff: None,
         cutoff_receipt: None,
+        handle_key: &HANDLE_KEY,
         resolved: Arc::new(AtomicUsize::new(0)),
         min_disclosed: norn_api::question_routes::DEFAULT_MIN_DISCLOSED_BUCKET,
     };
@@ -2729,6 +2612,7 @@ fn seed_main_and_fork_hosts() -> ForkHostFixture {
         context,
         cutoff: None,
         cutoff_receipt: None,
+        handle_key: &HANDLE_KEY,
         resolved: Arc::new(AtomicUsize::new(0)),
         min_disclosed: 6,
     };

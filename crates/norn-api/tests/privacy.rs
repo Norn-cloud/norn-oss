@@ -264,121 +264,148 @@ fn a_viewer_reads_stable_pseudonyms_that_keep_joins_and_counts() {
     assert_ne!(email(&other, "org_b", "viewer", "c1").0, first);
 }
 
-#[test]
-fn an_auditor_reveals_with_a_receipt_and_a_viewer_is_refused() {
+#[derive(Clone, Copy, Debug)]
+enum RevealAttempt {
+    AuditorFirstCustomer,
+    AuditorOtherCustomer,
+    Viewer,
+    Unmarked,
+}
+
+fn assert_reveal_sequence(attempts: &[RevealAttempt]) {
     let (cell, _dir) = host("org_a", &pseudonym(), Some(&SECRET));
     let (projected, document) = email(&cell, "org_a", "auditor", "c1");
     assert_eq!(document["masked"]["email"]["revealable"], true);
-    assert_ne!(
-        projected,
-        V::from("ada@example.com"),
-        "revealable is not revealed"
-    );
-    let request = NornRevealRequest {
-        property: "email".into(),
-        purpose: Some("refund dispute #12".into()),
-        idempotency_key: "k1".into(),
-    };
-    let revealed = reveal(
-        &cell,
-        &scope("org_a"),
-        Some("auditor"),
-        (TYPE, "c1"),
-        &request,
-        &Mapping,
-    )
-    .unwrap();
-    assert_eq!(revealed.value, V::from("ada@example.com"));
-    let receipt = &revealed.receipt;
-    assert_eq!(
-        (
-            receipt.actor.as_str(),
-            receipt.property.as_str(),
-            receipt.purpose.as_str()
-        ),
-        ("auditor", "email", "refund dispute #12")
-    );
-    assert_eq!(receipt.markings, vec!["pii.contact".to_owned()]);
-    assert!(!receipt.replayed);
-    // A retry replays the same receipt; the key cannot be reused for another reveal.
-    let again = reveal(
-        &cell,
-        &scope("org_a"),
-        Some("auditor"),
-        (TYPE, "c1"),
-        &request,
-        &Mapping,
-    )
-    .unwrap();
-    assert!(again.receipt.replayed);
-    assert_eq!(again.receipt.commit_seq, receipt.commit_seq);
-    let other = reveal(
-        &cell,
-        &scope("org_a"),
-        Some("auditor"),
-        (TYPE, "c3"),
-        &request,
-        &Mapping,
-    )
-    .unwrap_err();
-    assert_eq!(other.code, "reveal.idempotency_conflict");
-    // A viewer may not reveal; an unmarked property is not revealable at all.
-    let denied = reveal(
-        &cell,
-        &scope("org_a"),
-        Some("viewer"),
-        (TYPE, "c1"),
-        &request,
-        &Mapping,
-    )
-    .unwrap_err();
-    assert_eq!(denied.status, http::StatusCode::FORBIDDEN);
-    let unmarked = NornRevealRequest {
-        property: "name".into(),
-        ..request
-    };
-    let absent = reveal(
-        &cell,
-        &scope("org_a"),
-        Some("auditor"),
-        (TYPE, "c1"),
-        &unmarked,
-        &Mapping,
-    )
-    .unwrap_err();
-    assert_eq!(absent.status, http::StatusCode::NOT_FOUND);
+    assert_ne!(projected, V::from("ada@example.com"));
+
+    let mut committed = None;
+    for attempt in attempts {
+        use RevealAttempt::{AuditorFirstCustomer, AuditorOtherCustomer, Unmarked, Viewer};
+
+        let (actor, id, property, expected) = match attempt {
+            AuditorFirstCustomer => ("auditor", "c1", "email", "ada@example.com"),
+            AuditorOtherCustomer => ("auditor", "c3", "email", "grace@example.com"),
+            Viewer => ("viewer", "c1", "email", ""),
+            Unmarked => ("auditor", "c1", "name", ""),
+        };
+        let request = NornRevealRequest {
+            property: property.into(),
+            purpose: Some("refund dispute #12".into()),
+            idempotency_key: "k1".into(),
+        };
+        let before = cell.verified_head().unwrap();
+        let outcome = reveal(
+            &cell,
+            &scope("org_a"),
+            Some(actor),
+            (TYPE, id),
+            &request,
+            &Mapping,
+        );
+        let after = cell.verified_head().unwrap();
+        match (attempt, committed) {
+            (Viewer, _) => assert_eq!(outcome.unwrap_err().status, http::StatusCode::FORBIDDEN),
+            (Unmarked, _) => assert_eq!(outcome.unwrap_err().status, http::StatusCode::NOT_FOUND),
+            (_, Some((bound, _))) if id != bound => {
+                let conflict = outcome.unwrap_err();
+                assert_eq!(
+                    (conflict.status, conflict.code.as_str()),
+                    (409, "reveal.idempotency_conflict")
+                );
+            }
+            (_, bound) => {
+                let revealed = outcome.unwrap();
+                assert_eq!(revealed.value, V::from(expected));
+                let receipt = &revealed.receipt;
+                assert_eq!(
+                    (
+                        receipt.actor.as_str(),
+                        receipt.property.as_str(),
+                        receipt.purpose.as_str()
+                    ),
+                    ("auditor", "email", "refund dispute #12")
+                );
+                assert_eq!(receipt.markings, ["pii.contact"]);
+                assert_eq!(receipt.replayed, bound.is_some());
+                if let Some((_, seq)) = bound {
+                    assert_eq!(receipt.commit_seq, seq);
+                } else {
+                    assert_eq!(after.seq, before.seq.saturating_add(1));
+                    assert_eq!(receipt.commit_seq, after.seq);
+                    committed = Some((id, receipt.commit_seq));
+                    continue;
+                }
+            }
+        }
+        assert_eq!(after, before, "{attempt:?} must leave the ledger unchanged");
+    }
+}
+
+#[test]
+fn an_auditor_reveals_with_a_receipt_and_a_viewer_is_refused() {
+    use RevealAttempt::{AuditorFirstCustomer, AuditorOtherCustomer, Unmarked, Viewer};
+    assert_reveal_sequence(&[
+        AuditorFirstCustomer,
+        AuditorFirstCustomer,
+        AuditorOtherCustomer,
+        Viewer,
+        Unmarked,
+    ]);
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(24))]
+    #[test]
+    fn reveal_sequences_bind_the_first_allowed_request(
+        attempts in proptest::collection::vec(proptest::sample::select(vec![
+            RevealAttempt::AuditorFirstCustomer,
+            RevealAttempt::AuditorOtherCustomer,
+            RevealAttempt::Viewer,
+            RevealAttempt::Unmarked,
+        ]), 1..=12),
+    ) {
+        assert_reveal_sequence(&attempts);
+    }
 }
 
 #[test]
 fn every_mode_is_applied_on_the_server_and_an_unkeyed_pseudonym_redacts() {
-    let (refused, _a) = host("org_a", &json!({"kind": "refuse"}), Some(&SECRET));
-    let record = get_queried_object(
-        &refused,
-        &scope("org_a"),
-        Some("viewer"),
-        TYPE,
-        "c1",
-        &Mapping,
-    )
-    .unwrap();
-    assert_eq!(record.withheld_properties, vec!["email".to_owned()]);
-    assert!(!record.values.as_ref().unwrap().contains_key("email"));
-    assert_eq!(record.masked["email"].mode, NornMaskMode::Refuse);
-
-    let (redacted, _b) = host("org_a", &json!({"kind": "redacted"}), Some(&SECRET));
-    assert_eq!(email(&redacted, "org_a", "viewer", "c1").0, V::from("•••"));
-
-    let (last, _c) = host(
-        "org_a",
-        &json!({"kind": "last-n", "count": 4}),
-        Some(&SECRET),
-    );
-    assert_eq!(email(&last, "org_a", "viewer", "c1").0, V::from("•••.com"));
-
-    let (unkeyed, _d) = host("org_a", &pseudonym(), None);
-    let (value, document) = email(&unkeyed, "org_a", "viewer", "c1");
-    assert_eq!(value, V::from("•••"));
-    assert_eq!(document["masked"]["email"]["mode"], "redacted");
+    for (policy, secret, mode, value) in [
+        (
+            json!({"kind": "refuse"}),
+            Some(SECRET.as_slice()),
+            NornMaskMode::Refuse,
+            None,
+        ),
+        (
+            json!({"kind": "redacted"}),
+            Some(SECRET.as_slice()),
+            NornMaskMode::Redacted,
+            Some(V::from("•••")),
+        ),
+        (
+            json!({"kind": "last-n", "count": 4}),
+            Some(SECRET.as_slice()),
+            NornMaskMode::LastN,
+            Some(V::from("•••.com")),
+        ),
+        (
+            pseudonym(),
+            None,
+            NornMaskMode::Redacted,
+            Some(V::from("•••")),
+        ),
+    ] {
+        let (host, _dir) = host("org_a", &policy, secret);
+        let record =
+            get_queried_object(&host, &scope("org_a"), Some("viewer"), TYPE, "c1", &Mapping)
+                .unwrap();
+        assert_eq!(record.masked["email"].mode, mode);
+        assert_eq!(record.values.as_ref().unwrap().get("email"), value.as_ref());
+        if value.is_none() {
+            assert_eq!(record.withheld_properties, ["email"]);
+        }
+    }
 }
 
 /// Replace the retained canonical set of `dir`'s cell through another

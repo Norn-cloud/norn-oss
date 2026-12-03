@@ -29,26 +29,21 @@
     clippy::panic,
     reason = "SOURCE-CAPTURE-1 atomic source capture regressions"
 )]
-pub(super) mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
+mod tests {
+    use super::super::rest::{self, admit_and_model, artifacts, cell_scope, secrets};
+    use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
     use norn_api::host::{DevHost, SourceCaptureError};
     use norn_api::pull::{Limits, Pull, PullProfile, Watermark, observation};
-    use norn_api::scope::CellScope;
     use norn_api::sources::{RUN_LEASE_MS, Sources, Step, Trigger};
     use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
     use norn_cell::mapping_bundle::MappingInput;
     use norn_cell::source_cursor::CursorAdvanceSpec;
-    use norn_cell::{
-        CellError, CellStore, InstalledDefinitionInput, MappingOutcome, Model, StoreOptions,
-    };
-    use norn_checker::EntityArtifactSetContext;
-    use norn_checker::receipt::ReceiptSources;
-    use norn_ir::{ArtifactEnvelope, ArtifactKind, EntityRoot, ResourceLimitProfile, RuntimeValue};
-    use norn_ui_checker::check_artifact_set_with_receipt;
+    use norn_cell::{CellError, CellStore, MappingOutcome, StoreOptions};
+    use norn_ir::{ArtifactEnvelope, RuntimeValue};
     use serde_json::{Value, json};
 
     const RECORDED_AT: &str = "2026-11-12T12:00:00Z";
@@ -150,127 +145,33 @@ pub(super) mod tests {
         }
     }
 
-    fn root() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
-    }
-
     fn load_artifact(path: &str) -> ArtifactEnvelope {
-        serde_json::from_str(&std::fs::read_to_string(root().join(path)).expect(path)).expect(path)
+        rest::artifact(path).expect("fixture artifact")
     }
 
-    fn cell_scope() -> CellScope {
-        CellScope {
-            org_id: "org_demo".into(),
-            environment_id: "dev".into(),
-        }
+    fn profile_of(system: &str) -> PullProfile {
+        rest::profile(system).expect("REST profile")
+    }
+
+    fn recorded_pages(system: &str) -> rest::RecordedPages {
+        rest::recorded(system).expect("recorded REST pages")
+    }
+
+    fn empty_page(profile: &PullProfile, dataset: &str) -> Value {
+        rest::empty_page(profile, dataset).expect("feed for dataset")
     }
 
     fn rest_artifacts(extra: &[ArtifactEnvelope]) -> Vec<ArtifactEnvelope> {
-        let mut set: Vec<ArtifactEnvelope> = serde_json::from_str(
-            &std::fs::read_to_string(
-                root().join("fixtures/demo/explorer/three-systems.definitions.json"),
-            )
-            .expect("retained catalog"),
-        )
-        .expect("artifacts");
-        for system in ["erpnext", "odoo"] {
-            for kind in ["source", "mapping", "connector"] {
-                set.push(load_artifact(&format!(
-                    "fixtures/packs/{system}-rest/artifacts/{system}.rest.{kind}.json"
-                )));
-            }
-        }
-        for name in [
-            "source.Synced.interface",
-            "source.Connection.entity",
-            "source.SyncRun.entity",
-            "source.Upload.entity",
-            "norn.connect.source",
-            "norn.connect.mapping",
-        ] {
-            set.push(load_artifact(&format!(
-                "registry/packs/sources/artifacts/{name}.json"
-            )));
-        }
+        let mut set = artifacts().expect("REST catalog");
         set.extend_from_slice(extra);
         set
-    }
-
-    pub(crate) fn admit_and_model(
-        artifacts: &[ArtifactEnvelope],
-    ) -> (Model, InstalledDefinitionInput) {
-        let (base, candidate): (Vec<_>, Vec<_>) = artifacts
-            .iter()
-            .cloned()
-            .partition(|a| a.artifact_id.starts_with("core.") || a.artifact_id.starts_with("std."));
-        let to_rv = |set: &[ArtifactEnvelope]| -> Vec<RuntimeValue> {
-            set.iter()
-                .map(|a| {
-                    RuntimeValue::from_json(serde_json::to_value(a).expect("wire")).expect("rv")
-                })
-                .collect()
-        };
-        let sources = ReceiptSources::new(&to_rv(&candidate), &to_rv(&base)).expect("sources");
-        let checked = check_artifact_set_with_receipt(
-            &sources,
-            &EntityArtifactSetContext {
-                registry: &BTreeSet::new(),
-                base: &base,
-                tenant: None,
-            },
-            &ResourceLimitProfile::norn_limits_v1(),
-        )
-        .expect("checked");
-        assert!(checked.receipt.admitted, "{:#?}", checked.diagnostics);
-        let (mut objects, mut interfaces, mut properties) = (Vec::new(), Vec::new(), Vec::new());
-        for artifact in artifacts
-            .iter()
-            .filter(|a| a.kind() == ArtifactKind::Entity)
-        {
-            let root: EntityRoot = serde_json::from_value(
-                serde_json::to_value(artifact.payload.to_json_value()).expect("payload"),
-            )
-            .expect("entity root");
-            match root {
-                EntityRoot::V2(root) => objects.push(root.object_type),
-                EntityRoot::V2Interface(root) => interfaces.push(root.interface),
-                EntityRoot::V2PropertyTypes(root) => properties.extend(root.property_types),
-                EntityRoot::V2Extension(_) | EntityRoot::V2Markings(_) | EntityRoot::V1(_) => {
-                    panic!("unexpected entity root")
-                }
-            }
-        }
-        let model = Model::from_definitions_with_interfaces(&objects, &properties, &interfaces)
-            .expect("model")
-            .with_governing_laws(artifacts)
-            .expect("laws");
-        let input = InstalledDefinitionInput {
-            canonical_set: String::from_utf8(
-                RuntimeValue::from_json(serde_json::to_value(artifacts).expect("set"))
-                    .expect("rv")
-                    .canonical_json()
-                    .expect("canonical"),
-            )
-            .expect("utf8"),
-            registry: vec![],
-            receipt_sha256: checked.receipt.content_sha256().expect("digest"),
-            admission_receipt: Some(
-                String::from_utf8(checked.receipt.canonical_json().expect("receipt"))
-                    .expect("utf8"),
-            ),
-            readmission: None,
-            diff: json!({}),
-            installed_at: 1,
-            layout: None,
-        };
-        (model, input)
     }
 
     fn open_faultable_host(
         artifacts: &[ArtifactEnvelope],
         path: Option<&Path>,
     ) -> (DevHost<FaultEngine>, Arc<AtomicBool>, Arc<AtomicBool>) {
-        let (model, input) = admit_and_model(artifacts);
+        let (model, input) = admit_and_model(artifacts).expect("admitted REST catalog");
         let fail_cursor_write = Arc::new(AtomicBool::new(false));
         let fail_ledger_write = Arc::new(AtomicBool::new(false));
         let inner = match path {
@@ -292,7 +193,7 @@ pub(super) mod tests {
     }
 
     fn open_native_host_at(artifacts: &[ArtifactEnvelope], path: &Path) -> DevHost<NativeEngine> {
-        let (model, input) = admit_and_model(artifacts);
+        let (model, input) = admit_and_model(artifacts).expect("admitted REST catalog");
         let engine = NativeEngine::open(path, StoreOptions::default()).expect("open sqlite");
         let mut store = CellStore::from_engine(engine, model.clone()).expect("open store");
         let scope = cell_scope();
@@ -303,14 +204,14 @@ pub(super) mod tests {
     }
 
     fn reopen_native_host(artifacts: &[ArtifactEnvelope], path: &Path) -> DevHost<NativeEngine> {
-        let (model, _input) = admit_and_model(artifacts);
+        let (model, _input) = admit_and_model(artifacts).expect("admitted REST catalog");
         let engine = NativeEngine::open(path, StoreOptions::default()).expect("reopen sqlite");
         let store = CellStore::from_engine(engine, model).expect("reopen store");
         DevHost::from_store(store, cell_scope(), |_| BTreeMap::new()).expect("reopen host")
     }
 
     fn open_native_host(artifacts: &[ArtifactEnvelope]) -> DevHost<NativeEngine> {
-        let (model, input) = admit_and_model(artifacts);
+        let (model, input) = admit_and_model(artifacts).expect("admitted REST catalog");
         let mut store = CellStore::open_in_memory(model.clone()).expect("store");
         let scope = cell_scope();
         store
@@ -319,72 +220,8 @@ pub(super) mod tests {
         DevHost::from_store(store, scope, |_| BTreeMap::new()).expect("host")
     }
 
-    fn profile_of(system: &str) -> PullProfile {
-        let connector = load_artifact(&format!(
-            "fixtures/packs/{system}-rest/artifacts/{system}.rest.connector.json"
-        ));
-        let payload = serde_json::to_value(connector.payload.to_json_value()).expect("payload");
-        PullProfile::from_connector(&payload)
-            .expect("valid")
-            .expect("pull profile")
-    }
-
-    fn recorded_pages(system: &str) -> BTreeMap<String, (u16, Value)> {
-        let doc: Value = serde_json::from_str(
-            &std::fs::read_to_string(
-                root().join(format!("fixtures/connectors/rest/{system}.responses.json")),
-            )
-            .expect("responses"),
-        )
-        .expect("json");
-        doc["pages"]
-            .as_array()
-            .expect("pages")
-            .iter()
-            .map(|p| {
-                (
-                    p["dataset"].as_str().expect("dataset").to_owned(),
-                    (
-                        u16::try_from(p["status"].as_u64().expect("status")).expect("u16"),
-                        p["body"].clone(),
-                    ),
-                )
-            })
-            .collect()
-    }
-
-    fn empty_page(profile: &PullProfile, dataset: &str) -> Value {
-        let feed = profile
-            .feeds
-            .iter()
-            .find(|f| f.dataset == dataset)
-            .expect("feed");
-        let mut body = json!({});
-        let mut at = &mut body;
-        let parts: Vec<&str> = feed.items_path.trim_start_matches('/').split('/').collect();
-        for (i, part) in parts.iter().enumerate() {
-            at[*part] = if i.saturating_add(1) == parts.len() {
-                json!([])
-            } else {
-                json!({})
-            };
-            at = &mut at[*part];
-        }
-        body
-    }
-
     fn rest_sources(config: &str) -> Sources {
-        let secrets = BTreeMap::from([
-            (
-                "NORN_SECRET_ERPNEXT_REST_TOKEN".to_owned(),
-                "key:secret".to_owned(),
-            ),
-            (
-                "NORN_SECRET_ODOO_REST_API_KEY".to_owned(),
-                "odoo-key".to_owned(),
-            ),
-        ]);
-        Sources::with_allowed_hosts(&cell_scope(), config, &secrets, SANDBOX_HOSTS)
+        Sources::with_allowed_hosts(&cell_scope(), config, &secrets(), SANDBOX_HOSTS)
             .expect("sources config")
     }
 

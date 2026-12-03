@@ -11,10 +11,8 @@ use norn_api::objects::{NornLinkPage, NornObjectPage, NornObjectRecord};
 use norn_cell::catalog::CatalogSnapshot;
 use norn_cell::reactive::{DecodeBudget, ReactiveLimits};
 use norn_cell::read::LinkDirection;
-use norn_cell::{CellStore, InstalledDefinitionInput, MAIN_WORLD, Model};
-use norn_checker::{EntityArtifactSetContext, receipt::ReceiptSources};
-use norn_ir::{ArtifactEnvelope, ArtifactKind, EntityRoot, ResourceLimitProfile, RuntimeValue};
-use norn_ui_checker::check_artifact_set_with_receipt;
+use norn_cell::{CellStore, MAIN_WORLD};
+use norn_ir::{ArtifactEnvelope, ResourceLimitProfile, RuntimeValue};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -138,72 +136,7 @@ fn install() -> CellStore {
 
 /// Admit the packs over the core layer through both rings, then install the whole set.
 fn install_set(artifacts: &[ArtifactEnvelope]) -> CellStore {
-    let (base, candidate): (Vec<_>, Vec<_>) = artifacts
-        .iter()
-        .cloned()
-        .partition(|a| a.artifact_id.starts_with("core.") || a.artifact_id.starts_with("std."));
-    let values = |set: &[ArtifactEnvelope]| -> Vec<RuntimeValue> {
-        set.iter()
-            .map(|a| {
-                RuntimeValue::from_json(serde_json::to_value(a).expect("wire")).expect("value")
-            })
-            .collect()
-    };
-    let sources = ReceiptSources::new(&values(&candidate), &values(&base)).expect("sources");
-    let checked = check_artifact_set_with_receipt(
-        &sources,
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &base,
-            tenant: None,
-        },
-        &ResourceLimitProfile::norn_limits_v1(),
-    )
-    .expect("checked");
-    assert!(checked.receipt.admitted, "{:#?}", checked.diagnostics);
-    let (mut objects, mut interfaces, mut properties) = (Vec::new(), Vec::new(), Vec::new());
-    for artifact in artifacts
-        .iter()
-        .filter(|a| a.kind() == ArtifactKind::Entity)
-    {
-        let root: EntityRoot = serde_json::from_value(
-            serde_json::to_value(artifact.payload.to_json_value()).expect("payload"),
-        )
-        .expect("entity root");
-        match root {
-            EntityRoot::V2(root) => objects.push(root.object_type),
-            EntityRoot::V2Interface(root) => interfaces.push(root.interface),
-            EntityRoot::V2PropertyTypes(root) => properties.extend(root.property_types),
-            EntityRoot::V2Markings(_) | EntityRoot::V2Extension(_) | EntityRoot::V1(_) => {
-                panic!(
-                    "{} is outside the three-systems profile",
-                    artifact.artifact_id
-                )
-            }
-        }
-    }
-    let model = Model::from_definitions_with_interfaces(&objects, &properties, &interfaces)
-        .expect("model")
-        .with_governing_laws(artifacts)
-        .expect("governing laws");
-    let input = InstalledDefinitionInput {
-        canonical_set: String::from_utf8(
-            RuntimeValue::from_json(serde_json::to_value(artifacts).expect("set"))
-                .expect("value")
-                .canonical_json()
-                .expect("canonical"),
-        )
-        .expect("UTF-8"),
-        registry: vec![],
-        receipt_sha256: checked.receipt.content_sha256().expect("receipt digest"),
-        admission_receipt: Some(
-            String::from_utf8(checked.receipt.canonical_json().expect("receipt")).expect("UTF-8"),
-        ),
-        readmission: None,
-        diff: json!({}),
-        installed_at: 1,
-        layout: None,
-    };
+    let (model, input) = super::rest::admit_and_model(artifacts).expect("admitted catalog");
     let mut store = CellStore::open_in_memory(model.clone()).expect("store");
     store
         .install_definitions(model, input, Some(0), "org_demo/dev")

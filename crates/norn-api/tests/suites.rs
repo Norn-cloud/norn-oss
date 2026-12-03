@@ -18,6 +18,8 @@
 mod hosted_read;
 #[path = "../../norn-cell/tests/query_support/mod.rs"]
 mod query_support;
+#[path = "support/rest.rs"]
+mod rest;
 use query_support::governed;
 
 #[path = "answer_contract.rs"]

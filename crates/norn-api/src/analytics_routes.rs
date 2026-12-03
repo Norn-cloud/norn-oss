@@ -2447,6 +2447,83 @@ mod tests {
 
         type TestCell = SqliteCell<RuntimeValue, JsonObject, JsonObject, NativeEngine>;
 
+        fn read_request(
+            scope: &CellScope,
+            actor: &str,
+            capability: ReadCapability,
+            object_type: String,
+            id: String,
+            attributes: BTreeMap<String, authz::AttrValue>,
+        ) -> authz::AccessRequest {
+            let scope_key = ScopeKey {
+                org: scope.org_id.clone(),
+                environment: Some(scope.environment_id.clone()),
+                tenant: None,
+                workspace: None,
+                business_unit: None,
+            };
+            let capability_name = match capability {
+                ReadCapability::Population => "norn.read.population",
+                ReadCapability::Values => "norn.read.values",
+                ReadCapability::Sources => "norn.read.sources",
+            };
+            authz::AccessRequest::new(
+                &VerifiedPrincipal::new(
+                    actor.to_owned(),
+                    ActorKind::User,
+                    None,
+                    vec!["member".to_owned()],
+                    BTreeMap::new(),
+                ),
+                Some(scope_key.clone()),
+                capability_name,
+                "norn.read",
+                ResourceInput {
+                    object_type,
+                    id,
+                    scope: scope_key,
+                    attributes,
+                },
+                BTreeMap::new(),
+                Binding::Unbound(UnboundProfile::HostedAction),
+            )
+        }
+
+        fn collection_request(
+            scope: &CellScope,
+            actor: &str,
+            capability: ReadCapability,
+            object_type: &str,
+        ) -> authz::AccessRequest {
+            read_request(
+                scope,
+                actor,
+                capability,
+                object_type.to_owned(),
+                object_type.to_owned(),
+                BTreeMap::new(),
+            )
+        }
+
+        fn test_snapshot(
+            population_pin: String,
+            cutoff: Option<norn_cell::KnowledgeCutoff>,
+        ) -> QuestionSnapshot {
+            QuestionSnapshot {
+                context: QueryContext {
+                    world: MAIN_WORLD.to_owned(),
+                    scope: "org_demo/dev".to_owned(),
+                    population_pin,
+                    authorization_epoch: 1,
+                    mapping_pin: "test:1".to_owned(),
+                    now_ms: cutoff.map_or(10_000, |point| point.recorded_at.as_millis()),
+                    source_cursors: BTreeMap::new(),
+                    watermarks: BTreeMap::new(),
+                },
+                cutoff,
+            }
+        }
+
         struct StubAdHoc(EffectiveCatalog);
 
         impl QuestionRuntime<NativeEngine> for StubAdHoc {
@@ -2459,19 +2536,7 @@ mod tests {
                 _: &QuestionPlan,
                 actor: &str,
             ) -> Result<QuestionSnapshot, Refusal> {
-                Ok(QuestionSnapshot {
-                    context: QueryContext {
-                        world: MAIN_WORLD.to_owned(),
-                        scope: "org_demo/dev".to_owned(),
-                        population_pin: format!("linked-authz:{actor}"),
-                        authorization_epoch: 1,
-                        mapping_pin: "test:1".to_owned(),
-                        now_ms: 10_000,
-                        source_cursors: BTreeMap::new(),
-                        watermarks: BTreeMap::new(),
-                    },
-                    cutoff: None,
-                })
+                Ok(test_snapshot(format!("linked-authz:{actor}"), None))
             }
             fn access(
                 &self,
@@ -2485,37 +2550,13 @@ mod tests {
                     || ("demo.Entry".to_owned(), question.to_owned()),
                     |rec| (rec.object_type.clone(), rec.id.clone()),
                 );
-                let scope_key = ScopeKey {
-                    org: scope.org_id.clone(),
-                    environment: Some(scope.environment_id.clone()),
-                    tenant: None,
-                    workspace: None,
-                    business_unit: None,
-                };
-                let capability_name = match capability {
-                    ReadCapability::Population => "norn.read.population",
-                    ReadCapability::Values => "norn.read.values",
-                    ReadCapability::Sources => "norn.read.sources",
-                };
-                Ok(authz::AccessRequest::new(
-                    &VerifiedPrincipal::new(
-                        actor.to_owned(),
-                        ActorKind::User,
-                        None,
-                        vec!["member".to_owned()],
-                        BTreeMap::new(),
-                    ),
-                    Some(scope_key.clone()),
-                    capability_name,
-                    "norn.read",
-                    ResourceInput {
-                        object_type,
-                        id,
-                        scope: scope_key,
-                        attributes: BTreeMap::new(),
-                    },
+                Ok(read_request(
+                    scope,
+                    actor,
+                    capability,
+                    object_type,
+                    id,
                     BTreeMap::new(),
-                    Binding::Unbound(UnboundProfile::HostedAction),
                 ))
             }
             fn collection_access(
@@ -2525,38 +2566,7 @@ mod tests {
                 capability: ReadCapability,
                 object_type: &str,
             ) -> Result<authz::AccessRequest, Refusal> {
-                let scope_key = ScopeKey {
-                    org: scope.org_id.clone(),
-                    environment: Some(scope.environment_id.clone()),
-                    tenant: None,
-                    workspace: None,
-                    business_unit: None,
-                };
-                let capability_name = match capability {
-                    ReadCapability::Population => "norn.read.population",
-                    ReadCapability::Values => "norn.read.values",
-                    ReadCapability::Sources => "norn.read.sources",
-                };
-                Ok(authz::AccessRequest::new(
-                    &VerifiedPrincipal::new(
-                        actor.to_owned(),
-                        ActorKind::User,
-                        None,
-                        vec!["member".to_owned()],
-                        BTreeMap::new(),
-                    ),
-                    Some(scope_key.clone()),
-                    capability_name,
-                    "norn.read",
-                    ResourceInput {
-                        object_type: object_type.to_owned(),
-                        id: object_type.to_owned(),
-                        scope: scope_key,
-                        attributes: BTreeMap::new(),
-                    },
-                    BTreeMap::new(),
-                    Binding::Unbound(UnboundProfile::HostedAction),
-                ))
+                Ok(collection_request(scope, actor, capability, object_type))
             }
             fn min_disclosed_bucket(&self) -> usize {
                 1
@@ -2613,12 +2623,27 @@ mod tests {
             }
         }
 
-        struct InlineLinkedTransport {
-            evaluate_calls: AtomicUsize,
-            schema_pin: String,
+        #[derive(Clone, Copy)]
+        enum Membership {
+            Inline,
+            Compact,
         }
 
-        impl InlineLinkedTransport {
+        struct LinkedTransport {
+            evaluate_calls: AtomicUsize,
+            schema_pin: String,
+            membership: Membership,
+        }
+
+        impl LinkedTransport {
+            fn new(schema_pin: String, membership: Membership) -> Self {
+                Self {
+                    evaluate_calls: AtomicUsize::new(0),
+                    schema_pin,
+                    membership,
+                }
+            }
+
             fn evaluate_body(&self, req: EvaluateRequest) -> Option<String> {
                 let Source::Mirror {
                     world,
@@ -2647,7 +2672,10 @@ mod tests {
                         nulls: vec![0],
                         count: 1,
                         digest,
-                        members: Some(members),
+                        members: match self.membership {
+                            Membership::Inline => Some(members),
+                            Membership::Compact => None,
+                        },
                     }
                 };
                 let resp = EvaluateResponse {
@@ -2676,7 +2704,7 @@ mod tests {
             }
         }
 
-        impl Transport for InlineLinkedTransport {
+        impl Transport for LinkedTransport {
             fn capabilities(&self) -> EngineCapabilities {
                 EngineCapabilities::of(AnalyticalEngineId::DuckDb)
             }
@@ -2960,10 +2988,7 @@ mod tests {
             };
 
             // 1. Whole-type linked target `demo.Event` denied.
-            let type_transport = InlineLinkedTransport {
-                evaluate_calls: AtomicUsize::new(0),
-                schema_pin: schema_pin.clone(),
-            };
+            let type_transport = LinkedTransport::new(schema_pin.clone(), Membership::Inline);
             let on_engine = EngineQuestions::new(&inner, &type_transport, &scope);
             let mut type_gate = |row: &ObjectRecord, role: RowVisibilityRole| {
                 let is_linked = match role {
@@ -2981,10 +3006,7 @@ mod tests {
             assert_eq!(type_res.unlinked, 2);
 
             // 2. ALL_MEMBERS granted on `demo.Event`, but row-level predicate denies `e-sec`.
-            let row_transport = InlineLinkedTransport {
-                evaluate_calls: AtomicUsize::new(0),
-                schema_pin,
-            };
+            let row_transport = LinkedTransport::new(schema_pin, Membership::Inline);
             let on_engine_row = EngineQuestions::new(&inner, &row_transport, &scope);
             let mut row_gate = |row: &ObjectRecord, role: RowVisibilityRole| {
                 Ok(!(role == RowVisibilityRole::LinkedTarget && row.id == "e-sec"))
@@ -3002,91 +3024,6 @@ mod tests {
                     .values()
                     .all(|r| r.members.contains_key("x-ok"))
             );
-        }
-
-        struct CompactLinkedTransport {
-            evaluate_calls: AtomicUsize,
-            schema_pin: String,
-        }
-
-        impl CompactLinkedTransport {
-            fn compact_bucket(day: i64, total: &str, id: &str, coeff: i64) -> BucketTotals {
-                let members = vec![MemberRow {
-                    id: id.to_owned(),
-                    version: 1,
-                    amounts: vec![Some(coeff)],
-                }];
-                BucketTotals {
-                    group: GroupKey::Period {
-                        grain: Grain::Day,
-                        day,
-                    },
-                    totals: vec![total.to_owned()],
-                    magnitude: vec![total.to_owned()],
-                    nulls: vec![0],
-                    count: 1,
-                    digest: MembershipDigest::of(&members),
-                    members: None,
-                }
-            }
-        }
-
-        impl Transport for CompactLinkedTransport {
-            fn capabilities(&self) -> EngineCapabilities {
-                EngineCapabilities::of(AnalyticalEngineId::DuckDb)
-            }
-            fn resumed(&self) -> Option<EngineAnswer> {
-                None
-            }
-            fn call(&self, call: &EngineCall) -> Option<EngineAnswer> {
-                let body = match call.op.as_str() {
-                    "frontier" => serde_json::to_string(&FrontierResponse { frontier: 1 }).ok()?,
-                    "evaluate" => {
-                        self.evaluate_calls.fetch_add(1, Ordering::SeqCst);
-                        let req: EvaluateRequest = serde_json::from_str(&call.body).ok()?;
-                        let Source::Mirror {
-                            world,
-                            table,
-                            frontier,
-                            scope,
-                            ..
-                        } = req.source
-                        else {
-                            return None;
-                        };
-                        let resp = EvaluateResponse {
-                            population: 2,
-                            excluded: Vec::new(),
-                            buckets: vec![
-                                Self::compact_bucket(20_670, "10000000", "x-ok", 10_000_000),
-                                Self::compact_bucket(20_671, "25000000", "x-sec", 25_000_000),
-                            ],
-                            unlinked: 0,
-                            provenance: SnapshotProvenance {
-                                engine: AnalyticalEngineId::DuckDb,
-                                tenant: req.tenant,
-                                snapshot: ReadSnapshot::Mirror {
-                                    world,
-                                    table,
-                                    frontier,
-                                    scope,
-                                    model_pin: req.model_pin,
-                                    schema_pin: self.schema_pin.clone(),
-                                },
-                                freshness: Freshness::Exact,
-                            },
-                        };
-                        serde_json::to_string(&resp).ok()?
-                    }
-                    _ => return None,
-                };
-                Some(EngineAnswer {
-                    op: call.op.clone(),
-                    digest: call.digest.clone(),
-                    status: 200,
-                    body,
-                })
-            }
         }
 
         struct UnconditionalAllowAllAuthz {
@@ -3152,10 +3089,7 @@ mod tests {
                 .expect("table")
                 .pin;
             let inner = StubAdHoc(catalog);
-            let transport = CompactLinkedTransport {
-                evaluate_calls: AtomicUsize::new(0),
-                schema_pin,
-            };
+            let transport = LinkedTransport::new(schema_pin, Membership::Compact);
             let on_engine = EngineQuestions::new(&inner, &transport, &scope);
             let eval = answer_plan_inner(
                 &host,
@@ -3239,10 +3173,7 @@ mod tests {
                 .expect("table")
                 .pin;
             let inner_hi = StubAdHoc(catalog_hi);
-            let transport_hi = CompactLinkedTransport {
-                evaluate_calls: AtomicUsize::new(0),
-                schema_pin: schema_pin_hi,
-            };
+            let transport_hi = LinkedTransport::new(schema_pin_hi, Membership::Compact);
             let on_engine_hi = EngineQuestions::new(&inner_hi, &transport_hi, &scope);
             let refusal = answer_plan_inner(
                 &host_hi,
@@ -3270,10 +3201,7 @@ mod tests {
                 .expect("table")
                 .pin;
             let inner_lo = StubAdHoc(catalog_lo);
-            let transport_lo = CompactLinkedTransport {
-                evaluate_calls: AtomicUsize::new(0),
-                schema_pin: schema_pin_lo,
-            };
+            let transport_lo = LinkedTransport::new(schema_pin_lo, Membership::Compact);
             let on_engine_lo = EngineQuestions::new(&inner_lo, &transport_lo, &scope);
             let eval = answer_plan_inner(
                 &host_lo,
@@ -3320,10 +3248,7 @@ mod tests {
                 .pin;
             let inner = StubAdHoc(catalog);
             for for_step in [false, true] {
-                let transport = InlineLinkedTransport {
-                    evaluate_calls: AtomicUsize::new(0),
-                    schema_pin: schema_pin.clone(),
-                };
+                let transport = LinkedTransport::new(schema_pin.clone(), Membership::Inline);
                 let on_engine = EngineQuestions::new(&inner, &transport, &scope);
                 let eval = answer_plan_inner(
                     &host,
@@ -3394,22 +3319,7 @@ mod tests {
                 _: &QuestionPlan,
                 actor: &str,
             ) -> Result<QuestionSnapshot, Refusal> {
-                let now_ms = self
-                    .cutoff
-                    .map_or(10_000, |point| point.recorded_at.as_millis());
-                Ok(QuestionSnapshot {
-                    context: QueryContext {
-                        world: MAIN_WORLD.to_owned(),
-                        scope: "org_demo/dev".to_owned(),
-                        population_pin: format!("run-split:{actor}"),
-                        authorization_epoch: 1,
-                        mapping_pin: "test:1".to_owned(),
-                        now_ms,
-                        source_cursors: BTreeMap::new(),
-                        watermarks: BTreeMap::new(),
-                    },
-                    cutoff: self.cutoff,
-                })
+                Ok(test_snapshot(format!("run-split:{actor}"), self.cutoff))
             }
             fn access(
                 &self,
@@ -3433,37 +3343,13 @@ mod tests {
                         (rec.object_type.clone(), rec.id.clone(), attrs)
                     },
                 );
-                let scope_key = ScopeKey {
-                    org: scope.org_id.clone(),
-                    environment: Some(scope.environment_id.clone()),
-                    tenant: None,
-                    workspace: None,
-                    business_unit: None,
-                };
-                let capability_name = match capability {
-                    ReadCapability::Population => "norn.read.population",
-                    ReadCapability::Values => "norn.read.values",
-                    ReadCapability::Sources => "norn.read.sources",
-                };
-                Ok(authz::AccessRequest::new(
-                    &VerifiedPrincipal::new(
-                        actor.to_owned(),
-                        ActorKind::User,
-                        None,
-                        vec!["member".to_owned()],
-                        BTreeMap::new(),
-                    ),
-                    Some(scope_key.clone()),
-                    capability_name,
-                    "norn.read",
-                    ResourceInput {
-                        object_type,
-                        id,
-                        scope: scope_key,
-                        attributes,
-                    },
-                    BTreeMap::new(),
-                    Binding::Unbound(UnboundProfile::HostedAction),
+                Ok(read_request(
+                    scope,
+                    actor,
+                    capability,
+                    object_type,
+                    id,
+                    attributes,
                 ))
             }
             fn collection_access(
@@ -3473,12 +3359,7 @@ mod tests {
                 capability: ReadCapability,
                 object_type: &str,
             ) -> Result<authz::AccessRequest, Refusal> {
-                StubAdHoc(self.catalog.clone()).collection_access(
-                    scope,
-                    actor,
-                    capability,
-                    object_type,
-                )
+                Ok(collection_request(scope, actor, capability, object_type))
             }
             fn min_disclosed_bucket(&self) -> usize {
                 self.min_disclosed
@@ -3683,10 +3564,7 @@ mod tests {
                 cutoff,
                 min_disclosed: 3,
             };
-            let transport = InlineLinkedTransport {
-                evaluate_calls: AtomicUsize::new(0),
-                schema_pin: schema_pin.to_owned(),
-            };
+            let transport = LinkedTransport::new(schema_pin.to_owned(), Membership::Inline);
             let on_engine = EngineQuestions::new(&inner, &transport, scope);
             let res = answer_plan_inner(
                 host,
@@ -3882,10 +3760,7 @@ mod tests {
                 cutoff: None,
                 min_disclosed: 3,
             };
-            let transport = InlineLinkedTransport {
-                evaluate_calls: AtomicUsize::new(0),
-                schema_pin,
-            };
+            let transport = LinkedTransport::new(schema_pin, Membership::Inline);
             let on_engine = EngineQuestions::new(&inner, &transport, &scope);
             let eval = answer_plan_inner(
                 &host,
@@ -3986,10 +3861,7 @@ mod tests {
                 cutoff: None,
                 min_disclosed: 3,
             };
-            let transport = InlineLinkedTransport {
-                evaluate_calls: AtomicUsize::new(0),
-                schema_pin,
-            };
+            let transport = LinkedTransport::new(schema_pin, Membership::Inline);
             let on_engine = EngineQuestions::new(&inner, &transport, &scope);
             let context = QueryContext {
                 world: MAIN_WORLD.to_owned(),
@@ -4052,10 +3924,7 @@ mod tests {
                         cutoff: mode_cutoff,
                         min_disclosed: 3,
                     };
-                    let transport = InlineLinkedTransport {
-                        evaluate_calls: AtomicUsize::new(0),
-                        schema_pin: schema_pin.clone(),
-                    };
+                    let transport = LinkedTransport::new(schema_pin.clone(), Membership::Inline);
                     let on_engine = EngineQuestions::new(&inner, &transport, &scope);
                     let err = answer_plan_inner(
                         &host,

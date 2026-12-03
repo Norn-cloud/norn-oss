@@ -16,72 +16,42 @@
     clippy::unwrap_in_result,
     reason = "recorded REST scenarios"
 )]
+use super::rest::{self, SYSTEMS, admit_and_model, admitted_input, cell_scope, root, secrets};
 use norn_api::host::{DevHost, Ingested};
 use norn_api::pull::{Limits, Pull, PullProfile, observation};
 use norn_api::scope::CellScope;
 use norn_api::sources::{ClaimError, HttpRequest, Sources, Step, Trigger};
 use norn_cell::mapping_bundle::MappingInput;
-use norn_cell::{CellStore, InstalledDefinitionInput, MappingOutcome, Model};
-use norn_checker::{EntityArtifactSetContext, receipt::ReceiptSources};
-use norn_ir::{ArtifactEnvelope, ArtifactKind, EntityRoot, ResourceLimitProfile, RuntimeValue};
-use norn_ui_checker::check_artifact_set_with_receipt;
+use norn_cell::{CellStore, MappingOutcome};
+use norn_ir::{ArtifactEnvelope, RuntimeValue};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
 
-const SYSTEMS: [&str; 2] = ["erpnext", "odoo"];
 const RECORDED_AT: &str = "2026-11-12T12:00:00Z";
 const EXTRACTED_AT_MS: u64 = 1_794_484_800_000;
 
-fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
 fn artifact(path: &str) -> ArtifactEnvelope {
-    serde_json::from_str(&std::fs::read_to_string(root().join(path)).expect(path)).expect(path)
+    rest::artifact(path).expect("fixture artifact")
 }
 
-/// The three-systems catalogue with the REST fixture source schemas and mappings.
 fn artifacts() -> Vec<ArtifactEnvelope> {
-    let mut set: Vec<ArtifactEnvelope> = serde_json::from_str(
-        &std::fs::read_to_string(
-            root().join("fixtures/demo/explorer/three-systems.definitions.json"),
-        )
-        .expect("retained catalog"),
-    )
-    .expect("artifacts");
-    for system in SYSTEMS {
-        for kind in ["source", "mapping", "connector"] {
-            set.push(artifact(&format!(
-                "fixtures/packs/{system}-rest/artifacts/{system}.rest.{kind}.json"
-            )));
-        }
-    }
-    for name in [
-        "source.Synced.interface",
-        "source.Connection.entity",
-        "source.SyncRun.entity",
-        "source.Upload.entity",
-        "norn.connect.source",
-        "norn.connect.mapping",
-    ] {
-        set.push(artifact(&format!(
-            "registry/packs/sources/artifacts/{name}.json"
-        )));
-    }
-    set
+    rest::artifacts().expect("REST catalog")
+}
+
+fn profile(system: &str) -> PullProfile {
+    rest::profile(system).expect("REST profile")
+}
+
+fn recorded(system: &str) -> rest::RecordedPages {
+    rest::recorded(system).expect("recorded REST pages")
+}
+
+fn empty_page(profile: &PullProfile, dataset: &str) -> Value {
+    rest::empty_page(profile, dataset).expect("feed for dataset")
 }
 
 fn host() -> DevHost<norn_cell::engine::NativeEngine> {
     host_with(&artifacts())
-}
-
-/// The scope every host here serves, unless a test names another.
-fn cell_scope() -> CellScope {
-    CellScope {
-        org_id: "org_demo".into(),
-        environment_id: "dev".into(),
-    }
 }
 
 fn host_with(artifacts: &[ArtifactEnvelope]) -> DevHost<norn_cell::engine::NativeEngine> {
@@ -92,129 +62,12 @@ fn host_in(
     artifacts: &[ArtifactEnvelope],
     scope: CellScope,
 ) -> DevHost<norn_cell::engine::NativeEngine> {
-    let (base, candidate): (Vec<_>, Vec<_>) = artifacts
-        .iter()
-        .cloned()
-        .partition(|a| a.artifact_id.starts_with("core.") || a.artifact_id.starts_with("std."));
-    let values = |set: &[ArtifactEnvelope]| -> Vec<RuntimeValue> {
-        set.iter()
-            .map(|a| {
-                RuntimeValue::from_json(serde_json::to_value(a).expect("wire")).expect("value")
-            })
-            .collect()
-    };
-    let sources = ReceiptSources::new(&values(&candidate), &values(&base)).expect("sources");
-    let checked = check_artifact_set_with_receipt(
-        &sources,
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &base,
-            tenant: None,
-        },
-        &ResourceLimitProfile::norn_limits_v1(),
-    )
-    .expect("checked");
-    assert!(checked.receipt.admitted, "{:#?}", checked.diagnostics);
-    let (mut objects, mut interfaces, mut properties) = (Vec::new(), Vec::new(), Vec::new());
-    for artifact in artifacts
-        .iter()
-        .filter(|a| a.kind() == ArtifactKind::Entity)
-    {
-        let root: EntityRoot = serde_json::from_value(
-            serde_json::to_value(artifact.payload.to_json_value()).expect("payload"),
-        )
-        .expect("entity root");
-        match root {
-            EntityRoot::V2(root) => objects.push(root.object_type),
-            EntityRoot::V2Interface(root) => interfaces.push(root.interface),
-            EntityRoot::V2PropertyTypes(root) => properties.extend(root.property_types),
-            EntityRoot::V2Markings(_) | EntityRoot::V2Extension(_) | EntityRoot::V1(_) => {
-                panic!("{} is outside this profile", artifact.artifact_id)
-            }
-        }
-    }
-    let model = Model::from_definitions_with_interfaces(&objects, &properties, &interfaces)
-        .expect("model")
-        .with_governing_laws(artifacts)
-        .expect("governing laws");
-    let input = InstalledDefinitionInput {
-        canonical_set: String::from_utf8(
-            RuntimeValue::from_json(serde_json::to_value(artifacts).expect("set"))
-                .expect("value")
-                .canonical_json()
-                .expect("canonical"),
-        )
-        .expect("UTF-8"),
-        registry: vec![],
-        receipt_sha256: checked.receipt.content_sha256().expect("receipt digest"),
-        admission_receipt: Some(
-            String::from_utf8(checked.receipt.canonical_json().expect("receipt")).expect("UTF-8"),
-        ),
-        readmission: None,
-        diff: json!({}),
-        installed_at: 1,
-        layout: None,
-    };
+    let (model, input) = admit_and_model(artifacts).expect("admitted REST catalog");
     let mut store = CellStore::open_in_memory(model.clone()).expect("store");
     store
         .install_definitions(model, input, Some(0), &scope.key())
         .expect("installed");
     DevHost::from_store(store, scope, |_| BTreeMap::new()).expect("host")
-}
-
-fn profile(system: &str) -> PullProfile {
-    let connector = artifact(&format!(
-        "fixtures/packs/{system}-rest/artifacts/{system}.rest.connector.json"
-    ));
-    let payload = serde_json::to_value(connector.payload.to_json_value()).expect("payload");
-    PullProfile::from_connector(&payload)
-        .expect("valid profile")
-        .expect("a pull profile")
-}
-
-/// The recorded first page per dataset, then empty pages.
-fn recorded(system: &str) -> BTreeMap<String, (u16, Value)> {
-    let document: Value = serde_json::from_str(
-        &std::fs::read_to_string(
-            root().join(format!("fixtures/connectors/rest/{system}.responses.json")),
-        )
-        .expect("recorded responses"),
-    )
-    .expect("JSON");
-    document["pages"]
-        .as_array()
-        .expect("pages")
-        .iter()
-        .map(|page| {
-            (
-                page["dataset"].as_str().expect("dataset").to_owned(),
-                (
-                    u16::try_from(page["status"].as_u64().expect("status")).expect("status"),
-                    page["body"].clone(),
-                ),
-            )
-        })
-        .collect()
-}
-
-fn empty_page(profile: &PullProfile, dataset: &str) -> Value {
-    let feed = profile
-        .feeds
-        .iter()
-        .find(|f| f.dataset == dataset)
-        .expect("feed");
-    let mut body = json!({});
-    let mut at = &mut body;
-    let parts: Vec<&str> = feed.items_path.trim_start_matches('/').split('/').collect();
-    for (i, part) in parts.iter().enumerate() {
-        at[*part] = if i + 1 == parts.len() {
-            json!([])
-        } else {
-            json!({})
-        };
-        at = &mut at[*part];
-    }
-    body
 }
 
 /// Pull every feed of `system` from its recordings; the rows as cell inputs.
@@ -370,19 +223,6 @@ const CONFIG: &str = r#"[
 /// The sandbox's single-label hosts, which a deployment admits by listing
 /// them (SYNC-URL-1, `NORN_SOURCE_ALLOWED_HOSTS`).
 const SANDBOX_HOSTS: &str = "erpnext.example,odoo.example";
-
-fn secrets() -> BTreeMap<String, String> {
-    BTreeMap::from([
-        (
-            "NORN_SECRET_ERPNEXT_REST_TOKEN".to_owned(),
-            "key:secret".to_owned(),
-        ),
-        (
-            "NORN_SECRET_ODOO_REST_API_KEY".to_owned(),
-            "odoo-key".to_owned(),
-        ),
-    ])
-}
 
 fn sources() -> Sources {
     sources_in(&cell_scope(), CONFIG)
@@ -2207,48 +2047,8 @@ fn faultable_owning_host(
     injected_faults: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 ) -> DevHost<OneShotLedgerFaultEngine> {
     let arts = artifacts();
-    let (base, candidate): (Vec<_>, Vec<_>) = arts
-        .iter()
-        .cloned()
-        .partition(|a| a.artifact_id.starts_with("core.") || a.artifact_id.starts_with("std."));
-    let values = |set: &[ArtifactEnvelope]| -> Vec<RuntimeValue> {
-        set.iter()
-            .map(|a| {
-                RuntimeValue::from_json(serde_json::to_value(a).expect("wire")).expect("value")
-            })
-            .collect()
-    };
-    let srcs = ReceiptSources::new(&values(&candidate), &values(&base)).expect("sources");
-    let checked = check_artifact_set_with_receipt(
-        &srcs,
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &base,
-            tenant: None,
-        },
-        &ResourceLimitProfile::norn_limits_v1(),
-    )
-    .expect("checked");
-    assert!(checked.receipt.admitted, "{:#?}", checked.diagnostics);
+    let input = admitted_input(&arts).expect("admitted REST catalog");
     let model = norn_api::kernel_set::serving_model(&arts).expect("serving model");
-    let input = InstalledDefinitionInput {
-        canonical_set: String::from_utf8(
-            RuntimeValue::from_json(serde_json::to_value(&arts).expect("set"))
-                .expect("value")
-                .canonical_json()
-                .expect("canonical"),
-        )
-        .expect("UTF-8"),
-        registry: vec![],
-        receipt_sha256: checked.receipt.content_sha256().expect("digest"),
-        admission_receipt: Some(
-            String::from_utf8(checked.receipt.canonical_json().expect("receipt")).expect("UTF-8"),
-        ),
-        readmission: None,
-        diff: json!({}),
-        installed_at: 1,
-        layout: None,
-    };
     let engine = OneShotLedgerFaultEngine {
         inner: norn_cell::engine::NativeEngine::open_in_memory().expect("sqlite"),
         fail_next_ledger,

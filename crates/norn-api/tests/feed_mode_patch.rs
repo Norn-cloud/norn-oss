@@ -14,8 +14,6 @@
 //!    `norn_ir::feed::reduce_object` / `compose_object_patches`.
 
 #[cfg(not(target_arch = "wasm32"))]
-use super::hosted_read;
-
 #[cfg(not(target_arch = "wasm32"))]
 #[allow(
     clippy::expect_used,
@@ -24,9 +22,9 @@ use super::hosted_read;
     reason = "FEED-MODE-1 integration regressions"
 )]
 mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
-    use std::path::PathBuf;
+    use std::collections::BTreeMap;
 
+    use super::super::rest::{self, admit_and_model, rest_catalog, root};
     use super::hosted_read::Mapping;
     use norn_api::authz::{AccessRequest, Authorizer, ReadRequest};
     use norn_api::cell_definitions::plan_definitions;
@@ -44,13 +42,11 @@ mod tests {
     use norn_api::sources::{Sources, Step, Trigger};
     use norn_cell::engine::NativeEngine;
     use norn_cell::mapping_bundle::MappingInput;
-    use norn_cell::{CellStore, InstalledDefinitionInput, MappingOutcome, Model};
-    use norn_checker::EntityArtifactSetContext;
+    use norn_cell::{CellStore, InstalledDefinitionInput, MappingOutcome};
     use norn_checker::mapping::{SourceDocument, compile_mapping_artifact};
-    use norn_checker::receipt::ReceiptSources;
     use norn_ir::feed::{FeedMode, FieldPatch, VersionKind, compose_object_patches, reduce_object};
-    use norn_ir::{ArtifactEnvelope, ArtifactKind, EntityRoot, ResourceLimitProfile, RuntimeValue};
-    use norn_ui_checker::check_artifact_set_with_receipt;
+    use norn_ir::{ArtifactEnvelope, RuntimeValue};
+    use proptest::prelude::{Just, Strategy as _};
     use serde_json::{Value, json};
 
     const RECORDED_AT: &str = "2026-11-12T12:00:00Z";
@@ -96,28 +92,12 @@ mod tests {
         .collect()
     }
 
-    fn root() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
-    }
-
     fn load_artifact(path: &str) -> ArtifactEnvelope {
-        serde_json::from_str(&std::fs::read_to_string(root().join(path)).expect(path)).expect(path)
+        rest::artifact(path).expect("fixture artifact")
     }
 
     fn erpnext_artifacts() -> Vec<ArtifactEnvelope> {
-        let mut set: Vec<ArtifactEnvelope> = serde_json::from_str(
-            &std::fs::read_to_string(
-                root().join("fixtures/demo/explorer/three-systems.definitions.json"),
-            )
-            .expect("retained catalog"),
-        )
-        .expect("artifacts");
-        for kind in ["source", "mapping", "connector"] {
-            set.push(load_artifact(&format!(
-                "fixtures/packs/erpnext-rest/artifacts/erpnext.rest.{kind}.json"
-            )));
-        }
-        set
+        rest_catalog(&["erpnext"]).expect("ERPNext catalog")
     }
 
     /// `ERPNext` artifact set with nullable `valuation_method` and `owner_ref`
@@ -158,70 +138,7 @@ mod tests {
     }
 
     fn open_host(artifacts: &[ArtifactEnvelope]) -> DevHost<NativeEngine> {
-        let (base, candidate): (Vec<_>, Vec<_>) = artifacts
-            .iter()
-            .cloned()
-            .partition(|a| a.artifact_id.starts_with("core.") || a.artifact_id.starts_with("std."));
-        let to_rv = |set: &[ArtifactEnvelope]| -> Vec<RuntimeValue> {
-            set.iter()
-                .map(|a| {
-                    RuntimeValue::from_json(serde_json::to_value(a).expect("wire")).expect("rv")
-                })
-                .collect()
-        };
-        let sources = ReceiptSources::new(&to_rv(&candidate), &to_rv(&base)).expect("sources");
-        let checked = check_artifact_set_with_receipt(
-            &sources,
-            &EntityArtifactSetContext {
-                registry: &BTreeSet::new(),
-                base: &base,
-                tenant: None,
-            },
-            &ResourceLimitProfile::norn_limits_v1(),
-        )
-        .expect("checked");
-        assert!(checked.receipt.admitted, "{:#?}", checked.diagnostics);
-        let (mut objects, mut interfaces, mut properties) = (Vec::new(), Vec::new(), Vec::new());
-        for artifact in artifacts
-            .iter()
-            .filter(|a| a.kind() == ArtifactKind::Entity)
-        {
-            let root: EntityRoot = serde_json::from_value(
-                serde_json::to_value(artifact.payload.to_json_value()).expect("payload"),
-            )
-            .expect("entity root");
-            match root {
-                EntityRoot::V2(root) => objects.push(root.object_type),
-                EntityRoot::V2Interface(root) => interfaces.push(root.interface),
-                EntityRoot::V2PropertyTypes(root) => properties.extend(root.property_types),
-                EntityRoot::V2Extension(_) | EntityRoot::V2Markings(_) | EntityRoot::V1(_) => {
-                    panic!("unexpected entity root")
-                }
-            }
-        }
-        let model = Model::from_definitions_with_interfaces(&objects, &properties, &interfaces)
-            .expect("model")
-            .with_governing_laws(artifacts)
-            .expect("laws");
-        let input = InstalledDefinitionInput {
-            canonical_set: String::from_utf8(
-                RuntimeValue::from_json(serde_json::to_value(artifacts).expect("set"))
-                    .expect("rv")
-                    .canonical_json()
-                    .expect("canonical"),
-            )
-            .expect("utf8"),
-            registry: vec![],
-            receipt_sha256: checked.receipt.content_sha256().expect("digest"),
-            admission_receipt: Some(
-                String::from_utf8(checked.receipt.canonical_json().expect("receipt"))
-                    .expect("utf8"),
-            ),
-            readmission: None,
-            diff: json!({}),
-            installed_at: 1,
-            layout: None,
-        };
+        let (model, input) = admit_and_model(artifacts).expect("admitted REST catalog");
         let scope = CellScope {
             org_id: "org_demo".into(),
             environment_id: "dev".into(),
@@ -236,12 +153,7 @@ mod tests {
     }
 
     fn holding_profile(mode: FeedMode, version_kind: VersionKind) -> PullProfile {
-        let connector =
-            load_artifact("fixtures/packs/erpnext-rest/artifacts/erpnext.rest.connector.json");
-        let payload = serde_json::to_value(connector.payload.to_json_value()).expect("payload");
-        let mut profile = PullProfile::from_connector(&payload)
-            .expect("valid")
-            .expect("pull profile");
+        let mut profile = rest::profile("erpnext").expect("ERPNext profile");
         let mut feed = profile
             .feeds
             .into_iter()
@@ -445,36 +357,13 @@ mod tests {
     }
 
     fn seed_erpnext_datasets(host: &DevHost<NativeEngine>, skip: Option<&str>) {
-        let recorded: Value = serde_json::from_str(
-            &std::fs::read_to_string(
-                root().join("fixtures/connectors/rest/erpnext.responses.json"),
-            )
-            .expect("responses"),
-        )
-        .expect("json");
-        let connector =
-            load_artifact("fixtures/packs/erpnext-rest/artifacts/erpnext.rest.connector.json");
-        let full_profile = PullProfile::from_connector(
-            &serde_json::to_value(connector.payload.to_json_value()).expect("payload"),
-        )
-        .expect("valid")
-        .expect("profile");
+        let full_profile = rest::profile("erpnext").expect("ERPNext profile");
         let mut full_pull = Pull::new(full_profile.clone(), BTreeMap::new(), Limits::default());
-        let mut pages: BTreeMap<String, Value> = recorded["pages"]
-            .as_array()
-            .expect("pages")
-            .iter()
-            .map(|p| {
-                (
-                    p["dataset"].as_str().expect("ds").to_owned(),
-                    p["body"].clone(),
-                )
-            })
-            .collect();
+        let mut pages = rest::recorded("erpnext").expect("recorded ERPNext pages");
         while let Some(req) = full_pull.next_request() {
             let body = pages
                 .remove(&req.dataset)
-                .unwrap_or_else(|| json!({ "data": [] }));
+                .map_or_else(|| json!({ "data": [] }), |(_, body)| body);
             let page = full_pull
                 .accept(200, body.to_string().as_bytes())
                 .expect("accept");
@@ -526,84 +415,104 @@ mod tests {
         out[0].outcome.clone()
     }
 
-    #[test]
-    fn cell_ingest_full_snapshot_then_tri_state_patches_and_reducer_equivalence() {
+    #[derive(Clone, Copy, Debug)]
+    enum HoldingPatch {
+        Quantity(i64),
+        ClearValuationAndOwner,
+    }
+
+    fn assert_holding_patch_sequence(patches: &[HoldingPatch]) {
         let host = open_host(&erpnext_patch_artifacts());
         seed_full_erpnext_snapshot(&host);
-        let holding_key = "demo/holding/owner/north/gold";
-        let before = host
-            .host_object("canon.Holding", holding_key)
-            .expect("read")
-            .expect("holding exists");
-        assert_eq!(
-            before.get("valuation_method"),
-            Some(&RuntimeValue::from("moving_average"))
-        );
+        let key = "demo/holding/owner/north/gold";
+        let read = || {
+            host.host_object("canon.Holding", key)
+                .expect("read")
+                .expect("holding")
+        };
+        let before = read();
+        let method = RuntimeValue::from("moving_average");
+        assert_eq!(before.get("valuation_method"), Some(&method));
+        let profile = holding_profile(FeedMode::Patch, VersionKind::Lexicographical);
+        let mut composed = BTreeMap::new();
+        let mut quantity = before.get("quantity").cloned();
+        let mut valuation = method;
+        let mut owners = holding_links(&host, key, "owner");
 
-        let patch_profile = holding_profile(FeedMode::Patch, VersionKind::Lexicographical);
-        // Patch 1: update ONLY quantity; omit location, valuation_method, cost_currency, links.
-        let p1 = json!({
-            "name": "WLB-00001", "modified": "2026-11-12 18:00:00.000000",
-            "custom_norn_ref": holding_key, "quantity": 125_000.0
-        });
-        assert_eq!(
-            ingest_patch_row(&host, &patch_profile, &p1, T0.saturating_add(1)),
-            MappingOutcome::Landed
-        );
-        let after_p1 = host
-            .host_object("canon.Holding", holding_key)
-            .expect("read")
-            .expect("holding");
-        assert_eq!(after_p1.get("quantity"), Some(&RuntimeValue::from(125_000)));
-        assert_eq!(after_p1.get("location"), Some(&RuntimeValue::from("north")));
-        assert_eq!(
-            after_p1.get("valuation_method"),
-            Some(&RuntimeValue::from("moving_average"))
-        );
+        for (index, patch) in (1_u64..).zip(patches) {
+            let hour = 17_u64.saturating_add(index);
+            let mut row = json!({
+                "name": "WLB-00001", "modified": format!("2026-11-12 {hour:02}:00:00.000000"),
+                "custom_norn_ref": key
+            });
+            let fields = match patch {
+                HoldingPatch::Quantity(value) => {
+                    row["quantity"] = json!(value);
+                    quantity = Some(RuntimeValue::from(*value));
+                    (
+                        FieldPatch::Value(RuntimeValue::from(*value)),
+                        FieldPatch::Absent,
+                    )
+                }
+                HoldingPatch::ClearValuationAndOwner => {
+                    row["valuation_method"] = Value::Null;
+                    row["owner_ref"] = Value::Null;
+                    valuation = RuntimeValue::Null;
+                    owners.clear();
+                    (FieldPatch::Absent, FieldPatch::ExplicitNull)
+                }
+            };
+            assert_eq!(
+                ingest_patch_row(&host, &profile, &row, T0.saturating_add(index)),
+                MappingOutcome::Landed,
+                "step {index}: {patch:?}"
+            );
+            let after = read();
+            assert_eq!(after.get("location"), Some(&RuntimeValue::from("north")));
+            assert_eq!(after.get("quantity"), quantity.as_ref());
+            assert_eq!(after.get("valuation_method"), Some(&valuation));
+            assert_eq!(holding_links(&host, key, "item"), ["demo/item/gold"]);
+            assert_eq!(holding_links(&host, key, "owner"), owners);
+            composed = compose_object_patches(
+                &composed,
+                &BTreeMap::from([
+                    ("quantity".to_owned(), fields.0),
+                    ("valuation_method".to_owned(), fields.1),
+                    ("location".to_owned(), FieldPatch::Absent),
+                ]),
+            );
+            let reduced = reduce_object(Some(&before), &composed);
+            for field in ["quantity", "valuation_method", "location", "cost_currency"] {
+                assert_eq!(
+                    after.get(field),
+                    reduced.get(field),
+                    "step {index}, field {field}"
+                );
+            }
+        }
+    }
 
-        // Patch 2: explicit null clears valuation_method and nullable owner link only.
-        let p2 = json!({
-            "name": "WLB-00001", "modified": "2026-11-12 19:00:00.000000",
-            "custom_norn_ref": holding_key, "valuation_method": null, "owner_ref": null
-        });
-        assert_eq!(
-            ingest_patch_row(&host, &patch_profile, &p2, T0.saturating_add(2)),
-            MappingOutcome::Landed
-        );
-        let after_p2 = host
-            .host_object("canon.Holding", holding_key)
-            .expect("read")
-            .expect("holding");
-        assert_eq!(after_p2.get("valuation_method"), Some(&RuntimeValue::Null));
-
-        // Item link survived both patches while owner link was explicitly cleared.
-        assert_eq!(
-            holding_links(&host, holding_key, "item"),
-            vec!["demo/item/gold".to_owned()]
-        );
-        let owners = holding_links(&host, holding_key, "owner");
-        assert!(
-            owners.is_empty(),
-            "explicit owner_ref: null must clear owner link: {owners:?}"
-        );
-
-        // Differential check against pure norn_ir::feed::reduce_object / compose_object_patches.
-        let fp1 = BTreeMap::from([
-            (
-                "quantity".to_owned(),
-                FieldPatch::Value(RuntimeValue::from(125_000)),
-            ),
-            ("valuation_method".to_owned(), FieldPatch::Absent),
-            ("location".to_owned(), FieldPatch::Absent),
+    #[test]
+    fn cell_ingest_full_snapshot_then_tri_state_patches_and_reducer_equivalence() {
+        assert_holding_patch_sequence(&[
+            HoldingPatch::Quantity(125_000),
+            HoldingPatch::ClearValuationAndOwner,
         ]);
-        let fp2 = BTreeMap::from([
-            ("quantity".to_owned(), FieldPatch::Absent),
-            ("valuation_method".to_owned(), FieldPatch::ExplicitNull),
-            ("location".to_owned(), FieldPatch::Absent),
-        ]);
-        let expected = reduce_object(Some(&before), &compose_object_patches(&fp1, &fp2));
-        for field in ["quantity", "valuation_method", "location", "cost_currency"] {
-            assert_eq!(after_p2.get(field), expected.get(field), "field {field}");
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config { cases: 12, ..Default::default() })]
+        #[test]
+        fn holding_patch_sequences_preserve_omitted_values_and_links(
+            patches in proptest::collection::vec(
+                proptest::prop_oneof![
+                    (1_i64..200_000).prop_map(HoldingPatch::Quantity),
+                    Just(HoldingPatch::ClearValuationAndOwner),
+                ],
+                1..=6,
+            )
+        ) {
+            assert_holding_patch_sequence(&patches);
         }
     }
 
