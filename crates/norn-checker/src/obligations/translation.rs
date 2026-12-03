@@ -17,6 +17,10 @@ use norn_ir::{
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "translation_text_core.rs"]
+mod translation_text_core;
+use translation_text_core::{TextDomain, TextFormatTag, modeled_text_domain, text_format_subset};
+
 /// What every proof here assumes about the runtime it models.
 pub const ASSUMPTIONS: [&str; 3] = [
     "decimal values are exact and unbounded: no overflow or rounding",
@@ -128,22 +132,6 @@ fn number(source: &str, symbols: &BTreeSet<String>) -> Lowered<String> {
     Ok(agreement::smt_number(&transition::affine(source, symbols)?))
 }
 
-/// Text domains supported by both translation lowering and runtime validation.
-#[derive(Clone, Copy)]
-pub(crate) enum TextDomain {
-    Plain,
-    Uuid,
-}
-
-/// Whether every string in the source domain is valid in the target domain.
-pub(crate) const fn text_format_subset(source: TextDomain, target: TextDomain) -> bool {
-    match (source, target) {
-        (TextDomain::Plain, TextDomain::Uuid) => false,
-        (TextDomain::Plain, TextDomain::Plain)
-        | (TextDomain::Uuid, TextDomain::Plain | TextDomain::Uuid) => true,
-    }
-}
-
 struct TextIdentity {
     symbol: String,
     domain: TextDomain,
@@ -204,16 +192,15 @@ fn property_domain(property: &EffectiveProperty) -> Lowered<PropertyDomain> {
         return Err("unresolved property type".into());
     };
     if let PropertyType::Text { format } = kind {
-        let domain = match format {
-            None => TextDomain::Plain,
-            Some(TextFormat::Uuid) => TextDomain::Uuid,
-            Some(format @ (TextFormat::Email | TextFormat::Uri)) => {
-                return Err(format!(
-                    "unsupported text format {format:?} on {}",
-                    property.id.0
-                ));
-            }
-        };
+        let tag = format.map(|format| match format {
+            TextFormat::Uuid => TextFormatTag::Uuid,
+            TextFormat::Email => TextFormatTag::Email,
+            TextFormat::Uri => TextFormatTag::Uri,
+        });
+        let domain = modeled_text_domain(tag).ok_or_else(|| match format {
+            Some(format) => format!("unsupported text format {format:?} on {}", property.id.0),
+            None => format!("unsupported unformatted text on {}", property.id.0),
+        })?;
         return Ok(PropertyDomain::Text(domain));
     }
     let PropertyType::Decimal {

@@ -23,6 +23,8 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::limits_core::{SliceLimitKind, SliceMeterCore, SliceRefusal};
+
 pub use norn_ir::limit_profile::{
     DecideBudget, EnvelopeLimits, HelperLimits, LIMIT_PROFILE_HASH_PROFILE, LimitProfileRef,
     MemoryLimits, NORN_LIMITS_PROFILE_ID, NORN_LIMITS_V1_SHA256, NORN_LIMITS_V1_VERSION,
@@ -96,10 +98,8 @@ pub const fn check_envelope_bytes(
 /// not reach `decide`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SliceMeter {
-    limits: SliceLimits,
-    bytes: u64,
-    records: u32,
-    refused: Option<IngressLimitExceeded>,
+    core: SliceMeterCore,
+    qualification_ceiling_bytes: u64,
 }
 
 impl SliceMeter {
@@ -107,10 +107,12 @@ impl SliceMeter {
     #[must_use]
     pub const fn new(limits: SliceLimits) -> Self {
         Self {
-            limits,
-            bytes: 0,
-            records: 0,
-            refused: None,
+            core: SliceMeterCore::new(
+                limits.max_records,
+                limits.max_canonical_bytes,
+                limits.max_relation_depth,
+            ),
+            qualification_ceiling_bytes: limits.qualification_ceiling_bytes,
         }
     }
 
@@ -133,55 +135,42 @@ impl SliceMeter {
         canonical_bytes: u64,
         relation_depth: u32,
     ) -> Result<(), IngressLimitExceeded> {
-        if let Some(refused) = self.refused {
-            return Err(refused);
-        }
-        let bytes = self.bytes.checked_add(canonical_bytes);
-        let refused = if relation_depth > self.limits.max_relation_depth {
-            IngressLimitExceeded {
-                kind: IngressLimit::SliceRelationDepth,
-                limit: u64::from(self.limits.max_relation_depth),
-                actual: u64::from(relation_depth),
-            }
-        } else if self.records >= self.limits.max_records {
-            IngressLimitExceeded {
-                kind: IngressLimit::SliceRecords,
-                limit: u64::from(self.limits.max_records),
-                actual: u64::from(self.records).saturating_add(1),
-            }
-        } else if let Some(bytes) = bytes
-            && bytes <= self.limits.max_canonical_bytes
-        {
-            self.records = self.records.saturating_add(1);
-            self.bytes = bytes;
-            return Ok(());
-        } else {
-            IngressLimitExceeded {
-                kind: IngressLimit::SliceBytes,
-                limit: self.limits.max_canonical_bytes,
-                actual: bytes.unwrap_or(u64::MAX),
-            }
-        };
-        self.refused = Some(refused);
-        Err(refused)
+        self.core
+            .admit_record(canonical_bytes, relation_depth)
+            .map_err(slice_refusal)
     }
 
     /// Canonical bytes admitted so far.
     #[must_use]
     pub const fn bytes(&self) -> u64 {
-        self.bytes
+        self.core.bytes
     }
 
     /// Records admitted so far.
     #[must_use]
     pub const fn records(&self) -> u32 {
-        self.records
+        self.core.records
     }
 
     /// The refusal, if the meter has refused.
     #[must_use]
     pub const fn refused(&self) -> Option<IngressLimitExceeded> {
-        self.refused
+        match self.core.refused {
+            Some(refused) => Some(slice_refusal(refused)),
+            None => None,
+        }
+    }
+}
+
+const fn slice_refusal(refused: SliceRefusal) -> IngressLimitExceeded {
+    IngressLimitExceeded {
+        kind: match refused.kind {
+            SliceLimitKind::Depth => IngressLimit::SliceRelationDepth,
+            SliceLimitKind::Records => IngressLimit::SliceRecords,
+            SliceLimitKind::Bytes => IngressLimit::SliceBytes,
+        },
+        limit: refused.limit,
+        actual: refused.actual,
     }
 }
 
@@ -196,7 +185,7 @@ fn slice_overflow_refuses_and_keeps_the_first_refusal() {
     let mut bytes = SliceMeter::new(limits);
     assert_eq!(bytes.admit_record(u64::MAX, 0), Ok(()));
     let mut records = SliceMeter::new(limits);
-    records.records = u32::MAX;
+    records.core.records = u32::MAX;
     for (mut meter, kind) in [
         (bytes, IngressLimit::SliceBytes),
         (records, IngressLimit::SliceRecords),
