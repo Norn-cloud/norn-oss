@@ -368,6 +368,8 @@ type LineageCase<'a> = (
 /// version is the one 404, never a host failure.
 #[test]
 fn lineage_at_resolves_the_requested_snapshot() {
+    use ScanAccess::{Full, NoSources};
+
     use governed::GovernedCommit as _;
     let mut store = loaded();
     let imported = store
@@ -438,35 +440,23 @@ fn lineage_at_resolves_the_requested_snapshot() {
         )
     };
     // Deleted, yet its imported version is readable: its lineage is served.
-    at((DOCUMENT, "SCAN-RPT-1117", imported), &ScanAccess::Full).expect("deleted but readable");
-    let absent = at((DOCUMENT, "SCAN-NONE", 1), &ScanAccess::Full).expect_err("absent");
+    at((DOCUMENT, "SCAN-RPT-1117", imported), &Full).expect("deleted but readable");
+    let absent = at((DOCUMENT, "SCAN-NONE", 1), &Full).expect_err("absent");
     assert_eq!(absent.status, 404, "{absent:?}");
     let cases: [LineageCase<'_>; 5] = [
         (
             "tombstone",
             (DOCUMENT, "SCAN-RPT-1117", imported.saturating_add(1)),
-            &ScanAccess::Full,
+            &Full,
         ),
-        (
-            "version 0",
-            (DOCUMENT, "SCAN-RPT-1117", 0),
-            &ScanAccess::Full,
-        ),
+        ("version 0", (DOCUMENT, "SCAN-RPT-1117", 0), &Full),
         (
             "beyond",
             (DOCUMENT, "SCAN-RPT-1117", imported.saturating_add(9)),
-            &ScanAccess::Full,
+            &Full,
         ),
-        (
-            "out of type",
-            (EVIDENCE, "SCAN-RPT-1117", imported),
-            &ScanAccess::Full,
-        ),
-        (
-            "denied",
-            (DOCUMENT, "SCAN-RPT-1117", imported),
-            &ScanAccess::NoSources,
-        ),
+        ("out of type", (EVIDENCE, "SCAN-RPT-1117", imported), &Full),
+        ("denied", (DOCUMENT, "SCAN-RPT-1117", imported), &NoSources),
     ];
     for (case, request, access) in cases {
         let refusal = at(request, access).expect_err(case);

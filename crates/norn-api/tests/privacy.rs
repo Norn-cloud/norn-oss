@@ -988,11 +988,7 @@ fn provisioned_party(
     artifacts: &[norn_ir::ArtifactEnvelope],
     receipt: bool,
 ) -> (DevHost<NativeEngine>, tempfile::TempDir) {
-    let admitted = match norn_api::kernel_set::admit_kernel_set(artifacts) {
-        Ok(admitted) => admitted,
-        Err(norn_api::kernel_set::KernelRefusal::Refused(found)) => panic!("refused: {found:#?}"),
-        Err(norn_api::kernel_set::KernelRefusal::Invalid(detail)) => panic!("invalid: {detail}"),
-    };
+    let admitted = norn_api::kernel_set::admit_kernel_set(artifacts).expect("admitted privacy set");
     let model = norn_api::kernel_set::serving_model(artifacts).expect("the set is served");
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("cell.sqlite");

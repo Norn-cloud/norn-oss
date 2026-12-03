@@ -1588,7 +1588,8 @@ fn open_checkpoint_refusal_mappings_preserve_verifying_and_fenced() {
     use norn_cell::CellError;
     use norn_kernel::{ActionRefusal, CommitError, DecisionRefusal};
 
-    let cases: [(fn() -> CellError, &str, bool); 2] = [
+    type RefusalCase = (fn() -> CellError, &'static str, bool);
+    let cases: [RefusalCase; 2] = [
         (
             || CellError::Verifying("idempotency"),
             codes::CELL_VERIFYING,
