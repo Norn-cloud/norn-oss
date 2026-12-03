@@ -115,9 +115,14 @@ pub(crate) fn bearer(
     } else {
         "password"
     };
-    let mut claims = json!({ "kind": kind, "org": org, "role": role, "amr": amr });
+    let mut claims = serde_json::Map::from_iter([
+        ("kind".into(), json!(kind)),
+        ("org".into(), json!(org)),
+        ("role".into(), json!(role)),
+        ("amr".into(), json!(amr)),
+    ]);
     if accountable_person {
-        claims["accountablePerson"] = json!(subject);
+        claims.insert("accountablePerson".into(), json!(subject));
     }
     sign_bearer(&json!({
         "iss": ISSUER, "aud": "norn-host", "sub": subject,

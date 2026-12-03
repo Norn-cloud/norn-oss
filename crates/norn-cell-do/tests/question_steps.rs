@@ -2443,7 +2443,7 @@ fn row_conditional_policy_denied_on_persisted_run_and_inherited_object_reads() {
     );
 }
 
-/// The persisted report for a connection bound to the ERPNext mapping.
+/// The persisted report for a connection bound to the `ERPNext` mapping.
 fn connection_record(id: &str, label: &str, connector: &str) -> BTreeMap<String, RuntimeValue> {
     BTreeMap::from([
         ("id".into(), RuntimeValue::from(id)),

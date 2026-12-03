@@ -1223,41 +1223,26 @@ pub(crate) mod tests {
         let name = party_row["name"].as_str().unwrap().to_owned();
         let mut bad_payload = party_row.clone();
         bad_payload["custom_norn_ref"] = Value::Null;
-        let bad = party_obs(
-            &profile,
-            &name,
-            "2026-11-12 20:00:00",
-            &bad_payload,
-            T0.saturating_add(100),
-        );
-        let out_q = ingest_party_row(
-            &host,
-            "erpnext.a",
-            bad,
-            &name,
-            "2026-11-12 20:00:00",
-            T0.saturating_add(100),
-        );
+        let bad_ver = "2026-11-12 20:00:00";
+        let bad_at = T0.saturating_add(100);
+        let bad = party_obs(&profile, &name, bad_ver, &bad_payload, bad_at);
+        let out_q = ingest_party_row(&host, "erpnext.a", bad, &name, bad_ver, bad_at);
         assert!(matches!(
             out_q[0].outcome,
             norn_cell::MappingOutcome::Quarantined(_)
         ));
 
-        // Sibling `erpnext.b` lands a strictly newer correction BEFORE A's answer.
-        let corr = party_obs(
-            &profile,
-            &name,
-            "2099-01-01 00:00:00",
-            &party_row,
-            T0.saturating_add(110),
-        );
+        // Sibling B lands a strictly newer correction before A's answer.
+        let corrected_ver = "2099-01-01 00:00:00";
+        let corrected_at = T0.saturating_add(110);
+        let corr = party_obs(&profile, &name, corrected_ver, &party_row, corrected_at);
         let out_b = ingest_party_row(
             &host,
             "erpnext.b",
             corr.clone(),
             &name,
-            "2099-01-01 00:00:00",
-            T0.saturating_add(110),
+            corrected_ver,
+            corrected_at,
         );
         assert!(matches!(
             out_b[0].outcome,
@@ -1299,7 +1284,7 @@ pub(crate) mod tests {
                     "erpnext.a",
                     corr,
                     &name,
-                    "2099-01-01 00:00:00",
+                    corrected_ver,
                     now_ms.saturating_add(50),
                 );
             }
@@ -1764,7 +1749,9 @@ pub(crate) mod tests {
         let now = T0.saturating_add(POLL_COUNT).saturating_add(2);
         let runtime = match boundary {
             PollBoundary::StableBinding => derived.questions(&host),
-            _ => derived.questions_at(&host, now),
+            PollBoundary::RebindWithStaleCursor | PollBoundary::RebindWithAdvancedCursor => {
+                derived.questions_at(&host, now)
+            }
         }
         .expect("runtime");
         let metric = metric_name_for(&host, &principals, &runtime, "canon.OrderLine", "quantity");

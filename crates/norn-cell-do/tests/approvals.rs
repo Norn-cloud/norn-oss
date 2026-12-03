@@ -679,7 +679,7 @@ fn a_stale_approval_never_drives_its_flow_step() {
                 "Convert this melt?",
                 Some(1),
                 &["admin", "member"],
-            )
+            );
         },
         "awaiting_perform_convert",
         1,

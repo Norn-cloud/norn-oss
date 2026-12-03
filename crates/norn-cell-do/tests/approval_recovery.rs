@@ -586,7 +586,11 @@ fn assert_committed_outcome_delivery(delivery: OutcomeDelivery) {
             assert_eq!(replayed["run"]["state"], json!("completed"), "{replayed}");
         }
         assert_eq!(melt(&reopened).1, before, "the action never ran again");
-        assert_eq!(commit_count(&path), count + 1, "one result turn");
+        assert_eq!(
+            commit_count(&path).checked_sub(count),
+            Some(1),
+            "one result turn"
+        );
         assert_eq!(next_due(&reopened.host).unwrap(), None);
         if let Some(at) = due {
             assert_eq!(wake(&reopened, at), DueWork::default());
