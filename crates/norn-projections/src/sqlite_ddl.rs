@@ -653,7 +653,7 @@ fn object_table(
                     })
                     .flat_map(|table| &table.columns)
                     .chain(&columns);
-                let (metadata, ddl) = subtype_key_table(name, &table, key, lineage, names)?;
+                let (metadata, ddl) = subtype_key_table(name, &table, key, &lineage, names)?;
                 subtype_keys.push(metadata);
                 statements.extend(ddl);
             }
@@ -676,7 +676,7 @@ fn subtype_key_table<'a>(
     object_type: &str,
     owner: &str,
     key: &KeySpec,
-    lineage: impl Iterator<Item = &'a PropertyColumn> + Clone,
+    lineage: &(impl Iterator<Item = &'a PropertyColumn> + Clone),
     names: &mut PhysicalNames,
 ) -> Result<(SubtypeKeyTable, [String; 2]), SqliteDdlError> {
     let columns = key
