@@ -35,6 +35,7 @@ use norn_kernel::{
     commit_action, commit_decision, load_slice,
 };
 use norn_testkit::cell_host::MemoryCell;
+use norn_testkit::hegel::{self, generators as gs};
 use serde_json::{Value, json};
 
 use crate::support::{
@@ -429,8 +430,6 @@ fn assert_refusal_record(
         prior_entries + 1,
         "one refusal record is appended"
     );
-    assert_eq!(cell.outbox(), [], "a refused command reached the outbox");
-    assert_eq!(cell.timers().len(), 0, "a refused timer was scheduled");
     let entry = cell.ledger().last().expect("refusal entry");
     assert_eq!(entry.written, [], "refusal entry wrote a business fact");
     assert_eq!(entry.linked, []);
@@ -788,129 +787,63 @@ fn temporal_properties_are_checked_on_raw_and_decision_writes_and_observations()
 }
 
 #[test]
-fn quality_constraints_allow_commands_and_refresh_findings_for_unchanged_bad_observations() {
-    let quality_type = quality_item_type();
+fn unchanged_quality_findings_refresh_evidence_without_rewriting_the_object() {
+    let types = [quality_item_type()];
+    let catalog = TypeCatalog::new(&types);
     let key = FactKey::new(ITEM, "quality-invalid");
-    let invalid_values = object(json!({"item_id": "quality-invalid", "amount": 0}));
-
-    let mut command_cell: CommandCell =
-        MemoryCell::new(|_| JsonObject::new()).with_types(vec![quality_type.clone()]);
-    command_cell
-        .commit(create_commit(key.clone(), invalid_values.clone()))
-        .expect("quality expectations do not veto commands");
-    assert_eq!(
-        command_cell.load(&key).unwrap().values,
-        Some(invalid_values.clone())
-    );
-
-    let mut observed: ObservationCell =
-        MemoryCell::new(|_| JsonObject::new()).with_types(vec![quality_type.clone()]);
-    observed
-        .commit(create_commit(key.clone(), invalid_values.clone()))
-        .expect("fixture starts with an externally reported state");
-
-    let catalog_types = [quality_type];
-    let catalog = TypeCatalog::new(&catalog_types);
-    let mut first_provenance = source_provenance();
-    first_provenance.recorded_at = UtcTimestamp("2026-10-05T00:00:00Z".to_owned());
-    let first_turn = turn("quality-observation-first");
-    let first_slice = load_slice(&observed, [key.clone()]).unwrap();
-    let first_prepared = prepare_observed_snapshot(
-        &catalog,
-        &first_slice,
-        &first_turn,
-        observed_snapshot(&key, &invalid_values, &[], &first_provenance),
-    )
-    .expect("unchanged quality failure is admitted as a finding");
-    assert_eq!(first_prepared.writes, [], "no fact version bump");
-    assert_eq!(
-        first_prepared.events,
-        [],
-        "finding is appended by sealed authority"
-    );
-    commit_observed_snapshot(
-        &mut observed,
-        &catalog,
-        &first_slice,
-        &first_turn,
-        observed_snapshot(&key, &invalid_values, &[], &first_provenance),
-    )
-    .expect("finding-only observation commits against its read version");
-    let object_version = observed.load(&key).unwrap().version;
-    let first_finding = last_entry_findings(&observed)
-        .first()
-        .copied()
-        .expect("the unchanged bad observation emits a unified finding")
-        .clone();
-    assert_eq!(first_finding.severity, DataQualitySeverity::Warning);
-    assert_eq!(first_finding.first_seen, first_provenance.recorded_at);
-    assert_eq!(first_finding.last_seen, first_provenance.recorded_at);
-    assert_eq!(
-        first_finding.provenance[0].observation_ids,
-        vec![first_turn.id.clone()]
-    );
-
-    let mut second_provenance = first_provenance.clone();
-    second_provenance.recorded_at = UtcTimestamp("2026-10-05T00:01:00Z".to_owned());
-    let second_turn = turn("quality-observation-second");
-    let second_slice = load_slice(&observed, [key.clone()]).unwrap();
-    let second_prepared = prepare_observed_snapshot(
-        &catalog,
-        &second_slice,
-        &second_turn,
-        observed_snapshot(&key, &invalid_values, &[], &second_provenance),
-    )
-    .expect("repeated unchanged quality failure remains observable");
-    assert_eq!(
-        second_prepared.writes,
-        [],
-        "repeat still does not bump version"
-    );
-    let (mut tampered_commit, read_finding_authorization) = second_prepared.into_parts();
-    tampered_commit.reads.clear();
-    let error = observed
-        .commit_observed(tampered_commit, read_finding_authorization)
-        .unwrap_err();
-    assert_eq!(error.code(), "commit.observation_authorization");
-    commit_observed_snapshot(
-        &mut observed,
-        &catalog,
-        &second_slice,
-        &second_turn,
-        observed_snapshot(&key, &invalid_values, &[], &second_provenance),
-    )
-    .expect("second finding-only observation commits");
-    let second_finding = last_entry_findings(&observed)
-        .first()
-        .copied()
-        .expect("the repeated observation emits a unified finding");
-    assert_eq!(second_finding.id, first_finding.id);
-    assert_eq!(second_finding.dedupe_key, first_finding.dedupe_key);
-    assert_eq!(second_finding.last_seen, second_provenance.recorded_at);
-    assert_eq!(second_finding.first_seen, second_provenance.recorded_at);
-    assert_eq!(
-        second_finding.provenance[0].observation_ids,
-        vec![second_turn.id]
-    );
-    assert_eq!(observed.load(&key).unwrap().version, object_version);
-
-    let changed_invalid_values = object(json!({"item_id": "quality-invalid", "amount": -1}));
-    let changed_turn = turn("quality-observation-changed-evidence");
-    let changed_slice = load_slice(&observed, [key.clone()]).unwrap();
-    commit_observed_snapshot(
-        &mut observed,
-        &catalog,
-        &changed_slice,
-        &changed_turn,
-        observed_snapshot(&key, &changed_invalid_values, &[], &second_provenance),
-    )
-    .expect("changed external evidence remains an observation, not a refusal");
-    let changed_finding = last_entry_findings(&observed)
-        .first()
-        .copied()
-        .expect("changed invalid evidence emits a finding");
-    assert_ne!(changed_finding.id, first_finding.id);
-    assert_ne!(changed_finding.dedupe_key, first_finding.dedupe_key);
+    let values = |amount| object(json!({"item_id":key.key, "amount":amount}));
+    // Quality-invalid values are allowed by the raw command path.
+    let mut observed = seed_observed_cell(types.to_vec(), &[(&key, &values(0))]);
+    assert_eq!(observed.load(&key).unwrap().values, Some(values(0)));
+    let mut previous: Option<DataQualityFinding> = None;
+    for (id, when, amount) in [
+        ("first", "2026-10-05T00:00:00Z", 0),
+        ("refresh", "2026-10-05T00:01:00Z", 0),
+        ("changed", "2026-10-05T00:01:00Z", -1),
+    ] {
+        let mut provenance = source_provenance();
+        provenance.recorded_at = UtcTimestamp(when.to_owned());
+        let turn = turn(id);
+        let before = observed.load(&key).unwrap();
+        let slice = load_slice(&observed, [key.clone()]).unwrap();
+        let current = values(amount);
+        let snapshot = observed_snapshot(&key, &current, &[], &provenance);
+        let prepared = prepare_observed_snapshot(&catalog, &slice, &turn, snapshot).unwrap();
+        if amount == 0 {
+            assert_eq!(prepared.writes, []);
+            assert_eq!(prepared.events, []);
+            let (mut commit, authority) = prepared.into_parts();
+            commit.reads.clear();
+            let ledger_before = observed.ledger().len();
+            let refusal = observed.commit_observed(commit, authority).unwrap_err();
+            assert_eq!(refusal.code(), "commit.observation_authorization");
+            assert_eq!(observed.ledger().len(), ledger_before);
+        }
+        commit_observed_snapshot(&mut observed, &catalog, &slice, &turn, snapshot).unwrap();
+        let findings = last_entry_findings(&observed);
+        let [finding] = findings.as_slice() else {
+            panic!("expected one finding, got {findings:?}")
+        };
+        assert_eq!(finding.severity, DataQualitySeverity::Warning);
+        assert_eq!(finding.first_seen, provenance.recorded_at);
+        assert_eq!(finding.last_seen, provenance.recorded_at);
+        assert_eq!(finding.provenance[0].observation_ids, [turn.id]);
+        let state = observed.load(&key).unwrap();
+        assert_eq!(state.values, Some(current));
+        if let Some(old) = &previous {
+            assert_eq!(finding.id == old.id, amount == 0);
+            assert_eq!(finding.dedupe_key == old.dedupe_key, amount == 0);
+        }
+        assert_eq!(
+            state.version,
+            if amount == 0 {
+                before.version
+            } else {
+                before.version.checked_next().unwrap()
+            }
+        );
+        previous = Some((*finding).clone());
+    }
 }
 
 fn seed_observed_cell(
@@ -1529,211 +1462,182 @@ fn missing_runtime_interface_metadata_fails_closed() {
     assert_eq!(cell.ledger(), []);
 }
 
-fn assert_action_and_decision_invariant_refusals(
-    transition_amount: i64,
-    patch_amount: i64,
-    invalid_amount: i64,
-) {
+#[derive(Clone, Copy, Debug)]
+enum InvariantWrite {
+    Action(i64),
+    Decision(i64),
+    Fold(i64),
+    Approve(bool),
+    Unnamed,
+}
+
+fn assert_invariant_history(writes: &[(bool, InvariantWrite)]) {
+    use InvariantWrite::{Action, Approve, Decision, Fold, Unnamed};
+
     let (types, interfaces) = definitions();
     let catalog = catalog(&types, &interfaces);
-    let owner = InvariantOwner::Object(ObjectTypeName(ITEM.into()));
-    let transition = action("fire_transition");
+    let mut cell = cell();
     let upsert = action("upsert_input_object");
+    let approve = action("fire_transition");
+    let keys = [FactKey::new(ITEM, "base"), FactKey::new(SUBTYPE, "special")];
+    let mut amounts = [None, None];
+    let mut renamed = [false, false];
+    let mut versions = [FactVersion::ABSENT; 2];
+    let mut commands = 0;
+    let mut timers = 0;
 
-    for through_action in [false, true] {
-        let mut cell = cell();
-        let create = FactKey::new(ITEM, "create");
-        let patch = seed(&mut cell, ITEM, "patch", patch_amount);
-        let approve = seed(&mut cell, ITEM, "transition", transition_amount);
-        for (target, action, input, fact, invariant) in [
-            (
-                &create,
-                &upsert,
-                json!({"item_id":create.key, "amount":invalid_amount, "status":"draft"}),
-                json!({"op":"create", "objectType":ITEM, "key":create.key,
-                       "values":{"item_id":create.key, "amount":invalid_amount, "status":"draft"}}),
-                "positive_amount",
-            ),
-            (
-                &patch,
-                &upsert,
-                json!({"item_id":patch.key, "amount":invalid_amount}),
-                json!({"op":"set", "objectType":ITEM, "key":patch.key,
-                       "property":"amount", "value":invalid_amount}),
-                "positive_amount",
-            ),
-            (
-                &approve,
-                &transition,
-                json!({"item_id":approve.key}),
-                json!({"op":"transition", "objectType":ITEM, "key":approve.key,
-                       "lifecycle":"status", "transition":"approve"}),
-                "not_approved",
-            ),
-        ] {
-            let before = cell.load(target).unwrap();
-            let ledger_before = cell.ledger().len();
-            let id = &target.key;
-            let (refusal, attempt) = if through_action {
-                let request = action_call(action, input, id, id);
-                let ActionRefusal::Decision(refusal) =
-                    commit_action(&mut cell, &catalog, &request, &AllowAction).unwrap_err()
-                else {
-                    panic!("expected an invariant refusal for {id}");
-                };
-                let attempt = format!("{}/{id}", action.action_id);
-                assert!(
-                    !cell
-                        .load(&FactKey::new(
-                            norn_kernel::ACTION_CALL_TYPE,
-                            attempt.as_str()
-                        ))
-                        .unwrap()
-                        .exists()
-                );
-                (refusal, attempt)
+    for (index, &(subtype, write)) in writes.iter().enumerate() {
+        let slot = usize::from(subtype);
+        let target = &keys[slot];
+        let id = &target.key;
+        let ty = target.object_type.as_str();
+        let current = amounts[slot];
+        let attempt = format!("write-{index}");
+        let mut action_record = None;
+        let command = matches!(write, Action(_) | Approve(true));
+        let next = match write {
+            Action(value) | Decision(value) | Fold(value) => value,
+            Approve(_) | Unnamed => current.unwrap_or(5),
+        };
+        let object_owner = |name: &str| InvariantOwner::Object(ObjectTypeName(name.into()));
+        let issue = match write {
+            Approve(_) => Some((object_owner(ITEM), "not_approved")),
+            Unnamed => Some((
+                InvariantOwner::Interface(norn_ir::InterfaceName(INTERFACE.into())),
+                "named_item",
+            )),
+            _ if next <= 0 => Some((object_owner(ITEM), "positive_amount")),
+            _ if subtype && next >= 100 => Some((object_owner(SUBTYPE), "below_limit")),
+            Action(_) | Decision(_) | Fold(_) => None,
+        };
+        let before = cell.ledger().len();
+        let (result, attempt_id) = if command {
+            let (action, input) = if matches!(write, Approve(_)) {
+                (&approve, json!({"item_id":id}))
             } else {
-                let reads = before.exists().then(|| target.clone());
-                let slice = load_slice(&cell, reads).unwrap();
-                let refusal = commit_decision(
-                    &mut cell,
-                    &catalog,
-                    &slice,
-                    &turn(id),
-                    &output(&json!([fact]), true),
-                )
-                .unwrap_err();
-                (refusal, id.clone())
+                (&upsert, json!({"item_id":id, "amount":next}))
             };
+            let mut request = action_call(action, input, &attempt, &attempt);
+            request.object_type = Some(ObjectTypeName(ty.into()));
+            let attempt_id = format!("{}/{attempt}", action.action_id);
+            action_record = Some(FactKey::new(norn_kernel::ACTION_CALL_TYPE, &attempt_id));
+            let result = match commit_action(&mut cell, &catalog, &request, &AllowAction) {
+                Ok(norn_kernel::ActionOutcome::Committed { receipt, .. }) => Ok(receipt),
+                Err(ActionRefusal::Decision(refusal)) => Err(refusal),
+                other => panic!("unexpected action outcome for {write:?}: {other:?}"),
+            };
+            (result, attempt_id)
+        } else {
+            let set = |property: &str, value: Value| json!({"op":"set", "objectType":ty, "key":id, "property":property, "value":value});
+            let facts = match write {
+                Approve(_) => json!([{"op":"transition", "objectType":ty, "key":id,
+                                     "lifecycle":"status", "transition":"approve"}]),
+                Unnamed => json!([{"op":"create", "objectType":ty, "key":id,
+                                     "values":{"item_id":"", "amount":next}}]),
+                Fold(_) => json!([
+                    set("amount", json!(0)),
+                    set("item_id", json!("renamed")),
+                    set("amount", json!(next)),
+                ]),
+                Decision(_) if current.is_some() => json!([set("amount", json!(next))]),
+                Decision(_) => json!([{"op":"create", "objectType":ty, "key":id,
+                                      "values":{"item_id":id, "amount":next}}]),
+                Action(_) => unreachable!(),
+            };
+            let slice = load_slice(&cell, current.map(|_| target.clone())).unwrap();
+            let mut proposal = output(&facts, true);
+            proposal.timers[0].insert("timerId".to_owned(), RuntimeValue::from(attempt.as_str()));
+            let result = commit_decision(&mut cell, &catalog, &slice, &turn(&attempt), &proposal);
+            (result, attempt)
+        };
+        if let Some((ref owner, invariant)) = issue {
+            let refusal = result.expect_err("the invalid final state must refuse");
             assert_eq!(refusal.code(), "decision.invariant_violation");
             assert!(
                 matches!(
                     refusal,
                     DecisionRefusal::InvariantViolation { key, owner: refused_owner, id, outcome, .. }
-                        if key.as_ref() == target && refused_owner == owner
+                        if key.as_ref() == target && &refused_owner == owner
                             && id.as_str() == invariant && *outcome == DataQualityOutcome::NotSatisfied
                 ),
-                "{attempt} must report {invariant}"
+                "{attempt_id}: {write:?}"
             );
-            assert_eq!(cell.load(target).unwrap(), before, "{attempt}");
-            assert_refusal_record(&cell, ledger_before, target, &owner, invariant, &attempt);
+            assert_refusal_record(&cell, before, target, owner, invariant, &attempt_id);
+        } else {
+            let receipt = result.expect("the valid final state must commit");
+            assert_eq!(cell.ledger().len(), before + 1);
+            assert_eq!(receipt.written.len(), 1 + usize::from(command));
+            assert!(
+                !cell
+                    .ledger()
+                    .last()
+                    .unwrap()
+                    .events
+                    .iter()
+                    .any(|event| matches!(event, FactEvent::InvariantRefused { .. }))
+            );
+            amounts[slot] = Some(next);
+            if matches!(write, Fold(_) | Action(_)) {
+                renamed[slot] = matches!(write, Fold(_));
+            }
+            versions[slot] = versions[slot].checked_next().unwrap();
+            commands += 1;
+            timers += usize::from(!command);
+        }
+        if let Some(record) = action_record {
+            assert_eq!(cell.load(&record).unwrap().exists(), issue.is_none());
+        }
+        assert_eq!(cell.outbox().len(), commands, "{write:?}");
+        assert_eq!(cell.timers().len(), timers, "{write:?}");
+        for (index, key) in keys.iter().enumerate() {
+            let expected = amounts[index].map(|amount| {
+                object(json!({
+                    "item_id": if renamed[index] { "renamed" } else { key.key.as_str() },
+                    "amount": amount,
+                    "status": "draft",
+                }))
+            });
+            let state = cell.load(key).unwrap();
+            assert_eq!(state.version, versions[index], "{key:?}");
+            assert_eq!(state.values, expected, "{key:?}");
         }
     }
 }
 
 #[test]
-fn action_and_decision_invariant_refusal_witnesses() {
-    assert_action_and_decision_invariant_refusals(5, 7, 0);
-    assert_action_and_decision_invariant_refusals(8, 12, 0);
-}
+fn invariant_history_admits_only_the_final_valid_state_and_journals_one_refusal() {
+    use InvariantWrite::{Action, Approve, Decision, Fold, Unnamed};
 
-norn_testkit::proptest::proptest! {
-    #![proptest_config(norn_testkit::proptest::test_runner::Config::with_cases(24))]
-
-    #[test]
-    fn action_and_decision_invariant_refusals_are_atomic(
-        transition_amount in 1_i64..10_000,
-        patch_amount in 1_i64..10_000,
-        invalid_amount in -10_000_i64..=0,
-    ) {
-        assert_action_and_decision_invariant_refusals(transition_amount, patch_amount, invalid_amount);
-    }
-}
-
-#[test]
-fn decisions_check_invariants_against_the_final_multi_property_state() {
-    let (types, interfaces) = definitions();
-    let catalog = catalog(&types, &interfaces);
-    let mut cell = cell();
-    let patched = seed(&mut cell, ITEM, "decision-patch", 12);
-    let slice = load_slice(&cell, [patched.clone()]).unwrap();
-    let receipt = commit_decision(
-        &mut cell,
-        &catalog,
-        &slice,
-        &turn("turn-final-patch"),
-        &output(
-            &json!([
-                {"op": "set", "objectType": ITEM, "key": "decision-patch",
-                 "property": "amount", "value": 0},
-                {"op": "set", "objectType": ITEM, "key": "decision-patch",
-                 "property": "item_id", "value": "decision-patch-updated"},
-                {"op": "set", "objectType": ITEM, "key": "decision-patch",
-                 "property": "amount", "value": 5}
-            ]),
-            true,
-        ),
-    )
-    .expect("invariants apply to the final multi-property state");
-    assert_eq!(receipt.written.len(), 1);
-    assert_eq!(
-        cell.load(&patched).unwrap().values,
-        Some(object(json!({
-            "item_id": "decision-patch-updated", "amount": 5, "status": "draft"
-        })))
-    );
-    assert_eq!(cell.outbox().len(), 1);
-    assert_eq!(cell.timers().len(), 1);
-    assert!(
-        !cell
-            .ledger()
-            .last()
-            .unwrap()
-            .events
-            .iter()
-            .any(|event| matches!(event, FactEvent::InvariantRefused { .. }))
-    );
-}
-
-#[test]
-fn subtype_create_is_checked_against_subtype_and_interface_invariants() {
-    let (types, interfaces) = definitions();
-    let catalog = catalog(&types, &interfaces);
-    let mut cell = cell();
-    for (key_name, values, owner, invariant, turn_id) in [
-        (
-            "interface-empty-id",
-            json!({"item_id": "", "amount": 5}),
-            InvariantOwner::Interface(norn_ir::InterfaceName(INTERFACE.to_owned())),
-            "named_item",
-            "turn-interface",
-        ),
-        (
-            "subtype-limit",
-            json!({"item_id": "present", "amount": 100, "status": "draft"}),
-            InvariantOwner::Object(ObjectTypeName(SUBTYPE.to_owned())),
-            "below_limit",
-            "turn-subtype-limit",
-        ),
-    ] {
-        let key = FactKey::new(SUBTYPE, key_name);
-        let empty_slice = load_slice(&cell, []).unwrap();
-        let before = cell.ledger().len();
-        let refusal = commit_decision(
-            &mut cell,
-            &catalog,
-            &empty_slice,
-            &turn(turn_id),
-            &output(
-                &json!([{"op": "create", "objectType": SUBTYPE, "key": key.key,
-                       "values": values}]),
-                false,
-            ),
-        )
-        .unwrap_err();
-        assert!(
-            matches!(
-                refusal,
-                DecisionRefusal::InvariantViolation {
-                    owner: ref refused_owner,
-                    ref id,
-                    ..
-                } if *refused_owner == owner && id.as_str() == invariant
-            ),
-            "{turn_id}"
-        );
-        assert_refusal_record(&cell, before, &key, &owner, invariant, turn_id);
-    }
+    assert_invariant_history(&[
+        (false, Decision(0)),
+        (false, Action(0)),
+        (true, Unnamed),
+        (true, Decision(100)),
+        (false, Decision(12)),
+        (false, Decision(0)),
+        (false, Action(0)),
+        (false, Approve(false)),
+        (false, Approve(true)),
+        (false, Fold(5)),
+    ]);
+    hegel::Hegel::new(|tc| {
+        let count = tc.draw(gs::integers::<usize>().min_value(1).max_value(18));
+        let mut writes = vec![(false, Decision(7)), (true, Decision(8))];
+        for _ in 0..count {
+            let subtype = tc.draw(gs::booleans());
+            let amount = tc.draw(gs::integers::<i64>().min_value(-10_000).max_value(10_000));
+            let write = tc.draw(gs::sampled_from(vec![
+                Action(amount),
+                Decision(amount),
+                Fold(amount),
+                Approve(true),
+                Approve(false),
+            ]));
+            writes.push((subtype, write));
+        }
+        assert_invariant_history(&writes);
+    })
+    .run();
 }
 
 #[test]
@@ -1819,6 +1723,8 @@ fn action_numeric_strings_are_canonical_before_invariants_and_storage() {
                 && outcome.as_ref() == &DataQualityOutcome::NotSatisfied
         ));
         assert!(cell.load(&key).unwrap().values.is_none());
+        assert_eq!(cell.outbox(), []);
+        assert!(cell.timers().is_empty());
         assert_refusal_record(
             &cell,
             before,
@@ -2653,132 +2559,118 @@ fn invariant_amount_law() -> norn_ir::ArtifactEnvelope {
 }
 
 #[test]
-fn law_invariant_runtime_valid_response_admits() {
-    let laws = vec![invariant_amount_law()];
-    let mut native = cell()
-        .with_types(vec![quality_item_type()])
-        .with_governing_laws(laws);
-    let key = FactKey::new(ITEM, "invariant-law-valid");
-    native
-        .commit(create_commit(
-            key.clone(),
-            object(json!({"item_id":"valid", "amount":1})),
-        ))
-        .expect("supported invariant law admits");
-    assert!(native.load(&key).unwrap().values.is_some());
-}
+fn retained_law_controls_admission_and_preserves_its_pin_across_a_batch_refusal() {
+    use norn_kernel::governing_laws::{LawEvaluationError, evaluate};
 
-#[test]
-fn law_invariant_runtime_violation_refuses_atomically_with_the_retained_law_pin() {
-    let laws = vec![invariant_amount_law()];
-    let mut retained = quality_item_type();
-    retained.invariants[0].classification = norn_ir::ConstraintClass::Integrity;
-    let types = vec![retained];
-    let catalog = TypeCatalog::new(&types).with_governing_laws(&laws);
-    let key = FactKey::new(ITEM, "invariant-law-invalid");
-    let values = object(json!({"item_id":"invalid", "amount":0}));
-    let failure =
-        norn_kernel::governing_laws::evaluate(&catalog, &key, &values, &mut TurnFuel::default())
-            .expect("law evaluates")
-            .pop()
-            .expect("violation");
-    assert_eq!(failure.outcome, DataQualityOutcome::NotSatisfied);
-    assert!(
-        matches!(&failure.rule_ref, DataQualityRuleRef::Law {artifact_id, law_id, version}
-        if artifact_id == "invariant.amount.law" && law_id == "amount_bounded" && version.starts_with("sha256:"))
-    );
-    assert_eq!(
-        catalog
-            .classify_data_quality_rule(&failure.rule_ref)
-            .unwrap(),
-        norn_kernel::DataQualityRuleClassification::Integrity
-    );
-    let mut native = cell().with_types(types).with_governing_laws(laws);
-    let other = FactKey::new(ITEM, "also-refused");
-    let refusal = native
-        .commit(commit_writes(vec![
-            put_fact(key.clone(), FactVersion::ABSENT, values),
+    for (integrity, amount) in [(false, 1), (true, 0), (true, 1)] {
+        let laws = [invariant_amount_law()];
+        let mut definition = quality_item_type();
+        if integrity {
+            definition.invariants[0].classification = norn_ir::ConstraintClass::Integrity;
+        }
+        let catalog = TypeCatalog::new([&definition]).with_governing_laws(&laws);
+        let target = FactKey::new(ITEM, "target");
+        let other = FactKey::new(ITEM, "also-written");
+        let values = object(json!({"item_id":"target", "amount":amount}));
+        let failures = evaluate(&catalog, &target, &values, &mut TurnFuel::default()).unwrap();
+        let mut native = cell()
+            .with_types(vec![definition.clone()])
+            .with_governing_laws(laws.to_vec());
+        let outcome = native.commit(commit_writes(vec![
             put_fact(
                 other.clone(),
                 FactVersion::ABSENT,
                 object(json!({"item_id":"other", "amount":1})),
             ),
-        ]))
-        .expect_err("retained law pin survives the integrity evaluator's refusal");
-    assert!(
-        matches!(refusal, CommitError::Law {reason: norn_kernel::governing_laws::LawEvaluationError::Violated(ref retained), ..}
-        if retained.rule_ref == failure.rule_ref)
-    );
-    assert!(native.load(&key).unwrap().values.is_none());
-    assert!(native.load(&other).unwrap().values.is_none());
-    assert_eq!(native.ledger(), []);
-    assert_eq!(native.outbox(), []);
-}
-
-#[test]
-fn law_invariant_runtime_other_responses_still_refuse_before_activation() {
-    for response in [
-        json!({"kind":"action", "artifactId":"invariant.approve.action"}),
-        json!({"kind":"transition", "objectType":ITEM, "property":"status", "transitionId":"approve"}),
-    ] {
-        let mut law = serde_json::to_value(invariant_amount_law()).unwrap();
-        law["payload"]["response"] = response;
-        law["payload"]["condition"] = json!("false");
-        let mut native = cell()
-            .with_types(vec![quality_item_type()])
-            .with_governing_laws(vec![serde_json::from_value(law).unwrap()]);
-        let refusal = native
-            .commit(create_commit(
-                FactKey::new(ITEM, "unsupported"),
-                object(json!({"item_id":"valid", "amount":1})),
-            ))
-            .expect_err("unsupported response cannot disappear behind false activation");
-        assert_eq!(refusal.code(), "core.laws.unsupported_semantics");
-        assert_eq!(native.ledger(), []);
+            put_fact(target.clone(), FactVersion::ABSENT, values.clone()),
+        ]));
+        if amount > 0 {
+            assert_eq!(failures, []);
+            assert_eq!(outcome.unwrap().written.len(), 2);
+            assert_eq!(native.load(&target).unwrap().values, Some(values));
+        } else {
+            let [failure] = failures.as_slice() else {
+                panic!("expected the retained invariant to fail")
+            };
+            assert_eq!(failure.outcome, DataQualityOutcome::NotSatisfied);
+            assert!(
+                matches!(&failure.rule_ref, DataQualityRuleRef::Law {artifact_id, law_id, version}
+                if artifact_id == "invariant.amount.law" && law_id == "amount_bounded" && version.starts_with("sha256:"))
+            );
+            assert_eq!(
+                catalog
+                    .classify_data_quality_rule(&failure.rule_ref)
+                    .unwrap(),
+                norn_kernel::DataQualityRuleClassification::Integrity
+            );
+            assert!(
+                matches!(outcome, Err(CommitError::Law {reason: LawEvaluationError::Violated(retained), ..})
+                if retained.rule_ref == failure.rule_ref)
+            );
+            for key in [&target, &other] {
+                assert!(!native.load(key).unwrap().exists());
+            }
+            assert_eq!(native.ledger(), []);
+            assert_eq!(native.outbox(), []);
+        }
     }
 }
 
 #[test]
-fn law_invariant_runtime_misbound_missing_and_negated_references_refuse() {
+fn retained_law_requires_a_bound_supported_invariant_before_evaluating_conditions() {
+    let unresolved = "core.laws.unresolved_scope";
+    let unsupported = "core.laws.unsupported_semantics";
+    let types = [quality_item_type()];
     for (field, value, code) in [
         (
-            "objectType",
+            "/payload/response/objectType",
             json!("invariant.Other"),
-            "core.laws.unresolved_scope",
+            unresolved,
         ),
         (
-            "invariantId",
+            "/payload/response/invariantId",
             json!("missing"),
-            "core.laws.unresolved_scope",
+            unresolved,
+        ),
+        ("/payload/modality", json!({"kind":"never"}), unsupported),
+        ("/payload/condition", json!("false"), unsupported),
+        (
+            "/payload/response",
+            json!({"kind":"action", "artifactId":"invariant.approve.action"}),
+            unsupported,
         ),
         (
-            "modality",
-            json!({"kind":"never"}),
-            "core.laws.unsupported_semantics",
-        ),
-        (
-            "condition",
-            json!("false"),
-            "core.laws.unsupported_semantics",
+            "/payload/response",
+            json!({"kind":"transition", "objectType":ITEM, "property":"status", "transitionId":"approve"}),
+            unsupported,
         ),
     ] {
         let mut law = serde_json::to_value(invariant_amount_law()).unwrap();
-        if matches!(field, "modality" | "condition") {
-            law["payload"][field] = value;
-        } else {
-            law["payload"]["response"][field] = value;
+        if matches!(field, "/payload/response" | "/payload/condition") {
+            law["payload"]["condition"] = json!("false");
         }
+        *law.pointer_mut(field).unwrap() = value;
         let laws = [serde_json::from_value(law).unwrap()];
-        let types = [quality_item_type()];
         let catalog = TypeCatalog::new(&types).with_governing_laws(&laws);
+        let key = FactKey::new(ITEM, "valid-item");
+        let values = object(json!({"item_id":"valid", "amount":1}));
         let error = norn_kernel::governing_laws::evaluate(
             &catalog,
-            &FactKey::new(ITEM, "invalid-binding"),
-            &object(json!({"item_id":"valid", "amount":1})),
+            &key,
+            &values,
             &mut TurnFuel::default(),
         )
-        .expect_err("invalid retained reference refuses");
-        assert_eq!(error.code(), code);
+        .unwrap_err();
+        assert_eq!(error.code(), code, "{field}");
+        let mut native = cell()
+            .with_types(types.to_vec())
+            .with_governing_laws(laws.to_vec());
+        let error = native
+            .commit(create_commit(key.clone(), values))
+            .unwrap_err();
+        assert_eq!(error.code(), code, "{field}");
+        assert_eq!(native.ledger(), []);
+        assert!(!native.load(&key).unwrap().exists());
     }
 }
 
@@ -2879,6 +2771,8 @@ fn law_invariant_runtime_decision_and_action_refusals_journal_and_consume() {
         } if matches!(&failure.rule_ref, DataQualityRuleRef::Law {law_id, ..} if law_id == "amount_bounded")
             && failure.invariant.as_ref().unwrap().version == catalog.invariant_owner_version(
                 &InvariantOwner::Object(ObjectTypeName(ITEM.into()))).unwrap().unwrap()));
+        assert_eq!(native.outbox(), []);
+        assert!(native.timers().is_empty());
         assert_refusal_record(
             &native,
             0,
