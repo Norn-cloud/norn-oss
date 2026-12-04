@@ -656,19 +656,16 @@ fn regression_pr_a_authoring_outputs_order_and_unqualified_law_subject()
             Some(&serde_json::json!(true)),
         )
     );
-    let imm = |id: &str| -> Result<Option<bool>, Box<dyn std::error::Error>> {
-        Ok(find_artifact(&pr_a.artifacts, id)?
+    for (id, want) in [
+        ("test.Payout.entity", None),
+        ("test.LedgerEntry.entity", Some(true)),
+        ("test.MutableNote.entity", None),
+    ] {
+        let got = find_artifact(&pr_a.artifacts, id)?
             .pointer("/payload/objectType/immutable")
-            .and_then(serde_json::Value::as_bool))
-    };
-    assert_eq!(
-        (
-            imm("test.Payout.entity")?,
-            imm("test.LedgerEntry.entity")?,
-            imm("test.MutableNote.entity")?
-        ),
-        (None, Some(true), None)
-    );
+            .and_then(serde_json::Value::as_bool);
+        assert_eq!(got, want, "{id}");
+    }
     let create = find_artifact(&pr_a.artifacts, "test.payout.create.action")?;
     let retry = find_artifact(&pr_a.artifacts, "test.payout.retry.action")?;
     assert_eq!(
