@@ -1,0 +1,192 @@
+{
+  "action": {
+    "actionId": "ledger.transfer",
+    "scopeRequired": ["orgId", "environmentId"],
+    "idempotent": true,
+    "ledgered": true,
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "from": {"type": "string", "enum": ["from"]},
+        "to": {"type": "string", "enum": ["to"]},
+        "amount": {"type": "integer"}
+      },
+      "required": ["from", "to", "amount"],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "from": {"type": "string", "enum": ["from"]},
+        "to": {"type": "string", "enum": ["to"]},
+        "amount": {"type": "integer"}
+      },
+      "required": ["from", "to", "amount"],
+      "additionalProperties": false
+    },
+    "preconditions": ["input.amount > 0", "input.amount <= 10"],
+    "slice": [
+      {
+        "name": "debit",
+        "objectType": "ledger.Account",
+        "key": {"property": {"from": "input", "property": "from"}}
+      },
+      {
+        "name": "credit",
+        "objectType": "ledger.Account",
+        "key": {"property": {"from": "input", "property": "to"}}
+      }
+    ],
+    "synchronousRule": {"artifactId": "ledger.transfer.writer.rule", "version": "1.0.0"},
+    "effectProgram": {
+      "kind": "fire_transition",
+      "objectKind": "ledger.Account",
+      "objectIdField": "from",
+      "entityArtifactId": "ledger.Account.entity",
+      "entityArtifactVersion": "1.0.0",
+      "lifecycle": "status",
+      "transition": "post"
+    },
+    "writes": [{"entityKind": "ledger.Account", "change": "modified"}]
+  },
+  "rule": {
+    "contract": "decide",
+    "graph": {
+      "contentType": "application/vnd.gorules.decision",
+      "edges": [
+        {"id": "edge_0", "sourceId": "in", "targetId": "decision", "type": "edge"},
+        {"id": "edge_1", "sourceId": "decision", "targetId": "out", "type": "edge"}
+      ],
+      "nodes": [
+        {"id": "in", "name": "input", "type": "inputNode"},
+        {
+          "content": {
+            "hitPolicy": "first",
+            "inputs": [{"id": "condition", "name": "condition", "type": "expression"}],
+            "outputs": [
+              {"field": "facts", "id": "out_facts", "name": "facts"},
+              {"field": "commands", "id": "out_commands", "name": "commands"},
+              {"field": "timers", "id": "out_timers", "name": "timers"}
+            ],
+            "rules": [
+              {
+                "_id": "row_0",
+                "condition": "",
+                "out_commands": "[]",
+                "out_facts": "[{op: 'set', objectType: 'ledger.Account', key: event.input.from, property: 'balance', value: slice.debit.balance - event.input.amount}, {op: 'set', objectType: 'ledger.Account', key: event.input.to, property: 'balance', value: slice.credit.balance + event.input.amount}]",
+                "out_timers": "[]"
+              }
+            ]
+          },
+          "id": "decision",
+          "name": "decision",
+          "type": "decisionTableNode"
+        },
+        {"id": "out", "name": "output", "type": "outputNode"}
+      ]
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "slice": {
+          "type": "object",
+          "properties": {
+            "debit": {
+              "type": "object",
+              "properties": {
+                "balance": {"type": "integer"},
+                "status": {"type": "string", "enum": ["ready", "posted"]}
+              },
+              "required": ["balance", "status"],
+              "additionalProperties": false
+            },
+            "credit": {
+              "type": "object",
+              "properties": {
+                "balance": {"type": "integer"},
+                "status": {"type": "string", "enum": ["ready", "posted"]}
+              },
+              "required": ["balance", "status"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["debit", "credit"],
+          "additionalProperties": false
+        },
+        "event": {
+          "type": "object",
+          "properties": {
+            "input": {
+              "type": "object",
+              "properties": {
+                "from": {"type": "string", "enum": ["from"]},
+                "to": {"type": "string", "enum": ["to"]},
+                "amount": {"type": "integer"}
+              },
+              "required": ["from", "to", "amount"],
+              "additionalProperties": false
+            },
+            "actor": {"type": "string"},
+            "operationId": {"type": "string"}
+          },
+          "required": ["input", "actor", "operationId"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["slice", "event"],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "commands": {
+          "items": {"additionalProperties": false, "properties": {}, "type": "object"},
+          "type": "array"
+        },
+        "facts": {
+          "items": {
+            "type": "object",
+            "properties": {
+              "op": {"type": "string", "enum": ["set"]},
+              "objectType": {"type": "string", "enum": ["ledger.Account"]},
+              "key": {"type": "string"},
+              "property": {"type": "string", "enum": ["balance"]},
+              "value": {"type": "integer"}
+            },
+            "required": ["op", "objectType", "key", "property", "value"],
+            "additionalProperties": false
+          },
+          "type": "array"
+        },
+        "timers": {
+          "items": {"additionalProperties": false, "properties": {}, "type": "object"},
+          "type": "array"
+        }
+      },
+      "required": ["facts", "commands", "timers"],
+      "type": "object"
+    },
+    "ruleId": "ledger.transfer.writer",
+    "ruleVersion": "2.0",
+    "scopeRequired": ["orgId", "environmentId"]
+  },
+  "account": {
+    "name": "ledger.Account",
+    "properties": [
+      {"id": "balance", "type": {"kind": "integer"}},
+      {
+        "id": "status",
+        "type": {"kind": "enum", "values": [{"value": "ready"}, {"value": "posted"}]},
+        "default": "ready"
+      }
+    ],
+    "lifecycles": [
+      {
+        "property": "status",
+        "initial": ["ready"],
+        "terminal": ["posted"],
+        "transitions": [{"id": "post", "from": ["ready"], "to": "posted"}]
+      }
+    ]
+  }
+}

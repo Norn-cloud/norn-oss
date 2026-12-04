@@ -3759,6 +3759,174 @@ fn synchronous_writer() -> norn_kernel::SynchronousRule {
     .unwrap()
 }
 
+#[test]
+fn agreement_replays_a_two_account_ledger() {
+    use crate::support::AllowAll;
+    use norn_checker::obligations::conservation::{
+        self as cons, CellKey, Delta, Failure, Rational,
+    };
+    use norn_kernel::agreement_replay::{
+        Actual, Agreement, CandidateWriter, CheckedLaw, EvidenceKind,
+    };
+
+    let fixture: Value =
+        serde_json::from_str(include_str!("fixtures/conservation-replay.json")).unwrap();
+    let action: ActionRoot = serde_json::from_value(fixture["action"].clone()).unwrap();
+    let types: Vec<ObjectTypeDef> =
+        vec![serde_json::from_value(fixture["account"].clone()).unwrap()];
+    let account = types[0].name.as_str();
+    let q = |n| Rational::new(n, 1).unwrap();
+    let coordinates = ["from", "to"].map(|id| cons::Coordinate {
+        id: id.into(),
+        scope: BTreeMap::from([("book".into(), "demo".into())]),
+        unit: norn_ir::UnitRef {
+            system: norn_ir::UnitSystem::Ucum,
+            code: "1".into(),
+        },
+        weight: q(1),
+        cell: Some(cons::Cell {
+            object_type: account.into(),
+            root: account.into(),
+            member: "balance".into(),
+            key: CellKey::Fixed(id.into()),
+        }),
+    });
+    let writer = |delta| CandidateWriter {
+        writer: cons::Writer {
+            id: action.action_id.clone(),
+            delta,
+            assigns: vec!["from".into(), "to".into()],
+            source: cons::WriterSource::Action(cons::BoundAction::of(&action)),
+        },
+        parameters: vec!["amount".into()],
+    };
+    let total = |values: &BTreeMap<String, Rational>| values["from"].checked_add(values["to"]);
+    let credit = "slice.credit.balance + event.input.amount";
+    let run = |model_offset: i64, runtime_offset: i64, expected: EvidenceKind| {
+        let mut rule = fixture["rule"].clone();
+        if runtime_offset != 0 {
+            let facts = &mut rule["graph"]["nodes"][1]["content"]["rules"][0]["out_facts"];
+            *facts = json!(
+                facts
+                    .as_str()
+                    .unwrap()
+                    .replace(credit, &format!("{credit} + ({runtime_offset})"))
+            );
+        }
+        let rules = [norn_kernel::SynchronousRule::admit(
+            action.synchronous_rule.clone().unwrap(),
+            &serde_json::from_value(rule).unwrap(),
+            &BTreeMap::new(),
+            norn_kernel::DecisionBinding {
+                profile_id: norn_expr::check::CHECKER_PROFILE.into(),
+                environment_hash: "ledger-replay".into(),
+            },
+        )
+        .unwrap()];
+        let catalog = TypeCatalog::new(&types).with_action_rules(&rules);
+        let writers = [writer(Delta::Affine(vec![
+            vec![q(-1), q(0)],
+            vec![q(1), q(model_offset)],
+        ]))];
+        let cases = [4, 10, 0, 11].map(|amount| {
+            let mut cell = new_cell().with_types(types.clone());
+            cell.commit(commit_writes(
+                [("from", 10), ("to", 5)]
+                    .map(|(key, balance)| {
+                        crate::support::put_fact(
+                            FactKey::new(account, key),
+                            FactVersion::ABSENT,
+                            serde_json::from_value(json!({"balance":balance,"status":"ready"}))
+                                .unwrap(),
+                        )
+                    })
+                    .to_vec(),
+            ))
+            .unwrap();
+            let mut request = call(&action, "from", "transfer");
+            request.input =
+                serde_json::from_value(json!({"from":"from","to":"to","amount":amount})).unwrap();
+            (cell, request)
+        });
+        let report =
+            CheckedLaw::check(&coordinates, &writers, &cons::InstalledActions::none(), &[])
+                .replay(&catalog, &AllowAll, cases);
+        assert_eq!(report.evidence_kind, expected, "{report:?}");
+        assert_eq!(report.compared_writers, ["ledger.transfer"]);
+        assert!(report.open_boundaries.is_empty() && report.unsupported_cases.is_empty());
+        assert_eq!(report.replay_outcomes.len(), 4);
+        for (outcome, amount) in report.replay_outcomes.iter().zip([4_i64, 10, 0, 11]) {
+            assert_eq!(outcome.input["amount"].as_i64(), Some(amount));
+            if let Actual::Committed {
+                rule_binding: Some(_),
+                change: Ok(change),
+            } = &outcome.actual
+            {
+                assert!((1..=10).contains(&amount), "{outcome:?}");
+                assert_eq!(total(&change.before), Some(q(15)));
+                assert_eq!(
+                    total(&change.after),
+                    Some(q(15_i64.saturating_add(runtime_offset)))
+                );
+                assert_eq!(change.conserved(), runtime_offset == 0);
+                assert_eq!(outcome.checker_witness, model_offset != 0);
+                assert_eq!(
+                    outcome.agreement,
+                    if model_offset != runtime_offset {
+                        Agreement::Misread
+                    } else {
+                        Agreement::Matches
+                    }
+                );
+            } else {
+                assert!(amount == 0 || amount == 11, "{outcome:?}");
+                let Actual::Refused {
+                    code, unchanged, ..
+                } = &outcome.actual
+                else {
+                    panic!("{outcome:?}")
+                };
+                assert_eq!(
+                    (*code, unchanged),
+                    ("action.precondition_failed", &Ok(true))
+                );
+                assert_eq!(outcome.agreement, Agreement::Matches);
+                assert!(!outcome.checker_witness);
+            }
+        }
+        report.checker_verdict
+    };
+    assert_eq!(run(0, 0, EvidenceKind::CheckedProof), Ok(()));
+    assert_eq!(run(0, -1, EvidenceKind::Unknown), Ok(()));
+    assert!(
+        matches!(run(-1, -1, EvidenceKind::Refuted), Err(Failure::Unbalanced { column: 1, residual, .. }) if residual == q(-1))
+    );
+
+    let open = ["external posting service".into()];
+    let opaque = [writer(Delta::Unknown("nonlinear credit formula".into()))];
+    let unresolved = CheckedLaw::check(
+        &coordinates,
+        &opaque,
+        &cons::InstalledActions::none(),
+        &open,
+    )
+    .replay::<Cell>(&TypeCatalog::new(&types), &AllowAll, []);
+    assert_eq!(unresolved.evidence_kind, EvidenceKind::Unknown);
+    assert!(matches!(
+        unresolved.checker_verdict,
+        Err(Failure::Unknown(_))
+    ));
+    assert_eq!(unresolved.compared_writers, ["ledger.transfer"]);
+    assert_eq!(unresolved.open_boundaries, open);
+    assert_eq!(
+        unresolved.unsupported_cases,
+        [(
+            "ledger.transfer".to_owned(),
+            "nonlinear credit formula".to_owned()
+        )]
+    );
+}
+
 norn_testkit::proptest::proptest! {
     #[test]
     fn synchronous_writer_is_atomic_authorized_and_replay_bound(actor in "agent:[a-z]{1,20}") {
