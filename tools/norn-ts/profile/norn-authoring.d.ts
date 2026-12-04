@@ -393,6 +393,8 @@ declare module "@norn/authoring" {
       readonly protected?: ReadonlyArray<keyof S["Type"] & string>
       readonly origins?: Partial<Record<keyof S["Type"] & string, PropertyOrigin>>
       readonly immutableAfterCreate?: ReadonlyArray<keyof S["Type"] & string>
+      /** FA-IMM-1: existing instances are append-only; subtypes inherit this flag. */
+      readonly immutable?: boolean
     }
 
     /** An EntityIR v2 object type. */
@@ -1308,5 +1310,129 @@ declare module "@norn/authoring" {
     }
 
     function setting(meta: SettingSpec): SettingDefinition
+  }
+
+  /**
+   * Typed authoring builders for L1 `goals` and lexicographic multi-objective
+   * optimization programs (`#48`, `#115`).
+   */
+  export namespace G {
+    type PriorityTier =
+      | "constitutional_hard"
+      | "safety_harm_floor"
+      | "legal_normative"
+      | "strategic_mission"
+      | "operational_target"
+    type HardNonCompensatoryTier = "constitutional_hard" | "safety_harm_floor"
+    type SoftPriorityTier = Exclude<PriorityTier, HardNonCompensatoryTier>
+    type OptimizationDirection = "maximize" | "minimize" | "satisfy_band" | "achieve_threshold"
+    type ContributionEffect = "supports" | "hurts" | "refines" | "conflicts_with" | "trades_off_against"
+
+    interface GoalDecl {
+      readonly _tag: "Goal"
+      readonly id: string
+      readonly title: string
+      readonly scopeOwner: string
+      readonly priorityTier: PriorityTier
+      readonly parentGoalId?: string
+    }
+
+    interface GoalObjectiveDecl {
+      readonly _tag: "GoalObjective"
+      readonly id: string
+      readonly goalId: string
+      readonly scopeOwner: string
+      readonly metricExpr: string
+      readonly direction: OptimizationDirection
+      readonly priorityTier: PriorityTier
+      readonly targetValue?: number
+      readonly lowerBound?: number
+      readonly upperBound?: number
+      readonly unitCode?: string
+      readonly weight?: number
+      readonly epsilonTolerance?: number
+    }
+
+    interface GoalConstraintBase {
+      readonly id: string
+      readonly goalId: string
+      readonly scopeOwner: string
+      readonly metricExpr?: string
+      readonly predicateExpr: string
+      readonly lowerBound?: number
+      readonly upperBound?: number
+      readonly unitCode?: string
+      readonly sourceArtifactId: string
+    }
+
+    type GoalConstraintDecl =
+      | (GoalConstraintBase & {
+          readonly _tag: "GoalConstraint"
+          readonly priorityTier: HardNonCompensatoryTier
+          readonly nonCompensatory: true
+        })
+      | (GoalConstraintBase & {
+          readonly _tag: "GoalConstraint"
+          readonly priorityTier: SoftPriorityTier
+          readonly nonCompensatory: boolean
+        })
+
+    interface GoalContributionDecl {
+      readonly _tag: "GoalContribution"
+      readonly id: string
+      readonly sourceGoalId: string
+      readonly targetGoalId: string
+      readonly effect: ContributionEffect
+    }
+
+    interface GoalProgramDef<C extends GoalConstraintDecl = GoalConstraintDecl> {
+      readonly _tag: "GoalProgram"
+      readonly goals: ReadonlyArray<GoalDecl>
+      readonly objectives: ReadonlyArray<GoalObjectiveDecl>
+      readonly constraints: ReadonlyArray<C>
+      readonly contributions: ReadonlyArray<GoalContributionDecl>
+    }
+
+    type ConstraintRecordPriorityTier = "constitutional_hard" | "safety_harm_floor" | "legal_normative"
+
+    type GoalConstraintRecordDecl =
+      | (GoalConstraintBase & {
+          readonly _tag: "GoalConstraint"
+          readonly priorityTier: HardNonCompensatoryTier
+          readonly nonCompensatory: true
+        })
+      | (GoalConstraintBase & {
+          readonly _tag: "GoalConstraint"
+          readonly priorityTier: "legal_normative"
+          readonly nonCompensatory: boolean
+        })
+
+    type GoalRecordProgramDef = GoalProgramDef<GoalConstraintRecordDecl>
+
+    type GoalRecordTuple = readonly [
+      "goals.Goal" | "goals.Objective" | "goals.Constraint" | "goals.Contribution",
+      unknown,
+    ]
+
+    function goal(def: Omit<GoalDecl, "_tag">): GoalDecl
+    function objective(def: Omit<GoalObjectiveDecl, "_tag">): GoalObjectiveDecl
+    function constraint(
+      def:
+        | (GoalConstraintBase & { readonly priorityTier: HardNonCompensatoryTier; readonly nonCompensatory: true })
+        | (GoalConstraintBase & { readonly priorityTier: "legal_normative"; readonly nonCompensatory: boolean }),
+    ): GoalConstraintRecordDecl
+    function constraint(
+      def:
+        | (GoalConstraintBase & { readonly priorityTier: HardNonCompensatoryTier; readonly nonCompensatory: true })
+        | (GoalConstraintBase & { readonly priorityTier: SoftPriorityTier; readonly nonCompensatory: boolean }),
+    ): GoalConstraintDecl
+    function contribution(def: Omit<GoalContributionDecl, "_tag">): GoalContributionDecl
+    function goalProgram<C extends GoalConstraintDecl = GoalConstraintDecl>(
+      def: Omit<GoalProgramDef<C>, "_tag">,
+    ): GoalProgramDef<C>
+    /** Lower to `GoalProgramInput` JSON (not artifact envelopes for `norn check --artifacts`). */
+    function lowerGoalProgram(def: GoalProgramDef): unknown
+    /** Lower to shipped-schema `goals.*` entity record tuples for `GoalProgramInput::from_goal_records`. */
+    function lowerGoalProgramToRecords(def: GoalRecordProgramDef): ReadonlyArray<GoalRecordTuple>
   }
 }

@@ -47,9 +47,18 @@ pub struct PinnedMember {
 
 /// The exact digest a pin records for one member envelope, or `None` when
 /// the envelope cannot be serialized canonically.
+///
+/// Normalizes Rule v2.0 envelopes through [`crate::layout::normalize_artifact`]
+/// before hashing so direct `check_artifact_set`, `ReceiptSources::new`, and
+/// `pin_envelope` all commit to the same semantic envelope digest regardless
+/// of inline editor-only graph fields.
 #[must_use]
 pub fn member_digest(artifact: &ArtifactEnvelope) -> Option<String> {
-    crate::obligations::exact_artifact_digest(artifact).ok()
+    if let Ok((normalized, _)) = crate::layout::normalize_artifact(artifact) {
+        crate::obligations::exact_artifact_digest(&normalized).ok()
+    } else {
+        crate::obligations::exact_artifact_digest(artifact).ok()
+    }
 }
 
 /// The digest a pin records for itself: a length-framed commitment to the

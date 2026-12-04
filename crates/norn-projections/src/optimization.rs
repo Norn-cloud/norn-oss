@@ -699,6 +699,14 @@ impl GoalProgramInput {
         let id = fields.string("id")?.to_owned();
         match kind {
             "goals.Objective" => {
+                let goal = record_goal_id(fields)?;
+                let scope_owner = resolve_scope_owner(
+                    fields,
+                    fields.key("scopeOwner", "scope_owner"),
+                    owners,
+                    goal,
+                    &id,
+                )?;
                 let weight =
                     u64::try_from(fields.integer("weight")?.unwrap_or(1)).map_err(|error| {
                         OptimizationCompileError::InvalidInput(format!(
@@ -707,10 +715,8 @@ impl GoalProgramInput {
                     })?;
                 self.objectives.push(GoalObjectiveDecl {
                     id,
-                    goal_id: fields.string(fields.key("goalId", "goal"))?.to_owned(),
-                    scope_owner: fields
-                        .string(fields.key("scopeOwner", "scope_owner"))?
-                        .to_owned(),
+                    goal_id: goal.to_owned(),
+                    scope_owner,
                     metric_expr: fields
                         .string(fields.key("metricExpr", "metric_expr"))?
                         .to_owned(),
@@ -726,46 +732,7 @@ impl GoalProgramInput {
                         .integer(fields.key("epsilonTolerance", "epsilon_tolerance"))?,
                 });
             }
-            "goals.Constraint" => {
-                let goal = fields.string(fields.key("goalId", "goal"))?;
-                let scope_key = fields.key("scopeOwner", "scope_owner");
-                let scope_owner = if fields.records && !fields.values.contains_key(scope_key) {
-                    owners.get(goal).cloned().ok_or_else(|| {
-                        OptimizationCompileError::InvalidInput(format!(
-                            "constraint `{id}` has no scope owner for goal `{goal}`"
-                        ))
-                    })?
-                } else {
-                    fields.string(scope_key)?.to_owned()
-                };
-                let source_artifact_id = if fields.records {
-                    fields
-                        .optional_string("source_artifact_id")?
-                        .unwrap_or_else(|| id.clone())
-                } else {
-                    fields.string("sourceArtifactId")?.to_owned()
-                };
-                let key = fields.key("nonCompensatory", "non_compensatory");
-                let JsonValue::Bool(non_compensatory) = fields.required(key)? else {
-                    return Err(fields.invalid(key, "a boolean"));
-                };
-                self.constraints.push(GoalConstraintDecl {
-                    id,
-                    goal_id: goal.to_owned(),
-                    scope_owner,
-                    metric_expr: fields.optional_string(fields.key("metricExpr", "metric_expr"))?,
-                    predicate_expr: fields
-                        .string(fields.key("predicateExpr", "predicate_expr"))?
-                        .to_owned(),
-                    priority_tier: fields
-                        .parse(fields.key("priorityTier", "priority_tier"), parse_tier)?,
-                    non_compensatory: *non_compensatory,
-                    lower_bound: fields.integer(fields.key("lowerBound", "lower_bound"))?,
-                    upper_bound: fields.integer(fields.key("upperBound", "upper_bound"))?,
-                    unit_code: fields.optional_string(fields.key("unitCode", "unit_code"))?,
-                    source_artifact_id,
-                });
-            }
+            "goals.Constraint" => self.add_constraint(id, fields, owners)?,
             "goals.Contribution" => self.contributions.push(GoalContributionDecl {
                 id,
                 source_goal_id: fields
@@ -784,6 +751,107 @@ impl GoalProgramInput {
         }
         Ok(())
     }
+
+    fn add_constraint(
+        &mut self,
+        id: String,
+        fields: &Fields<'_>,
+        owners: &BTreeMap<String, String>,
+    ) -> Result<(), OptimizationCompileError> {
+        let goal = record_goal_id(fields)?;
+        let scope_owner = resolve_scope_owner(
+            fields,
+            fields.key("scopeOwner", "scope_owner"),
+            owners,
+            goal,
+            &id,
+        )?;
+        let source_artifact_id = if fields.records {
+            let explicit = fields
+                .optional_string("source_artifact_id")?
+                .filter(|s| !s.trim().is_empty());
+            let fallback = fields
+                .optional_string("rationale")?
+                .filter(|s| !s.trim().is_empty());
+            explicit.or(fallback).unwrap_or_else(|| id.clone())
+        } else {
+            fields.string("sourceArtifactId")?.to_owned()
+        };
+        let key = fields.key("nonCompensatory", "non_compensatory");
+        let JsonValue::Bool(non_compensatory) = fields.required(key)? else {
+            return Err(fields.invalid(key, "a boolean"));
+        };
+        let predicate_expr = fields
+            .string(fields.key("predicateExpr", "predicate_expr"))?
+            .to_owned();
+        let explicit_metric = fields.optional_string(fields.key("metricExpr", "metric_expr"))?;
+        let explicit_lower = fields.integer(fields.key("lowerBound", "lower_bound"))?;
+        let explicit_upper = fields.integer(fields.key("upperBound", "upper_bound"))?;
+        let (parsed_metric, parsed_lower, parsed_upper) = if fields.records {
+            json::parse_predicate_bounds(&predicate_expr)
+        } else {
+            (None, None, None)
+        };
+        let bounds_match_metric = parsed_metric.as_deref().is_some_and(|parsed| {
+            explicit_metric
+                .as_deref()
+                .is_none_or(|explicit| normalize_metric(explicit) == normalize_metric(parsed))
+        });
+        let metric_expr = explicit_metric.or(parsed_metric);
+        let lower_bound =
+            explicit_lower.or_else(|| bounds_match_metric.then_some(parsed_lower).flatten());
+        let upper_bound =
+            explicit_upper.or_else(|| bounds_match_metric.then_some(parsed_upper).flatten());
+        self.constraints.push(GoalConstraintDecl {
+            id,
+            goal_id: goal.to_owned(),
+            scope_owner,
+            metric_expr,
+            predicate_expr,
+            priority_tier: fields.parse(fields.key("priorityTier", "priority_tier"), parse_tier)?,
+            non_compensatory: *non_compensatory,
+            lower_bound,
+            upper_bound,
+            unit_code: fields.optional_string(fields.key("unitCode", "unit_code"))?,
+            source_artifact_id,
+        });
+        Ok(())
+    }
+}
+
+fn record_goal_id<'a>(fields: &Fields<'a>) -> Result<&'a str, OptimizationCompileError> {
+    if !fields.records {
+        return fields.string("goalId");
+    }
+    let key = if !fields.values.contains_key("goal") && fields.values.contains_key("goal_id") {
+        "goal_id"
+    } else {
+        "goal"
+    };
+    fields.string(key)
+}
+
+fn resolve_scope_owner(
+    fields: &Fields<'_>,
+    scope_key: &str,
+    owners: &BTreeMap<String, String>,
+    goal: &str,
+    id: &str,
+) -> Result<String, OptimizationCompileError> {
+    if fields.records {
+        if let Some(owner) = fields
+            .optional_string(scope_key)?
+            .filter(|s| !s.trim().is_empty())
+        {
+            return Ok(owner);
+        }
+        return owners.get(goal).cloned().ok_or_else(|| {
+            OptimizationCompileError::InvalidInput(format!(
+                "declaration `{id}` has no scope owner for goal `{goal}`"
+            ))
+        });
+    }
+    fields.string(scope_key).map(str::to_owned)
 }
 
 fn parse_tier(value: &str) -> Option<PriorityTier> {

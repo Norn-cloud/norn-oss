@@ -81,6 +81,12 @@
       "required": false
     },
     {
+      "artifactId": "goals.goal.register.action",
+      "kind": "action",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
       "artifactId": "goals.objective.register.action",
       "kind": "action",
       "version": "0.1.0",
@@ -116,7 +122,7 @@
           {
             "artifactId": "goals.Constraint.entity",
             "version": "0.1.0",
-            "digest": "e943f540fb8b6751bc2a12edaea41df4ffe413d5406d8f14bd55a76e8b79a8e1"
+            "digest": "fe1b2f6c8bd23b3c8186bb32c22820e0773ce3904dfc4d871d371ae77c9b8903"
           },
           {
             "artifactId": "goals.Constraint.safety_non_compensatory.law",
@@ -171,12 +177,17 @@
           {
             "artifactId": "goals.constraint.register.action",
             "version": "0.1.0",
-            "digest": "ea261b2dd7b6915e7138cfee80787ed90603ce867f53cd64c9a9cabbe09c3da2"
+            "digest": "f30c91da082f56c2ff4338bbf978f01f9fcd4d715464711bc16ea045fb6cebb7"
+          },
+          {
+            "artifactId": "goals.goal.register.action",
+            "version": "0.1.0",
+            "digest": "c11f4c5e813f802187b6e73cec93e11d3d374645243e625795fddda17ad764af"
           },
           {
             "artifactId": "goals.objective.register.action",
             "version": "0.1.0",
-            "digest": "ad547cadcb7fa5edf8daa331d189fb38d4c27f1d75c246bcd0d5cc2035160760"
+            "digest": "1b22cd87ad01c04ca52eadcb84fd22230a62682f6380ed78a7c13b6597cd64ad"
           }
         ],
         "laws": [
@@ -184,7 +195,7 @@
           "goals.Objective.non_negative_weight",
           "goals.Objective.valid_bounds"
         ],
-        "digest": "d9e021ca46a69270bc01614de7b4dcf1227d27e6fa2bd766aa326af19ff62812"
+        "digest": "fd763bbdf0fbc85bf86cb254f3896e83024a53f3b658ac8408c44c1e47e09d37"
       }
     }
   }

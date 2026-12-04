@@ -4,7 +4,8 @@
   "types": "./profile/norn-authoring.d.ts",
   "exports": {
     ".": {
-      "types": "./profile/norn-authoring.d.ts"
+      "types": "./profile/norn-authoring.d.ts",
+      "default": "./src/index.ts"
     },
     "./tsconfig.authoring.json": "./tsconfig.authoring.json",
     "./schema/norn-project.schema.json": "./schema/norn-project.schema.json"
