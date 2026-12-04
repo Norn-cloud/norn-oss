@@ -16,7 +16,7 @@
 //!   condition on it never holds. Relation predicates compile as the PDP
 //!   lowers them; the hosts verify no `represents` identity for a principal
 //!   and carry no link values, so a relation predicate never holds here.
-//!   LocalCell can verify committed links for direct reads against its
+//!   `LocalCell` can verify committed links for direct reads against its
 //!   captured snapshot.
 //! - A collection gate is decided by the same rules with every condition on
 //!   the row (resource and relation conditions) left out: the caller may read
@@ -379,21 +379,23 @@ impl DeclaredReads {
                 if layers.len() == depth {
                     layers.push(Vec::new());
                 }
-                layers[depth].extend(docs.iter().map(|doc| {
-                    AccessIr {
-                        policy_id: format!("{}:{name}", doc.policy_id),
-                        rules: doc
-                            .rules
-                            .iter()
-                            .map(|rule| AccessRule {
-                                resource_type: ty.name.clone(),
-                                ..rule.clone()
-                            })
-                            .collect(),
-                        ..doc.clone()
-                    }
-                }));
-                depth += 1;
+                if let Some(slot) = layers.get_mut(depth) {
+                    slot.extend(docs.iter().map(|doc| {
+                        AccessIr {
+                            policy_id: format!("{}:{name}", doc.policy_id),
+                            rules: doc
+                                .rules
+                                .iter()
+                                .map(|rule| AccessRule {
+                                    resource_type: ty.name.clone(),
+                                    ..rule.clone()
+                                })
+                                .collect(),
+                            ..doc.clone()
+                        }
+                    }));
+                }
+                depth = depth.saturating_add(1);
             }
             let has_generic = generic_types.contains(name);
             if depth > 0 || has_generic {
@@ -611,8 +613,7 @@ impl DeclaredReads {
             gov.generic
                 && generic_compiled.is_some_and(|compiled| {
                     self.permits_layer(
-                        (allow_slice, LayerId::Generic),
-                        compiled,
+                        (allow_slice, LayerId::Generic, compiled),
                         caller,
                         scope,
                         (object_type, id, resource_scope),
@@ -628,8 +629,7 @@ impl DeclaredReads {
             .all(|(layer, compiled)| {
                 let allowed = compiled.as_ref().is_some_and(|compiled| {
                     self.permits_layer(
-                        (allow_slice, LayerId::Explicit(layer)),
-                        compiled,
+                        (allow_slice, LayerId::Explicit(layer), compiled),
                         caller,
                         scope,
                         (object_type, id, resource_scope),
@@ -644,8 +644,7 @@ impl DeclaredReads {
 
     fn permits_layer(
         &self,
-        (allow_slice, layer): (bool, LayerId),
-        compiled: &Compiled,
+        (allow_slice, layer, compiled): (bool, LayerId, &Compiled),
         caller: &Caller,
         scope: &ScopeKey,
         (object_type, id, resource_scope): (&str, &str, &ScopeKey),
