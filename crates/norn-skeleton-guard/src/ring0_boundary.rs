@@ -703,6 +703,15 @@ pub fn check_ring1_ui_source_seam(metadata: &Metadata) -> Result<Vec<Violation>,
     for path in files {
         let source =
             std::fs::read_to_string(&path).map_err(|err| ScanError::Io(path.clone(), err))?;
+        // The token scan compares literal spellings. Files without those spellings
+        // cannot match, including through the fallback for an invalid token stream.
+        if !source.contains(RING1_UI_INTERNAL_FEATURE)
+            && !RING1_UI_SEALED_IDENTS
+                .iter()
+                .any(|name| source.contains(name))
+        {
+            continue;
+        }
         let mut matched = BTreeSet::new();
         if let Ok(stream) = source.parse::<proc_macro2::TokenStream>() {
             scan_tokens_for_sealed_idents(stream, &mut matched);

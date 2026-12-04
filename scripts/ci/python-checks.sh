@@ -2,6 +2,7 @@
 set -euo pipefail
 export PYTHONSAFEPATH=1
 export PYTHONDONTWRITEBYTECODE=1
+export PYTHONPYCACHEPREFIX="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/norn-pycache.XXXXXX")"
 source scripts/ci/task-env.sh
 use_jsonschema
 bash scripts/ci/install-python-tools.sh "$upstream/py-tools"

@@ -9,14 +9,18 @@
     reason = "test helpers fail fast on malformed cargo metadata fixtures"
 )]
 
+mod common;
+
+use common::render;
+
 use std::path::{Path, PathBuf};
 
 use cargo_metadata::{Metadata, MetadataCommand};
 use norn_skeleton_guard::{
-    CRATES, NON_CARGO_SURFACES, RAW_JSON_BYTES_OWNER, Ring, Violation, ZenPin, check_baseline,
-    check_baseline_against, check_dependencies, check_layout, check_norn_ir_validators,
-    check_ring0_io_free, check_validators_against, check_zen_lock, check_zen_packages,
-    check_zen_vendor, pub_validate_fns, raw_json_byte_calls, raw_json_byte_calls_in,
+    NON_CARGO_SURFACES, Violation, ZenPin, check_baseline, check_baseline_against,
+    check_dependencies, check_layout, check_norn_ir_validators, check_ring0_io_free,
+    check_validators_against, check_zen_lock, check_zen_packages, check_zen_vendor,
+    pub_validate_fns, raw_json_byte_calls,
 };
 use serde_json::{Value, json};
 
@@ -33,14 +37,6 @@ fn metadata() -> Metadata {
         .no_deps()
         .exec()
         .expect("cargo metadata")
-}
-
-fn render(violations: &[Violation]) -> String {
-    violations
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
@@ -116,28 +112,6 @@ fn rules_of(violations: &[Violation]) -> Vec<&'static str> {
 }
 
 #[test]
-fn workspace_dependencies_match_skeleton() {
-    let violations = check_dependencies(&metadata());
-    assert_eq!(
-        violations,
-        [],
-        "skeleton violations:\n{}",
-        render(&violations)
-    );
-}
-
-#[test]
-fn every_crate_and_surface_has_boundary_files() {
-    let violations = check_layout(&workspace_root(), &metadata());
-    assert_eq!(
-        violations,
-        [],
-        "missing boundary files:\n{}",
-        render(&violations)
-    );
-}
-
-#[test]
 fn required_surface_boundary_files_are_enforced() {
     let dir = tempfile::tempdir().expect("layout fixture");
     let mut metadata = metadata();
@@ -156,51 +130,6 @@ fn required_surface_boundary_files_are_enforced() {
         std::fs::write(path.join("boundary.json"), "").expect("boundary");
     }
     assert_eq!(check_layout(dir.path(), &metadata), []);
-}
-
-#[test]
-fn norn_ir_validate_fns_only_shrink() {
-    let found =
-        pub_validate_fns(&workspace_root().join("crates/norn-ir/src")).expect("scan norn-ir");
-    let violations = check_norn_ir_validators(&found);
-    assert_eq!(
-        violations,
-        [],
-        "norn-ir validate_* drift:\n{}",
-        render(&violations)
-    );
-}
-
-/// hashed bytes must be canonical JSON; no production code outside
-/// `norn-canonical` may encode raw `serde_json` bytes.
-#[test]
-fn raw_json_bytes_only_in_norn_canonical() {
-    let mut found = Vec::new();
-    let crates_dir = workspace_root().join("crates");
-    let mut dirs: Vec<PathBuf> = std::fs::read_dir(&crates_dir)
-        .expect("read crates/")
-        .map(|entry| entry.expect("crates/ entry").path())
-        .collect();
-    dirs.sort();
-    for dir in dirs {
-        if dir
-            .file_name()
-            .is_some_and(|name| name == RAW_JSON_BYTES_OWNER)
-        {
-            continue;
-        }
-        let src = dir.join("src");
-        if src.is_dir() {
-            found.extend(raw_json_byte_calls_in(&src).expect("scan crate sources"));
-        }
-    }
-    assert_eq!(
-        found.len(),
-        0,
-        "raw serde_json byte encoding outside norn-canonical; hash via \
-         norn_canonical::canonical_json_of / domain_hash_hex instead:\n{}",
-        found.join("\n")
-    );
 }
 
 #[test]
@@ -243,67 +172,6 @@ fn guard_detects_raw_json_bytes() {
         let found = raw_json_byte_calls(source).expect("parses");
         assert_eq!(found, expected, "{source}");
     }
-}
-
-#[test]
-fn ring0_crates_are_the_wasm32_set() {
-    // The enabled WASM target checks cover every ring-0 crate.
-    let ring0: Vec<&str> = CRATES
-        .iter()
-        .filter(|rule| rule.ring == Ring::Zero)
-        .map(|rule| rule.name)
-        .collect();
-    let project =
-        std::fs::read_to_string(workspace_root().join("crates/norn-checker-wasm/moon.yml"))
-            .expect("read WASM Moon project");
-    let project = norn_skeleton_guard::ci::yaml::parse(&project).expect("parse WASM Moon project");
-    let checks = project
-        .get("tasks")
-        .and_then(|tasks| tasks.get("target"))
-        .and_then(|task| task.get("script"))
-        .and_then(norn_skeleton_guard::ci::yaml::Value::as_str)
-        .expect("wasm:target shell script");
-    for name in ring0 {
-        let checked = checks.lines().any(|line| {
-            if !line.starts_with("cargo check --locked ")
-                || !line.contains("--target wasm32-unknown-unknown")
-            {
-                return false;
-            }
-            let words = line.split_whitespace();
-            words
-                .clone()
-                .zip(words.skip(1))
-                .any(|(argument, package)| argument == "-p" && package == name)
-        });
-        assert!(
-            checked,
-            "ring-0 crate `{name}` missing from the wasm32 CI task"
-        );
-    }
-}
-
-/// Workspace members kept out of `default-members` because they pull large
-/// native builds; CI covers them via `--workspace` or a dedicated `-p` job.
-const NON_DEFAULT_MEMBERS: &[&str] = &["norn-analytics-duckdb"];
-
-#[test]
-fn default_members_are_all_members_except_native_heavy_crates() {
-    let metadata = metadata();
-    let names = |ids: &[cargo_metadata::PackageId]| -> Vec<String> {
-        let mut out: Vec<String> = ids.iter().map(|id| metadata[id].name.to_string()).collect();
-        out.sort();
-        out
-    };
-    let expected: Vec<String> = names(&metadata.workspace_members)
-        .into_iter()
-        .filter(|name| !NON_DEFAULT_MEMBERS.contains(&name.as_str()))
-        .collect();
-    assert_eq!(
-        names(&metadata.workspace_default_members),
-        expected,
-        "root Cargo.toml `default-members` must list every workspace member except {NON_DEFAULT_MEMBERS:?}"
-    );
 }
 
 #[test]
@@ -465,35 +333,6 @@ fn guard_refuses_temporal_clock_and_locale_features() {
     }
 }
 
-/// jiff's `std` feature, the only one the guard admits, still compiles its
-/// clock and host-tz entry points, and jiff calls `SystemTime::now` inside the
-/// dependency where that ban cannot see it. The root `clippy.toml` bans the
-/// five entry points directly; this pins that the bans stay in place.
-#[test]
-fn clippy_bans_jiff_clock_and_host_tz() {
-    let text = std::fs::read_to_string(workspace_root().join("clippy.toml")).expect("clippy.toml");
-    let config: toml::Table = text.parse().expect("clippy.toml parses");
-    let banned: Vec<&str> = config["disallowed-methods"]
-        .as_array()
-        .expect("disallowed-methods is an array")
-        .iter()
-        .filter_map(|entry| entry.get("path").and_then(toml::Value::as_str))
-        .collect();
-    for path in [
-        "std::time::SystemTime::now",
-        "jiff::Timestamp::now",
-        "jiff::Zoned::now",
-        "jiff::tz::TimeZone::system",
-        "jiff::tz::TimeZone::try_system",
-        "jiff::tz::db",
-    ] {
-        assert!(
-            banned.contains(&path),
-            "clippy.toml must ban `{path}`: {banned:?}"
-        );
-    }
-}
-
 #[test]
 fn guard_requires_pinned_std_only_timezone_reader() {
     let base = metadata();
@@ -523,17 +362,6 @@ fn guard_requires_pinned_std_only_timezone_reader() {
             render(&violations)
         );
     }
-}
-
-#[test]
-fn pinned_offline_tzdb_bundles_match_headers_digests_and_sources() {
-    let violations = norn_skeleton_guard::tzdb_pin::check_tzdb_bundles(&workspace_root());
-    assert_eq!(
-        violations,
-        [],
-        "tzdb bundle pin violations:\n{}",
-        render(&violations)
-    );
 }
 
 #[test]
@@ -1224,58 +1052,6 @@ fn zen_pin_lock_requires_vendored_path_packages() {
     assert!(check_zen_lock("not = [toml", &pin).is_err());
 }
 
-/// The real workspace (not an injected fixture) consumes the vendored zen:
-/// `norn-expr` → `zen-expression` is a normal path dependency on its
-/// vendored directory with upstream default features off and exactly its
-/// profile features, every `zen-*` package in `Cargo.lock` is a path
-/// package, and the vendored tree keeps its licence and crate manifests.
-#[test]
-fn zen_pin_real_dependency_is_vendored() {
-    let metadata = metadata();
-    assert_eq!(
-        check_dependencies(&metadata),
-        [],
-        "real workspace violates the skeleton"
-    );
-    let expr = metadata
-        .workspace_packages()
-        .into_iter()
-        .find(|pkg| pkg.name.as_str() == "norn-expr")
-        .expect("norn-expr");
-    let dep = expr
-        .dependencies
-        .iter()
-        .find(|dep| dep.name == "zen-expression")
-        .expect("norn-expr depends on zen-expression");
-    assert!(
-        zen_pin().is_vendored_dependency(metadata.workspace_root.as_std_path(), dep),
-        "{:?} {:?}",
-        dep.source,
-        dep.path
-    );
-    assert_eq!(dep.kind, cargo_metadata::DependencyKind::Normal);
-    assert!(
-        !dep.uses_default_features,
-        "the Norn profile disables upstream default features"
-    );
-    let requested: std::collections::BTreeSet<String> = dep.features.iter().cloned().collect();
-    assert_eq!(
-        Some(&requested),
-        zen_pin().profile.get("zen-expression"),
-        "norn-expr must request exactly the zen-expression Norn profile"
-    );
-
-    let lock = std::fs::read_to_string(workspace_root().join("Cargo.lock")).expect("Cargo.lock");
-    let v = check_zen_lock(&lock, &zen_pin()).expect("parse Cargo.lock");
-    assert_eq!(v, [], "{}", render(&v));
-    assert!(
-        lock.contains("name = \"zen-expression\""),
-        "zen is consumed"
-    );
-    let v = check_zen_vendor(metadata.workspace_root.as_std_path(), &zen_pin());
-    assert_eq!(v, [], "{}", render(&v));
-}
-
 /// The vendored crates are workspace members classified as
 /// `Ring::Vendored`: they may use each other (single-owner exempt), but a
 /// `norn-*` dependency, a banned normal/build crate, a non-vendored zen
@@ -1283,22 +1059,6 @@ fn zen_pin_real_dependency_is_vendored() {
 /// crate as a dev-dependency (native test harness) is not.
 #[test]
 fn vendored_zen_crates_are_classified_and_bounded() {
-    let metadata = metadata();
-    let pin = zen_pin();
-    for krate in pin.crates.keys() {
-        assert_eq!(
-            norn_skeleton_guard::crate_rule(krate).map(|rule| rule.ring),
-            Some(Ring::Vendored),
-            "{krate}"
-        );
-        assert!(
-            metadata
-                .workspace_packages()
-                .iter()
-                .any(|pkg| pkg.name.as_str() == krate),
-            "{krate} must be a workspace member"
-        );
-    }
     assert_eq!(
         check_dependencies(&with_dep("zen-engine", "zen-expression")),
         []
@@ -1447,78 +1207,6 @@ fn zen_vendor_provenance_detects_tampering() {
         reason = "Best-effort temporary fixture cleanup"
     )]
     let _ = std::fs::remove_dir_all(&root);
-}
-
-/// The provenance is recorded consistently: the root `Cargo.toml` takes each
-/// workspace zen crate from its vendored path and names no zen git source,
-/// `deny.toml` admits no git source, the fork ledger's "Vendored" row names
-/// the vendor path, tag, commit, and import tree, and the tree gate's
-/// consumer list covers every crate with a direct `zen-*` dependency (so a
-/// new consumer is gated the moment it lands).
-#[test]
-fn zen_pin_is_recorded_consistently() {
-    let pin = zen_pin();
-    let root = std::fs::read_to_string(workspace_root().join("Cargo.toml")).expect("Cargo.toml");
-    for krate in ["zen-expression", "zen-engine"] {
-        let entry = format!(
-            "{krate} = {{ path = \"{}/{}\", default-features = false }}",
-            pin.vendor_path, pin.crates[krate]
-        );
-        assert!(
-            root.contains(&entry),
-            "root Cargo.toml must declare `{entry}`"
-        );
-    }
-    assert!(
-        !root.contains("example.invalid/zen-fork") && !root.contains("gorules/zen"),
-        "root Cargo.toml must not take zen from git"
-    );
-    let deny: toml::Table = std::fs::read_to_string(workspace_root().join("deny.toml"))
-        .expect("deny.toml")
-        .parse()
-        .expect("deny.toml parses");
-    let allow_git = deny
-        .get("sources")
-        .and_then(|sources| sources.get("allow-git"))
-        .and_then(toml::Value::as_array)
-        .map_or(0, Vec::len);
-    assert_eq!(allow_git, 0, "deny.toml must not admit a git source");
-    let provenance: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(workspace_root().join("vendor/zen/provenance.json"))
-            .expect("vendor provenance"),
-    )
-    .expect("vendor provenance JSON");
-    assert_eq!(provenance["vendor"]["path"], pin.vendor_path);
-    assert_eq!(provenance["vendor"]["import_tree"], pin.import_tree);
-    assert_eq!(provenance["fork"]["tag"], pin.tag);
-    assert_eq!(provenance["fork"]["commit"], pin.commit);
-
-    let metadata = metadata();
-    let members: std::collections::BTreeSet<&str> = metadata
-        .workspace_packages()
-        .iter()
-        .map(|pkg| pkg.name.as_str())
-        .collect();
-    for consumer in &pin.consumers {
-        assert!(
-            members.contains(consumer.as_str()),
-            "unknown consumer {consumer}"
-        );
-    }
-    for pkg in metadata.workspace_packages() {
-        if pkg
-            .dependencies
-            .iter()
-            .any(|dep| dep.name.starts_with("zen-"))
-            && !pin.crates.contains_key(pkg.name.as_str())
-        {
-            assert!(
-                pin.consumers.iter().any(|c| c == pkg.name.as_str()),
-                "`{}` depends on zen but is not a tree_gate consumer in zen-pin.json",
-                pkg.name
-            );
-        }
-    }
 }
 
 /// The tree-gate lists are required and non-empty, so a pin file that loses
@@ -1803,23 +1491,11 @@ fn zen_pin_tree_gate_handles_shared_zen_packages() {
 }
 
 #[test]
-fn allowlists_match_frozen_baseline() {
-    let baseline =
-        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("baseline.json"))
-            .expect("read baseline.json");
-    let v = check_baseline(&baseline).expect("parse baseline");
-    assert_eq!(v, [], "baseline drift:\n{}", render(&v));
-}
-
-#[test]
 fn guard_detects_allowlist_growth_beyond_baseline() {
     let baseline =
         std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("baseline.json"))
             .expect("read baseline.json");
     let mut value: Value = serde_json::from_str(&baseline).expect("json");
-    assert_eq!(value["norn_edges"], json!([]));
-    assert_eq!(value["third_party"], json!([]));
-    assert_eq!(value["norn_ir_validators"], json!([]));
     value["norn_ir_validators"]
         .as_array_mut()
         .expect("validators")
@@ -1853,53 +1529,6 @@ fn guard_detects_dependency_on_unscoped_or_tooling_crates() {
         let v = check_dependencies(&with_dep_as("norn-cli", "norn-skeleton-guard", kind, None));
         assert_eq!(rules_of(&v), ["guard-dependency"], "{}", render(&v));
     }
-}
-
-/// The guard's nextest config (its own workspace root) keeps the root's pinned `ci`
-/// profile: same retries, timeouts and test report.
-#[test]
-fn the_guard_runs_the_root_ci_profile() {
-    let profile = |path: PathBuf| -> toml::Value {
-        let text = std::fs::read_to_string(&path).expect("nextest config");
-        let config: toml::Table = toml::from_str(&text).expect("nextest toml");
-        config["profile"]["ci"].clone()
-    };
-    assert_eq!(
-        profile(Path::new(env!("CARGO_MANIFEST_DIR")).join(".config/nextest.toml")),
-        profile(workspace_root().join(".config/nextest.toml")),
-    );
-}
-
-/// The guard is its own workspace: the root workspace does not hold it, and its own
-/// metadata resolves from its own manifest and lockfile, never the root's.
-#[test]
-fn the_guard_is_its_own_workspace() {
-    let root = metadata();
-    assert!(
-        root.workspace_packages()
-            .iter()
-            .all(|pkg| pkg.name.as_str() != norn_skeleton_guard::GUARD_CRATE),
-        "the root workspace must not list the guard"
-    );
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
-    let own = MetadataCommand::new()
-        .manifest_path(&manifest)
-        .no_deps()
-        .exec()
-        .expect("guard metadata");
-    assert_eq!(
-        own.workspace_root.as_std_path(),
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .canonicalize()
-            .expect("guard dir"),
-        "the guard's workspace root must be its own directory"
-    );
-    assert!(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("Cargo.lock")
-            .is_file(),
-        "the guard keeps its own lockfile"
-    );
 }
 
 #[test]
@@ -2018,21 +1647,6 @@ fn zen_pin_resolved_packages_are_the_vendored_crates() {
 }
 
 #[test]
-fn ring0_stays_io_free_transitively() {
-    let metadata = resolved_metadata();
-    let violations = check_ring0_io_free(&metadata);
-    assert_eq!(violations, [], "{}", render(&violations));
-    // The native dev host does reach tokio, so the check has teeth.
-    assert!(
-        metadata
-            .packages
-            .iter()
-            .any(|pkg| pkg.name.as_str() == "tokio"),
-        "tokio is in the workspace graph (norn-api)"
-    );
-}
-
-#[test]
 fn guard_detects_ring0_reaching_io_transitively() {
     let mut value = serde_json::to_value(resolved_metadata()).expect("serialize metadata");
     let package_id = |name: &str| -> Value {
@@ -2092,28 +1706,6 @@ fn datalog_graph_edges_follow_the_pure_boundary() {
         "{}",
         render(&violations)
     );
-}
-
-/// Public boundary data must retain the executable dependency policy exactly.
-#[test]
-fn machine_boundaries_match_dependency_policy() {
-    for rule in norn_skeleton_guard::CRATES {
-        if rule.ring == norn_skeleton_guard::Ring::Vendored {
-            continue;
-        }
-        let path = workspace_root()
-            .join("crates")
-            .join(rule.name)
-            .join("boundary.json");
-        let doc: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(path).expect("boundary"))
-                .expect("boundary JSON");
-        assert_eq!(doc["name"], rule.name);
-        assert_eq!(doc["ring"], format!("{:?}", rule.ring));
-        assert_eq!(doc["allowed_norn"], serde_json::json!(rule.allowed_norn));
-        assert_eq!(doc["dev_only_norn"], serde_json::json!(rule.dev_only_norn));
-        assert_eq!(doc["third_party"], serde_json::json!(rule.third_party));
-    }
 }
 
 #[test]
