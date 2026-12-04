@@ -846,7 +846,7 @@ impl<E: SqlEngine> DevHost<E> {
                     readmission: None,
                     diff: serde_json::json!({}),
                     // The logical install time never runs backwards.
-                    installed_at: installed_at.max(active.installed_at.saturating_add(1)),
+                    installed_at: installed_at.max(active.installed_at),
                     layout: None,
                 },
                 Some(active.version),
