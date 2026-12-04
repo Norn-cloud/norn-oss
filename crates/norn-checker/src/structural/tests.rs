@@ -1,9 +1,8 @@
-#![allow(clippy::expect_used, reason = "test fixtures and required findings")]
-
 use serde_json::{Value, json};
 
 use super::*;
 
+#[allow(clippy::expect_used, reason = "test fixture envelope must decode")]
 fn entity(id: &str, kind: &str, props: Value, immutable: bool) -> ArtifactEnvelope {
     let mut def = json!({"name": id, "properties": props});
     if immutable {
@@ -24,6 +23,7 @@ fn prop(id: &str, kind: &str) -> Value {
 }
 
 #[test]
+#[allow(clippy::expect_used, reason = "test asserts expected structural match")]
 fn root_attributes_and_directed_edge_sources_change_advisory_similarity() {
     let artifacts = [
         entity("demo.A", "objectType", json!([prop("item", "text")]), true),
@@ -66,6 +66,7 @@ fn root_attributes_and_directed_edge_sources_change_advisory_similarity() {
 }
 
 #[test]
+#[allow(clippy::expect_used, reason = "test asserts expected exact cluster")]
 fn equal_wl_histograms_require_a_bijection() {
     let graph = |targets: [usize; 6]| {
         let mut graph = StructuralGraph::default();
@@ -92,6 +93,7 @@ fn equal_wl_histograms_require_a_bijection() {
 }
 
 #[test]
+#[allow(clippy::expect_used, reason = "test asserts expected base match")]
 fn containment_finds_specializations_and_checks_interface_reuse() {
     let base = entity(
         "demo.Contract",
@@ -172,6 +174,10 @@ fn reuse_suggestion_requires_a_compatible_named_contract() {
 }
 
 #[test]
+#[allow(
+    clippy::expect_used,
+    reason = "test asserts expected near-duplicate match"
+)]
 fn similar_candidate_entities_report_both_sides_of_the_diff() {
     let with_extra = |extra| {
         let mut props: Vec<_> = (0..6)
