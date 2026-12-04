@@ -542,6 +542,9 @@
     "explain.selector.unknown_subject": {
       "message": "no single {$kind} is named {$id}; found {$count}"
     },
+    "expr.cost.exceeds_budget": {
+      "message": "the worst-case expression cost exceeds the decide budget"
+    },
     "function.invocation.blank_value": {
       "message": "{$member} must not be blank"
     },

@@ -722,6 +722,10 @@
       "message": "لا يوجد {$kind} واحد بالاسم {$id}؛ وُجد {$count}",
       "review": "needs_review"
     },
+    "expr.cost.exceeds_budget": {
+      "message": "تتجاوز التكلفة القصوى للتعبير ميزانية التقييم",
+      "review": "needs_review"
+    },
     "function.invocation.blank_value": {
       "message": "{$member} يجب ألا يكون فارغًا",
       "review": "needs_review"
