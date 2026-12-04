@@ -59,6 +59,7 @@
     "`@norn/authoring#Norn.ref`",
     "`@norn/authoring#Norn.timestamp`",
     "`@norn/authoring#Norn.date`",
+    "`@norn/authoring#Norn.json`",
     "`effect/Function#pipe`",
     "`effect/Pipeable#Pipeable.pipe`",
     "`effect/Effect#gen`",

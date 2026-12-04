@@ -66,6 +66,9 @@ impl SchemaProjection<'_> {
             Some("@norn/authoring#Norn.date") => {
                 Ok(self.mk_node(SchemaNodeKind::ValueType(PropertyType::Date), call))
             }
+            Some("@norn/authoring#Norn.json") => {
+                Ok(self.mk_node(SchemaNodeKind::ValueType(PropertyType::JsonExt), call))
+            }
             Some(_) | None => {
                 let label = id.unwrap_or_else(|| {
                     tsrs_ast::get_source_file_of_node(call).map_or_else(String::new, |sf| {
@@ -744,6 +747,7 @@ impl SchemaProjection<'_> {
             | PropertyType::Timestamp { .. }
             | PropertyType::Date
             | PropertyType::Duration
+            | PropertyType::JsonExt
             | PropertyType::Enum { .. } => declared.clone(),
         };
         match resolved {
@@ -769,12 +773,12 @@ impl SchemaProjection<'_> {
             | PropertyType::Timestamp { .. }
             | PropertyType::Date
             | PropertyType::Duration
+            | PropertyType::JsonExt
             | PropertyType::Enum { .. }
             | PropertyType::Ref { .. }) => {
-                let source_kind = if matches!(declared, PropertyType::Ref { .. }) {
-                    "ref"
-                } else {
-                    declared.kind_name()
+                let source_kind = match declared {
+                    PropertyType::JsonExt => "json",
+                    _ => declared.kind_name(),
                 };
                 Err(projection_err(
                     format!(

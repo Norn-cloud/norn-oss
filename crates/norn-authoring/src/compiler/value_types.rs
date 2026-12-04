@@ -277,6 +277,8 @@ pub enum PropertyType {
     Date,
     /// Duration value.
     Duration,
+    /// Opaque JSON value with no additional schema.
+    JsonExt,
     /// Closed string enumeration.
     Enum {
         /// Allowed enumeration values in declaration order.
@@ -385,6 +387,7 @@ impl PropertyType {
             Self::Timestamp { .. } => "timestamp",
             Self::Date => "date",
             Self::Duration => "duration",
+            Self::JsonExt => "json-ext",
             Self::Enum { .. } => "enum",
             Self::Ref { .. } => "ref",
         }
@@ -400,7 +403,7 @@ impl PropertyType {
             }
             Self::Boolean => 18,
             Self::Timestamp { .. } => 32,
-            Self::Duration => 19,
+            Self::Duration | Self::JsonExt => 19,
             Self::DecimalBinding { group } => {
                 34_usize.saturating_add(escaped_json_string_len(group))
             }
@@ -482,6 +485,9 @@ impl PropertyType {
             }
             Self::Duration => {
                 map.insert("kind".to_owned(), Value::String("duration".to_owned()));
+            }
+            Self::JsonExt => {
+                map.insert("kind".to_owned(), Value::String("json-ext".to_owned()));
             }
             Self::Enum { values } => {
                 map.insert("kind".to_owned(), Value::String("enum".to_owned()));
