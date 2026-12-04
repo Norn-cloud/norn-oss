@@ -572,49 +572,52 @@ fn sums_the_linked_lines(findings: &[norn_ir::DataQualityFinding]) {
 }
 
 #[test]
-fn a_dropped_decimal_is_caught_at_the_source_with_its_evidence() {
-    let store = loaded();
-    let reader = store.read();
-
-    let clean = reader
-        .authoritative_object(MAIN_WORLD, DOCUMENT, "SCAN-INV-1041")
-        .expect("read")
-        .expect("a consistent invoice is admitted");
-    assert_eq!(text(&clean, "total"), "30.5");
-
-    let caught = reader
-        .object(MAIN_WORLD, DOCUMENT, "SCAN-INV-1042")
-        .expect("read")
-        .expect("raw reads keep the source truth");
-    assert_eq!(text(&caught, "total"), "720");
-    assert!(
-        !caught.values.contains_key("lines_total"),
-        "no import-computed sum: the law reads the line objects"
-    );
-    assert!(
-        reader
-            .observation_is_quarantined(MAIN_WORLD, &caught)
-            .expect("quality")
-    );
-    assert!(
-        reader
-            .authoritative_object(MAIN_WORLD, DOCUMENT, "SCAN-INV-1042")
+fn scan_ingestion_modes_preserve_quarantine_laws_and_source_evidence() {
+    for load in [loaded, loaded_by_pages] {
+        let store = load();
+        let reader = store.read();
+        let clean = reader
+            .authoritative_object(MAIN_WORLD, DOCUMENT, "SCAN-INV-1041")
             .expect("read")
-            .is_none(),
-        "a quarantined document stays out of authoritative reads"
-    );
-    let findings = reader
-        .observation_findings(MAIN_WORLD, DOCUMENT, "SCAN-INV-1042")
-        .expect("findings");
-    // 720 breaks both laws: its lines sum to 72 and its booked entry is 72.00.
-    assert_eq!(law_pins(&findings), [LAW, LAW_B], "{findings:#?}");
-    sums_the_linked_lines(&findings);
-    assert!(
-        findings
-            .iter()
-            .all(|finding| finding.status == DataQualityFindingStatus::Open)
-    );
+            .expect("a consistent invoice is admitted");
+        assert_eq!(text(&clean, "total"), "30.5");
 
+        let caught = reader
+            .object(MAIN_WORLD, DOCUMENT, "SCAN-INV-1042")
+            .expect("read")
+            .expect("raw source truth");
+        assert_eq!(text(&caught, "total"), "720");
+        assert!(
+            !caught.values.contains_key("lines_total"),
+            "the law reads the line objects"
+        );
+        assert!(
+            reader
+                .observation_is_quarantined(MAIN_WORLD, &caught)
+                .expect("quality")
+        );
+        assert!(
+            reader
+                .authoritative_object(MAIN_WORLD, DOCUMENT, "SCAN-INV-1042")
+                .expect("read")
+                .is_none()
+        );
+        let findings = reader
+            .observation_findings(MAIN_WORLD, DOCUMENT, "SCAN-INV-1042")
+            .expect("findings");
+        assert_eq!(law_pins(&findings), [LAW, LAW_B], "{findings:#?}");
+        sums_the_linked_lines(&findings);
+        assert!(
+            findings
+                .iter()
+                .all(|finding| finding.status == DataQualityFindingStatus::Open)
+        );
+        assert_scan_source_evidence(&store);
+    }
+}
+
+fn assert_scan_source_evidence(store: &CellStore<NativeEngine>) {
+    let reader = store.read();
     // LAW B alone: INV-1043's one line and its total were both read as 720, so
     // its lines agree with its total; only its booked entry (72.00) does not.
     let both_misread = reader
@@ -1579,34 +1582,4 @@ fn a_changed_ledger_entry_rechecks_the_document_booked_to_it() {
             .is_some(),
         "released once the entry agrees again"
     );
-}
-
-/// The same rows loaded in pages, as `norn dev --load` and hosted bulk loads
-/// deliver them, are caught by the same laws: a law that reads a link
-/// (`total_matches_lines` sums the document's lines) quarantines the 720
-/// invoice whose lines total 72 (LAW-LINK-1 on the page path).
-#[test]
-fn a_page_load_catches_the_dropped_decimal_too() {
-    let store = loaded_by_pages();
-    let reader = store.read();
-    assert!(
-        reader
-            .authoritative_object(MAIN_WORLD, DOCUMENT, "SCAN-INV-1041")
-            .expect("read")
-            .is_some(),
-        "a consistent invoice is admitted"
-    );
-    let caught = reader
-        .object(MAIN_WORLD, DOCUMENT, "SCAN-INV-1042")
-        .expect("read")
-        .expect("raw reads keep the source truth");
-    assert!(
-        reader
-            .observation_is_quarantined(MAIN_WORLD, &caught)
-            .expect("quality")
-    );
-    let findings = reader
-        .observation_findings(MAIN_WORLD, DOCUMENT, "SCAN-INV-1042")
-        .expect("findings");
-    assert_eq!(law_pins(&findings), [LAW, LAW_B], "{findings:#?}");
 }

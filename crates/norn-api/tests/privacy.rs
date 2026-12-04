@@ -333,8 +333,9 @@ fn assert_reveal_sequence(attempts: &[RevealAttempt]) {
 }
 
 #[test]
-fn an_auditor_reveals_with_a_receipt_and_a_viewer_is_refused() {
+fn reveal_sequences_bind_the_first_allowed_request() {
     use RevealAttempt::{AuditorFirstCustomer, AuditorOtherCustomer, Unmarked, Viewer};
+
     assert_reveal_sequence(&[
         AuditorFirstCustomer,
         AuditorFirstCustomer,
@@ -342,21 +343,16 @@ fn an_auditor_reveals_with_a_receipt_and_a_viewer_is_refused() {
         Viewer,
         Unmarked,
     ]);
-}
-
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(24))]
-    #[test]
-    fn reveal_sequences_bind_the_first_allowed_request(
-        attempts in proptest::collection::vec(proptest::sample::select(vec![
-            RevealAttempt::AuditorFirstCustomer,
-            RevealAttempt::AuditorOtherCustomer,
-            RevealAttempt::Viewer,
-            RevealAttempt::Unmarked,
-        ]), 1..=12),
-    ) {
-        assert_reveal_sequence(&attempts);
-    }
+    let attempts = proptest::sample::select(vec![
+        AuditorFirstCustomer,
+        AuditorOtherCustomer,
+        Viewer,
+        Unmarked,
+    ]);
+    let config = proptest::test_runner::Config::with_cases(24);
+    proptest::proptest!(config, |(program in proptest::collection::vec(attempts, 1..=12))| {
+        assert_reveal_sequence(&program);
+    });
 }
 
 #[test]
@@ -447,41 +443,6 @@ fn a_marked_field_is_never_served_clear_from_an_empty_catalog() {
     assert_eq!(document["masked"]["email"]["mode"], "refuse");
     swap_retained_set(&dir, &|set| *set = serde_json::from_str(&held).unwrap());
     assert_eq!(email(&cell, "org_a", "viewer", "c1").0, V::from("•••"));
-}
-
-/// a write that changed only a withheld field is not in the
-/// history: its version, commit and time would tell that a hidden value
-/// changed then. Here the second version changes only the refused email.
-#[test]
-fn a_history_omits_a_write_that_changed_only_a_withheld_field() {
-    let (host, _directory) = host_with(
-        "org_a",
-        &json!({"kind": "refuse"}),
-        Some(&SECRET),
-        &[vec![customer("c1", "Ada", "ada@new.example.com")]],
-    );
-    let history =
-        get_object_history(&host, &scope("org_a"), Some("viewer"), TYPE, "c1", &Mapping).unwrap();
-    let listed: Vec<u64> = history
-        .versions
-        .iter()
-        .map(|version| version.version)
-        .collect();
-    assert_eq!(listed, [1], "{history:#?}");
-    assert_eq!(
-        history.versions[0]
-            .values
-            .as_ref()
-            .and_then(|values| values.get("name")),
-        Some(&V::from("Ada"))
-    );
-    let document = serde_json::to_string(&history).unwrap();
-    for withheld in ["example.com", "\"version\":2,", "\"logicalTime\":3,"] {
-        assert!(
-            !document.contains(withheld),
-            "{withheld} leaked: {document}"
-        );
-    }
 }
 
 /// The documents Studio's privacy walk replays (`fixtures/privacy`), as
@@ -1482,79 +1443,57 @@ fn an_export_never_carries_a_row_committed_after_its_marking_decision() {
 }
 
 /// (bounded within `MAX_HISTORY_SCAN = 1024`): hidden-only writes —
-/// even more than `MAX_HISTORY_VERSIONS` (64) of them — collapse onto the
-/// earliest version that introduced the visible state and never list a
-/// hidden-only boundary write with its commit/time or flip `truncated` to
-/// `true`.
+/// Withheld-only writes collapse to the first public version, including at the
+/// version cap. A visible change still creates a version at its real frontier.
 #[test]
-fn history_collapses_hidden_writes_across_the_version_cutoff() {
-    // Pure trailing hidden writes (> 64, within MAX_HISTORY_SCAN): World 1 has
-    // 70 email-only writes after v1; World 2 has v1 alone. Their full history
-    // JSON is bit-exact identical.
-    let hidden_burst: Vec<Vec<FactWriteRow>> = (1..=70)
-        .map(|step| vec![customer("c1", "Ada", &format!("hidden-{step}@example.com"))])
-        .collect();
-    let (world_one, _dir_one) = host_with(
-        "org_a",
-        &json!({"kind": "refuse"}),
-        Some(&SECRET),
-        &hidden_burst,
-    );
-    let (world_two, _dir_two) = host_with("org_a", &json!({"kind": "refuse"}), Some(&SECRET), &[]);
+fn history_matrix_collapses_only_withheld_writes() {
+    let mask = json!({"kind": "refuse"});
+    let history = |host: &DevHost<NativeEngine>| {
+        get_object_history(host, &scope("org_a"), Some("viewer"), TYPE, "c1", &Mapping).unwrap()
+    };
+    let (control, _directory) = host_with("org_a", &mask, Some(&SECRET), &[]);
+    let baseline = serde_json::to_string(&history(&control)).unwrap();
 
-    let hist_one = get_object_history(
-        &world_one,
-        &scope("org_a"),
-        Some("viewer"),
-        TYPE,
-        "c1",
-        &Mapping,
-    )
-    .unwrap();
-    let hist_two = get_object_history(
-        &world_two,
-        &scope("org_a"),
-        Some("viewer"),
-        TYPE,
-        "c1",
-        &Mapping,
-    )
-    .unwrap();
-    assert_eq!(
-        serde_json::to_string(&hist_one).unwrap(),
-        serde_json::to_string(&hist_two).unwrap(),
-        "70 hidden-only writes crossing the 64-version boundary must collapse to v1"
-    );
-    assert!(!hist_one.truncated);
-    assert_eq!(hist_one.versions.len(), 1);
-    assert_eq!(hist_one.versions[0].version, 1);
-
-    // Mid-history + trailing hidden writes: none of the 80 hidden-only writes
-    // appear in history, and `truncated` stays false.
-    let mut with_hidden = hidden_burst;
-    with_hidden.push(vec![customer("c1", "Ada B.", "hidden-70@example.com")]);
-    for step in 71..=80 {
-        with_hidden.push(vec![customer(
-            "c1",
-            "Ada B.",
-            &format!("hidden-{step}@example.com"),
-        )]);
+    for trailing in [1, 63, 64, 65, 70] {
+        let hidden = |step| vec![customer("c1", "Ada", &format!("hidden-{step}@example.com"))];
+        let commits: Vec<_> = (0..trailing).map(hidden).collect();
+        let (host, _dir) = host_with("org_a", &mask, Some(&SECRET), &commits);
+        let document = history(&host);
+        let wire = serde_json::to_string(&document).unwrap();
+        assert_eq!(wire, baseline, "{trailing} hidden writes");
+        assert!(!document.truncated);
+        assert_eq!(document.versions.len(), 1);
+        assert_eq!(document.versions[0].version, 1);
+        assert_eq!(
+            document.versions[0]
+                .values
+                .as_ref()
+                .and_then(|values| values.get("name")),
+            Some(&V::from("Ada"))
+        );
+        for withheld in ["example.com", "\"version\":2,", "\"logicalTime\":3,"] {
+            assert!(!wire.contains(withheld), "{withheld} leaked: {wire}");
+        }
     }
-    let (host, _dir) = host_with(
-        "org_a",
-        &json!({"kind": "refuse"}),
-        Some(&SECRET),
-        &with_hidden,
-    );
-    let history =
-        get_object_history(&host, &scope("org_a"), Some("viewer"), TYPE, "c1", &Mapping).unwrap();
+
+    let commits: Vec<_> = (0..=80)
+        .map(|step| {
+            vec![customer(
+                "c1",
+                if step < 70 { "Ada" } else { "Ada B." },
+                &format!("hidden-{step}@example.com"),
+            )]
+        })
+        .collect();
+    let (host, _dir) = host_with("org_a", &mask, Some(&SECRET), &commits);
+    let history = history(&host);
     assert_eq!(
         history
             .versions
             .iter()
             .map(|entry| entry.version)
             .collect::<Vec<_>>(),
-        vec![72, 1]
+        [72, 1]
     );
     assert!(!history.truncated);
     let document = serde_json::to_string(&history).unwrap();

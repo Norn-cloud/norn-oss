@@ -2438,7 +2438,7 @@ mod tests {
         use super::super::{EngineAnswer, EngineCall, EngineQuestions, Transport};
         use crate::authz::{AccessRequest, Authorizer, ReadCapability, ReadRequest, read_denied};
         use crate::flow_question::{StepDisclosure, build_answered_output};
-        use crate::host::{ActionCell, DevHost};
+        use crate::host::DevHost;
         use crate::question_routes::{
             AdHocQuestions, QuestionRuntime, QuestionSnapshot, admit_declared, answer_plan_inner,
         };
@@ -2842,104 +2842,56 @@ mod tests {
             (cell, catalog, plan)
         }
 
-        fn seed_ok_only_linked_row(cell: &mut ActionCell<NativeEngine>) {
-            cell.advance_to(LogicalTime::from_millis(1_000));
-            cell.commit(CellCommit {
-                writes: vec![
-                    FactWrite {
-                        key: FactKey::new("demo.Event", "e-ok"),
+        fn linked_commit<E>(include_secret: bool) -> CellCommit<E, JsonObject, JsonObject> {
+            let examples = [
+                ("e-ok", "x-ok", "2026-08-05T12:00:00Z", "10"),
+                ("e-sec", "x-sec", "2026-08-06T12:00:00Z", "25"),
+            ];
+            let selected = examples
+                .into_iter()
+                .take(if include_secret { 2 } else { 1 });
+            let put = |ty, id, prop: &str, value| FactWrite {
+                key: FactKey::new(ty, id),
+                expected: FactVersion(0),
+                mutation: FactMutation::Put {
+                    values: BTreeMap::from([(prop.to_owned(), value)]),
+                },
+            };
+            CellCommit {
+                writes: selected
+                    .clone()
+                    .map(|(event, _, at, _)| {
+                        put("demo.Event", event, "occurred_at", RuntimeValue::from(at))
+                    })
+                    .chain(selected.clone().map(|(_, entry, _, amount)| {
+                        put(
+                            "demo.Entry",
+                            entry,
+                            "amount",
+                            RuntimeValue::Number(amount.parse::<Decimal>().expect("dec")),
+                        )
+                    }))
+                    .collect(),
+                links: selected
+                    .map(|(event, entry, _, _)| LinkWrite {
+                        key: LinkKey::new(
+                            FactKey::new("demo.Entry", entry),
+                            "event",
+                            FactKey::new("demo.Event", event),
+                        ),
                         expected: FactVersion(0),
-                        mutation: FactMutation::Put {
-                            values: BTreeMap::from([(
-                                "occurred_at".to_owned(),
-                                RuntimeValue::from("2026-08-05T12:00:00Z"),
-                            )]),
+                        mutation: LinkMutation::Add {
+                            values: BTreeMap::new(),
                         },
-                    },
-                    FactWrite {
-                        key: FactKey::new("demo.Entry", "x-ok"),
-                        expected: FactVersion(0),
-                        mutation: FactMutation::Put {
-                            values: BTreeMap::from([(
-                                "amount".to_owned(),
-                                RuntimeValue::Number("10".parse::<Decimal>().expect("dec")),
-                            )]),
-                        },
-                    },
-                ],
-                links: vec![LinkWrite {
-                    key: LinkKey::new(
-                        FactKey::new("demo.Entry", "x-ok"),
-                        "event",
-                        FactKey::new("demo.Event", "e-ok"),
-                    ),
-                    expected: FactVersion(0),
-                    mutation: LinkMutation::Add {
-                        values: BTreeMap::new(),
-                    },
-                }],
+                    })
+                    .collect(),
                 ..CellCommit::empty()
-            })
-            .expect("seed ok-only commit");
+            }
         }
 
         fn seed_linked_rows(cell: &mut TestCell) {
-            let put = |ty: &str, id: &str, values| FactWrite {
-                key: FactKey::new(ty, id),
-                expected: FactVersion(0),
-                mutation: FactMutation::Put { values },
-            };
-            let add_link = |src: &str, target: &str| LinkWrite {
-                key: LinkKey::new(
-                    FactKey::new("demo.Entry", src),
-                    "event",
-                    FactKey::new("demo.Event", target),
-                ),
-                expected: FactVersion(0),
-                mutation: LinkMutation::Add {
-                    values: BTreeMap::new(),
-                },
-            };
             cell.advance_to(LogicalTime::from_millis(1_000));
-            cell.commit(CellCommit {
-                writes: vec![
-                    put(
-                        "demo.Event",
-                        "e-ok",
-                        BTreeMap::from([(
-                            "occurred_at".to_owned(),
-                            RuntimeValue::from("2026-08-05T12:00:00Z"),
-                        )]),
-                    ),
-                    put(
-                        "demo.Event",
-                        "e-sec",
-                        BTreeMap::from([(
-                            "occurred_at".to_owned(),
-                            RuntimeValue::from("2026-08-06T12:00:00Z"),
-                        )]),
-                    ),
-                    put(
-                        "demo.Entry",
-                        "x-ok",
-                        BTreeMap::from([(
-                            "amount".to_owned(),
-                            RuntimeValue::Number("10".parse::<Decimal>().expect("dec")),
-                        )]),
-                    ),
-                    put(
-                        "demo.Entry",
-                        "x-sec",
-                        BTreeMap::from([(
-                            "amount".to_owned(),
-                            RuntimeValue::Number("25".parse::<Decimal>().expect("dec")),
-                        )]),
-                    ),
-                ],
-                links: vec![add_link("x-ok", "e-ok"), add_link("x-sec", "e-sec")],
-                ..CellCommit::empty()
-            })
-            .expect("seed commit");
+            cell.commit(linked_commit(true)).expect("seed commit");
         }
 
         #[test]
@@ -2987,43 +2939,35 @@ mod tests {
                 watermarks: BTreeMap::new(),
             };
 
-            // 1. Whole-type linked target `demo.Event` denied.
-            let type_transport = LinkedTransport::new(schema_pin.clone(), Membership::Inline);
-            let on_engine = EngineQuestions::new(&inner, &type_transport, &scope);
-            let mut type_gate = |row: &ObjectRecord, role: RowVisibilityRole| {
-                let is_linked = match role {
-                    RowVisibilityRole::Grain | RowVisibilityRole::GrainProbe => false,
-                    RowVisibilityRole::LinkedTarget | RowVisibilityRole::LinkedTargetProbe => true,
+            for deny_type in [true, false] {
+                let transport = LinkedTransport::new(schema_pin.clone(), Membership::Inline);
+                let on_engine = EngineQuestions::new(&inner, &transport, &scope);
+                let mut gate = |row: &ObjectRecord, role: RowVisibilityRole| {
+                    let denied = if deny_type {
+                        matches!(
+                            role,
+                            RowVisibilityRole::LinkedTarget | RowVisibilityRole::LinkedTargetProbe
+                        ) && row.object_type == "demo.Event"
+                    } else {
+                        role == RowVisibilityRole::LinkedTarget && row.id == "e-sec"
+                    };
+                    Ok(!denied)
                 };
-                Ok(!(is_linked && row.object_type == "demo.Event"))
-            };
-            let type_res = on_engine
-                .evaluate(cell.store(), &plan, context.clone(), &mut type_gate)
-                .expect("linked-target whole-type denial falls back to exact evaluation");
-            assert_eq!(type_res.engine, Engine::Cell);
-            assert_eq!(type_transport.evaluate_calls.load(Ordering::SeqCst), 0);
-            assert_eq!(type_res.rows, std::collections::BTreeMap::new());
-            assert_eq!(type_res.unlinked, 2);
-
-            // 2. ALL_MEMBERS granted on `demo.Event`, but row-level predicate denies `e-sec`.
-            let row_transport = LinkedTransport::new(schema_pin, Membership::Inline);
-            let on_engine_row = EngineQuestions::new(&inner, &row_transport, &scope);
-            let mut row_gate = |row: &ObjectRecord, role: RowVisibilityRole| {
-                Ok(!(role == RowVisibilityRole::LinkedTarget && row.id == "e-sec"))
-            };
-            let row_res = on_engine_row
-                .evaluate(cell.store(), &plan, context, &mut row_gate)
-                .expect("row-level target denial falls back to exact evaluation");
-            assert_eq!(row_res.engine, Engine::Cell);
-            assert_eq!(row_transport.evaluate_calls.load(Ordering::SeqCst), 1);
-            assert_eq!(row_res.rows.len(), 1);
-            assert_eq!(row_res.unlinked, 1);
-            assert!(
-                row_res
-                    .rows
-                    .values()
-                    .all(|r| r.members.contains_key("x-ok"))
-            );
+                let result = on_engine
+                    .evaluate(cell.store(), &plan, context.clone(), &mut gate)
+                    .expect("exact fallback");
+                assert_eq!(result.engine, Engine::Cell);
+                let (calls, unlinked, rows) = if deny_type { (0, 2, 0) } else { (1, 1, 1) };
+                assert_eq!(transport.evaluate_calls.load(Ordering::SeqCst), calls);
+                assert_eq!(result.unlinked, unlinked);
+                assert_eq!(result.rows.len(), rows);
+                assert!(
+                    result
+                        .rows
+                        .values()
+                        .all(|row| row.members.contains_key("x-ok"))
+                );
+            }
         }
 
         struct UnconditionalAllowAllAuthz {
@@ -3155,133 +3099,86 @@ mod tests {
         }
 
         #[test]
-        fn row_conditional_linked_target_never_bypasses_verification_via_compact_sidecar() {
+        fn linked_target_authority_matrix_uses_exact_rows_within_bound() {
             let scope = CellScope {
                 org_id: "org_demo".to_owned(),
                 environment_id: "dev".to_owned(),
             };
-            // Above exact scan bound: row-conditional policy on `demo.Event` (even with
-            // unconditional `demo.Entry` and `ALL_MEMBERS` allowed by `read()`) must NOT
-            // dispatch compact sidecar evaluation and must fail closed (`bound_exceeded`).
-            let (defs_hi, catalog_hi, plan_hi) = linked_plan_fixture_bounded(1);
-            let host_hi = seeded_host(&defs_hi, &scope, RowConditionalEventAuthz);
-            let schema_pin_hi = host_hi
-                .cell()
-                .expect("cell")
-                .store()
-                .analytics_table("demo.Entry")
-                .expect("table")
-                .pin;
-            let inner_hi = StubAdHoc(catalog_hi);
-            let transport_hi = LinkedTransport::new(schema_pin_hi, Membership::Compact);
-            let on_engine_hi = EngineQuestions::new(&inner_hi, &transport_hi, &scope);
-            let refusal = answer_plan_inner(
-                &host_hi,
-                &on_engine_hi,
-                "viewer@demo",
-                "q.linked_entries",
-                &plan_hi,
-                &[7_u8; 32],
-                None,
-                false,
-            )
-            .err()
-            .expect("row-conditional linked target must not return compact sidecar answer");
-            assert_eq!(transport_hi.evaluate_calls.load(Ordering::SeqCst), 0);
-            assert_eq!(refusal.code, "core.compute.bound_exceeded");
-
-            // Within exact scan bound: falls back to exact cell engine and hides `e-sec`.
-            let (defs_lo, catalog_lo, plan_lo) = linked_plan_fixture_bounded(100);
-            let host_lo = seeded_host(&defs_lo, &scope, RowConditionalEventAuthz);
-            let schema_pin_lo = host_lo
-                .cell()
-                .expect("cell")
-                .store()
-                .analytics_table("demo.Entry")
-                .expect("table")
-                .pin;
-            let inner_lo = StubAdHoc(catalog_lo);
-            let transport_lo = LinkedTransport::new(schema_pin_lo, Membership::Compact);
-            let on_engine_lo = EngineQuestions::new(&inner_lo, &transport_lo, &scope);
-            let eval = answer_plan_inner(
-                &host_lo,
-                &on_engine_lo,
-                "viewer@demo",
-                "q.linked_entries",
-                &plan_lo,
-                &[7_u8; 32],
-                None,
-                false,
-            )
-            .expect("within-bound row-conditional query falls back to exact cell verification");
-            assert_eq!(transport_lo.evaluate_calls.load(Ordering::SeqCst), 0);
-            let live = eval.disclosed.live().expect("live result");
-            assert_eq!(live.engine, Engine::Cell);
-            assert_eq!(live.rows.len(), 1);
-            assert_eq!(live.unlinked, 1);
-            assert!(live.rows.values().all(|r| r.members.contains_key("x-ok")));
-        }
-
-        #[test]
-        fn row_conditional_linked_target_with_allowed_rows_answers_cleanly_via_exact_engine() {
-            let (defs, catalog, plan) = linked_plan_fixture();
-            let scope = CellScope {
-                org_id: "org_demo".to_owned(),
-                environment_id: "dev".to_owned(),
-            };
-            let store =
-                CellStore::open_in_memory(Model::from_definitions(&defs, &[]).expect("model"))
+            for (bound, hidden_row, membership) in [
+                (1, true, Membership::Compact),
+                (100, true, Membership::Compact),
+                (100, false, Membership::Inline),
+            ] {
+                let (defs, catalog, plan) = linked_plan_fixture_bounded(bound);
+                let host = if hidden_row {
+                    seeded_host(&defs, &scope, RowConditionalEventAuthz)
+                } else {
+                    let store = CellStore::open_in_memory(
+                        Model::from_definitions(&defs, &[]).expect("model"),
+                    )
                     .expect("store");
-            let host = DevHost::from_store(store, scope.clone(), |cmd| cmd.payload.clone())
-                .expect("host")
-                .with_authorizer(RowConditionalEventAuthz);
-            {
-                let mut cell = host.cell().expect("cell");
-                seed_ok_only_linked_row(&mut cell);
-            }
-            let schema_pin = host
-                .cell()
-                .expect("cell")
-                .store()
-                .analytics_table("demo.Entry")
-                .expect("table")
-                .pin;
-            let inner = StubAdHoc(catalog);
-            for for_step in [false, true] {
-                let transport = LinkedTransport::new(schema_pin.clone(), Membership::Inline);
-                let on_engine = EngineQuestions::new(&inner, &transport, &scope);
-                let eval = answer_plan_inner(
-                    &host,
-                    &on_engine,
-                    "viewer@demo",
-                    "q.linked_entries",
-                    &plan,
-                    &[7_u8; 32],
-                    None,
-                    for_step,
-                )
-                .expect("linked-time evaluation succeeds via exact engine");
-                assert_eq!(transport.evaluate_calls.load(Ordering::SeqCst), 0);
-                assert!(
-                    eval.all_values_authorized,
-                    "non-unconditional linked probe must not poison linked_denied (for_step={for_step})"
-                );
-                assert_eq!(eval.evidence.disclosure, StepDisclosure::Clear);
-                let live = eval.disclosed.live().expect("live result");
-                assert_eq!(live.engine, Engine::Cell);
-                assert_eq!(live.rows.len(), 1);
-                assert_eq!(live.unlinked, 0);
-                assert!(live.rows.values().all(|r| r.members.contains_key("x-ok")));
-                let outcome =
-                    build_answered_output("q.linked_entries", live).expect("answered output");
-                assert!(
-                    matches!(
-                        &outcome,
-                        StepOutcome::Output(out)
-                            if out.get("status").and_then(RuntimeValue::as_str) == Some("Answered")
-                    ),
-                    "expected Answered outcome, got {outcome:?}"
-                );
+                    let host = DevHost::from_store(store, scope.clone(), |cmd| cmd.payload.clone())
+                        .expect("host")
+                        .with_authorizer(RowConditionalEventAuthz);
+                    {
+                        let mut cell = host.cell().expect("cell");
+                        cell.advance_to(LogicalTime::from_millis(1_000));
+                        cell.commit(linked_commit(false))
+                            .expect("seed ok-only commit");
+                    }
+                    host
+                };
+                let schema_pin = host
+                    .cell()
+                    .expect("cell")
+                    .store()
+                    .analytics_table("demo.Entry")
+                    .expect("table")
+                    .pin;
+                let inner = StubAdHoc(catalog);
+                for for_step in [false, true] {
+                    let transport = LinkedTransport::new(schema_pin.clone(), membership);
+                    let on_engine = EngineQuestions::new(&inner, &transport, &scope);
+                    let eval = answer_plan_inner(
+                        &host,
+                        &on_engine,
+                        "viewer@demo",
+                        "q.linked_entries",
+                        &plan,
+                        &[7_u8; 32],
+                        None,
+                        for_step,
+                    );
+                    assert_eq!(transport.evaluate_calls.load(Ordering::SeqCst), 0);
+                    if bound == 1 {
+                        assert_eq!(
+                            eval.err().expect("above exact bound").code,
+                            "core.compute.bound_exceeded"
+                        );
+                        continue;
+                    }
+                    let eval = eval.expect("within-bound exact fallback");
+                    let live = eval.disclosed.live().expect("live");
+                    assert_eq!(live.engine, Engine::Cell);
+                    assert_eq!(live.rows.len(), 1);
+                    assert_eq!(live.unlinked, u64::from(hidden_row));
+                    assert!(
+                        live.rows
+                            .values()
+                            .all(|row| row.members.contains_key("x-ok"))
+                    );
+                    if !hidden_row {
+                        assert!(eval.all_values_authorized);
+                        assert_eq!(eval.evidence.disclosure, StepDisclosure::Clear);
+                        let outcome = build_answered_output("q.linked_entries", live)
+                            .expect("answered output");
+                        assert!(
+                            matches!(&outcome, StepOutcome::Output(out)
+                                if out.get("status").and_then(RuntimeValue::as_str) == Some("Answered")),
+                            "{outcome:?}"
+                        );
+                    }
+                }
             }
         }
 

@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use norn_api::host::DevHost;
 use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
@@ -38,6 +38,34 @@ pub(crate) struct FaultEngine {
     inner: NativeEngine,
     fail_cursor_write: Arc<AtomicBool>,
     fail_ledger_write: Arc<AtomicBool>,
+    one_shot_count: Option<Arc<AtomicUsize>>,
+}
+
+impl FaultEngine {
+    pub(crate) fn one_shot(
+        inner: NativeEngine,
+        fail_ledger_write: Arc<AtomicBool>,
+        count: Arc<AtomicUsize>,
+    ) -> Self {
+        Self {
+            inner,
+            fail_cursor_write: Arc::new(AtomicBool::new(false)),
+            fail_ledger_write,
+            one_shot_count: Some(count),
+        }
+    }
+
+    fn fail_ledger_write(&self) -> bool {
+        if let Some(count) = &self.one_shot_count {
+            if self.fail_ledger_write.swap(false, Ordering::AcqRel) {
+                count.fetch_add(1, Ordering::AcqRel);
+                return true;
+            }
+            false
+        } else {
+            self.fail_ledger_write.load(Ordering::Acquire)
+        }
+    }
 }
 
 impl SqlEngine for FaultEngine {
@@ -47,7 +75,7 @@ impl SqlEngine for FaultEngine {
                 "injected fault immediately before cursor persistence".to_owned(),
             ));
         }
-        if self.fail_ledger_write.load(Ordering::Acquire) && sql.contains("_norn_ledger") {
+        if sql.contains("_norn_ledger") && self.fail_ledger_write() {
             return Err(CellError::Engine(
                 "injected fault after cursor commit during canonical processing".to_owned(),
             ));
@@ -112,6 +140,7 @@ pub(crate) fn faultable_host(
         inner,
         fail_cursor_write: Arc::clone(&fail_cursor_write),
         fail_ledger_write: Arc::clone(&fail_ledger_write),
+        one_shot_count: None,
     };
     let mut store =
         CellStore::from_engine(engine, model.clone()).map_err(|error| error.to_string())?;

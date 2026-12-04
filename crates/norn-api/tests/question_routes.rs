@@ -366,98 +366,53 @@ fn trace_query(lineage: &str) -> TraceQuery {
 }
 
 #[test]
-fn unauthorized_answers_and_traces_have_identical_403s_before_resolution() {
+fn question_scope_and_principal_matrix_keeps_denials_opaque_before_resolution() {
     let (host, runtime) = configured(Mode::Live);
     let baseline = fixture_answer(&host, None, &runtime).expect_err("anonymous");
     let bytes = serde_json::to_vec(&baseline).expect("wire");
-    for actor in [None, Some("unknown"), Some("metadata")] {
-        for query in [
-            scope(),
-            ScopeQuery::default(),
-            ScopeQuery {
-                org_id: Some("foreign".into()),
-                environment_id: Some("dev".into()),
-            },
+    let foreign_org = ScopeQuery {
+        org_id: Some("foreign".into()),
+        ..scope()
+    };
+    let foreign_env = ScopeQuery {
+        environment_id: Some("foreign".into()),
+        ..scope()
+    };
+    for (query, matching) in [
+        (scope(), true),
+        (ScopeQuery::default(), false),
+        (foreign_org, false),
+        (foreign_env, false),
+    ] {
+        let trace = TraceQuery {
+            org_id: query.org_id.clone(),
+            environment_id: query.environment_id.clone(),
+            ..TraceQuery::default()
+        };
+        for (actor, population) in [
+            (None, false),
+            (Some("unknown"), false),
+            (Some("metadata"), false),
+            (Some("reader"), true),
+            (Some("mixed"), true),
+            (Some("auditor"), true),
         ] {
-            let denied =
-                get_answer(&host, &query, actor, "guessed-question", &runtime).expect_err("denied");
-            assert_eq!(denied.status, 403);
-            assert_eq!(serde_json::to_vec(&denied).expect("wire"), bytes);
-            let trace = TraceQuery {
-                org_id: query.org_id,
-                environment_id: query.environment_id,
-                ..TraceQuery::default()
-            };
-            let denied = fixture_trace(&host, &trace, actor, &runtime)
-                .expect_err("denied before missing trace coordinates");
-            assert_eq!(denied.status, 403);
-            assert_eq!(serde_json::to_vec(&denied).expect("wire"), bytes);
+            if matching && population {
+                continue;
+            }
+            for question in [QUESTION, "guessed-question"] {
+                let answer =
+                    get_answer(&host, &query, actor, question, &runtime).expect_err("denied");
+                let trace = get_numeric_trace(&host, &trace, actor, question, &runtime)
+                    .expect_err("denied");
+                for refusal in [answer, trace] {
+                    assert_eq!(refusal.status, 403);
+                    assert_eq!(serde_json::to_vec(&refusal).expect("wire"), bytes);
+                }
+            }
         }
     }
     assert_eq!(runtime.resolved.load(Ordering::SeqCst), 0);
-    for query in [
-        ScopeQuery::default(),
-        ScopeQuery {
-            org_id: Some("foreign".into()),
-            environment_id: Some("dev".into()),
-        },
-    ] {
-        assert_eq!(
-            get_answer(&host, &query, Some("reader"), QUESTION, &runtime)
-                .expect_err("scope")
-                .status,
-            403
-        );
-    }
-    assert_eq!(runtime.resolved.load(Ordering::SeqCst), 0);
-}
-
-#[test]
-fn live_answers_and_traces_apply_current_independent_population_and_disclosure_grants() {
-    let (host, runtime) = configured(Mode::Live);
-    let answer = fixture_answer(&host, Some("reader"), &runtime).expect("live");
-    let answer = answer.live().expect("live");
-    assert_eq!(answer.freshness, Freshness::Exact);
-    assert_eq!(answer.rows[WEEK].value.expect("ratio").canonical(), "0.98");
-    assert!(
-        serde_json::to_string(&answer)
-            .expect("exact JSON")
-            .contains("\"value\":0.98")
-    );
-    let query = trace_query(&answer.lineage_ref);
-    let restricted =
-        fixture_trace(&host, &query, Some("reader"), &runtime).expect("restricted trace");
-    assert_eq!(restricted.contributions.len(), 4);
-    assert!(restricted.contributions.iter().all(|c| c.restricted
-        && c.values.is_none()
-        && c.fact_digest.is_none()
-        && matches!(
-            c.source,
-            norn_cell::compute::lineage::ContributionSource::Restricted
-        )));
-    let audited = fixture_answer(&host, Some("auditor"), &runtime).expect("audited");
-    let audited = audited.live().expect("live");
-    let trace = fixture_trace(
-        &host,
-        &trace_query(&audited.lineage_ref),
-        Some("auditor"),
-        &runtime,
-    )
-    .expect("auditor");
-    assert!(trace.contributions.iter().all(|c| !c.restricted
-        && c.values.is_some()
-        && c.fact_digest.is_some()
-        && matches!(
-            c.source,
-            norn_cell::compute::lineage::ContributionSource::Unavailable
-        )));
-    let partial = fixture_answer(&host, Some("partial"), &runtime).expect("visible population");
-    let partial = partial.live().expect("live");
-    assert_eq!(partial.rows[WEEK].members.len(), 3);
-    assert!(
-        fixture_trace(&host, &query, Some("partial"), &runtime).is_err(),
-        "a different population cannot reuse the old result pin"
-    );
 }
 
 #[test]
@@ -764,147 +719,6 @@ fn amounts_on_the_wire(document: &impl serde::Serialize) -> Vec<serde_json::Valu
     found
 }
 
-/// DATA-VALUES-1: per-member amounts are row values. Population alone shows
-/// who is counted and the bucket's aggregate, never a member's amounts, in the
-/// answer or the trace; Values on every member shows them, and they sum to the
-/// totals the answer already discloses.
-#[test]
-fn member_amounts_are_values_and_follow_the_values_grant() {
-    let (host, runtime) = configured(Mode::Live);
-    let live = |actor| {
-        fixture_answer(&host, Some(actor), &runtime)
-            .expect("answer")
-            .live()
-            .expect("live")
-            .clone()
-    };
-    let trace = |actor, answer: &norn_cell::compute::QueryResult| {
-        fixture_trace(
-            &host,
-            &trace_query(&answer.lineage_ref),
-            Some(actor),
-            &runtime,
-        )
-        .expect("trace")
-    };
-    let (reader, auditor) = (live("reader"), live("auditor"));
-    // The aggregate is the answer's grant and is the same for both.
-    for (bucket, row) in &auditor.rows {
-        assert_eq!(reader.rows[bucket].totals, row.totals, "{bucket}");
-        assert_eq!(reader.rows[bucket].value, row.value, "{bucket}");
-        assert_eq!(
-            reader.rows[bucket].members.keys().collect::<Vec<_>>(),
-            row.members.keys().collect::<Vec<_>>()
-        );
-    }
-    // Population only: members are listed and restricted, with no amounts anywhere.
-    let viewer_trace = trace("reader", &reader);
-    assert!(
-        reader
-            .rows
-            .values()
-            .flat_map(|row| row.members.values())
-            .all(|m| m.restricted && m.amounts.is_none())
-    );
-    assert!(
-        viewer_trace
-            .contributions
-            .iter()
-            .all(|c| c.restricted && c.amounts.is_none() && c.values.is_none())
-    );
-    for document in [
-        amounts_on_the_wire(&reader),
-        amounts_on_the_wire(&viewer_trace),
-    ] {
-        assert!(
-            !document.is_empty() && document.iter().all(serde_json::Value::is_null),
-            "{document:?}"
-        );
-    }
-    // Values on every member: amounts are present and sum to the disclosed totals.
-    let audited_trace = trace("auditor", &auditor);
-    assert!(
-        auditor
-            .rows
-            .values()
-            .flat_map(|row| row.members.values())
-            .all(|m| !m.restricted && m.amounts.is_some())
-    );
-    assert!(
-        audited_trace
-            .contributions
-            .iter()
-            .all(|c| !c.restricted && c.amounts.is_some())
-    );
-    // The trace's amounts are the answer's member amounts, member by member.
-    for contribution in &audited_trace.contributions {
-        assert_eq!(
-            contribution.amounts,
-            auditor.rows[WEEK].members[&contribution.fact.key].amounts
-        );
-    }
-    for contribution in &viewer_trace.contributions {
-        assert_eq!(
-            contribution.amounts,
-            reader.rows[WEEK].members[&contribution.fact.key].amounts
-        );
-    }
-}
-
-/// One restricted member withholds every amount in its bucket, so it does not
-/// follow from the totals minus the others; buckets without one keep theirs.
-#[test]
-fn one_restricted_member_withholds_its_whole_bucket() {
-    let (host, runtime) = configured(Mode::Live);
-    let mixed = fixture_answer(&host, Some("mixed"), &runtime).expect("answer");
-    let mixed = mixed.live().expect("live");
-    let (hidden, open): (Vec<_>, Vec<_>) = mixed
-        .rows
-        .values()
-        .partition(|row| row.members.contains_key("SYN-MELT-15-1"));
-    assert_eq!(hidden.len(), 1);
-    let bucket = hidden[0];
-    assert!(bucket.members.values().all(|m| m.amounts.is_none()));
-    assert!(
-        bucket
-            .members
-            .iter()
-            .all(|(id, m)| m.restricted == (id == "SYN-MELT-15-1"))
-    );
-    assert!(
-        open.iter()
-            .flat_map(|row| row.members.values())
-            .all(|m| !m.restricted && m.amounts.is_some())
-    );
-    let trace = fixture_trace(
-        &host,
-        &trace_query(&mixed.lineage_ref),
-        Some("mixed"),
-        &runtime,
-    )
-    .expect("trace");
-    assert!(trace.contributions.iter().all(|c| c.amounts.is_none()));
-    assert_eq!(
-        trace.contributions.iter().filter(|c| c.restricted).count(),
-        1
-    );
-    // In the trace's embedded answer too, only the hidden member's bucket is withheld.
-    assert!(
-        trace.result.rows[WEEK]
-            .members
-            .values()
-            .all(|m| m.amounts.is_none())
-    );
-    assert!(
-        trace
-            .result
-            .rows
-            .iter()
-            .filter(|(key, _)| key.as_str() != WEEK)
-            .all(|(_, row)| row.members.values().all(|m| m.amounts.is_some()))
-    );
-}
-
 fn value_tokens(document: &impl serde::Serialize) -> String {
     serde_json::to_string(document).expect("wire")
 }
@@ -916,73 +730,6 @@ fn carries(wire: &str, token: &str) -> bool {
             .iter()
             .any(|after| wire.contains(&format!("{before}{token}{after}")))
     })
-}
-
-/// (1): in a bucket where the reader lacks Values on any member, no
-/// value-bearing field of any member reaches the wire, in the answer or the
-/// trace. A member's property cannot be reconstructed from the totals minus
-/// the others, because no other member's property is there.
-#[test]
-fn a_mixed_bucket_discloses_no_member_value_from_which_the_hidden_one_follows() {
-    let (host, runtime) = configured(Mode::Live);
-    let live = |actor| {
-        fixture_answer(&host, Some(actor), &runtime)
-            .expect("answer")
-            .live()
-            .expect("live")
-            .clone()
-    };
-    let (mixed, auditor) = (live("mixed"), live("auditor"));
-    let trace = fixture_trace(
-        &host,
-        &trace_query(&mixed.lineage_ref),
-        Some("mixed"),
-        &runtime,
-    )
-    .expect("trace");
-    assert_eq!(trace.contributions.len(), 4);
-    assert!(
-        trace
-            .contributions
-            .iter()
-            .all(|c| c.amounts.is_none() && c.values.is_none() && c.fact_digest.is_none())
-    );
-    assert_eq!(
-        trace.contributions.iter().filter(|c| c.restricted).count(),
-        1
-    );
-    // Not one member property of the bucket, visible or hidden, appears anywhere.
-    let audited = fixture_trace(
-        &host,
-        &trace_query(&auditor.lineage_ref),
-        Some("auditor"),
-        &runtime,
-    )
-    .expect("auditor trace");
-    let wire = format!(
-        "{}{}",
-        value_tokens(&mixed.rows[WEEK]),
-        value_tokens(&trace)
-    );
-    for contribution in &audited.contributions {
-        for (property, value) in contribution.values.as_ref().expect("auditor values") {
-            let token = serde_json::to_string(value).expect("token");
-            assert!(
-                !carries(&wire, &token),
-                "{}.{property} = {token} on the wire",
-                contribution.fact.key
-            );
-        }
-        let digest = contribution.fact_digest.as_deref().expect("auditor digest");
-        assert!(
-            !wire.contains(digest),
-            "{} digest on the wire",
-            contribution.fact.key
-        );
-    }
-    // The aggregate stays: four members meet the default minimum of three.
-    assert!(!mixed.rows[WEEK].suppressed);
-    assert_eq!(mixed.rows[WEEK].totals, auditor.rows[WEEK].totals);
 }
 
 /// a historical answer names its cutoff commit. Its receipt hash commits
@@ -1117,213 +864,231 @@ struct Chain {
     live: LedgerHead,
 }
 
-/// (B3): `revision.hash` is the unkeyed ledger chain hash. A reader who
-/// saw the K1 head and then reads the K2 answer could hash candidate values
-/// of K2's one restricted `set` event and compare. A reader without
-/// whole-world Values sees the keyed revision handle instead, in the answer
-/// and in the trace's embedded answer, stable per revision; no raw ledger hash
-/// appears in either document. That includes `slice`, who reads every row's
-/// values but holds no collection grant. A whole-world reader keeps the raw head.
+/// Live traces and historical answers disclose raw ledger identities only
+/// with whole-world authority. Row grants alone are insufficient.
 #[test]
-fn a_live_answer_and_its_trace_withhold_the_ledger_head_from_a_reader_without_values() {
-    let (
-        host,
-        runtime,
-        Chain {
-            predecessor, head, ..
-        },
-    ) = with_value_events(false);
-    let handle = keyed_revision_handle(&HANDLE_KEY, &head.hash);
-    assert_ne!(handle, head.hash);
-    let live = |actor| {
-        fixture_answer(&host, Some(actor), &runtime)
-            .expect("answer")
-            .live()
-            .expect("live")
-            .clone()
-    };
-    let trace = |actor, lineage: &str| {
-        fixture_trace(&host, &trace_query(lineage), Some(actor), &runtime).expect("trace")
-    };
-    for actor in ["reader", "mixed", "slice"] {
-        let answer = live(actor);
-        assert_eq!(answer.revision.hash, handle, "{actor}");
-        assert_eq!(answer.revision.seq, head.seq, "{actor}");
-        assert_eq!(answer.revision.commits, head.commits, "{actor}");
-        assert_eq!(live(actor).revision, answer.revision, "{actor}: stable pin");
-        let traced = trace(actor, &answer.lineage_ref);
-        assert_eq!(traced.result.revision, answer.revision, "{actor}");
-        for document in [
-            serde_json::to_string(&answer).expect("answer document"),
-            serde_json::to_string(&traced).expect("trace document"),
-        ] {
-            assert!(!document.contains(&head.hash), "{actor}: {document}");
-            assert!(!document.contains(&predecessor.hash), "{actor}: {document}");
+fn revision_disclosure_matrix_pins_the_visible_ledger_identity() {
+    for historical in [false, true] {
+        let (
+            host,
+            runtime,
+            Chain {
+                predecessor,
+                head,
+                live,
+            },
+        ) = with_value_events(historical);
+        let handle = keyed_revision_handle(&HANDLE_KEY, &head.hash);
+        assert_ne!(handle, head.hash);
+        for actor in ["reader", "mixed", "slice", "auditor"] {
+            let answer = fixture_answer(&host, Some(actor), &runtime).expect("answer");
+            let unrestricted = actor == "auditor";
+            let expected = LedgerHead {
+                hash: if unrestricted {
+                    head.hash.clone()
+                } else {
+                    handle.clone()
+                },
+                ..head.clone()
+            };
+            let mut raw = vec![head.hash.as_str(), predecessor.hash.as_str()];
+            let mut documents = Vec::new();
+            if historical {
+                let answer = answer.historical().expect("historical");
+                assert_eq!(answer.result.revision, expected, "{actor}");
+                let receipt = runtime.cutoff_receipt.as_deref().expect("K2 receipt");
+                let norn_kernel::World::Historical { commit } = &answer.world else {
+                    panic!("historical world");
+                };
+                if unrestricted {
+                    assert_eq!(commit.0, receipt);
+                }
+                raw.extend([live.hash.as_str(), receipt]);
+                documents.push(value_tokens(answer));
+            } else {
+                let answer = answer.live().expect("live");
+                assert_eq!(answer.revision, expected, "{actor}");
+                let repeat = fixture_answer(&host, Some(actor), &runtime).expect("repeat");
+                assert_eq!(
+                    repeat.live().expect("live").revision,
+                    expected,
+                    "{actor}: stable pin"
+                );
+                let traced = fixture_trace(
+                    &host,
+                    &trace_query(&answer.lineage_ref),
+                    Some(actor),
+                    &runtime,
+                )
+                .expect("trace");
+                assert_eq!(traced.result.revision, expected, "{actor}");
+                documents.extend([value_tokens(answer), value_tokens(&traced)]);
+            }
+            if !unrestricted {
+                for document in &documents {
+                    for identity in &raw {
+                        assert!(!document.contains(identity), "{actor}: {document}");
+                    }
+                }
+            }
         }
     }
-    let audited = live("auditor");
-    assert_eq!(audited.revision, head);
-    assert_eq!(trace("auditor", &audited.lineage_ref).result.revision, head);
 }
 
-/// (B3): a historical answer's revision is the cutoff ledger head, the
-/// same unkeyed chain. A reader without whole-world Values (`slice`
-/// included) sees the keyed revision handle and the keyed receipt handle for
-/// the cutoff commit; neither the cutoff head, its predecessor, the live head
-/// nor the cutoff receipt appears raw. A whole-world reader keeps both raw.
+/// Every role sees the same aggregate until a restricted bucket falls below
+/// the disclosure minimum. Values and provenance are projected independently.
 #[test]
-fn a_historical_answer_withholds_its_cutoff_ledger_head_from_a_reader_without_values() {
-    let (
-        host,
-        runtime,
-        Chain {
-            predecessor,
-            head: cutoff,
-            live: live_head,
-        },
-    ) = with_value_events(true);
-    let receipt = runtime.cutoff_receipt.clone().expect("K2 receipt");
-    let historical = |actor| {
-        fixture_answer(&host, Some(actor), &runtime)
-            .expect("answer")
-            .historical()
-            .expect("historical")
-            .clone()
-    };
-    for actor in ["reader", "mixed", "slice"] {
-        let answer = historical(actor);
-        assert_eq!(
-            answer.result.revision.hash,
-            keyed_revision_handle(&HANDLE_KEY, &cutoff.hash),
-            "{actor}"
-        );
-        assert_eq!(answer.result.revision.seq, cutoff.seq, "{actor}");
-        let document = serde_json::to_string(&answer).expect("document");
-        for raw in [&cutoff.hash, &predecessor.hash, &live_head.hash, &receipt] {
-            assert!(!document.contains(raw.as_str()), "{actor}: {document}");
-        }
-    }
-    let audited = historical("auditor");
-    assert_eq!(audited.result.revision, cutoff);
-    let norn_kernel::World::Historical { commit } = &audited.world else {
-        panic!("historical world")
-    };
-    assert_eq!(commit.0, receipt);
-}
+fn live_disclosure_matrix_projects_each_bucket_and_its_trace() {
+    use norn_cell::compute::lineage::ContributionSource;
 
-/// one commit writes every fixture row, across buckets, and its receipt
-/// hash commits to all of their values and to the ledger head. A reader
-/// without whole-world Values sees the keyed receipt handle on every
-/// contribution, even in a bucket whose members it may all read (`slice`
-/// everywhere, `mixed` outside SYN-MELT-15-1's week), with the members' own
-/// values still disclosed; the raw hash appears nowhere. A whole-world reader
-/// keeps the raw hash.
-#[test]
-fn a_shared_commit_withholds_its_receipt_hash_from_every_bucket_it_wrote() {
-    let (host, runtime) = configured(Mode::Live);
-    let answer = |actor| {
-        fixture_answer(&host, Some(actor), &runtime)
-            .expect("answer")
-            .live()
-            .expect("live")
-            .clone()
-    };
-    let other = answer("auditor")
-        .rows
-        .keys()
-        .find(|bucket| bucket.as_str() != WEEK)
-        .expect("another bucket")
-        .clone();
-    let trace = |actor, bucket: &str| {
-        let lineage = answer(actor).lineage_ref;
-        let query = TraceQuery {
-            bucket: Some(bucket.into()),
-            ..trace_query(&lineage)
+    for mode in [Mode::Live, Mode::Singleton] {
+        let singleton = matches!(mode, Mode::Singleton);
+        let (host, runtime) = configured(mode);
+        let answer = |actor| {
+            fixture_answer(&host, Some(actor), &runtime)
+                .expect("answer")
+                .live()
+                .expect("live")
+                .clone()
         };
-        fixture_trace(&host, &query, Some(actor), &runtime).expect("trace")
-    };
-    let audited = trace("auditor", &other);
-    let raw = audited.contributions[0]
-        .receipt_hash
-        .clone()
-        .expect("whole-world receipt");
-    assert!(
-        audited
-            .contributions
-            .iter()
-            .all(|member| member.receipt_hash.as_deref() == Some(raw.as_str())),
-        "one commit wrote every row"
-    );
-    for (actor, bucket) in [
-        ("slice", WEEK),
-        ("slice", other.as_str()),
-        ("mixed", other.as_str()),
-    ] {
-        let traced = trace(actor, bucket);
-        assert_ne!(traced.contributions, [], "{actor} {bucket}");
-        for member in &traced.contributions {
-            assert!(
-                !member.restricted && member.values.is_some(),
-                "{actor} {bucket}"
-            );
-            assert_eq!(
-                member.receipt_hash.as_deref(),
-                Some(keyed_receipt_handle(&HANDLE_KEY, &raw).as_str()),
-                "{actor} {bucket}"
-            );
+        let trace = |actor, bucket: &str, lineage: &str| {
+            let query = TraceQuery {
+                bucket: Some(bucket.into()),
+                ..trace_query(lineage)
+            };
+            fixture_trace(&host, &query, Some(actor), &runtime).expect("trace")
+        };
+        let auditor = answer("auditor");
+        assert_eq!(auditor.freshness, Freshness::Exact);
+        assert!(auditor.rows.len() > 1);
+        assert_eq!(
+            auditor.rows[WEEK].members.len(),
+            if singleton { 1 } else { 4 }
+        );
+        if !singleton {
+            assert_eq!(auditor.rows[WEEK].value.expect("ratio").canonical(), "0.98");
+            assert!(value_tokens(&auditor).contains("\"value\":0.98"));
         }
-        let wire = serde_json::to_string(&traced).expect("wire");
-        assert!(!wire.contains(&raw), "{actor} {bucket}: {wire}");
+        let mut receipt = None;
+        for (bucket, baseline) in &auditor.rows {
+            let audited = trace("auditor", bucket, &auditor.lineage_ref);
+            assert_eq!(audited.contributions.len(), baseline.members.len());
+            assert!(!baseline.suppressed && baseline.value.is_some());
+            for member in &audited.contributions {
+                assert!(!member.restricted);
+                assert!(
+                    member.amounts.is_some()
+                        && member.values.is_some()
+                        && member.fact_digest.is_some()
+                );
+                assert_eq!(member.amounts, baseline.members[&member.fact.key].amounts);
+                assert!(matches!(member.source, ContributionSource::Unavailable));
+                if !singleton {
+                    let raw = member.receipt_hash.as_deref().expect("raw receipt");
+                    assert_eq!(raw, receipt.get_or_insert_with(|| raw.to_owned()).as_str());
+                }
+            }
+
+            for actor in ["reader", "mixed", "slice"] {
+                let projected = answer(actor);
+                let traced = trace(actor, bucket, &projected.lineage_ref);
+                assert_projected_bucket(
+                    actor,
+                    bucket,
+                    (&projected, &auditor),
+                    (&traced, &audited),
+                    (runtime.min_disclosed, receipt.as_deref()),
+                );
+            }
+        }
+        if !singleton {
+            let partial = answer("partial");
+            assert_eq!(partial.rows[WEEK].members.len(), 3);
+            let reader = answer("reader");
+            let query = trace_query(&reader.lineage_ref);
+            assert!(fixture_trace(&host, &query, Some("partial"), &runtime).is_err());
+        }
     }
 }
 
-/// (2): to a reader lacking Values on any of its members, a bucket with
-/// fewer members than the declared minimum discloses no aggregate: `value`
-/// null, no totals, `suppressed`. A reader with every Values grant sees it, and
-/// buckets at or above the minimum keep their aggregate.
-#[test]
-fn a_bucket_below_the_minimum_is_suppressed_for_a_reader_missing_values() {
-    let (host, runtime) = configured(Mode::Singleton);
-    let live = |actor| {
-        fixture_answer(&host, Some(actor), &runtime)
-            .expect("answer")
-            .live()
-            .expect("live")
-            .clone()
-    };
-    let auditor = live("auditor");
-    assert_eq!(auditor.rows[WEEK].members.len(), 1);
-    assert!(!auditor.rows[WEEK].suppressed && auditor.rows[WEEK].value.is_some());
-    for actor in ["mixed", "reader"] {
-        let answer = live(actor);
-        let row = &answer.rows[WEEK];
-        assert!(row.suppressed, "{actor}");
-        assert!(row.value.is_none() && row.totals.is_empty(), "{actor}");
-        assert!(row.members.values().all(|m| m.amounts.is_none()), "{actor}");
+fn assert_projected_bucket(
+    actor: &str,
+    bucket: &str,
+    (projected, auditor): (
+        &norn_cell::compute::QueryResult,
+        &norn_cell::compute::QueryResult,
+    ),
+    (traced, audited): (
+        &norn_api::privacy::DisclosedTrace,
+        &norn_api::privacy::DisclosedTrace,
+    ),
+    (minimum, receipt): (usize, Option<&str>),
+) {
+    use norn_cell::compute::lineage::ContributionSource;
+
+    let row = &projected.rows[bucket];
+    let baseline = &auditor.rows[bucket];
+    let restricted = |id: &str| actor == "reader" || (actor == "mixed" && id == "SYN-MELT-15-1");
+    let withhold = baseline.members.keys().any(|id| restricted(id));
+    let suppress = withhold && baseline.members.len() < minimum;
+    assert!(
+        row.members.keys().eq(baseline.members.keys()),
+        "{actor} {bucket}"
+    );
+    assert_eq!(row.suppressed, suppress, "{actor} {bucket}");
+    if suppress {
+        assert!(row.value.is_none() && row.totals.is_empty());
         let wire = serde_json::to_value(row).expect("wire");
         assert_eq!(wire["value"], serde_json::Value::Null);
-        assert_eq!(wire["suppressed"], serde_json::Value::Bool(true));
-        // The week the moved members joined has seven: its aggregate stays.
-        for (bucket, other) in answer.rows.iter().filter(|(key, _)| key.as_str() != WEEK) {
-            assert!(
-                !other.suppressed && !other.totals.is_empty(),
-                "{actor} {bucket}"
+        assert_eq!(wire["suppressed"], true);
+    } else {
+        assert_eq!(row.value, baseline.value, "{actor} {bucket}");
+        assert_eq!(row.totals, baseline.totals, "{actor} {bucket}");
+    }
+    for (id, member) in &row.members {
+        assert_eq!(member.restricted, restricted(id), "{actor} {id}");
+        assert_eq!(member.amounts.is_none(), withhold, "{actor} {id}");
+    }
+    assert_eq!(traced.result.rows, projected.rows);
+    assert_eq!(traced.contributions.len(), baseline.members.len());
+    for contribution in &traced.contributions {
+        let id = &contribution.fact.key;
+        assert_eq!(contribution.restricted, restricted(id), "{actor} {id}");
+        assert_eq!(contribution.amounts, row.members[id].amounts);
+        assert_eq!(contribution.values.is_none(), withhold, "{actor} {id}");
+        assert_eq!(contribution.fact_digest.is_none(), withhold, "{actor} {id}");
+        if actor == "reader" {
+            assert!(matches!(
+                contribution.source,
+                ContributionSource::Restricted
+            ));
+        }
+        if !withhold && let Some(raw) = receipt {
+            assert_eq!(
+                contribution.receipt_hash.as_deref(),
+                Some(keyed_receipt_handle(&HANDLE_KEY, raw).as_str())
             );
         }
-        let trace = fixture_trace(
-            &host,
-            &trace_query(&answer.lineage_ref),
-            Some(actor),
-            &runtime,
-        )
-        .expect("trace");
-        assert!(trace.result.rows[WEEK].suppressed && trace.result.rows[WEEK].value.is_none());
-        assert!(
-            trace
-                .contributions
-                .iter()
-                .all(|c| c.amounts.is_none() && c.values.is_none())
-        );
+    }
+    let trace_wire = value_tokens(traced);
+    if let Some(raw) = receipt {
+        assert!(!trace_wire.contains(raw), "{actor} {bucket}");
+    }
+    if actor == "mixed" && bucket == WEEK && receipt.is_some() {
+        let wire = format!("{}{trace_wire}", value_tokens(row));
+        for member in &audited.contributions {
+            for value in member.values.as_ref().expect("auditor values").values() {
+                let token = value_tokens(value);
+                assert!(!carries(&wire, &token), "{actor} {bucket}: {token}");
+            }
+            let digest = member.fact_digest.as_deref().expect("auditor digest");
+            assert!(!wire.contains(digest), "{actor} {bucket}: {digest}");
+        }
+    }
+    if actor == "reader" {
+        for amounts in [amounts_on_the_wire(projected), amounts_on_the_wire(traced)] {
+            assert!(!amounts.is_empty() && amounts.iter().all(serde_json::Value::is_null));
+        }
     }
 }
 
@@ -1712,79 +1477,7 @@ fn seed_then_delete_marked_rows(store: &mut CellStore, scope: &str) -> norn_cell
     cutoff
 }
 
-/// S2: a deleted row keeps its labelled versions. A source labelled
-/// every conversion's `metal` (`pii.contact`), then every conversion was
-/// deleted, so no live row carries the label and the live check passes. An
-/// as-of answer at the cutoff before the delete, and a live trace as answered
-/// at that frontier, would group or filter by the retained labelled values;
-/// both refuse with `question.marked_history`. The current answer, which
-/// reads no deleted row, is still served.
-#[test]
-fn a_historical_question_on_a_deleted_labelled_field_is_refused() {
-    let (mut store, base, mut context) = fixture();
-    context.scope = physical().key();
-    context.world = norn_cell::MAIN_WORLD.into();
-    install_runtime_marking(&mut store, &context.scope);
-    let labelled = seed_then_delete_marked_rows(&mut store, &context.scope);
-    let historical = asof_plan(&store, &base, "2026-10-26T00:00:00Z");
-    let host = question_host(store);
-    let runtime = |plan: &QuestionPlan, cutoff| Runtime {
-        cutoff,
-        ..Runtime::new(plan.clone(), context.clone())
-    };
-    let at_cutoff = runtime(
-        &historical,
-        Some(KnowledgeCutoff {
-            recorded_at: LogicalTime::from_millis(labelled.body.logical_time),
-            frontier: labelled.body.commit_seq,
-        }),
-    );
-    let refused = fixture_answer(&host, Some("reader"), &at_cutoff)
-        .expect_err("the as-of answer reads the deleted labelled values");
-    assert_eq!(
-        (refused.status, refused.code.as_str()),
-        (422, norn_api::question_routes::MARKED_HISTORY),
-        "{refused:?}"
-    );
-    assert!(
-        refused
-            .diagnostics
-            .iter()
-            .any(|d| d.code == norn_api::question_routes::MARKED_HISTORY),
-        "{refused:?}"
-    );
-
-    let live = runtime(&base, None);
-    let mut answered = trace_query("any");
-    answered.known_as_of = Some(labelled.body.commit_seq);
-    answered.now_ms = Some(labelled.body.logical_time);
-    let traced = fixture_trace(&host, &answered, Some("reader"), &live)
-        .expect_err("a trace as answered before the delete reads the labelled values");
-    assert_eq!(
-        traced.code,
-        norn_api::question_routes::MARKED_HISTORY,
-        "{traced:?}"
-    );
-
-    assert!(
-        fixture_answer(&host, Some("reader"), &live).is_ok(),
-        "the current answer reads no deleted row"
-    );
-}
-
-/// S2a: a metric's default filter is a predicate on row values too.
-/// The question neither groups nor filters by anything; its sums carry
-/// `metal = gold` as their metrics' default, the only predicate it reads. Every conversion's `metal` was
-/// labelled and then deleted, so the as-of total at the cutoff before the
-/// delete would still reveal whether a deleted labelled value matched. It
-/// refuses with `question.marked_history`, pointing at the default filter.
-#[test]
-fn a_historical_sum_whose_default_filter_reads_a_deleted_labelled_field_is_refused() {
-    let (mut store, base, mut context) = fixture();
-    context.scope = physical().key();
-    context.world = norn_cell::MAIN_WORLD.into();
-    install_runtime_marking(&mut store, &context.scope);
-    let labelled = seed_then_delete_marked_rows(&mut store, &context.scope);
+fn historical_default_filter(store: &CellStore, base: &QuestionPlan) -> QuestionPlan {
     let gold: Vec<norn_ir::metric::MetricFilter> = serde_json::from_value(serde_json::json!(
         [{"path":{"property":"metal"},"operator":"eq","value":"gold"}]
     ))
@@ -1801,37 +1494,69 @@ fn a_historical_sum_whose_default_filter_reads_a_deleted_labelled_field_is_refus
     question.freshness = norn_ir::metric::FreshnessPolicy::AsOf {
         at: norn_ir::UtcTimestamp("2026-10-26T00:00:00Z".into()),
     };
-    let historical = admit_on(&store, &definitions, &question);
+    let historical = admit_on(store, &definitions, &question);
     assert!(
         historical.question().dimensions.is_empty()
             && historical.question().filters.is_empty()
             && historical.sums().iter().all(|sum| sum.filters == gold),
         "the predicate is the metrics' default, not the question's"
     );
-    let host = question_host(store);
-    let at_cutoff = Runtime {
-        cutoff: Some(KnowledgeCutoff {
-            recorded_at: LogicalTime::from_millis(labelled.body.logical_time),
-            frontier: labelled.body.commit_seq,
-        }),
-        ..Runtime::new(historical, context)
+    historical
+}
+
+/// Both explicit and metric-default predicates are fenced at the cutoff,
+/// even though the current answer serves after deleting the marked rows.
+#[test]
+fn historical_filter_matrix_fences_deleted_marked_values() {
+    use norn_api::question_routes::MARKED_HISTORY;
+    let (mut store, base, mut context) = fixture();
+    context.scope = physical().key();
+    context.world = norn_cell::MAIN_WORLD.into();
+    install_runtime_marking(&mut store, &context.scope);
+    let receipt = seed_then_delete_marked_rows(&mut store, &context.scope);
+    let plans = [
+        (asof_plan(&store, &base, "2026-10-26T00:00:00Z"), None),
+        (
+            historical_default_filter(&store, &base),
+            Some("/norn/defaultFilters/0"),
+        ),
+    ];
+    let cutoff = KnowledgeCutoff {
+        recorded_at: LogicalTime::from_millis(receipt.body.logical_time),
+        frontier: receipt.body.commit_seq,
     };
-    let refused = fixture_answer(&host, Some("reader"), &at_cutoff)
-        .expect_err("the as-of total reads the deleted labelled values");
-    assert_eq!(
-        (refused.status, refused.code.as_str()),
-        (422, norn_api::question_routes::MARKED_HISTORY),
-        "{refused:?}"
-    );
-    assert!(
-        refused.diagnostics.iter().any(|d| {
-            d.code == norn_api::question_routes::MARKED_HISTORY
-                && d.span
+    let host = question_host(store);
+    for (plan, expected_pointer) in plans {
+        let runtime = Runtime {
+            cutoff: Some(cutoff),
+            ..Runtime::new(plan, context.clone())
+        };
+        let denied = fixture_answer(&host, Some("reader"), &runtime)
+            .expect_err("the cutoff filter sees a deleted marked field");
+        assert_eq!(
+            (denied.status, denied.code.as_str()),
+            (422, MARKED_HISTORY),
+            "{denied:?}"
+        );
+        assert!(
+            denied.diagnostics.iter().any(|d| d.code == MARKED_HISTORY
+                && expected_pointer.is_none_or(|pointer| d
+                    .span
                     .as_ref()
-                    .is_some_and(|span| span.pointer.ends_with("/norn/defaultFilters/0"))
-        }),
-        "{refused:?}"
-    );
+                    .is_some_and(|span| span.pointer.ends_with(pointer)))),
+            "{denied:?}"
+        );
+    }
+    let live = Runtime::new(base, context);
+    let trace = TraceQuery {
+        known_as_of: Some(receipt.body.commit_seq),
+        now_ms: Some(receipt.body.logical_time),
+        ..trace_query("any")
+    };
+    let denied = fixture_trace(&host, &trace, Some("reader"), &live)
+        .expect_err("a trace at the retained frontier sees deleted marked data");
+    assert_eq!(denied.code, MARKED_HISTORY);
+    assert!(fixture_answer(&host, Some("reader"), &live).is_ok());
 }
 
 /// PRIVACY-4 at answer time. `metal` declares no marking, so admission admits
