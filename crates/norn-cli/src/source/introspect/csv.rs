@@ -67,6 +67,7 @@ pub(in crate::source) fn read_delimited(
             name,
             native_type: String::new(),
             scalar,
+            decimal_scale: None,
             nullable,
             sample_nulls: u32::try_from(rows.len().saturating_sub(present.len())).ok(),
             literals,

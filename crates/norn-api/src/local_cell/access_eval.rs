@@ -94,6 +94,16 @@ fn record_match(rule: &PolicyRule, stage: &EvalStage<'_>) {
     });
 }
 
+#[cfg(feature = "scenario-harness")]
+fn record_rule_denied(rule: &PolicyRule, reason: &'static str) {
+    use super::explore_trace::{AuthzTrace, record};
+    record(|| AuthzTrace::RuleDenied {
+        policy_id: rule.policy_id.clone(),
+        rule_id: rule.rule_id.clone(),
+        reason,
+    });
+}
+
 /// Admitted `AccessIR` permit rules for governed actions and entity reads.
 #[derive(Debug, Default)]
 pub(super) struct PolicySnapshot {
@@ -304,7 +314,22 @@ impl PolicySnapshot {
         stage: &EvalStage<'_>,
         allow_slice: bool,
     ) -> Result<bool, Refusal> {
-        if self.fail_closed || !actor.is_valid() {
+        if self.fail_closed {
+            #[cfg(feature = "scenario-harness")]
+            super::explore_trace::record_denied(
+                "local policy snapshot is fail-closed",
+                Some(actor),
+                None,
+            );
+            return Err(read_denied());
+        }
+        if !actor.is_valid() {
+            #[cfg(feature = "scenario-harness")]
+            super::explore_trace::record_denied(
+                "actor identity or roles invalid",
+                Some(actor),
+                None,
+            );
             return Err(read_denied());
         }
         let governing = self.governing(object_type);
@@ -312,18 +337,41 @@ impl PolicySnapshot {
             return Ok(false);
         }
         for governed in governing {
-            let direct_ok = self.reads.get(governed).is_some_and(|rules| {
-                rules
-                    .iter()
-                    .any(|rule| authorize_read_traced(rule, actor, stage, governed))
-            });
-            let slice_ok = allow_slice
-                && self.slice_reads.get(governed).is_some_and(|rules| {
-                    rules
-                        .iter()
-                        .any(|rule| authorize_read_traced(rule, actor, stage, governed))
-                });
-            if !direct_ok && !slice_ok {
+            let empty: &[PolicyRule] = &[];
+            let direct = self.reads.get(governed).map_or(empty, Vec::as_slice);
+            let slice = if allow_slice {
+                self.slice_reads.get(governed).map_or(empty, Vec::as_slice)
+            } else {
+                empty
+            };
+            #[cfg(feature = "scenario-harness")]
+            let mut last_reason = "no matching AccessIR read rule satisfied";
+            #[cfg(feature = "scenario-harness")]
+            let mut denied_rules: Vec<(&PolicyRule, &'static str)> = Vec::new();
+            let mut allowed = false;
+            for rule in direct.iter().chain(slice.iter()) {
+                match authorize_read_traced(rule, actor, stage, governed) {
+                    Ok(()) => {
+                        allowed = true;
+                        break;
+                    }
+                    #[cfg(feature = "scenario-harness")]
+                    Err(reason) => {
+                        last_reason = reason;
+                        denied_rules.push((rule, reason));
+                    }
+                    #[cfg(not(feature = "scenario-harness"))]
+                    Err(_) => {}
+                }
+            }
+            if !allowed {
+                #[cfg(feature = "scenario-harness")]
+                {
+                    for (rule, reason) in denied_rules {
+                        record_rule_denied(rule, reason);
+                    }
+                    super::explore_trace::record_denied(last_reason, Some(actor), None);
+                }
                 return Err(read_denied());
             }
         }
@@ -390,38 +438,39 @@ impl PolicySnapshot {
         stage: &EvalStage<'_>,
     ) -> Result<(), String> {
         if self.fail_closed {
+            #[cfg(feature = "scenario-harness")]
+            super::explore_trace::record_denied(
+                "local policy snapshot is fail-closed",
+                Some(actor),
+                None,
+            );
             return Err(format!(
                 "{}: local policy snapshot is fail-closed",
                 codes::AUTHZ_DENIED
             ));
         }
         if !actor.is_valid() {
+            #[cfg(feature = "scenario-harness")]
+            super::explore_trace::record_denied(
+                "actor identity or roles invalid",
+                Some(actor),
+                None,
+            );
             return Err(codes::AUTHZ_DENIED.to_owned());
         }
         if let Some(rules) = self.governed.get(action_id) {
-            if rules.is_empty() {
-                return Err(format!(
-                    "{}: no matching AccessIR permit rule for `{action_id}`",
-                    codes::AUTHZ_DENIED
-                ));
-            }
-            let mut last_reason = "no matching AccessIR rule satisfied";
-            for rule in rules {
-                match authorize_action_traced(rule, actor, stage) {
-                    Ok(()) => return Ok(()),
-                    Err(reason) => last_reason = reason,
-                }
-            }
-            return Err(format!("{}: {last_reason}", codes::AUTHZ_DENIED));
+            return authorize_governed_action(rules, actor, action_id, stage);
         }
         if let EvalStage::Kernel {
             cell_scope,
             request_scope,
             ..
         } = stage
+            && let Err(reason) = kernel_scope_matches_cell(cell_scope, request_scope)
         {
-            kernel_scope_matches_cell(cell_scope, request_scope)
-                .map_err(|reason| format!("{}: {reason}", codes::AUTHZ_DENIED))?;
+            #[cfg(feature = "scenario-harness")]
+            super::explore_trace::record_denied(reason, Some(actor), None);
+            return Err(format!("{}: {reason}", codes::AUTHZ_DENIED));
         }
         if actor.has_any(&["member", "admin", "owner"]) {
             #[cfg(feature = "scenario-harness")]
@@ -438,6 +487,12 @@ impl PolicySnapshot {
             }
             Ok(())
         } else {
+            #[cfg(feature = "scenario-harness")]
+            super::explore_trace::record_denied(
+                "actor lacks required role for ungoverned action",
+                Some(actor),
+                None,
+            );
             Err(codes::AUTHZ_DENIED.to_owned())
         }
     }
@@ -747,6 +802,43 @@ fn eval_rule_as(
     Ok(())
 }
 
+fn authorize_governed_action(
+    rules: &[PolicyRule],
+    actor: &LocalActor,
+    action_id: &str,
+    stage: &EvalStage<'_>,
+) -> Result<(), String> {
+    if rules.is_empty() {
+        #[cfg(feature = "scenario-harness")]
+        super::explore_trace::record_denied("no matching AccessIR permit rule", Some(actor), None);
+        return Err(format!(
+            "{}: no matching AccessIR permit rule for `{action_id}`",
+            codes::AUTHZ_DENIED
+        ));
+    }
+    let mut last_reason = "no matching AccessIR rule satisfied";
+    #[cfg(feature = "scenario-harness")]
+    let mut denied_rules: Vec<(&PolicyRule, &'static str)> = Vec::new();
+    for rule in rules {
+        match authorize_action_traced(rule, actor, stage) {
+            Ok(()) => return Ok(()),
+            Err(reason) => {
+                last_reason = reason;
+                #[cfg(feature = "scenario-harness")]
+                denied_rules.push((rule, reason));
+            }
+        }
+    }
+    #[cfg(feature = "scenario-harness")]
+    {
+        for (rule, reason) in denied_rules {
+            record_rule_denied(rule, reason);
+        }
+        super::explore_trace::record_denied(last_reason, Some(actor), None);
+    }
+    Err(format!("{}: {last_reason}", codes::AUTHZ_DENIED))
+}
+
 fn authorize_action_traced(
     rule: &PolicyRule,
     actor: &LocalActor,
@@ -763,11 +855,9 @@ fn authorize_read_traced(
     actor: &LocalActor,
     stage: &EvalStage<'_>,
     governed: &str,
-) -> bool {
-    let allowed = eval_rule_as(rule, actor, stage, Some(governed)).is_ok();
+) -> Result<(), &'static str> {
+    eval_rule_as(rule, actor, stage, Some(governed))?;
     #[cfg(feature = "scenario-harness")]
-    if allowed {
-        record_match(rule, stage);
-    }
-    allowed
+    record_match(rule, stage);
+    Ok(())
 }

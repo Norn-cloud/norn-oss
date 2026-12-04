@@ -458,6 +458,8 @@ impl LocalCell {
         body: &str,
     ) -> Result<ActionAnswer, Refusal> {
         if actor.is_none_or(|caller| !caller.is_valid()) {
+            #[cfg(feature = "scenario-harness")]
+            explore_trace::record_denied("missing or invalid actor", actor, None);
             return Err(crate::actions::action_denied());
         }
         if self
@@ -466,6 +468,8 @@ impl LocalCell {
             .admit(query.org_id.as_deref(), query.environment_id.as_deref())
             .is_err()
         {
+            #[cfg(feature = "scenario-harness")]
+            explore_trace::record_denied("request scope does not match cell scope", actor, None);
             return Err(crate::actions::action_denied());
         }
         let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
@@ -473,6 +477,8 @@ impl LocalCell {
         // remains the only version in the call's idempotency identity.
         let (_data_version, snapshot) = self.prepare_read()?;
         if snapshot.identity().is_none() {
+            #[cfg(feature = "scenario-harness")]
+            explore_trace::record_denied("policy snapshot unavailable", actor, None);
             return Err(crate::actions::action_denied());
         }
         self.after_action_authority();
@@ -555,12 +561,18 @@ impl LocalCell {
     }
 
     fn admit_read(&self, scope: &ScopeQuery, actor: Option<&LocalActor>) -> Result<(), Refusal> {
-        if actor.is_none_or(|caller| !caller.is_valid())
-            || self
-                .scope()
-                .admit(scope.org_id.as_deref(), scope.environment_id.as_deref())
-                .is_err()
+        if actor.is_none_or(|caller| !caller.is_valid()) {
+            #[cfg(feature = "scenario-harness")]
+            explore_trace::record_denied("missing or invalid actor", actor, None);
+            return Err(crate::authz::read_denied());
+        }
+        if self
+            .scope()
+            .admit(scope.org_id.as_deref(), scope.environment_id.as_deref())
+            .is_err()
         {
+            #[cfg(feature = "scenario-harness")]
+            explore_trace::record_denied("request scope does not match cell scope", actor, None);
             return Err(crate::authz::read_denied());
         }
         Ok(())

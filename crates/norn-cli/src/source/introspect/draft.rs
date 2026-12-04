@@ -1,4 +1,4 @@
-use super::{Reference, Table, singular, snake};
+use super::{Reference, Scalar, Table, singular, snake};
 use norn_ir::entity::{LinkImage, PathMapping};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -159,10 +159,25 @@ pub(in crate::source) fn draft(
         return Err("duplicate native dataset name".into());
     }
     infer_links(&mut tables);
+    let has_decimal = tables.iter().any(|table| {
+        table
+            .columns
+            .iter()
+            .any(|column| column.literals.is_empty() && column.scalar == Scalar::Number)
+    });
+    let mut warnings = vec![
+        "Review inferred keys, enums and link targets before using the mapping drafts.".into(),
+    ];
+    if has_decimal {
+        warnings.push(
+            "Decimal columns default to Norn.decimal(6) unless scale is declared. Review precision, scale and units against the source.".into(),
+        );
+    }
     let mut report = IntrospectReport {
-        typescript: "import { Schema } from \"effect\";\nimport { Norn } from \"@norn/authoring\";\n".into(),
+        typescript:
+            "import { Schema } from \"effect\";\nimport { Norn } from \"@norn/authoring\";\n".into(),
         tables: Vec::new(),
-        warnings: vec!["Review inferred keys, enums and link targets before using the mapping drafts.".into(), "Non-integer numeric columns use Norn.decimal(6). Review precision and scale against the source.".into()],
+        warnings,
     };
     for table in tables {
         let entity = entities.get(&table.name).ok_or("missing entity name")?;
@@ -227,7 +242,7 @@ fn emit(
             .get(&column.name)
             .ok_or("missing property name")?;
         let scalar = if column.literals.is_empty() {
-            column.scalar.expression().to_owned()
+            column.expression().into_owned()
         } else {
             format!("Schema.Literals({})", literal(&column.literals)?)
         };

@@ -197,9 +197,21 @@ impl LocalPolicy {
 impl Authorizer for LocalPolicy {
     fn authorize(&self, request: &AccessRequest<'_>) -> Result<(), Refusal> {
         if request.scope != &self.scope {
+            #[cfg(feature = "scenario-harness")]
+            super::explore_trace::record_denied(
+                "request scope does not match cell scope",
+                current_actor().as_ref(),
+                request.actor,
+            );
             return DenyAll.authorize(request);
         }
         let Some(actor) = Self::active_matching(request.actor) else {
+            #[cfg(feature = "scenario-harness")]
+            super::explore_trace::record_denied(
+                "missing or invalid actor",
+                current_actor().as_ref(),
+                request.actor,
+            );
             return DenyAll.authorize(request);
         };
         let allowed = match &request.operation {
@@ -226,6 +238,14 @@ impl Authorizer for LocalPolicy {
         if allowed {
             Ok(())
         } else {
+            #[cfg(feature = "scenario-harness")]
+            if !matches!(request.operation, Operation::CallAction(_)) {
+                super::explore_trace::record_denied(
+                    "actor lacks required role for operation",
+                    Some(&actor),
+                    None,
+                );
+            }
             DenyAll.authorize(request)
         }
     }
@@ -233,6 +253,12 @@ impl Authorizer for LocalPolicy {
     fn read(&self, request: &ReadRequest<'_>) -> Result<(), Refusal> {
         let Some(actor) = Self::active_matching(Some(&request.access.principal().subject_id))
         else {
+            #[cfg(feature = "scenario-harness")]
+            super::explore_trace::record_denied(
+                "missing or invalid actor",
+                current_actor().as_ref(),
+                Some(&request.access.principal().subject_id),
+            );
             return Err(read_denied());
         };
         let resource = request.access.resource();
@@ -243,6 +269,12 @@ impl Authorizer for LocalPolicy {
             || resource.scope.workspace.is_some()
             || resource.scope.business_unit.is_some()
         {
+            #[cfg(feature = "scenario-harness")]
+            super::explore_trace::record_denied(
+                "request scope does not match cell scope",
+                Some(&actor),
+                None,
+            );
             return Err(read_denied());
         }
         let declared = self.snapshot().authorize_read(
@@ -271,11 +303,27 @@ impl Authorizer for LocalPolicy {
                 record(|| AuthzTrace::UngovernedRoleFallback { role: role.clone() });
             }
         }
-        if allowed { Ok(()) } else { Err(read_denied()) }
+        if allowed {
+            Ok(())
+        } else {
+            #[cfg(feature = "scenario-harness")]
+            super::explore_trace::record_denied(
+                "actor lacks required role for read",
+                Some(&actor),
+                None,
+            );
+            Err(read_denied())
+        }
     }
 
     fn action(&self, request: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
         let Some(actor) = Self::active_matching(Some(request.actor)) else {
+            #[cfg(feature = "scenario-harness")]
+            super::explore_trace::record_denied(
+                "missing or invalid actor",
+                current_actor().as_ref(),
+                Some(request.actor),
+            );
             return Err(ActionDenial::Forbidden {
                 reason: codes::AUTHZ_DENIED.to_owned(),
             });
@@ -292,10 +340,23 @@ impl Authorizer for LocalPolicy {
 
     fn action_read(&self, request: &ActionReadAuthzRequest<'_>) -> Result<(), ActionDenial> {
         let Some(actor) = Self::active_matching(Some(request.actor)) else {
+            #[cfg(feature = "scenario-harness")]
+            super::explore_trace::record_denied(
+                "missing or invalid actor",
+                current_actor().as_ref(),
+                Some(request.actor),
+            );
             return Err(ActionDenial::Invisible);
         };
-        if kernel_scope_matches_cell(&self.scope, request.scope).is_err() {
-            return Err(ActionDenial::Invisible);
+        match kernel_scope_matches_cell(&self.scope, request.scope) {
+            Ok(()) => {}
+            #[cfg(feature = "scenario-harness")]
+            Err(reason) => {
+                super::explore_trace::record_denied(reason, Some(&actor), None);
+                return Err(ActionDenial::Invisible);
+            }
+            #[cfg(not(feature = "scenario-harness"))]
+            Err(_) => return Err(ActionDenial::Invisible),
         }
         let declared = self
             .snapshot()
@@ -318,6 +379,12 @@ impl Authorizer for LocalPolicy {
         if actor.has_any(&["member", "admin", "owner"]) {
             Ok(())
         } else {
+            #[cfg(feature = "scenario-harness")]
+            super::explore_trace::record_denied(
+                "actor lacks required role for slice read",
+                Some(&actor),
+                None,
+            );
             Err(ActionDenial::Invisible)
         }
     }
@@ -327,10 +394,23 @@ impl Authorizer for LocalPolicy {
         request: &ActionReadTypeAuthzRequest<'_>,
     ) -> Result<(), ActionDenial> {
         let Some(actor) = Self::active_matching(Some(request.actor)) else {
+            #[cfg(feature = "scenario-harness")]
+            super::explore_trace::record_denied(
+                "missing or invalid actor",
+                current_actor().as_ref(),
+                Some(request.actor),
+            );
             return Err(ActionDenial::Invisible);
         };
-        if kernel_scope_matches_cell(&self.scope, request.scope).is_err() {
-            return Err(ActionDenial::Invisible);
+        match kernel_scope_matches_cell(&self.scope, request.scope) {
+            Ok(()) => {}
+            #[cfg(feature = "scenario-harness")]
+            Err(reason) => {
+                super::explore_trace::record_denied(reason, Some(&actor), None);
+                return Err(ActionDenial::Invisible);
+            }
+            #[cfg(not(feature = "scenario-harness"))]
+            Err(_) => return Err(ActionDenial::Invisible),
         }
         let snapshot = self.snapshot();
         // Aggregates, link lists and predicate lists read many rows: they need
@@ -343,6 +423,12 @@ impl Authorizer for LocalPolicy {
                 &self.scope,
             )
         {
+            #[cfg(feature = "scenario-harness")]
+            super::explore_trace::record_denied(
+                "actor lacks unconditional full-slice read permission",
+                Some(&actor),
+                None,
+            );
             return Err(ActionDenial::Invisible);
         }
         let declared = snapshot
@@ -364,6 +450,12 @@ impl Authorizer for LocalPolicy {
         if actor.has_any(&["member", "admin", "owner"]) {
             Ok(())
         } else {
+            #[cfg(feature = "scenario-harness")]
+            super::explore_trace::record_denied(
+                "actor lacks required role for slice read",
+                Some(&actor),
+                None,
+            );
             Err(ActionDenial::Invisible)
         }
     }
@@ -459,7 +551,15 @@ impl ObjectAccess for LocalObjectAccess<'_> {
         object_type: &str,
         row: Option<&ObjectRecord>,
     ) -> Result<norn_kernel::authz::AccessRequest, Refusal> {
-        let active = LocalPolicy::active_matching(Some(actor)).ok_or_else(read_denied)?;
+        let Some(active) = LocalPolicy::active_matching(Some(actor)) else {
+            #[cfg(feature = "scenario-harness")]
+            super::explore_trace::record_denied(
+                "missing or invalid actor",
+                current_actor().as_ref(),
+                Some(actor),
+            );
+            return Err(read_denied());
+        };
         let mut relations = BTreeSet::new();
         {
             let cell = self.host.cell()?;

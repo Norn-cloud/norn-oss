@@ -23,6 +23,16 @@ pub(super) enum AuthzTrace {
         role: String,
     },
     UncheckedAction,
+    RuleDenied {
+        policy_id: String,
+        rule_id: String,
+        reason: &'static str,
+    },
+    Denied {
+        reason: String,
+        principal: Option<String>,
+        roles: Vec<String>,
+    },
 }
 
 thread_local! {
@@ -34,6 +44,20 @@ pub(super) fn record(trace: impl FnOnce() -> AuthzTrace) {
         if let Some(traces) = slot.borrow_mut().as_mut() {
             traces.push(trace());
         }
+    });
+}
+
+pub(super) fn record_denied(
+    reason: &str,
+    actor: Option<&super::policy::LocalActor>,
+    principal: Option<&str>,
+) {
+    record(|| AuthzTrace::Denied {
+        reason: reason.to_owned(),
+        principal: actor
+            .map(|caller| caller.user_id.clone())
+            .or_else(|| principal.map(str::to_owned)),
+        roles: actor.map_or_default(|caller| caller.roles.clone()),
     });
 }
 

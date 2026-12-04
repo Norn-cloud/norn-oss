@@ -2,14 +2,16 @@
 
 use std::{fs, path::Path, process::Command};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const DDL: &str = "CREATE TABLE IF NOT EXISTS customers (id BIGINT PRIMARY KEY);
 CREATE TABLE orders (id INTEGER PRIMARY KEY,
   customer_id BIGINT NOT NULL REFERENCES customers(id),
-  status TEXT CHECK (status IN ('new, pending', 'complete')), total DECIMAL(12, 4));
+  status TEXT CHECK (status IN ('new, pending', 'complete')),
+  total DECIMAL(12, 4), tax NUMERIC(16, 2) NOT NULL,
+  ordered_on DATE NOT NULL, created_at DATETIME NOT NULL, updated_at TIMESTAMP);
 ";
 
 const OSSIE: &str = "models:
@@ -55,13 +57,17 @@ fn fixtures(path: &Path) -> Result<()> {
         "id,customer_id,status,total,active\n1,1,\"new, pending\",1.25,true\n2,1,complete,2.50,false\n3,2,complete,,true\n4,1,complete,1.25,false\n5,2,\"new, pending\",2.50,true\n",
     )?;
     fs::write(path.join("schema.sql"), DDL)?;
+    fs::write(
+        path.join("pg.sql"),
+        "CREATE TABLE balances (customer_id BIGINT NOT NULL, period_date DATE NOT NULL, UNIQUE NULLS NOT DISTINCT (customer_id, period_date));",
+    )?;
     fs::write(path.join("schema.yaml"), OSSIE)?;
     let output = Command::new("python3").current_dir(path).args(["-c", r#"
 import sqlite3
 db = sqlite3.connect('source.sqlite')
 db.execute('PRAGMA journal_mode = WAL')
 db.executescript(open('schema.sql').read())
-db.executescript("INSERT INTO customers VALUES (1); INSERT INTO orders VALUES (1, 1, 'complete', 12.34)")
+db.executescript("INSERT INTO customers VALUES (1); INSERT INTO orders VALUES (1, 1, 'complete', 12.34, 1.25, '2026-01-01', '2026-01-01T00:00:00Z', '2026-01-01T01:00:00Z')")
 db.close()
 "#]).output()?;
     assert!(
@@ -79,10 +85,11 @@ fn drafts_compile_check_and_report_deterministically() -> Result<()> {
     fixtures(path)?;
     let sqlite_before = fs::read(path.join("source.sqlite"))?;
     for (input, confidence, samples) in [
-        ("delimited", "candidate", Some(5)),
-        ("schema.sql", "high", None),
-        ("source.sqlite", "high", Some(1)),
-        ("schema.yaml", "high", None),
+        ("delimited", Some("candidate"), Some(5)),
+        ("schema.sql", Some("high"), None),
+        ("source.sqlite", Some("high"), Some(1)),
+        ("schema.yaml", Some("high"), None),
+        ("pg.sql", None, None),
     ] {
         let args = ["source", "introspect", input, "--namespace", "brownfield"];
         let json_args = [args.as_slice(), &["--json"]].concat();
@@ -91,47 +98,53 @@ fn drafts_compile_check_and_report_deterministically() -> Result<()> {
         assert_eq!(json, cli(path, &json_args)?);
         assert_eq!(fs::read_dir(path)?.count(), before);
         let report: Value = serde_json::from_str(&json)?;
-        let typescript = report
-            .get("typescript")
-            .and_then(Value::as_str)
-            .ok_or("missing TypeScript")?;
-        assert_eq!(typescript.trim_end(), cli(path, &args)?.trim_end());
-        assert_eq!(
-            report.pointer("/tables/1/links/0/confidence"),
-            Some(&Value::from(confidence))
-        );
-        assert_eq!(
-            report.pointer("/tables/1/sourceSchema/sampleRows"),
-            Some(&serde_json::json!(samples))
-        );
-        if input != "schema.yaml" {
+        let ts = report["typescript"].as_str().ok_or("missing TypeScript")?;
+        assert_eq!(ts.trim_end(), cli(path, &args)?.trim_end());
+        let ptr = |p| report.pointer(p);
+        if let Some(conf) = confidence {
+            assert_eq!(ptr("/tables/1/links/0/confidence"), Some(&json!(conf)));
             assert_eq!(
-                report.pointer("/tables/1/sourceSchema/columns/2/literals"),
-                Some(&serde_json::json!(["complete", "new, pending"]))
+                ptr("/tables/1/sourceSchema/sampleRows"),
+                Some(&json!(samples))
+            );
+        } else {
+            assert_eq!(ptr("/tables/0/synthesizedIdentity"), Some(&Value::Null));
+            assert_eq!(
+                ptr("/tables/0/sourceSchema/primaryKey"),
+                Some(&json!(["customer_id", "period_date"]))
             );
         }
+        if matches!(input, "delimited" | "schema.sql" | "source.sqlite") {
+            assert_eq!(
+                ptr("/tables/1/sourceSchema/columns/2/literals"),
+                Some(&json!(["complete", "new, pending"]))
+            );
+        }
+        if matches!(input, "schema.sql" | "source.sqlite") {
+            for want in [
+                "Norn.decimal(4)",
+                "Norn.decimal(2)",
+                "Norn.date()",
+                "Norn.timestamp(\"utc\")",
+            ] {
+                assert!(ts.contains(want), "missing {want}:\n{ts}");
+            }
+        }
+        let warn = report["warnings"].to_string().contains("Decimal");
+        assert_eq!(warn, !matches!(input, "schema.yaml" | "pg.sql"));
         cli(path, &[args.as_slice(), &["--out", "draft.ts"]].concat())?;
-        assert_eq!(fs::read_to_string(path.join("draft.ts"))?, typescript);
+        assert_eq!(fs::read_to_string(path.join("draft.ts"))?, ts);
         cli(path, &["fmt", "--check", "draft.ts"])?;
         let scope = ["--org", "org_demo", "--env", "dev"];
-        cli(
-            path,
-            &["compile", "draft.ts", "--org", "org_demo", "--env", "dev"],
-        )?;
+        cli(path, &[["compile", "draft.ts"].as_slice(), &scope].concat())?;
         let check = ["check", "--source", "draft.ts", "--format", "compact"];
-        let report: Value =
+        let checked: Value =
             serde_json::from_str(&cli(path, &[check.as_slice(), &scope].concat())?)?;
-        assert_eq!(report.get("admitted").and_then(Value::as_bool), Some(true));
-        assert!(
-            report
-                .get("diagnostics")
-                .and_then(Value::as_array)
-                .is_some_and(|items| {
-                    items.iter().all(|finding| {
-                        finding.get("severity").and_then(Value::as_str) != Some("error")
-                    })
-                })
-        );
+        assert_eq!(checked["admitted"].as_bool(), Some(true));
+        let ok = checked["diagnostics"]
+            .as_array()
+            .is_some_and(|d| d.iter().all(|f| f["severity"] != "error"));
+        assert!(ok);
     }
     assert_eq!(fs::read(path.join("source.sqlite"))?, sqlite_before);
     Ok(())
