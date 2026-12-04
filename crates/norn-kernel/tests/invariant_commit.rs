@@ -35,13 +35,14 @@ use norn_kernel::{
     commit_action, commit_decision, load_slice,
 };
 use norn_testkit::cell_host::MemoryCell;
+use norn_testkit::expect_test::expect;
 use norn_testkit::hegel::{self, generators as gs};
 use serde_json::{Value, json};
 
 use crate::support::{
     AllowAction, Cell as CommandCell, closed_schema, commit_links, commit_writes,
-    commit_writes_and_links, create_commit, delete_fact, fact_value, main_turn, new_cell,
-    observed_snapshot, put_commit, put_fact, remove_link,
+    commit_writes_and_links, create_commit, delete_fact, main_turn, new_cell, observed_snapshot,
+    put_commit, put_fact, remove_link,
 };
 
 const ITEM: &str = "invariant.Item";
@@ -87,93 +88,92 @@ fn link_domain_type(scale: u32, nested: bool, default: Option<Value>) -> ObjectT
     .unwrap()
 }
 
-#[test]
-fn decimal_and_record_link_values_and_defaults_refuse_atomically() {
-    for nested in [false, true] {
-        for use_default in [false, true] {
-            for (text, valid) in [("1.234", true), ("1.2345", false)] {
-                let wrap = |number: Value| {
-                    if nested {
-                        json!({"amount":number})
-                    } else {
-                        number
-                    }
-                };
-                let value = wrap(serde_json::from_str(text).unwrap());
-                let definition =
-                    link_domain_type(3, nested, use_default.then(|| wrap(json!(text))));
-                let mut cell = new_cell().with_types(vec![definition]);
-                let source = FactKey::new("demo.LinkDomain", "source");
-                let target = FactKey::new("demo.LinkDomain", "target");
-                cell.commit(create_empty_commit([source.clone(), target.clone()]))
-                    .unwrap();
-                let link = LinkKey::new(source.clone(), "related", target.clone());
-                let side = FactKey::new("demo.LinkDomain", "side-effect");
-                let before = (
-                    cell.load(&source).unwrap(),
-                    cell.load(&target).unwrap(),
-                    cell.ledger().len(),
-                );
-                let values = if use_default {
-                    JsonObject::new()
-                } else {
-                    object(json!({"reading":value}))
-                };
-                let result = cell.commit(commit_writes_and_links(
-                    vec![put_fact(
-                        side.clone(),
-                        FactVersion::ABSENT,
-                        JsonObject::new(),
-                    )],
-                    vec![crate::support::add_link(
-                        link.clone(),
-                        FactVersion::ABSENT,
-                        values,
-                    )],
-                ));
-                if valid {
-                    result.expect("representable link domain admits");
-                    assert!(cell.load_link(&link).unwrap().exists());
-                } else {
-                    assert_eq!(
-                        result.expect_err("excess scale refuses").code(),
-                        "commit.effective_values"
-                    );
-                    assert!(!cell.load_link(&link).unwrap().exists());
-                    assert!(!cell.load(&side).unwrap().exists());
-                    assert_eq!(
-                        before,
-                        (
-                            cell.load(&source).unwrap(),
-                            cell.load(&target).unwrap(),
-                            cell.ledger().len()
-                        )
-                    );
-                    assert_eq!(cell.outbox(), []);
-                }
+fn assert_link_admission(
+    definition: ObjectTypeDef,
+    values: JsonObject,
+    expected: Option<&JsonObject>,
+) {
+    let source = FactKey::new(definition.name.as_str(), "source");
+    let target = FactKey::new(definition.name.as_str(), "target");
+    let side = FactKey::new(definition.name.as_str(), "side-effect");
+    let link = LinkKey::new(source.clone(), "related", target.clone());
+    let mut cell = new_cell().with_types(vec![definition]);
+    cell.commit(create_empty_commit([source.clone(), target.clone()]))
+        .unwrap();
+    let endpoint_state = |cell: &CommandCell| [&source, &target].map(|key| cell.load(key).unwrap());
+    let before = endpoint_state(&cell);
+    let result = cell.commit(commit_writes_and_links(
+        vec![put_fact(
+            side.clone(),
+            FactVersion::ABSENT,
+            JsonObject::new(),
+        )],
+        vec![crate::support::add_link(
+            link.clone(),
+            FactVersion::ABSENT,
+            values,
+        )],
+    ));
+    if expected.is_some() {
+        assert_eq!(result.unwrap().written.len(), 1);
+        assert!(cell.load(&side).unwrap().exists());
+        assert_eq!(cell.ledger().len(), 2);
+    } else {
+        assert_eq!(result.unwrap_err().code(), "commit.effective_values");
+        assert!(!cell.load(&side).unwrap().exists());
+        assert_eq!(cell.ledger().len(), 1);
+    }
+    assert_eq!(cell.load_link(&link).unwrap().values.as_ref(), expected);
+    assert_eq!(endpoint_state(&cell), before);
+    assert_eq!(cell.outbox(), []);
+}
+
+fn assert_decimal_link_domain(scale: u32, mantissa: i64, nested: bool, use_default: bool) {
+    for places in [scale, scale + 1] {
+        let places = usize::try_from(places).unwrap();
+        let digits = format!("{mantissa:0>width$}", width = places + 1);
+        let (whole, fraction) = digits.split_at(digits.len() - places);
+        let text = if places == 0 {
+            whole.to_owned()
+        } else {
+            format!("{whole}.{fraction}")
+        };
+        let wrap = |value| {
+            if nested {
+                json!({"amount":value})
+            } else {
+                value
             }
-        }
+        };
+        let number = wrap(serde_json::from_str(&text).unwrap());
+        let definition = link_domain_type(scale, nested, use_default.then(|| wrap(json!(text))));
+        let expected =
+            (places == usize::try_from(scale).unwrap()).then(|| object(json!({"reading":number})));
+        let submitted = if use_default {
+            JsonObject::new()
+        } else {
+            object(json!({"reading":number}))
+        };
+        assert_link_admission(definition, submitted, expected.as_ref());
     }
 }
 
-norn_testkit::proptest::proptest! {
-    #[test]
-    fn generated_link_decimal_domains_enforce_declared_scale(scale in 0_u32..9, mantissa in 1_i64..10000, nested in norn_testkit::proptest::bool::ANY) {
-        let definitions = [link_domain_type(scale, nested, None)];
-        let catalog = TypeCatalog::new(&definitions);
-        let source = ObjectTypeName("demo.LinkDomain".into());
-        let value = |scale: u32| {
-            let places = usize::try_from(scale).unwrap();
-            let digits = format!("{:0>width$}", mantissa * 10 + 1, width = places + 1);
-            let (whole, fraction) = digits.split_at(digits.len() - places);
-            let text = if scale == 0 { whole.to_owned() } else { format!("{whole}.{fraction}") };
-            let number = RuntimeValue::Number(norn_ir::Decimal::parse(&text).unwrap());
-            let reading = if nested { RuntimeValue::Object(BTreeMap::from([("amount".into(), number)])) } else { number };
-            BTreeMap::from([("reading".into(), reading)])
-        };
-        norn_testkit::proptest::prop_assert!(catalog.effective_link_values(&source, "related", &value(scale)).is_ok());
-        norn_testkit::proptest::prop_assert!(catalog.effective_link_values(&source, "related", &value(scale + 1)).is_err());
+#[test]
+fn decimal_link_domains_admit_exact_scale_and_refuse_excess_scale_atomically() {
+    for nested in [false, true] {
+        for use_default in [false, true] {
+            assert_decimal_link_domain(3, 12341, nested, use_default);
+        }
     }
+    hegel::Hegel::new(|tc| {
+        assert_decimal_link_domain(
+            tc.draw(gs::integers::<u32>().max_value(8)),
+            tc.draw(gs::integers::<i64>().min_value(1).max_value(9999)) * 10 + 1,
+            tc.draw(gs::booleans()),
+            tc.draw(gs::booleans()),
+        );
+    })
+    .run();
 }
 
 type ObservationCell = MemoryCell<ObservationEvent, JsonObject, JsonObject>;
@@ -283,63 +283,28 @@ fn season_type() -> ObjectTypeDef {
 
 #[test]
 fn raw_reference_host_validates_and_normalizes_temporal_link_defaults() {
-    for (date, timestamp, valid) in [
-        ("2025-02-29", "2024-02-29T12:30:00+02:30", false),
-        ("2024-02-29", "2025-02-29T12:30:00+02:30", false),
-        ("2024-02-29", "2024-02-29T12:30:00+02:30", true),
-    ] {
-        let definition: ObjectTypeDef = serde_json::from_value(json!({
-            "name": TEMPORAL_ITEM,
-            "links": [{
-                "id": "related", "target": TEMPORAL_ITEM,
-                "cardinality": {"to": "many", "from": "many"},
-                "properties": [
-                    {"id": "day", "type": {"kind": "date"}, "default": date},
-                    {"id": "at", "type": {"kind": "timestamp", "timezone": "offset"},
-                     "default": timestamp}
-                ]
-            }]
-        }))
-        .unwrap();
-        let mut cell = new_cell().with_types(vec![definition]);
-        let source = FactKey::new(TEMPORAL_ITEM, "source");
-        let target = FactKey::new(TEMPORAL_ITEM, "target");
-        cell.commit(create_empty_commit([source.clone(), target.clone()]))
-            .unwrap();
-        let key = LinkKey::new(source.clone(), "related", target.clone());
-        let before = (
-            cell.load(&source).unwrap(),
-            cell.load(&target).unwrap(),
-            cell.ledger().len(),
-        );
-        let result = cell.commit(commit_links(vec![crate::support::add_link(
-            key.clone(),
-            FactVersion::ABSENT,
-            JsonObject::new(),
-        )]));
-        if valid {
-            result.expect("valid temporal defaults are admitted");
-            let values = cell.load_link(&key).unwrap().values.unwrap();
-            assert_eq!(
-                values.get("at"),
-                Some(&RuntimeValue::String("2024-02-29T10:00:00Z".to_owned()))
-            );
-            assert_eq!(
-                values.get("day"),
-                Some(&RuntimeValue::String("2024-02-29".to_owned()))
-            );
-        } else {
-            let refusal = result.expect_err("invalid link defaults refuse atomically");
-            assert_eq!(refusal.code(), "commit.effective_values");
-            assert!(!cell.load_link(&key).unwrap().exists());
-            assert_eq!(
-                before,
-                (
-                    cell.load(&source).unwrap(),
-                    cell.load(&target).unwrap(),
-                    cell.ledger().len()
-                )
-            );
+    for (date, date_ok) in [("2025-02-29", false), ("2024-02-29", true)] {
+        for (timestamp, time_ok) in [
+            ("2025-02-29T12:30:00+02:30", false),
+            ("2024-02-29T12:30:00+02:30", true),
+        ] {
+            let definition = serde_json::from_value(json!({
+                "name": TEMPORAL_ITEM,
+                "links": [{
+                    "id": "related", "target": TEMPORAL_ITEM,
+                    "cardinality": {"to": "many", "from": "many"},
+                    "properties": [
+                        {"id": "day", "type": {"kind": "date"}, "default": date},
+                        {"id": "at", "type": {"kind": "timestamp", "timezone": "offset"}, "default": timestamp}
+                    ]
+                }]
+            })).unwrap();
+            let expected = (date_ok && time_ok).then(|| {
+                object(json!({
+                    "at":"2024-02-29T10:00:00Z", "day":"2024-02-29",
+                }))
+            });
+            assert_link_admission(definition, JsonObject::new(), expected.as_ref());
         }
     }
 }
@@ -632,158 +597,94 @@ fn raw_shared_commit_refuses_invalid_final_state_before_events_or_effects() {
 
 #[test]
 fn temporal_properties_are_checked_on_raw_and_decision_writes_and_observations() {
-    let types = vec![temporal_type()];
+    let types = [temporal_type()];
     let catalog = TypeCatalog::new(&types);
-    let mut cell = new_cell().with_types(types.clone());
+    let row = FactKey::new(TEMPORAL_ITEM, "row");
+    let dates = ["2024-02-29", "2025-02-29"];
+    let times = ["2024-02-29T12:30:00+02:30", "2025-02-29T10:00:00+00:00"];
+    let canonical = "2024-02-29T10:00:00Z";
+    let good = object(json!({"service_date":dates[0], "occurred_at":canonical}));
 
-    for (key_name, date, timestamp, expected_id) in [
-        (
-            "invalid-date",
-            "2025-02-29",
-            "2024-02-28T10:00:00Z",
-            "$property.service_date",
-        ),
-        (
-            "invalid-timestamp",
-            "2024-02-29",
-            "2025-02-29T10:00:00+00:00",
-            "$property.occurred_at",
-        ),
+    let mut findings = Vec::new();
+    for (field, invalid, id) in [
+        ("service_date", dates[1], "$property.service_date"),
+        ("occurred_at", times[1], "$property.occurred_at"),
     ] {
-        let key = FactKey::new(TEMPORAL_ITEM, key_name);
-        let error = cell
-            .commit(create_commit(
-                key.clone(),
-                object(json!({
-                    "service_date": date,
-                    "occurred_at": timestamp
-                })),
-            ))
-            .expect_err("raw invalid temporal writes are refused atomically");
-        assert!(matches!(
-            error,
-            CommitError::InvariantViolation {
-                owner: InvariantOwner::Object(ref owner),
-                ref id,
-                outcome,
-                ..
-            } if owner.as_str() == TEMPORAL_ITEM
-                && id.as_str() == expected_id
-                && outcome.as_ref() == &DataQualityOutcome::NotSatisfied
-        ));
-        assert!(cell.load(&key).unwrap().values.is_none());
-    }
+        let mut values = object(json!({"service_date":dates[0], "occurred_at":times[0]}));
+        values.insert(field.into(), RuntimeValue::from(invalid));
+        let mut native = new_cell().with_types(types.to_vec());
+        let error = native
+            .commit(create_commit(row.clone(), values.clone()))
+            .unwrap_err();
+        assert!(matches!(error, CommitError::InvariantViolation {
+            owner: InvariantOwner::Object(ref owner), id: ref failed, outcome, ..
+        } if owner.as_str() == TEMPORAL_ITEM && failed.as_str() == id
+            && *outcome == DataQualityOutcome::NotSatisfied));
+        assert_eq!(native.ledger(), []);
+        assert!(!native.load(&row).unwrap().exists());
 
-    let canonical_timestamp = "2024-02-29T10:00:00Z";
-    let source_timestamp = "2024-02-29T12:30:00+02:30";
-    let accepted = FactKey::new(TEMPORAL_ITEM, "accepted-offset");
-    cell.commit(create_commit(
-        accepted.clone(),
-        object(json!({
-            "service_date": "2024-02-29",
-            "occurred_at": source_timestamp
-        })),
-    ))
-    .expect("valid leap day and offset timestamp are admitted");
-    assert_eq!(
-        fact_value(&cell, &accepted, "occurred_at").as_ref(),
-        Some(&RuntimeValue::String(canonical_timestamp.to_owned()))
-    );
-
-    let patch_target = FactKey::new(TEMPORAL_ITEM, "decision-patch");
-    cell.commit(create_commit(
-        patch_target.clone(),
-        object(json!({
-            "service_date": "2024-02-29",
-            "occurred_at": canonical_timestamp
-        })),
-    ))
-    .expect("seed valid temporal decision target");
-    let slice = load_slice(&cell, [patch_target.clone()]).unwrap();
-    let refusal = commit_decision(
-        &mut cell,
-        &catalog,
-        &slice,
-        &turn("turn-temporal-patch"),
-        &output(
+        let valid = object(json!({"service_date":dates[0], "occurred_at":times[0]}));
+        native.commit(create_commit(row.clone(), valid)).unwrap();
+        let before = native.load(&row).unwrap();
+        assert_eq!(before.values.as_ref(), Some(&good));
+        let slice = load_slice(&native, [row.clone()]).unwrap();
+        let proposal = output(
             &json!([{
-                "op": "set",
-                "objectType": TEMPORAL_ITEM,
-                "key": patch_target.key,
-                "property": "service_date",
-                "value": "2025-02-29"
+                "op":"set", "objectType":TEMPORAL_ITEM, "key":row.key, "property":field, "value":invalid,
             }]),
             false,
-        ),
-    )
-    .unwrap_err();
-    assert!(matches!(
-        refusal,
-        DecisionRefusal::InvariantViolation {
-            owner: InvariantOwner::Object(ref owner),
-            ref id,
-            outcome,
-            ..
-        } if owner.as_str() == TEMPORAL_ITEM
-            && id.as_str() == "$property.service_date"
-            && outcome.as_ref() == &DataQualityOutcome::NotSatisfied
-    ));
-    assert_eq!(
-        fact_value(&cell, &patch_target, "service_date").as_ref(),
-        Some(&RuntimeValue::String("2024-02-29".to_owned()))
-    );
+        );
+        let error =
+            commit_decision(&mut native, &catalog, &slice, &turn("patch"), &proposal).unwrap_err();
+        assert!(matches!(error, DecisionRefusal::InvariantViolation {
+            owner: InvariantOwner::Object(ref owner), id: ref failed, outcome, ..
+        } if owner.as_str() == TEMPORAL_ITEM && failed.as_str() == id
+            && *outcome == DataQualityOutcome::NotSatisfied));
+        assert_eq!(native.load(&row).unwrap(), before);
 
-    let mut observed: ObservationCell =
-        MemoryCell::new(|_| JsonObject::new()).with_types(types.clone());
-    let key = FactKey::new(TEMPORAL_ITEM, "observed-invalid-date");
-    let slice = load_slice(&observed, [key.clone()]).unwrap();
-    let provenance = source_provenance();
-    let values = object(json!({
-        "service_date": "2025-02-29",
-        "occurred_at": source_timestamp
-    }));
-    commit_observed_snapshot(
-        &mut observed,
-        &catalog,
-        &slice,
-        &turn("turn-temporal-observation"),
-        observed_snapshot(&key, &values, &[], &provenance),
-    )
-    .expect("invalid source date is retained with a quality finding");
-    let stored = observed.load(&key).unwrap().values.unwrap();
-    assert_eq!(
-        stored.get("service_date"),
-        Some(&RuntimeValue::String("2025-02-29".to_owned()))
-    );
-    assert_eq!(
-        stored.get("occurred_at"),
-        Some(&RuntimeValue::String(canonical_timestamp.to_owned()))
-    );
-    assert!(matches!(
-        observed.ledger().last().unwrap().events.iter().find(|event| {
-            matches!(event, ObservationEvent::DataQualityFinding { .. })
-        }),
-        Some(ObservationEvent::DataQualityFinding { fact })
-            if fact.schema_version == 2
-                && fact.rule_ref == (DataQualityRuleRef::Builtin {
-                    id: "norn.temporal.property_validity".to_owned(),
-                    version: "1".to_owned(),
-                })
-                && fact.subjects == vec![DataQualitySubject::new(
-                    ObjectTypeName(TEMPORAL_ITEM.to_owned()),
-                    key.key.clone(),
-                )]
-                && fact.outcome == (DataQualityOutcome::InvalidTemporalObservation {
-                    property: norn_ir::PropertyId("service_date".to_owned()),
-                    value: "2025-02-29".to_owned(),
-                    reason: "must be a valid calendar date in YYYY-MM-DD form".to_owned(),
-                })
-                && fact.provenance
-                    == vec![DataQualityLineage::new(
-                        provenance.clone(),
-                        vec!["turn-temporal-observation".to_owned()],
-                    )]
-    ));
+        let mut observed: ObservationCell =
+            MemoryCell::new(|_| JsonObject::new()).with_types(types.to_vec());
+        let slice = load_slice(&observed, [row.clone()]).unwrap();
+        let provenance = source_provenance();
+        commit_observed_snapshot(
+            &mut observed,
+            &catalog,
+            &slice,
+            &turn("observation"),
+            observed_snapshot(&row, &values, &[], &provenance),
+        )
+        .unwrap();
+        let mut expected = good.clone();
+        expected.insert(field.into(), RuntimeValue::from(invalid));
+        assert_eq!(observed.load(&row).unwrap().values, Some(expected));
+        let retained = last_entry_findings(&observed);
+        let [finding] = retained.as_slice() else {
+            panic!("one temporal validity finding")
+        };
+        assert_eq!(
+            finding.provenance,
+            [DataQualityLineage::new(
+                provenance,
+                vec!["observation".into()]
+            )]
+        );
+        assert_eq!(
+            finding.subjects,
+            [DataQualitySubject::new(
+                row.object_type.clone(),
+                row.key.clone()
+            )]
+        );
+        findings.push(
+            json!({
+                "schema":finding.schema_version, "rule":finding.rule_ref, "outcome":finding.outcome,
+            })
+            .to_string(),
+        );
+    }
+    expect![[r#"
+        {"schema":2,"rule":{"kind":"builtin","id":"norn.temporal.property_validity","version":"1"},"outcome":{"kind":"invalid_temporal_observation","property":"service_date","value":"2025-02-29","reason":"must be a valid calendar date in YYYY-MM-DD form"}}
+        {"schema":2,"rule":{"kind":"builtin","id":"norn.temporal.property_validity","version":"1"},"outcome":{"kind":"invalid_temporal_observation","property":"occurred_at","value":"2025-02-29T10:00:00+00:00","reason":"must be an RFC 3339 date-time with an admitted explicit offset"}}"#]].assert_eq(&findings.join("\n"));
 }
 
 #[test]
@@ -1289,162 +1190,100 @@ fn omitted_nullable_default_is_evaluated_and_observed_value_is_retained() {
     ));
 }
 
-#[test]
-fn numeric_and_referenced_defaults_resolve_canonically_or_fail_closed() {
-    // 1. Direct numeric defaults materialize as exact runtime numbers and satisfy invariants.
-    let direct_type: ObjectTypeDef = serde_json::from_value(json!({
-        "name": "test.NumericDefaults",
-        "properties": [
-            { "id": "amount", "type": {"kind": "integer"}, "default": "1" },
-            { "id": "rate", "type": {"kind": "decimal", "scale": 2}, "default": "12.50" }
-        ],
-        "invariants": [
-            { "id": "positive_amount", "expression": "self.amount == 1", "message": "amount must equal one" },
-            { "id": "exact_rate", "expression": "self.rate == 12.5", "message": "rate must equal twelve point five" }
+fn assert_numeric_defaults(amount: u32, cents: u32, referenced: bool) {
+    let count = json!({"kind":"integer"});
+    let decimal = json!({"kind":"decimal", "scale":2});
+    let property_types: Vec<PropertyTypeDef> = serde_json::from_value(json!([
+        {"name":"shared.count", "type":count}, {"name":"shared.rate", "type":decimal},
+    ]))
+    .unwrap();
+    let rate = format!("{}.{:02}", cents / 100, cents % 100);
+    let [amount_type, rate_type] = if referenced {
+        [
+            json!({"kind":"ref", "name":"shared.count"}),
+            json!({"kind":"ref", "name":"shared.rate"}),
         ]
-    }))
-    .expect("numeric defaults decode");
-    let key = FactKey::new("test.NumericDefaults", "defaults");
-    let mut cell = new_cell().with_types(vec![direct_type]);
-    cell.commit(create_commit(key.clone(), JsonObject::new()))
-        .expect("the invariant evaluator sees exact numeric defaults");
-    let expected_values = JsonObject::from([
+    } else {
+        [count, decimal]
+    };
+    let definition: ObjectTypeDef = serde_json::from_value(json!({
+        "name":"test.NumericDefaults",
+        "properties":[
+            {"id":"amount", "type":amount_type, "default":amount.to_string()},
+            {"id":"rate", "type":rate_type, "default":rate},
+        ],
+        "invariants":[
+            {"id":"exact_amount", "expression":format!("self.amount == {amount}"), "message":"amount mismatch"},
+            {"id":"exact_rate", "expression":format!("self.rate == {rate}"), "message":"rate mismatch"},
+        ],
+    })).unwrap();
+    let key = FactKey::new(definition.name.as_str(), "row");
+    let catalog = TypeCatalog::new([&definition]).with_property_types(&property_types);
+    let expected = JsonObject::from([
+        ("amount".into(), RuntimeValue::from(i64::from(amount))),
         (
-            "amount".to_owned(),
-            RuntimeValue::Number(norn_ir::Decimal::parse("1").unwrap()),
-        ),
-        (
-            "rate".to_owned(),
-            RuntimeValue::Number(norn_ir::Decimal::parse("12.50").unwrap()),
+            "rate".into(),
+            RuntimeValue::Number(norn_ir::Decimal::parse(&rate).unwrap()),
         ),
     ]);
-    assert_eq!(
-        cell.load(&key).unwrap().values,
-        Some(expected_values.clone())
-    );
-
-    // 2. Referenced property-type defaults resolve before invariant evaluation.
-    let property_types: Vec<PropertyTypeDef> = [
-        json!({"name": "shared.count", "type": {"kind": "integer"}}),
-        json!({"name": "shared.rate", "type": {"kind": "decimal", "scale": 2}}),
-    ]
-    .into_iter()
-    .map(|definition| serde_json::from_value(definition).expect("shared type decodes"))
-    .collect();
     assert_eq!(
         norn_checker::check_property_type_defs(&property_types, &BTreeSet::new()),
         []
     );
-    let referenced_type: ObjectTypeDef = serde_json::from_value(json!({
-        "name": "test.ReferencedNumericDefaults",
-        "properties": [
-            { "id": "amount", "type": {"kind": "ref", "name": "shared.count"}, "default": "1" },
-            { "id": "rate", "type": {"kind": "ref", "name": "shared.rate"}, "default": "12.50" }
-        ],
-        "invariants": [
-            { "id": "positive_amount", "expression": "self.amount == 1", "message": "amount must equal one" },
-            { "id": "exact_rate", "expression": "self.rate == 12.5", "message": "rate must equal twelve point five" }
-        ]
-    }))
-    .expect("object type with referenced numeric defaults decodes");
-    let type_name = ObjectTypeName("test.ReferencedNumericDefaults".to_owned());
-    let catalog = TypeCatalog::new(std::slice::from_ref(&referenced_type))
-        .with_property_types(&property_types);
     assert_eq!(
         catalog
-            .effective_object_values(&type_name, &JsonObject::new())
-            .expect("referenced defaults materialize"),
-        expected_values
+            .effective_object_values(&key.object_type, &JsonObject::new())
+            .unwrap(),
+        expected
     );
-    let mut remaining = TurnFuel::new(norn_kernel::invariant_evaluation_budget());
+    let mut budget = TurnFuel::new(norn_kernel::invariant_evaluation_budget());
     assert_eq!(
-        norn_kernel::evaluate_invariants(
-            &catalog,
-            &FactKey::new(type_name.as_str(), "referenced"),
-            &JsonObject::new(),
-            &mut remaining,
-        )
-        .expect("referenced defaults satisfy their invariants"),
+        norn_kernel::evaluate_invariants(&catalog, &key, &JsonObject::new(), &mut budget).unwrap(),
         []
     );
+    let mut cell = new_cell()
+        .with_types(vec![definition])
+        .with_property_types(property_types);
+    cell.commit(create_commit(key.clone(), JsonObject::new()))
+        .unwrap();
+    assert_eq!(cell.load(&key).unwrap().values, Some(expected));
+}
 
-    // 3. Unresolved and cyclic referenced defaults fail closed.
-    let cyclic_props: Vec<PropertyTypeDef> = [
-        json!({"name": "shared.first", "type": {"kind": "ref", "name": "shared.second"}}),
-        json!({"name": "shared.second", "type": {"kind": "ref", "name": "shared.first"}}),
-    ]
-    .into_iter()
-    .map(|definition| serde_json::from_value(definition).expect("cyclic type decodes"))
-    .collect();
-    for (name, ref_name, props) in [
-        ("test.MissingReferenceDefault", "shared.missing", &[][..]),
-        (
-            "test.CyclicReferenceDefault",
-            "shared.first",
-            &cyclic_props[..],
-        ),
+#[test]
+fn numeric_defaults_are_exact_and_missing_or_cyclic_references_fail_closed() {
+    for referenced in [false, true] {
+        assert_numeric_defaults(1, 1250, referenced);
+    }
+    hegel::Hegel::new(|tc| {
+        assert_numeric_defaults(
+            tc.draw(gs::integers::<u32>().max_value(10_000)),
+            tc.draw(gs::integers::<u32>().max_value(1_000_099)),
+            tc.draw(gs::booleans()),
+        );
+    })
+    .run();
+
+    let cyclic: Vec<PropertyTypeDef> = serde_json::from_value(json!([
+        {"name":"shared.first", "type":{"kind":"ref", "name":"shared.second"}},
+        {"name":"shared.second", "type":{"kind":"ref", "name":"shared.first"}},
+    ]))
+    .unwrap();
+    for (name, property_types) in [
+        ("shared.missing", &[][..]),
+        ("shared.first", cyclic.as_slice()),
     ] {
-        let broken_type: ObjectTypeDef = serde_json::from_value(json!({
-            "name": name,
-            "properties": [{
-                "id": "amount",
-                "type": {"kind": "ref", "name": ref_name},
-                "default": "1"
-            }]
+        let definition: ObjectTypeDef = serde_json::from_value(json!({
+            "name":"test.BrokenNumericDefault",
+            "properties":[{"id":"amount", "type":{"kind":"ref", "name":name}, "default":"1"}],
         }))
-        .expect("broken reference fixture decodes");
-        let broken_catalog =
-            TypeCatalog::new(std::slice::from_ref(&broken_type)).with_property_types(props);
+        .unwrap();
+        let catalog = TypeCatalog::new([&definition]).with_property_types(property_types);
         assert!(
-            broken_catalog
-                .effective_object_values(&ObjectTypeName(name.to_owned()), &JsonObject::new())
+            catalog
+                .effective_object_values(&definition.name, &JsonObject::new())
                 .is_err(),
             "{name}"
         );
-    }
-}
-
-norn_testkit::proptest::proptest! {
-    #![proptest_config(norn_testkit::proptest::test_runner::Config::with_cases(32))]
-    #[test]
-    fn numeric_default_invariants_preserve_exact_decimal_values(
-        amount in 0_u32..=10_000,
-        whole in 0_u32..=10_000,
-        frac in 0_u8..100,
-    ) {
-        let amount_str = amount.to_string();
-        let rate_str = format!("{whole}.{frac:02}");
-        let object_type: ObjectTypeDef = serde_json::from_value(json!({
-            "name": "test.PropNumericDefaults",
-            "properties": [
-                { "id": "amount", "type": {"kind": "integer"}, "default": amount_str },
-                { "id": "rate", "type": {"kind": "decimal", "scale": 2}, "default": rate_str }
-            ],
-            "invariants": [
-                { "id": "exact_amount", "expression": format!("self.amount == {amount_str}"), "message": "amount mismatch" },
-                { "id": "exact_rate", "expression": format!("self.rate == {rate_str}"), "message": "rate mismatch" }
-            ]
-        }))
-        .expect("prop numeric defaults decode");
-        let key = FactKey::new("test.PropNumericDefaults", "row");
-        let mut cell = new_cell().with_types(vec![object_type]);
-        let commit_res = cell.commit(create_commit(key.clone(), JsonObject::new()));
-        norn_testkit::proptest::prop_assert!(
-            commit_res.is_ok(),
-            "expected numeric default commit to succeed, got {:?}",
-            commit_res
-        );
-        let expected = JsonObject::from([
-            (
-                "amount".to_owned(),
-                RuntimeValue::Number(norn_ir::Decimal::parse(&amount_str).unwrap()),
-            ),
-            (
-                "rate".to_owned(),
-                RuntimeValue::Number(norn_ir::Decimal::parse(&rate_str).unwrap()),
-            ),
-        ]);
-        norn_testkit::proptest::prop_assert_eq!(cell.load(&key).unwrap().values, Some(expected));
     }
 }
 
@@ -1840,109 +1679,98 @@ fn fuel_fixture_with_class(
     (object_type, values)
 }
 
+const FUEL_BATCH_SIZE: usize = 6;
+
+fn fuel_keys(prefix: &str) -> [FactKey; FUEL_BATCH_SIZE] {
+    std::array::from_fn(|index| FactKey::new(FUEL_ITEM, format!("{prefix}-{index}")))
+}
+
+fn fuel_writes(keys: &[FactKey], values: &JsonObject) -> Vec<FactWrite> {
+    keys.iter()
+        .cloned()
+        .map(|key| put_fact(key, FactVersion::ABSENT, values.clone()))
+        .collect()
+}
+
+fn assert_fuel_refusal<E: 'static>(
+    cell: &MemoryCell<E, JsonObject, JsonObject>,
+    error: &CommitError<std::convert::Infallible>,
+    keys: &[FactKey],
+    prior_entries: usize,
+) {
+    assert_eq!(error.code(), "commit.invariant_budget_exceeded");
+    assert!(
+        matches!(error, CommitError::InvariantBudgetExceeded { limit, .. }
+        if *limit == EvaluationBudget::default().units())
+    );
+    assert_eq!(cell.ledger().len(), prior_entries);
+    for key in keys {
+        assert!(!cell.load(key).unwrap().exists());
+    }
+    assert_eq!(cell.outbox(), []);
+    assert!(cell.timers().is_empty());
+}
+
 #[test]
 fn raw_commit_uses_one_cumulative_invariant_fuel_budget() {
-    const BATCH_SIZE: usize = 6;
-    let fuel_limit = EvaluationBudget::default().units();
-    let (object_type, values) = fuel_fixture(true);
-    let types = vec![object_type];
-    let mut cell: CommandCell = MemoryCell::new(|_| JsonObject::new()).with_types(types);
-    let single = FactKey::new(FUEL_ITEM, "one-evaluation");
-    cell.commit(create_commit(single, values.clone()))
-        .expect("one invariant evaluation fits the per-commit budget");
-
-    let keys: Vec<_> = (0..BATCH_SIZE)
-        .map(|index| FactKey::new(FUEL_ITEM, format!("raw-{index}")))
-        .collect();
-    let prior_entries = cell.ledger().len();
+    let (definition, values) = fuel_fixture(true);
+    let mut cell = new_cell().with_types(vec![definition]);
+    let keys = fuel_keys("raw");
+    cell.commit(create_commit(
+        FactKey::new(FUEL_ITEM, "single"),
+        values.clone(),
+    ))
+    .unwrap();
     let error = cell
         .commit(CellCommit {
-            writes: keys
-                .iter()
-                .cloned()
-                .map(|key| put_fact(key, FactVersion::ABSENT, values.clone()))
-                .collect(),
+            writes: fuel_writes(&keys, &values),
             events: vec![FactEvent::Created {
                 key: keys[0].clone(),
                 values,
             }],
             effects: vec![norn_kernel::Effect::Schedule(norn_kernel::Timer {
-                id: norn_kernel::TimerId("fuel-refusal-timer".to_owned()),
+                id: norn_kernel::TimerId("fuel-refusal-timer".into()),
                 due: LogicalTime::from_millis(1),
                 payload: JsonObject::new(),
             })],
             ..CellCommit::empty()
         })
         .unwrap_err();
-    assert_eq!(error.code(), "commit.invariant_budget_exceeded");
-    assert!(matches!(
-        error,
-        CommitError::InvariantBudgetExceeded { limit, .. } if limit == fuel_limit
-    ));
-    assert_eq!(cell.ledger().len(), prior_entries);
-    for key in keys {
-        assert!(cell.load(&key).unwrap().values.is_none());
-    }
-    assert_eq!(cell.outbox(), []);
-    assert_eq!(cell.timers().len(), 0);
+    assert_fuel_refusal(&cell, &error, &keys, 1);
 }
 
 #[test]
 fn quality_invariants_consume_no_command_fuel_across_raw_decision_and_action_writes() {
-    const BATCH_SIZE: usize = 6;
-    let text_bytes = usize::try_from(EvaluationBudget::default().units() / 10)
-        .expect("fuel fixture fits platform");
-    let (object_type, values) =
-        fuel_fixture_with_class(false, norn_ir::ConstraintClass::Quality, text_bytes);
-    let values_json = json!({
-        "record_id": "fuel-fixture",
-        "payload": "p".repeat(text_bytes),
-        "auxiliary": "a".repeat(text_bytes)
-    });
-    let types = vec![object_type];
-    let catalog = TypeCatalog::new(&types);
-    let mut cell: CommandCell = MemoryCell::new(|_| JsonObject::new()).with_types(types.clone());
+    let bytes = usize::try_from(EvaluationBudget::default().units() / 10).unwrap();
+    let (definition, values) =
+        fuel_fixture_with_class(false, norn_ir::ConstraintClass::Quality, bytes);
+    let definitions = [definition];
+    let catalog = TypeCatalog::new(&definitions);
+    let mut cell = new_cell().with_types(definitions.to_vec());
 
-    let raw_keys: Vec<_> = (0..BATCH_SIZE)
-        .map(|index| FactKey::new(FUEL_ITEM, format!("quality-raw-{index}")))
-        .collect();
-    cell.commit(commit_writes(
-        raw_keys
-            .iter()
-            .cloned()
-            .map(|key| put_fact(key, FactVersion::ABSENT, values.clone()))
-            .collect(),
-    ))
-    .expect("raw command admits quality-invalid data without quality fuel");
-    for key in &raw_keys {
-        assert_eq!(cell.load(key).unwrap().values, Some(values.clone()));
-    }
-
-    let decision_keys: Vec<_> = (0..BATCH_SIZE)
-        .map(|index| FactKey::new(FUEL_ITEM, format!("quality-decision-{index}")))
-        .collect();
-    let decision_facts: Vec<_> = decision_keys
-        .iter()
-        .map(|key| {
-            json!({
-                "op": "create",
-                "objectType": FUEL_ITEM,
-                "key": key.key.clone(),
-                "values": values_json.clone()
-            })
-        })
-        .collect();
-    let slice = load_slice(&cell, []).expect("empty decision slice");
-    commit_decision(
-        &mut cell,
-        &catalog,
-        &slice,
-        &turn("turn-quality-decision-fuel"),
-        &output(&Value::Array(decision_facts), false),
-    )
-    .expect("decision writes admit quality data without quality fuel");
-    for key in &decision_keys {
-        assert_eq!(cell.load(key).unwrap().values, Some(values.clone()));
+    for through_decision in [false, true] {
+        let keys = fuel_keys(if through_decision { "decision" } else { "raw" });
+        if through_decision {
+            let facts = keys.iter().map(|key| {
+                json!({"op":"create", "objectType":FUEL_ITEM, "key":key.key, "values":values})
+            }).collect::<Vec<_>>();
+            let slice = load_slice(&cell, []).unwrap();
+            let proposal = output(&json!(facts), false);
+            commit_decision(
+                &mut cell,
+                &catalog,
+                &slice,
+                &turn("quality-decision"),
+                &proposal,
+            )
+            .unwrap();
+        } else {
+            cell.commit(commit_writes(fuel_writes(&keys, &values)))
+                .unwrap();
+        }
+        for key in keys {
+            assert_eq!(cell.load(&key).unwrap().values.as_ref(), Some(&values));
+        }
     }
 
     let action = invariant_test_action(
@@ -1953,81 +1781,47 @@ fn quality_invariants_consume_no_command_fuel_across_raw_decision_and_action_wri
         &["record_id"],
         false,
     );
+    let mut input = serde_json::to_value(&values).unwrap();
+    input["record_id"] = json!("quality-action");
     let invocation = ActionCall {
         action_artifact_id: "invariant.test.fuel_action",
         object_type: Some(ObjectTypeName(FUEL_ITEM.into())),
-        ..action_call(
-            &action,
-            json!({"record_id":"quality-action","payload":"p".repeat(text_bytes),"auxiliary":"a".repeat(text_bytes)}),
-            "quality-action",
-            "turn-quality-action-fuel",
-        )
+        ..action_call(&action, input, "quality-action", "turn-quality-action-fuel")
     };
-    commit_action(&mut cell, &catalog, &invocation, &AllowAction)
-        .expect("action admits quality data without quality fuel");
+    commit_action(&mut cell, &catalog, &invocation, &AllowAction).unwrap();
     assert!(
         cell.load(&FactKey::new(FUEL_ITEM, "quality-action"))
             .unwrap()
-            .values
-            .is_some()
+            .exists()
     );
 }
 
 #[test]
 fn observed_aggregate_shares_one_invariant_fuel_budget_and_commits_nothing_on_exhaustion() {
-    const BATCH_SIZE: usize = 6;
-    let fuel_limit = EvaluationBudget::default().units();
-    let (object_type, values) = fuel_fixture_with_class(
-        false,
-        norn_ir::ConstraintClass::Quality,
-        usize::try_from(EvaluationBudget::default().units() / 10)
-            .expect("fuel fixture fits platform"),
-    );
-    let types = vec![object_type];
-    let catalog = TypeCatalog::new(&types);
+    let bytes = usize::try_from(EvaluationBudget::default().units() / 10).unwrap();
+    let (definition, values) =
+        fuel_fixture_with_class(false, norn_ir::ConstraintClass::Quality, bytes);
+    let definitions = [definition];
+    let catalog = TypeCatalog::new(&definitions);
     let mut cell: ObservationCell =
-        MemoryCell::new(|_| JsonObject::new()).with_types(types.clone());
-    let provenance = source_provenance();
-    let keys: Vec<_> = (0..BATCH_SIZE)
-        .map(|index| FactKey::new(FUEL_ITEM, format!("observed-{index}")))
-        .collect();
-    let mut writes = Vec::with_capacity(BATCH_SIZE);
-    let mut events = Vec::with_capacity(BATCH_SIZE);
+        MemoryCell::new(|_| JsonObject::new()).with_types(definitions.to_vec());
+    let keys = fuel_keys("observed");
+    let mut aggregate = CellCommit::empty();
     let mut authorization = ObservationAuthorization::empty();
-
+    let provenance = source_provenance();
     for key in &keys {
-        let slice = load_slice(&cell, [key.clone()]).expect("one-key slice");
-        let prepared = prepare_observed_snapshot(
-            &catalog,
-            &slice,
-            &turn("turn-observed-fuel"),
-            observed_snapshot(key, &values, &[], &provenance),
-        )
-        .expect("each object fits the per-commit invariant fuel budget");
-        let (prepared, part_authorization) = prepared.into_parts();
-        assert_eq!(prepared.writes.len(), 1);
-        writes.extend(prepared.writes);
-        events.extend(prepared.events);
-        authorization.merge(part_authorization);
+        let slice = load_slice(&cell, [key.clone()]).unwrap();
+        let snapshot = observed_snapshot(key, &values, &[], &provenance);
+        let prepared =
+            prepare_observed_snapshot(&catalog, &slice, &turn("observed-fuel"), snapshot).unwrap();
+        let (part, authority) = prepared.into_parts();
+        assert_eq!(part.writes.len(), 1);
+        aggregate.writes.extend(part.writes);
+        aggregate.events.extend(part.events);
+        authorization.merge(authority);
     }
-
-    let aggregate: CellCommit<ObservationEvent, JsonObject, JsonObject> = CellCommit {
-        writes,
-        events,
-        ..CellCommit::empty()
-    };
     let error = cell.commit_observed(aggregate, authorization).unwrap_err();
-    assert_eq!(error.code(), "commit.invariant_budget_exceeded");
-    assert!(matches!(
-        error,
-        CommitError::InvariantBudgetExceeded { limit, .. } if limit == fuel_limit
-    ));
-    assert_eq!(cell.ledger(), []);
-    for key in keys {
-        assert!(cell.load(&key).unwrap().values.is_none());
-    }
-    assert_eq!(cell.outbox(), []);
-    assert_eq!(cell.timers().len(), 0);
+    assert_fuel_refusal(&cell, &error, &keys, 0);
 }
 
 #[test]
@@ -3032,7 +2826,7 @@ norn_testkit::proptest::proptest! {
             prop_assert_eq!(result.is_ok(), amount <= 100);
             if let Err(refusal) = result {
                 prop_assert_eq!(refusal.code(), "core.laws.violated");
-                prop_assert!(native.ledger().is_empty());
+                prop_assert_eq!(native.ledger(), []);
             }
         }
     }
@@ -3167,287 +2961,239 @@ fn law_exception(id: &str, overrides: &str, condition: &str) -> Value {
     })
 }
 
+fn amount_law_with_exceptions(exceptions: &[Value]) -> norn_ir::ArtifactEnvelope {
+    let mut law = serde_json::to_value(direct_amount_law()).unwrap();
+    law["payload"]["exceptions"] = json!(exceptions);
+    serde_json::from_value(law).unwrap()
+}
+
+fn amount_values(item_id: &str, amount: i64) -> JsonObject {
+    object(json!({"item_id":item_id, "amount":amount}))
+}
+
 #[test]
-fn law_with_exceptions_folds_nested_overrides_and_is_order_independent() {
-    let base_exceptions = vec![
+fn law_overrides_form_a_truth_table_across_exception_levels_and_declaration_orders() {
+    use norn_kernel::DataQualityRuleClassification::Integrity;
+    use norn_kernel::governing_laws::LawEvaluationError::Violated;
+
+    let types = [quality_item_type()];
+    let exceptions = [
         law_exception("vip", "amount_bounded", "self.item_id == 'vip'"),
         law_exception("too_big", "vip", "self.amount > 1000"),
         law_exception("board_cap", "too_big", "self.amount == 2000"),
         law_exception("exact_150", "amount_bounded", "self.amount == 150"),
     ];
-    for reversed in [false, true] {
-        let mut exceptions = base_exceptions.clone();
-        if reversed {
-            exceptions.reverse();
+    let check = |order: [usize; 4], item: &str, amount| {
+        let exceptions = order.map(|index| exceptions[index].clone());
+        let laws = [amount_law_with_exceptions(&exceptions)];
+        let catalog = TypeCatalog::new(&types).with_governing_laws(&laws);
+        let mut cell = new_cell()
+            .with_types(types.to_vec())
+            .with_governing_laws(laws.to_vec());
+        let key = FactKey::new(ITEM, "row");
+        let values = amount_values(item, amount);
+        let result = cell.commit(create_commit(key.clone(), values));
+        let lifted = amount == 150 || (item == "vip" && (amount <= 1000 || amount == 2000));
+        if amount <= 100 || lifted {
+            assert_eq!(result.unwrap().written.len(), 1);
+            assert!(cell.load(&key).unwrap().exists());
+        } else {
+            let error = result.unwrap_err();
+            assert_eq!(error.code(), "core.laws.violated");
+            let CommitError::Law {
+                reason: Violated(failure),
+                ..
+            } = error
+            else {
+                panic!("expected law violation")
+            };
+            assert_eq!(failure.outcome, DataQualityOutcome::NotSatisfied);
+            for (field, expected) in amount_values(item, amount) {
+                assert_eq!(failure.values.get(&field), Some(&expected));
+            }
+            assert_eq!(
+                catalog
+                    .classify_data_quality_rule(&failure.rule_ref)
+                    .unwrap(),
+                Integrity
+            );
+            assert!(!cell.load(&key).unwrap().exists());
+            assert_eq!(cell.ledger(), []);
         }
-        let mut law = serde_json::to_value(direct_amount_law()).unwrap();
-        law["payload"]["exceptions"] = Value::Array(exceptions);
-        let artifact: norn_ir::ArtifactEnvelope = serde_json::from_value(law).unwrap();
-        let types = vec![quality_item_type()];
-        let catalog = TypeCatalog::new(&types).with_governing_laws(std::slice::from_ref(&artifact));
-        let mut native = cell()
-            .with_types(types.clone())
-            .with_governing_laws(vec![artifact.clone()]);
-        let commit_row = |cell: &mut CommandCell, key: &str, item_id: &str, amount: i64| {
-            cell.commit(create_commit(
-                FactKey::new(ITEM, key),
-                object(json!({"item_id": item_id, "amount": amount})),
-            ))
-        };
-
-        // Base law holds without needing any exception.
-        commit_row(&mut native, "base-ok", "regular", 50).expect("base law holds");
-        // Sibling exception lifts the violation.
-        commit_row(&mut native, "sibling-lifted", "regular", 150).expect("sibling lifts");
-        // First-level exception lifts the violation.
-        commit_row(&mut native, "vip-lifted", "vip", 500).expect("vip lifts");
-        // Third-level exception overrides `too_big`, restoring `vip`'s lift.
-        commit_row(&mut native, "board-relifted", "vip", 2000).expect("board cap re-lifts");
-
-        let regular_refusal = commit_row(&mut native, "regular-bad", "regular", 500)
-            .expect_err("unexcepted write must refuse");
-        assert_eq!(regular_refusal.code(), "core.laws.violated");
-        let CommitError::Law {
-            reason: norn_kernel::governing_laws::LawEvaluationError::Violated(failure),
-            ..
-        } = regular_refusal
-        else {
-            panic!("expected law violation");
-        };
-        assert_eq!(failure.outcome, DataQualityOutcome::NotSatisfied);
-        assert_eq!(
-            failure.values.get("item_id"),
-            Some(&RuntimeValue::String("regular".into()))
-        );
-        assert_eq!(
-            failure.values.get("amount"),
-            Some(&RuntimeValue::Number(
-                norn_ir::Decimal::parse("500").unwrap()
-            ))
-        );
-        assert_eq!(
-            catalog
-                .classify_data_quality_rule(&failure.rule_ref)
-                .unwrap(),
-            norn_kernel::DataQualityRuleClassification::Integrity
-        );
-
-        // Second-level exception overrides `vip`, re-applying the base law.
-        let override_refusal = commit_row(&mut native, "vip-overridden", "vip", 1500)
-            .expect_err("nested override must re-apply the law");
-        assert_eq!(override_refusal.code(), "core.laws.violated");
-        assert!(
-            native
-                .load(&FactKey::new(ITEM, "vip-overridden"))
-                .unwrap()
-                .values
-                .is_none()
-        );
+    };
+    for order in [[0, 1, 2, 3], [3, 2, 1, 0]] {
+        for item in ["regular", "vip"] {
+            for amount in [50, 100, 101, 150, 500, 1000, 1001, 1500, 2000, 2001] {
+                check(order, item, amount);
+            }
+        }
     }
+    hegel::Hegel::new(|tc| {
+        let order = tc.draw(gs::sampled_from(vec![
+            [0, 1, 2, 3],
+            [1, 3, 2, 0],
+            [3, 2, 1, 0],
+        ]));
+        let item = tc.draw(gs::sampled_from(vec!["regular", "vip"]));
+        check(
+            order,
+            item,
+            tc.draw(gs::integers::<i64>().min_value(1).max_value(3000)),
+        );
+    })
+    .run();
 
-    // `Always` modality with `when` guard + `unless` exception.
-    let mut always = serde_json::to_value(direct_amount_law()).unwrap();
-    always["payload"]["modality"] = json!({"kind": "always"});
+    let mut always = serde_json::to_value(amount_law_with_exceptions(&exceptions[..1])).unwrap();
+    always["payload"]["modality"] = json!({"kind":"always"});
     always["payload"]["condition"] = json!("self.amount >= 0");
     always["payload"]["response"]["expression"] = json!("self.amount <= 100");
-    always["payload"]["exceptions"] = json!([law_exception(
-        "vip",
-        "amount_bounded",
-        "self.item_id == 'vip'"
-    )]);
-    let mut native = cell()
-        .with_types(vec![quality_item_type()])
+    let mut cell = new_cell()
+        .with_types(types.to_vec())
         .with_governing_laws(vec![serde_json::from_value(always).unwrap()]);
-    for (key, item_id, amount, ok) in [
+    for (id, item, amount, ok) in [
         ("inapplicable", "regular", -5, true),
         ("lifted", "vip", 500, true),
         ("violated", "regular", 500, false),
     ] {
-        let res = native.commit(create_commit(
-            FactKey::new(ITEM, key),
-            object(json!({"item_id": item_id, "amount": amount})),
-        ));
-        assert_eq!(res.is_ok(), ok, "key={key} res={res:?}");
+        assert_eq!(
+            cell.commit(create_commit(
+                FactKey::new(ITEM, id),
+                amount_values(item, amount)
+            ))
+            .is_ok(),
+            ok
+        );
     }
 }
 
 #[test]
-fn law_with_exceptions_fails_closed_on_malformed_tree_broken_expr_invariant_and_dataset_rule() {
-    // Malformed exception tree (cycle) refuses even when `when` is false, and never classifies as Integrity.
-    let mut cyclic = serde_json::to_value(direct_amount_law()).unwrap();
-    cyclic["payload"]["condition"] = json!("false");
-    cyclic["payload"]["exceptions"] = json!([
+fn malformed_exceptions_refuse_native_commits_and_dataset_admission() {
+    use norn_kernel::governing_laws::{LawEvaluationError, evaluate, law_rule};
+
+    let unresolved = "core.laws.unresolved_scope";
+    let unsupported = "core.laws.unsupported_semantics";
+    let mut cyclic = serde_json::to_value(amount_law_with_exceptions(&[
         law_exception("a", "b", "true"),
-        law_exception("b", "a", "true")
-    ]);
-    let cyclic_payload = cyclic["payload"].clone();
-    let cyclic_artifact: norn_ir::ArtifactEnvelope = serde_json::from_value(cyclic).unwrap();
-    let types = vec![quality_item_type()];
-    let cyclic_catalog =
-        TypeCatalog::new(&types).with_governing_laws(std::slice::from_ref(&cyclic_artifact));
-    let mut cyclic_cell = cell()
-        .with_types(types.clone())
-        .with_governing_laws(vec![cyclic_artifact.clone()]);
-    let cyclic_err = cyclic_cell
-        .commit(create_commit(
-            FactKey::new(ITEM, "cyc"),
-            object(json!({"item_id": "cyc", "amount": 5})),
-        ))
-        .expect_err("malformed exception tree must refuse even when condition is false");
-    assert_eq!(cyclic_err.code(), "core.laws.unresolved_scope");
-    let cyclic_pin = DataQualityRuleRef::Law {
-        artifact_id: cyclic_artifact.artifact_id.clone(),
+        law_exception("b", "a", "true"),
+    ]))
+    .unwrap();
+    cyclic["payload"]["condition"] = json!("false");
+    let decoded: norn_ir::LawIR = serde_json::from_value(cyclic["payload"].clone()).unwrap();
+    let bytes = norn_ir::canonical::canonical_json_of(&decoded).unwrap();
+    let cyclic: norn_ir::ArtifactEnvelope = serde_json::from_value(cyclic).unwrap();
+    let mut invariant = serde_json::to_value(invariant_amount_law()).unwrap();
+    invariant["payload"]["exceptions"] = json!([law_exception("small", "amount_bounded", "true")]);
+    let invariant = serde_json::from_value(invariant).unwrap();
+
+    let types = [quality_item_type()];
+    let key = FactKey::new(ITEM, "row");
+    for (artifact, expected) in [(&cyclic, unresolved), (&invariant, unsupported)] {
+        let laws = std::slice::from_ref(artifact);
+        let catalog = TypeCatalog::new(&types).with_governing_laws(laws);
+        let mut cell = new_cell()
+            .with_types(types.to_vec())
+            .with_governing_laws(laws.to_vec());
+        assert_eq!(
+            cell.commit(create_commit(key.clone(), amount_values("row", 5)))
+                .unwrap_err()
+                .code(),
+            expected
+        );
+        assert_eq!(cell.ledger(), []);
+        assert!(!cell.load(&key).unwrap().exists());
+        assert_eq!(
+            law_rule(&catalog, &key.object_type, artifact)
+                .unwrap_err()
+                .code(),
+            expected
+        );
+    }
+    let catalog = TypeCatalog::new(&types).with_governing_laws(std::slice::from_ref(&cyclic));
+    let pin = DataQualityRuleRef::Law {
+        artifact_id: cyclic.artifact_id.clone(),
         law_id: "amount_bounded".into(),
-        version: {
-            let decoded: norn_ir::LawIR = serde_json::from_value(cyclic_payload).unwrap();
-            let bytes = norn_ir::canonical::canonical_json_of(&decoded).unwrap();
-            format!(
-                "sha256:{}",
-                norn_ir::canonical::HashProfile::Norn1.hash_canonical_bytes(&bytes)
-            )
-        },
+        version: format!(
+            "sha256:{}",
+            norn_ir::canonical::HashProfile::Norn1.hash_canonical_bytes(&bytes)
+        ),
     };
     assert_eq!(
-        cyclic_catalog
-            .classify_data_quality_rule(&cyclic_pin)
-            .unwrap(),
+        catalog.classify_data_quality_rule(&pin).unwrap(),
         norn_kernel::DataQualityRuleClassification::Unverified
     );
 
-    // Non-boolean and failing exception conditions fail closed (never lift or ignore),
-    // including a broken child exception under an unmatched parent.
-    for (exceptions, is_non_bool) in [
-        (
-            vec![law_exception("bad", "amount_bounded", "self.amount")],
-            true,
-        ),
-        (
-            vec![law_exception("bad", "amount_bounded", "upper(5) == '5'")],
-            false,
-        ),
+    let exception = |condition| law_exception("bad", "amount_bounded", condition);
+    for (exceptions, non_boolean) in [
+        (vec![exception("self.amount")], true),
+        (vec![exception("upper(5) == '5'")], false),
         (
             vec![
-                law_exception("parent", "amount_bounded", "self.item_id == 'vip'"),
-                law_exception("broken_child", "parent", "upper(5) == '5'"),
+                exception("self.item_id == 'vip'"),
+                law_exception("child", "bad", "upper(5) == '5'"),
             ],
             false,
         ),
     ] {
-        let mut broken = serde_json::to_value(direct_amount_law()).unwrap();
-        broken["payload"]["exceptions"] = Value::Array(exceptions);
-        let mut broken_cell = cell()
-            .with_types(types.clone())
-            .with_governing_laws(vec![serde_json::from_value(broken).unwrap()]);
-        let err = broken_cell
-            .commit(create_commit(
-                FactKey::new(ITEM, "k"),
-                object(json!({"item_id": "k", "amount": 5})),
-            ))
-            .expect_err("broken exception condition must refuse");
-        assert_eq!(err.code(), "core.laws.violated");
+        let law = amount_law_with_exceptions(&exceptions);
+        let mut cell = new_cell()
+            .with_types(types.to_vec())
+            .with_governing_laws(vec![law]);
+        let error = cell
+            .commit(create_commit(key.clone(), amount_values("row", 5)))
+            .unwrap_err();
+        assert_eq!(error.code(), "core.laws.violated");
         let CommitError::Law {
-            reason: norn_kernel::governing_laws::LawEvaluationError::Violated(failure),
+            reason: LawEvaluationError::Violated(failure),
             ..
-        } = err
+        } = error
         else {
-            panic!("expected Violated");
+            panic!("expected the exception to report its failure")
         };
-        if is_non_bool {
-            assert!(
-                matches!(failure.outcome, DataQualityOutcome::NonBoolean { .. }),
-                "{:?}",
-                failure.outcome
-            );
-        } else {
-            assert!(
-                matches!(failure.outcome, DataQualityOutcome::EvaluationFailed { .. }),
-                "{:?}",
-                failure.outcome
-            );
-        }
+        assert!(matches!(
+            (non_boolean, failure.outcome),
+            (true, DataQualityOutcome::NonBoolean { .. })
+                | (false, DataQualityOutcome::EvaluationFailed { .. })
+        ));
+        assert_eq!(cell.ledger(), []);
     }
 
-    // Invariant response with exceptions still refuses as unsupported semantics.
-    let mut inv = serde_json::to_value(invariant_amount_law()).unwrap();
-    inv["payload"]["exceptions"] = json!([law_exception("small", "amount_bounded", "true")]);
-    let inv_artifact: norn_ir::ArtifactEnvelope = serde_json::from_value(inv).unwrap();
-    let mut inv_cell = cell()
-        .with_types(types.clone())
-        .with_governing_laws(vec![inv_artifact.clone()]);
-    let inv_err = inv_cell
-        .commit(create_commit(
-            FactKey::new(ITEM, "inv"),
-            object(json!({"item_id": "inv", "amount": 5})),
-        ))
-        .expect_err("invariant law with exceptions is unsupported");
-    assert_eq!(inv_err.code(), "core.laws.unsupported_semantics");
+    let valid = amount_law_with_exceptions(&[exception("self.item_id == 'vip'")]);
+    let catalog = TypeCatalog::new(&types).with_governing_laws(std::slice::from_ref(&valid));
+    assert_eq!(
+        law_rule(&catalog, &key.object_type, &valid)
+            .unwrap()
+            .0
+            .exceptions
+            .len(),
+        1
+    );
+    assert_eq!(
+        evaluate(
+            &catalog,
+            &key,
+            &amount_values("vip", 500),
+            &mut TurnFuel::new(0)
+        ),
+        Err(LawEvaluationError::BudgetExceeded)
+    );
 
-    // Bulk/dataset `law_rule` accepts valid non-link predicate laws with exceptions,
-    // refuses cyclic trees (`core.laws.unresolved_scope`), link-reading exceptions and
-    // `Invariant` laws with exceptions (`core.laws.unsupported_semantics`), and zero fuel refuses.
-    let mut valid = serde_json::to_value(direct_amount_law()).unwrap();
-    valid["payload"]["exceptions"] = json!([law_exception(
-        "vip",
-        "amount_bounded",
-        "self.item_id == 'vip'"
-    )]);
-    let valid_artifact: norn_ir::ArtifactEnvelope = serde_json::from_value(valid).unwrap();
-    let valid_catalog =
-        TypeCatalog::new(&types).with_governing_laws(std::slice::from_ref(&valid_artifact));
-    let (dataset_law, _) = norn_kernel::governing_laws::law_rule(
-        &valid_catalog,
-        &ObjectTypeName(ITEM.into()),
-        &valid_artifact,
-    )
-    .expect("dataset law_rule accepts valid non-link predicate laws with exceptions");
-    assert_eq!(dataset_law.exceptions.len(), 1);
-
-    let doc_types = document_types().expect("document types");
-    let mut linked_exc = serde_json::to_value(
-        link_law("line_cap_dataset", SPECIAL_LINE, "self.amount > 100").expect("link law"),
+    let doc_types = document_types().unwrap();
+    let mut linked = serde_json::to_value(
+        link_law("line_cap_dataset", SPECIAL_LINE, "self.amount > 100").unwrap(),
     )
     .unwrap();
-    linked_exc["payload"]["exceptions"] = json!([law_exception(
+    linked["payload"]["exceptions"] = json!([law_exception(
         "doc_ex",
         "line_cap_dataset",
-        "self.doc.limit >= 1000",
+        "self.doc.limit >= 1000"
     )]);
-    let linked = serde_json::from_value(linked_exc).unwrap();
-    for (artifact, types, subject, expected) in [
-        (&cyclic_artifact, &types, ITEM, "core.laws.unresolved_scope"),
-        (
-            &inv_artifact,
-            &types,
-            ITEM,
-            "core.laws.unsupported_semantics",
-        ),
-        (
-            &linked,
-            &doc_types,
-            SPECIAL_LINE,
-            "core.laws.unsupported_semantics",
-        ),
-    ] {
-        let catalog = TypeCatalog::new(types).with_governing_laws(std::slice::from_ref(artifact));
-        let refusal = norn_kernel::governing_laws::law_rule(
-            &catalog,
-            &ObjectTypeName(subject.into()),
-            artifact,
-        )
-        .expect_err("dataset law eligibility must fail closed");
-        assert_eq!(refusal.code(), expected, "{}", artifact.artifact_id);
-    }
-
-    let fuel_err = norn_kernel::governing_laws::evaluate(
-        &valid_catalog,
-        &FactKey::new(ITEM, "fuel"),
-        &object(json!({"item_id": "vip", "amount": 500})),
-        &mut TurnFuel::new(0),
-    )
-    .expect_err("zero fuel must fail closed");
+    let linked = serde_json::from_value(linked).unwrap();
+    let catalog = TypeCatalog::new(&doc_types).with_governing_laws(std::slice::from_ref(&linked));
     assert_eq!(
-        fuel_err,
-        norn_kernel::governing_laws::LawEvaluationError::BudgetExceeded
+        law_rule(&catalog, &ObjectTypeName(SPECIAL_LINE.into()), &linked)
+            .unwrap_err()
+            .code(),
+        unsupported
     );
 }
 
@@ -3477,96 +3223,48 @@ impl CommitView for EmptyCommitView {
 
 #[test]
 fn law_exception_audit_attribution_records_applied_exception_ids() {
-    let types = vec![quality_item_type()];
-    let mut nested = serde_json::to_value(direct_amount_law()).unwrap();
-    nested["payload"]["exceptions"] = json!([
+    use norn_kernel::governing_laws::evaluate_with_audit;
+
+    let types = [quality_item_type()];
+    let exceptions = [
         law_exception("vip", "amount_bounded", "self.item_id == 'vip'"),
+        law_exception("huge_cap", "vip", "self.amount > 1000"),
         law_exception("board_override", "amount_bounded", "self.amount >= 400"),
-        law_exception("huge_cap", "vip", "self.amount > 1000"),
-    ]);
-    let nested_artifact: norn_ir::ArtifactEnvelope = serde_json::from_value(nested).unwrap();
-    let nested_catalog =
-        TypeCatalog::new(&types).with_governing_laws(std::slice::from_ref(&nested_artifact));
-    let lifted = norn_kernel::governing_laws::evaluate_with_audit(
-        &nested_catalog,
-        &FactKey::new(ITEM, "vip"),
-        &object(json!({"item_id": "vip", "amount": 500})),
-        &mut TurnFuel::default(),
-    )
-    .expect("both sibling exceptions lift the law");
-    assert_eq!(lifted.failures, Vec::new());
-    assert_eq!(lifted.applied_exceptions.len(), 1);
-    assert_eq!(
-        lifted.applied_exceptions[0].applied_exception_ids,
-        vec!["board_override".to_owned(), "vip".to_owned()]
-    );
-    assert!(matches!(
-        &lifted.applied_exceptions[0].rule_ref,
-        DataQualityRuleRef::Law { law_id, .. } if law_id == "amount_bounded"
-    ));
-
-    let re_engaged = norn_kernel::governing_laws::evaluate_with_audit(
-        &nested_catalog,
-        &FactKey::new(ITEM, "vip"),
-        &object(json!({"item_id": "vip", "amount": 2000})),
-        &mut TurnFuel::default(),
-    )
-    .expect("huge_cap defeats vip while board_override still lifts");
-    assert_eq!(re_engaged.failures, Vec::new());
-    assert_eq!(
-        re_engaged.applied_exceptions[0].applied_exception_ids,
-        vec!["board_override".to_owned(), "huge_cap".to_owned()]
-    );
-
-    let mut defeated = serde_json::to_value(direct_amount_law()).unwrap();
-    defeated["payload"]["exceptions"] = json!([
-        law_exception("vip", "amount_bounded", "self.item_id == 'vip'"),
-        law_exception("huge_cap", "vip", "self.amount > 1000"),
-    ]);
-    let defeated_artifact: norn_ir::ArtifactEnvelope = serde_json::from_value(defeated).unwrap();
-    let defeated_catalog =
-        TypeCatalog::new(&types).with_governing_laws(std::slice::from_ref(&defeated_artifact));
-    let defeated_report = norn_kernel::governing_laws::evaluate_with_audit(
-        &defeated_catalog,
-        &FactKey::new(ITEM, "vip"),
-        &object(json!({"item_id": "vip", "amount": 2000})),
-        &mut TurnFuel::default(),
-    )
-    .expect("huge_cap defeats sole vip exception so law re-engages");
-    assert_eq!(defeated_report.failures.len(), 1);
-    assert_eq!(defeated_report.applied_exceptions, Vec::new());
-
-    let not_lifted = norn_kernel::governing_laws::evaluate_with_audit(
-        &nested_catalog,
-        &FactKey::new(ITEM, "std"),
-        &object(json!({"item_id": "std", "amount": 200})),
-        &mut TurnFuel::default(),
-    )
-    .expect("no exception matches");
-    assert_eq!(not_lifted.applied_exceptions, Vec::new());
-    assert_eq!(not_lifted.failures.len(), 1);
-
-    // Real CellCommit through check_commit_with_audit preserves the same §8.1 attribution.
-    let model = norn_kernel::CommitModel::new(&nested_catalog);
-    let commit = CellCommit::<FactEvent, JsonObject, JsonObject> {
-        writes: vec![put_fact(
-            FactKey::new(ITEM, "vip"),
-            FactVersion::ABSENT,
-            object(json!({"item_id": "vip", "amount": 500})),
-        )],
-        ..CellCommit::empty()
-    };
-    let audit = norn_kernel::check_commit_with_audit(&commit, &model, &EmptyCommitView)
-        .expect("excepted commit admits with audit attribution");
-    assert_eq!(audit.applied_exceptions.len(), 1);
-    assert_eq!(
-        audit.applied_exceptions[0].subject,
-        FactKey::new(ITEM, "vip")
-    );
-    assert_eq!(
-        audit.applied_exceptions[0].applied_exceptions[0].applied_exception_ids,
-        vec!["board_override".to_owned(), "vip".to_owned()]
-    );
+    ];
+    for (with_board, item, amount, expected) in [
+        (true, "vip", 500, &["board_override", "vip"][..]),
+        (true, "vip", 2000, &["board_override", "huge_cap"][..]),
+        (false, "vip", 2000, &[][..]),
+        (true, "std", 200, &[][..]),
+    ] {
+        let law = amount_law_with_exceptions(&exceptions[..2 + usize::from(with_board)]);
+        let catalog = TypeCatalog::new(&types).with_governing_laws(std::slice::from_ref(&law));
+        let key = FactKey::new(ITEM, item);
+        let values = amount_values(item, amount);
+        let report =
+            evaluate_with_audit(&catalog, &key, &values, &mut TurnFuel::default()).unwrap();
+        assert_eq!(report.failures.len(), usize::from(expected.is_empty()));
+        assert_eq!(
+            report.applied_exceptions.len(),
+            usize::from(!expected.is_empty())
+        );
+        if let [applied] = report.applied_exceptions.as_slice() {
+            assert_eq!(applied.applied_exception_ids, expected);
+            assert!(
+                matches!(&applied.rule_ref, DataQualityRuleRef::Law { law_id, .. } if law_id == "amount_bounded")
+            );
+            let model = norn_kernel::CommitModel::new(&catalog);
+            let commit: CellCommit<FactEvent, JsonObject, JsonObject> =
+                create_commit(key.clone(), values);
+            let audit =
+                norn_kernel::check_commit_with_audit(&commit, &model, &EmptyCommitView).unwrap();
+            let [entry] = audit.applied_exceptions.as_slice() else {
+                panic!("one subject in the audit")
+            };
+            assert_eq!(entry.subject, key);
+            assert_eq!(entry.applied_exceptions[0].applied_exception_ids, expected);
+        }
+    }
 }
 
 #[test]

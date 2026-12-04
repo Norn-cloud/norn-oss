@@ -59,7 +59,7 @@ fn accepts(self_type: &str, source: &str, expected: &Type) -> InferredType {
         })
 }
 
-fn rejects(self_type: &str, source: &str, expected: &Type, code: &str) {
+fn assert_rejects(self_type: &str, source: &str, expected: &Type, code: &str) {
     match check(&env_for(self_type), source, expected) {
         Ok(ty) => panic!("`{source}` must be rejected with {code}, but checked as {ty}"),
         Err(found) => assert!(
@@ -70,10 +70,14 @@ fn rejects(self_type: &str, source: &str, expected: &Type, code: &str) {
 }
 
 fn decimal(scale: u64) -> Type {
+    rounded(scale, norn_ir::Rounding::Refuse)
+}
+
+fn rounded(scale: u64, rounding: norn_ir::Rounding) -> Type {
     Type::Decimal {
         scale,
         unit: None,
-        rounding: norn_ir::Rounding::Refuse,
+        rounding,
         currency_source: None,
         per_unit: None,
     }
@@ -182,130 +186,95 @@ fn construction_sources_preserve_arithmetic_without_claiming_an_integer_proof() 
 
 #[test]
 fn well_typed_expressions_check() {
-    let s = |v: &str| InferredType::Const(v.to_owned());
+    use InferredType::{Bool, Date, Number, String as Text, Timestamp};
+    let text = Type::text();
+    let money = decimal(2);
+    let list = |ty| InferredType::List(Box::new(ty));
+    let record = |entries: &[(&str, InferredType)]| {
+        InferredType::Record(
+            entries
+                .iter()
+                .map(|(key, ty)| ((*key).into(), ty.clone()))
+                .collect(),
+        )
+    };
     let cases: &[(&str, &str, Type, InferredType)] = &[
-        (SKU, "self.price * 2", decimal(2), InferredType::Number),
-        (SKU, "self.price / 2", decimal(2), InferredType::Number),
-        (SKU, "-self.price + 1", Type::Number, InferredType::Number),
-        (
-            SKU,
-            "self.status == 'active'",
-            Type::Bool,
-            InferredType::Bool,
-        ),
+        (SKU, "self.price * 2", money.clone(), Number),
+        (SKU, "self.price / 2", money.clone(), Number),
+        (SKU, "-self.price + 1", Type::Number, Number),
+        (SKU, "self.status == 'active'", Type::Bool, Bool),
         (
             SKU,
             "self.stock > 0 and not self.is_taxable",
             Type::Bool,
-            InferredType::Bool,
+            Bool,
         ),
-        (SKU, "self.weight ?? 0", Type::Number, InferredType::Number),
-        (SKU, "self.weight == null", Type::Bool, InferredType::Bool),
-        (SKU, "upper(self.name)", Type::text(), InferredType::String),
-        (
-            SKU,
-            "self.launched_at",
-            Type::text(),
-            InferredType::Timestamp,
-        ),
-        (
-            SKU,
-            "self.launched_at",
-            Type::Timestamp {
-                timezone: TimezonePolicy::Utc,
-            },
-            InferredType::Timestamp,
-        ),
+        (SKU, "self.weight ?? 0", Type::Number, Number),
+        (SKU, "self.weight == null", Type::Bool, Bool),
+        (SKU, "upper(self.name)", text.clone(), Text),
+        (SKU, "self.launched_at", text.clone(), Timestamp),
+        (SKU, "self.launched_at", utc_timestamp(), Timestamp),
         (
             SKU,
             "self.launch_date",
             Type::Json,
-            InferredType::Optional(Box::new(InferredType::Date)),
+            InferredType::Optional(Box::new(Date)),
         ),
         (
             SKU,
             "[self.launched_at, self.launched_at]",
             Type::Json,
-            InferredType::List(Box::new(InferredType::Timestamp)),
+            list(Timestamp),
         ),
         (
             SKU,
             "true ? self.launched_at : self.launched_at",
             Type::Json,
-            InferredType::Timestamp,
+            Timestamp,
         ),
         (
             SKU,
             "{at: self.launched_at}",
             Type::Json,
-            InferredType::Record([(String::from("at"), InferredType::Timestamp)].into()),
+            record(&[("at", Timestamp)]),
         ),
-        (SKU, "self['price']", decimal(2), InferredType::Number),
-        (SKU, "len(self.name) >= 3", Type::Bool, InferredType::Bool),
-        (
-            SKU,
-            "round(self.price, 1)",
-            Type::Number,
-            InferredType::Number,
-        ),
-        (SKU, "'a'", Type::text(), s("a")),
+        (SKU, "self['price']", money.clone(), Number),
+        (SKU, "len(self.name) >= 3", Type::Bool, Bool),
+        (SKU, "round(self.price, 1)", Type::Number, Number),
+        (SKU, "'a'", text.clone(), InferredType::Const("a".into())),
         (
             SKU,
             "self.stock > 0 ? 'in' : 'out'",
-            Type::text(),
+            text.clone(),
             InferredType::Enum(vec!["in".into(), "out".into()]),
         ),
-        (
-            ORDER,
-            "self.customer.tier == 'gold'",
-            Type::Bool,
-            InferredType::Bool,
-        ),
-        (ORDER, "len(self.lines) > 0", Type::Bool, InferredType::Bool),
-        (
-            ORDER,
-            "sum(map(self.lines, #.amount))",
-            decimal(2),
-            InferredType::Number,
-        ),
+        (ORDER, "self.customer.tier == 'gold'", Type::Bool, Bool),
+        (ORDER, "len(self.lines) > 0", Type::Bool, Bool),
+        (ORDER, "sum(map(self.lines, #.amount))", money, Number),
         (
             ORDER,
             "count(self.lines, #.quantity > 1)",
             Type::Integer,
-            InferredType::Number,
+            Number,
         ),
         (
             ORDER,
             "some(self.lines as line, line.quantity > 1)",
             Type::Bool,
-            InferredType::Bool,
+            Bool,
         ),
-        (
-            ORDER,
-            "(self.customer.note ?? '') == ''",
-            Type::Bool,
-            InferredType::Bool,
-        ),
+        (ORDER, "(self.customer.note ?? '') == ''", Type::Bool, Bool),
         (
             ORDER,
             "map(self.customer.orders, #.customer.email)",
-            Type::text().list(),
-            InferredType::List(Box::new(InferredType::String)),
+            text.list(),
+            list(Text),
         ),
         (
             SKU,
             "{a: 1, b: [self.name]}",
             Type::Json,
-            InferredType::Record(
-                [
-                    ("a".to_owned(), InferredType::Number),
-                    (
-                        "b".to_owned(),
-                        InferredType::List(Box::new(InferredType::String)),
-                    ),
-                ]
-                .into(),
-            ),
+            record(&[("a", Number), ("b", list(Text))]),
         ),
     ];
     for (self_type, source, expected, inferred) in cases {
@@ -319,72 +288,35 @@ fn well_typed_expressions_check() {
 
 #[test]
 fn temporal_kinds_survive_inference_and_comparison_checks() {
+    use InferredType::{Bool, Date, Timestamp};
     let env = temporal_input_env();
-    assert_eq!(
-        check(&env, "input.date_a", &Type::text()),
-        Ok(InferredType::Date),
-        "date values may be projected to JSON string outputs without losing their kind"
-    );
-    assert_eq!(
-        check(&env, "input.timestamp_utc", &Type::text()),
-        Ok(InferredType::Timestamp)
-    );
-    assert_eq!(
-        check(
-            &env,
-            "input.date_a",
-            &Type::Text {
-                format: Some(TextFormat::Uuid),
-            }
-        ),
-        Err(vec![codes::RESULT_MISMATCH]),
-        "temporal JSON string projection does not discard a declared text format"
-    );
-    assert_eq!(
-        check(
-            &env,
-            "input.flag ? input.date_a : input.date_b",
-            &Type::Json
-        ),
-        Ok(InferredType::Date)
-    );
-    assert_eq!(
-        check(&env, "[input.date_a, input.date_b]", &Type::Json),
-        Ok(InferredType::List(Box::new(InferredType::Date)))
-    );
-    assert_eq!(
-        check(&env, "[input.date_a, input.date_b]", &Type::text().list()),
-        Ok(InferredType::List(Box::new(InferredType::Date))),
-        "a string-shaped output list must not erase semantic element kinds"
-    );
-    assert_eq!(
-        check(
-            &env,
+    let date_list = InferredType::List(Box::new(Date));
+    let record = InferredType::Record([("at".into(), Timestamp), ("date".into(), Date)].into());
+    let dates = "[input.date_a, input.date_b]";
+    for (source, output, inferred) in [
+        ("input.date_a", Type::text(), Date),
+        ("input.timestamp_utc", Type::text(), Timestamp),
+        ("input.flag ? input.date_a : input.date_b", Type::Json, Date),
+        (dates, Type::Json, date_list.clone()),
+        (dates, Type::text().list(), date_list),
+        (
             "{date: input.date_a, at: input.timestamp_utc}",
-            &Type::Json
+            Type::Json,
+            record,
         ),
-        Ok(InferredType::Record(
-            [
-                (String::from("at"), InferredType::Timestamp),
-                (String::from("date"), InferredType::Date),
-            ]
-            .into()
-        ))
-    );
-    assert_eq!(
-        check(&env, "input.date_a == input.date_b", &Type::Bool),
-        Ok(InferredType::Bool)
-    );
-    assert_eq!(
-        check(
-            &env,
+        ("input.date_a == input.date_b", Type::Bool, Bool),
+        (
             "input.timestamp_utc == input.timestamp_offset",
-            &Type::Bool
+            Type::Bool,
+            Bool,
         ),
-        Ok(InferredType::Bool),
-        "the declared timezone policy does not change timestamp instant equality"
+    ] {
+        assert_eq!(check(&env, source, &output), Ok(inferred), "{source}");
+    }
+    assert_eq!(
+        check(&env, "input.date_a", &uuid()),
+        Err(vec![codes::RESULT_MISMATCH])
     );
-
     for source in [
         "input.date_a == input.text",
         "input.date_a == input.timestamp_utc",
@@ -396,15 +328,8 @@ fn temporal_kinds_survive_inference_and_comparison_checks() {
         "([input.date_a, input.date_b])[0] == input.text",
         "input.maybe_date ?? input.text",
     ] {
-        let expression = Expression::compile(source).expect("compile temporal expression");
-        let diagnostics = check_expression(&expression, &env, &Type::Json)
-            .expect_err("temporal/text mixing or temporal ordering must be refused");
-        assert!(
-            diagnostics
-                .iter()
-                .any(|diagnostic| diagnostic.code == codes::TYPE_ERROR),
-            "`{source}`: expected a temporal type error, got {diagnostics:?}"
-        );
+        let found = check(&env, source, &Type::Json).expect_err(source);
+        assert!(found.contains(&codes::TYPE_ERROR), "{source}: {found:?}");
     }
 }
 
@@ -435,61 +360,64 @@ fn evaluator_compares_same_kind_temporal_wire_values() {
     assert_eq!(evaluation.value(), &Value::Bool(true));
 }
 
-#[test]
-fn empty_lists_need_an_expected_type() {
-    accepts(ORDER, "[]", &Type::Integer.list());
-    accepts(SKU, "self.stock > 0 ? [] : [1]", &Type::Json);
-    rejects(ORDER, "[]", &Type::Json, codes::UNTYPED_EMPTY_LIST);
-    rejects(ORDER, "len([])", &Type::Number, codes::UNTYPED_EMPTY_LIST);
+fn utc_timestamp() -> Type {
+    Type::Timestamp {
+        timezone: TimezonePolicy::Utc,
+    }
+}
+
+fn uuid() -> Type {
+    Type::Text {
+        format: Some(TextFormat::Uuid),
+    }
 }
 
 #[test]
-fn enum_results_check_against_literal_unions() {
-    let status = Type::enumeration(["active", "discontinued", "draft"]);
-    accepts(SKU, "self.status", &status);
-    accepts(SKU, "'draft'", &status);
-    accepts(SKU, "self.stock > 0 ? 'active' : 'draft'", &status);
-    rejects(SKU, "'retired'", &status, codes::RESULT_MISMATCH);
-    rejects(SKU, "self.name", &status, codes::RESULT_MISMATCH);
-    rejects(
+fn destination_types_check_nullability_formats_and_literal_unions() {
+    let optional_text = Type::text().optional();
+    let cases = [
+        (ORDER, "[]", Type::Integer.list(), true),
+        (SKU, "self.stock > 0 ? [] : [1]", Type::Json, true),
+        (SKU, "self.status", status(), true),
+        (SKU, "'draft'", status(), true),
+        (SKU, "self.stock > 0 ? 'active' : 'draft'", status(), true),
+        (SKU, "'retired'", status(), false),
+        (SKU, "self.name", status(), false),
+        (SKU, "self.price", Type::Bool, false),
+        (SKU, "self.name", Type::Integer, false),
+        (SKU, "self.weight", decimal(3), false),
+        (SKU, "self.weight", decimal(3).optional(), true),
+        (SKU, "self.launch_date", Type::Date.optional(), true),
+        (SKU, "'2026-01-01'", Type::Date, false),
+        (SKU, "self.launched_at", uuid(), false),
+        (SKU, "'2026-01-01T00:00:00Z'", utc_timestamp(), false),
+        (SKU, "null", optional_text, true),
+        (SKU, "null", Type::text(), false),
+        (
+            ORDER,
+            "map(self.lines, #.quantity)",
+            Type::Bool.list(),
+            false,
+        ),
+    ];
+    for (grain, source, ty, admitted) in cases {
+        if admitted {
+            assert!(
+                check(&env_for(grain), source, &ty).is_ok(),
+                "{source}: {ty}"
+            );
+        } else {
+            assert_rejects(grain, source, &ty, codes::RESULT_MISMATCH);
+        }
+    }
+    for (source, ty) in [("[]", Type::Json), ("len([])", Type::Number)] {
+        assert_rejects(ORDER, source, &ty, codes::UNTYPED_EMPTY_LIST);
+    }
+    assert_rejects(
         SKU,
         "self.status == 'retired'",
         &Type::Bool,
         codes::CONSTANT_COMPARISON,
-    );
-}
-
-#[test]
-fn result_must_match_the_expected_type() {
-    rejects(SKU, "self.price", &Type::Bool, codes::RESULT_MISMATCH);
-    rejects(SKU, "self.name", &Type::Integer, codes::RESULT_MISMATCH);
-    rejects(SKU, "self.weight", &decimal(3), codes::RESULT_MISMATCH);
-    accepts(SKU, "self.weight", &decimal(3).optional());
-    accepts(SKU, "self.launch_date", &Type::Date.optional());
-    rejects(SKU, "'2026-01-01'", &Type::Date, codes::RESULT_MISMATCH);
-    rejects(
-        SKU,
-        "self.launched_at",
-        &Type::Text {
-            format: Some(TextFormat::Uuid),
-        },
-        codes::RESULT_MISMATCH,
-    );
-    rejects(
-        SKU,
-        "'2026-01-01T00:00:00Z'",
-        &Type::Timestamp {
-            timezone: TimezonePolicy::Utc,
-        },
-        codes::RESULT_MISMATCH,
-    );
-    accepts(SKU, "null", &Type::text().optional());
-    rejects(SKU, "null", &Type::text(), codes::RESULT_MISMATCH);
-    rejects(
-        ORDER,
-        "map(self.lines, #.quantity)",
-        &Type::Bool.list(),
-        codes::RESULT_MISMATCH,
     );
 }
 
@@ -507,17 +435,17 @@ fn actor_operand_is_closed() {
     ] {
         accepts(SKU, source, &Type::Bool);
     }
-    rejects(
+    assert_rejects(
         SKU,
         "actor.actorKind == 'robot'",
         &Type::Bool,
         codes::CONSTANT_COMPARISON,
     );
     for source in ["actor.email", "actor.userId", "actor.scope.region"] {
-        rejects(SKU, source, &Type::Json, codes::UNKNOWN_MEMBER);
+        assert_rejects(SKU, source, &Type::Json, codes::UNKNOWN_MEMBER);
     }
-    rejects(SKU, "actor[self.name]", &Type::Json, codes::DYNAMIC_READ);
-    rejects(
+    assert_rejects(SKU, "actor[self.name]", &Type::Json, codes::DYNAMIC_READ);
+    assert_rejects(
         SKU,
         "actor.scope.tenantId == 't1'",
         &Type::Bool,
@@ -573,11 +501,56 @@ fn f2_dynamic_key_counterexample_is_rejected() {
     );
 }
 
-/// Every counterexample from review rounds 1 and 2 of PR.
 #[test]
-fn review_counterexamples_are_rejected() {
+fn checker_rule_tables() {
     use codes::*;
-    let cases: &[(&str, &str)] = &[
+    let accepted: &[(&str, &str, Type)] = &[
+        // literals
+        (SKU, "null", Type::text().optional()),
+        (SKU, "true", Type::Bool),
+        (SKU, "1.25", decimal(2)),
+        (SKU, "'x'", Type::text()),
+        (SKU, "[1, 2]", Type::Number.list()),
+        (SKU, "{a: 'x', b: [true]}", Type::Json),
+        // field select, by name and by literal key
+        (SKU, "self.price", decimal(2)),
+        (SKU, "self['stock']", Type::Integer),
+        (SKU, "({a: 1}).a", Type::Number),
+        // index into a list literal, in bounds
+        (SKU, "[self.name, 'x'][1]", Type::text()),
+        (SKU, "([1, 2, 3])[2]", Type::Number),
+        (SKU, "[[1], [2, 3]][0]", Type::Number.list()),
+        // null coalescing
+        (SKU, "self.weight ?? 0", Type::Number),
+        (SKU, "(actor.agentSessionId ?? '') + '!'", Type::text()),
+        // operators
+        (SKU, "self.price * 2 - self.stock / 4", Type::Number),
+        (SKU, "self.name + ' ' + self.sku_code", Type::text()),
+        (SKU, "self.stock >= 0 and not self.is_taxable", Type::Bool),
+        (SKU, "self.status != 'draft'", Type::Bool),
+        (SKU, "self.stock > 0 ? 'a' : 'b'", Type::text()),
+        // membership and ranges
+        (SKU, "self.status in ['draft', 'active']", Type::Bool),
+        (SKU, "self.status not in ['draft']", Type::Bool),
+        (SKU, "'admin' in actor.roles", Type::Bool),
+        (SKU, "self.stock in [1, 2, 3]", Type::Bool),
+        (SKU, "self.is_taxable in [true]", Type::Bool),
+        (SKU, "self.stock in [0..10]", Type::Bool),
+        (SKU, "self.price in (0..self.stock]", Type::Bool),
+        (SKU, "self.stock not in [0..10)", Type::Bool),
+        (
+            ORDER,
+            "some(self.lines, #.quantity in [1..(self.customer.tier == 'gold' ? 9 : 3)])",
+            Type::Bool,
+        ),
+    ];
+    for (self_type, source, expected) in accepted {
+        assert!(
+            check(&env_for(self_type), source, expected).is_ok(),
+            "{source}"
+        );
+    }
+    let rejected: &[(&str, &str)] = &[
         ("string(actor)", UNSUPPORTED_CONSTRUCT),
         ("number('x')", UNSUPPORTED_CONSTRUCT),
         ("number(self.name)", UNSUPPORTED_CONSTRUCT),
@@ -621,61 +594,6 @@ fn review_counterexamples_are_rejected() {
         ("round(self.price, self.stock)", TYPE_ERROR),
         ("round(self.price, 29)", TYPE_ERROR),
         ("'a' + 1", TYPE_ERROR),
-    ];
-    for (source, code) in cases {
-        rejects(SKU, source, &Type::Json, code);
-    }
-}
-
-/// One accept/reject pair (or more) per checker rule,
-/// each rejection with its stable code.
-#[test]
-fn every_rule_has_positive_and_negative_fixtures() {
-    use codes::*;
-    let accepted: &[(&str, &str, Type)] = &[
-        // literals
-        (SKU, "null", Type::text().optional()),
-        (SKU, "true", Type::Bool),
-        (SKU, "1.25", decimal(2)),
-        (SKU, "'x'", Type::text()),
-        (SKU, "[1, 2]", Type::Number.list()),
-        (SKU, "{a: 'x', b: [true]}", Type::Json),
-        // field select, by name and by literal key
-        (SKU, "self.price", decimal(2)),
-        (SKU, "self['stock']", Type::Integer),
-        (SKU, "({a: 1}).a", Type::Number),
-        // index into a list literal, in bounds
-        (SKU, "[self.name, 'x'][1]", Type::text()),
-        (SKU, "([1, 2, 3])[2]", Type::Number),
-        (SKU, "[[1], [2, 3]][0]", Type::Number.list()),
-        // null coalescing
-        (SKU, "self.weight ?? 0", Type::Number),
-        (SKU, "(actor.agentSessionId ?? '') + '!'", Type::text()),
-        // operators
-        (SKU, "self.price * 2 - self.stock / 4", Type::Number),
-        (SKU, "self.name + ' ' + self.sku_code", Type::text()),
-        (SKU, "self.stock >= 0 and not self.is_taxable", Type::Bool),
-        (SKU, "self.status != 'draft'", Type::Bool),
-        (SKU, "self.stock > 0 ? 'a' : 'b'", Type::text()),
-        // membership and ranges
-        (SKU, "self.status in ['draft', 'active']", Type::Bool),
-        (SKU, "self.status not in ['draft']", Type::Bool),
-        (SKU, "'admin' in actor.roles", Type::Bool),
-        (SKU, "self.stock in [1, 2, 3]", Type::Bool),
-        (SKU, "self.is_taxable in [true]", Type::Bool),
-        (SKU, "self.stock in [0..10]", Type::Bool),
-        (SKU, "self.price in (0..self.stock]", Type::Bool),
-        (SKU, "self.stock not in [0..10)", Type::Bool),
-        (
-            ORDER,
-            "some(self.lines, #.quantity in [1..(self.customer.tier == 'gold' ? 9 : 3)])",
-            Type::Bool,
-        ),
-    ];
-    for (self_type, source, expected) in accepted {
-        accepts(self_type, source, expected);
-    }
-    let rejected: &[(&str, &str)] = &[
         // literals
         ("[1, 'x']", TYPE_ERROR),
         ("[]", UNTYPED_EMPTY_LIST),
@@ -711,7 +629,6 @@ fn every_rule_has_positive_and_negative_fixtures() {
         ("self.name < 'x'", TYPE_ERROR),
         ("self.stock == 'x'", TYPE_ERROR),
         ("self.stock and true", TYPE_ERROR),
-        ("self.stock % 2", UNSUPPORTED_CONSTRUCT),
         // membership and ranges
         ("self.status in ['retired']", CONSTANT_COMPARISON),
         ("self.stock in []", CONSTANT_COMPARISON),
@@ -722,7 +639,6 @@ fn every_rule_has_positive_and_negative_fixtures() {
         ("self.stock in [1..self.weight]", NULLABLE),
         ("'a' in {a: 1}", TYPE_ERROR),
         ("[1] in [[1]]", TYPE_ERROR),
-        ("[1..2]", UNSUPPORTED_CONSTRUCT),
         ("self.stock > 0 ? [1..2] : [3..4]", UNSUPPORTED_CONSTRUCT),
         (
             "d(self.launched_at, 'UTC') in [d(self.launched_at, 'UTC')..d(self.launched_at, 'UTC')]",
@@ -730,7 +646,7 @@ fn every_rule_has_positive_and_negative_fixtures() {
         ),
     ];
     for (source, code) in rejected {
-        rejects(SKU, source, &Type::Json, code);
+        assert_rejects(SKU, source, &Type::Json, code);
     }
 }
 
@@ -802,73 +718,73 @@ fn closures_type_check() {
         ("map(self.lines, line.quantity)", UNKNOWN_VARIABLE),
     ];
     for (source, code) in rejected {
-        rejects(ORDER, source, &Type::Json, code);
+        assert_rejects(ORDER, source, &Type::Json, code);
     }
 }
 
-/// acceptance: a deliberately ill-typed guard is rejected with a stable
-/// code and the span of the offending operand.
 #[test]
-fn ill_typed_guard_is_rejected_with_a_stable_code() {
+fn diagnostic_spans_point_to_the_offending_operand() {
     let env = env_for(SKU);
-    let expr = Expression::compile("self.stock > 0 and self.name").expect("compile");
-    let diagnostics = check_expression(&expr, &env, &Type::Bool).expect_err("reject");
-    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
-    assert_eq!(diagnostics[0].code, "expr.type.error");
-    assert_eq!(diagnostics[0].span, (19, 28));
+    for (source, ty, code, span) in [
+        (
+            "self.stock > 0 and self.name",
+            Type::Bool,
+            "expr.type.error",
+            (19, 28),
+        ),
+        (
+            "1 + self.nope",
+            Type::Number,
+            codes::UNKNOWN_MEMBER,
+            (4, 13),
+        ),
+    ] {
+        let expr = Expression::compile(source).expect("compile");
+        let diagnostics = check_expression(&expr, &env, &ty).expect_err(source);
+        assert_eq!(diagnostics.len(), 1, "{source}: {diagnostics:?}");
+        assert_eq!(
+            (diagnostics[0].code, diagnostics[0].span),
+            (code, span),
+            "{source}"
+        );
+    }
 }
 
 #[test]
-fn nullability_is_enforced() {
-    rejects(SKU, "self.weight + 1", &Type::Number, codes::NULLABLE);
-    rejects(SKU, "self.weight > 1", &Type::Bool, codes::NULLABLE);
-    rejects(SKU, "len(self.launch_date)", &Type::Number, codes::NULLABLE);
-    rejects(SKU, "self.price ?? 0", &Type::Number, codes::TYPE_ERROR);
-    rejects(SKU, "self.weight ?? 'none'", &Type::Json, codes::TYPE_ERROR);
-    rejects(
-        SKU,
-        "self.price == null",
-        &Type::Bool,
-        codes::CONSTANT_COMPARISON,
-    );
-    accepts(SKU, "(self.weight ?? 0) > 1", &Type::Bool);
-    // An optional to-one link is a nullable read.
-    rejects(
-        ORDER,
-        "map(self.lines, #.order.number)",
-        &Type::Json,
-        codes::NULLABLE,
-    );
-}
-
-#[test]
-fn dynamic_and_unknown_reads_are_rejected() {
-    rejects(SKU, "self[self.name]", &Type::Json, codes::DYNAMIC_READ);
-    rejects(SKU, "self.nope", &Type::Json, codes::UNKNOWN_MEMBER);
-    rejects(SKU, "zzz + 1", &Type::Number, codes::UNKNOWN_VARIABLE);
-    rejects(SKU, "self.attributes", &Type::Json, codes::OPAQUE_READ);
-    rejects(
-        SKU,
-        "self.attributes.color == 'red'",
-        &Type::Bool,
-        codes::OPAQUE_READ,
-    );
-    rejects(SKU, "self", &Type::Json, codes::OPAQUE_READ);
-}
-
-#[test]
-fn links_traverse_only_to_the_link_depth() {
-    accepts(
-        ORDER,
-        "map(self.customer.orders, #.customer.email)",
-        &Type::text().list(),
-    );
-    rejects(
-        ORDER,
-        "map(self.customer.orders, len(#.customer.orders))",
-        &Type::Json,
-        codes::UNKNOWN_MEMBER,
-    );
+fn reads_obey_nullability_opacity_and_link_depth() {
+    use codes::*;
+    for (grain, source, ty, code) in [
+        (SKU, "self.weight + 1", Type::Number, NULLABLE),
+        (SKU, "self.weight > 1", Type::Bool, NULLABLE),
+        (SKU, "len(self.launch_date)", Type::Number, NULLABLE),
+        (SKU, "self.price ?? 0", Type::Number, TYPE_ERROR),
+        (SKU, "self.weight ?? 'none'", Type::Json, TYPE_ERROR),
+        (SKU, "self.price == null", Type::Bool, CONSTANT_COMPARISON),
+        (
+            ORDER,
+            "map(self.lines, #.order.number)",
+            Type::Json,
+            NULLABLE,
+        ),
+        (SKU, "zzz + 1", Type::Number, UNKNOWN_VARIABLE),
+        (SKU, "self.attributes", Type::Json, OPAQUE_READ),
+        (
+            SKU,
+            "self.attributes.color == 'red'",
+            Type::Bool,
+            OPAQUE_READ,
+        ),
+        (SKU, "self", Type::Json, OPAQUE_READ),
+        (
+            ORDER,
+            "map(self.customer.orders, len(#.customer.orders))",
+            Type::Json,
+            UNKNOWN_MEMBER,
+        ),
+    ] {
+        assert_rejects(grain, source, &ty, code);
+    }
+    assert!(check(&env_for(SKU), "(self.weight ?? 0) > 1", &Type::Bool).is_ok());
     let model = Model::retail();
     let shallow =
         ZenTypeEnv::from_artifact_set(&model.definitions(), EnvOptions { max_link_depth: 1 })
@@ -878,23 +794,9 @@ fn links_traverse_only_to_the_link_depth() {
     assert!(check(&shallow, "self.customer.email", &Type::text()).is_ok());
     assert_eq!(
         check(&shallow, "len(self.customer.orders)", &Type::Json),
-        Err(vec![codes::UNKNOWN_MEMBER])
+        Err(vec![UNKNOWN_MEMBER])
     );
 }
-
-#[test]
-fn diagnostics_carry_spans() {
-    let env = env_for(SKU);
-    let expr = Expression::compile("1 + self.nope").expect("compile");
-    let diagnostics = check_expression(&expr, &env, &Type::Number).expect_err("reject");
-    assert_eq!(diagnostics.len(), 1);
-    assert_eq!(diagnostics[0].code, codes::UNKNOWN_MEMBER);
-    assert_eq!(diagnostics[0].span, (4, 13));
-}
-
-// ---------------------------------------------------------------------------
-// Generated soundness check
-// ---------------------------------------------------------------------------
 
 fn conforms(value: &Value, ty: &InferredType) -> bool {
     match (ty, value) {
@@ -923,135 +825,102 @@ fn conforms(value: &Value, ty: &InferredType) -> bool {
 }
 
 fn contexts() -> Vec<Value> {
-    let num = |text: &str| Value::Number(text.parse::<Number>().expect("number"));
-    let line = |quantity: i64, amount: &str| {
-        Value::object([
-            ("quantity", Value::from(quantity)),
-            ("amount", num(amount)),
-            ("order", Value::Null),
-            (
-                "item",
-                Value::object([
-                    ("sku_code", Value::from("SKU-1")),
-                    ("name", Value::from("Widget")),
-                    ("order_lines", Value::Array(Vec::new())),
-                ]),
-            ),
-        ])
+    use serde_json::json;
+    let line = |quantity, amount| {
+        json!({
+            "quantity": quantity, "amount": amount, "order": null,
+            "item": {"sku_code": "SKU-1", "name": "Widget", "order_lines": []}
+        })
     };
-    let sku = |name: &str,
-               price: &str,
-               weight: Value,
-               stock: i64,
-               lines: Vec<Value>,
-               session: Value,
-               roles: Vec<Value>| {
-        Value::object([
-            (
-                "self",
-                Value::object([
-                    ("sku_code", Value::from("SKU-1")),
-                    ("name", Value::from(name)),
-                    ("price", num(price)),
-                    ("weight", weight),
-                    ("status", Value::from("draft")),
-                    ("launched_at", Value::from("2024-02-29T00:00:00Z")),
-                    ("launch_date", Value::Null),
-                    ("shelf_life", Value::from("PT1S")),
-                    ("is_taxable", Value::Bool(stock > 0)),
-                    ("stock", Value::from(stock)),
-                    ("order_lines", Value::Array(lines)),
-                ]),
-            ),
-            (
-                "actor",
-                Value::object([
-                    ("actorKind", Value::from("system")),
-                    ("subjectId", Value::from("")),
-                    ("agentSessionId", session),
-                    ("capability", Value::from("c")),
-                    ("roles", Value::Array(roles)),
-                    ("authMethod", Value::from("token")),
-                    (
-                        "scope",
-                        Value::object([("orgId", Value::from("o")), ("tenantId", Value::Null)]),
-                    ),
-                ]),
-            ),
-        ])
-    };
-    let mut contexts = vec![
-        sku("", "0", Value::Null, 0, Vec::new(), Value::Null, Vec::new()),
-        sku(
+    let long = "\u{390}".repeat(40_000); // Uppercase expansion is threefold in bytes.
+    let mut contexts = Vec::new();
+    for (name, price, weight, stock, date, lines, session, roles) in [
+        ("", "0", None, 0, None, vec![], None, vec![]),
+        (
             "Widget",
             "-12.50",
-            num("0.001"),
+            Some("0.001"),
             3,
-            vec![line(1, "0.10"), line(5, "-3")],
-            Value::from("s1"),
-            vec![Value::from("admin"), Value::from("")],
+            Some("2024-02-29"),
+            vec![line(1, 0.10), line(5, -3.0)],
+            Some("s1"),
+            vec!["admin", ""],
         ),
-        sku(
+        (
             "  ümlaut ",
             "79228162514264.337593543950335",
-            num("0"),
+            Some("0"),
             -1,
-            vec![line(0, "0")],
-            Value::from(""),
-            vec![Value::from("x")],
+            None,
+            vec![line(0, 0.0)],
+            Some(""),
+            vec!["x"],
         ),
-    ];
-    if let Some(Value::Object(root)) = contexts.get_mut(1)
-        && let Some(Value::Object(self_value)) = root.get_mut("self")
-    {
-        self_value.insert("launch_date".to_owned(), Value::from("2024-02-29"));
-    }
-    let many_lines = (0..1_000)
-        .map(|i| line(i % 7, if i % 2 == 0 { "1.5" } else { "-2" }))
-        .collect();
-    // `ΐ` is 2 bytes and upper-cases to 3 characters, 6 bytes: the worst
-    // case of `upper`.
-    let long_name = "\u{390}".repeat(40_000);
-    let many_roles = (0..40_000)
-        .map(|i| Value::from(if i % 3 == 0 { "admin" } else { "" }))
-        .collect();
-    let edges = [
-        sku(
+        (
             "Widget",
             "1",
-            num("2"),
+            Some("2"),
             5,
-            many_lines,
-            Value::from("s"),
-            vec![Value::from("admin")],
+            None,
+            (0..1_000)
+                .map(|i| line(i % 7, if i % 2 == 0 { 1.5 } else { -2.0 }))
+                .collect(),
+            Some("s"),
+            vec!["admin"],
         ),
-        sku(
-            &long_name,
+        (
+            &long,
             "1",
-            Value::Null,
+            None,
             1,
-            vec![line(2, "1")],
-            Value::from(long_name.as_str()),
-            vec![Value::from(long_name.as_str())],
+            None,
+            vec![line(2, 1.0)],
+            Some(long.as_str()),
+            vec![long.as_str()],
         ),
-        sku(
+        (
             "x",
             "1",
-            Value::Null,
+            None,
             0,
-            Vec::new(),
-            Value::Null,
-            many_roles,
+            None,
+            vec![],
+            None,
+            (0..40_000)
+                .map(|i| if i % 3 == 0 { "admin" } else { "" })
+                .collect(),
         ),
-    ];
-    for edge in &edges {
+    ] {
+        let row = |doc| norn_ir::RuntimeValue::from_json(doc).expect("fixture JSON");
+        let mut sku = row(json!({
+            "sku_code": "SKU-1", "name": name, "status": "draft", "launch_date": date, "stock": stock,
+            "shelf_life": "PT1S", "is_taxable": stock > 0, "launched_at": "2024-02-29T00:00:00Z", "order_lines": lines
+        }));
+        let norn_ir::RuntimeValue::Object(fields) = &mut sku else {
+            panic!("sku fixture");
+        };
+        for (field, decimal) in [("price", Some(price)), ("weight", weight)] {
+            fields.insert(
+                field.into(),
+                norn_ir::RuntimeValue::from_json_text(decimal.unwrap_or("null"))
+                    .expect("exact amount"),
+            );
+        }
+        let actor = row(json!({
+            "actorKind": "system", "subjectId": "", "agentSessionId": session, "capability": "c", "roles": roles,
+            "authMethod": "token", "scope": {"orgId": "o", "tenantId": null}
+        }));
+        let context = Value::object([
+            ("self", Value::try_from(&sku).expect("sku")),
+            ("actor", Value::try_from(&actor).expect("actor")),
+        ]);
         assert!(
-            within_slice_limits(edge),
-            "an edge context must be a conforming slice ({} bytes)",
-            slice_bytes(edge)
+            within_slice_limits(&context),
+            "{} byte context exceeds limits",
+            slice_bytes(&context)
         );
+        contexts.push(context);
     }
-    contexts.extend(edges);
     contexts
 }
 
@@ -1597,159 +1466,99 @@ fn generated_accepted_unary_tests_are_total() {
 }
 
 #[test]
-fn val_exact_typed_sites_bind_admission_and_execution() {
-    let env =
-        ZenTypeEnv::input_only(fields([("amount", decimal(3))]), EnvOptions::default()).unwrap();
-    let context = Value::object([(
-        "input",
-        Value::object([("amount", Value::Number("1.005".parse().unwrap()))]),
-    )]);
-    let run = |source: &str, expected: &Type| {
-        Expression::compile(source).unwrap().evaluate_typed_metered(
-            &context,
-            EvaluationBudget::default(),
-            &env,
-            expected,
-        )
+fn exact_sites_distinguish_admission_from_runtime_refusals() {
+    let env = input_env([("amount", decimal(3))]);
+    let context = input([("amount", number("1.005"))]);
+    let budget = EvaluationBudget::default();
+    let run = |source: &str, ty: &Type| {
+        Expression::compile(source)
+            .expect(source)
+            .evaluate_typed_metered(&context, budget, &env, ty)
     };
-    assert_eq!(
-        run("input.amount * 0.1 > 0", &Type::Bool)
-            .result
-            .unwrap()
-            .into_value(),
-        Value::Bool(true)
-    );
-    let refused = run("input.amount / 3 > 0", &Type::Bool);
-    assert!(refused.result.is_err());
-    assert_eq!(refused.units_used, 0, "refuse before VM execution");
-    assert!(
-        Expression::compile("input.amount / 3 > 0")
-            .unwrap()
-            .check_typed(&env, &Type::Bool)
-            .unwrap_err()
-            .iter()
-            .any(|d| d.code == "core.values.inexact")
-    );
+    for (source, ty, expected) in [
+        ("input.amount * 0.1 > 0", Type::Bool, Value::Bool(true)),
+        (
+            "input.amount",
+            rounded(2, norn_ir::Rounding::HalfAwayFromZero),
+            number("1.01"),
+        ),
+        ("null", decimal(2).optional(), Value::Null),
+    ] {
+        assert_eq!(
+            run(source, &ty).result.expect(source).value(),
+            &expected,
+            "{source}"
+        );
+    }
+    let source = "input.amount / 3 > 0";
+    let attempt = run(source, &Type::Bool);
+    assert!(attempt.result.is_err());
+    assert_eq!(attempt.units_used, 0, "refuse before VM execution");
+    let div = Expression::compile(source).expect(source);
+    assert_inexact(&div, &env, &Type::Bool);
     assert!(
         run("round(input.amount, 2) > 0", &Type::Bool)
             .result
             .is_err()
     );
-    let destination = Type::Decimal {
-        scale: 2,
-        unit: None,
-        rounding: norn_ir::Rounding::HalfAwayFromZero,
-        currency_source: None,
-        per_unit: None,
-    };
-    assert_eq!(
-        run("input.amount", &destination)
-            .result
-            .unwrap()
-            .into_value(),
-        Value::Number("1.01".parse().unwrap())
-    );
-    assert_eq!(
-        run("null", &decimal(2).optional())
-            .result
-            .unwrap()
-            .into_value(),
-        Value::Null
-    );
     assert!(run("null", &decimal(2)).result.is_err());
     for source in ["{amount: 1 / 3}", "{amount: 1.0005}"] {
-        let expected = env.variables().get("input").unwrap();
+        let expected = env.variables().get("input").expect("input record");
         Expression::compile(source)
-            .unwrap()
+            .expect(source)
             .check_typed(&env, expected)
-            .unwrap();
+            .expect(source);
         let attempt = run(source, expected);
-        assert!(attempt.result.is_err());
         assert!(
-            attempt.units_used > 0,
-            "declared Refuse is enforced at the result site"
+            attempt.result.is_err() && attempt.units_used > 0,
+            "{source}"
         );
     }
-    let plain =
-        ZenTypeEnv::input_only(fields([("amount", Type::Number)]), EnvOptions::default()).unwrap();
-    let expression = Expression::compile("input.amount / 3 > 0").unwrap();
+
+    let plain = input_env([("amount", Type::Number)]);
+    let limits = ResourceLimitProfile::norn_limits_v1();
     assert!(
-        !check_expression_with(
-            &expression,
-            &plain,
-            &Type::Bool,
-            &ResourceLimitProfile::norn_limits_v1()
-        )
-        .unwrap()
-        .uses_exact_arithmetic()
+        !check_expression_with(&div, &plain, &Type::Bool, &limits)
+            .expect("legacy")
+            .uses_exact_arithmetic()
     );
     assert!(
-        expression
-            .evaluate_typed_metered(&context, EvaluationBudget::default(), &plain, &Type::Bool)
+        div.evaluate_typed_metered(&context, budget, &plain, &Type::Bool)
             .result
             .is_ok()
     );
 }
 
 #[test]
-fn val_exact_declared_division_refuses_zero_instead_of_producing_null() {
-    let env = ZenTypeEnv::input_only(
-        fields([("a", decimal(2)), ("b", decimal(2))]),
-        EnvOptions::default(),
-    )
-    .unwrap();
-    let expression = Expression::compile("input.a / input.b").unwrap();
-    assert!(expression.check_typed(&env, &decimal(2)).is_ok());
-    for (denominator, success) in [("2", true), ("3", false), ("0", false)] {
-        let context = Value::object([(
-            "input",
-            Value::object([
-                ("a", Value::Number("1".parse().unwrap())),
-                ("b", Value::Number(denominator.parse().unwrap())),
-            ]),
-        )]);
-        assert_eq!(
-            expression
-                .evaluate_typed_metered(&context, EvaluationBudget::default(), &env, &decimal(2))
-                .result
-                .is_ok(),
-            success
-        );
-    }
-}
-
-#[test]
-fn val_round_explicit_site_scopes_division_and_rescale() {
-    let env = ZenTypeEnv::input_only(fields([("x", Type::Number)]), EnvOptions::default()).unwrap();
-    let run = |source: &str, expected: &Type| {
+fn explicit_rounding_scopes_division_and_leaves_legacy_round_fuel_unchanged() {
+    let env = input_env([("x", Type::Number)]);
+    let budget = EvaluationBudget::default();
+    let run = |source: &str, ty: &Type| {
         Expression::compile(source)
-            .unwrap()
-            .evaluate_typed_metered(&Value::Null, EvaluationBudget::default(), &env, expected)
+            .expect(source)
+            .evaluate_typed_metered(&Value::Null, budget, &env, ty)
             .result
-            .map(|e| e.into_value())
+            .map(norn_expr::Evaluation::into_value)
     };
-    for (mode, expected) in [
-        ("half_even", "1"),
-        ("half_away_from_zero", "1.01"),
-        ("toward_zero", "1"),
-    ] {
-        assert_eq!(
-            run(&format!("round(1.005, 2, '{mode}')"), &Type::Number).unwrap(),
-            Value::Number(expected.parse().unwrap())
-        );
-    }
-    assert_eq!(
-        run("round(1 / 3, 2, 'half_even') == 0.33", &Type::Bool).unwrap(),
-        Value::Bool(true)
-    );
-    assert_eq!(
-        run(
+    for (source, ty, expected) in [
+        (
+            "round(1 / 3, 2, 'half_even') == 0.33",
+            Type::Bool,
+            Value::Bool(true),
+        ),
+        (
             "round(round(1 / 3, 3, 'half_even'), 2, 'toward_zero') == 0.33",
-            &Type::Bool
-        )
-        .unwrap(),
-        Value::Bool(true)
-    );
+            Type::Bool,
+            Value::Bool(true),
+        ),
+        (
+            "round(1.005, 2)",
+            rounded(2, norn_ir::Rounding::HalfAwayFromZero),
+            number("1.01"),
+        ),
+    ] {
+        assert_eq!(run(source, &ty), Ok(expected), "{source}");
+    }
     for source in [
         "round(1 / 3, 2, 'refuse')",
         "round(1 / 0, 2, 'half_even')",
@@ -1758,60 +1567,70 @@ fn val_round_explicit_site_scopes_division_and_rescale() {
     ] {
         assert!(run(source, &Type::Number).is_err(), "{source}");
     }
-    let destination = Type::Decimal {
-        scale: 2,
-        unit: None,
-        rounding: norn_ir::Rounding::HalfAwayFromZero,
-        currency_source: None,
-        per_unit: None,
-    };
-    assert_eq!(
-        run("round(1.005, 2)", &destination).unwrap(),
-        Value::Number("1.01".parse().unwrap())
+    let oversized = Expression::compile("round(1, 19)").expect("legacy syntax");
+    assert!(
+        oversized
+            .check_typed(&env, &rounded(2, norn_ir::Rounding::HalfAwayFromZero))
+            .is_err()
     );
-    let oversized = Expression::compile("round(1, 19)").unwrap();
-    assert!(oversized.check_typed(&env, &destination).is_err());
     assert!(oversized.check_typed(&env, &Type::Number).is_ok());
-    // Legacy two-argument round stays on the existing function and retains its fuel.
-    let old = Expression::compile("round(1.005, 2)")
-        .unwrap()
-        .evaluate_metered(&Value::Null, EvaluationBudget::default());
-    assert_eq!(old.units_used, 6, "preserve legacy round fuel");
+    let legacy = Expression::compile("round(1.005, 2)")
+        .expect("legacy round")
+        .evaluate_metered(&Value::Null, budget);
+    assert_eq!(legacy.units_used, 6);
     assert_eq!(
-        old.result.unwrap().into_value(),
-        Value::Number("1.01".parse().unwrap())
+        legacy.result.expect("execute round").value(),
+        &number("1.01")
     );
     for source in ["round(1, 2, 'unknown')", "round(1, 19, 'half_even')"] {
-        assert!(Expression::compile(source).is_err());
+        assert!(Expression::compile(source).is_err(), "{source}");
     }
 }
 
 #[test]
-fn val_round_dynamic_divisor_is_nonnullable_at_an_explicit_site() {
+fn division_sites_refuse_zero_and_meter_explicit_rounding() {
     let env = ZenTypeEnv::input_only(
         fields([("a", decimal(2)), ("b", decimal(2))]),
         EnvOptions::default(),
     )
-    .unwrap();
-    let expression = Expression::compile("round(input.a / input.b, 2, 'half_even')").unwrap();
-    let checked = expression.check_typed(&env, &Type::Number).unwrap();
-    for (b, success) in [("3", true), ("0", false)] {
-        let context = Value::object([(
-            "input",
-            Value::object([
-                ("a", Value::Number("1".parse().unwrap())),
-                ("b", Value::Number(b.parse().unwrap())),
-            ]),
-        )]);
-        let attempt = expression.evaluate_typed_metered(
-            &context,
-            EvaluationBudget::default(),
-            &env,
-            &Type::Number,
-        );
-        assert_eq!(attempt.result.is_ok(), success);
-        assert!(attempt.units_used <= checked.cost().units());
+    .expect("environment");
+    for (source, ty, outcomes) in [
+        ("input.a / input.b", decimal(2), &["2"][..]),
+        (
+            "round(input.a / input.b, 2, 'half_even')",
+            Type::Number,
+            &["2", "3"],
+        ),
+    ] {
+        let expression = Expression::compile(source).expect("compile division");
+        let checked = expression.check_typed(&env, &ty).expect("admit division");
+        for denominator in ["0", "2", "3"] {
+            let context = input([("a", number("1")), ("b", number(denominator))]);
+            let attempt =
+                expression.evaluate_typed_metered(&context, EvaluationBudget::default(), &env, &ty);
+            assert_eq!(
+                attempt.result.is_ok(),
+                outcomes.contains(&denominator),
+                "{source}, {denominator}"
+            );
+            assert!(
+                attempt.units_used <= checked.cost().units(),
+                "{source}, {denominator}"
+            );
+        }
     }
+}
+
+fn number(source: &str) -> Value {
+    Value::Number(source.parse().expect("number fixture"))
+}
+
+fn input_env<const N: usize>(entries: [(&str, Type); N]) -> ZenTypeEnv {
+    ZenTypeEnv::input_only(fields(entries), EnvOptions::default()).expect("input environment")
+}
+
+fn input<const N: usize>(fields: [(&str, Value); N]) -> Value {
+    Value::object([("input", Value::object(fields))])
 }
 
 fn rate_environment(currency: &str, denominator: &str) -> (ZenTypeEnv, Type) {
@@ -1875,77 +1694,48 @@ fn val_round_conditional_at_a_decimal_destination_rounds_each_branch() {
 }
 
 #[test]
-fn val_rate_usd_per_gram_times_grams_uses_destination_and_literal_unit_note() {
+fn exact_rate_checks_units_and_destination_types() {
     let (env, money) = rate_environment("USD", "g");
-    let source = Expression::compile("input.rate * input.grams").unwrap();
-    let checked = source
-        .check_typed(&env, &money)
-        .expect("bounded rate product");
-    assert!(checked.uses_exact_arithmetic());
-    assert!(checked.runtime_source().contains("round(("));
-    let context = Value::object([(
-        "input",
-        Value::object([
-            ("currency", Value::String("USD".into())),
-            ("rate", Value::Number("15".parse().unwrap())),
-            ("grams", Value::Number("20".parse().unwrap())),
-            ("scalar", Value::Number("2".parse().unwrap())),
-        ]),
-    )]);
-    let result = source
-        .evaluate_typed_metered(
-            &context,
-            norn_expr::EvaluationBudget::default(),
-            &env,
-            &money,
-        )
-        .result
-        .unwrap();
-    assert_eq!(
-        result.value(),
-        &norn_expr::Value::Number("300".parse().unwrap())
-    );
-    let checked = Expression::compile("input.grams > 0")
-        .unwrap()
+    let source = "input.rate * input.grams";
+    let product = Expression::compile(source).expect(source);
+    let admitted = product.check_typed(&env, &money).expect("rate product");
+    assert!(admitted.uses_exact_arithmetic() && admitted.runtime_source().contains("round(("));
+    let context = input([
+        ("currency", Value::from("USD")),
+        ("rate", number("15")),
+        ("grams", number("20")),
+        ("scalar", number("2")),
+    ]);
+    let value = product.evaluate_typed_metered(&context, EvaluationBudget::default(), &env, &money);
+    assert_eq!(value.result.expect("evaluate").value(), &number("300"));
+
+    let guard = Expression::compile("input.grams > 0").expect("compare with zero");
+    let checked = guard
         .check_typed(&env, &Type::Bool)
-        .unwrap();
+        .expect("admit comparison");
     assert!(
         checked
             .notes()
             .iter()
             .any(|note| note.code == "core.values.literal_unit" && note.message.contains('g'))
     );
-}
 
-#[test]
-fn val_rate_refuses_mismatched_units_compounds_erased_scalars_and_wrong_destinations() {
-    let (env, money) = rate_environment("USD", "mg");
-    assert!(
-        Expression::compile("input.rate * input.grams")
-            .unwrap()
-            .check_typed(&env, &money)
-            .is_err()
-    );
-    let (env, money) = rate_environment("USD", "g");
-    for source in [
-        "input.rate * input.rate",
-        "input.grams + input.scalar",
-        "input.scalar * input.grams",
+    let (wrong_unit, wrong_unit_money) = rate_environment("USD", "mg");
+    for (source, environment, output) in [
+        (source, &wrong_unit, &wrong_unit_money),
+        (source, &env, &Type::Number),
+        ("input.rate * input.rate", &env, &money),
+        ("input.grams + input.scalar", &env, &money),
+        ("input.scalar * input.grams", &env, &money),
     ] {
         assert!(
             Expression::compile(source)
-                .unwrap()
-                .check_typed(&env, &money)
+                .expect(source)
+                .check_typed(environment, output)
                 .is_err(),
             "{source}"
         );
     }
-    assert!(
-        Expression::compile("input.rate * input.grams")
-            .unwrap()
-            .check_typed(&env, &Type::Number)
-            .is_err()
-    );
 }
 
 #[test]
@@ -2055,61 +1845,117 @@ fn self_env(
         .map_err(|e| format!("bind_self: {e:?}"))?)
 }
 
-#[test]
-fn val_exact_admits_and_evaluates_temporal_and_string_builtins_with_decimals()
--> Result<(), Box<dyn std::error::Error>> {
-    let env = self_env(
-        "time.Shift",
-        serde_json::json!({
-            "name": "time.Shift",
-            "properties": [
-                {"id": "count", "type": {"kind": "integer"}},
-                {"id": "hours", "type": {"kind": "decimal", "scale": 2}},
-                {"id": "start_date", "type": {"kind": "date"}},
-                {"id": "end_date", "type": {"kind": "date"}},
-                {"id": "start_ts", "type": {"kind": "timestamp", "timezone": "utc"}},
-                {"id": "end_ts", "type": {"kind": "timestamp", "timezone": "utc"}},
-                {"id": "other_start_ts", "type": {"kind": "timestamp", "timezone": "utc"}},
-                {"id": "other_end_ts", "type": {"kind": "timestamp", "timezone": "utc"}},
-                {"id": "local_wall", "type": {"kind": "text"}},
-                {"id": "code", "type": {"kind": "text"}}
-            ]
-        }),
-    )?;
-    let make_ctx = |count: i64,
-                    hours: &str,
-                    sd: &str,
-                    ed: &str|
-     -> Result<Value, Box<dyn std::error::Error>> {
-        Ok(Value::object([(
-            "self",
-            Value::object([
-                ("count", Value::from(count)),
-                ("hours", Value::Number(hours.parse::<Number>()?)),
-                ("start_date", Value::from(sd)),
-                ("end_date", Value::from(ed)),
-                ("start_ts", Value::from("2026-03-09T14:00:00Z")),
-                ("end_ts", Value::from("2026-03-09T18:00:00Z")),
-                ("other_start_ts", Value::from("2026-03-09T16:30:00Z")),
-                ("other_end_ts", Value::from("2026-03-09T20:00:00Z")),
-                ("local_wall", Value::from("2025-11-02T01:30:00")),
-                ("code", Value::from("  Shift-Alpha-01  ")),
-            ]),
-        )]))
-    };
+type Fixture<T> = Result<T, Box<dyn std::error::Error>>;
 
+fn temporal_self() -> Fixture<ZenTypeEnv> {
+    use serde_json::json;
+    let properties: Vec<_> = [
+        (json!({"kind": "integer"}), &["count"][..]),
+        (json!({"kind": "decimal", "scale": 2}), &["hours"]),
+        (json!({"kind": "boolean"}), &["flag", "other_flag"]),
+        (json!({"kind": "date"}), &["start_date", "end_date"]),
+        (json!({"kind": "text"}), &["local_wall", "code"]),
+        (
+            json!({"kind": "timestamp", "timezone": "utc"}),
+            &[
+                "start_ts",
+                "end_ts",
+                "other_start_ts",
+                "other_end_ts",
+                "one_sec_ts",
+                "nano_start",
+                "nano_end",
+                "nano_other_start",
+                "nano_other_end",
+                "nano_gap_start",
+                "nano_gap_end",
+            ],
+        ),
+    ]
+    .into_iter()
+    .flat_map(|(ty, keys)| keys.iter().map(move |key| json!({"id": key, "type": ty})))
+    .collect();
+    self_env(
+        "time.Shift",
+        json!({"name": "time.Shift", "properties": properties}),
+    )
+}
+
+fn shift_context(
+    count: i64,
+    hours: &str,
+    start_date: &str,
+    end_date: &str,
+    flags: (bool, bool),
+) -> Value {
+    Value::object([(
+        "self",
+        Value::object([
+            ("count", Value::from(count)),
+            ("hours", number(hours)),
+            ("flag", Value::from(flags.0)),
+            ("other_flag", Value::from(flags.1)),
+            ("start_date", Value::from(start_date)),
+            ("end_date", Value::from(end_date)),
+            ("start_ts", Value::from("2026-03-09T14:00:00Z")),
+            ("end_ts", Value::from("2026-03-09T18:00:00Z")),
+            ("other_start_ts", Value::from("2026-03-09T16:30:00Z")),
+            ("other_end_ts", Value::from("2026-03-09T20:00:00Z")),
+            ("one_sec_ts", Value::from("2026-03-09T14:00:01Z")),
+            ("nano_start", Value::from("2026-03-09T14:00:00.000000125Z")),
+            ("nano_end", Value::from("2026-03-09T14:00:01.000000625Z")),
+            (
+                "nano_other_start",
+                Value::from("2026-03-09T14:00:00.500000125Z"),
+            ),
+            (
+                "nano_other_end",
+                Value::from("2026-03-09T14:00:02.000000625Z"),
+            ),
+            (
+                "nano_gap_start",
+                Value::from("2026-03-09T14:00:01.250000625Z"),
+            ),
+            (
+                "nano_gap_end",
+                Value::from("2026-03-09T14:00:02.250000625Z"),
+            ),
+            ("local_wall", Value::from("2025-11-02T01:30:00")),
+            ("code", Value::from("  Shift-Alpha-01  ")),
+        ]),
+    )])
+}
+
+fn shift(flags: (bool, bool), hours: &str) -> Value {
+    shift_context(1, hours, "2026-01-01", "2026-01-05", flags)
+}
+
+fn assert_inexact(expr: &Expression, env: &ZenTypeEnv, ty: &Type) {
+    let source = expr.source();
+    let errors = expr.check_typed(env, ty).expect_err(source);
+    assert!(
+        errors.iter().any(|d| d.code == "core.values.inexact"),
+        "{source}: {errors:?}"
+    );
+}
+
+#[test]
+fn exact_temporal_predicates_agree_at_typed_admitted_and_prepared_sites() -> Fixture<()> {
+    let env = temporal_self()?;
+    let ty = Type::Bool;
     let expr = Expression::compile(
         "((self.count >= 0) and ((self.hours >= 0.00) and (self.hours <= 24.00))) and (date(self.start_date) < date(self.end_date))",
     )?;
+    let budget = EvaluationBudget::default();
     assert!(
-        expr.check_typed(&env, &Type::Bool)
+        expr.check_typed(&env, &ty)
             .map_err(|e| format!("{e:?}"))?
             .uses_exact_arithmetic()
     );
-    expr.check_admitted(&env, &Type::Bool)
+    expr.check_admitted(&env, &ty)
         .map_err(|e| format!("{e:?}"))?;
-    let prepared = expr.prepare_admitted(&env, &Type::Bool);
-    for (count, hours, sd, ed, want) in [
+    let prepared = expr.prepare_admitted(&env, &ty);
+    for (count, hours, start, end, expected) in [
         (1, "8.50", "2026-01-01", "2026-01-02", true),
         (0, "0.00", "2026-01-01", "2026-12-31", true),
         (1, "24.00", "2026-01-02", "2026-01-02", false),
@@ -2117,92 +1963,104 @@ fn val_exact_admits_and_evaluates_temporal_and_string_builtins_with_decimals()
         (1, "24.01", "2026-01-01", "2026-01-02", false),
         (-1, "8.50", "2026-01-01", "2026-01-02", false),
     ] {
-        let ctx = make_ctx(count, hours, sd, ed)?;
-        let b = EvaluationBudget::default();
-        let t = expr
-            .evaluate_typed_metered(&ctx, b, &env, &Type::Bool)
-            .result?
-            .into_value();
-        let a = expr
-            .evaluate_admitted_metered(&ctx, b, &env, &Type::Bool)
-            .result?
-            .into_value();
-        let p = expr
-            .evaluate_prepared(&prepared, &ctx, b, &env, &Type::Bool)
-            .result?
-            .into_value();
-        assert_eq!(
-            (t, a, p),
-            (Value::Bool(want), Value::Bool(want), Value::Bool(want))
-        );
+        let context = shift_context(count, hours, start, end, (true, false));
+        for attempt in [
+            expr.evaluate_typed_metered(&context, budget, &env, &ty),
+            expr.evaluate_admitted_metered(&context, budget, &env, &ty),
+            expr.evaluate_prepared(&prepared, &context, budget, &env, &ty),
+        ] {
+            assert_eq!(
+                attempt.result?.value(),
+                &Value::Bool(expected),
+                "{count}, {hours}, {start}, {end}"
+            );
+        }
     }
-    let bad_ctx = make_ctx(1, "8.50", "2026-02-30", "2026-03-01")?;
+    let invalid = shift_context(1, "8.50", "2026-02-30", "2026-03-01", (true, false));
     assert!(matches!(
-        expr.evaluate_prepared(
-            &prepared,
-            &bad_ctx,
-            EvaluationBudget::default(),
-            &env,
-            &Type::Bool
-        )
-        .result,
+        expr.evaluate_prepared(&prepared, &invalid, budget, &env, &ty)
+            .result,
         Err(norn_expr::ExprError::Evaluation { .. })
     ));
+    Ok(())
+}
 
-    let valid_ctx = make_ctx(2, "8.50", "2026-01-01", "2026-01-05")?;
-    for source in [
-        "(self.hours > 0.00) and (timestamp(self.start_ts) < timestamp(self.end_ts))",
-        "(self.hours > 0.00) and (days_between(date(self.start_date), date(self.end_date)) == 4)",
-        "(self.hours > 0.00) and (add_days(date(self.start_date), self.count) == date('2026-01-03'))",
-        "(self.hours * 3600 > 0) and (seconds_between(timestamp(self.start_ts), timestamp(self.end_ts)) == 14400)",
-        "(self.hours > 0.00) and (add_seconds(timestamp(self.start_ts), 14400) == timestamp(self.end_ts))",
-        "(self.hours > 0.00) and intervals_overlap(timestamp(self.start_ts), timestamp(self.end_ts), timestamp(self.other_start_ts), timestamp(self.other_end_ts))",
-        "(self.hours > 0.00) and (interval_gap_seconds(timestamp(self.start_ts), timestamp(self.end_ts), timestamp(self.other_start_ts), timestamp(self.other_end_ts)) == 0)",
-        "(self.hours > 0.00) and (interval_intersection_seconds(timestamp(self.start_ts), timestamp(self.end_ts), timestamp(self.other_start_ts), timestamp(self.other_end_ts)) == 5400)",
-        "(self.hours > 0.00) and (resolve_local_timestamp(self.local_wall, 'America/New_York', 'earlier') < resolve_local_timestamp(self.local_wall, 'America/New_York', 'later'))",
-        "(self.hours > 0.00) and startsWith(self.code, '  Shift-')",
-        "(self.hours > 0.00) and endsWith(self.code, '-01  ')",
-        "(self.hours > 0.00) and contains(self.code, 'Alpha')",
-        "(self.hours > 0.00) and (trim(self.code) == 'Shift-Alpha-01')",
-        "(self.hours > 0.00) and (lower(self.code) == '  shift-alpha-01  ')",
-        "(self.hours > 0.00) and (upper(take(self.code, 7)) == '  SHIFT')",
-        "(self.hours > 0.00) and (join(tokens(self.code, 'alnum', 4, 8), '/') == 'Shift/Alpha/01')",
-        "(self.hours > 0.00) and (len(split(self.code, '')) - 2 == 18)",
-        "(self.hours > 0.00) and (round(seconds_between(timestamp(self.start_ts), timestamp(self.other_start_ts)) / 3600, 2, 'half_even') == 2.50)",
+#[test]
+fn exact_builtin_predicates_preserve_temporal_and_decimal_precision() -> Fixture<()> {
+    let env = temporal_self()?;
+    let budget = EvaluationBudget::default();
+    let context = shift_context(2, "8.50", "2026-01-01", "2026-01-05", (true, false));
+    let nanos = shift((true, false), "8.50");
+    for (context, sources) in [
+        (
+            &context,
+            &[
+                "(self.hours > 0.00) and (timestamp(self.start_ts) < timestamp(self.end_ts))",
+                "(self.hours > 0.00) and (days_between(date(self.start_date), date(self.end_date)) == 4)",
+                "(self.hours > 0.00) and (add_days(date(self.start_date), self.count) == date('2026-01-03'))",
+                "(self.hours * 3600 > 0) and (seconds_between(timestamp(self.start_ts), timestamp(self.end_ts)) == 14400)",
+                "(self.hours > 0.00) and (add_seconds(timestamp(self.start_ts), 14400) == timestamp(self.end_ts))",
+                "(self.hours > 0.00) and intervals_overlap(timestamp(self.start_ts), timestamp(self.end_ts), timestamp(self.other_start_ts), timestamp(self.other_end_ts))",
+                "(self.hours > 0.00) and (interval_gap_seconds(timestamp(self.start_ts), timestamp(self.end_ts), timestamp(self.other_start_ts), timestamp(self.other_end_ts)) == 0)",
+                "(self.hours > 0.00) and (interval_intersection_seconds(timestamp(self.start_ts), timestamp(self.end_ts), timestamp(self.other_start_ts), timestamp(self.other_end_ts)) == 5400)",
+                "(self.hours > 0.00) and (resolve_local_timestamp(self.local_wall, 'America/New_York', 'earlier') < resolve_local_timestamp(self.local_wall, 'America/New_York', 'later'))",
+                "(self.hours > 0.00) and startsWith(self.code, '  Shift-')",
+                "(self.hours > 0.00) and endsWith(self.code, '-01  ')",
+                "(self.hours > 0.00) and contains(self.code, 'Alpha')",
+                "(self.hours > 0.00) and (trim(self.code) == 'Shift-Alpha-01')",
+                "(self.hours > 0.00) and (lower(self.code) == '  shift-alpha-01  ')",
+                "(self.hours > 0.00) and (upper(take(self.code, 7)) == '  SHIFT')",
+                "(self.hours > 0.00) and (join(tokens(self.code, 'alnum', 4, 8), '/') == 'Shift/Alpha/01')",
+                "(self.hours > 0.00) and (len(split(self.code, '')) - 2 == 18)",
+                "(self.hours > 0.00) and (round(seconds_between(timestamp(self.start_ts), timestamp(self.other_start_ts)) / 3600, 2, 'half_even') == 2.50)",
+            ][..],
+        ),
+        (
+            &nanos,
+            &[
+                "(self.hours > 0.00) and (seconds_between(timestamp(self.nano_start), timestamp(self.nano_end)) == 1.0000005) and (seconds_between(timestamp(self.nano_start), timestamp(self.nano_end)) > self.count)",
+                "seconds_between(timestamp(self.nano_start), timestamp(self.nano_end)) + self.hours == 9.5000005",
+                "(self.hours > 0.00) and (seconds_between(timestamp(self.nano_start), timestamp(self.nano_end)) * 2 == 2.000001)",
+                "(self.hours > 0.00) and (interval_intersection_seconds(timestamp(self.nano_start), timestamp(self.nano_end), timestamp(self.nano_other_start), timestamp(self.nano_other_end)) == 0.5000005) and (interval_intersection_seconds(timestamp(self.nano_start), timestamp(self.nano_end), timestamp(self.nano_other_start), timestamp(self.nano_other_end)) < self.count)",
+                "(interval_gap_seconds(timestamp(self.nano_start), timestamp(self.nano_end), timestamp(self.nano_gap_start), timestamp(self.nano_gap_end)) == 0.25) and (interval_gap_seconds(timestamp(self.nano_start), timestamp(self.nano_end), timestamp(self.nano_gap_start), timestamp(self.nano_gap_end)) + self.hours == 8.75)",
+                "(self.hours > 0.00) and (add_days(date(self.start_date), round(self.hours / 2, 0, 'half_even')) == date('2026-01-05'))",
+                "(self.hours > 0.00) and (add_seconds(timestamp(self.start_ts), round(seconds_between(timestamp(self.nano_start), timestamp(self.nano_end)), 0, 'half_even')) == timestamp(self.one_sec_ts))",
+            ][..],
+        ),
     ] {
-        let c = Expression::compile(source)?;
-        assert!(
-            c.check_typed(&env, &Type::Bool)
-                .map_err(|e| format!("{source}: {e:?}"))?
-                .uses_exact_arithmetic(),
-            "{source}"
-        );
-        let v = c
-            .evaluate_admitted_metered(&valid_ctx, EvaluationBudget::default(), &env, &Type::Bool)
-            .result?
-            .into_value();
-        assert_eq!(v, Value::Bool(true), "{source}");
+        for &source in sources {
+            let expr = Expression::compile(source)?;
+            assert!(
+                expr.check_typed(&env, &Type::Bool)
+                    .map_err(|e| format!("{source}: {e:?}"))?
+                    .uses_exact_arithmetic(),
+                "{source}"
+            );
+            assert_eq!(
+                expr.evaluate_admitted_metered(context, budget, &env, &Type::Bool)
+                    .result?
+                    .value(),
+                &Value::Bool(true),
+                "{source}"
+            );
+        }
     }
-
-    let hours_dest = Type::Decimal {
-        scale: 2,
-        unit: None,
-        rounding: norn_ir::Rounding::HalfEven,
-        currency_source: None,
-        per_unit: None,
-    };
-    let div = Expression::compile(
+    let decimal = rounded(2, norn_ir::Rounding::HalfEven);
+    let elapsed = Expression::compile(
         "seconds_between(timestamp(self.start_ts), timestamp(self.other_start_ts)) / 3600",
     )?;
-    div.check_typed(&env, &hours_dest)
+    elapsed
+        .check_typed(&env, &decimal)
         .map_err(|e| format!("{e:?}"))?;
-    let div_val = div
-        .evaluate_typed_metered(&valid_ctx, EvaluationBudget::default(), &env, &hours_dest)
-        .result?
-        .into_value();
-    assert_eq!(div_val, Value::Number("2.5".parse::<Number>()?));
+    assert_eq!(
+        elapsed
+            .evaluate_typed_metered(&context, budget, &env, &decimal)
+            .result?
+            .value(),
+        &number("2.5")
+    );
 
-    for src in [
+    for source in [
         "abs(self.hours) >= 0.00",
         "floor(self.hours) >= 0",
         "ceil(self.hours) >= 0",
@@ -2216,26 +2074,27 @@ fn val_exact_admits_and_evaluates_temporal_and_string_builtins_with_decimals()
         "self.hours not in [0.00, 8.50]",
         "self.hours >= 0.0000000000000000001",
         "sum([self.hours]) >= 0",
+        "(self.hours > 0.00) and (add_days(date(self.start_date), self.hours / 2) == date('2026-01-05'))",
+        "(self.hours > 0.00) and (add_seconds(timestamp(self.start_ts), self.hours / 2) == timestamp(self.one_sec_ts))",
     ] {
-        let errs = Expression::compile(src)?
-            .check_typed(&env, &Type::Bool)
-            .expect_err(src);
+        assert_inexact(&Expression::compile(source)?, &env, &Type::Bool);
+    }
+    let expr = Expression::compile("round(self.hours, 19)")?;
+    assert_inexact(&expr, &env, &decimal);
+    assert!(Expression::compile("round(self.hours, 19, 'half_even') >= 0").is_err());
+    for source in [
+        "avg([self.hours]) >= 0",
+        "(self.hours > 0.00) and (add_days(date(self.start_date), 1.5) == date('2026-01-02'))",
+        "(self.hours > 0.00) and (add_seconds(timestamp(self.start_ts), 0.25) == timestamp(self.one_sec_ts))",
+    ] {
         assert!(
-            errs.iter().any(|d| d.code == "core.values.inexact"),
-            "{src}: {errs:?}"
+            Expression::compile(source)?
+                .check_typed(&env, &Type::Bool)
+                .is_err(),
+            "{source}"
         );
     }
-    assert!(Expression::compile("round(self.hours, 19, 'half_even') >= 0").is_err());
-    let over = Expression::compile("round(self.hours, 19)")?
-        .check_typed(&env, &hours_dest)
-        .expect_err("round scale > 18");
-    assert!(over.iter().any(|d| d.code == "core.values.inexact"));
-    assert!(
-        Expression::compile("avg([self.hours]) >= 0")?
-            .check_typed(&env, &Type::Bool)
-            .is_err()
-    );
-    for vm_refused in [
+    for source in [
         "contains([1, 2], 1)",
         "abs(1.5)",
         "floor(1.5)",
@@ -2243,79 +2102,39 @@ fn val_exact_admits_and_evaluates_temporal_and_string_builtins_with_decimals()
         "sum([1.5])",
     ] {
         assert!(
-            Expression::compile(vm_refused)?
-                .evaluate_exact_metered(&Value::Null, EvaluationBudget::default(), None)
+            Expression::compile(source)?
+                .evaluate_exact_metered(&Value::Null, budget, None)
                 .result
                 .is_err(),
-            "{vm_refused}"
+            "{source}"
+        );
+    }
+    let fractional = shift((true, false), "1.50");
+    for source in [
+        "(self.hours > 0.00) and (add_days(date(self.start_date), self.hours) == date('2026-01-02'))",
+        "(self.hours > 0.00) and (add_seconds(timestamp(self.start_ts), self.hours) == timestamp(self.one_sec_ts))",
+        "(self.hours > 0.00) and (add_seconds(timestamp(self.start_ts), seconds_between(timestamp(self.nano_start), timestamp(self.nano_end))) == timestamp(self.one_sec_ts))",
+    ] {
+        let expr = Expression::compile(source)?;
+        expr.check_typed(&env, &Type::Bool)
+            .map_err(|e| format!("{source}: {e:?}"))?;
+        let actual = expr
+            .evaluate_admitted_metered(&fractional, budget, &env, &Type::Bool)
+            .result;
+        assert!(
+            matches!(actual, Err(norn_expr::ExprError::Evaluation { .. })),
+            "{source}: {actual:?}"
         );
     }
     Ok(())
 }
 
 #[test]
-fn val_exact_ternary_arms_nanoseconds_and_temporal_amounts()
--> Result<(), Box<dyn std::error::Error>> {
-    let env = self_env(
-        "time.PrecisionShift",
-        serde_json::json!({
-            "name": "time.PrecisionShift",
-            "properties": [
-                {"id": "flag", "type": {"kind": "boolean"}}, {"id": "other_flag", "type": {"kind": "boolean"}},
-                {"id": "count", "type": {"kind": "integer"}}, {"id": "hours", "type": {"kind": "decimal", "scale": 2}},
-                {"id": "start_date", "type": {"kind": "date"}},
-                {"id": "start_ts", "type": {"kind": "timestamp", "timezone": "utc"}},
-                {"id": "one_sec_ts", "type": {"kind": "timestamp", "timezone": "utc"}},
-                {"id": "nano_start", "type": {"kind": "timestamp", "timezone": "utc"}},
-                {"id": "nano_end", "type": {"kind": "timestamp", "timezone": "utc"}},
-                {"id": "nano_other_start", "type": {"kind": "timestamp", "timezone": "utc"}},
-                {"id": "nano_other_end", "type": {"kind": "timestamp", "timezone": "utc"}},
-                {"id": "nano_gap_start", "type": {"kind": "timestamp", "timezone": "utc"}},
-                {"id": "nano_gap_end", "type": {"kind": "timestamp", "timezone": "utc"}}
-            ]
-        }),
-    )?;
-    let make_ctx =
-        |flag: bool, other_flag: bool, hours: &str| -> Result<Value, Box<dyn std::error::Error>> {
-            Ok(Value::object([(
-                "self",
-                Value::object([
-                    ("flag", Value::Bool(flag)),
-                    ("other_flag", Value::Bool(other_flag)),
-                    ("count", Value::from(1_i64)),
-                    ("hours", Value::Number(hours.parse::<Number>()?)),
-                    ("start_date", Value::from("2026-01-01")),
-                    ("start_ts", Value::from("2026-03-09T14:00:00Z")),
-                    ("one_sec_ts", Value::from("2026-03-09T14:00:01Z")),
-                    ("nano_start", Value::from("2026-03-09T14:00:00.000000125Z")),
-                    ("nano_end", Value::from("2026-03-09T14:00:01.000000625Z")),
-                    (
-                        "nano_other_start",
-                        Value::from("2026-03-09T14:00:00.500000125Z"),
-                    ),
-                    (
-                        "nano_other_end",
-                        Value::from("2026-03-09T14:00:02.000000625Z"),
-                    ),
-                    (
-                        "nano_gap_start",
-                        Value::from("2026-03-09T14:00:01.250000625Z"),
-                    ),
-                    (
-                        "nano_gap_end",
-                        Value::from("2026-03-09T14:00:02.250000625Z"),
-                    ),
-                ]),
-            )]))
-        };
-
-    let half_even_dest = Type::Decimal {
-        scale: 2,
-        unit: None,
-        rounding: norn_ir::Rounding::HalfEven,
-        currency_source: None,
-        per_unit: None,
-    };
+fn exact_rounding_follows_ternary_arms_and_isolates_conditions_and_call_arguments() -> Fixture<()> {
+    let env = temporal_self()?;
+    let context = shift((true, false), "8.50");
+    let budget = EvaluationBudget::default();
+    let half_even_dest = rounded(2, norn_ir::Rounding::HalfEven);
     type TernaryCase<'a> = (&'a str, &'a Type, &'a [(bool, bool, &'a str)]);
     let ternary_cases: &[TernaryCase<'_>] = &[
         (
@@ -2351,7 +2170,7 @@ fn val_exact_ternary_arms_nanoseconds_and_temporal_amounts()
         for &(flag, other_flag, want) in runs {
             let v = compiled
                 .evaluate_typed_metered(
-                    &make_ctx(flag, other_flag, "8.50")?,
+                    &shift((flag, other_flag), "8.50"),
                     EvaluationBudget::default(),
                     &env,
                     ty,
@@ -2362,142 +2181,46 @@ fn val_exact_ternary_arms_nanoseconds_and_temporal_amounts()
         }
     }
 
-    let ctx_true = make_ctx(true, false, "8.50")?;
-    for bad_cond in [
+    for source in [
         "round((1 / 3 > 0) ? 1 : 2, 2, 'half_even')",
         "round((seconds_between(timestamp(self.start_ts), timestamp(self.one_sec_ts)) / 3 > 0) ? 1 : 2, 2, 'half_even')",
         "round((0.0000000000000000001 > 0) ? 1 : 2, 2, 'half_even')",
     ] {
-        let c = Expression::compile(bad_cond)?;
-        let errs = c.check_typed(&env, &Type::Number).expect_err(bad_cond);
+        let expr = Expression::compile(source)?;
+        assert_inexact(&expr, &env, &Type::Number);
         assert!(
-            errs.iter().any(|d| d.code == "core.values.inexact"),
-            "{bad_cond}: {errs:?}"
-        );
-        assert!(
-            c.evaluate_exact_metered(&ctx_true, EvaluationBudget::default(), None)
+            expr.evaluate_exact_metered(&context, budget, None)
                 .result
                 .is_err(),
-            "{bad_cond}"
+            "{source}"
         );
     }
     assert!(
         Expression::compile("round(self.flag ? (1 / 3) * 3 : 0, 2, 'half_even')")?
-            .evaluate_typed_metered(&ctx_true, EvaluationBudget::default(), &env, &Type::Number)
+            .evaluate_typed_metered(&context, budget, &env, &Type::Number)
             .result
             .is_err()
     );
 
-    for src in [
-        "(self.hours > 0.00) and (seconds_between(timestamp(self.nano_start), timestamp(self.nano_end)) == 1.0000005) and (seconds_between(timestamp(self.nano_start), timestamp(self.nano_end)) > self.count)",
-        "seconds_between(timestamp(self.nano_start), timestamp(self.nano_end)) + self.hours == 9.5000005",
-        "(self.hours > 0.00) and (seconds_between(timestamp(self.nano_start), timestamp(self.nano_end)) * 2 == 2.000001)",
-        "(self.hours > 0.00) and (interval_intersection_seconds(timestamp(self.nano_start), timestamp(self.nano_end), timestamp(self.nano_other_start), timestamp(self.nano_other_end)) == 0.5000005) and (interval_intersection_seconds(timestamp(self.nano_start), timestamp(self.nano_end), timestamp(self.nano_other_start), timestamp(self.nano_other_end)) < self.count)",
-        "(interval_gap_seconds(timestamp(self.nano_start), timestamp(self.nano_end), timestamp(self.nano_gap_start), timestamp(self.nano_gap_end)) == 0.25) and (interval_gap_seconds(timestamp(self.nano_start), timestamp(self.nano_end), timestamp(self.nano_gap_start), timestamp(self.nano_gap_end)) + self.hours == 8.75)",
-        "(self.hours > 0.00) and (add_days(date(self.start_date), round(self.hours / 2, 0, 'half_even')) == date('2026-01-05'))",
-        "(self.hours > 0.00) and (add_seconds(timestamp(self.start_ts), round(seconds_between(timestamp(self.nano_start), timestamp(self.nano_end)), 0, 'half_even')) == timestamp(self.one_sec_ts))",
-    ] {
-        let c = Expression::compile(src)?;
-        assert!(
-            c.check_typed(&env, &Type::Bool)
-                .map_err(|e| format!("{src}: {e:?}"))?
-                .uses_exact_arithmetic(),
-            "{src}"
-        );
-        let v = c
-            .evaluate_admitted_metered(&ctx_true, EvaluationBudget::default(), &env, &Type::Bool)
-            .result?
-            .into_value();
-        assert_eq!(v, Value::Bool(true), "{src}");
-    }
-    for static_frac in [
-        "(self.hours > 0.00) and (add_days(date(self.start_date), 1.5) == date('2026-01-02'))",
-        "(self.hours > 0.00) and (add_seconds(timestamp(self.start_ts), 0.25) == timestamp(self.one_sec_ts))",
-    ] {
-        assert!(
-            Expression::compile(static_frac)?
-                .check_typed(&env, &Type::Bool)
-                .is_err(),
-            "{static_frac}"
-        );
-    }
-    let frac_ctx = make_ctx(true, false, "1.50")?;
-    for runtime_frac in [
-        "(self.hours > 0.00) and (add_days(date(self.start_date), self.hours) == date('2026-01-02'))",
-        "(self.hours > 0.00) and (add_seconds(timestamp(self.start_ts), self.hours) == timestamp(self.one_sec_ts))",
-        "(self.hours > 0.00) and (add_seconds(timestamp(self.start_ts), seconds_between(timestamp(self.nano_start), timestamp(self.nano_end))) == timestamp(self.one_sec_ts))",
-    ] {
-        let c = Expression::compile(runtime_frac)?;
-        c.check_typed(&env, &Type::Bool)
-            .map_err(|e| format!("{runtime_frac}: {e:?}"))?;
-        let attempt =
-            c.evaluate_admitted_metered(&frac_ctx, EvaluationBudget::default(), &env, &Type::Bool);
-        assert!(
-            matches!(attempt.result, Err(norn_expr::ExprError::Evaluation { .. })),
-            "{runtime_frac}: {:?}",
-            attempt.result
-        );
-    }
-    for bare_div in [
-        "(self.hours > 0.00) and (add_days(date(self.start_date), self.hours / 2) == date('2026-01-05'))",
-        "(self.hours > 0.00) and (add_seconds(timestamp(self.start_ts), self.hours / 2) == timestamp(self.one_sec_ts))",
-    ] {
-        let errs = Expression::compile(bare_div)?
-            .check_typed(&env, &Type::Bool)
-            .expect_err(bare_div);
-        assert!(
-            errs.iter().any(|d| d.code == "core.values.inexact"),
-            "{bare_div}: {errs:?}"
-        );
-    }
-    Ok(())
-}
-
-#[test]
-fn val_exact_isolates_ternary_conditions_and_call_arguments_from_outer_site()
--> Result<(), Box<dyn std::error::Error>> {
-    let env = self_env(
-        "time.SiteIsolationShift",
-        serde_json::json!({
-            "name": "time.SiteIsolationShift",
-            "properties": [
-                {"id": "flag", "type": {"kind": "boolean"}}, {"id": "hours", "type": {"kind": "decimal", "scale": 2}},
-                {"id": "start_date", "type": {"kind": "date"}}, {"id": "end_date", "type": {"kind": "date"}},
-                {"id": "start_ts", "type": {"kind": "timestamp", "timezone": "utc"}},
-                {"id": "one_sec_ts", "type": {"kind": "timestamp", "timezone": "utc"}}
-            ]
-        }),
-    )?;
-    let ctx = Value::object([(
-        "self",
-        Value::object([
-            ("flag", Value::Bool(true)),
-            ("hours", Value::Number("8.50".parse::<Number>()?)),
-            ("start_date", Value::from("2026-01-01")),
-            ("end_date", Value::from("2026-01-05")),
-            ("start_ts", Value::from("2026-03-09T14:00:00Z")),
-            ("one_sec_ts", Value::from("2026-03-09T14:00:01Z")),
-        ]),
-    )]);
-    let b = EvaluationBudget::default();
-    for src in [
+    for source in [
         "round((1 / 2 > 0) ? 1 : 2, 2, 'half_even')",
         "round((round(1.25, 1) > 1) ? 1 : 2, 2, 'half_even')",
         "round(((self.flag ? 1 / 2 : 1) > 0) ? 1 : 2, 2, 'half_even')",
         "round(days_between(date(self.start_date), add_days(date(self.start_date), 1 / 2)), 2, 'half_even')",
         "round(days_between(date(self.start_date), add_days(date(self.start_date), round(1.25, 0))), 2, 'half_even')",
     ] {
-        let c = Expression::compile(src)?;
-        let errs = c.check_typed(&env, &Type::Number).expect_err(src);
+        let expr = Expression::compile(source)?;
+        assert_inexact(&expr, &env, &Type::Number);
         assert!(
-            errs.iter().any(|d| d.code == "core.values.inexact"),
-            "{src}: {errs:?}"
+            expr.evaluate_exact_metered(&context, budget, None)
+                .result
+                .is_err(),
+            "{source}"
         );
         assert!(
-            c.evaluate_exact_metered(&ctx, b, None).result.is_err(),
-            "{src}"
+            expr.evaluate_metered(&context, budget).result.is_err(),
+            "{source}"
         );
-        assert!(c.evaluate_metered(&ctx, b).result.is_err(), "{src}");
     }
     let top_site = norn_ir::PropertyType::Decimal {
         additivity: norn_ir::PropertyAdditivity::Undeclared {},
@@ -2515,17 +2238,17 @@ fn val_exact_isolates_ternary_conditions_and_call_arguments_from_outer_site()
     ] {
         assert!(
             Expression::compile(src)?
-                .evaluate_exact_metered(&ctx, b, Some(&top_site))
+                .evaluate_exact_metered(&context, budget, Some(&top_site))
                 .result
                 .is_err(),
             "{src}"
         );
     }
     let top_ok = Expression::compile("self.flag ? 1 / 3 : 2")?
-        .evaluate_exact_metered(&ctx, b, Some(&top_site))
+        .evaluate_exact_metered(&context, budget, Some(&top_site))
         .result?
         .into_value();
-    assert_eq!(top_ok, Value::Number("0.33".parse::<Number>()?));
+    assert_eq!(top_ok, number("0.33"));
     for (src, want) in [
         (
             "round((round(1 / 2, 1, 'half_even') > 0) ? 1 / 3 : 2, 2, 'half_even')",
@@ -2543,9 +2266,12 @@ fn val_exact_isolates_ternary_conditions_and_call_arguments_from_outer_site()
         let c = Expression::compile(src)?;
         c.check_typed(&env, &Type::Number)
             .map_err(|e| format!("{src}: {e:?}"))?;
-        let ex = c.evaluate_exact_metered(&ctx, b, None).result?.into_value();
+        let ex = c
+            .evaluate_exact_metered(&context, budget, None)
+            .result?
+            .into_value();
         let ty = c
-            .evaluate_typed_metered(&ctx, b, &env, &Type::Number)
+            .evaluate_typed_metered(&context, budget, &env, &Type::Number)
             .result?
             .into_value();
         let want_val = Value::Number(want.parse::<Number>()?);
@@ -2557,67 +2283,51 @@ fn val_exact_isolates_ternary_conditions_and_call_arguments_from_outer_site()
 #[test]
 fn literal_table_lookup_admits_non_null_string_key_and_refuses_invalid_shapes()
 -> Result<(), Box<dyn std::error::Error>> {
-    let env = ZenTypeEnv::input_only(
-        std::collections::BTreeMap::from([
-            ("uom".to_owned(), Type::text()),
-            ("maybe_uom".to_owned(), Type::text().optional()),
-            ("qty".to_owned(), Type::Integer),
-        ]),
-        EnvOptions::default(),
-    )?;
-
-    // Valid literal-table lookup with fallback yields string and evaluates hit + miss cleanly.
+    let env = input_env([
+        ("uom", Type::text()),
+        ("maybe_uom", Type::text().optional()),
+        ("qty", Type::Integer),
+    ]);
     let lookup =
         Expression::compile("({'Nos': 'each', 'Kg': 'kg', 'Litre': 'l'})[input.uom] ?? input.uom")?;
-    check_expression(&lookup, &env, &Type::text())
-        .map_err(|errors| format!("lookup failed: {errors:?}"))?;
+    check_expression(&lookup, &env, &Type::text()).map_err(|errors| format!("{errors:?}"))?;
     for (uom, expected) in [
         ("Nos", "each"),
         ("Kg", "kg"),
         ("Litre", "l"),
         ("PALLET", "PALLET"),
     ] {
-        let ctx = Value::object([(
-            "input",
-            Value::object([
-                ("uom", Value::String(uom.to_owned())),
-                ("maybe_uom", Value::Null),
-                ("qty", Value::Number(Number::from(1))),
-            ]),
-        )]);
-        let result = lookup.evaluate(&ctx, EvaluationBudget::default())?;
-        assert_eq!(result.into_value(), Value::String(expected.to_owned()));
+        let ctx = input([
+            ("uom", Value::from(uom)),
+            ("maybe_uom", Value::Null),
+            ("qty", number("1")),
+        ]);
+        assert_eq!(
+            lookup.evaluate(&ctx, EvaluationBudget::default())?.value(),
+            &Value::from(expected)
+        );
     }
-
-    // Dynamic read on an environment record remains refused.
-    assert_eq!(
-        check(&env, "input[input.uom]", &Type::Json),
-        Err(vec![codes::DYNAMIC_READ])
-    );
-    // Empty table remains refused.
-    assert_eq!(
-        check(&env, "({})[input.uom]", &Type::Json),
-        Err(vec![codes::DYNAMIC_READ])
-    );
-    // Nullable key refuses with NULLABLE.
-    assert_eq!(
-        check(
-            &env,
+    for (source, output, code) in [
+        ("input[input.uom]", Type::Json, codes::DYNAMIC_READ),
+        ("({})[input.uom]", Type::Json, codes::DYNAMIC_READ),
+        (
             "({'Nos': 'each'})[input.maybe_uom] ?? 'each'",
-            &Type::text()
+            Type::text(),
+            codes::NULLABLE,
         ),
-        Err(vec![codes::NULLABLE])
-    );
-    // Non-string key refuses with TYPE_ERROR.
-    assert_eq!(
-        check(&env, "({'1': 'each'})[input.qty] ?? 'each'", &Type::text()),
-        Err(vec![codes::TYPE_ERROR])
-    );
-    // Mixed-type table refuses with TYPE_ERROR.
-    assert_eq!(
-        check(&env, "({'a': 'each', 'b': 1})[input.uom]", &Type::Json),
-        Err(vec![codes::TYPE_ERROR])
-    );
+        (
+            "({'1': 'each'})[input.qty] ?? 'each'",
+            Type::text(),
+            codes::TYPE_ERROR,
+        ),
+        (
+            "({'a': 'each', 'b': 1})[input.uom]",
+            Type::Json,
+            codes::TYPE_ERROR,
+        ),
+    ] {
+        assert_eq!(check(&env, source, &output), Err(vec![code]), "{source}");
+    }
 
     // Condition null-guard narrows optional record links for both Norn and zen's strict cross-check.
     let guarded_env = ZenTypeEnv::input_only_with_records(
@@ -2674,49 +2384,35 @@ fn inherited_expression_permits_narrowed_null_checks_without_weakening_strict_mo
                 .map_err(|diagnostics| diagnostics.iter().map(|d| d.code).collect())
         };
 
-    // Strict checking keeps refusing non-null `== null`, `!= null`, and `??`.
-    assert_eq!(
-        check(&env, "input.unit == null", &Type::Bool),
-        Err(vec![codes::CONSTANT_COMPARISON])
-    );
-    assert_eq!(
-        check(&env, "input.unit != null", &Type::Bool),
-        Err(vec![codes::CONSTANT_COMPARISON])
-    );
-    assert_eq!(
-        check(&env, "null == input.unit", &Type::Bool),
-        Err(vec![codes::CONSTANT_COMPARISON])
-    );
-    assert_eq!(
-        check(&env, "input.unit ?? ''", &Type::text()),
-        Err(vec![codes::TYPE_ERROR])
-    );
-    assert_eq!(
-        check(&env, "input.resource.unit == null", &Type::Bool),
-        Err(vec![codes::CONSTANT_COMPARISON])
-    );
-    assert_eq!(
-        check(&env, "input.resource.unit ?? ''", &Type::text()),
-        Err(vec![codes::TYPE_ERROR])
-    );
-
-    // Inherited checking accepts validly narrowed `T? -> T` null comparisons and fallbacks.
-    assert_eq!(
-        check_inherited("input.unit == null", &Type::Bool),
-        Ok(InferredType::Bool)
-    );
-    assert_eq!(
-        check_inherited("input.unit != null", &Type::Bool),
-        Ok(InferredType::Bool)
-    );
-    assert_eq!(
-        check_inherited("null == input.unit", &Type::Bool),
-        Ok(InferredType::Bool)
-    );
-    assert_eq!(
-        check_inherited("input.unit ?? ''", &Type::text()),
-        Ok(InferredType::String)
-    );
+    for (path, operations) in [
+        ("input.unit", &["==", "!=", "??", "reverse"][..]),
+        ("input.resource.unit", &["==", "??"][..]),
+    ] {
+        for &op in operations {
+            let (source, ty, inferred, code) = match op {
+                "??" => (
+                    format!("{path} ?? ''"),
+                    Type::text(),
+                    InferredType::String,
+                    codes::TYPE_ERROR,
+                ),
+                "reverse" => (
+                    format!("null == {path}"),
+                    Type::Bool,
+                    InferredType::Bool,
+                    codes::CONSTANT_COMPARISON,
+                ),
+                _ => (
+                    format!("{path} {op} null"),
+                    Type::Bool,
+                    InferredType::Bool,
+                    codes::CONSTANT_COMPARISON,
+                ),
+            };
+            assert_eq!(check(&env, &source, &ty), Err(vec![code]), "{source}");
+            assert_eq!(check_inherited(&source, &ty), Ok(inferred), "{source}");
+        }
+    }
     assert_eq!(
         check_inherited(
             "((input.maybe_unit == null) == (input.resource.unit == null)) and ((input.maybe_unit ?? '') == (input.resource.unit ?? ''))",
@@ -2741,77 +2437,18 @@ fn inherited_expression_permits_narrowed_null_checks_without_weakening_strict_mo
     norn_expr::check_inherited_expression_under(&optional_body, &optional_cond, &env, &Type::Bool)
         .map_err(|errors| format!("optional guarded check failed: {errors:?}"))?;
 
-    // Inherited checking STILL refuses literal `null` checks, mismatched fallbacks, and
-    // unguarded nullable dereferences.
-    assert_eq!(
-        check_inherited("null == null", &Type::Bool),
-        Err(vec![codes::CONSTANT_COMPARISON])
-    );
-    assert_eq!(
-        check_inherited("null != null", &Type::Bool),
-        Err(vec![codes::CONSTANT_COMPARISON])
-    );
-    assert_eq!(
-        check_inherited("null ?? ''", &Type::text()),
-        Err(vec![codes::TYPE_ERROR])
-    );
-    assert_eq!(
-        check_inherited("input.unit ?? 42", &Type::text()),
-        Err(vec![codes::TYPE_ERROR])
-    );
-    assert_eq!(
-        check_inherited("input.unit ?? null", &Type::text()),
-        Err(vec![codes::NULLABLE])
-    );
-    assert_eq!(
-        check_inherited("input.maybe_link.unit == ''", &Type::Bool),
-        Err(vec![codes::NULLABLE])
-    );
-    assert_eq!(
-        check_inherited("input.maybe_unit == ''", &Type::Bool),
-        Err(vec![codes::NULLABLE])
-    );
+    for (source, ty, code) in [
+        ("null == null", Type::Bool, codes::CONSTANT_COMPARISON),
+        ("null != null", Type::Bool, codes::CONSTANT_COMPARISON),
+        ("null ?? ''", Type::text(), codes::TYPE_ERROR),
+        ("input.unit ?? 42", Type::text(), codes::TYPE_ERROR),
+        ("input.unit ?? null", Type::text(), codes::NULLABLE),
+        ("input.maybe_link.unit == ''", Type::Bool, codes::NULLABLE),
+        ("input.maybe_unit == ''", Type::Bool, codes::NULLABLE),
+    ] {
+        assert_eq!(check_inherited(source, &ty), Err(vec![code]), "{source}");
+    }
     Ok(())
-}
-
-#[test]
-fn explicit_null_guards_narrow_only_the_selected_branch() {
-    let env = ZenTypeEnv::input_only(
-        std::collections::BTreeMap::from([("amount".to_owned(), Type::Integer.optional())]),
-        EnvOptions::default(),
-    )
-    .expect("environment");
-    for source in [
-        "input.amount != null and input.amount > 0",
-        "input.amount == null or input.amount > 0",
-        "input.amount == null ? false : input.amount > 0",
-        "input.amount != null ? input.amount > 0 : false",
-    ] {
-        assert!(
-            check(&env, source, &Type::Bool).is_ok(),
-            "{source}: {:?}",
-            check(&env, source, &Type::Bool)
-        );
-        for value in [Value::Null, Value::Number("2".parse().expect("number"))] {
-            let expression = Expression::compile(source).expect("compile");
-            let context = Value::object([("input", Value::object([("amount", value)]))]);
-            assert!(
-                expression
-                    .evaluate_metered(&context, EvaluationBudget::new(1000))
-                    .result
-                    .is_ok()
-            );
-        }
-    }
-    for source in [
-        "input.amount > 0",
-        "input.amount != null or input.amount > 0",
-        "input.amount == null and input.amount > 0",
-        "input.amount != null ? false : input.amount > 0",
-        "(input.amount != null and input.amount > 0) or input.amount > 1",
-    ] {
-        assert!(check(&env, source, &Type::Bool).is_err(), "{source}");
-    }
 }
 
 #[test]
@@ -2845,20 +2482,16 @@ fn explicit_rounding_at_signed_ties_and_maximum_scale() {
             let source = format!("round({input}, {scale}, '{mode}')");
             let expression = Expression::compile(&source).expect("compile");
             check_expression(&expression, &env, &Type::Number).expect("admit");
-            let result = expression.evaluate_admitted_metered(
-                &empty,
-                EvaluationBudget::new(1000),
-                &env,
-                &Type::Number,
-            );
-            if let Some(expected) = expected {
+            let budget = EvaluationBudget::new(1000);
+            let admitted =
+                expression.evaluate_admitted_metered(&empty, budget, &env, &Type::Number);
+            let typed = expression.evaluate_typed_metered(&empty, budget, &env, &Type::Number);
+            for attempt in [admitted, typed] {
                 assert_eq!(
-                    result.result.expect("evaluate").into_value(),
-                    Value::Number(expected.parse().expect("decimal")),
+                    attempt.result.ok().map(norn_expr::Evaluation::into_value),
+                    expected.map(number),
                     "{source}"
                 );
-            } else {
-                assert!(result.result.is_err(), "{source}");
             }
         }
     }
@@ -2903,7 +2536,7 @@ fn guarded_computed_lookup_reaches_nullable_decimal_output() {
     )
     .expect("env");
     let output = decimal(2).optional();
-    let amount = || Value::Number("12.34".parse().expect("decimal"));
+    let amount = || number("12.34");
     let context = |kind: &str| {
         Value::object([(
             "input",
@@ -2914,57 +2547,47 @@ fn guarded_computed_lookup_reaches_nullable_decimal_output() {
             ]),
         )])
     };
-    for source in [
-        "({sale: input.saleAmount})[input.kind]",
-        "({sale: input.saleAmount})[trim(input.kind)]",
-        "({sale: input.saleAmount})[lower(trim(input.kind))] != null ? ({sale: input.saleAmount})[lower(trim(input.kind))] + input.refundAmount : null",
-        "({sale: input.saleAmount})[input.kind] != null ? round(({sale: input.saleAmount})[input.kind], 2, 'floor') : null",
-        "({sale: input.saleAmount})[input.kind] == null ? null : ({sale: input.saleAmount})[input.kind] + input.refundAmount",
+    for (source, expected) in [
+        ("({sale: input.saleAmount})[input.kind]", "12.34"),
+        ("({sale: input.saleAmount})[trim(input.kind)]", "12.34"),
+        (
+            "({sale: input.saleAmount})[lower(trim(input.kind))] != null ? ({sale: input.saleAmount})[lower(trim(input.kind))] + input.refundAmount : null",
+            "24.68",
+        ),
+        (
+            "({sale: input.saleAmount})[input.kind] != null ? round(({sale: input.saleAmount})[input.kind], 2, 'floor') : null",
+            "12.34",
+        ),
+        (
+            "({sale: input.saleAmount})[input.kind] == null ? null : ({sale: input.saleAmount})[input.kind] + input.refundAmount",
+            "24.68",
+        ),
     ] {
         let expression = Expression::compile(source).expect("compile");
         let checked = expression
             .check_typed(&env, &output)
-            .unwrap_or_else(|diagnostics| panic!("{source}: {diagnostics:?}"));
+            .unwrap_or_else(|d| panic!("{source}: {d:?}"));
         let units = checked.cost().units();
         assert!(
             units <= ResourceLimitProfile::norn_limits_v1().decide.fuel_units,
             "{source}: {units}"
         );
-        let hit = expression
-            .evaluate_typed_metered(
-                &context("sale"),
+        for (kind, expected) in [("sale", number(expected)), ("refund", Value::Null)] {
+            let attempt = expression.evaluate_typed_metered(
+                &context(kind),
                 EvaluationBudget::new(units),
                 &env,
                 &output,
-            )
-            .result
-            .unwrap_or_else(|error| panic!("{source}: {error:?}"))
-            .into_value();
-        assert!(matches!(hit, Value::Number(_)), "{source}: {hit:?}");
-        let miss = expression
-            .evaluate_typed_metered(
-                &context("refund"),
-                EvaluationBudget::new(units),
-                &env,
-                &output,
-            )
-            .result
-            .unwrap_or_else(|error| panic!("{source}: {error:?}"))
-            .into_value();
-        assert_eq!(miss, Value::Null, "{source}");
+            );
+            assert_eq!(
+                attempt.result.expect(source).value(),
+                &expected,
+                "{source} at {kind}"
+            );
+        }
     }
-    assert_eq!(
-        Expression::compile("({sale: input.saleAmount})[input.kind]")
-            .expect("compile")
-            .evaluate_typed_metered(&context("sale"), EvaluationBudget::default(), &env, &output)
-            .result
-            .expect("evaluate")
-            .into_value(),
-        amount()
-    );
-    // Negative: no guard, a guard on a different read, or a guard that does
-    // not hold in the selected branch never lets `null` reach arithmetic or
-    // an explicit rounding site; the refusal is a type finding, not fuel.
+
+    // Only the identical read is narrowed in the guarded branch.
     for source in [
         "round(({sale: input.saleAmount})[input.kind], 2, 'floor')",
         "({sale: input.saleAmount})[input.kind] + input.refundAmount",
@@ -2982,56 +2605,75 @@ fn guarded_computed_lookup_reaches_nullable_decimal_output() {
     }
 }
 
-/// The exact ZEN text `norn-authoring` renders for
-/// guarded action preconditions (`action_precondition_null_guards_narrow_like_zen`)
-/// narrows here too, and the unguarded renderings refuse as nullable.
+/// Test the authoring renderings and the equivalent compact spelling.
 #[test]
-fn authoring_rendered_null_guards_admit_in_zen() {
+fn null_guards_narrow_only_the_selected_branch() {
     let guarded = [
-        "(input.amount != null) and (input.amount > 0)",
-        "(input.amount == null) or (input.amount > 0)",
-        "(input.amount != null) ? (input.amount > 0) : false",
+        ("input.amount != null and input.amount > 0", false, false),
+        ("input.amount == null or input.amount > 0", false, true),
+        (
+            "input.amount == null ? false : input.amount > 0",
+            false,
+            false,
+        ),
+        (
+            "input.amount != null ? input.amount > 0 : false",
+            false,
+            false,
+        ),
+        ("(input.amount != null) and (input.amount > 0)", true, false),
+        ("(input.amount == null) or (input.amount > 0)", true, true),
+        (
+            "(input.amount != null) ? (input.amount > 0) : false",
+            true,
+            false,
+        ),
     ];
     let unguarded = [
         "input.amount > 0",
+        "input.amount != null or input.amount > 0",
+        "input.amount == null and input.amount > 0",
+        "input.amount != null ? false : input.amount > 0",
+        "(input.amount != null and input.amount > 0) or input.amount > 1",
         "(input.amount != null) or (input.amount > 0)",
         "(input.amount == null) and (input.amount > 0)",
         "(input.amount != null) ? false : (input.amount > 0)",
         "((input.amount != null) and (input.amount > 0)) or (input.amount > 1)",
     ];
-    for amount in [Type::Integer, decimal(2)] {
+    for ty in [Type::Integer, decimal(2)] {
         let env = ZenTypeEnv::input_only(
-            std::collections::BTreeMap::from([("amount".to_owned(), amount.clone().optional())]),
+            fields([("amount", ty.clone().optional())]),
             EnvOptions::default(),
         )
         .expect("env");
-        for source in guarded {
-            let found = check(&env, source, &Type::Bool);
-            if matches!(amount, Type::Integer) {
-                assert!(found.is_ok(), "{source}: {found:?}");
+        for (source, rendered, null_result) in guarded {
+            if ty != Type::Integer && !rendered {
+                continue;
             }
+            let found = check(&env, source, &Type::Bool);
+            assert!(ty != Type::Integer || found.is_ok(), "{source}: {found:?}");
             assert!(
                 found
                     .as_ref()
                     .err()
-                    .is_none_or(|found_codes| !found_codes.contains(&codes::NULLABLE)),
-                "{amount} {source}: {found:?}"
+                    .is_none_or(|codes| !codes.contains(&codes::NULLABLE)),
+                "{ty} {source}: {found:?}"
             );
-            for value in [Value::Null, Value::Number("2".parse().expect("number"))] {
-                let context = Value::object([("input", Value::object([("amount", value)]))]);
-                let result = Expression::compile(source)
-                    .expect("compile")
-                    .evaluate_metered(&context, EvaluationBudget::new(1000))
-                    .result;
-                assert!(result.is_ok(), "{source}: {result:?}");
+            let expr = Expression::compile(source).expect("compile");
+            for (value, expected) in [
+                (Value::Null, null_result),
+                (number("-2"), false),
+                (number("2"), true),
+            ] {
+                let evaluated = expr
+                    .evaluate(&input([("amount", value)]), EvaluationBudget::new(1000))
+                    .expect(source);
+                assert_eq!(evaluated.value(), &Value::Bool(expected), "{source}");
             }
         }
         for source in unguarded {
             let found = check(&env, source, &Type::Bool).expect_err(source);
-            assert!(
-                found.contains(&codes::NULLABLE),
-                "{amount} {source}: {found:?}"
-            );
+            assert!(found.contains(&codes::NULLABLE), "{ty} {source}: {found:?}");
         }
     }
 }

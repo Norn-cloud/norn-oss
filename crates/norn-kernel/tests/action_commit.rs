@@ -22,6 +22,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
+use std::fmt::Write;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, Mutex};
@@ -37,6 +38,7 @@ use norn_kernel::{
     TypeCatalog, check_commit, commit_action, commit_action_with_limits, commit_action_with_meter,
     commit_decision_with_meter,
 };
+use norn_testkit::expect_test::expect;
 use norn_testkit::hegel::{self, generators as gs};
 use serde_json::{Value, json};
 
@@ -354,11 +356,7 @@ fn business_unit_upsert_action(action_id: &str) -> ActionRoot {
 }
 
 fn cancel_submitted() -> ActionRoot {
-    let mut payload =
-        fixture("ir/commerce-sales-order-submit-invoice.action.json")["payload"].clone();
-    payload["actionId"] = json!("commerce.sales_order.cancel");
-    payload["effectProgram"]["transition"] = json!("cancel");
-    serde_json::from_value(payload).unwrap()
+    action("commerce.sales_order.cancel", "cancel")
 }
 
 fn call<'a>(action: &'a ActionRoot, so_number: &str, key: &str) -> ActionCall<'a> {
@@ -1118,30 +1116,22 @@ fn upsert_rejects_undeclared_or_malformed_input_before_any_effect() {
     let catalog = TypeCatalog::new(&types);
     let mut cell = new_cell();
     let upsert = upsert_action("commerce.sales_order.edit", &json!({"kind": "upsert"}));
-    let mut action_call = call(&upsert, "SO-UNKNOWN-FIELD", "unknown-upsert-field");
-    action_call.input.insert(
-        "status".to_owned(),
-        JsonValue::String("submitted".to_owned()),
-    );
-
-    let ledger_len = cell.ledger().len();
-    let refusal = commit_action(&mut cell, &catalog, &action_call, &Allow).unwrap_err();
-    assert_eq!(refusal.code(), "action.invalid_input");
-    assert_eq!(cell.ledger().len(), ledger_len);
-    assert!(
-        !cell
-            .load(&FactKey::new(ORDER, "SO-UNKNOWN-FIELD"))
-            .unwrap()
-            .exists()
-    );
-
-    let mut wrong_type = call(&upsert, "SO-WRONG-TYPE", "wrong-upsert-type");
-    wrong_type
-        .input
-        .insert("so_number".to_owned(), JsonValue::Bool(true));
-    let refusal = commit_action(&mut cell, &catalog, &wrong_type, &Allow).unwrap_err();
-    assert_eq!(refusal.code(), "action.invalid_input");
-    assert_eq!(cell.ledger().len(), ledger_len);
+    for (field, value) in [
+        ("status", JsonValue::from("submitted")),
+        ("so_number", JsonValue::Bool(true)),
+    ] {
+        let mut request = call(&upsert, "new", field);
+        request.input.insert(field.into(), value);
+        assert_refused(
+            &mut cell,
+            &catalog,
+            &request,
+            &Allow,
+            "action.invalid_input",
+        );
+        assert!(!cell.load(&FactKey::new(ORDER, "new")).unwrap().exists());
+        assert!(cell.outbox().is_empty());
+    }
 }
 
 #[test]
@@ -1183,54 +1173,49 @@ fn guarded_connector_commands_require_exact_source_versions_and_child_merge_shap
     .unwrap();
     assert_eq!(cell.ledger().len(), ledger.saturating_add(1));
     let payload = serde_json::to_value(&cell.outbox()[0].payload).unwrap();
-    assert_eq!(payload["expectedModified"], "2026-10-09 13:00:00");
-    assert_eq!(payload["fields"]["description"], "norn:rule/hold");
-    assert_eq!(
-        payload["childMerges"],
-        json!([{
-            "field": "items", "ownershipField": "custom_norn_owner", "ownershipValue": "norn:rule/hold",
-            "rowKeyField": "item_code", "rows": [
-                {"item_code": "ITEM-1", "qty": 3}, {"item_code": "ITEM-2", "qty": 5}
-            ]
-        }])
-    );
+    let mut wire = String::new();
+    for field in ["expectedModified", "fields", "childMerges"] {
+        writeln!(wire, "{field} {}", payload[field]).unwrap();
+    }
+    expect![[r#"
+        expectedModified "2026-10-09 13:00:00"
+        fields {"description":"norn:rule/hold"}
+        childMerges [{"field":"items","ownershipField":"custom_norn_owner","ownershipValue":"norn:rule/hold","rowKeyField":"item_code","rows":[{"item_code":"ITEM-1","qty":3},{"item_code":"ITEM-2","qty":5}]}]
+    "#]].assert_eq(&wire);
 }
 
 #[test]
 fn action_command_expressions_share_one_turn_fuel_budget() {
-    let text_bytes = 30_000;
-
     let types = order_types();
     let catalog = TypeCatalog::new(&types);
-    let single_action = approve_with_repeated_command_action(1);
-    let mut single_cell = new_cell();
-    seed(&mut single_cell, ORDER, "SO-1", "draft");
-    let single_call = repeated_command_call(&single_action, "single-command-fuel", text_bytes);
-    commit_action(&mut single_cell, &catalog, &single_call, &Allow)
-        .expect("one data-proportional expression fits the action turn budget");
-
-    // Keep 31 commands so the action's transition plus outbound effects fit
-    // the 32-event envelope while repeating the data-proportional expression.
-    let action = approve_with_repeated_command_action(31);
-    let mut cell = new_cell();
-    seed(&mut cell, ORDER, "SO-1", "draft");
-    let call = repeated_command_call(&action, "shared-command-fuel", text_bytes);
-    let ledger_len = cell.ledger().len();
-
-    let refusal = commit_action(&mut cell, &catalog, &call, &Allow).unwrap_err();
-    assert_eq!(refusal.code(), "decision.invalid_output");
-    assert!(
-        refusal
-            .to_string()
-            .contains("expression evaluation budget exhausted"),
-        "expected a shared-fuel refusal, got {refusal}"
-    );
-    assert_eq!(cell.ledger().len(), ledger_len);
-    assert_eq!(cell.outbox(), []);
-    assert_eq!(
-        fact_value(&cell, &FactKey::new(ORDER, "SO-1"), "status"),
-        Some(JsonValue::from("draft"))
-    );
+    // Both counts fit the event envelope, but evaluating all 31 commands exhausts turn fuel.
+    for count in [1, 31] {
+        let action = approve_with_repeated_command_action(count);
+        let mut cell = new_cell();
+        let order = seed(&mut cell, ORDER, "SO-1", "draft");
+        let request = repeated_command_call(&action, "command-fuel", 30_000);
+        if count == 1 {
+            assert!(commit_action(&mut cell, &catalog, &request, &Allow).is_ok());
+        } else {
+            let error = assert_refused(
+                &mut cell,
+                &catalog,
+                &request,
+                &Allow,
+                "decision.invalid_output",
+            );
+            assert!(
+                error
+                    .to_string()
+                    .contains("expression evaluation budget exhausted")
+            );
+            assert!(cell.outbox().is_empty());
+            assert_eq!(
+                fact_value(&cell, &order, "status"),
+                Some(JsonValue::from("draft"))
+            );
+        }
+    }
 }
 
 #[test]
@@ -1464,86 +1449,63 @@ fn naming_series_does_not_retry_a_delivery_consumed_by_another_turn() {
 }
 
 #[test]
-fn action_shape_scope_input_preconditions_and_kind() {
-    let types = order_types();
-    let catalog = TypeCatalog::new(&types);
-    let mut cell = new_cell();
-    seed(&mut cell, ORDER, "SO-1", "draft");
-    seed(&mut cell, "commerce.Quote", "Q-1", "draft");
-    let approve = approve();
-
-    let mut no_org = call(&approve, "SO-1", "k1");
-    no_org.scope.remove("orgId");
-    let mut no_env = call(&approve, "SO-1", "k1");
-    no_env
-        .scope
-        .insert("environmentId".to_owned(), " ".to_owned());
-    let mut blank_artifact = call(&approve, "SO-1", "k-artifact");
-    blank_artifact.action_artifact_id = " ";
-    let mut blank_version = call(&approve, "SO-1", "k-version");
-    blank_version.action_version = "\t";
-    let mut guarded = approve.clone();
-    guarded.preconditions = vec![norn_ir::ZenExpression("so_number != \"SO-1\"".to_owned())];
-    let mut no_effect = approve.clone();
-    no_effect.effect_program = None;
-    // A target of an unrelated type is not the effect's kind.
-    let mut quote = call(&approve, "Q-1", "k1");
-    quote.object_type = Some(ObjectTypeName("commerce.Quote".to_owned()));
-
-    for (label, refused, code) in [
-        ("missing org", no_org, "action.missing_scope"),
-        ("blank environment", no_env, "action.missing_scope"),
-        (
-            "blank idempotency key",
-            call(&approve, "SO-1", " "),
-            "action.blank_field",
-        ),
-        ("blank artifact", blank_artifact, "action.blank_field"),
-        ("blank version", blank_version, "action.blank_field"),
-        // `len(so_number) > 0` is the fixture's precondition, but a blank id is
-        // refused first as invalid input.
-        ("blank id", call(&approve, "", "k1"), "action.invalid_input"),
-        (
-            "false precondition",
-            call(&guarded, "SO-1", "k1"),
-            "action.precondition_failed",
-        ),
-        (
-            "no effect",
-            call(&no_effect, "SO-1", "k1"),
-            "action.unsupported_effect",
-        ),
-        (
-            "unrelated kind",
-            quote,
-            "artifact_set.action.effect_kind_mismatch",
-        ),
-    ] {
-        let ledger = cell.ledger().len();
-        let refusal = commit_action(&mut cell, &catalog, &refused, &Allow).unwrap_err();
-        assert_eq!(refusal.code(), code, "{label}: {refusal}");
-        assert_ne!(refusal.to_string().len(), 0, "{label}");
-        assert_eq!(
-            cell.ledger().len(),
-            ledger,
-            "{label}: a refused call committed"
-        );
-    }
-}
-
-#[test]
-fn action_preconditions_fail_closed_matrix() {
+fn action_boundary_refusals_form_a_metadata_schema_and_precondition_matrix() {
     let types = order_types();
     let catalog = TypeCatalog::new(&types);
     let mut cell = new_cell();
     let target = seed(&mut cell, ORDER, "SO-1", "draft");
-    for expression in ["false", "42", "missing_field > 0"] {
-        let mut approve = approve();
-        approve.preconditions = vec![norn_ir::ZenExpression(expression.to_owned())];
+    seed(&mut cell, "commerce.Quote", "Q-1", "draft");
+    let approve = approve();
+
+    for (change, code) in [
+        ("org", "action.missing_scope"),
+        ("environment", "action.missing_scope"),
+        ("idempotency", "action.blank_field"),
+        ("artifact", "action.blank_field"),
+        ("version", "action.blank_field"),
+        ("input", "action.invalid_input"),
+        ("kind", "artifact_set.action.effect_kind_mismatch"),
+        ("effect", "action.unsupported_effect"),
+    ] {
+        let mut action = approve.clone();
+        if change == "effect" {
+            action.effect_program = None;
+        }
+        let mut request = call(
+            &action,
+            if change == "kind" { "Q-1" } else { "SO-1" },
+            "key",
+        );
+        match change {
+            "org" => {
+                request.scope.remove("orgId");
+            }
+            "environment" => {
+                request.scope.insert("environmentId".into(), " ".into());
+            }
+            "idempotency" => request.idempotency_key = " ".into(),
+            "artifact" => request.action_artifact_id = " ",
+            "version" => request.action_version = "\t",
+            "input" => {
+                request
+                    .input
+                    .insert("so_number".into(), JsonValue::from(""));
+            }
+            "kind" => request.object_type = Some(ObjectTypeName("commerce.Quote".into())),
+            "effect" => {}
+            _ => unreachable!(),
+        }
+        assert_refused(&mut cell, &catalog, &request, &Allow, code);
+    }
+
+    for expression in ["false", "42", "missing_field > 0", "so_number != \"SO-1\""] {
+        let mut guarded = approve.clone();
+        guarded.preconditions = vec![norn_ir::ZenExpression(expression.into())];
+        let request = call(&guarded, "SO-1", "key");
         assert_refused(
             &mut cell,
             &catalog,
-            &call(&approve, "SO-1", "k1"),
+            &request,
             &Allow,
             "action.precondition_failed",
         );
@@ -1578,32 +1540,32 @@ fn action_subtype_uses_effective_lifecycle_guards() {
     );
     let catalog = TypeCatalog::new(&types);
     let mut cell = new_cell();
-    let blocked = seed(&mut cell, subtype, "SO-unreviewed", "draft");
-    let accepted = seed(&mut cell, subtype, "SO-reviewed", "draft");
     let approve = approve();
-    let mut blocked_call = call(&approve, "SO-unreviewed", "k1");
-    blocked_call.object_type = Some(ObjectTypeName(subtype.to_owned()));
-    assert_refused(
-        &mut cell,
-        &catalog,
-        &blocked_call,
-        &Allow,
-        "decision.guard_false",
-    );
-    assert_eq!(
-        fact_value(&cell, &blocked, "status"),
-        Some(JsonValue::from("draft"))
-    );
-    let mut accepted_call = call(&approve, "SO-reviewed", "k2");
-    accepted_call.object_type = Some(ObjectTypeName(subtype.to_owned()));
-    assert!(matches!(
-        commit_action(&mut cell, &catalog, &accepted_call, &Allow).unwrap(),
-        ActionOutcome::Committed { .. }
-    ));
-    assert_eq!(
-        fact_value(&cell, &accepted, "status"),
-        Some(JsonValue::from("approved"))
-    );
+    for (id, allowed) in [("SO-unreviewed", false), ("SO-reviewed", true)] {
+        let target = seed(&mut cell, subtype, id, "draft");
+        let mut request = call(&approve, id, id);
+        request.object_type = Some(ObjectTypeName(subtype.into()));
+        let status = if allowed {
+            assert!(matches!(
+                commit_action(&mut cell, &catalog, &request, &Allow).unwrap(),
+                ActionOutcome::Committed { .. }
+            ));
+            "approved"
+        } else {
+            assert_refused(
+                &mut cell,
+                &catalog,
+                &request,
+                &Allow,
+                "decision.guard_false",
+            );
+            "draft"
+        };
+        assert_eq!(
+            fact_value(&cell, &target, "status"),
+            Some(JsonValue::from(status))
+        );
+    }
 }
 
 #[test]
@@ -1671,31 +1633,7 @@ fn naming_series_types(gap_policy: &str, reset_policy: &str) -> Vec<ObjectTypeDe
 }
 
 fn naming_series_action(action_id: &str) -> ActionRoot {
-    let mut action = upsert_action_for(
-        action_id,
-        "commerce.NamedOrder",
-        &json!({ "kind": "create_only" }),
-    );
-    action.effect_program = Some(norn_ir::ActionEffectProgram::UpsertInputObject {
-        object_id_field: "name".to_owned(),
-        object_kind: "commerce.NamedOrder".to_owned(),
-        entity_artifact_id: "commerce.NamedOrder.entity".to_owned(),
-        entity_artifact_version: "0.1.0".to_owned(),
-        write_mode: norn_ir::UpsertWriteMode::CreateOnly,
-    });
-    action.input_schema = serde_json::from_value(json!({
-        "type": "object",
-        "properties": {
-            "name": { "type": "string" },
-            "company": { "type": "string" }
-        },
-        "required": ["company"],
-        "additionalProperties": false
-    }))
-    .unwrap();
-    action.preconditions = vec![norn_ir::ZenExpression("len(name) > 0".to_owned())];
-    action.commands.clear();
-    action
+    inherited_naming_series_action(action_id, "commerce.NamedOrder")
 }
 
 fn naming_call<'a>(
@@ -1718,83 +1656,31 @@ const NUMBERED_OWNER: &str = "commerce.NumberedOwner";
 const NUMBERED_OWNER_CHILD: &str = "commerce.NumberedOwnerChild";
 const NUMBERED_OUTSIDE_SIBLING: &str = "commerce.NumberedOutsideSibling";
 
+fn numbered_subtype(name: &str, parent: &str) -> ObjectTypeDef {
+    serde_json::from_value(json!({"name":name, "extends":parent})).unwrap()
+}
+
 fn inherited_naming_series_types(gap_policy: &str) -> Vec<ObjectTypeDef> {
-    vec![
-        serde_json::from_value(json!({
-            "name": NUMBERED_BASE,
-            "properties": [
-                { "id": "name", "type": { "kind": "text" } },
-                { "id": "company", "type": { "kind": "text" } }
-            ],
-            "identity": [{
-                "name": "primary",
-                "properties": ["name"],
-                "namingSeries": {
-                    "pattern": "SO-{company}-{YYYY}-{#####}",
-                    "timezone": "America/New_York",
-                    "scopeFields": ["company"],
-                    "resetPolicy": "year",
-                    "gapPolicy": gap_policy
-                }
-            }]
-        }))
-        .unwrap(),
-        serde_json::from_value(json!({
-            "name": NUMBERED_CHILD,
-            "extends": NUMBERED_BASE,
-            "properties": []
-        }))
-        .unwrap(),
-        serde_json::from_value(json!({
-            "name": NUMBERED_SIBLING,
-            "extends": NUMBERED_BASE,
-            "properties": []
-        }))
-        .unwrap(),
-    ]
+    let mut types = naming_series_types(gap_policy, "year");
+    types[0].name = ObjectTypeName(NUMBERED_BASE.into());
+    types.extend([
+        numbered_subtype(NUMBERED_CHILD, NUMBERED_BASE),
+        numbered_subtype(NUMBERED_SIBLING, NUMBERED_BASE),
+    ]);
+    types
 }
 
 fn intermediate_owner_naming_series_types(gap_policy: &str) -> Vec<ObjectTypeDef> {
-    vec![
-        serde_json::from_value(json!({
-            "name": NUMBERED_ROOT,
-            "properties": [
-                { "id": "name", "type": { "kind": "text" } },
-                { "id": "company", "type": { "kind": "text" } }
-            ],
-            "identity": []
-        }))
-        .unwrap(),
-        serde_json::from_value(json!({
-            "name": NUMBERED_OWNER,
-            "extends": NUMBERED_ROOT,
-            "properties": [],
-            "identity": [{
-                "name": "numbered",
-                "properties": ["name"],
-                "namingSeries": {
-                    "pattern": "SO-{company}-{YYYY}-{#####}",
-                    "timezone": "America/New_York",
-                    "scopeFields": ["company"],
-                    "resetPolicy": "year",
-                    "gapPolicy": gap_policy
-                }
-            }]
-        }))
-        .unwrap(),
-        serde_json::from_value(json!({
-            "name": NUMBERED_OWNER_CHILD,
-            "extends": NUMBERED_OWNER,
-            "properties": []
-        }))
-        .unwrap(),
-        serde_json::from_value(json!({
-            "name": NUMBERED_OUTSIDE_SIBLING,
-            "extends": NUMBERED_ROOT,
-            "properties": []
-        }))
-        .unwrap(),
-    ]
+    let mut types = naming_series_types(gap_policy, "year");
+    let mut owner = numbered_subtype(NUMBERED_OWNER, NUMBERED_ROOT);
+    types[0].name = ObjectTypeName(NUMBERED_ROOT.into());
+    owner.identity = std::mem::take(&mut types[0].identity);
+    types.extend([
+        owner,
+        numbered_subtype(NUMBERED_OWNER_CHILD, NUMBERED_OWNER),
+        numbered_subtype(NUMBERED_OUTSIDE_SIBLING, NUMBERED_ROOT),
+    ]);
+    types
 }
 
 fn inherited_naming_series_action(action_id: &str, object_type: &str) -> ActionRoot {
@@ -1849,6 +1735,16 @@ fn outcome_key(outcome: ActionOutcome) -> String {
     }
 }
 
+fn series_seed(object_type: &str, current: u64) -> NamingCounterSeed {
+    NamingCounterSeed {
+        object_type: ObjectTypeName(object_type.into()),
+        key_name: norn_ir::KeyName("primary".into()),
+        scope: BTreeMap::from([(PropertyId("company".into()), "ACME".into())]),
+        period: "2025".into(),
+        current,
+    }
+}
+
 #[test]
 fn inherited_naming_series_shares_its_declaring_type_counter_for_both_gap_policies() {
     for gap_policy in ["gapless_within_commit", "allow_gaps"] {
@@ -1887,13 +1783,7 @@ fn inherited_naming_series_shares_its_declaring_type_counter_for_both_gap_polici
             Some(&JsonValue::Number(norn_ir::Decimal::parse("3").unwrap()))
         );
 
-        let child_seed = NamingCounterSeed {
-            object_type: ObjectTypeName(NUMBERED_CHILD.to_owned()),
-            key_name: norn_ir::KeyName("primary".to_owned()),
-            scope: BTreeMap::from([(PropertyId("company".to_owned()), "ACME".to_owned())]),
-            period: "2025".to_owned(),
-            current: 4,
-        };
+        let child_seed = series_seed(NUMBERED_CHILD, 4);
         let ledger_before_seed = cell.ledger().len();
         let refusal = norn_kernel::naming_series::install_naming_counter_seeds(
             &mut cell,
@@ -1984,46 +1874,56 @@ fn assert_inherited_series_collision(
 }
 
 #[test]
-fn inherited_naming_series_collision_probe_covers_base_and_sibling_keys() {
+fn series_collision_probes_cover_the_whole_concrete_hierarchy_under_both_gap_policies() {
     for gap_policy in ["gapless_within_commit", "allow_gaps"] {
-        for occupied_type in [NUMBERED_BASE, NUMBERED_SIBLING] {
+        let direct = naming_series_types(gap_policy, "year");
+        let inherited = inherited_naming_series_types(gap_policy);
+        let nested = intermediate_owner_naming_series_types(gap_policy);
+        for (types, occupied, target, hierarchy_root) in [
+            (
+                &direct,
+                "commerce.NamedOrder",
+                "commerce.NamedOrder",
+                "commerce.NamedOrder",
+            ),
+            (&inherited, NUMBERED_BASE, NUMBERED_CHILD, NUMBERED_BASE),
+            (&inherited, NUMBERED_SIBLING, NUMBERED_CHILD, NUMBERED_BASE),
+            (
+                &nested,
+                NUMBERED_OUTSIDE_SIBLING,
+                NUMBERED_OWNER,
+                NUMBERED_ROOT,
+            ),
+            (
+                &nested,
+                NUMBERED_OUTSIDE_SIBLING,
+                NUMBERED_OWNER_CHILD,
+                NUMBERED_ROOT,
+            ),
+        ] {
             let cell = assert_inherited_series_collision(
-                &inherited_naming_series_types(gap_policy),
+                types,
                 gap_policy,
-                occupied_type,
-                NUMBERED_CHILD,
-                "commerce.numbered.create.cross_hierarchy_collision",
-                &format!("{gap_policy}-{occupied_type}"),
+                occupied,
+                target,
+                "commerce.numbered.collision",
+                &format!("{gap_policy}-{occupied}-{target}"),
             );
             if gap_policy == "allow_gaps" {
                 assert!(
-                    cell.load(&FactKey::new(NUMBERED_CHILD, "SO-ACME-2025-00002"))
+                    cell.load(&FactKey::new(target, "SO-ACME-2025-00002"))
                         .unwrap()
-                        .exists(),
-                    "{occupied_type}"
+                        .exists()
                 );
+                assert!(matches!(
+                    cell.ledger().last().unwrap().events.last(),
+                    Some(FactEvent::NamingSeriesAllocated { value: 2, .. })
+                ));
             }
-        }
-    }
-}
-
-#[test]
-fn intermediate_naming_series_owner_probes_the_hierarchy_root_for_sibling_keys() {
-    for gap_policy in ["gapless_within_commit", "allow_gaps"] {
-        for object_type in [NUMBERED_OWNER, NUMBERED_OWNER_CHILD] {
-            let cell = assert_inherited_series_collision(
-                &intermediate_owner_naming_series_types(gap_policy),
-                gap_policy,
-                NUMBERED_OUTSIDE_SIBLING,
-                object_type,
-                &format!("commerce.numbered.create.{gap_policy}.{object_type}"),
-                &format!("nested-owner-{gap_policy}-{object_type}"),
-            );
             assert!(
-                cell.load(&FactKey::new(NUMBERED_ROOT, "SO-ACME-2025-00001"))
+                cell.load(&FactKey::new(hierarchy_root, "SO-ACME-2025-00001"))
                     .unwrap()
-                    .exists(),
-                "{gap_policy}-{object_type}"
+                    .exists()
             );
         }
     }
@@ -2162,11 +2062,18 @@ impl SeriesCall {
     }
 }
 
-fn assert_series_history(calls: &[SeriesCall]) {
+fn assert_series_history(calls: &[SeriesCall], emit_command: bool) {
     let mut cell = new_cell();
     let types = naming_series_types("gapless_within_commit", "year");
     let catalog = TypeCatalog::new(&types);
-    let action = naming_series_action("commerce.named_order.create");
+    let mut action = naming_series_action("commerce.named_order.create");
+    if emit_command {
+        action.commands = serde_json::from_value(json!([{
+            "connector":"erpnext", "operation":"update", "doctype":"Named Order",
+            "name":"input.name", "fields":{"source_reference":"input.name"},
+        }]))
+        .unwrap();
+    }
     let mut counters = BTreeMap::<_, u64>::new();
     let mut allocated = BTreeMap::new();
 
@@ -2198,29 +2105,47 @@ fn assert_series_history(calls: &[SeriesCall]) {
         let key = FactKey::new("commerce.NamedOrder", &target);
         assert_eq!(
             fact_value(&cell, &key, "name"),
-            Some(JsonValue::from(target))
+            Some(JsonValue::from(target.as_str()))
+        );
+        assert_eq!(
+            cell.outbox().len(),
+            if emit_command { allocated.len() } else { 0 }
         );
         if !replay {
-            assert!(matches!(
-                cell.ledger().last().unwrap().events.as_slice(),
+            let events = &cell.ledger().last().unwrap().events;
+            assert!(matches!(events.as_slice(),
                 [FactEvent::Created { .. }, FactEvent::NamingSeriesAllocated {
                     period: committed_period, value, epoch_millis, tzdb_version, ..
-                }] if committed_period == period && *value == number && *epoch_millis == now
+                }, commands @ ..] if committed_period == period && *value == number && *epoch_millis == now
                     && tzdb_version == norn_expr::temporal::NAMING_SERIES_TZDB_VERSION
+                    && commands.len() == usize::from(emit_command)
             ));
+            if emit_command {
+                let command = cell.outbox().last().unwrap();
+                assert_eq!(command.payload["name"], JsonValue::from(target.as_str()));
+                assert_eq!(
+                    command.payload["fields"].get("source_reference"),
+                    Some(&JsonValue::from(target))
+                );
+            }
         }
     }
 }
 
 #[test]
 fn series_history_allocates_per_company_and_local_year_and_replays_original_names() {
-    assert_series_history(&[
-        SeriesCall::new("ACME", 1, false),
-        SeriesCall::new("ACME", 1, true),
-        SeriesCall::new("ACME", 2, false),
-        SeriesCall::new("ACME", 3, true),
-        SeriesCall::new("OTHER", 4, true),
-    ]);
+    for emit_command in [false, true] {
+        assert_series_history(
+            &[
+                SeriesCall::new("ACME", 1, false),
+                SeriesCall::new("ACME", 1, true),
+                SeriesCall::new("ACME", 2, false),
+                SeriesCall::new("ACME", 3, true),
+                SeriesCall::new("OTHER", 4, true),
+            ],
+            emit_command,
+        );
+    }
     hegel::Hegel::new(|tc| {
         let count = tc.draw(gs::integers::<usize>().min_value(1).max_value(14));
         let calls: Vec<_> = (0..count)
@@ -2232,42 +2157,9 @@ fn series_history_allocates_per_company_and_local_year_and_replays_original_name
                 )
             })
             .collect();
-        assert_series_history(&calls);
+        assert_series_history(&calls, tc.draw(gs::booleans()));
     })
     .run();
-}
-
-#[test]
-fn naming_series_generated_key_is_available_to_connector_command_expressions() {
-    let types = naming_series_types("gapless_within_commit", "year");
-    let catalog = TypeCatalog::new(&types);
-    let mut cell = new_cell();
-    let mut action = naming_series_action("commerce.named_order.create_with_source");
-    action.commands = serde_json::from_value(json!([{
-        "connector": "erpnext",
-        "operation": "update",
-        "doctype": "Named Order",
-        "name": "input.name",
-        "fields": { "source_reference": "input.name" }
-    }]))
-    .unwrap();
-    let call = naming_call(&action, "ACME", "series-command", 1_767_225_600_000);
-
-    let generated_key = outcome_key(commit_action(&mut cell, &catalog, &call, &Allow).unwrap());
-
-    assert_eq!(generated_key, "SO-ACME-2025-00001");
-    let command = &cell.outbox()[0];
-    assert_eq!(
-        command.payload.get("name"),
-        Some(&JsonValue::String(generated_key.clone()))
-    );
-    assert_eq!(
-        command
-            .payload
-            .get("fields")
-            .and_then(|fields| fields.get("source_reference")),
-        Some(&JsonValue::String(generated_key))
-    );
 }
 
 #[test]
@@ -2371,66 +2263,38 @@ fn naming_series_replay_rechecks_current_schema_and_preconditions() {
     let catalog = TypeCatalog::new(&types);
     let mut cell = new_cell();
     let action = naming_series_action("commerce.named_order.create");
-    let original = naming_call(
-        &action,
-        "ACME",
-        "series-replay-validation",
-        1_767_225_600_000,
+    let key = "series-replay-validation";
+    let original = naming_call(&action, "ACME", key, 1_767_225_600_000);
+    assert_eq!(
+        outcome_key(commit_action(&mut cell, &catalog, &original, &Allow).unwrap()),
+        "SO-ACME-2025-00001"
     );
 
-    let first = commit_action(&mut cell, &catalog, &original, &Allow).unwrap();
-    assert_eq!(outcome_key(first), "SO-ACME-2025-00001");
-    let ledger_after_create = cell.ledger().len();
-
-    let unchanged_retry = naming_call(
-        &action,
-        "ACME",
-        "series-replay-validation",
-        1_767_243_600_000,
-    );
-    let replay = commit_action(&mut cell, &catalog, &unchanged_retry, &Allow).unwrap();
-    assert_eq!(outcome_key(replay), "SO-ACME-2025-00001");
-    assert_eq!(cell.ledger().len(), ledger_after_create);
-
-    let mut tightened = naming_series_action("commerce.named_order.create");
-    tightened.preconditions = vec![norn_ir::ZenExpression("name == \"BLOCKED\"".to_owned())];
-    let tightened_retry = naming_call(
-        &tightened,
-        "ACME",
-        "series-replay-validation",
-        1_767_243_600_000,
-    );
-    let refusal = commit_action(&mut cell, &catalog, &tightened_retry, &Allow).unwrap_err();
-    assert_eq!(refusal.code(), "action.precondition_failed");
-    assert_eq!(cell.ledger().len(), ledger_after_create);
-
-    let mut required_generated_key = naming_series_action("commerce.named_order.create");
-    required_generated_key.input_schema = serde_json::from_value(json!({
-        "type": "object",
-        "properties": {
-            "name": { "type": "string" },
-            "company": { "type": "string" }
-        },
-        "required": ["company", "name"],
-        "additionalProperties": false
+    let mut tightened = action.clone();
+    tightened.preconditions = vec![norn_ir::ZenExpression("name == \"BLOCKED\"".into())];
+    let mut schema = action.clone();
+    schema.input_schema = serde_json::from_value(json!({
+        "type":"object", "additionalProperties":false,
+        "properties":{"name":{"type":"string"}, "company":{"type":"string"}},
+        "required":["company","name"]
     }))
     .unwrap();
-    let schema_retry = naming_call(
-        &required_generated_key,
-        "ACME",
-        "series-replay-validation",
-        1_767_243_600_000,
-    );
-    let refusal = commit_action(&mut cell, &catalog, &schema_retry, &Allow).unwrap_err();
-    assert_eq!(refusal.code(), "action.invalid_input");
-    assert_eq!(cell.ledger().len(), ledger_after_create);
-
-    let next = naming_call(
-        &action,
-        "ACME",
-        "series-replay-validation-next",
-        1_767_225_600_000,
-    );
+    for (current, refusal) in [
+        (&action, None),
+        (&tightened, Some("action.precondition_failed")),
+        (&schema, Some("action.invalid_input")),
+    ] {
+        let request = naming_call(current, "ACME", key, 1_767_243_600_000);
+        if let Some(code) = refusal {
+            assert_refused(&mut cell, &catalog, &request, &Allow, code);
+        } else {
+            let outcome = commit_action(&mut cell, &catalog, &request, &Allow).unwrap();
+            assert!(matches!(outcome, ActionOutcome::Replayed { .. }));
+            assert_eq!(outcome_key(outcome), "SO-ACME-2025-00001");
+        }
+        assert_eq!(cell.ledger().len(), 1);
+    }
+    let next = naming_call(&action, "ACME", "next", 1_767_225_600_000);
     assert_eq!(
         outcome_key(commit_action(&mut cell, &catalog, &next, &Allow).unwrap()),
         "SO-ACME-2025-00002"
@@ -2450,13 +2314,7 @@ fn naming_series_refusal_does_not_consume_a_counter_and_imported_seed_is_monoton
     assert_eq!(refusal.code(), "action.precondition_failed");
     assert_eq!(cell.ledger().len(), ledger_before);
 
-    let seed = NamingCounterSeed {
-        object_type: ObjectTypeName("commerce.NamedOrder".to_owned()),
-        key_name: norn_ir::KeyName("primary".to_owned()),
-        scope: BTreeMap::from([(PropertyId("company".to_owned()), "ACME".to_owned())]),
-        period: "2025".to_owned(),
-        current: 37,
-    };
+    let seed = series_seed("commerce.NamedOrder", 37);
     norn_kernel::naming_series::install_naming_counter_seeds(
         &mut cell,
         &catalog,
@@ -2559,36 +2417,6 @@ fn naming_series_rejects_caller_supplied_keys_for_series_creates() {
 }
 
 #[test]
-fn naming_series_gap_policy_skips_only_occupied_candidates_when_allowed() {
-    for (gap_policy, expected_key, expected_skip) in [
-        ("gapless_within_commit", "", false),
-        ("allow_gaps", "SO-ACME-2025-00002", true),
-    ] {
-        let types = naming_series_types(gap_policy, "year");
-        let catalog = TypeCatalog::new(&types);
-        let mut cell = new_cell();
-        occupy_series_key(&mut cell, "commerce.NamedOrder", "SO-ACME-2025-00001");
-        let action = naming_series_action("commerce.named_order.create");
-        let call = naming_call(&action, "ACME", "series-gap", 1_767_225_600_000);
-        if expected_skip {
-            assert_eq!(
-                outcome_key(commit_action(&mut cell, &catalog, &call, &Allow).unwrap()),
-                expected_key
-            );
-            assert!(matches!(
-                cell.ledger().last().unwrap().events.last(),
-                Some(FactEvent::NamingSeriesAllocated { value: 2, .. })
-            ));
-        } else {
-            let ledger_before = cell.ledger().len();
-            let refusal = commit_action(&mut cell, &catalog, &call, &Allow).unwrap_err();
-            assert_eq!(refusal.code(), "decision.invalid_output");
-            assert_eq!(cell.ledger().len(), ledger_before);
-        }
-    }
-}
-
-#[test]
 fn naming_series_denied_calls_cannot_distinguish_private_allocator_failures() {
     let types = naming_series_types("gapless_within_commit", "year");
     let catalog = TypeCatalog::new(&types);
@@ -2601,17 +2429,14 @@ fn naming_series_denied_calls_cannot_distinguish_private_allocator_failures() {
     ] {
         let mut cell = new_cell();
         if matches!(counter_state, "exhausted" | "malformed") {
-            let seed = NamingCounterSeed {
-                object_type: ObjectTypeName("commerce.NamedOrder".to_owned()),
-                key_name: norn_ir::KeyName("primary".to_owned()),
-                scope: BTreeMap::from([(PropertyId("company".to_owned()), "ACME".to_owned())]),
-                period: "2025".to_owned(),
-                current: if counter_state == "exhausted" {
+            let seed = series_seed(
+                "commerce.NamedOrder",
+                if counter_state == "exhausted" {
                     99_999
                 } else {
                     0
                 },
-            };
+            );
             let receipt = norn_kernel::naming_series::install_naming_counter_seeds(
                 &mut cell,
                 &catalog,
@@ -2831,37 +2656,17 @@ fn parallel_naming_series_creates_resolve_the_counter_cas_to_contiguous_unique_k
     let host = ConcurrentHost::new(types.clone());
     let action = naming_series_action("commerce.named_order.concurrent_create");
     let result_keys = std::thread::scope(|scope| {
-        let first_host = host.clone();
-        let first_action = &action;
-        let first_catalog = &catalog;
-        let first = scope.spawn(move || {
-            let mut host = first_host;
-            outcome_key(
-                commit_action(
-                    &mut host,
-                    first_catalog,
-                    &naming_call(first_action, "ACME", "parallel-1", 1_767_225_600_000),
-                    &InputMatchesTargetKey,
+        let workers = ["parallel-1", "parallel-2"].map(|slot| {
+            let mut host = host.clone();
+            let (action, catalog) = (&action, &catalog);
+            scope.spawn(move || {
+                let request = naming_call(action, "ACME", slot, 1_767_225_600_000);
+                outcome_key(
+                    commit_action(&mut host, catalog, &request, &InputMatchesTargetKey).unwrap(),
                 )
-                .unwrap(),
-            )
+            })
         });
-        let second_host = host.clone();
-        let second_action = &action;
-        let second_catalog = &catalog;
-        let second = scope.spawn(move || {
-            let mut host = second_host;
-            outcome_key(
-                commit_action(
-                    &mut host,
-                    second_catalog,
-                    &naming_call(second_action, "ACME", "parallel-2", 1_767_225_600_000),
-                    &InputMatchesTargetKey,
-                )
-                .unwrap(),
-            )
-        });
-        vec![first.join().unwrap(), second.join().unwrap()]
+        workers.map(|worker| worker.join().unwrap())
     });
     let keys: BTreeSet<_> = result_keys.iter().cloned().collect();
     assert_eq!(keys.len(), 2);
@@ -3219,66 +3024,51 @@ fn refuse_owned_series_atomically(
 }
 
 #[test]
-fn owned_rows_cannot_create_generated_parents_or_children_without_allocation() {
-    let definitions = owned_series_types(true, true);
-    let catalog = TypeCatalog::new(&definitions);
-    let action = owned_series_action();
-    let mut fresh = new_cell().with_types(definitions.clone());
-    let create = owned_series_call(
-        &action,
-        "manual-parent",
-        "0",
-        &json!({"company": "ACME"}),
-        &json!([]),
-    );
-    assert!(
-        matches!(refuse_owned_series_atomically(&mut fresh, &catalog, &create),
-        ActionRefusal::InvalidInput { field } if field == "name")
-    );
-    let mut existing = existing_owned_series_cell(&action);
-    let add = owned_series_call(
-        &action,
-        "manual-child",
-        "1",
-        &json!({}),
-        &json!([owned_series_add("row-c")]),
-    );
-    assert!(
-        matches!(refuse_owned_series_atomically(&mut existing, &catalog, &add),
-        ActionRefusal::InvalidInput { field } if field == "rows")
-    );
-}
-
-#[test]
 fn owned_rows_preserve_generated_names_but_allow_updates_and_reorders() {
     let definitions = owned_series_types(true, true);
     let catalog = TypeCatalog::new(&definitions);
     let action = owned_series_action();
+    let mut fresh = new_cell().with_types(definitions.clone());
     let mut cell = existing_owned_series_cell(&action);
-    let parent_patch = owned_series_call(
-        &action,
-        "rename-parent",
-        "1",
-        &json!({"name": "OTHER"}),
-        &json!([]),
-    );
-    assert!(
-        matches!(refuse_owned_series_atomically(&mut cell, &catalog, &parent_patch),
-        ActionRefusal::InvalidInput { field } if field == "values")
-    );
-    let child_patch = owned_series_call(
-        &action,
-        "rename-child",
-        "1",
-        &json!({}),
-        &json!([{
-            "collection": "lines", "op": "update", "rowId": "row-a", "expectedVersion": "1", "values": {"name": "OTHER"}
-        }]),
-    );
-    assert!(
-        matches!(refuse_owned_series_atomically(&mut cell, &catalog, &child_patch),
-        ActionRefusal::InvalidInput { field } if field == "rows")
-    );
+    let rename_row = json!({
+        "collection":"lines", "op":"update", "rowId":"row-a",
+        "expectedVersion":"1", "values":{"name":"OTHER"},
+    });
+    for (host, key, version, values, rows, expected_field) in [
+        (
+            &mut fresh,
+            "manual-parent",
+            "0",
+            json!({"company":"ACME"}),
+            json!([]),
+            "name",
+        ),
+        (
+            &mut cell,
+            "manual-child",
+            "1",
+            json!({}),
+            json!([owned_series_add("row-c")]),
+            "rows",
+        ),
+    ] {
+        let request = owned_series_call(&action, key, version, &values, &rows);
+        let error = refuse_owned_series_atomically(host, &catalog, &request);
+        assert!(matches!(error, ActionRefusal::InvalidInput { field } if field == expected_field));
+    }
+    for (key, values, rows, expected_field) in [
+        (
+            "rename-parent",
+            json!({"name":"OTHER"}),
+            json!([]),
+            "values",
+        ),
+        ("rename-child", json!({}), json!([rename_row]), "rows"),
+    ] {
+        let request = owned_series_call(&action, key, "1", &values, &rows);
+        let error = refuse_owned_series_atomically(&mut cell, &catalog, &request);
+        assert!(matches!(error, ActionRefusal::InvalidInput { field } if field == expected_field));
+    }
     let mut derived = action.clone();
     if let Some(norn_ir::ActionEffectProgram::MutateParentWithRows { collections, .. }) =
         &mut derived.effect_program
@@ -3633,14 +3423,26 @@ fn authored_brand_create_refuses_missing_required_legal_owner_without_a_receipt(
 #[test]
 fn owned_row_protected_defaults_and_framework_fields() {
     let action = owned_series_action();
-    let mut definitions = owned_series_types(false, false);
-    let mut base = serde_json::to_value(&definitions[1]).unwrap();
-    base["properties"].as_array_mut().unwrap().push(json!({
-        "id":"system_value", "type":{"kind":"text"}, "protected":true, "default":"initial"
-    }));
-    definitions[1] = serde_json::from_value(base).unwrap();
-    let catalog = TypeCatalog::new(&definitions);
-    for supplied in [false, true] {
+    for (protected_field, supplied) in [
+        ("system_value", false),
+        ("system_value", true),
+        ("row_id", false),
+        ("idx", false),
+    ] {
+        let mut definitions = owned_series_types(false, false);
+        if protected_field == "system_value" {
+            definitions[1].properties.push(serde_json::from_value(json!({
+                "id":"system_value", "type":{"kind":"text"}, "protected":true, "default":"initial"
+            })).unwrap());
+        } else {
+            definitions[1]
+                .properties
+                .iter_mut()
+                .find(|property| property.id.as_str() == protected_field)
+                .unwrap()
+                .protected = true;
+        }
+        let catalog = TypeCatalog::new(&definitions);
         let mut cell = new_cell().with_types(definitions.clone());
         let mut row = owned_series_add("row-a");
         if supplied {
@@ -3648,52 +3450,33 @@ fn owned_row_protected_defaults_and_framework_fields() {
         }
         let request = owned_series_call(
             &action,
-            "defaults",
+            "protected",
             "0",
             &json!({"name":"ORDER-1", "company":"ACME"}),
             &json!([row]),
         );
         let result = commit_action(&mut cell, &catalog, &request, &Allow);
-        if supplied {
-            assert!(result.is_err());
-            assert_eq!(cell.ledger(), []);
-        } else {
+        let child = FactKey::new(OWNED_SERIES_CHILD, "row-a");
+        let parent = FactKey::new("commerce.NamedOrder", "ORDER-1");
+        if protected_field == "system_value" && !supplied {
             assert!(result.is_ok(), "{result:?}");
-            let child = cell
-                .load(&FactKey::new(OWNED_SERIES_CHILD, "row-a"))
-                .unwrap();
             assert_eq!(
-                child.values.unwrap().get("system_value"),
-                Some(&JsonValue::from("initial"))
+                fact_value(&cell, &child, "system_value"),
+                Some(JsonValue::from("initial"))
             );
-        }
-    }
-
-    for property in ["row_id", "idx"] {
-        let mut framework_defs = owned_series_types(false, false);
-        framework_defs[1]
-            .properties
-            .iter_mut()
-            .find(|candidate| candidate.id.as_str() == property)
-            .unwrap()
-            .protected = true;
-        let framework_catalog = TypeCatalog::new(&framework_defs);
-        let mut cell = new_cell().with_types(framework_defs.clone());
-        let request = owned_series_call(
-            &action,
-            "protected-framework",
-            "0",
-            &json!({"name":"ORDER-1", "company":"ACME"}),
-            &json!([owned_series_add("row-a")]),
-        );
-        let refusal = commit_action(&mut cell, &framework_catalog, &request, &Allow).unwrap_err();
-        assert_eq!(refusal.code(), "action.unsupported_effect");
-        assert_eq!(cell.ledger(), []);
-        for (kind, id) in [
-            (OWNED_SERIES_CHILD, "row-a"),
-            ("commerce.NamedOrder", "ORDER-1"),
-        ] {
-            assert!(!cell.load(&FactKey::new(kind, id)).unwrap().exists());
+        } else {
+            let refusal = result.unwrap_err();
+            if protected_field != "system_value" {
+                assert_eq!(
+                    refusal.code(),
+                    "action.unsupported_effect",
+                    "{protected_field}"
+                );
+            }
+            assert!(cell.ledger().is_empty());
+            for key in [&child, &parent] {
+                assert!(!cell.load(key).unwrap().exists());
+            }
         }
     }
 }
@@ -4057,13 +3840,7 @@ fn retained_direct_law_keeps_naming_counter_seed_and_allocation_available() {
     let mut cell = new_cell()
         .with_types(types.clone())
         .with_governing_laws(laws.clone());
-    let seed = NamingCounterSeed {
-        object_type: ObjectTypeName("commerce.NamedOrder".to_owned()),
-        key_name: norn_ir::KeyName("primary".to_owned()),
-        scope: BTreeMap::from([(PropertyId("company".to_owned()), "ACME".to_owned())]),
-        period: "2025".to_owned(),
-        current: 37,
-    };
+    let seed = series_seed("commerce.NamedOrder", 37);
     assert!(
         norn_kernel::naming_series::install_naming_counter_seeds(&mut cell, &catalog, &[seed])
             .unwrap()
@@ -4090,74 +3867,53 @@ fn trace_context_is_strictly_optional_persists_in_receipts_and_refuses_malformed
         session_digest: Some(digest),
     };
 
-    let load_rec = |cell: &Cell, key: &str| {
+    let mut traced_values = None;
+    for trace in [None, Some(trace)] {
+        let mut cell = new_cell();
+        seed(&mut cell, ORDER, "SO-1", "draft");
+        let mut request = call(&action, "SO-1", "trace");
+        request.trace = trace.clone();
+        let ActionOutcome::Committed { record, .. } =
+            commit_action(&mut cell, &catalog, &request, &Allow).unwrap()
+        else {
+            panic!("first delivery must commit")
+        };
         let key = FactKey::new(
             norn_kernel::ACTION_CALL_TYPE,
-            format!("commerce.sales_order.approve/{key}"),
+            "commerce.sales_order.approve/trace",
         );
-        cell.load(&key).unwrap().values.unwrap()
-    };
-    let mut plain_cell = new_cell();
-    seed(&mut plain_cell, ORDER, "SO-1", "draft");
-    let ActionOutcome::Committed {
-        record: plain_rec, ..
-    } = commit_action(
-        &mut plain_cell,
-        &catalog,
-        &call(&action, "SO-1", "plain-key"),
-        &Allow,
-    )
-    .unwrap()
-    else {
-        unreachable!()
-    };
-    let stored_plain = load_rec(&plain_cell, "plain-key");
-    assert!(plain_rec.trace.is_none() && !stored_plain.contains_key("trace"));
-    assert_eq!(
-        norn_kernel::ActionCallRecord::from_values(&stored_plain),
-        Some(plain_rec)
-    );
-
-    let mut traced_cell = new_cell();
-    seed(&mut traced_cell, ORDER, "SO-1", "draft");
-    let mut traced_req = call(&action, "SO-1", "traced-key");
-    traced_req.trace = Some(trace.clone());
-    let ActionOutcome::Committed {
-        record: committed_rec,
-        ..
-    } = commit_action(&mut traced_cell, &catalog, &traced_req, &Allow).unwrap()
-    else {
-        unreachable!()
-    };
-    let stored_traced = load_rec(&traced_cell, "traced-key");
-    assert_eq!(committed_rec.trace.as_ref(), Some(&trace));
-    assert_eq!(
-        norn_kernel::ActionCallRecord::from_values(&stored_traced),
-        Some(committed_rec.clone())
-    );
-    assert!(
-        matches!(commit_action(&mut traced_cell, &catalog, &traced_req, &Allow).unwrap(), ActionOutcome::Replayed { record } if record == committed_rec)
-    );
-
-    // Changing or dropping trace under the same idempotency key refuses conflict.
-    let mk_trace =
-        |id: String, intent: Option<String>, digest: Option<String>| norn_kernel::TraceContext {
-            trace_id: id,
-            intent_ref: intent,
-            session_digest: digest.map(norn_ir::function::Digest),
-        };
-    for next in [Some(mk_trace("trace-different".into(), None, None)), None] {
-        let mut req = traced_req.clone();
-        req.trace = next;
-        assert_refused(
-            &mut traced_cell,
-            &catalog,
-            &req,
-            &Allow,
-            "action.idempotency_conflict",
+        let stored = cell.load(&key).unwrap().values.unwrap();
+        assert_eq!(record.trace, trace);
+        assert_eq!(stored.contains_key("trace"), trace.is_some());
+        assert_eq!(
+            norn_kernel::ActionCallRecord::from_values(&stored),
+            Some(record.clone())
         );
+        let replay = commit_action(&mut cell, &catalog, &request, &Allow).unwrap();
+        assert_eq!(replay, ActionOutcome::Replayed { record });
+        assert_eq!(cell.ledger().len(), 2);
+
+        if let Some(mut changed) = trace {
+            changed.trace_id = "trace-different".into();
+            for next in [Some(changed), None] {
+                request.trace = next;
+                assert_refused(
+                    &mut cell,
+                    &catalog,
+                    &request,
+                    &Allow,
+                    "action.idempotency_conflict",
+                );
+            }
+            traced_values = Some(stored);
+        }
     }
 
+    let mk_trace = |trace_id, intent_ref, digest: Option<String>| norn_kernel::TraceContext {
+        trace_id,
+        intent_ref,
+        session_digest: digest.map(norn_ir::function::Digest),
+    };
     // Malformed / oversized / raw-transcript trace inputs refuse fail-closed before host IO.
     for (id, intent, digest) in [
         ("   ".into(), None, None),
@@ -4191,7 +3947,7 @@ fn trace_context_is_strictly_optional_persists_in_receipts_and_refuses_malformed
     }
 
     // Corrupt stored trace fails closed on record decode.
-    let mut corrupt = stored_traced;
+    let mut corrupt = traced_values.unwrap();
     corrupt.insert(
         "trace".into(),
         serde_json::from_value(json!({"traceId":"t","sessionDigest":"not-a-digest"})).unwrap(),
