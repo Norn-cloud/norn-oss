@@ -28,17 +28,18 @@ use norn_ir::{
 };
 use norn_kernel::cell_host::{JsonObject, JsonValue};
 use norn_kernel::{
-    CellCommit, CellHost, Command, CommandId, Consumed, DecisionRefusal, DecisionTurn, Effect,
-    EffectiveValuesError, EnvelopeKind, FactEvent, FactExpectation, FactKey, FactMutation,
-    FactSlice, FactState, FactVersion, FactWrite, FreshnessPolicy, Generation, IdempotencyKey,
-    LogicalTime, Timer, TimerId, TurnEnvelopeLimits, TurnEnvelopeMeter, TypeCatalog, World,
+    CellCommit, CellHost, Consumed, DecisionRefusal, DecisionTurn, EffectiveValuesError,
+    EnvelopeKind, FactEvent, FactExpectation, FactKey, FactMutation, FactSlice, FactState,
+    FactVersion, FactWrite, LogicalTime, TurnEnvelopeLimits, TurnEnvelopeMeter, TypeCatalog, World,
     WorldId, commit_decision, commit_decision_with_meter, load_slice, prepare_decision,
     prepare_decision_with_limits, prepare_decision_with_source_owned_targets,
 };
+use norn_testkit::expect_test::expect;
 use norn_testkit::hegel::{self, generators as gs};
 use norn_testkit::proptest::prelude::*;
 use serde_json::json;
 use std::convert::Infallible;
+use std::fmt::Write;
 
 use crate::support::{
     Cell, add_link, commit_links, commit_writes, commit_writes_and_links, create_commit,
@@ -280,149 +281,161 @@ fn assert_refused(
 
 #[test]
 fn decision_result_is_one_prepared_transition() {
-    let types = types();
-    let catalog = TypeCatalog::new(&types);
+    let definitions = types();
+    let catalog = TypeCatalog::new(&definitions);
     let mut cell = cell();
-    let so1 = key(ORDER, "SO-1");
+    let order = key(ORDER, "SO-1");
     create_order(&mut cell, &catalog, "t1", ORDER, "SO-1", 500.0);
-    // `create` filled the lifecycle default, an initial state.
-    assert_eq!(
-        fact_value(&cell, &so1, "status"),
-        Some(JsonValue::from("draft"))
-    );
-
-    let slice = load_slice(&cell, [so1.clone()]).unwrap();
-    let output = output(json!({
+    let slice = load_slice(&cell, [order.clone()]).unwrap();
+    let proposal = output(json!({
         "facts": [transition(ORDER, "SO-1", "submit")],
-        "commands": [{ "kind": "notify", "order": "SO-1" }],
-        "timers": [{ "afterMillis": 86_400_000, "kind": "remind", "order": "SO-1" }]
+        "commands": [{"kind": "notify", "order": "SO-1"}],
+        "timers": [{"afterMillis": 86_400_000, "kind": "remind", "order": "SO-1"}]
     }));
     let turn = turn("t2");
-    let prepared = prepare_decision::<Infallible>(&catalog, &slice, &turn, &output).unwrap();
+    let prepare = || prepare_decision::<Infallible>(&catalog, &slice, &turn, &proposal).unwrap();
+    let prepared = prepare();
+    assert_eq!(prepare(), prepared);
+    let wire = serde_json::to_value(&prepared).unwrap();
+    let mut snapshot = String::new();
+    for field in ["consumes", "reads", "writes", "events", "effects"] {
+        writeln!(snapshot, "{field}:").unwrap();
+        if let Some(items) = wire[field].as_array() {
+            for item in items {
+                writeln!(snapshot, "{item}").unwrap();
+            }
+        } else {
+            writeln!(snapshot, "{}", wire[field]).unwrap();
+        }
+    }
+    expect![[r#"
+        consumes:
+        null
+        reads:
+        writes:
+        {"key":{"objectType":"commerce.SalesOrder","key":"SO-1"},"expected":1,"mutation":{"put":{"values":{"amount":500,"approver":"","order_no":"SO-1","status":"submitted"}}}}
+        events:
+        {"op":"transitioned","key":{"objectType":"commerce.SalesOrder","key":"SO-1"},"lifecycle":"status","transition":"submit","from":"draft","to":"submitted"}
+        {"op":"modified","key":{"objectType":"commerce.SalesOrder","key":"SO-1"},"beforeVersion":1,"afterVersion":2,"before":{"amount":500,"approver":"","order_no":"SO-1","status":"draft"},"after":{"amount":500,"approver":"","order_no":"SO-1","status":"submitted"},"changedProperties":["status"]}
+        effects:
+        {"perform":{"id":"t2/command/0","generation":0,"idempotency_key":"t2/command/0","freshness":"append_only","deadline":null,"payload":{"kind":"notify","order":"SO-1"}}}
+        {"schedule":{"id":"t2/timer/0","due":86401000,"payload":{"afterMillis":86400000,"kind":"remind","order":"SO-1"}}}
+    "#]].assert_eq(&snapshot);
+    assert!(prepared.links.is_empty());
+    assert!(prepared.link_reads.is_empty());
+    assert!(prepared.predicate_reads.is_empty());
 
-    let before = slice[&so1].values.clone().unwrap();
-    let mut submitted = before.clone();
-    submitted.insert("status".into(), JsonValue::String("submitted".into()));
-    let expected: CellCommit<FactEvent, JsonObject, JsonObject> = CellCommit {
-        consumes: None,
-        reads: vec![],
-        writes: vec![put_fact(so1.clone(), FactVersion(1), submitted.clone())],
-        events: vec![
-            FactEvent::Transitioned {
-                key: so1.clone(),
-                lifecycle: norn_ir::PropertyId("status".into()),
-                transition: norn_ir::TransitionId("submit".into()),
-                from: "draft".into(),
-                to: "submitted".into(),
-            },
-            FactEvent::Modified {
-                key: so1.clone(),
-                before_version: FactVersion(1),
-                after_version: FactVersion(2),
-                before,
-                after: submitted.clone(),
-                changed_properties: vec![norn_ir::PropertyId("status".into())],
-            },
-        ],
-        effects: vec![
-            Effect::Perform(Command {
-                id: CommandId("t2/command/0".into()),
-                generation: Generation(0),
-                idempotency_key: IdempotencyKey("t2/command/0".into()),
-                freshness: FreshnessPolicy::AppendOnly,
-                deadline: None,
-                payload: record(json!({ "kind": "notify", "order": "SO-1" })),
-            }),
-            Effect::Schedule(Timer {
-                id: TimerId("t2/timer/0".into()),
-                due: LogicalTime::from_millis(86_401_000),
-                payload: record(
-                    json!({ "afterMillis": 86_400_000, "kind": "remind", "order": "SO-1" }),
-                ),
-            }),
-        ],
-        links: vec![],
-        link_reads: Vec::new(),
-        predicate_reads: Vec::new(),
-    };
-    assert_eq!(prepared, expected);
-    // Preparing is pure: the same turn prepares the same commit.
-    assert_eq!(
-        prepare_decision::<Infallible>(&catalog, &slice, &turn, &output).unwrap(),
-        expected
-    );
-
-    // One commit: the fact write, the ledger event, the command, the timer.
-    let receipt = commit_decision(&mut cell, &catalog, &slice, &turn, &output).unwrap();
-    assert_eq!(receipt.seq.0, 2);
+    let receipt = commit_decision(&mut cell, &catalog, &slice, &turn, &proposal).unwrap();
     let entry = cell.ledger().last().unwrap();
-    assert_eq!(entry.seq, receipt.seq);
-    assert_eq!(entry.events, expected.events);
+    assert_eq!((entry.seq, entry.seq.0), (receipt.seq, 2));
+    assert_eq!(entry.events, prepared.events);
+    assert_eq!(cell.load(&order).unwrap().version, FactVersion(2));
     assert_eq!(
-        fact_value(&cell, &so1, "status"),
+        fact_value(&cell, &order, "status"),
         Some(JsonValue::from("submitted"))
     );
-    assert_eq!(cell.load(&so1).unwrap().version, FactVersion(2));
-    assert_eq!(cell.outbox().len(), 1);
-    assert_eq!(cell.timers().len(), 1);
+    assert_eq!((cell.outbox().len(), cell.timers().len()), (1, 1));
 }
 
 #[test]
-fn decision_commit_enforces_each_v1_envelope_count_before_preparing_or_committing() {
-    let types = types();
-    let catalog = TypeCatalog::new(&types);
+fn decision_envelope_limits_meter_each_effect_and_charge_only_commits() {
+    let definitions = types();
+    let catalog = TypeCatalog::new(&definitions);
     let mut cell = cell();
+    let slice = FactSlice::new();
     let at_cap = envelope_output(32, 32, 32, "at-cap");
-
     let prepared =
-        prepare_decision::<Infallible>(&catalog, &FactSlice::new(), &turn("prepare"), &at_cap)
-            .unwrap();
-    assert_eq!(prepared.events.len(), 32);
-    assert_eq!(prepared.effects.len(), 64);
+        prepare_decision::<Infallible>(&catalog, &slice, &turn("prepare"), &at_cap).unwrap();
+    assert_eq!((prepared.events.len(), prepared.effects.len()), (32, 64));
+    commit_decision(&mut cell, &catalog, &slice, &turn("at-cap"), &at_cap).unwrap();
+    assert_eq!(
+        (
+            cell.ledger().len(),
+            cell.outbox().len(),
+            cell.timers().len()
+        ),
+        (1, 32, 32)
+    );
 
-    commit_decision(
-        &mut cell,
-        &catalog,
-        &FactSlice::new(),
-        &turn("at-cap"),
-        &at_cap,
-    )
-    .unwrap();
-    assert_eq!(cell.ledger().len(), 1);
-    assert_eq!(cell.outbox().len(), 32);
-    assert_eq!(cell.timers().len(), 32);
-
-    for (kind, actuals) in [
-        (EnvelopeKind::Events, (33, 0, 0)),
-        (EnvelopeKind::Commands, (0, 33, 0)),
-        (EnvelopeKind::Timers, (0, 0, 33)),
-    ] {
-        let output = envelope_output(actuals.0, actuals.1, actuals.2, "over-cap");
+    for (index, kind) in [
+        EnvelopeKind::Events,
+        EnvelopeKind::Commands,
+        EnvelopeKind::Timers,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let proposal = |count, id| {
+            let [facts, commands, timers] =
+                std::array::from_fn(|i| if i == index { count } else { 0 });
+            envelope_output(facts, commands, timers, id)
+        };
+        let over_cap = proposal(33, "over-cap");
         let before = visible(&cell, &[]);
-        let refusal = commit_decision(
-            &mut cell,
-            &catalog,
-            &FactSlice::new(),
-            &turn("over-cap"),
-            &output,
-        )
-        .unwrap_err();
+        let refusal =
+            commit_decision(&mut cell, &catalog, &slice, &turn("over-cap"), &over_cap).unwrap_err();
         assert_eq!(refusal.code(), "decision.envelope_exceeded");
         assert_eq!(refusal.category(), norn_kernel::RefusalCategory::Limit);
-        assert!(matches!(
-            refusal,
-            DecisionRefusal::EnvelopeExceeded {
-                kind: actual_kind,
-                limit: 32,
-                actual: 33,
-            } if actual_kind == kind
-        ));
+        assert!(matches!(refusal, DecisionRefusal::EnvelopeExceeded {
+            kind: actual_kind, limit: 32, actual: 33,
+        } if actual_kind == kind));
+        assert_eq!(visible(&cell, &[]), before);
+
+        let mut meter = TurnEnvelopeMeter::new(TurnEnvelopeLimits {
+            max_events: 1,
+            max_commands: 1,
+            max_timers: 1,
+        });
+        let attempt = |cell: &mut Cell, id, meter: &mut TurnEnvelopeMeter| {
+            commit_decision_with_meter(cell, &catalog, &slice, &turn(id), &proposal(1, id), meter)
+                .map_err(Box::new)
+        };
+        let first = format!("meter-{index}-first");
+        let second = format!("meter-{index}-second");
+        attempt(&mut cell, &first, &mut meter).unwrap();
+        let used = meter.used();
         assert_eq!(
-            visible(&cell, &[]),
-            before,
-            "an over-cap decision committed"
+            [used.events, used.commands, used.timers],
+            std::array::from_fn(|i| if i == index { 1 } else { 0 })
         );
+        let before = visible(&cell, &[]);
+        let refusal = attempt(&mut cell, &second, &mut meter).unwrap_err();
+        assert_eq!(refusal.code(), "decision.turn_envelope_exceeded");
+        assert_eq!(refusal.category(), norn_kernel::RefusalCategory::Limit);
+        assert!(matches!(*refusal, DecisionRefusal::TurnEnvelopeExceeded {
+            kind: actual_kind, limit: 1, actual: 2,
+        } if actual_kind == kind));
+        assert_eq!(meter.used(), used);
+        assert_eq!(visible(&cell, &[]), before);
     }
+
+    create_order(&mut cell, &catalog, "seed-stale", ORDER, "stale", 500.0);
+    let row = key(ORDER, "stale");
+    let stale = load_slice(&cell, [row.clone()]).unwrap();
+    decide(
+        &mut cell,
+        &catalog,
+        "advance",
+        &[row],
+        &[set(ORDER, "stale", "amount", &json!(600))],
+    )
+    .unwrap();
+    let mut meter = TurnEnvelopeMeter::new(TurnEnvelopeLimits {
+        max_events: 10,
+        max_commands: 10,
+        max_timers: 10,
+    });
+    let proposal = facts_output(&[transition(ORDER, "stale", "submit")]);
+    let refusal = commit_decision_with_meter(
+        &mut cell,
+        &catalog,
+        &stale,
+        &turn("stale"),
+        &proposal,
+        &mut meter,
+    );
+    assert!(matches!(refusal, Err(DecisionRefusal::Stale { .. })));
+    assert_eq!(meter.used(), Default::default());
 }
 
 #[test]
@@ -546,102 +559,6 @@ fn aggregate_modified_events_count_toward_per_decision_and_turn_event_limits() {
         fact_value(&cell, &row, "status"),
         Some(JsonValue::from("draft"))
     );
-}
-
-#[test]
-fn aggregate_envelope_meter_counts_successful_commits_and_leaves_refusals_uncharged() {
-    let types = types();
-    let catalog = TypeCatalog::new(&types);
-    let mut cell = cell();
-    for (kind, counts, prefix) in [
-        (EnvelopeKind::Events, (1, 0, 0), "events"),
-        (EnvelopeKind::Commands, (0, 1, 0), "commands"),
-        (EnvelopeKind::Timers, (0, 0, 1), "timers"),
-    ] {
-        let mut meter = TurnEnvelopeMeter::new(TurnEnvelopeLimits {
-            max_events: 1,
-            max_commands: 1,
-            max_timers: 1,
-        });
-        let first = envelope_output(counts.0, counts.1, counts.2, &format!("{prefix}-first"));
-        commit_decision_with_meter(
-            &mut cell,
-            &catalog,
-            &FactSlice::new(),
-            &turn(&format!("{prefix}-first")),
-            &first,
-            &mut meter,
-        )
-        .unwrap();
-        let used = meter.used();
-        let expected_used = match kind {
-            EnvelopeKind::Events => (1, 0, 0),
-            EnvelopeKind::Commands => (0, 1, 0),
-            EnvelopeKind::Timers => (0, 0, 1),
-        };
-        assert_eq!((used.events, used.commands, used.timers), expected_used);
-
-        let second = envelope_output(counts.0, counts.1, counts.2, &format!("{prefix}-second"));
-        let before = visible(&cell, &[]);
-        let refusal = commit_decision_with_meter(
-            &mut cell,
-            &catalog,
-            &FactSlice::new(),
-            &turn(&format!("{prefix}-second")),
-            &second,
-            &mut meter,
-        )
-        .unwrap_err();
-        assert_eq!(refusal.code(), "decision.turn_envelope_exceeded");
-        assert_eq!(refusal.category(), norn_kernel::RefusalCategory::Limit);
-        assert!(matches!(
-            refusal,
-            DecisionRefusal::TurnEnvelopeExceeded {
-                kind: actual_kind,
-                limit: 1,
-                actual: 2,
-            } if actual_kind == kind
-        ));
-        assert_eq!(meter.used(), used);
-        assert_eq!(visible(&cell, &[]), before);
-    }
-
-    let stale_key = key(ORDER, "SO-stale-meter");
-    create_order(
-        &mut cell,
-        &catalog,
-        "seed-stale",
-        ORDER,
-        "SO-stale-meter",
-        500.0,
-    );
-    let stale_slice = load_slice(&cell, [stale_key.clone()]).unwrap();
-    decide(
-        &mut cell,
-        &catalog,
-        "advance-stale",
-        std::slice::from_ref(&stale_key),
-        &[set(ORDER, "SO-stale-meter", "amount", &json!(600))],
-    )
-    .unwrap();
-    let mut stale_meter = TurnEnvelopeMeter::new(TurnEnvelopeLimits {
-        max_events: 10,
-        max_commands: 10,
-        max_timers: 10,
-    });
-    let stale_output = facts_output(&[transition(ORDER, "SO-stale-meter", "submit")]);
-    assert!(matches!(
-        commit_decision_with_meter(
-            &mut cell,
-            &catalog,
-            &stale_slice,
-            &turn("stale"),
-            &stale_output,
-            &mut stale_meter,
-        ),
-        Err(DecisionRefusal::Stale { .. })
-    ));
-    assert_eq!(stale_meter.used(), Default::default());
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1151,30 +1068,29 @@ fn decision_consumed_delivery_is_refused() {
 /// Exhaustively covers all read and write subsets of a two-object cell.
 #[test]
 fn decision_race_property() {
-    let types = types();
-    let catalog = TypeCatalog::new(&types);
-    let keys = [key(ORDER, "SO-0"), key(ORDER, "SO-1")];
+    let definitions = types();
+    let catalog = TypeCatalog::new(&definitions);
+    let orders = ["SO-0", "SO-1"].map(|id| key(ORDER, id));
+    let created = ["ROW-0", "ROW-1"].map(|id| key(ORDER, id));
     let select = |mask: u8| {
-        keys.iter()
+        orders
+            .iter()
             .zip([1, 2])
             .filter_map(move |(key, bit)| (mask & bit != 0).then_some(key))
     };
-    let changes = |mask, amount: i32, transition_name: Option<&str>, effects| {
-        let facts = select(mask)
+    let changes = |mask, amount: i32, transition_name: Option<&str>| {
+        select(mask)
             .map(|key| match transition_name {
                 Some(name) => transition(ORDER, &key.key, name),
                 None => set(ORDER, &key.key, "amount", &json!(amount)),
             })
-            .collect::<Vec<_>>();
-        if effects {
-            output(
-                json!({"facts":facts, "commands":[{"kind":"notify"}], "timers":[{"afterMillis":5}]}),
-            )
-        } else {
-            facts_output(&facts)
-        }
+            .collect::<Vec<_>>()
     };
-    let seeds = ["SO-0", "SO-1"].map(|id| create(ORDER, id, 1.0));
+    let seeds = orders
+        .each_ref()
+        .map(|order| create(ORDER, &order.key, 1.0));
+    let all_keys = [orders.clone(), created.clone()].concat();
+
     for transitions in [false, true] {
         for first in 0..16_u8 {
             for second in 0..16_u8 {
@@ -1184,65 +1100,65 @@ fn decision_race_property() {
                 decide(&mut cell, &catalog, "seed", &[], &seeds).unwrap();
                 let slice_a = load_slice(&cell, select(read_a | write_a).cloned()).unwrap();
                 let slice_b = load_slice(&cell, select(read_b | write_b).cloned()).unwrap();
-                commit_decision(
-                    &mut cell,
-                    &catalog,
-                    &slice_a,
-                    &turn("a"),
-                    &changes(write_a, 10, transitions.then_some("submit"), false),
-                )
-                .unwrap();
-                let after_a = visible(&cell, &keys);
-                let turn_b = turn("b");
-                let output_b = changes(write_b, 20, transitions.then_some("cancel"), true);
+                let first = facts_output(&changes(write_a, 10, transitions.then_some("submit")));
+                commit_decision(&mut cell, &catalog, &slice_a, &turn("a"), &first).unwrap();
+
+                let mut facts = changes(write_b, 20, transitions.then_some("cancel"));
+                for (key, bit) in created.iter().zip([1, 2]) {
+                    if write_b & bit != 0 {
+                        facts.push(create(ORDER, &key.key, 1.0));
+                    }
+                }
+                let proposal = output(json!({
+                    "facts":facts, "commands":[{"kind":"notify"}], "timers":[{"afterMillis":5}],
+                }));
+                let delivery = turn("b");
                 let prepared =
-                    prepare_decision::<Infallible>(&catalog, &slice_b, &turn_b, &output_b).unwrap();
-                let expected_reads = select(read_b & !write_b)
+                    prepare_decision::<Infallible>(&catalog, &slice_b, &delivery, &proposal)
+                        .unwrap();
+                let reads: Vec<_> = select(read_b & !write_b)
                     .map(|key| FactExpectation {
                         key: key.clone(),
                         expected: FactVersion(1),
                     })
-                    .collect::<Vec<_>>();
-                assert_eq!(prepared.reads, expected_reads);
-                let result = commit_decision(&mut cell, &catalog, &slice_b, &turn_b, &output_b);
-                if write_a & (read_b | write_b) != 0 {
+                    .collect();
+                assert_eq!(prepared.reads, reads);
+                assert_eq!(
+                    prepared.writes.len(),
+                    select(write_b).count().saturating_mul(2)
+                );
+                let before = visible(&cell, &all_keys);
+                let raced = write_a & (read_b | write_b);
+                let result = commit_decision(&mut cell, &catalog, &slice_b, &delivery, &proposal);
+                if raced != 0 {
                     let refusal = result.unwrap_err();
-                    assert_eq!(
-                        refusal.code(),
-                        "decision.stale_state",
-                        "masks {first}/{second}"
-                    );
-                    assert!(matches!(
-                        refusal,
-                        DecisionRefusal::Stale { key, expected: FactVersion(1), current: FactVersion(2) }
-                            if select(write_a & (read_b | write_b)).any(|candidate| candidate == &key)
-                    ));
-                    assert_eq!(visible(&cell, &keys), after_a);
+                    assert_eq!(refusal.code(), "decision.stale_state");
+                    assert!(matches!(refusal, DecisionRefusal::Stale {
+                        key, expected:FactVersion(1), current:FactVersion(2),
+                    } if select(raced).any(|candidate| candidate == &key)));
+                    assert_eq!(visible(&cell, &all_keys), before);
                 } else {
                     result.unwrap();
-                    assert_eq!(cell.outbox().len(), 1);
-                    assert_eq!(cell.timers().len(), 1);
-                    for (key, bit) in keys.iter().zip([1, 2]) {
-                        let expected = if transitions {
-                            let status = if write_b & bit != 0 {
-                                "cancelled"
-                            } else if write_a & bit != 0 {
-                                "submitted"
-                            } else {
-                                "draft"
+                    assert_eq!((cell.outbox().len(), cell.timers().len()), (1, 1));
+                    for ((order, created), bit) in orders.iter().zip(&created).zip([1, 2]) {
+                        let (after_a, after_b) = (write_a & bit != 0, write_b & bit != 0);
+                        assert_eq!(cell.load(created).unwrap().exists(), after_b);
+                        let (field, expected) = if transitions {
+                            let status = match (after_a, after_b) {
+                                (_, true) => "cancelled",
+                                (true, false) => "submitted",
+                                (false, false) => "draft",
                             };
                             ("status", JsonValue::from(status))
                         } else {
-                            let amount = if write_b & bit != 0 {
-                                20
-                            } else if write_a & bit != 0 {
-                                10
-                            } else {
-                                1
+                            let amount = match (after_a, after_b) {
+                                (_, true) => 20,
+                                (true, false) => 10,
+                                (false, false) => 1,
                             };
                             ("amount", JsonValue::from(amount))
                         };
-                        assert_eq!(fact_value(&cell, key, expected.0), Some(expected.1));
+                        assert_eq!(fact_value(&cell, order, field), Some(expected));
                     }
                 }
             }
@@ -1485,210 +1401,100 @@ fn decision_lifecycle_over_extension_property_is_enforced() {
 }
 
 #[test]
-fn effective_object_values_use_nearest_declarations_and_extension_defaults() {
-    let base: ObjectTypeDef = serde_json::from_value(json!({
-        "name": "effective.Base",
-        "properties": [{
-            "id": "amount",
-            "type": { "kind": "integer" },
-            "default": "-1"
-        }]
+fn effective_defaults_survive_nearest_declarations_references_and_extensions() {
+    let source = "2024-02-29T12:30:00+02:30";
+    let canonical = "2024-02-29T10:00:00Z";
+    let property_types: [PropertyTypeDef; 1] = [serde_json::from_value(json!({
+        "name":"shared.instant", "type":{"kind":"timestamp", "timezone":"offset"},
     }))
-    .unwrap();
-    let subtype: ObjectTypeDef = serde_json::from_value(json!({
-        "name": "effective.Sub",
-        "extends": "effective.Base",
-        "properties": [{ "id": "amount", "type": { "kind": "integer" } }]
-    }))
-    .unwrap();
-    let extension: norn_ir::ObjectTypeExtension = serde_json::from_value(json!({
-        "namespace": "acme",
-        "target": "effective.Base",
-        "properties": [{
-            "id": "acme__level",
-            "type": { "kind": "text" },
-            "default": "gold"
-        }]
-    }))
-    .unwrap();
-    let types = [base, subtype];
-    let catalog = TypeCatalog::new(&types).with_extensions([&extension]);
-    let values = catalog
-        .effective_object_values(
-            &norn_ir::ObjectTypeName("effective.Sub".to_owned()),
-            &JsonObject::new(),
-        )
-        .unwrap();
-    assert_eq!(
-        values.get("amount"),
-        Some(&JsonValue::Number(norn_ir::Decimal::parse("-1").unwrap()))
-    );
-    assert_eq!(values.get("acme__level"), Some(&JsonValue::from("gold")));
-}
-
-#[test]
-fn effective_temporal_defaults_normalize_through_inheritance_refs_and_extensions() {
-    let base: ObjectTypeDef = serde_json::from_value(json!({
-        "name": "effective.TemporalBase",
-        "properties": [
-            {
-                "id": "inherited_at",
-                "type": { "kind": "timestamp", "timezone": "utc" },
-                "default": "2024-02-29T12:30:00+02:30"
-            },
-            {
-                "id": "shared_at",
-                "type": { "kind": "ref", "name": "shared.instant" },
-                "default": "2024-02-29T12:30:00+02:30"
-            }
-        ]
-    }))
-    .unwrap();
-    let subtype: ObjectTypeDef = serde_json::from_value(json!({
-        "name": "effective.TemporalSub",
-        "extends": "effective.TemporalBase"
-    }))
-    .unwrap();
-    let property_type: PropertyTypeDef = serde_json::from_value(json!({
-        "name": "shared.instant",
-        "type": { "kind": "timestamp", "timezone": "offset" }
-    }))
+    .unwrap()];
+    let types: Vec<ObjectTypeDef> = serde_json::from_value(json!([
+        {"name":"effective.Base", "properties":[
+            {"id":"amount", "type":{"kind":"integer"}, "default":"-1"},
+            {"id":"inherited_at", "type":{"kind":"timestamp", "timezone":"utc"}, "default":source},
+            {"id":"shared_at", "type":{"kind":"ref", "name":"shared.instant"}, "default":source}
+        ]},
+        {"name":"effective.Sub", "extends":"effective.Base",
+         "properties":[{"id":"amount", "type":{"kind":"integer"}}]},
+    ]))
     .unwrap();
     let extension: ObjectTypeExtension = serde_json::from_value(json!({
-        "namespace": "acme",
-        "target": "effective.TemporalBase",
-        "properties": [{
-            "id": "acme__occurred_at",
-            "type": { "kind": "timestamp", "timezone": "offset" },
-            "default": "2024-02-29T12:30:00+02:30"
-        }]
-    }))
-    .unwrap();
-    let types = [base, subtype];
-    let property_types = [property_type];
+        "namespace":"acme", "target":"effective.Base",
+        "properties":[
+            {"id":"acme__level", "type":{"kind":"text"}, "default":"gold"},
+            {"id":"acme__occurred_at", "type":{"kind":"timestamp", "timezone":"offset"}, "default":source}
+        ]
+    })).unwrap();
     let catalog = TypeCatalog::new(&types)
         .with_extensions([&extension])
         .with_property_types(&property_types);
     let values = catalog
         .effective_object_values(
-            &norn_ir::ObjectTypeName("effective.TemporalSub".to_owned()),
+            &norn_ir::ObjectTypeName("effective.Sub".into()),
             &JsonObject::new(),
         )
         .unwrap();
-    let canonical = RuntimeValue::String("2024-02-29T10:00:00Z".to_owned());
-    for property in ["inherited_at", "shared_at", "acme__occurred_at"] {
-        assert_eq!(values.get(property), Some(&canonical), "{property}");
-    }
+    assert_eq!(
+        values,
+        record(json!({
+            "amount":-1, "acme__level":"gold",
+            "inherited_at":canonical, "shared_at":canonical, "acme__occurred_at":canonical,
+        }))
+    );
 }
 
 #[test]
 fn effective_link_values_apply_defaults_and_validate_temporal_values() {
-    let source: ObjectTypeDef = serde_json::from_value(json!({
-        "name": "effective.LinkSource",
-        "links": [{
-            "id": "events",
-            "target": "effective.LinkTarget",
-            "cardinality": { "to": "many", "from": "many" },
-            "properties": [
-                {
-                    "id": "occurred_at",
-                    "type": { "kind": "timestamp", "timezone": "offset" },
-                    "default": "2024-02-29T12:30:00+02:30"
-                },
-                {
-                    "id": "on_date",
-                    "type": { "kind": "date" },
-                    "default": "2024-02-29"
-                },
-                {
-                    "id": "optional_at",
-                    "type": { "kind": "timestamp", "timezone": "offset" },
-                    "constraints": { "nullable": true }
-                }
+    let name = norn_ir::ObjectTypeName("effective.LinkSource".into());
+    let link_source = |default| {
+        serde_json::from_value::<ObjectTypeDef>(json!({
+        "name":name, "links":[{
+            "id":"events", "target":"effective.LinkTarget", "cardinality":{"to":"many", "from":"many"},
+            "properties":[
+                {"id":"occurred_at", "type":{"kind":"timestamp", "timezone":"offset"}, "default":default},
+                {"id":"on_date", "type":{"kind":"date"}, "default":"2024-02-29"},
+                {"id":"optional_at", "type":{"kind":"timestamp", "timezone":"offset"}, "constraints":{"nullable":true}},
             ]
-        }]
-    }))
-    .unwrap();
+        }],
+    })).unwrap()
+    };
     let target: ObjectTypeDef =
-        serde_json::from_value(json!({ "name": "effective.LinkTarget" })).unwrap();
-    let types = [source, target];
-    let catalog = TypeCatalog::new(&types);
-    let source_name = norn_ir::ObjectTypeName("effective.LinkSource".to_owned());
-    let values = catalog
-        .effective_link_values(&source_name, "events", &JsonObject::new())
-        .unwrap();
-    assert_eq!(
-        values.get("occurred_at"),
-        Some(&RuntimeValue::String("2024-02-29T10:00:00Z".to_owned()))
-    );
-    assert_eq!(
-        values.get("on_date"),
-        Some(&RuntimeValue::String("2024-02-29".to_owned()))
-    );
-    assert_eq!(values.get("optional_at"), Some(&RuntimeValue::Null));
-
-    let submitted = record(json!({
-        "occurred_at": "2024-02-29T11:00:00+01:00",
-        "on_date": "2024-02-28"
-    }));
-    let values = catalog
-        .effective_link_values(&source_name, "events", &submitted)
-        .unwrap();
-    assert_eq!(
-        values.get("occurred_at"),
-        Some(&RuntimeValue::String("2024-02-29T10:00:00Z".to_owned()))
-    );
-    assert_eq!(
-        values.get("on_date"),
-        Some(&RuntimeValue::String("2024-02-28".to_owned()))
-    );
-
-    let invalid_value = record(json!({ "occurred_at": "not-a-timestamp" }));
-    assert!(matches!(
-        catalog.effective_link_values(&source_name, "events", &invalid_value),
-        Err(EffectiveValuesError::ValueType {
-            property,
-            expected: "valid timestamp"
-        }) if property == "occurred_at"
-    ));
-
-    let invalid_date = record(json!({ "on_date": "2024-02-30" }));
-    assert!(matches!(
-        catalog.effective_link_values(&source_name, "events", &invalid_date),
-        Err(EffectiveValuesError::ValueType {
-            property,
-            expected: "valid date"
-        }) if property == "on_date"
-    ));
-
-    let invalid_default: ObjectTypeDef = serde_json::from_value(json!({
-        "name": "effective.InvalidLinkSource",
-        "links": [{
-            "id": "events",
-            "target": "effective.LinkTarget",
-            "cardinality": { "to": "many", "from": "many" },
-            "properties": [{
-                "id": "occurred_at",
-                "type": { "kind": "timestamp", "timezone": "offset" },
-                "default": "not-a-timestamp"
-            }]
-        }]
-    }))
-    .unwrap();
-    let invalid_types = [invalid_default, types[1].clone()];
-    let invalid_catalog = TypeCatalog::new(&invalid_types);
-    let invalid_source_name = norn_ir::ObjectTypeName("effective.InvalidLinkSource".to_owned());
-    assert!(matches!(
-        invalid_catalog.effective_link_values(
-            &invalid_source_name,
-            "events",
-            &JsonObject::new()
+        serde_json::from_value(json!({"name":"effective.LinkTarget"})).unwrap();
+    let valid = link_source("2024-02-29T12:30:00+02:30");
+    let invalid = link_source("not-a-timestamp");
+    for (definition, submitted, expected) in [
+        (&valid, json!({}), Ok("2024-02-29")),
+        (
+            &valid,
+            json!({"occurred_at":"2024-02-29T11:00:00+01:00", "on_date":"2024-02-28"}),
+            Ok("2024-02-28"),
         ),
-        Err(EffectiveValuesError::ValueType {
-            property,
-            expected: "valid timestamp"
-        }) if property == "occurred_at"
-    ));
+        (
+            &valid,
+            json!({"occurred_at":"not-a-timestamp"}),
+            Err(("occurred_at", "valid timestamp")),
+        ),
+        (
+            &valid,
+            json!({"on_date":"2024-02-30"}),
+            Err(("on_date", "valid date")),
+        ),
+        (&invalid, json!({}), Err(("occurred_at", "valid timestamp"))),
+    ] {
+        let catalog = TypeCatalog::new([definition, &target]);
+        let result = catalog.effective_link_values(&name, "events", &record(submitted));
+        match expected {
+            Ok(date) => assert_eq!(
+                result.unwrap(),
+                record(json!({
+                    "occurred_at":"2024-02-29T10:00:00Z", "on_date":date, "optional_at":null,
+                }))
+            ),
+            Err((field, label)) => assert!(matches!(result, Err(EffectiveValuesError::ValueType {
+                property, expected,
+            }) if property == field && expected == label)),
+        }
+    }
 }
 
 #[test]
@@ -1749,79 +1555,6 @@ fn transition_of(object_type: &str, id: &str, lifecycle: &str, name: &str) -> se
 /// a slice that lists many objects (a list entry's targets) makes every
 /// one of them writable in one commit, and a change to any one of them
 /// between the read and the commit refuses the whole turn.
-#[test]
-fn decision_over_a_listed_slice_writes_every_member_or_none() {
-    let types = types();
-    let catalog = TypeCatalog::new(&types);
-    let mut cell = cell();
-    let lines: Vec<FactKey> = (1..=3)
-        .map(|index| key(ORDER, &format!("L-{index}")))
-        .collect();
-    decide(
-        &mut cell,
-        &catalog,
-        "seed",
-        &[],
-        &(1..=3)
-            .map(|index| create(ORDER, &format!("L-{index}"), 5.0))
-            .collect::<Vec<_>>(),
-    )
-    .unwrap();
-
-    // One decision reads all three and patches all three, and creates one
-    // row per member, atomically.
-    let patch_all = |amount: i64| {
-        let mut facts: Vec<serde_json::Value> = (1..=3)
-            .map(|index| set(ORDER, &format!("L-{index}"), "amount", &json!(amount)))
-            .collect();
-        facts.extend((1..=3).map(|index| create(ORDER, &format!("ROW-{amount}-{index}"), 1.0)));
-        facts_output(&facts)
-    };
-    let slice = load_slice(&cell, lines.iter().cloned()).unwrap();
-    let prepared =
-        prepare_decision::<Infallible>(&catalog, &slice, &turn("all"), &patch_all(7)).unwrap();
-    assert_eq!(
-        prepared.writes.len(),
-        6,
-        "three patches and three rows in one commit"
-    );
-    assert_eq!(prepared.reads, [], "every listed object is written");
-    commit_decision(&mut cell, &catalog, &slice, &turn("all"), &patch_all(7)).unwrap();
-    for line in &lines {
-        let values = cell.load(line).unwrap().values.unwrap();
-        assert_eq!(values.get("amount"), Some(&JsonValue::from(7)));
-    }
-
-    // A second decision reads the list; another turn changes the middle
-    // member first; the second decision is refused and writes nothing.
-    let stale = load_slice(&cell, lines.iter().cloned()).unwrap();
-    decide(
-        &mut cell,
-        &catalog,
-        "other",
-        std::slice::from_ref(&lines[1]),
-        &[set(ORDER, "L-2", "amount", &json!(8))],
-    )
-    .unwrap();
-    let refusal = assert_refused(
-        &mut cell,
-        &catalog,
-        &stale,
-        &turn("late"),
-        &patch_all(9),
-        "decision.stale_state",
-    );
-    assert!(
-        matches!(refusal, DecisionRefusal::Stale { ref key, .. } if *key == lines[1]),
-        "{refusal}"
-    );
-    assert!(cell.load(&key(ORDER, "ROW-9-1")).unwrap().values.is_none());
-    assert_eq!(
-        fact_value(&cell, &lines[0], "amount").as_ref(),
-        Some(&JsonValue::from(7))
-    );
-}
-
 /// subtype read-slice resolution and working-copy identity invariants:
 /// - Writes naming a declared supertype reach an existing subtype the slice read, never an unread one.
 /// - Creating a subtype in working state (with or without an absent subtype read) does not authorize
@@ -1829,125 +1562,72 @@ fn decision_over_a_listed_slice_writes_every_member_or_none() {
 /// - A base-typed create is never redirected through an absent subtype read.
 #[test]
 fn subtype_read_and_working_copy_identity_invariants() {
-    let types = types();
-    let catalog = TypeCatalog::new(&types);
-
-    // 1. Existing subtype read in slice resolves supertype-named writes; unread object still refuses.
-    let mut cell_a = cell();
-    create_order(&mut cell_a, &catalog, "seed", BIG, "B-1", 5.0);
-    let concrete = key(BIG, "B-1");
-    let slice = load_slice(&cell_a, [concrete.clone()]).unwrap();
-    let aliased_out = facts_output(&[
-        set(ORDER, "B-1", "amount", &json!(6)),
-        transition(ORDER, "B-1", "submit"),
-    ]);
-    let prepared =
-        prepare_decision::<Infallible>(&catalog, &slice, &turn("sub"), &aliased_out).unwrap();
-    assert_eq!(prepared.writes.len(), 1);
-    assert_eq!(prepared.writes[0].key, concrete);
-    assert_eq!(prepared.writes[0].expected, FactVersion(1));
-    commit_decision(&mut cell_a, &catalog, &slice, &turn("sub"), &aliased_out).unwrap();
-    assert_eq!(
-        fact_value(&cell_a, &concrete, "status"),
-        Some(JsonValue::from("submitted"))
-    );
-    assert_eq!(
-        fact_value(&cell_a, &concrete, "amount").as_ref(),
-        Some(&JsonValue::from(6))
-    );
-    let unread = facts_output(&[set(ORDER, "B-2", "amount", &json!(1))]);
-    let refusal =
-        prepare_decision::<Infallible>(&catalog, &slice, &turn("unread"), &unread).unwrap_err();
-    assert_eq!(refusal.code(), "decision.not_in_slice", "{refusal}");
-
-    // 2. Working-copy subtype creates never authorize base-typed alias writes (empty or absent read).
-    for (id, preload_absent, base_change) in [
-        (
-            "CREATE-SET",
-            false,
-            set(ORDER, "CREATE-SET", "amount", &json!(6)),
-        ),
-        (
-            "CREATE-TRANSITION",
-            false,
-            transition(ORDER, "CREATE-TRANSITION", "submit"),
-        ),
-        (
-            "ABSENT-THEN-CREATE",
-            true,
-            set(ORDER, "ABSENT-THEN-CREATE", "amount", &json!(6)),
-        ),
-    ] {
-        let mut cell_b = cell();
-        let slice = if preload_absent {
-            load_slice(&cell_b, [key(BIG, id)]).unwrap()
+    let definitions = types();
+    let catalog = TypeCatalog::new(&definitions);
+    for existing in [false, true] {
+        let mut cell = cell();
+        let row = key(BIG, "row");
+        let mut facts = Vec::new();
+        let expected = if existing {
+            create_order(&mut cell, &catalog, "seed", BIG, "row", 5.0);
+            FactVersion(1)
         } else {
-            FactSlice::new()
+            facts.push(create(BIG, "row", 5.0));
+            FactVersion::ABSENT
         };
-        let out = facts_output(&[create(BIG, id, 5.0), base_change]);
-        assert_refused(
-            &mut cell_b,
-            &catalog,
-            &slice,
-            &turn(id),
-            &out,
-            "decision.not_in_slice",
+        let ty = if existing { ORDER } else { BIG };
+        facts.extend([
+            set(ty, "row", "amount", &json!(6)),
+            transition(ty, "row", "submit"),
+        ]);
+        let slice = load_slice(&cell, existing.then_some(row.clone())).unwrap();
+        let proposal = facts_output(&facts);
+        let turn = turn("write");
+        let prepared = prepare_decision::<Infallible>(&catalog, &slice, &turn, &proposal).unwrap();
+        let [write] = prepared.writes.as_slice() else {
+            panic!("one concrete write")
+        };
+        assert_eq!((&write.key, write.expected), (&row, expected));
+        commit_decision(&mut cell, &catalog, &slice, &turn, &proposal).unwrap();
+        assert_eq!(
+            cell.load(&row).unwrap().values,
+            Some(record(
+                json!({"order_no":"row", "amount":6, "approver":"", "status":"submitted"})
+            )),
         );
-        assert!(cell_b.load(&key(BIG, id)).unwrap().values.is_none());
-        assert!(cell_b.load(&key(ORDER, id)).unwrap().values.is_none());
+        let unread = facts_output(&[set(ORDER, "unread", "amount", &json!(1))]);
+        let refusal = prepare_decision::<Infallible>(&catalog, &slice, &turn, &unread).unwrap_err();
+        assert_eq!(refusal.code(), "decision.not_in_slice");
     }
 
-    // 3. Exact-typed writes on a working-copy subtype succeed cleanly.
-    let mut cell_c = cell();
-    let exact_key = key(BIG, "EXACT-CREATE");
-    let exact_out = facts_output(&[
-        create(BIG, "EXACT-CREATE", 5.0),
-        set(BIG, "EXACT-CREATE", "amount", &json!(6)),
-        transition(BIG, "EXACT-CREATE", "submit"),
-    ]);
+    let row = key(BIG, "new");
+    let base = key(ORDER, "new");
+    let mut cell = cell();
+    for read_absence in [false, true] {
+        let slice = load_slice(&cell, read_absence.then_some(row.clone())).unwrap();
+        for change in [
+            set(ORDER, "new", "amount", &json!(6)),
+            transition(ORDER, "new", "submit"),
+        ] {
+            let proposal = facts_output(&[create(BIG, "new", 5.0), change]);
+            assert_refused(
+                &mut cell,
+                &catalog,
+                &slice,
+                &turn("alias"),
+                &proposal,
+                "decision.not_in_slice",
+            );
+            assert!(!cell.load(&row).unwrap().exists());
+            assert!(!cell.load(&base).unwrap().exists());
+        }
+    }
+    let absent = load_slice(&cell, [row]).unwrap();
+    let proposal = facts_output(&[create(ORDER, "new", 5.0)]);
     let prepared =
-        prepare_decision::<Infallible>(&catalog, &FactSlice::new(), &turn("exact"), &exact_out)
-            .unwrap();
+        prepare_decision::<Infallible>(&catalog, &absent, &turn("base"), &proposal).unwrap();
     assert_eq!(prepared.writes.len(), 1);
-    assert_eq!(prepared.writes[0].key, exact_key);
-    assert_eq!(prepared.writes[0].expected, FactVersion::ABSENT);
-    commit_decision(
-        &mut cell_c,
-        &catalog,
-        &FactSlice::new(),
-        &turn("exact"),
-        &exact_out,
-    )
-    .unwrap();
-    assert_eq!(
-        fact_value(&cell_c, &exact_key, "status"),
-        Some(JsonValue::from("submitted"))
-    );
-    assert_eq!(
-        fact_value(&cell_c, &exact_key, "amount").as_ref(),
-        Some(&JsonValue::from(6))
-    );
-
-    // 4. Base-typed create is never redirected through an absent subtype read.
-    let cell_d = cell();
-    let absent_slice = load_slice(&cell_d, [key(BIG, "X-1")]).unwrap();
-    let base_create = facts_output(&[create(ORDER, "X-1", 5.0)]);
-    let prepared =
-        prepare_decision::<Infallible>(&catalog, &absent_slice, &turn("x"), &base_create).unwrap();
-    assert!(
-        prepared
-            .writes
-            .iter()
-            .any(|write| write.key == key(ORDER, "X-1")),
-        "{:?}",
-        prepared.writes
-    );
-    assert!(
-        prepared
-            .writes
-            .iter()
-            .all(|write| write.key.object_type.as_str() != BIG)
-    );
+    assert_eq!(prepared.writes[0].key, base);
 }
 
 #[test]
@@ -2313,43 +1993,56 @@ proptest! {
     }
 }
 
-#[test]
-fn immutable_objects_use_pre_decision_existence_for_change_sequences() {
+fn assert_decision_immutability(immutable: bool, amount: i64) {
     let mut definitions = types();
-    definitions[0].immutable = true;
+    definitions[0].immutable = immutable;
     let catalog = TypeCatalog::new(&definitions);
-    let key = FactKey::new(ORDER, "new-immutable");
-    for change in [
-        json!({"op":"set", "objectType":ORDER, "key":key.key, "property":"amount", "value":2}),
-        json!({"op":"transition", "objectType":ORDER, "key":key.key, "lifecycle":"status", "transition":"submit"}),
-        json!({"op":"delete", "objectType":ORDER, "key":key.key}),
-    ] {
-        let output: DecisionOutput = serde_json::from_value(json!({
-            "facts":[{"op":"create", "objectType":ORDER, "key":key.key,
-                "values":{"order_no":"new-immutable", "amount":1, "status":"draft"}}, change],
-            "commands":[], "timers":[],
-        }))
-        .unwrap();
-        prepare_decision::<Infallible>(&catalog, &FactSlice::new(), &turn("new"), &output)
-            .expect("new instances may reach their final state within one decision");
+    for ty in [ORDER, BIG] {
+        let row = key(ty, "row");
+        let empty = FactSlice::new();
         let existing = FactSlice::from([(
-            key.clone(),
+            row,
             FactState {
                 version: FactVersion(1),
                 values: Some(record(
-                    json!({"order_no":"new-immutable", "amount":1, "status":"draft"}),
+                    json!({"order_no":"row", "amount":1, "status":"draft", "approver":""}),
                 )),
             },
         )]);
-        let output = DecisionOutput {
-            facts: vec![output.facts[1].clone()],
-            ..output
-        };
-        let error = prepare_decision::<Infallible>(&catalog, &existing, &turn("existing"), &output)
-            .unwrap_err();
-        assert_eq!(error.code(), "decision.invalid_output");
-        assert!(error.to_string().contains("immutable"));
+        for change in [
+            set(ty, "row", "amount", &json!(amount)),
+            transition(ty, "row", "submit"),
+            json!({"op":"delete", "objectType":ty, "key":"row"}),
+        ] {
+            let new = facts_output(&[create(ty, "row", 1.0), change.clone()]);
+            let prepared = prepare_decision::<Infallible>(&catalog, &empty, &turn("new"), &new);
+            assert!(prepared.is_ok(), "{ty}: {prepared:?}");
+            let update = facts_output(&[change]);
+            let already_present =
+                prepare_decision::<Infallible>(&catalog, &existing, &turn("existing"), &update);
+            if immutable {
+                let error = already_present.unwrap_err();
+                assert_eq!(error.code(), "decision.invalid_output");
+                assert!(error.to_string().contains("immutable"));
+            } else {
+                assert!(already_present.is_ok());
+            }
+        }
     }
+}
+
+#[test]
+fn immutable_objects_use_pre_decision_existence_for_every_kind_of_change() {
+    for immutable in [false, true] {
+        assert_decision_immutability(immutable, 2);
+    }
+    hegel::Hegel::new(|tc| {
+        assert_decision_immutability(
+            tc.draw(gs::booleans()),
+            tc.draw(gs::integers::<i64>().max_value(999).min_value(0)),
+        );
+    })
+    .run();
 }
 
 #[test]
@@ -2385,24 +2078,6 @@ fn inherited_immutable_objects_refuse_atomically_and_outrank_conflict_only_when_
                 .unwrap_err();
             assert_eq!(error.code(), code);
             assert_eq!(visible(&host, std::slice::from_ref(&key)), before);
-        }
-    }
-}
-
-proptest! {
-    #![proptest_config(norn_testkit::proptest::test_runner::Config::with_cases(64))]
-    #[test]
-    fn immutable_ancestry_controls_every_existing_instance_write(immutable in any::<bool>(), amount in 0_i64..1000) {
-        let mut definitions = types();
-        definitions[0].immutable = immutable;
-        let catalog = TypeCatalog::new(&definitions);
-        for name in [ORDER, BIG] {
-            let key = FactKey::new(name, "existing");
-            let slice = FactSlice::from([(key, FactState { version: FactVersion(1),
-                values: Some(record(json!({"order_no":"existing", "amount":1, "status":"draft", "approver":""}))) })]);
-            let result = prepare_decision::<Infallible>(&catalog, &slice, &turn("property"),
-                &facts_output(&[set(name, "existing", "amount", &json!(amount))]));
-            prop_assert_eq!(result.is_err(), immutable);
         }
     }
 }
