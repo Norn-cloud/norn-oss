@@ -87,42 +87,7 @@ fn object_shape(
             ),
         )
     });
-    for link in &def.links {
-        let mut data = shape(json!(link), &["id", "description", "inverse", "properties"]);
-        if link.target == def.name
-            && let Some(fields) = data.as_object_mut()
-        {
-            fields.insert("target".to_owned(), json!("$self"));
-        }
-        let node = attach(&mut graph, owner, "link", &data);
-        members(&mut graph, node, &link.properties, |p| {
-            (
-                &p.id,
-                property_shape(
-                    json!(p),
-                    p.computed.as_ref().map(norn_ir::ZenExpression::as_str),
-                    false,
-                ),
-            )
-        });
-    }
-    for key in &def.identity {
-        let mut data = shape(json!(key), &["name", "properties"]);
-        if let Some(series) = data.get_mut("namingSeries").and_then(Value::as_object_mut) {
-            series.remove("prefix");
-            series.remove("property");
-        }
-        let node = attach(&mut graph, owner, "key", &data);
-        for (position, property) in key.properties.iter().enumerate() {
-            member_edge(
-                &mut graph,
-                node,
-                &properties,
-                property,
-                &format!("component:{position}"),
-            );
-        }
-    }
+    attach_object_links_and_keys(&mut graph, owner, &def, &properties);
     behavior(
         &mut graph,
         owner,
@@ -160,6 +125,50 @@ fn object_shape(
             },
         },
     )
+}
+
+fn attach_object_links_and_keys(
+    graph: &mut StructuralGraph,
+    owner: usize,
+    def: &ObjectTypeDef,
+    properties: &BTreeMap<&PropertyId, usize>,
+) {
+    for link in &def.links {
+        let mut data = shape(json!(link), &["id", "description", "inverse", "properties"]);
+        if link.target == def.name
+            && let Some(fields) = data.as_object_mut()
+        {
+            fields.insert("target".to_owned(), json!("$self"));
+        }
+        let node = attach(graph, owner, "link", &data);
+        members(graph, node, &link.properties, |p| {
+            (
+                &p.id,
+                property_shape(
+                    json!(p),
+                    p.computed.as_ref().map(norn_ir::ZenExpression::as_str),
+                    false,
+                ),
+            )
+        });
+    }
+    for key in &def.identity {
+        let mut data = shape(json!(key), &["name", "properties"]);
+        if let Some(series) = data.get_mut("namingSeries").and_then(Value::as_object_mut) {
+            series.remove("prefix");
+            series.remove("property");
+        }
+        let node = attach(graph, owner, "key", &data);
+        for (position, property) in key.properties.iter().enumerate() {
+            member_edge(
+                graph,
+                node,
+                properties,
+                property,
+                &format!("component:{position}"),
+            );
+        }
+    }
 }
 
 fn interface_shape(def: InterfaceDef) -> (String, EntityShape) {
