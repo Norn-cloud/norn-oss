@@ -1441,6 +1441,14 @@
       "no_fix": null
     },
     {
+      "code": "expr.cost.exceeds_budget",
+      "tier": "T2",
+      "severity": "error",
+      "message": "the worst-case expression cost exceeds the decide budget",
+      "fix": "Simplify the highlighted sub-expression. Avoid repeated transforms or nested iteration, narrow the input collection with a declared bound, or compute a reusable intermediate value once.",
+      "no_fix": null
+    },
+    {
       "code": "function.invocation.blank_value",
       "tier": "T6",
       "severity": "error",
