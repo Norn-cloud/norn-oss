@@ -659,15 +659,25 @@ fn concurrent_phantom_insertion_refuses_with_zero_partial_writes() -> TestResult
 }
 
 #[test]
-fn predicate_slice_bound_and_byte_overflow_refuse_fail_closed_never_truncate() -> TestResult {
+fn predicate_slice_limits_and_visibility_are_checked_before_writes() -> TestResult {
     let types = schedule_types()?;
     let rule = make_batch_rule(1)?;
     let catalog = TypeCatalog::new(&types).with_action_rules(std::slice::from_ref(&rule));
     let padding = "x".repeat(100_000);
-    for (ids, max_items, note) in [
-        (&["C1", "C2"][..], 2, None),
-        (&["C0", "C1", "C2"][..], 50, Some(padding.as_str())),
+    let draft = FactKey::new("schedule.Plan", "P1");
+    let new_fact = FactKey::new("schedule.Commitment", "C-batch-01");
+    for (ids, max_items, note, hidden, expected) in [
+        (&["C1", "C2"][..], 2, None, None, "action.slice_unavailable"),
+        (&["C1"][..], 1, None, Some("C1"), "action.target_not_found"),
+        (
+            &["C0", "C1", "C2"][..],
+            50,
+            Some(padding.as_str()),
+            None,
+            "action.slice_unavailable",
+        ),
     ] {
+        let action = schedule_action(max_items, false)?;
         let mut cell = seeded_cell()?;
         for id in ids {
             put_commitment(
@@ -678,18 +688,28 @@ fn predicate_slice_bound_and_byte_overflow_refuse_fail_closed_never_truncate() -
                 note,
             )?;
         }
-        let action = schedule_action(max_items, false)?;
-        let before = cell.ledger().len();
-        let refusal = commit_action(&mut cell, &catalog, &plan_call(&action)?, &ALLOW)
-            .expect_err("predicate count and bytes must be bounded");
-        assert_eq!(refusal.code(), "action.slice_unavailable");
-        assert_eq!(cell.ledger().len(), before);
-        assert!(
-            !cell
-                .load(&FactKey::new("schedule.Commitment", "C-batch-01"))?
-                .exists()
-        );
+        let before = cell.load(&draft)?;
+        let ledger = cell.ledger().len();
+        let refusal = commit_action(
+            &mut cell,
+            &catalog,
+            &plan_call(&action)?,
+            &Authorizer { hidden_key: hidden },
+        )
+        .expect_err("the entire matching set must be authorized and fit the resource limit");
+        assert_eq!(refusal.code(), expected);
+        if hidden.is_some() {
+            assert!(matches!(refusal, ActionRefusal::TargetNotFound));
+        }
+        assert_eq!(cell.load(&draft)?, before);
+        assert_eq!(cell.ledger().len(), ledger);
+        assert!(!cell.load(&new_fact)?.exists());
     }
+    let action = schedule_action(1, false)?;
+    let mut host = HookCell::without_predicates(seeded_cell()?);
+    let refusal = commit_action(&mut host, &catalog, &plan_call(&action)?, &ALLOW)
+        .expect_err("an unenumerable scan must conceal the matching set");
+    assert!(matches!(refusal, ActionRefusal::TargetNotFound));
     Ok(())
 }
 
@@ -842,48 +862,6 @@ fn blocker1_read_only_actor_on_link_source_is_refused_for_add_and_remove() -> Te
         assert_eq!(cell.load_link(&edge)?, before, "{operation}");
         assert_eq!(cell.ledger().len(), ledger, "{operation}");
     }
-    Ok(())
-}
-
-#[test]
-fn blocker2_hidden_row_over_max_items_and_unenumerable_scan_refuse_as_target_not_found()
--> TestResult {
-    let types = schedule_types()?;
-    let rule = make_batch_rule(1)?;
-    let catalog = TypeCatalog::new(&types).with_action_rules(std::slice::from_ref(&rule));
-    let mut cell = seeded_cell()?;
-    // Add a 2nd matching commitment C1 that is hidden from the actor.
-    put_commitment(
-        &mut cell,
-        "C1",
-        "2026-11-23T08:00:00Z",
-        "2026-11-23T08:30:00Z",
-        None,
-    )?;
-
-    // 1 readable row (C0) + 1 hidden row (C1) with maxItems = 1:
-    // Must conceal as TargetNotFound, NEVER leak existence via SliceUnavailable.
-    let action = schedule_action(1, false)?;
-    let request = plan_call(&action)?;
-    let hide_c1 = Authorizer {
-        hidden_key: Some("C1"),
-    };
-    let refusal = commit_action(&mut cell, &catalog, &request, &hide_c1)
-        .expect_err("hidden overflow row must refuse as TargetNotFound");
-    assert!(
-        matches!(refusal, ActionRefusal::TargetNotFound),
-        "expected TargetNotFound (no hidden-row existence oracle), got {refusal:?}"
-    );
-
-    // 2. Host returning Ok(None) (byte overflow during scan before per-record authz)
-    //    must also conceal as TargetNotFound.
-    let mut none_host = HookCell::without_predicates(seeded_cell()?);
-    let refusal = commit_action(&mut none_host, &catalog, &request, &ALLOW)
-        .expect_err("Ok(None) scan must conceal as TargetNotFound");
-    assert!(
-        matches!(refusal, ActionRefusal::TargetNotFound),
-        "expected TargetNotFound on Ok(None) scan, got {refusal:?}"
-    );
     Ok(())
 }
 

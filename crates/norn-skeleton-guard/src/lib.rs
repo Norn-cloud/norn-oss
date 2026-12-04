@@ -236,7 +236,12 @@ pub const CRATES: &[CrateRule] = &[
         ring: Ring::TestSupport,
         allowed_norn: &["norn-kernel"],
         dev_only_norn: &["norn-cell", "norn-decisions", "norn-expr", "norn-ir"],
-        third_party: &["hegeltest", "proptest", "proptest-state-machine"],
+        third_party: &[
+            "expect-test",
+            "hegeltest",
+            "proptest",
+            "proptest-state-machine",
+        ],
     },
     rule("zen-engine", Ring::Vendored, &[]),
     rule("zen-expression", Ring::Vendored, &[]),

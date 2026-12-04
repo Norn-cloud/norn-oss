@@ -118,3 +118,59 @@ pub async fn restore_with_source_identity(
     )
     .await
 }
+
+/// Forward selected methods while leaving the test driver’s fault hooks visible.
+macro_rules! delegate_sql_engine {
+    ($field:tt => $($method:ident),+ $(,)?) => {
+        $(delegate_sql_engine!(@method $field, $method);)+
+    };
+    (@method $field:tt, execute) => {
+        fn execute(&self, sql: &str, params: &[norn_cell::engine::SqlValue]) -> Result<(), norn_cell::CellError> {
+            self.$field.execute(sql, params)
+        }
+    };
+    (@method $field:tt, query) => {
+        fn query(&self, sql: &str, params: &[norn_cell::engine::SqlValue]) -> Result<Vec<Vec<norn_cell::engine::SqlValue>>, norn_cell::CellError> {
+            self.$field.query(sql, params)
+        }
+    };
+    (@method $field:tt, execute_batch) => {
+        fn execute_batch(&self, sql: &str) -> Result<(), norn_cell::CellError> {
+            self.$field.execute_batch(sql)
+        }
+    };
+    (@method $field:tt, transaction) => {
+        fn transaction<T, X: From<norn_cell::CellError>>(&self, f: impl FnOnce() -> Result<T, X>) -> Result<T, X> {
+            self.$field.transaction(f)
+        }
+    };
+    (@method $field:tt, read_cache_revision) => {
+        fn read_cache_revision(&self) -> Result<Option<(u64, u64)>, norn_cell::CellError> {
+            self.$field.read_cache_revision()
+        }
+    };
+    (@method $field:tt, external_data_version) => {
+        fn external_data_version(&self) -> Result<Option<u64>, norn_cell::CellError> {
+            self.$field.external_data_version()
+        }
+    };
+    (@method $field:tt, checkpoint_key) => {
+        fn checkpoint_key(&self) -> Option<norn_cell::CheckpointKey> {
+            self.$field.checkpoint_key()
+        }
+    };
+    (@method $field:tt, definition_writes) => {
+        fn definition_writes<T>(&self, f: impl FnOnce() -> Result<T, norn_cell::CellError>) -> Result<T, norn_cell::CellError> {
+            self.$field.definition_writes(f)
+        }
+    };
+    (@method $field:tt, platform_table_globs) => {
+        fn platform_table_globs(&self) -> &'static [&'static str] {
+            self.$field.platform_table_globs()
+        }
+    };
+    (@method $field:tt, read_isolation) => {
+        norn_cell::forward_sql_read_isolation!($field);
+    };
+}
+pub(crate) use delegate_sql_engine;

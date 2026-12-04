@@ -275,108 +275,187 @@ fn writes_need_a_writer_grant_and_every_denial_is_the_same_document() {
     assert_eq!(page, json!({ "items": [], "cursor": null }));
 }
 
-#[test]
-fn install_versions_compare_and_set_and_read_back() {
-    let cell = cell(DefinitionKinds::default());
-    let id = "studio.dashboard.refinery";
-    let (status, first) = install(&cell, id, &dashboard("Refinery"), None);
-    assert_eq!(status, 200, "{first}");
-    assert_eq!(first["installed"], json!(true));
-    assert_eq!(first["id"], json!(id));
-    assert_eq!(first["version"], json!(1));
-    assert_eq!(
-        first["receipt"]["recordedAtMs"],
-        json!(1_800_000_000_000_u64)
-    );
-    assert_eq!(first["receipt"]["receiptHash"].as_str().unwrap().len(), 64);
-    let commit = first["receipt"]["commitSeq"].as_u64().unwrap();
+const DASHBOARD_ID: &str = "studio.dashboard.b";
 
-    // Without expectedVersion the id must be unused; a stale version conflicts.
-    for expected in [None, Some(0), Some(2)] {
-        let (status, conflict) = install(&cell, id, &dashboard("Again"), expected);
-        assert_eq!(status, 409, "{conflict}");
-        assert_eq!(conflict["code"], json!("definition.version_conflict"));
+struct DashboardRevision {
+    title: String,
+    lifecycle: &'static str,
+    receipt: Value,
+}
+
+impl DashboardRevision {
+    fn from_write(title: &str, lifecycle: &'static str, write: (u16, Value), version: u64) -> Self {
+        let (status, mut document) = write;
+        assert_eq!(status, 200, "{document}");
+        assert_eq!(document["installed"], true);
+        assert_eq!(document["id"], DASHBOARD_ID);
+        assert_eq!(document["version"], version);
+        let mut receipt = document["receipt"].take();
+        assert_eq!(receipt["recordedAtMs"], 1_800_000_000_000_u64);
+        let raw = receipt["receiptHash"].as_str().unwrap();
+        assert_eq!(raw.len(), 64);
+        receipt["receiptHash"] = json!(receipt_handle(raw));
+        Self {
+            title: title.into(),
+            lifecycle,
+            receipt,
+        }
     }
-    let (status, second) = install(&cell, id, &dashboard("Refinery v2"), Some(1));
-    assert_eq!(status, 200, "{second}");
-    assert_eq!(second["version"], json!(2));
-    assert!(second["receipt"]["commitSeq"].as_u64().unwrap() > commit);
+}
 
-    // An inadmissible install is refused with its diagnostics; nothing changes.
-    let (status, refused) = install(&cell, id, &dashboard(""), Some(2));
-    assert_eq!(status, 422, "{refused}");
-    assert_eq!(refused["code"], json!("definition.refused"));
-    assert_eq!(
-        pointers(&refused),
-        [(
-            "definition.tile_title_invalid".to_owned(),
-            "/title".to_owned()
-        )]
-    );
-
-    let (status, current) = cell.get(&format!("/v1/definitions/{id}"), "", VIEWER);
-    assert_eq!(status, 200, "{current}");
-    assert_eq!(current["kind"], json!("dashboard"));
-    assert_eq!(current["version"], json!(2));
-    assert_eq!(current["lifecycle"], json!("active"));
-    assert_eq!(current["payload"], dashboard("Refinery v2"));
-    let handle = |receipt: &Value| {
-        let mut receipt = receipt.clone();
-        let raw = receipt["receiptHash"].as_str().unwrap().to_owned();
-        receipt["receiptHash"] = json!(receipt_handle(&raw));
-        receipt
-    };
-    assert_eq!(current["receipt"], handle(&second["receipt"]));
-    let (status, past) = cell.get(&format!("/v1/definitions/{id}"), "&version=1", VIEWER);
-    assert_eq!(status, 200, "{past}");
-    assert_eq!(past["payload"], dashboard("Refinery"));
-    assert_eq!(past["receipt"], handle(&first["receipt"]));
-    for (path, query) in [
-        ("/v1/definitions/studio.dashboard.none", ""),
-        (&*format!("/v1/definitions/{id}"), "&version=9"),
-    ] {
-        let (status, missing) = cell.get(path, query, VIEWER);
-        assert_eq!(status, 404, "{missing}");
-        assert_eq!(missing["code"], json!("definition.not_found"));
+fn assert_dashboard_history(cell: &Cell, history: &[DashboardRevision]) {
+    let path = format!("/v1/definitions/{DASHBOARD_ID}");
+    for (index, revision) in history.iter().enumerate() {
+        let version = index.saturating_add(1);
+        let (status, doc) = cell.get(&path, &format!("&version={version}"), VIEWER);
+        assert_eq!(status, 200, "{doc}");
+        assert_eq!(doc["kind"], "dashboard");
+        assert_eq!(doc["version"], json!(version));
+        assert_eq!(doc["lifecycle"], revision.lifecycle);
+        assert_eq!(doc["payload"], dashboard(&revision.title));
+        assert_eq!(doc["receipt"], revision.receipt);
+        if version == history.len() {
+            assert_eq!(cell.get(&path, "", VIEWER), (200, doc));
+        }
     }
-    // The catalog read is unchanged and still served.
-    assert_eq!(cell.get("/v1/definitions", "", VIEWER).0, 200);
 }
 
 #[test]
-fn list_pages_by_id_with_a_bound_cursor_and_retire_keeps_history() {
+fn dashboard_history_follows_compare_and_set_transitions() {
+    crate::hosted::assert_hegel(8, |tc| {
+        use norn_testkit::hegel::generators::integers;
+
+        let cell = cell(DefinitionKinds::default());
+        let put = |title: &str, expected| install(&cell, DASHBOARD_ID, &dashboard(title), expected);
+        let retire = |expected| {
+            cell.post(
+                &format!("/v1/definitions/{DASHBOARD_ID}:retire"),
+                ADMIN,
+                &json!({"expectedVersion": expected}),
+            )
+        };
+        let (status, missing) = retire(1);
+        assert_eq!(status, 404, "{missing}");
+        let mut history = vec![DashboardRevision::from_write(
+            "B",
+            "active",
+            put("B", None),
+            1,
+        )];
+        for expected in [None, Some(0), Some(2)] {
+            let (status, conflict) = put("Again", expected);
+            assert_eq!(status, 409, "{conflict}");
+            assert_eq!(conflict["code"], "definition.version_conflict");
+        }
+        assert_dashboard_history(&cell, &history);
+        let rounds = tc.draw(integers::<u64>().min_value(1).max_value(3));
+        let mut version: u64 = 1;
+        let mut title = "B".to_owned();
+        for round in 0..rounds {
+            let (status, refused) = put("", Some(version));
+            assert_eq!(status, 422, "{refused}");
+            assert_eq!(refused["code"], "definition.refused");
+            assert_eq!(
+                pointers(&refused),
+                [("definition.tile_title_invalid".into(), "/title".into())]
+            );
+            assert_dashboard_history(&cell, &history);
+
+            assert_eq!(retire(version.saturating_add(6)).0, 409);
+            history.push(DashboardRevision::from_write(
+                &title,
+                "retired",
+                retire(version),
+                version.saturating_add(1),
+            ));
+            version = version.saturating_add(1);
+            let (status, again) = retire(version);
+            assert_eq!(status, 422, "{again}");
+            assert_eq!(pointers(&again)[0].0, "definition.already_retired");
+            assert_dashboard_history(&cell, &history);
+            assert_eq!(listed_dashboards(&cell, "")["items"], json!([]));
+            assert_eq!(
+                listed_dashboards(&cell, "&include=retired")["items"][0]["lifecycle"],
+                "retired"
+            );
+
+            title = format!("Dashboard {round}");
+            history.push(DashboardRevision::from_write(
+                &title,
+                "active",
+                put(&title, Some(version)),
+                version.saturating_add(1),
+            ));
+            version = version.saturating_add(1);
+            assert_dashboard_history(&cell, &history);
+
+            let new_title = format!("Revised {round}");
+            history.push(DashboardRevision::from_write(
+                &new_title,
+                "active",
+                put(&new_title, Some(version)),
+                version.saturating_add(1),
+            ));
+            version = version.saturating_add(1);
+            title = new_title;
+            assert_dashboard_history(&cell, &history);
+        }
+        assert!(history.windows(2).all(|pair| {
+            pair[0].receipt["commitSeq"].as_u64().unwrap()
+                < pair[1].receipt["commitSeq"].as_u64().unwrap()
+        }));
+        for (path, query) in [
+            ("/v1/definitions/studio.dashboard.none", ""),
+            (
+                format!("/v1/definitions/{DASHBOARD_ID}").as_str(),
+                "&version=99",
+            ),
+        ] {
+            let (status, missing) = cell.get(path, query, VIEWER);
+            assert_eq!(status, 404, "{missing}");
+            assert_eq!(missing["code"], "definition.not_found");
+        }
+        assert_eq!(cell.get("/v1/definitions", "", VIEWER).0, 200);
+    });
+}
+
+fn listed_dashboards(cell: &Cell, suffix: &str) -> Value {
+    let (status, page) = cell.get(
+        "/v1/definitions:list",
+        &format!("&kind=dashboard{suffix}"),
+        VIEWER,
+    );
+    assert_eq!(status, 200, "{page}");
+    page
+}
+
+#[test]
+fn dashboard_cursors_preserve_order_and_request_scope() {
     let cell = cell(DefinitionKinds::default());
-    for id in [
-        "studio.dashboard.c",
-        "studio.dashboard.a",
-        "studio.dashboard.b",
-    ] {
+    for id in ["studio.dashboard.c", "studio.dashboard.a", DASHBOARD_ID] {
         assert_eq!(install(&cell, id, &dashboard(id), None).0, 200);
     }
-    let (status, page) = cell.get("/v1/definitions:list", "&kind=dashboard&limit=2", VIEWER);
-    assert_eq!(status, 200, "{page}");
-    let ids = |page: &Value| -> Vec<String> {
+    let page = listed_dashboards(&cell, "&limit=2");
+    let ids = |page: &Value| {
         page["items"]
             .as_array()
             .unwrap()
             .iter()
-            .map(|item| item["id"].as_str().unwrap().to_owned())
-            .collect()
+            .map(|item| item["id"].clone())
+            .collect::<Vec<_>>()
     };
-    assert_eq!(ids(&page), ["studio.dashboard.a", "studio.dashboard.b"]);
+    assert_eq!(
+        ids(&page),
+        vec![json!("studio.dashboard.a"), json!(DASHBOARD_ID)]
+    );
     assert_eq!(
         page["items"][0],
         json!({ "id": "studio.dashboard.a", "kind": "dashboard", "title": "studio.dashboard.a", "version": 1, "lifecycle": "active", "updatedAtMs": 1_800_000_000_000_u64 })
     );
-    let cursor = page["cursor"].as_str().unwrap().to_owned();
-    let (_, next) = cell.get(
-        "/v1/definitions:list",
-        &format!("&kind=dashboard&limit=2&cursor={cursor}"),
-        VIEWER,
-    );
-    assert_eq!(ids(&next), ["studio.dashboard.c"]);
+    let cursor = page["cursor"].as_str().unwrap();
+    let next = listed_dashboards(&cell, &format!("&limit=2&cursor={cursor}"));
+    assert_eq!(ids(&next), vec![json!("studio.dashboard.c")]);
     assert_eq!(next["cursor"], Value::Null);
-    // The cursor is bound to kind and include.
     for query in [
         format!("&kind=agent&cursor={cursor}"),
         format!("&kind=dashboard&include=retired&cursor={cursor}"),
@@ -384,7 +463,7 @@ fn list_pages_by_id_with_a_bound_cursor_and_retire_keeps_history() {
     ] {
         let (status, refused) = cell.get("/v1/definitions:list", &query, VIEWER);
         assert_eq!(status, 400, "{refused}");
-        assert_eq!(refused["code"], json!("definition.cursor_invalid"));
+        assert_eq!(refused["code"], "definition.cursor_invalid");
     }
     for query in [
         "",
@@ -398,41 +477,20 @@ fn list_pages_by_id_with_a_bound_cursor_and_retire_keeps_history() {
             "{query}"
         );
     }
-
-    let retire = |expected: u64| {
-        cell.post(
-            "/v1/definitions/studio.dashboard.b:retire",
-            ADMIN,
-            &json!({ "expectedVersion": expected }),
-        )
-    };
-    assert_eq!(retire(7).0, 409);
-    let (status, retired) = retire(1);
-    assert_eq!(status, 200, "{retired}");
-    assert_eq!(retired["version"], json!(2));
-    assert_eq!(retired["installed"], json!(true));
-    let (status, again) = retire(2);
-    assert_eq!(status, 422, "{again}");
-    assert_eq!(pointers(&again)[0].0, "definition.already_retired");
-    let (_, active) = cell.get("/v1/definitions:list", "&kind=dashboard", VIEWER);
-    assert_eq!(ids(&active), ["studio.dashboard.a", "studio.dashboard.c"]);
-    let (_, all) = cell.get(
-        "/v1/definitions:list",
-        "&kind=dashboard&include=retired",
-        VIEWER,
-    );
-    assert_eq!(all["items"][1]["lifecycle"], json!("retired"));
-    let (_, history) = cell.get("/v1/definitions/studio.dashboard.b", "&version=1", VIEWER);
-    assert_eq!(history["lifecycle"], json!("active"));
-    let missing = cell.post(
-        "/v1/definitions/studio.dashboard.zz:retire",
+    let (status, retired) = cell.post(
+        &format!("/v1/definitions/{DASHBOARD_ID}:retire"),
         ADMIN,
-        &json!({ "expectedVersion": 1 }),
+        &json!({"expectedVersion": 1}),
     );
-    assert_eq!(missing.0, 404);
-    // A retired id can be installed again as its next version.
-    let (status, revived) = install(&cell, "studio.dashboard.b", &dashboard("B"), Some(2));
-    assert_eq!((status, revived["version"].clone()), (200, json!(3)));
+    assert_eq!(status, 200, "{retired}");
+    assert_eq!(
+        ids(&listed_dashboards(&cell, "")),
+        vec![json!("studio.dashboard.a"), json!("studio.dashboard.c")]
+    );
+    assert_eq!(
+        listed_dashboards(&cell, "&include=retired")["items"][1]["lifecycle"],
+        "retired"
+    );
 }
 
 #[test]
@@ -1396,6 +1454,13 @@ fn flow_kinds() -> DefinitionKinds {
         .with_restater(norn_api::definition_routes::checker_restatement)
 }
 
+#[track_caller]
+fn assert_tool_bound(cell: &Cell) {
+    let (status, binding) =
+        install_binding(cell, TOOL, &binding("Intent", "member", &json!({})), None);
+    assert_eq!(status, 200, "{binding}");
+}
+
 fn codes_of(refused: &Value) -> Vec<String> {
     pointers(refused)
         .into_iter()
@@ -1419,10 +1484,7 @@ fn a_flow_installs_into_the_kernel_set_once_its_tool_is_bound() {
         );
     }
 
-    assert_eq!(
-        install_binding(&cell, TOOL, &binding("Intent", "member", &json!({})), None).0,
-        200
-    );
+    assert_tool_bound(&cell);
     let (status, installed) = install_flow(&cell, &flow_body(FLOW_ID, &lowered(), None));
     assert_eq!(status, 200, "{installed}");
     assert_eq!(
@@ -1537,10 +1599,7 @@ fn a_registered_builtin_resolves_a_perform() {
 #[test]
 fn a_flow_owns_exactly_its_two_lowered_artifacts() {
     let cell = cell(flow_kinds());
-    assert_eq!(
-        install_binding(&cell, TOOL, &binding("Intent", "member", &json!({})), None).0,
-        200
-    );
+    assert_tool_bound(&cell);
     let admit = |body: &Value| cell.post("/v1/definitions:admit", ADMIN, body).1;
     // The definition id is flow.id.
     assert_eq!(
@@ -1634,10 +1693,7 @@ fn with_commands(mut artifacts: Vec<Value>, cell: &str) -> Vec<Value> {
 #[test]
 fn constructed_command_records_are_refused() {
     let cell = cell(flow_kinds());
-    assert_eq!(
-        install_binding(&cell, TOOL, &binding("Intent", "member", &json!({})), None).0,
-        200
-    );
+    assert_tool_bound(&cell);
     for constructed in [
         "[merge([{kind: 'timer', function: 'uninstalled', functionVersion: '1'}, {['ki' + 'nd']: 'perform'}])]",
         "[event.command]",
@@ -1664,10 +1720,7 @@ fn constructed_command_records_are_refused() {
 #[test]
 fn a_second_writer_to_commands_is_refused() {
     let cell = cell(flow_kinds());
-    assert_eq!(
-        install_binding(&cell, TOOL, &binding("Intent", "member", &json!({})), None).0,
-        200
-    );
+    assert_tool_bound(&cell);
     for field in [" commands ", "commands.0"] {
         let mut artifacts = lowered();
         for artifact in &mut artifacts {
@@ -1884,10 +1937,7 @@ fn an_existing_reserved_definition_is_read_revised_and_retired() {
 #[test]
 fn colliding_flow_artifacts_are_refused() {
     let cell = cell(flow_kinds());
-    assert_eq!(
-        install_binding(&cell, TOOL, &binding("Intent", "member", &json!({})), None).0,
-        200
-    );
+    assert_tool_bound(&cell);
     assert_eq!(
         install_flow(&cell, &flow_body(FLOW_ID, &lowered(), None)).0,
         200
@@ -1927,10 +1977,7 @@ fn a_cell_with_an_installed_flow_reopens_unchanged() {
     let open = || NativeEngine::open(&path, norn_cell::StoreOptions::default()).unwrap();
     {
         let cell = cell_on(open(), flow_kinds());
-        assert_eq!(
-            install_binding(&cell, TOOL, &binding("Intent", "member", &json!({})), None).0,
-            200
-        );
+        assert_tool_bound(&cell);
         assert_eq!(
             install_flow(&cell, &flow_body(FLOW_ID, &lowered(), None)).0,
             200
@@ -1962,77 +2009,10 @@ fn a_cell_with_an_installed_flow_reopens_unchanged() {
     std::fs::remove_dir_all(&directory).unwrap();
 }
 
-/// A flow carries `lowerFlow`'s display data in `payload.flow`: its title
-/// names it in listings and in the flow summary, its step labels travel with
-/// the payload, and bad labels are typed refusals.
 #[test]
-fn a_flow_carries_its_title_and_step_labels() {
+fn flow_labels_and_signoff_agree_with_the_served_restatement() {
     let cell = cell(flow_kinds());
-    assert_eq!(
-        install_binding(&cell, TOOL, &binding("Intent", "member", &json!({})), None).0,
-        200
-    );
-    let mut body = flow_body(FLOW_ID, &lowered(), None);
-    body["payload"]["flow"]["title"] = json!("Route a WhatsApp message");
-    body["payload"]["flow"]["steps"] =
-        json!([{ "id": "classify", "label": "Classify the intent" }]);
-    let (status, installed) = install_flow(&cell, &body);
-    assert_eq!(status, 200, "{installed}");
-    assert_eq!(
-        installed["flow"]["title"],
-        json!("Route a WhatsApp message")
-    );
-    let (_, document) = cell.get(&format!("/v1/definitions/{FLOW_ID}"), "", VIEWER);
-    assert_eq!(document["flow"]["title"], json!("Route a WhatsApp message"));
-    assert_eq!(
-        document["payload"]["flow"]["steps"][0]["label"],
-        json!("Classify the intent")
-    );
-    let (_, page) = cell.get("/v1/definitions:list", "&kind=flow", VIEWER);
-    assert_eq!(page["items"][0]["title"], json!("Route a WhatsApp message"));
-    for (flow_edit, expected) in [
-        (
-            json!({ "title": "" }),
-            ("definition.flow_label_invalid", "/flow/title"),
-        ),
-        (
-            json!({ "steps": [{ "id": "classify", "label": "two\nlines" }] }),
-            ("definition.flow_label_invalid", "/flow/steps/0/label"),
-        ),
-        (
-            json!({ "steps": [{ "id": "a", "label": "A" }, { "id": "a", "label": "B" }] }),
-            ("definition.flow_shape_invalid", "/flow/steps/1"),
-        ),
-        (
-            json!({ "owner": "x" }),
-            ("definition.flow_shape_invalid", "/flow/owner"),
-        ),
-    ] {
-        let mut body = flow_body(FLOW_ID, &lowered(), None);
-        for (key, value) in flow_edit.as_object().unwrap() {
-            body["payload"]["flow"][key.as_str()] = value.clone();
-        }
-        let (_, refused) = cell.post("/v1/definitions:admit", ADMIN, &body);
-        assert!(
-            pointers(&refused).contains(&(expected.0.to_owned(), expected.1.to_owned())),
-            "{expected:?} in {refused}"
-        );
-    }
-}
-
-/// For flows: the server restates a flow from its IR, `:admit` and `GET`
-/// return the words, and a signed install must sign exactly them.
-#[test]
-fn a_flow_is_installed_by_signing_the_servers_words_for_it() {
-    let cell = cell(
-        DefinitionKinds::default()
-            .with_roles(ROLES)
-            .with_restater(norn_api::definition_routes::checker_restatement),
-    );
-    assert_eq!(
-        install_binding(&cell, TOOL, &binding("Intent", "member", &json!({})), None).0,
-        200
-    );
+    assert_tool_bound(&cell);
     let mut body = flow_body(FLOW_ID, &lowered(), None);
     body["payload"]["flow"]["title"] = json!("Route a WhatsApp message");
     body["payload"]["flow"]["steps"] =
@@ -2074,13 +2054,48 @@ fn a_flow_is_installed_by_signing_the_servers_words_for_it() {
         json!(sha256(&words))
     );
     assert_eq!(document["signoff"]["signer"], json!("admin@demo"));
+    let title = "Route a WhatsApp message";
+    assert_eq!(installed["flow"]["title"], title);
+    assert_eq!(document["flow"]["title"], title);
+    assert_eq!(
+        document["payload"]["flow"]["steps"][0]["label"],
+        "Classify the intent"
+    );
+    let (_, page) = cell.get("/v1/definitions:list", "&kind=flow", VIEWER);
+    assert_eq!(page["items"][0]["title"], title);
+
+    for (flow_edit, expected) in [
+        (
+            json!({ "title": "" }),
+            ("definition.flow_label_invalid", "/flow/title"),
+        ),
+        (
+            json!({ "steps": [{ "id": "classify", "label": "two\nlines" }] }),
+            ("definition.flow_label_invalid", "/flow/steps/0/label"),
+        ),
+        (
+            json!({ "steps": [{ "id": "a", "label": "A" }, { "id": "a", "label": "B" }] }),
+            ("definition.flow_shape_invalid", "/flow/steps/1"),
+        ),
+        (
+            json!({ "owner": "x" }),
+            ("definition.flow_shape_invalid", "/flow/owner"),
+        ),
+    ] {
+        let mut body = flow_body(FLOW_ID, &lowered(), None);
+        for (key, value) in flow_edit.as_object().unwrap() {
+            body["payload"]["flow"][key.as_str()] = value.clone();
+        }
+        let (_, refused) = cell.post("/v1/definitions:admit", ADMIN, &body);
+        assert!(
+            pointers(&refused).contains(&(expected.0.to_owned(), expected.1.to_owned())),
+            "{expected:?} in {refused}"
+        );
+    }
 
     // A cell that cannot restate a flow cannot install one: fail closed.
     let bare = crate::definitions::cell(DefinitionKinds::default().with_roles(ROLES));
-    assert_eq!(
-        install_binding(&bare, TOOL, &binding("Intent", "member", &json!({})), None).0,
-        200
-    );
+    assert_tool_bound(&bare);
     let (status, refused) = install_flow(&bare, &flow_body(FLOW_ID, &lowered(), None));
     assert_eq!(
         (status, refused["code"].clone()),
@@ -2399,10 +2414,7 @@ fn a_flow_the_read_rules_cannot_serve_is_refused_and_the_cell_reopens() {
     let open = || NativeEngine::open(&path, norn_cell::StoreOptions::default()).unwrap();
     let before = {
         let cell = cell_on(open(), flow_kinds());
-        assert_eq!(
-            install_binding(&cell, TOOL, &binding("Intent", "member", &json!({})), None).0,
-            200
-        );
+        assert_tool_bound(&cell);
         cell.host.active_definitions().unwrap().unwrap().version
     };
     {

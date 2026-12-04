@@ -1220,84 +1220,37 @@ mod tests {
     }
 
     #[test]
-    fn compact_analytics_bucket_requires_all_members_values_authorization() {
+    fn compact_disclosure_matrix_requires_unconditional_all_members_values() {
         let scope = CellScope {
-            org_id: "org_demo".to_owned(),
-            environment_id: "dev".to_owned(),
+            org_id: "org_demo".into(),
+            environment_id: "dev".into(),
         };
         let result = compact_result();
         let runtime = StubRuntime;
         let (def, plan) = order_line_plan("q.compact");
+        let model = Model::from_definitions(&[def], &[]).unwrap();
 
-        let denied_store = CellStore::open_in_memory(
-            Model::from_definitions(std::slice::from_ref(&def), &[]).unwrap(),
-        )
-        .unwrap();
-        let denied_host =
-            DevHost::from_store(denied_store, scope.clone(), |cmd| cmd.payload.clone())
-                .unwrap()
-                .with_authorizer(CompactAuthz {
-                    allow_all_members_values: false,
-                    unconditional: true,
-                });
-        {
-            let cell = denied_host.cell().unwrap();
-            assert!(
-                has_restricted_or_unproven_bucket(
-                    (&denied_host, &runtime, cell.store()),
-                    ("viewer@demo", "q.compact", "main"),
-                    &plan,
-                    &result,
-                )
-                .unwrap(),
-                "compact bucket with member_count >= min_disclosed must still deny when ALL_MEMBERS Values is unauthorized"
-            );
-        }
-
-        let conditional_store = CellStore::open_in_memory(
-            Model::from_definitions(std::slice::from_ref(&def), &[]).unwrap(),
-        )
-        .unwrap();
-        let conditional_host =
-            DevHost::from_store(conditional_store, scope.clone(), |cmd| cmd.payload.clone())
-                .unwrap()
-                .with_authorizer(CompactAuthz {
-                    allow_all_members_values: true,
-                    unconditional: false,
-                });
-        {
-            let cell = conditional_host.cell().unwrap();
-            assert!(
-                has_restricted_or_unproven_bucket(
-                    (&conditional_host, &runtime, cell.store()),
-                    ("viewer@demo", "q.compact", "main"),
-                    &plan,
-                    &result,
-                )
-                .unwrap(),
-                "compact bucket must deny row-conditional policy even when ALL_MEMBERS read() permits"
-            );
-        }
-
-        let allowed_store =
-            CellStore::open_in_memory(Model::from_definitions(&[def], &[]).unwrap()).unwrap();
-        let allowed_host = DevHost::from_store(allowed_store, scope, |cmd| cmd.payload.clone())
-            .unwrap()
-            .with_authorizer(CompactAuthz {
-                allow_all_members_values: true,
-                unconditional: true,
-            });
-        {
-            let cell = allowed_host.cell().unwrap();
-            assert!(
-                !has_restricted_or_unproven_bucket(
-                    (&allowed_host, &runtime, cell.store()),
-                    ("admin@demo", "q.compact", "main"),
-                    &plan,
-                    &result,
-                )
-                .unwrap()
-            );
+        for actor in ["viewer@demo", "admin@demo"] {
+            for allow_all_members_values in [false, true] {
+                for unconditional in [false, true] {
+                    let store = CellStore::open_in_memory(model.clone()).unwrap();
+                    let host = DevHost::from_store(store, scope.clone(), |cmd| cmd.payload.clone())
+                        .unwrap()
+                        .with_authorizer(CompactAuthz {
+                            allow_all_members_values,
+                            unconditional,
+                        });
+                    let cell = host.cell().unwrap();
+                    let withheld = has_restricted_or_unproven_bucket(
+                        (&host, &runtime, cell.store()),
+                        (actor, "q.compact", "main"),
+                        &plan,
+                        &result,
+                    )
+                    .unwrap();
+                    assert_eq!(withheld, !(allow_all_members_values && unconditional));
+                }
+            }
         }
     }
 

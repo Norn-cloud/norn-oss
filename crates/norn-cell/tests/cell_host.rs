@@ -27,6 +27,7 @@
 //!   FORK-NONINTERFERE property against main run alone.
 
 use super::common;
+use super::common::delegate_sql_engine;
 
 use std::cell::Cell as FlagCell;
 use std::fmt::Debug;
@@ -249,30 +250,7 @@ impl<S: LawEngine> LawEngine for CommitsAfterFault<S> {
 }
 
 impl<S: SqlEngine> SqlEngine for CommitsAfterFault<S> {
-    norn_cell::forward_sql_read_isolation!(inner);
-
-    fn read_cache_revision(&self) -> Result<Option<(u64, u64)>, CellError> {
-        self.inner.read_cache_revision()
-    }
-
-    fn definition_writes<T>(
-        &self,
-        f: impl FnOnce() -> Result<T, CellError>,
-    ) -> Result<T, CellError> {
-        self.inner.definition_writes(f)
-    }
-
-    fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<(), CellError> {
-        self.inner.execute(sql, params)
-    }
-
-    fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
-        self.inner.query(sql, params)
-    }
-
-    fn execute_batch(&self, sql: &str) -> Result<(), CellError> {
-        self.inner.execute_batch(sql)
-    }
+    delegate_sql_engine!(inner => read_isolation, read_cache_revision, definition_writes, execute, query, execute_batch);
 
     fn transaction<T, X: From<CellError>>(&self, f: impl FnOnce() -> Result<T, X>) -> Result<T, X> {
         self.inner
@@ -323,13 +301,7 @@ impl LawEngine for RestrictedEngine {
 }
 
 impl SqlEngine for RestrictedEngine {
-    norn_cell::forward_sql_read_isolation!(native);
-    fn definition_writes<T>(
-        &self,
-        f: impl FnOnce() -> Result<T, CellError>,
-    ) -> Result<T, CellError> {
-        self.native.definition_writes(f)
-    }
+    delegate_sql_engine!(native => read_isolation, definition_writes);
 
     fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<(), CellError> {
         validate_do_sql(sql, params)?;
@@ -407,22 +379,7 @@ impl<S: LawEngine> LawEngine for DoSubset<S> {
 }
 
 impl<S: SqlEngine> SqlEngine for DoSubset<S> {
-    fn platform_table_globs(&self) -> &'static [&'static str] {
-        self.0.platform_table_globs()
-    }
-
-    norn_cell::forward_sql_read_isolation!(0);
-
-    fn read_cache_revision(&self) -> Result<Option<(u64, u64)>, CellError> {
-        self.0.read_cache_revision()
-    }
-
-    fn definition_writes<T>(
-        &self,
-        f: impl FnOnce() -> Result<T, CellError>,
-    ) -> Result<T, CellError> {
-        self.0.definition_writes(f)
-    }
+    delegate_sql_engine!(0 => platform_table_globs, read_isolation, read_cache_revision, definition_writes, transaction);
 
     fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<(), CellError> {
         validate_do_sql(sql, params)?;
@@ -437,10 +394,6 @@ impl<S: SqlEngine> SqlEngine for DoSubset<S> {
     fn execute_batch(&self, sql: &str) -> Result<(), CellError> {
         validate_do_sql(sql, &[])?;
         self.0.execute_batch(sql)
-    }
-
-    fn transaction<T, X: From<CellError>>(&self, f: impl FnOnce() -> Result<T, X>) -> Result<T, X> {
-        self.0.transaction(f)
     }
 }
 
@@ -509,8 +462,63 @@ impl OpenDo for HidesFailedCommit {
     }
 }
 
+/// Forward storage methods from a transaction mutant to its emulator.
+macro_rules! delegate_do_storage {
+    ($field:tt => $($method:ident),+ $(,)?) => {
+        $(delegate_do_storage!(@method $field, $method);)+
+    };
+    (@method $field:tt, exec) => {
+        fn exec(&self, sql: &str, params: &[norn_cell::engine::SqlValue]) -> Result<Vec<Vec<norn_cell::engine::SqlValue>>, norn_cell::CellError> {
+            self.$field.exec(sql, params)
+        }
+    };
+    (@method $field:tt, exec_batch) => {
+        fn exec_batch(&self, sql: &str) -> Result<(), norn_cell::CellError> {
+            self.$field.exec_batch(sql)
+        }
+    };
+    (@method $field:tt, definition_writes) => {
+        fn definition_writes<T>(&self, f: impl FnOnce() -> Result<T, norn_cell::CellError>) -> Result<T, norn_cell::CellError> {
+            self.$field.definition_writes(f)
+        }
+    };
+}
+
+/// Forward the transaction operations a mutant leaves intact.
+macro_rules! delegate_transact {
+    ($field:tt => $($method:ident),+ $(,)?) => {
+        $(delegate_transact!(@method $field, $method);)+
+    };
+    (@method $field:tt, transaction_sync) => {
+        fn transaction_sync<F: FnMut() -> Result<(), norn_cell::engine::Thrown>>(&self, callback: &mut F) -> Result<(), norn_cell::engine::Thrown> {
+            self.$field.transaction_sync(callback)
+        }
+    };
+    (@method $field:tt, rollback_marker) => {
+        fn rollback_marker(&self) -> norn_cell::engine::Thrown {
+            self.$field.rollback_marker()
+        }
+    };
+    (@method $field:tt, is_rollback_marker) => {
+        fn is_rollback_marker(&self, thrown: &norn_cell::engine::Thrown) -> bool {
+            self.$field.is_rollback_marker(thrown)
+        }
+    };
+    (@method $field:tt, callback_reused) => {
+        fn callback_reused(&self) -> norn_cell::engine::Thrown {
+            self.$field.callback_reused()
+        }
+    };
+    (@method $field:tt, engine_error) => {
+        fn engine_error(&self, thrown: &norn_cell::engine::Thrown) -> norn_cell::CellError {
+            self.$field.engine_error(thrown)
+        }
+    };
+}
+
 impl Transact for HidesFailedCommit {
     type Thrown = Thrown;
+    delegate_transact!(0 => rollback_marker, is_rollback_marker, callback_reused, engine_error);
 
     fn transaction_sync<F: FnMut() -> Result<(), Thrown>>(
         &self,
@@ -522,71 +530,25 @@ impl Transact for HidesFailedCommit {
             other => other,
         }
     }
-
-    fn rollback_marker(&self) -> Thrown {
-        self.0.rollback_marker()
-    }
-
-    fn is_rollback_marker(&self, thrown: &Thrown) -> bool {
-        self.0.is_rollback_marker(thrown)
-    }
-
-    fn callback_reused(&self) -> Thrown {
-        self.0.callback_reused()
-    }
-
-    fn engine_error(&self, thrown: &Thrown) -> CellError {
-        self.0.engine_error(thrown)
-    }
 }
 
 impl DoStorage for HidesFailedCommit {
-    fn exec(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
-        self.0.exec(sql, params)
-    }
-
-    fn exec_batch(&self, sql: &str) -> Result<(), CellError> {
-        self.0.exec_batch(sql)
-    }
-
-    fn definition_writes<T>(
-        &self,
-        f: impl FnOnce() -> Result<T, CellError>,
-    ) -> Result<T, CellError> {
-        self.0.definition_writes(f)
-    }
+    delegate_do_storage!(0 => exec, exec_batch, definition_writes);
 }
 
 impl Transact for MisreadsRollback {
     type Thrown = Thrown;
-
-    fn transaction_sync<F: FnMut() -> Result<(), Thrown>>(
-        &self,
-        callback: &mut F,
-    ) -> Result<(), Thrown> {
-        self.0.transaction_sync(callback)
-    }
-
-    fn rollback_marker(&self) -> Thrown {
-        self.0.rollback_marker()
-    }
+    delegate_transact!(0 => transaction_sync, rollback_marker, callback_reused, engine_error);
 
     fn is_rollback_marker(&self, _thrown: &Thrown) -> bool {
         // The bug.
         false
     }
-
-    fn callback_reused(&self) -> Thrown {
-        self.0.callback_reused()
-    }
-
-    fn engine_error(&self, thrown: &Thrown) -> CellError {
-        self.0.engine_error(thrown)
-    }
 }
 
 impl Transact for CommitsOnRollback {
     type Thrown = Thrown;
+    delegate_transact!(0 => rollback_marker, is_rollback_marker, callback_reused, engine_error);
 
     fn transaction_sync<F: FnMut() -> Result<(), Thrown>>(
         &self,
@@ -603,56 +565,14 @@ impl Transact for CommitsOnRollback {
         let result = self.0.transaction_sync(&mut commit_anyway);
         swallowed.map_or(result, Err)
     }
-
-    fn rollback_marker(&self) -> Thrown {
-        self.0.rollback_marker()
-    }
-
-    fn is_rollback_marker(&self, thrown: &Thrown) -> bool {
-        self.0.is_rollback_marker(thrown)
-    }
-
-    fn callback_reused(&self) -> Thrown {
-        self.0.callback_reused()
-    }
-
-    fn engine_error(&self, thrown: &Thrown) -> CellError {
-        self.0.engine_error(thrown)
-    }
 }
 
 impl DoStorage for MisreadsRollback {
-    fn exec(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
-        self.0.exec(sql, params)
-    }
-
-    fn exec_batch(&self, sql: &str) -> Result<(), CellError> {
-        self.0.exec_batch(sql)
-    }
-
-    fn definition_writes<T>(
-        &self,
-        f: impl FnOnce() -> Result<T, CellError>,
-    ) -> Result<T, CellError> {
-        self.0.definition_writes(f)
-    }
+    delegate_do_storage!(0 => exec, exec_batch, definition_writes);
 }
 
 impl DoStorage for CommitsOnRollback {
-    fn exec(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
-        self.0.exec(sql, params)
-    }
-
-    fn exec_batch(&self, sql: &str) -> Result<(), CellError> {
-        self.0.exec_batch(sql)
-    }
-
-    fn definition_writes<T>(
-        &self,
-        f: impl FnOnce() -> Result<T, CellError>,
-    ) -> Result<T, CellError> {
-        self.0.definition_writes(f)
-    }
+    delegate_do_storage!(0 => exec, exec_batch, definition_writes);
 }
 
 /// Tokens and quoted identifiers are inspected; comments and string literals
@@ -1912,95 +1832,75 @@ fn commit_and_enqueue_are_one_transaction() {
 }
 
 #[test]
-fn a_timer_fires_when_due_once_and_a_stale_incarnation_is_refused() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let mut cell = open(&dir.path().join("cell.sqlite"));
-    cell.commit(place()).expect("commits");
-    assert_eq!(cell.clock().expect("clock"), None, "not due yet");
-    cell.advance_to(LogicalTime::from_millis(60_000));
-    let due = cell.clock().expect("clock").expect("due");
-    assert_eq!(due.incarnation, LedgerSeq(1));
-    assert_eq!(
-        cell.clock().expect("clock").as_ref(),
-        Some(&due),
-        "redelivered until consumed"
-    );
+fn timer_delivery_survives_reopen_and_rejects_replaced_incarnations() {
+    for reopen in [false, true] {
+        for rearm in [false, true] {
+            let directory = tempfile::tempdir().expect("directory");
+            let path = directory.path().join("cell.sqlite");
+            let deadline = LogicalTime::from_millis(60_000);
+            let mut cell = open(&path);
+            cell.commit(place()).expect("place order");
+            assert_eq!(cell.clock().expect("clock before deadline"), None);
+            cell.advance_to(deadline);
+            let delivery = cell.clock().expect("clock").expect("due timer");
+            assert_eq!(delivery.incarnation, LedgerSeq(1));
+            if reopen {
+                drop(cell);
+                cell = open(&path);
+                cell.advance_to(deadline);
+            }
+            assert_eq!(cell.clock().expect("redelivery").as_ref(), Some(&delivery));
+            if rearm {
+                cell.commit(CellCommit {
+                    effects: vec![Effect::Schedule(delivery.timer.clone())],
+                    ..CellCommit::empty()
+                })
+                .expect("rearm");
+                let before = cell.store().read().dump().expect("before stale consume");
+                let refused = cell.commit(CellCommit::empty().consuming(delivery.consumed()));
+                assert!(matches!(refused, Err(CommitError::NotPending { .. })));
+                assert_eq!(
+                    cell.store().read().dump().expect("after stale consume"),
+                    before
+                );
+            }
 
-    // Re-arm the timer (a new incarnation): the old delivery is stale.
-    let rearm = CellCommit {
-        effects: vec![Effect::Schedule(due.timer.clone())],
-        ..CellCommit::empty()
-    };
-    cell.commit(rearm).expect("commits");
-    let stale = CellCommit::empty().consuming(due.consumed());
-    let refused = cell.commit(stale).expect_err("stale incarnation");
-    assert!(matches!(refused, CommitError::NotPending { .. }));
-
-    let due = cell.clock().expect("clock").expect("due");
-    assert_eq!(due.incarnation, LedgerSeq(2));
-    let expire = CellCommit {
-        writes: vec![fw_put(order_key(), FactVersion(1), order("expired"))],
-        events: vec![OrderEvent::Expired {
-            order: "O-1".to_owned(),
-        }],
-        ..CellCommit::empty()
-    }
-    .consuming(due.consumed());
-    cell.commit(expire).expect("commits");
-    assert_eq!(cell.clock().expect("clock"), None, "consumed once");
-    assert_eq!(
-        cell.load(&order_key()).expect("loads").values,
-        Some(order("expired"))
-    );
-}
-
-#[test]
-fn a_due_timer_peek_survives_reopen_and_consumes_once() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let path = dir.path().join("cell.sqlite");
-    let mut cell = open(&path);
-    cell.commit(place()).expect("commits");
-    cell.advance_to(LogicalTime::from_millis(60_000));
-    let peeked = cell.clock().expect("clock").expect("due timer");
-    assert_eq!(peeked.incarnation, LedgerSeq(1));
-    drop(cell);
-
-    let mut cell = open(&path);
-    cell.advance_to(LogicalTime::from_millis(60_000));
-    let due = cell
-        .clock()
-        .expect("reopened clock")
-        .expect("redelivered timer");
-    assert_eq!(due, peeked, "the peeked timer remains the same incarnation");
-    cell.commit(
-        CellCommit {
-            writes: vec![fw_put(order_key(), FactVersion(1), order("expired"))],
-            events: vec![OrderEvent::Expired {
+            let due = cell.clock().expect("clock").expect("current timer");
+            assert_eq!(due.incarnation, LedgerSeq(if rearm { 2 } else { 1 }));
+            assert_eq!(due.timer, delivery.timer);
+            let expired = OrderEvent::Expired {
                 order: "O-1".to_owned(),
-            }],
-            ..CellCommit::empty()
-        }
-        .consuming(due.consumed()),
-    )
-    .expect("consume due timer");
-    assert_eq!(cell.clock().expect("clock after consume"), None);
-    drop(cell);
+            };
+            cell.commit(
+                CellCommit {
+                    writes: vec![fw_put(order_key(), FactVersion(1), order("expired"))],
+                    events: vec![expired.clone()],
+                    ..CellCommit::empty()
+                }
+                .consuming(due.consumed()),
+            )
+            .expect("consume due timer");
+            assert_eq!(cell.clock().expect("clock after consume"), None);
+            drop(cell);
 
-    let mut cell = open(&path);
-    cell.advance_to(LogicalTime::from_millis(60_000));
-    assert_eq!(cell.clock().expect("reopened clock after consume"), None);
-    assert_eq!(
-        cell.load(&order_key()).expect("loads").values,
-        Some(order("expired"))
-    );
-    let expired_events = cell
-        .commits()
-        .expect("ledger")
-        .into_iter()
-        .flat_map(|commit| commit.events)
-        .filter(|event| matches!(event, OrderEvent::Expired { order } if order.as_str() == "O-1"))
-        .count();
-    assert_eq!(expired_events, 1, "the timer effect commits once");
+            let mut cell = open(&path);
+            cell.advance_to(deadline);
+            assert_eq!(cell.clock().expect("reopened clock after consume"), None);
+            assert_eq!(
+                cell.load(&order_key()).expect("order").values,
+                Some(order("expired"))
+            );
+            assert_eq!(
+                cell.commits()
+                    .expect("ledger")
+                    .into_iter()
+                    .flat_map(|commit| commit.events)
+                    .filter(|event| *event == expired)
+                    .count(),
+                1
+            );
+        }
+    }
 }
 
 #[test]
@@ -4652,31 +4552,11 @@ fn r2_blocker4_load_link_uses_point_sql_lookup_without_scanning_unrelated_target
     }
 
     impl SqlEngine for SpyEngine {
-        norn_cell::forward_sql_read_isolation!(inner);
-        fn read_cache_revision(&self) -> Result<Option<(u64, u64)>, CellError> {
-            self.inner.read_cache_revision()
-        }
-        fn definition_writes<T>(
-            &self,
-            f: impl FnOnce() -> Result<T, CellError>,
-        ) -> Result<T, CellError> {
-            self.inner.definition_writes(f)
-        }
-        fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<(), CellError> {
-            self.inner.execute(sql, params)
-        }
+        delegate_sql_engine!(inner => read_isolation, read_cache_revision, definition_writes, execute, execute_batch, transaction);
+
         fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
             self.queries.borrow_mut().push(sql.to_owned());
             self.inner.query(sql, params)
-        }
-        fn execute_batch(&self, sql: &str) -> Result<(), CellError> {
-            self.inner.execute_batch(sql)
-        }
-        fn transaction<T, X: From<CellError>>(
-            &self,
-            f: impl FnOnce() -> Result<T, X>,
-        ) -> Result<T, X> {
-            self.inner.transaction(f)
         }
     }
 
@@ -5092,28 +4972,11 @@ struct R3SpyEngine {
 }
 
 impl SqlEngine for R3SpyEngine {
-    norn_cell::forward_sql_read_isolation!(inner);
-    fn read_cache_revision(&self) -> Result<Option<(u64, u64)>, CellError> {
-        self.inner.read_cache_revision()
-    }
-    fn definition_writes<T>(
-        &self,
-        f: impl FnOnce() -> Result<T, CellError>,
-    ) -> Result<T, CellError> {
-        self.inner.definition_writes(f)
-    }
-    fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<(), CellError> {
-        self.inner.execute(sql, params)
-    }
+    delegate_sql_engine!(inner => read_isolation, read_cache_revision, definition_writes, execute, execute_batch, transaction);
+
     fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
         self.queries.borrow_mut().push(sql.to_owned());
         self.inner.query(sql, params)
-    }
-    fn execute_batch(&self, sql: &str) -> Result<(), CellError> {
-        self.inner.execute_batch(sql)
-    }
-    fn transaction<T, X: From<CellError>>(&self, f: impl FnOnce() -> Result<T, X>) -> Result<T, X> {
-        self.inner.transaction(f)
     }
 }
 

@@ -508,30 +508,59 @@ fn edit_order_rows(action_id: &str, object_kind: &str) -> ArtifactEnvelope {
 }
 
 #[test]
-fn a_parent_row_mutation_writes_its_child_types() {
-    let [parent, child] = order_row_fixture();
-    let action = edit_order_rows("shop.edit_order", "shop.Order");
-    // The child type is installed and reached only through the owned
-    // collection; it is projected and pinned like any other reference.
-    let artifacts = [parent, action];
-    let base = [child];
-    let catalog = admitted_catalog(&artifacts, &base);
-    assert!(catalog.artifact("shop.OrderLine.entity", "1.0.0").is_some());
-    let targets: Vec<String> = catalog
-        .writes
-        .iter()
-        .map(|row| {
-            assert_eq!(row.via, WriteVia::MutateRows);
-            format!("{} {}", row.target.artifact_id, row.target.member.id())
-        })
-        .collect();
-    assert_eq!(
-        targets,
-        [
-            "shop.Order.entity type:shop.Order",
-            "shop.OrderLine.entity type:shop.OrderLine"
-        ]
-    );
+fn row_mutations_project_installed_and_local_child_types_through_inheritance() {
+    for inherited in [false, true] {
+        for installed_child in [false, true] {
+            let [parent, child] = order_row_fixture();
+            let mut candidates = vec![parent];
+            let mut base = Vec::new();
+            if installed_child {
+                base.push(child);
+            } else {
+                candidates.push(child);
+            }
+            let (action, subject, expected) = if inherited {
+                candidates.push(entity(
+                    "shop.RushOrder.entity",
+                    &ir::entity(json!({
+                        "name": "shop.RushOrder", "extends": "shop.Order", "properties": []
+                    })),
+                ));
+                (
+                    "shop.edit_rush",
+                    "shop.RushOrder",
+                    [
+                        "shop.OrderLine.entity type:shop.OrderLine",
+                        "shop.RushOrder.entity type:shop.RushOrder",
+                    ],
+                )
+            } else {
+                (
+                    "shop.edit_order",
+                    "shop.Order",
+                    [
+                        "shop.Order.entity type:shop.Order",
+                        "shop.OrderLine.entity type:shop.OrderLine",
+                    ],
+                )
+            };
+            candidates.push(edit_order_rows(action, subject));
+            let catalog = admitted_catalog(&candidates, &base);
+            let line = catalog
+                .artifact("shop.OrderLine.entity", "1.0.0")
+                .expect("child type is projected");
+            assert_eq!(line.candidate, !installed_child);
+            let targets: Vec<_> = catalog
+                .writes
+                .iter()
+                .map(|row| {
+                    assert_eq!(row.via, WriteVia::MutateRows);
+                    format!("{} {}", row.target.artifact_id, row.target.member.id())
+                })
+                .collect();
+            assert_eq!(targets, expected);
+        }
+    }
 }
 
 #[test]
@@ -746,31 +775,6 @@ fn an_installed_supertype_reached_only_by_name_is_projected() {
     assert_eq!(catalog.writes.len(), 1);
     assert_eq!(catalog.writes[0].target.artifact_id, "shop.Request.entity");
     assert!(catalog.contains(&catalog.writes[0].target));
-}
-
-#[test]
-fn a_subtype_row_mutation_writes_its_inherited_child_types() {
-    let [parent, child] = order_row_fixture();
-    let rush = entity(
-        "shop.RushOrder.entity",
-        &ir::entity(json!({
-            "name": "shop.RushOrder", "extends": "shop.Order", "properties": []
-        })),
-    );
-    let action = edit_order_rows("shop.edit_rush", "shop.RushOrder");
-    let catalog = admitted_catalog(&[parent, rush, child, action], &[]);
-    let targets: Vec<String> = catalog
-        .writes
-        .iter()
-        .map(|row| format!("{} {}", row.target.artifact_id, row.target.member.id()))
-        .collect();
-    assert_eq!(
-        targets,
-        [
-            "shop.OrderLine.entity type:shop.OrderLine",
-            "shop.RushOrder.entity type:shop.RushOrder"
-        ]
-    );
 }
 
 #[test]
@@ -1047,39 +1051,39 @@ fn entity_projection_preserves_identity_declarations_and_order() {
 }
 
 #[test]
-fn ambiguous_installed_mapping_targets_never_select_a_version() {
+fn mapping_projection_uses_only_the_pinned_version_of_an_ambiguous_installed_type() {
     let old = sales_order();
-    let mut new = serde_json::to_value(&old).expect("envelope");
-    new["version"] = json!("2.0.0");
-    let projection = project(
-        &[example_mapping()],
-        &[old, envelope(new)],
-        &BTreeSet::new(),
-    )
-    .expect("read-only projection");
-    assert_eq!(projection.mappings, []);
-    let old = sales_order();
-    let mut new = serde_json::to_value(&old).expect("envelope");
-    new["version"] = json!("2.0.0");
-    let mut mapping = serde_json::to_value(example_mapping()).expect("mapping");
-    mapping["dependencies"] = json!([ir::dependency(
-        "commerce.SalesOrder.entity",
-        "entity",
-        "2.0.0"
-    )]);
-    let pinned = project(
-        &[envelope(mapping)],
-        &[old, envelope(new)],
-        &BTreeSet::new(),
-    )
-    .expect("pinned projection");
-    assert_ne!(pinned.mappings, []);
-    assert!(
-        pinned
-            .mappings
-            .iter()
-            .all(|row| row.target.version == "2.0.0")
-    );
+    let new = ArtifactEnvelope {
+        version: "2.0.0".into(),
+        ..old.clone()
+    };
+    let mapping = example_mapping();
+    for base in [[old.clone(), new.clone()], [new, old]] {
+        for version in [None, Some("0.1.0"), Some("2.0.0")] {
+            let mut candidate = mapping.clone();
+            if let Some(version) = version {
+                candidate.dependencies = vec![norn_ir::ArtifactDependency {
+                    artifact_id: "commerce.SalesOrder.entity".into(),
+                    kind: norn_ir::ArtifactKind::Entity,
+                    version: Some(version.into()),
+                    required: true,
+                }];
+            }
+            let projected =
+                project(&[candidate], &base, &BTreeSet::new()).expect("mapping projection");
+            if let Some(version) = version {
+                assert_ne!(projected.mappings, []);
+                assert!(
+                    projected
+                        .mappings
+                        .iter()
+                        .all(|row| row.target.version == version)
+                );
+            } else {
+                assert_eq!(projected.mappings, []);
+            }
+        }
+    }
 }
 
 #[test]

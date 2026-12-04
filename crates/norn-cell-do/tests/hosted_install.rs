@@ -305,180 +305,117 @@ impl Cell {
     }
 }
 
-/// a pack's approval installs with its action in one transaction. A
-/// refusal anywhere (an unknown role, a sign-off of other words, a stale
-/// revision) publishes nothing: the action is not live at all. A good apply
-/// makes it live already gated: its first call waits for a decision.
+/// A pack and its gate publish atomically. Probe the action between each
+/// request, the only points at which the tenant can accept another call.
 #[test]
-fn a_new_action_is_never_live_without_its_gate() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("cell.sqlite");
-    let mut cell = provisioned(&path);
+fn failed_gate_changes_leave_actions_absent_and_a_valid_apply_gates_every_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cell = provisioned(&dir.path().join("cell.sqlite"));
     let base = cell.version();
-
     let planned = cell.change_with(PLAN_PATH, &[record_gate(&["admin"])], None);
     assert_eq!(planned.status, 200, "{}", planned.body);
     let plan = json_of(&planned);
     let approval = &plan["approvals"][0];
     assert_eq!(approval["id"], "lab.batch.record_approval", "{plan}");
     assert!(approval["restatement"].as_str().unwrap().contains(RECORD));
-    let sha = approval["restatementSha256"].as_str().unwrap().to_owned();
+    let sha = approval["restatementSha256"].as_str().unwrap();
     let signed = |roles: &[&str], sha: &str, expected: Option<u64>| {
         let mut gate = record_gate(roles);
         gate["signoff"] = json!({ "restatementSha256": sha });
         gate["expectedVersion"] = json!(expected);
         gate
     };
-    let untouched = |cell: &mut Cell| {
-        assert_eq!(cell.version(), base, "nothing was published");
-        assert_ne!(cell.batches().status, 200, "the action's type is not live");
-        let refused = cell.batch("u1", "100.000", "98.000", "2.000");
-        assert!(
-            refused.status >= 400,
-            "the action is not callable: {}",
-            refused.body
-        );
-    };
-
-    // A role the cell does not declare: refused at plan and at apply.
-    let unknown = cell.change_with(APPLY_PATH, &[signed(&["auditor"], &sha, None)], Some(base));
-    assert_eq!(unknown.status, 422, "{}", unknown.body);
-    untouched(&mut cell);
-    // Signing other words, or no words at all.
-    let other = cell.change_with(
-        APPLY_PATH,
-        &[signed(&["admin"], &"0".repeat(64), None)],
-        Some(base),
-    );
-    assert_eq!(
-        json_of(&other)["code"],
-        "definition.signoff_mismatch",
-        "{}",
-        other.body
-    );
-    untouched(&mut cell);
-    let unsigned = cell.change_with(APPLY_PATH, &[record_gate(&["admin"])], Some(base));
-    assert_eq!(
-        json_of(&unsigned)["code"],
-        "definition.signoff_required",
-        "{}",
-        unsigned.body
-    );
-    untouched(&mut cell);
-    // A revision the approval does not have.
-    let stale = cell.change_with(APPLY_PATH, &[signed(&["admin"], &sha, Some(4))], Some(base));
-    assert_eq!(
-        json_of(&stale)["code"],
-        "definition.version_conflict",
-        "{}",
-        stale.body
-    );
-    untouched(&mut cell);
-
-    let applied = cell.change_with(APPLY_PATH, &[signed(&["admin"], &sha, None)], Some(base));
-    assert_eq!(applied.status, 200, "{}", applied.body);
-    assert_eq!(json_of(&applied)["definitionsVersion"], base + 1);
-    assert_eq!(
-        cell.version(),
-        base + 1,
-        "one version: the set and its gate"
-    );
-    let first = cell.batch("g1", "100.000", "98.000", "2.000");
-    assert_eq!(
-        first.status, 202,
-        "the first call already waits: {}",
-        first.body
-    );
-    assert_eq!(
-        json_of(&cell.batches())["records"].as_array().map(Vec::len),
-        Some(0),
-        "a waiting call commits nothing"
-    );
-    // The same apply again is unchanged, gate included.
-    let again = cell.change_with(
-        APPLY_PATH,
-        &[signed(&["admin"], &sha, Some(1))],
-        Some(base + 1),
-    );
-    assert_eq!(json_of(&again)["outcome"], "unchanged", "{}", again.body);
-}
-
-/// an apply whose gate cannot install leaves the new action out
-/// entirely, and no call commits it ungated at any point. The tenant serves
-/// one request at a time (`Tenant::handle` takes `&mut self`, as the Durable
-/// Object's input gate does), so the only moments a call can arrive are
-/// between requests; a member's call is made at every one of them, after the
-/// plan, after each refused apply (a stale set with a well-signed gate, the
-/// gate twice, a gate on an action the set lacks) and after the apply that
-/// installs. None commits: before the install the action is not callable,
-/// after it every call waits for a decision.
-#[test]
-fn a_failed_apply_installs_no_ungated_action_and_no_call_commits() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("cell.sqlite");
-    let mut cell = provisioned(&path);
-    let base = cell.version();
-    let mut calls = 0_u32;
-    let mut call_between = |cell: &mut Cell| {
-        calls += 1;
-        let answer = cell.batch(&format!("c{calls}"), "100.000", "98.000", "2.000");
-        assert_ne!(answer.status, 200, "a call committed: {}", answer.body);
-        let recorded = json_of(&cell.batches())["records"]
-            .as_array()
-            .map_or(0, Vec::len);
-        assert_eq!(recorded, 0, "no batch was recorded");
-        answer.status
-    };
-
-    let planned = cell.change_with(PLAN_PATH, &[record_gate(&["admin"])], None);
-    assert_eq!(planned.status, 200, "{}", planned.body);
-    let sha = json_of(&planned)["approvals"][0]["restatementSha256"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let mut gate = record_gate(&["admin"]);
-    gate["signoff"] = json!({ "restatementSha256": sha });
-    gate["expectedVersion"] = Value::Null;
-    assert!(
-        call_between(&mut cell) >= 400,
-        "not callable before the install"
-    );
-
-    // A gate on an action the set does not declare refuses the set with it.
+    let gate = signed(&["admin"], sha, None);
     let mut stray = gate.clone();
     stray["id"] = json!("lab.batch.stray_approval");
     stray["payload"]["action"] = json!("lab.batch.unknown");
-    let refusals: [(Vec<Value>, u64); 3] = [
-        // The gate is admissible and signed, but the set's revision moved.
-        (vec![gate.clone()], base + 1),
-        // The gate twice: the change is refused whole.
-        (vec![gate.clone(), gate.clone()], base),
-        (vec![gate.clone(), stray], base),
+
+    let assert_batch = |cell: &mut Cell, n, installed| {
+        let answer = cell.batch(&format!("b{n}"), "100.000", "98.000", "2.000");
+        let page = cell.batches();
+        if installed {
+            assert_eq!(answer.status, 202, "{}", answer.body);
+            assert_eq!(json_of(&page)["records"].as_array().map(Vec::len), Some(0));
+        } else {
+            assert!(answer.status >= 400, "{}", answer.body);
+            assert_ne!(page.status, 200, "the action's type is absent");
+        }
+        assert_eq!(cell.version(), base + u64::from(installed));
+    };
+    assert_batch(&mut cell, 0, false);
+    let cases = [
+        (
+            "unknown role",
+            vec![signed(&["auditor"], sha, None)],
+            base,
+            Some(422),
+            None,
+        ),
+        (
+            "wrong signoff",
+            vec![signed(&["admin"], &"0".repeat(64), None)],
+            base,
+            None,
+            Some("definition.signoff_mismatch"),
+        ),
+        (
+            "unsigned",
+            vec![record_gate(&["admin"])],
+            base,
+            None,
+            Some("definition.signoff_required"),
+        ),
+        (
+            "stale gate",
+            vec![signed(&["admin"], sha, Some(4))],
+            base,
+            None,
+            Some("definition.version_conflict"),
+        ),
+        ("stale set", vec![gate.clone()], base + 1, None, None),
+        (
+            "duplicate gate",
+            vec![gate.clone(), gate.clone()],
+            base,
+            None,
+            None,
+        ),
+        (
+            "missing action",
+            vec![gate.clone(), stray],
+            base,
+            None,
+            None,
+        ),
     ];
-    for (approvals, expected) in &refusals {
-        let refused = cell.change_with(APPLY_PATH, approvals, Some(*expected));
+    for (index, (case, approvals, expected, status, code)) in cases.into_iter().enumerate() {
+        let refused = cell.change_with(APPLY_PATH, &approvals, Some(expected));
         assert!(
             (400..500).contains(&refused.status),
-            "refused: {}",
+            "{case}: {}",
             refused.body
         );
-        assert_eq!(
-            cell.version(),
-            base,
-            "nothing was published: {}",
-            refused.body
-        );
-        assert!(
-            call_between(&mut cell) >= 400,
-            "not callable after a refused apply"
-        );
+        if let Some(status) = status {
+            assert_eq!(refused.status, status, "{case}: {}", refused.body);
+        }
+        if let Some(code) = code {
+            assert_eq!(json_of(&refused)["code"], code, "{case}: {}", refused.body);
+        }
+        assert_batch(&mut cell, index + 1, false);
     }
 
     let applied = cell.change_with(APPLY_PATH, &[gate], Some(base));
     assert_eq!(applied.status, 200, "{}", applied.body);
-    for _ in 0..3 {
-        assert_eq!(call_between(&mut cell), 202, "every call waits on the gate");
+    assert_eq!(json_of(&applied)["definitionsVersion"], base + 1);
+    for n in 8..11 {
+        assert_batch(&mut cell, n, true);
     }
+    let again = cell.change_with(
+        APPLY_PATH,
+        &[signed(&["admin"], sha, Some(1))],
+        Some(base + 1),
+    );
+    assert_eq!(json_of(&again)["outcome"], "unchanged", "{}", again.body);
 }
 
 #[test]

@@ -362,40 +362,34 @@ fn an_approval_binds_the_input() {
     assert_eq!(pending(&cell, APPROVER)["total"], json!(2));
 }
 
-/// APPROVAL-REJECTED: a rejected call never commits; its retry is refused `approval.rejected`.
 #[test]
-fn a_rejected_call_never_commits() {
-    let cell = cell();
-    gate(&cell, None);
-    let body = melt7("operator-3");
-    let (_, parked) = convert(&cell, OPERATOR, &body);
-    let id = parked["decision"]["id"].as_str().unwrap();
-    let (status, decided) = decide(&cell, APPROVER, id, "reject");
-    assert_eq!(status, 200, "{decided}");
-    assert_eq!(decided.get("call"), None, "{decided}");
-    let (status, refused) = convert(&cell, OPERATOR, &body);
-    assert_eq!(status, 409, "{refused}");
-    assert_eq!(refused["code"], json!("approval.rejected"));
-    assert_eq!(melt_status(&cell), 404);
-}
-
-/// APPROVAL-EXPIRED: an approval no one decides in time expires; the call is refused
-/// `approval.expired` and never commits.
-#[test]
-fn an_undecided_approval_expires() {
-    let cell = cell();
-    gate(&cell, Some(60_000));
-    let body = melt7("operator-4");
-    let (status, _) = convert(&cell, OPERATOR, &body);
-    assert_eq!(status, 202);
+fn rejected_and_expired_calls_remain_uncommitted_on_retry() {
     let path = format!("/v1/actions/{MELT_ACTION}");
-    let late = NOW + 61;
-    let (status, refused) = call_at(&cell, ("POST", &path, SCOPE), OPERATOR, &body, late);
-    assert_eq!(status, 410, "{refused}");
-    assert_eq!(refused["code"], json!("approval.expired"));
-    let (status, again) = call_at(&cell, ("POST", &path, SCOPE), OPERATOR, &body, late);
-    assert_eq!((status, &again["code"]), (410, &json!("approval.expired")));
-    assert_eq!(melt_status(&cell), 404);
+    for (expires, late, expected_status, code) in [
+        (None, NOW, 409, "approval.rejected"),
+        (Some(60_000), NOW + 61, 410, "approval.expired"),
+    ] {
+        let cell = cell();
+        gate(&cell, expires);
+        let body = melt7("operator-refused");
+        let (status, parked) = convert(&cell, OPERATOR, &body);
+        assert_eq!(status, 202, "{parked}");
+        if expires.is_none() {
+            let id = parked["decision"]["id"].as_str().unwrap();
+            let (status, rejected) = decide(&cell, APPROVER, id, "reject");
+            assert_eq!(status, 200, "{rejected}");
+            assert_eq!(rejected.get("call"), None, "{rejected}");
+        }
+        for _ in 0..2 {
+            let (status, refused) = call_at(&cell, ("POST", &path, SCOPE), OPERATOR, &body, late);
+            assert_eq!(
+                (status, refused["code"].as_str()),
+                (expected_status, Some(code)),
+                "{refused}"
+            );
+            assert_eq!(melt_status(&cell), 404);
+        }
+    }
 }
 
 /// Start the melt flow as the operator and approve its ask: its convert step
@@ -520,62 +514,7 @@ fn revise_at(cell: &Cell, set: &str, at: u64) {
     assert_ne!(cell.host.active_definitions_version().unwrap(), version);
 }
 
-/// APPROVAL-REVISION-1: an approval given for a call parked under revision N
-/// never executes it under N+1 when N+1 changed the action: the
-/// requester's call under the new action is another call, and parks anew
-/// for a fresh approval.
-#[test]
-fn an_approval_never_executes_a_changed_action() {
-    let cell = cell();
-    gate(&cell, None);
-    let body = melt7("operator-rev");
-    let (status, parked) = convert(&cell, OPERATOR, &body);
-    assert_eq!(status, 202, "{parked}");
-    let id = parked["decision"]["id"].as_str().unwrap().to_owned();
-
-    // N+1: the action's writer no longer derives the loss.
-    revise(&cell, step_cell::action_cell::OMITS_LOSS);
-    let (status, decided) = decide(&cell, APPROVER, &id, "approve");
-    assert_eq!(status, 200, "{decided}");
-    assert_eq!(decided["call"], not_executed(), "{decided}");
-    assert_eq!(melt_status(&cell), 404, "nothing ran under the new action");
-
-    // The same call under the new action asks for a new approval.
-    let (status, again) = convert(&cell, OPERATOR, &body);
-    assert_eq!(status, 202, "{again}");
-    assert_ne!(again["decision"]["id"], json!(id), "{again}");
-    assert_eq!(melt_status(&cell), 404);
-}
-
-/// APPROVAL-REVISION-1: a later revision that leaves the action as it was
-/// keeps the approval: the approved call executes.
-#[test]
-fn an_approval_survives_a_revision_that_keeps_the_action() {
-    let cell = cell();
-    gate(&cell, None);
-    let (status, parked) = convert(&cell, OPERATOR, &melt7("operator-same"));
-    assert_eq!(status, 202, "{parked}");
-    let id = parked["decision"]["id"].as_str().unwrap().to_owned();
-    revise(&cell, step_cell::DERIVES_LOSS);
-    let (status, decided) = decide(&cell, APPROVER, &id, "approve");
-    assert_eq!(status, 200, "{decided}");
-    assert_eq!(decided["call"], not_executed(), "{decided}");
-    let (status, committed) = convert(&cell, OPERATOR, &melt7("operator-same"));
-    assert_eq!(status, 200, "{committed}");
-    assert_eq!(melt_status(&cell), 200);
-}
-
-/// APPROVAL-REVISION-1: the digest an approval binds covers what the action
-/// writes. A revision that changes only a default of the type the action
-/// writes (the facts a call commits change) makes the approval stale.
-#[test]
-fn an_approval_never_executes_under_a_changed_default() {
-    let cell = cell();
-    gate(&cell, None);
-    let (status, parked) = convert(&cell, OPERATOR, &melt7("operator-default"));
-    assert_eq!(status, 202, "{parked}");
-    let id = parked["decision"]["id"].as_str().unwrap().to_owned();
-
+fn revise_default(cell: &Cell) {
     let version = cell.host.active_definitions_version().unwrap();
     let (model, input) = step_cell::action_cell::melt_install_edited(
         step_cell::DERIVES_LOSS,
@@ -599,43 +538,59 @@ fn an_approval_never_executes_under_a_changed_default() {
     cell.host
         .install_definitions(model, input, version)
         .expect("the default-only revision installs");
-
-    let (status, decided) = decide(&cell, APPROVER, &id, "approve");
-    assert_eq!(status, 200, "{decided}");
-    assert_eq!(decided["call"], not_executed(), "{decided}");
-    let (status, again) = convert(&cell, OPERATOR, &melt7("operator-default"));
-    assert_eq!(status, 202, "{again}");
-    assert_ne!(again["decision"]["id"], json!(id), "{again}");
-    assert_eq!(melt_status(&cell), 404);
 }
 
-/// APPROVAL-REVISION-1: an approval is bound to the gate revision whose
-/// decider roles it was asked under: a new gate revision (here, more
-/// decider roles) makes the approval stale, and the call asks anew.
-#[test]
-fn an_approval_never_executes_under_a_changed_gate() {
-    let cell = cell();
-    gate(&cell, None);
-    let body = melt7("operator-gate");
-    let (status, parked) = convert(&cell, OPERATOR, &body);
-    assert_eq!(status, 202, "{parked}");
-    let id = parked["decision"]["id"].as_str().unwrap().to_owned();
-
+fn revise_gate_roles(cell: &Cell) {
     gate_asking(
-        &cell,
+        cell,
         None,
         "Convert this melt?",
         Some(1),
         &["admin", "member"],
     );
+}
 
-    let (status, decided) = decide(&cell, APPROVER, &id, "approve");
-    assert_eq!(status, 200, "{decided}");
-    assert_eq!(decided["call"], not_executed(), "{decided}");
-    assert_eq!(melt_status(&cell), 404);
-    let (status, again) = convert(&cell, OPERATOR, &body);
-    assert_eq!(status, 202, "{again}");
-    assert_ne!(again["decision"]["id"], json!(id), "{again}");
+type ApprovalRevisionCase = (&'static str, fn(&Cell), bool);
+
+#[test]
+fn gated_call_retries_follow_the_pinned_action_defaults_and_gate() {
+    let changes: [ApprovalRevisionCase; 4] = [
+        (
+            "action changed",
+            |cell| revise(cell, step_cell::action_cell::OMITS_LOSS),
+            false,
+        ),
+        (
+            "same action",
+            |cell| revise(cell, step_cell::DERIVES_LOSS),
+            true,
+        ),
+        ("default changed", revise_default, false),
+        ("gate changed", revise_gate_roles, false),
+    ];
+    for (label, change, retains_approval) in changes {
+        let cell = cell();
+        gate(&cell, None);
+        let body = melt7("operator-revision");
+        let (status, parked) = convert(&cell, OPERATOR, &body);
+        assert_eq!(status, 202, "{label}: {parked}");
+        let id = parked["decision"]["id"].as_str().unwrap();
+        change(&cell);
+
+        let (status, decided) = decide(&cell, APPROVER, id, "approve");
+        assert_eq!(status, 200, "{label}: {decided}");
+        assert_eq!(decided["call"], not_executed(), "{label}: {decided}");
+        assert_eq!(melt_status(&cell), 404, "{label}");
+        let (status, retried) = convert(&cell, OPERATOR, &body);
+        if retains_approval {
+            assert_eq!(status, 200, "{label}: {retried}");
+            assert_eq!(melt_status(&cell), 200, "{label}");
+        } else {
+            assert_eq!(status, 202, "{label}: {retried}");
+            assert_ne!(retried["decision"]["id"], id, "{label}: {retried}");
+            assert_eq!(melt_status(&cell), 404, "{label}");
+        }
+    }
 }
 
 /// Retrying a parked step after its gate or action changes must use the
@@ -667,30 +622,17 @@ fn assert_stale_step_retry(
     assert_eq!(melt_status(&cell), 404);
 }
 
-/// APPROVAL-REVISION-1: a new gate requires a new approval for the pinned action.
 #[test]
-fn a_stale_approval_never_drives_its_flow_step() {
+fn flow_step_retry_distinguishes_gate_drift_from_action_drift() {
     assert_stale_step_retry(
-        "melt-run-stale",
-        |cell| {
-            gate_asking(
-                cell,
-                None,
-                "Convert this melt?",
-                Some(1),
-                &["admin", "member"],
-            );
-        },
+        "gate-drift",
+        revise_gate_roles,
         "awaiting_perform_convert",
         1,
     );
-}
 
-/// APPROVAL-REVISION-1 + STEP-PIN-1: a new action cannot park a second approval.
-#[test]
-fn a_stale_approval_after_action_change_fails_closed_on_retry() {
     assert_stale_step_retry(
-        "melt-run-stale-action",
+        "action-drift",
         |cell| {
             let fixture: Value = serde_json::from_str(include_str!(
                 "../../norn-cell/tests/fixtures/constitution.json"

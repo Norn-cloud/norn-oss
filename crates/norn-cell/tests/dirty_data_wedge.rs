@@ -1079,109 +1079,57 @@ mod wedge {
         assert_eq!(reasons[0].field.as_deref(), Some("quantity"));
     }
 
-    /// Wedge 5b: Mistyped columns, exact decimal text (`MAP-DECIMAL-TEXT-1`),
-    /// over-scale decimals (`PROPERTY-RULE-PIN-1`), and non-object payloads.
+    /// The mapping boundary captures each source row, but publishes only
+    /// valid record shapes and exact decimals admitted by the property rules.
     #[test]
-    fn wedge5b_mistyped_overscale_and_non_object_payloads() {
+    fn typed_source_shapes_and_decimal_forms_control_publication() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let mut cell = open_three_systems(&dir.path().join("wedge5b.sqlite"));
+        let mut cell = open_three_systems(&dir.path().join("source-shapes.sqlite"));
         load_snapshot(&mut cell, "erpnext");
-        let template =
-            find_snapshot_row("erpnext", "Warehouse Lot Balance", "custom_norn_ref", NORTH);
+        let dataset = "Warehouse Lot Balance";
+        let template = find_snapshot_row("erpnext", dataset, "custom_norn_ref", NORTH);
 
-        for (event, field, bad_val, expected_code) in [
-            (
-                "bad-comma",
-                "quantity",
-                json!("1,234.50"),
-                "mapping.runtime.invalid_record",
-            ),
-            (
-                "bad-sci",
-                "quantity",
-                json!("1e3"),
-                "mapping.runtime.invalid_record",
-            ),
-            (
-                "bad-ccy",
-                "cost_currency",
-                json!("ZZZ"),
-                "mapping.runtime.invalid_record",
-            ),
+        let invalid = "mapping.runtime.invalid_record";
+        for (event, field, value, refusal) in [
+            ("bad-comma", "quantity", json!("1,234.50"), Some(invalid)),
+            ("bad-sci", "quantity", json!("1e3"), Some(invalid)),
+            ("bad-ccy", "cost_currency", json!("ZZZ"), Some(invalid)),
             (
                 "bad-ts",
                 "modified",
                 json!("2026-13-45T99:00:00Z"),
-                "mapping.runtime.evaluation_failed",
+                Some("mapping.runtime.evaluation_failed"),
             ),
+            ("overscale", "stock_cost", json!("12.1234567"), None),
+            ("exact-text", "quantity", json!("125.500"), None),
         ] {
-            let mut bad = template.clone();
-            bad["name"] = json!(format!("LOT-{event}"));
-            bad["custom_norn_ref"] = json!(format!("demo/holding/{event}"));
-            bad[field] = bad_val;
-            let MappingOutcome::Quarantined(reasons) = ingest_row(
-                &mut cell,
-                "erpnext",
-                "Warehouse Lot Balance",
-                &bad,
-                event,
-                "1",
-            )
-            .2
-            else {
-                panic!("{event} must quarantine");
-            };
-            assert_eq!(reasons[0].code, expected_code, "{event}: {reasons:?}");
+            let key = format!("demo/holding/{event}");
+            let mut row = template.clone();
+            row["name"] = json!(format!("LOT-{event}"));
+            row["custom_norn_ref"] = json!(key);
+            row[field] = value;
+            let (_, _, outcome) = ingest_row(&mut cell, "erpnext", dataset, &row, event, "1");
+            if let Some(code) = refusal {
+                let MappingOutcome::Quarantined(reasons) = &outcome else {
+                    panic!("{event} must quarantine");
+                };
+                assert_eq!(reasons[0].code, code, "{reasons:?}");
+            }
+            if event == "exact-text" {
+                assert_eq!(outcome, MappingOutcome::Landed);
+            } else {
+                assert!(
+                    cell.store()
+                        .read()
+                        .authoritative_object(MAIN_WORLD, "canon.Holding", &key)
+                        .expect("authoritative")
+                        .is_none(),
+                    "{event}: {outcome:?}"
+                );
+            }
         }
 
-        let mut exact_text = template;
-        exact_text["name"] = json!("LOT-EXACT-TEXT");
-        exact_text["custom_norn_ref"] = json!("demo/holding/exact-text");
-        exact_text["quantity"] = json!("125.500");
-        assert_eq!(
-            ingest_row(
-                &mut cell,
-                "erpnext",
-                "Warehouse Lot Balance",
-                &exact_text,
-                "exact-text",
-                "1"
-            )
-            .2,
-            MappingOutcome::Landed
-        );
-    }
-
-    /// Wedge 5c: Over-scale decimals (`PROPERTY-RULE-PIN-1`) never become
-    /// authoritative, and non-object payloads quarantine without failing capture.
-    #[test]
-    fn wedge5c_overscale_and_non_object_payloads_quarantine() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let mut cell = open_three_systems(&dir.path().join("wedge5c.sqlite"));
-        load_snapshot(&mut cell, "erpnext");
-        let mut overscale =
-            find_snapshot_row("erpnext", "Warehouse Lot Balance", "custom_norn_ref", NORTH);
-        overscale["name"] = json!("LOT-OVERSCALE");
-        overscale["custom_norn_ref"] = json!("demo/holding/overscale");
-        overscale["stock_cost"] = json!("12.1234567");
-        let (_, _, outcome) = ingest_row(
-            &mut cell,
-            "erpnext",
-            "Warehouse Lot Balance",
-            &overscale,
-            "overscale",
-            "1",
-        );
-        assert!(
-            cell.store()
-                .read()
-                .authoritative_object(MAIN_WORLD, "canon.Holding", "demo/holding/overscale")
-                .expect("authoritative")
-                .is_none(),
-            "over-scale decimal must never become authoritative (outcome={outcome:?})"
-        );
-
-        let raw_arr = raw_envelope(
+        let raw = raw_envelope(
             "erpnext",
             "CORRUPT-1",
             "bad-shape",
@@ -1190,18 +1138,15 @@ mod wedge {
             99_000,
         );
         let (id, fresh) = cell
-            .inject_mapping_bundle(
-                &raw_arr,
-                &mapping_input("erpnext", "Warehouse Lot Balance", "snapshot"),
-            )
-            .expect("capture");
+            .inject_mapping_bundle(&raw, &mapping_input("erpnext", dataset, "snapshot"))
+            .expect("capture non-object payload");
         assert!(fresh);
         let MappingOutcome::Quarantined(reasons) =
             cell.process_mapping_outcome(&id).expect("outcome")
         else {
             panic!("non-object payload must quarantine");
         };
-        assert_eq!(reasons[0].code, "mapping.runtime.invalid_record");
+        assert_eq!(reasons[0].code, invalid);
     }
 
     /// Wedge 6: Late-arriving bitemporal corrections, immutable `K1` reproducibility,

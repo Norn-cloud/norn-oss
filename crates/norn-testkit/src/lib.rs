@@ -1,14 +1,12 @@
 //! `norn-testkit`: shared property-test harness for Norn Deciders (dev-only;
 //! skeleton guard rejects it as a normal or build dependency — see `AGENTS.md`).
 //!
-//! The harness is a thin adapter over [`proptest_state_machine`]: a
-//! [`DeciderModel`] (an independent reference model of one
-//! [`norn_kernel::Decider`]) is turned into a
-//! [`ReferenceStateMachine`](proptest_state_machine::ReferenceStateMachine) /
-//! [`StateMachineTest`](proptest_state_machine::StateMachineTest) pair by
-//! [`DeciderMachine`]. Every generated turn is run through the kernel's
-//! [`step`](norn_kernel::step) and checked against the Decider laws the kernel
-//! documents:
+//! [`DeciderMachine`] adapts a [`DeciderModel`] (an independent reference model
+//! for one [`norn_kernel::Decider`]) into a
+//! [`ReferenceStateMachine`](proptest_state_machine::ReferenceStateMachine) and
+//! [`StateMachineTest`](proptest_state_machine::StateMachineTest) pair. Each
+//! generated turn runs through the kernel's [`step`](norn_kernel::step) and is
+//! checked against these Decider laws:
 //!
 //! 1. **Determinism.** `decide` and `step` return equal results when called
 //!    twice with the same state, input, and [`Observations`](norn_kernel::Observations).
@@ -64,7 +62,9 @@ pub use runner::{
     run, run_property,
 };
 
-/// Re-exported so dependents need only `norn-testkit` in `[dev-dependencies]`.
+/// Golden snapshot assertions for test suites.
+pub use expect_test;
+/// Property and stateful tests powered by Hegel.
 pub use hegel;
 /// Re-exported so dependents need only `norn-testkit` in `[dev-dependencies]`.
 pub use proptest;

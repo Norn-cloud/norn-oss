@@ -290,62 +290,70 @@ fn link_and_key_joins_are_the_only_joins() {
     assert_eq!(out.rows[0].members.len(), 2);
     assert_eq!(out.rows[1].values["c_id"], RuntimeValue::Null);
 
-    refuses(
-        with(
-            json!({"j": {"op": "join", "left": "order", "right": "customer",
-        "on": {"link": {"column": "id", "link": "owner"}}, "kind": "inner", "prefix": "c_"}}),
+    let link_on = |column, link| json!({"link": {"column": column, "link": link}});
+    let key_on = |left, right| json!({"key": {"left": [left], "right": right}});
+    let join = |left, right, on, prefix| {
+        json!({
+            "op": "join", "left": left, "right": right, "on": on, "kind": "inner", "prefix": prefix
+        })
+    };
+    let cases = [
+        (
+            "order",
+            "customer",
+            link_on("id", "owner"),
+            "c_",
+            codes::JOIN_UNDECLARED,
         ),
-        "j",
-        codes::JOIN_UNDECLARED,
-    );
-    refuses(
-        with(json!({"j": {"op": "join", "left": "order", "right": "tag",
-        "on": {"link": {"column": "id", "link": "customer"}}, "kind": "inner", "prefix": "c_"}})),
-        "j",
-        codes::JOIN_UNDECLARED,
-    );
-    refuses(
-        with(
-            json!({"j": {"op": "join", "left": "lead", "right": "customer",
-        "on": {"key": {"left": ["email"], "right": "phone"}}, "kind": "inner", "prefix": "c_"}}),
+        (
+            "order",
+            "tag",
+            link_on("id", "customer"),
+            "c_",
+            codes::JOIN_UNDECLARED,
         ),
-        "j",
-        codes::JOIN_UNDECLARED,
-    );
-    refuses(
-        with(
-            json!({"j": {"op": "join", "left": "lead", "right": "customer",
-        "on": {"key": {"left": ["score"], "right": "email"}}, "kind": "inner", "prefix": "c_"}}),
+        (
+            "lead",
+            "customer",
+            key_on("email", "phone"),
+            "c_",
+            codes::JOIN_UNDECLARED,
         ),
-        "j",
-        codes::TYPE_MISMATCH,
-    );
-    // A link join starts from an id column, not from an arbitrary value.
-    refuses(
-        with(
-            json!({"j": {"op": "join", "left": "lead", "right": "customer",
-        "on": {"link": {"column": "email", "link": "customer"}}, "kind": "inner", "prefix": "c_"}}),
+        (
+            "lead",
+            "customer",
+            key_on("score", "email"),
+            "c_",
+            codes::TYPE_MISMATCH,
         ),
-        "j",
-        codes::JOIN_UNDECLARED,
-    );
-    // The right side must be one type's rows at their identity grain.
+        (
+            "lead",
+            "customer",
+            link_on("email", "customer"),
+            "c_",
+            codes::JOIN_UNDECLARED,
+        ),
+        (
+            "order",
+            "customer",
+            link_on("id", "customer"),
+            "",
+            codes::INVALID_PLAN,
+        ),
+    ];
+    for (left, right, on, prefix, code) in cases {
+        refuses(with(json!({"j":join(left,right,on,prefix)})), "j", code);
+    }
+
+    // The target must still have identity grain.
     refuses(
         with(json!({
-        "by": {"op": "aggregate", "input": "customer", "groupBy": [{"column": "region"}],
-            "measures": [{"name": "n", "fn": "count"}]},
-        "j": {"op": "join", "left": "order", "right": "by",
-            "on": {"link": {"column": "id", "link": "customer"}}, "kind": "inner", "prefix": "c_"}})),
+            "by": {"op": "aggregate", "input": "customer", "groupBy": [{"column": "region"}],
+                "measures": [{"name": "n", "fn": "count"}]},
+            "j": join("order", "by", link_on("id", "customer"), "c_")
+        })),
         "j",
         codes::JOIN_UNDECLARED,
-    );
-    refuses(
-        with(
-            json!({"j": {"op": "join", "left": "order", "right": "customer",
-        "on": {"link": {"column": "id", "link": "customer"}}, "kind": "inner", "prefix": ""}}),
-        ),
-        "j",
-        codes::INVALID_PLAN,
     );
 }
 
@@ -436,31 +444,18 @@ fn aggregates_follow_the_metric_additivity_law() {
             "measures": [{"name": "m", "fn": "sum", "column": column}]}}),
         )
     };
-    refuses(
-        sum("balance", json!([])),
-        "a",
-        "question.validation.snapshot_aggregation",
-    );
-    refuses(
-        sum("rate", json!([])),
-        "a",
-        "metric.validation.undeclared_additivity",
-    );
-    refuses(sum("note", json!([])), "a", codes::TYPE_MISMATCH);
-    refuses(
-        sum("amount", json!([])),
-        "a",
-        "metric.validation.mixed_currency",
-    );
+    for (column, code) in [
+        ("balance", "question.validation.snapshot_aggregation"),
+        ("rate", "metric.validation.undeclared_additivity"),
+        ("note", codes::TYPE_MISMATCH),
+        ("amount", "metric.validation.mixed_currency"),
+    ] {
+        refuses(sum(column, json!([])), "a", code);
+    }
     admits(sum("amount", json!([{"column": "currency"}])), "a");
-    refuses(
-        with(
-            json!({"a": {"op": "aggregate", "input": "order", "groupBy": [],
-        "measures": [{"name": "m", "fn": "max", "column": "rate"}]}}),
-        ),
-        "a",
-        "metric.validation.undeclared_additivity",
-    );
+    let mut max = sum("rate", json!([]));
+    max["a"]["measures"][0]["fn"] = json!("max");
+    refuses(max, "a", "metric.validation.undeclared_additivity");
     refuses(
         with(json!({"p": {"op": "project", "input": "order", "columns": [
             {"name": "id", "expression": "input.id"},

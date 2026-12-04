@@ -43,6 +43,7 @@ utoipa = "6.0.0"
 # it brings (NativeEngine, the Durable Object's, or Rivet's).
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 norn-cell = { path = "../norn-cell", default-features = false, features = ["native"] }
+norn-testkit = { path = "../norn-testkit" }
 
 [dev-dependencies]
 tempfile = "3.27.0"

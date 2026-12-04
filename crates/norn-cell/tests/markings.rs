@@ -1617,93 +1617,6 @@ fn runtime_mapping_labels_close_over_computed_property_dependencies() {
     assert_eq!(labels["second"], vec![HEALTH.to_owned()]);
 }
 
-#[test]
-fn typed_declassification_is_ledgered_idempotent_and_reinherited_on_write() {
-    let model = contact_model();
-    let mut store = CellStore::open_in_memory(model).expect("store opens");
-    store.put_batch(
-        1,
-        vec![put(
-            "marking.Contact",
-            "alice",
-            &[("email", "alice@example.test")],
-        )],
-    );
-
-    let change = MarkingDeclassification {
-        object_type: "marking.Contact".to_owned(),
-        key: "alice".to_owned(),
-        property: "email".to_owned(),
-        expected_version: 1,
-        markings: vec![CONTACT.to_owned()],
-        actor: "privacy.officer".to_owned(),
-        reason: "approved for this exact contact fact".to_owned(),
-    };
-    let audit = change.ledger_event().expect("audit event encodes");
-    let mut request = batch(2, Vec::new());
-    request.idempotency_key = Some("declass-contact-v1".to_owned());
-    request.events = vec![audit.clone()];
-    request.marking_declassifications = vec![change];
-    let committed = store
-        .commit(&request)
-        .expect("typed declassification commits");
-    let first_receipt = committed.receipt().clone();
-    let head = store.ledger_ok();
-    let ledger = store.read().ledger(0).expect("ledger reads");
-    assert_eq!(
-        ledger.iter().filter(|entry| entry.event == audit).count(),
-        1
-    );
-    assert_eq!(
-        effective_markings(&store, "marking.Contact", "alice", None)["email"].len(),
-        0
-    );
-    assert_eq!(
-        effective_markings(&store, "marking.Contact", "alice", Some(1))["email"],
-        vec![CONTACT.to_owned()],
-        "declassification changes current visibility, not historical lineage"
-    );
-    let raw = store
-        .obj(MAIN_WORLD, "marking.Contact", "alice")
-        .expect("contact exists");
-    assert_eq!(
-        raw.values["email"],
-        Value::String("alice@example.test".to_owned())
-    );
-
-    let replay = store.commit(&request).expect("same request replays");
-    let CommitOutcome::Replayed(replay_receipt) = replay else {
-        panic!("same declassification request is idempotently replayed");
-    };
-    assert_eq!(replay_receipt, first_receipt);
-    assert_eq!(store.ledger_ok(), head);
-
-    store.put_batch(
-        3,
-        vec![put(
-            "marking.Contact",
-            "alice",
-            &[("email", "alice.new@example.test")],
-        )],
-    );
-    assert_eq!(
-        effective_markings(&store, "marking.Contact", "alice", None)["email"],
-        vec![CONTACT.to_owned()],
-        "the declared marking applies to a new fact version"
-    );
-    assert_eq!(
-        effective_markings(&store, "marking.Contact", "alice", Some(1))["email"],
-        vec![CONTACT.to_owned()]
-    );
-    let updated = store
-        .obj(MAIN_WORLD, "marking.Contact", "alice")
-        .expect("contact exists");
-    assert_eq!(
-        updated.values["email"],
-        Value::String("alice.new@example.test".to_owned())
-    );
-}
-
 fn install_input(
     label: &str,
     installed_at: u64,
@@ -4143,13 +4056,14 @@ fn sparse_markings_marked_commits_write_only_nonempty_slots()
     Ok(())
 }
 
-fn declassify_mixed_email_batch(
+fn declassify_email_batch(
+    object_type: &str,
     key: &str,
     expected_version: u64,
     logical_time: u64,
 ) -> Result<CommitBatch, CellError> {
     let change = MarkingDeclassification {
-        object_type: "marking.Mixed".to_owned(),
+        object_type: object_type.to_owned(),
         key: key.to_owned(),
         property: "email".to_owned(),
         expected_version,
@@ -4199,89 +4113,182 @@ fn inject_legacy_empty_marking_rows(path: &std::path::Path) -> Result<i64, rusql
     Ok(bob_subject)
 }
 
-#[test]
-fn sparse_markings_declassify_to_empty_and_reclassify_preserves_current_and_as_of()
--> Result<(), Box<dyn std::error::Error>> {
-    let dir = tempfile::tempdir()?;
-    let path = dir.path().join("sparse-declassify.sqlite");
-    let mut store = CellStore::open(&path, sparse_marking_model(), StoreOptions::default())?;
-    store.commit(&batch(
-        1,
-        vec![put(
-            "marking.Mixed",
-            "alice",
-            &[("email", "a@example.test"), ("name", "Alice")],
-        )],
-    ))?;
-    store.commit(&declassify_mixed_email_batch("alice", 1, 2)?)?;
+#[derive(Clone, Copy, Debug)]
+enum MarkingStep {
+    Write,
+    Declassify,
+    Retry,
+    Reopen,
+}
 
-    assert_eq!(
-        store
-            .read()
-            .effective_markings(MAIN_WORLD, "marking.Mixed", "alice", None)?,
-        Some(BTreeMap::from([
-            ("email".to_owned(), Vec::new()),
-            ("name".to_owned(), Vec::new()),
-        ]))
-    );
-    let as_of_v1 = store
-        .read()
-        .version_as_of(MAIN_WORLD, "marking.Mixed", "alice", 1)?;
-    assert_eq!(as_of_v1, 1);
-    let marked = BTreeMap::from([
-        ("email".to_owned(), vec![CONTACT.to_owned()]),
-        ("name".to_owned(), Vec::new()),
-    ]);
-    assert_eq!(
-        store
-            .read()
-            .effective_markings(MAIN_WORLD, "marking.Mixed", "alice", Some(as_of_v1))?,
-        Some(marked.clone())
-    );
-    assert_eq!(
-        store
-            .read()
-            .property_marking_summary(MAIN_WORLD, "marking.Mixed", "email")?,
-        Some(std::collections::BTreeSet::new())
-    );
-    assert!(
-        store
-            .read()
-            .property_history_marked(MAIN_WORLD, "marking.Mixed", "email")?
-    );
-    assert!(store.read().stores_markings()?);
-    assert!(matches!(
-        store.commit(&declassify_mixed_email_batch("alice", 1, 3)?),
-        Err(CellError::MarkingDeclassificationInvalid(_))
-    ));
+struct MarkingHistory {
+    versions: Vec<(u64, String)>,
+    declassifications: Vec<(CommitBatch, norn_cell::Receipt)>,
+    marked: bool,
+}
 
-    let raw = rusqlite::Connection::open(&path)?;
-    assert_eq!(table_count(&raw, "_norn_marking_current")?, 0);
-    assert_eq!(table_count(&raw, "_norn_marking_version")?, 1);
-    drop(raw);
-
-    store.commit(&batch(
-        4,
-        vec![put(
-            "marking.Mixed",
-            "alice",
-            &[("email", "a2@example.test"), ("name", "Alice")],
-        )],
-    ))?;
-    for version in [None, Some(1), Some(2)] {
+impl MarkingHistory {
+    fn check(&self, store: &CellStore, path: &std::path::Path, object_type: &str) {
+        let version = u64::try_from(self.versions.len()).expect("version count");
+        let read = store.read();
+        let declared = vec![CONTACT.to_owned()];
+        let labels = if self.marked {
+            declared.clone()
+        } else {
+            Vec::new()
+        };
+        let mut current = BTreeMap::from([("email".to_owned(), labels.clone())]);
+        if object_type == "marking.Mixed" {
+            current.insert("name".to_owned(), Vec::new());
+        }
         assert_eq!(
-            store
-                .read()
-                .effective_markings(MAIN_WORLD, "marking.Mixed", "alice", version)?,
-            Some(marked.clone())
+            effective_markings(store, object_type, "alice", None),
+            current
+        );
+        assert_eq!(
+            read.property_marking_summary(MAIN_WORLD, object_type, "email")
+                .expect("summary"),
+            Some(labels.into_iter().collect())
+        );
+        assert!(
+            read.property_history_marked(MAIN_WORLD, object_type, "email")
+                .expect("historical summary")
+        );
+        assert!(read.stores_markings().expect("marking storage"));
+        let row = store
+            .obj(MAIN_WORLD, object_type, "alice")
+            .expect("contact");
+        assert_eq!(row.version, version);
+        assert_eq!(
+            row.values.get("email").and_then(Value::as_str),
+            self.versions.last().map(|(_, email)| email.as_str())
+        );
+
+        current.insert("email".to_owned(), declared);
+        for (index, (seq, _)) in self.versions.iter().enumerate() {
+            let historical = read
+                .version_as_of(MAIN_WORLD, object_type, "alice", *seq)
+                .expect("as of write");
+            assert_eq!(
+                usize::try_from(historical).expect("version"),
+                index.saturating_add(1)
+            );
+            assert_eq!(
+                effective_markings(store, object_type, "alice", Some(historical)),
+                current
+            );
+        }
+
+        let events = read.ledger(0).expect("audit trail");
+        assert_eq!(events.len(), self.declassifications.len());
+        for (entry, (batch, receipt)) in events.iter().zip(&self.declassifications) {
+            assert_eq!(entry.commit_seq, receipt.body.commit_seq);
+            assert_eq!(batch.events.as_slice(), std::slice::from_ref(&entry.event));
+        }
+        let raw = rusqlite::Connection::open(path).expect("marking projection");
+        assert_eq!(
+            table_count(&raw, "_norn_marking_current").expect("sparse current slots"),
+            i64::from(self.marked)
+        );
+        assert_eq!(
+            table_count(&raw, "_norn_marking_version").expect("sparse history slots"),
+            i64::try_from(version).expect("version")
         );
     }
-    drop(store);
 
-    let raw = rusqlite::Connection::open(&path)?;
-    assert_eq!(table_count(&raw, "_norn_marking_current")?, 1);
-    assert_eq!(table_count(&raw, "_norn_marking_version")?, 2);
-    Ok(())
+    fn apply(&mut self, store: &mut CellStore, object_type: &str, step: MarkingStep, time: u64) {
+        match step {
+            MarkingStep::Write => {
+                let email = format!("alice-{time}@example.test");
+                let fields = [("email", email.as_str()), ("name", "Alice")];
+                let fields = if object_type == "marking.Mixed" {
+                    &fields[..]
+                } else {
+                    &fields[..1]
+                };
+                let result = store.put_batch(time, vec![put(object_type, "alice", fields)]);
+                self.versions
+                    .push((result.receipt().body.commit_seq, email));
+                self.marked = true;
+            }
+            MarkingStep::Declassify => {
+                let version = u64::try_from(self.versions.len()).expect("version count");
+                let mut request =
+                    declassify_email_batch(object_type, "alice", version, time).expect("request");
+                request.idempotency_key = Some(format!("declassify-{time}"));
+                let before = store.ledger_ok();
+                let result = store.commit(&request);
+                if self.marked {
+                    let CommitOutcome::Committed(receipt) = result.expect("declassify") else {
+                        panic!("new request must commit");
+                    };
+                    self.declassifications.push((request, receipt));
+                    self.marked = false;
+                } else {
+                    assert!(matches!(
+                        result,
+                        Err(CellError::MarkingDeclassificationInvalid(_))
+                    ));
+                    assert_eq!(store.ledger_ok(), before);
+                }
+            }
+            MarkingStep::Retry => {
+                let (request, expected) = self
+                    .declassifications
+                    .last()
+                    .expect("previous declassification");
+                let before = store.ledger_ok();
+                let result = store.commit(request).expect("exact retry");
+                assert!(matches!(result, CommitOutcome::Replayed(receipt) if receipt == *expected));
+                assert_eq!(store.ledger_ok(), before);
+            }
+            MarkingStep::Reopen => {}
+        }
+    }
+}
+
+#[test]
+fn current_markings_follow_declassification_while_versions_and_audits_remain_immutable() {
+    use MarkingStep::{Declassify, Reopen, Retry, Write};
+    use norn_testkit::hegel::{Hegel, Settings, generators as gs};
+
+    Hegel::new(|tc| {
+        let choices = [Write, Declassify, Retry, Reopen];
+        let generated = tc.draw(gs::vecs(gs::sampled_from(choices.as_slice())).max_size(10));
+        let prefix = [Write, Declassify, Retry, Declassify, Reopen, Write];
+        for (model, object_type) in [
+            (contact_model(), "marking.Contact"),
+            (sparse_marking_model(), "marking.Mixed"),
+        ] {
+            let dir = tempfile::tempdir().expect("directory");
+            let path = dir.path().join("markings.sqlite");
+            let open =
+                || CellStore::open(&path, model.clone(), StoreOptions::default()).expect("open");
+            let mut store = open();
+            let mut history = MarkingHistory {
+                versions: Vec::new(),
+                declassifications: Vec::new(),
+                marked: false,
+            };
+            for (time, step) in (1..).zip(prefix.into_iter().chain(generated.iter().copied())) {
+                history.apply(&mut store, object_type, step, time);
+                if matches!(step, Reopen) {
+                    let head = store.ledger_ok();
+                    drop(store);
+                    store = open();
+                    assert_eq!(store.ledger_ok(), head);
+                }
+                history.check(&store, &path, object_type);
+            }
+        }
+    })
+    .settings(
+        Settings::new()
+            .test_cases(16)
+            .derandomize(true)
+            .database(None),
+    )
+    .run();
 }
 
 #[test]
@@ -4303,7 +4310,7 @@ fn sparse_markings_reopen_passes_genesis_checkpoint_and_scrub_with_identical_exp
             &[("email", "a@example.test"), ("name", "Alice")],
         )],
     ))?;
-    store.commit(&declassify_mixed_email_batch("alice", 1, 2)?)?;
+    store.commit(&declassify_email_batch("marking.Mixed", "alice", 1, 2)?)?;
     for seq in 3_u64..=128 {
         store.commit(&batch(
             seq,

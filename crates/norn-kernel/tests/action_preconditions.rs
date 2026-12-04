@@ -116,41 +116,22 @@ fn cell() -> Cell {
     cell
 }
 
-#[test]
-fn derives_in_order_before_lookup_and_validation_then_records_committed_evidence() {
-    let types = types();
-    let catalog = TypeCatalog::new(&types);
-    let action = action();
-    let invocation = invocation(&action);
-    let mut cell = cell();
-    let outcome =
-        commit_action(&mut cell, &catalog, &invocation, &Allow).expect("related object is valid");
-    let ActionOutcome::Committed {
-        record, receipt, ..
-    } = outcome
-    else {
-        panic!("new action must commit")
-    };
-    assert_eq!(receipt.written.len(), 2);
-    assert_eq!(
-        record.input, invocation.input,
-        "raw input binds idempotency"
-    );
+fn assert_derived_evidence(record: &norn_kernel::ActionCallRecord) -> JsonObject {
     let effective =
-        object(json!({"code": "C26", "season_code": "SS26", "brand": "NORN", "label": "C26"}));
+        object(json!({"code":"C26", "season_code":"SS26", "brand":"NORN", "label":"C26"}));
     assert_eq!(record.effective_input, Some(effective.clone()));
     assert_eq!(
         record
             .derived_values
             .iter()
-            .map(|step| (step.field.as_str(), step.value.clone()))
+            .map(|step| (step.field.as_str(), step.value.as_str()))
             .collect::<Vec<_>>(),
-        vec![
-            ("code", norn_ir::RuntimeValue::from("c26")),
-            ("code", norn_ir::RuntimeValue::from("C26")),
-            ("season_code", norn_ir::RuntimeValue::from("SS26")),
-            ("label", norn_ir::RuntimeValue::from("C26"))
-        ]
+        [
+            ("code", Some("c26")),
+            ("code", Some("C26")),
+            ("season_code", Some("SS26")),
+            ("label", Some("C26"))
+        ],
     );
     assert_eq!(record.precondition_outcomes.len(), 3);
     assert!(
@@ -159,95 +140,96 @@ fn derives_in_order_before_lookup_and_validation_then_records_committed_evidence
             .iter()
             .all(|condition| condition.satisfied)
     );
-    assert_eq!(
-        cell.load(&FactKey::new("fashion.Collection", "C26"))
-            .expect("normalized identity")
-            .values,
-        Some(effective)
-    );
-    assert!(
-        !cell
-            .load(&FactKey::new("fashion.Collection", " c26 "))
-            .expect("raw identity")
-            .exists()
-    );
+    effective
 }
 
 #[test]
-fn failing_related_condition_refuses_without_target_or_action_record() {
+fn derived_inputs_and_related_guards_commit_once_with_original_evidence() {
     let types = types();
     let catalog = TypeCatalog::new(&types);
     let action = action();
-    let invocation = invocation(&action);
-    let mut cell = cell();
-    put(
-        &mut cell,
-        FactKey::new("fashion.Season", "SS26"),
-        season(true, "OTHER"),
-    );
-    let before = cell.ledger().len();
-    let refusal =
-        commit_action(&mut cell, &catalog, &invocation, &Allow).expect_err("brand mismatch");
-    assert_eq!(refusal.code(), "action.precondition_failed");
-    assert!(
-        refusal
-            .to_string()
-            .contains("slice.season.brand == input.brand")
-    );
-    assert_eq!(cell.ledger().len(), before);
-    assert!(
-        !cell
-            .load(&FactKey::new("fashion.Collection", "C26"))
-            .expect("target")
-            .exists()
-    );
-    assert!(
-        !cell
-            .load(&FactKey::new(
-                ACTION_CALL_TYPE,
-                "fashion.collection.create/create-c26"
-            ))
-            .expect("record")
-            .exists()
-    );
-}
+    let request = invocation(&action);
+    let season_key = FactKey::new("fashion.Season", "SS26");
+    let target = FactKey::new("fashion.Collection", "C26");
+    let receipt_key = FactKey::new(ACTION_CALL_TYPE, "fashion.collection.create/create-c26");
+    let mut first_outcome = None;
 
-#[test]
-fn replay_returns_original_evidence_after_related_state_changes_and_binds_raw_input() {
-    let types = types();
-    let catalog = TypeCatalog::new(&types);
-    let action = action();
-    let invocation = invocation(&action);
-    let mut cell = cell();
-    let first = commit_action(&mut cell, &catalog, &invocation, &Allow).expect("initial commit");
-    let second =
-        commit_action(&mut self::cell(), &catalog, &invocation, &Allow).expect("independent cell");
-    assert_eq!(first, second, "same definitions, facts, raw input and turn");
-    let ActionOutcome::Committed { record, .. } = first else {
-        panic!("first invocation")
-    };
-    put(
-        &mut cell,
-        FactKey::new("fashion.Season", "SS26"),
-        season(false, "OTHER"),
-    );
-    let before = cell.ledger().len();
-    let ActionOutcome::Replayed { record: replayed } =
-        commit_action(&mut cell, &catalog, &invocation, &Allow).expect("exact replay")
-    else {
-        panic!("exact replay")
-    };
-    assert_eq!(record, replayed);
-    assert_eq!(cell.ledger().len(), before);
-    let mut other_raw = invocation.clone();
-    other_raw
-        .input
-        .insert("code".to_owned(), norn_ir::RuntimeValue::from("C26"));
+    for (active, brand) in [
+        (true, "NORN"),
+        (true, "OTHER"),
+        (false, "NORN"),
+        (false, "OTHER"),
+    ] {
+        let mut cell = self::cell();
+        put(&mut cell, season_key.clone(), season(active, brand));
+        let before = cell.ledger().len();
+        let outcome = commit_action(&mut cell, &catalog, &request, &Allow);
+        if !active || brand != "NORN" {
+            let refusal = outcome.expect_err("the current season must satisfy both guards");
+            assert_eq!(refusal.code(), "action.precondition_failed");
+            let guard = if brand == "NORN" {
+                "slice.season.active"
+            } else {
+                "slice.season.brand == input.brand"
+            };
+            assert!(refusal.to_string().contains(guard));
+            assert_eq!(cell.ledger().len(), before);
+            for key in [&target, &receipt_key] {
+                assert!(!cell.load(key).expect("refused write").exists());
+            }
+            continue;
+        }
+
+        // Both the business object and the raw-input binding are committed.
+        let committed = outcome.expect("matching active season");
+        first_outcome = Some(committed.clone());
+        let ActionOutcome::Committed {
+            record, receipt, ..
+        } = committed
+        else {
+            panic!("first delivery must commit")
+        };
+        assert_eq!(receipt.written.len(), 2);
+        assert_eq!(record.input, request.input);
+        let effective = assert_derived_evidence(&record);
+        assert_eq!(
+            cell.load(&target).expect("normalized identity").values,
+            Some(effective)
+        );
+        assert!(
+            !cell
+                .load(&FactKey::new("fashion.Collection", " c26 "))
+                .expect("raw identity")
+                .exists()
+        );
+
+        for (active, brand) in [(true, "OTHER"), (false, "NORN"), (false, "OTHER")] {
+            put(&mut cell, season_key.clone(), season(active, brand));
+            let before = cell.ledger().len();
+            assert_eq!(
+                commit_action(&mut cell, &catalog, &request, &Allow).expect("original evidence"),
+                ActionOutcome::Replayed {
+                    record: record.clone()
+                },
+            );
+            let mut changed = request.clone();
+            changed
+                .input
+                .insert("code".to_owned(), norn_ir::RuntimeValue::from("C26"));
+            assert_eq!(
+                commit_action(&mut cell, &catalog, &changed, &Allow)
+                    .expect_err("equivalent normalized input does not match the original raw input")
+                    .code(),
+                "action.idempotency_conflict",
+            );
+            assert_eq!(cell.ledger().len(), before);
+        }
+    }
+    let mut independent = cell();
+    put(&mut independent, season_key, season(true, "NORN"));
     assert_eq!(
-        commit_action(&mut cell, &catalog, &other_raw, &Allow)
-            .expect_err("different raw invocation")
-            .code(),
-        "action.idempotency_conflict"
+        first_outcome.expect("one admitting combination"),
+        commit_action(&mut independent, &catalog, &request, &Allow).expect("identical inputs"),
     );
 }
 

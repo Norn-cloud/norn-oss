@@ -859,72 +859,70 @@ fn a_performer_reporting_other_inputs_is_never_retained() {
 }
 
 #[test]
-fn stale_or_expired_evidence_refuses_and_leaves_the_delivery_pending() {
+fn retained_evidence_is_fenced_by_fact_versions_and_both_clock_sources() {
     let types = run_types();
     let catalog = TypeCatalog::new(&types);
     let action = confirm_action(&manifest());
+    for fence in [
+        ReceiptFence::Shipment,
+        ReceiptFence::LocalClock,
+        ReceiptFence::SiblingClock,
+    ] {
+        let directory = tempfile::tempdir().expect("directory");
+        let path = directory.path().join("cell.sqlite");
+        let Fixture {
+            mut cell,
+            dispatched,
+            receipt,
+        } = fixture(&path, "delivered");
+        let digest = retain(&mut cell, &dispatched, &receipt).unwrap();
+        assert!(still_accepted(&cell, &digest));
+        match fence {
+            ReceiptFence::Shipment => {
+                cell.commit(CellCommit {
+                    writes: vec![put(
+                        FactKey::new(SHIPMENT, "ship-1"),
+                        FactVersion(1),
+                        &[("note", "rerouted")],
+                    )],
+                    ..CellCommit::empty()
+                })
+                .unwrap();
+                assert!(!still_accepted(&cell, &digest));
+            }
+            ReceiptFence::LocalClock => cell.advance_to(LogicalTime::from_millis(PAST_DEADLINE)),
+            ReceiptFence::SiblingClock => {
+                advance_sibling(&path, &receipt, PAST_DEADLINE);
+                assert!(
+                    cell.now() < LogicalTime::from_millis(DEADLINE),
+                    "this handle's clock is stale"
+                );
+            }
+        }
+        let base = cell.commits().unwrap().len();
+        let refused = commit_action(
+            &mut cell,
+            &catalog,
+            &confirm(&action, "run-1", &digest.0, "k1"),
+            &Allow,
+        )
+        .unwrap_err();
+        assert_eq!(
+            refused.code(),
+            "action.receipt_not_accepted",
+            "{fence:?}: {refused}"
+        );
+        assert_eq!(status(&cell, "run-1"), waiting());
+        assert_eq!(cell.commits().unwrap().len(), base);
+        assert_eq!(cell.pending_commands().unwrap().len(), 1);
+    }
+}
 
-    // Stale: the pinned shipment moved after the result was accepted.
-    let dir = tempfile::tempdir().expect("tempdir");
-    let Fixture {
-        mut cell,
-        dispatched,
-        receipt,
-    } = fixture(&dir.path().join("cell.sqlite"), "delivered");
-    let digest = retain(&mut cell, &dispatched, &receipt).unwrap();
-    cell.commit(CellCommit {
-        writes: vec![put(
-            FactKey::new(SHIPMENT, "ship-1"),
-            FactVersion(1),
-            &[("note", "rerouted")],
-        )],
-        ..CellCommit::empty()
-    })
-    .unwrap();
-    let base = cell.commits().unwrap().len();
-    let refused = commit_action(
-        &mut cell,
-        &catalog,
-        &confirm(&action, "run-1", &digest.0, "k1"),
-        &Allow,
-    )
-    .unwrap_err();
-    assert_eq!(refused.code(), "action.receipt_not_accepted", "{refused}");
-    assert_eq!(status(&cell, "run-1"), waiting());
-    assert_eq!(cell.commits().unwrap().len(), base);
-    assert_eq!(
-        cell.pending_commands().unwrap().len(),
-        1,
-        "the delivery stays pending"
-    );
-    assert!(!still_accepted(&cell, &digest));
-
-    // Expired: the cell's clock passed the dispatch deadline.
-    let dir = tempfile::tempdir().expect("tempdir");
-    let Fixture {
-        mut cell,
-        dispatched,
-        receipt,
-    } = fixture(&dir.path().join("cell.sqlite"), "delivered");
-    let digest = retain(&mut cell, &dispatched, &receipt).unwrap();
-    assert!(still_accepted(&cell, &digest));
-    cell.advance_to(LogicalTime::from_millis(PAST_DEADLINE));
-    let base = cell.commits().unwrap().len();
-    let refused = commit_action(
-        &mut cell,
-        &catalog,
-        &confirm(&action, "run-1", &digest.0, "k1"),
-        &Allow,
-    )
-    .unwrap_err();
-    assert_eq!(refused.code(), "action.receipt_not_accepted", "{refused}");
-    assert_eq!(status(&cell, "run-1"), waiting());
-    assert_eq!(cell.commits().unwrap().len(), base);
-    assert_eq!(
-        cell.pending_commands().unwrap().len(),
-        1,
-        "the delivery stays pending"
-    );
+#[derive(Clone, Copy, Debug)]
+enum ReceiptFence {
+    Shipment,
+    LocalClock,
+    SiblingClock,
 }
 
 /// A host over the durable cell whose `race` commits a competing action
@@ -1466,38 +1464,10 @@ fn advance_sibling(path: &Path, receipt: &FunctionReceipt, millis: u64) {
 }
 
 #[test]
-fn a_sibling_clock_past_the_deadline_fails_intake_and_resolution() {
+fn intake_after_a_sibling_crosses_the_deadline_leaves_no_receipt() {
     let types = run_types();
     let catalog = TypeCatalog::new(&types);
     let action = confirm_action(&manifest());
-
-    // Resolution: retained before another handle's clock passed the deadline.
-    let dir = tempfile::tempdir().expect("tempdir");
-    let path = dir.path().join("cell.sqlite");
-    let Fixture {
-        mut cell,
-        dispatched,
-        receipt,
-    } = fixture(&path, "delivered");
-    let digest = retain(&mut cell, &dispatched, &receipt).unwrap();
-    advance_sibling(&path, &receipt, PAST_DEADLINE);
-    assert!(
-        cell.now() < LogicalTime::from_millis(DEADLINE),
-        "a stale handle clock"
-    );
-    let base = cell.commits().unwrap().len();
-    let refused = commit_action(
-        &mut cell,
-        &catalog,
-        &confirm(&action, "run-1", &digest.0, "k1"),
-        &Allow,
-    )
-    .unwrap_err();
-    assert_eq!(refused.code(), "action.receipt_not_accepted", "{refused}");
-    assert_eq!(status(&cell, "run-1"), waiting());
-    assert_eq!(cell.commits().unwrap().len(), base);
-
-    // Intake: the clock passed the deadline before the receipt was offered.
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("cell.sqlite");
     let Fixture {
