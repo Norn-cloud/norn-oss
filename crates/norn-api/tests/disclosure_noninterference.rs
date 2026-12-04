@@ -431,93 +431,54 @@ mod tests {
         ]
     }
 
-    struct WorldCase<'a> {
-        email: &'a str,
-        note: &'a str,
-        withheld_region: &'a str,
-        withheld_email: &'a str,
-        hidden_link: bool,
+    fn observe_object_world(spec: &ObjectWorldSpec<'_>) -> Vec<String> {
+        let (host, _dir) = open_object_world(spec);
+        let refused = |id| {
+            refusal_json(
+                &get_queried_object(&host, &scope(), Some("viewer"), CUSTOMER, id, &Mapping)
+                    .expect_err("missing or hidden"),
+            )
+        };
+        assert_eq!(refused("c-does-not-exist"), refused("c-hidden"));
+        let outputs = capture_object_world_outputs(&host);
+        for text in &outputs {
+            for secret in [spec.secret_email, spec.secret_note] {
+                assert!(!text.contains(secret), "{secret} leaked in {text}");
+            }
+        }
+        outputs
     }
 
     #[test]
-    fn small_world_object_query_history_links_and_transform_noninterference() {
-        let masks = [json!({"kind": "redacted"}), json!({"kind": "null"})];
-        // Equal commit count across worlds so transform `commits` stays aligned.
-        let cases = [
-            WorldCase {
-                email: "alpha@secret.test",
-                note: "memo-1",
-                withheld_region: "east",
-                withheld_email: "w1@x.test",
+    fn hidden_value_and_link_matrix_preserves_the_public_route_documents() {
+        for mask in [json!({"kind": "redacted"}), json!({"kind": "null"})] {
+            let baseline = observe_object_world(&ObjectWorldSpec {
+                mask: &mask,
+                secret_email: "alpha@secret.test",
+                secret_note: "memo-1",
+                secret_note_v2: None,
+                withheld_updates: &[("east", "w1@x.test")],
                 hidden_link: false,
-            },
-            WorldCase {
-                email: "omega-very-long-secret@corp.example",
-                note: "top-secret-memo-99999",
-                withheld_region: "west",
-                withheld_email: "w3@x.test",
-                hidden_link: true,
-            },
-            WorldCase {
-                email: "z@q.io",
-                note: "another-classified-note",
-                withheld_region: "central",
-                withheld_email: "z@x.test",
-                hidden_link: true,
-            },
-        ];
-        for mask in &masks {
-            let mut baseline: Option<Vec<String>> = None;
-            for case in &cases {
-                let withheld_writes = [(case.withheld_region, case.withheld_email)];
-                let (host, _dir) = open_object_world(&ObjectWorldSpec {
-                    mask,
-                    secret_email: case.email,
-                    secret_note: case.note,
-                    secret_note_v2: None,
-                    withheld_updates: &withheld_writes,
-                    hidden_link: case.hidden_link,
-                });
-                let absent_refusal = refusal_json(
-                    &get_queried_object(
-                        &host,
-                        &scope(),
-                        Some("viewer"),
-                        CUSTOMER,
-                        "c-does-not-exist",
-                        &Mapping,
-                    )
-                    .expect_err("absent"),
-                );
-                let hidden_refusal = refusal_json(
-                    &get_queried_object(
-                        &host,
-                        &scope(),
-                        Some("viewer"),
-                        CUSTOMER,
-                        "c-hidden",
-                        &Mapping,
-                    )
-                    .expect_err("hidden"),
-                );
-                assert_eq!(absent_refusal, hidden_refusal);
-                let outputs = capture_object_world_outputs(&host);
-                for text in &outputs {
-                    assert!(
-                        !text.contains(case.email),
-                        "leaked email {} in {text}",
-                        case.email
-                    );
-                    assert!(
-                        !text.contains(case.note),
-                        "leaked note {} in {text}",
-                        case.note
-                    );
-                }
-                if let Some(expected) = &baseline {
-                    assert_eq!(&outputs, expected, "worlds diverged under {mask}");
-                } else {
-                    baseline = Some(outputs);
+            });
+            for (secret_email, secret_note, region, email) in [
+                (
+                    "omega-very-long-secret@corp.example",
+                    "top-secret-memo-99999",
+                    "west",
+                    "w3@x.test",
+                ),
+                ("z@q.io", "another-classified-note", "central", "z@x.test"),
+            ] {
+                for hidden_link in [false, true] {
+                    let observed = observe_object_world(&ObjectWorldSpec {
+                        mask: &mask,
+                        secret_email,
+                        secret_note,
+                        secret_note_v2: None,
+                        withheld_updates: &[(region, email)],
+                        hidden_link,
+                    });
+                    assert_eq!(observed, baseline, "{mask} {hidden_link}");
                 }
             }
         }
@@ -563,7 +524,7 @@ mod tests {
     }
 
     #[test]
-    fn withheld_row_version_count_and_hidden_only_history_writes_do_not_leak() {
+    fn histories_ignore_denied_values_and_hidden_revision_counts() {
         assert_history_noninterference(
             &[
                 ("west", "v1@x.test"),
@@ -572,20 +533,12 @@ mod tests {
             ],
             "secret-v2-only-refused-field-changed",
         );
-    }
-
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(16))]
-        #[test]
-        fn histories_ignore_denied_values_and_hidden_revision_counts(
-            fields in proptest::collection::vec(("[a-z]{1,16}", "[a-z]{1,16}"), 1..=8),
-            note in "private-[a-z]{1,20}",
-        ) {
-            let updates: Vec<_> = fields.iter()
-                .map(|(region, email)| (region.as_str(), email.as_str()))
-                .collect();
+        let config = proptest::test_runner::Config::with_cases(16);
+        let revisions = proptest::collection::vec(("[a-z]{1,16}", "[a-z]{1,16}"), 1..=8);
+        proptest::proptest!(config, |(fields in revisions, note in "private-[a-z]{1,20}")| {
+            let updates: Vec<_> = fields.iter().map(|(region, email)| (region.as_str(), email.as_str())).collect();
             assert_history_noninterference(&updates, &note);
-        }
+        });
     }
 
     fn dynamic_marked_world(secret_text: &str) -> (DevHost<NativeEngine>, tempfile::TempDir) {

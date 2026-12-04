@@ -637,11 +637,11 @@ mod tests {
     }
 
     #[test]
-    fn host_result_authorizer_fails_closed_by_default_and_enforces_scope_and_identity() {
+    fn result_authority_matrix_requires_policy_scope_and_identity() {
         use norn_ir::function::{Authority, AuthorityKind, Digest};
         use norn_kernel::LogicalTime;
         use norn_kernel::result_reconciliation::{
-            ResultAuthorizer as _, ResultAuthzRequest, ResultDenial,
+            ResultAuthorizer, ResultAuthzRequest, ResultDenial,
         };
         use std::sync::Arc;
 
@@ -662,68 +662,48 @@ mod tests {
             }
         }
 
+        impl ResultAuthorizer for AllowWorker {
+            fn authorize(&self, request: &ResultAuthzRequest<'_>) -> Result<(), ResultDenial> {
+                self.result(request)
+            }
+        }
+
+        let scope = "org_demo/dev";
+        let denied = HostResultAuthorizer::new(scope, Arc::new(DenyAll));
+        let hosted = HostResultAuthorizer::new(scope, Arc::new(AllowWorker));
+        let custom = ScopedResultAuthorizer::boxed(scope, Box::new(AllowWorker));
+        let policies: [&dyn ResultAuthorizer; 2] = [&hosted, custom.as_ref()];
         let manifest = Digest(format!("sha256:{}", "a".repeat(64)));
-        let now = LogicalTime::from_millis(1_000);
-        let worker = Authority {
-            kind: AuthorityKind::Service,
-            id: "svc.worker".to_owned(),
-        };
-        let other = Authority {
-            kind: AuthorityKind::Service,
-            id: "svc.other".to_owned(),
-        };
-        let blank = Authority {
-            kind: AuthorityKind::Service,
-            id: "   ".to_owned(),
-        };
-
-        let deny_all = HostResultAuthorizer::new("org_demo/dev", Arc::new(DenyAll));
-        assert_eq!(
-            deny_all.authorize(&ResultAuthzRequest {
-                tenant: "org_demo/dev",
-                authority: &worker,
-                command: "cmd-1",
-                manifest: &manifest,
-                destination: None,
-                now,
-            }),
-            Err(ResultDenial {
-                reason: codes::AUTHZ_DENIED.into(),
-            })
-        );
-
-        let scoped = HostResultAuthorizer::new("org_demo/dev", Arc::new(AllowWorker));
-        assert!(
-            scoped
-                .authorize(&ResultAuthzRequest {
-                    tenant: "org_demo/dev",
-                    authority: &worker,
-                    command: "cmd-1",
-                    manifest: &manifest,
-                    destination: None,
-                    now,
-                })
-                .is_ok()
-        );
-        for (tenant, authority, command) in [
-            ("org_other/dev", &worker, "cmd-1"),
-            ("org_demo/dev", &other, "cmd-1"),
-            ("org_demo/dev", &blank, "cmd-1"),
-            ("org_demo/dev", &worker, "   "),
-        ] {
-            assert_eq!(
-                scoped.authorize(&ResultAuthzRequest {
-                    tenant,
-                    authority,
-                    command,
-                    manifest: &manifest,
-                    destination: None,
-                    now,
-                }),
-                Err(ResultDenial {
-                    reason: codes::AUTHZ_DENIED.into(),
-                })
-            );
+        for tenant in [scope, "org_other/dev", "org_demo/other"] {
+            for id in ["svc.worker", "svc.other", "", "   "] {
+                let authority = Authority {
+                    kind: AuthorityKind::Service,
+                    id: id.into(),
+                };
+                for command in ["cmd-1", "", "   "] {
+                    let request = ResultAuthzRequest {
+                        tenant,
+                        authority: &authority,
+                        command,
+                        manifest: &manifest,
+                        destination: None,
+                        now: LogicalTime::from_millis(1_000),
+                    };
+                    let refusal = || {
+                        Err(ResultDenial {
+                            reason: codes::AUTHZ_DENIED.into(),
+                        })
+                    };
+                    let allowed = tenant == scope && id == "svc.worker" && command == "cmd-1";
+                    assert_eq!(ResultAuthorizer::authorize(&denied, &request), refusal());
+                    for policy in policies {
+                        assert_eq!(
+                            policy.authorize(&request),
+                            if allowed { Ok(()) } else { refusal() }
+                        );
+                    }
+                }
+            }
         }
     }
 

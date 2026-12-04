@@ -216,180 +216,6 @@ mod tests {
         }
     }
 
-    /// Regression 1: pull capture failure immediately before `_norn_source_cursor`
-    /// persistence rolls back BOTH inbox capture and cursor advancement; retrying
-    /// after clearing the fault lands every row cleanly with zero loss.
-    #[test]
-    fn pull_capture_failure_immediately_before_cursor_persistence_rolls_back_and_recovers() {
-        let artifacts = rest_artifacts(&[]);
-        let (host, fail_cursor, _fail_ledger) = open_faultable_host(&artifacts, None);
-        let profile = profile_of("erpnext");
-        let mut sources = rest_sources(ERPNEXT_CONFIG);
-        sources
-            .claim("erpnext.rest", Trigger::Manual, "user:owner@demo", T0)
-            .expect("claim");
-        let Step::Request(first_req) = sources.step(&host, "erpnext.rest", None, T0) else {
-            panic!("expected first request");
-        };
-        let feed = profile
-            .feeds
-            .iter()
-            .find(|f| first_req.url.contains(f.request.path.as_str()))
-            .expect("feed");
-        let (status, body) = recorded_pages("erpnext")
-            .remove(&feed.dataset)
-            .expect("recorded page");
-
-        // Arm fault immediately before `_norn_source_cursor` write inside `write_tx`.
-        fail_cursor.store(true, Ordering::Release);
-        let Step::Done(failed) = sources.step(
-            &host,
-            "erpnext.rest",
-            Some((status, body.to_string().as_bytes())),
-            T0.saturating_add(1),
-        ) else {
-            panic!("cursor persistence fault must fail the run");
-        };
-        assert_eq!(failed.outcome, "failed");
-        assert_eq!(
-            failed.error.as_ref().map(|(c, _)| c.as_str()),
-            Some("source.ingest")
-        );
-        assert!(
-            host.source_cursors("erpnext.rest")
-                .expect("cursors")
-                .is_empty(),
-            "cursor must not advance when persistence faults"
-        );
-        assert!(
-            host.pending_source_captures("erpnext.rest")
-                .expect("pending")
-                .is_empty(),
-            "pending capture must roll back with cursor fault"
-        );
-        let conn = host
-            .host_object("source.Connection", "erpnext.rest")
-            .expect("read")
-            .expect("connection");
-        assert_eq!(
-            conn.get("watermark"),
-            Some(&RuntimeValue::String("{}".into()))
-        );
-
-        // Clear fault and re-sync from scratch with a fresh `Sources` instance.
-        fail_cursor.store(false, Ordering::Release);
-        let mut retry = rest_sources(ERPNEXT_CONFIG);
-        let retry_t = T0.saturating_add(10);
-        retry
-            .claim("erpnext.rest", Trigger::Manual, "user:owner@demo", retry_t)
-            .expect("re-claim");
-        let summary = run_recorded_sync(
-            &host,
-            "erpnext.rest",
-            &mut retry,
-            &profile,
-            retry_t,
-            recorded_pages("erpnext"),
-        );
-        assert_eq!(summary.outcome, "ok", "{summary:#?}");
-        assert!(summary.rows_read > 0);
-        assert_eq!(summary.rows_landed, summary.rows_read);
-        assert_eq!(
-            host.source_cursors("erpnext.rest").expect("cursors").len(),
-            profile.feeds.len()
-        );
-    }
-
-    /// Regression 2: exact duplicate delivery of a complete (multi-run) page is
-    /// idempotent even at a later `extracted_at` timestamp, while tampered row
-    /// payloads (keeping identical observation IDs) and conflicting cursors
-    /// refuse with `CursorConflict`.
-    #[test]
-    fn duplicate_page_delivery_is_idempotent_and_tampered_or_conflicting_refuse() {
-        let host = open_native_host(&rest_artifacts(&[]));
-        // ERPNext `Party` has 101 rows (> PAGE_ROWS=100), so it exercises
-        // multi-run atomic capture and complete-page replay in one shot.
-        let dataset = "Party".to_owned();
-        let (rows_t0, next_wm) = sealed_page_for("erpnext", &dataset, T0);
-        let (rows_later, _) = sealed_page_for("erpnext", &dataset, T0.saturating_add(5_000));
-        assert!(rows_t0.len() > 100, "need split multi-run page");
-        let lease = host
-            .acquire_source_lease("erpnext.rest", "run-1", T0, RUN_LEASE_MS)
-            .expect("lease");
-        let advance = cursor_advance(
-            ("erpnext.rest", &dataset),
-            &lease,
-            T0.saturating_add(1),
-            Some(next_wm.cursor_json().expect("json")),
-        );
-        let first = host
-            .ingest_source_page(&rows_t0, &advance)
-            .expect("first delivery");
-        assert!(first.iter().all(|o| o.outcome == MappingOutcome::Landed));
-
-        // Exact retry of the complete multi-run page at a later wall clock.
-        let duplicate = host
-            .ingest_source_page(&rows_later, &advance)
-            .expect("duplicate delivery");
-        assert_eq!(duplicate.len(), first.len());
-        assert!(
-            duplicate
-                .iter()
-                .all(|o| o.outcome == MappingOutcome::AlreadyLanded),
-            "{duplicate:#?}"
-        );
-        assert_eq!(
-            duplicate
-                .iter()
-                .map(|o| o.observation_id.as_str())
-                .collect::<Vec<_>>(),
-            first
-                .iter()
-                .map(|o| o.observation_id.as_str())
-                .collect::<Vec<_>>(),
-            "replay with later extracted_at must return original observation ids without creating new inbox rows"
-        );
-        let stored = host.source_cursors("erpnext.rest").expect("cursors");
-        assert_eq!(
-            stored[&dataset].cursor_json,
-            next_wm.cursor_json().expect("json")
-        );
-
-        // Tamper a single row's payload while keeping the exact same observation IDs.
-        let mut tampered = rows_t0.clone();
-        if let RuntimeValue::Object(obj) = &mut tampered[0].0.input
-            && let Some(RuntimeValue::Object(payload)) = obj.get_mut("payload")
-        {
-            payload.insert(
-                "customer_name".into(),
-                RuntimeValue::String("Tampered Owner".into()),
-            );
-        }
-        assert!(
-            matches!(
-                host.ingest_source_page(&tampered, &advance),
-                Err(SourceCaptureError::CursorConflict(_))
-            ),
-            "tampered payload with identical observation IDs must fail content-bound digest"
-        );
-
-        let conflicting = CursorAdvanceSpec {
-            next_cursor: Some(
-                Watermark {
-                    version: "2099-01-01 00:00:00".into(),
-                    id: norn_ir::RuntimeValue::from("CONFLICT"),
-                }
-                .cursor_json()
-                .expect("json"),
-            ),
-            ..advance
-        };
-        assert!(matches!(
-            host.ingest_source_page(&rows_t0, &conflicting),
-            Err(SourceCaptureError::CursorConflict(_))
-        ));
-    }
-
     /// Regression 3: an empty terminal page on a cursor-paged feed atomically
     /// advances `_norn_source_cursor` in SQLite even with zero rows.
     #[test]
@@ -649,46 +475,55 @@ mod tests {
         );
     }
 
-    /// Regression 6: upgrading from a populated legacy cell whose
-    /// `source.Connection.watermark` is populated while `_norn_source_cursor`
-    /// is empty seeds legacy cursors under the active lease and advances cleanly
-    /// without `source.cursor_conflict`.
-    #[test]
-    fn legacy_cell_watermark_seeds_source_cursor_without_conflict() {
-        let host = open_native_host(&rest_artifacts(&[]));
-        let profile = profile_of("erpnext");
-        let legacy_wm = BTreeMap::from([(
-            "Party".to_owned(),
+    fn record_legacy_connection(host: &DevHost<NativeEngine>, succeeded: bool) {
+        let watermark = BTreeMap::from([(
+            "Party",
             Watermark {
                 version: "2026-01-01 00:00:00".into(),
-                id: norn_ir::RuntimeValue::String("CUST-LEGACY".into()),
+                id: RuntimeValue::from("CUST-LEGACY"),
             },
         )]);
-        let legacy_json = serde_json::to_string(&legacy_wm).expect("json");
-        let connect_profile = PullProfile {
-            source: "norn-connect".into(),
-            pipeline: "norn-connect/1".into(),
-            feeds: Vec::new(),
-            token: None,
+        let watermark = serde_json::to_string(&watermark).expect("json");
+        let (version, status, rows, error, message) = if succeeded {
+            (
+                "legacy/end",
+                "ok",
+                1_u64,
+                RuntimeValue::Null,
+                RuntimeValue::Null,
+            )
+        } else {
+            (
+                "auth-fail/end",
+                "failed",
+                0,
+                RuntimeValue::from("source.auth"),
+                RuntimeValue::from("missing secret"),
+            )
         };
-        let legacy_conn_row = norn_api::pull::Row {
+        let report = norn_api::pull::Row {
             dataset: "connection".into(),
             source_id: "erpnext.rest".into(),
-            version: "legacy/end".into(),
+            version: version.into(),
             payload: norn_ir::runtime_object! {
                 "id" => "erpnext.rest", "system" => "erpnext", "label" => "ERPNext REST",
-                "target" => "http://erpnext.example:8000", "auth" => "api_key", "status" => "ok",
+                "target" => "http://erpnext.example:8000", "auth" => "api_key", "status" => status,
                 "last_sync_started_at" => RECORDED_AT, "last_sync_ended_at" => RECORDED_AT,
-                "last_trigger" => "manual", "watermark" => legacy_json.as_str(),
-                "rows_read" => 1_u64, "rows_landed" => 1_u64, "rows_quarantined" => 0_u64,
-                "quarantine_reasons" => "", "last_error_code" => RuntimeValue::Null,
-                "last_error_message" => RuntimeValue::Null,
+                "last_trigger" => "manual", "watermark" => watermark.as_str(),
+                "rows_read" => rows, "rows_landed" => rows, "rows_quarantined" => 0_u64,
+                "quarantine_reasons" => "", "last_error_code" => error, "last_error_message" => message,
                 "connector_id" => "erpnext.rest.connector",
                 "source_schema_id" => "erpnext.rest.source",
                 "mapping_id" => "erpnext.rest.mapping",
             },
         };
-        let raw = observation(&connect_profile, &legacy_conn_row, T0).expect("raw");
+        let profile = PullProfile {
+            source: "norn-connect".into(),
+            pipeline: "norn-connect/1".into(),
+            feeds: Vec::new(),
+            token: None,
+        };
+        let raw = observation(&profile, &report, T0).expect("raw");
         host.ingest(&[(
             raw,
             MappingInput {
@@ -700,338 +535,326 @@ mod tests {
             },
         )])
         .expect("seed legacy connection");
-        assert!(
-            host.source_cursors("erpnext.rest")
-                .expect("cursors")
-                .is_empty(),
-            "legacy cell must start with empty _norn_source_cursor"
-        );
-
-        let mut sources = rest_sources(ERPNEXT_CONFIG);
-        let upgrade_t = T0.saturating_add(1);
-        sources
-            .claim(
-                "erpnext.rest",
-                Trigger::Manual,
-                "user:upgrade@demo",
-                upgrade_t,
-            )
-            .expect("claim");
-        let summary = run_recorded_sync(
-            &host,
-            "erpnext.rest",
-            &mut sources,
-            &profile,
-            upgrade_t,
-            recorded_pages("erpnext"),
-        );
-        assert_eq!(summary.outcome, "ok", "{summary:#?}");
-        assert!(summary.rows_landed > 0);
-        let cursors = host.source_cursors("erpnext.rest").expect("cursors");
-        assert_eq!(cursors.len(), profile.feeds.len());
-        let party_wm: Watermark = serde_json::from_str(&cursors["Party"].cursor_json).expect("wm");
-        assert_ne!(party_wm.version, "2026-01-01 00:00:00");
     }
 
-    /// Regression 7: a store fault / crash AFTER `_norn_source_cursor` commits
-    /// (during post-capture canonical processing) leaves captured rows durable
-    /// in `_norn_inbox` + `_norn_source_pending`; reopening the SQLite file and
-    /// running the next sync (even with empty remote pages) lands every stranded
-    /// row into canonical tables and clears `_norn_source_pending`.
+    /// The same retained watermark can seed a successful legacy connection or
+    /// be refused as evidence when the legacy report records a failed sync.
     #[test]
-    fn post_cursor_commit_fault_recovers_stranded_inbox_rows_after_reopen() {
+    fn legacy_connection_report_matrix_fences_failed_watermark_seeds() {
         let artifacts = rest_artifacts(&[]);
         let profile = profile_of("erpnext");
-        let db = TempDb::new("post-commit-recovery").expect("temporary database");
+        let connection = "erpnext.rest";
+        let mapping = "erpnext.rest.mapping";
+        for succeeded in [false, true] {
+            let host = open_native_host(&artifacts);
+            record_legacy_connection(&host, succeeded);
+            assert_eq!(
+                host.source_cursors(connection).expect("cursors"),
+                BTreeMap::new()
+            );
+            if !succeeded {
+                let active = host
+                    .active_mapping_binding(mapping)
+                    .expect("active binding")
+                    .expect("mapping installed");
+                assert!(
+                    !host
+                        .legacy_cursors_match_mapping_binding(connection, mapping, &active)
+                        .expect("legacy check"),
+                    "failed report must never bless legacy cursors"
+                );
+                continue;
+            }
 
-        let captured_rows = {
-            let (host, _fail_cursor, fail_ledger) =
-                open_faultable_host(&artifacts, Some(db.path()));
             let mut sources = rest_sources(ERPNEXT_CONFIG);
+            let now = T0.saturating_add(1);
             sources
-                .claim("erpnext.rest", Trigger::Manual, "user:owner@demo", T0)
+                .claim(connection, Trigger::Manual, "user:upgrade@demo", now)
                 .expect("claim");
-            let Step::Request(first_req) = sources.step(&host, "erpnext.rest", None, T0) else {
-                panic!("first request");
-            };
-            let feed = profile
-                .feeds
-                .iter()
-                .find(|f| first_req.url.contains(f.request.path.as_str()))
-                .expect("feed");
-            let (status, body) = recorded_pages("erpnext")
-                .remove(&feed.dataset)
-                .expect("recorded page");
-            let count = body["data"].as_array().expect("rows").len();
+            let summary = run_recorded_sync(
+                &host,
+                connection,
+                &mut sources,
+                &profile,
+                now,
+                recorded_pages("erpnext"),
+            );
+            assert_eq!(summary.outcome, "ok", "{summary:#?}");
+            assert!(summary.rows_landed > 0);
+            let cursors = host.source_cursors(connection).expect("cursors");
+            assert_eq!(cursors.len(), profile.feeds.len());
+            let party_wm: Watermark =
+                serde_json::from_str(&cursors["Party"].cursor_json).expect("wm");
+            assert_ne!(party_wm.version, "2026-01-01 00:00:00");
+        }
+    }
 
-            // Let `capture_source_page` commit `_norn_inbox` + `_norn_source_pending`
-            // + `_norn_source_cursor`, then fault canonical `_norn_ledger` commit.
-            fail_ledger.store(true, Ordering::Release);
+    fn first_recorded_response<E: SqlEngine>(
+        host: &DevHost<E>,
+        sources: &mut Sources,
+        profile: &PullProfile,
+    ) -> (String, u16, Value) {
+        sources
+            .claim("erpnext.rest", Trigger::Manual, "user:owner@demo", T0)
+            .expect("claim");
+        let Step::Request(req) = sources.step(host, "erpnext.rest", None, T0) else {
+            panic!("first request");
+        };
+        let feed = profile
+            .feeds
+            .iter()
+            .find(|feed| req.url.contains(feed.request.path.as_str()))
+            .expect("feed");
+        let (status, body) = recorded_pages("erpnext")
+            .remove(&feed.dataset)
+            .expect("recorded page");
+        (feed.dataset.clone(), status, body)
+    }
+
+    /// The cursor commit separates full rollback from durable pending work.
+    /// Both outcomes feed back through the normal sync retry entry point.
+    #[test]
+    fn cursor_commit_fault_matrix_rolls_back_or_recovers_pending_rows() {
+        let artifacts = rest_artifacts(&[]);
+        let profile = profile_of("erpnext");
+        let connection = "erpnext.rest";
+        for after_capture in [false, true] {
+            let db = TempDb::new("cursor-commit-recovery").expect("temporary database");
+            let (host, fail_cursor, fail_ledger) =
+                open_faultable_host(&artifacts, after_capture.then(|| db.path()));
+            let mut sources = rest_sources(ERPNEXT_CONFIG);
+            let (dataset, status, body) = first_recorded_response(&host, &mut sources, &profile);
+            let count = u64::try_from(body["data"].as_array().expect("rows").len()).expect("count");
+            let fault = if after_capture {
+                fail_ledger
+            } else {
+                fail_cursor
+            };
+            fault.store(true, Ordering::Release);
             let Step::Done(failed) = sources.step(
                 &host,
-                "erpnext.rest",
+                connection,
                 Some((status, body.to_string().as_bytes())),
                 T0.saturating_add(1),
             ) else {
-                panic!("post-capture canonical commit fault must fail the run");
+                panic!("injected fault must fail the run");
             };
             assert_eq!(failed.outcome, "failed");
-            assert!(
-                host.source_cursors("erpnext.rest")
-                    .expect("cursors")
-                    .contains_key(&feed.dataset),
-                "cursor already committed before post-capture fault"
+            assert_eq!(
+                failed.error.as_ref().map(|(code, _)| code.as_str()),
+                Some("source.ingest")
             );
-            assert!(
-                !host
-                    .pending_source_captures("erpnext.rest")
-                    .expect("pending")
-                    .is_empty(),
-                "stranded capture must remain durable in _norn_source_pending"
-            );
+
+            let cursors = host.source_cursors(connection).expect("cursors");
+            assert_eq!(cursors.contains_key(&dataset), after_capture);
+            assert_eq!(cursors.is_empty(), !after_capture);
+            let pending = host.pending_source_captures(connection).expect("pending");
+            assert_eq!(pending.is_empty(), !after_capture);
             assert!(
                 host.host_object("canon.Party", "demo/party/owner")
                     .expect("read")
-                    .is_none(),
-                "canonical object must not yet have landed"
+                    .is_none()
             );
-            u64::try_from(count).expect("u64")
-        };
+            if !after_capture {
+                let report = host
+                    .host_object("source.Connection", connection)
+                    .expect("read")
+                    .expect("connection");
+                assert_eq!(report.get("watermark"), Some(&RuntimeValue::from("{}")));
+            }
 
-        // Reopen the SQLite file on disk with a fresh host and fresh Sources;
-        // serve EMPTY pages for every feed (keyset cursor already moved past them).
-        let reopened = reopen_native_host(&artifacts, db.path());
-        let mut recovery_sources = rest_sources(ERPNEXT_CONFIG);
-        let t_recover = T0.saturating_add(100);
-        recovery_sources
-            .claim(
-                "erpnext.rest",
-                Trigger::Manual,
-                "user:recover@demo",
-                t_recover,
-            )
-            .expect("claim recovery");
-        let summary = run_recorded_sync(
-            &reopened,
-            "erpnext.rest",
-            &mut recovery_sources,
-            &profile,
-            t_recover,
-            BTreeMap::new(),
-        );
-        assert_eq!(summary.outcome, "ok", "{summary:#?}");
-        assert_eq!(summary.rows_landed, captured_rows);
-        assert!(
-            reopened
-                .pending_source_captures("erpnext.rest")
-                .expect("pending")
-                .is_empty(),
-            "recovery must drain _norn_source_pending"
-        );
-        assert!(
-            reopened
-                .host_object("canon.Party", "demo/party/owner")
-                .expect("read")
-                .is_some(),
-            "stranded inbox row must land in canonical table after reopen"
-        );
-    }
-
-    /// Regression 8: a multi-row source page spanning an `OBS-LINK-DISPUTE-1`
-    /// conflict (a valid row followed by a payload-conflicting row for an
-    /// already-captured event) falls back to lease-checked one-by-one delivery,
-    /// retains the conflict's quarantine evidence, advances `_norn_source_cursor`
-    /// with the complete page's content digest, and replays idempotently.
-    #[test]
-    fn page_spanning_dispute_falls_back_retains_quarantine_and_replays_idempotently() {
-        let host = open_native_host(&rest_artifacts(&[]));
-        let dataset = "Party".to_owned();
-        let (all_rows, next_wm) = sealed_page_for("erpnext", &dataset, T0);
-        assert!(all_rows.len() >= 3);
-
-        // Pre-capture row 1 so a second observation with the same event identity
-        // and different payload triggers a FEED-CONFLICT (`mapping-conflict:`).
-        host.ingest(&[all_rows[1].clone()])
-            .expect("pre-capture baseline row");
-
-        let mut conflicting_row = all_rows[1].clone();
-        if let RuntimeValue::Object(obj) = &mut conflicting_row.0.input {
-            if let Some(RuntimeValue::Object(payload)) = obj.get_mut("payload") {
-                payload.insert(
-                    "customer_name".into(),
-                    RuntimeValue::String("Conflicting Party Name".into()),
+            fault.store(false, Ordering::Release);
+            let mut retry = rest_sources(ERPNEXT_CONFIG);
+            let now = T0.saturating_add(if after_capture { 100 } else { 10 });
+            retry
+                .claim(connection, Trigger::Manual, "user:recover@demo", now)
+                .expect("re-claim");
+            if after_capture {
+                drop(host);
+                let reopened = reopen_native_host(&artifacts, db.path());
+                let summary = run_recorded_sync(
+                    &reopened,
+                    connection,
+                    &mut retry,
+                    &profile,
+                    now,
+                    BTreeMap::new(),
+                );
+                assert_eq!(summary.outcome, "ok", "{summary:#?}");
+                assert_eq!(summary.rows_landed, count);
+                assert_eq!(
+                    reopened
+                        .pending_source_captures(connection)
+                        .expect("pending"),
+                    Vec::new()
+                );
+                assert!(
+                    reopened
+                        .host_object("canon.Party", "demo/party/owner")
+                        .expect("read")
+                        .is_some()
+                );
+            } else {
+                let summary = run_recorded_sync(
+                    &host,
+                    connection,
+                    &mut retry,
+                    &profile,
+                    now,
+                    recorded_pages("erpnext"),
+                );
+                assert_eq!(summary.outcome, "ok", "{summary:#?}");
+                assert!(summary.rows_read > 0);
+                assert_eq!(summary.rows_landed, summary.rows_read);
+                assert_eq!(
+                    host.source_cursors(connection).expect("cursors").len(),
+                    profile.feeds.len()
                 );
             }
-            let digest = norn_ir::canonical::HashProfile::Norn1
-                .hash_json(serde_json::to_string(&obj["payload"]).expect("json"))
-                .expect("digest");
-            obj.insert("payload_digest".into(), RuntimeValue::String(digest));
         }
-
-        let page = vec![all_rows[0].clone(), conflicting_row, all_rows[2].clone()];
-        let lease = host
-            .acquire_source_lease("erpnext.rest", "run-dispute", T0, RUN_LEASE_MS)
-            .expect("lease");
-        let advance = cursor_advance(
-            ("erpnext.rest", &dataset),
-            &lease,
-            T0.saturating_add(1),
-            Some(next_wm.cursor_json().expect("json")),
-        );
-        let first = host
-            .ingest_source_page(&page, &advance)
-            .expect("dispute-spanning page must fall back and advance");
-        assert_eq!(first.len(), 3);
-        assert_eq!(first[0].outcome, MappingOutcome::Landed);
-        assert!(matches!(
-            first[1].outcome,
-            MappingOutcome::Quarantined(ref reasons)
-                if reasons.iter().any(|r| r.code == "core.boundary.import_finding")
-        ));
-        assert_eq!(first[2].outcome, MappingOutcome::Landed);
-        assert!(
-            host.source_cursors("erpnext.rest")
-                .expect("cursors")
-                .contains_key(&dataset)
-        );
-
-        let replay = host
-            .ingest_source_page(&page, &advance)
-            .expect("exact replay of dispute-spanning page must succeed idempotently");
-        assert_eq!(replay.len(), 3);
-        assert_eq!(replay[0].observation_id, first[0].observation_id);
-        assert_eq!(replay[1].observation_id, first[1].observation_id);
-        assert_eq!(replay[2].observation_id, first[2].observation_id);
     }
 
-    /// Regression 8b: a nonterminal dispute-spanning page (`next_cursor = None`)
-    /// retains a processed full-page replay marker so later-timestamp redelivery
-    /// returns identical observation IDs without regrouping or inserting a new
-    /// `mapping-page:` row.
-    #[test]
-    fn nonterminal_dispute_page_fallback_replays_idempotently() {
-        let host = open_native_host(&rest_artifacts(&[]));
-        let dataset = "Party".to_owned();
-        let (rows_t0, _) = sealed_page_for("erpnext", &dataset, T0);
-        let (rows_later, _) = sealed_page_for("erpnext", &dataset, T0.saturating_add(7_000));
-        host.ingest(&[rows_t0[1].clone()])
-            .expect("pre-capture baseline row");
-        let mut conflicting_t0 = rows_t0[1].clone();
-        let mut conflicting_later = rows_later[1].clone();
-        for row in [&mut conflicting_t0, &mut conflicting_later] {
-            if let RuntimeValue::Object(obj) = &mut row.0.input {
-                if let Some(RuntimeValue::Object(payload)) = obj.get_mut("payload") {
-                    payload.insert(
-                        "customer_name".into(),
-                        RuntimeValue::String("Conflicting Nonterminal".into()),
-                    );
-                }
-                let digest = norn_ir::canonical::HashProfile::Norn1
-                    .hash_json(serde_json::to_string(&obj["payload"]).expect("json"))
-                    .expect("digest");
-                obj.insert("payload_digest".into(), RuntimeValue::String(digest));
-            }
-        }
-        let nonterm_page = vec![rows_t0[0].clone(), conflicting_t0];
-        let nonterm_page_later = vec![rows_later[0].clone(), conflicting_later];
-        let lease = host
-            .acquire_source_lease("erpnext.rest", "run-nt-dispute", T0, RUN_LEASE_MS)
-            .expect("lease");
-        let nonterm_adv = cursor_advance(
-            ("erpnext.rest", &dataset),
-            &lease,
-            T0.saturating_add(1),
-            None,
-        );
-        let nt_first = host
-            .ingest_source_page(&nonterm_page, &nonterm_adv)
-            .expect("nonterminal dispute fallback");
-        let nt_replay = host
-            .ingest_source_page(&nonterm_page_later, &nonterm_adv)
-            .expect("nonterminal dispute replay");
-        assert_eq!(
-            nt_replay
-                .iter()
-                .map(|o| o.observation_id.as_str())
-                .collect::<Vec<_>>(),
-            nt_first
-                .iter()
-                .map(|o| o.observation_id.as_str())
-                .collect::<Vec<_>>(),
-            "nonterminal dispute replay must return exact original observation ids"
-        );
-    }
-
-    /// Regression 9: replaying a nonterminal cursor page (`next_cursor = None`)
-    /// at a later `extracted_at` timestamp hits `IdempotentReplay` via
-    /// `_norn_source_pending` without creating fresh inbox rows or replacing the
-    /// original pending entry, and processed replay markers are reaped once the
-    /// terminal page commits `_norn_source_cursor`.
-    #[test]
-    fn nonterminal_cursor_page_replay_preserves_original_observation_ids() {
-        let host = open_native_host(&rest_artifacts(&[]));
-        let dataset = "Party".to_owned();
-        let (rows_t0, next_wm) = sealed_page_for("erpnext", &dataset, T0);
-        let (rows_later, _) = sealed_page_for("erpnext", &dataset, T0.saturating_add(9_000));
-        let slice_t0 = rows_t0[..3].to_vec();
-        let slice_later = rows_later[..3].to_vec();
-        let lease = host
-            .acquire_source_lease("erpnext.rest", "run-nonterm", T0, RUN_LEASE_MS)
-            .expect("lease");
-        let nonterminal = cursor_advance(
-            ("erpnext.rest", &dataset),
-            &lease,
-            T0.saturating_add(1),
-            None,
-        );
-        let first = host
-            .ingest_source_page(&slice_t0, &nonterminal)
-            .expect("first nonterminal page");
-        assert!(first.iter().all(|o| o.outcome == MappingOutcome::Landed));
-        assert!(
-            host.pending_source_captures("erpnext.rest")
-                .expect("pending")
-                .is_empty(),
-            "processed nonterminal page must not reappear as unprocessed recovery work"
-        );
-
-        let replay = host
-            .ingest_source_page(&slice_later, &nonterminal)
-            .expect("nonterminal replay at later extracted_at");
-        assert_eq!(
-            replay
-                .iter()
-                .map(|o| o.observation_id.as_str())
-                .collect::<Vec<_>>(),
-            first
-                .iter()
-                .map(|o| o.observation_id.as_str())
-                .collect::<Vec<_>>(),
-            "nonterminal cursor replay must return exact original observation ids"
-        );
-        assert!(
-            replay
-                .iter()
-                .all(|o| o.outcome == MappingOutcome::AlreadyLanded)
-        );
-
-        let terminal = CursorAdvanceSpec {
-            next_cursor: Some(next_wm.cursor_json().expect("json")),
-            now_ms: T0.saturating_add(2),
-            ..nonterminal
+    fn change_party_name(row: &mut SealedRow, name: &str, reseal: bool) {
+        let RuntimeValue::Object(input) = &mut row.0.input else {
+            panic!("sealed observation input");
         };
-        let terminal_out = host
-            .ingest_source_page(&[], &terminal)
-            .expect("empty terminal page commits cursor");
-        assert!(
-            terminal_out.is_empty(),
-            "empty terminal page must produce no ingested rows: {terminal_out:?}"
-        );
-        assert!(
-            host.source_cursors("erpnext.rest")
-                .expect("cursors")
-                .contains_key(&dataset)
-        );
+        let Some(RuntimeValue::Object(payload)) = input.get_mut("payload") else {
+            panic!("sealed observation payload");
+        };
+        payload.insert("customer_name".into(), RuntimeValue::from(name));
+        if reseal {
+            let digest = norn_ir::canonical::HashProfile::Norn1
+                .hash_json(serde_json::to_string(&input["payload"]).expect("json"))
+                .expect("digest");
+            input.insert("payload_digest".into(), RuntimeValue::from(digest));
+        }
+    }
+
+    fn assert_terminal_page_conflicts(
+        host: &DevHost<NativeEngine>,
+        advance: &CursorAdvanceSpec,
+        rows: &[SealedRow],
+    ) {
+        let mut tampered = rows.to_vec();
+        change_party_name(&mut tampered[0], "Tampered Owner", false);
+        let conflicting = CursorAdvanceSpec {
+            next_cursor: Some(
+                Watermark {
+                    version: "2099-01-01 00:00:00".into(),
+                    id: RuntimeValue::from("CONFLICT"),
+                }
+                .cursor_json()
+                .expect("json"),
+            ),
+            ..advance.clone()
+        };
+        for (page, spec) in [(&tampered[..], advance), (rows, &conflicting)] {
+            assert!(matches!(
+                host.ingest_source_page(page, spec),
+                Err(SourceCaptureError::CursorConflict(_))
+            ));
+        }
+    }
+
+    /// Cover both cursor stages with and without a quarantined dispute.
+    /// Terminal delivery also covers a page crossing the internal run bound.
+    #[test]
+    fn cursor_replay_matrix_preserves_observations_and_fences_conflicting_pages() {
+        let connection = "erpnext.rest";
+        let dataset = "Party";
+        let artifacts = rest_artifacts(&[]);
+        let (original, watermark) = sealed_page_for("erpnext", dataset, T0);
+        let cursor = watermark.cursor_json().expect("json");
+        assert!(original.len() > 100, "need split multi-run page");
+
+        for (terminal, dispute, len, delay) in [
+            (true, false, original.len(), 5_000),
+            (true, true, 3, 0),
+            (true, true, 3, 7_000),
+            (false, true, 2, 7_000),
+            (false, false, 3, 9_000),
+        ] {
+            let host = open_native_host(&artifacts);
+            let mut rows = original[..len].to_vec();
+            let (mut redelivery, _) = sealed_page_for("erpnext", dataset, T0.saturating_add(delay));
+            if dispute {
+                host.ingest(std::slice::from_ref(&rows[1]))
+                    .expect("pre-capture original row");
+                for row in [&mut rows[1], &mut redelivery[1]] {
+                    let name = if terminal {
+                        "Conflicting Party Name"
+                    } else {
+                        "Conflicting Nonterminal"
+                    };
+                    change_party_name(row, name, true);
+                }
+            }
+            let lease = host
+                .acquire_source_lease(connection, "run-replay", T0, RUN_LEASE_MS)
+                .expect("lease");
+            let advance = cursor_advance(
+                (connection, dataset),
+                &lease,
+                T0 + 1,
+                terminal.then(|| cursor.clone()),
+            );
+            let first = host
+                .ingest_source_page(&rows, &advance)
+                .expect("first delivery");
+            assert_eq!(first.len(), len);
+            for (index, row) in first.iter().enumerate() {
+                if dispute && index == 1 {
+                    assert!(matches!(
+                        row.outcome,
+                        MappingOutcome::Quarantined(ref reasons)
+                            if reasons.iter().any(|reason| reason.code == "core.boundary.import_finding")
+                    ));
+                } else {
+                    assert_eq!(row.outcome, MappingOutcome::Landed);
+                }
+            }
+
+            let before = host.source_cursors(connection).expect("cursors");
+            assert_eq!(
+                before.get(dataset).map(|stored| &stored.cursor_json),
+                advance.next_cursor.as_ref()
+            );
+            assert_eq!(
+                host.pending_source_captures(connection).expect("pending"),
+                Vec::new()
+            );
+            let replay = host
+                .ingest_source_page(&redelivery[..len], &advance)
+                .expect("replay delivery");
+            assert_eq!(replay.len(), len);
+            for (original, replay) in first.iter().zip(&replay) {
+                assert_eq!(replay.observation_id, original.observation_id);
+                if !dispute {
+                    assert_eq!(replay.outcome, MappingOutcome::AlreadyLanded);
+                }
+            }
+            assert_eq!(host.source_cursors(connection).expect("cursors"), before);
+
+            if terminal {
+                if !dispute {
+                    assert_terminal_page_conflicts(&host, &advance, &rows);
+                }
+            } else {
+                let advance = CursorAdvanceSpec {
+                    next_cursor: Some(cursor.clone()),
+                    now_ms: T0 + 2,
+                    ..advance
+                };
+                let ingested = host
+                    .ingest_source_page(&[], &advance)
+                    .expect("empty terminal page");
+                assert_eq!(ingested.len(), 0, "{ingested:?}");
+            }
+            assert_eq!(
+                host.source_cursors(connection).expect("cursors")[dataset].cursor_json,
+                cursor
+            );
+        }
     }
 
     fn seal_holding_rows(
@@ -1396,71 +1219,6 @@ mod tests {
         };
         assert_eq!(summary.outcome, "failed", "{summary:#?}");
         assert!(summary.error.is_some());
-    }
-
-    /// Regression 15: a failed `source.Connection` report (e.g. auth failure)
-    /// without `_norn_source_binding` never proves legacy cursor ownership for
-    /// `legacy_cursors_match_mapping_binding`.
-    #[test]
-    fn failed_legacy_connection_report_does_not_prove_cursor_binding() {
-        let host = open_native_host(&rest_artifacts(&[]));
-        let active = host
-            .active_mapping_binding("erpnext.rest.mapping")
-            .expect("active binding")
-            .expect("mapping installed");
-        let legacy_wm = BTreeMap::from([(
-            "Party".to_owned(),
-            Watermark {
-                version: "2026-01-01 00:00:00".into(),
-                id: norn_ir::RuntimeValue::String("CUST-LEGACY".into()),
-            },
-        )]);
-        let legacy_json = serde_json::to_string(&legacy_wm).expect("json");
-        let connect_profile = PullProfile {
-            source: "norn-connect".into(),
-            pipeline: "norn-connect/1".into(),
-            feeds: Vec::new(),
-            token: None,
-        };
-        let failed_conn = norn_api::pull::Row {
-            dataset: "connection".into(),
-            source_id: "erpnext.rest".into(),
-            version: "auth-fail/end".into(),
-            payload: norn_ir::runtime_object! {
-                "id" => "erpnext.rest", "system" => "erpnext", "label" => "ERPNext REST",
-                "target" => "http://erpnext.example:8000", "auth" => "api_key", "status" => "failed",
-                "last_sync_started_at" => RECORDED_AT, "last_sync_ended_at" => RECORDED_AT,
-                "last_trigger" => "manual", "watermark" => legacy_json.as_str(),
-                "rows_read" => 0_u64, "rows_landed" => 0_u64, "rows_quarantined" => 0_u64,
-                "quarantine_reasons" => "", "last_error_code" => "source.auth",
-                "last_error_message" => "missing secret",
-                "connector_id" => "erpnext.rest.connector",
-                "source_schema_id" => "erpnext.rest.source",
-                "mapping_id" => "erpnext.rest.mapping",
-            },
-        };
-        let raw = observation(&connect_profile, &failed_conn, T0).expect("raw");
-        host.ingest(&[(
-            raw,
-            MappingInput {
-                mapping: "norn.connect.mapping".into(),
-                dataset: "connection".into(),
-                connector_instance: "cell".into(),
-                partition: "connection".into(),
-                recorded_at: norn_ir::provenance::UtcTimestamp(RECORDED_AT.into()),
-            },
-        )])
-        .expect("record failed connection");
-        assert!(
-            !host
-                .legacy_cursors_match_mapping_binding(
-                    "erpnext.rest",
-                    "erpnext.rest.mapping",
-                    &active,
-                )
-                .expect("legacy check"),
-            "failed report must never bless legacy cursors"
-        );
     }
 
     /// Regression 16: a second `Sources` instance with missing auth secrets is

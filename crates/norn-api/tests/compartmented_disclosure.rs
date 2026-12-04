@@ -552,6 +552,31 @@ mod tests {
         (dir, path, model)
     }
 
+    fn open_pack_actions(
+        path: &Path,
+        model: &Model,
+    ) -> SqliteCell<FactEvent, JsonObject, JsonObject> {
+        let store = CellStore::open(path, model.clone(), StoreOptions::default()).expect("store");
+        SqliteCell::new(store, &physical(ORG).key(), |cmd: &Command<JsonObject>| {
+            cmd.payload.clone()
+        })
+        .expect("cell")
+    }
+
+    fn open_pack_host(
+        path: &Path,
+        model: &Model,
+        policy: CompartmentedPolicy,
+    ) -> DevHost<norn_cell::engine::NativeEngine> {
+        let store = CellStore::open(path, model.clone(), StoreOptions::default()).expect("reopen");
+        DevHost::from_store(store, physical(ORG), |cmd: &Command<JsonObject>| {
+            cmd.payload.clone()
+        })
+        .expect("dev host")
+        .with_authorizer(policy)
+        .with_pseudonym_secret(Some(&SECRET))
+    }
+
     struct ActionEnv<'a> {
         model: &'a Model,
         fixture: &'a PackFixture,
@@ -846,37 +871,31 @@ mod tests {
     }
 
     fn assert_host_scope_and_indistinguishability(host: &DevHost<norn_cell::engine::NativeEngine>) {
-        // Scope mismatch refusal even for `principal_ab`.
-        let scope_err = get_queried_object(
-            host,
-            &scope_query(OTHER_ORG),
-            Some("principal_ab"),
-            DOSSIER,
-            "D1",
-            &CompartmentedAccess,
-        )
-        .expect_err("wrong org scope must refuse");
-        assert_eq!(scope_err.status, http::StatusCode::FORBIDDEN);
+        for (actor, _, _) in ROLE_GRANTS {
+            let scope_err = get_queried_object(
+                host,
+                &scope_query(OTHER_ORG),
+                Some(actor),
+                DOSSIER,
+                "D1",
+                &CompartmentedAccess,
+            )
+            .expect_err("wrong org scope");
+            assert_eq!(scope_err.status, http::StatusCode::FORBIDDEN);
+        }
 
-        // Absent-vs-invisible target indistinguishability for `no_grant` via Cedar `norn.read`.
-        let absent = get_object(
-            host,
-            &scope_query(ORG),
-            Some("no_grant"),
-            DOSSIER,
-            "D-ABSENT",
-            &CompartmentedAccess,
-        )
-        .expect_err("absent");
-        let invisible = get_object(
-            host,
-            &scope_query(ORG),
-            Some("no_grant"),
-            DOSSIER,
-            "D-HIDDEN",
-            &CompartmentedAccess,
-        )
-        .expect_err("invisible");
+        let denied = |id| {
+            get_object(
+                host,
+                &scope_query(ORG),
+                Some("no_grant"),
+                DOSSIER,
+                id,
+                &CompartmentedAccess,
+            )
+            .expect_err("absent or invisible")
+        };
+        let (absent, invisible) = (denied("D-ABSENT"), denied("D-HIDDEN"));
         assert_eq!(absent.status, invisible.status);
         assert_eq!(absent.code, invisible.code);
         assert_eq!(absent.message, invisible.message);
@@ -891,13 +910,7 @@ mod tests {
         };
 
         {
-            let store =
-                CellStore::open(&path, model.clone(), StoreOptions::default()).expect("store");
-            let mut cell: SqliteCell<FactEvent, JsonObject, JsonObject> =
-                SqliteCell::new(store, &physical(ORG).key(), |cmd: &Command<JsonObject>| {
-                    cmd.payload.clone()
-                })
-                .expect("cell");
+            let mut cell = open_pack_actions(&path, &model);
             let env = ActionEnv {
                 model: &model,
                 fixture: &fixture,
@@ -932,15 +945,7 @@ mod tests {
         }
 
         {
-            let store =
-                CellStore::open(&path, model.clone(), StoreOptions::default()).expect("reopen");
-            let host = DevHost::from_store(store, physical(ORG), |cmd: &Command<JsonObject>| {
-                cmd.payload.clone()
-            })
-            .expect("dev host")
-            .with_authorizer(policy)
-            .with_pseudonym_secret(Some(&SECRET));
-
+            let host = open_pack_host(&path, &model, policy);
             assert_matrix_point_reads_and_reveals(&host);
             assert_host_scope_and_indistinguishability(&host);
         }
@@ -1098,13 +1103,7 @@ mod tests {
         };
 
         {
-            let store =
-                CellStore::open(&path, model.clone(), StoreOptions::default()).expect("store");
-            let mut cell: SqliteCell<FactEvent, JsonObject, JsonObject> =
-                SqliteCell::new(store, &physical(ORG).key(), |cmd: &Command<JsonObject>| {
-                    cmd.payload.clone()
-                })
-                .expect("cell");
+            let mut cell = open_pack_actions(&path, &model);
             let env = ActionEnv {
                 model: &model,
                 fixture: &fixture,
@@ -1117,7 +1116,7 @@ mod tests {
             register_dossier(&mut cell, &env, "D-HIDDEN", RESTRICTED_CODE);
 
             // 1. Positive allow witness across all 4 principals + persisted link verification.
-            for actor in ["no_grant", "principal_a", "principal_b", "principal_ab"] {
+            for (actor, _, _) in ROLE_GRANTS {
                 let disp_id = format!("DISP-OK-{actor}");
                 run_action(
                     &mut cell,
@@ -1153,13 +1152,7 @@ mod tests {
             .expect("joint-tainted non-link create commits");
         }
 
-        let store = CellStore::open(&path, model.clone(), StoreOptions::default()).expect("reopen");
-        let host = DevHost::from_store(store, physical(ORG), |cmd: &Command<JsonObject>| {
-            cmd.payload.clone()
-        })
-        .expect("host")
-        .with_authorizer(policy)
-        .with_pseudonym_secret(Some(&SECRET));
+        let host = open_pack_host(&path, &model, policy);
         assert_dispatch_reveal_conjunction(&host, &path, &model);
     }
 }
