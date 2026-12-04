@@ -2036,7 +2036,7 @@ impl<'a> Checker<'a> {
                     node,
                     codes::TYPE_ERROR,
                     if date {
-                        "`date` needs a valid YYYY-MM-DD literal in years 0001..9999"
+                        "`date` needs a valid YYYY-MM-DD literal in years 0000..9999"
                     } else {
                         "`timestamp` needs a valid offset-bearing timestamp literal"
                     }

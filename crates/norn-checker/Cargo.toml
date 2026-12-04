@@ -48,6 +48,7 @@ serde_json = "1.0.150"
 [dev-dependencies]
 # Pinned OSI-schema round-trip validation only; reuses workspace 0.47.0.
 jsonschema = { version = "=0.47.0", default-features = false }
+norn-testkit = { path = "../norn-testkit" }
 proptest = "1.11.0"
 serde = { version = "1.0.228", features = ["derive"] }
 
