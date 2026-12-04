@@ -610,117 +610,88 @@ mod tests {
         )
     }
 
-    fn person_email(markings: &[&str]) -> ArtifactEnvelope {
-        artifact(
-            "test.person",
-            "entity",
-            &json!({
-                "entityVersion": "2.0",
-                "objectType": { "name": "test.Person", "properties": [
-                    { "id": "email", "type": { "kind": "text" }, "markings": markings }
-                ]}
-            }),
-        )
-    }
-
     #[test]
-    fn unknown_references_fail_with_payload_relative_locations() {
-        let findings = check_references(&[person_email(&["pii.contact"])], &[]);
-        let unknown = findings
-            .iter()
-            .find(|finding| finding.code.as_str() == codes::UNKNOWN)
-            .expect("undeclared marking should be reported");
+    fn marking_references_are_validated_at_each_typed_property_location() {
+        let catalog = [contact_catalog(&["Contact"])];
+        for (root, property_path, payload) in [
+            (
+                "objectType",
+                "/properties/0",
+                json!({
+                    "name": "test.Person", "properties": [{ "id": "email", "type": { "kind": "text" } }]
+                }),
+            ),
+            (
+                "objectType",
+                "/links/0/properties/0",
+                json!({
+                    "name": "test.Person", "links": [{
+                        "id": "aliases", "target": "test.Person", "cardinality": {"to": "many", "from": "many"},
+                        "properties": [{ "id": "source", "type": { "kind": "text" } }]
+                    }]
+                }),
+            ),
+            (
+                "objectTypeExtension",
+                "/links/0/properties/0",
+                json!({
+                    "namespace": "acme", "target": "test.Person", "links": [{
+                        "id": "acme__aliases", "target": "test.Person", "cardinality": {"to": "many", "from": "many"},
+                        "properties": [{ "id": "reason", "type": { "kind": "text" } }]
+                    }]
+                }),
+            ),
+        ] {
+            for (known, count) in [
+                (false, 0),
+                (false, 1),
+                (false, 2),
+                (true, 0),
+                (true, 1),
+                (true, 2),
+            ] {
+                let mut definition = payload.clone();
+                definition
+                    .pointer_mut(property_path)
+                    .expect("marked property")["markings"] = json!(vec!["pii.contact"; count]);
+                let candidate = artifact(
+                    "test.marked",
+                    "entity",
+                    &json!({
+                        "entityVersion": "2.0", (root): definition,
+                    }),
+                );
+                let base: &[ArtifactEnvelope] = if known { &catalog } else { &[] };
+                let found = check_references(&[candidate], base);
+                let mut expected = Vec::new();
+                for index in 0..count {
+                    let path = format!("/payload/{root}{property_path}/markings/{index}");
+                    if index > 0 {
+                        expected.push((codes::DUPLICATE, path.clone()));
+                    }
+                    if !known {
+                        expected.push((codes::UNKNOWN, path));
+                    }
+                }
+                let actual: Vec<_> = found
+                    .iter()
+                    .map(|d| {
+                        (
+                            d.code.as_str(),
+                            d.span.as_ref().expect("located marking").pointer.clone(),
+                        )
+                    })
+                    .collect();
+                assert_eq!(actual, expected, "{root}{property_path}, known = {known}");
+            }
+        }
+        let declarations =
+            check_references(&[contact_catalog(&["Contact", "Contact duplicate"])], &[]);
+        assert_eq!(declarations.len(), 1);
+        assert_eq!(declarations[0].code.as_str(), codes::DUPLICATE);
         assert_eq!(
-            unknown.span.as_ref().map(|span| span.pointer.as_str()),
-            Some("/payload/objectType/properties/0/markings/0")
-        );
-    }
-
-    #[test]
-    fn link_property_references_report_exact_paths_and_duplicates() {
-        let candidate = artifact(
-            "test.links",
-            "entity",
-            &json!({
-                "entityVersion": "2.0",
-                "objectType": {
-                    "name": "test.Person",
-                    "links": [{
-                        "id": "aliases",
-                        "target": "test.Person",
-                        "cardinality": {"to": "many", "from": "many"},
-                        "properties": [{
-                            "id": "source",
-                            "type": {"kind": "text"},
-                            "markings": ["pii.contact", "pii.contact"]
-                        }]
-                    }]
-                }
-            }),
-        );
-        let extension = artifact(
-            "test.link-extension",
-            "entity",
-            &json!({
-                "entityVersion": "2.0",
-                "objectTypeExtension": {
-                    "namespace": "acme",
-                    "target": "test.Person",
-                    "links": [{
-                        "id": "acme__aliases",
-                        "target": "test.Person",
-                        "cardinality": {"to": "many", "from": "many"},
-                        "properties": [{
-                            "id": "reason",
-                            "type": {"kind": "text"},
-                            "markings": ["pii.unknown"]
-                        }]
-                    }]
-                }
-            }),
-        );
-        let catalog = contact_catalog(&["Contact"]);
-        let findings = check_references(&[candidate, extension], &[catalog]);
-
-        assert!(findings.iter().any(|finding| {
-            finding.code.as_str() == codes::DUPLICATE
-                && finding.span.as_ref().is_some_and(|span| {
-                    span.pointer == "/payload/objectType/links/0/properties/0/markings/1"
-                })
-        }));
-        assert!(findings.iter().any(|finding| {
-            finding.code.as_str() == codes::UNKNOWN
-                && finding.span.as_ref().is_some_and(|span| {
-                    span.pointer == "/payload/objectTypeExtension/links/0/properties/0/markings/0"
-                })
-        }));
-    }
-
-    #[test]
-    fn duplicate_declared_and_referenced_markings_remain_invalid() {
-        let duplicate_catalog = contact_catalog(&["Contact", "Contact duplicate"]);
-        let duplicate_reference = person_email(&["pii.contact", "pii.contact"]);
-        let declarations = check_references(&[duplicate_catalog], &[]);
-        assert!(declarations.iter().any(|finding| {
-            finding.code.as_str() == codes::DUPLICATE
-                && finding
-                    .span
-                    .as_ref()
-                    .is_some_and(|span| span.pointer == "/payload/markings/1/id")
-        }));
-
-        let catalog = contact_catalog(&["Contact"]);
-        let references = check_references(&[duplicate_reference], &[catalog]);
-        assert!(references.iter().any(|finding| {
-            finding.code.as_str() == codes::DUPLICATE
-                && finding.span.as_ref().is_some_and(|span| {
-                    span.pointer == "/payload/objectType/properties/0/markings/1"
-                })
-        }));
-        assert!(
-            references
-                .iter()
-                .all(|finding| finding.code.as_str() != codes::UNKNOWN)
+            declarations[0].span,
+            Some(crate::Span::pointer("/payload/markings/1/id"))
         );
     }
 

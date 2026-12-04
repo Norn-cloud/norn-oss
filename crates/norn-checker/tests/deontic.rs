@@ -25,101 +25,111 @@ fn obligation() -> Result<DeonticRule, serde_json::Error> {
 }
 
 #[test]
-fn lowering_preserves_every_law_slot_and_source() {
-    let rule = obligation().expect("typed fixture");
-    let lowered = lower_deontic_law(&rule).expect("supported obligation");
-    assert_eq!(lowered.law, rule.law);
-    assert_eq!(lowered.source, rule.source);
-    assert_eq!(lowered.authority_id, "sales-board");
-    assert_eq!(lowered.authority_version, "1");
+fn lowering_matches_the_closed_normative_fragment() {
+    use DeonticModality::{Obligation, Permission, Prohibition};
+    use LawLoweringRefusal as Refusal;
+    use norn_checker::deontic::{LoweredDeonticLaw, lower_theorem_candidate};
+    use norn_ir::LawTiming;
+
+    let fixture = obligation().expect("typed fixture");
+    let always = LawModality::Always {};
+    let never = LawModality::Never {};
+    let eventually = LawModality::Eventually {};
+    let until = LawModality::Until {
+        predicate: norn_ir::ZenExpression("self.ready".into()),
+    };
+    let mismatch = Some(Refusal::ModalityMismatch);
+    let permission = Some(Refusal::Permission);
+
+    // Every grade and temporal operator, with both deadline forms and without a deadline.
+    for (grade, operator, ordinary, timed) in [
+        (Obligation, always.clone(), None, None),
+        (Obligation, eventually.clone(), None, None),
+        (Obligation, never.clone(), mismatch, mismatch),
+        (Obligation, until.clone(), mismatch, mismatch),
+        (Permission, always.clone(), permission, permission),
+        (Permission, eventually.clone(), permission, permission),
+        (Permission, never.clone(), permission, permission),
+        (Permission, until.clone(), permission, permission),
+        (Prohibition, always, mismatch, mismatch),
+        (Prohibition, eventually, mismatch, mismatch),
+        (Prohibition, never, None, Some(Refusal::ProhibitionTiming)),
+        (Prohibition, until, mismatch, mismatch),
+    ] {
+        for timing in [
+            None,
+            fixture.law.timing.clone(),
+            Some(LawTiming::BeforeDeadline {
+                property: "approved_by".into(),
+            }),
+        ] {
+            let mut rule = fixture.clone();
+            rule.modality = grade;
+            rule.law.modality = operator.clone();
+            rule.law.timing = timing;
+            let is_timed = rule.law.timing.is_some();
+            let expected = LoweredDeonticLaw {
+                law: rule.law.clone(),
+                source: fixture.source.clone(),
+                authority_id: "sales-board".into(),
+                authority_version: "1".into(),
+            };
+            let refusal = if is_timed { timed } else { ordinary };
+            assert_eq!(
+                lower_deontic_law(&rule),
+                refusal.map_or_else(|| Ok(expected.clone()), Err),
+                "{rule:?}"
+            );
+            let proof_refusal = refusal.or_else(|| {
+                (is_timed || operator == (LawModality::Eventually {}))
+                    .then_some(Refusal::UnsupportedProofFragment)
+            });
+            assert_eq!(
+                lower_theorem_candidate(&rule),
+                proof_refusal.map_or(Ok(expected), Err),
+                "{rule:?}"
+            );
+        }
+    }
 }
 
 #[test]
-fn permission_is_never_misrepresented_as_a_required_action() {
-    let mut rule = obligation().expect("typed fixture");
-    rule.modality = DeonticModality::Permission;
-    assert_eq!(
-        lower_deontic_law(&rule),
-        Err(LawLoweringRefusal::Permission)
-    );
+fn no_combination_of_defeat_or_exceptions_lowers_to_an_ordinary_law() {
+    use LawLoweringRefusal::{Defeasible, ExceptionHome};
+    let fixture = obligation().expect("typed fixture");
+    let exception: norn_ir::deontic::RuleException = serde_json::from_value(json!({
+        "id":"emergency", "overrides":"sales.approve", "condition":"self.emergency == true",
+        "rationale":"Emergencies skip approval",
+        "source":{"artifactId":"sales.rules","pointer":"/rules/0/exceptions/0"}
+    }))
+    .expect("exception");
+    for (preference, on_rule, on_law, refusal) in [
+        (true, false, false, Defeasible),
+        (false, true, false, Defeasible),
+        (false, false, true, Defeasible),
+        (true, true, false, Defeasible),
+        (true, false, true, Defeasible),
+        (false, true, true, ExceptionHome),
+        (true, true, true, ExceptionHome),
+    ] {
+        let mut rule = fixture.clone();
+        if preference {
+            rule.defeated_by.push("sales.emergency".into());
+        }
+        if on_rule {
+            rule.exceptions.push(exception.clone());
+        }
+        if on_law {
+            rule.law.exceptions.push(exception.clone());
+        }
+        assert_eq!(lower_deontic_law(&rule), Err(refusal), "{rule:?}");
+    }
 }
 
 #[test]
-fn preference_and_exception_are_not_erased() {
-    let mut rule = obligation().expect("typed fixture");
-    rule.defeated_by.push("sales.emergency".into());
-    assert_eq!(
-        lower_deontic_law(&rule),
-        Err(LawLoweringRefusal::Defeasible)
-    );
-    rule.defeated_by.clear();
-    rule.exceptions.push(
-        serde_json::from_value(json!({
-            "id":"emergency", "overrides":"sales.approve", "condition":"self.emergency == true",
-            "rationale":"Emergencies skip approval",
-            "source":{"artifactId":"sales.rules","pointer":"/rules/0/exceptions/0"}
-        }))
-        .expect("exception"),
-    );
-    assert_eq!(
-        lower_deontic_law(&rule),
-        Err(LawLoweringRefusal::Defeasible)
-    );
-}
-
-#[test]
-fn prohibition_requires_never_and_no_deadline() {
-    let mut rule = obligation().expect("typed fixture");
-    rule.modality = DeonticModality::Prohibition;
-    assert_eq!(
-        lower_deontic_law(&rule),
-        Err(LawLoweringRefusal::ModalityMismatch)
-    );
-    rule.law.modality = LawModality::Never {};
-    assert_eq!(
-        lower_deontic_law(&rule),
-        Err(LawLoweringRefusal::ProhibitionTiming)
-    );
-    rule.law.timing = None;
-    assert!(lower_deontic_law(&rule).is_ok());
-}
-
-#[test]
-fn malformed_source_and_unknown_fields_are_refused() {
-    let mut rule = obligation().expect("typed fixture");
-    rule.source.bytes.as_mut().expect("range").start = 49;
-    assert_eq!(
-        lower_deontic_law(&rule),
-        Err(LawLoweringRefusal::InvalidSource)
-    );
-    let mut wire = serde_json::to_value(obligation().expect("typed fixture")).expect("wire");
-    wire["implicitOverride"] = json!(true);
-    assert!(serde_json::from_value::<DeonticRule>(wire).is_err());
-}
-
-#[test]
-fn l1_fragment_never_strengthens_eventually_or_erases_timing() {
-    use norn_checker::deontic::lower_theorem_candidate;
-    let mut rule = obligation().expect("typed fixture");
-    assert_eq!(
-        lower_theorem_candidate(&rule),
-        Err(LawLoweringRefusal::UnsupportedProofFragment)
-    );
-    rule.law.timing = None;
-    assert_eq!(
-        lower_theorem_candidate(&rule),
-        Err(LawLoweringRefusal::UnsupportedProofFragment)
-    );
-    rule.law.modality = LawModality::Always {};
-    assert_eq!(
-        lower_theorem_candidate(&rule).expect("candidate only").law,
-        rule.law
-    );
-}
-
-#[test]
-fn source_pointers_obey_rfc6901_escaping() {
-    let mut rule = obligation().expect("typed fixture");
+fn source_identity_requires_an_ordered_range_and_a_json_pointer() {
+    use norn_ir::deontic::RuleByteRange;
+    let fixture = obligation().expect("typed fixture");
     for (pointer, valid) in [
         ("", true),
         ("/rules/~0~1", true),
@@ -128,14 +138,22 @@ fn source_pointers_obey_rfc6901_escaping() {
         ("/rules/~", false),
         ("rules/0", false),
     ] {
-        rule.source.pointer = pointer.into();
-        let lowered = lower_deontic_law(&rule);
-        if valid {
-            assert_eq!(lowered.expect("valid pointer").source, rule.source);
-        } else {
-            assert_eq!(lowered, Err(LawLoweringRefusal::InvalidSource));
+        for (start, end) in [(0, 48), (48, 48), (49, 48)] {
+            let mut rule = fixture.clone();
+            rule.source.pointer = pointer.into();
+            rule.source.bytes = Some(RuleByteRange { start, end });
+            let lowered = lower_deontic_law(&rule);
+            if valid && start <= end {
+                assert_eq!(lowered.expect("valid source").source, rule.source);
+            } else {
+                assert_eq!(lowered, Err(LawLoweringRefusal::InvalidSource), "{rule:?}");
+            }
         }
     }
+
+    let mut wire = serde_json::to_value(fixture).expect("wire");
+    wire["implicitOverride"] = json!(true);
+    assert!(serde_json::from_value::<DeonticRule>(wire).is_err());
 }
 
 proptest::proptest! {

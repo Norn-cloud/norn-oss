@@ -118,137 +118,58 @@ fn constraints_on_a_registry_ref_are_left_to_the_registry() {
 }
 
 #[test]
-fn every_code_has_a_negative_case() {
-    let cases = [
-        (
-            codes::INVALID_NAME,
-            "/0/name",
-            serde_json::json!([{ "name": "Commerce.SKU", "type": { "kind": "text" } }]),
-        ),
-        (
-            codes::DUPLICATE_NAME,
-            "/1/name",
-            serde_json::json!([
+fn property_type_diagnostic_matrix() {
+    use crate::checker_fixture::diagnostic_cases;
+    use serde_json::json;
+
+    let local_type = |ty: serde_json::Value| json!([{ "name": "a.b", "type": ty }]);
+    let constrained_type = |ty: serde_json::Value, constraints: serde_json::Value| json!([{ "name": "a.b", "type": ty, "constraints": constraints }]);
+    let cases = diagnostic_cases! {
+        codes::INVALID_NAME, "/0/name" => json!([{ "name": "Commerce.SKU", "type": { "kind": "text" } }]);
+        codes::DUPLICATE_NAME, "/1/name" =>
+            json!([
                 { "name": "a.b", "type": { "kind": "text" } },
                 { "name": "a.b", "type": { "kind": "integer" } }
-            ]),
-        ),
-        (
-            codes::DUPLICATE_NAME,
-            "/0/name",
-            serde_json::json!([{ "name": "iso4217.currency_code", "type": { "kind": "text" } }]),
-        ),
-        (
-            codes::UNKNOWN_REF,
-            "/0/type/name",
-            serde_json::json!([{ "name": "a.b", "type": { "kind": "ref", "name": "a.missing" } }]),
-        ),
-        (
-            codes::SCALE_OUT_OF_RANGE,
-            "/0/type/scale",
-            serde_json::json!([{ "name": "a.b", "type": { "kind": "decimal", "scale": 29 } }]),
-        ),
-        (
-            codes::INVALID_UNIT,
-            "/0/type/unit/code",
-            serde_json::json!([{ "name": "a.b", "type": { "kind": "decimal", "scale": 2,
-                "unit": { "system": "ucum", "code": "k g" } } }]),
-        ),
-        (
-            codes::EMPTY_ENUM,
-            "/0/type/values",
-            serde_json::json!([{ "name": "a.b", "type": { "kind": "enum", "values": [] } }]),
-        ),
-        (
-            codes::INVALID_ENUM_VALUE,
-            "/0/type/values/0/value",
-            serde_json::json!([{ "name": "a.b", "type": { "kind": "enum", "values": [{ "value": " " }] } }]),
-        ),
-        (
-            codes::DUPLICATE_ENUM_VALUE,
-            "/0/type/values/1/value",
-            serde_json::json!([{ "name": "a.b", "type": { "kind": "enum",
-                "values": [{ "value": "open" }, { "value": "open" }] } }]),
-        ),
-        (
-            codes::CONSTRAINT_NOT_APPLICABLE,
-            "/0/constraints/min",
-            serde_json::json!([{ "name": "a.b", "type": { "kind": "text" }, "constraints": { "min": "1" } }]),
-        ),
-        (
-            codes::CONSTRAINT_NOT_APPLICABLE,
-            "/0/constraints/maxLength",
-            serde_json::json!([{ "name": "a.b", "type": { "kind": "enum", "values": [{ "value": "x" }] },
-                "constraints": { "maxLength": 3 } }]),
-        ),
-        (
-            codes::INVALID_BOUND,
-            "/0/constraints/max",
-            serde_json::json!([{ "name": "a.b", "type": { "kind": "decimal", "scale": 2 },
-                "constraints": { "max": "1e3" } }]),
-        ),
-        (
-            codes::BOUND_NOT_INTEGER,
-            "/0/constraints/min",
-            serde_json::json!([{ "name": "a.b", "type": { "kind": "integer" }, "constraints": { "min": "1.0" } }]),
-        ),
-        (
-            codes::BOUND_NOT_INTEGER,
-            "/0/constraints/max",
-            serde_json::json!([{ "name": "a.b", "type": { "kind": "integer" },
-                "constraints": { "max": "9223372036854775808" } }]),
-        ),
-        (
-            codes::BOUND_EXCEEDS_SCALE,
-            "/0/constraints/max",
-            serde_json::json!([{ "name": "a.b", "type": { "kind": "decimal", "scale": 2 },
-                "constraints": { "max": "10.005" } }]),
-        ),
-        (
-            // Trailing zeros carry the literal's scale, so they count.
-            codes::BOUND_EXCEEDS_SCALE,
-            "/0/constraints/min",
-            serde_json::json!([{ "name": "a.b", "type": { "kind": "decimal", "scale": 2 },
-                "constraints": { "min": "1.000" } }]),
-        ),
-        (
-            // 2^96: one past the engine's largest scale-0 decimal.
-            codes::BOUND_OUT_OF_RANGE,
-            "/0/constraints/max",
-            serde_json::json!([{ "name": "a.b", "type": { "kind": "decimal", "scale": 0 },
-                "constraints": { "max": "79228162514264337593543950336" } }]),
-        ),
-        (
-            codes::BOUND_OUT_OF_RANGE,
-            "/0/constraints/min",
-            serde_json::json!([{ "name": "a.b", "type": { "kind": "decimal", "scale": 0 },
-                "constraints": { "min": "-79228162514264337593543950336" } }]),
-        ),
-        (
-            // Within scale 28, but the mantissa exceeds 96 bits.
-            codes::BOUND_OUT_OF_RANGE,
-            "/0/constraints/max",
-            serde_json::json!([{ "name": "a.b", "type": { "kind": "decimal", "scale": 28 },
-                "constraints": { "max": "7.9228162514264337593543950336" } }]),
-        ),
-        (
-            codes::INVERTED_RANGE,
-            "/0/constraints/min",
-            serde_json::json!([{ "name": "a.b", "type": { "kind": "decimal", "scale": 2 },
-                "constraints": { "min": "10.5", "max": "10.49" } }]),
-        ),
-        (
-            codes::INVERTED_RANGE,
-            "/0/constraints/minLength",
-            serde_json::json!([{ "name": "a.b", "type": { "kind": "text" },
-                "constraints": { "minLength": 5, "maxLength": 4 } }]),
-        ),
-        (
-            codes::INVALID_PATTERN,
-            "/0/constraints/pattern",
-            serde_json::json!([{ "name": "a.b", "type": { "kind": "text" }, "constraints": { "pattern": "([a-z" } }]),
-        ),
-    ];
+            ]);
+        codes::DUPLICATE_NAME, "/0/name" => json!([{ "name": "iso4217.currency_code", "type": { "kind": "text" } }]);
+        codes::UNKNOWN_REF, "/0/type/name" => local_type(json!({ "kind": "ref", "name": "a.missing" }));
+        codes::SCALE_OUT_OF_RANGE, "/0/type/scale" => local_type(json!({ "kind": "decimal", "scale": 29 }));
+        codes::INVALID_UNIT, "/0/type/unit/code" =>
+            local_type(json!({ "kind": "decimal", "scale": 2,
+                "unit": { "system": "ucum", "code": "k g" } }));
+        codes::EMPTY_ENUM, "/0/type/values" => local_type(json!({ "kind": "enum", "values": [] }));
+        codes::INVALID_ENUM_VALUE, "/0/type/values/0/value" => local_type(json!({ "kind": "enum", "values": [{ "value": " " }] }));
+        codes::DUPLICATE_ENUM_VALUE, "/0/type/values/1/value" =>
+            local_type(json!({ "kind": "enum",
+                "values": [{ "value": "open" }, { "value": "open" }] }));
+        codes::CONSTRAINT_NOT_APPLICABLE, "/0/constraints/min" => constrained_type(json!({ "kind": "text" }), json!({ "min": "1" }));
+        codes::CONSTRAINT_NOT_APPLICABLE, "/0/constraints/maxLength" =>
+            constrained_type(json!({ "kind": "enum", "values": [{ "value": "x" }] }), json!({ "maxLength": 3 }));
+        codes::INVALID_BOUND, "/0/constraints/max" =>
+            constrained_type(json!({ "kind": "decimal", "scale": 2 }), json!({ "max": "1e3" }));
+        codes::BOUND_NOT_INTEGER, "/0/constraints/min" => constrained_type(json!({ "kind": "integer" }), json!({ "min": "1.0" }));
+        codes::BOUND_NOT_INTEGER, "/0/constraints/max" =>
+            constrained_type(json!({ "kind": "integer" }), json!({ "max": "9223372036854775808" }));
+        codes::BOUND_EXCEEDS_SCALE, "/0/constraints/max" =>
+            constrained_type(json!({ "kind": "decimal", "scale": 2 }), json!({ "max": "10.005" }));
+        // Trailing zeros carry the literal's scale, so they count.
+        codes::BOUND_EXCEEDS_SCALE, "/0/constraints/min" =>
+            constrained_type(json!({ "kind": "decimal", "scale": 2 }), json!({ "min": "1.000" }));
+        // 2^96: one past the engine's largest scale-0 decimal.
+        codes::BOUND_OUT_OF_RANGE, "/0/constraints/max" =>
+            constrained_type(json!({ "kind": "decimal", "scale": 0 }), json!({ "max": "79228162514264337593543950336" }));
+        codes::BOUND_OUT_OF_RANGE, "/0/constraints/min" =>
+            constrained_type(json!({ "kind": "decimal", "scale": 0 }), json!({ "min": "-79228162514264337593543950336" }));
+        // Within scale 28, but the mantissa exceeds 96 bits.
+        codes::BOUND_OUT_OF_RANGE, "/0/constraints/max" =>
+            constrained_type(json!({ "kind": "decimal", "scale": 28 }), json!({ "max": "7.9228162514264337593543950336" }));
+        codes::INVERTED_RANGE, "/0/constraints/min" =>
+            constrained_type(json!({ "kind": "decimal", "scale": 2 }), json!({ "min": "10.5", "max": "10.49" }));
+        codes::INVERTED_RANGE, "/0/constraints/minLength" =>
+            constrained_type(json!({ "kind": "text" }), json!({ "minLength": 5, "maxLength": 4 }));
+        codes::INVALID_PATTERN, "/0/constraints/pattern" =>
+            constrained_type(json!({ "kind": "text" }), json!({ "pattern": "([a-z" }));
+    };
     for (code, pointer, value) in cases {
         assert_eq!(
             findings(&value),

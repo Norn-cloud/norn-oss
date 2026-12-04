@@ -630,130 +630,98 @@ fn assert_distinct_challenges(left: &Challenge, right: &Challenge) {
     );
 }
 
-#[test]
-fn non_nfc_expressions_are_admitted_and_exact_protected_identities_stay_distinct() {
-    for (composed, decomposed, escaped) in [
-        ("é", "e\u{301}", r"e\u0301"),
-        ("أ", "ا\u{654}", r"\u0627\u0654"),
-    ] {
-        for (index, path) in [
-            (3, "/payload/response/expression"),
-            (3, "/payload/condition"),
-            (1, "/payload/objectType/invariants/0/expression"),
-        ] {
-            let mut documents = pool();
-            if path == "/payload/condition" {
-                documents[index]["payload"]["condition"] = json!(format!("len('{composed}') == 2"));
-            } else {
-                *documents[index].pointer_mut(path).expect("expression") =
-                    json!(format!("len('{composed}') == 2"));
-            }
-            let raw = serde_json::to_string(&documents).expect("source");
-            let changed_raw = raw.replace(composed, decomposed);
-            let changed_documents: Vec<Value> =
-                serde_json::from_str(&changed_raw).expect("changed documents");
-            let original_artifact: norn_ir::ArtifactEnvelope =
-                serde_json::from_value(documents[index].clone()).expect("typed");
-            let changed_artifact: norn_ir::ArtifactEnvelope =
-                serde_json::from_value(changed_documents[index].clone()).expect("typed");
-            // Ordinary Norn1 identities still normalize; protected identities must
-            // distinguish literal bytes even when the ordinary hashes are equal.
-            assert_eq!(
-                norn_checker::ArtifactRef::of(&original_artifact).expect("ordinary"),
-                norn_checker::ArtifactRef::of(&changed_artifact).expect("ordinary")
-            );
-            for in_base in [false, true] {
-                let initial = source_in_layer(&raw, in_base);
-                let authority = approve(&initial);
-                let original = authority
-                    .challenge(&initial, &BTreeSet::new())
-                    .expect("ordinarily admitted challenge");
-                let mut previous: Option<Challenge> = None;
-                // Literal and JSON-escaped non-NFC text both pass independent
-                // base admission / layered candidate admission, not just parsing.
-                for text in [
-                    changed_raw.clone(),
-                    changed_raw.replace(decomposed, escaped),
-                ] {
-                    let changed_source = source_in_layer(&text, in_base);
-                    assert_eq!(
-                        authority.challenge(&changed_source, &BTreeSet::new()),
-                        Err(ChallengeError::LawChanged)
-                    );
-                    let changed = approve(&changed_source)
-                        .challenge(&changed_source, &BTreeSet::new())
-                        .expect("ordinarily admitted non-NFC challenge");
-                    assert_ne!(
-                        original.body()["exactSourceDigest"],
-                        changed.body()["exactSourceDigest"]
-                    );
-                    assert_ne!(
-                        original.body()["closure"][&original_artifact.artifact_id],
-                        changed.body()["closure"][&original_artifact.artifact_id]
-                    );
-                    assert_distinct_challenges(&original, &changed);
-                    if let Some(previous) = &previous {
-                        // Escaping changes document bytes, not the decoded artifact.
-                        assert_eq!(previous.body()["closure"], changed.body()["closure"]);
-                        assert_ne!(
-                            previous.body()["exactSourceDigest"],
-                            changed.body()["exactSourceDigest"]
-                        );
-                        assert_distinct_challenges(previous, &changed);
-                    }
-                    previous = Some(changed);
-                }
-            }
-        }
-    }
-}
-
-#[test]
-fn nested_unicode_keys_and_values_are_ordinarily_admitted_in_both_layers() {
-    let mut documents = pool();
-    // Use the existing importer metadata surface; an object default for the
-    // fixture's Boolean property would not be an ordinarily admitted example.
-    documents[0]["payload"]["extensions"] =
-        json!({"test.unicode/0.1.0":{"é":{"nested":[{"أ":"أ"}]}}});
-    let raw = serde_json::to_string(&documents).expect("source");
+fn assert_protected_literal_encodings(
+    artifact_id: &str,
+    original: &str,
+    edited: &str,
+    escaped: &str,
+) {
     for in_base in [false, true] {
-        let initial = source_in_layer(&raw, in_base);
-        let authority = approve(&initial);
+        let source = source_in_layer(original, in_base);
+        let authority = approve(&source);
         let original = authority
-            .challenge(&initial, &BTreeSet::new())
-            .expect("ordinarily admitted metadata");
-        let decomposed = raw.replace('é', "e\u{301}").replace('أ', "ا\u{654}");
-        let mut previous: Option<Challenge> = None;
-        for text in [
-            decomposed.clone(),
-            decomposed
-                .replace("e\u{301}", r"e\u0301")
-                .replace("ا\u{654}", r"\u0627\u0654"),
-        ] {
-            let changed_source = source_in_layer(&text, in_base);
+            .challenge(&source, &BTreeSet::new())
+            .expect("original");
+        let read = |text| {
+            let changed_source = source_in_layer(text, in_base);
             assert_eq!(
                 authority.challenge(&changed_source, &BTreeSet::new()),
                 Err(ChallengeError::LawChanged)
             );
             let changed = approve(&changed_source)
                 .challenge(&changed_source, &BTreeSet::new())
-                .expect("ordinarily admitted non-NFC keys and values");
-            assert_ne!(
-                original.body()["closure"]["erpnext.SalesOrder.entity"],
-                changed.body()["closure"]["erpnext.SalesOrder.entity"]
-            );
+                .expect("new challenge");
             assert_ne!(
                 original.body()["exactSourceDigest"],
                 changed.body()["exactSourceDigest"]
             );
+            assert_ne!(
+                original.body()["closure"][artifact_id],
+                changed.body()["closure"][artifact_id]
+            );
             assert_distinct_challenges(&original, &changed);
-            if let Some(previous) = &previous {
-                assert_eq!(previous.body()["closure"], changed.body()["closure"]);
-                assert_distinct_challenges(previous, &changed);
-            }
-            previous = Some(changed);
+            changed
+        };
+        let literal = read(edited);
+        let escaped = read(escaped);
+        assert_eq!(
+            literal.body()["closure"],
+            escaped.body()["closure"],
+            "same decoded artifacts"
+        );
+        assert_ne!(
+            literal.body()["exactSourceDigest"],
+            escaped.body()["exactSourceDigest"],
+            "different source bytes"
+        );
+        assert_distinct_challenges(&literal, &escaped);
+    }
+}
+
+#[test]
+fn protecting_expressions_and_nested_metadata_preserves_exact_unicode_in_each_layer() {
+    for (composed, decomposed, escaped) in [
+        ("é", "e\u{301}", r"e\u0301"),
+        ("أ", "ا\u{654}", r"\u0627\u0654"),
+    ] {
+        for (index, parent, field) in [
+            (3, "/payload/response", "expression"),
+            (3, "/payload", "condition"),
+            (1, "/payload/objectType/invariants/0", "expression"),
+        ] {
+            let mut documents = pool();
+            documents[index]
+                .pointer_mut(parent)
+                .expect("expression parent")[field] = json!(format!("len('{composed}') == 2"));
+            let raw = serde_json::to_string(&documents).expect("source");
+            let edited = raw.replace(composed, decomposed);
+            let changed: Vec<Value> = serde_json::from_str(&edited).expect("changed documents");
+            let [original, changed] = [&documents[index], &changed[index]].map(|wire| {
+                serde_json::from_value::<norn_ir::ArtifactEnvelope>(wire.clone())
+                    .expect("typed artifact")
+            });
+            assert_eq!(
+                norn_checker::ArtifactRef::of(&original).expect("ordinary"),
+                norn_checker::ArtifactRef::of(&changed).expect("ordinary")
+            );
+            assert_protected_literal_encodings(
+                &original.artifact_id,
+                &raw,
+                &edited,
+                &edited.replace(decomposed, escaped),
+            );
         }
     }
+
+    let mut documents = pool();
+    documents[0]["payload"]["extensions"] =
+        json!({"test.unicode/0.1.0":{"é":{"nested":[{"أ":"أ"}]}}});
+    let raw = serde_json::to_string(&documents).expect("source");
+    let edited = raw.replace('é', "e\u{301}").replace('أ', "ا\u{654}");
+    let escaped = edited
+        .replace("e\u{301}", r"e\u0301")
+        .replace("ا\u{654}", r"\u0627\u0654");
+    assert_protected_literal_encodings("erpnext.SalesOrder.entity", &raw, &edited, &escaped);
 }
 
 #[test]

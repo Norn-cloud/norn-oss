@@ -3,6 +3,15 @@ use std::collections::BTreeSet;
 use norn_checker::{Diagnostic, EntityArtifactSetContext, check_artifact_set};
 use norn_ir::ArtifactEnvelope;
 
+/// Keep the expected code and source pointer beside each invalid fixture.
+macro_rules! diagnostic_cases {
+    ($($code:expr, $pointer:literal => $fixture:expr;)*) => {
+        [$(($code, $pointer, $fixture)),*]
+    };
+}
+
+pub(crate) use diagnostic_cases;
+
 pub(crate) fn check_set(pool: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<Diagnostic> {
     check_artifact_set(
         pool,

@@ -644,46 +644,41 @@ fn interface_case(
     (artifact, base)
 }
 
-#[test]
-fn law_interface_and_empty_validate_the_declared_contract_without_vacuous_evidence() {
-    for implemented in [false, true] {
-        let (artifact, base) = interface_case(implemented, "self.total_amount >= 0");
-        let wire = serde_json::to_value(&artifact).expect("wire");
-        assert_eq!(run(vec![wire.clone()], &base).len(), 0);
-        assert_eq!(serde_json::to_value(&artifact).expect("original law"), wire);
-        let (invalid, base) = interface_case(implemented, "self.implementation_only >= 0");
-        assert!(
-            run(vec![serde_json::to_value(invalid).expect("wire")], &base)
-                .contains(&codes::PREDICATE_TYPE.to_owned())
-        );
-    }
-}
-
-#[test]
-fn law_interface_missing_subject_and_unpinned_contract_refuse() {
-    let (mut artifact, _) = interface_case(false, "self.total_amount >= 0");
-    artifact.dependencies.clear();
-    assert!(
-        run(vec![serde_json::to_value(&artifact).expect("wire")], &[])
-            .contains(&codes::UNKNOWN_BINDING.to_owned())
-    );
-    let (_, base) = interface_case(false, "self.total_amount >= 0");
-    artifact.dependencies.clear();
-    assert!(
-        run(vec![serde_json::to_value(artifact).expect("wire")], &base)
-            .contains(&codes::UNKNOWN_BINDING.to_owned())
-    );
-}
-
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(32))]
     #[test]
-    fn law_empty_generated_undeclared_members_cannot_escape_declaration_check(name in "[a-z]{1,12}") {
-        let expression = format!("self.{name}_missing >= 0");
-        let (artifact, base) = interface_case(false, &expression);
-        proptest::prop_assert!(run(vec![serde_json::to_value(artifact).expect("wire")], &base).contains(&codes::PREDICATE_TYPE.to_owned()));
+    fn interface_declaration_bounds_the_law_even_with_no_implementers(name in "[a-z]{1,12}") {
+        let missing = format!("self.{name}_missing >= 0");
+        for implemented in [false, true] {
+            for (expression, admitted) in [
+                ("self.total_amount >= 0", true),
+                ("self.implementation_only >= 0", false),
+                (missing.as_str(), false),
+            ] {
+                let (law, base) = interface_case(implemented, expression);
+                let wire = serde_json::to_value(&law).expect("wire");
+                let findings = run(vec![wire.clone()], &base);
+                if admitted {
+                    proptest::prop_assert_eq!(findings, Vec::<String>::new());
+                    proptest::prop_assert_eq!(serde_json::to_value(&law).expect("original law"), wire);
+                } else {
+                    proptest::prop_assert!(findings.contains(&codes::PREDICATE_TYPE.to_owned()));
+                }
+            }
+        }
     }
 }
+
+#[test]
+fn law_interface_contract_has_to_exist_and_be_pinned() {
+    let (mut law, base) = interface_case(false, "self.total_amount >= 0");
+    law.dependencies.clear();
+    let wire = serde_json::to_value(law).expect("wire");
+    for artifacts in [base.as_slice(), &[]] {
+        assert!(run(vec![wire.clone()], artifacts).contains(&codes::UNKNOWN_BINDING.to_owned()));
+    }
+}
+
 fn run(values: Vec<Value>, base: &[ArtifactEnvelope]) -> Vec<String> {
     diagnostics(values, base)
         .into_iter()
