@@ -649,7 +649,7 @@ fn run_upload_step(
                 if let Some(obj) = wire.as_object_mut() {
                     obj.insert("size".to_owned(), Value::from(kept.size));
                 }
-                RuntimeValue::from_json_text(&wire.to_string()).map_err(Refusal::host)
+                RuntimeValue::from_json_text(wire.to_string()).map_err(Refusal::host)
             }
         });
     check_upload_result(result.as_ref(), &step.expect)?;
