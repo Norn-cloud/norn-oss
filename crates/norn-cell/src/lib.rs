@@ -186,3 +186,8 @@ pub fn builtin_registered(function_id: &str, version: u32) -> bool {
 pub mod workers;
 
 mod read_envelope;
+
+#[cfg(feature = "native")]
+mod sqlite_introspect;
+#[cfg(feature = "native")]
+pub use sqlite_introspect::{SqliteColumn, SqliteForeignKey, SqliteTable, inspect_sqlite};
