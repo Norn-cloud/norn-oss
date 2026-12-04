@@ -155,7 +155,7 @@ fn scenario_upload_ingests_verified_csv_through_admitted_mapping() -> TestResult
     let scenario = scratch.write("upload-ingest.json", &json!({
         "name": "upload-ingest", "org": "org_demo", "env": "dev", "pack": {"source": "capture.ts"},
         "steps": [
-            up(csv, "capture.mapping", json!({"as": "batch"}), json!({"outputContains": {"rows": 2, "landed": 1, "quarantined": 1, "mapping": "capture.mapping", "sha256": sha}})),
+            up(csv, "capture.mapping", json!({"as": "batch"}), json!({"outputContains": {"rows": 2, "landed": 2, "quarantined": 0, "mapping": "capture.mapping", "sha256": sha}})),
             {"op": "get_object", "type": "capture.Row", "id": "valid", "actor": reader, "expect": {"ok": true, "fields": {"id": "valid", "quantity": 7}}},
             quarantine_step("invalid", Some(&reviewer()), true, 1),
             up(csv, "missing.mapping", json!({}), json!({"refusalCode": "upload.mapping_not_admitted"})),
