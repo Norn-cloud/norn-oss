@@ -12,7 +12,8 @@ use norn_ir::{RuntimeObject, RuntimeValue};
 use super::pack::{PackInput, read_runtime_json_file};
 use super::scenario::{
     ActionStep, ApplyStep, AssertQuarantineStep, DefsStep, GetObjectStep, ListObjectsStep,
-    PlanStep, RetainReceiptStep, Scenario, ScenarioStep, StepScope, TestArgs,
+    PlanStep, RetainReceiptStep, Scenario, ScenarioStep, StepScope, TestArgs, UploadFixture,
+    UploadStep,
 };
 use super::scenario_assert::StepExpect;
 
@@ -28,6 +29,7 @@ const VALID_STEP_OPS: &[&str] = &[
     "get_object",
     "list_objects",
     "retain_function_receipt",
+    "upload",
     "observation",
     "assert_quarantine",
     "assert_invariant",
@@ -267,6 +269,7 @@ pub(super) fn parse_step(
         "get_object" => parse_get_object_step(obj, ctx),
         "list_objects" => parse_list_objects_step(obj, ctx),
         "retain_function_receipt" => parse_retain_step(obj, ctx),
+        "upload" => parse_upload_step(obj, ctx),
         other => {
             let suggestion = suggest_step_op(other)
                 .map_or_else(String::new, |cand| format!(" (did you mean `{cand}`?)"));
@@ -378,6 +381,7 @@ fn parse_action_step(obj: &RuntimeObject, ctx: &str) -> Result<ScenarioStep, Str
         "version",
         "input",
         "receiptInputs",
+        "uploadInputs",
         "expect",
     ];
     reject_unknown_keys(obj, &allowed, ctx)?;
@@ -389,6 +393,21 @@ fn parse_action_step(obj: &RuntimeObject, ctx: &str) -> Result<ScenarioStep, Str
             None => Err(format!(
                 "{ctx}: `receiptInputs.{field}` must name a receipt bound by `as` in an earlier retain_function_receipt step"
             )),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let upload_inputs = opt_object(obj, "uploadInputs", ctx)?
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(field, reference)| {
+            let reference = reference.as_str().filter(|reference| {
+                reference.rsplit_once('.').is_some_and(|(name, property)| {
+                    !name.is_empty() && matches!(property, "uploadId" | "sha256" | "size")
+                })
+            }).ok_or_else(|| format!("{ctx}: `uploadInputs.{field}` must name a bound upload and one of uploadId, sha256, or size"))?;
+            if receipt_inputs.iter().any(|(receipt_field, _)| receipt_field == &field) {
+                return Err(format!("{ctx}: input field `{field}` is also in receiptInputs"));
+            }
+            Ok((field, reference.to_owned()))
         })
         .collect::<Result<Vec<_>, _>>()?;
     let input = obj.get("input").cloned().ok_or_else(|| {
@@ -414,7 +433,69 @@ fn parse_action_step(obj: &RuntimeObject, ctx: &str) -> Result<ScenarioStep, Str
         version: opt_u64(obj, "version", ctx)?,
         input,
         receipt_inputs,
+        upload_inputs,
         expect: parse_expect(obj, &expect_keys, ctx)?,
+    })))
+}
+
+fn parse_upload_step(obj: &RuntimeObject, ctx: &str) -> Result<ScenarioStep, String> {
+    reject_unknown_keys(
+        obj,
+        &[
+            "op",
+            "actor",
+            "org",
+            "env",
+            "fileName",
+            "contentType",
+            "sha256",
+            "text",
+            "base64",
+            "file",
+            "as",
+            "expect",
+        ],
+        ctx,
+    )?;
+    let fixture = match (
+        opt_string(obj, "text", ctx)?,
+        opt_string(obj, "base64", ctx)?,
+        opt_string(obj, "file", ctx)?,
+    ) {
+        (Some(text), None, None) => UploadFixture::Text(text),
+        (None, Some(encoded), None) => UploadFixture::Base64(encoded),
+        (None, None, Some(path)) => UploadFixture::File(PathBuf::from(path)),
+        _ => {
+            return Err(format!(
+                "{ctx}: upload needs exactly one of `text`, `base64` or `file`"
+            ));
+        }
+    };
+    let sha256 = req_string(obj, "sha256", ctx)?;
+    if sha256.len() != 64
+        || !sha256
+            .bytes()
+            .all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err(format!("{ctx}: `sha256` must be 64 lowercase hex digits"));
+    }
+    let bind = opt_string(obj, "as", ctx)?;
+    if bind.as_deref() == Some("") {
+        return Err(format!("{ctx}: upload binding `as` must be nonempty"));
+    }
+    Ok(ScenarioStep::Upload(Box::new(UploadStep {
+        actor: parse_opt_actor(obj, ctx)?,
+        scope: parse_step_scope(obj, ctx)?,
+        file_name: req_string(obj, "fileName", ctx)?,
+        content_type: req_string(obj, "contentType", ctx)?,
+        fixture,
+        sha256,
+        bind,
+        expect: parse_expect(
+            obj,
+            &["ok", "refusalCode", "diagnosticCode", "outputContains"],
+            ctx,
+        )?,
     })))
 }
 

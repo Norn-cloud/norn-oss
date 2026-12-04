@@ -171,9 +171,11 @@ impl ExploreRunner for Runner {
         let pack = match parse(self.root(), step)? {
             ScenarioStep::Plan(plan) => Some(plan.pack),
             ScenarioStep::Apply(apply) => Some(apply.pack),
-            ScenarioStep::Action(action) if !action.receipt_inputs.is_empty() => {
+            ScenarioStep::Action(action)
+                if !action.receipt_inputs.is_empty() || !action.upload_inputs.is_empty() =>
+            {
                 return Err(Refusal::invalid(
-                    "explore actions do not bind fixture receipts",
+                    "explore actions do not bind fixture receipts or uploads",
                 ));
             }
             ScenarioStep::Action(_)
@@ -182,6 +184,7 @@ impl ExploreRunner for Runner {
             | ScenarioStep::ListObjects(_)
             | ScenarioStep::Defs(_)
             | ScenarioStep::RetainFunctionReceipt(_)
+            | ScenarioStep::Upload(_)
             | ScenarioStep::Observation { .. }
             | ScenarioStep::AssertQuarantine(_)
             | ScenarioStep::AssertInvariant { .. } => None,
@@ -302,6 +305,7 @@ fn run_step(
         }
         ScenarioStep::Defs(_)
         | ScenarioStep::RetainFunctionReceipt(_)
+        | ScenarioStep::Upload(_)
         | ScenarioStep::Observation { .. }
         | ScenarioStep::AssertQuarantine(_)
         | ScenarioStep::AssertInvariant { .. } => Err(Refusal::invalid("unsupported explore step")),

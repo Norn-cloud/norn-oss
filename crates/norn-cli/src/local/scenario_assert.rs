@@ -271,6 +271,24 @@ pub(super) fn check_receipt_result(
     }
 }
 
+pub(super) fn check_upload_result(
+    result: Result<&RuntimeValue, &Refusal>,
+    expect: &StepExpect,
+) -> Result<(), String> {
+    match result {
+        Err(refusal) => check_refusal(refusal, expect),
+        Ok(metadata) => {
+            reject_unexpected_success(expect)?;
+            if let Some(expected) = &expect.output_contains
+                && let Some(diff) = object_contains(metadata, expected)
+            {
+                return Err(diff);
+            }
+            Ok(())
+        }
+    }
+}
+
 pub(super) fn check_action_result(
     result: Result<ActionAnswer, Refusal>,
     expect: &StepExpect,

@@ -190,6 +190,16 @@ fn runtime_step_schemas() -> Vec<Value> {
                         "description": "Input field to the digest of a receipt bound by `as` in an earlier retain_function_receipt step."
                     }),
                 ),
+                (
+                    "uploadInputs",
+                    json!({
+                        "type": "object",
+                        "additionalProperties": {
+                            "type": "string", "pattern": "^.+\\.(uploadId|sha256|size)$"
+                        },
+                        "description": "Input field to an earlier upload's metadata, e.g. fixture.uploadId."
+                    }),
+                ),
             ],
             &["op", "actionId", "idempotencyKey", "input"],
             &[
@@ -230,7 +240,49 @@ fn runtime_step_schemas() -> Vec<Value> {
             ],
         ),
         retain_step_schema(),
+        upload_step_schema(),
     ]
+}
+
+fn upload_step_schema() -> Value {
+    let mut step = step_schema(
+        "upload",
+        &[
+            ("fileName", json!({ "type": "string" })),
+            ("contentType", json!({ "type": "string" })),
+            (
+                "sha256",
+                json!({ "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Expected SHA-256 of the fixture bytes." }),
+            ),
+            (
+                "text",
+                json!({ "type": "string", "description": "Inline UTF-8 bytes." }),
+            ),
+            (
+                "base64",
+                json!({ "type": "string", "contentEncoding": "base64" }),
+            ),
+            (
+                "file",
+                json!({ "type": "string", "description": "Regular file relative to the scenario directory. Symlinks and parent traversal are refused." }),
+            ),
+            (
+                "as",
+                json!({ "type": "string", "minLength": 1, "description": "Bind uploadId, sha256 and size for later uploadInputs." }),
+            ),
+        ],
+        &["op", "fileName", "contentType", "sha256"],
+        &[("outputContains", json!({ "type": "object" }))],
+    );
+    if let Some(obj) = step.as_object_mut() {
+        obj.insert(
+            "oneOf".to_owned(),
+            json!([
+                { "required": ["text"] }, { "required": ["base64"] }, { "required": ["file"] }
+            ]),
+        );
+    }
+    step
 }
 
 fn retain_step_schema() -> Value {

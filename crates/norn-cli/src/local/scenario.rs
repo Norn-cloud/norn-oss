@@ -4,14 +4,17 @@
 //! `ManualClock` (never wall-clock time) and fail-closed authorization.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
+use base64::Engine as _;
 use clap::Args;
 use norn_api::actions::ActionQuery;
 use norn_api::local_cell::{FixtureDispatch, LocalActor, LocalCell, ScenarioCell};
 use norn_api::object_query::ObjectQueryParams;
+use norn_api::refusal::Refusal;
 use norn_api::routes::DefinitionsQuery;
 use norn_api::scope::ScopeQuery;
+use norn_api::uploads::{MAX_OBJECT_BYTES, check_upload_size};
 use norn_ir::{RuntimeObject, RuntimeValue};
 use serde_json::Value;
 
@@ -24,7 +27,7 @@ use super::pack::{
 use super::scenario_assert::{
     StepExpect, check_action_result, check_apply_result, check_defs_result,
     check_get_object_result, check_list_objects_result, check_plan_result, check_receipt_result,
-    render_json_summary, render_text_summary, step_report_entry,
+    check_upload_result, render_json_summary, render_text_summary, step_report_entry,
 };
 use super::scenario_parse::{load_scenario, parse_scenario};
 use super::scenario_schema::scenario_json_schema;
@@ -91,6 +94,26 @@ pub(super) struct ActionStep {
     pub(super) version: Option<u64>,
     pub(super) input: RuntimeValue,
     pub(super) receipt_inputs: Vec<(String, String)>,
+    pub(super) upload_inputs: Vec<(String, String)>,
+    pub(super) expect: StepExpect,
+}
+
+#[derive(Debug)]
+pub(super) enum UploadFixture {
+    Text(String),
+    Base64(String),
+    File(PathBuf),
+}
+
+#[derive(Debug)]
+pub(super) struct UploadStep {
+    pub(super) actor: Option<LocalActor>,
+    pub(super) scope: StepScope,
+    pub(super) fixture: UploadFixture,
+    pub(super) file_name: String,
+    pub(super) content_type: String,
+    pub(super) sha256: String,
+    pub(super) bind: Option<String>,
     pub(super) expect: StepExpect,
 }
 
@@ -147,6 +170,7 @@ pub(super) enum ScenarioStep {
     GetObject(Box<GetObjectStep>),
     ListObjects(Box<ListObjectsStep>),
     RetainFunctionReceipt(Box<RetainReceiptStep>),
+    Upload(Box<UploadStep>),
     /// Trusted fixture input; facts are always derived by the retained mapping.
     Observation {
         observed: RuntimeValue,
@@ -162,7 +186,11 @@ pub(super) enum ScenarioStep {
     },
 }
 
-type Receipts = BTreeMap<String, String>;
+#[derive(Default)]
+struct Bindings {
+    receipts: BTreeMap<String, String>,
+    uploads: BTreeMap<String, RuntimeValue>,
+}
 
 // One literal per line: the contract lexer and its line-regex cross-check (scripts/ci) must
 // agree, and a dotted action id inside a multi-line raw string reads as a code to the regex.
@@ -442,6 +470,7 @@ fn confine_scenario_paths(scenario: &mut Scenario, workspace_root: &Path) -> Res
             | ScenarioStep::GetObject(_)
             | ScenarioStep::ListObjects(_)
             | ScenarioStep::RetainFunctionReceipt(_)
+            | ScenarioStep::Upload(_)
             | ScenarioStep::Observation { .. }
             | ScenarioStep::AssertQuarantine(_)
             | ScenarioStep::AssertInvariant { .. } => {}
@@ -475,12 +504,12 @@ fn run_scenario(scenario: &Scenario) -> Result<ScenarioOutcome, String> {
         cell.grant_function_authorities(&scenario.function_authorities)
             .map_err(|refusal| format!("{}: {}", scenario.name, super::format_refusal(&refusal)))?;
     }
-    let mut receipts = Receipts::new();
+    let mut bindings = Bindings::default();
     let mut reports = Vec::with_capacity(scenario.steps.len());
     let mut all_ok = true;
     for (idx, step) in scenario.steps.iter().enumerate() {
         let op = step_op_name(step);
-        match execute_step(&cell, scenario, step, &mut receipts) {
+        match execute_step(&cell, scenario, step, &mut bindings) {
             Ok(Ok(())) => reports.push(step_report_entry(idx, op, true, None)),
             Ok(Err(assertion_err)) => {
                 all_ok = false;
@@ -508,6 +537,7 @@ const fn step_op_name(step: &ScenarioStep) -> &'static str {
         ScenarioStep::GetObject(_) => "get_object",
         ScenarioStep::ListObjects(_) => "list_objects",
         ScenarioStep::RetainFunctionReceipt(_) => "retain_function_receipt",
+        ScenarioStep::Upload(_) => "upload",
         ScenarioStep::Observation { .. } => "observation",
         ScenarioStep::AssertQuarantine(_) => "assert_quarantine",
         ScenarioStep::AssertInvariant { .. } => "assert_invariant",
@@ -536,7 +566,7 @@ fn execute_step(
     cell: &ScenarioCell,
     scenario: &Scenario,
     step: &ScenarioStep,
-    receipts: &mut Receipts,
+    bindings: &mut Bindings,
 ) -> Result<Result<(), String>, String> {
     match step {
         ScenarioStep::Observation {
@@ -567,37 +597,141 @@ fn execute_step(
         ScenarioStep::Defs(s) => Ok(run_defs_step(cell, scenario, s)),
         ScenarioStep::Plan(s) => run_plan_step(cell, scenario, s),
         ScenarioStep::Apply(s) => run_apply_step(cell, scenario, s),
-        ScenarioStep::Action(s) => run_action_step(cell, scenario, s, receipts),
+        ScenarioStep::Action(s) => run_action_step(cell, scenario, s, bindings),
         ScenarioStep::GetObject(s) => Ok(run_get_object_step(cell, scenario, s)),
         ScenarioStep::ListObjects(s) => Ok(run_list_objects_step(cell, scenario, s)),
-        ScenarioStep::RetainFunctionReceipt(s) => Ok(run_retain_step(cell, s, receipts)),
+        ScenarioStep::RetainFunctionReceipt(s) => Ok(run_retain_step(cell, s, bindings)),
+        ScenarioStep::Upload(s) => Ok(run_upload_step(cell, scenario, s, bindings)),
     }
 }
 
 fn run_retain_step(
     cell: &ScenarioCell,
     step: &RetainReceiptStep,
-    receipts: &mut Receipts,
+    bindings: &mut Bindings,
 ) -> Result<(), String> {
     let retained = cell.retain_fixture_receipt(&step.dispatch);
     if let (Ok(digest), Some(name)) = (&retained, &step.bind) {
-        receipts.insert(name.clone(), digest.clone());
+        bindings.receipts.insert(name.clone(), digest.clone());
     }
     check_receipt_result(retained, &step.expect)
 }
 
-fn with_receipts(step: &ActionStep, receipts: &Receipts) -> Result<RuntimeValue, String> {
-    if step.receipt_inputs.is_empty() {
+fn run_upload_step(
+    cell: &ScenarioCell,
+    scenario: &Scenario,
+    step: &UploadStep,
+    bindings: &mut Bindings,
+) -> Result<(), String> {
+    let scope = step_scope_query(scenario, &step.scope);
+    let result = cell
+        .retain_fixture_upload(
+            &scope,
+            step.actor.as_ref(),
+            (&step.file_name, &step.content_type, &step.sha256),
+            || read_upload_fixture(&step.fixture, &scenario.source_path),
+        )
+        .map(|kept| {
+            norn_ir::runtime_object! {
+                "uploadId" => kept.upload_id,
+                "sha256" => kept.sha256,
+                "size" => kept.size,
+            }
+        });
+    check_upload_result(result.as_ref(), &step.expect)?;
+    if let (Ok(metadata), Some(name)) = (result, &step.bind) {
+        bindings.uploads.insert(name.clone(), metadata);
+    }
+    Ok(())
+}
+
+fn read_upload_fixture(fixture: &UploadFixture, scenario_path: &Path) -> Result<Vec<u8>, Refusal> {
+    match fixture {
+        UploadFixture::Text(text) => {
+            check_upload_size(u64::try_from(text.len()).unwrap_or(u64::MAX))?;
+            Ok(text.as_bytes().to_vec())
+        }
+        UploadFixture::Base64(text) => {
+            let len = u64::try_from(text.len()).unwrap_or(u64::MAX);
+            let max_encoded = MAX_OBJECT_BYTES.div_ceil(3).saturating_mul(4);
+            // Bound the allocation before decoding, then check the actual decoded size at intake.
+            if len > max_encoded {
+                check_upload_size(len)?;
+            }
+            base64::engine::general_purpose::STANDARD
+                .decode(text)
+                .map_err(|error| Refusal::invalid(format!("invalid fixture base64: {error}")))
+        }
+        UploadFixture::File(path) => {
+            if path.file_name().is_none()
+                || path
+                    .components()
+                    .any(|component| !matches!(component, Component::Normal(_) | Component::CurDir))
+            {
+                return Err(Refusal::invalid(
+                    "fixture path must stay relative to the scenario directory",
+                ));
+            }
+            let base = scenario_path.parent().unwrap_or_else(|| Path::new("."));
+            read_upload_file(&base.join(path))
+        }
+    }
+}
+
+#[cfg(unix)]
+fn read_upload_file(path: &Path) -> Result<Vec<u8>, Refusal> {
+    use crate::authoring::PinnedSourceTarget;
+    use std::io::Read as _;
+
+    match crate::authoring::open_source_target_pinned(path).map_err(Refusal::invalid)? {
+        PinnedSourceTarget::File { opened, .. } => {
+            check_upload_size(opened.metadata().map_err(Refusal::host)?.len())?;
+            let mut bytes = Vec::new();
+            opened
+                .take(MAX_OBJECT_BYTES.saturating_add(1))
+                .read_to_end(&mut bytes)
+                .map_err(Refusal::host)?;
+            Ok(bytes)
+        }
+        PinnedSourceTarget::Directory(_) => {
+            Err(Refusal::invalid("the fixture must be a regular file"))
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn read_upload_file(_path: &Path) -> Result<Vec<u8>, Refusal> {
+    Err(Refusal::invalid(
+        "file fixtures need no-follow opens; use inline text or base64",
+    ))
+}
+
+fn with_bindings(step: &ActionStep, bindings: &Bindings) -> Result<RuntimeValue, String> {
+    if step.receipt_inputs.is_empty() && step.upload_inputs.is_empty() {
         return Ok(step.input.clone());
     }
     let RuntimeValue::Object(mut input) = step.input.clone() else {
-        return Err("`receiptInputs` needs an object `input`".to_owned());
+        let binding = if step.receipt_inputs.is_empty() {
+            "uploadInputs"
+        } else {
+            "receiptInputs"
+        };
+        return Err(format!("`{binding}` needs an object `input`"));
     };
     for (field, name) in &step.receipt_inputs {
-        let digest = receipts.get(name).ok_or_else(|| {
+        let digest = bindings.receipts.get(name).ok_or_else(|| {
             format!("receipt `{name}` was not retained by an earlier retain_function_receipt step")
         })?;
         input.insert(field.clone(), RuntimeValue::String(digest.clone()));
+    }
+    for (field, reference) in &step.upload_inputs {
+        let value = reference
+            .rsplit_once('.')
+            .and_then(|(name, property)| bindings.uploads.get(name)?.get(property))
+            .ok_or_else(|| {
+                format!("upload input `{reference}` was not bound by an earlier upload step")
+            })?;
+        input.insert(field.clone(), value.clone());
     }
     Ok(RuntimeValue::Object(input))
 }
@@ -647,7 +781,7 @@ fn run_action_step(
     cell: &LocalCell,
     scenario: &Scenario,
     step: &ActionStep,
-    receipts: &Receipts,
+    bindings: &Bindings,
 ) -> Result<Result<(), String>, String> {
     let sq = step_scope_query(scenario, &step.scope);
     let query = ActionQuery {
@@ -655,7 +789,7 @@ fn run_action_step(
         environment_id: sq.environment_id,
         version: step.version,
     };
-    let input = match with_receipts(step, receipts) {
+    let input = match with_bindings(step, bindings) {
         Ok(input) => input,
         Err(unbound) => return Ok(Err(unbound)),
     };

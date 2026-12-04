@@ -8,24 +8,30 @@
 //! (`GET /v1/objects/{type}/{id}/findings`) for the step's actor under the same
 //! read policy, and returns only counts and the quarantine flag.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Deref;
-use std::sync::RwLock;
+use std::sync::{Mutex, RwLock};
 
+use http::StatusCode;
 use norn_cell::MAIN_WORLD;
 
 use super::function_fixture::{Answers, Fixture, FixtureAuthorities, FixtureDispatch};
-use super::policy::{LocalObjectAccess, with_authority};
+use super::policy::{LocalObjectAccess, with_actor, with_authority};
 use super::{LocalActor, LocalCell, LocalCellPacks};
+use crate::authz::{Operation, read_denied};
 use crate::clock::Clock as _;
+use crate::definition_routes::authorize;
 use crate::object_review::get_object_findings;
 use crate::refusal::Refusal;
 use crate::scope::{CellScope, ScopeQuery};
+use crate::sources::KeptUpload;
+use crate::uploads::{self, S3Config, Store, UploadObject};
 
 /// Most versions of one subject inspected for the observation that wrote it,
 /// matching the SOURCE-AGREE-1 history bound. A longer history is refused
 /// explicitly rather than answered from a partial scan.
 const MAX_SOURCE_HISTORY: u64 = 4_096;
+const MAX_FIXTURE_STORAGE_BYTES: usize = 64 * 1024 * 1024;
 
 /// Result of trusted local Core 07 capture, including inbox replay identity.
 #[derive(Debug)]
@@ -51,6 +57,7 @@ pub struct ScenarioCell {
     cell: LocalCell,
     answers: Answers,
     function_grants: RwLock<BTreeSet<String>>,
+    upload_objects: Mutex<BTreeMap<String, Vec<u8>>>,
 }
 
 impl Deref for ScenarioCell {
@@ -79,6 +86,7 @@ impl ScenarioCell {
             })?,
             answers,
             function_grants: RwLock::new(BTreeSet::new()),
+            upload_objects: Mutex::default(),
         })
     }
 
@@ -105,6 +113,82 @@ impl ScenarioCell {
             answers: &self.answers,
         }
         .retain(dispatch)
+    }
+
+    /// Upload fixture bytes to this scenario's in-memory store, then complete
+    /// them through the shared upload record path under the local policy and clock.
+    pub fn retain_fixture_upload(
+        &self,
+        scope: &ScopeQuery,
+        actor: Option<&LocalActor>,
+        (file_name, content_type, sha256): (&str, &str, &str),
+        read: impl FnOnce() -> Result<Vec<u8>, Refusal>,
+    ) -> Result<KeptUpload, Refusal> {
+        let cell = &self.cell;
+        let actor = actor.ok_or_else(read_denied)?;
+        cell.scope()
+            .admit(scope.org_id.as_deref(), scope.environment_id.as_deref())?;
+        with_actor(Some(actor), || {
+            authorize(
+                &cell.host,
+                scope,
+                Some(&actor.user_id),
+                Operation::SyncSource("upload".to_owned()),
+            )
+        })?;
+        let store = Store::for_content_type(content_type);
+        let bucket = match store {
+            Store::Uploads => "scenario-uploads",
+            Store::Documents => "scenario-documents",
+        };
+        let storage = S3Config::fixed(
+            "https://scenario.invalid",
+            bucket,
+            "auto",
+            "local",
+            "scenario",
+        );
+        let name = uploads::upload_key_name(file_name);
+        let mut objects = self.upload_objects.lock().map_err(Refusal::host)?;
+        let key = format!("uploads/{}/{}-{name}", cell.scope().key(), objects.len());
+        if key.contains("..") {
+            return Err(Refusal::invalid(
+                "the fixture upload key contains consecutive dots",
+            ));
+        }
+        let bytes = read()?;
+        uploads::check_upload_size(u64::try_from(bytes.len()).unwrap_or(u64::MAX))?;
+        let used = objects.values().map(Vec::len).sum::<usize>();
+        if used.saturating_add(bytes.len()) > MAX_FIXTURE_STORAGE_BYTES {
+            return Err(Refusal::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "upload.too_large",
+                "a scenario keeps at most 64 MiB of upload fixtures",
+                "use fewer or smaller upload fixtures",
+            ));
+        }
+        let _epoch = cell.definitions_epoch.write().map_err(Refusal::host)?;
+        let id = uploads::upload_id(store, &key, &storage);
+        let object = UploadObject {
+            id: &id,
+            store,
+            uri: &storage.uri(&key),
+            content_type,
+            file_name,
+            owner: &actor.user_id,
+            prior_columns: &[],
+        };
+        let stored = objects.entry(id.clone()).or_insert(bytes);
+        match uploads::complete_upload(&cell.host, object, stored, Some(sha256), cell.clock_ms()) {
+            Ok((kept, _profile)) => {
+                let _refreshed = cell.refresh_policies();
+                Ok(kept)
+            }
+            Err(error) => {
+                objects.remove(&id);
+                Err(error)
+            }
+        }
     }
 
     /// Capture a trusted local source fixture through the real Core 07 boundary.

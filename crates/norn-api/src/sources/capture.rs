@@ -698,6 +698,12 @@ const SOURCES_PACK: [&str; 6] = [
     include_str!("../../../../registry/packs/sources/artifacts/norn.connect.mapping.json"),
 ];
 
+const STD_VALUE_TYPES: &str =
+    include_str!("../../../../registry/core/artifacts/std.value_types.entity.json");
+
+const OBSERVED_LINK_CLAIM: &str =
+    include_str!("../../../../registry/core/artifacts/norn.ObservedLinkClaim.entity.json");
+
 /// UPLOAD-RECORD-1 for a cell provisioned before `source.Upload`: install the
 /// cell's own sources pack as the next governed definitions version (the
 /// shared install path, DEFS-REOPEN-1), once. `Ok(true)` when it installed.
@@ -715,11 +721,32 @@ pub fn ensure_upload_records<E: SqlEngine>(
     {
         return Ok(false);
     }
-    let pack = SOURCES_PACK
-        .iter()
-        .map(|text| serde_json::from_str::<norn_ir::ArtifactEnvelope>(text))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("the sources pack: {e}"))?;
+    let mut pack = Vec::with_capacity(SOURCES_PACK.len().saturating_add(2));
+    if host
+        .installed_artifact("std.value_types.entity")
+        .map_err(|refusal| refusal.message)?
+        .is_none()
+    {
+        pack.push(
+            serde_json::from_str::<norn_ir::ArtifactEnvelope>(STD_VALUE_TYPES)
+                .map_err(|e| format!("the standard value types: {e}"))?,
+        );
+    }
+    if !host
+        .serves_object_type("norn.ObservedLinkClaim")
+        .map_err(|refusal| refusal.message)?
+    {
+        pack.push(
+            serde_json::from_str::<norn_ir::ArtifactEnvelope>(OBSERVED_LINK_CLAIM)
+                .map_err(|e| format!("the observed link claim type: {e}"))?,
+        );
+    }
+    for text in SOURCES_PACK {
+        pack.push(
+            serde_json::from_str::<norn_ir::ArtifactEnvelope>(text)
+                .map_err(|e| format!("the sources pack: {e}"))?,
+        );
+    }
     host.install_artifacts(&pack, installed_at)
         .map_err(|reason| format!("the sources pack was not installed: {reason}"))?;
     Ok(true)

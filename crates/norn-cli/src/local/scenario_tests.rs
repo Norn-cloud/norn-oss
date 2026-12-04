@@ -65,16 +65,8 @@ fn run_one(scratch: &Scratch, scenario: &Value) -> Result<String, Box<dyn Error>
     Ok(output.stderr)
 }
 
-const TICKET_TS: &str = r#"import { Schema } from "effect"
-import { Norn } from "@norn/authoring"
-
-export const Ticket = Norn.type({
-  name: "ops.Ticket",
-  title: "Ticket",
-  version: "0.1.0",
-  properties: Schema.Struct({ ticket_id: Schema.String }),
-  identity: [{ name: "primary", properties: ["ticket_id"] }],
-})
+const TICKET_TS: &str = r#"import { Schema } from "effect"; import { Norn } from "@norn/authoring"
+export const Ticket = Norn.type({ name: "ops.Ticket", title: "Ticket", version: "0.1.0", properties: Schema.Struct({ ticket_id: Schema.String }), identity: [{ name: "primary", properties: ["ticket_id"] }] })
 "#;
 
 #[test]
@@ -97,11 +89,7 @@ fn schema_flag_prints_the_scenario_json_schema_without_scenarios() -> TestResult
         .and_then(Value::as_array)
         .ok_or("steps.items.oneOf")?
         .iter()
-        .filter_map(|variant| {
-            variant
-                .pointer("/properties/op/const")
-                .and_then(Value::as_str)
-        })
+        .filter_map(|v| v.pointer("/properties/op/const").and_then(Value::as_str))
         .collect();
     assert_eq!(
         ops,
@@ -114,12 +102,93 @@ fn schema_flag_prints_the_scenario_json_schema_without_scenarios() -> TestResult
             "get_object",
             "list_objects",
             "retain_function_receipt",
+            "upload",
             "observation",
             "assert_quarantine",
             "assert_invariant"
         ]
     );
     assert!(crate::Cli::try_parse_from(["norn", "test"]).is_err());
+    Ok(())
+}
+
+#[test]
+fn scenario_upload_binds_verified_metadata_to_an_action() -> TestResult {
+    let scratch = Scratch::new("upload")?;
+    let crm = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tools/norn-ts/fixtures/definitions/crm.ir.json");
+    let digest = "7cde7fb64fd82bd152710cf238e017b9ab46c0592483edc067ba4f6c75fac108";
+    let scenario = scratch.write("upload.json", &json!({
+        "name": "upload", "org": "org_demo", "env": "dev", "pack": { "artifacts": crm },
+        "steps": [
+            {"op": "upload", "as": "contacts", "actor": {"userId": "owner", "roles": ["owner"]},
+             "fileName": "contacts.csv", "contentType": "text/csv", "base64": "aWQKMQo=",
+             "sha256": digest, "expect": {"outputContains": {"sha256": digest, "size": 5}}},
+            {"op": "action", "actionId": "crm.contact.upsert", "idempotencyKey": "upload-contact",
+             "actor": {"userId": "member", "roles": ["member", "Staff"]}, "input": {},
+             "uploadInputs": {"contact_id": "contacts.uploadId", "email": "contacts.sha256"},
+             "expect": {"assertReceipt": true}}
+        ]
+    }).to_string())?;
+    let output = execute_test(&args_for(vec![scenario]));
+    assert_eq!(output.exit_code, 0, "{output:?}");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn scenario_upload_refuses_tampering_oversize_path_escapes_and_invalid_scope() -> TestResult {
+    let scratch = Scratch::new("upload-refusals")?;
+    scratch.write("scenarios/contacts.csv", "id\n1\n")?;
+    let large = std::fs::File::create(scratch.0.join("scenarios/large.bin"))?;
+    large.set_len(norn_api::uploads::MAX_OBJECT_BYTES.saturating_add(1))?;
+    scratch.write("outside.csv", "id\n1\n")?;
+    std::os::unix::fs::symlink(
+        scratch.0.join("outside.csv"),
+        scratch.0.join("scenarios/link.csv"),
+    )?;
+    let mut steps = vec![json!({
+        "op": "upload", "actor": {"userId": "owner", "roles": ["owner"]},
+        "fileName": "contacts.csv", "contentType": "text/csv", "file": "contacts.csv",
+        "sha256": norn_api::uploads::sha256_hex(b"id\n1\n"),
+        "expect": {"outputContains": {"size": 5}}
+    })];
+    let refusals = [
+        ("text", "tampered", None, "upload.changed"),
+        ("base64", "!", None, "request.invalid"),
+        ("file", "large.bin", None, "upload.too_large"),
+        ("file", "../outside.csv", None, "request.invalid"),
+        ("file", "link.csv", None, "request.invalid"),
+        ("file", "missing.csv", Some("other"), "scope.denied"),
+        ("file", "missing.csv", Some(""), "scope.missing"),
+    ]
+    .into_iter()
+    .map(|(field, fixture, org, code)| {
+        let mut step = json!({
+            "op": "upload", "actor": {"userId": "owner", "roles": ["owner"]},
+            "fileName": "contacts.csv", "contentType": "text/csv",
+            "sha256": "0".repeat(64), "expect": {"refusalCode": code}
+        });
+        let properties = step
+            .as_object_mut()
+            .ok_or("upload step must be an object")?;
+        properties.insert(field.to_owned(), json!(fixture));
+        if let Some(org) = org {
+            properties.insert("org".to_owned(), json!(org));
+        }
+        Ok(step)
+    })
+    .collect::<Result<Vec<_>, &str>>()?;
+    steps.extend(refusals);
+    let scenario = scratch.write(
+        "scenarios/upload.json",
+        &json!({
+            "name": "refusals", "org": "org_demo", "env": "dev", "steps": steps
+        })
+        .to_string(),
+    )?;
+    let output = confined(&scratch.0, vec![scenario]);
+    assert_eq!(output.exit_code, 0, "{output:?}");
     Ok(())
 }
 
@@ -150,42 +219,45 @@ fn scenario_errors_name_the_fix_valid_fields_and_a_hint() -> TestResult {
 
     let actor = run_one(
         &scratch,
-        &with_steps(json!([{ "op": "defs", "actor": { "id": "u1", "roles": ["admin"] } }])),
+        &with_steps(json!([{"op":"defs","actor":{"id":"u1","roles":["admin"]}}])),
     )?;
     assert!(actor.contains("`id` (did you mean `userId`?)"), "{actor}");
     for represents in [
-        json!({"objectType":"", "key":"a"}),
-        json!({"objectType":"crm.Account", "key":" "}),
-        json!({"objectType":"crm.Account", "key":"\t \n"}),
+        json!({"objectType":"","key":"a"}),
+        json!({"objectType":"crm.Account","key":" "}),
+        json!({"objectType":"crm.Account","key":"\t \n"}),
     ] {
         let actor = run_one(
             &scratch,
-            &with_steps(json!([{ "op": "defs", "actor": {
-                "userId":"u1", "roles":["member"], "represents":represents
-            }}])),
+            &with_steps(
+                json!([{"op":"defs","actor":{"userId":"u1","roles":["member"],"represents":represents}}]),
+            ),
         )?;
-        assert!(actor.contains(".actor.represents"), "{actor}");
-        assert!(actor.contains("non-blank"), "{actor}");
+        assert!(
+            actor.contains(".actor.represents") && actor.contains("non-blank"),
+            "{actor}"
+        );
     }
-
-    let op = run_one(&scratch, &with_steps(json!([{ "op": "invoke" }])))?;
-    assert!(op.contains("did you mean `action`"), "{op}");
-    assert!(op.contains("Valid ops: advance_clock"), "{op}");
-
-    let kind = run_one(&scratch, &with_steps(json!([{ "kind": "defs" }])))?;
-    assert!(kind.contains("did you mean `op`"), "{kind}");
-
-    let bare_id = run_one(&scratch, &with_steps(json!([{ "id": "x" }])))?;
+    let op = run_one(&scratch, &with_steps(json!([{"op":"invoke"}])))?;
+    assert!(
+        op.contains("did you mean `action`") && op.contains("Valid ops: advance_clock"),
+        "{op}"
+    );
+    assert!(
+        run_one(&scratch, &with_steps(json!([{"kind":"defs"}])))?.contains("did you mean `op`")
+    );
+    let bare_id = run_one(&scratch, &with_steps(json!([{"id":"x"}])))?;
     assert!(
         !bare_id.contains("did you mean `op`"),
         "a two-letter key must not be fuzzed into `op`: {bare_id}"
     );
-
-    let missing = run_one(
-        &scratch,
-        &with_steps(json!([{ "op": "action", "idempotencyKey": "k", "input": {} }])),
-    )?;
-    assert!(missing.contains("missing required `actionId`"), "{missing}");
+    assert!(
+        run_one(
+            &scratch,
+            &with_steps(json!([{"op":"action","idempotencyKey":"k","input":{}}]))
+        )?
+        .contains("missing required `actionId`")
+    );
     Ok(())
 }
 
@@ -199,41 +271,26 @@ fn confined_runs_compile_inside_the_workspace_and_refuse_escapes() -> TestResult
     let workspace = parent.0.join("ws");
     parent.write("ws/src/model.ts", TICKET_TS)?;
     parent.write("outside.ts", TICKET_TS)?;
-    parent.write(
-        "ws/scenarios/ok.json",
-        &json!({
-            "name": "boots", "org": "org_ops", "env": "dev",
-            "pack": { "source": "../src/model.ts" },
-            "steps": [{ "op": "advance_clock", "ms": 5 }]
-        })
-        .to_string(),
-    )?;
+    parent.write("ws/scenarios/ok.json", &json!({"name":"boots","org":"org_ops","env":"dev","pack":{"source":"../src/model.ts"},"steps":[{"op":"advance_clock","ms":5}]}).to_string())?;
     let ok = confined(&workspace, vec![PathBuf::from("scenarios")]);
     assert_eq!(ok.exit_code, 0, "{ok:?}");
     let report: Value = serde_json::from_str(&ok.stdout)?;
     assert_eq!(report.get("ok"), Some(&json!(true)), "{report}");
 
-    parent.write(
-        "ws/escape.json",
-        &json!({
-            "name": "escape", "org": "org_ops", "env": "dev",
-            "pack": { "source": "../outside.ts" },
-            "steps": []
-        })
-        .to_string(),
-    )?;
+    parent.write("ws/escape.json", &json!({"name":"escape","org":"org_ops","env":"dev","pack":{"source":"../outside.ts"},"steps":[]}).to_string())?;
     let escaped = confined(&workspace, vec![PathBuf::from("escape.json")]);
     assert_eq!(escaped.exit_code, 2, "{escaped:?}");
     assert!(escaped.stderr.contains("working directory"), "{escaped:?}");
-
-    let outside_file = confined(&workspace, vec![PathBuf::from("../outside.ts")]);
-    assert_eq!(outside_file.exit_code, 2, "{outside_file:?}");
+    assert_eq!(
+        confined(&workspace, vec![PathBuf::from("../outside.ts")]).exit_code,
+        2
+    );
 
     #[cfg(unix)]
     {
         let outside_scenario = parent.write(
             "outside.json",
-            &json!({ "name": "o", "org": "o", "env": "e", "steps": [] }).to_string(),
+            &json!({"name":"o","org":"o","env":"e","steps":[]}).to_string(),
         )?;
         std::os::unix::fs::symlink(&outside_scenario, workspace.join("link.json"))?;
         let linked = confined(&workspace, vec![PathBuf::from("link.json")]);
@@ -247,8 +304,10 @@ fn confined_runs_compile_inside_the_workspace_and_refuse_escapes() -> TestResult
 fn confined_reads_refuse_out_of_root_paths_lexically_and_links_at_any_component() -> TestResult {
     let parent = Scratch::new("confined-links")?;
     let workspace = parent.0.join("ws");
-    let scenario = json!({ "name": "s", "org": "o", "env": "e", "steps": [] }).to_string();
-    parent.write("ws/real/s.json", &scenario)?;
+    parent.write(
+        "ws/real/s.json",
+        &json!({"name":"s","org":"o","env":"e","steps":[]}).to_string(),
+    )?;
     // Absent and outside: refused by the boundary rule, never probed into "unreadable".
     let absent = confined(&workspace, vec![parent.0.join("absent.json")]);
     assert_eq!(absent.exit_code, 2, "{absent:?}");
@@ -262,12 +321,11 @@ fn confined_reads_refuse_out_of_root_paths_lexically_and_links_at_any_component(
         // while the CLI read (final component only) follows it.
         std::os::unix::fs::symlink(workspace.join("real"), workspace.join("swapped"))?;
         let through_link = workspace.join("swapped/s.json");
-        let args = args_for(Vec::new());
         let refused = super::pack::read_confined_text(&through_link, 1 << 20, "limit")
             .err()
             .ok_or("confined read followed a parent link")?;
         assert!(refused.contains("symlinks are refused"), "{refused}");
-        super::scenario_parse::load_scenario(&through_link, &args)?;
+        super::scenario_parse::load_scenario(&through_link, &args_for(Vec::new()))?;
     }
     Ok(())
 }
@@ -283,8 +341,11 @@ fn schema_and_parser_agree_represents_parts_are_non_blank() -> TestResult {
                 "/$defs/actor/properties/represents/properties/{part}"
             ))
             .ok_or("represents part")?;
-        assert_eq!(property.get("minLength"), Some(&json!(1)), "{part}");
-        assert_eq!(property.get("pattern"), Some(&json!("\\S")), "{part}");
+        assert_eq!(
+            (property.get("minLength"), property.get("pattern")),
+            (Some(&json!(1)), Some(&json!("\\S"))),
+            "{part}"
+        );
     }
     Ok(())
 }
@@ -297,24 +358,22 @@ fn schema_and_parser_agree_plan_and_apply_take_exactly_one_pack_path() -> TestRe
         .pointer("/properties/steps/items/oneOf")
         .and_then(Value::as_array)
         .ok_or("step variants")?;
-    let scratch = Scratch::new("one-pack")?;
-    let args = args_for(Vec::new());
+    let (scratch, args) = (Scratch::new("one-pack")?, args_for(Vec::new()));
     for op in ["plan", "apply"] {
         let variant = variants
             .iter()
-            .find(|variant| variant.get("title") == Some(&json!(op)))
+            .find(|v| v.get("title") == Some(&json!(op)))
             .ok_or("missing step variant")?;
         assert_eq!(variant.get("oneOf"), Some(one_of), "{op}: {variant}");
         for (step, accepted) in [
-            (json!({ "op": op }), false),
-            (
-                json!({ "op": op, "source": "a.ts", "artifacts": "b" }),
-                false,
-            ),
-            (json!({ "op": op, "source": "a.ts" }), true),
+            (json!({"op": op}), false),
+            (json!({"op": op, "source": "a.ts", "artifacts": "b"}), false),
+            (json!({"op": op, "source": "a.ts"}), true),
         ] {
-            let scenario = json!({ "name": "n", "org": "o", "env": "e", "steps": [step] });
-            let path = scratch.write("one.json", &scenario.to_string())?;
+            let path = scratch.write(
+                "one.json",
+                &json!({"name":"n","org":"o","env":"e","steps":[step]}).to_string(),
+            )?;
             let parsed = super::scenario_parse::load_scenario(&path, &args);
             assert_eq!(parsed.is_ok(), accepted, "{op} {step}: {parsed:?}");
         }
@@ -325,53 +384,53 @@ fn schema_and_parser_agree_plan_and_apply_take_exactly_one_pack_path() -> TestRe
 #[test]
 fn confined_calls_refuse_duplicate_scenarios_and_steps_over_the_call_budget() -> TestResult {
     let workspace = Scratch::new("call-budget")?;
-    let small = json!({ "name": "s", "org": "o", "env": "e", "steps": [] }).to_string();
+    let small = json!({"name":"s","org":"o","env":"e","steps":[]}).to_string();
     workspace.write("t/s.json", &small)?;
     let twice = confined(
         &workspace.0,
         vec![PathBuf::from("t"), PathBuf::from("t/s.json")],
     );
-    assert_eq!(twice.exit_code, 2, "{twice:?}");
-    assert!(twice.stderr.contains("more than once"), "{twice:?}");
-
-    let steps = vec![json!({ "op": "advance_clock", "ms": 1 }); 1025];
-    let long = json!({ "name": "l", "org": "o", "env": "e", "steps": steps }).to_string();
-    workspace.write("long.json", &long)?;
-    let over = confined(&workspace.0, vec![PathBuf::from("long.json")]);
-    assert_eq!(over.exit_code, 2, "{over:?}");
     assert!(
-        over.stderr.contains("1025 steps") && over.stderr.contains("several norn.test calls"),
+        twice.exit_code == 2 && twice.stderr.contains("more than once"),
+        "{twice:?}"
+    );
+
+    workspace.write("long.json", &json!({"name":"l","org":"o","env":"e","steps":vec![json!({"op":"advance_clock","ms":1}); 1025]}).to_string())?;
+    let over = confined(&workspace.0, vec![PathBuf::from("long.json")]);
+    assert!(
+        over.exit_code == 2
+            && over.stderr.contains("1025 steps")
+            && over.stderr.contains("several norn.test calls"),
         "{over:?}"
     );
 
-    // Enumeration stops at the file cap.
     for n in 0..65 {
         workspace.write(&format!("many/s{n}.json"), &small)?;
     }
-    let many = confined(&workspace.0, vec![PathBuf::from("many")]);
-    assert!(many.stderr.contains("more than 64"), "{many:?}");
-
-    // The scenario budget charges bytes actually read.
-    let padding = "x".repeat(9 << 20);
-    let big = json!({ "name": padding, "org": "o", "env": "e", "steps": [] }).to_string();
-    workspace.write("big.json", &big)?;
-    let heavy = confined(&workspace.0, vec![PathBuf::from("big.json")]);
     assert!(
-        heavy.stderr.contains("8 MiB norn.test scenario budget"),
-        "{:.300}",
-        heavy.stderr
+        confined(&workspace.0, vec![PathBuf::from("many")])
+            .stderr
+            .contains("more than 64")
     );
 
-    // An early refusal is held to the output cap too (the unknown key is echoed back).
+    workspace.write(
+        "big.json",
+        &json!({"name":"x".repeat(9 << 20),"org":"o","env":"e","steps":[]}).to_string(),
+    )?;
+    assert!(
+        confined(&workspace.0, vec![PathBuf::from("big.json")])
+            .stderr
+            .contains("8 MiB norn.test scenario budget")
+    );
+
     let key = "k".repeat(1 << 20);
     workspace.write(
         "loud.json",
         &format!(r#"{{"name":"l","{key}":1,"steps":[]}}"#),
     )?;
     let loud = confined(&workspace.0, vec![PathBuf::from("loud.json")]);
-    assert_eq!(loud.exit_code, 2);
     assert!(
-        loud.stderr.len() < 1024 && loud.stderr.contains("byte"),
+        loud.exit_code == 2 && loud.stderr.len() < 1024 && loud.stderr.contains("byte"),
         "{:.300}",
         loud.stderr
     );
@@ -396,70 +455,23 @@ fn confined_discovery_charges_every_visited_entry_against_the_call_budget() -> T
     Ok(())
 }
 
-const OBSERVATION_TS: &str = r#"import { Schema } from "effect"
-import { Norn } from "@norn/authoring"
-export const Identified = Norn.interfaceType({
-  name: "capture.Identified", title: "Identified", version: "1.0.0",
-  properties: Schema.Struct({ id: Schema.String }),
-})
-export const Row = Norn.type({
-  name: "capture.Row", title: "Row", version: "1.0.0", implements: [Identified],
-  properties: Schema.Struct({ id: Schema.String, quantity: Schema.Int }),
-  identity: [{ name: "primary", properties: ["id"] }],
-})
-export const Positive = Norn.law("positive_quantity", {
-  on: Row, must: row => row.quantity > 0, because: "Authoritative quantity is positive",
-})
-export const Source = Norn.sourceSchema({
-  id: "capture.source", title: "Synthetic source", version: "1.0.0",
-  source: { system: "synthetic", instance: "fixture" }, observedAt: "2026-11-03T00:00:00Z",
-  adapter: { name: "fixture", version: "1.0.0" },
-  rawMetadata: { uri: "evidence://synthetic", sha256: "0000000000000000000000000000000000000000000000000000000000000000" },
-  datasets: [{ id: "Rows", nativeName: "Rows", kind: "table" }],
-  fields: [
-    { dataset: "Rows", name: "id", ordinal: 0, nativeType: "text", typeCandidate: { type: "string", origin: "declared" }, required: true },
-    { dataset: "Rows", name: "quantity", ordinal: 1, nativeType: "int", typeCandidate: { type: "integer", origin: "declared" }, required: true },
-  ],
-})
+const OBSERVATION_TS: &str = r#"import { Schema } from "effect"; import { Norn } from "@norn/authoring"
+export const Identified = Norn.interfaceType({ name: "capture.Identified", title: "Identified", version: "1.0.0", properties: Schema.Struct({ id: Schema.String }) })
+export const Row = Norn.type({ name: "capture.Row", title: "Row", version: "1.0.0", implements: [Identified], properties: Schema.Struct({ id: Schema.String, quantity: Schema.Int }), identity: [{ name: "primary", properties: ["id"] }] })
+export const Positive = Norn.law("positive_quantity", { on: Row, must: row => row.quantity > 0, because: "Authoritative quantity is positive" })
+export const Source = Norn.sourceSchema({ id: "capture.source", title: "Synthetic source", version: "1.0.0", source: { system: "synthetic", instance: "fixture" }, observedAt: "2026-11-03T00:00:00Z", adapter: { name: "fixture", version: "1.0.0" }, rawMetadata: { uri: "evidence://synthetic", sha256: "0000000000000000000000000000000000000000000000000000000000000000" }, datasets: [{ id: "Rows", nativeName: "Rows", kind: "table" }], fields: [{ dataset: "Rows", name: "id", ordinal: 0, nativeType: "text", typeCandidate: { type: "string", origin: "declared" }, required: true }, { dataset: "Rows", name: "quantity", ordinal: 1, nativeType: "int", typeCandidate: { type: "integer", origin: "declared" }, required: true }] })
 const Input = Schema.Struct({ id: Schema.String, quantity: Schema.Int })
-export const Update = Norn.action({
-  id: "capture.update", title: "Update captured quantity", version: "1.0.0",
-  scopeRequired: ["orgId", "environmentId"], input: Input, output: Schema.Struct({ id: Schema.String }),
-  idempotent: true, ledgered: true,
-  effect: { kind: "upsert_input_object", type: Row, objectIdField: "id", writeMode: { kind: "update_only" } },
-  writes: [{ type: Row, change: "modified" }],
-})
-export const Create = Norn.action({
-  id: "capture.create", title: "Create a row by hand", version: "1.0.0",
-  scopeRequired: ["orgId", "environmentId"], input: Input, output: Schema.Struct({ id: Schema.String }),
-  idempotent: true, ledgered: true,
-  effect: { kind: "upsert_input_object", type: Row, objectIdField: "id", writeMode: { kind: "create_only" } },
-  writes: [{ type: Row, change: "created" }],
-})
-export const Mapping = Norn.mapping({
-  id: "capture.mapping", title: "Rows", version: "1.0.0", source: Source,
-  interfaces: [Identified], maps: [{
-    id: "row", source: { dataset: "Rows" }, target: { type: Row, interface: Identified },
-    subject: Norn.expression(Input, input => input.id), sourceRecord: Norn.expression(Input, input => input.id),
-    properties: [
-      { property: "id", value: Norn.expression(Input, input => input.id) },
-      { property: "quantity", value: Norn.expression(Input, input => input.quantity) },
-    ],
-  }],
-})
+export const Update = Norn.action({ id: "capture.update", title: "Update captured quantity", version: "1.0.0", scopeRequired: ["orgId", "environmentId"], input: Input, output: Schema.Struct({ id: Schema.String }), idempotent: true, ledgered: true, effect: { kind: "upsert_input_object", type: Row, objectIdField: "id", writeMode: { kind: "update_only" } }, writes: [{ type: Row, change: "modified" }] })
+export const Create = Norn.action({ id: "capture.create", title: "Create a row by hand", version: "1.0.0", scopeRequired: ["orgId", "environmentId"], input: Input, output: Schema.Struct({ id: Schema.String }), idempotent: true, ledgered: true, effect: { kind: "upsert_input_object", type: Row, objectIdField: "id", writeMode: { kind: "create_only" } }, writes: [{ type: Row, change: "created" }] })
+export const Mapping = Norn.mapping({ id: "capture.mapping", title: "Rows", version: "1.0.0", source: Source, interfaces: [Identified], maps: [{ id: "row", source: { dataset: "Rows" }, target: { type: Row, interface: Identified }, subject: Norn.expression(Input, input => input.id), sourceRecord: Norn.expression(Input, input => input.id), properties: [{ property: "id", value: Norn.expression(Input, input => input.id) }, { property: "quantity", value: Norn.expression(Input, input => input.quantity) }] }] })
 "#;
 
 fn observation_step(id: &str, quantity: i64, replayed: bool) -> TestResultValue {
     let payload = json!({"id": id, "quantity": quantity});
     let digest = norn_ir::canonical::HashProfile::Norn1.hash_json(payload.to_string())?;
-    Ok(json!({"op":"observation", "replayed":replayed,
-        "observed": {"id":format!("delivery-{id}"), "provenance":{
-            "source":"synthetic", "sourceId":id, "mappingVersion":"fixture/1", "observedAt":1_793_664_000_000_u64},
-            "input":{"contract":"norn.raw_observation/v1", "source":"synthetic", "source_id":id,
-                "event_id":format!("event-{id}"), "source_version":"1", "pipeline_version":"fixture/1",
-                "kind":"upsert", "extracted_at":1_793_664_000_000_u64, "payload":payload, "payload_digest":digest}},
-        "mapping":{"mapping":"capture.mapping", "dataset":"Rows", "connectorInstance":"fixture",
-            "partition":"test", "recordedAt":"2026-11-03T00:00:00Z"}}))
+    Ok(
+        json!({"op":"observation","replayed":replayed,"observed":{"id":format!("delivery-{id}"),"provenance":{"source":"synthetic","sourceId":id,"mappingVersion":"fixture/1","observedAt":1_793_664_000_000_u64},"input":{"contract":"norn.raw_observation/v1","source":"synthetic","source_id":id,"event_id":format!("event-{id}"),"source_version":"1","pipeline_version":"fixture/1","kind":"upsert","extracted_at":1_793_664_000_000_u64,"payload":payload,"payload_digest":digest}},"mapping":{"mapping":"capture.mapping","dataset":"Rows","connectorInstance":"fixture","partition":"test","recordedAt":"2026-11-03T00:00:00Z"}}),
+    )
 }
 
 type TestResultValue = Result<Value, Box<dyn Error>>;
@@ -669,28 +681,12 @@ fn observation_steps_refuse_caller_supplied_facts_and_incomplete_inspection() ->
     Ok(())
 }
 
-const LEAVE_PACK_TS: &str = r#"import { Schema } from "effect"
-import { Norn } from "@norn/authoring"
-export const Request = Norn.type({
-  name: "leave.Request", title: "Leave request", version: "1.0.0",
-  properties: Schema.Struct({ id: Schema.String, days: Schema.Int }),
-  identity: [{ name: "primary", properties: ["id"] }],
-})
-export const MaxDays = Norn.law("max_days", {
-  on: Request, must: request => request.days <= 30, because: "A leave request covers at most 30 days",
-})
+const LEAVE_PACK_TS: &str = r#"import { Schema } from "effect"; import { Norn } from "@norn/authoring"
+export const Request = Norn.type({ name: "leave.Request", title: "Leave request", version: "1.0.0", properties: Schema.Struct({ id: Schema.String, days: Schema.Int }), identity: [{ name: "primary", properties: ["id"] }] })
+export const MaxDays = Norn.law("max_days", { on: Request, must: request => request.days <= 30, because: "A leave request covers at most 30 days" })
 const Input = Schema.Struct({ id: Schema.String, days: Schema.Int })
-export const Submit = Norn.action({
-  id: "leave.submit", title: "Submit a leave request", version: "1.0.0",
-  scopeRequired: ["orgId", "environmentId"], input: Input, output: Schema.Struct({ id: Schema.String }),
-  idempotent: true, ledgered: true,
-  effect: { kind: "upsert_input_object", type: Request, objectIdField: "id", writeMode: { kind: "create_only" } },
-  writes: [{ type: Request, change: "created" }],
-})
-export const LeavePack = Norn.pack({
-  id: "leave.pack", title: "Leave", version: "1.0.0",
-  artifacts: [Request, Submit, MaxDays],
-})
+export const Submit = Norn.action({ id: "leave.submit", title: "Submit a leave request", version: "1.0.0", scopeRequired: ["orgId", "environmentId"], input: Input, output: Schema.Struct({ id: Schema.String }), idempotent: true, ledgered: true, effect: { kind: "upsert_input_object", type: Request, objectIdField: "id", writeMode: { kind: "create_only" } }, writes: [{ type: Request, change: "created" }] })
+export const LeavePack = Norn.pack({ id: "leave.pack", title: "Leave", version: "1.0.0", artifacts: [Request, Submit, MaxDays] })
 "#;
 
 #[test]
