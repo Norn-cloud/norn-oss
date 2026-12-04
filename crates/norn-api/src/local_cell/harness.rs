@@ -180,7 +180,10 @@ impl ScenarioCell {
         };
         let stored = objects.entry(id.clone()).or_insert(bytes);
         match uploads::complete_upload(&cell.host, object, stored, Some(sha256), cell.clock_ms()) {
-            Ok((kept, _profile)) => Ok(kept),
+            Ok((kept, _profile)) => {
+                let _refreshed = cell.refresh_policies();
+                Ok(kept)
+            }
             Err(error) => {
                 objects.remove(&id);
                 Err(error)

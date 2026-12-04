@@ -845,7 +845,8 @@ impl<E: SqlEngine> DevHost<E> {
                     admission_receipt: Some(admitted.receipt),
                     readmission: None,
                     diff: serde_json::json!({}),
-                    installed_at,
+                    // The logical install time never runs backwards.
+                    installed_at: installed_at.max(active.installed_at.saturating_add(1)),
                     layout: None,
                 },
                 Some(active.version),
