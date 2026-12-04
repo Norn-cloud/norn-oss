@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use clap::Args;
 use serde_json::{Value, json};
 
-use self::atomic_io::write_file_atomic;
+pub(crate) use self::atomic_io::write_file_atomic;
 pub(crate) use self::check_artifacts::{CheckArtifactsRequest, execute_check_artifacts};
 pub(crate) use self::fs_io::InvocationBudget;
 use self::fs_io::{

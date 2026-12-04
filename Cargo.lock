@@ -3680,10 +3680,12 @@ dependencies = [
  "norn-expr",
  "norn-ir",
  "rustix",
+ "serde",
  "serde_json",
  "similar",
  "sse-stream",
  "subtle",
+ "tempfile",
  "tokio",
  "ureq",
 ]

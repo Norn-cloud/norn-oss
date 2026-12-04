@@ -121,3 +121,6 @@ pub mod refusal_disclosure;
 mod action_cell;
 #[cfg(test)]
 mod test_disclosure;
+
+#[cfg(feature = "native")]
+pub use norn_cell::{SqliteColumn, SqliteForeignKey, SqliteTable, inspect_sqlite};

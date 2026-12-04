@@ -5,6 +5,9 @@
 //! SKUs, labels and arrival order never establish identity, and a row outside
 //! the crosswalk carries no reference, so mapping holds it back as a finding.
 //! `SRC-LIVE-1`: a refused read fails the pull. There is no recorded fallback.
+mod introspect;
+mod introspect_command;
+
 use super::cell::{Endpoint, encode, read_bounded_response, read_regular_file_bounded};
 use clap::{Args, Subcommand};
 use norn_ir::connector::{ConnectorKeysetProfile, ConnectorResource, ConnectorRoot};
@@ -26,6 +29,8 @@ pub(super) struct SourceArgs {
 
 #[derive(Debug, Subcommand)]
 enum SourceCommand {
+    /// Draft an authoring pack from an existing file or delimited-file directory.
+    Introspect(introspect_command::IntrospectArgs),
     /// Read a source and print one sealed raw observation per line.
     Pull {
         /// Environment variable holding the reviewed identity crosswalk JSON.
@@ -316,11 +321,21 @@ fn read_connector(path: &Path) -> Result<ConnectorRoot, String> {
 }
 
 pub(super) fn execute(args: &SourceArgs) -> Result<(String, bool), String> {
-    let SourceCommand::Pull {
-        crosswalk_env,
-        connector,
-        extracted_at_ms,
-    } = &args.command;
+    match &args.command {
+        SourceCommand::Introspect(args) => introspect_command::execute(args),
+        SourceCommand::Pull {
+            crosswalk_env,
+            connector,
+            extracted_at_ms,
+        } => execute_pull(crosswalk_env, connector, *extracted_at_ms),
+    }
+}
+
+fn execute_pull(
+    crosswalk_env: &str,
+    connector: &Path,
+    extracted_at_ms: u64,
+) -> Result<(String, bool), String> {
     let crosswalk_text = env(crosswalk_env)?;
     let crosswalk = crosswalk(&crosswalk_text)?;
     let connector = read_connector(connector)?;
@@ -338,7 +353,7 @@ pub(super) fn execute(args: &SourceArgs) -> Result<(String, bool), String> {
     let pipeline = format!("norn-source/1+crosswalk.{digest}");
     let lines = rows
         .into_iter()
-        .map(|row| observation(&pipeline, row, *extracted_at_ms))
+        .map(|row| observation(&pipeline, row, extracted_at_ms))
         .collect::<Result<Vec<_>, _>>()?;
     Ok((lines.join("\n"), true))
 }
