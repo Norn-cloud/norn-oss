@@ -107,19 +107,18 @@ fn read_scope_requires_a_shared_restriction_beyond_the_read() -> serde_json::Res
             }]))
         );
         let reader_narrow = reader(&narrow, &scoped_conditions)?;
-        assert!(
-            analyze_red_team(&[reader_narrow, writes.clone()])
-                .read_scope_broader_than_write
-                .is_empty()
+        assert_eq!(
+            analyze_red_team(&[reader_narrow, writes.clone()]).read_scope_broader_than_write,
+            []
         );
         let unrestricted_write = policy(
             "demo.extra",
             &[rule("edit", "demo.order.edit", &broad, &[])],
         )?;
-        assert!(
+        assert_eq!(
             analyze_red_team(&[reader_broad, writes.clone(), unrestricted_write])
-                .read_scope_broader_than_write
-                .is_empty()
+                .read_scope_broader_than_write,
+            []
         );
     }
     Ok(())

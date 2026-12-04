@@ -101,8 +101,8 @@ fn role_conditions(rule: &AccessRule) -> impl Iterator<Item = &RoleCondition> {
     })
 }
 
-fn could_grant_to_role(rule: &AccessRule, role: &str) -> bool {
-    role_conditions(rule).all(|condition| condition.any_of.iter().any(|id| id == role))
+fn could_grant_to_role(rule: &AccessRule, target_role: &str) -> bool {
+    role_conditions(rule).all(|condition| condition.any_of.iter().any(|id| id == target_role))
 }
 
 fn shared_missing_constraints(read: &AccessRule, writes: &[&AccessRule]) -> Vec<String> {
