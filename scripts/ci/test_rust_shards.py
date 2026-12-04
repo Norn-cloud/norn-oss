@@ -72,7 +72,7 @@ class ShardTests(unittest.TestCase):
         self.assertIn("--ignore-default-filter", arguments)
 
     def test_unknown_shards_are_refused(self):
-        for name in ("rest-0", "rest-4", "heavy-1", "rest-", "inventory", ""):
+        for name in ("rest-0", "rest-3", "heavy-1", "rest-", "inventory", ""):
             with self.assertRaises(SystemExit):
                 shards.selection(name, [])
 

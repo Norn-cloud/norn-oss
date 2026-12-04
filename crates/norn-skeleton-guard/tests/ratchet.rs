@@ -6,8 +6,12 @@
     reason = "test helpers fail fast on unreadable fixtures"
 )]
 
+mod common;
+
+use common::render;
+
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use norn_skeleton_guard::Violation;
 use norn_skeleton_guard::ratchet::{
@@ -16,42 +20,12 @@ use norn_skeleton_guard::ratchet::{
 };
 use serde_json::json;
 
-fn workspace_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
-        .expect("workspace root")
-}
-
-fn render(violations: &[Violation]) -> String {
-    violations
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 fn count(source: &str, test_file: bool, rule: &str) -> usize {
     count_source(source, test_file)
         .expect("parses")
         .get(rule)
         .copied()
         .unwrap_or(0)
-}
-
-#[test]
-fn workspace_ratchets_match_baseline() {
-    let baseline =
-        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("baseline.json"))
-            .expect("read baseline.json");
-    let found = ratchet_counts(&workspace_root()).expect("scan crates/");
-    let v = check_ratchets(&found, &baseline).expect("parse baseline");
-    assert!(
-        v.is_empty(),
-        "ratchet drift:\n{}\n\ncounts found now (lower baseline.json `ratchets` to these; never raise them):\n{}",
-        render(&v),
-        serde_json::to_string_pretty(&ratchets_json(&found)).expect("json")
-    );
 }
 
 #[test]

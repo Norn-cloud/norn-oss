@@ -80,16 +80,6 @@ tasks:
       - "$NORN_CI_CRATES"
     deps:
       - "scripts:fixtures"
-  tests-3:
-    command: "bash scripts/ci/rust-nextest.sh rest-3"
-    inputs:
-      - "group://rust"
-      - "/scripts/ci/rust-nextest.sh"
-      - "/scripts/ci/rust_shards.py"
-      - "/scripts/ci/affected.py"
-      - "$NORN_CI_CRATES"
-    deps:
-      - "scripts:fixtures"
   doctest:
     script: |
       set -euo pipefail

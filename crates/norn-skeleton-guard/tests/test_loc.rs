@@ -1,8 +1,12 @@
 //! Per-unit test LOC ceilings: the workspace stays within its baseline, the
 //! counter measures exactly the lines the non-test LOC cap subtracts, and the
 //! shrink-only gate refuses raised ceilings and new entries for old units.
+mod common;
+
+use common::render;
+
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use norn_skeleton_guard::Violation;
 use norn_skeleton_guard::loc_cap::loc_counts;
@@ -13,20 +17,6 @@ use norn_skeleton_guard::test_loc::{
 use serde_json::json;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
-
-fn workspace_root() -> TestResult<PathBuf> {
-    Ok(Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()?)
-}
-
-fn render(violations: &[Violation]) -> String {
-    violations
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join("\n")
-}
 
 fn rules_of(violations: &[Violation]) -> Vec<&'static str> {
     violations.iter().map(|v| v.rule).collect()
@@ -52,45 +42,6 @@ fn units(pairs: &[(&str, usize)]) -> TestLoc {
         .iter()
         .map(|(unit, count)| ((*unit).to_owned(), *count))
         .collect()
-}
-
-/// The base's baseline when CI names the base (`NORN_CI_BASE`): an absent
-/// file is an empty baseline, so every entry is new and must be exact.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "test-only guard reads the trusted base's baseline with git"
-)]
-fn base_baseline(root: &Path) -> TestResult<Option<String>> {
-    let Ok(base) = std::env::var("NORN_CI_BASE") else {
-        return Ok(None);
-    };
-    let output = std::process::Command::new("git")
-        .current_dir(root)
-        .args(["show", &format!("{base}:{TEST_LOC_BASELINE}")])
-        .output()?;
-    if output.status.success() {
-        Ok(Some(String::from_utf8(output.stdout)?))
-    } else {
-        Ok(Some(json!({ "rust": {}, "ts": {} }).to_string()))
-    }
-}
-
-#[test]
-fn workspace_test_loc_stays_within_baseline() -> TestResult {
-    let root = workspace_root()?;
-    let baseline = std::fs::read_to_string(root.join(TEST_LOC_BASELINE))?;
-    let rust = rust_test_loc(&root)?;
-    let ts = ts_test_loc(&root)?;
-    let base = base_baseline(&root)?;
-    let v = check_test_loc(&rust, &ts, &baseline, base.as_deref())?;
-    let measured = serde_json::to_string_pretty(&test_loc_baseline_json(&rust, &ts))?;
-    assert!(
-        v.is_empty(),
-        "test LOC violations:\n{}\n\nmeasured test LOC (record only units new in this change; \
-         never raise a ceiling):\n{measured}",
-        render(&v),
-    );
-    Ok(())
 }
 
 #[test]

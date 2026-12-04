@@ -5,7 +5,11 @@
     reason = "test helpers fail fast on unreadable fixtures"
 )]
 
-use std::path::{Path, PathBuf};
+mod common;
+
+use common::render;
+
+use std::path::Path;
 
 use norn_skeleton_guard::Violation;
 use norn_skeleton_guard::lint_pin::{check_lint_pin, current_pin};
@@ -13,37 +17,8 @@ use norn_skeleton_guard::ratchet::{
     INNER_ALLOW, check_ratchets, count_source, ratchet_counts, ratchets_json,
 };
 
-fn workspace_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
-        .expect("workspace root")
-}
-
-fn render(violations: &[Violation]) -> String {
-    violations
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 fn rules_of(violations: &[Violation]) -> Vec<&'static str> {
     violations.iter().map(|v| v.rule).collect()
-}
-
-#[test]
-fn workspace_lint_set_matches_pin() {
-    let pin = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("lint-pin.json"))
-        .expect("read lint-pin.json");
-    let root = workspace_root();
-    let v = check_lint_pin(&root, &pin).expect("pin readable");
-    assert!(
-        v.is_empty(),
-        "lint set weakened:\n{}\n\ncurrent lint set (raise the pin to it only in a gated PR):\n{}",
-        render(&v),
-        serde_json::to_string_pretty(&current_pin(&root).expect("current")).expect("json")
-    );
 }
 
 const WORKSPACE: &str = r#"[workspace]

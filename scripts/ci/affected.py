@@ -36,10 +36,7 @@ import tomllib
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-GROUPS = (
-    "native-1", "native-2", "native-3",
-    "features", "wasm-target", "rivet", "lint", "authoring-wasm",
-)
+GROUPS = ("native-1", "native-2", "checks")
 # Task groups invoked explicitly (for example by nightly.yml) but excluded from PR matrices.
 EXPLICIT_GROUPS = ("duckdb",)
 ALWAYS = {"core": ("scripts:secrets", "scripts:guards")}
@@ -47,7 +44,7 @@ CORE_GROUP = "scripts:core-checks"
 SHARED = "rust:shared"
 CRATE_TAG = "rust-crate"
 CRATE_SCOPED = frozenset({
-    "rust:tests-1", "rust:tests-2", "rust:tests-3",
+    "rust:tests-1", "rust:tests-2",
     "rust:doctest", "rust:clippy", "rust:doc",
 })
 
@@ -207,7 +204,7 @@ def report(plan: Plan) -> str:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("groups")
+    sub.add_parser("groups").add_argument("--summary", type=Path)
     sub.add_parser("targets").add_argument("group")
     sub.add_parser("crates")
     sub.add_parser("cargo-args")
@@ -219,6 +216,9 @@ def main(argv=None) -> int:
     plan = load()
     if args.command == "groups":
         print(json.dumps(plan.groups()))
+        if args.summary:
+            with args.summary.open("a", encoding="utf-8") as summary:
+                print(report(plan), file=summary)
     elif args.command == "targets":
         print("\n".join(plan.targets(args.group)))
     elif args.command == "crates":
