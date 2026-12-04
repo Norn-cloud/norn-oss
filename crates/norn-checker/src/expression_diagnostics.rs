@@ -91,7 +91,8 @@ pub(crate) fn convert(
                 && diagnostic.code == COST_EXCEEDS_BUDGET
             {
                 span.expression = locations.remove(&index);
-                span.source_path = artifact.provenance.source_path.clone();
+                span.source_path
+                    .clone_from(&artifact.provenance.source_path);
             }
             diagnostic
         })

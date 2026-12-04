@@ -1905,56 +1905,63 @@ pub(crate) fn validate_rule_ir_v2_payload_located(
             artifact_id,
         ));
     }
-    if let Ok(text) = serde_json::to_string(payload)
-        && let Ok(root) = serde_json::from_str::<norn_ir::RuleRoot>(&text)
-    {
-        match norn_expr::graph::bind_located(
-            &root,
-            norn_expr::temporal::TzdbBundle::default_bundle(),
-        ) {
-            Err(error) => {
-                if let Some(cost) = error.cost {
-                    let path = format!(
-                        "payload.graph.nodes[{}].content.expressions[{}].value",
-                        cost.node, cost.assignment
-                    );
-                    diagnostics.push_findings(
-                        vec![cost.diagnostic],
-                        &cost.source,
-                        &path,
-                        "assignment",
-                        "core.values.inexact",
-                        artifact_id,
-                    );
-                } else {
-                    diagnostics.push(invalid_diagnostic(
-                        "core.values.inexact",
-                        error.message,
-                        "payload.graph",
-                        artifact_id,
-                    ));
-                }
-            }
-            Ok(bindings) => {
-                for note in bindings.into_iter().flat_map(|binding| binding.notes) {
-                    let mut diagnostic =
-                        invalid_diagnostic(note.code, note.message, "payload.graph", artifact_id);
-                    diagnostic.severity = if note.code == "core.values.literal_unit" {
-                        norn_ir::DiagnosticSeverity::Info
-                    } else {
-                        norn_ir::DiagnosticSeverity::Error
-                    };
-                    diagnostics.push(diagnostic);
-                }
-            }
-        }
-    }
+    bind_exact_rule_graph(payload, diagnostics, artifact_id);
     reject_rule_side_effect_fields(payload, diagnostics, artifact_id);
     crate::jdm_profile::validate_rule_contract(payload, diagnostics, artifact_id);
     crate::rule_bindings::validate_rule_bindings(payload, diagnostics, artifact_id);
     crate::source_commands::validate(payload, diagnostics, artifact_id);
     if let Some(graph) = payload.get("graph") {
         crate::jdm_profile::validate_jdm_graph(graph, dependencies, diagnostics, artifact_id);
+    }
+}
+
+fn bind_exact_rule_graph(
+    payload: &BTreeMap<String, JsonValue>,
+    diagnostics: &mut ExpressionDiagnostics<'_>,
+    artifact_id: Option<&str>,
+) {
+    let Ok(text) = serde_json::to_string(payload) else {
+        return;
+    };
+    let Ok(root) = serde_json::from_str::<norn_ir::RuleRoot>(&text) else {
+        return;
+    };
+    match norn_expr::graph::bind_located(&root, norn_expr::temporal::TzdbBundle::default_bundle()) {
+        Err(error) => {
+            if let Some(cost) = error.cost {
+                let path = format!(
+                    "payload.graph.nodes[{}].content.expressions[{}].value",
+                    cost.node, cost.assignment
+                );
+                diagnostics.push_findings(
+                    vec![cost.diagnostic],
+                    &cost.source,
+                    &path,
+                    "assignment",
+                    "core.values.inexact",
+                    artifact_id,
+                );
+            } else {
+                diagnostics.push(invalid_diagnostic(
+                    "core.values.inexact",
+                    error.message,
+                    "payload.graph",
+                    artifact_id,
+                ));
+            }
+        }
+        Ok(bindings) => {
+            for note in bindings.into_iter().flat_map(|binding| binding.notes) {
+                let mut diagnostic =
+                    invalid_diagnostic(note.code, note.message, "payload.graph", artifact_id);
+                diagnostic.severity = if note.code == "core.values.literal_unit" {
+                    norn_ir::DiagnosticSeverity::Info
+                } else {
+                    norn_ir::DiagnosticSeverity::Error
+                };
+                diagnostics.push(diagnostic);
+            }
+        }
     }
 }
 
