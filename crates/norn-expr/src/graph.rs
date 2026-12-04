@@ -102,49 +102,7 @@ pub fn bind_located(
     let output = Schema::parse(&JsonValue::Object(root.output_schema.clone()), "output")
         .map_err(|e| e.reason)?;
     let graph = root.graph.as_ref().ok_or("exact schemas require a graph")?;
-    if graph.nodes.len() != 3 || graph.edges.len() != 2 {
-        return Err(
-            "exact schema profile requires one expression node between input and output".into(),
-        );
-    }
-    let mut entry = None;
-    let mut exit = None;
-    let mut assignment = None;
-    for (node_index, node) in graph.nodes.iter().enumerate() {
-        match node {
-            JdmNode::InputNode { id, .. } => entry = Some(id.as_str()),
-            JdmNode::OutputNode { id, .. } => exit = Some(id.as_str()),
-            JdmNode::ExpressionNode { id, content, .. }
-                if content.input_field.is_none()
-                    && content.output_path.is_none()
-                    && !content.pass_through.unwrap_or(false)
-                    && !matches!(content.execution_mode, Some(JdmExecutionMode::Loop)) =>
-            {
-                assignment = Some((node_index, id, content));
-            }
-            JdmNode::ExpressionNode { .. }
-            | JdmNode::DecisionTableNode { .. }
-            | JdmNode::SwitchNode { .. }
-            | JdmNode::DecisionNode { .. }
-            | JdmNode::FunctionNode { .. }
-            | JdmNode::CustomNode { .. } => {
-                return Err("unsupported node or transform in exact schema graph".into());
-            }
-        }
-    }
-    let (node, id, content) = assignment.ok_or("missing exact expression node")?;
-    let (entry, exit) = (entry.ok_or("missing input")?, exit.ok_or("missing output")?);
-    if !graph
-        .edges
-        .iter()
-        .any(|e| e.source_id == entry && e.target_id == *id && e.source_handle.is_none())
-        || !graph
-            .edges
-            .iter()
-            .any(|e| e.source_id == *id && e.target_id == exit && e.source_handle.is_none())
-    {
-        return Err("exact graph edges do not connect input/expression/output".into());
-    }
+    let (node, id, content) = exact_expression_node(graph)?;
     let mut records = BTreeMap::new();
     let input_type = input.expression_type("exact.input", &mut records);
     let output_type = output.expression_type("exact.output", &mut records);
@@ -201,7 +159,7 @@ pub fn bind_located(
                 })?;
         result.push(BoundAssignment {
             fuel,
-            node: id.clone(),
+            node: id.to_owned(),
             key: expression.key.clone(),
             source: expression.value.as_str().to_owned(),
             runtime_source: checked.runtime_source().to_owned(),
@@ -210,4 +168,53 @@ pub fn bind_located(
         });
     }
     Ok(result)
+}
+
+fn exact_expression_node(
+    graph: &norn_ir::jdm::JdmGraph,
+) -> Result<(usize, &str, &norn_ir::jdm::ExpressionNodeContent), BindError> {
+    if graph.nodes.len() != 3 || graph.edges.len() != 2 {
+        return Err(
+            "exact schema profile requires one expression node between input and output".into(),
+        );
+    }
+    let mut entry = None;
+    let mut exit = None;
+    let mut assignment = None;
+    for (node_index, node) in graph.nodes.iter().enumerate() {
+        match node {
+            JdmNode::InputNode { id, .. } => entry = Some(id.as_str()),
+            JdmNode::OutputNode { id, .. } => exit = Some(id.as_str()),
+            JdmNode::ExpressionNode { id, content, .. }
+                if content.input_field.is_none()
+                    && content.output_path.is_none()
+                    && !content.pass_through.unwrap_or(false)
+                    && !matches!(content.execution_mode, Some(JdmExecutionMode::Loop)) =>
+            {
+                assignment = Some((node_index, id.as_str(), content));
+            }
+            JdmNode::ExpressionNode { .. }
+            | JdmNode::DecisionTableNode { .. }
+            | JdmNode::SwitchNode { .. }
+            | JdmNode::DecisionNode { .. }
+            | JdmNode::FunctionNode { .. }
+            | JdmNode::CustomNode { .. } => {
+                return Err("unsupported node or transform in exact schema graph".into());
+            }
+        }
+    }
+    let (node, id, content) = assignment.ok_or("missing exact expression node")?;
+    let (entry, exit) = (entry.ok_or("missing input")?, exit.ok_or("missing output")?);
+    if !graph
+        .edges
+        .iter()
+        .any(|e| e.source_id == entry && e.target_id == id && e.source_handle.is_none())
+        || !graph
+            .edges
+            .iter()
+            .any(|e| e.source_id == id && e.target_id == exit && e.source_handle.is_none())
+    {
+        return Err("exact graph edges do not connect input/expression/output".into());
+    }
+    Ok((node, id, content))
 }

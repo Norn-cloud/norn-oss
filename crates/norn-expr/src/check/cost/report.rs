@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, HashMap};
 use super::{Estimator, Lin, Path, SUBJECT_VARIABLE, Seg, heaviest_chain, loop_sum, varies};
 use crate::check::{AstMetadata, Node, address, bounds};
 
+#[derive(Clone, Copy)]
 pub(in crate::check) struct Assessment {
     pub units: u64,
     pub hotspot: Option<((u32, u32), u64)>,
