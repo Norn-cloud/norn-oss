@@ -188,6 +188,12 @@ fn sqlite_table(catalog: norn_api::SqliteTable) -> Table {
     }
     keys.sort();
     table.primary_key = keys.into_iter().map(|(_, key)| key).collect();
+    if table.primary_key.is_empty()
+        && let Some(parsed) = parsed.as_ref()
+        && !parsed.primary_key.is_empty()
+    {
+        table.primary_key.clone_from(&parsed.primary_key);
+    }
     table.references = catalog
         .foreign_keys
         .into_iter()

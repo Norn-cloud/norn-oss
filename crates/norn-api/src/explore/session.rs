@@ -102,8 +102,9 @@ impl ExploreSession {
 
     pub fn root_info(&self, session_id: u64) -> Result<Value, Refusal> {
         let root = self.snapshot(ROOT)?;
+        let lineage = self.lineage(ROOT)?;
         Ok(json!({"sessionId":session_id,"rootWorldId":ROOT,
-            "schema":frontier::schema(&root), "frontier":frontier::report(&root, &self.worlds),
+            "schema":frontier::schema(&root), "frontier":frontier::report(&root, &lineage),
             "redTeam":{"enabled":true,"rawDebug":"isolated committed state"}}))
     }
 
@@ -111,6 +112,18 @@ impl ExploreSession {
         self.worlds
             .get(&id)
             .ok_or_else(|| Refusal::invalid("unknown exploration world"))
+    }
+
+    fn lineage(&self, id: WorldId) -> Result<Vec<&World>, Refusal> {
+        let mut path = Vec::new();
+        let mut current = self.world(id)?;
+        path.push(current);
+        while let Some(parent) = current.parent {
+            current = self.world(parent)?;
+            path.push(current);
+        }
+        path.reverse();
+        Ok(path)
     }
 
     pub(super) fn history(&self, id: WorldId) -> Result<Vec<&Step>, Refusal> {
@@ -246,7 +259,7 @@ impl ExploreSession {
         let world = self.world(id)?;
         match view {
             "schema" => wire(&frontier::schema(&self.snapshot(id)?)),
-            "frontier" => wire(&frontier::report(&self.snapshot(id)?, &self.worlds)),
+            "frontier" => wire(&frontier::report(&self.snapshot(id)?, &self.lineage(id)?)),
             "diff" => compare.map_or_else(
                 || Ok(world.state_diff.clone()),
                 |left| wire(&diff(&self.snapshot(left)?, &self.snapshot(id)?)),
@@ -307,5 +320,283 @@ impl ExploreSession {
                     .map(|outcome| outcome.expectation())
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use norn_ir::access::{
+        AccessCondition, AccessIr, AccessRule, AccessScope, PolicyRoot, RoleCondition,
+        ScopeDimension,
+    };
+    use norn_ir::{ObjectTypeName, RuntimeValue};
+    use serde_json::{Value, json, value::RawValue};
+
+    use super::{ExploreRunner, ExploreSession, ROOT, StepOutcome, WorldId};
+    use crate::actions::{ActionAnswer, ActionQuery};
+    use crate::local_cell::{DEFAULT_LOCAL_CLOCK_MS, LocalActor, LocalCellPacks, ScenarioCell};
+    use crate::refusal::Refusal;
+    use crate::scope::CellScope;
+
+    struct BillingRunner {
+        artifacts: Vec<Box<RawValue>>,
+    }
+
+    impl BillingRunner {
+        fn new() -> Self {
+            let entity = json!({
+                "artifactId": "billing.Invoice.entity", "dependencies": [], "irVersion": "0.1",
+                "kind": "entity", "lifecycle": "draft", "name": "Invoice", "namespace": "billing",
+                "payload": {
+                    "entityVersion": "2.0",
+                    "objectType": {
+                        "identity": [{ "name": "primary", "properties": ["invoice_id"] }],
+                        "name": "billing.Invoice",
+                        "properties": [
+                            { "id": "invoice_id", "type": { "kind": "text" } },
+                            { "id": "amount", "type": { "kind": "integer" } }
+                        ]
+                    }
+                },
+                "provenance": { "source": "authoring_sdk", "sourcePath": "billing.ts" },
+                "scope": { "orgId": "org_billing", "environmentId": "dev" }, "version": "0.1.0"
+            });
+            let action = json!({
+                "artifactId": "billing.invoice.approve.action", "dependencies": [], "irVersion": "0.1",
+                "kind": "action", "lifecycle": "draft", "name": "Approve invoice", "namespace": "billing",
+                "payload": {
+                    "access": { "artifactId": "billing.invoice.access.policy", "version": "0.1.0" },
+                    "actionId": "billing.invoice.approve",
+                    "effectProgram": {
+                        "entityArtifactId": "billing.Invoice.entity",
+                        "entityArtifactVersion": "0.1.0",
+                        "kind": "upsert_input_object",
+                        "objectIdField": "invoice_id",
+                        "objectKind": "billing.Invoice"
+                    },
+                    "idempotent": true,
+                    "inputSchema": {
+                        "additionalProperties": false,
+                        "properties": { "invoice_id": { "type": "string" }, "amount": { "type": "integer" } },
+                        "required": ["invoice_id", "amount"], "type": "object"
+                    },
+                    "ledgered": true,
+                    "outputSchema": {
+                        "additionalProperties": false,
+                        "properties": { "invoice_id": { "type": "string" } },
+                        "required": ["invoice_id"], "type": "object"
+                    },
+                    "preconditions": ["input.amount > 0"],
+                    "scopeRequired": ["orgId", "environmentId"], "title": "Approve invoice",
+                    "writes": [
+                        { "change": "created", "entityKind": "billing.Invoice" },
+                        { "change": "modified", "entityKind": "billing.Invoice" }
+                    ]
+                },
+                "provenance": { "source": "authoring_sdk", "sourcePath": "billing.ts" },
+                "scope": { "orgId": "org_billing", "environmentId": "dev" }, "version": "0.1.0"
+            });
+            let policy = json!({
+                "artifactId": "billing.invoice.access.policy", "dependencies": [], "irVersion": "0.1",
+                "kind": "policy", "lifecycle": "draft", "name": "Invoice access", "namespace": "billing",
+                "payload": PolicyRoot::Access(AccessIr::with_rules("billing.invoice.access", vec![
+                    AccessRule {
+                        rule_id: "allow_approver".to_owned(),
+                        actions: vec!["billing.invoice.approve".to_owned()],
+                        resource_type: ObjectTypeName("billing.Invoice".to_owned()),
+                        scope: AccessScope { dimensions: vec![ScopeDimension::Org, ScopeDimension::Environment] },
+                        all_of: vec![AccessCondition::Role(RoleCondition { any_of: vec!["approver".to_owned()] })],
+                    }
+                ])),
+                "provenance": { "source": "authoring_sdk", "sourcePath": "billing.ts" },
+                "scope": { "orgId": "org_billing", "environmentId": "dev" }, "version": "0.1.0"
+            });
+            let artifacts = [entity, action, policy]
+                .into_iter()
+                .map(|val| RawValue::from_string(val.to_string()).unwrap())
+                .collect();
+            Self { artifacts }
+        }
+    }
+
+    impl ExploreRunner for BillingRunner {
+        fn boot(&self) -> Result<ScenarioCell, Refusal> {
+            ScenarioCell::open_in_memory(
+                CellScope {
+                    org_id: "org_billing".to_owned(),
+                    environment_id: "dev".to_owned(),
+                },
+                DEFAULT_LOCAL_CLOCK_MS,
+                &LocalCellPacks {
+                    base_artifacts: &[],
+                    app_artifacts: &self.artifacts,
+                },
+            )
+        }
+
+        fn prepare(&self, _step: &mut RuntimeValue) -> Result<Vec<Box<RawValue>>, Refusal> {
+            Ok(Vec::new())
+        }
+
+        fn run(
+            &self,
+            cell: &ScenarioCell,
+            step: &RuntimeValue,
+            _pack: &[Box<RawValue>],
+        ) -> Result<StepOutcome, Refusal> {
+            let action_id = step.get("actionId").and_then(RuntimeValue::as_str).unwrap();
+            let user_id = step
+                .pointer("/actor/userId")
+                .and_then(RuntimeValue::as_str)
+                .unwrap();
+            let roles: Vec<String> = step
+                .pointer("/actor/roles")
+                .and_then(RuntimeValue::as_array)
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap().to_owned())
+                .collect();
+            let actor = LocalActor::new(user_id, roles);
+            let body = serde_json::json!({
+                "input": step.get("input").unwrap(),
+                "idempotencyKey": step.get("idempotencyKey").unwrap(),
+            })
+            .to_string();
+            let query = ActionQuery {
+                org_id: Some("org_billing".to_owned()),
+                environment_id: Some("dev".to_owned()),
+                version: None,
+            };
+            let (result, mut explain_allow) = cell.explore_trace(|cell| {
+                match cell.call_action(&query, Some(&actor), action_id, &body)? {
+                    ActionAnswer::Receipt(receipt) => {
+                        norn_ir::runtime::encode(&receipt).map_err(Refusal::host)
+                    }
+                    ActionAnswer::Pending(pending) => {
+                        norn_ir::runtime::encode(&pending).map_err(Refusal::host)
+                    }
+                }
+            });
+            let (value, refusal_code) = match result {
+                Ok(val) => (val, None),
+                Err(refusal) => (
+                    norn_ir::runtime::encode(&refusal).map_err(Refusal::host)?,
+                    Some(refusal.code),
+                ),
+            };
+            if let Some(obj) = explain_allow.as_object_mut() {
+                obj.insert("operation".to_owned(), json!("action"));
+                obj.insert("actionId".to_owned(), json!(action_id));
+            }
+            Ok(StepOutcome {
+                value,
+                refusal_code,
+                explain_allow,
+            })
+        }
+    }
+
+    fn step_doc(user: &str, role: &str, key: &str, amount: i64) -> RuntimeValue {
+        RuntimeValue::from_json_text(
+            json!({
+                "op": "action",
+                "actionId": "billing.invoice.approve",
+                "idempotencyKey": key,
+                "actor": { "userId": user, "roles": [role] },
+                "input": { "invoice_id": "inv-1", "amount": amount }
+            })
+            .to_string(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn refusal_traces_populate_authorization_and_forking_preserves_parent_frontier() {
+        let mut session = ExploreSession::new(
+            Box::new(BillingRunner::new()),
+            json!({ "name": "billing", "org": "org_billing", "env": "dev", "steps": [] }),
+            Vec::new(),
+        )
+        .unwrap();
+        let root_frontier = session.inspect(Some(ROOT), "frontier", None).unwrap();
+
+        // 1) Authz refusal populates `authorization` with RuleDenied + Denied.
+        let denied = session
+            .step(Some(ROOT), step_doc("auditor", "viewer", "k-deny", 50))
+            .unwrap();
+        assert_eq!(
+            denied.pointer("/outcome/allowed"),
+            Some(&RuntimeValue::Bool(false))
+        );
+        let authz = denied
+            .pointer("/explainAllow/authorization")
+            .and_then(RuntimeValue::as_array)
+            .unwrap();
+        assert!(
+            !authz.is_empty(),
+            "authz refusal must record evaluated authorization"
+        );
+        assert!(authz.iter().any(|entry| {
+            entry.get("kind").and_then(RuntimeValue::as_str) == Some("ruleDenied")
+                && entry.get("ruleId").and_then(RuntimeValue::as_str) == Some("allow_approver")
+        }));
+        assert!(authz.iter().any(|entry| {
+            entry.get("kind").and_then(RuntimeValue::as_str) == Some("denied")
+                && entry.get("principal").and_then(RuntimeValue::as_str) == Some("auditor")
+        }));
+
+        let parent_frontier = session.inspect(Some(WorldId(1)), "frontier", None).unwrap();
+        assert_eq!(
+            session.inspect(Some(ROOT), "frontier", None).unwrap(),
+            root_frontier
+        );
+
+        // 2) Forking from parent world(1) with a precondition refusal keeps parent frontier immutable
+        //    and records the matched authorization rule on the precondition refusal trace.
+        let precond = session
+            .step(Some(WorldId(1)), step_doc("alice", "approver", "k-pre", 0))
+            .unwrap();
+        assert_eq!(
+            precond.pointer("/outcome/allowed"),
+            Some(&RuntimeValue::Bool(false))
+        );
+        let pre_authz = precond
+            .pointer("/explainAllow/authorization")
+            .and_then(RuntimeValue::as_array)
+            .unwrap();
+        assert!(pre_authz.iter().any(|entry| {
+            entry.get("kind").and_then(RuntimeValue::as_str) == Some("matched")
+                && entry.get("ruleId").and_then(RuntimeValue::as_str) == Some("allow_approver")
+        }));
+
+        // 3) Forking from parent world(1) with an admitted step MUST NOT mutate root or parent frontier.
+        let admitted = session
+            .step(Some(WorldId(1)), step_doc("alice", "approver", "k-ok", 50))
+            .unwrap();
+        assert_eq!(
+            admitted.pointer("/outcome/allowed"),
+            Some(&RuntimeValue::Bool(true))
+        );
+        assert_eq!(
+            session.inspect(Some(ROOT), "frontier", None).unwrap(),
+            root_frontier
+        );
+        assert_eq!(
+            session.inspect(Some(WorldId(1)), "frontier", None).unwrap(),
+            parent_frontier
+        );
+        let child_frontier: Value =
+            serde_json::to_value(session.inspect(Some(WorldId(3)), "frontier", None).unwrap())
+                .unwrap();
+        assert_eq!(
+            child_frontier.get("writtenTypesWithoutLaws"),
+            Some(&json!(["billing.Invoice"]))
+        );
+        assert_eq!(
+            serde_json::to_value(&parent_frontier)
+                .unwrap()
+                .get("writtenTypesWithoutLaws"),
+            Some(&json!([]))
+        );
     }
 }

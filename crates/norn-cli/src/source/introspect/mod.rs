@@ -12,6 +12,9 @@ pub(in crate::source) use sql::read_sql;
 
 use serde::Serialize;
 
+const DEFAULT_DECIMAL_SCALE: u32 = 6;
+const MAX_DECIMAL_SCALE: u32 = 28;
+
 /// A scalar supported by the authoring compiler.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -20,9 +23,13 @@ pub(in crate::source) enum Scalar {
     Boolean,
     /// Integer.
     Int,
-    /// Floating point.
+    /// Fixed-scale decimal or floating point.
     Number,
-    /// Text, including source dates and timestamps.
+    /// Calendar date.
+    Date,
+    /// Timestamp.
+    Timestamp,
+    /// Text.
     String,
 }
 
@@ -31,6 +38,7 @@ impl Scalar {
     #[must_use]
     pub(in crate::source) fn from_native(native: &str) -> Self {
         match native
+            .trim()
             .to_ascii_uppercase()
             .split([' ', '('])
             .next()
@@ -40,18 +48,30 @@ impl Scalar {
             "INT" | "INTEGER" | "BIGINT" | "SMALLINT" | "TINYINT" | "SERIAL" | "BIGSERIAL"
             | "SMALLSERIAL" | "INT2" | "INT4" | "INT8" => Self::Int,
             "REAL" | "FLOAT" | "DOUBLE" | "DECIMAL" | "NUMERIC" | "NUMBER" => Self::Number,
+            "DATE" => Self::Date,
+            "DATETIME" | "TIMESTAMP" | "TIMESTAMPTZ" => Self::Timestamp,
             _ => Self::String,
         }
     }
+}
 
-    const fn expression(self) -> &'static str {
-        match self {
-            Self::Boolean => "Schema.Boolean",
-            Self::Int => "Schema.Int",
-            Self::Number => "Norn.decimal(6)",
-            Self::String => "Schema.String",
-        }
+fn parse_decimal_scale(native: &str) -> Option<u32> {
+    let head = native.trim().split([' ', '(']).next()?;
+    if !(head.eq_ignore_ascii_case("DECIMAL")
+        || head.eq_ignore_ascii_case("NUMERIC")
+        || head.eq_ignore_ascii_case("NUMBER"))
+    {
+        return None;
     }
+    let (_, after_open) = native.split_once('(')?;
+    let (inside, _) = after_open.split_once(')')?;
+    let mut items = inside.split(',');
+    let precision = items.next()?.trim().parse::<u32>().ok()?;
+    let scale = items.next()?.trim().parse::<u32>().ok()?;
+    if precision == 0 || items.next().is_some() {
+        return None;
+    }
+    Some(scale.min(MAX_DECIMAL_SCALE))
 }
 
 /// A source column before authoring-name normalization.
@@ -64,6 +84,9 @@ pub(in crate::source) struct Column {
     pub native_type: String,
     /// Proposed scalar.
     pub scalar: Scalar,
+    /// Declared decimal scale parsed from `DECIMAL(p, s)` / `NUMERIC(p, s)`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decimal_scale: Option<u32>,
     /// Whether a null value is permitted.
     pub nullable: bool,
     /// Number of blank or null cells in the sample, when measured.
@@ -76,13 +99,35 @@ impl Column {
     /// Create a column from a declared type.
     #[must_use]
     pub(in crate::source) fn declared(name: String, native_type: String, nullable: bool) -> Self {
+        let scalar = Scalar::from_native(&native_type);
+        let decimal_scale = if scalar == Scalar::Number {
+            parse_decimal_scale(&native_type)
+        } else {
+            None
+        };
         Self {
             name,
-            scalar: Scalar::from_native(&native_type),
+            scalar,
+            decimal_scale,
             native_type,
             nullable,
             sample_nulls: None,
             literals: Vec::new(),
+        }
+    }
+
+    pub(in crate::source) fn expression(&self) -> std::borrow::Cow<'static, str> {
+        match self.scalar {
+            Scalar::Boolean => "Schema.Boolean".into(),
+            Scalar::Int => "Schema.Int".into(),
+            Scalar::Number => format!(
+                "Norn.decimal({})",
+                self.decimal_scale.unwrap_or(DEFAULT_DECIMAL_SCALE)
+            )
+            .into(),
+            Scalar::Date => "Norn.date()".into(),
+            Scalar::Timestamp => "Norn.timestamp(\"utc\")".into(),
+            Scalar::String => "Schema.String".into(),
         }
     }
 }

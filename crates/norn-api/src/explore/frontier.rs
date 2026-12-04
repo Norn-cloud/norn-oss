@@ -1,11 +1,11 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use norn_ir::RuntimeValue;
 use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::diff::Snapshot;
-use super::session::{World, WorldId};
+use super::session::World;
 
 #[derive(Serialize)]
 pub(super) enum EvidenceLevel {
@@ -79,9 +79,9 @@ pub(super) fn observation(world: &World) -> Value {
         "refusalCode":outcome.refusal_code,"coverage":coverage_keys(world)})
 }
 
-pub(super) fn report(snapshot: &Snapshot, worlds: &BTreeMap<WorldId, World>) -> Value {
+pub(super) fn report(snapshot: &Snapshot, worlds: &[&World]) -> Value {
     let mut coverage = Coverage::default();
-    for world in worlds.values() {
+    for world in worlds {
         coverage.observe(world);
     }
     let actions: Vec<_> = payloads(snapshot, "action").collect();

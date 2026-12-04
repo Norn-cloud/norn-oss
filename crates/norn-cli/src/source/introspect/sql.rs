@@ -193,10 +193,59 @@ fn checks(tokens: &[Token]) -> Vec<(String, Vec<String>)> {
         .collect()
 }
 
+fn native_type(tokens: &[Token]) -> String {
+    let Some((first, tail)) = tokens.split_first() else {
+        return String::new();
+    };
+    let Some(base) = first.name() else {
+        return String::new();
+    };
+    if let Ok((args, _)) = group(tail) {
+        let params: Vec<String> = parts(args)
+            .into_iter()
+            .map(|part| {
+                part.iter()
+                    .filter_map(|token| match token {
+                        Token::Word(value) | Token::Ident(value) | Token::Text(value) => {
+                            Some(value.as_str())
+                        }
+                        Token::Symbol('-') => Some("-"),
+                        Token::Symbol(_) => None,
+                    })
+                    .collect::<String>()
+            })
+            .collect();
+        if !params.is_empty() && params.iter().all(|param| !param.is_empty()) {
+            return format!("{base}({})", params.join(", "));
+        }
+    }
+    base.to_owned()
+}
+
+fn unique_keys(part: &[Token]) -> Option<Vec<String>> {
+    let rest = if starts(part, &["UNIQUE", "NULLS", "NOT", "DISTINCT"]) {
+        part.get(4..)?
+    } else if starts(part, &["UNIQUE", "NULLS", "DISTINCT"]) {
+        part.get(3..)?
+    } else if starts(part, &["UNIQUE"]) {
+        part.get(1..)?
+    } else {
+        return None;
+    };
+    if rest.first() != Some(&Token::Symbol('(')) {
+        return None;
+    }
+    keys(rest).ok()
+}
+
 fn table(table_name: String, body: &[Token]) -> Result<Table, String> {
     let mut table = Table::new(table_name);
     let mut enums = Vec::new();
+    let mut unique_candidates = Vec::new();
     for part in parts(body) {
+        if part.is_empty() {
+            continue;
+        }
         let part = if starts(part, &["CONSTRAINT"]) {
             part.get(2..).ok_or("missing named SQL constraint")?
         } else {
@@ -208,12 +257,16 @@ fn table(table_name: String, body: &[Token]) -> Result<Table, String> {
         } else if starts(part, &["FOREIGN", "KEY"]) {
             let columns = keys(part.get(2..).ok_or("missing foreign key columns")?)?;
             table.references.extend(reference(part, columns)?);
-        } else if !["CHECK", "UNIQUE", "EXCLUDE"]
+        } else if starts(part, &["UNIQUE"]) {
+            if let Some(columns) = unique_keys(part) {
+                unique_candidates.push(columns);
+            }
+        } else if !["CHECK", "EXCLUDE"]
             .iter()
             .any(|keyword| starts(part, &[*keyword]))
         {
             let (column, rest) = name(part)?;
-            let native = rest.first().and_then(Token::name).unwrap_or("");
+            let native = native_type(rest);
             let primary = rest
                 .windows(2)
                 .any(|window| starts(window, &["PRIMARY", "KEY"]));
@@ -226,10 +279,12 @@ fn table(table_name: String, body: &[Token]) -> Result<Table, String> {
                 .extend(reference(rest, vec![column.clone()])?);
             if primary {
                 table.primary_key.push(column.clone());
+            } else if rest.iter().any(|token| token.keyword("UNIQUE")) {
+                unique_candidates.push(vec![column.clone()]);
             }
             table
                 .columns
-                .push(Column::declared(column, native.to_owned(), nullable));
+                .push(Column::declared(column, native, nullable));
         }
     }
     for column in &mut table.columns {
@@ -247,6 +302,19 @@ fn table(table_name: String, body: &[Token]) -> Result<Table, String> {
         {
             column.literals.clone_from(values);
         }
+    }
+    if table.primary_key.is_empty()
+        && let Some(candidate) = unique_candidates.into_iter().find(|candidate| {
+            !candidate.is_empty()
+                && candidate.iter().all(|key| {
+                    table
+                        .columns
+                        .iter()
+                        .any(|col| col.name.eq_ignore_ascii_case(key) && !col.nullable)
+                })
+        })
+    {
+        table.primary_key = candidate;
     }
     Ok(table)
 }
