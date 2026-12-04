@@ -29,6 +29,7 @@
 //!   each result before delivering it, and `observe`/`clock` peek until a
 //!   commit consumes.
 
+pub mod action_observer;
 pub mod admitted;
 pub mod analytics;
 pub mod automation_outbox;

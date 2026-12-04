@@ -43,6 +43,8 @@ pub mod builtin_pages;
 pub mod cell_definitions;
 /// Retained (non-kernel) definitions: admit, install, retire, list, get.
 pub mod definition_routes;
+#[cfg(all(feature = "scenario-harness", not(target_arch = "wasm32")))]
+pub mod explore;
 /// The `flow` retained-definition kind (automations lowered by `lowerFlow`).
 pub mod flow_definitions;
 pub mod flow_driver;

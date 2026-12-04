@@ -488,19 +488,21 @@ fn check_row_preconditions<X>(
     let env =
         norn_expr::schema::action_environment(action, Some(&base_env), action.derive.len())
             .map_err(|reason| ActionRefusal::Decision(DecisionRefusal::InvalidOutput { reason }))?;
-    for precondition in &config.preconditions {
+    for (index, precondition) in config.preconditions.iter().enumerate() {
         let invalid = |reason| ActionRefusal::PreconditionFailed {
             precondition: precondition.as_str().to_owned(),
             reason: Some(reason),
         };
-        match evaluate_row_expression(
+        let evaluated = evaluate_row_expression(
             precondition.as_str(),
             &context,
             remaining_fuel,
             &env,
             &norn_expr::Type::Bool,
             invalid,
-        )? {
+        )?;
+        super::trace::observe_row_precondition(catalog, index, &evaluated);
+        match evaluated {
             ExprValue::Bool(true) => {}
             ExprValue::Bool(false) => {
                 return Err(ActionRefusal::PreconditionFailed {

@@ -260,6 +260,17 @@ impl Authorizer for LocalPolicy {
             ReadCapability::Values => actor.has_any(&["member", "admin", "owner"]),
             ReadCapability::Sources => actor.has_any(&["admin", "owner"]),
         };
+        #[cfg(feature = "scenario-harness")]
+        if allowed && !declared {
+            use super::explore_trace::{AuthzTrace, record};
+            if let Some(role) = actor.roles.iter().find(|role| match request.capability {
+                ReadCapability::Population => STANDARD_ROLES.contains(&role.as_str()),
+                ReadCapability::Values => matches!(role.as_str(), "member" | "admin" | "owner"),
+                ReadCapability::Sources => matches!(role.as_str(), "admin" | "owner"),
+            }) {
+                record(|| AuthzTrace::UngovernedRoleFallback { role: role.clone() });
+            }
+        }
         if allowed { Ok(()) } else { Err(read_denied()) }
     }
 

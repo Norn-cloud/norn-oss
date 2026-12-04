@@ -6,6 +6,7 @@
 
 mod dev_auth;
 mod dev_server;
+pub(crate) mod explore;
 mod http_wire;
 mod pack;
 mod perform;

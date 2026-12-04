@@ -115,7 +115,8 @@ fn schema_flag_prints_the_scenario_json_schema_without_scenarios() -> TestResult
             "list_objects",
             "retain_function_receipt",
             "observation",
-            "assert_quarantine"
+            "assert_quarantine",
+            "assert_invariant"
         ]
     );
     assert!(crate::Cli::try_parse_from(["norn", "test"]).is_err());
@@ -728,5 +729,119 @@ fn a_law_pinned_by_an_authored_pack_refuses_a_governed_write_at_commit() -> Test
         format!("{refused:?}").contains("artifact_set.resolution.version_mismatch"),
         "{refused:?}"
     );
+    Ok(())
+}
+
+#[test]
+fn exploration_stdio_branches_and_exports_a_replayable_counterexample() -> TestResult {
+    let scratch = Scratch::new("exploration")?;
+    let (prefix, tail) = LEAVE_PACK_TS
+        .split_once("export const MaxDays")
+        .ok_or("law fixture")?;
+    let (_, action) = tail.split_once("const Input").ok_or("action fixture")?;
+    scratch.write(
+        "leave.ts",
+        &format!("{prefix}const Input{}", action.replace(", MaxDays", "")),
+    )?;
+    let member = json!({"userId":"employee","roles":["member"]});
+    let action = |days| {
+        json!({"op":"action","actionId":"leave.submit","idempotencyKey":"same-key",
+        "actor":member,"input":{"id":"r1","days":days}})
+    };
+    let tool = |name: &str, arguments: Value| {
+        (
+            "tools/call",
+            json!({"name":format!("norn.explore_{name}"),"arguments":arguments}),
+        )
+    };
+    let requests = [
+        ("initialize", json!({"protocolVersion":"2025-11-25"})),
+        ("tools/list", json!({})),
+        tool(
+            "open",
+            json!({"source":"leave.ts","org":"org_demo","env":"dev","principals":[member]}),
+        ),
+        tool(
+            "step",
+            json!({"sessionId":1,"step":{"op":"advance_clock","ms":10}}),
+        ),
+        tool("step", json!({"sessionId":1,"step":action(45)})),
+        tool("step", json!({"sessionId":1,"worldId":0,"step":action(5)})),
+        tool(
+            "inspect",
+            json!({"sessionId":1,"worldId":2,"view":"explain_allow"}),
+        ),
+        tool("inspect", json!({"sessionId":1,"view":"frontier"})),
+        tool(
+            "search",
+            json!({"sessionId":1,"worldId":0,"mode":"probe","seed":7,"maxSteps":8,
+            "target":{"kind":"trigger_action","actionId":"leave.submit","role":"member"}}),
+        ),
+        tool(
+            "search",
+            json!({"sessionId":1,"worldId":2,"mode":"minimize",
+            "preserve":"invariant_violated","objectType":"leave.Request","expr":"self.days <= 30"}),
+        ),
+    ];
+    let input = requests
+        .into_iter()
+        .enumerate()
+        .map(|(id, (method, params))| {
+            json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}).to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let output = crate::mcp::explore_stream(&scratch.0, input.as_bytes())?;
+    let replies = String::from_utf8(output)?
+        .lines()
+        .skip(1)
+        .map(serde_json::from_str::<Value>)
+        .collect::<Result<Vec<_>, _>>()?;
+    let response = |index: usize| -> Result<&Value, Box<dyn Error>> {
+        let reply = replies.get(index).ok_or("missing MCP reply")?;
+        assert!(reply.get("error").is_none(), "{reply}");
+        assert_ne!(
+            reply.pointer("/result/isError"),
+            Some(&json!(true)),
+            "{reply}"
+        );
+        Ok(reply
+            .pointer("/result/structuredContent")
+            .or_else(|| reply.get("result"))
+            .ok_or("missing tool result")?)
+    };
+    assert_eq!(
+        response(0)?
+            .get("tools")
+            .and_then(Value::as_array)
+            .map(Vec::len),
+        Some(10)
+    );
+    assert_eq!(response(4)?.get("parentWorldId"), Some(&json!(0)));
+    assert_eq!(
+        response(3)?.pointer("/stateDiff/created/0/values/days"),
+        Some(&json!(45))
+    );
+    assert_eq!(
+        response(5)?.pointer("/decision/lawsAbsentForWrittenTypes"),
+        Some(&json!(["leave.Request"]))
+    );
+    assert_eq!(
+        response(6)?.get("writtenTypesWithoutLaws"),
+        Some(&json!(["leave.Request"]))
+    );
+    assert!(response(7)?.pointer("/witnesses/0/worldId").is_some());
+    let minimized = response(8)?;
+    assert_eq!(minimized.pointer("/steps/0/op"), Some(&json!("action")));
+    assert_eq!(
+        minimized.pointer("/steps/1/op"),
+        Some(&json!("assert_invariant"))
+    );
+    let scenario = minimized
+        .get("scenario")
+        .ok_or("missing exported scenario")?;
+    let path = scratch.write("regression.json", &scenario.to_string())?;
+    let replayed = execute_test(&args_for(vec![path]));
+    assert_eq!(replayed.exit_code, 0, "{replayed:?}");
     Ok(())
 }

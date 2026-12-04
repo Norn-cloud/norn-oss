@@ -27,6 +27,7 @@ pub(super) struct StepExpect {
     pub(super) definitions_version: Option<u64>,
     pub(super) ripple_ids: Option<Vec<String>>,
     pub(super) assert_receipt: Option<bool>,
+    pub(super) pending: Option<bool>,
     pub(super) replayed: Option<bool>,
     pub(super) object_type: Option<String>,
     pub(super) object_id: Option<String>,
@@ -279,8 +280,15 @@ pub(super) fn check_action_result(
         Ok(answer) => {
             reject_unexpected_success(expect)?;
             let ActionAnswer::Receipt(receipt) = answer else {
-                return Err("action parked behind an approval (pending)".to_owned());
+                return if expect.pending == Some(true) {
+                    Ok(())
+                } else {
+                    Err("action parked behind an approval (pending)".to_owned())
+                };
             };
+            if expect.pending == Some(true) {
+                return Err("expected action to park behind approval".to_owned());
+            }
             if expect.assert_receipt == Some(true)
                 && (receipt.receipt.receipt_hash.trim().is_empty()
                     || receipt.receipt.commit_seq == 0)

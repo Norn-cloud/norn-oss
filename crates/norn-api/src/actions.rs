@@ -9,6 +9,9 @@
 //! current- and proposed-state authorization, laws, preconditions and
 //! idempotency. The receipt it returns follows this rule: the raw receipt hash only
 //! for a reader with whole-world Values, otherwise its keyed handle.
+mod commit_call;
+use commit_call::commit_call;
+
 use crate::{
     authz::{AccessRequest, KernelAuthorizer, Operation, RefusalDetailRequest},
     host::DevHost,
@@ -567,66 +570,6 @@ fn authorize_action_call<'a, E: SqlEngine>(
     epoch
 }
 
-/// Commit a call past its gate, as the caller gets it: under an approval,
-/// the commit names the approval it consumes in its own transaction,
-/// and a refusal that decides the approved call is recorded. A step
-/// attempt's call names that attempt as its owner the same way.
-fn commit_call<E: SqlEngine>(
-    host: &DevHost<E>,
-    cell: &mut crate::host::ActionCell<E>,
-    catalog: &TypeCatalog<'_>,
-    kernel_call: &norn_kernel::ActionCall<'_>,
-    approval: Option<&str>,
-    attempt: Option<&crate::approvals::StepAttempt>,
-) -> Result<ActionOutcome, Refusal> {
-    let kernel_call = &norn_kernel::ActionCall {
-        approved_intent: approval
-            .map(|decision| crate::approvals::approved_intent(cell, decision))
-            .transpose()?,
-        ..kernel_call.clone()
-    };
-    let kernel_authorizer = KernelAuthorizer(host.authorizer.as_ref());
-    let commit = |cell: &mut crate::host::ActionCell<E>| {
-        norn_kernel::commit_action(cell, catalog, kernel_call, &kernel_authorizer).map_err(
-            |error| {
-                kernel_refusal(
-                    host,
-                    &kernel_call.actor,
-                    &kernel_call.action.action_id,
-                    &error,
-                )
-            },
-        )
-    };
-    let mut events = Vec::new();
-    if let Some(decision) = approval {
-        events.push(
-            norn_cell::decision_ledger::ApprovalConsumed {
-                decision_id: decision.to_owned(),
-            }
-            .event()
-            .map_err(Refusal::host)?,
-        );
-    }
-    if let Some(attempt) = attempt {
-        events.push(
-            norn_cell::decision_ledger::StepCallOwner {
-                run_id: attempt.run_id.clone(),
-                command_id: attempt.command.clone(),
-                generation: attempt.generation,
-            }
-            .event()
-            .map_err(Refusal::host)?,
-        );
-    }
-    let committed = if events.is_empty() {
-        commit(cell)
-    } else {
-        cell.attributed(events, commit)
-    };
-    committed.map_err(|refusal| crate::approvals::refused_under(cell, approval, refusal))
-}
-
 /// `defs.stale`: the call pins a definitions version that is no longer
 /// active. APPROVAL-PIN-1: an approved call pinned to another catalog never
 /// runs under its approval, and that refusal is recorded for it.
@@ -789,6 +732,11 @@ fn through_gate<E: SqlEngine>(
         }
         return Ok(Gated::Commit(None));
     };
+    let observer = norn_cell::action_observer::current();
+    let observed_catalog = observer
+        .as_ref()
+        .map(|observer| catalog.clone().with_decision_observer(observer.as_ref()));
+    let catalog = observed_catalog.as_ref().unwrap_or(catalog);
     let prepared = norn_kernel::prepare_action_intent(
         &*cell,
         catalog,
@@ -805,6 +753,11 @@ fn through_gate<E: SqlEngine>(
             if propose {
                 return Err(crate::scenarios::approval_required());
             }
+            if let Some(observer) = &observer
+                && approval.is_none()
+            {
+                observer.approval(norn_kernel::ApprovalTrace::AutoApproved);
+            }
             Ok(Gated::Commit(approval))
         }
         Ok(Prepared::Commit(intent)) => {
@@ -817,13 +770,7 @@ fn through_gate<E: SqlEngine>(
             }
             let parked = parked_call(host, cell, kernel_call, admitted, intent.digest)?;
             let timing = (kernel_call.turn.now, !propose);
-            match crate::approvals::hold(cell, &gate, &parked, timing)? {
-                crate::approvals::Held::Pending(pending) => Ok(Gated::Pending(pending)),
-                crate::approvals::Held::Approved if propose => {
-                    Err(crate::scenarios::approval_required())
-                }
-                crate::approvals::Held::Approved => Ok(Gated::Commit(None)),
-            }
+            hold_traced(cell, &gate, &parked, timing)
         }
         Err(error) => {
             let refusal = kernel_refusal(host, &kernel_call.actor, action_id, &error);
@@ -832,6 +779,30 @@ fn through_gate<E: SqlEngine>(
                 approval.as_deref(),
                 refusal,
             ))
+        }
+    }
+}
+
+fn hold_traced<E: SqlEngine>(
+    cell: &mut crate::host::ActionCell<E>,
+    gate: &crate::approvals::Gate,
+    parked: &crate::approvals::ParkedCall,
+    timing: (LogicalTime, bool),
+) -> Result<Gated, Refusal> {
+    let observer = norn_cell::action_observer::current();
+    match crate::approvals::hold(cell, gate, parked, timing)? {
+        crate::approvals::Held::Pending(pending) => {
+            if let Some(observer) = &observer {
+                observer.approval(norn_kernel::ApprovalTrace::Parked);
+            }
+            Ok(Gated::Pending(pending))
+        }
+        crate::approvals::Held::Approved if !timing.1 => Err(crate::scenarios::approval_required()),
+        crate::approvals::Held::Approved => {
+            if let Some(observer) = &observer {
+                observer.approval(norn_kernel::ApprovalTrace::Decided);
+            }
+            Ok(Gated::Commit(None))
         }
     }
 }
