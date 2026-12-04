@@ -1,5 +1,5 @@
 {
-  "$comment": "Vendor provenance of the zen crate set. vendor/zen was imported byte-identical from the fork tag below with `git subtree add --squash` (updated with `git subtree merge --squash`); import_tree is that tag's git tree. Norn-owned changes since the import are commits in this repository; the first removes the upstream composite action .github/actions/setup-rust/action.yml, which the CI escape-hatch policy rejects and nothing here runs. The crates map is the only admitted zen source: path dependencies at vendor/<path>. The top-level tag must equal fork.tag: .github/workflows/zen-upstream-watch.yml reads it, and that step is frozen in .github/ci/escape-hatch-baseline.json. The vendored crates have no features: every profile entry is empty, so any feature is outside the Norn profile. Read by norn-skeleton-guard and scripts/zen-dependency-tree.sh.",
+  "$comment": "vendor/zen was imported from the pinned fork tag via a squashed Git subtree. import_tree identifies the original tag tree. The guard checks the vendored crate paths and feature profiles, and scripts/zen-dependency-tree.sh checks the consumers for forbidden transitive dependencies.",
   "tag": "norn-v2.0.1-12",
   "vendor": {
     "path": "vendor/zen",

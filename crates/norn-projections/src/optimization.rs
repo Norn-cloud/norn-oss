@@ -21,6 +21,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use norn_ir::JsonValue;
+
+mod json;
+use json::Fields;
+
 /// Preemptive lexicographic priority tier (lower rank strictly dominates
 /// higher rank; never monetized across tiers).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -234,6 +239,8 @@ pub struct OptimizationProblemSpec {
 /// Fail-closed compilation error refusing malformed or unsafe goal programs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OptimizationCompileError {
+    /// A goal program wire value has a missing or invalid field.
+    InvalidInput(String),
     /// Duplicate objective or constraint identifier.
     DuplicateId(String),
     /// A `ConstitutionalHard` or `SafetyHarmFloor` constraint was marked compensable.
@@ -254,6 +261,7 @@ pub enum OptimizationCompileError {
 impl fmt::Display for OptimizationCompileError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::InvalidInput(message) => write!(f, "invalid goal program input: {message}"),
             Self::DuplicateId(id) => write!(f, "duplicate goal program declaration id `{id}`"),
             Self::CompensableSafetyConstraint(id) => write!(
                 f,
@@ -607,6 +615,218 @@ fn detect_contribution_conflicts(
                 }
             }
             ContributionEffect::Supports | ContributionEffect::Refines => {}
+        }
+    }
+}
+
+impl GoalProgramInput {
+    /// Read the camelCase object emitted by `G.lowerGoalProgram`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for missing or malformed fields.
+    pub fn from_lowered_json(value: &JsonValue) -> Result<Self, OptimizationCompileError> {
+        let root = Fields::new(value, "goal program", false)?;
+        let tiers = Fields::new(root.required("goalTiers")?, "goalTiers", false)?;
+        let mut input = Self::default();
+        for id in tiers.values.keys() {
+            input
+                .goal_tiers
+                .insert(id.clone(), tiers.parse(id, parse_tier)?);
+        }
+        for (key, kind) in [
+            ("objectives", "goals.Objective"),
+            ("constraints", "goals.Constraint"),
+            ("contributions", "goals.Contribution"),
+        ] {
+            let JsonValue::Array(items) = root.required(key)? else {
+                return Err(root.invalid(key, "an array"));
+            };
+            for item in items {
+                input.add(kind, &Fields::new(item, key, false)?, &BTreeMap::new())?;
+            }
+        }
+        input.sort_declarations();
+        Ok(input)
+    }
+
+    /// Project admitted goal records keyed by their concrete type. Payloads
+    /// contain properties and to-one links by schema id, with links given as
+    /// target goal ids. Other entity types do not participate in compilation.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for malformed fields, duplicate goals, or a constraint
+    /// whose scope owner cannot be resolved.
+    pub fn from_goal_records(
+        records: &[(&str, &JsonValue)],
+    ) -> Result<Self, OptimizationCompileError> {
+        let mut input = Self::default();
+        let mut owners = BTreeMap::new();
+        for &(_, payload) in records.iter().filter(|(kind, _)| *kind == "goals.Goal") {
+            let fields = Fields::new(payload, "goals.Goal", true)?;
+            let id = fields.string("id")?;
+            let tier = fields.parse("priority_tier", parse_tier)?;
+            if input.goal_tiers.insert(id.to_owned(), tier).is_some() {
+                return Err(OptimizationCompileError::DuplicateId(id.to_owned()));
+            }
+            owners.insert(id.to_owned(), fields.string("scope_owner")?.to_owned());
+        }
+        for &(kind, payload) in records {
+            if matches!(
+                kind,
+                "goals.Objective" | "goals.Constraint" | "goals.Contribution"
+            ) {
+                input.add(kind, &Fields::new(payload, kind, true)?, &owners)?;
+            }
+        }
+        input.sort_declarations();
+        Ok(input)
+    }
+
+    fn sort_declarations(&mut self) {
+        self.objectives.sort_by(|a, b| a.id.cmp(&b.id));
+        self.constraints.sort_by(|a, b| a.id.cmp(&b.id));
+        self.contributions.sort_by(|a, b| a.id.cmp(&b.id));
+    }
+
+    fn add(
+        &mut self,
+        kind: &str,
+        fields: &Fields<'_>,
+        owners: &BTreeMap<String, String>,
+    ) -> Result<(), OptimizationCompileError> {
+        let id = fields.string("id")?.to_owned();
+        match kind {
+            "goals.Objective" => {
+                let weight =
+                    u64::try_from(fields.integer("weight")?.unwrap_or(1)).map_err(|error| {
+                        OptimizationCompileError::InvalidInput(format!(
+                            "invalid objective weight: {error}"
+                        ))
+                    })?;
+                self.objectives.push(GoalObjectiveDecl {
+                    id,
+                    goal_id: fields.string(fields.key("goalId", "goal"))?.to_owned(),
+                    scope_owner: fields
+                        .string(fields.key("scopeOwner", "scope_owner"))?
+                        .to_owned(),
+                    metric_expr: fields
+                        .string(fields.key("metricExpr", "metric_expr"))?
+                        .to_owned(),
+                    direction: fields.parse("direction", parse_direction)?,
+                    priority_tier: fields
+                        .parse(fields.key("priorityTier", "priority_tier"), parse_tier)?,
+                    target_value: fields.integer(fields.key("targetValue", "target_value"))?,
+                    lower_bound: fields.integer(fields.key("lowerBound", "lower_bound"))?,
+                    upper_bound: fields.integer(fields.key("upperBound", "upper_bound"))?,
+                    unit_code: fields.optional_string(fields.key("unitCode", "unit_code"))?,
+                    weight,
+                    epsilon_tolerance: fields
+                        .integer(fields.key("epsilonTolerance", "epsilon_tolerance"))?,
+                });
+            }
+            "goals.Constraint" => {
+                let goal = fields.string(fields.key("goalId", "goal"))?;
+                let scope_key = fields.key("scopeOwner", "scope_owner");
+                let scope_owner = if fields.records && !fields.values.contains_key(scope_key) {
+                    owners.get(goal).cloned().ok_or_else(|| {
+                        OptimizationCompileError::InvalidInput(format!(
+                            "constraint `{id}` has no scope owner for goal `{goal}`"
+                        ))
+                    })?
+                } else {
+                    fields.string(scope_key)?.to_owned()
+                };
+                let source_artifact_id = if fields.records {
+                    fields
+                        .optional_string("source_artifact_id")?
+                        .unwrap_or_else(|| id.clone())
+                } else {
+                    fields.string("sourceArtifactId")?.to_owned()
+                };
+                let key = fields.key("nonCompensatory", "non_compensatory");
+                let JsonValue::Bool(non_compensatory) = fields.required(key)? else {
+                    return Err(fields.invalid(key, "a boolean"));
+                };
+                self.constraints.push(GoalConstraintDecl {
+                    id,
+                    goal_id: goal.to_owned(),
+                    scope_owner,
+                    metric_expr: fields.optional_string(fields.key("metricExpr", "metric_expr"))?,
+                    predicate_expr: fields
+                        .string(fields.key("predicateExpr", "predicate_expr"))?
+                        .to_owned(),
+                    priority_tier: fields
+                        .parse(fields.key("priorityTier", "priority_tier"), parse_tier)?,
+                    non_compensatory: *non_compensatory,
+                    lower_bound: fields.integer(fields.key("lowerBound", "lower_bound"))?,
+                    upper_bound: fields.integer(fields.key("upperBound", "upper_bound"))?,
+                    unit_code: fields.optional_string(fields.key("unitCode", "unit_code"))?,
+                    source_artifact_id,
+                });
+            }
+            "goals.Contribution" => self.contributions.push(GoalContributionDecl {
+                id,
+                source_goal_id: fields
+                    .string(fields.key("sourceGoalId", "source_goal"))?
+                    .to_owned(),
+                target_goal_id: fields
+                    .string(fields.key("targetGoalId", "target_goal"))?
+                    .to_owned(),
+                effect: fields.parse("effect", parse_effect)?,
+            }),
+            _ => {
+                return Err(OptimizationCompileError::InvalidInput(format!(
+                    "unknown goal declaration `{kind}`"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn parse_tier(value: &str) -> Option<PriorityTier> {
+    [
+        PriorityTier::ConstitutionalHard,
+        PriorityTier::SafetyHarmFloor,
+        PriorityTier::LegalNormative,
+        PriorityTier::StrategicMission,
+        PriorityTier::OperationalTarget,
+    ]
+    .into_iter()
+    .find(|tier| tier.as_str() == value)
+}
+
+fn parse_direction(value: &str) -> Option<OptimizationDirection> {
+    [
+        OptimizationDirection::Maximize,
+        OptimizationDirection::Minimize,
+        OptimizationDirection::SatisfyBand,
+        OptimizationDirection::AchieveThreshold,
+    ]
+    .into_iter()
+    .find(|direction| direction.as_str() == value)
+}
+
+fn parse_effect(value: &str) -> Option<ContributionEffect> {
+    match value {
+        "supports" => Some(ContributionEffect::Supports),
+        "hurts" => Some(ContributionEffect::Hurts),
+        "refines" => Some(ContributionEffect::Refines),
+        "conflicts_with" => Some(ContributionEffect::ConflictsWith),
+        "trades_off_against" => Some(ContributionEffect::TradesOffAgainst),
+        _ => None,
+    }
+}
+
+impl OptimizationDirection {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Maximize => "maximize",
+            Self::Minimize => "minimize",
+            Self::SatisfyBand => "satisfy_band",
+            Self::AchieveThreshold => "achieve_threshold",
         }
     }
 }
