@@ -204,6 +204,7 @@ export interface OwnedChildCollectionDecl {
 }
 
 export interface ObjectTypeDef extends TypeMetaBase {
+  readonly immutable?: boolean
   readonly pathEquations?: ReadonlyArray<PathEquation>
   /** Obligations, prohibitions and permissions over this type, in the `norn.normative/1.0.0` slot. */
   readonly norms?: ReadonlyArray<DeonticRule>
@@ -266,6 +267,7 @@ export function property(id: string, type: PropertyType, options: Omit<PropertyD
 
 export function objectType(
   meta: TypeMetaBase & {
+    readonly immutable?: boolean
     readonly pathEquations?: ReadonlyArray<PathEquation>
     readonly norms?: ReadonlyArray<DeonticRule>
     readonly extends?: string | ObjectTypeDef
@@ -402,6 +404,7 @@ export function lowerEntity(def: EntityDef, options: EnvelopeOptions): EntityBui
               }
             : undefined,
           objectType: {
+            immutable: def.immutable === true ? true : undefined,
             name: def.name,
             role: def.role,
             markings: omitEmpty(def.markings ?? []),

@@ -72,10 +72,15 @@ export const Constraint = Norn.type({
   properties: Schema.Struct({
     id: Schema.String,
     name: Schema.String,
+    metric_expr: Schema.NullOr(Schema.String),
     predicate_expr: Schema.String,
     priority_tier: HardTier,
     non_compensatory: Schema.Boolean,
+    lower_bound: Schema.NullOr(Schema.Int),
+    upper_bound: Schema.NullOr(Schema.Int),
     unit_code: Schema.NullOr(Schema.String),
+    scope_owner: Schema.NullOr(Schema.String),
+    source_artifact_id: Schema.NullOr(Schema.String),
     rationale: Schema.String,
   }),
   identity: [{ name: "primary", properties: ["id"] }],
@@ -206,13 +211,40 @@ export const Softgoal = Norn.type({
   ],
 })
 
-const RegisterConstraintInput = Schema.Struct({
+const RegisterGoalInput = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
+  priority_tier: PriorityTier,
+  scope_owner: Schema.String,
+  status: Schema.Literals(["proposed", "active", "achieved", "retired"]),
+})
+
+export const RegisterGoal = Norn.action({
+  id: "goals.goal.register",
+  title: "Register a goal",
+  version: "0.1.0",
+  scopeRequired: ["orgId", "environmentId"],
+  idempotent: true,
+  ledgered: true,
+  input: RegisterGoalInput,
+  output: Schema.Struct({ id: Schema.String }),
+  writes: [{ type: Goal, change: "created" }],
+  effect: { kind: "upsert_input_object", type: Goal, objectIdField: "id", writeMode: { kind: "create_only" } },
+})
+
+const RegisterConstraintInput = Schema.Struct({
+  id: Schema.String,
+  goal_id: Schema.String,
+  name: Schema.String,
+  metric_expr: Schema.optionalKey(Schema.NullOr(Schema.String)),
   predicate_expr: Schema.String,
   priority_tier: HardTier,
   non_compensatory: Schema.Boolean,
+  lower_bound: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+  upper_bound: Schema.optionalKey(Schema.NullOr(Schema.Int)),
   unit_code: Schema.NullOr(Schema.String),
+  scope_owner: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  source_artifact_id: Schema.optionalKey(Schema.NullOr(Schema.String)),
   rationale: Schema.String,
 })
 
@@ -225,6 +257,7 @@ export const RegisterConstraint = Norn.action({
   ledgered: true,
   input: RegisterConstraintInput,
   output: Schema.Struct({ id: Schema.String }),
+  slice: [{ name: "goal", type: Goal, key: { property: { from: "input", property: "goal_id" } } }],
   preconditions: [
     Norn.expression(
       Schema.Struct({ input: RegisterConstraintInput }),
@@ -236,11 +269,13 @@ export const RegisterConstraint = Norn.action({
     ),
   ],
   writes: [{ type: Constraint, change: "created" }],
+  createLinks: [{ link: "goal", targetType: Goal, targetIdField: "goal_id" }],
   effect: { kind: "upsert_input_object", type: Constraint, objectIdField: "id", writeMode: { kind: "create_only" } },
 })
 
 const RegisterObjectiveInput = Schema.Struct({
   id: Schema.String,
+  goal_id: Schema.String,
   name: Schema.String,
   metric_expr: Schema.String,
   direction: Schema.Literals(["maximize", "minimize", "satisfy_band", "achieve_threshold"]),
@@ -263,6 +298,7 @@ export const RegisterObjective = Norn.action({
   ledgered: true,
   input: RegisterObjectiveInput,
   output: Schema.Struct({ id: Schema.String }),
+  slice: [{ name: "goal", type: Goal, key: { property: { from: "input", property: "goal_id" } } }],
   preconditions: [
     Norn.expression(
       Schema.Struct({ input: RegisterObjectiveInput }),
@@ -275,5 +311,6 @@ export const RegisterObjective = Norn.action({
     ),
   ],
   writes: [{ type: Objective, change: "created" }],
+  createLinks: [{ link: "goal", targetType: Goal, targetIdField: "goal_id" }],
   effect: { kind: "upsert_input_object", type: Objective, objectIdField: "id", writeMode: { kind: "create_only" } },
 })

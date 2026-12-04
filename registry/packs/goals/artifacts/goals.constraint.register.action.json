@@ -8,6 +8,13 @@
   "namespace": "goals",
   "payload": {
     "actionId": "goals.constraint.register",
+    "createLinks": [
+      {
+        "link": "goal",
+        "targetIdField": "goal_id",
+        "targetType": "goals.Goal"
+      }
+    ],
     "effectProgram": {
       "entityArtifactId": "goals.Constraint.entity",
       "entityArtifactVersion": "0.1.0",
@@ -22,8 +29,23 @@
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
+        "goal_id": {
+          "type": "string"
+        },
         "id": {
           "type": "string"
+        },
+        "lower_bound": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "metric_expr": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "name": {
           "type": "string"
@@ -45,15 +67,34 @@
         "rationale": {
           "type": "string"
         },
+        "scope_owner": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source_artifact_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "unit_code": {
           "type": [
             "string",
+            "null"
+          ]
+        },
+        "upper_bound": {
+          "type": [
+            "integer",
             "null"
           ]
         }
       },
       "required": [
         "id",
+        "goal_id",
         "name",
         "predicate_expr",
         "priority_tier",
@@ -82,6 +123,18 @@
     "scopeRequired": [
       "orgId",
       "environmentId"
+    ],
+    "slice": [
+      {
+        "key": {
+          "property": {
+            "from": "input",
+            "property": "goal_id"
+          }
+        },
+        "name": "goal",
+        "objectType": "goals.Goal"
+      }
     ],
     "title": "Register a hard goal constraint",
     "writes": [

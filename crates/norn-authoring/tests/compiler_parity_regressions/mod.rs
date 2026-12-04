@@ -577,6 +577,8 @@ export const OrderedDecision = Norn.decision({
   input: Schema.Struct({ x: Schema.Int }),
   output: Schema.Struct({ facts: Schema.Array(Schema.Int), commands: Schema.Array(Schema.Int), timers: Schema.Array(Schema.Int) }),
 }, () => ({ facts: [], commands: [], timers: [] }))
+export const LedgerEntry = Norn.type({ name: "test.LedgerEntry", title: "Ledger", version: "0.1.0", immutable: true, properties: Schema.Struct({ id: Schema.String }), identity: ["id"] })
+export const MutableNote = Norn.type({ name: "test.MutableNote", title: "Note", version: "0.1.0", immutable: false, properties: Schema.Struct({ id: Schema.String }), identity: ["id"] })
 "#;
 
 const UNQUALIFIED_LAW_SRC: &str = r#"
@@ -633,56 +635,53 @@ fn regression_pr_a_authoring_outputs_order_and_unqualified_law_subject()
         .pointer("/payload/objectType/properties")
         .and_then(serde_json::Value::as_array)
         .ok_or("missing properties")?;
-    let prop = |id: &str| {
+    let prop = |id: &str, k: &str| {
         props
             .iter()
             .find(|p| p.get("id").and_then(serde_json::Value::as_str) == Some(id))
+            .and_then(|p| p.get(k))
+    };
+    let str_ptr = |v: &serde_json::Value, p: &str| v.pointer(p).and_then(serde_json::Value::as_str);
+    assert_eq!(
+        (
+            prop("created_by", "origin"),
+            prop("stamped_at", "origin"),
+            prop("payslip_id", "immutableAfterCreate"),
+        ),
+        (
+            Some(&serde_json::json!("actor")),
+            Some(&serde_json::json!("clock")),
+            Some(&serde_json::json!(true)),
+        )
+    );
+    let imm = |id: &str| -> Result<Option<bool>, Box<dyn std::error::Error>> {
+        Ok(find_artifact(&pr_a.artifacts, id)?
+            .pointer("/payload/objectType/immutable")
+            .and_then(serde_json::Value::as_bool))
     };
     assert_eq!(
-        prop("created_by")
-            .and_then(|p| p.get("origin"))
-            .and_then(serde_json::Value::as_str),
-        Some("actor")
+        (
+            imm("test.Payout.entity")?,
+            imm("test.LedgerEntry.entity")?,
+            imm("test.MutableNote.entity")?
+        ),
+        (None, Some(true), None)
     );
-    assert_eq!(
-        prop("stamped_at")
-            .and_then(|p| p.get("origin"))
-            .and_then(serde_json::Value::as_str),
-        Some("clock")
-    );
-    assert_eq!(
-        prop("payslip_id")
-            .and_then(|p| p.get("immutableAfterCreate"))
-            .and_then(serde_json::Value::as_bool),
-        Some(true)
-    );
-
     let create = find_artifact(&pr_a.artifacts, "test.payout.create.action")?;
-    assert_eq!(
-        create
-            .pointer("/payload/derive/1/expression")
-            .and_then(serde_json::Value::as_str),
-        Some("clock.nowIso")
-    );
-    assert_eq!(
-        create
-            .pointer("/payload/derive/2/expression")
-            .and_then(serde_json::Value::as_str),
-        Some("clock.nowMillis")
-    );
-
     let retry = find_artifact(&pr_a.artifacts, "test.payout.retry.action")?;
     assert_eq!(
-        retry
-            .pointer("/payload/derive/0/expression")
-            .and_then(serde_json::Value::as_str),
-        Some("slice.instruction.generation + 1")
-    );
-    assert_eq!(
-        retry
-            .pointer("/payload/effectProgram/setFields/generation")
-            .and_then(serde_json::Value::as_str),
-        Some("next_generation")
+        (
+            str_ptr(create, "/payload/derive/1/expression"),
+            str_ptr(create, "/payload/derive/2/expression"),
+            str_ptr(retry, "/payload/derive/0/expression"),
+            str_ptr(retry, "/payload/effectProgram/setFields/generation"),
+        ),
+        (
+            Some("clock.nowIso"),
+            Some("clock.nowMillis"),
+            Some("slice.instruction.generation + 1"),
+            Some("next_generation"),
+        )
     );
 
     let rule = find_artifact(&pr_a.artifacts, "test.ordered.decide.rule")?;

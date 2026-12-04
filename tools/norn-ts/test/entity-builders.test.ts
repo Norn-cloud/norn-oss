@@ -397,6 +397,16 @@ test("GRAPH-ROLE-1 preserves declared roles and omission in canonical entities",
   }
 })
 
+test("FA-IMM-1 preserves immutable: true and omits false/undefined in canonical entities", () => {
+  for (const immutable of [undefined, false, true] as const) {
+    const built = E.lowerEntity(E.objectType({ name: "billing.LedgerEntry", title: "Ledger entry", version: "0.1.0", properties: [E.property("id", E.text())], identity: [{ name: "primary", properties: ["id"] }], ...(immutable === undefined ? {} : { immutable }) }), { scope, sourcePath: "ledger.ts" })
+    if (!built.ok) throw new Error(JSON.stringify(built.diagnostics))
+    const parsed = JSON.parse(canonicalJson(built.artifact)) as { payload: { objectType: Record<string, unknown> } }
+    if (immutable === true) expect(parsed.payload.objectType.immutable).toBe(true)
+    else expect(parsed.payload.objectType).not.toHaveProperty("immutable")
+  }
+})
+
 test("acceptReceipt syntax lowers reference and result bindings", () => {
   const result = compileDefinitions(join(TOOL_ROOT, "fixtures/definitions/accept-receipt.source.ts"), { scope, sourcePath: "tools/norn-ts/fixtures/definitions/accept-receipt.source.ts" })
   if (!result.ok) throw new Error(JSON.stringify(result.diagnostics))

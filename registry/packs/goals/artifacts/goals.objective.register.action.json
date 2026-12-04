@@ -8,6 +8,13 @@
   "namespace": "goals",
   "payload": {
     "actionId": "goals.objective.register",
+    "createLinks": [
+      {
+        "link": "goal",
+        "targetIdField": "goal_id",
+        "targetType": "goals.Goal"
+      }
+    ],
     "effectProgram": {
       "entityArtifactId": "goals.Objective.entity",
       "entityArtifactVersion": "0.1.0",
@@ -36,6 +43,9 @@
             "integer",
             "null"
           ]
+        },
+        "goal_id": {
+          "type": "string"
         },
         "id": {
           "type": "string"
@@ -92,6 +102,7 @@
       },
       "required": [
         "id",
+        "goal_id",
         "name",
         "metric_expr",
         "direction",
@@ -125,6 +136,18 @@
     "scopeRequired": [
       "orgId",
       "environmentId"
+    ],
+    "slice": [
+      {
+        "key": {
+          "property": {
+            "from": "input",
+            "property": "goal_id"
+          }
+        },
+        "name": "goal",
+        "objectType": "goals.Goal"
+      }
     ],
     "title": "Register a quantified goal objective",
     "writes": [

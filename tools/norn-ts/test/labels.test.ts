@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
-import { BI, DL, G, LB } from "../src/builder/index.ts"
+import { BI, DL, LB } from "../src/builder/index.ts"
+import { G } from "../src/index.ts"
 import { compileModule } from "../src/native-compiler.ts"
 import { TOOL_ROOT } from "../src/profile.ts"
 import { checker } from "./checker.ts"
@@ -37,8 +38,12 @@ test("typed LEXICON-1, BI/forecast/scenario, goals/optimize, and norn.datalog.v1
   const safety = { id: "c.1", goalId: "g.safe", scopeOwner: "moh", metricExpr: "er.harm", predicateExpr: "er.harm <= 0", upperBound: 0, unitCode: "1", priorityTier: "safety_harm_floor", sourceArtifactId: "law.safe" } as const
   const objective = { id: "o.1", goalId: "g.safe", scopeOwner: "moh", direction: "minimize", targetValue: 0, priorityTier: "safety_harm_floor" } as const
   const edge = { id: "edge", sourceGoalId: "g.local", targetGoalId: "g.safe", effect: "hurts" } as const
-  const gp = G.lowerGoalProgram(G.goalProgram({ goals: [G.goal({ id: "g.safe", title: "Safety", scopeOwner: "moh", priorityTier: "safety_harm_floor" }), G.goal({ id: "g.local", title: "Local", scopeOwner: "er", priorityTier: "operational_target" })], objectives: [BI.kpiToObjective(harmKpi, objective)], constraints: [G.constraint({ ...safety, nonCompensatory: true })], contributions: [G.contribution(edge)] }))
+  const program = G.goalProgram({ goals: [G.goal({ id: "g.safe", title: "Safety", scopeOwner: "moh", priorityTier: "safety_harm_floor" }), G.goal({ id: "g.local", title: "Local", scopeOwner: "er", priorityTier: "operational_target" })], objectives: [BI.kpiToObjective(harmKpi, objective)], constraints: [G.constraint({ ...safety, nonCompensatory: true })], contributions: [G.contribution(edge)] })
+  const gp = G.lowerGoalProgram(program)
   expect(gp).toEqual({ goalTiers: { "g.safe": "safety_harm_floor", "g.local": "operational_target" }, objectives: [{ ...objective, metricExpr: "er.harm", unitCode: "1", weight: 1 }], constraints: [{ ...safety, nonCompensatory: true }], contributions: [edge] })
+  const recs = G.lowerGoalProgramToRecords(program)
+  expect(recs.map(([kind]) => kind)).toEqual(["goals.Goal", "goals.Goal", "goals.Objective", "goals.Constraint", "goals.Contribution"])
+  expect(recs[3]![1]).toMatchObject({ id: "c.1", goal: "g.safe", scope_owner: "moh", metric_expr: "er.harm", upper_bound: 0, source_artifact_id: "law.safe" })
   // @ts-expect-error Exercise the runtime check for untyped callers.
   expect(() => G.constraint({ ...safety, nonCompensatory: false })).toThrow("must be nonCompensatory: true")
   const dl = DL.lowerDatalogProgram(DL.coiHierarchyAndCycleProgram()) as any
@@ -94,7 +99,7 @@ test.skipIf(!checker)("Rust admits the compiled goals pack with its laws and act
   expect(artifacts.map(a => a.artifactId)).toEqual(expect.arrayContaining([
     "goals.Goal.entity", "goals.Objective.entity", "goals.Constraint.entity", "goals.Contribution.entity",
     "goals.Constraint.safety_non_compensatory.law", "goals.Objective.non_negative_weight.law", "goals.Objective.valid_bounds.law",
-    "goals.constraint.register.action", "goals.objective.register.action",
+    "goals.goal.register.action", "goals.constraint.register.action", "goals.objective.register.action",
   ]))
   const checked = checker!.checkArtifactSet(artifacts)
   expect(checked.diagnostics.diagnostics).toEqual([])

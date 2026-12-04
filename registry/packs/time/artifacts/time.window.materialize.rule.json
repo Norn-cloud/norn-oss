@@ -14,14 +14,12 @@
         {
           "id": "edge_0",
           "sourceId": "in",
-          "targetId": "decision",
-          "type": "edge"
+          "targetId": "decision"
         },
         {
           "id": "edge_1",
           "sourceId": "decision",
-          "targetId": "out",
-          "type": "edge"
+          "targetId": "out"
         }
       ],
       "nodes": [

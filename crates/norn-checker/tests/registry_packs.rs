@@ -203,3 +203,55 @@ fn shopify_order_is_a_commitment_and_its_receivable_the_claim() {
         ["norn.core.commitment.gives.rise.to"]
     );
 }
+
+#[test]
+fn all_foundation_packs_admit_together_through_receipt_sources() {
+    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let cat: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(repo.join("registry/catalog.json")).expect("cat"))
+            .expect("json");
+    let mut paths = Vec::new();
+    let mut foundation_count = 0_usize;
+    for pack in cat["packs"].as_array().expect("packs") {
+        let category = pack["category"].as_str().expect("category");
+        if category == "foundation" {
+            foundation_count = foundation_count.saturating_add(1);
+        }
+        if matches!(category, "foundation" | "normative_overlay") {
+            let dir = repo
+                .join(pack["path"].as_str().expect("path"))
+                .join("artifacts");
+            let mut entries: Vec<PathBuf> = fs::read_dir(&dir)
+                .expect("artifacts dir")
+                .map(|e| e.expect("entry").path())
+                .filter(|p| p.extension().is_some_and(|ext| ext == "json"))
+                .collect();
+            entries.sort();
+            paths.extend(entries);
+        }
+    }
+    assert_eq!(foundation_count, 9);
+    let raw: Vec<norn_ir::RuntimeValue> = paths
+        .iter()
+        .map(|p| {
+            norn_ir::RuntimeValue::from_json_text(fs::read_to_string(p).expect("r")).expect("rv")
+        })
+        .collect();
+    let sources = norn_checker::ReceiptSources::new(&raw, &[]).expect("receipt sources");
+    let context = norn_checker::EntityArtifactSetContext {
+        registry: &std::collections::BTreeSet::new(),
+        base: &[],
+        tenant: None,
+    };
+    let checked = norn_checker::check_artifact_set_with_receipt(
+        &sources,
+        &context,
+        &norn_ir::ResourceLimitProfile::norn_limits_v1(),
+    )
+    .expect("foundation receipt");
+    assert!(
+        checked.receipt.admitted && checked.diagnostics.is_empty(),
+        "all 9 foundation packs must admit cleanly: {:#?}",
+        checked.diagnostics
+    );
+}

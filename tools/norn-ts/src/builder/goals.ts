@@ -125,7 +125,19 @@ export const goalProgram = (def: Omit<GoalProgramDef, "_tag">): GoalProgramDef =
   ...def,
 })
 
-/** Lower a typed `GoalProgramDef` to deterministic canonical JSON IR. */
+export type GoalRecordTuple = readonly [
+  "goals.Goal" | "goals.Objective" | "goals.Constraint" | "goals.Contribution",
+  Json,
+]
+
+/**
+ * Lower a typed `GoalProgramDef` to deterministic `GoalProgramInput` JSON for
+ * `norn_projections::GoalProgramInput::from_lowered_json`.
+ *
+ * Note: this returns a goal-program projection input object, NOT an array of
+ * artifact envelopes for `norn check --artifacts`. Use `lowerGoalProgramToRecords`
+ * to project into shipped `goals.*` entity record payloads.
+ */
 export function lowerGoalProgram(def: GoalProgramDef): Json {
   const goalTiers: Record<string, PriorityTier> = {}
   for (const g of def.goals) goalTiers[g.id] = g.priorityTier
@@ -135,4 +147,80 @@ export function lowerGoalProgram(def: GoalProgramDef): Json {
     constraints: def.constraints.map(({ _tag: _, ...rest }) => ({ ...rest })),
     contributions: def.contributions.map(({ _tag: _, ...rest }) => ({ ...rest })),
   } as unknown as Json
+}
+
+/**
+ * Lower a typed `GoalProgramDef` to shipped-schema `goals.*` entity record
+ * tuples (`[entityKind, payload]`) accepted directly by
+ * `norn_projections::GoalProgramInput::from_goal_records` and aligned with
+ * `goals.Goal`, `goals.Objective`, `goals.Constraint`, and `goals.Contribution`.
+ */
+export function lowerGoalProgramToRecords(def: GoalProgramDef): ReadonlyArray<GoalRecordTuple> {
+  const records: Array<GoalRecordTuple> = []
+  for (const g of def.goals) {
+    records.push([
+      "goals.Goal",
+      {
+        id: g.id,
+        name: g.title,
+        priority_tier: g.priorityTier,
+        scope_owner: g.scopeOwner,
+        status: "active",
+        ...(g.parentGoalId !== undefined ? { parent: g.parentGoalId } : {}),
+      } as unknown as Json,
+    ])
+  }
+  for (const o of def.objectives) {
+    records.push([
+      "goals.Objective",
+      {
+        id: o.id,
+        name: o.id,
+        goal: o.goalId,
+        scope_owner: o.scopeOwner,
+        metric_expr: o.metricExpr,
+        direction: o.direction,
+        priority_tier: o.priorityTier,
+        target_value: o.targetValue ?? null,
+        lower_bound: o.lowerBound ?? null,
+        upper_bound: o.upperBound ?? null,
+        unit_code: o.unitCode ?? null,
+        weight: o.weight ?? 1,
+        epsilon_tolerance: o.epsilonTolerance ?? null,
+      } as unknown as Json,
+    ])
+  }
+  for (const c of def.constraints) {
+    records.push([
+      "goals.Constraint",
+      {
+        id: c.id,
+        name: c.id,
+        goal: c.goalId,
+        scope_owner: c.scopeOwner,
+        metric_expr: c.metricExpr ?? null,
+        predicate_expr: c.predicateExpr,
+        priority_tier: c.priorityTier,
+        non_compensatory: c.nonCompensatory,
+        lower_bound: c.lowerBound ?? null,
+        upper_bound: c.upperBound ?? null,
+        unit_code: c.unitCode ?? null,
+        source_artifact_id: c.sourceArtifactId,
+        rationale: c.sourceArtifactId,
+      } as unknown as Json,
+    ])
+  }
+  for (const k of def.contributions) {
+    records.push([
+      "goals.Contribution",
+      {
+        id: k.id,
+        source_goal: k.sourceGoalId,
+        target_goal: k.targetGoalId,
+        effect: k.effect,
+        rationale: null,
+      } as unknown as Json,
+    ])
+  }
+  return records
 }

@@ -46,6 +46,7 @@ const OBJECT_TYPE_ALLOWED: &[&str] = &[
     "protected",
     "origins",
     "immutableAfterCreate",
+    "immutable",
     "label",
     "localizedDescription",
     "needsReview",
@@ -218,6 +219,11 @@ impl DefinitionCompiler<'_> {
         props_json: Vec<Value>,
     ) -> Result<Map<String, Value>, CompileError> {
         let mut obj_type = Map::new();
+        if let Some(imm) = members.get("immutable")
+            && self.boolean(checker, imm)?
+        {
+            obj_type.insert("immutable".to_owned(), Value::Bool(true));
+        }
         obj_type.insert("name".to_owned(), Value::String(base.name.clone()));
         if let Some(role) = &base.role {
             obj_type.insert("role".to_owned(), Value::String(role.clone()));

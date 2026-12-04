@@ -1,0 +1,94 @@
+{
+  "artifactId": "goals.goal.register.action",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "action",
+  "lifecycle": "active",
+  "name": "Register a goal",
+  "namespace": "goals",
+  "payload": {
+    "actionId": "goals.goal.register",
+    "effectProgram": {
+      "entityArtifactId": "goals.Goal.entity",
+      "entityArtifactVersion": "0.1.0",
+      "kind": "upsert_input_object",
+      "objectIdField": "id",
+      "objectKind": "goals.Goal",
+      "writeMode": {
+        "kind": "create_only"
+      }
+    },
+    "idempotent": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "priority_tier": {
+          "enum": [
+            "constitutional_hard",
+            "safety_harm_floor",
+            "legal_normative",
+            "strategic_mission",
+            "operational_target"
+          ],
+          "type": "string"
+        },
+        "scope_owner": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "proposed",
+            "active",
+            "achieved",
+            "retired"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "priority_tier",
+        "scope_owner",
+        "status"
+      ],
+      "type": "object"
+    },
+    "ledgered": true,
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "scopeRequired": [
+      "orgId",
+      "environmentId"
+    ],
+    "title": "Register a goal",
+    "writes": [
+      {
+        "change": "created",
+        "entityKind": "goals.Goal"
+      }
+    ]
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/goals/artifacts/goals.goal.register.action.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

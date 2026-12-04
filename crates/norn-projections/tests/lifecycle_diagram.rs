@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 
 use norn_ir::{JsonValue, ObjectTypeDef};
 use norn_projections::{
-    GoalConflictKind, GoalProgramInput, LIFECYCLE_DIAGRAM_DIR, OptimizationCompileError,
-    PriorityTier, compile_optimization_problem, declared_lifecycle_diagrams,
+    GoalConflictKind as K, GoalProgramInput, LIFECYCLE_DIAGRAM_DIR, OptimizationCompileError,
+    PriorityTier as T, compile_optimization_problem, declared_lifecycle_diagrams,
     lifecycle_state_diagram,
 };
 use serde_json::json;
@@ -145,70 +145,74 @@ fn lowered_goals() -> serde_json::Value {
     })
 }
 
+fn compile_records(value: serde_json::Value) -> norn_projections::OptimizationProblemSpec {
+    let records: Vec<(String, JsonValue)> = serde_json::from_value(value).expect("record payloads");
+    let refs: Vec<_> = records.iter().map(|(k, v)| (k.as_str(), v)).collect();
+    let input = GoalProgramInput::from_goal_records(&refs).expect("projects records");
+    compile_optimization_problem(&input).expect("compiles records")
+}
+
 #[test]
 fn optimization_compiler_enforces_lexicographic_tiers_and_detects_conflicts() {
     let input = GoalProgramInput::from_lowered_json(&wire(lowered_goals())).expect("lowers");
-    let records: Vec<(String, JsonValue)> = serde_json::from_value(json!([
-        ["goals.Constraint", {"id":"c.hi","goal":"g.dept","metric_expr":"staff.ratio","predicate_expr":"staff.ratio <= 5","priority_tier":"legal_normative","non_compensatory":true,"upper_bound":5,"unit_code":"1","source_artifact_id":"c.hi"}],
-        ["goals.Goal", {"id":"g.safe","priority_tier":"safety_harm_floor","scope_owner":"org"}],
-        ["goals.Goal", {"id":"g.dept","priority_tier":"operational_target","scope_owner":"dept"}],
-        ["goals.Objective", {"id":"o.care","goal":"g.safe","scope_owner":"org","metric_expr":"budget.spend","direction":"maximize","priority_tier":"safety_harm_floor","unit_code":"EUR","target_value":2,"epsilon_tolerance":0,"upper_bound":null,"weight":null}],
-        ["goals.Objective", {"id":"o.cost","goal":"g.dept","scope_owner":"dept","metric_expr":"budget.spend","direction":"minimize","priority_tier":"operational_target","unit_code":"USD"}],
-        ["goals.Constraint", {"id":"c.lo","goal":"g.safe","metric_expr":"staff.ratio","predicate_expr":"staff.ratio >= 10","priority_tier":"safety_harm_floor","non_compensatory":true,"lower_bound":10,"unit_code":"1"}],
-        ["goals.Contribution", {"id":"k.1","source_goal":"g.dept","target_goal":"g.safe","effect":"hurts"}],
-    ])).expect("record payloads");
-    let refs: Vec<_> = records
-        .iter()
-        .map(|(kind, payload)| (kind.as_str(), payload))
-        .collect();
-    let projected = GoalProgramInput::from_goal_records(&refs).expect("projects records");
+    let record_spec = compile_records(json!([
+        ["goals.Constraint", {"id":"c.hi","name":"Cap","goal_id":"g.dept","metric_expr":"staff.ratio","predicate_expr":"staff.ratio <= 5","priority_tier":"legal_normative","non_compensatory":true,"upper_bound":5,"unit_code":"1","source_artifact_id":"c.hi","rationale":"cap"}],
+        ["goals.Goal", {"id":"g.safe","name":"Safety","priority_tier":"safety_harm_floor","scope_owner":"org","status":"active"}],
+        ["goals.Goal", {"id":"g.dept","name":"Ops","priority_tier":"operational_target","scope_owner":"dept","status":"active"}],
+        ["goals.Objective", {"id":"o.care","name":"Care","goal":"g.safe","scope_owner":"org","metric_expr":"budget.spend","direction":"maximize","priority_tier":"safety_harm_floor","unit_code":"EUR","target_value":2,"epsilon_tolerance":0,"upper_bound":null,"weight":null}],
+        ["goals.Objective", {"id":"o.cost","name":"Cost","goal":"g.dept","scope_owner":"dept","metric_expr":"budget.spend","direction":"minimize","priority_tier":"operational_target","unit_code":"USD"}],
+        ["goals.Constraint", {"id":"c.lo","name":"Floor","goal":"g.safe","scope_owner":null,"metric_expr":null,"predicate_expr":"staff.ratio >= 10","priority_tier":"safety_harm_floor","non_compensatory":true,"lower_bound":null,"upper_bound":null,"unit_code":"1","source_artifact_id":null,"rationale":"c.lo"}],
+        ["goals.Contribution", {"id":"k.1","source_goal":"g.dept","target_goal":"g.safe","effect":"hurts","rationale":null}],
+    ]));
     let spec = compile_optimization_problem(&input).expect("compiles lowered JSON");
-    let record_spec = compile_optimization_problem(&projected).expect("compiles records");
-    assert_eq!(spec, record_spec);
-    let serialized = spec.to_json();
-    assert_eq!(serialized, record_spec.to_json());
-    let json = serde_json::to_value(serialized).expect("spec serializes");
+    assert_eq!(
+        (&spec, spec.to_json()),
+        (&record_spec, record_spec.to_json())
+    );
+    let json = serde_json::to_value(spec.to_json()).expect("spec serializes");
     assert_eq!(json["hardConstraints"][0]["lowerBound"], "10");
     assert_eq!(
         json["lexicographicTiers"][0]["objectives"][0]["targetValue"],
         "2"
     );
-    assert_eq!(
-        spec.hard_constraints
-            .iter()
-            .map(|c| c.id.as_str())
-            .collect::<Vec<_>>(),
-        ["c.lo", "c.hi"]
-    );
-    assert_eq!(
-        spec.lexicographic_tiers
-            .iter()
-            .map(|t| t.tier)
-            .collect::<Vec<_>>(),
-        [
-            PriorityTier::SafetyHarmFloor,
-            PriorityTier::OperationalTarget
-        ]
-    );
+    let ids: Vec<_> = spec
+        .hard_constraints
+        .iter()
+        .map(|c| c.id.as_str())
+        .collect();
+    let tiers: Vec<_> = spec.lexicographic_tiers.iter().map(|t| t.tier).collect();
+    let kinds: BTreeSet<_> = spec.conflicts.iter().map(|c| c.kind).collect();
+    assert_eq!(ids, ["c.lo", "c.hi"]);
+    assert_eq!(tiers, [T::SafetyHarmFloor, T::OperationalTarget]);
     assert_eq!(spec.decision_variables, ["budget.spend", "staff.ratio"]);
     assert_eq!(
-        spec.unit_bindings
-            .iter()
-            .map(|(metric, unit)| (metric.as_str(), unit.as_str()))
-            .collect::<Vec<_>>(),
-        [("budget.spend", "EUR"), ("staff.ratio", "1")]
+        (
+            spec.unit_bindings["budget.spend"].as_str(),
+            spec.unit_bindings["staff.ratio"].as_str()
+        ),
+        ("EUR", "1")
     );
     assert_eq!(
-        spec.conflicts
-            .iter()
-            .map(|c| c.kind)
-            .collect::<BTreeSet<_>>(),
+        kinds,
         BTreeSet::from([
-            GoalConflictKind::HardConstraintContradiction,
-            GoalConflictKind::OpposingObjectives,
-            GoalConflictKind::PriorityInversion,
-            GoalConflictKind::UnitDimensionMismatch,
+            K::HardConstraintContradiction,
+            K::OpposingObjectives,
+            K::PriorityInversion,
+            K::UnitDimensionMismatch
         ])
+    );
+    let band = compile_records(json!([
+        ["goals.Goal", {"id":"g.res","name":"Cash","priority_tier":"safety_harm_floor","scope_owner":"treasury","status":"active"}],
+        ["goals.Constraint", {"id":"c.band","name":"Band","goal":"g.res","predicate_expr":"cashflow.reserve >= 100 and cashflow.reserve <= 500","priority_tier":"safety_harm_floor","non_compensatory":true,"unit_code":"USD","rationale":"law.cashflow.band"}],
+    ]));
+    let c = &band.hard_constraints[0];
+    assert_eq!(
+        (c.metric_expr.as_deref(), c.lower_bound, c.upper_bound),
+        (Some("cashflow.reserve"), Some(100), Some(500))
+    );
+    assert_eq!(
+        (c.scope_owner.as_str(), c.source_artifact_id.as_str()),
+        ("treasury", "law.cashflow.band")
     );
 }
 

@@ -113,7 +113,7 @@
           {
             "artifactId": "time.window.materialize.rule",
             "version": "0.1.0",
-            "digest": "a1c19a74064837b9effb71592c41ccebd69150b48f7000b2c6ea57ebe3ee8a30"
+            "digest": "c99191a8d1e2a64ccfd20b9b6d085ce4f2649fffb502efc5c748394df2dd7e2c"
           },
           {
             "artifactId": "time.window.materialize_interval.action",
@@ -126,7 +126,7 @@
           "time.MaterializedWindow.resolved_matches_bounds",
           "time.WorkingWindow.valid_local_window"
         ],
-        "digest": "70134eb0bc78a3594aea248bda4d4f4af9ef533f30ed81de65f7725af7019209"
+        "digest": "d06accddfae7e1a2c6fdc197b79afe01c1dc0aae8ad551c9731be8a7695f54f5"
       }
     }
   }

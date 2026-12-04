@@ -226,3 +226,97 @@ impl<'a> Fields<'a> {
         })
     }
 }
+
+fn is_metric_ident(token: &str) -> bool {
+    let mut chars = token.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '.')
+}
+
+fn parse_bound_atom(atom: &str) -> Option<(String, Option<i128>, Option<i128>)> {
+    let atom = atom
+        .trim()
+        .trim_start_matches('(')
+        .trim_end_matches(')')
+        .trim();
+    for op in [">=", "<=", "==", ">", "<"] {
+        let Some((lhs, rhs)) = atom.split_once(op) else {
+            continue;
+        };
+        let lhs = lhs.trim();
+        let rhs = rhs.trim();
+        if is_metric_ident(lhs)
+            && let Ok(bound) = rhs.parse::<i128>()
+        {
+            return match op {
+                ">=" => Some((lhs.to_owned(), Some(bound), None)),
+                "<=" => Some((lhs.to_owned(), None, Some(bound))),
+                "==" => Some((lhs.to_owned(), Some(bound), Some(bound))),
+                ">" => bound
+                    .checked_add(1)
+                    .map(|lo| (lhs.to_owned(), Some(lo), None)),
+                "<" => bound
+                    .checked_sub(1)
+                    .map(|hi| (lhs.to_owned(), None, Some(hi))),
+                _ => None,
+            };
+        }
+        if is_metric_ident(rhs)
+            && let Ok(bound) = lhs.parse::<i128>()
+        {
+            return match op {
+                "<=" => Some((rhs.to_owned(), Some(bound), None)),
+                ">=" => Some((rhs.to_owned(), None, Some(bound))),
+                "==" => Some((rhs.to_owned(), Some(bound), Some(bound))),
+                "<" => bound
+                    .checked_add(1)
+                    .map(|lo| (rhs.to_owned(), Some(lo), None)),
+                ">" => bound
+                    .checked_sub(1)
+                    .map(|hi| (rhs.to_owned(), None, Some(hi))),
+                _ => None,
+            };
+        }
+        return None;
+    }
+    None
+}
+
+/// Extract `(metric_expr, lower_bound, upper_bound)` from standard linear
+/// comparison predicates such as `cashflow.reserve >= 100` or
+/// `cashflow.reserve >= 100 and cashflow.reserve <= 500`.
+pub(super) fn parse_predicate_bounds(
+    predicate: &str,
+) -> (Option<String>, Option<i128>, Option<i128>) {
+    let trimmed = predicate.trim();
+    let sep = if trimmed.contains(" && ") {
+        " && "
+    } else {
+        " and "
+    };
+    let mut metric: Option<String> = None;
+    let mut lower: Option<i128> = None;
+    let mut upper: Option<i128> = None;
+    for clause in trimmed.split(sep) {
+        let Some((clause_metric, lo, hi)) = parse_bound_atom(clause) else {
+            return (None, None, None);
+        };
+        if let Some(existing) = &metric {
+            if existing != &clause_metric {
+                return (None, None, None);
+            }
+        } else {
+            metric = Some(clause_metric);
+        }
+        if let Some(lo) = lo {
+            lower = Some(lower.map_or(lo, |cur| cur.max(lo)));
+        }
+        if let Some(hi) = hi {
+            upper = Some(upper.map_or(hi, |cur| cur.min(hi)));
+        }
+    }
+    (metric, lower, upper)
+}

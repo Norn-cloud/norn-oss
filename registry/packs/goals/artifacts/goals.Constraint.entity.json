@@ -45,6 +45,15 @@
           }
         },
         {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "metric_expr",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
           "id": "predicate_expr",
           "type": {
             "kind": "text"
@@ -77,7 +86,43 @@
           "constraints": {
             "nullable": true
           },
+          "id": "lower_bound",
+          "type": {
+            "kind": "integer"
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "upper_bound",
+          "type": {
+            "kind": "integer"
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
           "id": "unit_code",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "scope_owner",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "source_artifact_id",
           "type": {
             "kind": "text"
           }
