@@ -1460,6 +1460,77 @@
     "source": {
       "args": {},
       "subcommands": {
+        "introspect": {
+          "args": {
+            "format": {
+              "long": "format",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": true,
+              "multiple": false,
+              "required": false,
+              "default": [
+                "auto"
+              ],
+              "values": [
+                "auto",
+                "csv",
+                "sql",
+                "sqlite",
+                "ossie"
+              ]
+            },
+            "json": {
+              "long": "json",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": false,
+              "multiple": false,
+              "required": false,
+              "default": [],
+              "values": [
+                "true",
+                "false"
+              ]
+            },
+            "namespace": {
+              "long": "namespace",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": true,
+              "multiple": false,
+              "required": true,
+              "default": [],
+              "values": []
+            },
+            "out": {
+              "long": "out",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": true,
+              "multiple": false,
+              "required": false,
+              "default": [],
+              "values": []
+            },
+            "path": {
+              "long": null,
+              "short": null,
+              "aliases": [],
+              "positional": true,
+              "takes_value": true,
+              "multiple": false,
+              "required": true,
+              "default": [],
+              "values": []
+            }
+          },
+          "subcommands": {}
+        },
         "pull": {
           "args": {
             "connector": {
