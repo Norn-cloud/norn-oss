@@ -324,12 +324,8 @@ impl PolicySnapshot {
             };
             let rule_unconditional = |governed: &str, rules: &[AccessRule]| {
                 rules.iter().any(|rule| {
-                    rule.all_of.iter().all(|condition| {
-                        !matches!(
-                            condition,
-                            AccessCondition::Resource(_) | AccessCondition::Rel(_)
-                        )
-                    }) && eval_rule_as(rule, actor, &stage, Some(governed)).is_ok()
+                    !rule.all_of.iter().any(AccessCondition::reads_row)
+                        && eval_rule_as(rule, actor, &stage, Some(governed)).is_ok()
                 })
             };
             governing.into_iter().all(|governed| {
@@ -516,7 +512,10 @@ fn eval_resource_literal(
             }
         }
         AccessLiteral::Long(exp) => {
-            let Some(act) = actual.as_i64() else {
+            let RuntimeValue::Number(number) = actual else {
+                return Err("resource property type mismatch: expected integer");
+            };
+            let Some(act) = actual.as_i64().filter(|_| number.is_integer()) else {
                 return Err("resource property type mismatch: expected integer");
             };
             match op {
@@ -569,6 +568,30 @@ fn eval_condition(
             }
         }
         AccessCondition::Resource(res) => match &res.value {
+            ResourceOperand::PrincipalAttribute(attr)
+                if attr.principal_attribute == "id"
+                    && matches!(res.op, ResourceCompareOp::Eq | ResourceCompareOp::Ne)
+                    && matches!(
+                        stage,
+                        EvalStage::Read { .. } | EvalStage::ReadCollection { .. }
+                    ) =>
+            {
+                match stage {
+                    EvalStage::ReadCollection { .. } => Ok(()),
+                    EvalStage::Read { target_values, .. } => {
+                        let actual = target_values
+                            .and_then(|values| values.get(&res.name))
+                            .and_then(RuntimeValue::as_str)
+                            .ok_or("principal id predicate requires a string property")?;
+                        if (actual == actor.user_id) == (res.op == ResourceCompareOp::Eq) {
+                            Ok(())
+                        } else {
+                            Err("resource predicate not satisfied")
+                        }
+                    }
+                    _ => Err("principal id predicate requires a read stage"),
+                }
+            }
             ResourceOperand::PrincipalAttribute(_) => {
                 Err("principalAttribute resource predicate cannot be verified in local cell")
             }

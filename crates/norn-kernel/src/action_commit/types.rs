@@ -158,6 +158,22 @@ pub struct ActionReadTypeAuthzRequest<'a> {
     pub object_type: &'a ObjectTypeName,
 }
 
+impl ActionReadTypeAuthzRequest<'_> {
+    /// Whether this type gate also covers an aggregate or a list slice.
+    #[must_use]
+    pub fn is_multi_row(&self) -> bool {
+        self.action
+            .aggregates
+            .iter()
+            .any(|aggregate| aggregate.object_type == *self.object_type)
+            || self
+                .action
+                .slice
+                .iter()
+                .any(|entry| entry.is_list() && entry.object_type == *self.object_type)
+    }
+}
+
 /// Why the authorizer denies a call.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]

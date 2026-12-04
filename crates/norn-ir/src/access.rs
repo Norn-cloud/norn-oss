@@ -518,6 +518,17 @@ pub enum AccessCondition {
     Entitlement(EntitlementMatchKind),
 }
 
+impl AccessCondition {
+    /// Whether a read rule needs evidence from an individual row.
+    #[must_use]
+    pub const fn reads_row(&self) -> bool {
+        match self {
+            Self::Resource(_) | Self::Rel(_) => true,
+            Self::Role(_) | Self::Context(_) | Self::Marking(_) | Self::Entitlement(_) => false,
+        }
+    }
+}
+
 /// `resource.id` is a member of at least one of `anyOf` for a synthetic
 /// `norn.Marking` resource.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
