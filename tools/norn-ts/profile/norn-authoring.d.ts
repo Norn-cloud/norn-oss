@@ -1385,13 +1385,29 @@ declare module "@norn/authoring" {
       readonly effect: ContributionEffect
     }
 
-    interface GoalProgramDef {
+    interface GoalProgramDef<C extends GoalConstraintDecl = GoalConstraintDecl> {
       readonly _tag: "GoalProgram"
       readonly goals: ReadonlyArray<GoalDecl>
       readonly objectives: ReadonlyArray<GoalObjectiveDecl>
-      readonly constraints: ReadonlyArray<GoalConstraintDecl>
+      readonly constraints: ReadonlyArray<C>
       readonly contributions: ReadonlyArray<GoalContributionDecl>
     }
+
+    type ConstraintRecordPriorityTier = "constitutional_hard" | "safety_harm_floor" | "legal_normative"
+
+    type GoalConstraintRecordDecl =
+      | (GoalConstraintBase & {
+          readonly _tag: "GoalConstraint"
+          readonly priorityTier: HardNonCompensatoryTier
+          readonly nonCompensatory: true
+        })
+      | (GoalConstraintBase & {
+          readonly _tag: "GoalConstraint"
+          readonly priorityTier: "legal_normative"
+          readonly nonCompensatory: boolean
+        })
+
+    type GoalRecordProgramDef = GoalProgramDef<GoalConstraintRecordDecl>
 
     type GoalRecordTuple = readonly [
       "goals.Goal" | "goals.Objective" | "goals.Constraint" | "goals.Contribution",
@@ -1403,13 +1419,20 @@ declare module "@norn/authoring" {
     function constraint(
       def:
         | (GoalConstraintBase & { readonly priorityTier: HardNonCompensatoryTier; readonly nonCompensatory: true })
+        | (GoalConstraintBase & { readonly priorityTier: "legal_normative"; readonly nonCompensatory: boolean }),
+    ): GoalConstraintRecordDecl
+    function constraint(
+      def:
+        | (GoalConstraintBase & { readonly priorityTier: HardNonCompensatoryTier; readonly nonCompensatory: true })
         | (GoalConstraintBase & { readonly priorityTier: SoftPriorityTier; readonly nonCompensatory: boolean }),
     ): GoalConstraintDecl
     function contribution(def: Omit<GoalContributionDecl, "_tag">): GoalContributionDecl
-    function goalProgram(def: Omit<GoalProgramDef, "_tag">): GoalProgramDef
+    function goalProgram<C extends GoalConstraintDecl = GoalConstraintDecl>(
+      def: Omit<GoalProgramDef<C>, "_tag">,
+    ): GoalProgramDef<C>
     /** Lower to `GoalProgramInput` JSON (not artifact envelopes for `norn check --artifacts`). */
     function lowerGoalProgram(def: GoalProgramDef): unknown
     /** Lower to shipped-schema `goals.*` entity record tuples for `GoalProgramInput::from_goal_records`. */
-    function lowerGoalProgramToRecords(def: GoalProgramDef): ReadonlyArray<GoalRecordTuple>
+    function lowerGoalProgramToRecords(def: GoalRecordProgramDef): ReadonlyArray<GoalRecordTuple>
   }
 }

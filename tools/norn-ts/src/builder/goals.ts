@@ -88,11 +88,11 @@ export interface GoalContributionDecl {
   readonly effect: ContributionEffect
 }
 
-export interface GoalProgramDef {
+export interface GoalProgramDef<C extends GoalConstraintDecl = GoalConstraintDecl> {
   readonly _tag: "GoalProgram"
   readonly goals: ReadonlyArray<GoalDecl>
   readonly objectives: ReadonlyArray<GoalObjectiveDecl>
-  readonly constraints: ReadonlyArray<GoalConstraintDecl>
+  readonly constraints: ReadonlyArray<C>
   readonly contributions: ReadonlyArray<GoalContributionDecl>
 }
 
@@ -103,6 +103,16 @@ export const objective = (def: Omit<GoalObjectiveDecl, "_tag">): GoalObjectiveDe
   ...def,
 })
 
+export function constraint(
+  def:
+    | (GoalConstraintBase & { readonly priorityTier: HardNonCompensatoryTier; readonly nonCompensatory: true })
+    | (GoalConstraintBase & { readonly priorityTier: "legal_normative"; readonly nonCompensatory: boolean }),
+): GoalConstraintRecordDecl
+export function constraint(
+  def:
+    | (GoalConstraintBase & { readonly priorityTier: HardNonCompensatoryTier; readonly nonCompensatory: true })
+    | (GoalConstraintBase & { readonly priorityTier: SoftPriorityTier; readonly nonCompensatory: boolean }),
+): GoalConstraintDecl
 export function constraint(
   def:
     | (GoalConstraintBase & { readonly priorityTier: HardNonCompensatoryTier; readonly nonCompensatory: true })
@@ -120,15 +130,35 @@ export const contribution = (def: Omit<GoalContributionDecl, "_tag">): GoalContr
   ...def,
 })
 
-export const goalProgram = (def: Omit<GoalProgramDef, "_tag">): GoalProgramDef => ({
+export const goalProgram = <C extends GoalConstraintDecl = GoalConstraintDecl>(
+  def: Omit<GoalProgramDef<C>, "_tag">,
+): GoalProgramDef<C> => ({
   _tag: "GoalProgram",
   ...def,
 })
+
+export type ConstraintRecordPriorityTier = "constitutional_hard" | "safety_harm_floor" | "legal_normative"
+
+export type GoalConstraintRecordDecl =
+  | (GoalConstraintBase & {
+      readonly _tag: "GoalConstraint"
+      readonly priorityTier: HardNonCompensatoryTier
+      readonly nonCompensatory: true
+    })
+  | (GoalConstraintBase & {
+      readonly _tag: "GoalConstraint"
+      readonly priorityTier: "legal_normative"
+      readonly nonCompensatory: boolean
+    })
+
+export type GoalRecordProgramDef = GoalProgramDef<GoalConstraintRecordDecl>
 
 export type GoalRecordTuple = readonly [
   "goals.Goal" | "goals.Objective" | "goals.Constraint" | "goals.Contribution",
   Json,
 ]
+
+const CONSTRAINT_RECORD_TIERS = new Set<string>(["constitutional_hard", "safety_harm_floor", "legal_normative"])
 
 /**
  * Lower a typed `GoalProgramDef` to deterministic `GoalProgramInput` JSON for
@@ -155,7 +185,7 @@ export function lowerGoalProgram(def: GoalProgramDef): Json {
  * `norn_projections::GoalProgramInput::from_goal_records` and aligned with
  * `goals.Goal`, `goals.Objective`, `goals.Constraint`, and `goals.Contribution`.
  */
-export function lowerGoalProgramToRecords(def: GoalProgramDef): ReadonlyArray<GoalRecordTuple> {
+export function lowerGoalProgramToRecords(def: GoalRecordProgramDef): ReadonlyArray<GoalRecordTuple> {
   const records: Array<GoalRecordTuple> = []
   for (const g of def.goals) {
     records.push([
@@ -191,6 +221,11 @@ export function lowerGoalProgramToRecords(def: GoalProgramDef): ReadonlyArray<Go
     ])
   }
   for (const c of def.constraints) {
+    if (!CONSTRAINT_RECORD_TIERS.has(c.priorityTier)) {
+      throw new Error(
+        `constraint ${c.id} tier "${c.priorityTier}" is not supported by shipped goals.Constraint entity records (allowed: constitutional_hard, safety_harm_floor, legal_normative)`,
+      )
+    }
     records.push([
       "goals.Constraint",
       {

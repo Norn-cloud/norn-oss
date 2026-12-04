@@ -641,7 +641,9 @@ fn regression_pr_a_authoring_outputs_order_and_unqualified_law_subject()
             .find(|p| p.get("id").and_then(serde_json::Value::as_str) == Some(id))
             .and_then(|p| p.get(k))
     };
-    let str_ptr = |v: &serde_json::Value, p: &str| v.pointer(p).and_then(serde_json::Value::as_str);
+    fn str_ptr<'a>(v: &'a serde_json::Value, p: &str) -> Option<&'a str> {
+        v.pointer(p).and_then(serde_json::Value::as_str)
+    }
     assert_eq!(
         (
             prop("created_by", "origin"),
