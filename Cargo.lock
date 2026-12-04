@@ -3642,6 +3642,7 @@ dependencies = [
  "norn-datalog",
  "norn-expr",
  "norn-ir",
+ "norn-testkit",
  "proptest",
  "quote",
  "regex-lite",
@@ -3717,6 +3718,7 @@ version = "0.1.0"
 dependencies = [
  "jiff",
  "norn-ir",
+ "norn-testkit",
  "proptest",
  "serde",
  "serde_json",
