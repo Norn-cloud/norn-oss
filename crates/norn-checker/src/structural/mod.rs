@@ -21,7 +21,6 @@ mod matching;
 pub mod normalizer;
 pub mod probe;
 pub mod prover;
-#[cfg(test)]
 mod tests;
 
 use std::collections::BTreeMap;
