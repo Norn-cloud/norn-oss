@@ -22,6 +22,10 @@ const OSSIE: &str = "models:
       customer_id: customers
 ";
 
+#[allow(
+    clippy::disallowed_methods,
+    reason = "integration test invokes the compiled norn CLI binary"
+)]
 fn cli(path: &Path, args: &[&str]) -> Result<String> {
     let output = Command::new(env!("CARGO_BIN_EXE_norn"))
         .current_dir(path)
@@ -36,6 +40,10 @@ fn cli(path: &Path, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8(output.stdout)?)
 }
 
+#[allow(
+    clippy::disallowed_methods,
+    reason = "integration test creates a checkpointed SQLite fixture via python3"
+)]
 fn fixtures(path: &Path) -> Result<()> {
     fs::create_dir(path.join("delimited"))?;
     fs::write(
