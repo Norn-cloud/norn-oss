@@ -4007,7 +4007,7 @@ fn agreement_replays_a_two_account_ledger() {
             cell.commit(commit_writes(
                 [("from", 10), ("to", 5)]
                     .map(|(key, balance)| {
-                        put_fact(
+                        crate::support::put_fact(
                             FactKey::new(account, key),
                             FactVersion::ABSENT,
                             serde_json::from_value(json!({"balance":balance,"status":"ready"}))
