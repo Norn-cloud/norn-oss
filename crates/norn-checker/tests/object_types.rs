@@ -269,162 +269,41 @@ fn object_type_diagnostic_matrix() {
     use serde_json::json;
 
     let text = serde_json::json!({ "kind": "text" });
-    let invalid_series_timezone = naming_series_thing(serde_json::json!({
-        "pattern": "PO-{company}-{YYYY}{MM}{DD}-{#####}",
-        "timezone": "Mars/Phobos",
-        "scopeFields": ["company"],
-        "resetPolicy": "day",
-        "gapPolicy": "gapless_within_commit"
-    }));
+    let invalid_series_timezone = naming_series_thing(
+        json!({"pattern": "PO-{company}-{YYYY}{MM}{DD}-{#####}", "timezone": "Mars/Phobos", "scopeFields": ["company"], "resetPolicy": "day", "gapPolicy": "gapless_within_commit"}),
+    );
     let cases = diagnostic_cases! {
         codes::INVALID_NAME, "/0/name" => json!([{ "name": "test.thing" }]);
         codes::DUPLICATE_NAME, "/1/name" => json!([{ "name": "test.Thing" }, { "name": "test.Thing" }]);
-        codes::INVALID_PROPERTY_ID, "/0/properties/0/id" => thing( &json!([{ "id": "Value", "type": text }]), &json!([]), );
-        codes::DUPLICATE_PROPERTY_ID, "/0/properties/1/id" =>
-            thing(
-                &json!([{ "id": "value", "type": text }, { "id": "value", "type": text }]),
-                &json!([]),
-            );
-        codes::INVALID_KEY_NAME, "/0/identity/0/name" =>
-            thing(
-                &json!([{ "id": "value", "type": text }]),
-                &json!([{ "name": "Primary", "properties": ["value"] }]),
-            );
-        codes::DUPLICATE_KEY_NAME, "/0/identity/1/name" =>
-            thing(
-                &json!([{ "id": "a", "type": text }, { "id": "b", "type": text }]),
-                &json!([
-                    { "name": "primary", "properties": ["a"] },
-                    { "name": "primary", "properties": ["b"] }
-                ]),
-            );
-        codes::EMPTY_KEY, "/0/identity/0/properties" => thing( &json!([]), &json!([{ "name": "primary", "properties": [] }]), );
-        codes::UNKNOWN_KEY_PROPERTY, "/0/identity/0/properties/1" =>
-            thing(
-                &json!([{ "id": "a", "type": text }]),
-                &json!([{ "name": "primary", "properties": ["a", "b"] }]),
-            );
-        codes::DUPLICATE_KEY_COMPONENT, "/0/identity/0/properties/1" =>
-            thing(
-                &json!([{ "id": "a", "type": text }]),
-                &json!([{ "name": "primary", "properties": ["a", "a"] }]),
-            );
-        codes::INADMISSIBLE_KEY_KIND, "/0/identity/0/properties/0" =>
-            thing(
-                &json!([{ "id": "a", "type": { "kind": "json-ext" } }]),
-                &json!([{ "name": "primary", "properties": ["a"] }]),
-            );
-        codes::NULLABLE_KEY_COMPONENT, "/0/identity/0/properties/0" =>
-            thing(
-                &json!([{ "id": "a", "type": text, "constraints": { "nullable": true } }]),
-                &json!([{ "name": "primary", "properties": ["a"] }]),
-            );
-        codes::COMPUTED_KEY_COMPONENT, "/0/identity/0/properties/0" =>
-            thing(
-                &json!([
-                    { "id": "a", "type": text },
-                    { "id": "b", "type": text, "computed": "self.a + \"-x\"" }
-                ]),
-                &json!([{ "name": "primary", "properties": ["b"] }]),
-            );
-        codes::REDUNDANT_KEY, "/0/identity/1/properties" =>
-            thing(
-                &json!([{ "id": "a", "type": text }, { "id": "b", "type": text }]),
-                &json!([
-                    { "name": "primary", "properties": ["a", "b"] },
-                    { "name": "reversed", "properties": ["b", "a"] }
-                ]),
-            );
-        codes::EMPTY_IDENTITY_RULE, "/0/identity/0/rule" =>
-            thing(
-                &json!([{ "id": "a", "type": text }]),
-                &json!([{ "name": "primary", "properties": ["a"], "rule": {} }]),
-            );
-        codes::NORMALIZATION_NOT_IN_KEY, "/0/identity/0/rule/normalize/0/property" =>
-            thing(
-                &json!([{ "id": "a", "type": text }, { "id": "b", "type": text }]),
-                &json!([{ "name": "primary", "properties": ["a"],
-                    "rule": { "normalize": [{ "property": "b", "steps": ["trim"] }] } }]),
-            );
-        codes::DUPLICATE_NORMALIZATION, "/0/identity/0/rule/normalize/1/property" =>
-            thing(
-                &json!([{ "id": "a", "type": text }]),
-                &json!([{ "name": "primary", "properties": ["a"],
-                    "rule": { "normalize": [
-                        { "property": "a", "steps": ["trim"] },
-                        { "property": "a", "steps": ["lowercase"] }
-                    ] } }]),
-            );
-        codes::EMPTY_NORMALIZATION, "/0/identity/0/rule/normalize/0/steps" =>
-            thing(
-                &json!([{ "id": "a", "type": text }]),
-                &json!([{ "name": "primary", "properties": ["a"],
-                    "rule": { "normalize": [{ "property": "a", "steps": [] }] } }]),
-            );
-        codes::NORMALIZATION_NOT_APPLICABLE, "/0/identity/0/rule/normalize/0/property" =>
-            thing(
-                &json!([{ "id": "a", "type": { "kind": "ref", "name": "inventory.reorder_quantity" } }]),
-                &json!([{ "name": "primary", "properties": ["a"],
-                    "rule": { "normalize": [{ "property": "a", "steps": ["trim"] }] } }]),
-            );
-        codes::INVALID_MATCH_POLICY, "/0/identity/0/rule/matchPolicy" =>
-            thing(
-                &json!([{ "id": "a", "type": text }]),
-                &json!([{ "name": "primary", "properties": ["a"],
-                    "rule": { "matchPolicy": "Party Email" } }]),
-            );
+        codes::INVALID_PROPERTY_ID, "/0/properties/0/id" => thing(&json!([{ "id": "Value", "type": text }]), &json!([]));
+        codes::DUPLICATE_PROPERTY_ID, "/0/properties/1/id" => thing(&json!([{ "id": "value", "type": text }, { "id": "value", "type": text }]), &json!([]));
+        codes::INVALID_KEY_NAME, "/0/identity/0/name" => thing(&json!([{ "id": "value", "type": text }]), &json!([{ "name": "Primary", "properties": ["value"] }]));
+        codes::DUPLICATE_KEY_NAME, "/0/identity/1/name" => thing(&json!([{ "id": "a", "type": text }, { "id": "b", "type": text }]), &json!([{ "name": "primary", "properties": ["a"] }, { "name": "primary", "properties": ["b"] }]));
+        codes::EMPTY_KEY, "/0/identity/0/properties" => thing(&json!([]), &json!([{ "name": "primary", "properties": [] }]));
+        codes::UNKNOWN_KEY_PROPERTY, "/0/identity/0/properties/1" => thing(&json!([{ "id": "a", "type": text }]), &json!([{ "name": "primary", "properties": ["a", "b"] }]));
+        codes::DUPLICATE_KEY_COMPONENT, "/0/identity/0/properties/1" => thing(&json!([{ "id": "a", "type": text }]), &json!([{ "name": "primary", "properties": ["a", "a"] }]));
+        codes::INADMISSIBLE_KEY_KIND, "/0/identity/0/properties/0" => thing(&json!([{ "id": "a", "type": { "kind": "json-ext" } }]), &json!([{ "name": "primary", "properties": ["a"] }]));
+        codes::NULLABLE_KEY_COMPONENT, "/0/identity/0/properties/0" => thing(&json!([{ "id": "a", "type": text, "constraints": { "nullable": true } }]), &json!([{ "name": "primary", "properties": ["a"] }]));
+        codes::COMPUTED_KEY_COMPONENT, "/0/identity/0/properties/0" => thing(&json!([{ "id": "a", "type": text }, { "id": "b", "type": text, "computed": "self.a + \"-x\"" }]), &json!([{ "name": "primary", "properties": ["b"] }]));
+        codes::REDUNDANT_KEY, "/0/identity/1/properties" => thing(&json!([{ "id": "a", "type": text }, { "id": "b", "type": text }]), &json!([{ "name": "primary", "properties": ["a", "b"] }, { "name": "reversed", "properties": ["b", "a"] }]));
+        codes::EMPTY_IDENTITY_RULE, "/0/identity/0/rule" => thing(&json!([{ "id": "a", "type": text }]), &json!([{ "name": "primary", "properties": ["a"], "rule": {} }]));
+        codes::NORMALIZATION_NOT_IN_KEY, "/0/identity/0/rule/normalize/0/property" => thing(&json!([{ "id": "a", "type": text }, { "id": "b", "type": text }]), &json!([{ "name": "primary", "properties": ["a"], "rule": { "normalize": [{ "property": "b", "steps": ["trim"] }] } }]));
+        codes::DUPLICATE_NORMALIZATION, "/0/identity/0/rule/normalize/1/property" => thing(&json!([{ "id": "a", "type": text }]), &json!([{ "name": "primary", "properties": ["a"], "rule": { "normalize": [{ "property": "a", "steps": ["trim"] }, { "property": "a", "steps": ["lowercase"] }] } }]));
+        codes::EMPTY_NORMALIZATION, "/0/identity/0/rule/normalize/0/steps" => thing(&json!([{ "id": "a", "type": text }]), &json!([{ "name": "primary", "properties": ["a"], "rule": { "normalize": [{ "property": "a", "steps": [] }] } }]));
+        codes::NORMALIZATION_NOT_APPLICABLE, "/0/identity/0/rule/normalize/0/property" => thing(&json!([{ "id": "a", "type": { "kind": "ref", "name": "inventory.reorder_quantity" } }]), &json!([{ "name": "primary", "properties": ["a"], "rule": { "normalize": [{ "property": "a", "steps": ["trim"] }] } }]));
+        codes::INVALID_MATCH_POLICY, "/0/identity/0/rule/matchPolicy" => thing(&json!([{ "id": "a", "type": text }]), &json!([{ "name": "primary", "properties": ["a"], "rule": { "matchPolicy": "Party Email" } }]));
         codes::INVALID_NAMING_SERIES, "/0/identity/0/namingSeries/timezone" => invalid_series_timezone;
-        codes::DEFAULT_TYPE_MISMATCH, "/0/properties/0/default" =>
-            with_property(
-                &json!({ "kind": "decimal", "scale": 2 }),
-                &json!({ "default": 1.5 }),
-            );
-        codes::DEFAULT_OUT_OF_RANGE, "/0/properties/0/default" =>
-            with_property(
-                &json!({ "kind": "integer" }),
-                &json!({ "default": "9223372036854775808" }),
-            );
-        codes::DEFAULT_VIOLATES_CONSTRAINT, "/0/properties/0/default" =>
-            with_property(
-                &json!({ "kind": "ref", "name": "inventory.reorder_quantity" }),
-                &json!({ "default": "0" }),
-            );
-        codes::DEFAULT_UNCHECKED, "/0/properties/0/default" =>
-            with_property(
-                &json!({ "kind": "ref", "name": "commerce.price_currency" }),
-                &json!({ "default": "EGP" }),
-            );
-        codes::COMPUTED_WITH_DEFAULT, "/0/properties/0/default" =>
-            with_property(
-                &json!({ "kind": "integer" }),
-                &json!({ "computed": "1 + 1", "default": "2" }),
-            );
-        codes::EMPTY_COMPUTED, "/0/properties/0/computed" =>
-            with_property(
-                &json!({ "kind": "integer" }),
-                &json!({ "computed": "  " }),
-            );
-        codes::INVALID_COMPUTED, "/0/properties/0/computed" =>
-            with_property(
-                &json!({ "kind": "integer" }),
-                &json!({ "computed": "self.quantity *" }),
-            );
+        codes::DEFAULT_TYPE_MISMATCH, "/0/properties/0/default" => with_property(&json!({ "kind": "decimal", "scale": 2 }), &json!({ "default": 1.5 }));
+        codes::DEFAULT_OUT_OF_RANGE, "/0/properties/0/default" => with_property(&json!({ "kind": "integer" }), &json!({ "default": "9223372036854775808" }));
+        codes::DEFAULT_VIOLATES_CONSTRAINT, "/0/properties/0/default" => with_property(&json!({ "kind": "ref", "name": "inventory.reorder_quantity" }), &json!({ "default": "0" }));
+        codes::DEFAULT_UNCHECKED, "/0/properties/0/default" => with_property(&json!({ "kind": "ref", "name": "commerce.price_currency" }), &json!({ "default": "EGP" }));
+        codes::COMPUTED_WITH_DEFAULT, "/0/properties/0/default" => with_property(&json!({ "kind": "integer" }), &json!({ "computed": "1 + 1", "default": "2" }));
+        codes::EMPTY_COMPUTED, "/0/properties/0/computed" => with_property(&json!({ "kind": "integer" }), &json!({ "computed": "  " }));
+        codes::INVALID_COMPUTED, "/0/properties/0/computed" => with_property(&json!({ "kind": "integer" }), &json!({ "computed": "self.quantity *" }));
         // Inline types and property constraints reuse the property-type codes.
-        property_codes::UNKNOWN_REF, "/0/properties/0/type/name" =>
-            with_property(
-                &json!({ "kind": "ref", "name": "commerce.missing" }),
-                &json!({}),
-            );
-        property_codes::SCALE_OUT_OF_RANGE, "/0/properties/0/type/scale" =>
-            with_property(
-                &json!({ "kind": "decimal", "scale": 29 }),
-                &json!({}),
-            );
-        property_codes::CONSTRAINT_NOT_APPLICABLE, "/0/properties/0/constraints/pattern" =>
-            with_property(
-                &json!({ "kind": "ref", "name": "inventory.net_weight" }),
-                &json!({ "constraints": { "pattern": "^x$" } }),
-            );
+        property_codes::UNKNOWN_REF, "/0/properties/0/type/name" => with_property(&json!({ "kind": "ref", "name": "commerce.missing" }), &json!({}));
+        property_codes::SCALE_OUT_OF_RANGE, "/0/properties/0/type/scale" => with_property(&json!({ "kind": "decimal", "scale": 29 }), &json!({}));
+        property_codes::CONSTRAINT_NOT_APPLICABLE, "/0/properties/0/constraints/pattern" => with_property(&json!({ "kind": "ref", "name": "inventory.net_weight" }), &json!({ "constraints": { "pattern": "^x$" } }));
     };
     // Exercise the real model validator before including its observed code in
     // coverage. This catalog exceeds the 4,096 registered-type profile and
@@ -732,111 +611,33 @@ fn naming_series_checks_the_same_bounds_at_the_declaration_and_inherited_scope()
     let yearly = series("PO-{YYYY}-{#####}", false, "year", "allow_gaps");
     let scoped = series("{company}-{#}", true, "never", "allow_gaps");
     let invoice = series("INV-{#####}", false, "never", "allow_gaps");
-    let bound_cases = [
-        (
-            &yearly,
-            false,
-            json!({"maxLength":12}),
-            Value::Null,
-            Some(PATTERN),
-        ),
-        (
-            &yearly,
-            false,
-            json!({"minLength":14}),
-            Value::Null,
-            Some(PATTERN),
-        ),
-        (
-            &yearly,
-            false,
-            json!({"minLength":13,"maxLength":13}),
-            Value::Null,
-            None,
-        ),
-        (
-            &scoped,
-            true,
-            json!({"maxLength":10}),
-            json!({"minLength":20}),
-            Some(PATTERN),
-        ),
-        (
-            &scoped,
-            true,
-            json!({"maxLength":4}),
-            json!({"minLength":2}),
-            None,
-        ),
-        (
-            &scoped,
-            true,
-            json!({"minLength":5}),
-            json!({"maxLength":2}),
-            Some(PATTERN),
-        ),
-        (
-            &scoped,
-            true,
-            json!({"minLength":4}),
-            json!({"maxLength":2}),
-            None,
-        ),
-        (
-            &scoped,
-            true,
-            Value::Null,
-            json!({"maxLength":0,"pattern":"^X$"}),
-            Some(SCOPE),
-        ),
-        (
-            &scoped,
-            true,
-            Value::Null,
-            json!({"minLength":MAX_OBJECT_KEY_BYTES - 2}),
-            None,
-        ),
-        (
-            &scoped,
-            true,
-            Value::Null,
-            json!({"minLength":MAX_OBJECT_KEY_BYTES}),
-            Some(PATTERN),
-        ),
-        (
-            &scoped,
-            true,
-            json!({"minLength":MAX_OBJECT_KEY_BYTES}),
-            Value::Null,
-            None,
-        ),
-        (
-            &scoped,
-            true,
-            json!({"minLength":MAX_OBJECT_KEY_BYTES + 1}),
-            Value::Null,
-            Some(PATTERN),
-        ),
-        (
-            &invoice,
-            false,
-            json!({"pattern":"^X$"}),
-            Value::Null,
-            Some(PATTERN),
-        ),
-    ];
-    for (series, scoped, number, company, expected) in bound_cases {
-        check(
-            &constrained(series.clone(), number.clone(), company.clone()),
-            expected,
-        );
-        let child: Vec<_> = [("number", number), ("company", company)]
+    let max = MAX_OBJECT_KEY_BYTES;
+    let bound_cases = json!([
+        [yearly, false, {"maxLength":12}, null, PATTERN],
+        [yearly, false, {"minLength":14}, null, PATTERN],
+        [yearly, false, {"minLength":13,"maxLength":13}, null, null],
+        [scoped, true, {"maxLength":10}, {"minLength":20}, PATTERN],
+        [scoped, true, {"maxLength":4}, {"minLength":2}, null],
+        [scoped, true, {"minLength":5}, {"maxLength":2}, PATTERN],
+        [scoped, true, {"minLength":4}, {"maxLength":2}, null],
+        [scoped, true, null, {"maxLength":0,"pattern":"^X$"}, SCOPE],
+        [scoped, true, null, {"minLength":max - 2}, null],
+        [scoped, true, null, {"minLength":max}, PATTERN],
+        [scoped, true, {"minLength":max}, null, null],
+        [scoped, true, {"minLength":max + 1}, null, PATTERN],
+        [invoice, false, {"pattern":"^X$"}, null, PATTERN]
+    ]);
+    for case in bound_cases.as_array().expect("bound cases") {
+        let (s, sc) = (&case[0], case[1].as_bool().expect("scoped"));
+        let (num, co, expected) = (case[2].clone(), case[3].clone(), case[4].as_str());
+        check(&constrained(s.clone(), num.clone(), co.clone()), expected);
+        let child: Vec<_> = [("number", num), ("company", co)]
             .into_iter()
             .filter(|(_, constraints)| !constraints.is_null())
             .map(|(id, constraints)| text_property(id, constraints))
             .collect();
         check(
-            &inherited_series(series.clone(), scoped, json!(child)),
+            &inherited_series(s.clone(), sc, json!(child)),
             expected.map(|_| EXTENDS),
         );
     }

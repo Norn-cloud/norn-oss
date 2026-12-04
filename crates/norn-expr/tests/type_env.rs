@@ -150,125 +150,105 @@ fn properties_map_to_typed_fields() {
     let env = Model::retail().env();
     let sku = "retail.Sku";
     let property = |ty| (ty, FieldSource::Property { read_only: false });
-    assert_eq!(field(&env, sku, "sku_code"), property(Type::text()));
-    assert_eq!(
-        field(&env, sku, "price"),
-        property(Type::Decimal {
-            scale: 2,
-            rounding: norn_ir::Rounding::Refuse,
-            unit: None,
-            currency_source: None,
-            per_unit: None,
-        })
-    );
-    // `ref` resolves; the property's own `nullable` makes it optional.
-    assert_eq!(
-        field(&env, sku, "weight"),
-        property(
-            Type::Decimal {
-                scale: 3,
-                rounding: norn_ir::Rounding::Refuse,
-                unit: Some(UnitRef {
-                    system: UnitSystem::Ucum,
-                    code: "kg".to_owned()
-                }),
-                currency_source: None,
-                per_unit: None,
-            }
-            .optional()
-        )
-    );
-    // Enums are literal unions, sorted.
-    assert_eq!(
-        field(&env, sku, "status"),
-        property(Type::Enum {
-            values: vec!["active".into(), "discontinued".into(), "draft".into()]
-        })
-    );
-    assert_eq!(
-        field(&env, sku, "launched_at"),
-        property(Type::Timestamp {
-            timezone: TimezonePolicy::Utc
-        })
-    );
-    assert_eq!(
-        field(&env, sku, "launch_date"),
-        property(Type::Date.optional())
-    );
-    assert_eq!(field(&env, sku, "shelf_life"), property(Type::Duration));
-    assert_eq!(field(&env, sku, "is_taxable"), property(Type::Bool));
-    assert_eq!(field(&env, sku, "stock"), property(Type::Integer));
-    assert_eq!(field(&env, sku, "attributes"), property(Type::Json));
-    assert_eq!(
-        field(&env, sku, "display_name"),
-        (Type::text(), FieldSource::Property { read_only: true })
-    );
-    assert_eq!(
-        field(&env, "crm.Customer", "email"),
-        property(Type::Text {
-            format: Some(TextFormat::Email)
-        })
-    );
-    // Nullability anywhere on the `ref` chain (short_note → note) widens.
-    assert_eq!(
-        field(&env, "crm.Customer", "note"),
-        property(Type::text().optional())
-    );
+    let decimal = |scale, unit| Type::Decimal {
+        scale,
+        rounding: norn_ir::Rounding::Refuse,
+        unit,
+        currency_source: None,
+        per_unit: None,
+    };
+    let kg = Some(UnitRef {
+        system: UnitSystem::Ucum,
+        code: "kg".to_owned(),
+    });
+    // Includes `ref` resolution, sorted enum unions, and ref-chain nullability widening.
+    for (rec, prop, expected) in [
+        (sku, "sku_code", property(Type::text())),
+        (sku, "price", property(decimal(2, None))),
+        (sku, "weight", property(decimal(3, kg).optional())),
+        (
+            sku,
+            "status",
+            property(Type::enumeration(["active", "discontinued", "draft"])),
+        ),
+        (
+            sku,
+            "launched_at",
+            property(Type::Timestamp {
+                timezone: TimezonePolicy::Utc,
+            }),
+        ),
+        (sku, "launch_date", property(Type::Date.optional())),
+        (sku, "shelf_life", property(Type::Duration)),
+        (sku, "is_taxable", property(Type::Bool)),
+        (sku, "stock", property(Type::Integer)),
+        (sku, "attributes", property(Type::Json)),
+        (
+            sku,
+            "display_name",
+            (Type::text(), FieldSource::Property { read_only: true }),
+        ),
+        (
+            "crm.Customer",
+            "email",
+            property(Type::Text {
+                format: Some(TextFormat::Email),
+            }),
+        ),
+        ("crm.Customer", "note", property(Type::text().optional())),
+    ] {
+        assert_eq!(field(&env, rec, prop), expected, "{rec}.{prop}");
+    }
 }
 
 #[test]
 fn links_carry_cardinality_and_inverses() {
     let env = Model::retail().env();
-    // to: one, required → the record itself.
-    assert_eq!(
-        field(&env, "commerce.SalesOrder", "customer"),
-        (record("crm.Customer"), FieldSource::Link { required: true })
-    );
-    // to: many → a list.
-    assert_eq!(
-        field(&env, "commerce.SalesOrder", "lines"),
+    let inv = |link: &str| FieldSource::Inverse { link: link.into() };
+    // to: one required → record; to: many → list; inverses take `cardinality.from`, never required.
+    for (rec, prop, ty, source) in [
         (
+            "commerce.SalesOrder",
+            "customer",
+            record("crm.Customer"),
+            FieldSource::Link { required: true },
+        ),
+        (
+            "commerce.SalesOrder",
+            "lines",
             record("commerce.OrderLine").list(),
-            FieldSource::Link { required: false }
-        )
-    );
-    // Inverse roles take `cardinality.from` and are never required.
-    assert_eq!(
-        field(&env, "crm.Customer", "orders"),
+            FieldSource::Link { required: false },
+        ),
         (
+            "crm.Customer",
+            "orders",
             record("commerce.SalesOrder").list(),
-            FieldSource::Inverse {
-                link: "commerce.SalesOrder.customer".into()
-            }
-        )
-    );
-    assert_eq!(
-        field(&env, "commerce.OrderLine", "order"),
+            inv("commerce.SalesOrder.customer"),
+        ),
         (
+            "commerce.OrderLine",
+            "order",
             record("commerce.SalesOrder").optional(),
-            FieldSource::Inverse {
-                link: "commerce.SalesOrder.lines".into()
-            }
-        )
-    );
+            inv("commerce.SalesOrder.lines"),
+        ),
+        (
+            "commerce.OrderLine",
+            "item",
+            record("commerce.Item"),
+            FieldSource::Link { required: true },
+        ),
+    ] {
+        assert_eq!(field(&env, rec, prop), (ty, source), "{rec}.{prop}");
+    }
     // A link to an interface: the inverse lands on the interface and on every
     // implementor, including subtypes of implementors.
     let order_lines = (
         record("commerce.OrderLine").list(),
-        FieldSource::Inverse {
-            link: "commerce.OrderLine.item".into(),
-        },
+        inv("commerce.OrderLine.item"),
     );
     for holder in ["commerce.Item", "retail.Sku", "retail.BundleSku"] {
         assert_eq!(field(&env, holder, "order_lines"), order_lines, "{holder}");
     }
-    assert_eq!(
-        field(&env, "commerce.OrderLine", "item"),
-        (
-            record("commerce.Item"),
-            FieldSource::Link { required: true }
-        )
-    );
 }
 
 #[test]
@@ -565,13 +545,7 @@ fn derivation_fails_closed() {
 
 #[test]
 fn structured_property_members_have_closed_expression_types() {
-    let model: Model = serde_json::from_value(serde_json::json!({
-        "propertyTypes":[], "interfaces":[], "extensions":[],
-        "objectTypes":[{"name":"test.Point","properties":[{"id":"point","type":{"kind":"record","members":[
-            {"id":"latitude","type":{"kind":"decimal","scale":6}},
-            {"id":"longitude","type":{"kind":"decimal","scale":6}}
-        ]}}]}]
-    })).expect("model");
+    let model: Model = serde_json::from_value(serde_json::json!({"propertyTypes":[],"interfaces":[],"extensions":[],"objectTypes":[{"name":"test.Point","properties":[{"id":"point","type":{"kind":"record","members":[{"id":"latitude","type":{"kind":"decimal","scale":6}},{"id":"longitude","type":{"kind":"decimal","scale":6}}]}}]}]})).expect("model");
     let env = model.env();
     let point = &env.record("test.Point").expect("object").fields["point"].ty;
     let Type::Record(name) = point else {
@@ -594,18 +568,7 @@ fn structured_property_members_have_closed_expression_types() {
 
 #[test]
 fn interface_lineage_is_closed_deduplicated_and_available_to_expressions() {
-    let model: Model = serde_json::from_value(serde_json::json!({
-        "propertyTypes":[],"extensions":[],
-        "interfaces":[
-            {"name":"test.Root","properties":[{"id":"code","type":{"kind":"text"}}]},
-            {"name":"test.Left","extends":["test.Root"]},
-            {"name":"test.Right","extends":["test.Root"]},
-            {"name":"test.Diamond","extends":["test.Left","test.Right"]}
-        ],
-        "objectTypes":[{"name":"test.Source","links":[{"id":"owner","target":"test.Root",
-            "cardinality":{"to":"one","from":"many"},"inverse":"sources"}]}]
-    }))
-    .unwrap();
+    let model: Model = serde_json::from_value(serde_json::json!({"propertyTypes":[],"extensions":[],"interfaces":[{"name":"test.Root","properties":[{"id":"code","type":{"kind":"text"}}]},{"name":"test.Left","extends":["test.Root"]},{"name":"test.Right","extends":["test.Root"]},{"name":"test.Diamond","extends":["test.Left","test.Right"]}],"objectTypes":[{"name":"test.Source","links":[{"id":"owner","target":"test.Root","cardinality":{"to":"one","from":"many"},"inverse":"sources"}]}]})).unwrap();
     let lookup = |name: &InterfaceName| {
         model
             .interfaces
@@ -628,14 +591,7 @@ fn interface_lineage_is_closed_deduplicated_and_available_to_expressions() {
 
 #[test]
 fn interface_parent_read_contracts_intersect_independently_of_parent_order() {
-    let mut model: Model = serde_json::from_value(serde_json::json!({
-        "propertyTypes":[],"extensions":[],"objectTypes":[],
-        "interfaces":[
-            {"name":"test.Left","properties":[{"id":"state","type":{"kind":"enum","values":[{"value":"a"},{"value":"b"}]}}]},
-            {"name":"test.Right","properties":[{"id":"state","type":{"kind":"enum","values":[{"value":"b"},{"value":"c"}]},"constraints":{"nullable":true}}]},
-            {"name":"test.Both","extends":["test.Left","test.Right"]}
-        ]
-    })).unwrap();
+    let mut model: Model = serde_json::from_value(serde_json::json!({"propertyTypes":[],"extensions":[],"objectTypes":[],"interfaces":[{"name":"test.Left","properties":[{"id":"state","type":{"kind":"enum","values":[{"value":"a"},{"value":"b"}]}}]},{"name":"test.Right","properties":[{"id":"state","type":{"kind":"enum","values":[{"value":"b"},{"value":"c"}]},"constraints":{"nullable":true}}]},{"name":"test.Both","extends":["test.Left","test.Right"]}]})).unwrap();
     let first = model.env();
     model.interfaces[2].extends.reverse();
     let second = model.env();

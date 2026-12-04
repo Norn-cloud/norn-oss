@@ -64,6 +64,54 @@ fn tools_norn_ts_root() -> PathBuf {
     repo_root().join("tools/norn-ts")
 }
 
+fn compile_args(path: &Path) -> CompileArgs {
+    CompileArgs {
+        path: path.to_path_buf(),
+        org: Some("org_demo".to_owned()),
+        env: Some("dev".to_owned()),
+        forbid_unsafe_zen: false,
+        out: None,
+        tool_root: Some(tools_norn_ts_root()),
+        pack_json: false,
+        registry: None,
+        root: None,
+        source_path: None,
+        modules: None,
+        allow_empty: false,
+        max_expansion_work: None,
+    }
+}
+
+fn check_source(
+    source: &Path,
+    org: Option<&str>,
+    env: Option<&str>,
+    forbid_unsafe_zen: bool,
+    tool_root: Option<&Path>,
+) -> CommandOutput {
+    execute_check_source(&CheckSourceRequest {
+        source,
+        context: None,
+        base: &[],
+        org,
+        env,
+        forbid_unsafe_zen,
+        tool_root,
+        boundary_root: None,
+    })
+}
+
+fn assert_admitted(out: &CommandOutput, label: &str) -> TestResult {
+    assert_eq!(
+        out.exit_code, 0,
+        "{label} failed: stdout={} stderr={}",
+        out.stdout, out.stderr
+    );
+    let report: Value = serde_json::from_str(&out.stdout)?;
+    assert_eq!(report.get("admitted").and_then(Value::as_bool), Some(true));
+    Ok(())
+}
+
 #[test]
 fn ts_compile_check_profile_on_crm_fixture() -> TestResult {
     let ts_root = tools_norn_ts_root();
@@ -74,21 +122,7 @@ fn ts_compile_check_profile_on_crm_fixture() -> TestResult {
     );
     let crm = ts_root.join("fixtures/definitions/crm.source.ts");
 
-    let compiled = execute_compile(&CompileArgs {
-        path: crm.clone(),
-        org: Some("org_demo".to_owned()),
-        env: Some("dev".to_owned()),
-        forbid_unsafe_zen: false,
-        out: None,
-        tool_root: Some(ts_root.clone()),
-        pack_json: false,
-        registry: None,
-        root: None,
-        source_path: None,
-        modules: None,
-        allow_empty: false,
-        max_expansion_work: None,
-    });
+    let compiled = execute_compile(&compile_args(&crm));
     assert_eq!(
         compiled.exit_code, 0,
         "crm compile failed: stdout={} stderr={}",
@@ -96,50 +130,21 @@ fn ts_compile_check_profile_on_crm_fixture() -> TestResult {
     );
     let parsed: Value = serde_json::from_str(&compiled.stdout)?;
     let artifacts = parsed.as_array().ok_or("expected JSON array")?;
-    assert!(
-        artifacts.iter().any(
-            |item| item.get("artifactId").and_then(Value::as_str) == Some("crm.Account.entity")
-        )
-    );
-    assert!(
-        artifacts.iter().any(
-            |item| item.get("artifactId").and_then(Value::as_str) == Some("crm.Contact.entity")
-        )
-    );
+    for expected_id in ["crm.Account.entity", "crm.Contact.entity"] {
+        assert!(
+            artifacts
+                .iter()
+                .any(|item| item.get("artifactId").and_then(Value::as_str) == Some(expected_id))
+        );
+    }
 
-    let checked = execute_check_source(&CheckSourceRequest {
-        source: &crm,
-        context: None,
-        base: &[],
-        org: Some("org_demo"),
-        env: Some("dev"),
-        forbid_unsafe_zen: false,
-        tool_root: Some(&ts_root),
-        boundary_root: None,
-    });
-    assert_eq!(
-        checked.exit_code, 0,
-        "crm check --source failed: stdout={} stderr={}",
-        checked.stdout, checked.stderr
-    );
-    let report: Value = serde_json::from_str(&checked.stdout)?;
-    assert_eq!(report.get("admitted").and_then(Value::as_bool), Some(true));
+    let checked = check_source(&crm, Some("org_demo"), Some("dev"), false, Some(&ts_root));
+    assert_admitted(&checked, "crm check --source")?;
 
     // --forbid-unsafe-zen must refuse crm.source.ts because ArchiveContact uses Norn.unsafeZen.
     let strict = execute_compile(&CompileArgs {
-        path: crm.clone(),
-        org: Some("org_demo".to_owned()),
-        env: Some("dev".to_owned()),
         forbid_unsafe_zen: true,
-        out: None,
-        tool_root: Some(ts_root.clone()),
-        pack_json: false,
-        registry: None,
-        root: None,
-        source_path: None,
-        modules: None,
-        allow_empty: false,
-        max_expansion_work: None,
+        ..compile_args(&crm)
     });
     assert_eq!(strict.exit_code, 1);
     assert!(
@@ -333,15 +338,7 @@ fn check_source_refuses_norn_app_with_github_workflows() -> TestResult {
     let scratch = TempWorkspace::new("zero-ci")?;
     scratch.write(
         "norn.json",
-        &json!({
-            "format": "norn-project/1",
-            "name": "zero-ci-app",
-            "sources": ["src"],
-            "scope": { "orgId": "local", "environmentId": "dev" },
-            "dev": { "port": 4174, "actor": "local:developer" },
-            "cell": ".norn/cell.sqlite",
-        })
-        .to_string(),
+        &json!({"format": "norn-project/1", "name": "zero-ci-app", "sources": ["src"], "scope": {"orgId": "local", "environmentId": "dev"}, "dev": {"port": 4174, "actor": "local:developer"}, "cell": ".norn/cell.sqlite"}).to_string(),
     )?;
     let app_ts = scratch.write(
         "src/app.ts",
@@ -367,16 +364,7 @@ export const Note = Norn.type({
     std::fs::create_dir_all(scratch.path().join("crates/norn-checker"))?;
     let ts_root = tools_norn_ts_root();
     for target in [scratch.path(), app_ts.as_path()] {
-        let refused = execute_check_source(&CheckSourceRequest {
-            source: target,
-            context: None,
-            base: &[],
-            org: Some("local"),
-            env: Some("dev"),
-            forbid_unsafe_zen: false,
-            tool_root: Some(&ts_root),
-            boundary_root: None,
-        });
+        let refused = check_source(target, Some("local"), Some("dev"), false, Some(&ts_root));
         assert_eq!(refused.exit_code, 1);
         let parsed: Value = serde_json::from_str(&refused.stdout)?;
         assert_eq!(
@@ -407,24 +395,25 @@ export const Note = Norn.type({
 
     // Removing .github/workflows allows the app to admit cleanly using norn.json scope.
     std::fs::remove_dir_all(scratch.path().join(".github"))?;
-    let admitted = execute_check_source(&CheckSourceRequest {
-        source: scratch.path(),
+    let admitted = check_source(scratch.path(), None, None, false, Some(&ts_root));
+    assert_admitted(&admitted, "admission after removing .github/workflows")?;
+    Ok(())
+}
+
+fn base_check_args() -> CheckArgs {
+    CheckArgs {
+        artifacts: None,
         context: None,
-        base: &[],
+        base: Vec::new(),
+        source: None,
         org: None,
         env: None,
         forbid_unsafe_zen: false,
-        tool_root: Some(&ts_root),
-        boundary_root: None,
-    });
-    assert_eq!(
-        admitted.exit_code, 0,
-        "expected admission after removing .github/workflows: stdout={} stderr={}",
-        admitted.stdout, admitted.stderr
-    );
-    let report: Value = serde_json::from_str(&admitted.stdout)?;
-    assert_eq!(report.get("admitted").and_then(Value::as_bool), Some(true));
-    Ok(())
+        forbid_unscoped_reads: false,
+        tool_root: None,
+        format: crate::check_render::CheckFormat::Json,
+        json: false,
+    }
 }
 
 #[test]
@@ -433,107 +422,47 @@ fn check_args_validation_preserves_backward_compat_and_usage_exit_codes() {
 
     crate::Cli::command().debug_assert();
 
-    assert!(crate::Cli::try_parse_from(["norn", "check"]).is_err());
     // `--artifacts` no longer needs `--context`; see `check_render` for the scope and format flags.
-    assert!(crate::Cli::try_parse_from(["norn", "check", "--artifacts", "a.json"]).is_ok());
-    assert!(
-        crate::Cli::try_parse_from([
-            "norn",
-            "check",
-            "--artifacts",
-            "a.json",
-            "--context",
-            "c.json",
-            "--org",
-            "org_demo"
-        ])
-        .is_err()
-    );
-    assert!(
-        crate::Cli::try_parse_from(["norn", "check", "--source", "app", "--org", "org_demo"])
-            .is_err()
-    );
-    assert!(
-        crate::Cli::try_parse_from(["norn", "check", "--source", "app", "--env", "dev"]).is_err()
-    );
-    assert!(
-        crate::Cli::try_parse_from([
-            "norn",
-            "check",
-            "--artifacts",
-            "a.json",
-            "--context",
-            "c.json"
-        ])
-        .is_ok()
-    );
-    assert!(crate::Cli::try_parse_from(["norn", "check", "--source", "app"]).is_ok());
-    assert!(
-        crate::Cli::try_parse_from([
-            "norn", "check", "--source", "app", "--org", "org_demo", "--env", "dev"
-        ])
-        .is_ok()
-    );
+    for (cmdline, expected_ok) in [
+        ("norn check", false),
+        ("norn check --artifacts a.json", true),
+        (
+            "norn check --artifacts a.json --context c.json --org org_demo",
+            false,
+        ),
+        ("norn check --source app --org org_demo", false),
+        ("norn check --source app --env dev", false),
+        ("norn check --artifacts a.json --context c.json", true),
+        ("norn check --source app", true),
+        ("norn check --source app --org org_demo --env dev", true),
+    ] {
+        assert_eq!(
+            crate::Cli::try_parse_from(cmdline.split_whitespace()).is_ok(),
+            expected_ok,
+            "{cmdline}"
+        );
+    }
 
-    let empty = run_check_args(&CheckArgs {
-        artifacts: None,
-        context: None,
-        base: Vec::new(),
-        source: None,
-        org: None,
-        env: None,
-        forbid_unsafe_zen: false,
-        forbid_unscoped_reads: false,
-        tool_root: None,
-        format: crate::check_render::CheckFormat::Json,
-        json: false,
-    });
-    assert_eq!(empty.exit_code, 2);
-
-    let missing_context = run_check_args(&CheckArgs {
-        artifacts: Some(PathBuf::from("artifacts.json")),
-        context: None,
-        base: Vec::new(),
-        source: None,
-        org: None,
-        env: None,
-        forbid_unsafe_zen: false,
-        forbid_unscoped_reads: false,
-        tool_root: None,
-        format: crate::check_render::CheckFormat::Json,
-        json: false,
-    });
-    assert_eq!(missing_context.exit_code, 2);
-
-    let half_scope = run_check_args(&CheckArgs {
-        artifacts: None,
-        context: None,
-        base: Vec::new(),
-        source: Some(PathBuf::from("app")),
-        org: Some("org_demo".to_owned()),
-        env: None,
-        forbid_unsafe_zen: false,
-        forbid_unscoped_reads: false,
-        tool_root: None,
-        format: crate::check_render::CheckFormat::Json,
-        json: false,
-    });
-    assert_eq!(half_scope.exit_code, 2);
-
-    let extra_source_flag = run_check_args(&CheckArgs {
-        artifacts: Some(PathBuf::from("artifacts.json")),
-        context: Some(PathBuf::from("context.json")),
-        base: Vec::new(),
-        source: None,
-        org: Some("org_demo".to_owned()),
-        env: None,
-        forbid_unsafe_zen: false,
-        forbid_unscoped_reads: false,
-        tool_root: None,
-        format: crate::check_render::CheckFormat::Json,
-        json: false,
-    });
-    assert_eq!(extra_source_flag.exit_code, 2);
+    for args in [
+        base_check_args(),
+        CheckArgs {
+            artifacts: Some(PathBuf::from("artifacts.json")),
+            ..base_check_args()
+        },
+        CheckArgs {
+            source: Some(PathBuf::from("app")),
+            org: Some("org_demo".to_owned()),
+            ..base_check_args()
+        },
+        CheckArgs {
+            artifacts: Some(PathBuf::from("artifacts.json")),
+            context: Some(PathBuf::from("context.json")),
+            org: Some("org_demo".to_owned()),
+            ..base_check_args()
+        },
+    ] {
+        assert_eq!(run_check_args(&args).exit_code, 2);
+    }
 }
 
 #[cfg(unix)]
@@ -547,19 +476,8 @@ fn compile_and_fmt_refuse_symlink_inputs() -> TestResult {
     symlink(&target_ts, &symlink_ts)?;
 
     let compile_out = execute_compile(&CompileArgs {
-        path: symlink_ts.clone(),
-        org: Some("org_demo".to_owned()),
-        env: Some("dev".to_owned()),
-        forbid_unsafe_zen: false,
-        out: None,
         tool_root: None,
-        pack_json: false,
-        registry: None,
-        root: None,
-        source_path: None,
-        modules: None,
-        allow_empty: false,
-        max_expansion_work: None,
+        ..compile_args(&symlink_ts)
     });
     assert_eq!(compile_out.exit_code, 2);
     assert!(compile_out.stderr.contains("symlink"));
@@ -575,7 +493,6 @@ fn compile_and_fmt_refuse_symlink_inputs() -> TestResult {
 
 #[test]
 fn ts_multiline_imports_compile_in_directory_and_single_file_modes() -> TestResult {
-    let ts_root = tools_norn_ts_root();
     let scratch = TempWorkspace::new("ts-multiline-imports")?;
     scratch.write(
         "support/nested.ts",
@@ -633,19 +550,8 @@ export default Norn.flow(
 
     for target in [scratch.path().to_path_buf(), flow_path] {
         let compiled = execute_compile(&CompileArgs {
-            path: target,
             org: Some("local".to_owned()),
-            env: Some("dev".to_owned()),
-            forbid_unsafe_zen: false,
-            out: None,
-            tool_root: Some(ts_root.clone()),
-            pack_json: false,
-            registry: None,
-            root: None,
-            source_path: None,
-            modules: None,
-            allow_empty: false,
-            max_expansion_work: None,
+            ..compile_args(&target)
         });
         assert_eq!(
             compiled.exit_code, 0,
@@ -695,19 +601,10 @@ export const Ticket = Norn.type({
     )?;
 
     let compiled = execute_compile(&CompileArgs {
-        path: source_path.clone(),
         org: Some("org_standalone".to_owned()),
-        env: Some("dev".to_owned()),
         forbid_unsafe_zen: true,
-        out: None,
         tool_root: None,
-        pack_json: false,
-        registry: None,
-        root: None,
-        source_path: None,
-        modules: None,
-        allow_empty: false,
-        max_expansion_work: None,
+        ..compile_args(&source_path)
     });
     assert_eq!(
         compiled.exit_code, 0,
@@ -723,23 +620,14 @@ export const Ticket = Norn.type({
             }))
     );
 
-    let checked = execute_check_source(&CheckSourceRequest {
-        source: &source_path,
-        context: None,
-        base: &[],
-        org: Some("org_standalone"),
-        env: Some("dev"),
-        forbid_unsafe_zen: true,
-        tool_root: None,
-        boundary_root: None,
-    });
-    assert_eq!(
-        checked.exit_code, 0,
-        "offline standalone TS check failed: stdout={} stderr={}",
-        checked.stdout, checked.stderr
+    let checked = check_source(
+        &source_path,
+        Some("org_standalone"),
+        Some("dev"),
+        true,
+        None,
     );
-    let report: Value = serde_json::from_str(&checked.stdout)?;
-    assert_eq!(report.get("admitted").and_then(Value::as_bool), Some(true));
+    assert_admitted(&checked, "offline standalone TS check")?;
     Ok(())
 }
 
@@ -748,13 +636,7 @@ fn check_source_inherits_ancestor_norn_json_scope_and_allows_cli_override() -> T
     let scratch = TempWorkspace::new("ancestor-scope")?;
     scratch.write(
         "norn.json",
-        &json!({
-            "format": "norn-project/1",
-            "name": "ops-app",
-            "sources": ["src"],
-            "scope": { "orgId": "org_ancestor", "environmentId": "staging" },
-        })
-        .to_string(),
+        &json!({"format": "norn-project/1", "name": "ops-app", "sources": ["src"], "scope": {"orgId": "org_ancestor", "environmentId": "staging"}}).to_string(),
     )?;
     let nested_ts = scratch.write(
         "src/sub/item.ts",
@@ -771,62 +653,25 @@ export const Item = Norn.type({
 "#,
     )?;
 
-    // Single nested file inherits scope from ancestor norn.json without --org/--env.
-    let file_checked = execute_check_source(&CheckSourceRequest {
-        source: &nested_ts,
-        context: None,
-        base: &[],
-        org: None,
-        env: None,
-        forbid_unsafe_zen: false,
-        tool_root: None,
-        boundary_root: None,
-    });
-    assert_eq!(
-        file_checked.exit_code, 0,
-        "ancestor scope single-file check failed: stdout={} stderr={}",
-        file_checked.stdout, file_checked.stderr
-    );
-    let file_report: Value = serde_json::from_str(&file_checked.stdout)?;
-    assert_eq!(
-        file_report.get("admitted").and_then(Value::as_bool),
-        Some(true)
-    );
-
-    // Nested subdirectory also inherits scope from ancestor norn.json.
+    // Single nested file and subdirectory inherit scope from ancestor norn.json; explicit --org/--env override it.
     let subdir = scratch.path().join("src/sub");
-    let subdir_checked = execute_check_source(&CheckSourceRequest {
-        source: &subdir,
-        context: None,
-        base: &[],
-        org: None,
-        env: None,
-        forbid_unsafe_zen: false,
-        tool_root: None,
-        boundary_root: None,
-    });
-    assert_eq!(
-        subdir_checked.exit_code, 0,
-        "ancestor scope subdir check failed: stdout={} stderr={}",
-        subdir_checked.stdout, subdir_checked.stderr
-    );
-
-    // Explicit --org / --env still override the ancestor norn.json scope.
-    let overridden = execute_check_source(&CheckSourceRequest {
-        source: &nested_ts,
-        context: None,
-        base: &[],
-        org: Some("org_override"),
-        env: Some("prod"),
-        forbid_unsafe_zen: false,
-        tool_root: None,
-        boundary_root: None,
-    });
-    assert_eq!(
-        overridden.exit_code, 0,
-        "explicit scope override failed: stdout={} stderr={}",
-        overridden.stdout, overridden.stderr
-    );
+    for (target, org, env, label) in [
+        (
+            nested_ts.as_path(),
+            None,
+            None,
+            "ancestor scope single-file",
+        ),
+        (subdir.as_path(), None, None, "ancestor scope subdir"),
+        (
+            nested_ts.as_path(),
+            Some("org_override"),
+            Some("prod"),
+            "explicit scope override",
+        ),
+    ] {
+        assert_admitted(&check_source(target, org, env, false, None), label)?;
+    }
     Ok(())
 }
 
@@ -899,36 +744,9 @@ fn leave_pack_ts(imports: &str, artifacts: &str) -> String {
     )
 }
 
-fn compile_args(path: &Path) -> CompileArgs {
-    CompileArgs {
-        path: path.to_path_buf(),
-        org: Some("org_demo".to_owned()),
-        env: Some("dev".to_owned()),
-        forbid_unsafe_zen: false,
-        out: None,
-        tool_root: Some(tools_norn_ts_root()),
-        pack_json: false,
-        registry: None,
-        root: None,
-        source_path: None,
-        modules: None,
-        allow_empty: false,
-        max_expansion_work: None,
-    }
-}
-
 fn check_dir(dir: &Path) -> CommandOutput {
     let ts_root = tools_norn_ts_root();
-    execute_check_source(&CheckSourceRequest {
-        source: dir,
-        context: None,
-        base: &[],
-        org: Some("org_demo"),
-        env: Some("dev"),
-        forbid_unsafe_zen: false,
-        tool_root: Some(&ts_root),
-        boundary_root: None,
-    })
+    check_source(dir, Some("org_demo"), Some("dev"), false, Some(&ts_root))
 }
 
 #[test]
