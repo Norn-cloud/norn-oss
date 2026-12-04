@@ -1479,18 +1479,24 @@ fn pre_v13_legacy_retirement_and_same_window_attribution_replay() {
     let r1 = res(&mut uc, &c1, Reject);
     let (recs, head) = export_all(&uc);
     assert_eq!(pend_count(&recs, r1.commit_seq, &fid), 1);
-    let rec1 = recs
+    let acceptance = recs
         .iter()
         .find(|r| r.receipt.body.commit_seq == r1.commit_seq)
-        .expect("rec1");
+        .expect("acceptance");
     assert!(
-        rec1.source_evidence
+        acceptance
+            .source_evidence
             .iter()
             .any(|e| e.observation_id == fid && e.connection_id == "conn.named")
     );
-    assert!(rec1.source_evidence.iter().any(|e| e.observation_id == fid
-        && e.connection_id.is_empty()
-        && e.captured_commit_seq == -1));
+    assert!(
+        acceptance
+            .source_evidence
+            .iter()
+            .any(|e| e.observation_id == fid
+                && e.connection_id.is_empty()
+                && e.captured_commit_seq == -1)
+    );
     let reb = rebuild_mem(&recs, &head);
     assert!(!is_pend(&reb, &fid) && is_pend(&reb, &c2));
 }

@@ -7,6 +7,7 @@
 //! replay any failure deterministically.
 #![cfg(feature = "native")]
 
+use super::common::delegate_sql_engine;
 use super::quantity_support;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -2967,9 +2968,7 @@ struct SnapshotReader<'a> {
 }
 
 impl SqlEngine for SnapshotReader<'_> {
-    fn execute(&self, sql: &str, params: &[norn_cell::engine::SqlValue]) -> Result<(), CellError> {
-        self.native.execute(sql, params)
-    }
+    delegate_sql_engine!(native => execute, execute_batch, transaction, read_isolation);
 
     fn query(
         &self,
@@ -2984,16 +2983,6 @@ impl SqlEngine for SnapshotReader<'_> {
         }
         Ok(rows)
     }
-
-    fn execute_batch(&self, sql: &str) -> Result<(), CellError> {
-        self.native.execute_batch(sql)
-    }
-
-    fn transaction<T, X: From<CellError>>(&self, f: impl FnOnce() -> Result<T, X>) -> Result<T, X> {
-        self.native.transaction(f)
-    }
-
-    norn_cell::forward_sql_read_isolation!(native);
 }
 
 /// A real WAL commit between the root metadata and the inherited property reads.

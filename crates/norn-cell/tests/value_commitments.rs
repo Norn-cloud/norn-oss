@@ -144,86 +144,71 @@ fn knowledge_cutoff_admits_one_authenticated_proof_exactly_once() {
 }
 
 #[test]
-fn knowledge_cutoff_retains_old_inputs_after_correction_and_restart() {
+fn knowledge_cutoffs_bind_each_value_or_tombstone_to_its_emitting_commit() {
     use norn_cell::reactive::BudgetedRead;
     use norn_kernel::{FactKey, LogicalTime};
 
-    let directory = tempfile::tempdir().expect("directory");
-    let path = directory.path().join("cell.sqlite");
-    let mut store = CellStore::open(&path, model(), StoreOptions::default()).expect("store");
-    for (time, value) in [(100, "73.5"), (300, "72")] {
+    let limits = ReactiveLimits::from_profile(&norn_ir::ResourceLimitProfile::norn_limits_v1());
+    let fact = FactKey::new("proof.Item", "measurement");
+    for (write, latest) in [
+        (put("proof.Item", "measurement", "72"), Some("72")),
+        (delete_row("proof.Item", "measurement"), None),
+    ] {
+        let directory = tempfile::tempdir().expect("directory");
+        let path = directory.path().join("cell.sqlite");
+        let mut store = CellStore::open(&path, model(), StoreOptions::default()).expect("store");
         store
             .commit(&at_batch(
-                time,
-                vec![put("proof.Item", "measurement", value)],
+                100,
+                vec![put("proof.Item", "measurement", "73.5")],
             ))
-            .expect("append measurement incarnation");
-    }
-    drop(store);
-    let store = CellStore::open(&path, model(), StoreOptions::default()).expect("restart");
-    let fact = FactKey::new("proof.Item", "measurement");
-    let limits = ReactiveLimits::from_profile(&norn_ir::ResourceLimitProfile::norn_limits_v1());
-    let read = |version, cutoff| {
-        store.read().object_at_version_known_at_with_budget(
-            MAIN_WORLD,
-            &fact,
-            version,
-            LogicalTime::from_millis(cutoff),
-            &mut DecodeBudget::new(&limits),
-        )
-    };
-    for (version, cutoff, expected) in [(1, 100, "73.5"), (1, 400, "73.5"), (2, 300, "72")] {
-        let BudgetedRead::Found(record) = read(version, cutoff).expect("known input") else {
-            panic!("known incarnation missing");
+            .expect("initial value");
+        store
+            .commit(&at_batch(300, vec![write]))
+            .expect("correction");
+        drop(store);
+        let reopened = CellStore::open(&path, model(), StoreOptions::default()).expect("reopen");
+        let read = |world, version, cutoff| {
+            reopened.read().object_at_version_known_at_with_budget(
+                world,
+                &fact,
+                version,
+                LogicalTime::from_millis(cutoff),
+                &mut DecodeBudget::new(&limits),
+            )
         };
-        assert_eq!(record.values["value"], Value::from(expected));
-        assert_eq!(record.version, version);
-        assert_eq!(record.scope, "org/dev");
+        for (version, emitted, expected) in [(1, 100, Some("73.5")), (2, 300, latest)] {
+            for cutoff in [99, 100, 200, 299, 300, 400] {
+                let found = read(MAIN_WORLD, version, cutoff);
+                match (cutoff >= emitted, expected) {
+                    (false, _) => {
+                        let error = found.expect_err("the cutoff precedes this version");
+                        assert!(matches!(error, CellError::TemporalLeakage));
+                        assert_eq!(error.to_string(), "core.world.temporal_leakage");
+                    }
+                    (true, None) => assert!(matches!(found, Ok(BudgetedRead::Missing))),
+                    (true, Some(value)) => {
+                        let BudgetedRead::Found(record) = found.expect("known value") else {
+                            panic!("known incarnation is missing");
+                        };
+                        assert_eq!(record.values.get("value"), Some(&Value::from(value)));
+                        assert_eq!(record.version, version);
+                        assert_eq!(record.scope, "org/dev");
+                    }
+                }
+            }
+        }
+        for (world, version) in [("fork", 2), (MAIN_WORLD, 3)] {
+            assert!(matches!(
+                read(world, version, 400),
+                Err(CellError::HistoricalValueUnproven(_))
+            ));
+        }
+        assert_eq!(
+            reopened.export_commit_count().expect("unchanged history"),
+            2
+        );
     }
-    for (version, cutoff) in [(1, 99), (2, 200), (2, 299)] {
-        let error = read(version, cutoff).expect_err("later knowledge refused");
-        assert!(matches!(error, CellError::TemporalLeakage));
-        assert_eq!(error.to_string(), "core.world.temporal_leakage");
-    }
-    assert!(matches!(
-        read(3, 400),
-        Err(CellError::HistoricalValueUnproven(_))
-    ));
-    assert_eq!(store.export_commit_count().expect("unchanged history"), 2);
-}
-
-#[test]
-fn knowledge_cutoff_authenticates_deletions_and_refuses_cross_world_inputs() {
-    use norn_cell::reactive::BudgetedRead;
-    use norn_kernel::{FactKey, LogicalTime};
-
-    let mut store = CellStore::open_in_memory(model()).expect("store");
-    store
-        .commit(&at_batch(100, vec![put("proof.Item", "item", "known")]))
-        .expect("seed");
-    store
-        .commit(&at_batch(300, vec![delete_row("proof.Item", "item")]))
-        .expect("delete");
-    let limits = ReactiveLimits::from_profile(&norn_ir::ResourceLimitProfile::norn_limits_v1());
-    let fact = FactKey::new("proof.Item", "item");
-    let read = |world, cutoff| {
-        store.read().object_at_version_known_at_with_budget(
-            world,
-            &fact,
-            2,
-            LogicalTime::from_millis(cutoff),
-            &mut DecodeBudget::new(&limits),
-        )
-    };
-    assert!(matches!(
-        read(MAIN_WORLD, 200),
-        Err(CellError::TemporalLeakage)
-    ));
-    assert!(matches!(read(MAIN_WORLD, 300), Ok(BudgetedRead::Missing)));
-    assert!(matches!(
-        read("fork", 400),
-        Err(CellError::HistoricalValueUnproven(_))
-    ));
 }
 
 #[test]
