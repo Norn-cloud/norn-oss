@@ -212,189 +212,70 @@ fn write_crm_v2_and_breaking_packs(
 
 fn crm_active_only_law() -> Value {
     json!({
-        "artifactId": "crm.contact.active_only.law",
-        "dependencies": [
-            { "artifactId": "crm.Contact.entity", "kind": "entity", "required": true, "version": "0.1.0" }
-        ],
-        "irVersion": "0.1",
-        "kind": "law",
-        "lifecycle": "draft",
-        "name": "Contacts must remain active.",
-        "namespace": "crm",
+        "artifactId": "crm.contact.active_only.law", "irVersion": "0.1", "kind": "law",
+        "lifecycle": "draft", "name": "Contacts must remain active.", "namespace": "crm", "version": "0.1.0",
+        "dependencies": [{ "artifactId": "crm.Contact.entity", "kind": "entity", "required": true, "version": "0.1.0" }],
+        "provenance": { "source": "authoring_sdk", "sourcePath": "test/crm.law.ts" },
+        "scope": { "orgId": "org_demo", "environmentId": "dev" },
         "payload": {
-            "condition": "true",
-            "id": "crm.contact.active_only",
-            "lawVersion": "0.1",
-            "modality": { "kind": "always" },
-            "owner": "crm",
+            "condition": "true", "id": "crm.contact.active_only", "lawVersion": "0.1",
+            "modality": { "kind": "always" }, "owner": "crm", "severity": "error", "subject": "crm.Contact",
             "provenance": { "source": "authoring_sdk", "sourcePath": "test/crm.law.ts" },
             "rationale": "Test live-law refusal on archived contacts.",
             "response": { "expression": "self.status == \"active\"", "kind": "predicate" },
-            "scope": {
-                "objectTypes": ["crm.Contact"],
-                "root": { "id": "crm.Contact", "kind": "entity" }
-            },
-            "severity": "error",
-            "subject": "crm.Contact"
-        },
-        "provenance": { "source": "authoring_sdk", "sourcePath": "test/crm.law.ts" },
-        "scope": { "orgId": "org_demo", "environmentId": "dev" },
-        "version": "0.1.0"
+            "scope": { "objectTypes": ["crm.Contact"], "root": { "id": "crm.Contact", "kind": "entity" } }
+        }
     })
 }
 
 fn crm_authz_and_action_steps() -> Vec<Value> {
+    let upsert_in = json!({ "contact_id": "c-1", "email": "a@example.com" });
     vec![
-        json!({
-            "op": "defs",
-            "actor": { "userId": "v1", "roles": ["viewer"] },
-            "expect": { "ok": true, "minDefinitions": 6, "version": 2 }
-        }),
+        json!({ "op": "defs", "actor": { "userId": "v1", "roles": ["viewer"] }, "expect": { "ok": true, "minDefinitions": 6, "version": 2 } }),
         json!({ "op": "defs", "expect": { "ok": false, "refusalCode": "authz.denied" } }),
-        json!({
-            "op": "action",
-            "actionId": "crm.contact.upsert",
-            "idempotencyKey": "denied-viewer",
-            "actor": { "userId": "v1", "roles": ["viewer"] },
-            "input": { "contact_id": "c-1", "email": "a@example.com" },
-            "expect": { "ok": false, "refusalCode": "authz.denied" }
-        }),
-        json!({
-            "op": "action",
-            "actionId": "crm.contact.upsert",
-            "idempotencyKey": "denied-anon",
-            "input": { "contact_id": "c-1", "email": "a@example.com" },
-            "expect": { "ok": false, "refusalCode": "authz.denied" }
-        }),
-        json!({
-            "op": "action",
-            "actionId": "crm.contact.upsert",
-            "idempotencyKey": "denied-scope",
-            "org": "other_org",
-            "actor": { "userId": "m1", "roles": ["member"] },
-            "input": { "contact_id": "c-1", "email": "a@example.com" },
-            "expect": { "ok": false, "refusalCode": "authz.denied" }
-        }),
-        json!({
-            "op": "action", "actionId": "localtest.account.seed", "idempotencyKey": "seed-c1",
-            "actor": { "userId": "m1", "roles": ["member"] },
-            "input": { "account_id": "c-1" }, "expect": { "ok": true, "assertReceipt": true }
-        }),
-        json!({
-            "op": "action",
-            "actionId": "crm.contact.upsert",
-            "idempotencyKey": "create-c1",
-            "actor": { "userId": "m1", "roles": ["member"] },
-            "input": { "contact_id": "c-1", "email": "a@example.com" },
-            "expect": {
-                "ok": true,
-                "assertReceipt": true,
-                "replayed": false,
-                "objectType": "crm.Contact",
-                "objectId": "c-1",
-                "version": 1,
-                // Monotonic +1ms after initial tenant definition install at 1_767_225_600_000.
-                "outputContains": { "receipt": { "recordedAtMs": 1_767_225_600_001_u64 } }
-            }
-        }),
-        json!({
-            "op": "action",
-            "actionId": "crm.contact.upsert",
-            "idempotencyKey": "create-c1",
-            "actor": { "userId": "m1", "roles": ["member"] },
-            "input": { "contact_id": "c-1", "email": "a@example.com" },
-            "expect": { "ok": true, "replayed": true, "objectId": "c-1", "version": 1 }
-        }),
+        json!({ "op": "action", "actionId": "crm.contact.upsert", "idempotencyKey": "denied-viewer", "actor": { "userId": "v1", "roles": ["viewer"] }, "input": upsert_in, "expect": { "ok": false, "refusalCode": "authz.denied" } }),
+        json!({ "op": "action", "actionId": "crm.contact.upsert", "idempotencyKey": "denied-anon", "input": upsert_in, "expect": { "ok": false, "refusalCode": "authz.denied" } }),
+        json!({ "op": "action", "actionId": "crm.contact.upsert", "idempotencyKey": "denied-scope", "org": "other_org", "actor": { "userId": "m1", "roles": ["member"] }, "input": upsert_in, "expect": { "ok": false, "refusalCode": "authz.denied" } }),
+        json!({ "op": "action", "actionId": "localtest.account.seed", "idempotencyKey": "seed-c1", "actor": { "userId": "m1", "roles": ["member"] }, "input": { "account_id": "c-1" }, "expect": { "ok": true, "assertReceipt": true } }),
+        // Monotonic +1ms after initial tenant definition install at 1_767_225_600_000.
+        json!({ "op": "action", "actionId": "crm.contact.upsert", "idempotencyKey": "create-c1", "actor": { "userId": "m1", "roles": ["member"] }, "input": upsert_in, "expect": { "ok": true, "assertReceipt": true, "replayed": false, "objectType": "crm.Contact", "objectId": "c-1", "version": 1, "outputContains": { "receipt": { "recordedAtMs": 1_767_225_600_001_u64 } } } }),
+        json!({ "op": "action", "actionId": "crm.contact.upsert", "idempotencyKey": "create-c1", "actor": { "userId": "m1", "roles": ["member"] }, "input": upsert_in, "expect": { "ok": true, "replayed": true, "objectId": "c-1", "version": 1 } }),
     ]
 }
 
 fn crm_lifecycle_and_read_steps() -> Vec<Value> {
+    let staff = json!({ "userId": "m1", "roles": ["member", "Staff"], "represents": { "objectType": "crm.Account", "key": "c-1" } });
     vec![
         json!({ "op": "advance_clock", "ms": 60_000 }),
-        json!({
-            "op": "action",
-            "actionId": "crm.contact.archive",
-            "idempotencyKey": "archive-c1",
-            "actor": { "userId": "m1", "roles": ["member"] },
-            "input": { "contact_id": "c-1" },
-            "expect": {
-                "ok": true,
-                "assertReceipt": true,
-                "version": 2,
-                "outputContains": { "receipt": { "recordedAtMs": 1_767_225_660_000_u64 } }
-            }
-        }),
-        json!({
-            "op": "action",
-            "actionId": "crm.contact.archive",
-            "idempotencyKey": "archive-c1-again",
-            "actor": { "userId": "m1", "roles": ["member"] },
-            "input": { "contact_id": "c-1" },
-            "expect": { "ok": false }
-        }),
-        json!({
-            "op": "get_object",
-            "type": "crm.Contact",
-            "id": "c-1",
-            "actor": { "userId": "m1", "roles": ["member", "Staff"],
-                "represents": { "objectType": "crm.Account", "key": "c-1" } },
-            "expect": {
-                "ok": true,
-                "withheld": false,
-                "version": 2,
-                "fields": { "contact_id": "c-1", "status": "archived", "email": "a@example.com" }
-            }
-        }),
-        json!({
-            "op": "get_object",
-            "type": "crm.Contact",
-            "id": "c-1",
-            "actor": { "userId": "v1", "roles": ["viewer"] },
-            "expect": { "ok": false, "refusalCode": "authz.denied" }
-        }),
-        json!({
-            "op": "list_objects",
-            "type": "crm.Contact",
-            "actor": { "userId": "m1", "roles": ["member", "Staff"],
-                "represents": { "objectType": "crm.Account", "key": "c-1" } },
-            "expect": { "ok": true, "count": 1 }
-        }),
+        json!({ "op": "action", "actionId": "crm.contact.archive", "idempotencyKey": "archive-c1", "actor": { "userId": "m1", "roles": ["member"] }, "input": { "contact_id": "c-1" }, "expect": { "ok": true, "assertReceipt": true, "version": 2, "outputContains": { "receipt": { "recordedAtMs": 1_767_225_660_000_u64 } } } }),
+        json!({ "op": "action", "actionId": "crm.contact.archive", "idempotencyKey": "archive-c1-again", "actor": { "userId": "m1", "roles": ["member"] }, "input": { "contact_id": "c-1" }, "expect": { "ok": false } }),
+        json!({ "op": "get_object", "type": "crm.Contact", "id": "c-1", "actor": staff, "expect": { "ok": true, "withheld": false, "version": 2, "fields": { "contact_id": "c-1", "status": "archived", "email": "a@example.com" } } }),
+        json!({ "op": "get_object", "type": "crm.Contact", "id": "c-1", "actor": { "userId": "v1", "roles": ["viewer"] }, "expect": { "ok": false, "refusalCode": "authz.denied" } }),
+        json!({ "op": "list_objects", "type": "crm.Contact", "actor": staff, "expect": { "ok": true, "count": 1 } }),
     ]
 }
 
 fn crm_plan_and_apply_steps(v2_path: &Path, breaking_path: &Path) -> Vec<Value> {
+    let (v2, breaking) = (v2_path.to_string_lossy(), breaking_path.to_string_lossy());
     vec![
-        json!({
-            "op": "plan",
-            "actor": { "userId": "m1", "roles": ["member"] },
-            "artifacts": v2_path.to_string_lossy(),
-            "expect": { "ok": false, "refusalCode": "authz.denied" }
-        }),
-        json!({
-            "op": "plan",
-            "actor": { "userId": "a1", "roles": ["admin"] },
-            "artifacts": v2_path.to_string_lossy(),
-            "expect": {
-                "ok": true,
-                "unchanged": false,
-                "baseVersion": 2,
-                "nextVersion": 3,
-                "rippleIds": ["crm.contact.upsert.action"]
-            }
-        }),
-        json!({
-            "op": "apply",
-            "actor": { "userId": "a1", "roles": ["admin"] },
-            "artifacts": v2_path.to_string_lossy(),
-            "expect": { "ok": true, "unchanged": false, "definitionsVersion": 3 }
-        }),
-        json!({
-            "op": "plan",
-            "actor": { "userId": "a1", "roles": ["admin"] },
-            "artifacts": breaking_path.to_string_lossy(),
-            "expect": { "ok": false, "refusalCode": "defs.live_data_refused" }
-        }),
+        json!({ "op": "plan", "actor": { "userId": "m1", "roles": ["member"] }, "artifacts": v2, "expect": { "ok": false, "refusalCode": "authz.denied" } }),
+        json!({ "op": "plan", "actor": { "userId": "a1", "roles": ["admin"] }, "artifacts": v2, "expect": { "ok": true, "unchanged": false, "baseVersion": 2, "nextVersion": 3, "rippleIds": ["crm.contact.upsert.action"] } }),
+        json!({ "op": "apply", "actor": { "userId": "a1", "roles": ["admin"] }, "artifacts": v2, "expect": { "ok": true, "unchanged": false, "definitionsVersion": 3 } }),
+        json!({ "op": "plan", "actor": { "userId": "a1", "roles": ["admin"] }, "artifacts": breaking, "expect": { "ok": false, "refusalCode": "defs.live_data_refused" } }),
     ]
+}
+
+fn test_args(scenario: PathBuf, json: bool) -> TestArgs {
+    TestArgs {
+        scenarios: vec![scenario],
+        schema: false,
+        source: None,
+        artifacts: None,
+        base: Vec::new(),
+        org: None,
+        env: None,
+        json,
+    }
 }
 
 #[test]
@@ -423,24 +304,13 @@ fn norn_test_runs_crm_ts_pack_actions_clock_authz_reads_and_plan_apply() -> Test
     steps.extend(crm_lifecycle_and_read_steps());
     steps.extend(crm_plan_and_apply_steps(&v2_path, &breaking_path));
     let scenario_doc = json!({
-        "name": "crm-end-to-end",
-        "org": "org_demo",
-        "env": "dev",
-        "clockMs": 1_767_225_600_000_u64,
-        "pack": { "source": linked_crm_source(&scratch)?.to_string_lossy() },
-        "steps": steps
+        "name": "crm-end-to-end", "org": "org_demo", "env": "dev", "clockMs": 1_767_225_600_000_u64,
+        "pack": { "source": linked_crm_source(&scratch)?.to_string_lossy() }, "steps": steps
     });
-    let scenario_path = scratch.write("crm.scenario.json", &scenario_doc.to_string())?;
-    let output = execute_test(&TestArgs {
-        scenarios: vec![scenario_path],
-        schema: false,
-        source: None,
-        artifacts: None,
-        base: Vec::new(),
-        org: None,
-        env: None,
-        json: true,
-    });
+    let output = execute_test(&test_args(
+        scratch.write("crm.scenario.json", &scenario_doc.to_string())?,
+        true,
+    ));
     assert_eq!(
         output.exit_code, 0,
         "crm scenario failed: stdout={} stderr={}",
@@ -453,34 +323,24 @@ fn norn_test_runs_crm_ts_pack_actions_clock_authz_reads_and_plan_apply() -> Test
 
 #[test]
 fn norn_test_runs_example_scenarios() {
-    let rows = [(
-        "shift roster: solver receipt retained, refused when forged, published once",
+    let name = "shift roster: solver receipt retained, refused when forged, published once";
+    let mut args = test_args(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/shift-roster/roster.scenario.json"),
-        None,
-        Vec::new(),
-    )];
-    for (name, scenario, source, base) in rows {
-        let output = execute_test(&TestArgs {
-            scenarios: vec![scenario],
-            schema: false,
-            source,
-            artifacts: None,
-            base,
-            org: Some("org_demo".to_owned()),
-            env: Some("dev".to_owned()),
-            json: false,
-        });
-        assert_eq!(
-            output.exit_code, 0,
-            "{name} failed: stdout={} stderr={}",
-            output.stdout, output.stderr
-        );
-        assert!(
-            output.stdout.contains(&format!("PASS {name}")),
-            "{}",
-            output.stdout
-        );
-    }
+        false,
+    );
+    args.org = Some("org_demo".to_owned());
+    args.env = Some("dev".to_owned());
+    let output = execute_test(&args);
+    assert_eq!(
+        output.exit_code, 0,
+        "{name} failed: stdout={} stderr={}",
+        output.stdout, output.stderr
+    );
+    assert!(
+        output.stdout.contains(&format!("PASS {name}")),
+        "{}",
+        output.stdout
+    );
 }
 
 #[test]
@@ -488,66 +348,20 @@ fn norn_test_rejects_unknown_scenario_keys_and_inadmissible_pack() -> TestResult
     let scratch = TempWorkspace::new("invalid-scenario")?;
     let bad_key = scratch.write(
         "unknown-key.json",
-        &json!({
-            "name": "bad",
-            "org": "org_demo",
-            "env": "dev",
-            "bogus": true,
-            "steps": []
-        })
-        .to_string(),
+        &json!({"name":"bad","org":"org_demo","env":"dev","bogus":true,"steps":[]}).to_string(),
     )?;
-    let out_bad_key = execute_test(&TestArgs {
-        scenarios: vec![bad_key],
-        schema: false,
-        source: None,
-        artifacts: None,
-        base: Vec::new(),
-        org: None,
-        env: None,
-        json: false,
-    });
+    let out_bad_key = execute_test(&test_args(bad_key, false));
     assert_eq!(out_bad_key.exit_code, 2);
     assert!(out_bad_key.stderr.contains("unknown field"));
 
-    let bad_pack = scratch.write(
-        "bad-pack.json",
-        &json!([{
-            "artifactId": "broken.Bad.entity",
-            "kind": "entity",
-            "irVersion": "0.1",
-            "lifecycle": "draft",
-            "name": "Bad",
-            "namespace": "broken",
-            "version": "0.1.0",
-            "scope": { "orgId": "org_demo", "environmentId": "dev" },
-            "dependencies": [],
-            "provenance": { "source": "authoring_sdk", "sourcePath": "bad.ts" },
-            "payload": { "entityVersion": "2.0" }
-        }])
-        .to_string(),
-    )?;
-    let bad_pack_scenario = scratch.write(
-        "inadmissible.json",
-        &json!({
-            "name": "inadmissible-startup",
-            "org": "org_demo",
-            "env": "dev",
-            "pack": { "artifacts": bad_pack.to_string_lossy() },
-            "steps": []
-        })
-        .to_string(),
-    )?;
-    let out_bad_pack = execute_test(&TestArgs {
-        scenarios: vec![bad_pack_scenario],
-        schema: false,
-        source: None,
-        artifacts: None,
-        base: Vec::new(),
-        org: None,
-        env: None,
-        json: true,
-    });
+    let bad_pack = scratch.write("bad-pack.json", &json!([{
+        "artifactId": "broken.Bad.entity", "kind": "entity", "irVersion": "0.1", "lifecycle": "draft",
+        "name": "Bad", "namespace": "broken", "version": "0.1.0",
+        "scope": { "orgId": "org_demo", "environmentId": "dev" }, "dependencies": [],
+        "provenance": { "source": "authoring_sdk", "sourcePath": "bad.ts" }, "payload": { "entityVersion": "2.0" }
+    }]).to_string())?;
+    let bad_pack_scenario = scratch.write("inadmissible.json", &json!({"name":"inadmissible-startup","org":"org_demo","env":"dev","pack":{"artifacts":bad_pack.to_string_lossy()},"steps":[]}).to_string())?;
+    let out_bad_pack = execute_test(&test_args(bad_pack_scenario, true));
     assert_eq!(out_bad_pack.exit_code, 1);
     let report: Value = serde_json::from_str(&out_bad_pack.stdout)?;
     assert_eq!(report.get("ok").and_then(Value::as_bool), Some(false));
