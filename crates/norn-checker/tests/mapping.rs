@@ -828,73 +828,84 @@ proptest::proptest! {
 }
 
 #[test]
-fn map_pins_refuse_stale_versions_and_mismatched_hashes() {
+fn interpretation_pins_bind_both_endpoints_to_one_required_retained_dependency() {
+    const CODE: &str = "mapping.interpretation.invalid_endpoint";
     let (candidate, base) = pinned_interpretation();
-    let document: norn_ir::mapping::LawInterpretationIr = serde_json::from_value(
-        serde_json::to_value(candidate.payload.to_json_value()).expect("payload"),
-    )
-    .expect("interpretation");
-    for case in 0..3 {
-        let mut changed = document.clone();
-        match case {
-            0 => changed.source_layer.version = "0.2.0".to_owned(),
-            1 => changed.source_layer.sha256 = "a".repeat(64),
-            _ => changed.source_layer.artifact_id = "toy.unknown".to_owned(),
-        }
-        let mut invalid = envelope(
-            "toy.invalid",
-            "mapping",
-            &serde_json::to_value(changed).expect("interpretation"),
-        );
-        invalid.dependencies = candidate.dependencies.clone();
-        let findings =
-            norn_checker::mapping::check_mapping_artifacts(&[invalid], &base, &BTreeSet::new());
-        assert_code(&findings, "mapping.interpretation.invalid_endpoint");
-    }
-}
+    let document = serde_json::to_value(candidate.payload.to_json_value()).expect("wire");
+    let endpoints = |candidates: &[ArtifactEnvelope], retained: &[ArtifactEnvelope]| {
+        norn_checker::mapping::check_mapping_artifacts(candidates, retained, &BTreeSet::new())
+            .into_iter()
+            .filter(|finding| finding.code == CODE)
+            .map(|finding| finding.span.expect("located endpoint").pointer)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        endpoints(std::slice::from_ref(&candidate), &base),
+        Vec::<String>::new()
+    );
+    let paths = ["/payload/sourceLayer", "/payload/targetLayer"];
 
-#[test]
-fn map_pins_refuse_missing_ambiguous_edited_or_candidate_only_layers() {
-    let (candidate, base) = pinned_interpretation();
-    let mut ambiguous = base.clone();
-    ambiguous.extend(base.clone());
-    let mut edited = base.clone();
-    edited.first_mut().expect("source").name.push_str(" edited");
-    for retained in [vec![], ambiguous, edited] {
-        let findings = norn_checker::mapping::check_mapping_artifacts(
-            std::slice::from_ref(&candidate),
-            &retained,
-            &BTreeSet::new(),
-        );
-        assert_code(&findings, "mapping.interpretation.invalid_endpoint");
-    }
-    let mut candidates = base;
-    candidates.push(candidate);
-    let findings =
-        norn_checker::mapping::check_mapping_artifacts(&candidates, &[], &BTreeSet::new());
-    assert_code(&findings, "mapping.interpretation.invalid_endpoint");
-}
-
-#[test]
-fn map_pins_require_unique_required_exact_dependencies() {
-    for case in 0..5 {
-        let (mut candidate, base) = pinned_interpretation();
-        match case {
-            0 => candidate.dependencies.clear(),
-            1 => candidate.dependencies.first_mut().expect("source").required = false,
-            2 => candidate.dependencies.first_mut().expect("source").version = None,
-            3 => {
-                candidate.dependencies.first_mut().expect("source").version =
-                    Some("0.2.0".to_owned());
-            }
-            _ => candidate
-                .dependencies
-                .extend(candidate.dependencies.clone()),
+    for (index, path) in paths.into_iter().enumerate() {
+        for (field, value) in [
+            ("version", "0.2.0".to_owned()),
+            ("artifactId", "toy.unknown".to_owned()),
+            ("sha256", "a".repeat(64)),
+        ] {
+            let mut wire = document.clone();
+            let pointer = path
+                .strip_prefix("/payload")
+                .expect("payload-relative path");
+            wire.pointer_mut(pointer).expect("endpoint")[field] = value.into();
+            let mut changed = candidate.clone();
+            changed.payload = envelope(&candidate.artifact_id, "mapping", &wire).payload;
+            assert_eq!(endpoints(&[changed], &base), [path], "{field} at {path}");
         }
-        let findings =
-            norn_checker::mapping::check_mapping_artifacts(&[candidate], &base, &BTreeSet::new());
-        assert_code(&findings, "mapping.interpretation.invalid_endpoint");
+
+        // Test the independent dependency constraints for each endpoint.
+        let original = &candidate.dependencies[index];
+        for (version, required, count) in [
+            (original.version.clone(), true, 0),
+            (original.version.clone(), true, 2),
+            (original.version.clone(), false, 1),
+            (None, true, 1),
+            (Some("0.2.0".to_owned()), true, 1),
+        ] {
+            let mut changed = candidate.clone();
+            changed.dependencies.splice(
+                index..=index,
+                std::iter::repeat_n(
+                    norn_ir::ArtifactDependency {
+                        version,
+                        required,
+                        ..original.clone()
+                    },
+                    count,
+                ),
+            );
+            assert_eq!(endpoints(&[changed], &base), [path], "{path} dependency");
+        }
+
+        let mut missing = base.clone();
+        let retained = missing.remove(index);
+        let mut duplicate = base.clone();
+        duplicate.push(retained.clone());
+        let mut edited = base.clone();
+        edited[index].name.push_str(" edited");
+        for witnesses in [missing.clone(), duplicate, edited] {
+            assert_eq!(
+                endpoints(std::slice::from_ref(&candidate), &witnesses),
+                [path]
+            );
+        }
+        assert_eq!(endpoints(&[retained, candidate.clone()], &missing), [path]);
     }
+    let mut unpinned = candidate.clone();
+    unpinned.dependencies.clear();
+    assert_eq!(endpoints(&[unpinned], &base), paths);
+    assert_eq!(endpoints(std::slice::from_ref(&candidate), &[]), paths);
+    let mut candidate_only = base;
+    candidate_only.push(candidate);
+    assert_eq!(endpoints(&candidate_only, &[]), paths);
 }
 
 #[test]
@@ -1112,100 +1123,57 @@ fn erpnext_mapping_checks_clean_in_the_artifact_set() {
     assert_eq!(findings, [], "the set should check clean: {findings:#?}");
 }
 
-/// The claim type is needed only where links are mapped: a set whose mapping
-/// declares no links is checked exactly as before, with or without
-/// `norn.ObservedLinkClaim` (a tenant without link-claim mappings installs
-/// unchanged).
 #[test]
-fn a_mapping_without_links_does_not_need_the_claim_type() {
-    let mut payload = read_json(&ir_fixtures().join("mapping/erpnext.mapping.json"));
-    for map in payload
-        .pointer_mut("/maps")
-        .and_then(Value::as_array_mut)
-        .expect("the mapping declares maps")
-    {
-        map["links"] = json!([]);
-    }
-    let check = |with_claim_type: bool| {
-        let mut mapping = mapping_artifact(payload.clone(), false);
-        if !with_claim_type {
-            mapping
-                .dependencies
-                .retain(|dependency| dependency.artifact_id != "norn.ObservedLinkClaim.entity");
-        }
-        let mut artifacts: Vec<ArtifactEnvelope> = model_artifacts()
-            .into_iter()
-            .filter(|artifact| {
-                with_claim_type || artifact.artifact_id != "norn.ObservedLinkClaim.entity"
-            })
-            .collect();
-        artifacts.push(source_artifact());
-        artifacts.push(mapping);
-        let mut codes: Vec<String> = check_set(&artifacts)
-            .into_iter()
-            .map(|finding| finding.code.to_string())
-            .collect();
-        codes.sort();
-        codes
-    };
-    let without = check(false);
-    assert!(
-        !without
-            .iter()
-            .any(|code| code == "mapping.model.link_claim_type_missing"),
-        "no link is mapped, so no claim is recorded: {without:#?}"
-    );
-    assert_eq!(
-        without,
-        check(true),
-        "the claim type's absence changes nothing"
-    );
-}
-
-/// OBS-LINK-CONVERGE-1 at admission: the cell records every mapped link as a
-/// `norn.ObservedLinkClaim`, so a set whose mapping declares links without
-/// that type is refused here, at the first linking map, instead of admitting
-/// and then quarantining every linked row at mapping time.
-#[test]
-fn a_linking_mapping_without_the_claim_type_is_refused() {
+fn observed_claim_type_is_required_exactly_when_any_map_declares_links() {
+    const CLAIM: &str = "norn.ObservedLinkClaim.entity";
+    const MISSING: &str = "mapping.model.link_claim_type_missing";
     let payload = read_json(&ir_fixtures().join("mapping/erpnext.mapping.json"));
-    let decoded: norn_ir::mapping::MappingIr =
-        serde_json::from_value(payload.clone()).expect("the mapping payload decodes");
-    // A mapping that names the claim type as a dependency is already refused
-    // by resolution; this one leaves it out, as a hand-built set would.
-    let mut mapping = mapping_artifact(payload, false);
-    mapping
-        .dependencies
-        .retain(|dependency| dependency.artifact_id != "norn.ObservedLinkClaim.entity");
-    let first_linking = decoded
-        .maps
+    let maps = payload["maps"].as_array().expect("map fixtures");
+    let linking: Vec<_> = maps
         .iter()
-        .position(|map| !map.links.is_empty())
-        .expect("the ERPNext mapping declares links");
-    let mut artifacts: Vec<ArtifactEnvelope> = model_artifacts()
-        .into_iter()
-        .filter(|artifact| artifact.artifact_id != "norn.ObservedLinkClaim.entity")
+        .enumerate()
+        .filter(|(_, map)| {
+            map["links"]
+                .as_array()
+                .is_some_and(|links| !links.is_empty())
+        })
+        .map(|(index, _)| index)
         .collect();
-    artifacts.push(source_artifact());
-    artifacts.push(mapping);
-    let findings = check_set(&artifacts);
-    let refusals: Vec<&Diagnostic> = findings
-        .iter()
-        .filter(|finding| finding.code == "mapping.model.link_claim_type_missing")
-        .collect();
-    assert_eq!(refusals.len(), 1, "one refusal per mapping: {findings:#?}");
-    assert!(
-        refusals[0].span.as_ref().is_some_and(|span| span
-            .pointer
-            .ends_with(&format!("/maps/{first_linking}/links"))),
-        "the refusal points at the first linking map: {:#?}",
-        refusals[0]
-    );
-    assert_eq!(
-        findings.len(),
-        1,
-        "the claim type is the only thing missing: {findings:#?}"
-    );
+    assert_ne!(linking, Vec::<usize>::new());
+
+    for mask in 0..(1_usize << linking.len()) {
+        let mut document = payload.clone();
+        let mut first = None;
+        for (bit, &index) in linking.iter().enumerate() {
+            if mask & (1 << bit) == 0 {
+                document["maps"][index]["links"] = json!([]);
+            } else {
+                first.get_or_insert(index);
+            }
+        }
+        let mapping = mapping_artifact(document, false);
+        let full = check(mapping.clone());
+        assert!(full.iter().all(|finding| finding.code != MISSING));
+        let mut mapping = mapping;
+        mapping.dependencies.retain(|d| d.artifact_id != CLAIM);
+        let mut artifacts = model_artifacts();
+        artifacts.retain(|artifact| artifact.artifact_id != CLAIM);
+        artifacts.extend([source_artifact(), mapping]);
+        let findings = check_set(&artifacts);
+        if let Some(first) = first {
+            assert_eq!(findings.len(), 1, "{findings:#?}");
+            assert_eq!(findings[0].code.as_str(), MISSING);
+            let path = format!("/maps/{first}/links");
+            assert!(
+                findings[0]
+                    .span
+                    .as_ref()
+                    .is_some_and(|span| span.pointer.ends_with(&path))
+            );
+        } else {
+            assert_eq!(findings, full, "a link-free mapping needs no claim type");
+        }
+    }
 }
 
 #[test]

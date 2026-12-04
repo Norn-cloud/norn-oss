@@ -264,7 +264,10 @@ fn id_collision_admission_refuses_inherited_key_redeclaration_with_stable_codes(
 }
 
 #[test]
-fn every_code_has_a_negative_case() {
+fn object_type_diagnostic_matrix() {
+    use crate::checker_fixture::diagnostic_cases;
+    use serde_json::json;
+
     let text = serde_json::json!({ "kind": "text" });
     let invalid_series_timezone = naming_series_thing(serde_json::json!({
         "pattern": "PO-{company}-{YYYY}{MM}{DD}-{#####}",
@@ -273,257 +276,156 @@ fn every_code_has_a_negative_case() {
         "resetPolicy": "day",
         "gapPolicy": "gapless_within_commit"
     }));
-    let cases = [
-        (
-            codes::INVALID_NAME,
-            "/0/name",
-            serde_json::json!([{ "name": "test.thing" }]),
-        ),
-        (
-            codes::DUPLICATE_NAME,
-            "/1/name",
-            serde_json::json!([{ "name": "test.Thing" }, { "name": "test.Thing" }]),
-        ),
-        (
-            codes::INVALID_PROPERTY_ID,
-            "/0/properties/0/id",
+    let cases = diagnostic_cases! {
+        codes::INVALID_NAME, "/0/name" => json!([{ "name": "test.thing" }]);
+        codes::DUPLICATE_NAME, "/1/name" => json!([{ "name": "test.Thing" }, { "name": "test.Thing" }]);
+        codes::INVALID_PROPERTY_ID, "/0/properties/0/id" => thing( &json!([{ "id": "Value", "type": text }]), &json!([]), );
+        codes::DUPLICATE_PROPERTY_ID, "/0/properties/1/id" =>
             thing(
-                &serde_json::json!([{ "id": "Value", "type": text }]),
-                &serde_json::json!([]),
-            ),
-        ),
-        (
-            codes::DUPLICATE_PROPERTY_ID,
-            "/0/properties/1/id",
+                &json!([{ "id": "value", "type": text }, { "id": "value", "type": text }]),
+                &json!([]),
+            );
+        codes::INVALID_KEY_NAME, "/0/identity/0/name" =>
             thing(
-                &serde_json::json!([{ "id": "value", "type": text }, { "id": "value", "type": text }]),
-                &serde_json::json!([]),
-            ),
-        ),
-        (
-            codes::INVALID_KEY_NAME,
-            "/0/identity/0/name",
+                &json!([{ "id": "value", "type": text }]),
+                &json!([{ "name": "Primary", "properties": ["value"] }]),
+            );
+        codes::DUPLICATE_KEY_NAME, "/0/identity/1/name" =>
             thing(
-                &serde_json::json!([{ "id": "value", "type": text }]),
-                &serde_json::json!([{ "name": "Primary", "properties": ["value"] }]),
-            ),
-        ),
-        (
-            codes::DUPLICATE_KEY_NAME,
-            "/0/identity/1/name",
-            thing(
-                &serde_json::json!([{ "id": "a", "type": text }, { "id": "b", "type": text }]),
-                &serde_json::json!([
+                &json!([{ "id": "a", "type": text }, { "id": "b", "type": text }]),
+                &json!([
                     { "name": "primary", "properties": ["a"] },
                     { "name": "primary", "properties": ["b"] }
                 ]),
-            ),
-        ),
-        (
-            codes::EMPTY_KEY,
-            "/0/identity/0/properties",
+            );
+        codes::EMPTY_KEY, "/0/identity/0/properties" => thing( &json!([]), &json!([{ "name": "primary", "properties": [] }]), );
+        codes::UNKNOWN_KEY_PROPERTY, "/0/identity/0/properties/1" =>
             thing(
-                &serde_json::json!([]),
-                &serde_json::json!([{ "name": "primary", "properties": [] }]),
-            ),
-        ),
-        (
-            codes::UNKNOWN_KEY_PROPERTY,
-            "/0/identity/0/properties/1",
+                &json!([{ "id": "a", "type": text }]),
+                &json!([{ "name": "primary", "properties": ["a", "b"] }]),
+            );
+        codes::DUPLICATE_KEY_COMPONENT, "/0/identity/0/properties/1" =>
             thing(
-                &serde_json::json!([{ "id": "a", "type": text }]),
-                &serde_json::json!([{ "name": "primary", "properties": ["a", "b"] }]),
-            ),
-        ),
-        (
-            codes::DUPLICATE_KEY_COMPONENT,
-            "/0/identity/0/properties/1",
+                &json!([{ "id": "a", "type": text }]),
+                &json!([{ "name": "primary", "properties": ["a", "a"] }]),
+            );
+        codes::INADMISSIBLE_KEY_KIND, "/0/identity/0/properties/0" =>
             thing(
-                &serde_json::json!([{ "id": "a", "type": text }]),
-                &serde_json::json!([{ "name": "primary", "properties": ["a", "a"] }]),
-            ),
-        ),
-        (
-            codes::INADMISSIBLE_KEY_KIND,
-            "/0/identity/0/properties/0",
+                &json!([{ "id": "a", "type": { "kind": "json-ext" } }]),
+                &json!([{ "name": "primary", "properties": ["a"] }]),
+            );
+        codes::NULLABLE_KEY_COMPONENT, "/0/identity/0/properties/0" =>
             thing(
-                &serde_json::json!([{ "id": "a", "type": { "kind": "json-ext" } }]),
-                &serde_json::json!([{ "name": "primary", "properties": ["a"] }]),
-            ),
-        ),
-        (
-            codes::NULLABLE_KEY_COMPONENT,
-            "/0/identity/0/properties/0",
+                &json!([{ "id": "a", "type": text, "constraints": { "nullable": true } }]),
+                &json!([{ "name": "primary", "properties": ["a"] }]),
+            );
+        codes::COMPUTED_KEY_COMPONENT, "/0/identity/0/properties/0" =>
             thing(
-                &serde_json::json!([{ "id": "a", "type": text, "constraints": { "nullable": true } }]),
-                &serde_json::json!([{ "name": "primary", "properties": ["a"] }]),
-            ),
-        ),
-        (
-            codes::COMPUTED_KEY_COMPONENT,
-            "/0/identity/0/properties/0",
-            thing(
-                &serde_json::json!([
+                &json!([
                     { "id": "a", "type": text },
                     { "id": "b", "type": text, "computed": "self.a + \"-x\"" }
                 ]),
-                &serde_json::json!([{ "name": "primary", "properties": ["b"] }]),
-            ),
-        ),
-        (
-            codes::REDUNDANT_KEY,
-            "/0/identity/1/properties",
+                &json!([{ "name": "primary", "properties": ["b"] }]),
+            );
+        codes::REDUNDANT_KEY, "/0/identity/1/properties" =>
             thing(
-                &serde_json::json!([{ "id": "a", "type": text }, { "id": "b", "type": text }]),
-                &serde_json::json!([
+                &json!([{ "id": "a", "type": text }, { "id": "b", "type": text }]),
+                &json!([
                     { "name": "primary", "properties": ["a", "b"] },
                     { "name": "reversed", "properties": ["b", "a"] }
                 ]),
-            ),
-        ),
-        (
-            codes::EMPTY_IDENTITY_RULE,
-            "/0/identity/0/rule",
+            );
+        codes::EMPTY_IDENTITY_RULE, "/0/identity/0/rule" =>
             thing(
-                &serde_json::json!([{ "id": "a", "type": text }]),
-                &serde_json::json!([{ "name": "primary", "properties": ["a"], "rule": {} }]),
-            ),
-        ),
-        (
-            codes::NORMALIZATION_NOT_IN_KEY,
-            "/0/identity/0/rule/normalize/0/property",
+                &json!([{ "id": "a", "type": text }]),
+                &json!([{ "name": "primary", "properties": ["a"], "rule": {} }]),
+            );
+        codes::NORMALIZATION_NOT_IN_KEY, "/0/identity/0/rule/normalize/0/property" =>
             thing(
-                &serde_json::json!([{ "id": "a", "type": text }, { "id": "b", "type": text }]),
-                &serde_json::json!([{ "name": "primary", "properties": ["a"],
+                &json!([{ "id": "a", "type": text }, { "id": "b", "type": text }]),
+                &json!([{ "name": "primary", "properties": ["a"],
                     "rule": { "normalize": [{ "property": "b", "steps": ["trim"] }] } }]),
-            ),
-        ),
-        (
-            codes::DUPLICATE_NORMALIZATION,
-            "/0/identity/0/rule/normalize/1/property",
+            );
+        codes::DUPLICATE_NORMALIZATION, "/0/identity/0/rule/normalize/1/property" =>
             thing(
-                &serde_json::json!([{ "id": "a", "type": text }]),
-                &serde_json::json!([{ "name": "primary", "properties": ["a"],
+                &json!([{ "id": "a", "type": text }]),
+                &json!([{ "name": "primary", "properties": ["a"],
                     "rule": { "normalize": [
                         { "property": "a", "steps": ["trim"] },
                         { "property": "a", "steps": ["lowercase"] }
                     ] } }]),
-            ),
-        ),
-        (
-            codes::EMPTY_NORMALIZATION,
-            "/0/identity/0/rule/normalize/0/steps",
+            );
+        codes::EMPTY_NORMALIZATION, "/0/identity/0/rule/normalize/0/steps" =>
             thing(
-                &serde_json::json!([{ "id": "a", "type": text }]),
-                &serde_json::json!([{ "name": "primary", "properties": ["a"],
+                &json!([{ "id": "a", "type": text }]),
+                &json!([{ "name": "primary", "properties": ["a"],
                     "rule": { "normalize": [{ "property": "a", "steps": [] }] } }]),
-            ),
-        ),
-        (
-            codes::NORMALIZATION_NOT_APPLICABLE,
-            "/0/identity/0/rule/normalize/0/property",
+            );
+        codes::NORMALIZATION_NOT_APPLICABLE, "/0/identity/0/rule/normalize/0/property" =>
             thing(
-                &serde_json::json!([{ "id": "a", "type": { "kind": "ref", "name": "inventory.reorder_quantity" } }]),
-                &serde_json::json!([{ "name": "primary", "properties": ["a"],
+                &json!([{ "id": "a", "type": { "kind": "ref", "name": "inventory.reorder_quantity" } }]),
+                &json!([{ "name": "primary", "properties": ["a"],
                     "rule": { "normalize": [{ "property": "a", "steps": ["trim"] }] } }]),
-            ),
-        ),
-        (
-            codes::INVALID_MATCH_POLICY,
-            "/0/identity/0/rule/matchPolicy",
+            );
+        codes::INVALID_MATCH_POLICY, "/0/identity/0/rule/matchPolicy" =>
             thing(
-                &serde_json::json!([{ "id": "a", "type": text }]),
-                &serde_json::json!([{ "name": "primary", "properties": ["a"],
+                &json!([{ "id": "a", "type": text }]),
+                &json!([{ "name": "primary", "properties": ["a"],
                     "rule": { "matchPolicy": "Party Email" } }]),
-            ),
-        ),
-        (
-            codes::INVALID_NAMING_SERIES,
-            "/0/identity/0/namingSeries/timezone",
-            invalid_series_timezone,
-        ),
-        (
-            codes::DEFAULT_TYPE_MISMATCH,
-            "/0/properties/0/default",
+            );
+        codes::INVALID_NAMING_SERIES, "/0/identity/0/namingSeries/timezone" => invalid_series_timezone;
+        codes::DEFAULT_TYPE_MISMATCH, "/0/properties/0/default" =>
             with_property(
-                &serde_json::json!({ "kind": "decimal", "scale": 2 }),
-                &serde_json::json!({ "default": 1.5 }),
-            ),
-        ),
-        (
-            codes::DEFAULT_OUT_OF_RANGE,
-            "/0/properties/0/default",
+                &json!({ "kind": "decimal", "scale": 2 }),
+                &json!({ "default": 1.5 }),
+            );
+        codes::DEFAULT_OUT_OF_RANGE, "/0/properties/0/default" =>
             with_property(
-                &serde_json::json!({ "kind": "integer" }),
-                &serde_json::json!({ "default": "9223372036854775808" }),
-            ),
-        ),
-        (
-            codes::DEFAULT_VIOLATES_CONSTRAINT,
-            "/0/properties/0/default",
+                &json!({ "kind": "integer" }),
+                &json!({ "default": "9223372036854775808" }),
+            );
+        codes::DEFAULT_VIOLATES_CONSTRAINT, "/0/properties/0/default" =>
             with_property(
-                &serde_json::json!({ "kind": "ref", "name": "inventory.reorder_quantity" }),
-                &serde_json::json!({ "default": "0" }),
-            ),
-        ),
-        (
-            codes::DEFAULT_UNCHECKED,
-            "/0/properties/0/default",
+                &json!({ "kind": "ref", "name": "inventory.reorder_quantity" }),
+                &json!({ "default": "0" }),
+            );
+        codes::DEFAULT_UNCHECKED, "/0/properties/0/default" =>
             with_property(
-                &serde_json::json!({ "kind": "ref", "name": "commerce.price_currency" }),
-                &serde_json::json!({ "default": "EGP" }),
-            ),
-        ),
-        (
-            codes::COMPUTED_WITH_DEFAULT,
-            "/0/properties/0/default",
+                &json!({ "kind": "ref", "name": "commerce.price_currency" }),
+                &json!({ "default": "EGP" }),
+            );
+        codes::COMPUTED_WITH_DEFAULT, "/0/properties/0/default" =>
             with_property(
-                &serde_json::json!({ "kind": "integer" }),
-                &serde_json::json!({ "computed": "1 + 1", "default": "2" }),
-            ),
-        ),
-        (
-            codes::EMPTY_COMPUTED,
-            "/0/properties/0/computed",
+                &json!({ "kind": "integer" }),
+                &json!({ "computed": "1 + 1", "default": "2" }),
+            );
+        codes::EMPTY_COMPUTED, "/0/properties/0/computed" =>
             with_property(
-                &serde_json::json!({ "kind": "integer" }),
-                &serde_json::json!({ "computed": "  " }),
-            ),
-        ),
-        (
-            codes::INVALID_COMPUTED,
-            "/0/properties/0/computed",
+                &json!({ "kind": "integer" }),
+                &json!({ "computed": "  " }),
+            );
+        codes::INVALID_COMPUTED, "/0/properties/0/computed" =>
             with_property(
-                &serde_json::json!({ "kind": "integer" }),
-                &serde_json::json!({ "computed": "self.quantity *" }),
-            ),
-        ),
+                &json!({ "kind": "integer" }),
+                &json!({ "computed": "self.quantity *" }),
+            );
         // Inline types and property constraints reuse the property-type codes.
-        (
-            property_codes::UNKNOWN_REF,
-            "/0/properties/0/type/name",
+        property_codes::UNKNOWN_REF, "/0/properties/0/type/name" =>
             with_property(
-                &serde_json::json!({ "kind": "ref", "name": "commerce.missing" }),
-                &serde_json::json!({}),
-            ),
-        ),
-        (
-            property_codes::SCALE_OUT_OF_RANGE,
-            "/0/properties/0/type/scale",
+                &json!({ "kind": "ref", "name": "commerce.missing" }),
+                &json!({}),
+            );
+        property_codes::SCALE_OUT_OF_RANGE, "/0/properties/0/type/scale" =>
             with_property(
-                &serde_json::json!({ "kind": "decimal", "scale": 29 }),
-                &serde_json::json!({}),
-            ),
-        ),
-        (
-            property_codes::CONSTRAINT_NOT_APPLICABLE,
-            "/0/properties/0/constraints/pattern",
+                &json!({ "kind": "decimal", "scale": 29 }),
+                &json!({}),
+            );
+        property_codes::CONSTRAINT_NOT_APPLICABLE, "/0/properties/0/constraints/pattern" =>
             with_property(
-                &serde_json::json!({ "kind": "ref", "name": "inventory.net_weight" }),
-                &serde_json::json!({ "constraints": { "pattern": "^x$" } }),
-            ),
-        ),
-    ];
+                &json!({ "kind": "ref", "name": "inventory.net_weight" }),
+                &json!({ "constraints": { "pattern": "^x$" } }),
+            );
+    };
     // Exercise the real model validator before including its observed code in
     // coverage. This catalog exceeds the 4,096 registered-type profile and
     // contains a self-cycle with descendants; no ancestry pass may follow it.
@@ -596,159 +498,82 @@ fn default_findings(property_type: &serde_json::Value, default: &serde_json::Val
 }
 
 #[test]
-fn defaults_are_type_checked_per_kind() {
-    let ok: Vec<String> = Vec::new();
-    let mismatch = vec![codes::DEFAULT_TYPE_MISMATCH.to_owned()];
-    let out_of_range = vec![codes::DEFAULT_OUT_OF_RANGE.to_owned()];
-    let violates = vec![codes::DEFAULT_VIOLATES_CONSTRAINT.to_owned()];
-    let unchecked = vec![codes::DEFAULT_UNCHECKED.to_owned()];
-    let decimal = serde_json::json!({ "kind": "decimal", "scale": 2 });
-    let utc = serde_json::json!({ "kind": "timestamp", "timezone": "utc" });
-    let offset = serde_json::json!({ "kind": "timestamp", "timezone": "offset" });
-    let status = serde_json::json!({ "kind": "ref", "name": "commerce.order_status" });
-    let cases = [
+fn defaults_follow_the_type_and_constraints_of_the_resolved_property() {
+    use serde_json::json;
+
+    let ok = None;
+    let mismatch = Some(codes::DEFAULT_TYPE_MISMATCH);
+    let out_of_range = Some(codes::DEFAULT_OUT_OF_RANGE);
+    let violates = Some(codes::DEFAULT_VIOLATES_CONSTRAINT);
+    let unchecked = Some(codes::DEFAULT_UNCHECKED);
+    let decimal = json!({ "kind": "decimal", "scale": 2 });
+    let decimal_integer = json!({ "kind": "decimal", "scale": 0 });
+    let integer = json!({ "kind": "integer" });
+    let weight = json!({ "kind": "ref", "name": "inventory.net_weight" });
+    let sku = json!({ "kind": "ref", "name": "commerce.sku_code" });
+    let uuid = json!({ "kind": "text", "format": "uuid" });
+    let utc = json!({ "kind": "timestamp", "timezone": "utc" });
+    let offset = json!({ "kind": "timestamp", "timezone": "offset" });
+    let status = json!({ "kind": "ref", "name": "commerce.order_status" });
+    for (property_type, default, expected) in [
         // Exact decimals: strings only, at most `scale` fraction digits,
         // trailing zeros count, exponents and JSON numbers rejected.
-        (decimal.clone(), serde_json::json!("12.50"), &ok),
-        (decimal.clone(), serde_json::json!("-0.01"), &ok),
-        (decimal.clone(), serde_json::json!("12.500"), &mismatch),
-        (decimal.clone(), serde_json::json!("1e2"), &mismatch),
-        (decimal, serde_json::json!(12), &mismatch),
+        (&decimal, json!("12.50"), ok),
+        (&decimal, json!("-0.01"), ok),
+        (&decimal, json!("12.500"), mismatch),
+        (&decimal, json!("1e2"), mismatch),
+        (&decimal, json!(12), mismatch),
+        (&decimal_integer, json!("79228162514264337593543950335"), ok),
         (
-            serde_json::json!({ "kind": "decimal", "scale": 0 }),
-            serde_json::json!("79228162514264337593543950335"),
-            &ok,
-        ),
-        (
-            serde_json::json!({ "kind": "decimal", "scale": 0 }),
-            serde_json::json!("79228162514264337593543950336"),
-            &out_of_range,
+            &decimal_integer,
+            json!("79228162514264337593543950336"),
+            out_of_range,
         ),
         // Integers: no fraction, i64 range.
-        (
-            serde_json::json!({ "kind": "integer" }),
-            serde_json::json!("-9223372036854775808"),
-            &ok,
-        ),
-        (
-            serde_json::json!({ "kind": "integer" }),
-            serde_json::json!("1.0"),
-            &mismatch,
-        ),
+        (&integer, json!("-9223372036854775808"), ok),
+        (&integer, json!("1.0"), mismatch),
         // Bounds of the property and of every definition on its ref chain.
-        (
-            serde_json::json!({ "kind": "ref", "name": "inventory.net_weight" }),
-            serde_json::json!("25000.000"),
-            &ok,
-        ),
-        (
-            serde_json::json!({ "kind": "ref", "name": "inventory.net_weight" }),
-            serde_json::json!("25000.001"),
-            &violates,
-        ),
-        (
-            serde_json::json!({ "kind": "ref", "name": "inventory.net_weight" }),
-            serde_json::json!("-1"),
-            &violates,
-        ),
+        (&weight, json!("25000.000"), ok),
+        (&weight, json!("25000.001"), violates),
+        (&weight, json!("-1"), violates),
         // Text: length, pattern (via the ref chain), formats.
+        (&sku, json!("AB-12"), ok),
+        (&sku, json!("ab-12"), violates),
+        (&sku, json!("AB"), violates),
+        (&uuid, json!("0190f1c4-7d1e-7c3a-9b5e-3f2a1d4c5b6e"), ok),
+        (&uuid, json!("not-a-uuid"), mismatch),
         (
-            serde_json::json!({ "kind": "ref", "name": "commerce.sku_code" }),
-            serde_json::json!("AB-12"),
-            &ok,
+            &json!({ "kind": "text", "format": "email" }),
+            json!("ops@example.com"),
+            unchecked,
         ),
-        (
-            serde_json::json!({ "kind": "ref", "name": "commerce.sku_code" }),
-            serde_json::json!("ab-12"),
-            &violates,
-        ),
-        (
-            serde_json::json!({ "kind": "ref", "name": "commerce.sku_code" }),
-            serde_json::json!("AB"),
-            &violates,
-        ),
-        (
-            serde_json::json!({ "kind": "text", "format": "uuid" }),
-            serde_json::json!("0190f1c4-7d1e-7c3a-9b5e-3f2a1d4c5b6e"),
-            &ok,
-        ),
-        (
-            serde_json::json!({ "kind": "text", "format": "uuid" }),
-            serde_json::json!("not-a-uuid"),
-            &mismatch,
-        ),
-        (
-            serde_json::json!({ "kind": "text", "format": "email" }),
-            serde_json::json!("ops@example.com"),
-            &unchecked,
-        ),
-        (
-            serde_json::json!({ "kind": "text" }),
-            serde_json::json!(5),
-            &mismatch,
-        ),
+        (&json!({ "kind": "text" }), json!(5), mismatch),
         // Booleans.
-        (
-            serde_json::json!({ "kind": "boolean" }),
-            serde_json::json!("true"),
-            &mismatch,
-        ),
+        (&json!({ "kind": "boolean" }), json!("true"), mismatch),
         // Both timestamp policies accept explicit `Z` or numeric offsets;
         // the runtime stores their canonical UTC instant.
-        (utc.clone(), serde_json::json!("2026-03-01T12:00:00Z"), &ok),
-        (
-            utc.clone(),
-            serde_json::json!("2026-03-01T14:00:00+02:00"),
-            &ok,
-        ),
-        (utc, serde_json::json!("2026-03-01T12:00:00"), &mismatch),
-        (
-            offset.clone(),
-            serde_json::json!("2026-03-01T14:00:00+02:00"),
-            &ok,
-        ),
-        (
-            offset.clone(),
-            serde_json::json!("2026-03-01T12:00:00Z"),
-            &ok,
-        ),
-        (
-            offset.clone(),
-            serde_json::json!("2026-03-01T14:00:00-00:00"),
-            &mismatch,
-        ),
-        (offset, serde_json::json!("2026-02-30T00:00:00Z"), &mismatch),
+        (&utc, json!("2026-03-01T12:00:00Z"), ok),
+        (&utc, json!("2026-03-01T14:00:00+02:00"), ok),
+        (&utc, json!("2026-03-01T12:00:00"), mismatch),
+        (&offset, json!("2026-03-01T14:00:00+02:00"), ok),
+        (&offset, json!("2026-03-01T12:00:00Z"), ok),
+        (&offset, json!("2026-03-01T14:00:00-00:00"), mismatch),
+        (&offset, json!("2026-02-30T00:00:00Z"), mismatch),
         // Dates.
-        (
-            serde_json::json!({ "kind": "date" }),
-            serde_json::json!("2028-02-29"),
-            &ok,
-        ),
-        (
-            serde_json::json!({ "kind": "date" }),
-            serde_json::json!("2026-02-29"),
-            &mismatch,
-        ),
+        (&json!({ "kind": "date" }), json!("2028-02-29"), ok),
+        (&json!({ "kind": "date" }), json!("2026-02-29"), mismatch),
         // Enums (through a ref).
-        (status.clone(), serde_json::json!("placed"), &ok),
-        (status, serde_json::json!("shipped"), &mismatch),
+        (&status, json!("placed"), ok),
+        (&status, json!("shipped"), mismatch),
         // Opaque JSON.
-        (
-            serde_json::json!({ "kind": "json-ext" }),
-            serde_json::json!({ "a": [1, "b"] }),
-            &ok,
-        ),
+        (&json!({ "kind": "json-ext" }), json!({ "a": [1, "b"] }), ok),
         // Not checkable here: fail closed.
-        (
-            serde_json::json!({ "kind": "duration" }),
-            serde_json::json!("PT1H"),
-            &unchecked,
-        ),
-    ];
-    for (property_type, default, expected) in cases {
+        (&json!({ "kind": "duration" }), json!("PT1H"), unchecked),
+    ] {
+        let codes: Vec<_> = expected.into_iter().collect();
         assert_eq!(
-            &default_findings(&property_type, &default),
-            expected,
+            default_findings(property_type, &default),
+            codes,
             "{property_type} default {default}"
         );
     }
@@ -885,315 +710,187 @@ fn text_property(id: &str, constraints: serde_json::Value) -> serde_json::Value 
     property
 }
 
-/// The generated key's effective text constraints (declared or inherited),
-/// its rendered byte size and its scope domains bound a naming series:
-/// `None` admits cleanly, `Some(pointer)` refuses at that pointer.
 #[test]
-fn naming_series_effective_constraints_bound_the_generated_key() {
+fn naming_series_checks_the_same_bounds_at_the_declaration_and_inherited_scope() {
+    use crate::ir_fixture as ir;
+    use serde_json::{Value, json};
+
     const PATTERN: &str = "/0/identity/0/namingSeries/pattern";
+    const SCOPE: &str = "/0/identity/0/namingSeries/scopeFields/0";
     const EXTENDS: &str = "/1/extends";
-    let rendered = |extra_bytes: usize| {
-        let pattern = format!(
-            "{}{{YYYY}}-{{company}}-{{#####}}",
-            "x".repeat(MAX_OBJECT_KEY_BYTES - 12 + extra_bytes)
-        );
-        naming_series_thing(series(&pattern, true, "year", "allow_gaps"))
+    let check = |model: &Value, expected: Option<&str>| {
+        let found = findings(model);
+        if let Some(at) = expected {
+            assert!(
+                found.contains(&(codes::INVALID_NAMING_SERIES.to_owned(), at.to_owned())),
+                "{model}: {found:?}"
+            );
+        } else {
+            assert_eq!(found, [], "{model}");
+        }
     };
     let yearly = series("PO-{YYYY}-{#####}", false, "year", "allow_gaps");
     let scoped = series("{company}-{#}", true, "never", "allow_gaps");
     let invoice = series("INV-{#####}", false, "never", "allow_gaps");
-    let gapless = "gapless_within_commit";
-    let none = serde_json::Value::Null;
-    let unicode_pattern = format!(
-        "{}{{YYYY}}-{{#####}}",
-        "é".repeat((MAX_OBJECT_KEY_BYTES - 10) / 2)
-    );
-    let cases: [(&str, serde_json::Value, Option<&str>); 26] = [
-        ("rendered key at the byte limit", rendered(0), None),
+    let bound_cases = [
         (
-            "rendered key over the byte limit",
-            rendered(1),
+            &yearly,
+            false,
+            json!({"maxLength":12}),
+            Value::Null,
             Some(PATTERN),
         ),
         (
-            "maxLength below the rendered key",
-            constrained(
-                yearly.clone(),
-                serde_json::json!({ "maxLength": 12 }),
-                none.clone(),
-            ),
+            &yearly,
+            false,
+            json!({"minLength":14}),
+            Value::Null,
             Some(PATTERN),
         ),
         (
-            "minLength above the rendered key",
-            constrained(
-                yearly.clone(),
-                serde_json::json!({ "minLength": 14 }),
-                none.clone(),
-            ),
-            Some(PATTERN),
-        ),
-        (
-            "exact length bounds",
-            constrained(
-                yearly.clone(),
-                serde_json::json!({ "minLength": 13, "maxLength": 13 }),
-                none.clone(),
-            ),
+            &yearly,
+            false,
+            json!({"minLength":13,"maxLength":13}),
+            Value::Null,
             None,
         ),
         (
-            "inherited maxLength below the rendered key",
-            inherited_series(
-                yearly,
-                false,
-                serde_json::json!([text_property(
-                    "number",
-                    serde_json::json!({ "maxLength": 12 })
-                )]),
-            ),
-            Some(EXTENDS),
-        ),
-        (
-            "scope minimum over the key maximum",
-            constrained(
-                scoped.clone(),
-                serde_json::json!({ "maxLength": 10 }),
-                serde_json::json!({ "minLength": 20 }),
-            ),
+            &scoped,
+            true,
+            json!({"maxLength":10}),
+            json!({"minLength":20}),
             Some(PATTERN),
         ),
         (
-            "scope minimum within the key maximum",
-            constrained(
-                scoped.clone(),
-                serde_json::json!({ "maxLength": 4 }),
-                serde_json::json!({ "minLength": 2 }),
-            ),
+            &scoped,
+            true,
+            json!({"maxLength":4}),
+            json!({"minLength":2}),
             None,
         ),
         (
-            "inherited scope minimum over the key maximum",
-            inherited_series(
-                scoped.clone(),
-                true,
-                serde_json::json!([
-                    text_property("number", serde_json::json!({ "maxLength": 10 })),
-                    text_property("company", serde_json::json!({ "minLength": 20 }))
-                ]),
-            ),
-            Some(EXTENDS),
-        ),
-        (
-            "scope maximum under the key minimum",
-            constrained(
-                scoped.clone(),
-                serde_json::json!({ "minLength": 5 }),
-                serde_json::json!({ "maxLength": 2 }),
-            ),
+            &scoped,
+            true,
+            json!({"minLength":5}),
+            json!({"maxLength":2}),
             Some(PATTERN),
         ),
         (
-            "scope maximum exactly reaching the key minimum",
-            constrained(
-                scoped.clone(),
-                serde_json::json!({ "minLength": 4 }),
-                serde_json::json!({ "maxLength": 2 }),
-            ),
+            &scoped,
+            true,
+            json!({"minLength":4}),
+            json!({"maxLength":2}),
             None,
         ),
         (
-            "inherited scope maximum under the key minimum",
-            inherited_series(
-                scoped.clone(),
-                true,
-                serde_json::json!([
-                    text_property("number", serde_json::json!({ "minLength": 5 })),
-                    text_property("company", serde_json::json!({ "maxLength": 2 }))
-                ]),
-            ),
-            Some(EXTENDS),
+            &scoped,
+            true,
+            Value::Null,
+            json!({"maxLength":0,"pattern":"^X$"}),
+            Some(SCOPE),
         ),
         (
-            "empty or regex scope domain",
-            constrained(
-                scoped.clone(),
-                none.clone(),
-                serde_json::json!({ "maxLength": 0, "pattern": "^X$" }),
-            ),
-            Some("/0/identity/0/namingSeries/scopeFields/0"),
-        ),
-        (
-            "inherited empty or regex scope domain",
-            inherited_series(
-                scoped.clone(),
-                true,
-                serde_json::json!([text_property(
-                    "company",
-                    serde_json::json!({ "maxLength": 0, "pattern": "^X$" })
-                )]),
-            ),
-            Some(EXTENDS),
-        ),
-        (
-            "inherited scope minimum within the key byte limit",
-            inherited_series(
-                scoped.clone(),
-                true,
-                serde_json::json!([text_property(
-                    "company",
-                    serde_json::json!({ "minLength": MAX_OBJECT_KEY_BYTES - 2 })
-                )]),
-            ),
+            &scoped,
+            true,
+            Value::Null,
+            json!({"minLength":MAX_OBJECT_KEY_BYTES - 2}),
             None,
         ),
         (
-            "inherited scope minimum at the key byte limit",
-            inherited_series(
-                scoped.clone(),
-                true,
-                serde_json::json!([text_property(
-                    "company",
-                    serde_json::json!({ "minLength": MAX_OBJECT_KEY_BYTES })
-                )]),
-            ),
-            Some(EXTENDS),
-        ),
-        (
-            "generated minLength at the byte limit, unbounded scope",
-            constrained(
-                scoped.clone(),
-                serde_json::json!({ "minLength": MAX_OBJECT_KEY_BYTES }),
-                none.clone(),
-            ),
-            None,
-        ),
-        (
-            "generated minLength over the byte limit, unbounded scope",
-            constrained(
-                scoped.clone(),
-                serde_json::json!({ "minLength": MAX_OBJECT_KEY_BYTES + 1 }),
-                none.clone(),
-            ),
+            &scoped,
+            true,
+            Value::Null,
+            json!({"minLength":MAX_OBJECT_KEY_BYTES}),
             Some(PATTERN),
         ),
         (
-            "inherited generated minLength over the byte limit",
-            inherited_series(
-                scoped,
-                true,
-                serde_json::json!([text_property(
-                    "number",
-                    serde_json::json!({ "minLength": MAX_OBJECT_KEY_BYTES + 1 })
-                )]),
-            ),
-            Some(EXTENDS),
-        ),
-        (
-            "text length counts unicode scalars, not key bytes",
-            thing(
-                &serde_json::json!([text_property(
-                    "number",
-                    serde_json::json!({ "maxLength": 2053 })
-                )]),
-                &serde_json::json!([{
-                    "name": "primary",
-                    "properties": ["number"],
-                    "namingSeries": series(&unicode_pattern, false, "year", "allow_gaps")
-                }]),
-            ),
+            &scoped,
+            true,
+            json!({"minLength":MAX_OBJECT_KEY_BYTES}),
+            Value::Null,
             None,
         ),
         (
-            "regex constraint on the generated property",
-            constrained(
-                invoice.clone(),
-                serde_json::json!({ "pattern": "^X$" }),
-                none,
-            ),
+            &scoped,
+            true,
+            json!({"minLength":MAX_OBJECT_KEY_BYTES + 1}),
+            Value::Null,
             Some(PATTERN),
         ),
         (
-            "inherited regex constraint on the generated property",
-            inherited_series(
-                invoice,
-                false,
-                serde_json::json!([text_property(
-                    "number",
-                    serde_json::json!({ "pattern": "^X$" })
-                )]),
-            ),
-            Some(EXTENDS),
-        ),
-        (
-            "regex constraint through a shared property type",
-            thing(
-                &serde_json::json!([{
-                    "id": "number",
-                    "type": { "kind": "ref", "name": "commerce.sku_code" }
-                }]),
-                &serde_json::json!([{
-                    "name": "primary",
-                    "properties": ["number"],
-                    "namingSeries": series("inv-{#####}", false, "never", "allow_gaps")
-                }]),
-            ),
+            &invoice,
+            false,
+            json!({"pattern":"^X$"}),
+            Value::Null,
             Some(PATTERN),
-        ),
-        (
-            "inherited generated key stays plain text",
-            inherited_series(
-                series("PO-{YYYY}-{#####}", false, "year", gapless),
-                false,
-                serde_json::json!([{ "id": "number", "type": { "kind": "text", "format": "uuid" } }]),
-            ),
-            Some(EXTENDS),
-        ),
-        (
-            "inherited scope field stays plain text",
-            inherited_series(
-                series("PO-{company}-{YYYY}-{#####}", true, "year", gapless),
-                true,
-                serde_json::json!([{ "id": "company", "type": { "kind": "text", "format": "uuid" } }]),
-            ),
-            Some(EXTENDS),
-        ),
-        (
-            "an effective type cannot declare a second naming-series key",
-            serde_json::json!([
-                {
-                    "name": "test.Base",
-                    "properties": [{ "id": "base_number", "type": { "kind": "text" } }],
-                    "identity": [{
-                        "name": "primary",
-                        "properties": ["base_number"],
-                        "namingSeries": series("BASE-{YYYY}-{#####}", false, "year", gapless)
-                    }]
-                },
-                {
-                    "name": "test.Child",
-                    "extends": "test.Base",
-                    "properties": [{ "id": "child_number", "type": { "kind": "text" } }],
-                    "identity": [{
-                        "name": "child_number_key",
-                        "properties": ["child_number"],
-                        "namingSeries": series("CHILD-{YYYY}-{#####}", false, "year", gapless)
-                    }]
-                }
-            ]),
-            Some("/1/identity/0/namingSeries"),
         ),
     ];
-    for (label, model, expected) in cases {
-        let found = findings(&model);
-        match expected {
-            None => assert_eq!(found, Vec::new(), "{label}"),
-            Some(at) => assert!(
-                found.contains(&(codes::INVALID_NAMING_SERIES.to_owned(), at.to_owned())),
-                "{label}: {found:?}"
-            ),
-        }
+    for (series, scoped, number, company, expected) in bound_cases {
+        check(
+            &constrained(series.clone(), number.clone(), company.clone()),
+            expected,
+        );
+        let child: Vec<_> = [("number", number), ("company", company)]
+            .into_iter()
+            .filter(|(_, constraints)| !constraints.is_null())
+            .map(|(id, constraints)| text_property(id, constraints))
+            .collect();
+        check(
+            &inherited_series(series.clone(), scoped, json!(child)),
+            expected.map(|_| EXTENDS),
+        );
     }
+
+    for (extra, expected) in [(0, None), (1, Some(PATTERN))] {
+        let prefix = "x".repeat(MAX_OBJECT_KEY_BYTES - 12 + extra);
+        let pattern = format!("{prefix}{{YYYY}}-{{company}}-{{#####}}");
+        check(
+            &naming_series_thing(series(&pattern, true, "year", "allow_gaps")),
+            expected,
+        );
+    }
+    let unicode = "é".repeat((MAX_OBJECT_KEY_BYTES - 10) / 2);
+    let pattern = format!("{unicode}{{YYYY}}-{{#####}}");
+    check(
+        &constrained(
+            series(&pattern, false, "year", "allow_gaps"),
+            json!({"maxLength":2053}),
+            Value::Null,
+        ),
+        None,
+    );
+
+    let mut shared = naming_series_thing(series("inv-{#####}", false, "never", "allow_gaps"));
+    shared[0]["properties"] =
+        json!([{"id":"number","type":{"kind":"ref","name":"commerce.sku_code"}}]);
+    check(&shared, Some(PATTERN));
+
+    let gapless = "gapless_within_commit";
+    for (property, pattern, scoped) in [
+        ("number", "PO-{YYYY}-{#####}", false),
+        ("company", "PO-{company}-{YYYY}-{#####}", true),
+    ] {
+        check(
+            &inherited_series(
+                series(pattern, scoped, "year", gapless),
+                scoped,
+                json!([{"id": property, "type": {"kind":"text","format":"uuid"}}]),
+            ),
+            Some(EXTENDS),
+        );
+    }
+    let mut duplicate = inherited_series(
+        series("BASE-{YYYY}-{#####}", false, "year", gapless),
+        false,
+        json!([ir::primitive_property("child_number", "text")]),
+    );
+    duplicate[0]["properties"][0]["id"] = json!("base_number");
+    duplicate[0]["identity"][0]["properties"] = json!(["base_number"]);
+    duplicate[1]["identity"] = json!([{
+        "name":"child_number_key","properties":["child_number"],
+        "namingSeries":series("CHILD-{YYYY}-{#####}", false, "year", gapless)
+    }]);
+    check(&duplicate, Some("/1/identity/0/namingSeries"));
 }
 
 #[test]

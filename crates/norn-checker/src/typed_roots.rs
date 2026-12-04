@@ -4256,101 +4256,61 @@ mod tests {
         assert_eq!(round_trip, decoded);
     }
 
-    /// Members the pinned zen model lets you omit but rejects as `null`
-    /// (`#[serde(default)]` non-`Option` members and string row values):
-    /// omitted is valid, explicit `null` is a located decode diagnostic.
     #[test]
-    fn jdm_members_may_be_omitted_but_not_null() {
-        // (node index, JSON path inside the node, member)
-        let cases: &[(usize, &[&str], &str)] = &[
-            (0, &[], "content"),
-            (5, &[], "content"),
-            (1, &["content"], "executionMode"),
-            (1, &["content"], "passThrough"),
-            (2, &["content"], "hitPolicy"),
-            (3, &["content"], "executionMode"),
-            (3, &["content"], "passThrough"),
-            (3, &["content", "inputs", "0"], "name"),
-            (3, &["content", "outputs", "0"], "name"),
-            (3, &["content", "rules", "1"], "_description"),
-            (4, &["content"], "executionMode"),
-            (4, &["content"], "passThrough"),
-        ];
-        for &(node, parents, member) in cases {
-            let mut omitted = rule_with_sub_decision();
-            let mut target = &mut omitted["payload"]["graph"]["nodes"][node];
-            for parent in parents {
-                target = match parent.parse::<usize>() {
-                    Ok(index) => &mut target[index],
-                    Err(_) => &mut target[*parent],
-                };
-            }
-            target
+    fn jdm_distinguishes_omission_from_null_in_the_pinned_profile() {
+        let rule = rule_with_sub_decision();
+        // Non-Option members with defaults admit omission. A null locates the node.
+        for (node, parent, member) in [
+            (0, "", "content"),
+            (5, "", "content"),
+            (1, "/content", "executionMode"),
+            (1, "/content", "passThrough"),
+            (2, "/content", "hitPolicy"),
+            (3, "/content", "executionMode"),
+            (3, "/content", "passThrough"),
+            (3, "/content/inputs/0", "name"),
+            (3, "/content/outputs/0", "name"),
+            (3, "/content/rules/1", "_description"),
+            (4, "/content", "executionMode"),
+            (4, "/content", "passThrough"),
+        ] {
+            let at = format!("/payload/graph/nodes/{node}{parent}");
+            let mut document = rule.clone();
+            document
+                .pointer_mut(&at)
+                .expect("fixture parent")
                 .as_object_mut()
-                .expect("parent is an object")
+                .expect("object")
                 .remove(member);
-            assert_eq!(
-                findings(omitted.clone()),
-                [],
-                "node {node} {parents:?}.{member} omitted should be valid"
-            );
-
-            let mut null = omitted;
-            let mut target = &mut null["payload"]["graph"]["nodes"][node];
-            for parent in parents {
-                target = match parent.parse::<usize>() {
-                    Ok(index) => &mut target[index],
-                    Err(_) => &mut target[*parent],
-                };
-            }
-            target[member] = Value::Null;
-            let found = findings(null);
-            assert!(
-                has(
-                    &found,
-                    "rule.validation.invalid_payload",
-                    &format!("payload.graph.nodes[{node}]")
-                ),
-                "node {node} {parents:?}.{member} = null should be rejected: {found:?}"
+            assert_eq!(findings(document.clone()), [], "{at}/{member} omitted");
+            document.pointer_mut(&at).expect("fixture parent")[member] = Value::Null;
+            assert_has(
+                &findings(document),
+                "rule.validation.invalid_payload",
+                &format!("payload.graph.nodes[{node}]"),
             );
         }
-    }
 
-    /// Members that are `Option` / empty-string-is-none in zen, or editor-only
-    /// members zen ignores, keep accepting `null`.
-    #[test]
-    fn jdm_members_nullable_in_zen_accept_null() {
-        let cases: &[(usize, &[&str], &str)] = &[
-            (0, &[], "position"),
-            (3, &["content", "inputs", "0"], "field"),
-            (3, &["content", "outputs", "0"], "type"),
-            (3, &["content"], "inputField"),
-            (3, &["content"], "outputPath"),
-        ];
-        for &(node, parents, member) in cases {
-            let mut rule = rule_with_sub_decision();
-            let mut target = &mut rule["payload"]["graph"]["nodes"][node];
-            for parent in parents {
-                target = match parent.parse::<usize>() {
-                    Ok(index) => &mut target[index],
-                    Err(_) => &mut target[*parent],
-                };
-            }
-            target[member] = Value::Null;
-            if member == "field" {
-                rule["payload"]["graph"]["nodes"][node]["content"]["rules"][0]["c_total"] =
+        // Optional and editor-only members admit null, including handles on non-switch edges.
+        for at in [
+            "/nodes/0/position",
+            "/nodes/3/content/inputs/0/field",
+            "/nodes/3/content/outputs/0/type",
+            "/nodes/3/content/inputField",
+            "/nodes/3/content/outputPath",
+            "/edges/4/sourceHandle",
+        ] {
+            let mut document = rule.clone();
+            let (parent, field) = at.rsplit_once('/').expect("member pointer");
+            document["payload"]["graph"]
+                .pointer_mut(parent)
+                .expect("fixture parent")[field] = Value::Null;
+            if field == "field" {
+                document["payload"]["graph"]["nodes"][3]["content"]["rules"][0]["c_total"] =
                     json!("total > 10000");
             }
-            assert_eq!(
-                findings(rule),
-                [],
-                "node {node} {parents:?}.{member} = null"
-            );
+            assert_eq!(findings(document), [], "{at} = null");
         }
-        // An edge that does not leave a switch (a switch edge needs its handle).
-        let mut rule = rule_with_sub_decision();
-        rule["payload"]["graph"]["edges"][4]["sourceHandle"] = Value::Null;
-        assert_eq!(findings(rule), []);
     }
 
     const CONNECTOR_FIXTURE: &str =
@@ -4403,62 +4363,79 @@ mod tests {
         assert_eq!(findings(policy), []);
     }
 
-    /// Where the typed root and the validator disagree, the typed root is
-    /// reported at the failing member: integral counts beyond 2^53 are not
-    /// exact binary64 integers.
     #[test]
-    fn typed_root_disagreement_is_located_at_the_member() {
-        let mut connector = fixture(CONNECTOR_FIXTURE);
-        connector["payload"]["deadLetterPolicy"]["maxFailures"] = json!(1e20);
-        assert_eq!(
-            findings(connector),
-            [(
-                "connector.validation.invalid_payload".to_string(),
-                "payload.deadLetterPolicy".to_string()
-            )]
-        );
-    }
-
-    /// The locator reports array members per element (exercised directly,
-    /// because the kind validators reject these shapes first).
-    #[test]
-    fn typed_root_check_locates_array_elements() {
-        let mut payload = fixture(CONNECTOR_FIXTURE)["payload"].clone();
-        payload["resources"][1]["delimiter"] = json!("|");
-        payload["mappings"][0]["kind"] = json!("lookup");
-        let payload: norn_ir::JsonValue =
-            norn_ir::json_tree_from_value(payload).expect("payload decodes");
-        let payload =
-            norn_ir::ArtifactPayload::from_kind_json(&norn_ir::ArtifactKind::Connector, payload)
-                .expect("payload is an object");
-        let mut diagnostics = Vec::new();
-        super::check_typed_root(&payload, &mut diagnostics, None);
-        let paths: Vec<_> = diagnostics
-            .iter()
-            .filter_map(|diagnostic| diagnostic.path.as_deref())
-            .collect();
-        assert_eq!(paths, ["payload.resources[1]", "payload.mappings[0]"]);
-    }
-
-    /// A member the validator rejects as `null` is reported once, by the
-    /// validator; the typed-root check does not repeat it.
-    #[test]
-    fn null_members_are_reported_once() {
-        for (source, member) in [
-            (CONNECTOR_FIXTURE, "cursor"),
-            (DERIVED_FIXTURE, "temporalScope"),
+    fn typed_roots_locate_numbers_outside_their_exact_count_domain() {
+        for (source, at, code, path) in [
+            (
+                CONNECTOR_FIXTURE,
+                "/deadLetterPolicy/maxFailures",
+                "connector.validation.invalid_payload",
+                "payload.deadLetterPolicy",
+            ),
+            (
+                ONTOLOGY_FIXTURE,
+                "/shapes/0/fields/0/maxCount",
+                "ontology_pack.validation.invalid_payload",
+                "payload.shapes[0]",
+            ),
         ] {
-            let mut artifact = fixture(source);
-            artifact["payload"][member] = Value::Null;
-            let found = findings(artifact.clone());
-            assert_eq!(found.len(), 1, "{member}: {found:?}");
-            assert_eq!(found[0].1, format!("payload.{member}"));
+            let mut document = fixture(source);
+            *document["payload"].pointer_mut(at).expect("existing count") = json!(1e20);
+            assert_eq!(findings(document), [(code.to_owned(), path.to_owned())]);
+        }
+    }
 
-            artifact["payload"]
-                .as_object_mut()
-                .expect("payload object")
-                .remove(member);
-            assert_eq!(findings(artifact), [], "{member}: omitted");
+    /// The kind validators reject these shapes first, so exercise the locator directly.
+    #[test]
+    fn typed_root_locator_reports_array_members_under_their_root_code() {
+        type Case<'a> = (&'a str, &'a str, &'a [(&'a str, Value)], &'a [&'a str]);
+        let cases: &[Case<'_>] = &[
+            (
+                CONNECTOR_FIXTURE,
+                "connector.validation.invalid_payload",
+                &[
+                    ("/resources/1", json!({"delimiter": "|"})),
+                    ("/mappings/0", json!({"kind": "lookup"})),
+                ],
+                &["payload.resources[1]", "payload.mappings[0]"],
+            ),
+            (
+                COMPOSITION_FIXTURE,
+                "business_pack.validation.invalid_payload",
+                &[("/artifacts/2", json!({"kind": "derived"}))],
+                &["payload.artifacts[2]"],
+            ),
+            (
+                ONTOLOGY_FIXTURE,
+                "ontology_pack.validation.invalid_payload",
+                &[("/terms/1", json!({"note": "unchecked"}))],
+                &["payload.terms[1]"],
+            ),
+        ];
+        for (source, code, edits, paths) in cases {
+            let mut document = fixture(source);
+            for (at, edit) in *edits {
+                document["payload"]
+                    .pointer_mut(at)
+                    .expect("fixture member")
+                    .as_object_mut()
+                    .expect("object")
+                    .extend(edit.as_object().expect("edit").clone());
+            }
+            let artifact: ArtifactEnvelope = serde_json::from_value(document).expect("envelope");
+            let mut found = Vec::new();
+            super::check_typed_root(&artifact.payload, &mut found, None);
+            let actual: Vec<_> = found
+                .iter()
+                .map(|d| {
+                    (
+                        d.code.as_str(),
+                        d.path.as_deref().expect("located diagnostic"),
+                    )
+                })
+                .collect();
+            let expected: Vec<_> = paths.iter().map(|path| (*code, *path)).collect();
+            assert_eq!(actual, expected);
         }
     }
 
@@ -4486,28 +4463,6 @@ mod tests {
         let decoded =
             super::decode_artifact_json(&fixture(CONNECTOR_FIXTURE)).expect("connector decodes");
         assert_eq!(decoded.kind(), norn_ir::ArtifactKind::Connector);
-    }
-
-    /// `extensions` on Action and Rule roots follows the roots: omitted
-    /// or an object map is valid, explicit `null` is rejected once, at
-    /// `payload.extensions`.
-    #[test]
-    fn action_and_rule_extensions_may_be_omitted_but_not_null() {
-        for (name, source) in [("action", ACTION_FIXTURE), ("rule", RULE_V2_FIXTURE)] {
-            let mut artifact = fixture(source);
-            artifact["payload"]
-                .as_object_mut()
-                .expect("payload object")
-                .remove("extensions");
-            assert_eq!(findings(artifact.clone()), [], "{name}: omitted");
-            artifact["payload"]["extensions"] =
-                json!({ "example.com/audit/1.0.0": { "enabled": true } });
-            assert_eq!(findings(artifact.clone()), [], "{name}: object map");
-            artifact["payload"]["extensions"] = Value::Null;
-            let found = findings(artifact);
-            assert_eq!(found.len(), 1, "{name}: {found:?}");
-            assert_eq!(found[0].1, "payload.extensions", "{name}");
-        }
     }
 
     const SETTING_FIXTURE: &str =
@@ -4570,136 +4525,81 @@ mod tests {
         }
     }
 
-    /// Optional setting and pack members are reported once, by the validator,
-    /// when they are an explicit `null`; omitting them is valid.
     #[test]
-    fn setting_and_business_pack_null_members_are_reported_once() {
-        let cases: [(&str, &[&str], &str, &str); 7] = [
-            (SETTING_FIXTURE, &[], "effectiveTo", "payload.effectiveTo"),
-            (SETTING_FIXTURE, &[], "supersedes", "payload.supersedes"),
+    fn optional_root_members_refuse_null_once_at_their_declared_path() {
+        for (source, parent, field, path) in [
+            (SETTING_FIXTURE, "", "effectiveTo", "payload.effectiveTo"),
+            (SETTING_FIXTURE, "", "supersedes", "payload.supersedes"),
             (
                 SETTING_FIXTURE,
-                &["review"],
+                "/review",
                 "reviewedBy",
                 "payload.review.reviewedBy",
             ),
-            (COMPOSITION_FIXTURE, &[], "provides", "payload.provides"),
-            (COMPOSITION_FIXTURE, &[], "packKind", "payload.packKind"),
+            (COMPOSITION_FIXTURE, "", "provides", "payload.provides"),
+            (COMPOSITION_FIXTURE, "", "packKind", "payload.packKind"),
             (
                 ONTOLOGY_FIXTURE,
-                &["terms", "1"],
+                "/terms/1",
                 "parentTermId",
                 "payload.terms[1].parentTermId",
             ),
             (
                 ONTOLOGY_FIXTURE,
-                &["shapes", "0", "fields", "0"],
+                "/shapes/0/fields/0",
                 "targetTermId",
                 "payload.shapes[0].fields[0].targetTermId",
             ),
-        ];
-        for (source, parents, member, path) in cases {
-            let mut omitted = fixture(source);
-            let mut target = &mut omitted["payload"];
-            for parent in parents {
-                target = match parent.parse::<usize>() {
-                    Ok(index) => &mut target[index],
-                    Err(_) => &mut target[*parent],
-                };
-            }
-            target
+            (CONNECTOR_FIXTURE, "", "cursor", "payload.cursor"),
+            (
+                DERIVED_FIXTURE,
+                "",
+                "temporalScope",
+                "payload.temporalScope",
+            ),
+        ] {
+            let mut document = fixture(source);
+            document["payload"]
+                .pointer_mut(parent)
+                .expect("fixture parent")
                 .as_object_mut()
-                .expect("parent is an object")
-                .remove(member);
-            assert_eq!(findings(omitted.clone()), [], "{path} omitted");
-
-            let mut null = omitted;
-            let mut target = &mut null["payload"];
-            for parent in parents {
-                target = match parent.parse::<usize>() {
-                    Ok(index) => &mut target[index],
-                    Err(_) => &mut target[*parent],
-                };
-            }
-            target[member] = Value::Null;
-            let found = findings(null);
+                .expect("object")
+                .remove(field);
+            assert_eq!(findings(document.clone()), [], "{path} omitted");
+            document["payload"]
+                .pointer_mut(parent)
+                .expect("fixture parent")[field] = Value::Null;
+            let found = findings(document);
             assert_eq!(found.len(), 1, "{path}: {found:?}");
             assert_eq!(found[0].1, path);
         }
     }
 
-    /// `extensions` on Setting and `BusinessPack` roots: omitted or an object
-    /// map is valid, explicit `null` is rejected once, at
-    /// `payload.extensions`.
     #[test]
-    fn setting_and_business_pack_extensions_may_be_omitted_but_not_null() {
-        for source in [SETTING_FIXTURE, COMPOSITION_FIXTURE, ONTOLOGY_FIXTURE] {
-            let mut artifact = fixture(source);
-            artifact["payload"]["extensions"] =
+    fn typed_root_extensions_require_a_map_when_present() {
+        for source in [
+            ACTION_FIXTURE,
+            RULE_V2_FIXTURE,
+            SETTING_FIXTURE,
+            COMPOSITION_FIXTURE,
+            ONTOLOGY_FIXTURE,
+        ] {
+            let mut document = fixture(source);
+            document["payload"]
+                .as_object_mut()
+                .expect("payload")
+                .remove("extensions");
+            assert_eq!(findings(document.clone()), [], "omitted extensions");
+            document["payload"]["extensions"] =
                 json!({ "example.com/audit/1.0.0": { "enabled": true } });
-            assert_eq!(findings(artifact.clone()), []);
-            artifact["payload"]["extensions"] = Value::Null;
-            let found = findings(artifact);
-            assert_eq!(found.len(), 1, "{found:?}");
-            assert_eq!(found[0].1, "payload.extensions");
+            assert_eq!(findings(document.clone()), [], "extensions map");
+            for invalid in [Value::Null, json!([]), json!("invalid")] {
+                document["payload"]["extensions"] = invalid;
+                let found = findings(document.clone());
+                assert_eq!(found.len(), 1, "{found:?}");
+                assert_eq!(found[0].1, "payload.extensions");
+            }
         }
-    }
-
-    /// The ontology validator bounds cardinalities below only; the typed root
-    /// admits exact binary64 integers, so a larger count is located at the
-    /// shape under the ontology-pack code.
-    #[test]
-    fn ontology_pack_typed_root_disagreement_is_located() {
-        let mut ontology = fixture(ONTOLOGY_FIXTURE);
-        ontology["payload"]["shapes"][0]["fields"][0]["maxCount"] = json!(1e20);
-        assert_eq!(
-            findings(ontology),
-            [(
-                "ontology_pack.validation.invalid_payload".to_string(),
-                "payload.shapes[0]".to_string()
-            )]
-        );
-    }
-
-    /// The locator reports pack members per element under the form's code
-    /// (exercised directly, because the kind validators reject these first).
-    #[test]
-    fn business_pack_typed_root_check_locates_each_form() {
-        let check = |source: &str, edit: fn(&mut Value)| {
-            let mut payload = fixture(source)["payload"].clone();
-            edit(&mut payload);
-            let payload: norn_ir::JsonValue =
-                norn_ir::json_tree_from_value(payload).expect("payload decodes");
-            let payload = norn_ir::ArtifactPayload::from_kind_json(
-                &norn_ir::ArtifactKind::BusinessPack,
-                payload,
-            )
-            .expect("payload is an object");
-            let mut diagnostics = Vec::new();
-            super::check_typed_root(&payload, &mut diagnostics, None);
-            diagnostics
-                .into_iter()
-                .map(|diagnostic| (diagnostic.code, diagnostic.path.unwrap_or_default()))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            check(COMPOSITION_FIXTURE, |payload| {
-                payload["artifacts"][2]["kind"] = json!("derived");
-            }),
-            [(
-                "business_pack.validation.invalid_payload".to_string(),
-                "payload.artifacts[2]".to_string()
-            )]
-        );
-        assert_eq!(
-            check(ONTOLOGY_FIXTURE, |payload| {
-                payload["terms"][1]["note"] = json!("unchecked");
-            }),
-            [(
-                "ontology_pack.validation.invalid_payload".to_string(),
-                "payload.terms[1]".to_string()
-            )]
-        );
     }
 
     const EFFECTFUL_TS_BOUNDARY_FIXTURE: &str =

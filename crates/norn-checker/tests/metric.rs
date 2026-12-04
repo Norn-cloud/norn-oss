@@ -96,133 +96,65 @@ fn erpnext_goldens_resolve_required_parent_time_and_currency_conversion() {
 }
 
 #[test]
-fn every_scalar_rejection_has_a_stable_code_and_pointer() {
-    let cases = [
-        ("/name", json!("Sales"), codes::INVALID_NAME),
-        ("/x-norn/owner", json!(" "), codes::INVALID_OWNER),
-        (
-            "/type_params/metric_aggregation_params/semantic_model",
-            json!("erpnext.Missing"),
-            codes::UNKNOWN_OBJECT,
-        ),
-        ("/type_params/expr", json!("absent"), codes::UNKNOWN_PATH),
-        ("/type_params/expr", json!("name"), codes::INVALID_MEASURE),
-        (
-            "/x-norn/timeDimension/property",
-            json!("docstatus"),
-            codes::INVALID_TIME,
-        ),
-        (
-            "/x-norn/timeDimension/links",
-            json!(["absent"]),
-            codes::UNKNOWN_PATH,
-        ),
-        (
-            "/x-norn/defaultFilters/0/value",
-            json!(12),
-            codes::INVALID_FILTER,
-        ),
-        (
-            "/x-norn/defaultFilters/0/operator",
-            json!("gt"),
-            codes::INVALID_FILTER,
-        ),
-        (
-            "/x-norn/currency/property/property",
-            json!("name"),
-            codes::INVALID_CURRENCY,
-        ),
-        (
-            "/x-norn/currency/conversion/target",
-            json!("sar"),
-            codes::INVALID_CONVERSION,
-        ),
-        (
-            "/x-norn/currency/conversion/rate/property",
-            json!("name"),
-            codes::INVALID_CONVERSION,
-        ),
-        (
-            "/x-norn/additivity",
-            json!({"kind":"semi_additive","over":"time","aggregate":"sum"}),
-            codes::INVALID_ADDITIVITY,
-        ),
-    ];
-    for (pointer, replacement, code) in cases {
-        let (mut metric, question) = sales();
-        *metric.pointer_mut(pointer).expect("fixture pointer") = replacement;
-        assert_code(&check(&metric, &question), code);
-    }
-}
+fn metric_and_question_field_edits_report_registered_errors() {
+    use crate::checker_fixture::diagnostic_cases;
 
-#[test]
-fn question_references_windows_freshness_and_selections_are_checked() {
-    let cases = [
-        ("/name", json!("Bad"), codes::QUESTION_NAME),
-        ("/aggregate", json!([]), codes::EMPTY_METRICS),
-        (
-            "/aggregate/0/metric",
-            json!("erpnext.absent"),
-            codes::UNKNOWN_METRIC,
-        ),
-        (
-            "/groupBy/0/path/links",
-            json!(["parent_sales_invoice", "absent"]),
-            codes::UNKNOWN_PATH,
-        ),
-        (
-            "/groupBy/0/path/property",
-            json!("absent"),
-            codes::UNKNOWN_PATH,
-        ),
-        (
-            "/window/end",
-            json!("2026-09-01T00:00:00Z"),
-            codes::INVALID_WINDOW,
-        ),
-        (
-            "/window/start",
-            json!("2026-02-30T00:00:00Z"),
-            codes::INVALID_WINDOW,
-        ),
-        (
-            "/window/start",
-            json!("2026-10-01T00:00:00+00:00"),
-            codes::INVALID_WINDOW,
-        ),
-        (
-            "/freshness",
-            json!({"kind":"delayed","maxAgeMs":0}),
-            codes::INVALID_FRESHNESS,
-        ),
-        (
-            "/freshness",
-            json!({"kind":"as_of","at":"2026-02-30T00:00:00Z"}),
-            codes::INVALID_FRESHNESS,
-        ),
-        (
-            "/compare",
-            json!({"kind":"plan","question":"erpnext.absent"}),
-            codes::UNKNOWN_COMPARISON,
-        ),
-    ];
-    for (pointer, replacement, code) in cases {
-        let (metric, mut question) = sales();
-        *question.pointer_mut(pointer).expect("pointer") = replacement;
-        assert_code(&check(&metric, &question), code);
-    }
-    let (metric, mut question) = sales();
-    question["groupBy"][0]["grain"] = json!("day");
-    assert_code(&check(&metric, &question), codes::INVALID_DIMENSION);
-    question["groupBy"][0]
-        .as_object_mut()
-        .expect("object")
-        .remove("grain");
-    question["filter"] =
-        json!([{"path":{"property":"net_amount"},"operator":"eq","value":"12.50"}]);
-    assert_code(&check(&metric, &question), codes::INVALID_FILTER);
-    question["filter"][0]["value"] = json!(12.5);
+    let (metric, question) = sales();
     assert_eq!(check(&metric, &question), []);
+    for (code, pointer, value) in diagnostic_cases! {
+        codes::INVALID_NAME, "/name" => json!("Sales");
+        codes::INVALID_OWNER, "/x-norn/owner" => json!(" ");
+        codes::UNKNOWN_OBJECT, "/type_params/metric_aggregation_params/semantic_model" => json!("erpnext.Missing");
+        codes::UNKNOWN_PATH, "/type_params/expr" => json!("absent");
+        codes::INVALID_MEASURE, "/type_params/expr" => json!("name");
+        codes::INVALID_TIME, "/x-norn/timeDimension/property" => json!("docstatus");
+        codes::UNKNOWN_PATH, "/x-norn/timeDimension/links" => json!(["absent"]);
+        codes::INVALID_FILTER, "/x-norn/defaultFilters/0/value" => json!(12);
+        codes::INVALID_FILTER, "/x-norn/defaultFilters/0/operator" => json!("gt");
+        codes::INVALID_CURRENCY, "/x-norn/currency/property/property" => json!("name");
+        codes::INVALID_CONVERSION, "/x-norn/currency/conversion/target" => json!("sar");
+        codes::INVALID_CONVERSION, "/x-norn/currency/conversion/rate/property" => json!("name");
+        codes::INVALID_ADDITIVITY, "/x-norn/additivity" => json!({"kind":"semi_additive","over":"time","aggregate":"sum"});
+    } {
+        let mut candidate = metric.clone();
+        *candidate.pointer_mut(pointer).expect("fixture pointer") = value;
+        assert_code(&check(&candidate, &question), code);
+    }
+    for (code, pointer, value) in diagnostic_cases! {
+        codes::QUESTION_NAME, "/name" => json!("Bad");
+        codes::EMPTY_METRICS, "/aggregate" => json!([]);
+        codes::UNKNOWN_METRIC, "/aggregate/0/metric" => json!("erpnext.absent");
+        codes::UNKNOWN_PATH, "/groupBy/0/path/links" => json!(["parent_sales_invoice", "absent"]);
+        codes::UNKNOWN_PATH, "/groupBy/0/path/property" => json!("absent");
+        codes::INVALID_WINDOW, "/window/end" => json!("2026-09-01T00:00:00Z");
+        codes::INVALID_WINDOW, "/window/start" => json!("2026-02-30T00:00:00Z");
+        codes::INVALID_WINDOW, "/window/start" => json!("2026-10-01T00:00:00+00:00");
+        codes::INVALID_FRESHNESS, "/freshness" => json!({"kind":"delayed","maxAgeMs":0});
+        codes::INVALID_FRESHNESS, "/freshness" => json!({"kind":"as_of","at":"2026-02-30T00:00:00Z"});
+        codes::UNKNOWN_COMPARISON, "/compare" => json!({"kind":"plan","question":"erpnext.absent"});
+    } {
+        let mut candidate = question.clone();
+        *candidate.pointer_mut(pointer).expect("fixture pointer") = value;
+        assert_code(&check(&metric, &candidate), code);
+    }
+
+    let mut grouped = question.clone();
+    grouped["groupBy"][0]["grain"] = json!("day");
+    assert_code(&check(&metric, &grouped), codes::INVALID_DIMENSION);
+    for (value, code) in [
+        (json!("12.50"), Some(codes::INVALID_FILTER)),
+        (json!(12.5), None),
+    ] {
+        let mut filtered = question.clone();
+        filtered["filter"] =
+            json!([{"path":{"property":"net_amount"},"operator":"eq","value":value}]);
+        let findings = check(&metric, &filtered);
+        if let Some(code) = code {
+            assert_code(&findings, code);
+        } else {
+            assert_eq!(findings, []);
+        }
+    }
 }
 
 #[test]

@@ -525,19 +525,7 @@ fn path_fixture(target: &str, via: &str) -> ObjectTypeDef {
 }
 
 #[test]
-fn lifecycle_path_property_proves_required_visit() {
-    assert_eq!(run(&[path_fixture("shipped", "paid")], &[], None), []);
-    assert_eq!(run(&[path_fixture("shipped", "draft")], &[], None), []);
-    assert_eq!(run(&[path_fixture("shipped", "shipped")], &[], None), []);
-}
-
-#[test]
-fn lifecycle_path_property_returns_shortest_deterministic_trace() {
-    let mut order = path_fixture("shipped", "paid");
-    order.lifecycles[0].transitions.push(
-        serde_json::from_value(ir::transition("ship_unpaid", &["draft"], "shipped"))
-            .expect("transition decodes"),
-    );
+fn required_visit_checks_all_states_and_reports_the_shortest_bypass() {
     let registry = BTreeSet::new();
     let context = EntityContext {
         catalog: &[],
@@ -545,30 +533,40 @@ fn lifecycle_path_property_returns_shortest_deterministic_trace() {
         base: EntityModel::EMPTY,
         tenant: None,
     };
-    let types = [order];
-    let model = EntityModel {
-        object_types: &types,
-        ..EntityModel::EMPTY
-    };
-    let diagnostics = check_entity_model(&model, &context);
-    let finding = diagnostics
-        .iter()
-        .find(|d| d.code.as_str() == codes::PATH_PROPERTY_VIOLATED)
-        .expect("unpaid shipping found");
-    assert_eq!(
-        finding.message,
-        "a declared path to \"shipped\" avoids \"paid\"; structural trace [transition, state]: [[null,\"draft\"],[\"ship_unpaid\",\"shipped\"]]"
-    );
-    assert_eq!(
-        finding.span.as_ref().expect("span").pointer,
-        "/objectTypes/0/lifecycles/0"
-    );
-}
-
-#[test]
-fn lifecycle_path_property_rejects_unknown_states() {
-    let result = run(&[path_fixture("shipped", "missing")], &[], None);
-    assert!(result.iter().any(|(code, _)| code == codes::UNKNOWN_STATE));
+    for direct in [false, true] {
+        for via in ["draft", "paid", "shipped", "missing"] {
+            let mut order = path_fixture("shipped", via);
+            if direct {
+                order.lifecycles[0].transitions.push(
+                    serde_json::from_value(ir::transition("ship_unpaid", &["draft"], "shipped"))
+                        .expect("transition decodes"),
+                );
+            }
+            let model = EntityModel {
+                object_types: std::slice::from_ref(&order),
+                ..EntityModel::EMPTY
+            };
+            let findings = check_entity_model(&model, &context);
+            match (direct, via) {
+                (_, "missing") => assert!(findings.iter().any(|d| d.code == codes::UNKNOWN_STATE)),
+                (true, "paid") => {
+                    let [finding] = findings.as_slice() else {
+                        panic!("expected one bypass: {findings:?}")
+                    };
+                    assert_eq!(finding.code.as_str(), codes::PATH_PROPERTY_VIOLATED);
+                    assert_eq!(
+                        finding.span,
+                        Some(Span::pointer("/objectTypes/0/lifecycles/0"))
+                    );
+                    assert_eq!(
+                        finding.message,
+                        r#"a declared path to "shipped" avoids "paid"; structural trace [transition, state]: [[null,"draft"],["ship_unpaid","shipped"]]"#
+                    );
+                }
+                _ => assert_eq!(findings, [], "{via}, direct = {direct}"),
+            }
+        }
+    }
 }
 
 #[test]
