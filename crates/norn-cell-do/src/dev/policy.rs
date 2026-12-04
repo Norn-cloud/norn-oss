@@ -418,7 +418,9 @@ impl Authorizer for LocalDeveloper {
             return Err(ActionDenial::Invisible);
         }
         let reads = self.reads().ok_or(ActionDenial::Invisible)?;
-        let key = action_scope(request.scope).ok_or(ActionDenial::Invisible)?;
+        let key = action_scope(request.scope)
+            .filter(|scope| request.scope.len() == 2 && scope.environment.is_some())
+            .ok_or(ActionDenial::Invisible)?;
         let object_type = request.object_type.as_str();
         let access = crate::actions::collection_access_key(
             &key,

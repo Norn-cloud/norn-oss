@@ -515,7 +515,7 @@ fn eval_resource_literal(
             let RuntimeValue::Number(number) = actual else {
                 return Err("resource property type mismatch: expected integer");
             };
-            let Ok(act) = number.to_string().parse::<i64>() else {
+            let Some(act) = actual.as_i64().filter(|_| number.is_integer()) else {
                 return Err("resource property type mismatch: expected integer");
             };
             match op {

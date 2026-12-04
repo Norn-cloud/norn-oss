@@ -96,7 +96,10 @@ fn scalar(value: &RuntimeValue) -> Option<AttrValue> {
     match value {
         RuntimeValue::String(text) => Some(AttrValue::String(text.clone())),
         RuntimeValue::Bool(flag) => Some(AttrValue::Bool(*flag)),
-        RuntimeValue::Number(number) => number.to_string().parse().ok().map(AttrValue::Long),
+        RuntimeValue::Number(number) => value
+            .as_i64()
+            .filter(|_| number.is_integer())
+            .map(AttrValue::Long),
         RuntimeValue::Null | RuntimeValue::Array(_) | RuntimeValue::Object(_) => None,
     }
 }
@@ -208,18 +211,41 @@ struct Compiled {
     collection: Stage,
 }
 
-/// The PDP of one stage, slice-mode flag, subject and scope.
-type PdpKey = (bool, bool, usize, String, ScopeKey);
+/// Identifies either an explicit lineage layer or the separate generic layer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum LayerId {
+    Explicit(usize),
+    Generic,
+}
+
+/// Policy layers governing one concrete object type.
+#[derive(Debug, Clone, Copy)]
+struct TypeGovernance {
+    /// Number of independent explicit lineage groups covering this type.
+    depth: usize,
+    /// Layer index of this concrete type's own explicit group, if declared.
+    own_layer: Option<usize>,
+    /// Whether expanded generic entitlement rules also cover this type.
+    generic: bool,
+}
+
+/// Caller identity and scope for PDP caching.
+type CallerKey = (String, ScopeKey);
+
+/// One stage, slice-mode flag, and layer within a caller's PDP cache entry.
+type StageKey = (bool, bool, LayerId);
 
 /// The declared read rules of one definitions revision.
 pub struct DeclaredReads {
-    /// Number of independent policy groups each concrete type must satisfy.
-    governed: BTreeMap<String, usize>,
+    /// Policy groups each concrete type must satisfy.
+    governed: BTreeMap<String, TypeGovernance>,
     /// Governed concrete descendants of each declared read range.
     descendants: BTreeMap<String, Vec<String>>,
     compiled: Vec<Option<Compiled>>,
     slice_compiled: Vec<Option<Compiled>>,
-    pdps: Mutex<BTreeMap<PdpKey, Arc<Pdp>>>,
+    generic_compiled: Option<Compiled>,
+    generic_slice_compiled: Option<Compiled>,
+    pdps: Mutex<BTreeMap<CallerKey, BTreeMap<StageKey, Arc<Pdp>>>>,
 }
 
 impl std::fmt::Debug for DeclaredReads {
@@ -239,6 +265,8 @@ impl DeclaredReads {
             descendants: BTreeMap::new(),
             compiled: Vec::new(),
             slice_compiled: Vec::new(),
+            generic_compiled: None,
+            generic_slice_compiled: None,
             pdps: Mutex::default(),
         }
     }
@@ -266,6 +294,7 @@ impl DeclaredReads {
         let property_types = model.property_types();
         let plain = project_cedar_schema_with_catalog(&types, &interfaces, property_types, &[]);
         let mut by_governor: BTreeMap<String, Vec<AccessIr>> = BTreeMap::new();
+        let mut generic_types: BTreeSet<String> = BTreeSet::new();
         let mut generic = Vec::new();
         for artifact in artifacts {
             if artifact.kind() != ArtifactKind::Policy {
@@ -285,7 +314,13 @@ impl DeclaredReads {
             let expanded = authz::expand_generic_access_rules(&access, &plain)
                 .map_err(|error| SeedError(format!("declared read policy: {error}")))?;
             for rule in expanded {
-                by_governor.entry(rule.resource_type.0).or_default();
+                if rule
+                    .actions
+                    .iter()
+                    .any(|id| id == READ_ACTION || id == SLICE_READ_ACTION)
+                {
+                    generic_types.insert(rule.resource_type.0);
+                }
             }
             let mut rules = BTreeMap::<String, Vec<AccessRule>>::new();
             let mut seen = BTreeSet::new();
@@ -322,8 +357,9 @@ impl DeclaredReads {
 
         // Within a declaring type the rules are alternatives. Between types
         // in a concrete row's lineage each group must permit independently.
-        // Each layer holds at most one group per concrete Cedar resource type.
-        let mut layers = vec![generic];
+        // Generic entitlement rules stay in their own compiled layer so they
+        // never share a layer with an ancestor policy or create empty layers.
+        let mut layers: Vec<Vec<AccessIr>> = Vec::new();
         let mut reads = Self::none();
         let ranges = types
             .iter()
@@ -332,9 +368,13 @@ impl DeclaredReads {
         for ty in &types {
             let name = ty.name.as_str();
             let mut depth = 0;
+            let mut own_layer = None;
             for (governor, docs) in &by_governor {
                 if !model.is_a(name, governor) {
                     continue;
+                }
+                if governor == name {
+                    own_layer = Some(depth);
                 }
                 if layers.len() == depth {
                     layers.push(Vec::new());
@@ -355,8 +395,16 @@ impl DeclaredReads {
                 }));
                 depth += 1;
             }
-            if depth > 0 {
-                reads.governed.insert(name.to_owned(), depth);
+            let has_generic = generic_types.contains(name);
+            if depth > 0 || has_generic {
+                reads.governed.insert(
+                    name.to_owned(),
+                    TypeGovernance {
+                        depth,
+                        own_layer,
+                        generic: has_generic,
+                    },
+                );
                 for range in ranges.clone().filter(|range| model.is_a(name, range)) {
                     reads
                         .descendants
@@ -411,6 +459,10 @@ impl DeclaredReads {
         for layer in layers {
             reads.compiled.push(compile_pair(layer.clone(), false)?);
             reads.slice_compiled.push(compile_pair(layer, true)?);
+        }
+        if !generic.is_empty() {
+            reads.generic_compiled = compile_pair(generic.clone(), false)?;
+            reads.generic_slice_compiled = compile_pair(generic, true)?;
         }
         Ok(reads)
     }
@@ -544,25 +596,22 @@ impl DeclaredReads {
         capability: &str,
         stage: ReadStage<'_>,
     ) -> bool {
-        let Some(&depth) = self.governed.get(object_type) else {
+        let Some(&gov) = self.governed.get(object_type) else {
             return true;
         };
         let Some(scope) = scope else {
             return false;
         };
-        let layers = if allow_slice {
-            &self.slice_compiled
+        let (layers, generic_compiled) = if allow_slice {
+            (&self.slice_compiled, self.generic_slice_compiled.as_ref())
         } else {
-            &self.compiled
+            (&self.compiled, self.generic_compiled.as_ref())
         };
-        layers
-            .iter()
-            .take(depth)
-            .enumerate()
-            .all(|(layer, compiled)| {
-                compiled.as_ref().is_some_and(|compiled| {
+        let generic_allows = || {
+            gov.generic
+                && generic_compiled.is_some_and(|compiled| {
                     self.permits_layer(
-                        (allow_slice, layer),
+                        (allow_slice, LayerId::Generic),
                         compiled,
                         caller,
                         scope,
@@ -571,12 +620,31 @@ impl DeclaredReads {
                         stage,
                     )
                 })
-            })
+        };
+        let explicit_ok = layers
+            .iter()
+            .take(gov.depth)
+            .enumerate()
+            .all(|(layer, compiled)| {
+                let allowed = compiled.as_ref().is_some_and(|compiled| {
+                    self.permits_layer(
+                        (allow_slice, LayerId::Explicit(layer)),
+                        compiled,
+                        caller,
+                        scope,
+                        (object_type, id, resource_scope),
+                        capability,
+                        stage,
+                    )
+                });
+                allowed || (gov.own_layer == Some(layer) && generic_allows())
+            });
+        explicit_ok && (gov.own_layer.is_some() || !gov.generic || generic_allows())
     }
 
     fn permits_layer(
         &self,
-        (allow_slice, layer): (bool, usize),
+        (allow_slice, layer): (bool, LayerId),
         compiled: &Compiled,
         caller: &Caller,
         scope: &ScopeKey,
@@ -632,17 +700,20 @@ impl DeclaredReads {
     /// kept. `None` (deny) when the grant does not compile.
     fn pdp(
         &self,
-        (allow_slice, rows, layer): (bool, bool, usize),
+        stage_key: StageKey,
         policy: &Stage,
         subject: &str,
         scope: &ScopeKey,
     ) -> Option<Arc<Pdp>> {
-        let key: PdpKey = (allow_slice, rows, layer, subject.to_owned(), scope.clone());
+        let caller_key: CallerKey = (subject.to_owned(), scope.clone());
         let mut kept = self
             .pdps
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(pdp) = kept.get(&key) {
+        if let Some(pdp) = kept
+            .get(&caller_key)
+            .and_then(|stages| stages.get(&stage_key))
+        {
             return Some(Arc::clone(pdp));
         }
         let pdp = Arc::new(
@@ -666,10 +737,12 @@ impl DeclaredReads {
             )
             .ok()?,
         );
-        if kept.len() >= KEPT_PDPS {
+        if !kept.contains_key(&caller_key) && kept.len() >= KEPT_PDPS {
             kept.clear();
         }
-        kept.insert(key, Arc::clone(&pdp));
+        kept.entry(caller_key)
+            .or_default()
+            .insert(stage_key, Arc::clone(&pdp));
         Some(pdp)
     }
 }
