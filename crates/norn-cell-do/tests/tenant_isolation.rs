@@ -720,32 +720,24 @@ fn rows(ids: &Ids) -> Vec<Probe> {
     rows
 }
 
-/// TENANT-ISOLATION-1: the table covers the host's route list, and each row
-/// is served by the route it is the row of.
 #[test]
-fn every_route_has_a_row_that_names_it() {
-    let (_, ids) = tenant_b();
+fn isolation_matrix_covers_the_dispatch_routes_and_the_tools_an_owner_sees() {
+    let (mut host, ids) = tenant_b();
     let mut covered = BTreeSet::new();
     for route in Route::ALL {
-        let rows = probes(*route, &ids);
-        assert_ne!(rows, [], "{route:?} has no row");
-        for (method, path, _) in rows {
+        let cases = probes(*route, &ids);
+        assert!(!cases.is_empty(), "{route:?} has no row");
+        for (method, path, _) in cases {
             assert_eq!(Route::of(&path), Some(*route), "{method} {path}");
             assert_eq!(method, route.signature().0, "{route:?}");
         }
         covered.insert(*route);
     }
     assert_eq!(covered.len(), Route::ALL.len());
-}
 
-/// Every tool the cell lists to its owner has a row, so a new tool cannot
-/// skip the suite.
-#[test]
-fn every_mcp_tool_has_a_row() {
-    let (mut b, ids) = tenant_b();
     let owner = user(&ids.scope.org_id, "owner");
     let listed = send(
-        &mut b,
+        &mut host,
         "POST",
         "/v1/mcp",
         &query(&ids.scope),
@@ -754,19 +746,16 @@ fn every_mcp_tool_has_a_row() {
             .to_string(),
     );
     assert_eq!(listed.response.status, 200, "{}", listed.response.body);
-    let names: BTreeSet<String> = json_of(&listed.response)["result"]["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|tool| tool["name"].as_str().unwrap().to_owned())
-        .collect();
-    assert_ne!(names.len(), 0);
-    let rows: BTreeSet<String> = mcp_tools(&ids)
-        .into_iter()
-        .map(|(name, _)| name.to_owned())
-        .collect();
-    let missing: Vec<&String> = names.difference(&rows).collect();
-    assert_eq!(missing.len(), 0, "MCP tools without a row: {missing:?}");
+    let list = json_of(&listed.response);
+    let names = list["result"]["tools"].as_array().unwrap();
+    let tools: BTreeSet<_> = mcp_tools(&ids).into_iter().map(|(name, _)| name).collect();
+    assert_ne!(names.len(), 0, "the owner sees at least one tool");
+    for name in names {
+        assert!(
+            tools.contains(name["name"].as_str().unwrap()),
+            "MCP tool without a row: {name}"
+        );
+    }
 }
 
 // ----------------------------------------------------------------- outsider

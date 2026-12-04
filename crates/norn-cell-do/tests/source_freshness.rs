@@ -507,36 +507,66 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn unsynced_source_backed_question_is_incomplete_across_cell_ivm_and_http() {
-        let (host, principals, scope) = open_hosted(&["erpnext"]);
-        let derived = DerivedQuestions::new([7; 32], scope);
-        let runtime = derived.questions(&host).expect("runtime");
-        let order_metric =
-            metric_name_for(&host, &principals, &runtime, "canon.OrderLine", "quantity");
-        let delivery_metric =
-            metric_name_for(&host, &principals, &runtime, "canon.Delivery", "quantity");
+    fn required_sources_follow_sync_failure_and_clock_boundaries() {
+        crate::hosted::assert_hegel(4, |tc| {
+            use norn_testkit::hegel::generators::integers;
 
-        // Unmapped native type (`canon.Delivery`) in the same cell stays `exact`.
-        let delivery_body = eval_question(
-            &host,
-            &principals,
-            &derived,
-            &delivery_question(&delivery_metric, 60_000),
-        );
-        assert_eq!(delivery_body["freshness"], "exact");
-        assert_eq!(delivery_body["complete"], true);
+            let (host, principals, scope) = open_hosted(&["erpnext"]);
+            let derived = DerivedQuestions::new([7; 32], scope.clone());
+            let runtime = derived.questions(&host).expect("runtime");
+            let question = |type_name, build: fn(&str, u64) -> Value| {
+                let metric = metric_name_for(&host, &principals, &runtime, type_name, "quantity");
+                build(&metric, 60_000)
+            };
+            let delivery = question("canon.Delivery", delivery_question);
+            let q = question("canon.OrderLine", order_line_question);
+            let evaluate =
+                |query, now| eval_question_at(&host, &principals, &derived, ADMIN, now, query);
+            let assert_freshness = |answer: Value, freshness: &str, complete| {
+                assert_eq!(answer["freshness"], freshness, "{answer}");
+                assert_eq!(answer["complete"], complete, "{answer}");
+            };
+            assert_freshness(evaluate(&q, 0), "incomplete", false);
+            assert_freshness(evaluate(&delivery, 0), "exact", true);
+            assert_unsynced_cell_and_ivm(&runtime, &q);
 
-        // Mapped type (`canon.OrderLine`) before any connector sync MUST be `incomplete`.
-        let q = order_line_question(&order_metric, 60_000);
-        let http_body = eval_question(&host, &principals, &derived, &q);
-        assert_eq!(http_body["freshness"], "incomplete");
-        assert_eq!(http_body["complete"], false);
+            sync_erpnext(&host, &scope, T0);
+            let exact = evaluate(&q, 0);
+            let heartbeat = exact["watermarks"]["erpnext.rest"][ORDER_DATASET]["heartbeatMs"]
+                .as_u64()
+                .expect("heartbeatMs");
+            assert_freshness(exact, "exact", true);
+            let fresh = tc.draw(integers::<u64>().min_value(5_000).max_value(59_000));
+            let stale = tc.draw(integers::<u64>().min_value(61_000).max_value(180_000));
+            for (elapsed, expected) in [
+                (fresh, "fresh"),
+                (60_000, "fresh"),
+                (60_001, "stale"),
+                (stale, "stale"),
+            ] {
+                assert_freshness(
+                    evaluate(&q, heartbeat.saturating_add(elapsed)),
+                    expected,
+                    true,
+                );
+                assert_freshness(
+                    evaluate(&delivery, heartbeat.saturating_add(elapsed)),
+                    "exact",
+                    true,
+                );
+            }
 
-        // Direct CellStore::evaluate_question and IncrementalQuestion (IVM) with
-        // empty source_cursors also fail closed to Incomplete.
+            let failure = heartbeat.saturating_add(stale).saturating_add(10_000);
+            run_failing_erpnext_sync(&host, &scope, failure);
+            assert_freshness(evaluate(&q, 0), "incomplete", false);
+            assert_freshness(evaluate(&delivery, 0), "exact", true);
+        });
+    }
+
+    fn assert_unsynced_cell_and_ivm(runtime: &dyn AdHocQuestions<NativeEngine>, q: &Value) {
         let plan = AdHocQuestions::<NativeEngine>::admit(
-            &runtime,
-            &serde_json::from_value(q).unwrap(),
+            runtime,
+            &serde_json::from_value(q.clone()).unwrap(),
             100,
         )
         .expect("plan");
@@ -574,43 +604,6 @@ pub(crate) mod tests {
             .expect("advance");
         assert_eq!(ivm.result().freshness, Freshness::Incomplete);
         assert!(!ivm.result().complete);
-    }
-
-    #[test]
-    fn synced_connector_ages_on_idle_cell_and_turns_incomplete_on_failure() {
-        let (host, principals, scope) = open_hosted(&["erpnext"]);
-        sync_erpnext(&host, &scope, T0);
-        let derived = DerivedQuestions::new([7; 32], scope.clone());
-        let runtime = derived.questions(&host).expect("runtime");
-        let metric = metric_name_for(&host, &principals, &runtime, "canon.OrderLine", "quantity");
-        let q = order_line_question(&metric, 60_000);
-
-        let exact_body = eval_question(&host, &principals, &derived, &q);
-        assert_eq!(exact_body["freshness"], "exact", "{exact_body}");
-        assert_eq!(exact_body["complete"], true);
-        let heartbeat = exact_body["watermarks"]["erpnext.rest"][ORDER_DATASET]["heartbeatMs"]
-            .as_u64()
-            .expect("heartbeatMs");
-
-        // Idle cell with ZERO new commits: advancing request clock ages `exact` -> `fresh` -> `stale`.
-        for (elapsed_ms, expected) in [(5_000, "fresh"), (120_000, "stale")] {
-            let answer = eval_question_at(
-                &host,
-                &principals,
-                &derived,
-                ADMIN,
-                heartbeat.saturating_add(elapsed_ms),
-                &q,
-            );
-            assert_eq!(answer["freshness"], expected, "at {elapsed_ms}ms: {answer}");
-            assert_eq!(answer["complete"], true);
-        }
-
-        // Failed sync transitions `source.Connection.status` to `failed` -> `incomplete`.
-        run_failing_erpnext_sync(&host, &scope, heartbeat.saturating_add(130_000));
-        let failed_body = eval_question(&host, &principals, &derived, &q);
-        assert_eq!(failed_body["freshness"], "incomplete", "{failed_body}");
-        assert_eq!(failed_body["complete"], false);
     }
 
     #[test]

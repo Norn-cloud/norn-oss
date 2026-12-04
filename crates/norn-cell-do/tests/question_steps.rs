@@ -1070,167 +1070,157 @@ impl QuestionCell {
     }
 }
 
-/// Positive: flow performs `norn.question@1` against a synced source within the
-/// freshness bound, receives typed `Answered` with `queryPin`, routes in the
-/// decide table, and completes the downstream action cleanly.
+/// A connector advances through unsynced, current, aged and refreshed states
+/// while the same installed guard flow keeps its authority and freshness rules.
 #[test]
-#[allow(
-    clippy::indexing_slicing,
-    reason = "integration test fixture and assertions"
-)]
-fn fresh_question_step_answers_routes_and_completes() {
-    let cell = QuestionCell::open(true, false);
-    cell.install_order_line_question(60_000, None);
-    cell.install_guard_flow(None);
-    cell.sync_erpnext(T0);
+fn question_guard_tracks_sync_age_and_reader_clearance() {
+    crate::hosted::assert_hegel(2, |tc| {
+        use norn_testkit::hegel::generators::integers;
 
-    let (status, run) = cell.start(GUARD_FLOW_ID, "q-fresh-1", ADMIN);
-    assert_eq!(status, 201, "{run}");
-    assert_eq!(run["state"], json!("completed"), "{run}");
-    assert_eq!(cell.melt_status(), 200);
+        let cell = QuestionCell::open(true, false);
+        cell.install_order_line_question(60_000, None);
+        cell.install_guard_flow(None);
+        let fresh = tc.draw(integers::<u64>().min_value(5).max_value(59));
+        let stale = tc.draw(integers::<u64>().min_value(61).max_value(180));
+        let refreshed = stale.saturating_add(1);
 
-    let (status, run_obj) = cell.get("/v1/objects/ops.QuestionGuardRun/q-fresh-1", ADMIN);
-    assert_eq!(status, 200, "{run_obj}");
-    assert_eq!(
-        run_obj["values"]["slots"]["result"]["outcome"],
-        json!("converted"),
-        "{run_obj}"
-    );
-    assert!(
-        !run_obj["values"]["slots"]["result"]["queryPin"]
-            .as_str()
-            .unwrap_or_default()
-            .is_empty(),
-        "Answered queryPin must be populated: {run_obj}"
-    );
-    assert_eq!(cell.caller.current(), None);
+        for (run_id, age, auth, state, outcome) in [
+            ("unsynced", 5, ADMIN, "completed", "withheld_stale"),
+            ("current-blind", fresh, BLIND, "failed_denied", ""),
+            ("aged-blind", stale, BLIND, "failed_denied", ""),
+            ("aged", stale, ADMIN, "completed", "withheld_stale"),
+            (
+                "refreshed",
+                refreshed.saturating_add(fresh),
+                ADMIN,
+                "completed",
+                "converted",
+            ),
+        ] {
+            match run_id {
+                "current-blind" => cell.sync_erpnext(T0),
+                "refreshed" => cell.sync_erpnext_with(
+                    ERPNEXT_CONFIG,
+                    T0.saturating_add(refreshed.saturating_mul(1_000)),
+                    true,
+                ),
+                _ => {}
+            }
+            let now = T0_SECS.saturating_add(age);
+            let (status, run) = cell.start_at(GUARD_FLOW_ID, run_id, auth, now);
+            assert_eq!(status, 201, "{run_id}: {run}");
+            assert_eq!(run.get("state"), Some(&json!(state)), "{run_id}: {run}");
+            assert_eq!(run.get("terminal"), Some(&json!(true)), "{run_id}: {run}");
+
+            let path = format!("/v1/objects/ops.QuestionGuardRun/{run_id}");
+            let (status, object) = cell.call_at("GET", &path, SCOPE, auth, "", now);
+            assert_eq!(status, 200, "{run_id}: {object}");
+            if state == "failed_denied" {
+                assert_eq!(
+                    object.pointer("/values/slots/failure"),
+                    Some(&json!({"_tag": "Denied"}))
+                );
+                assert!(
+                    object.pointer("/values/slots/bindings").is_none(),
+                    "{object}"
+                );
+            } else {
+                assert_eq!(
+                    object.pointer("/values/slots/result/outcome"),
+                    Some(&json!(outcome)),
+                    "{object}"
+                );
+            }
+
+            let converted = outcome == "converted";
+            assert_eq!(
+                cell.melt_status(),
+                if converted { 200 } else { 404 },
+                "{run_id}"
+            );
+            assert_eq!(cell.caller.current(), None);
+            if converted {
+                assert!(
+                    object
+                        .pointer("/values/slots/result/queryPin")
+                        .and_then(Value::as_str)
+                        .is_some_and(|pin| !pin.is_empty()),
+                    "{object}"
+                );
+                assert_guard_reader_clearance(&cell, &path, run_id, now);
+            }
+        }
+    });
 }
 
-/// Negative 1 (`RequiredSources`): unsynced/incomplete and aged/stale
-/// required sources both settle as typed `StaleSource`, allowing the flow's
-/// decide table to withhold downstream actions with zero business mutations.
-#[test]
-#[allow(
-    clippy::indexing_slicing,
-    reason = "integration test fixture and assertions"
-)]
-fn stale_or_unsynced_required_source_settles_stale_source_and_withholds_action() {
-    let cell = QuestionCell::open(true, false);
-    cell.install_order_line_question(60_000, None);
-    cell.install_guard_flow(None);
+fn assert_guard_reader_clearance(cell: &QuestionCell, path: &str, run_id: &str, now: u64) {
+    for (auth, get_status) in [(BLIND, 404), (PARTIAL, 200)] {
+        let (status, object) = cell.call_at("GET", path, SCOPE, auth, "", now);
+        assert_eq!(status, get_status, "{object}");
+        if status == 200 {
+            assert_eq!(object.get("withheld"), Some(&json!(true)), "{object}");
+            assert!(object.get("values").is_none_or(Value::is_null), "{object}");
+        }
+        let (status, history) =
+            cell.call_at("GET", &format!("{path}/history"), SCOPE, auth, "", now);
+        assert_eq!(status, 404, "{history}");
+    }
+    let (status, list) = cell.call_at(
+        "GET",
+        "/v1/objects/ops.QuestionGuardRun",
+        SCOPE,
+        BLIND,
+        "",
+        now,
+    );
+    assert_eq!(status, 200, "{list}");
+    let records = list.get("records").and_then(Value::as_array);
+    assert!(
+        records.is_some_and(|rows| rows.iter().all(|row| row.get("id") != Some(&json!(run_id)))),
+        "{list}"
+    );
+}
 
-    for (run_id, sync_first, age_secs, condition) in [
-        ("q-unsynced-1", false, 5, "incomplete"),
-        ("q-stale-1", true, 120, "stale"),
+#[test]
+fn question_guard_refuses_markings_and_mismatched_pin() {
+    for (run_id, pin, state, failure) in [
+        ("marked", None, "failed_denied", json!({"_tag": "Denied"})),
+        (
+            "pin-mismatch",
+            Some("{artifactId: 'freshness.order_line_qty', version: '99'}"),
+            "failed_refused",
+            json!({"_tag": "Refused", "code": question_step_codes::PIN_MISMATCH}),
+        ),
     ] {
-        if sync_first {
+        let cell = QuestionCell::open(pin.is_some(), pin.is_none());
+        cell.install_order_line_question(60_000, None);
+        cell.install_guard_flow(pin);
+        if pin.is_some() {
             cell.sync_erpnext(T0);
         }
-        let (status, run) = cell.start_at(
-            GUARD_FLOW_ID,
-            run_id,
-            ADMIN,
-            T0_SECS.saturating_add(age_secs),
-        );
-        assert_eq!(status, 201, "{condition}: {run}");
-        assert_eq!(run["state"], json!("completed"), "{condition}: {run}");
-        let (_, object) = cell.get(&format!("/v1/objects/ops.QuestionGuardRun/{run_id}"), ADMIN);
-        assert_eq!(
-            object["values"]["slots"]["result"]["outcome"], "withheld_stale",
-            "{condition}: {object}"
-        );
-        assert_eq!(
-            cell.melt_status(),
-            404,
-            "downstream action must be withheld when required source is {condition}"
-        );
+        assert_guard_failure(&cell, run_id, ADMIN, state, &failure);
     }
 }
 
-/// Negative 2a: an unauthorized starter principal settles `norn.question@1` as
-/// `Denied` without leaking any question values or firing downstream actions.
-#[test]
-#[allow(
-    clippy::indexing_slicing,
-    reason = "integration test fixture and assertions"
-)]
-fn unauthorized_starter_settles_denied_without_leaking_values() {
-    let cell = QuestionCell::open(true, false);
-    cell.install_order_line_question(60_000, None);
-    cell.install_guard_flow(None);
-    cell.sync_erpnext(T0);
-
-    let (status, run) = cell.start(GUARD_FLOW_ID, "q-unauth-1", BLIND);
-    assert_eq!(status, 201, "{run}");
-    assert_eq!(run["state"], json!("failed_denied"), "{run}");
-    assert_eq!(run["terminal"], json!(true));
-    assert_eq!(cell.melt_status(), 404);
-
-    let (_, run_obj) = cell.get("/v1/objects/ops.QuestionGuardRun/q-unauth-1", BLIND);
+#[track_caller]
+fn assert_guard_failure(
+    cell: &QuestionCell,
+    run_id: &str,
+    auth: Option<&str>,
+    state: &str,
+    failure: &Value,
+) {
+    let (status, run) = cell.start(GUARD_FLOW_ID, run_id, auth);
+    assert_eq!(status, 201, "{run_id}: {run}");
+    assert_eq!(run.get("state"), Some(&json!(state)), "{run_id}: {run}");
+    let (status, object) = cell.get(&format!("/v1/objects/ops.QuestionGuardRun/{run_id}"), auth);
+    assert_eq!(status, 200, "{object}");
     assert_eq!(
-        run_obj["values"]["slots"]["failure"],
-        json!({ "_tag": "Denied" }),
-        "must not leak question values or internal refusal detail: {run_obj}"
+        object.pointer("/values/slots/failure"),
+        Some(failure),
+        "{object}"
     );
-    assert!(
-        run_obj["values"]["slots"].get("bindings").is_none(),
-        "no answer binding may be stored on Denied: {run_obj}"
-    );
-}
-
-/// Negative 2b: a question touching a property carrying live restricted
-/// markings (`PRIVACY-4`) settles as `Denied` without leaking values.
-#[test]
-#[allow(
-    clippy::indexing_slicing,
-    reason = "integration test fixture and assertions"
-)]
-fn restricted_markings_on_question_settle_denied_without_leaking_values() {
-    let cell = QuestionCell::open(false, true);
-    cell.install_order_line_question(60_000, None);
-    cell.install_guard_flow(None);
-
-    let (status, run) = cell.start(GUARD_FLOW_ID, "q-marked-1", ADMIN);
-    assert_eq!(status, 201, "{run}");
-    assert_eq!(run["state"], json!("failed_denied"), "{run}");
-    assert_eq!(cell.melt_status(), 404);
-
-    let (_, run_obj) = cell.get("/v1/objects/ops.QuestionGuardRun/q-marked-1", ADMIN);
-    assert_eq!(
-        run_obj["values"]["slots"]["failure"],
-        json!({ "_tag": "Denied" }),
-        "{run_obj}"
-    );
-}
-
-/// Negative 3a (`STEP-PIN-1`): an explicit pin mismatch fails closed with a
-/// typed `Refused` code without firing actions. Negative 3b (run-start
-/// definition drift) is a case of
-/// `parked_question_step_drift_settles_definition_changed`.
-#[test]
-#[allow(
-    clippy::indexing_slicing,
-    reason = "integration test fixture and assertions"
-)]
-fn step_pin_mismatch_refuses_fail_closed() {
-    // 3a: Explicit pin mismatch (`version: "99"`).
-    let pin_cell = QuestionCell::open(true, false);
-    pin_cell.install_order_line_question(60_000, None);
-    pin_cell.install_guard_flow(Some(
-        "{artifactId: 'freshness.order_line_qty', version: '99'}",
-    ));
-    pin_cell.sync_erpnext(T0);
-
-    let (status, pin_run) = pin_cell.start(GUARD_FLOW_ID, "q-pin-bad-1", ADMIN);
-    assert_eq!(status, 201, "{pin_run}");
-    assert_eq!(pin_run["state"], json!("failed_refused"), "{pin_run}");
-    assert_eq!(pin_cell.melt_status(), 404);
-    let (_, pin_obj) = pin_cell.get("/v1/objects/ops.QuestionGuardRun/q-pin-bad-1", ADMIN);
-    assert_eq!(
-        pin_obj["values"]["slots"]["failure"],
-        json!({ "_tag": "Refused", "code": question_step_codes::PIN_MISMATCH }),
-        "{pin_obj}"
-    );
+    assert_eq!(cell.melt_status(), 404, "{run_id}");
 }
 
 /// Starts a `DECIDE_FLOW_ID` run as `MEMBER` and checks it parks on
@@ -1305,87 +1295,51 @@ fn assert_approval_settles_definition_changed(
     );
 }
 
-/// One `STEP-PIN-1` run-start drift case: a label, the run id, the approval's
-/// idempotency key, the cell to open, and the change made while the run is
-/// parked on `ask_review`.
-type DriftCase = (
-    &'static str,
-    &'static str,
-    &'static str,
-    fn() -> QuestionCell,
-    fn(&QuestionCell),
-);
+type ParkedDrift = (&'static str, fn() -> QuestionCell, fn(&QuestionCell));
 
-/// `STEP-PIN-1` run-start drift: changing what an in-flight
-/// `norn.question@1` step was pinned to while its run is parked on
-/// `ask_review` settles the step `Refused { definition_changed }` on approval
-/// and fires no action. The pinned inputs changed: the retained question
-/// itself (Negative 3b, revision 2); only its dependency
-/// `erpnext.rest.mapping`, with the retained question and `model_hash`
-/// unchanged (Negative 6); a connector artifact bound solely through a
-/// persisted `source.Connection` record's `mapping_id`/`connector_id` (
-/// Finding 5); and only that persisted binding (`connector_id`), with the
-/// definitions version and every connector artifact version unchanged (
-/// Should 3).
-macro_rules! drift_test {
-    ($name:ident, $case:expr, $run:expr, $key:expr, $open:expr, $drift:expr) => {
-        #[test]
-        fn $name() {
-            run_parked_question_step_drift_case(($case, $run, $key, $open, $drift));
-        }
-    };
-}
-
-fn run_parked_question_step_drift_case((case, run_id, idempotency_key, open, drift): DriftCase) {
-    let cell = open();
-    cell.install_order_line_question(60_000, None);
-    cell.install_decide_then_question_flow();
-    cell.sync_erpnext(T0);
-    start_parked_decide_run(&cell, case, run_id);
-    drift(&cell);
-    assert_approval_settles_definition_changed(&cell, case, run_id, idempotency_key, true);
-}
-
-drift_test!(
-    parked_question_step_drift_retained_question_revised,
-    "retained question revised",
-    "q-drift-1",
-    "k-drift-q",
-    || QuestionCell::open(true, false),
-    |c| {
-        c.install_order_line_question(30_000, Some(1));
+/// Each pinned input independently fences a parked step when a decider wakes it.
+#[test]
+fn approval_cannot_drive_a_question_after_pinned_inputs_drift() {
+    let changes: [ParkedDrift; 4] = [
+        (
+            "retained question",
+            || QuestionCell::open(true, false),
+            |cell| {
+                cell.install_order_line_question(30_000, Some(1));
+            },
+        ),
+        (
+            "mapping dependency",
+            || QuestionCell::open(true, false),
+            QuestionCell::upgrade_erpnext_mapping,
+        ),
+        ("persisted connector", bound_connector_cell, |cell| {
+            cell.upgrade_artifact_version("erpnext.bound.connector", "0.1.1");
+        }),
+        (
+            "persisted binding",
+            || {
+                QuestionCell::open_with(
+                    true,
+                    false,
+                    None,
+                    std::slice::from_ref(&alt_connector()),
+                    None,
+                )
+            },
+            rebind_to_alt_connector,
+        ),
+    ];
+    for (case, open, drift) in changes {
+        let cell = open();
+        cell.install_order_line_question(60_000, None);
+        cell.install_decide_then_question_flow();
+        cell.sync_erpnext(T0);
+        start_parked_decide_run(&cell, case, "parked");
+        drift(&cell);
+        assert_approval_settles_definition_changed(&cell, case, "parked", "approve", true);
     }
-);
-drift_test!(
-    parked_question_step_drift_dependency_mapping_upgrade,
-    "dependency-only mapping upgrade",
-    "q-dep-drift-1",
-    "k-dep-drift",
-    || QuestionCell::open(true, false),
-    QuestionCell::upgrade_erpnext_mapping
-);
-drift_test!(
-    parked_question_step_drift_bound_connector_upgrade,
-    "source.Connection-bound connector upgrade",
-    "q-conn-drift-1",
-    "k-conn-drift",
-    bound_connector_cell,
-    |c| c.upgrade_artifact_version("erpnext.bound.connector", "0.1.1")
-);
-drift_test!(
-    parked_question_step_drift_binding_only_change,
-    "source.Connection binding-only change",
-    "q-bind-drift-1",
-    "k-bind-drift",
-    || QuestionCell::open_with(
-        true,
-        false,
-        None,
-        std::slice::from_ref(&alt_connector()),
-        None
-    ),
-    rebind_to_alt_connector
-);
+}
 
 /// Negative 4: a privileged decider approving an earlier `norn.decision@1` step
 /// cannot escalate authority for a subsequent `norn.question@1` step; it
@@ -1441,79 +1395,6 @@ fn prior_decider_cannot_escalate_subsequent_question_step() {
         "{run_obj}"
     );
     assert_eq!(cell.caller.current(), None);
-}
-
-/// Negative 5 (Finding 3 — Run-binding privacy preservation): once a run
-/// persists `Answered` outputs from `norn.question@1` into `run.slots.bindings`,
-/// an ordinary Run reader who lacks source clearance on `canon.OrderLine`
-/// cannot read those question outputs through object get, list, or history.
-#[test]
-#[allow(
-    clippy::unwrap_used,
-    clippy::indexing_slicing,
-    reason = "integration test fixture and assertions"
-)]
-fn ordinary_run_reader_without_source_clearance_cannot_read_question_bindings() {
-    let cell = QuestionCell::open(true, false);
-    cell.install_order_line_question(60_000, None);
-    cell.install_guard_flow(None);
-    cell.sync_erpnext(T0);
-
-    let (status, run) = cell.start(GUARD_FLOW_ID, "q-priv-1", ADMIN);
-    assert_eq!(status, 201, "{run}");
-    assert_eq!(run["state"], json!("completed"), "{run}");
-
-    // Authorized reader (ADMIN) sees the completed run and its bindings.
-    let (status, admin_obj) = cell.get("/v1/objects/ops.QuestionGuardRun/q-priv-1", ADMIN);
-    assert_eq!(status, 200, "{admin_obj}");
-    assert_eq!(
-        admin_obj["values"]["slots"]["result"]["outcome"],
-        json!("converted"),
-        "{admin_obj}"
-    );
-
-    // BLIND holds Population+Values on ops.QuestionGuardRun, but is denied
-    // Population+Values on canon.OrderLine -> opaque 404 on get & history,
-    // omitted from list.
-    let (status, blind_get) = cell.get("/v1/objects/ops.QuestionGuardRun/q-priv-1", BLIND);
-    assert_eq!(status, 404, "BLIND must not read Run bindings: {blind_get}");
-    let (status, blind_list) = cell.get("/v1/objects/ops.QuestionGuardRun", BLIND);
-    assert_eq!(status, 200, "{blind_list}");
-    assert!(
-        !blind_list["records"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|item| item["id"] == "q-priv-1"),
-        "BLIND must not see question-bearing run in list: {blind_list}"
-    );
-    let (status, blind_history) =
-        cell.get("/v1/objects/ops.QuestionGuardRun/q-priv-1/history", BLIND);
-    assert_eq!(
-        status, 404,
-        "BLIND must not read Run history: {blind_history}"
-    );
-
-    // PARTIAL holds Population on canon.OrderLine (denied Values) and
-    // Population+Values on ops.QuestionGuardRun -> values withheld on get,
-    // opaque 404 on history.
-    let (status, partial_get) = cell.get("/v1/objects/ops.QuestionGuardRun/q-priv-1", PARTIAL);
-    assert_eq!(status, 200, "{partial_get}");
-    assert_eq!(
-        partial_get["withheld"],
-        json!(true),
-        "PARTIAL must have Run values withheld: {partial_get}"
-    );
-    assert!(
-        partial_get["values"].is_null(),
-        "PARTIAL must not receive Run bindings: {partial_get}"
-    );
-    let (status, partial_hist) =
-        cell.get("/v1/objects/ops.QuestionGuardRun/q-priv-1/history", PARTIAL);
-    assert_eq!(
-        status, 404,
-        "PARTIAL must not read Run history: {partial_hist}"
-    );
 }
 
 struct TestObjectAccess;
@@ -1937,122 +1818,49 @@ fn unsynced_stale_source_does_not_leak_to_unauthorized_starter_or_run_reader() {
     );
 }
 
-/// Negative 7 (Finding 4 — parameter binding enforcement): dynamic `params`
-/// that attempt to replace an admitted question filter predicate settle
-/// `Refused { code: "question_step.invalid_param" }`, and undeclared `params`
-/// settle `Refused { code: "question_step.unsupported_params" }` fail-closed.
+/// The authorized starter sees the specific override refusal. A starter
+/// without Values cannot infer which admitted predicates the override collides with.
 #[test]
-#[allow(
-    clippy::indexing_slicing,
-    reason = "integration test fixture and assertions"
-)]
-fn unauthorized_or_predicate_replacing_params_refuse_fail_closed() {
-    // 7a: Predicate-replacing param (`status` already filtered by the question).
-    let pred_cell = QuestionCell::open(true, false);
-    pred_cell.install_order_line_question_with_filter(
-        60_000,
-        None,
-        Some(json!([{
-            "path": { "property": "status" },
-            "operator": "eq",
-            "value": "promised"
-        }])),
-    );
-    pred_cell.install_guard_flow_with_params(
-        "{status: 'cancelled'}",
-        json!({
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["status"],
-            "properties": { "status": { "type": "string" } }
-        }),
-    );
-    pred_cell.sync_erpnext(T0);
+fn question_override_refusals_respect_starter_clearance() {
+    use question_step_codes::{INVALID_PARAM, UNSUPPORTED_PARAMS};
 
-    let (status, run) = pred_cell.start(GUARD_FLOW_ID, "q-param-pred-1", ADMIN);
-    assert_eq!(status, 201, "{run}");
-    assert_eq!(run["state"], json!("failed_refused"), "{run}");
-    assert_eq!(pred_cell.melt_status(), 404);
-    let (_, obj) = pred_cell.get("/v1/objects/ops.QuestionGuardRun/q-param-pred-1", ADMIN);
-    assert_eq!(
-        obj["values"]["slots"]["failure"],
-        json!({ "_tag": "Refused", "code": question_step_codes::INVALID_PARAM }),
-        "{obj}"
-    );
+    for (field, expression, filter, code) in [
+        (
+            "status",
+            "{status: 'cancelled'}",
+            Some(json!([{
+                "path": { "property": "status" }, "operator": "eq", "value": "promised"
+            }])),
+            INVALID_PARAM,
+        ),
+        ("unit", "{unit: 'g'}", None, UNSUPPORTED_PARAMS),
+    ] {
+        let cell = QuestionCell::open(true, false);
+        cell.install_order_line_question_with_filter(60_000, None, filter);
+        cell.install_guard_flow_with_params(
+            expression,
+            json!({
+                "type": "object", "additionalProperties": false,
+                "required": [field], "properties": { (field): { "type": "string" } }
+            }),
+        );
+        cell.sync_erpnext(T0);
 
-    // 7b: Undeclared param (`unit`) on a question with no declared parameter bindings.
-    let undecl_cell = QuestionCell::open(true, false);
-    undecl_cell.install_order_line_question(60_000, None);
-    undecl_cell.install_guard_flow_with_params(
-        "{unit: 'g'}",
-        json!({
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["unit"],
-            "properties": { "unit": { "type": "string" } }
-        }),
-    );
-    undecl_cell.sync_erpnext(T0);
-
-    let (status, run) = undecl_cell.start(GUARD_FLOW_ID, "q-param-undecl-1", ADMIN);
-    assert_eq!(status, 201, "{run}");
-    assert_eq!(run["state"], json!("failed_refused"), "{run}");
-    assert_eq!(undecl_cell.melt_status(), 404);
-    let (_, obj) = undecl_cell.get("/v1/objects/ops.QuestionGuardRun/q-param-undecl-1", ADMIN);
-    assert_eq!(
-        obj["values"]["slots"]["failure"],
-        json!({ "_tag": "Refused", "code": question_step_codes::UNSUPPORTED_PARAMS }),
-        "{obj}"
-    );
-}
-
-/// Negative 7c (Finding 4 — authorization-before-override ordering): an
-/// unauthorized caller (`BLIND`) passing a predicate-colliding `params`
-/// binding MUST receive `Denied` (NOT `question_step.invalid_param`), so
-/// unauthorized callers cannot probe hidden question filter predicates.
-#[test]
-#[allow(
-    clippy::indexing_slicing,
-    reason = "integration test fixture and assertions"
-)]
-fn unauthorized_starter_denied_before_param_collision_check() {
-    let cell = QuestionCell::open(true, false);
-    cell.install_order_line_question_with_filter(
-        60_000,
-        None,
-        Some(json!([{
-            "path": { "property": "status" },
-            "operator": "eq",
-            "value": "promised"
-        }])),
-    );
-    cell.install_guard_flow_with_params(
-        "{status: 'cancelled'}",
-        json!({
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["status"],
-            "properties": { "status": { "type": "string" } }
-        }),
-    );
-    cell.sync_erpnext(T0);
-
-    let (status, blind_run) = cell.start(GUARD_FLOW_ID, "q-param-pred-blind-1", BLIND);
-    assert_eq!(status, 201, "{blind_run}");
-    assert_eq!(
-        blind_run["state"],
-        json!("failed_denied"),
-        "unauthorized starter must receive Denied before param-collision checks: {blind_run}"
-    );
-    let (_, blind_obj) = cell.get(
-        "/v1/objects/ops.QuestionGuardRun/q-param-pred-blind-1",
-        BLIND,
-    );
-    assert_eq!(
-        blind_obj["values"]["slots"]["failure"],
-        json!({ "_tag": "Denied" }),
-        "{blind_obj}"
-    );
+        assert_guard_failure(
+            &cell,
+            "override-admin",
+            ADMIN,
+            "failed_refused",
+            &json!({ "_tag": "Refused", "code": code }),
+        );
+        assert_guard_failure(
+            &cell,
+            "override-blind",
+            BLIND,
+            "failed_denied",
+            &json!({ "_tag": "Denied" }),
+        );
+    }
 }
 
 /// Positive (Finding 6 — durable timer wake path): a flow that sleeps on a
@@ -2173,200 +1981,125 @@ fn transitive_question_rows(cell: &QuestionCell, auth: Option<&str>) -> usize {
     }
 }
 
-/// Finding 2 (Transitive inherited grants, Population + Values):
-/// Run A reads restricted source type `canon.OrderLine`, Run B's
-/// `norn.question@1` reads Run A (`ops.QuestionGuardRun`), and a reader with
-/// Run A + Run B permissions but WITHOUT `canon.OrderLine` clearance (`BLIND`
-/// and `PARTIAL`) is denied when reading Run B via object get/list/history,
-/// `GET /v1/runs/{id}`, export, and question-over-Run.
+/// A run reading another run inherits the latter's read and source requirements.
 #[test]
-#[allow(
-    clippy::unwrap_used,
-    clippy::indexing_slicing,
-    reason = "integration test fixture and assertions"
-)]
-fn transitive_run_b_reading_run_a_inherits_secret_clearance() {
-    let cell = QuestionCell::open(true, false);
-    cell.install_order_line_question(60_000, None);
-    cell.install_measurable_guard_flow();
-    cell.install_run_a_question();
-    cell.install_transitive_flow();
-    cell.sync_erpnext(T0);
+fn inherited_clearance_follows_transitive_question_results() {
+    let next = T0_SECS.saturating_add(6);
+    let list_path = "/v1/objects/ops.TransitiveGuardRun";
+    let object_path = "/v1/objects/ops.TransitiveGuardRun/transitive";
+    for synced in [true, false] {
+        let cell = QuestionCell::open(true, false);
+        cell.install_order_line_question(60_000, None);
+        let first_state = if synced {
+            cell.install_measurable_guard_flow();
+            "completed"
+        } else {
+            cell.install_guard_flow_storing_stale_failure(true);
+            "failed_refused"
+        };
+        cell.install_run_a_question();
+        cell.install_transitive_flow();
+        if synced {
+            cell.sync_erpnext(T0);
+        }
 
-    let (status, first_run) = cell.start(GUARD_FLOW_ID, "q-trans-a", ADMIN);
-    assert_eq!(status, 201, "{first_run}");
-    assert_eq!(first_run["state"], json!("completed"), "{first_run}");
-
-    let (status, second_run) = cell.start_at(
-        TRANSITIVE_FLOW_ID,
-        "q-trans-b",
-        ADMIN,
-        T0_SECS.saturating_add(6),
-    );
-    assert_eq!(status, 201, "{second_run}");
-    assert_eq!(second_run["state"], json!("completed"), "{second_run}");
-
-    let (status, admin_obj) = cell.get("/v1/objects/ops.TransitiveGuardRun/q-trans-b", ADMIN);
-    assert_eq!(status, 200, "{admin_obj}");
-    let (status, admin_run) = cell.get("/v1/runs/q-trans-b", ADMIN);
-    assert_eq!(status, 200, "{admin_run}");
-
-    let (status, blind_obj) = cell.get("/v1/objects/ops.TransitiveGuardRun/q-trans-b", BLIND);
-    assert_eq!(status, 404, "BLIND must not read Run B object: {blind_obj}");
-    let (status, blind_list) = cell.get("/v1/objects/ops.TransitiveGuardRun", BLIND);
-    assert_eq!(status, 200, "{blind_list}");
-    assert!(
-        !blind_list["records"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|item| item["id"] == "q-trans-b"),
-        "BLIND must not see Run B in list: {blind_list}"
-    );
-    let (status, blind_history) = cell.get(
-        "/v1/objects/ops.TransitiveGuardRun/q-trans-b/history",
-        BLIND,
-    );
-    assert_eq!(
-        status, 404,
-        "BLIND must not read Run B history: {blind_history}"
-    );
-    let (status, blind_run) = cell.get("/v1/runs/q-trans-b", BLIND);
-    assert_eq!(status, 404, "BLIND must not read Run B: {blind_run}");
-
-    let (status, partial_obj) = cell.get("/v1/objects/ops.TransitiveGuardRun/q-trans-b", PARTIAL);
-    assert_eq!(status, 200, "{partial_obj}");
-    assert_eq!(partial_obj["withheld"], json!(true), "{partial_obj}");
-    assert!(partial_obj["values"].is_null(), "{partial_obj}");
-    let (status, partial_run) = cell.get("/v1/runs/q-trans-b", PARTIAL);
-    assert_eq!(status, 404, "PARTIAL must not read Run B: {partial_run}");
-
-    assert_transitive_export_denied(&cell, "BLIND", BLIND);
-    assert_transitive_export_denied(&cell, "PARTIAL", PARTIAL);
-    assert_eq!(transitive_question_rows(&cell, ADMIN), 1);
-    assert_eq!(transitive_question_rows(&cell, BLIND), 0);
-    assert_eq!(transitive_question_rows(&cell, PARTIAL), 0);
+        for (flow, run_id, now, state) in [
+            (
+                GUARD_FLOW_ID,
+                "source-run",
+                T0_SECS.saturating_add(5),
+                first_state,
+            ),
+            (TRANSITIVE_FLOW_ID, "transitive", next, "completed"),
+        ] {
+            let (status, run) = cell.start_at(flow, run_id, ADMIN, now);
+            assert_eq!(status, 201, "{run}");
+            assert_eq!(run.get("state"), Some(&json!(state)), "{run}");
+        }
+        let readers: &[(&str, Option<&str>, u16)] = if synced {
+            &[("blind", BLIND, 404), ("partial", PARTIAL, 200)]
+        } else {
+            &[("member", MEMBER, 404)]
+        };
+        for path in [object_path, "/v1/runs/transitive"] {
+            assert_eq!(cell.get(path, ADMIN).0, 200, "{path}");
+        }
+        for &(label, reader, expected) in readers {
+            let (status, object) = cell.get(object_path, reader);
+            assert_eq!(status, expected, "{label}: {object}");
+            if status == 200 {
+                assert_eq!(object.get("withheld"), Some(&json!(true)), "{object}");
+                assert!(object.get("values").is_none_or(Value::is_null), "{object}");
+            }
+            assert_eq!(cell.get("/v1/runs/transitive", reader).0, 404, "{label}");
+            assert_transitive_export_denied(&cell, label, reader);
+            if synced {
+                assert_eq!(transitive_question_rows(&cell, reader), 0);
+            }
+        }
+        if synced {
+            let (status, list) = cell.get(list_path, BLIND);
+            assert_eq!(status, 200, "{list}");
+            assert!(
+                list.get("records")
+                    .and_then(Value::as_array)
+                    .is_some_and(|records| records
+                        .iter()
+                        .all(|record| record.get("id") != Some(&json!("transitive")))),
+                "{list}"
+            );
+            assert_eq!(cell.get(&format!("{object_path}/history"), BLIND).0, 404);
+            assert_eq!(transitive_question_rows(&cell, ADMIN), 1);
+        }
+    }
 }
 
-/// Finding 2 (Transitive inherited grants, `Sources`): when Run A
-/// settles `StaleSource` (requiring `Sources`) and Run B's `norn.question@1`
-/// reads Run A, Run B transitively inherits `requires_sources = true`, denying
-/// `MEMBER` (who lacks `Sources`) on object read, `GET /v1/runs/{id}`, and
-/// export.
 #[test]
-#[allow(
-    clippy::indexing_slicing,
-    reason = "integration test fixture and assertions"
-)]
-fn transitive_run_b_reading_stale_run_a_inherits_sources_clearance() {
-    let cell = QuestionCell::open(true, false);
-    cell.install_order_line_question(60_000, None);
-    cell.install_guard_flow_storing_stale_failure(true);
-    cell.install_run_a_question();
-    cell.install_transitive_flow();
-
-    let (status, first_run) = cell.start(GUARD_FLOW_ID, "q-trans-stale-a", ADMIN);
-    assert_eq!(status, 201, "{first_run}");
-    assert_eq!(first_run["state"], json!("failed_refused"), "{first_run}");
-
-    let (status, second_run) = cell.start_at(
-        TRANSITIVE_FLOW_ID,
-        "q-trans-stale-b",
-        ADMIN,
-        T0_SECS.saturating_add(6),
-    );
-    assert_eq!(status, 201, "{second_run}");
-    assert_eq!(second_run["state"], json!("completed"), "{second_run}");
-
-    let (status, member_obj) =
-        cell.get("/v1/objects/ops.TransitiveGuardRun/q-trans-stale-b", MEMBER);
-    assert_eq!(
-        status, 404,
-        "MEMBER without Sources must be denied Run B object: {member_obj}"
-    );
-    let (status, member_run) = cell.get("/v1/runs/q-trans-stale-b", MEMBER);
-    assert_eq!(
-        status, 404,
-        "MEMBER without Sources must be denied GET /v1/runs/{{id}}: {member_run}"
-    );
-    assert_transitive_export_denied(&cell, "MEMBER", MEMBER);
-}
-
-/// Finding 3 (`ALL_MEMBERS` row-access parity on `GET /v1/runs/{id}`
-/// and exact `POST /v1/runs` retries): a caller (`ROW_BLIND`) holding
-/// collection access on `canon.OrderLine` and full Run permissions, but denied
-/// `ALL_MEMBERS`/row access on `canon.OrderLine`, is refused on `GET /v1/runs/{id}`,
-/// exact `POST /v1/runs` retry (`409 run.exists`, never `200`), and object get.
-#[test]
-#[allow(
-    clippy::indexing_slicing,
-    reason = "integration test fixture and assertions"
-)]
-fn run_routes_and_start_retries_enforce_all_members_row_gate() {
+fn persisted_question_results_enforce_the_reader_matrix_on_every_run_route() {
     let cell = QuestionCell::open(true, false);
     cell.install_order_line_question(60_000, None);
     cell.install_guard_flow(None);
     cell.sync_erpnext(T0);
 
-    let start_body = json!({ "flow": GUARD_FLOW_ID, "runId": "q-row-gate-1" }).to_string();
-    let (status, run) = cell.call_at(
-        "POST",
-        "/v1/runs",
-        SCOPE,
-        ADMIN,
-        &start_body,
-        T0_SECS.saturating_add(5),
-    );
+    let run_id = "reader-matrix";
+    let (status, run) = cell.start(GUARD_FLOW_ID, run_id, ADMIN);
     assert_eq!(status, 201, "{run}");
-    assert_eq!(run["state"], json!("completed"), "{run}");
-
-    // ADMIN sees the run on GET and exact retry.
-    let (status, admin_get) = cell.get("/v1/runs/q-row-gate-1", ADMIN);
-    assert_eq!(status, 200, "{admin_get}");
-    let (status, admin_retry) = cell.call_at(
-        "POST",
-        "/v1/runs",
-        SCOPE,
-        ADMIN,
-        &start_body,
-        T0_SECS.saturating_add(6),
-    );
-    assert_eq!(status, 200, "{admin_retry}");
-
-    // ROW_BLIND has collection access on canon.OrderLine but NO ALL_MEMBERS row access.
-    let (status, row_blind_get) = cell.get("/v1/runs/q-row-gate-1", ROW_BLIND);
-    assert_eq!(
-        status, 404,
-        "ROW_BLIND must be denied GET /v1/runs/{{id}}: {row_blind_get}"
-    );
-    let (status, row_blind_retry) = cell.call_at(
-        "POST",
-        "/v1/runs",
-        SCOPE,
-        ROW_BLIND,
-        &start_body,
-        T0_SECS.saturating_add(6),
-    );
-    assert_eq!(
-        status, 409,
-        "ROW_BLIND exact start_run retry must not leak run state: {row_blind_retry}"
-    );
-    let (status, row_blind_obj) =
-        cell.get("/v1/objects/ops.QuestionGuardRun/q-row-gate-1", ROW_BLIND);
-    assert_eq!(
-        status, 404,
-        "ROW_BLIND must be denied object read: {row_blind_obj}"
-    );
+    assert_eq!(run.get("state"), Some(&json!("completed")), "{run}");
+    assert_eq!(cell.melt_status(), 200);
+    let list_path = "/v1/objects/ops.QuestionGuardRun";
+    let object_path = format!("{list_path}/{run_id}");
+    for (auth, status, retry) in [
+        (ADMIN, 200, Some(200)),
+        (MEMBER, 200, None),
+        (ROW_BLIND, 404, Some(409)),
+        (ROW_CONDITIONAL, 404, Some(409)),
+    ] {
+        for path in [object_path.as_str(), "/v1/runs/reader-matrix"] {
+            let (found, doc) = cell.get(path, auth);
+            assert_eq!(found, status, "{auth:?} {path}: {doc}");
+        }
+        if let Some(expected) = retry {
+            let (status, doc) =
+                cell.start_at(GUARD_FLOW_ID, run_id, auth, T0_SECS.saturating_add(6));
+            assert_eq!(status, expected, "{auth:?}: {doc}");
+        }
+        if status == 404 {
+            let history = cell.get(&format!("{object_path}/history"), auth);
+            assert_eq!(history.0, 404, "{auth:?}: {}", history.1);
+            let (status, list) = cell.get(list_path, auth);
+            assert_eq!(status, 200, "{list}");
+            assert!(
+                list.get("records")
+                    .and_then(Value::as_array)
+                    .is_some_and(|records| records
+                        .iter()
+                        .all(|record| record.get("id") != Some(&json!(run_id)))),
+                "{list}"
+            );
+        }
+    }
 }
 
-/// (Require `read_unconditional` at persisted Run &
-/// inherited object boundaries): a row-conditional caller (`ROW_CONDITIONAL`)
-/// whose `read()` permits both collection and synthetic `ALL_MEMBERS` on
-/// `canon.OrderLine` (while `read_unconditional()` returns `false`) must be
-/// denied on `GET /v1/runs/{id}`, exact `POST /v1/runs` retry, object get,
-/// object history, and omitted from object list, whereas a uniform-policy
-/// `MEMBER` with the same role is permitted.
-#[test]
 #[allow(
     clippy::unwrap_used,
     clippy::indexing_slicing,
@@ -3234,13 +2967,14 @@ fn second_connection_to_same_connector_drifts_in_flight_question_step() {
     );
 }
 
-/// Major 4b (Configured-only connection binding change drifts `STEP-PIN-1`):
-/// starting a flow under one host-configured `Connect` binding and waking it
-/// after adding a configured-only second connection (no persisted `source.Connection`
-/// row) refuses the `norn.question@1` step with `question_step.definition_changed`.
 #[test]
-fn configured_only_connection_binding_change_drifts_in_flight_question_step() {
-    QuestionCell::assert_configured_timer_drift("q-cfg-drift-1", ConfiguredDrift::AddConnection);
+fn timer_wake_is_fenced_by_configured_connection_additions_and_replacements() {
+    for change in [
+        ConfiguredDrift::AddConnection,
+        ConfiguredDrift::ReplaceConnector,
+    ] {
+        QuestionCell::assert_configured_timer_drift("configured-drift", change);
+    }
 }
 
 #[allow(clippy::expect_used, reason = "base entity fixture")]
@@ -3760,16 +3494,6 @@ fn step_answer_keys_non_genesis_revision_hash_even_for_world_values_starter() {
     );
 }
 
-/// Major 5 (Configured connector artifact ID pinned in STEP-PIN-1):
-/// replacing ONLY the configured `connector` artifact ID (`erpnext.rest.connector`
-/// -> `erpnext.alt.connector`) while keeping connection ID and mapping ID fixed
-/// (with no persisted `source.Connection` row) refuses the parked step with
-/// `question_step.definition_changed`.
-#[test]
-fn configured_connector_id_replacement_drifts_in_flight_question_step() {
-    QuestionCell::assert_configured_timer_drift("q-cfg-conn-1", ConfiguredDrift::ReplaceConnector);
-}
-
 #[allow(clippy::expect_used, reason = "concrete subtype settlement fixture")]
 fn secret_subtype_order_artifacts() -> Vec<ArtifactEnvelope> {
     let base: ArtifactEnvelope = serde_json::from_value(json!({
@@ -4163,67 +3887,53 @@ fn serving_questions_named_runtime_applies_scoped_connector_bindings() {
 }
 
 #[test]
-#[allow(
-    clippy::unwrap_used,
-    clippy::indexing_slicing,
-    reason = "integration test fixture and assertions"
-)]
-fn a_scenario_answers_retained_questions_and_diffs_their_metrics() {
-    let mut cell = QuestionCell::open(false, false);
-    cell.install_order_line_question(60_000, None);
-    cell.host = cell.host.with_forker(
-        norn_api::scenarios::Forker::copying(),
-        norn_api::scenarios::MAX_FORK_BYTES,
-    );
-    let (status, scenario) =
-        cell.post("/v1/scenarios:fork", ADMIN, &json!({ "name": "questions" }));
-    assert_eq!(status, 200, "{scenario}");
-    let id = scenario["id"].as_str().unwrap();
-    let (status, answer) = cell.get(
-        &format!("/v1/scenarios/{id}/questions/{QUESTION_ID}/answer"),
-        ADMIN,
-    );
-    assert_eq!(status, 200, "{answer}");
-    assert_eq!(answer["simulated"], json!(true), "{answer}");
-    let (status, live) = cell.get(&format!("/v1/questions/{QUESTION_ID}/answer"), ADMIN);
-    assert_eq!(status, 200, "{live}");
-    let (status, diff) = cell.call_at(
-        "GET",
-        &format!("/v1/scenarios/{id}:diff"),
-        &format!("{SCOPE}&question={QUESTION_ID}"),
-        ADMIN,
-        "",
-        T0_SECS.saturating_add(5),
-    );
-    assert_eq!(status, 200, "{diff}");
-    assert!(diff["metrics"][0]["comparison"].is_object(), "{diff}");
-}
-
-#[test]
-#[allow(
-    clippy::unwrap_used,
-    clippy::indexing_slicing,
-    reason = "integration test fixture and assertions"
-)]
-fn a_retired_question_is_not_served_in_a_scenario() {
-    let mut cell = QuestionCell::open(false, false);
-    cell.install_order_line_question(60_000, None);
-    let (status, retired) = cell.post(
-        &format!("/v1/definitions/{QUESTION_ID}:retire"),
-        ADMIN,
-        &json!({ "expectedVersion": 1 }),
-    );
-    assert_eq!(status, 200, "{retired}");
-    cell.host = cell.host.with_forker(
-        norn_api::scenarios::Forker::copying(),
-        norn_api::scenarios::MAX_FORK_BYTES,
-    );
-    let (status, scenario) = cell.post("/v1/scenarios:fork", ADMIN, &json!({ "name": "retired" }));
-    assert_eq!(status, 200, "{scenario}");
-    let id = scenario["id"].as_str().unwrap();
-    let (status, answer) = cell.get(
-        &format!("/v1/scenarios/{id}/questions/{QUESTION_ID}/answer"),
-        ADMIN,
-    );
-    assert!(matches!(status, 403 | 404), "{status} {answer}");
+fn scenarios_serve_and_diff_only_active_retained_questions() {
+    for retired in [false, true] {
+        let mut cell = QuestionCell::open(false, false);
+        cell.install_order_line_question(60_000, None);
+        if retired {
+            let (status, result) = cell.post(
+                &format!("/v1/definitions/{QUESTION_ID}:retire"),
+                ADMIN,
+                &json!({ "expectedVersion": 1 }),
+            );
+            assert_eq!(status, 200, "{result}");
+        }
+        cell.host = cell.host.with_forker(
+            norn_api::scenarios::Forker::copying(),
+            norn_api::scenarios::MAX_FORK_BYTES,
+        );
+        let (status, scenario) =
+            cell.post("/v1/scenarios:fork", ADMIN, &json!({ "name": "questions" }));
+        assert_eq!(status, 200, "{scenario}");
+        let id = scenario.get("id").and_then(Value::as_str);
+        assert!(id.is_some(), "{scenario}");
+        let id = id.unwrap_or_default();
+        let (status, answer) = cell.get(
+            &format!("/v1/scenarios/{id}/questions/{QUESTION_ID}/answer"),
+            ADMIN,
+        );
+        if retired {
+            assert!(matches!(status, 403 | 404), "{status} {answer}");
+        } else {
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(answer.get("simulated"), Some(&json!(true)), "{answer}");
+            let (status, live) = cell.get(&format!("/v1/questions/{QUESTION_ID}/answer"), ADMIN);
+            assert_eq!(status, 200, "{live}");
+            let (status, diff) = cell.call_at(
+                "GET",
+                &format!("/v1/scenarios/{id}:diff"),
+                &format!("{SCOPE}&question={QUESTION_ID}"),
+                ADMIN,
+                "",
+                T0_SECS.saturating_add(5),
+            );
+            assert_eq!(status, 200, "{diff}");
+            assert!(
+                diff.pointer("/metrics/0/comparison")
+                    .is_some_and(Value::is_object),
+                "{diff}"
+            );
+        }
+    }
 }
